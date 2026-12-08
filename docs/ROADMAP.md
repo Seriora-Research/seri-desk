@@ -1,0 +1,51 @@
+# Seri Desktop — Master Roadmap
+
+Plan por fases para construir **Seri** (`seri-desk`) en **Tauri v2 (Rust) + TypeScript (React)**, combinando las mejores prácticas de ingeniería de `seri-agent` con una arquitectura desktop escalable, modelos locales, permisos configurables, Plan Artifacts y soporte de Plugins.
+
+---
+
+## Decisiones de Alcance (vs `seri-agent`)
+
+* **Trasladado y mejorado:** separación Provider/Credential + suscripciones Grok/ChatGPT sin fallback silencioso a keys, `OAuthSessionManager` unificado, `stallDeadlines`, `refusalRecovery`, loop puro con batching de lecturas, compactación no destructiva + `CompactionHold`, SQLite WAL/FTS5 + redacción + artifacts, Permission Gate configurable + rails no desactivables, tools nativos en Rust (`edit` directo en disco, ripgrep embebido, `similar` diffs), Checkpoints BLAKE3 + Write Ledger, Plan Mode con Artifacts interactivos, Subagentes, Memoria + Archivist + Skills con `injectionScan`, MCP (HTTP + `stdio`) con tool fingerprints, Hooks con trust SHA-256 y Scheduler durable.
+* **Modelado nuevo para Desktop:** modelos locales first-class (Ollama, LM Studio, llama.cpp, OpenAI-compatible), herramientas web (`web_fetch` / `web_search`), sistema de **Proyectos** (sin usuarios ni login), **Plugin Bundles** (estilo Cursor/Antigravity), UI oscura minimalista (Vercel/Grok/Antigravity), Settings Modal con Review Inbox, y fork/comparación de modelos en chat.
+* **Descartado intencionalmente:** todo el stack hosted/WorkOS/billing (`packages/plans`, `usage/*`, `gateway.ts`), daemon HTTP/SSE + `daemon-client`, `tui/*` + OpenTUI + `cli.ts`, migradores `.jsonl` legacy, `codexAppServer` stdio, `rg-vendored.bin`, stubs sin cablear (`bang`, `ioUringChild`, `packedRenderer`, `classifier` stub, `verify` hardcodeado a `tsc`) y almacenamiento de secretos en texto plano.
+
+---
+
+## Mapa de Fases
+
+```
+Fase 1: Foundation, Projects & Storage
+   │
+   ▼
+Fase 2: Providers, Subscriptions & Local Models
+   │
+   ▼
+Fase 3: Agent Loop & Minimalist Chat UI        ◄── Milestone 1: App usable para probar y comparar modelos/subs/locales
+   │
+   ▼
+Fase 4: Permission Gate, Native Tools & Undo   ◄── Milestone 2: Agente completo (código + general + web) seguro
+   │
+   ▼
+Fase 5: Plan Artifacts, Memory, Subagents & Plugins
+   │
+   ▼
+Fase 6: Scheduler, Hooks, Diagnostics & Polish ◄── Milestone 3: Release Desktop v1.0
+```
+
+| Fase | Documento | Objetivo principal | Criterio de Done |
+| --- | --- | --- | --- |
+| **Fase 1** | [phase-01-foundation-projects-storage.md](phases/phase-01-foundation-projects-storage.md) | Scaffolding Tauri/Rust/React, contratos `tauri-specta`, OS Keychain, SQLite WAL+FTS5, redacción, `seri-artifact://`, modelo de Proyectos. | La app abre con UI base oscura, crea/cambia Proyectos, guarda secretos en Keychain y persiste/busca mensajes redactados en SQLite con tests de integración verdes. |
+| **Fase 2** | [phase-02-providers-auth-local.md](phases/phase-02-providers-auth-local.md) | `ProviderRegistry`, BYOK (7 providers incl. OpenRouter y Vercel Gateway), OAuth Grok + ChatGPT, modelos locales (Ollama/LM Studio/llama.cpp/OpenAI-compat), catálogo cacheado, routing, stall/refusal, cost. | Se puede configurar cualquier API key, conectar Grok/ChatGPT por OAuth o detectar modelos locales y ejecutar streaming real con manejo de stalls, refusals y costo correcto. |
+| **Fase 3** | [phase-03-agent-loop-chat-ui.md](phases/phase-03-agent-loop-chat-ui.md) | Agent Loop en Rust sobre `tauri::ipc::Channel`, compactación + `CompactionHold` + self-healing, Chat UI minimalista, model switcher, fork/compare, imágenes y Settings Modal. | Chat fluido multi-sesión/multi-proyecto con streaming sin lag, cambio de modelo/ruta mid-session, fork para comparar modelos, búsqueda FTS5 y compactación automática probada. |
+| **Fase 4** | [phase-04-permissions-tools-checkpoints.md](phases/phase-04-permissions-tools-checkpoints.md) | Permission Gate configurable (estilo Antigravity), rails duros, Interrupt Gate unificado, tools nativos (`read_file`, `edit`, `write_file`, `glob`, `grep`, shell, `web_fetch`/`web_search`), diffs multi-hunk y Checkpoints BLAKE3 + Write Ledger. | El agente ejecuta tareas de código y uso general pidiendo permisos según política, muestra diffs limpios y permite `/undo` / restore sin tocar archivos ajenos al Write Ledger. |
+| **Fase 5** | [phase-05-plan-artifacts-memory-plugins.md](phases/phase-05-plan-artifacts-memory-plugins.md) | Plan Mode con Artifacts interactivos en chat, Todo List, Subagentes, Memoria + Archivist + Skills (`injectionScan`) en Settings → Review Inbox, Rules, MCP (HTTP OAuth + `stdio`) y Plugins (`plugin.json`). | Flujo Plan Artifact (preguntas → aprobar/declinar → ejecutar), subagentes paralelos/serializados, propuestas de memoria/skills revisables en Settings y plugins/MCP habilitables por proyecto. |
+| **Fase 6** | [phase-06-automation-hooks-polish.md](phases/phase-06-automation-hooks-polish.md) | Scheduler nativo (cron + sleep/wake + read-only), Hooks con trust SHA-256, Diagnostics (`doctor` + scrub), Command Palette (`Cmd+K`), notificaciones OS, tray/quick launcher y auto-updater. | Tareas programadas durables, hooks auditados, panel de salud + scrub funcionando, `Cmd+K`, notificaciones y build de distribución firmado para Windows/macOS/Linux. |
+
+---
+
+## Convenciones de Ejecución
+
+* **Sin deuda arrastrada:** cada fase debe cerrar con `cargo test`, `cargo clippy -- -D warnings`, `tsc --noEmit` y verificación manual de los flujos críticos de la fase antes de abrir la siguiente.
+* **Cross-platform desde el día 1:** Windows (prioritario), macOS y Linux; toda operación de path/symlink/proceso usa APIs nativas de Rust sin asumir POSIX shell.
+* **Cero features fuera de fase:** si una idea no es esencial para el objetivo de la fase activa, se registra como extensión futura sin contaminar el scope actual.
