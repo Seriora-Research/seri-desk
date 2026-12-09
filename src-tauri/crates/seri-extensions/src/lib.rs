@@ -1,5 +1,6 @@
 //! Plugins, MCP clients, skills, rules, memory, and hooks for Seri.
 
+pub mod archivist;
 pub mod error;
 pub(crate) mod frontmatter;
 pub mod injection_scan;
@@ -8,6 +9,14 @@ pub mod review;
 pub mod rules;
 pub mod skills;
 
+pub use archivist::{
+    memory_write_tool_definition, run_archivist_pass, should_trigger_archivist,
+    skill_write_tool_definition, truncate_transcript, ArchivistConfig, ArchivistModelContext,
+    ArchivistRunReport, ArchivistStagedItem, ArchivistToolExecutor, ArchivistTrigger,
+    ARCHIVIST_NEAR_COMPACTION_FRACTION, ARCHIVIST_SYSTEM_PROMPT, DEFAULT_ARCHIVIST_MAX_ITERATIONS,
+    DEFAULT_ARCHIVIST_TOOL_THRESHOLD, MAX_ARCHIVIST_TRANSCRIPT_CHARS, MEMORY_WRITE_TOOL_NAME,
+    SKILL_WRITE_TOOL_NAME,
+};
 pub use error::ExtensionError;
 pub use injection_scan::{scan_for_injection, InjectionCategory, InjectionHit};
 pub use memory::{

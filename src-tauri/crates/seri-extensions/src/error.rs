@@ -40,4 +40,7 @@ pub enum ExtensionError {
 
     #[error("parse error: {0}")]
     Parse(String),
+
+    #[error("provider error: {0}")]
+    Provider(#[from] seri_providers::ProviderError),
 }

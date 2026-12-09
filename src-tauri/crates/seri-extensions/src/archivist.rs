@@ -1,0 +1,1184 @@
+use std::collections::BTreeMap;
+use std::future::Future;
+use std::path::{Path, PathBuf};
+use std::pin::Pin;
+use std::sync::Mutex;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use futures_util::StreamExt;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use seri_core::{ModelStreamer, ToolCallContext, ToolExecutionOutcome, ToolExecutor};
+use seri_providers::{
+    aggregate_costs, compute_cost, ChatMessage, ContentPart, CostReport, MessageRole, ModelPricing,
+    StreamChunk, StreamRequest, TokenUsage, ToolDefinition,
+};
+use seri_storage::models::ReviewProposalKind;
+use tokio_util::sync::CancellationToken;
+
+use crate::error::ExtensionError;
+use crate::memory::{MemoryOperation, MemoryScope, MemoryStore};
+use crate::review::ReviewInbox;
+use crate::skills::stage_skill_proposal;
+
+pub const MEMORY_WRITE_TOOL_NAME: &str = "memory_write";
+pub const SKILL_WRITE_TOOL_NAME: &str = "skill_write";
+pub const DEFAULT_ARCHIVIST_TOOL_THRESHOLD: u32 = 10;
+pub const ARCHIVIST_NEAR_COMPACTION_FRACTION: f32 = 0.9;
+pub const MAX_ARCHIVIST_TRANSCRIPT_CHARS: usize = 40_000;
+pub const DEFAULT_ARCHIVIST_MAX_ITERATIONS: u32 = 8;
+
+pub const ARCHIVIST_SYSTEM_PROMPT: &str = r#"You are Seri's background archivist. You receive a transcript slice and the current contents of the three memory files. Decide what is worth keeping: a durable fact with `memory_write`, or a recurring procedure with `skill_write`. Those are your ONLY tools: you cannot read files, search, run commands, or edit anything on disk. Most passes end with no write, and that is a complete answer. Evaluate memory and skill independently.
+
+Write a fact only if it will still be true and useful in a future session. If you would mark `durable` false, write nothing. User corrections, repository conventions, toolchain requirements, and stated preferences qualify. Never record session diaries or past-tense summaries of what happened in this turn.
+- `content` must be a single line of plain prose with no newlines, no leading `-`, and no date prefix.
+- Before `add`, check Current memory for an entry on the same subject and `replace` it with a unique `target` substring.
+- Scope by authority: personal preferences go in `user`; cross-project environment facts go in `memory-global`; repository-specific requirements or exceptions go in `memory-project`.
+- Respect hard character caps; consolidate with `replace` or `remove` when near the cap.
+
+Write a skill with `skill_write` only when all three hold: the transcript shows the steps ran and succeeded, something was non-obvious (ordering, traps, verification checks), and the workflow recurs.
+- `name` uses lowercase letters, digits, and hyphens.
+- `description` is 1-2 sentences describing what it does and when to load it.
+- `body` contains imperative steps using `$ARGUMENTS` where the task subject belongs.
+
+Every call requires `reason` (short phrase naming what triggered the write) and `durable: true`. A human reviews staged proposals before they take effect. If a write is refused, rephrase plainly or consolidate and retry.
+
+Close with one concise sentence stating what you proposed, or that nothing was worth recording."#;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ArchivistConfig {
+    pub enabled: bool,
+    pub approval_required: bool,
+    pub tool_count_threshold: u32,
+}
+
+impl Default for ArchivistConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            approval_required: true,
+            tool_count_threshold: DEFAULT_ARCHIVIST_TOOL_THRESHOLD,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "kebab-case")]
+pub enum ArchivistTrigger {
+    ToolCount,
+    NearCompaction,
+    IdleTimeout,
+}
+
+impl ArchivistTrigger {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::ToolCount => "tool-count",
+            Self::NearCompaction => "near-compaction",
+            Self::IdleTimeout => "idle-timeout",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct ArchivistModelContext {
+    pub base_request: StreamRequest,
+    pub project_id: Option<String>,
+    pub session_id: String,
+    pub config: ArchivistConfig,
+    pub trigger: ArchivistTrigger,
+    pub pricing: Option<ModelPricing>,
+    pub max_iterations: u32,
+    pub today: Option<String>,
+}
+
+impl ArchivistModelContext {
+    pub fn new(
+        base_request: StreamRequest,
+        session_id: impl Into<String>,
+        project_id: Option<String>,
+        config: ArchivistConfig,
+        trigger: ArchivistTrigger,
+    ) -> Self {
+        Self {
+            base_request,
+            project_id,
+            session_id: session_id.into(),
+            config,
+            trigger,
+            pricing: None,
+            max_iterations: DEFAULT_ARCHIVIST_MAX_ITERATIONS,
+            today: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ArchivistStagedItem {
+    pub kind: ReviewProposalKind,
+    pub proposal_id: String,
+    pub title: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ArchivistRunReport {
+    pub trigger: ArchivistTrigger,
+    pub next_cursor: usize,
+    pub staged: Vec<ArchivistStagedItem>,
+    pub applied_direct: Vec<PathBuf>,
+    pub summary: Option<String>,
+    pub tool_calls_made: u32,
+    pub usage: TokenUsage,
+    pub cost: CostReport,
+}
+
+pub fn should_trigger_archivist(
+    config: &ArchivistConfig,
+    tool_calls_since_run: u32,
+    last_input_tokens: Option<u32>,
+    usable_input_tokens: u32,
+    compaction_threshold: f32,
+) -> Option<ArchivistTrigger> {
+    if !config.enabled {
+        return None;
+    }
+    if config.tool_count_threshold > 0 && tool_calls_since_run >= config.tool_count_threshold {
+        return Some(ArchivistTrigger::ToolCount);
+    }
+    if usable_input_tokens > 0 {
+        if let Some(input_tokens) = last_input_tokens {
+            let ratio = input_tokens as f32 / usable_input_tokens as f32;
+            if ratio >= compaction_threshold * ARCHIVIST_NEAR_COMPACTION_FRACTION {
+                return Some(ArchivistTrigger::NearCompaction);
+            }
+        }
+    }
+    None
+}
+
+pub fn truncate_transcript(serialized: &str, max_chars: usize) -> String {
+    let total_chars = serialized.chars().count();
+    if total_chars <= max_chars {
+        return serialized.to_string();
+    }
+    let head_len = max_chars / 2;
+    let tail_len = max_chars - head_len;
+    let omitted = total_chars - max_chars;
+
+    let head: String = serialized.chars().take(head_len).collect();
+    let tail: String = serialized
+        .chars()
+        .skip(total_chars.saturating_sub(tail_len))
+        .collect();
+    format!("{head}\n... [{omitted} characters omitted] ...\n{tail}")
+}
+
+pub fn memory_write_tool_definition() -> ToolDefinition {
+    ToolDefinition {
+        name: MEMORY_WRITE_TOOL_NAME.to_string(),
+        description: "Add, replace, or remove one line in Seri's three persistent memory scopes: \"user\" (personal preferences across projects), \"memory-global\" (cross-project environment facts), or \"memory-project\" (repository-specific facts).".to_string(),
+        parameters: json!({
+            "type": "object",
+            "properties": {
+                "scope": {
+                    "type": "string",
+                    "enum": ["user", "memory-global", "memory-project"]
+                },
+                "action": {
+                    "type": "string",
+                    "enum": ["add", "replace", "remove"]
+                },
+                "target": {
+                    "type": "string",
+                    "description": "Unique substring identifying the existing entry to replace or remove."
+                },
+                "content": {
+                    "type": "string",
+                    "description": "Single-line plain prose fact (required for add and replace)."
+                },
+                "reason": {
+                    "type": "string",
+                    "description": "Short phrase explaining what in the transcript triggered this write."
+                },
+                "durable": {
+                    "type": "boolean",
+                    "description": "Must be true for facts that will still matter in future sessions."
+                }
+            },
+            "required": ["scope", "action", "reason", "durable"],
+            "additionalProperties": false
+        }),
+    }
+}
+
+pub fn skill_write_tool_definition() -> ToolDefinition {
+    ToolDefinition {
+        name: SKILL_WRITE_TOOL_NAME.to_string(),
+        description: "Propose a reusable procedure as a named skill (SKILL.md). Always staged in the Review Inbox for human approval; never written directly to disk.".to_string(),
+        parameters: json!({
+            "type": "object",
+            "properties": {
+                "name": {
+                    "type": "string",
+                    "description": "Lowercase letters, digits, and hyphens."
+                },
+                "description": {
+                    "type": "string",
+                    "description": "One or two sentences describing what the skill does and when to load it."
+                },
+                "body": {
+                    "type": "string",
+                    "description": "Imperative instructions (max 8,000 chars); use $ARGUMENTS for the task subject."
+                },
+                "reason": {
+                    "type": "string",
+                    "description": "Short phrase naming the recurring verified workflow."
+                },
+                "durable": {
+                    "type": "boolean",
+                    "description": "Must be true."
+                }
+            },
+            "required": ["name", "description", "body", "reason", "durable"],
+            "additionalProperties": false
+        }),
+    }
+}
+
+#[derive(Debug, Default)]
+struct ArchivistEffects {
+    staged: Vec<ArchivistStagedItem>,
+    applied_direct: Vec<PathBuf>,
+}
+
+pub struct ArchivistToolExecutor {
+    inbox: ReviewInbox,
+    memory_store: MemoryStore,
+    skills_dir: PathBuf,
+    project_id: Option<String>,
+    approval_required: bool,
+    today: String,
+    effects: Mutex<ArchivistEffects>,
+}
+
+impl ArchivistToolExecutor {
+    pub fn new(
+        inbox: ReviewInbox,
+        memory_store: MemoryStore,
+        skills_dir: impl Into<PathBuf>,
+        project_id: Option<String>,
+        approval_required: bool,
+        today: Option<String>,
+    ) -> Self {
+        Self {
+            inbox,
+            memory_store,
+            skills_dir: skills_dir.into(),
+            project_id,
+            approval_required,
+            today: today.unwrap_or_else(today_utc_date),
+            effects: Mutex::new(ArchivistEffects::default()),
+        }
+    }
+
+    pub fn take_effects(&self) -> (Vec<ArchivistStagedItem>, Vec<PathBuf>) {
+        match self.effects.lock() {
+            Ok(mut guard) => (
+                std::mem::take(&mut guard.staged),
+                std::mem::take(&mut guard.applied_direct),
+            ),
+            Err(_) => (Vec::new(), Vec::new()),
+        }
+    }
+
+    fn execute_memory_write(&self, arguments: &Value) -> ToolExecutionOutcome {
+        let Some(obj) = arguments.as_object() else {
+            return ToolExecutionOutcome::Error {
+                message: "memory_write arguments must be a JSON object".to_string(),
+            };
+        };
+
+        let durable = obj.get("durable").and_then(Value::as_bool).unwrap_or(false);
+        if !durable {
+            return ToolExecutionOutcome::Error {
+                message:
+                    "memory_write refused: durable must be true; nothing was written or staged."
+                        .to_string(),
+            };
+        }
+
+        let Some(scope_str) = obj.get("scope").and_then(Value::as_str) else {
+            return ToolExecutionOutcome::Error {
+                message: "memory_write requires string field \"scope\"".to_string(),
+            };
+        };
+        let scope = match scope_str {
+            "user" => MemoryScope::User,
+            "memory-global" => MemoryScope::Global,
+            "memory-project" => match self.project_id.as_deref().filter(|s| !s.trim().is_empty()) {
+                Some(pid) => MemoryScope::Project {
+                    project_id: pid.to_string(),
+                },
+                None => {
+                    return ToolExecutionOutcome::Error {
+                        message: "memory_write refused: memory-project scope requires an active project_id."
+                            .to_string(),
+                    };
+                }
+            },
+            other => {
+                return ToolExecutionOutcome::Error {
+                    message: format!("memory_write refused: unknown scope \"{other}\""),
+                };
+            }
+        };
+
+        let Some(action_str) = obj.get("action").and_then(Value::as_str) else {
+            return ToolExecutionOutcome::Error {
+                message: "memory_write requires string field \"action\"".to_string(),
+            };
+        };
+        let Some(reason) = obj.get("reason").and_then(Value::as_str) else {
+            return ToolExecutionOutcome::Error {
+                message: "memory_write requires string field \"reason\"".to_string(),
+            };
+        };
+        let target = obj
+            .get("target")
+            .and_then(Value::as_str)
+            .map(ToOwned::to_owned);
+        let content = obj
+            .get("content")
+            .and_then(Value::as_str)
+            .map(ToOwned::to_owned);
+
+        let operation = match action_str {
+            "add" => match content {
+                Some(content) => MemoryOperation::Add { content },
+                None => {
+                    return ToolExecutionOutcome::Error {
+                        message: "memory_write action \"add\" requires \"content\"".to_string(),
+                    };
+                }
+            },
+            "replace" => match (target, content) {
+                (Some(target), Some(content)) => MemoryOperation::Replace { target, content },
+                _ => {
+                    return ToolExecutionOutcome::Error {
+                        message:
+                            "memory_write action \"replace\" requires \"target\" and \"content\""
+                                .to_string(),
+                    };
+                }
+            },
+            "remove" => match target {
+                Some(target) => MemoryOperation::Remove { target },
+                None => {
+                    return ToolExecutionOutcome::Error {
+                        message: "memory_write action \"remove\" requires \"target\"".to_string(),
+                    };
+                }
+            },
+            other => {
+                return ToolExecutionOutcome::Error {
+                    message: format!("memory_write refused: unknown action \"{other}\""),
+                };
+            }
+        };
+
+        if self.approval_required {
+            match self.memory_store.stage_memory_proposal(
+                &self.inbox,
+                &scope,
+                &operation,
+                reason,
+                &self.today,
+            ) {
+                Ok(proposal) => {
+                    if let Ok(mut guard) = self.effects.lock() {
+                        guard.staged.push(ArchivistStagedItem {
+                            kind: ReviewProposalKind::Memory,
+                            proposal_id: proposal.id.clone(),
+                            title: proposal.title.clone(),
+                        });
+                    }
+                    let output = json!({
+                        "staged": true,
+                        "proposalId": proposal.id,
+                        "scope": scope.scope_key(),
+                        "message": "Staged in Review Inbox for human approval."
+                    })
+                    .to_string();
+                    ToolExecutionOutcome::Ok {
+                        output,
+                        output_preview: format!("Staged memory update for {}", scope.label()),
+                    }
+                }
+                Err(err) => ToolExecutionOutcome::Error {
+                    message: format!("memory_write refused: {err}"),
+                },
+            }
+        } else {
+            match self
+                .memory_store
+                .apply_operation_direct(&scope, &operation, reason, &self.today)
+            {
+                Ok((path, _)) => {
+                    if let Ok(mut guard) = self.effects.lock() {
+                        guard.applied_direct.push(path.clone());
+                    }
+                    let output = json!({
+                        "staged": false,
+                        "path": path.to_string_lossy(),
+                        "message": "Written directly (approval gate disabled)."
+                    })
+                    .to_string();
+                    ToolExecutionOutcome::Ok {
+                        output,
+                        output_preview: format!("Updated {}", scope.label()),
+                    }
+                }
+                Err(err) => ToolExecutionOutcome::Error {
+                    message: format!("memory_write refused: {err}"),
+                },
+            }
+        }
+    }
+
+    fn execute_skill_write(&self, arguments: &Value) -> ToolExecutionOutcome {
+        let Some(obj) = arguments.as_object() else {
+            return ToolExecutionOutcome::Error {
+                message: "skill_write arguments must be a JSON object".to_string(),
+            };
+        };
+
+        let durable = obj.get("durable").and_then(Value::as_bool).unwrap_or(false);
+        if !durable {
+            return ToolExecutionOutcome::Error {
+                message: "skill_write refused: durable must be true; nothing was staged."
+                    .to_string(),
+            };
+        }
+
+        let (Some(name), Some(description), Some(body), Some(reason)) = (
+            obj.get("name").and_then(Value::as_str),
+            obj.get("description").and_then(Value::as_str),
+            obj.get("body").and_then(Value::as_str),
+            obj.get("reason").and_then(Value::as_str),
+        ) else {
+            return ToolExecutionOutcome::Error {
+                message:
+                    "skill_write requires string fields \"name\", \"description\", \"body\", and \"reason\""
+                        .to_string(),
+            };
+        };
+
+        // Skills proposed by the archivist are ALWAYS staged, never auto-written to disk.
+        match stage_skill_proposal(
+            &self.inbox,
+            &self.skills_dir,
+            self.project_id.as_deref(),
+            name,
+            description,
+            body,
+            reason,
+        ) {
+            Ok(proposal) => {
+                if let Ok(mut guard) = self.effects.lock() {
+                    guard.staged.push(ArchivistStagedItem {
+                        kind: ReviewProposalKind::Skill,
+                        proposal_id: proposal.id.clone(),
+                        title: proposal.title.clone(),
+                    });
+                }
+                let output = json!({
+                    "staged": true,
+                    "proposalId": proposal.id,
+                    "name": name.trim().to_ascii_lowercase(),
+                    "message": "Staged in Review Inbox for human approval."
+                })
+                .to_string();
+                ToolExecutionOutcome::Ok {
+                    output,
+                    output_preview: format!("Staged skill proposal '{name}'"),
+                }
+            }
+            Err(err) => ToolExecutionOutcome::Error {
+                message: format!("skill_write refused: {err}"),
+            },
+        }
+    }
+}
+
+impl ToolExecutor for ArchivistToolExecutor {
+    fn definitions(&self) -> Vec<ToolDefinition> {
+        vec![
+            memory_write_tool_definition(),
+            skill_write_tool_definition(),
+        ]
+    }
+
+    fn is_read_only(&self, _name: &str) -> bool {
+        false
+    }
+
+    fn execute<'a>(
+        &'a self,
+        name: &'a str,
+        arguments: &'a Value,
+        _ctx: ToolCallContext,
+        cancel: CancellationToken,
+    ) -> Pin<Box<dyn Future<Output = ToolExecutionOutcome> + Send + 'a>> {
+        Box::pin(async move {
+            if cancel.is_cancelled() {
+                return ToolExecutionOutcome::Error {
+                    message: "archivist tool execution cancelled".to_string(),
+                };
+            }
+            match name {
+                MEMORY_WRITE_TOOL_NAME => self.execute_memory_write(arguments),
+                SKILL_WRITE_TOOL_NAME => self.execute_skill_write(arguments),
+                other => ToolExecutionOutcome::Error {
+                    message: format!(
+                        "Unknown tool \"{other}\": archivist only exposes memory_write and skill_write."
+                    ),
+                },
+            }
+        })
+    }
+}
+
+#[derive(Debug, Default)]
+struct PartialToolCall {
+    id: Option<String>,
+    name: Option<String>,
+    arguments_raw: String,
+}
+
+#[derive(Debug)]
+struct PlannedToolCall {
+    id: String,
+    name: String,
+    arguments: Value,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn run_archivist_pass(
+    streamer: &dyn ModelStreamer,
+    model_ctx: &ArchivistModelContext,
+    transcript_slice: &[ChatMessage],
+    cursor: usize,
+    inbox: &ReviewInbox,
+    memory_store: &MemoryStore,
+    skills_dir: &Path,
+    cancel: CancellationToken,
+) -> Result<ArchivistRunReport, ExtensionError> {
+    let clamped_cursor = cursor.min(transcript_slice.len());
+    if !model_ctx.config.enabled || cancel.is_cancelled() {
+        return Ok(empty_report(model_ctx.trigger, clamped_cursor));
+    }
+
+    let slice = &transcript_slice[clamped_cursor..];
+    if slice.is_empty() {
+        return Ok(empty_report(model_ctx.trigger, clamped_cursor));
+    }
+
+    let memory_snapshot = memory_store.render_archivist_memory(model_ctx.project_id.as_deref())?;
+    let serialized_transcript = serde_json::to_string(slice).unwrap_or_else(|_| "[]".to_string());
+    let truncated_transcript =
+        truncate_transcript(&serialized_transcript, MAX_ARCHIVIST_TRANSCRIPT_CHARS);
+
+    let memory_block = if memory_snapshot.is_empty() {
+        "(all memory files are empty)"
+    } else {
+        memory_snapshot.as_str()
+    };
+    let goal = format!(
+        "Trigger: {}.\n\nCurrent memory:\n{}\n\nTranscript slice to review:\n{}",
+        model_ctx.trigger.as_str(),
+        memory_block,
+        truncated_transcript
+    );
+
+    let executor = ArchivistToolExecutor::new(
+        inbox.clone(),
+        memory_store.clone(),
+        skills_dir.to_path_buf(),
+        model_ctx.project_id.clone(),
+        model_ctx.config.approval_required,
+        model_ctx.today.clone(),
+    );
+    let tools = executor.definitions();
+
+    let mut messages = vec![ChatMessage {
+        role: MessageRole::User,
+        parts: vec![ContentPart::Text { text: goal }],
+    }];
+
+    let max_iterations = model_ctx.max_iterations.max(1);
+    let mut total_usage = TokenUsage::default();
+    let mut step_costs: Vec<CostReport> = Vec::new();
+    let mut tool_calls_made: u32 = 0;
+    let mut last_summary: Option<String> = None;
+    let mut completed = false;
+
+    for _ in 0..max_iterations {
+        if cancel.is_cancelled() {
+            break;
+        }
+
+        let mut req = model_ctx.base_request.clone();
+        req.system_prompt = Some(ARCHIVIST_SYSTEM_PROMPT.to_string());
+        req.tools = tools.clone();
+        req.messages = messages.clone();
+
+        let mut stream = streamer.stream(req, cancel.clone()).await?;
+        let mut step_text = String::new();
+        let mut partials: BTreeMap<usize, PartialToolCall> = BTreeMap::new();
+        let mut completed_calls: Vec<PlannedToolCall> = Vec::new();
+        let mut step_usage = TokenUsage::default();
+        let mut actual_cost_usd: Option<f64> = None;
+        let mut refused = false;
+
+        while let Some(item) = stream.next().await {
+            if cancel.is_cancelled() {
+                break;
+            }
+            match item? {
+                StreamChunk::Hold | StreamChunk::ReasoningDelta(_) => {}
+                StreamChunk::TextDelta(delta) => step_text.push_str(&delta),
+                StreamChunk::ToolCallDelta {
+                    index,
+                    id,
+                    name,
+                    arguments_delta,
+                } => {
+                    let entry = partials.entry(index).or_default();
+                    if let Some(id) = id {
+                        entry.id = Some(id);
+                    }
+                    if let Some(name) = name {
+                        entry.name = Some(name);
+                    }
+                    entry.arguments_raw.push_str(&arguments_delta);
+                }
+                StreamChunk::ToolCallComplete {
+                    id,
+                    name,
+                    arguments,
+                } => {
+                    completed_calls.push(PlannedToolCall {
+                        id,
+                        name,
+                        arguments,
+                    });
+                }
+                StreamChunk::Usage {
+                    usage,
+                    actual_cost_usd: cost_usd,
+                    ..
+                } => {
+                    step_usage = usage;
+                    if cost_usd.is_some() {
+                        actual_cost_usd = cost_usd;
+                    }
+                }
+                StreamChunk::Refusal(_) => {
+                    refused = true;
+                }
+                StreamChunk::Done { .. } => {}
+            }
+        }
+
+        if cancel.is_cancelled() {
+            break;
+        }
+
+        total_usage = add_usage(total_usage, step_usage);
+        step_costs.push(compute_cost(
+            model_ctx.base_request.credential_kind,
+            model_ctx.pricing.as_ref(),
+            &step_usage,
+            actual_cost_usd,
+        ));
+
+        for (idx, partial) in partials {
+            let Some(name) = partial.name else {
+                continue;
+            };
+            let id = partial
+                .id
+                .unwrap_or_else(|| format!("archivist-call-{tool_calls_made}-{idx}"));
+            let arguments = serde_json::from_str::<Value>(&partial.arguments_raw)
+                .unwrap_or_else(|_| Value::Object(serde_json::Map::new()));
+            completed_calls.push(PlannedToolCall {
+                id,
+                name,
+                arguments,
+            });
+        }
+
+        let trimmed = step_text.trim();
+        if !trimmed.is_empty() {
+            last_summary = Some(trimmed.to_string());
+        }
+
+        if refused || completed_calls.is_empty() {
+            completed = !refused;
+            break;
+        }
+
+        let mut assistant_parts = Vec::new();
+        if !step_text.is_empty() {
+            assistant_parts.push(ContentPart::Text { text: step_text });
+        }
+        for call in &completed_calls {
+            assistant_parts.push(ContentPart::ToolCall {
+                id: call.id.clone(),
+                name: call.name.clone(),
+                arguments: call.arguments.clone(),
+            });
+        }
+        messages.push(ChatMessage {
+            role: MessageRole::Assistant,
+            parts: assistant_parts,
+        });
+
+        let mut tool_parts = Vec::with_capacity(completed_calls.len());
+        for call in completed_calls {
+            tool_calls_made = tool_calls_made.saturating_add(1);
+            let call_ctx = ToolCallContext {
+                project_id: model_ctx.project_id.clone().unwrap_or_default(),
+                session_id: model_ctx.session_id.clone(),
+                workspace_roots: Vec::new(),
+                tool_call_id: call.id.clone(),
+            };
+            let outcome = executor
+                .execute(&call.name, &call.arguments, call_ctx, cancel.clone())
+                .await;
+            let (content, is_error) = match outcome {
+                ToolExecutionOutcome::Ok { output, .. }
+                | ToolExecutionOutcome::OkWithUsage { output, .. }
+                | ToolExecutionOutcome::PlanSubmitted { output, .. } => (output, false),
+                ToolExecutionOutcome::Error { message } => (message, true),
+                ToolExecutionOutcome::Denied { reason, .. } => (reason, true),
+            };
+            tool_parts.push(ContentPart::ToolResult {
+                tool_call_id: call.id,
+                content,
+                is_error,
+            });
+        }
+        messages.push(ChatMessage {
+            role: MessageRole::Tool,
+            parts: tool_parts,
+        });
+    }
+
+    let (staged, applied_direct) = executor.take_effects();
+    let next_cursor = if completed || !staged.is_empty() || !applied_direct.is_empty() {
+        transcript_slice.len()
+    } else {
+        clamped_cursor
+    };
+
+    Ok(ArchivistRunReport {
+        trigger: model_ctx.trigger,
+        next_cursor,
+        staged,
+        applied_direct,
+        summary: last_summary,
+        tool_calls_made,
+        usage: total_usage,
+        cost: aggregate_costs(&step_costs),
+    })
+}
+
+fn empty_report(trigger: ArchivistTrigger, cursor: usize) -> ArchivistRunReport {
+    ArchivistRunReport {
+        trigger,
+        next_cursor: cursor,
+        staged: Vec::new(),
+        applied_direct: Vec::new(),
+        summary: None,
+        tool_calls_made: 0,
+        usage: TokenUsage::default(),
+        cost: aggregate_costs(&[]),
+    }
+}
+
+fn add_usage(a: TokenUsage, b: TokenUsage) -> TokenUsage {
+    TokenUsage {
+        input_tokens: a.input_tokens.saturating_add(b.input_tokens),
+        output_tokens: a.output_tokens.saturating_add(b.output_tokens),
+        cache_read_tokens: a.cache_read_tokens.saturating_add(b.cache_read_tokens),
+        cache_write_tokens: a.cache_write_tokens.saturating_add(b.cache_write_tokens),
+    }
+}
+
+fn today_utc_date() -> String {
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let days = secs.div_euclid(86_400);
+    // Howard Hinnant's civil-from-days conversion (proleptic Gregorian calendar).
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = if m <= 2 { y + 1 } else { y };
+    format!("{year:04}-{m:02}-{d:02}")
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Mutex as StdMutex;
+
+    use futures_util::stream;
+    use seri_core::StreamFuture;
+    use seri_providers::{
+        CredentialKind, FinishReason, ProviderCapabilities, ReasoningSupport, ReasoningWireFormat,
+        StallConfig,
+    };
+    use seri_storage::Database;
+    use tempfile::tempdir;
+
+    use super::*;
+
+    struct ScriptedStreamer {
+        steps: Vec<Vec<StreamChunk>>,
+        cursor: AtomicUsize,
+        captured_requests: StdMutex<Vec<StreamRequest>>,
+    }
+
+    impl ScriptedStreamer {
+        fn new(steps: Vec<Vec<StreamChunk>>) -> Self {
+            Self {
+                steps,
+                cursor: AtomicUsize::new(0),
+                captured_requests: StdMutex::new(Vec::new()),
+            }
+        }
+    }
+
+    impl ModelStreamer for ScriptedStreamer {
+        fn stream<'a>(
+            &'a self,
+            request: StreamRequest,
+            _cancel: CancellationToken,
+        ) -> StreamFuture<'a> {
+            self.captured_requests.lock().unwrap().push(request);
+            let idx = self.cursor.fetch_add(1, Ordering::SeqCst);
+            let chunks = self.steps.get(idx).cloned().unwrap_or_default();
+            Box::pin(async move {
+                let s = stream::iter(chunks.into_iter().map(Ok));
+                Ok(Box::pin(s) as seri_core::ProviderChunkStream)
+            })
+        }
+    }
+
+    fn base_request() -> StreamRequest {
+        StreamRequest {
+            provider_id: "openai".to_string(),
+            model_id: "gpt-5".to_string(),
+            credential_kind: CredentialKind::ApiKey,
+            base_url: "https://api.openai.com/v1".to_string(),
+            api_key: Some("test-key".to_string()),
+            extra_headers: BTreeMap::new(),
+            system_prompt: None,
+            messages: Vec::new(),
+            tools: Vec::new(),
+            max_output_tokens: Some(1024),
+            temperature: None,
+            seed: None,
+            reasoning_effort: None,
+            capabilities: ProviderCapabilities {
+                requires_streaming: true,
+                supports_max_output_tokens: true,
+                supports_temperature: true,
+                supports_seed: false,
+                supports_vision: false,
+                supports_tool_calling: true,
+                reasoning_wire_format: ReasoningWireFormat::None,
+                needs_refusal_recovery: false,
+                supports_prompt_cache_pinning: false,
+            },
+            reasoning_support: ReasoningSupport::None,
+            openrouter: None,
+            stall: StallConfig::default(),
+        }
+    }
+
+    #[tokio::test]
+    async fn executor_exposes_only_memory_write_and_skill_write_and_blocks_fs_shell_tools() {
+        let dir = tempdir().unwrap();
+        let db = Database::open_in_memory().unwrap();
+        let inbox = ReviewInbox::new(db);
+        let store = MemoryStore::new(dir.path());
+        let skills_dir = dir.path().join("skills");
+
+        let executor = ArchivistToolExecutor::new(
+            inbox,
+            store,
+            skills_dir,
+            Some("proj-1".to_string()),
+            true,
+            Some("2026-04-10".to_string()),
+        );
+
+        let defs = executor.definitions();
+        let names: Vec<&str> = defs.iter().map(|d| d.name.as_str()).collect();
+        assert_eq!(names, vec!["memory_write", "skill_write"]);
+
+        for forbidden in ["read_file", "write_file", "edit", "shell", "web_fetch"] {
+            let outcome = executor
+                .execute(
+                    forbidden,
+                    &json!({}),
+                    ToolCallContext {
+                        project_id: "proj-1".to_string(),
+                        session_id: "s1".to_string(),
+                        workspace_roots: Vec::new(),
+                        tool_call_id: "call-bad".to_string(),
+                    },
+                    CancellationToken::new(),
+                )
+                .await;
+            assert!(
+                matches!(outcome, ToolExecutionOutcome::Error { .. }),
+                "expected {forbidden} to be rejected"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn run_archivist_pass_stages_memory_and_skill_proposals_and_truncates_40k_transcript() {
+        let dir = tempdir().unwrap();
+        let db = Database::open_in_memory().unwrap();
+        let inbox = ReviewInbox::new(db.clone());
+        let store = MemoryStore::new(dir.path());
+        let skills_dir = dir.path().join("skills");
+
+        let streamer = ScriptedStreamer::new(vec![
+            vec![
+                StreamChunk::ToolCallComplete {
+                    id: "call-1".to_string(),
+                    name: "memory_write".to_string(),
+                    arguments: json!({
+                        "scope": "memory-project",
+                        "action": "add",
+                        "content": "Run pnpm typecheck before opening PRs.",
+                        "reason": "verified repository check convention",
+                        "durable": true
+                    }),
+                },
+                StreamChunk::ToolCallComplete {
+                    id: "call-2".to_string(),
+                    name: "skill_write".to_string(),
+                    arguments: json!({
+                        "name": "verify-windows-build",
+                        "description": "Verify Rust builds on Windows with VS 2022 BuildTools.",
+                        "body": "Call vcvars64.bat then run cargo test --workspace for $ARGUMENTS.",
+                        "reason": "recurring Windows build workflow",
+                        "durable": true
+                    }),
+                },
+                StreamChunk::Usage {
+                    usage: TokenUsage {
+                        input_tokens: 500,
+                        output_tokens: 120,
+                        cache_read_tokens: 0,
+                        cache_write_tokens: 0,
+                    },
+                    actual_cost_usd: None,
+                    served_provider: None,
+                },
+                StreamChunk::Done {
+                    finish_reason: FinishReason::ToolCalls,
+                },
+            ],
+            vec![
+                StreamChunk::TextDelta(
+                    "Staged 1 project memory note and 1 Windows build skill.".to_string(),
+                ),
+                StreamChunk::Usage {
+                    usage: TokenUsage {
+                        input_tokens: 600,
+                        output_tokens: 30,
+                        cache_read_tokens: 0,
+                        cache_write_tokens: 0,
+                    },
+                    actual_cost_usd: None,
+                    served_provider: None,
+                },
+                StreamChunk::Done {
+                    finish_reason: FinishReason::Stop,
+                },
+            ],
+        ]);
+
+        // Oversized transcript > 40k chars to exercise head+tail truncation.
+        let huge_text = "x".repeat(50_000);
+        let transcript = vec![ChatMessage {
+            role: MessageRole::User,
+            parts: vec![ContentPart::Text { text: huge_text }],
+        }];
+
+        let mut model_ctx = ArchivistModelContext::new(
+            base_request(),
+            "sess-1",
+            Some("proj-1".to_string()),
+            ArchivistConfig::default(),
+            ArchivistTrigger::ToolCount,
+        );
+        model_ctx.today = Some("2026-04-10".to_string());
+
+        let report = run_archivist_pass(
+            &streamer,
+            &model_ctx,
+            &transcript,
+            0,
+            &inbox,
+            &store,
+            &skills_dir,
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(report.next_cursor, 1);
+        assert_eq!(report.tool_calls_made, 2);
+        assert_eq!(report.staged.len(), 2);
+        assert!(report.applied_direct.is_empty());
+        assert_eq!(report.usage.input_tokens, 1_100);
+        assert!(report
+            .summary
+            .as_deref()
+            .unwrap()
+            .contains("Staged 1 project memory note"));
+
+        // Verify prompt sent to model was truncated and exposed ONLY the 2 archivist tools.
+        let requests = streamer.captured_requests.lock().unwrap();
+        assert_eq!(requests.len(), 2);
+        let first_tool_names: Vec<&str> =
+            requests[0].tools.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(first_tool_names, vec!["memory_write", "skill_write"]);
+        let ContentPart::Text { text: first_prompt } = &requests[0].messages[0].parts[0] else {
+            panic!("expected text part");
+        };
+        assert!(first_prompt.contains("characters omitted"));
+
+        // Verify both proposals landed in the unified SQLite ReviewInbox.
+        let pending = inbox.list_pending_views().unwrap();
+        assert_eq!(pending.len(), 2);
+        assert!(!skills_dir
+            .join("verify-windows-build")
+            .join("SKILL.md")
+            .exists());
+    }
+
+    #[tokio::test]
+    async fn skills_still_stage_even_when_approval_required_is_false() {
+        let dir = tempdir().unwrap();
+        let db = Database::open_in_memory().unwrap();
+        let inbox = ReviewInbox::new(db);
+        let store = MemoryStore::new(dir.path());
+        let skills_dir = dir.path().join("skills");
+
+        let executor = ArchivistToolExecutor::new(
+            inbox.clone(),
+            store.clone(),
+            skills_dir.clone(),
+            Some("proj-1".to_string()),
+            false,
+            Some("2026-04-10".to_string()),
+        );
+
+        let ctx = ToolCallContext {
+            project_id: "proj-1".to_string(),
+            session_id: "s1".to_string(),
+            workspace_roots: Vec::new(),
+            tool_call_id: "c1".to_string(),
+        };
+
+        // Memory applies directly when approval_required == false.
+        let mem_out = executor
+            .execute(
+                "memory_write",
+                &json!({
+                    "scope": "user",
+                    "action": "add",
+                    "content": "Prefers minimal dark UI.",
+                    "reason": "explicit user preference",
+                    "durable": true
+                }),
+                ctx.clone(),
+                CancellationToken::new(),
+            )
+            .await;
+        assert!(matches!(mem_out, ToolExecutionOutcome::Ok { .. }));
+        assert!(store
+            .read_scope(&MemoryScope::User)
+            .unwrap()
+            .content
+            .contains("Prefers minimal dark UI."));
+
+        // Skill STILL stages to ReviewInbox even with approval_required == false.
+        let skill_out = executor
+            .execute(
+                "skill_write",
+                &json!({
+                    "name": "db-migrate",
+                    "description": "Run schema migrations safely.",
+                    "body": "Back up SQLite then verify user_version for $ARGUMENTS.",
+                    "reason": "verified migration steps",
+                    "durable": true
+                }),
+                ctx,
+                CancellationToken::new(),
+            )
+            .await;
+        assert!(matches!(skill_out, ToolExecutionOutcome::Ok { .. }));
+        assert!(!skills_dir.join("db-migrate").join("SKILL.md").exists());
+
+        let pending = inbox.list_pending_views().unwrap();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].proposal.kind, ReviewProposalKind::Skill);
+    }
+
+    #[test]
+    fn trigger_thresholds_and_transcript_truncation_preserve_utf8() {
+        let cfg = ArchivistConfig::default();
+        assert_eq!(should_trigger_archivist(&cfg, 9, None, 100_000, 0.5), None);
+        assert_eq!(
+            should_trigger_archivist(&cfg, 10, None, 100_000, 0.5),
+            Some(ArchivistTrigger::ToolCount)
+        );
+        assert_eq!(
+            should_trigger_archivist(&cfg, 2, Some(45_000), 100_000, 0.5),
+            Some(ArchivistTrigger::NearCompaction)
+        );
+
+        let disabled = ArchivistConfig {
+            enabled: false,
+            ..cfg
+        };
+        assert_eq!(
+            should_trigger_archivist(&disabled, 50, Some(99_000), 100_000, 0.5),
+            None
+        );
+
+        let multibyte = "é".repeat(120);
+        let truncated = truncate_transcript(&multibyte, 40);
+        assert!(truncated.contains("[80 characters omitted]"));
+    }
+}
