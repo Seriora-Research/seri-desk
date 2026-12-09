@@ -1,34 +1,121 @@
+use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
+use seri_providers::{GrokOidcEndpoints, LocalRuntimeService, OAuthSessionManager, ProviderClient};
 use seri_storage::artifacts::ArtifactStore;
 use seri_storage::db::Database;
-use seri_storage::secrets::{OsKeychainStore, SecretStore};
+use seri_storage::secrets::{MemorySecretStore, OsKeychainStore, SecretStore};
 use seri_storage::StorageError;
 use tauri::http::{header, Response, StatusCode};
 use tauri::Manager;
+use tokio_util::sync::CancellationToken;
 
 pub const SERI_DATA_DIR_ENV: &str = "SERI_DATA_DIR";
+pub const SERI_TEST_MEMORY_SECRETS_ENV: &str = "SERI_TEST_MEMORY_SECRETS";
 
 pub struct AppState {
     pub db: Database,
     pub artifacts: ArtifactStore,
     pub secrets: Arc<dyn SecretStore>,
     pub data_dir: PathBuf,
+    pub provider_client: ProviderClient,
+    pub oauth: OAuthSessionManager,
+    pub local_runtime: LocalRuntimeService,
+    pub oauth_cancels: Mutex<HashMap<String, CancellationToken>>,
+    pub grok_pending_endpoints: Mutex<HashMap<String, GrokOidcEndpoints>>,
 }
 
 impl AppState {
-    pub fn init(data_dir: PathBuf) -> Result<Self, StorageError> {
-        let db = Database::open(&data_dir.join("seri.db"))?;
+    pub fn init(data_dir: PathBuf) -> Result<Self, String> {
+        let secrets: Arc<dyn SecretStore> = if use_memory_secrets_from_env() {
+            Arc::new(MemorySecretStore::new())
+        } else {
+            Arc::new(OsKeychainStore::new())
+        };
+        Self::init_with_secrets(data_dir, secrets)
+    }
+
+    pub fn init_with_secrets(
+        data_dir: PathBuf,
+        secrets: Arc<dyn SecretStore>,
+    ) -> Result<Self, String> {
+        let db = Database::open(&data_dir.join("seri.db")).map_err(|err| err.to_string())?;
         let artifacts = ArtifactStore::new(data_dir.join("artifacts"));
-        let secrets: Arc<dyn SecretStore> = Arc::new(OsKeychainStore::new());
+        let provider_client = ProviderClient::new().map_err(|err| err.to_string())?;
+        let oauth =
+            OAuthSessionManager::new(Arc::clone(&secrets), provider_client.http_client().clone());
+        let local_runtime = LocalRuntimeService::new().map_err(|err| err.to_string())?;
         Ok(Self {
             db,
             artifacts,
             secrets,
             data_dir,
+            provider_client,
+            oauth,
+            local_runtime,
+            oauth_cancels: Mutex::new(HashMap::new()),
+            grok_pending_endpoints: Mutex::new(HashMap::new()),
         })
     }
+
+    pub fn begin_oauth_connect(&self, provider_id: &str) -> CancellationToken {
+        let token = CancellationToken::new();
+        if let Ok(mut map) = self.oauth_cancels.lock() {
+            if let Some(prev) = map.insert(provider_id.to_string(), token.clone()) {
+                prev.cancel();
+            }
+        }
+        token
+    }
+
+    pub fn finish_oauth_connect(&self, provider_id: &str, token: &CancellationToken) {
+        if token.is_cancelled() {
+            return;
+        }
+        if let Ok(mut map) = self.oauth_cancels.lock() {
+            map.remove(provider_id);
+        }
+    }
+
+    pub fn cancel_oauth_connect(&self, provider_id: &str) {
+        if let Ok(mut map) = self.oauth_cancels.lock() {
+            if let Some(token) = map.remove(provider_id) {
+                token.cancel();
+            }
+        }
+    }
+
+    pub fn store_grok_endpoints(&self, device_code: String, endpoints: GrokOidcEndpoints) {
+        if let Ok(mut map) = self.grok_pending_endpoints.lock() {
+            map.insert(device_code, endpoints);
+        }
+    }
+
+    pub fn take_grok_endpoints(&self, device_code: &str) -> Option<GrokOidcEndpoints> {
+        self.grok_pending_endpoints
+            .lock()
+            .ok()
+            .and_then(|mut map| map.remove(device_code))
+    }
+}
+
+fn use_memory_secrets_from_env() -> bool {
+    let has_data_dir = std::env::var_os(SERI_DATA_DIR_ENV)
+        .map(|raw| match raw.to_str() {
+            Some(s) => !s.trim().is_empty(),
+            None => !raw.is_empty(),
+        })
+        .unwrap_or(false);
+    if !has_data_dir {
+        return false;
+    }
+    std::env::var(SERI_TEST_MEMORY_SECRETS_ENV)
+        .map(|v| {
+            let trimmed = v.trim();
+            trimmed == "1" || trimmed.eq_ignore_ascii_case("true")
+        })
+        .unwrap_or(false)
 }
 
 pub fn resolve_data_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
@@ -171,7 +258,11 @@ mod tests {
     #[test]
     fn handle_artifact_request_serves_200_400_and_404_appropriately() {
         let dir = tempdir().unwrap();
-        let state = AppState::init(dir.path().to_path_buf()).unwrap();
+        let state = AppState::init_with_secrets(
+            dir.path().to_path_buf(),
+            Arc::new(MemorySecretStore::new()),
+        )
+        .unwrap();
 
         let session = state
             .db
@@ -217,5 +308,24 @@ mod tests {
             &format!("seri-artifact://{}/{}", session.id, "0".repeat(64)),
         );
         assert_eq!(missing_resp.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[test]
+    fn oauth_cancel_lifecycle_cancels_previous_and_preserves_newer_token() {
+        let dir = tempdir().unwrap();
+        let state = AppState::init_with_secrets(
+            dir.path().to_path_buf(),
+            Arc::new(MemorySecretStore::new()),
+        )
+        .unwrap();
+
+        let first = state.begin_oauth_connect("xai");
+        let second = state.begin_oauth_connect("xai");
+        assert!(first.is_cancelled());
+        assert!(!second.is_cancelled());
+
+        state.finish_oauth_connect("xai", &first);
+        state.cancel_oauth_connect("xai");
+        assert!(second.is_cancelled());
     }
 }
