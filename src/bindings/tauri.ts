@@ -170,6 +170,12 @@ export type GrokOAuthConfig = {
 	clientVersion: string,
 };
 
+export type InterruptRequest = InterruptRequest_Serialize | InterruptRequest_Deserialize;
+
+export type InterruptRequest_Deserialize = { kind: "permission-approval"; interruptId: string; callId: string; toolName: string; category: string; summary: string; detail: string; allowProjectGrant: boolean; suggestedShellPrefix?: string | null } | { kind: "ask-user"; interruptId: string; question: string; options: string[]; allowOther: boolean; multiSelect: boolean } | { kind: "plan-questions"; interruptId: string; questions: PlanQuestionPrompt[] } | { kind: "plan-review"; interruptId: string; planId: string; title: string; markdown: string };
+
+export type InterruptRequest_Serialize = { kind: "permission-approval"; interruptId: string; callId: string; toolName: string; category: string; summary: string; detail: string; allowProjectGrant: boolean; suggestedShellPrefix: string | null } | { kind: "ask-user"; interruptId: string; question: string; options: string[]; allowOther: boolean; multiSelect: boolean } | { kind: "plan-questions"; interruptId: string; questions: PlanQuestionPrompt[] } | { kind: "plan-review"; interruptId: string; planId: string; title: string; markdown: string };
+
 export type KeyValidationResult = KeyValidationResult_Serialize | KeyValidationResult_Deserialize;
 
 export type KeyValidationResult_Deserialize = {
@@ -269,6 +275,14 @@ export type ModelPricing_Serialize = {
 	outputPerMillionUsd: number | null,
 	cacheReadPerMillionUsd: number | null,
 	cacheWritePerMillionUsd: number | null,
+};
+
+export type PlanQuestionPrompt = {
+	id: string,
+	question: string,
+	options: string[],
+	allowOther: boolean,
+	multiSelect: boolean,
 };
 
 export type Project = {
@@ -428,9 +442,9 @@ export type TokenUsage = {
 
 export type TurnEvent = TurnEvent_Serialize | TurnEvent_Deserialize;
 
-export type TurnEvent_Deserialize = { type: "text-delta"; text: string } | { type: "reasoning-delta"; text: string } | { type: "tool-call"; callId: string; name: string; argumentsJson: string } | { type: "tool-result"; callId: string; name: string; outputPreview: string; isError: boolean } | { type: "permission-denied"; callId: string; name: string; kind: DenialKind; reason: string } | { type: "compacted"; windowStart: number; tokensBefore: number; tokensAfter: number } | { type: "compaction-held"; remainingTurns: number } | { type: "message-trimmed"; seq: number; tokensAfter: number } | { type: "usage"; usage: TokenUsage; cost: CostReport_Deserialize; servedProvider: string; latencyMs: number } | { type: "retry"; attempt: number; reason: string } | { type: "warning"; message: string } | { type: "done"; reason: DoneReason; totalUsage: TokenUsage; totalCost: CostReport_Deserialize } | { type: "error"; message: string };
+export type TurnEvent_Deserialize = { type: "text-delta"; text: string } | { type: "reasoning-delta"; text: string } | { type: "tool-call"; callId: string; name: string; argumentsJson: string } | { type: "tool-result"; callId: string; name: string; outputPreview: string; isError: boolean } | { type: "permission-denied"; callId: string; name: string; kind: DenialKind; reason: string } | { type: "interrupt-requested"; request: InterruptRequest_Deserialize } | { type: "interrupt-resolved"; interruptId: string } | { type: "compacted"; windowStart: number; tokensBefore: number; tokensAfter: number } | { type: "compaction-held"; remainingTurns: number } | { type: "message-trimmed"; seq: number; tokensAfter: number } | { type: "usage"; usage: TokenUsage; cost: CostReport_Deserialize; servedProvider: string; latencyMs: number } | { type: "retry"; attempt: number; reason: string } | { type: "warning"; message: string } | { type: "done"; reason: DoneReason; totalUsage: TokenUsage; totalCost: CostReport_Deserialize } | { type: "error"; message: string };
 
-export type TurnEvent_Serialize = { type: "text-delta"; text: string } | { type: "reasoning-delta"; text: string } | { type: "tool-call"; callId: string; name: string; argumentsJson: string } | { type: "tool-result"; callId: string; name: string; outputPreview: string; isError: boolean } | { type: "permission-denied"; callId: string; name: string; kind: DenialKind; reason: string } | { type: "compacted"; windowStart: number; tokensBefore: number; tokensAfter: number } | { type: "compaction-held"; remainingTurns: number } | { type: "message-trimmed"; seq: number; tokensAfter: number } | { type: "usage"; usage: TokenUsage; cost: CostReport_Serialize; servedProvider: string; latencyMs: number } | { type: "retry"; attempt: number; reason: string } | { type: "warning"; message: string } | { type: "done"; reason: DoneReason; totalUsage: TokenUsage; totalCost: CostReport_Serialize } | { type: "error"; message: string };
+export type TurnEvent_Serialize = { type: "text-delta"; text: string } | { type: "reasoning-delta"; text: string } | { type: "tool-call"; callId: string; name: string; argumentsJson: string } | { type: "tool-result"; callId: string; name: string; outputPreview: string; isError: boolean } | { type: "permission-denied"; callId: string; name: string; kind: DenialKind; reason: string } | { type: "interrupt-requested"; request: InterruptRequest_Serialize } | { type: "interrupt-resolved"; interruptId: string } | { type: "compacted"; windowStart: number; tokensBefore: number; tokensAfter: number } | { type: "compaction-held"; remainingTurns: number } | { type: "message-trimmed"; seq: number; tokensAfter: number } | { type: "usage"; usage: TokenUsage; cost: CostReport_Serialize; servedProvider: string; latencyMs: number } | { type: "retry"; attempt: number; reason: string } | { type: "warning"; message: string } | { type: "done"; reason: DoneReason; totalUsage: TokenUsage; totalCost: CostReport_Serialize } | { type: "error"; message: string };
 
 export type UpdateLocalEndpointInput = UpdateLocalEndpointInput_Serialize | UpdateLocalEndpointInput_Deserialize;
 
