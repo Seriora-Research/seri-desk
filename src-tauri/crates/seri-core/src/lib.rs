@@ -8,6 +8,7 @@ pub mod interrupt;
 pub mod loop_engine;
 pub mod plan;
 pub mod prompt;
+pub mod scheduler;
 pub mod subagents;
 pub mod todo;
 
@@ -49,6 +50,19 @@ pub use plan::{
 pub use prompt::{
     build_session_context_tier, build_stable_tier, build_system_prompt, build_volatile_tier,
     load_agents_md, PromptTiers,
+};
+pub use scheduler::{
+    claim_due_schedules, compute_backoff_delay_ms, compute_next_run_at_ms,
+    create_validated_schedule, detect_wake_jump, filter_scheduled_tool_definitions,
+    is_tool_allowed_for_schedule, mark_run_firing, normalize_cron_expression, parse_cadence,
+    parse_timezone, pause_schedule, prune_old_runs, record_run_outcome,
+    recover_and_skip_missed_schedules, recover_on_tick_if_wake_jump, resume_schedule,
+    skip_missed_schedules, trigger_schedule_now, update_validated_schedule, Cadence,
+    ClaimedScheduleRun, RecoveryReport, RunOutcome, ScheduleTimezone, ScheduledToolExecutor,
+    AUTO_PAUSE_FAILURE_THRESHOLD, DEFAULT_BACKOFF_BASE_MS, DEFAULT_MAX_DURATION_SECONDS,
+    DEFAULT_RETENTION_DAYS, DEFAULT_WAKE_JUMP_THRESHOLD_MS, INTERRUPTED_RUN_ERROR, MAX_BACKOFF_MS,
+    MAX_INTERVAL_SECONDS, MAX_RETENTION_DAYS, MAX_SCHEDULE_DURATION_SECONDS, MIN_INTERVAL_SECONDS,
+    MIN_SCHEDULE_DURATION_SECONDS, MS_PER_DAY, SCHEDULED_READ_ONLY_TOOLS, SCHEDULED_WEB_TOOLS,
 };
 pub use subagents::{
     agent_is_readonly, builtin_explore_agent, builtin_plan_agent,

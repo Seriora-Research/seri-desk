@@ -18,6 +18,8 @@ authors = ["Seriora Research"]
 [workspace.dependencies]
 base64 = "0.22"
 blake3 = "1"
+chrono = "0.4"
+cron = "0.17"
 futures-core = "0.3"
 futures-util = "0.3"
 getrandom = "0.3"
