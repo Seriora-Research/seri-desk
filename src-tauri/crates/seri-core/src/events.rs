@@ -3,6 +3,7 @@ use seri_providers::{CostReport, TokenUsage};
 use seri_storage::models::PlanRecord;
 
 use crate::interrupt::InterruptRequest;
+use crate::subagents::SubagentStatus;
 use crate::todo::TodoItem;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, specta::Type)]
@@ -68,6 +69,14 @@ pub enum TurnEvent {
     },
     TodoUpdated {
         items: Vec<TodoItem>,
+    },
+    SubagentEvent {
+        subagent_id: String,
+        role: String,
+        status: SubagentStatus,
+        summary: String,
+        usage: TokenUsage,
+        cost: CostReport,
     },
     Compacted {
         window_start: u32,
@@ -144,6 +153,9 @@ mod tests {
         assert!(exported.contains("export type DenialKind"));
         assert!(exported.contains("export type TurnEvent"));
         assert!(exported.contains("export type InterruptRequest"));
+        assert!(exported.contains("export type PlanRecord"));
+        assert!(exported.contains("export type TodoItem"));
+        assert!(exported.contains("export type SubagentStatus"));
         assert!(exported.contains("export type TokenUsage"));
         assert!(exported.contains("export type CostReport"));
         assert!(exported.contains("arguments_json"));
@@ -204,5 +216,29 @@ mod tests {
         assert_eq!(resolved_json["interruptId"], "int-42");
         let resolved_roundtrip: TurnEvent = serde_json::from_value(resolved_json).unwrap();
         assert_eq!(resolved_roundtrip, resolved_event);
+
+        let subagent_event = TurnEvent::SubagentEvent {
+            subagent_id: "call-1:0".to_string(),
+            role: "explore".to_string(),
+            status: SubagentStatus::Succeeded,
+            summary: "Found 3 files".to_string(),
+            usage: TokenUsage {
+                input_tokens: 50,
+                output_tokens: 10,
+                cache_read_tokens: 0,
+                cache_write_tokens: 0,
+            },
+            cost: CostReport {
+                amount_usd: Some(0.0005),
+                status: CostStatus::Estimated,
+                source: "catalog_pricing".to_string(),
+            },
+        };
+        let subagent_json = serde_json::to_value(&subagent_event).unwrap();
+        assert_eq!(subagent_json["type"], "subagent-event");
+        assert_eq!(subagent_json["subagentId"], "call-1:0");
+        assert_eq!(subagent_json["status"], "succeeded");
+        let subagent_roundtrip: TurnEvent = serde_json::from_value(subagent_json).unwrap();
+        assert_eq!(subagent_roundtrip, subagent_event);
     }
 }

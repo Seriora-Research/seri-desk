@@ -8,6 +8,7 @@ pub mod interrupt;
 pub mod loop_engine;
 pub mod plan;
 pub mod prompt;
+pub mod subagents;
 pub mod todo;
 
 pub use compaction::{
@@ -48,6 +49,17 @@ pub use plan::{
 pub use prompt::{
     build_session_context_tier, build_stable_tier, build_system_prompt, build_volatile_tier,
     load_agents_md, PromptTiers,
+};
+pub use subagents::{
+    agent_is_readonly, builtin_explore_agent, builtin_plan_agent,
+    dispatch_subagents_tool_definition, execute_dispatch_subagents, is_forbidden_child_tool,
+    is_reserved_agent_name, is_valid_agent_name, load_workspace_agents, parse_agent_markdown,
+    resolve_role_override, AgentDefinition, AgentMarkdownOutcome, AgentRegistry, ChildToolExecutor,
+    DispatchSubagentsResult, ResolvedChildRoute, RoleRouteOverride, RoleRouteTable,
+    SubagentDispatchContext, SubagentRouteResolver, SubagentStatus, SubagentTaskRow,
+    TaskRouteRequest, BUILTIN_EXPLORE_ROLE, BUILTIN_PLAN_ROLE, DISPATCH_SUBAGENTS_TOOL_NAME,
+    FORBIDDEN_CHILD_TOOLS, KNOWN_WORKSPACE_TOOLS, MAX_CHILD_ITERATIONS, MAX_TASKS_PER_DISPATCH,
+    READ_ONLY_BUILTIN_TOOLS, RESERVED_AGENT_NAMES,
 };
 pub use todo::{
     execute_todo_tool, format_open_todo_lines, format_todo_lines, format_todo_tool_output,
