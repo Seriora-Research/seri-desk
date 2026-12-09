@@ -34,6 +34,15 @@ export const commands = {
 	importExternalCodexAuth: (options?: InvokeOptions) => __TAURI_INVOKE<SubscriptionStatus_Serialize>("import_external_codex_auth", undefined, options),
 	disconnectSubscription: (providerId: string, options?: InvokeOptions) => __TAURI_INVOKE<SubscriptionStatus_Serialize>("disconnect_subscription", { providerId }, options),
 	cancelSubscriptionConnect: (providerId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("cancel_subscription_connect", { providerId }, options),
+	listCredentialAccounts: (options?: InvokeOptions) => __TAURI_INVOKE<CredentialAccountsOverview_Serialize>("list_credential_accounts", undefined, options),
+	addApiKeyAccount: (providerId: string, label: string | null, apiKey: string, skipValidation: boolean, options?: InvokeOptions) => __TAURI_INVOKE<AddApiKeyAccountResult_Serialize>("add_api_key_account", { providerId, label, apiKey, skipValidation }, options),
+	testApiKeyAccount: (accountId: string, options?: InvokeOptions) => __TAURI_INVOKE<KeyValidationResult_Serialize>("test_api_key_account", { accountId }, options),
+	renameCredentialAccount: (accountId: string, label: string, options?: InvokeOptions) => __TAURI_INVOKE<CredentialAccountRecord_Serialize>("rename_credential_account", { accountId, label }, options),
+	setDefaultCredentialAccount: (accountId: string, options?: InvokeOptions) => __TAURI_INVOKE<CredentialAccountsOverview_Serialize>("set_default_credential_account", { accountId }, options),
+	deleteCredentialAccount: (accountId: string, options?: InvokeOptions) => __TAURI_INVOKE<CredentialAccountsOverview_Serialize>("delete_credential_account", { accountId }, options),
+	completeGrokDeviceFlowAccount: (deviceCode: string, intervalSecs: number, expiresInSecs: number, label: string | null, existingAccountId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<SubscriptionAccountView_Serialize>("complete_grok_device_flow_account", { deviceCode, intervalSecs, expiresInSecs, label, existingAccountId }, options),
+	connectCodexSubscriptionAccount: (label: string | null, existingAccountId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<SubscriptionAccountView_Serialize>("connect_codex_subscription_account", { label, existingAccountId }, options),
+	importExternalCodexAuthAccount: (label: string | null, options?: InvokeOptions) => __TAURI_INVOKE<SubscriptionAccountView_Serialize>("import_external_codex_auth_account", { label }, options),
 	listLocalEndpoints: (options?: InvokeOptions) => __TAURI_INVOKE<LocalEndpointRecord[]>("list_local_endpoints", undefined, options),
 	createLocalEndpoint: (input: CreateLocalEndpointInput, options?: InvokeOptions) => __TAURI_INVOKE<LocalEndpointRecord>("create_local_endpoint", { input }, options),
 	updateLocalEndpoint: (id: string, input: UpdateLocalEndpointInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<LocalEndpointRecord>("update_local_endpoint", { id, input }, options),
@@ -92,6 +101,29 @@ export const commands = {
 };
 
 /* Types */
+export type AddApiKeyAccountResult = AddApiKeyAccountResult_Serialize | AddApiKeyAccountResult_Deserialize;
+
+export type AddApiKeyAccountResult_Deserialize = {
+	validation: KeyValidationResult_Deserialize,
+	account?: ApiKeyAccountView | null,
+};
+
+export type AddApiKeyAccountResult_Serialize = {
+	validation: KeyValidationResult_Serialize,
+	account: ApiKeyAccountView | null,
+};
+
+export type ApiKeyAccountView = {
+	id: string,
+	providerId: string,
+	providerDisplayName: string,
+	label: string,
+	maskedKey: string,
+	isDefault: boolean,
+	shadowedBySubscription: boolean,
+	createdAtMs: number,
+};
+
 export type AppInfo = {
 	name: string,
 	version: string,
@@ -253,6 +285,50 @@ export type CreateSessionInput_Deserialize = {
 export type CreateSessionInput_Serialize = {
 	projectId: string,
 	title: string | null,
+};
+
+export type CredentialAccountKind = "api-key" | "oauth-sub";
+
+export type CredentialAccountRecord = CredentialAccountRecord_Serialize | CredentialAccountRecord_Deserialize;
+
+export type CredentialAccountRecord_Deserialize = {
+	id: string,
+	kind: CredentialAccountKind,
+	providerId: string,
+	label: string,
+	secretId: string,
+	maskedHint?: string | null,
+	isDefault: boolean,
+	createdAtMs: number,
+	updatedAtMs: number,
+};
+
+export type CredentialAccountRecord_Serialize = {
+	id: string,
+	kind: CredentialAccountKind,
+	providerId: string,
+	label: string,
+	secretId: string,
+	maskedHint: string | null,
+	isDefault: boolean,
+	createdAtMs: number,
+	updatedAtMs: number,
+};
+
+export type CredentialAccountsOverview = CredentialAccountsOverview_Serialize | CredentialAccountsOverview_Deserialize;
+
+export type CredentialAccountsOverview_Deserialize = {
+	apiKeys: ApiKeyAccountView[],
+	subscriptions: SubscriptionAccountView_Deserialize[],
+	grokConfig: GrokOAuthConfig,
+	codexConfig: CodexOAuthConfig,
+};
+
+export type CredentialAccountsOverview_Serialize = {
+	apiKeys: ApiKeyAccountView[],
+	subscriptions: SubscriptionAccountView_Serialize[],
+	grokConfig: GrokOAuthConfig,
+	codexConfig: CodexOAuthConfig,
 };
 
 export type CredentialKind = "apiKey" | "subscription" | "local";
@@ -935,6 +1011,7 @@ export type SendChatInput_Deserialize = {
 	providerId: string,
 	modelId: string,
 	credentialKind: CredentialKind,
+	credentialId?: string | null,
 	reasoningEffort?: ReasoningEffort | null,
 	maxDurationSecs?: number | null,
 	planMode?: boolean,
@@ -947,6 +1024,7 @@ export type SendChatInput_Serialize = {
 	providerId: string,
 	modelId: string,
 	credentialKind: CredentialKind,
+	credentialId: string | null,
 	reasoningEffort: ReasoningEffort | null,
 	maxDurationSecs: number | null,
 	planMode: boolean,
@@ -1048,6 +1126,36 @@ export type SubagentRoleRoutesView = {
 };
 
 export type SubagentStatus = "started" | "succeeded" | "failed" | "cancelled" | "not-run";
+
+export type SubscriptionAccountView = SubscriptionAccountView_Serialize | SubscriptionAccountView_Deserialize;
+
+export type SubscriptionAccountView_Deserialize = {
+	id: string,
+	providerId: string,
+	serviceDisplayName: string,
+	label: string,
+	connected: boolean,
+	isDefault: boolean,
+	accountId?: string | null,
+	planType?: string | null,
+	expiresAtMs?: number | null,
+	borrowedClientWarning?: string | null,
+	createdAtMs: number,
+};
+
+export type SubscriptionAccountView_Serialize = {
+	id: string,
+	providerId: string,
+	serviceDisplayName: string,
+	label: string,
+	connected: boolean,
+	isDefault: boolean,
+	accountId: string | null,
+	planType: string | null,
+	expiresAtMs: number | null,
+	borrowedClientWarning: string | null,
+	createdAtMs: number,
+};
 
 export type SubscriptionStatus = SubscriptionStatus_Serialize | SubscriptionStatus_Deserialize;
 

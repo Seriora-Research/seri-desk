@@ -7,22 +7,20 @@ use seri_extensions::{
 };
 use seri_providers::{
     apply_codex_catalog_overlay, apply_discoveries_to_catalog, apply_grok_catalog_overlay,
-    disconnect_codex, discover_grok_endpoints, fetch_codex_catalog_models,
-    fetch_grok_catalog_models, import_external_codex_grant_into_store, poll_grok_device_flow,
-    reconnect_external_codex, refresh_models_dev_catalog, start_codex_pkce_flow,
-    start_grok_device_flow as start_grok_device_flow_oidc, validate_api_key, CatalogModel,
-    CatalogService, CodexOAuthConfig, DeviceFlowChallenge, GrokOAuthConfig, KeyValidationResult,
-    LocalEndpointDiscovery, ProviderKind, ProviderRegistry, SubscriptionStatus,
-    CODEX_LOGIN_TIMEOUT, CODEX_PROVIDER_ID, GROK_PROVIDER_ID,
+    fetch_codex_catalog_models_for_slot, fetch_grok_catalog_models_for_slot,
+    refresh_models_dev_catalog, start_grok_device_flow as start_grok_device_flow_oidc,
+    CatalogModel, CatalogService, CodexOAuthConfig, DeviceFlowChallenge, GrokOAuthConfig,
+    KeyValidationResult, LocalEndpointDiscovery, ProviderKind, SubscriptionStatus,
+    CODEX_PROVIDER_ID, GROK_PROVIDER_ID,
 };
 use seri_storage::models::{
     CheckpointRecord, CreateLocalEndpointInput, CreateProjectInput, CreateScheduleInput,
-    CreateSessionInput, LocalEndpointRecord, LocalModelOverrideRecord, MessageSearchHit,
-    PlanRecord, PlanStatus, Project, RestoreOutcome, RestorePlan, ScheduleRecord,
+    CreateSessionInput, CredentialAccountRecord, LocalEndpointRecord, LocalModelOverrideRecord,
+    MessageSearchHit, PlanRecord, PlanStatus, Project, RestoreOutcome, RestorePlan, ScheduleRecord,
     ScheduleRunRecord, ScheduleRunStatus, SessionSummary, UpdateLocalEndpointInput,
     UpdateProjectInput, UpdateScheduleInput, UpsertLocalModelOverrideInput,
 };
-use seri_storage::secrets::{mask_secret, SecretKey};
+use seri_storage::secrets::SecretKey;
 use seri_tools::PermissionPolicy;
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager, State};
@@ -42,6 +40,17 @@ use crate::chat::{
     restore_checkpoint_with_store, send_chat_message_impl, undo_last_checkpoint_with_store,
     update_session_title_impl, AttachedImageView, CompactionOutcomeView, SendChatInput,
     SessionTranscriptView,
+};
+use crate::credentials::{
+    add_api_key_account_impl, complete_grok_device_flow_account_impl,
+    complete_grok_device_flow_legacy_impl, connect_codex_pkce_account_with,
+    connect_codex_pkce_legacy_with, delete_credential_account_impl, delete_provider_api_key_impl,
+    disconnect_subscription_impl, import_codex_cli_auth_account_impl,
+    import_external_codex_auth_impl, list_credential_accounts_impl, list_provider_statuses_impl,
+    list_subscriptions_overview_impl, rename_credential_account_impl,
+    resolve_subscription_account_with, save_provider_api_key_impl,
+    set_default_credential_account_impl, test_api_key_account_impl, AddApiKeyAccountResult,
+    CredentialAccountsOverview, SubscriptionAccountView,
 };
 use crate::desktop::{
     check_for_updates_impl, get_desktop_preferences_impl, normalize_desktop_preferences,
@@ -406,51 +415,8 @@ pub async fn complete_grok_device_flow(
     interval_secs: u32,
     expires_in_secs: u32,
 ) -> Result<SubscriptionStatus, String> {
-    let trimmed_code = device_code.trim();
-    if trimmed_code.is_empty() {
-        return Err("Device code cannot be empty.".to_string());
-    }
-
-    let config = load_grok_oauth_config(&state)?;
-    let cancel = state.begin_oauth_connect(GROK_PROVIDER_ID);
-
-    let endpoints = match state.take_grok_endpoints(trimmed_code) {
-        Some(cached) => cached,
-        None => match discover_grok_endpoints(state.oauth.http_client(), &config.issuer, &cancel)
-            .await
-        {
-            Ok(discovered) => discovered,
-            Err(err) => {
-                state.finish_oauth_connect(GROK_PROVIDER_ID, &cancel);
-                return Err(err.to_string());
-            }
-        },
-    };
-
-    let challenge = DeviceFlowChallenge {
-        user_code: String::new(),
-        verification_uri: String::new(),
-        verification_uri_complete: String::new(),
-        device_code: trimmed_code.to_string(),
-        interval_secs: u64::from(interval_secs.max(1)),
-        expires_in_secs: u64::from(expires_in_secs.max(1)),
-    };
-
-    let poll_result = poll_grok_device_flow(
-        &state.oauth,
-        &config,
-        &challenge,
-        &endpoints,
-        cancel.clone(),
-    )
-    .await;
-    state.finish_oauth_connect(GROK_PROVIDER_ID, &cancel);
-
-    poll_result.map_err(|err| err.to_string())?;
-    state
-        .oauth
-        .subscription_status(GROK_PROVIDER_ID)
-        .map_err(|err| err.to_string())
+    complete_grok_device_flow_legacy_impl(&state, &device_code, interval_secs, expires_in_secs)
+        .await
 }
 
 #[tauri::command]
@@ -459,35 +425,7 @@ pub async fn connect_codex_subscription(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<SubscriptionStatus, String> {
-    let config = load_codex_oauth_config(&state)?;
-    let cancel = state.begin_oauth_connect(CODEX_PROVIDER_ID);
-
-    let flow = match start_codex_pkce_flow(&config, None).await {
-        Ok(flow) => flow,
-        Err(err) => {
-            state.finish_oauth_connect(CODEX_PROVIDER_ID, &cancel);
-            return Err(err.to_string());
-        }
-    };
-
-    try_open_browser_url(&app, flow.authorize_url());
-
-    let finish_result = flow
-        .finish(
-            &state.oauth,
-            &config,
-            Some(&state.db),
-            CODEX_LOGIN_TIMEOUT,
-            cancel.clone(),
-        )
-        .await;
-    state.finish_oauth_connect(CODEX_PROVIDER_ID, &cancel);
-
-    finish_result.map_err(|err| err.to_string())?;
-    state
-        .oauth
-        .subscription_status(CODEX_PROVIDER_ID)
-        .map_err(|err| err.to_string())
+    connect_codex_pkce_legacy_with(&state, |url| try_open_browser_url(&app, url)).await
 }
 
 #[tauri::command]
@@ -515,6 +453,117 @@ pub fn cancel_subscription_connect(
 ) -> Result<(), String> {
     state.cancel_oauth_connect(provider_id.trim());
     Ok(())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn list_credential_accounts(
+    state: State<'_, AppState>,
+) -> Result<CredentialAccountsOverview, String> {
+    list_credential_accounts_impl(&state)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn add_api_key_account(
+    state: State<'_, AppState>,
+    provider_id: String,
+    label: Option<String>,
+    api_key: String,
+    skip_validation: bool,
+) -> Result<AddApiKeyAccountResult, String> {
+    add_api_key_account_impl(
+        &state,
+        &provider_id,
+        label.as_deref(),
+        &api_key,
+        skip_validation,
+    )
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn test_api_key_account(
+    state: State<'_, AppState>,
+    account_id: String,
+) -> Result<KeyValidationResult, String> {
+    test_api_key_account_impl(&state, &account_id).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn rename_credential_account(
+    state: State<'_, AppState>,
+    account_id: String,
+    label: String,
+) -> Result<CredentialAccountRecord, String> {
+    rename_credential_account_impl(&state, &account_id, &label)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn set_default_credential_account(
+    state: State<'_, AppState>,
+    account_id: String,
+) -> Result<CredentialAccountsOverview, String> {
+    set_default_credential_account_impl(&state, &account_id)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn delete_credential_account(
+    state: State<'_, AppState>,
+    account_id: String,
+) -> Result<CredentialAccountsOverview, String> {
+    delete_credential_account_impl(&state, &account_id)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn complete_grok_device_flow_account(
+    state: State<'_, AppState>,
+    device_code: String,
+    interval_secs: u32,
+    expires_in_secs: u32,
+    label: Option<String>,
+    existing_account_id: Option<String>,
+) -> Result<SubscriptionAccountView, String> {
+    complete_grok_device_flow_account_impl(
+        &state,
+        &device_code,
+        interval_secs,
+        expires_in_secs,
+        label.as_deref(),
+        existing_account_id.as_deref(),
+    )
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn connect_codex_subscription_account(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    label: Option<String>,
+    existing_account_id: Option<String>,
+) -> Result<SubscriptionAccountView, String> {
+    connect_codex_pkce_account_with(
+        &state,
+        label.as_deref(),
+        existing_account_id.as_deref(),
+        |url| try_open_browser_url(&app, url),
+    )
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn import_external_codex_auth_account(
+    state: State<'_, AppState>,
+    label: Option<String>,
+) -> Result<SubscriptionAccountView, String> {
+    import_codex_cli_auth_account_impl(&state, label.as_deref(), None)
 }
 
 #[tauri::command]
@@ -1182,190 +1231,6 @@ pub(crate) fn update_codex_oauth_config_impl(
     Ok(normalized)
 }
 
-pub(crate) fn list_provider_statuses_impl(
-    state: &AppState,
-) -> Result<Vec<ProviderStatusView>, String> {
-    let registry = ProviderRegistry::with_builtins();
-    let mut views = Vec::with_capacity(registry.list().len());
-
-    for desc in registry.list() {
-        let key = SecretKey::provider_api_key(&desc.id).map_err(|err| err.to_string())?;
-        let stored_secret = state
-            .secrets
-            .get(&key)
-            .map_err(|err| err.to_string())?
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty());
-
-        let configured = stored_secret.is_some();
-        let masked_key = stored_secret.as_deref().map(mask_secret);
-        let subscription_connected = if desc.supports_subscription {
-            state
-                .oauth
-                .load_grant(&desc.id)
-                .map_err(|err| err.to_string())?
-                .is_some()
-        } else {
-            false
-        };
-
-        views.push(ProviderStatusView {
-            id: desc.id.clone(),
-            display_name: desc.display_name.clone(),
-            kind: desc.kind,
-            default_base_url: desc.default_base_url.clone(),
-            configured,
-            masked_key,
-            supports_subscription: desc.supports_subscription,
-            shadowed_by_subscription: subscription_connected,
-        });
-    }
-
-    Ok(views)
-}
-
-pub(crate) async fn save_provider_api_key_impl(
-    state: &AppState,
-    provider_id: &str,
-    api_key: &str,
-    skip_validation: bool,
-) -> Result<KeyValidationResult, String> {
-    let provider_id = provider_id.trim();
-    let trimmed_key = api_key.trim();
-    if trimmed_key.is_empty() {
-        return Ok(KeyValidationResult {
-            ok: false,
-            checked: true,
-            warning: None,
-            error: Some("API key cannot be empty.".to_string()),
-        });
-    }
-
-    let registry = ProviderRegistry::with_builtins();
-    let secret_key = SecretKey::provider_api_key(provider_id).map_err(|err| err.to_string())?;
-
-    if let Some(descriptor) = registry.get(provider_id) {
-        if skip_validation {
-            state
-                .secrets
-                .set(&secret_key, trimmed_key)
-                .map_err(|err| err.to_string())?;
-            return Ok(KeyValidationResult {
-                ok: true,
-                checked: false,
-                warning: None,
-                error: None,
-            });
-        }
-
-        let result = validate_api_key(&state.provider_client, descriptor, trimmed_key, None).await;
-        if result.ok {
-            state
-                .secrets
-                .set(&secret_key, trimmed_key)
-                .map_err(|err| err.to_string())?;
-        }
-        return Ok(result);
-    }
-
-    let is_local = state
-        .db
-        .get_local_endpoint(provider_id)
-        .map_err(|err| err.to_string())?
-        .is_some();
-    if is_local {
-        state
-            .secrets
-            .set(&secret_key, trimmed_key)
-            .map_err(|err| err.to_string())?;
-        return Ok(KeyValidationResult {
-            ok: true,
-            checked: false,
-            warning: None,
-            error: None,
-        });
-    }
-
-    Err(format!("Unknown provider '{provider_id}'."))
-}
-
-pub(crate) fn delete_provider_api_key_impl(
-    state: &AppState,
-    provider_id: &str,
-) -> Result<(), String> {
-    let key = SecretKey::provider_api_key(provider_id.trim()).map_err(|err| err.to_string())?;
-    state.secrets.delete(&key).map_err(|err| err.to_string())
-}
-
-pub(crate) fn list_subscriptions_overview_impl(
-    state: &AppState,
-) -> Result<SubscriptionsOverview, String> {
-    let grok = state
-        .oauth
-        .subscription_status(GROK_PROVIDER_ID)
-        .map_err(|err| err.to_string())?;
-    let codex = state
-        .oauth
-        .subscription_status(CODEX_PROVIDER_ID)
-        .map_err(|err| err.to_string())?;
-    let grok_config = load_grok_oauth_config(state)?;
-    let codex_config = load_codex_oauth_config(state)?;
-
-    Ok(SubscriptionsOverview {
-        grok,
-        codex,
-        grok_config,
-        codex_config,
-    })
-}
-
-pub(crate) fn import_external_codex_auth_impl(
-    state: &AppState,
-    codex_home_override: Option<&std::path::Path>,
-) -> Result<SubscriptionStatus, String> {
-    reconnect_external_codex(&state.db).map_err(|err| err.to_string())?;
-    let imported =
-        import_external_codex_grant_into_store(&state.oauth, &state.db, codex_home_override)
-            .map_err(|err| err.to_string())?;
-    if imported.is_none() {
-        return Err("No ChatGPT session found in ~/.codex/auth.json.".to_string());
-    }
-    state
-        .oauth
-        .subscription_status(CODEX_PROVIDER_ID)
-        .map_err(|err| err.to_string())
-}
-
-pub(crate) fn disconnect_subscription_impl(
-    state: &AppState,
-    provider_id: &str,
-) -> Result<SubscriptionStatus, String> {
-    let provider_id = provider_id.trim();
-    state.cancel_oauth_connect(provider_id);
-
-    match provider_id {
-        CODEX_PROVIDER_ID => {
-            disconnect_codex(&state.oauth, &state.db).map_err(|err| err.to_string())?;
-        }
-        GROK_PROVIDER_ID => {
-            state
-                .oauth
-                .delete_grant(GROK_PROVIDER_ID)
-                .map_err(|err| err.to_string())?;
-        }
-        _ => {
-            return Err(format!(
-                "Provider '{provider_id}' does not support consumer subscriptions."
-            ));
-        }
-    }
-
-    state
-        .oauth
-        .subscription_status(provider_id)
-        .map_err(|err| err.to_string())
-}
-
 pub(crate) fn delete_local_endpoint_impl(state: &AppState, id: &str) -> Result<(), String> {
     let id = id.trim();
     state
@@ -1397,31 +1262,33 @@ pub(crate) async fn list_catalog_models_impl(
     };
 
     if refresh_remote {
-        if state
-            .oauth
-            .load_grant(GROK_PROVIDER_ID)
-            .ok()
-            .flatten()
-            .is_some()
+        if let Ok(grok_acc) =
+            resolve_subscription_account_with(&state.db, &state.oauth, GROK_PROVIDER_ID, None)
         {
             if let Ok(cfg) = load_grok_oauth_config(state) {
-                if let Ok(models) =
-                    fetch_grok_catalog_models(&state.oauth, &cfg, CancellationToken::new()).await
+                if let Ok(models) = fetch_grok_catalog_models_for_slot(
+                    &state.oauth,
+                    &grok_acc.secret_id,
+                    &cfg,
+                    CancellationToken::new(),
+                )
+                .await
                 {
                     apply_grok_catalog_overlay(&mut catalog, models);
                 }
             }
         }
-        if state
-            .oauth
-            .load_grant(CODEX_PROVIDER_ID)
-            .ok()
-            .flatten()
-            .is_some()
+        if let Ok(codex_acc) =
+            resolve_subscription_account_with(&state.db, &state.oauth, CODEX_PROVIDER_ID, None)
         {
             if let Ok(cfg) = load_codex_oauth_config(state) {
-                if let Ok(fetched) =
-                    fetch_codex_catalog_models(&state.oauth, &cfg, CancellationToken::new()).await
+                if let Ok(fetched) = fetch_codex_catalog_models_for_slot(
+                    &state.oauth,
+                    &codex_acc.secret_id,
+                    &cfg,
+                    CancellationToken::new(),
+                )
+                .await
                 {
                     apply_codex_catalog_overlay(&mut catalog, fetched.models);
                 }
