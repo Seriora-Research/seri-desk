@@ -2,6 +2,8 @@ use std::fmt;
 
 use thiserror::Error;
 
+use crate::oauth::SubscriptionFailureKind;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StallPhase {
     FirstByte,
@@ -28,9 +30,10 @@ pub enum ProviderError {
         model_id: String,
     },
 
-    #[error("subscription failed for provider '{provider_id}': {message}")]
+    #[error("subscription failed for provider '{provider_id}' ({kind}): {message}")]
     SubscriptionFailed {
         provider_id: String,
+        kind: SubscriptionFailureKind,
         message: String,
     },
 
