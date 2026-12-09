@@ -1,10 +1,19 @@
 //! Permission gate, safety rails, workspace tools, and BLAKE3 checkpoints for Seri.
 
+pub mod diff;
+pub mod eol;
 pub mod error;
 pub mod gate;
 pub mod policy;
 pub mod safety;
+pub mod suite;
+pub mod tools;
+pub mod truncate;
 
+pub use diff::{
+    compute_file_diff, DiffHunk, DiffLine, DiffLineKind, FileDiff, DEFAULT_DIFF_CONTEXT_LINES,
+};
+pub use eol::{EolCache, EolKind};
 pub use error::ToolError;
 pub use gate::{
     evaluate_tool_call, GateContext, GateVerdict, OutsideConsent, PreToolUseDecision,
@@ -23,4 +32,22 @@ pub use safety::{
     trees_overlap, walk_symlink_dual, windows_short_path, CatastrophicClass, CatastrophicHit,
     ContainmentClass, ContainmentHit, DestructiveKind, DualPathForms, ShellAnalysis,
     CONTAINMENT_SCAN_LIMIT, MAX_SYMLINK_HOPS,
+};
+pub use suite::{
+    builtin_tool_definitions, BeforeMutationFuture, BeforeMutationHook, FileDiffCallback,
+    InterruptEventCallback, InterruptLifecycleEvent, MutationTarget, ToolSuite,
+};
+pub use tools::{
+    apply_edit_str, build_web_http_client, describe_near_miss, edit_file, glob_files, grep_files,
+    html_to_readable_text, is_blocked_ip, is_windows_reserved_device_name, parse_brave_json,
+    parse_duckduckgo_html, parse_searxng_json, parse_tavily_json, read_file, run_shell, web_fetch,
+    web_search, write_file, EditFileOutput, GlobOutput, GrepContentMatch, GrepMode, GrepOptions,
+    GrepOutput, ReadFileOutput, ShellOptions, ShellOutput, WebFetchOutput, WebSearchConfig,
+    WebSearchProvider, WebSearchResult, WriteFileOutput, DEFAULT_SHELL_TIMEOUT_SECS,
+    DISPROPORTIONATE_MATCH_RATIO, LARGE_TEXT_FILE_BYTES, MAX_FILE_RESULTS, MAX_MATCHES,
+    MAX_SHELL_TIMEOUT_SECS,
+};
+pub use truncate::{
+    cap_from_bounded_windows, cap_head_tail, cap_tool_result, omission_marker, utf16_len,
+    BoundedHeadTailSink, DEFAULT_MAX_TOOL_RESULT_UTF16,
 };
