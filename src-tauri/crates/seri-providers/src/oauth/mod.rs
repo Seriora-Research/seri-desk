@@ -1,13 +1,16 @@
+pub mod grok;
 pub mod loopback;
 
 use std::collections::HashMap;
 use std::fmt;
 use std::future::Future;
 use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use reqwest::header::{HeaderValue, AUTHORIZATION};
 use reqwest::{Client, Request, RequestBuilder, Response, StatusCode};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use seri_storage::secrets::{mask_secret, SecretKey, SecretStore};
 use specta_typescript::Number;
 use tokio::sync::{watch, Mutex};
@@ -468,6 +471,35 @@ pub(crate) async fn send_cancellable(
             result.map_err(|err| ProviderError::Http(format!("OAuth HTTP request failed: {err}")))
         }
     }
+}
+
+pub(crate) async fn parse_json_or_error_body(response: Response) -> (StatusCode, Value) {
+    let status = response.status();
+    let text = response.text().await.unwrap_or_default();
+    let value = serde_json::from_str::<Value>(&text).unwrap_or_else(|_| {
+        let snippet: String = text.chars().take(200).collect();
+        serde_json::json!({ "error": snippet })
+    });
+    (status, value)
+}
+
+pub(crate) fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+pub(crate) fn expires_at_from_secs(
+    obtained_at_ms: i64,
+    expires_in_secs: Option<u64>,
+) -> Option<i64> {
+    let secs = expires_in_secs?;
+    if secs == 0 {
+        return None;
+    }
+    let delta_ms = i64::try_from(secs).ok()?.checked_mul(1_000)?;
+    obtained_at_ms.checked_add(delta_ms)
 }
 
 pub(crate) fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
