@@ -239,6 +239,9 @@ pub fn estimate_part_tokens(part: &ContentPart) -> u32 {
     match part {
         ContentPart::Text { text } => chars_to_tokens(text.chars().count()),
         ContentPart::Image { base64_data, .. } => chars_to_tokens(base64_data.len()),
+        ContentPart::Artifact { bytes, .. } => {
+            u32::try_from((bytes / 750).clamp(256, 2_048)).unwrap_or(2_048)
+        }
         ContentPart::ToolCall { arguments, .. } => {
             let serialized = serde_json::to_string(arguments).unwrap_or_default();
             chars_to_tokens(serialized.chars().count())
@@ -678,8 +681,12 @@ pub fn strip_unsupported_images(messages: &mut [ChatMessage], supports_vision: b
     let mut removed = 0usize;
     for msg in messages.iter_mut() {
         let before = msg.parts.len();
-        msg.parts
-            .retain(|part| !matches!(part, ContentPart::Image { .. }));
+        msg.parts.retain(|part| {
+            !matches!(
+                part,
+                ContentPart::Image { .. } | ContentPart::Artifact { .. }
+            )
+        });
         let delta = before - msg.parts.len();
         if delta > 0 {
             removed += delta;
@@ -976,5 +983,45 @@ mod tests {
 
         let reloaded = ConversationArchive::load_from_db(&db, &session.id).unwrap();
         assert_eq!(reloaded, archive);
+    }
+
+    #[test]
+    fn artifact_part_roundtrips_sqlite_as_lightweight_ref_and_strips_without_vision() {
+        let db = Database::open_in_memory().unwrap();
+        let session = db
+            .create_session(CreateSessionInput {
+                project_id: GENERAL_PROJECT_ID.to_string(),
+                title: Some("Artifact roundtrip".to_string()),
+            })
+            .unwrap();
+
+        let sha = "f".repeat(64);
+        let archive = ConversationArchive::from_messages(vec![ChatMessage {
+            role: MessageRole::User,
+            parts: vec![
+                ContentPart::Text {
+                    text: "Check screenshot".to_string(),
+                },
+                ContentPart::Artifact {
+                    sha256: sha.clone(),
+                    mime: "image/png".to_string(),
+                    bytes: 4096,
+                },
+            ],
+        }]);
+        archive
+            .persist_to_db(&db, &session.id, &HashSet::new())
+            .unwrap();
+
+        let stored = db.load_session_messages(&session.id).unwrap();
+        assert_eq!(stored[0].json["parts"][1]["type"], "artifact");
+        assert_eq!(stored[0].json["parts"][1]["sha256"], sha);
+        assert_eq!(stored[0].json["parts"][1]["mime"], "image/png");
+        assert_eq!(stored[0].json["parts"][1]["bytes"], 4096);
+
+        let mut reloaded = ConversationArchive::load_from_db(&db, &session.id).unwrap();
+        assert_eq!(reloaded, archive);
+        assert_eq!(strip_unsupported_images(&mut reloaded.messages, false), 1);
+        assert_eq!(reloaded.messages[0].parts.len(), 1);
     }
 }

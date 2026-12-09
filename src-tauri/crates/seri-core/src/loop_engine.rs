@@ -405,6 +405,26 @@ where
         });
     };
 
+    run_turn_with_guard(
+        turn_guard, ctx, archive, db, streamer, summarizer, tools, on_event,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn run_turn_with_guard<F>(
+    turn_guard: SessionTurnGuard,
+    ctx: TurnContext,
+    archive: &mut ConversationArchive,
+    db: &Database,
+    streamer: &dyn ModelStreamer,
+    summarizer: &dyn SummaryGenerator,
+    tools: &dyn ToolExecutor,
+    mut on_event: F,
+) -> Result<TurnOutcome, CoreError>
+where
+    F: FnMut(TurnEvent) + Send,
+{
     let turn_cancel = turn_guard.cancel_token();
     let timed_out = Arc::new(AtomicBool::new(false));
     let _timer_disarm = arm_duration_timer(
