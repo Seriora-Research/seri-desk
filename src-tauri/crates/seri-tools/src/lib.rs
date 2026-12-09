@@ -11,7 +11,11 @@ pub use policy::{
     PermissionPolicy,
 };
 pub use safety::{
-    canonicalize_against_root, canonicalize_entry_against_root, folds_case, is_entry_inside_roots,
-    is_inside_roots, match_path_denial, normalize_lexical, resolve_against_root, walk_symlink_dual,
-    windows_short_path, DualPathForms, MAX_SYMLINK_HOPS,
+    analyze_shell_command, canonicalize_against_root, canonicalize_entry_against_root,
+    catastrophic_deny_reason, folds_case, follow_up_blocked, is_entry_inside_roots,
+    is_inside_roots, is_mcp_tool_name, is_web_tool_name, mask_heredoc_bodies, match_path_denial,
+    normalize_lexical, path_is_contained, paths_equal, resolve_against_root, screen_containment,
+    trees_overlap, walk_symlink_dual, windows_short_path, CatastrophicClass, CatastrophicHit,
+    ContainmentClass, ContainmentHit, DestructiveKind, DualPathForms, ShellAnalysis,
+    CONTAINMENT_SCAN_LIMIT, MAX_SYMLINK_HOPS,
 };
