@@ -6,7 +6,7 @@ Settings provides a centralized dark modal for managing local projects (rename, 
 
 - `settings-open` opens the two-column Settings modal from the sidebar footer button or `Ctrl+,`.
 - `settings-projects-manage` renames, archives/unarchives, and deletes workspace projects while keeping `General` protected.
-- `settings-navigation` switches across all eight roadmap sections (`Providers`, `Subscriptions`, `Local Models`, `Permissions`, `Projects`, `Pending Review`, `Plugins & MCP`, `Diagnostics`).
+- `settings-navigation` switches across all nine v1.0 sections (`Providers`, `Subscriptions`, `Local Models`, `Permissions`, `Projects`, `Automations`, `Pending Review`, `Plugins & Hooks`, `Diagnostics`).
 - `settings-close` closes the modal via the close button or `Escape`.
 
 ## How to get to it (user POV)
