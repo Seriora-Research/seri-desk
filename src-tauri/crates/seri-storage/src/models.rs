@@ -146,6 +146,15 @@ pub struct ScrubReport {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
+pub struct DbIntegrityReport {
+    pub foreign_keys_ok: bool,
+    pub foreign_key_errors: Vec<String>,
+    pub fts5_ok: bool,
+    pub fts5_error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
 pub struct CatalogCacheEntry {
     pub source: String,
     pub etag: Option<String>,

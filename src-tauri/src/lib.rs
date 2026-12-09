@@ -1,10 +1,16 @@
+use std::sync::Arc;
+
+use seri_storage::models::ScheduleRunStatus;
 #[cfg(any(debug_assertions, test))]
 use specta_typescript::Typescript;
 use tauri::Manager;
 use tauri_specta::{collect_commands, Builder};
 
+pub mod automation;
 pub mod chat;
 pub mod commands;
+pub mod desktop;
+pub mod diagnostics;
 pub mod extensions;
 pub mod permissions;
 pub mod state;
@@ -76,6 +82,23 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
         commands::list_mcp_servers,
         commands::approve_mcp_stdio_server,
         commands::refresh_mcp_server_tools,
+        commands::list_schedules,
+        commands::create_schedule,
+        commands::update_schedule,
+        commands::delete_schedule,
+        commands::pause_schedule,
+        commands::resume_schedule,
+        commands::run_schedule_now,
+        commands::list_schedule_runs,
+        commands::list_project_hooks,
+        commands::approve_hooks_dir,
+        commands::revoke_hooks_dir,
+        commands::run_diagnostics,
+        commands::run_storage_gc,
+        commands::run_secret_scrub,
+        commands::get_desktop_preferences,
+        commands::update_desktop_preferences,
+        commands::check_for_updates,
     ])
 }
 
@@ -94,6 +117,7 @@ pub fn run() {
 
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_opener::init())
         .register_uri_scheme_protocol("seri-artifact", |ctx, request| {
             let app_state = ctx.app_handle().state::<state::AppState>();
@@ -103,7 +127,34 @@ pub fn run() {
         .setup(move |app| {
             let data_dir = state::resolve_data_dir(app.handle())?;
             let app_state = state::AppState::init(data_dir).map_err(|err| err.to_string())?;
+            let desktop_prefs =
+                desktop::get_desktop_preferences_impl(&app_state).unwrap_or_default();
+            let scheduler_cancel = app_state.scheduler_cancel.clone();
             app.manage(app_state);
+            desktop::register_updater_if_configured(app.handle())?;
+            desktop::sync_system_tray(app.handle(), desktop_prefs.tray_enabled);
+            automation::spawn_scheduler_loop(
+                app.handle().clone(),
+                scheduler_cancel,
+                Arc::new(|handle, schedule, run| {
+                    let app_state = handle.state::<state::AppState>();
+                    let (title, body) = match run.status {
+                        ScheduleRunStatus::Ok => (
+                            format!("Scheduled task finished: {}", schedule.name),
+                            run.summary
+                                .clone()
+                                .unwrap_or_else(|| "Completed successfully.".to_string()),
+                        ),
+                        _ => (
+                            format!("Scheduled task failed: {}", schedule.name),
+                            run.error
+                                .clone()
+                                .unwrap_or_else(|| "Run did not complete.".to_string()),
+                        ),
+                    };
+                    desktop::notify_if_unfocused(handle, &app_state, &title, &body);
+                }),
+            );
             builder.mount_events(app);
             Ok(())
         })

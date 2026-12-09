@@ -1,0 +1,1062 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use serde::{Deserialize, Serialize};
+use seri_core::prune_old_runs;
+use seri_extensions::{is_stdio_approved, HooksTrustManager, HooksTrustStatus, MemoryScope};
+use seri_providers::{LocalHealthStatus, ProviderRegistry, CODEX_PROVIDER_ID, GROK_PROVIDER_ID};
+use seri_storage::fs::atomic_write;
+use seri_storage::redact::{redact_text, SecretKind};
+use seri_storage::secrets::SecretKey;
+use specta_typescript::Number;
+
+use crate::state::AppState;
+
+const LOCAL_DISCOVERY_TIMEOUT: Duration = Duration::from_secs(3);
+const OAUTH_EXPIRING_SOON_MS: i64 = 24 * 60 * 60 * 1_000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "lowercase")]
+pub enum DiagnosticStatus {
+    Ok,
+    Warn,
+    Fail,
+    Info,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct DiagnosticCheck {
+    pub id: String,
+    pub title: String,
+    pub status: DiagnosticStatus,
+    pub summary: String,
+    pub details: Vec<String>,
+    pub action_hint: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct StorageFootprint {
+    #[specta(type = Number)]
+    pub db_bytes: u64,
+    #[specta(type = Number)]
+    pub artifacts_bytes: u64,
+    #[specta(type = Number)]
+    pub checkpoints_bytes: u64,
+    #[specta(type = Number)]
+    pub total_bytes: u64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SecretScanSummary {
+    #[specta(type = Number)]
+    pub db_messages_affected: u64,
+    #[specta(type = Number)]
+    pub db_recaps_affected: u64,
+    #[specta(type = Number)]
+    pub memory_files_affected: u64,
+    #[specta(type = Number)]
+    pub total_hits: u64,
+    #[specta(type = BTreeMap<SecretKind, Number>)]
+    pub findings_by_kind: BTreeMap<SecretKind, usize>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct DiagnosticsReport {
+    #[specta(type = Number)]
+    pub checked_at_ms: i64,
+    pub checks: Vec<DiagnosticCheck>,
+    pub storage: StorageFootprint,
+    pub secret_scan: SecretScanSummary,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct StorageGcReport {
+    #[specta(type = Number)]
+    pub deleted_blobs: u64,
+    #[specta(type = Number)]
+    pub deleted_artifacts: u64,
+    #[specta(type = Number)]
+    pub deleted_schedule_runs: u64,
+    #[specta(type = Number)]
+    pub reclaimed_bytes: u64,
+    pub footprint_before: StorageFootprint,
+    pub footprint_after: StorageFootprint,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SecretScrubReport {
+    #[specta(type = Number)]
+    pub messages_scrubbed: u64,
+    #[specta(type = Number)]
+    pub recaps_scrubbed: u64,
+    #[specta(type = Number)]
+    pub memory_files_scrubbed: u64,
+    #[specta(type = Number)]
+    pub total_hits_cleaned: u64,
+    #[specta(type = BTreeMap<SecretKind, Number>)]
+    pub findings_by_kind: BTreeMap<SecretKind, usize>,
+}
+
+fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+fn file_size_or_zero(path: &Path) -> u64 {
+    fs::metadata(path).map(|m| m.len()).unwrap_or(0)
+}
+
+fn dir_size_recursive(dir: &Path) -> u64 {
+    if !dir.exists() {
+        return 0;
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return 0;
+    };
+    let mut total = 0u64;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        if meta.is_dir() {
+            total = total.saturating_add(dir_size_recursive(&path));
+        } else if meta.is_file() {
+            total = total.saturating_add(meta.len());
+        }
+    }
+    total
+}
+
+fn format_bytes(bytes: u64) -> String {
+    const KIB: f64 = 1024.0;
+    const MIB: f64 = 1024.0 * 1024.0;
+    const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
+
+    let value = bytes as f64;
+    if value >= GIB {
+        format!("{:.2} GiB", value / GIB)
+    } else if value >= MIB {
+        format!("{:.2} MiB", value / MIB)
+    } else if value >= KIB {
+        format!("{:.1} KiB", value / KIB)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
+pub fn compute_storage_footprint(state: &AppState) -> StorageFootprint {
+    let db_bytes = file_size_or_zero(&state.data_dir.join("seri.db"))
+        .saturating_add(file_size_or_zero(&state.data_dir.join("seri.db-wal")))
+        .saturating_add(file_size_or_zero(&state.data_dir.join("seri.db-shm")));
+    let artifacts_bytes = dir_size_recursive(state.artifacts.root());
+    let checkpoints_bytes = dir_size_recursive(state.checkpoints.blobs_dir());
+    let total_bytes = db_bytes
+        .saturating_add(artifacts_bytes)
+        .saturating_add(checkpoints_bytes);
+
+    StorageFootprint {
+        db_bytes,
+        artifacts_bytes,
+        checkpoints_bytes,
+        total_bytes,
+    }
+}
+
+fn collect_active_memory_paths(
+    state: &AppState,
+    project_id: Option<&str>,
+) -> Result<Vec<PathBuf>, String> {
+    let mut seen = BTreeSet::new();
+    let mut paths = Vec::new();
+
+    for scope in [MemoryScope::User, MemoryScope::Global] {
+        if let Ok(path) = state.memories.path_for(&scope) {
+            if seen.insert(path.clone()) {
+                paths.push(path);
+            }
+        }
+    }
+
+    if let Some(pid) = project_id.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Ok(path) = state.memories.path_for(&MemoryScope::Project {
+            project_id: pid.to_string(),
+        }) {
+            if seen.insert(path.clone()) {
+                paths.push(path);
+            }
+        }
+    }
+
+    let projects = state
+        .db
+        .list_projects(true)
+        .map_err(|err| err.to_string())?;
+    for project in projects {
+        if let Ok(path) = state.memories.path_for(&MemoryScope::Project {
+            project_id: project.id,
+        }) {
+            if seen.insert(path.clone()) {
+                paths.push(path);
+            }
+        }
+    }
+
+    Ok(paths)
+}
+
+fn scan_memory_files(paths: &[PathBuf]) -> Result<(u64, BTreeMap<SecretKind, usize>), String> {
+    let mut files_affected = 0u64;
+    let mut findings: BTreeMap<SecretKind, usize> = BTreeMap::new();
+
+    for path in paths {
+        if !path.is_file() {
+            continue;
+        }
+        let raw = fs::read_to_string(path)
+            .map_err(|err| format!("failed to read memory file '{}': {err}", path.display()))?;
+        let outcome = redact_text(&raw);
+        if !outcome.counts.is_empty() {
+            files_affected += 1;
+            for (kind, count) in outcome.counts {
+                *findings.entry(kind).or_insert(0) += count;
+            }
+        }
+    }
+
+    Ok((files_affected, findings))
+}
+
+fn scrub_memory_files(paths: &[PathBuf]) -> Result<(u64, BTreeMap<SecretKind, usize>), String> {
+    let mut files_scrubbed = 0u64;
+    let mut findings: BTreeMap<SecretKind, usize> = BTreeMap::new();
+
+    for path in paths {
+        if !path.is_file() {
+            continue;
+        }
+        let raw = fs::read_to_string(path)
+            .map_err(|err| format!("failed to read memory file '{}': {err}", path.display()))?;
+        let outcome = redact_text(&raw);
+        if !outcome.counts.is_empty() || outcome.text != raw {
+            atomic_write(path, outcome.text.as_bytes()).map_err(|err| {
+                format!("failed to scrub memory file '{}': {err}", path.display())
+            })?;
+            files_scrubbed += 1;
+            for (kind, count) in outcome.counts {
+                *findings.entry(kind).or_insert(0) += count;
+            }
+        }
+    }
+
+    Ok((files_scrubbed, findings))
+}
+
+fn check_sqlite_integrity(state: &AppState) -> DiagnosticCheck {
+    match state.db.check_integrity() {
+        Ok(report) if report.foreign_keys_ok && report.fts5_ok => DiagnosticCheck {
+            id: "sqlite-integrity".to_string(),
+            title: "SQLite Integrity".to_string(),
+            status: DiagnosticStatus::Ok,
+            summary: "Foreign keys and messages_fts index verified cleanly.".to_string(),
+            details: vec![
+                "PRAGMA foreign_key_check: 0 violations".to_string(),
+                "messages_fts integrity-check: ok".to_string(),
+            ],
+            action_hint: None,
+        },
+        Ok(report) => {
+            let mut details = Vec::new();
+            if report.foreign_keys_ok {
+                details.push("PRAGMA foreign_key_check: ok".to_string());
+            } else {
+                for err in report.foreign_key_errors {
+                    details.push(format!("Foreign key error: {err}"));
+                }
+            }
+            if report.fts5_ok {
+                details.push("messages_fts integrity-check: ok".to_string());
+            } else if let Some(err) = report.fts5_error {
+                details.push(format!("FTS5 integrity error: {err}"));
+            }
+            DiagnosticCheck {
+                id: "sqlite-integrity".to_string(),
+                title: "SQLite Integrity".to_string(),
+                status: DiagnosticStatus::Fail,
+                summary: "Database integrity check reported errors.".to_string(),
+                details,
+                action_hint: Some("Back up seri.db and inspect corrupted records".to_string()),
+            }
+        }
+        Err(err) => DiagnosticCheck {
+            id: "sqlite-integrity".to_string(),
+            title: "SQLite Integrity".to_string(),
+            status: DiagnosticStatus::Fail,
+            summary: "Failed to run SQLite integrity check.".to_string(),
+            details: vec![err.to_string()],
+            action_hint: None,
+        },
+    }
+}
+
+fn check_credentials(state: &AppState, now: i64) -> DiagnosticCheck {
+    let registry = ProviderRegistry::with_builtins();
+    let mut configured_api_providers = Vec::new();
+    let mut keychain_errors = Vec::new();
+
+    for desc in registry.list() {
+        match SecretKey::provider_api_key(&desc.id).and_then(|key| state.secrets.get(&key)) {
+            Ok(Some(val)) if !val.trim().is_empty() => {
+                configured_api_providers.push(desc.display_name.clone());
+            }
+            Ok(_) => {}
+            Err(err) => {
+                keychain_errors.push(format!("{}: {err}", desc.display_name));
+            }
+        }
+    }
+
+    let mut details = Vec::new();
+    if configured_api_providers.is_empty() {
+        details.push("API keys configured: 0".to_string());
+    } else {
+        details.push(format!(
+            "API keys configured ({}): {}",
+            configured_api_providers.len(),
+            configured_api_providers.join(", ")
+        ));
+    }
+
+    let mut connected_subscriptions = 0usize;
+    let mut has_warning = false;
+    let mut action_hint = None;
+
+    for (provider_id, label) in [
+        (GROK_PROVIDER_ID, "Grok subscription"),
+        (CODEX_PROVIDER_ID, "ChatGPT subscription"),
+    ] {
+        match state.oauth.subscription_status(provider_id) {
+            Ok(status) if status.connected => {
+                connected_subscriptions += 1;
+                match status.expires_at_ms {
+                    Some(exp) if exp <= now => {
+                        has_warning = true;
+                        action_hint =
+                            Some("Reconnect expired subscription in Settings".to_string());
+                        details.push(format!("{label}: connected (token expired)"));
+                    }
+                    Some(exp) if exp <= now.saturating_add(OAUTH_EXPIRING_SOON_MS) => {
+                        has_warning = true;
+                        let hours = ((exp - now).max(0) / 3_600_000).max(1);
+                        details.push(format!("{label}: connected (expiring within {hours}h)"));
+                    }
+                    Some(_) => {
+                        details.push(format!("{label}: connected (token active)"));
+                    }
+                    None => {
+                        details.push(format!("{label}: connected"));
+                    }
+                }
+            }
+            Ok(_) => {
+                details.push(format!("{label}: not connected"));
+            }
+            Err(err) => {
+                keychain_errors.push(format!("{label}: {err}"));
+            }
+        }
+    }
+
+    if !keychain_errors.is_empty() {
+        details.extend(keychain_errors);
+        return DiagnosticCheck {
+            id: "credentials".to_string(),
+            title: "OS Keychain & Credentials".to_string(),
+            status: DiagnosticStatus::Fail,
+            summary: "Failed to read one or more credentials from the OS Keychain.".to_string(),
+            details,
+            action_hint: Some("Check OS Keychain access permissions".to_string()),
+        };
+    }
+
+    let total_creds = configured_api_providers.len() + connected_subscriptions;
+    let (status, summary) = if has_warning {
+        (
+            DiagnosticStatus::Warn,
+            format!(
+                "{} API key(s), {} subscription(s) — an OAuth token is expired or expiring soon.",
+                configured_api_providers.len(),
+                connected_subscriptions
+            ),
+        )
+    } else if total_creds == 0 {
+        (
+            DiagnosticStatus::Info,
+            "No API keys or consumer subscriptions configured yet.".to_string(),
+        )
+    } else {
+        (
+            DiagnosticStatus::Ok,
+            format!(
+                "{} API key(s) and {} OAuth subscription(s) ready.",
+                configured_api_providers.len(),
+                connected_subscriptions
+            ),
+        )
+    };
+
+    DiagnosticCheck {
+        id: "credentials".to_string(),
+        title: "OS Keychain & Credentials".to_string(),
+        status,
+        summary,
+        details,
+        action_hint,
+    }
+}
+
+async fn check_local_endpoints(state: &AppState) -> DiagnosticCheck {
+    let endpoints = match state.db.list_local_endpoints() {
+        Ok(list) => list,
+        Err(err) => {
+            return DiagnosticCheck {
+                id: "local-endpoints".to_string(),
+                title: "Local Model Endpoints".to_string(),
+                status: DiagnosticStatus::Fail,
+                summary: "Failed to load local endpoints.".to_string(),
+                details: vec![err.to_string()],
+                action_hint: None,
+            };
+        }
+    };
+
+    if endpoints.is_empty() {
+        return DiagnosticCheck {
+            id: "local-endpoints".to_string(),
+            title: "Local Model Endpoints".to_string(),
+            status: DiagnosticStatus::Info,
+            summary: "No local model endpoints configured.".to_string(),
+            details: Vec::new(),
+            action_hint: None,
+        };
+    }
+
+    let enabled_count = endpoints.iter().filter(|e| e.enabled).count();
+    if enabled_count == 0 {
+        return DiagnosticCheck {
+            id: "local-endpoints".to_string(),
+            title: "Local Model Endpoints".to_string(),
+            status: DiagnosticStatus::Info,
+            summary: format!(
+                "{} local endpoint(s) configured (all disabled).",
+                endpoints.len()
+            ),
+            details: endpoints
+                .iter()
+                .map(|ep| format!("{} ({}): disabled", ep.name, ep.base_url))
+                .collect(),
+            action_hint: None,
+        };
+    }
+
+    let discovery = tokio::time::timeout(
+        LOCAL_DISCOVERY_TIMEOUT,
+        state
+            .local_runtime
+            .discover_all(&state.db, Some(state.secrets.as_ref())),
+    )
+    .await;
+
+    match discovery {
+        Ok(Ok(results)) => {
+            let mut online = 0usize;
+            let mut offline = 0usize;
+            let mut total_models = 0usize;
+            let mut details = Vec::new();
+
+            for item in results {
+                if !item.endpoint.enabled {
+                    details.push(format!(
+                        "{} ({}): disabled",
+                        item.endpoint.name, item.endpoint.base_url
+                    ));
+                    continue;
+                }
+                match item.status {
+                    LocalHealthStatus::Online => {
+                        online += 1;
+                        total_models += item.models.len();
+                        details.push(format!(
+                            "{} ({}): online, {} model(s)",
+                            item.endpoint.name,
+                            item.endpoint.base_url,
+                            item.models.len()
+                        ));
+                    }
+                    LocalHealthStatus::Offline => {
+                        offline += 1;
+                        let reason = item.error.as_deref().unwrap_or("unreachable");
+                        details.push(format!(
+                            "{} ({}): offline ({reason})",
+                            item.endpoint.name, item.endpoint.base_url
+                        ));
+                    }
+                }
+            }
+
+            let status = if offline > 0 {
+                DiagnosticStatus::Warn
+            } else {
+                DiagnosticStatus::Ok
+            };
+            let summary = format!(
+                "{online}/{enabled_count} enabled endpoint(s) online ({total_models} model(s) discovered)."
+            );
+
+            DiagnosticCheck {
+                id: "local-endpoints".to_string(),
+                title: "Local Model Endpoints".to_string(),
+                status,
+                summary,
+                details,
+                action_hint: (offline > 0)
+                    .then(|| "Verify local runtime server is running".to_string()),
+            }
+        }
+        Ok(Err(err)) => DiagnosticCheck {
+            id: "local-endpoints".to_string(),
+            title: "Local Model Endpoints".to_string(),
+            status: DiagnosticStatus::Warn,
+            summary: "Local endpoint discovery encountered an error.".to_string(),
+            details: vec![err.to_string()],
+            action_hint: None,
+        },
+        Err(_) => DiagnosticCheck {
+            id: "local-endpoints".to_string(),
+            title: "Local Model Endpoints".to_string(),
+            status: DiagnosticStatus::Warn,
+            summary: format!(
+                "Timed out probing {enabled_count} local endpoint(s) after {}s.",
+                LOCAL_DISCOVERY_TIMEOUT.as_secs()
+            ),
+            details: endpoints
+                .iter()
+                .filter(|ep| ep.enabled)
+                .map(|ep| format!("{} ({}): probe timed out", ep.name, ep.base_url))
+                .collect(),
+            action_hint: Some("Check local runtime responsiveness".to_string()),
+        },
+    }
+}
+
+fn check_extensions_trust(state: &AppState, project_id: Option<&str>) -> DiagnosticCheck {
+    let normalized_project = project_id.map(str::trim).filter(|s| !s.is_empty());
+    let plugins = match state.plugins.list_plugins(&state.db, normalized_project) {
+        Ok(list) => list,
+        Err(err) => {
+            return DiagnosticCheck {
+                id: "extensions-trust".to_string(),
+                title: "Plugins, MCP & Hooks Trust".to_string(),
+                status: DiagnosticStatus::Fail,
+                summary: "Failed to inspect installed plugins.".to_string(),
+                details: vec![err.to_string()],
+                action_hint: None,
+            };
+        }
+    };
+
+    let enabled_plugins = plugins
+        .iter()
+        .filter(|p| p.project_enabled.unwrap_or(p.global_enabled))
+        .count();
+
+    let target_projects = match normalized_project {
+        Some(pid) => match state.db.get_project(pid) {
+            Ok(Some(proj)) => vec![proj],
+            Ok(None) => Vec::new(),
+            Err(err) => {
+                return DiagnosticCheck {
+                    id: "extensions-trust".to_string(),
+                    title: "Plugins, MCP & Hooks Trust".to_string(),
+                    status: DiagnosticStatus::Fail,
+                    summary: "Failed to load project for trust check.".to_string(),
+                    details: vec![err.to_string()],
+                    action_hint: None,
+                };
+            }
+        },
+        None => state.db.list_projects(false).unwrap_or_default(),
+    };
+
+    let mut total_mcp = 0usize;
+    let mut unapproved_stdio_mcp = 0usize;
+    let mut trusted_hooks = 0usize;
+    let mut untrusted_hooks = 0usize;
+    let mut modified_hooks = 0usize;
+    let mut details = Vec::new();
+
+    details.push(format!(
+        "Plugins: {enabled_plugins} enabled / {} installed",
+        plugins.len()
+    ));
+
+    for project in &target_projects {
+        let roots: Vec<PathBuf> = project.roots.iter().map(PathBuf::from).collect();
+        let effective =
+            match state
+                .plugins
+                .resolve_effective_extensions(&state.db, &project.id, &roots)
+            {
+                Ok(ext) => ext,
+                Err(_) => continue,
+            };
+
+        for spec in &effective.mcp_servers {
+            total_mcp += 1;
+            if spec.transport.is_stdio() && !is_stdio_approved(&state.db, spec).unwrap_or(false) {
+                unapproved_stdio_mcp += 1;
+                details.push(format!(
+                    "MCP stdio server '{}' in '{}' awaits approval",
+                    spec.name, project.name
+                ));
+            }
+        }
+
+        if let Ok(hook_views) = HooksTrustManager::inspect_project_hooks(
+            &state.db,
+            &project.id,
+            &roots,
+            &effective.hook_dirs,
+        ) {
+            for view in hook_views {
+                match view.status {
+                    HooksTrustStatus::Trusted => {
+                        trusted_hooks += 1;
+                    }
+                    HooksTrustStatus::Untrusted => {
+                        untrusted_hooks += 1;
+                        details.push(format!(
+                            "Untrusted hooks directory in '{}': {}",
+                            project.name, view.dir_path
+                        ));
+                    }
+                    HooksTrustStatus::Modified => {
+                        modified_hooks += 1;
+                        details.push(format!(
+                            "Modified hooks directory in '{}' requires re-approval: {}",
+                            project.name, view.dir_path
+                        ));
+                    }
+                }
+            }
+        }
+    }
+
+    details.push(format!(
+        "MCP servers: {total_mcp} total ({unapproved_stdio_mcp} unapproved stdio)"
+    ));
+    details.push(format!(
+        "Hooks directories: {trusted_hooks} trusted, {untrusted_hooks} untrusted, {modified_hooks} modified"
+    ));
+
+    let needs_attention = unapproved_stdio_mcp > 0 || untrusted_hooks > 0 || modified_hooks > 0;
+    let status = if needs_attention {
+        DiagnosticStatus::Warn
+    } else {
+        DiagnosticStatus::Ok
+    };
+    let summary = if needs_attention {
+        format!(
+            "{enabled_plugins} plugin(s), {total_mcp} MCP server(s), {} hook dir(s) awaiting trust review.",
+            untrusted_hooks + modified_hooks
+        )
+    } else {
+        format!(
+            "{enabled_plugins} enabled plugin(s), {total_mcp} MCP server(s), {trusted_hooks} trusted hook dir(s)."
+        )
+    };
+
+    DiagnosticCheck {
+        id: "extensions-trust".to_string(),
+        title: "Plugins, MCP & Hooks Trust".to_string(),
+        status,
+        summary,
+        details,
+        action_hint: needs_attention
+            .then(|| "Review pending MCP or Hooks trust in Settings".to_string()),
+    }
+}
+
+fn check_storage_footprint(footprint: &StorageFootprint) -> DiagnosticCheck {
+    DiagnosticCheck {
+        id: "storage-footprint".to_string(),
+        title: "Storage Footprint".to_string(),
+        status: DiagnosticStatus::Ok,
+        summary: format!(
+            "Total {} across SQLite, artifacts, and checkpoints.",
+            format_bytes(footprint.total_bytes)
+        ),
+        details: vec![
+            format!("seri.db (+ WAL/SHM): {}", format_bytes(footprint.db_bytes)),
+            format!("artifacts/: {}", format_bytes(footprint.artifacts_bytes)),
+            format!(
+                "checkpoints/blobs/: {}",
+                format_bytes(footprint.checkpoints_bytes)
+            ),
+        ],
+        action_hint: Some("Run Storage GC & Compact DB".to_string()),
+    }
+}
+
+fn check_residual_secrets(
+    state: &AppState,
+    project_id: Option<&str>,
+) -> Result<(DiagnosticCheck, SecretScanSummary), String> {
+    let db_scan = state.db.scan_secrets().map_err(|err| err.to_string())?;
+    let memory_paths = collect_active_memory_paths(state, project_id)?;
+    let (memory_files_affected, memory_findings) = scan_memory_files(&memory_paths)?;
+
+    let mut combined_findings = db_scan.findings_by_kind.clone();
+    for (kind, count) in memory_findings {
+        *combined_findings.entry(kind).or_insert(0) += count;
+    }
+
+    let total_hits: u64 = combined_findings
+        .values()
+        .map(|c| u64::try_from(*c).unwrap_or(u64::MAX))
+        .sum();
+
+    let summary = SecretScanSummary {
+        db_messages_affected: db_scan.messages_scrubbed,
+        db_recaps_affected: db_scan.recaps_scrubbed,
+        memory_files_affected,
+        total_hits,
+        findings_by_kind: combined_findings,
+    };
+
+    let check = if summary.total_hits == 0 {
+        DiagnosticCheck {
+            id: "secret-scan".to_string(),
+            title: "Residual Secret Scan".to_string(),
+            status: DiagnosticStatus::Ok,
+            summary: "No residual secrets detected in SQLite or memory files.".to_string(),
+            details: vec![
+                "SQLite messages & recaps: clean".to_string(),
+                format!("Memory files scanned ({}): clean", memory_paths.len()),
+            ],
+            action_hint: None,
+        }
+    } else {
+        let mut details = vec![
+            format!("SQLite messages affected: {}", summary.db_messages_affected),
+            format!("SQLite recaps affected: {}", summary.db_recaps_affected),
+            format!("Memory files affected: {}", summary.memory_files_affected),
+        ];
+        for (kind, count) in &summary.findings_by_kind {
+            details.push(format!("{kind}: {count}"));
+        }
+        DiagnosticCheck {
+            id: "secret-scan".to_string(),
+            title: "Residual Secret Scan".to_string(),
+            status: DiagnosticStatus::Warn,
+            summary: format!(
+                "Detected {} residual secret hit(s) across database and memory files.",
+                summary.total_hits
+            ),
+            details,
+            action_hint: Some("Scrub & VACUUM".to_string()),
+        }
+    };
+
+    Ok((check, summary))
+}
+
+pub async fn run_diagnostics_impl(
+    state: &AppState,
+    project_id: Option<&str>,
+) -> Result<DiagnosticsReport, String> {
+    let checked_at_ms = now_ms();
+    let sqlite_check = check_sqlite_integrity(state);
+    let credentials_check = check_credentials(state, checked_at_ms);
+    let local_check = check_local_endpoints(state).await;
+    let extensions_check = check_extensions_trust(state, project_id);
+    let storage = compute_storage_footprint(state);
+    let storage_check = check_storage_footprint(&storage);
+    let (secret_check, secret_scan) = check_residual_secrets(state, project_id)?;
+
+    Ok(DiagnosticsReport {
+        checked_at_ms,
+        checks: vec![
+            sqlite_check,
+            credentials_check,
+            local_check,
+            extensions_check,
+            storage_check,
+            secret_check,
+        ],
+        storage,
+        secret_scan,
+    })
+}
+
+pub fn run_storage_gc_impl(state: &AppState) -> Result<StorageGcReport, String> {
+    let footprint_before = compute_storage_footprint(state);
+
+    let deleted_blobs = state
+        .checkpoints
+        .gc_orphan_blobs()
+        .map_err(|err| err.to_string())?;
+    let deleted_artifacts = state
+        .artifacts
+        .gc_orphan_artifacts(&state.db)
+        .map_err(|err| err.to_string())?;
+    let deleted_schedule_runs =
+        prune_old_runs(&state.db, now_ms()).map_err(|err| err.to_string())?;
+
+    state
+        .db
+        .vacuum_and_checkpoint()
+        .map_err(|err| err.to_string())?;
+
+    let footprint_after = compute_storage_footprint(state);
+    let reclaimed_bytes = footprint_before
+        .total_bytes
+        .saturating_sub(footprint_after.total_bytes);
+
+    Ok(StorageGcReport {
+        deleted_blobs: u64::try_from(deleted_blobs).unwrap_or(u64::MAX),
+        deleted_artifacts: u64::try_from(deleted_artifacts).unwrap_or(u64::MAX),
+        deleted_schedule_runs: u64::try_from(deleted_schedule_runs).unwrap_or(u64::MAX),
+        reclaimed_bytes,
+        footprint_before,
+        footprint_after,
+    })
+}
+
+pub fn run_secret_scrub_impl(state: &AppState) -> Result<SecretScrubReport, String> {
+    let db_report = state.db.scrub_secrets().map_err(|err| err.to_string())?;
+    let memory_paths = collect_active_memory_paths(state, None)?;
+    let (memory_files_scrubbed, memory_findings) = scrub_memory_files(&memory_paths)?;
+
+    let mut findings_by_kind = db_report.findings_by_kind;
+    for (kind, count) in memory_findings {
+        *findings_by_kind.entry(kind).or_insert(0) += count;
+    }
+
+    let total_hits_cleaned: u64 = findings_by_kind
+        .values()
+        .map(|c| u64::try_from(*c).unwrap_or(u64::MAX))
+        .sum();
+
+    Ok(SecretScrubReport {
+        messages_scrubbed: db_report.messages_scrubbed,
+        recaps_scrubbed: db_report.recaps_scrubbed,
+        memory_files_scrubbed,
+        total_hits_cleaned,
+        findings_by_kind,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use rusqlite::{params, Connection};
+    use seri_storage::models::{
+        CheckpointEntryState, CheckpointKind, CreateSessionInput, NewCheckpointEntry,
+        NewCheckpointInput, GENERAL_PROJECT_ID,
+    };
+    use seri_storage::secrets::MemorySecretStore;
+    use tempfile::tempdir;
+
+    use super::*;
+
+    fn test_state() -> (tempfile::TempDir, AppState) {
+        let dir = tempdir().unwrap();
+        let state = AppState::init_with_secrets(
+            dir.path().to_path_buf(),
+            Arc::new(MemorySecretStore::new()),
+        )
+        .unwrap();
+        (dir, state)
+    }
+
+    #[tokio::test]
+    async fn diagnostics_passes_sqlite_fk_and_fts5_integrity_on_fresh_state() {
+        let (_dir, state) = test_state();
+
+        let report = run_diagnostics_impl(&state, Some(GENERAL_PROJECT_ID))
+            .await
+            .unwrap();
+        assert_eq!(report.checks.len(), 6);
+
+        let sqlite = report
+            .checks
+            .iter()
+            .find(|c| c.id == "sqlite-integrity")
+            .unwrap();
+        assert_eq!(sqlite.status, DiagnosticStatus::Ok);
+
+        let secrets = report
+            .checks
+            .iter()
+            .find(|c| c.id == "secret-scan")
+            .unwrap();
+        assert_eq!(secrets.status, DiagnosticStatus::Ok);
+        assert_eq!(report.secret_scan.total_hits, 0);
+        assert!(report.storage.db_bytes > 0);
+    }
+
+    #[tokio::test]
+    async fn diagnostics_detects_and_scrubs_residual_secrets_in_sqlite_and_user_memory() {
+        let (dir, state) = test_state();
+        let session = state
+            .db
+            .create_session(CreateSessionInput {
+                project_id: GENERAL_PROJECT_ID.to_string(),
+                title: Some("Leak test".to_string()),
+            })
+            .unwrap();
+
+        let raw_ghp = "ghp_1234567890abcdefghijklmnopWXYZ";
+        let raw_anthropic = "sk-ant-api03-1234567890abcdefghijklmnopqrstuvwxyzABCD";
+
+        // Seed an unredacted row directly in SQLite (simulating legacy pre-redaction data).
+        {
+            let conn = Connection::open(dir.path().join("seri.db")).unwrap();
+            let raw_json = serde_json::json!({
+                "role": "user",
+                "parts": [{ "type": "text", "text": format!("Leaked token {raw_ghp}") }]
+            })
+            .to_string();
+            conn.execute(
+                "INSERT INTO messages (session_id, seq, role, json, search_text, created_at_ms)
+                 VALUES (?1, 0, 'user', ?2, ?3, 1000)",
+                params![session.id, raw_json, format!("Leaked token {raw_ghp}")],
+            )
+            .unwrap();
+        }
+
+        // Seed an unredacted secret directly in USER.md on disk.
+        let user_md = state.memories.path_for(&MemoryScope::User).unwrap();
+        fs::create_dir_all(user_md.parent().unwrap()).unwrap();
+        fs::write(
+            &user_md,
+            format!("- [2026-04-01] API key {raw_anthropic}\n"),
+        )
+        .unwrap();
+
+        let before = run_diagnostics_impl(&state, Some(GENERAL_PROJECT_ID))
+            .await
+            .unwrap();
+        let secret_check_before = before
+            .checks
+            .iter()
+            .find(|c| c.id == "secret-scan")
+            .unwrap();
+        assert_eq!(secret_check_before.status, DiagnosticStatus::Warn);
+        assert_eq!(
+            secret_check_before.action_hint.as_deref(),
+            Some("Scrub & VACUUM")
+        );
+        assert_eq!(before.secret_scan.db_messages_affected, 1);
+        assert_eq!(before.secret_scan.memory_files_affected, 1);
+        assert!(before.secret_scan.total_hits >= 2);
+
+        let scrub = run_secret_scrub_impl(&state).unwrap();
+        assert_eq!(scrub.messages_scrubbed, 1);
+        assert_eq!(scrub.memory_files_scrubbed, 1);
+        assert!(scrub.total_hits_cleaned >= 2);
+
+        let user_md_after = fs::read_to_string(&user_md).unwrap();
+        assert!(!user_md_after.contains(raw_anthropic));
+        assert!(user_md_after.contains("[redacted:anthropic-key:"));
+
+        let after = run_diagnostics_impl(&state, Some(GENERAL_PROJECT_ID))
+            .await
+            .unwrap();
+        let secret_check_after = after.checks.iter().find(|c| c.id == "secret-scan").unwrap();
+        assert_eq!(secret_check_after.status, DiagnosticStatus::Ok);
+        assert_eq!(after.secret_scan.total_hits, 0);
+        assert!(state
+            .db
+            .search_messages(None, raw_ghp, 10)
+            .unwrap()
+            .is_empty());
+    }
+
+    #[test]
+    fn storage_gc_removes_orphan_blobs_and_artifacts_while_preserving_referenced_ones() {
+        let (_dir, state) = test_state();
+        let session = state
+            .db
+            .create_session(CreateSessionInput {
+                project_id: GENERAL_PROJECT_ID.to_string(),
+                title: Some("GC test".to_string()),
+            })
+            .unwrap();
+
+        // Store one referenced checkpoint blob and one orphan checkpoint blob.
+        let keep_hash = state
+            .checkpoints
+            .store_blob(b"referenced checkpoint data")
+            .unwrap();
+        let orphan_hash = state
+            .checkpoints
+            .store_blob(b"orphan checkpoint data")
+            .unwrap();
+        state
+            .db
+            .insert_checkpoint(NewCheckpointInput {
+                session_id: session.id.clone(),
+                project_id: GENERAL_PROJECT_ID.to_string(),
+                kind: CheckpointKind::Mutation,
+                tool_name: "write_file".to_string(),
+                summary: "keep blob".to_string(),
+                entries: vec![NewCheckpointEntry {
+                    path: "/workspace/a.txt".to_string(),
+                    state: CheckpointEntryState::Present,
+                    blake3_hash: Some(keep_hash.clone()),
+                    bytes: Some(26),
+                }],
+            })
+            .unwrap();
+
+        // Store one referenced artifact and create one orphan artifact file on disk.
+        let png_bytes = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x01];
+        let keep_artifact = state
+            .artifacts
+            .store_bytes(&state.db, &session.id, "image/png", &png_bytes)
+            .unwrap();
+        let orphan_artifact_dir = state.artifacts.root().join("orphan-session");
+        fs::create_dir_all(&orphan_artifact_dir).unwrap();
+        let orphan_artifact_path = orphan_artifact_dir.join("stale.png");
+        fs::write(&orphan_artifact_path, vec![0xAB; 4096]).unwrap();
+
+        let gc = run_storage_gc_impl(&state).unwrap();
+        assert_eq!(gc.deleted_blobs, 1);
+        assert_eq!(gc.deleted_artifacts, 1);
+
+        assert!(state.checkpoints.blob_path(&keep_hash).unwrap().exists());
+        assert!(!state.checkpoints.blob_path(&orphan_hash).unwrap().exists());
+        assert!(!orphan_artifact_path.exists());
+        let (_mime, loaded) = state
+            .artifacts
+            .read_artifact(&state.db, &session.id, &keep_artifact.sha256)
+            .unwrap();
+        assert_eq!(loaded, png_bytes);
+    }
+}

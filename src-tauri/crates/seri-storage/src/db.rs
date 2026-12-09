@@ -13,15 +13,15 @@ use crate::error::StorageError;
 use crate::models::{
     ArtifactRecord, CatalogCacheEntry, CheckpointEntryRecord, CheckpointEntryState, CheckpointKind,
     CheckpointRecord, CreateLocalEndpointInput, CreatePlanInput, CreateProjectInput,
-    CreateScheduleInput, CreateSessionInput, HooksTrustRecord, LocalEndpointRecord,
-    LocalModelOverrideRecord, LocalPreset, McpTrustRecord, MessageSearchHit, NewCheckpointInput,
-    NewReviewProposalInput, NewScheduleRunInput, PlanRecord, PlanStatus, PluginStateRecord,
-    Project, ProjectKind, ReviewProposalKind, ReviewProposalRecord, ReviewProposalStatus,
-    ScheduleCadenceKind, SchedulePhase, ScheduleRecord, ScheduleRunRecord, ScheduleRunStatus,
-    ScheduleRuntimeState, ScrubReport, SessionCompactState, SessionSummary, StoredMessage,
-    UpdateLocalEndpointInput, UpdateProjectInput, UpdateScheduleInput, UpdateScheduleRunInput,
-    UpsertHooksTrustInput, UpsertLocalModelOverrideInput, UpsertMcpTrustInput,
-    UpsertPluginStateInput, GENERAL_PROJECT_ID,
+    CreateScheduleInput, CreateSessionInput, DbIntegrityReport, HooksTrustRecord,
+    LocalEndpointRecord, LocalModelOverrideRecord, LocalPreset, McpTrustRecord, MessageSearchHit,
+    NewCheckpointInput, NewReviewProposalInput, NewScheduleRunInput, PlanRecord, PlanStatus,
+    PluginStateRecord, Project, ProjectKind, ReviewProposalKind, ReviewProposalRecord,
+    ReviewProposalStatus, ScheduleCadenceKind, SchedulePhase, ScheduleRecord, ScheduleRunRecord,
+    ScheduleRunStatus, ScheduleRuntimeState, ScrubReport, SessionCompactState, SessionSummary,
+    StoredMessage, UpdateLocalEndpointInput, UpdateProjectInput, UpdateScheduleInput,
+    UpdateScheduleRunInput, UpsertHooksTrustInput, UpsertLocalModelOverrideInput,
+    UpsertMcpTrustInput, UpsertPluginStateInput, GENERAL_PROJECT_ID,
 };
 use crate::redact::{redact_json, redact_text, SecretKind};
 
@@ -1160,6 +1160,50 @@ impl Database {
     pub fn scan_secrets(&self) -> Result<ScrubReport, StorageError> {
         let conn = self.lock()?;
         Ok(collect_pending_scrub(&conn)?.report)
+    }
+
+    pub fn check_integrity(&self) -> Result<DbIntegrityReport, StorageError> {
+        let conn = self.lock()?;
+        let mut foreign_key_errors = Vec::new();
+        {
+            let mut stmt = conn.prepare("PRAGMA foreign_key_check")?;
+            let mut rows = stmt.query([])?;
+            while let Some(row) = rows.next()? {
+                let table: String = row.get(0)?;
+                let rowid: i64 = row.get(1)?;
+                let parent: String = row.get(2)?;
+                foreign_key_errors.push(format!(
+                    "table '{table}' rowid {rowid} references missing parent in '{parent}'"
+                ));
+            }
+        }
+
+        let (fts5_ok, fts5_error) = match conn.execute(
+            "INSERT INTO messages_fts(messages_fts) VALUES('integrity-check')",
+            [],
+        ) {
+            Ok(_) => (true, None),
+            Err(err) => (false, Some(err.to_string())),
+        };
+
+        Ok(DbIntegrityReport {
+            foreign_keys_ok: foreign_key_errors.is_empty(),
+            foreign_key_errors,
+            fts5_ok,
+            fts5_error,
+        })
+    }
+
+    pub fn vacuum_and_checkpoint(&self) -> Result<(), StorageError> {
+        let conn = self.lock()?;
+        if self.is_file_backed {
+            conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
+        }
+        conn.execute_batch("VACUUM;")?;
+        if self.is_file_backed {
+            conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
+        }
+        Ok(())
     }
 
     pub fn scrub_secrets(&self) -> Result<ScrubReport, StorageError> {
@@ -6079,5 +6123,43 @@ mod tests {
         assert_eq!(db.get_schedule(&sched.id).unwrap(), None);
         assert!(db.list_schedule_runs(&sched.id, None).unwrap().is_empty());
         assert!(db.list_hooks_trust(Some(&proj.id)).unwrap().is_empty());
+    }
+
+    #[test]
+    fn integrity_check_and_vacuum_succeed_on_populated_file_db() {
+        let dir = tempdir().unwrap();
+        let db_path = dir.path().join("seri.db");
+        let db = Database::open(&db_path).unwrap();
+
+        let session = db
+            .create_session(CreateSessionInput {
+                project_id: GENERAL_PROJECT_ID.to_string(),
+                title: Some("Integrity test".to_string()),
+            })
+            .unwrap();
+        db.replace_session_messages(
+            &session.id,
+            &[StoredMessage {
+                seq: 0,
+                role: "user".to_string(),
+                json: serde_json::json!({ "role": "user", "parts": [{ "type": "text", "text": "hello fts5" }] }),
+                search_text: "hello fts5".to_string(),
+                created_at_ms: 1_000,
+            }],
+            &HashSet::new(),
+        )
+        .unwrap();
+
+        let integrity = db.check_integrity().unwrap();
+        assert!(integrity.foreign_keys_ok);
+        assert!(integrity.foreign_key_errors.is_empty());
+        assert!(integrity.fts5_ok);
+        assert!(integrity.fts5_error.is_none());
+
+        db.vacuum_and_checkpoint().unwrap();
+
+        let integrity_after = db.check_integrity().unwrap();
+        assert!(integrity_after.foreign_keys_ok);
+        assert!(integrity_after.fts5_ok);
     }
 }

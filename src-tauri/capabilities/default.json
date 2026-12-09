@@ -3,5 +3,5 @@
   "identifier": "default",
   "description": "Default capability for the main Seri window.",
   "windows": ["main"],
-  "permissions": ["core:default", "dialog:default", "opener:default"]
+  "permissions": ["core:default", "dialog:default", "notification:default", "opener:default"]
 }
