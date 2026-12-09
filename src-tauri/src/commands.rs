@@ -2,6 +2,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use seri_core::{InterruptResponse, TurnEvent};
+use seri_extensions::{ArchivistConfig, McpToolDescriptor, PluginSummary, ReviewProposalView};
 use seri_providers::{
     apply_codex_catalog_overlay, apply_discoveries_to_catalog, apply_grok_catalog_overlay,
     disconnect_codex, discover_grok_endpoints, fetch_codex_catalog_models,
@@ -14,9 +15,9 @@ use seri_providers::{
 };
 use seri_storage::models::{
     CheckpointRecord, CreateLocalEndpointInput, CreateProjectInput, CreateSessionInput,
-    LocalEndpointRecord, LocalModelOverrideRecord, MessageSearchHit, Project, RestoreOutcome,
-    RestorePlan, SessionSummary, UpdateLocalEndpointInput, UpdateProjectInput,
-    UpsertLocalModelOverrideInput,
+    LocalEndpointRecord, LocalModelOverrideRecord, MessageSearchHit, PlanRecord, PlanStatus,
+    Project, RestoreOutcome, RestorePlan, SessionSummary, UpdateLocalEndpointInput,
+    UpdateProjectInput, UpsertLocalModelOverrideInput,
 };
 use seri_storage::secrets::{mask_secret, SecretKey};
 use seri_tools::PermissionPolicy;
@@ -33,6 +34,14 @@ use crate::chat::{
     restore_checkpoint_with_store, send_chat_message_impl, undo_last_checkpoint_with_store,
     update_session_title_impl, AttachedImageView, CompactionOutcomeView, SendChatInput,
     SessionTranscriptView,
+};
+use crate::extensions::{
+    approve_mcp_stdio_server_impl, approve_review_proposal_impl, decide_plan_impl,
+    get_archivist_config_impl, get_memory_contents_impl, install_plugin_from_folder_impl,
+    list_active_skills_impl, list_mcp_servers_impl, list_pending_reviews_impl, list_plugins_impl,
+    list_session_plans_impl, refresh_mcp_server_tools_impl, reject_review_proposal_impl,
+    save_memory_content_impl, set_plugin_enabled_impl, uninstall_plugin_impl,
+    update_archivist_config_impl, McpServerStatusView, MemoryContentsView, SkillSummaryView,
 };
 use crate::permissions::{
     delete_project_policy_override, get_permission_policy_impl,
@@ -674,6 +683,157 @@ pub fn open_path_in_os(app: AppHandle, path: String) -> Result<(), String> {
     app.opener()
         .open_path(canonical.to_string_lossy().as_ref(), None::<&str>)
         .map_err(|err| format!("Failed to open path in OS: {err}"))
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn list_session_plans(
+    state: State<'_, AppState>,
+    session_id: String,
+) -> Result<Vec<PlanRecord>, String> {
+    list_session_plans_impl(&state, &session_id)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn decide_plan(
+    state: State<'_, AppState>,
+    plan_id: String,
+    status: PlanStatus,
+    feedback: Option<String>,
+) -> Result<PlanRecord, String> {
+    decide_plan_impl(&state, &plan_id, status, feedback)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn list_pending_reviews(state: State<'_, AppState>) -> Result<Vec<ReviewProposalView>, String> {
+    list_pending_reviews_impl(&state)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn approve_review_proposal(
+    state: State<'_, AppState>,
+    id: String,
+    edited_content: Option<String>,
+    expected_base_sha256: Option<String>,
+) -> Result<(), String> {
+    approve_review_proposal_impl(&state, &id, edited_content, expected_base_sha256)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn reject_review_proposal(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    reject_review_proposal_impl(&state, &id)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn get_memory_contents(
+    state: State<'_, AppState>,
+    project_id: Option<String>,
+) -> Result<MemoryContentsView, String> {
+    get_memory_contents_impl(&state, project_id.as_deref())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn save_memory_content(
+    state: State<'_, AppState>,
+    scope: String,
+    project_id: Option<String>,
+    content: String,
+) -> Result<(), String> {
+    save_memory_content_impl(&state, &scope, project_id.as_deref(), &content)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn get_archivist_config(state: State<'_, AppState>) -> Result<ArchivistConfig, String> {
+    get_archivist_config_impl(&state)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn update_archivist_config(
+    state: State<'_, AppState>,
+    config: ArchivistConfig,
+) -> Result<ArchivistConfig, String> {
+    update_archivist_config_impl(&state, config)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn list_active_skills(
+    state: State<'_, AppState>,
+    project_id: String,
+) -> Result<Vec<SkillSummaryView>, String> {
+    list_active_skills_impl(&state, &project_id)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn list_plugins(
+    state: State<'_, AppState>,
+    project_id: Option<String>,
+) -> Result<Vec<PluginSummary>, String> {
+    list_plugins_impl(&state, project_id.as_deref())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn install_plugin_from_folder(
+    state: State<'_, AppState>,
+    source_dir: String,
+) -> Result<PluginSummary, String> {
+    install_plugin_from_folder_impl(&state, &source_dir)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn set_plugin_enabled(
+    state: State<'_, AppState>,
+    plugin_id: String,
+    scope_key: String,
+    enabled: bool,
+) -> Result<PluginSummary, String> {
+    set_plugin_enabled_impl(&state, &plugin_id, &scope_key, enabled)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn uninstall_plugin(state: State<'_, AppState>, plugin_id: String) -> Result<(), String> {
+    uninstall_plugin_impl(&state, &plugin_id)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn list_mcp_servers(
+    state: State<'_, AppState>,
+    project_id: String,
+) -> Result<Vec<McpServerStatusView>, String> {
+    list_mcp_servers_impl(&state, &project_id)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn approve_mcp_stdio_server(
+    state: State<'_, AppState>,
+    project_id: String,
+    server_name: String,
+) -> Result<(), String> {
+    approve_mcp_stdio_server_impl(&state, &project_id, &server_name)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn refresh_mcp_server_tools(
+    state: State<'_, AppState>,
+    project_id: String,
+    server_name: String,
+) -> Result<Vec<McpToolDescriptor>, String> {
+    refresh_mcp_server_tools_impl(&state, &project_id, &server_name).await
 }
 
 fn now_ms() -> i64 {

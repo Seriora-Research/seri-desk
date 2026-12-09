@@ -1,18 +1,32 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::future::Future;
 use std::path::PathBuf;
+use std::pin::Pin;
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use seri_core::{
-    build_session_context_tier, build_stable_tier, build_system_prompt, build_volatile_tier,
-    compact_conversation, estimate_window_tokens, load_agents_md, run_turn_with_guard,
-    CompactionHold, CompactionOutcome, ConversationArchive, InterruptResponse, MaxDuration,
-    ModelStreamer, NoopToolExecutor, PromptTiers, ProviderModelStreamer, ProviderSummaryGenerator,
-    StreamFuture, ToolExecutor, TurnConfig, TurnContext, TurnEvent, DEFAULT_CONTEXT_WINDOW,
-    DEFAULT_PRESERVE_RECENT_TOKENS,
+    ask_plan_questions_tool_definition, ask_user_tool_definition, build_stable_tier,
+    build_system_prompt, build_volatile_tier, compact_conversation,
+    dispatch_subagents_tool_definition, estimate_window_tokens, execute_ask_plan_questions,
+    execute_ask_user, execute_dispatch_subagents, execute_submit_plan, execute_todo_tool,
+    format_todo_tool_output, is_plan_mode_tool, load_agents_md, run_turn_with_guard,
+    strip_mutating_tool_definitions, submit_plan_tool_definition, todo_list_from_messages,
+    todo_tool_definition, AgentRegistry, CompactionHold, CompactionOutcome, ConversationArchive,
+    DenialKind, InterruptGate, InterruptResponse, MaxDuration, ModelStreamer, NoopToolExecutor,
+    PromptTiers, ProviderModelStreamer, ProviderSummaryGenerator, RoleRouteTable, StreamFuture,
+    SubagentDispatchContext, SummaryGenerator, TodoItem, ToolCallContext, ToolExecutionOutcome,
+    ToolExecutor, TurnConfig, TurnContext, TurnEvent, ASK_PLAN_QUESTIONS_TOOL_NAME,
+    ASK_USER_OVERLAY, ASK_USER_TOOL_NAME, DEFAULT_CONTEXT_WINDOW, DEFAULT_PRESERVE_RECENT_TOKENS,
+    DISPATCH_SUBAGENTS_TOOL_NAME, PLAN_MODE_OVERLAY, SUBMIT_PLAN_TOOL_NAME, TODO_TOOL_NAME,
+};
+use seri_extensions::{
+    model_invocable_skills, render_always_rules_tier, render_skill_invocation, render_skills_tier,
+    skill_tool_definition, SkillEntry, SKILL_TOOL_NAME,
 };
 use seri_providers::{
     apply_local_model_override, capabilities_for_local_model, codex_request_headers,
@@ -20,12 +34,12 @@ use seri_providers::{
     refresh_grok_grant, CatalogModel, CatalogService, ChatMessage, ContentPart, CredentialKind,
     MessageRole, ModelPricing, OpenRouterOptions, ProtocolAdapterKind, ProviderCapabilities,
     ProviderError, ProviderRegistry, ReasoningEffort, ReasoningSupport, StallConfig, StreamRequest,
-    CODEX_PROVIDER_ID, DEFAULT_LOCAL_CONTEXT_WINDOW, DEFAULT_LOCAL_MAX_OUTPUT_TOKENS,
-    GROK_PROVIDER_ID,
+    ToolDefinition, CODEX_PROVIDER_ID, DEFAULT_LOCAL_CONTEXT_WINDOW,
+    DEFAULT_LOCAL_MAX_OUTPUT_TOKENS, GROK_PROVIDER_ID,
 };
 use seri_storage::artifacts::{validate_and_sniff_image, ArtifactStore, MAX_IMAGE_BYTES};
 use seri_storage::models::{
-    CheckpointRecord, RestoreOutcome, RestorePlan, SessionSummary, StoredMessage,
+    CheckpointRecord, PlanRecord, RestoreOutcome, RestorePlan, SessionSummary, StoredMessage,
 };
 use seri_storage::secrets::SecretKey;
 use seri_storage::Database;
@@ -49,6 +63,8 @@ const MAX_IMAGE_BASE64_LEN: usize = (MAX_IMAGE_BYTES.div_ceil(3) * 4) + 1_024;
 pub struct SessionTranscriptView {
     pub session: SessionSummary,
     pub messages: Vec<ChatMessageView>,
+    pub plans: Vec<PlanRecord>,
+    pub todos: Vec<TodoItem>,
     pub compact_window_start: u32,
     pub estimated_window_tokens: u32,
 }
@@ -113,6 +129,8 @@ pub struct SendChatInput {
     pub credential_kind: CredentialKind,
     pub reasoning_effort: Option<ReasoningEffort>,
     pub max_duration_secs: Option<u32>,
+    #[serde(default)]
+    pub plan_mode: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
@@ -204,6 +222,208 @@ impl ModelStreamer for HydratingModelStreamer {
     }
 }
 
+struct AgentToolRouter {
+    base: Arc<ToolSuite>,
+    db: Database,
+    interrupts: Arc<InterruptGate>,
+    emit_event: Arc<dyn Fn(TurnEvent) + Send + Sync>,
+    plan_mode: bool,
+    skills: Vec<SkillEntry>,
+    subagent_registry: Arc<AgentRegistry>,
+    subagent_parent_request: StreamRequest,
+    subagent_parent_config: TurnConfig,
+    subagent_streamer: Arc<dyn ModelStreamer>,
+    subagent_summarizer: Arc<dyn SummaryGenerator>,
+}
+
+impl AgentToolRouter {
+    fn execute_skill(&self, arguments: &Value) -> ToolExecutionOutcome {
+        let Some(obj) = arguments.as_object() else {
+            return ToolExecutionOutcome::Error {
+                message: "skill tool arguments must be a JSON object.".to_string(),
+            };
+        };
+        let skill_name = obj
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or("");
+        if skill_name.is_empty() {
+            return ToolExecutionOutcome::Error {
+                message: "skill tool requires a non-empty `name`.".to_string(),
+            };
+        }
+        let arg_str = obj
+            .get("arguments")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+
+        let Some(skill) = model_invocable_skills(&self.skills)
+            .into_iter()
+            .find(|entry| entry.name == skill_name)
+        else {
+            return ToolExecutionOutcome::Error {
+                message: format!("Unknown or non-invocable skill \"{skill_name}\"."),
+            };
+        };
+
+        match render_skill_invocation(skill, arg_str) {
+            Ok(rendered) => ToolExecutionOutcome::Ok {
+                output_preview: format!("Loaded skill \"{}\"", skill.name),
+                output: rendered,
+            },
+            Err(err) => ToolExecutionOutcome::Error {
+                message: err.to_string(),
+            },
+        }
+    }
+}
+
+impl ToolExecutor for AgentToolRouter {
+    fn definitions(&self) -> Vec<ToolDefinition> {
+        let mut defs = self.base.definitions();
+        defs.push(ask_user_tool_definition());
+        defs.push(todo_tool_definition());
+        if let Some(skill_def) = skill_tool_definition(&self.skills) {
+            defs.push(skill_def);
+        }
+        if self.plan_mode {
+            defs.push(ask_plan_questions_tool_definition());
+            defs.push(submit_plan_tool_definition());
+            strip_mutating_tool_definitions(defs, |name| self.is_read_only(name))
+        } else {
+            defs.push(dispatch_subagents_tool_definition(&self.subagent_registry));
+            defs
+        }
+    }
+
+    fn is_read_only(&self, name: &str) -> bool {
+        self.base.is_read_only(name)
+            || is_plan_mode_tool(name)
+            || matches!(name, TODO_TOOL_NAME | SKILL_TOOL_NAME)
+    }
+
+    fn execute<'a>(
+        &'a self,
+        name: &'a str,
+        arguments: &'a Value,
+        ctx: ToolCallContext,
+        cancel: CancellationToken,
+    ) -> Pin<Box<dyn Future<Output = ToolExecutionOutcome> + Send + 'a>> {
+        match name {
+            ASK_USER_TOOL_NAME => Box::pin(async move {
+                let emit = Arc::clone(&self.emit_event);
+                let mut on_ev = move |event: TurnEvent| emit(event);
+                execute_ask_user(
+                    &self.interrupts,
+                    &ctx.session_id,
+                    arguments,
+                    &mut on_ev,
+                    cancel,
+                )
+                .await
+            }),
+            ASK_PLAN_QUESTIONS_TOOL_NAME => Box::pin(async move {
+                if !self.plan_mode {
+                    return ToolExecutionOutcome::Error {
+                        message: "ask_plan_questions is only available in Plan Mode.".to_string(),
+                    };
+                }
+                let emit = Arc::clone(&self.emit_event);
+                let mut on_ev = move |event: TurnEvent| emit(event);
+                execute_ask_plan_questions(
+                    &self.interrupts,
+                    &ctx.session_id,
+                    arguments,
+                    &mut on_ev,
+                    cancel,
+                )
+                .await
+            }),
+            SUBMIT_PLAN_TOOL_NAME => Box::pin(async move {
+                if !self.plan_mode {
+                    return ToolExecutionOutcome::Error {
+                        message: "submit_plan is only available in Plan Mode.".to_string(),
+                    };
+                }
+                let emit = Arc::clone(&self.emit_event);
+                let mut on_ev = move |event: TurnEvent| emit(event);
+                execute_submit_plan(
+                    &self.db,
+                    &ctx.session_id,
+                    &ctx.project_id,
+                    arguments,
+                    &mut on_ev,
+                )
+            }),
+            TODO_TOOL_NAME => Box::pin(async move {
+                match execute_todo_tool(arguments) {
+                    Ok(items) => {
+                        let output = format_todo_tool_output(&items);
+                        let preview = format!("Updated checklist ({} items)", items.len());
+                        (self.emit_event)(TurnEvent::TodoUpdated { items });
+                        ToolExecutionOutcome::Ok {
+                            output,
+                            output_preview: preview,
+                        }
+                    }
+                    Err(err) => ToolExecutionOutcome::Error {
+                        message: err.to_string(),
+                    },
+                }
+            }),
+            SKILL_TOOL_NAME => Box::pin(async move { self.execute_skill(arguments) }),
+            DISPATCH_SUBAGENTS_TOOL_NAME => Box::pin(async move {
+                if self.plan_mode {
+                    return ToolExecutionOutcome::Denied {
+                        kind: DenialKind::Blocked,
+                        reason: "Subagent dispatch is disabled in Plan Mode.".to_string(),
+                        is_destructive: false,
+                        withhold_arguments: false,
+                    };
+                }
+                let dispatch_ctx = SubagentDispatchContext {
+                    project_id: ctx.project_id,
+                    session_id: ctx.session_id,
+                    workspace_roots: ctx.workspace_roots,
+                    tool_call_id: ctx.tool_call_id,
+                    parent_request: self.subagent_parent_request.clone(),
+                    parent_config: self.subagent_parent_config.clone(),
+                    parent_streamer: Arc::clone(&self.subagent_streamer),
+                    summarizer: Arc::clone(&self.subagent_summarizer),
+                    parent_tools: Arc::clone(&self.base) as Arc<dyn ToolExecutor>,
+                    registry: Arc::clone(&self.subagent_registry),
+                    role_routes: RoleRouteTable::new(),
+                    route_resolver: None,
+                    max_child_iterations: None,
+                    on_event: Some(Arc::clone(&self.emit_event)),
+                };
+                match execute_dispatch_subagents(&dispatch_ctx, arguments, cancel).await {
+                    Ok(result) => result.into_tool_outcome(),
+                    Err(err) => ToolExecutionOutcome::Error {
+                        message: err.to_string(),
+                    },
+                }
+            }),
+            other => {
+                if self.plan_mode && !self.base.is_read_only(other) {
+                    return Box::pin(async move {
+                        ToolExecutionOutcome::Denied {
+                            kind: DenialKind::Blocked,
+                            reason: format!(
+                                "Tool \"{other}\" is disabled while Plan Mode is active."
+                            ),
+                            is_destructive: false,
+                            withhold_arguments: false,
+                        }
+                    });
+                }
+                self.base.execute(other, arguments, ctx, cancel)
+            }
+        }
+    }
+}
+
 pub(crate) fn load_session_transcript_impl(
     state: &AppState,
     session_id: &str,
@@ -221,6 +441,11 @@ pub(crate) fn load_session_transcript_impl(
         ConversationArchive::load_from_db(&state.db, session_id).map_err(|err| err.to_string())?;
     let estimated_window_tokens = estimate_window_tokens(&archive.active_window());
     let compact_window_start = u32::try_from(archive.compact.window_start).unwrap_or(u32::MAX);
+    let plans = state
+        .db
+        .list_session_plans(session_id)
+        .map_err(|err| err.to_string())?;
+    let todos = todo_list_from_messages(&archive.messages);
 
     let messages = stored
         .into_iter()
@@ -230,6 +455,8 @@ pub(crate) fn load_session_transcript_impl(
     Ok(SessionTranscriptView {
         session,
         messages,
+        plans,
+        todos,
         compact_window_start,
         estimated_window_tokens,
     })
@@ -317,11 +544,44 @@ where
     }
 
     let workspace_roots: Vec<PathBuf> = project.roots.iter().map(PathBuf::from).collect();
+    let effective_extensions = state
+        .plugins
+        .resolve_effective_extensions(&state.db, &session.project_id, &workspace_roots)
+        .unwrap_or_default();
+
     let agents_md = load_agents_md(&workspace_roots);
+    let always_rules_tier = render_always_rules_tier(&effective_extensions.rules);
+    let skills_tier = render_skills_tier(&effective_extensions.skills);
+    let session_context = [
+        agents_md.as_deref().unwrap_or_default().trim(),
+        always_rules_tier.trim(),
+        skills_tier.trim(),
+    ]
+    .into_iter()
+    .filter(|section| !section.is_empty())
+    .collect::<Vec<_>>()
+    .join("\n\n");
+
+    let memory_tier = state
+        .memories
+        .render_memory_tier(Some(&session.project_id))
+        .ok()
+        .filter(|text| !text.trim().is_empty());
+    let overlay = if input.plan_mode {
+        PLAN_MODE_OVERLAY
+    } else {
+        ASK_USER_OVERLAY
+    };
+
     let system_prompt = build_system_prompt(&PromptTiers {
-        stable: build_stable_tier(true),
-        session_context: build_session_context_tier(agents_md.as_deref(), &[], &[]),
-        volatile: build_volatile_tier(&target.model_display_name, std::env::consts::OS, None, None),
+        stable: build_stable_tier(!input.plan_mode),
+        session_context,
+        volatile: build_volatile_tier(
+            &target.model_display_name,
+            std::env::consts::OS,
+            memory_tier.as_deref(),
+            Some(overlay),
+        ),
     });
 
     let base_request = StreamRequest {
@@ -359,7 +619,7 @@ where
         session_id: session_id.clone(),
         workspace_roots: workspace_roots.clone(),
         base_request: base_request.clone(),
-        config: turn_config,
+        config: turn_config.clone(),
         compaction_hold: state.get_compaction_hold(&session_id),
     };
 
@@ -370,35 +630,75 @@ where
     let diff_writer = Arc::clone(&pending_diffs);
     let interrupt_emitter = Arc::clone(&shared_on_event);
     let policy_db = state.db.clone();
-    let tool_suite = ToolSuite::new(
-        workspace_roots,
-        effective_policy,
-        (*state.interrupts).clone(),
-    )
-    .map_err(|err| err.to_string())?
-    .with_eol_cache(Arc::clone(&state.eol_cache))
-    .with_checkpoint_store(Arc::clone(&state.checkpoints))
-    .with_on_file_diff(Arc::new(move |call_ctx, diff| {
-        if let Ok(mut map) = diff_writer.lock() {
-            map.insert(call_ctx.tool_call_id.clone(), diff.clone());
-        }
-    }))
-    .with_on_interrupt(Arc::new(move |_call_ctx, event| {
-        let turn_event = match event {
-            InterruptLifecycleEvent::Requested(request) => {
-                TurnEvent::InterruptRequested { request }
+    let tool_suite = Arc::new(
+        ToolSuite::new(
+            workspace_roots,
+            effective_policy,
+            (*state.interrupts).clone(),
+        )
+        .map_err(|err| err.to_string())?
+        .with_eol_cache(Arc::clone(&state.eol_cache))
+        .with_checkpoint_store(Arc::clone(&state.checkpoints))
+        .with_on_file_diff(Arc::new(move |call_ctx, diff| {
+            if let Ok(mut map) = diff_writer.lock() {
+                map.insert(call_ctx.tool_call_id.clone(), diff.clone());
             }
-            InterruptLifecycleEvent::Resolved { interrupt_id } => {
-                TurnEvent::InterruptResolved { interrupt_id }
+        }))
+        .with_on_interrupt(Arc::new(move |_call_ctx, event| {
+            let turn_event = match event {
+                InterruptLifecycleEvent::Requested(request) => {
+                    TurnEvent::InterruptRequested { request }
+                }
+                InterruptLifecycleEvent::Resolved { interrupt_id } => {
+                    TurnEvent::InterruptResolved { interrupt_id }
+                }
+            };
+            if let Ok(mut cb) = interrupt_emitter.lock() {
+                cb(turn_event);
             }
-        };
-        if let Ok(mut cb) = interrupt_emitter.lock() {
-            cb(turn_event);
+        }))
+        .with_on_policy_updated(Arc::new(move |call_ctx, updated_policy| {
+            let _ = save_project_policy_override(&policy_db, &call_ctx.project_id, updated_policy);
+        })),
+    );
+
+    let streamer = Arc::new(HydratingModelStreamer::new(
+        ProviderModelStreamer::new(state.provider_client.clone(), target.adapter),
+        state.db.clone(),
+        state.artifacts.clone(),
+        session_id.clone(),
+    ));
+    let summarizer = Arc::new(ProviderSummaryGenerator::new(
+        state.provider_client.clone(),
+        target.adapter,
+        base_request.clone(),
+    ));
+
+    let mut subagent_registry = AgentRegistry::with_builtins();
+    for agent in effective_extensions.agents {
+        let _ = subagent_registry.register(agent);
+    }
+
+    let router_emitter_lock = Arc::clone(&shared_on_event);
+    let router_emit: Arc<dyn Fn(TurnEvent) + Send + Sync> = Arc::new(move |event| {
+        if let Ok(mut cb) = router_emitter_lock.lock() {
+            cb(event);
         }
-    }))
-    .with_on_policy_updated(Arc::new(move |call_ctx, updated_policy| {
-        let _ = save_project_policy_override(&policy_db, &call_ctx.project_id, updated_policy);
-    }));
+    });
+
+    let agent_router = AgentToolRouter {
+        base: tool_suite,
+        db: state.db.clone(),
+        interrupts: Arc::clone(&state.interrupts),
+        emit_event: router_emit,
+        plan_mode: input.plan_mode,
+        skills: effective_extensions.skills,
+        subagent_registry: Arc::new(subagent_registry),
+        subagent_parent_request: base_request,
+        subagent_parent_config: turn_config,
+        subagent_streamer: Arc::clone(&streamer) as Arc<dyn ModelStreamer>,
+        subagent_summarizer: Arc::clone(&summarizer) as Arc<dyn SummaryGenerator>,
+    };
 
     let diff_reader = Arc::clone(&pending_diffs);
     let turn_emitter = Arc::clone(&shared_on_event);
@@ -424,27 +724,18 @@ where
     };
 
     let tool_executor: &dyn ToolExecutor = if target.capabilities.supports_tool_calling {
-        &tool_suite
+        &agent_router
     } else {
         &NoopToolExecutor
     };
-
-    let streamer = HydratingModelStreamer::new(
-        ProviderModelStreamer::new(state.provider_client.clone(), target.adapter),
-        state.db.clone(),
-        state.artifacts.clone(),
-        session_id.clone(),
-    );
-    let summarizer =
-        ProviderSummaryGenerator::new(state.provider_client.clone(), target.adapter, base_request);
 
     let outcome = run_turn_with_guard(
         turn_guard,
         ctx,
         &mut archive,
         &state.db,
-        &streamer,
-        &summarizer,
+        streamer.as_ref(),
+        summarizer.as_ref(),
         tool_executor,
         forward_event,
     )
@@ -1437,6 +1728,7 @@ mod tests {
                 credential_kind: CredentialKind::Local,
                 reasoning_effort: None,
                 max_duration_secs: Some(30),
+                plan_mode: false,
             },
             move |ev| events_sink.lock().unwrap().push(ev),
         )
@@ -1533,6 +1825,7 @@ mod tests {
                 credential_kind: CredentialKind::Subscription,
                 reasoning_effort: None,
                 max_duration_secs: None,
+                plan_mode: false,
             },
             |_| {},
         )
@@ -1788,6 +2081,7 @@ mod tests {
                 credential_kind: CredentialKind::Local,
                 reasoning_effort: None,
                 max_duration_secs: Some(30),
+                plan_mode: false,
             },
             move |ev| {
                 if let TurnEvent::InterruptRequested {
@@ -1875,5 +2169,138 @@ mod tests {
         let after_undo = list_checkpoints_impl(&state, &session.id).unwrap();
         assert_eq!(after_undo.len(), 2);
         assert_eq!(after_undo[1].kind, CheckpointKind::PreUndo);
+    }
+
+    #[tokio::test]
+    async fn plan_mode_turn_strips_mutating_tools_submits_plan_and_decides_cleanly() {
+        use crate::extensions::{decide_plan_impl, list_session_plans_impl};
+        use seri_storage::models::{CreateProjectInput, PlanStatus};
+
+        let (_data_dir, state) = test_state();
+        let workspace = tempdir().unwrap();
+
+        let project = state
+            .db
+            .create_project(CreateProjectInput {
+                name: "Plan E2E".to_string(),
+                roots: vec![workspace.path().to_string_lossy().to_string()],
+            })
+            .unwrap();
+        let session = state
+            .db
+            .create_session(CreateSessionInput {
+                project_id: project.id.clone(),
+                title: Some("Plan mode test".to_string()),
+            })
+            .unwrap();
+
+        let submit_args = json!({
+            "title": "Add caching layer",
+            "markdown": "## Scope\n- Add in-memory cache\n\n## Verification\n- Run cargo test",
+        })
+        .to_string();
+        let step1_chunk = json!({
+            "id": "chatcmpl-plan-1",
+            "choices": [{
+                "index": 0,
+                "delta": {
+                    "role": "assistant",
+                    "tool_calls": [{
+                        "index": 0,
+                        "id": "call_submit_plan_1",
+                        "type": "function",
+                        "function": {
+                            "name": "submit_plan",
+                            "arguments": submit_args,
+                        }
+                    }]
+                },
+                "finish_reason": null
+            }]
+        });
+        let step1_finish = json!({
+            "id": "chatcmpl-plan-1",
+            "choices": [{
+                "index": 0,
+                "delta": {},
+                "finish_reason": "tool_calls"
+            }],
+            "usage": { "prompt_tokens": 60, "completion_tokens": 25 }
+        });
+        let step1_sse = format!("data: {step1_chunk}\n\ndata: {step1_finish}\n\ndata: [DONE]\n\n");
+
+        let (base_url, captured_requests, server_task) =
+            spawn_scripted_openai_sse_server(vec![step1_sse]).await;
+
+        let endpoint = state
+            .db
+            .create_local_endpoint(CreateLocalEndpointInput {
+                name: "Mock Plan Model".to_string(),
+                preset: LocalPreset::Custom,
+                base_url,
+            })
+            .unwrap();
+
+        let events = Arc::new(StdMutex::new(Vec::<TurnEvent>::new()));
+        let events_sink = Arc::clone(&events);
+        let transcript = send_chat_message_impl(
+            &state,
+            SendChatInput {
+                session_id: session.id.clone(),
+                text: "Design a caching layer".to_string(),
+                attachment_shas: vec![],
+                provider_id: endpoint.id.clone(),
+                model_id: "qwen-plan".to_string(),
+                credential_kind: CredentialKind::Local,
+                reasoning_effort: None,
+                max_duration_secs: Some(30),
+                plan_mode: true,
+            },
+            move |ev| events_sink.lock().unwrap().push(ev),
+        )
+        .await
+        .unwrap();
+
+        server_task.abort();
+
+        let requests = captured_requests.lock().await;
+        assert_eq!(requests.len(), 1);
+        let tool_names: Vec<&str> = requests[0]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|t| t["function"]["name"].as_str())
+            .collect();
+        assert!(tool_names.contains(&"read_file"));
+        assert!(tool_names.contains(&"ask_plan_questions"));
+        assert!(tool_names.contains(&"submit_plan"));
+        assert!(tool_names.contains(&"ask_user"));
+        assert!(tool_names.contains(&"todo"));
+        assert!(!tool_names.contains(&"write_file"));
+        assert!(!tool_names.contains(&"edit"));
+        assert!(!tool_names.contains(&"shell"));
+        assert!(!tool_names.contains(&"dispatch_subagents"));
+
+        let recorded_events = events.lock().unwrap().clone();
+        assert!(recorded_events.iter().any(|ev| matches!(
+            ev,
+            TurnEvent::PlanArtifact { plan } if plan.title == "Add caching layer" && plan.status == PlanStatus::Pending
+        )));
+        assert!(recorded_events.iter().any(|ev| matches!(
+            ev,
+            TurnEvent::Done {
+                reason: DoneReason::PlanSubmitted,
+                ..
+            }
+        )));
+
+        assert_eq!(transcript.plans.len(), 1);
+        let plan_id = transcript.plans[0].id.clone();
+        assert_eq!(transcript.plans[0].status, PlanStatus::Pending);
+
+        let approved = decide_plan_impl(&state, &plan_id, PlanStatus::Approved, None).unwrap();
+        assert_eq!(approved.status, PlanStatus::Approved);
+        let listed = list_session_plans_impl(&state, &session.id).unwrap();
+        assert_eq!(listed[0].status, PlanStatus::Approved);
     }
 }

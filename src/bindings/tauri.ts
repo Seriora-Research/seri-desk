@@ -51,6 +51,23 @@ export const commands = {
 	restoreCheckpoint: (sessionId: string, checkpointId: string, options?: InvokeOptions) => __TAURI_INVOKE<RestoreOutcome>("restore_checkpoint", { sessionId, checkpointId }, options),
 	undoLastCheckpoint: (sessionId: string, options?: InvokeOptions) => __TAURI_INVOKE<RestoreOutcome>("undo_last_checkpoint", { sessionId }, options),
 	openPathInOs: (path: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("open_path_in_os", { path }, options),
+	listSessionPlans: (sessionId: string, options?: InvokeOptions) => __TAURI_INVOKE<PlanRecord_Serialize[]>("list_session_plans", { sessionId }, options),
+	decidePlan: (planId: string, status: PlanStatus, feedback: string | null, options?: InvokeOptions) => __TAURI_INVOKE<PlanRecord_Serialize>("decide_plan", { planId, status, feedback }, options),
+	listPendingReviews: (options?: InvokeOptions) => __TAURI_INVOKE<ReviewProposalView_Serialize[]>("list_pending_reviews", undefined, options),
+	approveReviewProposal: (id: string, editedContent: string | null, expectedBaseSha256: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("approve_review_proposal", { id, editedContent, expectedBaseSha256 }, options),
+	rejectReviewProposal: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("reject_review_proposal", { id }, options),
+	getMemoryContents: (projectId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<MemoryContentsView_Serialize>("get_memory_contents", { projectId }, options),
+	saveMemoryContent: (scope: string, projectId: string | null, content: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("save_memory_content", { scope, projectId, content }, options),
+	getArchivistConfig: (options?: InvokeOptions) => __TAURI_INVOKE<ArchivistConfig>("get_archivist_config", undefined, options),
+	updateArchivistConfig: (config: ArchivistConfig, options?: InvokeOptions) => __TAURI_INVOKE<ArchivistConfig>("update_archivist_config", { config }, options),
+	listActiveSkills: (projectId: string, options?: InvokeOptions) => __TAURI_INVOKE<SkillSummaryView_Serialize[]>("list_active_skills", { projectId }, options),
+	listPlugins: (projectId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<PluginSummary_Serialize[]>("list_plugins", { projectId }, options),
+	installPluginFromFolder: (sourceDir: string, options?: InvokeOptions) => __TAURI_INVOKE<PluginSummary_Serialize>("install_plugin_from_folder", { sourceDir }, options),
+	setPluginEnabled: (pluginId: string, scopeKey: string, enabled: boolean, options?: InvokeOptions) => __TAURI_INVOKE<PluginSummary_Serialize>("set_plugin_enabled", { pluginId, scopeKey, enabled }, options),
+	uninstallPlugin: (pluginId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("uninstall_plugin", { pluginId }, options),
+	listMcpServers: (projectId: string, options?: InvokeOptions) => __TAURI_INVOKE<McpServerStatusView[]>("list_mcp_servers", { projectId }, options),
+	approveMcpStdioServer: (projectId: string, serverName: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("approve_mcp_stdio_server", { projectId, serverName }, options),
+	refreshMcpServerTools: (projectId: string, serverName: string, options?: InvokeOptions) => __TAURI_INVOKE<McpToolDescriptor[]>("refresh_mcp_server_tools", { projectId, serverName }, options),
 };
 
 /* Types */
@@ -58,6 +75,12 @@ export type AppInfo = {
 	name: string,
 	version: string,
 	platform: string,
+};
+
+export type ArchivistConfig = {
+	enabled: boolean,
+	approvalRequired: boolean,
+	toolCountThreshold: number,
 };
 
 export type AttachedImageView = {
@@ -335,6 +358,44 @@ export type LocalModelOverrideRecord_Serialize = {
 
 export type LocalPreset = "ollama" | "lm-studio" | "llama-cpp" | "custom";
 
+export type McpServerStatusView = {
+	name: string,
+	transportKind: string,
+	displayTarget: string,
+	source: string,
+	approvedStdio: boolean,
+	toolCount: number,
+	tools: McpToolDescriptor[],
+};
+
+export type McpToolDescriptor = {
+	serverName: string,
+	name: string,
+	description: string,
+	inputSchema: unknown,
+	fingerprint: string,
+};
+
+export type MemoryContentsView = MemoryContentsView_Serialize | MemoryContentsView_Deserialize;
+
+export type MemoryContentsView_Deserialize = {
+	user: string,
+	global: string,
+	project?: string | null,
+	userCap: number,
+	globalCap: number,
+	projectCap: number,
+};
+
+export type MemoryContentsView_Serialize = {
+	user: string,
+	global: string,
+	project: string | null,
+	userCap: number,
+	globalCap: number,
+	projectCap: number,
+};
+
 export type MessagePartView = MessagePartView_Serialize | MessagePartView_Deserialize;
 
 export type MessagePartView_Deserialize = { type: "text"; text: string } | { type: "artifactImage"; sha256: string; mime: string; url: string; bytes: number } | { type: "toolCall"; id: string; name: string; argumentsJson: string } | { type: "toolResult"; toolCallId: string; content: string; isError: boolean; diff?: FileDiff_Deserialize | null };
@@ -452,6 +513,42 @@ export type PlanReviewAction = "approve" | "request-changes" | "decline";
 
 export type PlanStatus = "pending" | "approved" | "declined" | "superseded";
 
+export type PluginSummary = PluginSummary_Serialize | PluginSummary_Deserialize;
+
+export type PluginSummary_Deserialize = {
+	id: string,
+	name: string,
+	version: string,
+	description: string,
+	installPath: string,
+	sourceUrl?: string | null,
+	globalEnabled: boolean,
+	projectEnabled?: boolean | null,
+	skillCount: number,
+	ruleCount: number,
+	agentCount: number,
+	mcpServerCount: number,
+	hasHooks: boolean,
+	requiresTrustReview: boolean,
+};
+
+export type PluginSummary_Serialize = {
+	id: string,
+	name: string,
+	version: string,
+	description: string,
+	installPath: string,
+	sourceUrl: string | null,
+	globalEnabled: boolean,
+	projectEnabled: boolean | null,
+	skillCount: number,
+	ruleCount: number,
+	agentCount: number,
+	mcpServerCount: number,
+	hasHooks: boolean,
+	requiresTrustReview: boolean,
+};
+
 export type Project = {
 	id: string,
 	name: string,
@@ -514,6 +611,56 @@ export type RestorePlanEntry = {
 	reason: string,
 };
 
+export type ReviewProposalKind = "memory" | "skill";
+
+export type ReviewProposalRecord = ReviewProposalRecord_Serialize | ReviewProposalRecord_Deserialize;
+
+export type ReviewProposalRecord_Deserialize = {
+	id: string,
+	kind: ReviewProposalKind,
+	scope: string,
+	projectId?: string | null,
+	targetPath: string,
+	title: string,
+	proposedContent: string,
+	baseSha256?: string | null,
+	status: ReviewProposalStatus,
+	createdAtMs: number,
+	resolvedAtMs?: number | null,
+};
+
+export type ReviewProposalRecord_Serialize = {
+	id: string,
+	kind: ReviewProposalKind,
+	scope: string,
+	projectId: string | null,
+	targetPath: string,
+	title: string,
+	proposedContent: string,
+	baseSha256: string | null,
+	status: ReviewProposalStatus,
+	createdAtMs: number,
+	resolvedAtMs: number | null,
+};
+
+export type ReviewProposalStatus = "pending" | "approved" | "rejected";
+
+export type ReviewProposalView = ReviewProposalView_Serialize | ReviewProposalView_Deserialize;
+
+export type ReviewProposalView_Deserialize = {
+	proposal: ReviewProposalRecord_Deserialize,
+	currentContent: string,
+	diff: FileDiff_Deserialize,
+	staleOnDisk: boolean,
+};
+
+export type ReviewProposalView_Serialize = {
+	proposal: ReviewProposalRecord_Serialize,
+	currentContent: string,
+	diff: FileDiff_Serialize,
+	staleOnDisk: boolean,
+};
+
 export type SendChatInput = SendChatInput_Serialize | SendChatInput_Deserialize;
 
 export type SendChatInput_Deserialize = {
@@ -525,6 +672,7 @@ export type SendChatInput_Deserialize = {
 	credentialKind: CredentialKind,
 	reasoningEffort?: ReasoningEffort | null,
 	maxDurationSecs?: number | null,
+	planMode?: boolean,
 };
 
 export type SendChatInput_Serialize = {
@@ -536,6 +684,7 @@ export type SendChatInput_Serialize = {
 	credentialKind: CredentialKind,
 	reasoningEffort: ReasoningEffort | null,
 	maxDurationSecs: number | null,
+	planMode: boolean,
 };
 
 export type SessionSummary = SessionSummary_Serialize | SessionSummary_Deserialize;
@@ -573,6 +722,8 @@ export type SessionTranscriptView = SessionTranscriptView_Serialize | SessionTra
 export type SessionTranscriptView_Deserialize = {
 	session: SessionSummary_Deserialize,
 	messages: ChatMessageView_Deserialize[],
+	plans: PlanRecord_Deserialize[],
+	todos: TodoItem[],
 	compactWindowStart: number,
 	estimatedWindowTokens: number,
 };
@@ -580,8 +731,30 @@ export type SessionTranscriptView_Deserialize = {
 export type SessionTranscriptView_Serialize = {
 	session: SessionSummary_Serialize,
 	messages: ChatMessageView_Serialize[],
+	plans: PlanRecord_Serialize[],
+	todos: TodoItem[],
 	compactWindowStart: number,
 	estimatedWindowTokens: number,
+};
+
+export type SkillSummaryView = SkillSummaryView_Serialize | SkillSummaryView_Deserialize;
+
+export type SkillSummaryView_Deserialize = {
+	name: string,
+	description: string,
+	argumentHint?: string | null,
+	disableModelInvocation: boolean,
+	author: string,
+	path: string,
+};
+
+export type SkillSummaryView_Serialize = {
+	name: string,
+	description: string,
+	argumentHint: string | null,
+	disableModelInvocation: boolean,
+	author: string,
+	path: string,
 };
 
 export type SubagentStatus = "started" | "succeeded" | "failed" | "cancelled" | "not-run";
