@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use seri_core::{CompactionHold, InterruptGate, SessionTurnRegistry};
+use seri_extensions::{McpClient, MemoryStore, PluginManager, ReviewInbox};
 use seri_providers::{GrokOidcEndpoints, LocalRuntimeService, OAuthSessionManager, ProviderClient};
 use seri_storage::artifacts::ArtifactStore;
 use seri_storage::db::Database;
@@ -28,6 +29,9 @@ pub struct AppState {
     pub interrupts: Arc<InterruptGate>,
     pub checkpoints: Arc<CheckpointStore>,
     pub eol_cache: Arc<EolCache>,
+    pub memories: MemoryStore,
+    pub plugins: PluginManager,
+    pub mcp: McpClient,
     pub compaction_holds: Mutex<HashMap<String, CompactionHold>>,
     pub oauth_cancels: Mutex<HashMap<String, CancellationToken>>,
     pub grok_pending_endpoints: Mutex<HashMap<String, GrokOidcEndpoints>>,
@@ -59,6 +63,9 @@ impl AppState {
         let oauth =
             OAuthSessionManager::new(Arc::clone(&secrets), provider_client.http_client().clone());
         let local_runtime = LocalRuntimeService::new().map_err(|err| err.to_string())?;
+        let memories = MemoryStore::from_memories_dir(data_dir.join("memories"));
+        let plugins = PluginManager::new(data_dir.join("plugins"));
+        let mcp = McpClient::with_oauth(&oauth);
         Ok(Self {
             db,
             artifacts,
@@ -71,10 +78,17 @@ impl AppState {
             interrupts,
             checkpoints,
             eol_cache,
+            memories,
+            plugins,
+            mcp,
             compaction_holds: Mutex::new(HashMap::new()),
             oauth_cancels: Mutex::new(HashMap::new()),
             grok_pending_endpoints: Mutex::new(HashMap::new()),
         })
+    }
+
+    pub fn review_inbox(&self) -> ReviewInbox {
+        ReviewInbox::new(self.db.clone())
     }
 
     pub fn get_compaction_hold(&self, session_id: &str) -> Option<CompactionHold> {

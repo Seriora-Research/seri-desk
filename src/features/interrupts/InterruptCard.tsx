@@ -1,9 +1,11 @@
-import { ShieldAlert } from "lucide-react";
+import { Check, HelpCircle, ListChecks, ShieldAlert } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type {
   InterruptRequest_Deserialize,
   InterruptResponse_Deserialize,
   PermissionDecisionKind,
+  PlanQuestionAnswer_Deserialize,
+  PlanQuestionPrompt,
 } from "../../bindings/tauri";
 import { Badge, Button, Input } from "../../components/ui";
 
@@ -12,20 +14,28 @@ export interface InterruptCardProps {
   onResolve: (interruptId: string, response: InterruptResponse_Deserialize) => Promise<void>;
 }
 
-export function InterruptCard({ request, onResolve }: InterruptCardProps) {
+type PermissionApprovalReq = Extract<InterruptRequest_Deserialize, { kind: "permission-approval" }>;
+type AskUserReq = Extract<InterruptRequest_Deserialize, { kind: "ask-user" }>;
+type PlanQuestionsReq = Extract<InterruptRequest_Deserialize, { kind: "plan-questions" }>;
+
+function PermissionApprovalCard({
+  request,
+  onResolve,
+}: {
+  request: PermissionApprovalReq;
+  onResolve: InterruptCardProps["onResolve"];
+}) {
   const [note, setNote] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const lastInterruptIdRef = useRef(request.interruptId);
 
-  const permissionReq = request.kind === "permission-approval" ? request : null;
-
   const submitDecision = useCallback(
     async (decision: PermissionDecisionKind, grantedPrefix: string | null = null) => {
-      if (!permissionReq || submitting) return;
+      if (submitting) return;
       setSubmitting(true);
       try {
         const trimmedNote = note.trim();
-        await onResolve(permissionReq.interruptId, {
+        await onResolve(request.interruptId, {
           kind: "permission-decision",
           decision,
           note: trimmedNote.length > 0 ? trimmedNote : null,
@@ -35,7 +45,7 @@ export function InterruptCard({ request, onResolve }: InterruptCardProps) {
         setSubmitting(false);
       }
     },
-    [note, onResolve, permissionReq, submitting],
+    [note, onResolve, request.interruptId, submitting],
   );
 
   useEffect(() => {
@@ -47,7 +57,6 @@ export function InterruptCard({ request, onResolve }: InterruptCardProps) {
   }, [request.interruptId]);
 
   useEffect(() => {
-    if (!permissionReq) return;
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.isComposing) return;
       const target = event.target as HTMLElement | null;
@@ -62,13 +71,9 @@ export function InterruptCard({ request, onResolve }: InterruptCardProps) {
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [permissionReq, submitDecision]);
+  }, [submitDecision]);
 
-  if (!permissionReq) {
-    return null;
-  }
-
-  const suggestedPrefix = permissionReq.suggestedShellPrefix?.trim() || null;
+  const suggestedPrefix = request.suggestedShellPrefix?.trim() || null;
 
   return (
     <section
@@ -80,22 +85,20 @@ export function InterruptCard({ request, onResolve }: InterruptCardProps) {
         <div className="flex items-center gap-2">
           <ShieldAlert className="h-4 w-4 text-[#fcd34d]" strokeWidth={1.5} />
           <span className="font-mono text-xs font-medium text-[var(--text-primary)]">
-            {permissionReq.toolName}
+            {request.toolName}
           </span>
-          <Badge variant="default">{permissionReq.category}</Badge>
+          <Badge variant="default">{request.category}</Badge>
         </div>
         <span className="font-mono text-[10px] text-[var(--text-muted)]">
           Enter to allow · Esc to deny
         </span>
       </div>
 
-      <p className="mt-2.5 text-xs font-medium text-[var(--text-primary)]">
-        {permissionReq.summary}
-      </p>
+      <p className="mt-2.5 text-xs font-medium text-[var(--text-primary)]">{request.summary}</p>
 
-      {permissionReq.detail.trim().length > 0 && (
+      {request.detail.trim().length > 0 && (
         <pre className="mt-2 max-h-40 overflow-auto rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-primary)] px-3 py-2 font-mono text-[11px] leading-relaxed whitespace-pre-wrap break-all text-[var(--text-secondary)]">
-          {permissionReq.detail}
+          {request.detail}
         </pre>
       )}
 
@@ -122,7 +125,7 @@ export function InterruptCard({ request, onResolve }: InterruptCardProps) {
           Allow once
         </Button>
 
-        {permissionReq.allowProjectGrant && (
+        {request.allowProjectGrant && (
           <Button
             variant="secondary"
             size="sm"
@@ -159,4 +162,343 @@ export function InterruptCard({ request, onResolve }: InterruptCardProps) {
       </div>
     </section>
   );
+}
+
+function AskUserCard({
+  request,
+  onResolve,
+}: {
+  request: AskUserReq;
+  onResolve: InterruptCardProps["onResolve"];
+}) {
+  const [selected, setSelected] = useState<string[]>([]);
+  const [otherText, setOtherText] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+
+  const toggleOption = (option: string) => {
+    if (request.multiSelect) {
+      setSelected((prev) =>
+        prev.includes(option) ? prev.filter((item) => item !== option) : [...prev, option],
+      );
+    } else {
+      setSelected((prev) => (prev[0] === option ? [] : [option]));
+      setOtherText("");
+    }
+  };
+
+  const trimmedOther = otherText.trim();
+  const canSubmit =
+    !submitting && (selected.length > 0 || (request.allowOther && trimmedOther.length > 0));
+
+  const handleSubmit = async () => {
+    if (!canSubmit) return;
+    setSubmitting(true);
+    try {
+      await onResolve(request.interruptId, {
+        kind: "ask-user-answer",
+        selected,
+        otherText: request.allowOther && trimmedOther.length > 0 ? trimmedOther : null,
+        cancelled: false,
+      });
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleCancel = async () => {
+    if (submitting) return;
+    setSubmitting(true);
+    try {
+      await onResolve(request.interruptId, {
+        kind: "ask-user-answer",
+        selected: [],
+        otherText: null,
+        cancelled: true,
+      });
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <section
+      data-testid="ask-user-card"
+      aria-label="Agent question"
+      className="w-full rounded-xl border border-[#2c3a5e] bg-[var(--bg-surface)] p-4 shadow-lg"
+    >
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <HelpCircle className="h-4 w-4 text-[#93c5fd]" strokeWidth={1.5} />
+          <span className="font-mono text-[10px] tracking-wide text-[var(--text-muted)] uppercase">
+            Question
+          </span>
+          {request.multiSelect && <Badge variant="muted">Multi-select</Badge>}
+        </div>
+      </div>
+
+      <p className="mt-2 text-xs font-medium text-[var(--text-primary)]">{request.question}</p>
+
+      <div className="mt-3 flex flex-wrap gap-2">
+        {request.options.map((option) => {
+          const active = selected.includes(option);
+          return (
+            <button
+              key={option}
+              type="button"
+              disabled={submitting}
+              aria-pressed={active}
+              onClick={() => toggleOption(option)}
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs transition-colors ${
+                active
+                  ? "border-[#4f6fb5] bg-[#162038] font-medium text-[var(--text-primary)]"
+                  : "border-[var(--border-hairline)] bg-[var(--bg-primary)] text-[var(--text-secondary)] hover:border-[#32323a] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              {active && <Check className="h-3 w-3 text-[#93c5fd]" strokeWidth={2} />}
+              <span>{option}</span>
+            </button>
+          );
+        })}
+      </div>
+
+      {request.allowOther && (
+        <div className="mt-3">
+          <Input
+            value={otherText}
+            data-testid="ask-user-other-input"
+            aria-label="Other response"
+            placeholder="Other..."
+            disabled={submitting}
+            onChange={(e) => {
+              const next = e.target.value;
+              setOtherText(next);
+              if (!request.multiSelect && next.trim().length > 0) {
+                setSelected([]);
+              }
+            }}
+            className="h-8 text-xs"
+          />
+        </div>
+      )}
+
+      <div className="mt-3.5 flex items-center gap-2">
+        <Button
+          variant="primary"
+          size="sm"
+          data-testid="ask-user-submit"
+          disabled={!canSubmit}
+          onClick={() => void handleSubmit()}
+        >
+          Submit
+        </Button>
+        <Button
+          variant="ghost"
+          size="sm"
+          data-testid="ask-user-cancel"
+          disabled={submitting}
+          onClick={() => void handleCancel()}
+        >
+          Cancel
+        </Button>
+      </div>
+    </section>
+  );
+}
+
+interface QuestionDraft {
+  selected: string[];
+  otherText: string;
+}
+
+function PlanQuestionsCard({
+  request,
+  onResolve,
+}: {
+  request: PlanQuestionsReq;
+  onResolve: InterruptCardProps["onResolve"];
+}) {
+  const [drafts, setDrafts] = useState<Record<string, QuestionDraft>>(() => {
+    const initial: Record<string, QuestionDraft> = {};
+    for (const q of request.questions) {
+      initial[q.id] = { selected: [], otherText: "" };
+    }
+    return initial;
+  });
+  const [submitting, setSubmitting] = useState(false);
+
+  const toggleOption = (prompt: PlanQuestionPrompt, option: string) => {
+    setDrafts((prev) => {
+      const current = prev[prompt.id] ?? { selected: [], otherText: "" };
+      if (prompt.multiSelect) {
+        const nextSelected = current.selected.includes(option)
+          ? current.selected.filter((item) => item !== option)
+          : [...current.selected, option];
+        return { ...prev, [prompt.id]: { ...current, selected: nextSelected } };
+      }
+      const nextSelected = current.selected[0] === option ? [] : [option];
+      return { ...prev, [prompt.id]: { selected: nextSelected, otherText: "" } };
+    });
+  };
+
+  const setOtherText = (prompt: PlanQuestionPrompt, value: string) => {
+    setDrafts((prev) => {
+      const current = prev[prompt.id] ?? { selected: [], otherText: "" };
+      const nextSelected = !prompt.multiSelect && value.trim().length > 0 ? [] : current.selected;
+      return { ...prev, [prompt.id]: { selected: nextSelected, otherText: value } };
+    });
+  };
+
+  const allAnswered = request.questions.every((q) => {
+    const draft = drafts[q.id];
+    if (!draft) return false;
+    return draft.selected.length > 0 || (q.allowOther && draft.otherText.trim().length > 0);
+  });
+
+  const handleSubmit = async () => {
+    if (submitting || !allAnswered) return;
+    setSubmitting(true);
+    try {
+      const answers: PlanQuestionAnswer_Deserialize[] = request.questions.map((q) => {
+        const draft = drafts[q.id] ?? { selected: [], otherText: "" };
+        const trimmedOther = draft.otherText.trim();
+        return {
+          id: q.id,
+          selected: draft.selected,
+          otherText: q.allowOther && trimmedOther.length > 0 ? trimmedOther : null,
+        };
+      });
+      await onResolve(request.interruptId, {
+        kind: "plan-questions-answer",
+        answers,
+        cancelled: false,
+      });
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleCancel = async () => {
+    if (submitting) return;
+    setSubmitting(true);
+    try {
+      await onResolve(request.interruptId, {
+        kind: "plan-questions-answer",
+        answers: [],
+        cancelled: true,
+      });
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <section
+      data-testid="plan-questions-card"
+      aria-label="Planning questions"
+      className="w-full rounded-xl border border-[#2c3a5e] bg-[var(--bg-surface)] p-4 shadow-lg"
+    >
+      <div className="flex items-center gap-2">
+        <ListChecks className="h-4 w-4 text-[#93c5fd]" strokeWidth={1.5} />
+        <span className="font-mono text-[10px] tracking-wide text-[var(--text-muted)] uppercase">
+          Planning Questions
+        </span>
+        <Badge variant="muted">{request.questions.length}</Badge>
+      </div>
+
+      <div className="mt-3 flex flex-col gap-4">
+        {request.questions.map((prompt, idx) => {
+          const draft = drafts[prompt.id] ?? { selected: [], otherText: "" };
+          return (
+            <div
+              key={prompt.id}
+              data-testid={`plan-question-${prompt.id}`}
+              className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-primary)]/60 p-3"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-xs font-medium text-[var(--text-primary)]">
+                  {idx + 1}. {prompt.question}
+                </p>
+                {prompt.multiSelect && <Badge variant="muted">Multi</Badge>}
+              </div>
+
+              <div className="mt-2.5 flex flex-wrap gap-1.5">
+                {prompt.options.map((option) => {
+                  const active = draft.selected.includes(option);
+                  return (
+                    <button
+                      key={option}
+                      type="button"
+                      disabled={submitting}
+                      aria-pressed={active}
+                      onClick={() => toggleOption(prompt, option)}
+                      className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs transition-colors ${
+                        active
+                          ? "border-[#4f6fb5] bg-[#162038] font-medium text-[var(--text-primary)]"
+                          : "border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[#32323a] hover:text-[var(--text-primary)]"
+                      }`}
+                    >
+                      {active && <Check className="h-3 w-3 text-[#93c5fd]" strokeWidth={2} />}
+                      <span>{option}</span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {prompt.allowOther && (
+                <div className="mt-2.5">
+                  <Input
+                    value={draft.otherText}
+                    data-testid={`plan-question-other-${prompt.id}`}
+                    aria-label={`Custom answer for ${prompt.question}`}
+                    placeholder="Other..."
+                    disabled={submitting}
+                    onChange={(e) => setOtherText(prompt, e.target.value)}
+                    className="h-7 text-xs"
+                  />
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
+
+      <div className="mt-4 flex items-center gap-2">
+        <Button
+          variant="primary"
+          size="sm"
+          data-testid="plan-questions-submit"
+          disabled={submitting || !allAnswered}
+          onClick={() => void handleSubmit()}
+        >
+          Submit Answers
+        </Button>
+        <Button
+          variant="ghost"
+          size="sm"
+          data-testid="plan-questions-cancel"
+          disabled={submitting}
+          onClick={() => void handleCancel()}
+        >
+          Cancel
+        </Button>
+      </div>
+    </section>
+  );
+}
+
+export function InterruptCard({ request, onResolve }: InterruptCardProps) {
+  switch (request.kind) {
+    case "permission-approval":
+      return (
+        <PermissionApprovalCard key={request.interruptId} request={request} onResolve={onResolve} />
+      );
+    case "ask-user":
+      return <AskUserCard key={request.interruptId} request={request} onResolve={onResolve} />;
+    case "plan-questions":
+      return (
+        <PlanQuestionsCard key={request.interruptId} request={request} onResolve={onResolve} />
+      );
+    default:
+      return null;
+  }
 }

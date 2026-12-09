@@ -14,8 +14,10 @@ import { Badge, Button, Modal } from "../../components/ui";
 import { type SettingsSection, useAppSelector } from "../../stores/appStore";
 import { LocalModelsSettings } from "./LocalModelsSettings";
 import { PermissionsSettings } from "./PermissionsSettings";
+import { PluginsSettings } from "./PluginsSettings";
 import { ProjectsSettings } from "./ProjectsSettings";
 import { ProvidersSettings } from "./ProvidersSettings";
+import { ReviewInboxSettings } from "./ReviewInboxSettings";
 import { SubscriptionsSettings } from "./SubscriptionsSettings";
 
 interface SettingsSectionSpec {
@@ -57,19 +59,11 @@ const SETTINGS_SECTIONS: readonly SettingsSectionSpec[] = [
     id: "review",
     label: "Pending Review",
     icon: GitPullRequest,
-    phase: "Phase 5",
-    summary: "Memory & Skills proposals awaiting explicit approval.",
-    details:
-      "Proposed edits to workspace memory and reusable skills will appear here with side-by-side diffs before anything is written.",
   },
   {
     id: "plugins",
     label: "Plugins & MCP",
     icon: Plug,
-    phase: "Phase 5",
-    summary: "MCP servers, local skills, and extension bundles.",
-    details:
-      "Register stdio or HTTP MCP servers with OS Keychain tokens and manage project-scoped tools and skills.",
   },
   {
     id: "diagnostics",
@@ -97,6 +91,10 @@ function renderSettingsSection(
       return <PermissionsSettings />;
     case "projects":
       return <ProjectsSettings />;
+    case "review":
+      return <ReviewInboxSettings />;
+    case "plugins":
+      return <PluginsSettings />;
     default:
       return (
         <section className="flex h-full flex-col justify-center">
@@ -126,6 +124,7 @@ function renderSettingsSection(
 export function SettingsModal() {
   const settingsOpen = useAppSelector((s) => s.settingsOpen);
   const activeSection = useAppSelector((s) => s.activeSettingsSection);
+  const pendingReviewCount = useAppSelector((s) => s.pendingReviews.length);
   const closeSettings = useAppSelector((s) => s.closeSettings);
   const setActiveSettingsSection = useAppSelector((s) => s.setActiveSettingsSection);
 
@@ -172,7 +171,12 @@ export function SettingsModal() {
                     }`}
                   >
                     <Icon className="h-3.5 w-3.5 shrink-0" strokeWidth={1.5} />
-                    <span className="truncate">{item.label}</span>
+                    <span className="min-w-0 flex-1 truncate">{item.label}</span>
+                    {item.id === "review" && pendingReviewCount > 0 && (
+                      <Badge className="border-[#2c3a5e] bg-[#162038] text-[#93c5fd]">
+                        {pendingReviewCount}
+                      </Badge>
+                    )}
                   </button>
                 </li>
               );
