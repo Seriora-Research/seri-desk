@@ -13,11 +13,12 @@ use crate::error::StorageError;
 use crate::models::{
     ArtifactRecord, CatalogCacheEntry, CheckpointEntryRecord, CheckpointEntryState, CheckpointKind,
     CheckpointRecord, CreateLocalEndpointInput, CreatePlanInput, CreateProjectInput,
-    CreateSessionInput, LocalEndpointRecord, LocalModelOverrideRecord, LocalPreset,
-    MessageSearchHit, NewCheckpointInput, NewReviewProposalInput, PlanRecord, PlanStatus, Project,
-    ProjectKind, ReviewProposalKind, ReviewProposalRecord, ReviewProposalStatus, ScrubReport,
-    SessionCompactState, SessionSummary, StoredMessage, UpdateLocalEndpointInput,
-    UpdateProjectInput, UpsertLocalModelOverrideInput, GENERAL_PROJECT_ID,
+    CreateSessionInput, LocalEndpointRecord, LocalModelOverrideRecord, LocalPreset, McpTrustRecord,
+    MessageSearchHit, NewCheckpointInput, NewReviewProposalInput, PlanRecord, PlanStatus,
+    PluginStateRecord, Project, ProjectKind, ReviewProposalKind, ReviewProposalRecord,
+    ReviewProposalStatus, ScrubReport, SessionCompactState, SessionSummary, StoredMessage,
+    UpdateLocalEndpointInput, UpdateProjectInput, UpsertLocalModelOverrideInput,
+    UpsertMcpTrustInput, UpsertPluginStateInput, GENERAL_PROJECT_ID,
 };
 use crate::redact::{redact_json, redact_text, SecretKind};
 
@@ -2097,6 +2098,249 @@ impl Database {
         get_review_proposal_tx(&conn, id)?
             .ok_or_else(|| StorageError::NotFound(format!("review proposal '{id}'")))
     }
+
+    pub fn list_plugin_states(
+        &self,
+        plugin_id: Option<&str>,
+    ) -> Result<Vec<PluginStateRecord>, StorageError> {
+        let conn = self.lock()?;
+        let mut records = Vec::new();
+        match plugin_id {
+            Some(id) => {
+                let mut stmt = conn.prepare(
+                    "SELECT plugin_id, scope_key, enabled, install_path, source_url,
+                            trusted_digest, updated_at_ms
+                     FROM plugins_state
+                     WHERE plugin_id = ?1
+                     ORDER BY plugin_id ASC, scope_key ASC",
+                )?;
+                let rows = stmt.query_map(params![id], map_plugin_state_row)?;
+                for row in rows {
+                    records.push(row?);
+                }
+            }
+            None => {
+                let mut stmt = conn.prepare(
+                    "SELECT plugin_id, scope_key, enabled, install_path, source_url,
+                            trusted_digest, updated_at_ms
+                     FROM plugins_state
+                     ORDER BY plugin_id ASC, scope_key ASC",
+                )?;
+                let rows = stmt.query_map([], map_plugin_state_row)?;
+                for row in rows {
+                    records.push(row?);
+                }
+            }
+        }
+        Ok(records)
+    }
+
+    pub fn upsert_plugin_state(
+        &self,
+        input: UpsertPluginStateInput,
+    ) -> Result<PluginStateRecord, StorageError> {
+        let plugin_id = input.plugin_id.trim();
+        if plugin_id.is_empty() {
+            return Err(StorageError::InvalidInput(
+                "plugin_id must not be empty".to_string(),
+            ));
+        }
+        let scope_key = input.scope_key.trim();
+        if scope_key.is_empty() {
+            return Err(StorageError::InvalidInput(
+                "plugin scope_key must not be empty".to_string(),
+            ));
+        }
+        let install_path = input.install_path.trim();
+        if install_path.is_empty() {
+            return Err(StorageError::InvalidInput(
+                "plugin install_path must not be empty".to_string(),
+            ));
+        }
+        let source_url = input
+            .source_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .map(ToOwned::to_owned);
+        let trusted_digest = input
+            .trusted_digest
+            .as_deref()
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .map(ToOwned::to_owned);
+
+        let now = now_ms();
+        let conn = self.lock()?;
+        conn.execute(
+            "INSERT INTO plugins_state (
+                 plugin_id, scope_key, enabled, install_path, source_url,
+                 trusted_digest, updated_at_ms
+             )
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+             ON CONFLICT(plugin_id, scope_key) DO UPDATE SET
+                 enabled = excluded.enabled,
+                 install_path = excluded.install_path,
+                 source_url = excluded.source_url,
+                 trusted_digest = excluded.trusted_digest,
+                 updated_at_ms = excluded.updated_at_ms",
+            params![
+                plugin_id,
+                scope_key,
+                i64::from(input.enabled),
+                install_path,
+                source_url,
+                trusted_digest,
+                now,
+            ],
+        )?;
+
+        Ok(PluginStateRecord {
+            plugin_id: plugin_id.to_string(),
+            scope_key: scope_key.to_string(),
+            enabled: input.enabled,
+            install_path: install_path.to_string(),
+            source_url,
+            trusted_digest,
+            updated_at_ms: now,
+        })
+    }
+
+    pub fn delete_plugin_state(
+        &self,
+        plugin_id: &str,
+        scope_key: Option<&str>,
+    ) -> Result<usize, StorageError> {
+        let conn = self.lock()?;
+        let changed = match scope_key {
+            Some(scope) => conn.execute(
+                "DELETE FROM plugins_state WHERE plugin_id = ?1 AND scope_key = ?2",
+                params![plugin_id, scope],
+            )?,
+            None => conn.execute(
+                "DELETE FROM plugins_state WHERE plugin_id = ?1",
+                params![plugin_id],
+            )?,
+        };
+        Ok(changed)
+    }
+
+    pub fn get_mcp_trust(&self, server_key: &str) -> Result<Option<McpTrustRecord>, StorageError> {
+        let conn = self.lock()?;
+        conn.query_row(
+            "SELECT server_key, server_identity, transport, approved_stdio,
+                    tool_fingerprints_json, catalog_json, updated_at_ms
+             FROM mcp_trust
+             WHERE server_key = ?1",
+            params![server_key],
+            map_mcp_trust_row,
+        )
+        .optional()
+        .map_err(StorageError::from)
+    }
+
+    pub fn list_mcp_trust(&self) -> Result<Vec<McpTrustRecord>, StorageError> {
+        let conn = self.lock()?;
+        let mut stmt = conn.prepare(
+            "SELECT server_key, server_identity, transport, approved_stdio,
+                    tool_fingerprints_json, catalog_json, updated_at_ms
+             FROM mcp_trust
+             ORDER BY server_key ASC",
+        )?;
+        let rows = stmt.query_map([], map_mcp_trust_row)?;
+        let mut records = Vec::new();
+        for row in rows {
+            records.push(row?);
+        }
+        Ok(records)
+    }
+
+    pub fn upsert_mcp_trust(
+        &self,
+        input: UpsertMcpTrustInput,
+    ) -> Result<McpTrustRecord, StorageError> {
+        let server_key = input.server_key.trim();
+        if server_key.is_empty() {
+            return Err(StorageError::InvalidInput(
+                "mcp_trust server_key must not be empty".to_string(),
+            ));
+        }
+        let server_identity = input.server_identity.trim();
+        if server_identity.is_empty() {
+            return Err(StorageError::InvalidInput(
+                "mcp_trust server_identity must not be empty".to_string(),
+            ));
+        }
+        let transport = input.transport.trim();
+        if transport.is_empty() {
+            return Err(StorageError::InvalidInput(
+                "mcp_trust transport must not be empty".to_string(),
+            ));
+        }
+        let tool_fingerprints_json = input.tool_fingerprints_json.trim();
+        if tool_fingerprints_json.is_empty() {
+            return Err(StorageError::InvalidInput(
+                "mcp_trust tool_fingerprints_json must not be empty".to_string(),
+            ));
+        }
+        serde_json::from_str::<Value>(tool_fingerprints_json).map_err(|err| {
+            StorageError::InvalidInput(format!(
+                "mcp_trust tool_fingerprints_json is not valid JSON: {err}"
+            ))
+        })?;
+        if let Some(ref catalog) = input.catalog_json {
+            serde_json::from_str::<Value>(catalog).map_err(|err| {
+                StorageError::InvalidInput(format!(
+                    "mcp_trust catalog_json is not valid JSON: {err}"
+                ))
+            })?;
+        }
+
+        let now = now_ms();
+        let conn = self.lock()?;
+        conn.execute(
+            "INSERT INTO mcp_trust (
+                 server_key, server_identity, transport, approved_stdio,
+                 tool_fingerprints_json, catalog_json, updated_at_ms
+             )
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+             ON CONFLICT(server_key) DO UPDATE SET
+                 server_identity = excluded.server_identity,
+                 transport = excluded.transport,
+                 approved_stdio = excluded.approved_stdio,
+                 tool_fingerprints_json = excluded.tool_fingerprints_json,
+                 catalog_json = excluded.catalog_json,
+                 updated_at_ms = excluded.updated_at_ms",
+            params![
+                server_key,
+                server_identity,
+                transport,
+                i64::from(input.approved_stdio),
+                tool_fingerprints_json,
+                input.catalog_json,
+                now,
+            ],
+        )?;
+
+        Ok(McpTrustRecord {
+            server_key: server_key.to_string(),
+            server_identity: server_identity.to_string(),
+            transport: transport.to_string(),
+            approved_stdio: input.approved_stdio,
+            tool_fingerprints_json: tool_fingerprints_json.to_string(),
+            catalog_json: input.catalog_json,
+            updated_at_ms: now,
+        })
+    }
+
+    pub fn delete_mcp_trust(&self, server_key: &str) -> Result<bool, StorageError> {
+        let conn = self.lock()?;
+        let changed = conn.execute(
+            "DELETE FROM mcp_trust WHERE server_key = ?1",
+            params![server_key],
+        )?;
+        Ok(changed > 0)
+    }
 }
 
 pub fn build_fts5_query(raw: &str) -> Option<String> {
@@ -2571,6 +2815,32 @@ fn map_review_proposal_row(row: &Row<'_>) -> rusqlite::Result<ReviewProposalReco
         status,
         created_at_ms: row.get(9)?,
         resolved_at_ms: row.get(10)?,
+    })
+}
+
+fn map_plugin_state_row(row: &Row<'_>) -> rusqlite::Result<PluginStateRecord> {
+    let enabled_int: i64 = row.get(2)?;
+    Ok(PluginStateRecord {
+        plugin_id: row.get(0)?,
+        scope_key: row.get(1)?,
+        enabled: enabled_int != 0,
+        install_path: row.get(3)?,
+        source_url: row.get(4)?,
+        trusted_digest: row.get(5)?,
+        updated_at_ms: row.get(6)?,
+    })
+}
+
+fn map_mcp_trust_row(row: &Row<'_>) -> rusqlite::Result<McpTrustRecord> {
+    let approved_int: i64 = row.get(3)?;
+    Ok(McpTrustRecord {
+        server_key: row.get(0)?,
+        server_identity: row.get(1)?,
+        transport: row.get(2)?,
+        approved_stdio: approved_int != 0,
+        tool_fingerprints_json: row.get(4)?,
+        catalog_json: row.get(5)?,
+        updated_at_ms: row.get(6)?,
     })
 }
 
@@ -4589,6 +4859,131 @@ mod tests {
                 title: "bad".to_string(),
                 proposed_content: "body".to_string(),
                 base_sha256: None,
+            }),
+            Err(StorageError::InvalidInput(_))
+        ));
+    }
+
+    #[test]
+    fn plugins_state_crud_lists_upserts_and_deletes_by_scope() {
+        let db = Database::open_in_memory().unwrap();
+
+        let global = db
+            .upsert_plugin_state(UpsertPluginStateInput {
+                plugin_id: "acme/postgres-kit".to_string(),
+                scope_key: "global".to_string(),
+                enabled: true,
+                install_path: "/data/plugins/acme__postgres-kit".to_string(),
+                source_url: Some("https://example.com/postgres-kit.git".to_string()),
+                trusted_digest: Some("deadbeef".to_string()),
+            })
+            .unwrap();
+        assert!(global.enabled);
+        assert_eq!(global.scope_key, "global");
+
+        let proj = db
+            .upsert_plugin_state(UpsertPluginStateInput {
+                plugin_id: "acme/postgres-kit".to_string(),
+                scope_key: "project:p1".to_string(),
+                enabled: false,
+                install_path: "/data/plugins/acme__postgres-kit".to_string(),
+                source_url: None,
+                trusted_digest: Some("deadbeef".to_string()),
+            })
+            .unwrap();
+        assert!(!proj.enabled);
+
+        let updated = db
+            .upsert_plugin_state(UpsertPluginStateInput {
+                plugin_id: "acme/postgres-kit".to_string(),
+                scope_key: "project:p1".to_string(),
+                enabled: true,
+                install_path: "/data/plugins/acme__postgres-kit".to_string(),
+                source_url: None,
+                trusted_digest: Some("cafebabe".to_string()),
+            })
+            .unwrap();
+        assert!(updated.enabled);
+        assert_eq!(updated.trusted_digest.as_deref(), Some("cafebabe"));
+
+        let filtered = db.list_plugin_states(Some("acme/postgres-kit")).unwrap();
+        assert_eq!(filtered.len(), 2);
+        assert_eq!(db.list_plugin_states(None).unwrap().len(), 2);
+
+        assert_eq!(
+            db.delete_plugin_state("acme/postgres-kit", Some("project:p1"))
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            db.list_plugin_states(Some("acme/postgres-kit"))
+                .unwrap()
+                .len(),
+            1
+        );
+
+        assert_eq!(
+            db.delete_plugin_state("acme/postgres-kit", None).unwrap(),
+            1
+        );
+        assert!(db.list_plugin_states(None).unwrap().is_empty());
+
+        assert!(matches!(
+            db.upsert_plugin_state(UpsertPluginStateInput {
+                plugin_id: "  ".to_string(),
+                scope_key: "global".to_string(),
+                enabled: true,
+                install_path: "/data/plugins/x".to_string(),
+                source_url: None,
+                trusted_digest: None,
+            }),
+            Err(StorageError::InvalidInput(_))
+        ));
+    }
+
+    #[test]
+    fn mcp_trust_crud_validates_json_upserts_and_deletes() {
+        let db = Database::open_in_memory().unwrap();
+
+        let rec = db
+            .upsert_mcp_trust(UpsertMcpTrustInput {
+                server_key: "github".to_string(),
+                server_identity: "id-hash-1".to_string(),
+                transport: "http".to_string(),
+                approved_stdio: false,
+                tool_fingerprints_json: r#"{"mcp_github_search":"0123456789ab"}"#.to_string(),
+                catalog_json: Some(r#"[{"name":"search"}]"#.to_string()),
+            })
+            .unwrap();
+        assert_eq!(db.get_mcp_trust("github").unwrap(), Some(rec));
+        assert_eq!(db.list_mcp_trust().unwrap().len(), 1);
+
+        let updated = db
+            .upsert_mcp_trust(UpsertMcpTrustInput {
+                server_key: "github".to_string(),
+                server_identity: "id-hash-2".to_string(),
+                transport: "stdio".to_string(),
+                approved_stdio: true,
+                tool_fingerprints_json: "{}".to_string(),
+                catalog_json: None,
+            })
+            .unwrap();
+        assert!(updated.approved_stdio);
+        assert_eq!(updated.server_identity, "id-hash-2");
+        assert_eq!(updated.catalog_json, None);
+
+        assert!(db.delete_mcp_trust("github").unwrap());
+        assert!(!db.delete_mcp_trust("github").unwrap());
+        assert_eq!(db.get_mcp_trust("github").unwrap(), None);
+
+        assert!(matches!(
+            db.upsert_mcp_trust(UpsertMcpTrustInput {
+                server_key: "bad".to_string(),
+                server_identity: "id".to_string(),
+                transport: "http".to_string(),
+                approved_stdio: false,
+                tool_fingerprints_json: "not-json".to_string(),
+                catalog_json: None,
             }),
             Err(StorageError::InvalidInput(_))
         ));

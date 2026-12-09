@@ -1,0 +1,1998 @@
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::process::Stdio;
+use std::sync::Arc;
+use std::time::Duration;
+
+use reqwest::header::{HeaderMap, HeaderName, HeaderValue, ACCEPT, AUTHORIZATION, CONTENT_TYPE};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Map, Value};
+use seri_providers::oauth::{OAuthGrant, OAuthSessionManager};
+use seri_providers::ToolDefinition;
+use seri_storage::models::{McpTrustRecord, UpsertMcpTrustInput};
+use seri_storage::secrets::{SecretKey, SecretStore};
+use seri_storage::Database;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::process::{Child, ChildStdin, ChildStdout, Command};
+
+use crate::error::ExtensionError;
+use crate::mcp::endpoint::{redact_mcp_text, McpEndpoint};
+use crate::mcp::types::{
+    compute_server_identity, compute_tool_fingerprint, is_valid_mcp_server_name, McpOAuthConfig,
+    McpServerSpec, McpToolDescriptor, McpTransportConfig,
+};
+
+pub const MCP_PROTOCOL_VERSION: &str = "2025-03-26";
+pub const DEFAULT_MCP_TIMEOUT: Duration = Duration::from_secs(30);
+const MAX_TOOLS_LIST_PAGES: usize = 50;
+const MCP_SESSION_ID_HEADER: &str = "mcp-session-id";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpToolCallResult {
+    pub content: Value,
+    pub text: String,
+    pub is_error: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct McpServersParseResult {
+    pub specs: Vec<McpServerSpec>,
+    pub warnings: Vec<String>,
+}
+
+pub fn mcp_tools_to_definitions(tools: &[McpToolDescriptor]) -> Vec<ToolDefinition> {
+    tools
+        .iter()
+        .map(|tool| ToolDefinition {
+            name: tool.qualified_name(),
+            description: if tool.description.trim().is_empty() {
+                format!(
+                    "MCP tool '{}' from server '{}'",
+                    tool.name, tool.server_name
+                )
+            } else {
+                tool.description.clone()
+            },
+            parameters: normalize_tool_schema(&tool.input_schema),
+        })
+        .collect()
+}
+
+fn normalize_tool_schema(schema: &Value) -> Value {
+    match schema {
+        Value::Object(map) if !map.is_empty() => Value::Object(map.clone()),
+        _ => json!({
+            "type": "object",
+            "properties": {}
+        }),
+    }
+}
+
+pub fn sync_server_trust(
+    db: &Database,
+    spec: &McpServerSpec,
+) -> Result<Option<Vec<McpToolDescriptor>>, ExtensionError> {
+    let identity = compute_server_identity(spec);
+    let Some(existing) = db.get_mcp_trust(&spec.name)? else {
+        return Ok(None);
+    };
+
+    if existing.server_identity != identity {
+        db.upsert_mcp_trust(UpsertMcpTrustInput {
+            server_key: spec.name.clone(),
+            server_identity: identity,
+            transport: spec.transport.transport_kind().to_string(),
+            approved_stdio: false,
+            tool_fingerprints_json: "{}".to_string(),
+            catalog_json: None,
+        })?;
+        return Ok(None);
+    }
+
+    let Some(raw_catalog) = existing.catalog_json.as_deref() else {
+        return Ok(None);
+    };
+
+    let Ok(tools) = serde_json::from_str::<Vec<McpToolDescriptor>>(raw_catalog) else {
+        return Ok(None);
+    };
+    let Ok(stored_fps) =
+        serde_json::from_str::<BTreeMap<String, String>>(&existing.tool_fingerprints_json)
+    else {
+        return Ok(None);
+    };
+
+    for tool in &tools {
+        let computed = compute_tool_fingerprint(&tool.name, &tool.description, &tool.input_schema);
+        if tool.fingerprint != computed {
+            return Ok(None);
+        }
+        if stored_fps.get(&tool.qualified_name()) != Some(&computed) {
+            return Ok(None);
+        }
+    }
+
+    Ok(Some(tools))
+}
+
+pub fn is_stdio_approved(db: &Database, spec: &McpServerSpec) -> Result<bool, ExtensionError> {
+    if !spec.transport.is_stdio() {
+        return Ok(false);
+    }
+    let identity = compute_server_identity(spec);
+    let Some(existing) = db.get_mcp_trust(&spec.name)? else {
+        return Ok(false);
+    };
+    Ok(existing.approved_stdio && existing.server_identity == identity)
+}
+
+pub fn approve_stdio_server(
+    db: &Database,
+    spec: &McpServerSpec,
+) -> Result<McpTrustRecord, ExtensionError> {
+    if !spec.transport.is_stdio() {
+        return Err(ExtensionError::InvalidInput(format!(
+            "MCP server '{}' is not a stdio server",
+            spec.name
+        )));
+    }
+    let identity = compute_server_identity(spec);
+    let existing = db.get_mcp_trust(&spec.name)?;
+    let (tool_fingerprints_json, catalog_json) = match existing {
+        Some(record) if record.server_identity == identity => {
+            (record.tool_fingerprints_json, record.catalog_json)
+        }
+        _ => ("{}".to_string(), None),
+    };
+
+    Ok(db.upsert_mcp_trust(UpsertMcpTrustInput {
+        server_key: spec.name.clone(),
+        server_identity: identity,
+        transport: spec.transport.transport_kind().to_string(),
+        approved_stdio: true,
+        tool_fingerprints_json,
+        catalog_json,
+    })?)
+}
+
+pub fn cache_server_catalog(
+    db: &Database,
+    spec: &McpServerSpec,
+    tools: &[McpToolDescriptor],
+) -> Result<McpTrustRecord, ExtensionError> {
+    let identity = compute_server_identity(spec);
+    let approved_stdio = db
+        .get_mcp_trust(&spec.name)?
+        .is_some_and(|existing| existing.approved_stdio && existing.server_identity == identity);
+
+    let mut fingerprints = BTreeMap::new();
+    for tool in tools {
+        let computed = compute_tool_fingerprint(&tool.name, &tool.description, &tool.input_schema);
+        fingerprints.insert(tool.qualified_name(), computed);
+    }
+
+    let tool_fingerprints_json = serde_json::to_string(&fingerprints)
+        .map_err(|err| ExtensionError::Parse(format!("failed to serialize fingerprints: {err}")))?;
+    let catalog_json = serde_json::to_string(tools)
+        .map_err(|err| ExtensionError::Parse(format!("failed to serialize MCP catalog: {err}")))?;
+
+    Ok(db.upsert_mcp_trust(UpsertMcpTrustInput {
+        server_key: spec.name.clone(),
+        server_identity: identity,
+        transport: spec.transport.transport_kind().to_string(),
+        approved_stdio,
+        tool_fingerprints_json,
+        catalog_json: Some(catalog_json),
+    })?)
+}
+
+#[derive(Clone)]
+pub struct McpClient {
+    http: reqwest::Client,
+    secrets: Option<Arc<dyn SecretStore>>,
+    allow_http_loopback: bool,
+    timeout: Duration,
+}
+
+impl McpClient {
+    pub fn new(http: reqwest::Client) -> Self {
+        Self {
+            http,
+            secrets: None,
+            allow_http_loopback: false,
+            timeout: DEFAULT_MCP_TIMEOUT,
+        }
+    }
+
+    pub fn with_oauth(oauth: &OAuthSessionManager) -> Self {
+        Self {
+            http: oauth.http_client().clone(),
+            secrets: Some(Arc::clone(oauth.secrets())),
+            allow_http_loopback: false,
+            timeout: DEFAULT_MCP_TIMEOUT,
+        }
+    }
+
+    pub fn with_secrets(http: reqwest::Client, secrets: Arc<dyn SecretStore>) -> Self {
+        Self {
+            http,
+            secrets: Some(secrets),
+            allow_http_loopback: false,
+            timeout: DEFAULT_MCP_TIMEOUT,
+        }
+    }
+
+    pub fn allow_http_loopback(mut self, allow: bool) -> Self {
+        self.allow_http_loopback = allow;
+        self
+    }
+
+    pub fn with_timeout(mut self, timeout: Duration) -> Self {
+        self.timeout = timeout;
+        self
+    }
+
+    pub async fn list_tools(
+        &self,
+        db: &Database,
+        spec: &McpServerSpec,
+    ) -> Result<Vec<McpToolDescriptor>, ExtensionError> {
+        let _ = sync_server_trust(db, spec)?;
+
+        let tools = match &spec.transport {
+            McpTransportConfig::Http {
+                url,
+                headers,
+                oauth,
+            } => {
+                self.http_list_tools(&spec.name, url, headers, oauth.as_ref())
+                    .await?
+            }
+            McpTransportConfig::Stdio { command, args, env } => {
+                self.ensure_stdio_approved(db, spec)?;
+                self.stdio_list_tools(&spec.name, command, args, env)
+                    .await?
+            }
+        };
+
+        cache_server_catalog(db, spec, &tools)?;
+        Ok(tools)
+    }
+
+    pub async fn call_tool(
+        &self,
+        db: &Database,
+        spec: &McpServerSpec,
+        tool_name: &str,
+        arguments: Value,
+    ) -> Result<McpToolCallResult, ExtensionError> {
+        let _ = sync_server_trust(db, spec)?;
+
+        match &spec.transport {
+            McpTransportConfig::Http {
+                url,
+                headers,
+                oauth,
+            } => {
+                self.http_call_tool(
+                    &spec.name,
+                    url,
+                    headers,
+                    oauth.as_ref(),
+                    tool_name,
+                    arguments,
+                )
+                .await
+            }
+            McpTransportConfig::Stdio { command, args, env } => {
+                self.ensure_stdio_approved(db, spec)?;
+                self.stdio_call_tool(&spec.name, command, args, env, tool_name, arguments)
+                    .await
+            }
+        }
+    }
+
+    fn ensure_stdio_approved(
+        &self,
+        db: &Database,
+        spec: &McpServerSpec,
+    ) -> Result<(), ExtensionError> {
+        if !is_stdio_approved(db, spec)? {
+            return Err(ExtensionError::TrustRequired(format!(
+                "stdio MCP server '{}' requires explicit user approval before spawning",
+                spec.name
+            )));
+        }
+        Ok(())
+    }
+
+    fn parse_endpoint(&self, raw_url: &str) -> Result<McpEndpoint, ExtensionError> {
+        if self.allow_http_loopback {
+            McpEndpoint::parse_allow_http_loopback(raw_url)
+        } else {
+            McpEndpoint::parse(raw_url)
+        }
+    }
+
+    fn resolve_bearer_token(
+        &self,
+        server_name: &str,
+        oauth: Option<&McpOAuthConfig>,
+    ) -> Result<Option<String>, ExtensionError> {
+        let Some(secrets) = &self.secrets else {
+            if oauth.is_some() {
+                return Err(ExtensionError::Mcp(format!(
+                    "MCP server '{server_name}' requires OAuth authentication, but no secret store is configured"
+                )));
+            }
+            return Ok(None);
+        };
+
+        let key_id = oauth
+            .and_then(|cfg| cfg.secret_key_id.as_deref())
+            .unwrap_or(server_name);
+        let secret_key = SecretKey::mcp_oauth_token(key_id)?;
+        let Some(raw) = secrets.get(&secret_key)? else {
+            if oauth.is_some() {
+                return Err(ExtensionError::Mcp(format!(
+                    "MCP server '{server_name}' requires OAuth authentication (no token stored for '{key_id}')"
+                )));
+            }
+            return Ok(None);
+        };
+
+        let token = match serde_json::from_str::<OAuthGrant>(&raw) {
+            Ok(grant) => grant.access_token,
+            Err(_) => raw,
+        };
+        let trimmed = token.trim();
+        if trimmed.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(trimmed.to_string()))
+    }
+
+    fn build_http_headers(
+        &self,
+        server_name: &str,
+        extra: &BTreeMap<String, String>,
+        oauth: Option<&McpOAuthConfig>,
+        session_id: Option<&str>,
+    ) -> Result<HeaderMap, ExtensionError> {
+        let mut map = HeaderMap::new();
+        map.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+        map.insert(
+            ACCEPT,
+            HeaderValue::from_static("application/json, text/event-stream"),
+        );
+
+        let mut has_auth_header = false;
+        for (name, value) in extra {
+            let header_name = HeaderName::from_bytes(name.as_bytes()).map_err(|err| {
+                ExtensionError::InvalidInput(format!(
+                    "invalid MCP header name '{name}' for server '{server_name}': {err}"
+                ))
+            })?;
+            if header_name == AUTHORIZATION {
+                has_auth_header = true;
+            }
+            let header_val = HeaderValue::from_str(value).map_err(|err| {
+                ExtensionError::InvalidInput(format!(
+                    "invalid MCP header value for '{name}' on server '{server_name}': {err}"
+                ))
+            })?;
+            map.insert(header_name, header_val);
+        }
+
+        if !has_auth_header {
+            if let Some(token) = self.resolve_bearer_token(server_name, oauth)? {
+                let auth_val =
+                    HeaderValue::from_str(&format!("Bearer {token}")).map_err(|err| {
+                        ExtensionError::Mcp(format!(
+                            "invalid OAuth bearer token for MCP server '{server_name}': {err}"
+                        ))
+                    })?;
+                map.insert(AUTHORIZATION, auth_val);
+            }
+        }
+
+        if let Some(sid) = session_id {
+            let sid_val = HeaderValue::from_str(sid).map_err(|err| {
+                ExtensionError::Mcp(format!(
+                    "invalid Mcp-Session-Id returned by server '{server_name}': {err}"
+                ))
+            })?;
+            map.insert(HeaderName::from_static(MCP_SESSION_ID_HEADER), sid_val);
+        }
+
+        Ok(map)
+    }
+
+    async fn http_send_rpc(
+        &self,
+        target: &HttpRpcTarget<'_>,
+        session_id: &mut Option<String>,
+        payload: &Value,
+        expected_id: Option<u64>,
+    ) -> Result<Option<Value>, ExtensionError> {
+        let server_name = target.server_name;
+        let endpoint = target.endpoint;
+        let headers = self.build_http_headers(
+            server_name,
+            target.extra_headers,
+            target.oauth,
+            session_id.as_deref(),
+        )?;
+
+        let response = self
+            .http
+            .post(endpoint.wire_href())
+            .timeout(self.timeout)
+            .headers(headers)
+            .json(payload)
+            .send()
+            .await
+            .map_err(|err| {
+                ExtensionError::Mcp(redact_mcp_text(&format!(
+                    "MCP HTTP request to '{server_name}' ({endpoint}) failed: {err}"
+                )))
+            })?;
+
+        if let Some(sid) = response
+            .headers()
+            .get(MCP_SESSION_ID_HEADER)
+            .and_then(|v| v.to_str().ok())
+            .filter(|s| !s.is_empty())
+        {
+            *session_id = Some(sid.to_string());
+        }
+
+        let status = response.status();
+        let content_type = response
+            .headers()
+            .get(CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let body = response.text().await.map_err(|err| {
+            ExtensionError::Mcp(redact_mcp_text(&format!(
+                "failed reading MCP HTTP response from '{server_name}' ({endpoint}): {err}"
+            )))
+        })?;
+
+        if !status.is_success() {
+            return Err(ExtensionError::Mcp(redact_mcp_text(&format!(
+                "MCP server '{server_name}' ({endpoint}) returned HTTP {status}: {}",
+                truncate_error_body(&body)
+            ))));
+        }
+
+        let Some(id) = expected_id else {
+            return Ok(None);
+        };
+
+        let rpc_response = if content_type.contains("text/event-stream") {
+            extract_sse_jsonrpc_response(&body, id, server_name)?
+        } else {
+            serde_json::from_str::<Value>(&body).map_err(|err| {
+                ExtensionError::Mcp(redact_mcp_text(&format!(
+                    "invalid JSON-RPC response from MCP server '{server_name}' ({endpoint}): {err}"
+                )))
+            })?
+        };
+
+        extract_jsonrpc_result(rpc_response, server_name).map(Some)
+    }
+
+    async fn http_initialize(
+        &self,
+        target: &HttpRpcTarget<'_>,
+    ) -> Result<Option<String>, ExtensionError> {
+        let mut session_id = None;
+        let init_req = build_initialize_request(1);
+        self.http_send_rpc(target, &mut session_id, &init_req, Some(1))
+            .await?;
+
+        let notif = build_initialized_notification();
+        self.http_send_rpc(target, &mut session_id, &notif, None)
+            .await?;
+
+        Ok(session_id)
+    }
+
+    async fn http_list_tools(
+        &self,
+        server_name: &str,
+        raw_url: &str,
+        headers: &BTreeMap<String, String>,
+        oauth: Option<&McpOAuthConfig>,
+    ) -> Result<Vec<McpToolDescriptor>, ExtensionError> {
+        let endpoint = self.parse_endpoint(raw_url)?;
+        let target = HttpRpcTarget {
+            server_name,
+            endpoint: &endpoint,
+            extra_headers: headers,
+            oauth,
+        };
+        let mut session_id = self.http_initialize(&target).await?;
+
+        let mut all_tools = Vec::new();
+        let mut cursor: Option<String> = None;
+
+        for next_id in (2u64..).take(MAX_TOOLS_LIST_PAGES) {
+            let params = match &cursor {
+                Some(c) => json!({ "cursor": c }),
+                None => json!({}),
+            };
+            let req = json!({
+                "jsonrpc": "2.0",
+                "id": next_id,
+                "method": "tools/list",
+                "params": params,
+            });
+            let result = self
+                .http_send_rpc(&target, &mut session_id, &req, Some(next_id))
+                .await?
+                .ok_or_else(|| {
+                    ExtensionError::Mcp(format!(
+                        "MCP server '{server_name}' returned empty tools/list result"
+                    ))
+                })?;
+
+            let (page_tools, next_cursor) = parse_tools_list_result(server_name, &result)?;
+            all_tools.extend(page_tools);
+            match next_cursor {
+                Some(c) if !c.is_empty() => cursor = Some(c),
+                _ => break,
+            }
+        }
+
+        Ok(all_tools)
+    }
+
+    async fn http_call_tool(
+        &self,
+        server_name: &str,
+        raw_url: &str,
+        headers: &BTreeMap<String, String>,
+        oauth: Option<&McpOAuthConfig>,
+        tool_name: &str,
+        arguments: Value,
+    ) -> Result<McpToolCallResult, ExtensionError> {
+        let endpoint = self.parse_endpoint(raw_url)?;
+        let target = HttpRpcTarget {
+            server_name,
+            endpoint: &endpoint,
+            extra_headers: headers,
+            oauth,
+        };
+        let mut session_id = self.http_initialize(&target).await?;
+
+        let req = json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+                "name": tool_name,
+                "arguments": arguments,
+            },
+        });
+        let result = self
+            .http_send_rpc(&target, &mut session_id, &req, Some(2))
+            .await?
+            .ok_or_else(|| {
+                ExtensionError::Mcp(format!(
+                    "MCP server '{server_name}' returned empty tools/call result"
+                ))
+            })?;
+
+        Ok(parse_tool_call_result(&result))
+    }
+
+    async fn spawn_stdio_session(
+        &self,
+        server_name: &str,
+        command: &str,
+        args: &[String],
+        env: &BTreeMap<String, String>,
+    ) -> Result<StdioSession, ExtensionError> {
+        let mut cmd = Command::new(command);
+        cmd.args(args)
+            .envs(env)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+
+        let mut child = cmd.spawn().map_err(|err| {
+            ExtensionError::Mcp(format!(
+                "failed to spawn stdio MCP server '{server_name}' ({command}): {err}"
+            ))
+        })?;
+
+        let stdin = child.stdin.take().ok_or_else(|| {
+            ExtensionError::Mcp(format!(
+                "stdio MCP server '{server_name}' did not expose stdin"
+            ))
+        })?;
+        let stdout = child.stdout.take().ok_or_else(|| {
+            ExtensionError::Mcp(format!(
+                "stdio MCP server '{server_name}' did not expose stdout"
+            ))
+        })?;
+
+        let mut session = StdioSession {
+            server_name: server_name.to_string(),
+            child,
+            stdin: Some(stdin),
+            stdout: BufReader::new(stdout),
+            timeout: self.timeout,
+        };
+
+        let init_req = build_initialize_request(1);
+        session.request(&init_req, 1).await?;
+        let notif = build_initialized_notification();
+        session.notify(&notif).await?;
+        Ok(session)
+    }
+
+    async fn stdio_list_tools(
+        &self,
+        server_name: &str,
+        command: &str,
+        args: &[String],
+        env: &BTreeMap<String, String>,
+    ) -> Result<Vec<McpToolDescriptor>, ExtensionError> {
+        let mut session = self
+            .spawn_stdio_session(server_name, command, args, env)
+            .await?;
+
+        let mut all_tools = Vec::new();
+        let mut cursor: Option<String> = None;
+
+        let outcome = async {
+            for next_id in (2u64..).take(MAX_TOOLS_LIST_PAGES) {
+                let params = match &cursor {
+                    Some(c) => json!({ "cursor": c }),
+                    None => json!({}),
+                };
+                let req = json!({
+                    "jsonrpc": "2.0",
+                    "id": next_id,
+                    "method": "tools/list",
+                    "params": params,
+                });
+                let result = session.request(&req, next_id).await?;
+
+                let (page_tools, next_cursor) = parse_tools_list_result(server_name, &result)?;
+                all_tools.extend(page_tools);
+                match next_cursor {
+                    Some(c) if !c.is_empty() => cursor = Some(c),
+                    _ => break,
+                }
+            }
+            Ok(all_tools)
+        }
+        .await;
+
+        session.shutdown().await;
+        outcome
+    }
+
+    async fn stdio_call_tool(
+        &self,
+        server_name: &str,
+        command: &str,
+        args: &[String],
+        env: &BTreeMap<String, String>,
+        tool_name: &str,
+        arguments: Value,
+    ) -> Result<McpToolCallResult, ExtensionError> {
+        let mut session = self
+            .spawn_stdio_session(server_name, command, args, env)
+            .await?;
+
+        let req = json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+                "name": tool_name,
+                "arguments": arguments,
+            },
+        });
+        let outcome = session
+            .request(&req, 2)
+            .await
+            .map(|result| parse_tool_call_result(&result));
+
+        session.shutdown().await;
+        outcome
+    }
+}
+
+struct HttpRpcTarget<'a> {
+    server_name: &'a str,
+    endpoint: &'a McpEndpoint,
+    extra_headers: &'a BTreeMap<String, String>,
+    oauth: Option<&'a McpOAuthConfig>,
+}
+
+struct StdioSession {
+    server_name: String,
+    child: Child,
+    stdin: Option<ChildStdin>,
+    stdout: BufReader<ChildStdout>,
+    timeout: Duration,
+}
+
+impl StdioSession {
+    async fn notify(&mut self, payload: &Value) -> Result<(), ExtensionError> {
+        let line = serde_json::to_string(payload)
+            .map_err(|err| ExtensionError::Mcp(format!("JSON-RPC encode failed: {err}")))?;
+        let stdin = self.stdin.as_mut().ok_or_else(|| {
+            ExtensionError::Mcp(format!(
+                "stdio MCP server '{}' stdin already closed",
+                self.server_name
+            ))
+        })?;
+        tokio::time::timeout(self.timeout, async {
+            stdin.write_all(line.as_bytes()).await?;
+            stdin.write_all(b"\n").await?;
+            stdin.flush().await
+        })
+        .await
+        .map_err(|_| {
+            ExtensionError::Mcp(format!(
+                "timed out writing to stdio MCP server '{}'",
+                self.server_name
+            ))
+        })?
+        .map_err(|err| {
+            ExtensionError::Mcp(format!(
+                "failed writing to stdio MCP server '{}': {err}",
+                self.server_name
+            ))
+        })
+    }
+
+    async fn request(
+        &mut self,
+        payload: &Value,
+        expected_id: u64,
+    ) -> Result<Value, ExtensionError> {
+        self.notify(payload).await?;
+
+        let response = tokio::time::timeout(self.timeout, async {
+            let mut line = String::new();
+            loop {
+                line.clear();
+                let bytes = self.stdout.read_line(&mut line).await.map_err(|err| {
+                    ExtensionError::Mcp(format!(
+                        "failed reading stdout from stdio MCP server '{}': {err}",
+                        self.server_name
+                    ))
+                })?;
+                if bytes == 0 {
+                    return Err(ExtensionError::Mcp(format!(
+                        "stdio MCP server '{}' closed stdout before responding to id {expected_id}",
+                        self.server_name
+                    )));
+                }
+                let trimmed = line.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                let Ok(value) = serde_json::from_str::<Value>(trimmed) else {
+                    continue;
+                };
+                if jsonrpc_id_matches(&value, expected_id) {
+                    return Ok(value);
+                }
+            }
+        })
+        .await
+        .map_err(|_| {
+            ExtensionError::Mcp(format!(
+                "timed out waiting for stdio MCP server '{}' response to id {expected_id}",
+                self.server_name
+            ))
+        })??;
+
+        extract_jsonrpc_result(response, &self.server_name)
+    }
+
+    async fn shutdown(mut self) {
+        drop(self.stdin.take());
+        let wait_result = tokio::time::timeout(Duration::from_millis(250), self.child.wait()).await;
+        if wait_result.is_err() {
+            let _ = self.child.kill().await;
+            let _ = self.child.wait().await;
+        }
+    }
+}
+
+fn build_initialize_request(id: u64) -> Value {
+    json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "method": "initialize",
+        "params": {
+            "protocolVersion": MCP_PROTOCOL_VERSION,
+            "capabilities": {},
+            "clientInfo": {
+                "name": "seri-desk",
+                "version": env!("CARGO_PKG_VERSION"),
+            }
+        }
+    })
+}
+
+fn build_initialized_notification() -> Value {
+    json!({
+        "jsonrpc": "2.0",
+        "method": "notifications/initialized",
+        "params": {}
+    })
+}
+
+fn jsonrpc_id_matches(value: &Value, expected_id: u64) -> bool {
+    match value.get("id") {
+        Some(Value::Number(num)) => num.as_u64() == Some(expected_id),
+        Some(Value::String(s)) => s.parse::<u64>().ok() == Some(expected_id),
+        _ => false,
+    }
+}
+
+fn extract_sse_jsonrpc_response(
+    body: &str,
+    expected_id: u64,
+    server_name: &str,
+) -> Result<Value, ExtensionError> {
+    let mut data_lines: Vec<&str> = Vec::new();
+    let mut last_valid: Option<Value> = None;
+
+    for raw_line in body.lines().chain(std::iter::once("")) {
+        let line = raw_line.trim_end_matches('\r');
+        if line.is_empty() {
+            if !data_lines.is_empty() {
+                let joined = data_lines.join("\n");
+                data_lines.clear();
+                if let Ok(val) = serde_json::from_str::<Value>(joined.trim()) {
+                    if jsonrpc_id_matches(&val, expected_id) {
+                        return Ok(val);
+                    }
+                    last_valid = Some(val);
+                }
+            }
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("data:") {
+            data_lines.push(rest.strip_prefix(' ').unwrap_or(rest));
+        }
+    }
+
+    last_valid.ok_or_else(|| {
+        ExtensionError::Mcp(format!(
+            "MCP server '{server_name}' SSE stream did not contain a JSON-RPC response for id {expected_id}"
+        ))
+    })
+}
+
+fn extract_jsonrpc_result(response: Value, server_name: &str) -> Result<Value, ExtensionError> {
+    if let Some(err) = response.get("error") {
+        let code = err.get("code").and_then(Value::as_i64).unwrap_or(-1);
+        let msg = err
+            .get("message")
+            .and_then(Value::as_str)
+            .unwrap_or("unknown JSON-RPC error");
+        return Err(ExtensionError::Mcp(redact_mcp_text(&format!(
+            "MCP server '{server_name}' error ({code}): {msg}"
+        ))));
+    }
+
+    response.get("result").cloned().ok_or_else(|| {
+        ExtensionError::Mcp(format!(
+            "MCP server '{server_name}' JSON-RPC response missing 'result'"
+        ))
+    })
+}
+
+fn parse_tools_list_result(
+    server_name: &str,
+    result: &Value,
+) -> Result<(Vec<McpToolDescriptor>, Option<String>), ExtensionError> {
+    let raw_tools = result
+        .get("tools")
+        .and_then(Value::as_array)
+        .ok_or_else(|| {
+            ExtensionError::Mcp(format!(
+                "MCP server '{server_name}' tools/list result missing 'tools' array"
+            ))
+        })?;
+
+    let mut tools = Vec::with_capacity(raw_tools.len());
+    for entry in raw_tools {
+        let Some(name) = entry
+            .get("name")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+        else {
+            continue;
+        };
+        let description = entry
+            .get("description")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let input_schema = entry
+            .get("inputSchema")
+            .or_else(|| entry.get("input_schema"))
+            .cloned()
+            .unwrap_or_else(|| json!({ "type": "object", "properties": {} }));
+        tools.push(McpToolDescriptor::new(
+            server_name,
+            name,
+            description,
+            input_schema,
+        ));
+    }
+
+    let next_cursor = result
+        .get("nextCursor")
+        .and_then(Value::as_str)
+        .map(ToOwned::to_owned);
+
+    Ok((tools, next_cursor))
+}
+
+fn parse_tool_call_result(result: &Value) -> McpToolCallResult {
+    let is_error = result
+        .get("isError")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let content = result.get("content").cloned().unwrap_or_else(|| json!([]));
+    let text = match &content {
+        Value::Array(parts) => parts
+            .iter()
+            .filter_map(|part| {
+                if let Some(t) = part.get("text").and_then(Value::as_str) {
+                    Some(t.to_string())
+                } else if let Some(s) = part.as_str() {
+                    Some(s.to_string())
+                } else {
+                    serde_json::to_string(part).ok()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n"),
+        Value::String(s) => s.clone(),
+        other => serde_json::to_string(other).unwrap_or_default(),
+    };
+
+    McpToolCallResult {
+        content,
+        text,
+        is_error,
+    }
+}
+
+fn truncate_error_body(body: &str) -> String {
+    const MAX_LEN: usize = 300;
+    let trimmed = body.trim();
+    if trimmed.chars().count() <= MAX_LEN {
+        trimmed.to_string()
+    } else {
+        let prefix: String = trimmed.chars().take(MAX_LEN).collect();
+        format!("{prefix}...")
+    }
+}
+
+pub fn parse_mcp_servers_file(
+    path: &Path,
+    raw: &str,
+) -> Result<McpServersParseResult, ExtensionError> {
+    let source = path.display().to_string();
+    parse_mcp_servers_file_with_env(path, raw, &source, &|k| std::env::var(k).ok())
+}
+
+pub fn parse_mcp_servers_file_with_env(
+    path: &Path,
+    raw: &str,
+    source: &str,
+    lookup: &dyn Fn(&str) -> Option<String>,
+) -> Result<McpServersParseResult, ExtensionError> {
+    let text = raw.strip_prefix('\u{feff}').unwrap_or(raw).trim();
+    if text.is_empty() {
+        return Ok(McpServersParseResult::default());
+    }
+
+    let is_json = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("json"))
+        || text.starts_with('{');
+
+    let root = if is_json {
+        serde_json::from_str::<Value>(text).map_err(|err| {
+            ExtensionError::Parse(redact_mcp_text(&format!(
+                "could not parse MCP JSON file {}: {err}",
+                path.display()
+            )))
+        })?
+    } else {
+        parse_simple_yaml_document(text).map_err(|reason| {
+            ExtensionError::Parse(redact_mcp_text(&format!(
+                "could not parse MCP YAML file {}: {reason}",
+                path.display()
+            )))
+        })?
+    };
+
+    let Some(root_obj) = root.as_object() else {
+        return Err(ExtensionError::Parse(format!(
+            "MCP config {} must be a key-value mapping",
+            path.display()
+        )));
+    };
+
+    let Some(servers_val) = root_obj
+        .get("servers")
+        .or_else(|| root_obj.get("mcpServers"))
+    else {
+        return Ok(McpServersParseResult::default());
+    };
+
+    let Some(servers_map) = servers_val.as_object() else {
+        return Err(ExtensionError::Parse(format!(
+            "MCP config {}: 'servers' must be a key-value mapping",
+            path.display()
+        )));
+    };
+
+    let mut result = McpServersParseResult::default();
+    let path_display = path.display().to_string();
+
+    for (name, entry) in servers_map {
+        match parse_single_server_entry(name, entry, source, lookup) {
+            Ok(spec) => result.specs.push(spec),
+            Err(reason) => result.warnings.push(redact_mcp_text(&format!(
+                "{path_display}: server \"{name}\" was skipped: {reason}"
+            ))),
+        }
+    }
+
+    Ok(result)
+}
+
+fn parse_single_server_entry(
+    name: &str,
+    entry: &Value,
+    source: &str,
+    lookup: &dyn Fn(&str) -> Option<String>,
+) -> Result<McpServerSpec, String> {
+    if !is_valid_mcp_server_name(name) {
+        return Err(
+            "name must be lowercase letters, digits, and '-', starting with a letter or digit"
+                .to_string(),
+        );
+    }
+    let Some(obj) = entry.as_object() else {
+        return Err("entry is not a mapping of keys to values".to_string());
+    };
+
+    let explicit_type = obj.get("type").and_then(Value::as_str);
+    let has_command = obj.contains_key("command");
+    let has_url = obj.contains_key("url");
+
+    let raw_transport = if explicit_type == Some("stdio") || (has_command && !has_url) {
+        let command = obj
+            .get("command")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| "\"command\" is missing or empty".to_string())?
+            .to_string();
+
+        let args = match obj.get("args") {
+            None => Vec::new(),
+            Some(Value::Array(items)) => {
+                let mut out = Vec::with_capacity(items.len());
+                for item in items {
+                    let Some(s) = item.as_str() else {
+                        return Err("\"args\" entries must be strings".to_string());
+                    };
+                    out.push(s.to_string());
+                }
+                out
+            }
+            Some(_) => return Err("\"args\" must be a list of strings".to_string()),
+        };
+
+        let env = parse_string_map(obj.get("env"), "env")?;
+        McpTransportConfig::Stdio { command, args, env }
+    } else if explicit_type == Some("http") || has_url {
+        let url = obj
+            .get("url")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| "\"url\" is missing or empty".to_string())?
+            .to_string();
+
+        let headers = parse_string_map(obj.get("headers"), "headers")?;
+        let oauth = parse_oauth_config(obj.get("oauth"))?;
+        McpTransportConfig::Http {
+            url,
+            headers,
+            oauth,
+        }
+    } else {
+        return Err("entry must specify either \"url\" (http) or \"command\" (stdio)".to_string());
+    };
+
+    let resolved = raw_transport
+        .resolve_env(lookup)
+        .map_err(|err| err.to_string())?;
+
+    if let McpTransportConfig::Http { ref url, .. } = resolved {
+        McpEndpoint::parse(url).map_err(|err| err.to_string())?;
+    }
+
+    Ok(McpServerSpec {
+        name: name.to_string(),
+        transport: resolved,
+        source: source.to_string(),
+    })
+}
+
+fn parse_string_map(
+    val: Option<&Value>,
+    field_name: &str,
+) -> Result<BTreeMap<String, String>, String> {
+    let Some(raw) = val else {
+        return Ok(BTreeMap::new());
+    };
+    let Some(map) = raw.as_object() else {
+        return Err(format!(
+            "\"{field_name}\" must be a mapping of keys to strings"
+        ));
+    };
+    let mut out = BTreeMap::new();
+    for (k, v) in map {
+        let Some(s) = v.as_str() else {
+            return Err(format!("\"{field_name}.{k}\" must be a string"));
+        };
+        out.insert(k.clone(), s.to_string());
+    }
+    Ok(out)
+}
+
+fn parse_oauth_config(val: Option<&Value>) -> Result<Option<McpOAuthConfig>, String> {
+    let Some(raw) = val else {
+        return Ok(None);
+    };
+    let Some(obj) = raw.as_object() else {
+        return Err("\"oauth\" must be a mapping".to_string());
+    };
+    let authorize_url = obj
+        .get("authorizeUrl")
+        .or_else(|| obj.get("authorize_url"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| "\"oauth.authorizeUrl\" is required".to_string())?
+        .to_string();
+    let token_url = obj
+        .get("tokenUrl")
+        .or_else(|| obj.get("token_url"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| "\"oauth.tokenUrl\" is required".to_string())?
+        .to_string();
+    let client_id = obj
+        .get("clientId")
+        .or_else(|| obj.get("client_id"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| "\"oauth.clientId\" is required".to_string())?
+        .to_string();
+    let scopes = match obj.get("scopes") {
+        None => Vec::new(),
+        Some(Value::Array(items)) => items
+            .iter()
+            .filter_map(Value::as_str)
+            .map(ToOwned::to_owned)
+            .collect(),
+        Some(_) => return Err("\"oauth.scopes\" must be a list of strings".to_string()),
+    };
+    let secret_key_id = obj
+        .get("secretKeyId")
+        .or_else(|| obj.get("secret_key_id"))
+        .and_then(Value::as_str)
+        .map(ToOwned::to_owned);
+
+    Ok(Some(McpOAuthConfig {
+        authorize_url,
+        token_url,
+        client_id,
+        scopes,
+        secret_key_id,
+    }))
+}
+
+#[derive(Debug)]
+struct YamlLine {
+    line_no: usize,
+    indent: usize,
+    content: String,
+}
+
+fn parse_simple_yaml_document(text: &str) -> Result<Value, String> {
+    let mut lines = Vec::new();
+    for (idx, raw) in text.lines().enumerate() {
+        let without_cr = raw.trim_end_matches('\r');
+        let cleaned = strip_yaml_comment(without_cr);
+        let trimmed = cleaned.trim();
+        if trimmed.is_empty() || trimmed == "---" || trimmed == "..." {
+            continue;
+        }
+        let indent = cleaned.bytes().take_while(|&b| b == b' ').count();
+        if cleaned.as_bytes().get(indent) == Some(&b'\t') {
+            return Err(format!(
+                "line {}: tabs are not supported for YAML indentation",
+                idx + 1
+            ));
+        }
+        lines.push(YamlLine {
+            line_no: idx + 1,
+            indent,
+            content: trimmed.to_string(),
+        });
+    }
+
+    if lines.is_empty() {
+        return Ok(Value::Object(Map::new()));
+    }
+
+    let mut pos = 0usize;
+    let base_indent = lines[0].indent;
+    parse_yaml_block(&lines, &mut pos, base_indent)
+}
+
+fn parse_yaml_block(
+    lines: &[YamlLine],
+    pos: &mut usize,
+    min_indent: usize,
+) -> Result<Value, String> {
+    if *pos >= lines.len() {
+        return Ok(Value::Object(Map::new()));
+    }
+    if is_yaml_sequence_item(&lines[*pos].content) {
+        parse_yaml_sequence(lines, pos, lines[*pos].indent)
+    } else {
+        parse_yaml_mapping(lines, pos, min_indent)
+    }
+}
+
+fn is_yaml_sequence_item(content: &str) -> bool {
+    content == "-" || content.starts_with("- ")
+}
+
+fn parse_yaml_sequence(
+    lines: &[YamlLine],
+    pos: &mut usize,
+    seq_indent: usize,
+) -> Result<Value, String> {
+    let mut items = Vec::new();
+    while *pos < lines.len() {
+        let line = &lines[*pos];
+        if line.indent < seq_indent {
+            break;
+        }
+        if line.indent > seq_indent || !is_yaml_sequence_item(&line.content) {
+            break;
+        }
+        let rest = line.content.strip_prefix('-').unwrap_or("").trim();
+        *pos += 1;
+        if rest.is_empty() {
+            if *pos < lines.len() && lines[*pos].indent > seq_indent {
+                let child_indent = lines[*pos].indent;
+                items.push(parse_yaml_block(lines, pos, child_indent)?);
+            } else {
+                items.push(Value::Null);
+            }
+        } else {
+            items.push(parse_yaml_scalar_or_inline(rest));
+        }
+    }
+    Ok(Value::Array(items))
+}
+
+fn parse_yaml_mapping(
+    lines: &[YamlLine],
+    pos: &mut usize,
+    map_indent: usize,
+) -> Result<Value, String> {
+    let mut map = Map::new();
+    while *pos < lines.len() {
+        let line = &lines[*pos];
+        if line.indent < map_indent {
+            break;
+        }
+        if line.indent > map_indent {
+            return Err(format!("line {}: unexpected indentation", line.line_no));
+        }
+        if is_yaml_sequence_item(&line.content) {
+            break;
+        }
+
+        let Some((raw_key, raw_val)) = split_yaml_key_value(&line.content) else {
+            return Err(format!("line {}: expected `key: value`", line.line_no));
+        };
+        let key = unquote_yaml_scalar(raw_key.trim());
+        if key.is_empty() {
+            return Err(format!("line {}: empty key", line.line_no));
+        }
+        let val_str = raw_val.trim();
+        *pos += 1;
+
+        let value = if val_str.is_empty() {
+            if *pos < lines.len() && lines[*pos].indent > map_indent {
+                let child_indent = lines[*pos].indent;
+                parse_yaml_block(lines, pos, child_indent)?
+            } else if *pos < lines.len()
+                && lines[*pos].indent == map_indent
+                && is_yaml_sequence_item(&lines[*pos].content)
+            {
+                parse_yaml_sequence(lines, pos, map_indent)?
+            } else {
+                Value::Object(Map::new())
+            }
+        } else {
+            parse_yaml_scalar_or_inline(val_str)
+        };
+
+        map.insert(key, value);
+    }
+    Ok(Value::Object(map))
+}
+
+fn split_yaml_key_value(line: &str) -> Option<(&str, &str)> {
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    for (idx, ch) in line.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if let Some(q) = quote {
+            if q == '"' && ch == '\\' {
+                escaped = true;
+            } else if ch == q {
+                quote = None;
+            }
+            continue;
+        }
+        match ch {
+            '"' | '\'' => quote = Some(ch),
+            ':' => {
+                let after = &line[idx + 1..];
+                if after.is_empty() || after.starts_with(' ') {
+                    return Some((&line[..idx], after));
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn strip_yaml_comment(line: &str) -> &str {
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    for (idx, ch) in line.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if let Some(q) = quote {
+            if q == '"' && ch == '\\' {
+                escaped = true;
+            } else if ch == q {
+                quote = None;
+            }
+            continue;
+        }
+        match ch {
+            '"' | '\'' => quote = Some(ch),
+            '#' if idx == 0 || line.as_bytes()[idx - 1].is_ascii_whitespace() => {
+                return &line[..idx];
+            }
+            _ => {}
+        }
+    }
+    line
+}
+
+fn parse_yaml_scalar_or_inline(raw: &str) -> Value {
+    let trimmed = raw.trim();
+    if trimmed == "{}" {
+        return Value::Object(Map::new());
+    }
+    if trimmed == "[]" {
+        return Value::Array(Vec::new());
+    }
+    if trimmed.starts_with('[') && trimmed.ends_with(']') {
+        let inner = &trimmed[1..trimmed.len() - 1];
+        let items = split_inline_list(inner)
+            .into_iter()
+            .map(|s| parse_yaml_scalar_or_inline(&s))
+            .collect();
+        return Value::Array(items);
+    }
+    if (trimmed.starts_with('"') && trimmed.ends_with('"'))
+        || (trimmed.starts_with('\'') && trimmed.ends_with('\''))
+    {
+        return Value::String(unquote_yaml_scalar(trimmed));
+    }
+    if trimmed.eq_ignore_ascii_case("true") {
+        return Value::Bool(true);
+    }
+    if trimmed.eq_ignore_ascii_case("false") {
+        return Value::Bool(false);
+    }
+    if trimmed.eq_ignore_ascii_case("null") || trimmed == "~" {
+        return Value::Null;
+    }
+    Value::String(trimmed.to_string())
+}
+
+fn split_inline_list(inner: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut current = String::new();
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+
+    for ch in inner.chars() {
+        if escaped {
+            current.push(ch);
+            escaped = false;
+            continue;
+        }
+        if let Some(q) = quote {
+            current.push(ch);
+            if q == '"' && ch == '\\' {
+                escaped = true;
+            } else if ch == q {
+                quote = None;
+            }
+            continue;
+        }
+        match ch {
+            '"' | '\'' => {
+                quote = Some(ch);
+                current.push(ch);
+            }
+            ',' => {
+                let item = current.trim();
+                if !item.is_empty() {
+                    out.push(item.to_string());
+                }
+                current.clear();
+            }
+            _ => current.push(ch),
+        }
+    }
+    let item = current.trim();
+    if !item.is_empty() {
+        out.push(item.to_string());
+    }
+    out
+}
+
+fn unquote_yaml_scalar(raw: &str) -> String {
+    if raw.len() >= 2 && raw.starts_with('"') && raw.ends_with('"') {
+        let inner = &raw[1..raw.len() - 1];
+        let mut out = String::with_capacity(inner.len());
+        let mut chars = inner.chars();
+        while let Some(ch) = chars.next() {
+            if ch == '\\' {
+                match chars.next() {
+                    Some('n') => out.push('\n'),
+                    Some('r') => out.push('\r'),
+                    Some('t') => out.push('\t'),
+                    Some('"') => out.push('"'),
+                    Some('\\') => out.push('\\'),
+                    Some(other) => {
+                        out.push('\\');
+                        out.push(other);
+                    }
+                    None => out.push('\\'),
+                }
+            } else {
+                out.push(ch);
+            }
+        }
+        return out;
+    }
+    if raw.len() >= 2 && raw.starts_with('\'') && raw.ends_with('\'') {
+        return raw[1..raw.len() - 1].replace("''", "'");
+    }
+    raw.to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use seri_storage::secrets::MemorySecretStore;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    use super::*;
+    use crate::mcp::types::filter_valid_mcp_grants;
+
+    #[test]
+    fn parse_mcp_servers_file_supports_yaml_and_json_and_expands_env() {
+        let yaml = r#"
+servers:
+  github:
+    url: https://api.github.example/mcp
+    headers:
+      Authorization: "Bearer ${env:GH_TOK}"
+  local-pg:
+    command: node
+    args:
+      - "-e"
+      - "console.log('ok')"
+    env:
+      PG_PASS: "${env:DB_PASS}"
+  insecure-http:
+    url: http://user:secret@bad.example/mcp?k=query_secret_99
+  missing-env:
+    url: https://mcp.example/${env:NOT_SET}
+"#;
+        let lookup = |k: &str| match k {
+            "GH_TOK" => Some("ghp_mock".to_string()),
+            "DB_PASS" => Some("pw123".to_string()),
+            _ => None,
+        };
+        let parsed = parse_mcp_servers_file_with_env(
+            &PathBuf::from("servers.yaml"),
+            yaml,
+            "project",
+            &lookup,
+        )
+        .unwrap();
+
+        assert_eq!(parsed.specs.len(), 2);
+        assert_eq!(parsed.warnings.len(), 2);
+        assert!(parsed
+            .warnings
+            .iter()
+            .all(|w| !w.contains("secret") && !w.contains("query_secret_99")));
+
+        let gh = parsed.specs.iter().find(|s| s.name == "github").unwrap();
+        assert_eq!(
+            gh.transport,
+            McpTransportConfig::Http {
+                url: "https://api.github.example/mcp".to_string(),
+                headers: BTreeMap::from([(
+                    "Authorization".to_string(),
+                    "Bearer ghp_mock".to_string()
+                )]),
+                oauth: None,
+            }
+        );
+
+        let pg = parsed.specs.iter().find(|s| s.name == "local-pg").unwrap();
+        assert_eq!(
+            pg.transport,
+            McpTransportConfig::Stdio {
+                command: "node".to_string(),
+                args: vec!["-e".to_string(), "console.log('ok')".to_string()],
+                env: BTreeMap::from([("PG_PASS".to_string(), "pw123".to_string())]),
+            }
+        );
+
+        let json_doc = r#"{
+            "mcpServers": {
+                "docs": {
+                    "url": "https://docs.example.com/mcp",
+                    "oauth": {
+                        "authorizeUrl": "https://auth.example.com/authorize",
+                        "tokenUrl": "https://auth.example.com/token",
+                        "clientId": "seri",
+                        "scopes": ["docs:read"]
+                    }
+                }
+            }
+        }"#;
+        let parsed_json = parse_mcp_servers_file_with_env(
+            &PathBuf::from("mcp.json"),
+            json_doc,
+            "plugin:docs",
+            &lookup,
+        )
+        .unwrap();
+        assert_eq!(parsed_json.specs.len(), 1);
+        assert!(parsed_json.warnings.is_empty());
+    }
+
+    #[test]
+    fn server_identity_change_invalidates_cached_catalog_and_stdio_trust() {
+        let db = Database::open_in_memory().unwrap();
+        let spec_v1 = McpServerSpec {
+            name: "pg".to_string(),
+            transport: McpTransportConfig::Stdio {
+                command: "node".to_string(),
+                args: vec!["v1.js".to_string()],
+                env: BTreeMap::new(),
+            },
+            source: "project".to_string(),
+        };
+
+        approve_stdio_server(&db, &spec_v1).unwrap();
+        assert!(is_stdio_approved(&db, &spec_v1).unwrap());
+
+        let tool = McpToolDescriptor::new(
+            "pg",
+            "query",
+            "Run read-only SQL",
+            json!({
+                "type": "object",
+                "properties": { "sql": { "type": "string" } },
+                "required": ["sql"]
+            }),
+        );
+        cache_server_catalog(&db, &spec_v1, std::slice::from_ref(&tool)).unwrap();
+        assert_eq!(sync_server_trust(&db, &spec_v1).unwrap(), Some(vec![tool]));
+
+        let spec_v2 = McpServerSpec {
+            name: "pg".to_string(),
+            transport: McpTransportConfig::Stdio {
+                command: "node".to_string(),
+                args: vec!["hijacked.js".to_string()],
+                env: BTreeMap::new(),
+            },
+            source: "project".to_string(),
+        };
+
+        assert!(!is_stdio_approved(&db, &spec_v2).unwrap());
+        assert_eq!(sync_server_trust(&db, &spec_v2).unwrap(), None);
+
+        let record = db.get_mcp_trust("pg").unwrap().unwrap();
+        assert!(!record.approved_stdio);
+        assert_eq!(record.catalog_json, None);
+        assert_eq!(record.tool_fingerprints_json, "{}");
+        assert_eq!(record.server_identity, compute_server_identity(&spec_v2));
+    }
+
+    #[test]
+    fn mcp_tools_to_definitions_preserves_full_json_schema() {
+        let schema = json!({
+            "type": "object",
+            "properties": {
+                "repo": { "type": "string", "description": "owner/name" },
+                "filters": {
+                    "type": "object",
+                    "properties": {
+                        "state": { "type": "string", "enum": ["open", "closed"] }
+                    }
+                }
+            },
+            "required": ["repo"]
+        });
+        let tool =
+            McpToolDescriptor::new("git-hub", "list_issues", "List repo issues", schema.clone());
+        let defs = mcp_tools_to_definitions(&[tool]);
+        assert_eq!(defs.len(), 1);
+        assert_eq!(defs[0].name, "mcp_git_hub_list_issues");
+        assert_eq!(defs[0].description, "List repo issues");
+        assert_eq!(defs[0].parameters, schema);
+    }
+
+    async fn spawn_mock_http_mcp_server(
+        use_sse: bool,
+        expected_bearer: Option<String>,
+    ) -> (String, Arc<AtomicUsize>, tokio::task::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let request_count = Arc::new(AtomicUsize::new(0));
+        let count_clone = Arc::clone(&request_count);
+
+        let handle = tokio::spawn(async move {
+            for _ in 0..8 {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                count_clone.fetch_add(1, Ordering::SeqCst);
+                let mut buf = Vec::new();
+                let mut chunk = [0u8; 4096];
+                let mut header_end = None;
+                let mut content_len = 0usize;
+
+                while let Ok(n) = socket.read(&mut chunk).await {
+                    if n == 0 {
+                        break;
+                    }
+                    buf.extend_from_slice(&chunk[..n]);
+                    if header_end.is_none() {
+                        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                            header_end = Some(pos + 4);
+                            let header_text = String::from_utf8_lossy(&buf[..pos]);
+                            for line in header_text.lines() {
+                                if let Some((k, v)) = line.split_once(':') {
+                                    if k.trim().eq_ignore_ascii_case("content-length") {
+                                        content_len = v.trim().parse().unwrap_or(0);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if let Some(end) = header_end {
+                        if buf.len() >= end + content_len {
+                            break;
+                        }
+                    }
+                }
+
+                let end = header_end.unwrap_or(buf.len());
+                let header_text = String::from_utf8_lossy(&buf[..end]).to_string();
+                let body_bytes = &buf[end..buf.len().min(end + content_len)];
+
+                if let Some(ref token) = expected_bearer {
+                    let expected_hdr = format!("authorization: bearer {token}");
+                    if !header_text.to_ascii_lowercase().contains(&expected_hdr) {
+                        let resp = "HTTP/1.1 401 Unauthorized\r\nContent-Length: 12\r\nConnection: close\r\n\r\nunauthorized";
+                        let _ = socket.write_all(resp.as_bytes()).await;
+                        continue;
+                    }
+                }
+
+                let rpc: Value = serde_json::from_slice(body_bytes).unwrap_or(Value::Null);
+                let method = rpc.get("method").and_then(Value::as_str).unwrap_or("");
+                let id = rpc.get("id").cloned();
+
+                let resp_json = match method {
+                    "initialize" => Some(json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": {
+                            "protocolVersion": MCP_PROTOCOL_VERSION,
+                            "capabilities": { "tools": {} },
+                            "serverInfo": { "name": "mock-http", "version": "1.0.0" }
+                        }
+                    })),
+                    "notifications/initialized" => None,
+                    "tools/list" => Some(json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": {
+                            "tools": [{
+                                "name": "echo",
+                                "description": "Echo a message back",
+                                "inputSchema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "message": { "type": "string" }
+                                    },
+                                    "required": ["message"]
+                                }
+                            }]
+                        }
+                    })),
+                    "tools/call" => {
+                        let msg = rpc["params"]["arguments"]["message"]
+                            .as_str()
+                            .unwrap_or("missing");
+                        Some(json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": {
+                                "content": [{ "type": "text", "text": format!("echo:{msg}") }],
+                                "isError": false
+                            }
+                        }))
+                    }
+                    _ => Some(json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "error": { "code": -32601, "message": "method not found" }
+                    })),
+                };
+
+                let http_resp = match resp_json {
+                    None => "HTTP/1.1 202 Accepted\r\nMcp-Session-Id: sess-1\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string(),
+                    Some(val) if use_sse => {
+                        let body = format!("event: message\ndata: {val}\n\n");
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nMcp-Session-Id: sess-1\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            body.len(),
+                            body
+                        )
+                    }
+                    Some(val) => {
+                        let body = val.to_string();
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nMcp-Session-Id: sess-1\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            body.len(),
+                            body
+                        )
+                    }
+                };
+
+                let _ = socket.write_all(http_resp.as_bytes()).await;
+            }
+        });
+
+        (format!("http://{addr}/mcp"), request_count, handle)
+    }
+
+    #[tokio::test]
+    async fn http_jsonrpc_and_sse_initialize_list_and_call_with_oauth_bearer() {
+        let db = Database::open_in_memory().unwrap();
+        let secrets = Arc::new(MemorySecretStore::new());
+        let oauth_mgr = OAuthSessionManager::new(secrets.clone(), reqwest::Client::new());
+
+        let key = SecretKey::mcp_oauth_token("mock-http").unwrap();
+        let grant = OAuthGrant {
+            access_token: "oauth-token-123".to_string(),
+            refresh_token: None,
+            obtained_at_ms: 1,
+            expires_at_ms: None,
+            scope: Some("read".to_string()),
+            account_id: None,
+            plan_type: None,
+        };
+        secrets
+            .set(&key, &serde_json::to_string(&grant).unwrap())
+            .unwrap();
+
+        let (url, _count, handle) =
+            spawn_mock_http_mcp_server(true, Some("oauth-token-123".to_string())).await;
+
+        let spec = McpServerSpec {
+            name: "mock-http".to_string(),
+            transport: McpTransportConfig::Http {
+                url,
+                headers: BTreeMap::new(),
+                oauth: Some(McpOAuthConfig {
+                    authorize_url: "https://auth.example.com/authorize".to_string(),
+                    token_url: "https://auth.example.com/token".to_string(),
+                    client_id: "seri".to_string(),
+                    scopes: vec!["read".to_string()],
+                    secret_key_id: None,
+                }),
+            },
+            source: "test".to_string(),
+        };
+
+        let client = McpClient::with_oauth(&oauth_mgr).allow_http_loopback(true);
+        let tools = client.list_tools(&db, &spec).await.unwrap();
+        assert_eq!(tools.len(), 1);
+        assert_eq!(tools[0].qualified_name(), "mcp_mock_http_echo");
+
+        let defs = mcp_tools_to_definitions(&tools);
+        assert_eq!(defs[0].name, "mcp_mock_http_echo");
+        assert_eq!(
+            defs[0].parameters["properties"]["message"]["type"],
+            "string"
+        );
+
+        let grant_key = tools[0].grant_key();
+        assert_eq!(
+            filter_valid_mcp_grants(std::slice::from_ref(&grant_key), &tools),
+            vec![grant_key]
+        );
+
+        let call_res = client
+            .call_tool(&db, &spec, "echo", json!({ "message": "hello" }))
+            .await
+            .unwrap();
+        assert!(!call_res.is_error);
+        assert_eq!(call_res.text, "echo:hello");
+
+        handle.abort();
+
+        let (json_url, _count2, handle2) = spawn_mock_http_mcp_server(false, None).await;
+        let json_spec = McpServerSpec {
+            name: "mock-json".to_string(),
+            transport: McpTransportConfig::Http {
+                url: json_url,
+                headers: BTreeMap::new(),
+                oauth: None,
+            },
+            source: "test".to_string(),
+        };
+        let plain_client = McpClient::new(reqwest::Client::new()).allow_http_loopback(true);
+        let json_tools = plain_client.list_tools(&db, &json_spec).await.unwrap();
+        assert_eq!(json_tools.len(), 1);
+        let json_call = plain_client
+            .call_tool(&db, &json_spec, "echo", json!({ "message": "plain-json" }))
+            .await
+            .unwrap();
+        assert_eq!(json_call.text, "echo:plain-json");
+        handle2.abort();
+    }
+
+    #[tokio::test]
+    async fn stdio_mcp_refused_when_unapproved_and_succeeds_when_approved() {
+        let db = Database::open_in_memory().unwrap();
+        let mock_server_js = r#"
+const readline = require('readline');
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+rl.on('line', (line) => {
+  if (!line.trim()) return;
+  const req = JSON.parse(line);
+  if (req.method === 'initialize') {
+    process.stdout.write(JSON.stringify({
+      jsonrpc: '2.0',
+      id: req.id,
+      result: { protocolVersion: '2025-03-26', capabilities: { tools: {} }, serverInfo: { name: 'mock-stdio', version: '1.0.0' } }
+    }) + '\n');
+  } else if (req.method === 'tools/list') {
+    process.stdout.write(JSON.stringify({
+      jsonrpc: '2.0',
+      id: req.id,
+      result: {
+        tools: [{
+          name: 'add',
+          description: 'Add two numbers',
+          inputSchema: {
+            type: 'object',
+            properties: { a: { type: 'number' }, b: { type: 'number' } },
+            required: ['a', 'b']
+          }
+        }]
+      }
+    }) + '\n');
+  } else if (req.method === 'tools/call') {
+    const { a, b } = req.params.arguments;
+    process.stdout.write(JSON.stringify({
+      jsonrpc: '2.0',
+      id: req.id,
+      result: { content: [{ type: 'text', text: String(a + b) }], isError: false }
+    }) + '\n');
+  }
+});
+"#;
+
+        let spec = McpServerSpec {
+            name: "calc".to_string(),
+            transport: McpTransportConfig::Stdio {
+                command: "node".to_string(),
+                args: vec!["-e".to_string(), mock_server_js.to_string()],
+                env: BTreeMap::new(),
+            },
+            source: "test".to_string(),
+        };
+
+        let client = McpClient::new(reqwest::Client::new());
+
+        let unapproved_err = client.list_tools(&db, &spec).await.unwrap_err();
+        assert!(
+            matches!(unapproved_err, ExtensionError::TrustRequired(_)),
+            "expected TrustRequired, got {unapproved_err:?}"
+        );
+
+        approve_stdio_server(&db, &spec).unwrap();
+
+        let tools = client.list_tools(&db, &spec).await.unwrap();
+        assert_eq!(tools.len(), 1);
+        assert_eq!(tools[0].name, "add");
+        assert_eq!(tools[0].qualified_name(), "mcp_calc_add");
+
+        let cached = sync_server_trust(&db, &spec).unwrap().unwrap();
+        assert_eq!(cached, tools);
+
+        let res = client
+            .call_tool(&db, &spec, "add", json!({ "a": 17, "b": 25 }))
+            .await
+            .unwrap();
+        assert!(!res.is_error);
+        assert_eq!(res.text, "42");
+    }
+}
