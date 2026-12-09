@@ -6,8 +6,12 @@ license.workspace = true
 authors.workspace = true
 
 [dependencies]
+globset.workspace = true
 regex.workspace = true
 serde.workspace = true
+serde_json.workspace = true
+seri-core = { path = "../seri-core" }
+seri-providers = { path = "../seri-providers" }
 seri-storage = { path = "../seri-storage" }
 seri-tools = { path = "../seri-tools" }
 sha2.workspace = true

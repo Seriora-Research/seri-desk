@@ -3917,8 +3917,12 @@ dependencies = [
 name = "seri-extensions"
 version = "0.1.0"
 dependencies = [
+ "globset",
  "regex",
  "serde",
+ "serde_json",
+ "seri-core",
+ "seri-providers",
  "seri-storage",
  "seri-tools",
  "sha2 0.10.9",
