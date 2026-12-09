@@ -2,6 +2,7 @@
 
 pub mod error;
 pub mod fs;
+pub mod redact;
 pub mod secrets;
 
 pub use error::StorageError;
