@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
+use seri_core::{CompactionHold, SessionTurnRegistry};
 use seri_providers::{GrokOidcEndpoints, LocalRuntimeService, OAuthSessionManager, ProviderClient};
 use seri_storage::artifacts::ArtifactStore;
 use seri_storage::db::Database;
@@ -22,6 +23,8 @@ pub struct AppState {
     pub provider_client: ProviderClient,
     pub oauth: OAuthSessionManager,
     pub local_runtime: LocalRuntimeService,
+    pub turns: SessionTurnRegistry,
+    pub compaction_holds: Mutex<HashMap<String, CompactionHold>>,
     pub oauth_cancels: Mutex<HashMap<String, CancellationToken>>,
     pub grok_pending_endpoints: Mutex<HashMap<String, GrokOidcEndpoints>>,
 }
@@ -54,9 +57,31 @@ impl AppState {
             provider_client,
             oauth,
             local_runtime,
+            turns: SessionTurnRegistry::new(),
+            compaction_holds: Mutex::new(HashMap::new()),
             oauth_cancels: Mutex::new(HashMap::new()),
             grok_pending_endpoints: Mutex::new(HashMap::new()),
         })
+    }
+
+    pub fn get_compaction_hold(&self, session_id: &str) -> Option<CompactionHold> {
+        self.compaction_holds
+            .lock()
+            .ok()
+            .and_then(|map| map.get(session_id).copied())
+    }
+
+    pub fn set_compaction_hold(&self, session_id: &str, hold: Option<CompactionHold>) {
+        if let Ok(mut map) = self.compaction_holds.lock() {
+            match hold {
+                Some(value) => {
+                    map.insert(session_id.to_string(), value);
+                }
+                None => {
+                    map.remove(session_id);
+                }
+            }
+        }
     }
 
     pub fn begin_oauth_connect(&self, provider_id: &str) -> CancellationToken {
@@ -132,6 +157,17 @@ pub fn resolve_data_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
     app.path()
         .app_data_dir()
         .map_err(|err| format!("failed to resolve app data dir: {err}"))
+}
+
+pub fn artifact_url(session_id: &str, sha256: &str) -> String {
+    #[cfg(target_os = "windows")]
+    {
+        format!("http://seri-artifact.localhost/{session_id}/{sha256}")
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        format!("seri-artifact://localhost/{session_id}/{sha256}")
+    }
 }
 
 pub fn parse_artifact_uri(uri: &str) -> Option<(&str, &str)> {
@@ -327,5 +363,12 @@ mod tests {
         state.finish_oauth_connect("xai", &first);
         state.cancel_oauth_connect("xai");
         assert!(second.is_cancelled());
+    }
+
+    #[test]
+    fn artifact_url_roundtrips_through_parse_artifact_uri() {
+        let sha = "e".repeat(64);
+        let url = artifact_url("session-42", &sha);
+        assert_eq!(parse_artifact_uri(&url), Some(("session-42", sha.as_str())));
     }
 }

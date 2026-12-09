@@ -1,6 +1,7 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
+use seri_core::TurnEvent;
 use seri_providers::{
     apply_codex_catalog_overlay, apply_discoveries_to_catalog, apply_grok_catalog_overlay,
     disconnect_codex, discover_grok_endpoints, fetch_codex_catalog_models,
@@ -17,11 +18,18 @@ use seri_storage::models::{
     UpdateProjectInput, UpsertLocalModelOverrideInput,
 };
 use seri_storage::secrets::{mask_secret, SecretKey};
+use tauri::ipc::Channel;
 use tauri::{AppHandle, State};
 use tauri_plugin_opener::OpenerExt;
 use tokio_util::sync::CancellationToken;
 use url::Url;
 
+use crate::chat::{
+    attach_session_image_impl, cancel_turn_impl, compact_session_impl,
+    export_session_markdown_impl, fork_session_impl, load_session_transcript_impl,
+    send_chat_message_impl, update_session_title_impl, AttachedImageView, CompactionOutcomeView,
+    SendChatInput, SessionTranscriptView,
+};
 use crate::state::AppState;
 
 const GROK_OAUTH_CONFIG_SETTING_KEY: &str = "oauth.xai.config";
@@ -111,6 +119,8 @@ pub fn delete_project(state: State<'_, AppState>, id: String) -> Result<(), Stri
         .delete_project(&id)
         .map_err(|err| err.to_string())?;
     for session_id in deleted_sessions {
+        state.turns.cancel_session(&session_id);
+        state.set_compaction_hold(&session_id, None);
         state
             .artifacts
             .delete_session_artifacts(&session_id)
@@ -146,6 +156,8 @@ pub fn create_session(
 #[tauri::command]
 #[specta::specta]
 pub fn delete_session(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    state.turns.cancel_session(&id);
+    state.set_compaction_hold(&id, None);
     if state
         .db
         .delete_session(&id)
@@ -157,6 +169,84 @@ pub fn delete_session(state: State<'_, AppState>, id: String) -> Result<(), Stri
             .map_err(|err| err.to_string())?;
     }
     Ok(())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn load_session_transcript(
+    state: State<'_, AppState>,
+    session_id: String,
+) -> Result<SessionTranscriptView, String> {
+    load_session_transcript_impl(&state, &session_id)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn send_chat_message(
+    state: State<'_, AppState>,
+    input: SendChatInput,
+    on_event: Channel<TurnEvent>,
+) -> Result<SessionTranscriptView, String> {
+    send_chat_message_impl(&state, input, move |event| {
+        let _ = on_event.send(event);
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn cancel_turn(state: State<'_, AppState>, session_id: String) -> Result<bool, String> {
+    Ok(cancel_turn_impl(&state, &session_id))
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn compact_session(
+    state: State<'_, AppState>,
+    session_id: String,
+    instructions: Option<String>,
+) -> Result<CompactionOutcomeView, String> {
+    compact_session_impl(&state, &session_id, instructions).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn fork_session(
+    state: State<'_, AppState>,
+    session_id: String,
+    up_to_seq: u32,
+    new_title: Option<String>,
+) -> Result<SessionSummary, String> {
+    fork_session_impl(&state, &session_id, up_to_seq, new_title)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn update_session_title(
+    state: State<'_, AppState>,
+    session_id: String,
+    title: String,
+) -> Result<SessionSummary, String> {
+    update_session_title_impl(&state, &session_id, title)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn attach_session_image(
+    state: State<'_, AppState>,
+    session_id: String,
+    bytes_base64: String,
+) -> Result<AttachedImageView, String> {
+    attach_session_image_impl(&state, &session_id, bytes_base64)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn export_session_markdown(
+    state: State<'_, AppState>,
+    session_id: String,
+) -> Result<String, String> {
+    export_session_markdown_impl(&state, &session_id)
 }
 
 #[tauri::command]

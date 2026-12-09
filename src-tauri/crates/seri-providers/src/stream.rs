@@ -27,6 +27,11 @@ pub enum ContentPart {
         media_type: String,
         base64_data: String,
     },
+    Artifact {
+        sha256: String,
+        mime: String,
+        bytes: u64,
+    },
     ToolCall {
         id: String,
         name: String,
