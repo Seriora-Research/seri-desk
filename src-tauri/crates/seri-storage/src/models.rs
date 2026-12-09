@@ -369,3 +369,58 @@ pub struct RestoreOutcome {
     pub deleted: Vec<String>,
     pub preserved: Vec<String>,
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "lowercase")]
+pub enum PlanStatus {
+    Pending,
+    Approved,
+    Declined,
+    Superseded,
+}
+
+impl PlanStatus {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::Approved => "approved",
+            Self::Declined => "declined",
+            Self::Superseded => "superseded",
+        }
+    }
+
+    pub fn from_db_str(value: &str) -> Option<Self> {
+        match value {
+            "pending" => Some(Self::Pending),
+            "approved" => Some(Self::Approved),
+            "declined" => Some(Self::Declined),
+            "superseded" => Some(Self::Superseded),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct PlanRecord {
+    pub id: String,
+    pub session_id: String,
+    pub project_id: String,
+    pub title: String,
+    pub markdown: String,
+    pub status: PlanStatus,
+    pub feedback: Option<String>,
+    #[specta(type = Number)]
+    pub created_at_ms: i64,
+    #[specta(type = Number)]
+    pub updated_at_ms: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct CreatePlanInput {
+    pub session_id: String,
+    pub project_id: String,
+    pub title: String,
+    pub markdown: String,
+}
