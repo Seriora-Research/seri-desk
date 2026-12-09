@@ -3,6 +3,7 @@
 pub mod archivist;
 pub mod error;
 pub(crate) mod frontmatter;
+pub mod hooks;
 pub mod injection_scan;
 pub mod mcp;
 pub mod memory;
@@ -20,6 +21,14 @@ pub use archivist::{
     SKILL_WRITE_TOOL_NAME,
 };
 pub use error::ExtensionError;
+pub use hooks::{
+    compute_hooks_manifest, discover_hook_dirs, find_hooks_config_path, load_hooks_config,
+    normalize_dir_key, parse_hooks_yaml, validate_hook_script_path, DiscoveredHooksDir,
+    HookDecision, HookEvent, HookFileChangeKind, HookFileReviewEntry, HookRule, HookRunner,
+    HooksConfig, HooksManifest, HooksSource, HooksTrustManager, HooksTrustStatus,
+    HooksTrustStatusView, DEFAULT_HOOK_TIMEOUT_MS, HOOKS_CONFIG_FILENAMES, HOOK_VETO_EXIT_CODE,
+    MAX_HOOK_TIMEOUT_MS, MIN_HOOK_TIMEOUT_MS,
+};
 pub use injection_scan::{scan_for_injection, InjectionCategory, InjectionHit};
 pub use mcp::{
     approve_stdio_server, cache_server_catalog, canonical_json_string, compute_server_identity,
@@ -60,12 +69,18 @@ mod specta_tests {
     use std::borrow::Cow;
 
     use seri_storage::models::{
-        McpTrustRecord, PluginStateRecord, UpsertMcpTrustInput, UpsertPluginStateInput,
+        CreateScheduleInput, HooksTrustRecord, McpTrustRecord, PluginStateRecord, ScheduleRecord,
+        ScheduleRunRecord, UpdateScheduleInput, UpsertHooksTrustInput, UpsertMcpTrustInput,
+        UpsertPluginStateInput,
     };
     use specta::{datatype::DataType, Format, FormatError, Types};
     use specta_typescript::Typescript;
 
-    use super::{McpOAuthConfig, McpToolDescriptor, PluginManifest, PluginProvides, PluginSummary};
+    use super::{
+        HookEvent, HookFileChangeKind, HookFileReviewEntry, HooksSource, HooksTrustStatus,
+        HooksTrustStatusView, McpOAuthConfig, McpToolDescriptor, PluginManifest, PluginProvides,
+        PluginSummary,
+    };
 
     struct PassthroughFormat;
 
@@ -94,7 +109,19 @@ mod specta_tests {
             .register::<McpToolDescriptor>()
             .register::<PluginProvides>()
             .register::<PluginManifest>()
-            .register::<PluginSummary>();
+            .register::<PluginSummary>()
+            .register::<ScheduleRecord>()
+            .register::<CreateScheduleInput>()
+            .register::<UpdateScheduleInput>()
+            .register::<ScheduleRunRecord>()
+            .register::<HooksTrustRecord>()
+            .register::<UpsertHooksTrustInput>()
+            .register::<HookEvent>()
+            .register::<HooksSource>()
+            .register::<HooksTrustStatus>()
+            .register::<HookFileChangeKind>()
+            .register::<HookFileReviewEntry>()
+            .register::<HooksTrustStatusView>();
 
         let exported = Typescript::default()
             .export(&types, PassthroughFormat)
@@ -103,5 +130,9 @@ mod specta_tests {
         assert!(exported.contains("McpTrustRecord"));
         assert!(exported.contains("McpToolDescriptor"));
         assert!(exported.contains("PluginSummary"));
+        assert!(exported.contains("ScheduleRecord"));
+        assert!(exported.contains("ScheduleRunRecord"));
+        assert!(exported.contains("HooksTrustRecord"));
+        assert!(exported.contains("HooksTrustStatusView"));
     }
 }
