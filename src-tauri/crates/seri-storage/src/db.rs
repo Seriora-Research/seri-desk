@@ -13,16 +13,19 @@ use crate::error::StorageError;
 use crate::models::{
     ArtifactRecord, CatalogCacheEntry, CheckpointEntryRecord, CheckpointEntryState, CheckpointKind,
     CheckpointRecord, CreateLocalEndpointInput, CreatePlanInput, CreateProjectInput,
-    CreateSessionInput, LocalEndpointRecord, LocalModelOverrideRecord, LocalPreset, McpTrustRecord,
-    MessageSearchHit, NewCheckpointInput, NewReviewProposalInput, PlanRecord, PlanStatus,
-    PluginStateRecord, Project, ProjectKind, ReviewProposalKind, ReviewProposalRecord,
-    ReviewProposalStatus, ScrubReport, SessionCompactState, SessionSummary, StoredMessage,
-    UpdateLocalEndpointInput, UpdateProjectInput, UpsertLocalModelOverrideInput,
-    UpsertMcpTrustInput, UpsertPluginStateInput, GENERAL_PROJECT_ID,
+    CreateScheduleInput, CreateSessionInput, HooksTrustRecord, LocalEndpointRecord,
+    LocalModelOverrideRecord, LocalPreset, McpTrustRecord, MessageSearchHit, NewCheckpointInput,
+    NewReviewProposalInput, NewScheduleRunInput, PlanRecord, PlanStatus, PluginStateRecord,
+    Project, ProjectKind, ReviewProposalKind, ReviewProposalRecord, ReviewProposalStatus,
+    ScheduleCadenceKind, SchedulePhase, ScheduleRecord, ScheduleRunRecord, ScheduleRunStatus,
+    ScheduleRuntimeState, ScrubReport, SessionCompactState, SessionSummary, StoredMessage,
+    UpdateLocalEndpointInput, UpdateProjectInput, UpdateScheduleInput, UpdateScheduleRunInput,
+    UpsertHooksTrustInput, UpsertLocalModelOverrideInput, UpsertMcpTrustInput,
+    UpsertPluginStateInput, GENERAL_PROJECT_ID,
 };
 use crate::redact::{redact_json, redact_text, SecretKind};
 
-const LATEST_SCHEMA_VERSION: i64 = 4;
+const LATEST_SCHEMA_VERSION: i64 = 5;
 pub const DEFAULT_KEEP_CHECKPOINT_SESSIONS: usize = 30;
 const BUSY_TIMEOUT_MS: i64 = 5_000;
 const DEFAULT_SEARCH_LIMIT: u32 = 20;
@@ -252,6 +255,64 @@ CREATE TABLE IF NOT EXISTS mcp_trust (
     tool_fingerprints_json TEXT NOT NULL,
     catalog_json TEXT,
     updated_at_ms INTEGER NOT NULL
+);
+"#;
+
+const MIGRATION_V5_SQL: &str = r#"
+CREATE TABLE IF NOT EXISTS schedules (
+    id TEXT PRIMARY KEY NOT NULL,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    prompt TEXT NOT NULL,
+    cadence_kind TEXT NOT NULL CHECK (cadence_kind IN ('once', 'interval', 'cron')),
+    cadence_value TEXT NOT NULL,
+    timezone TEXT NOT NULL DEFAULT 'local',
+    allow_web_tools INTEGER NOT NULL DEFAULT 0,
+    retention_days INTEGER NOT NULL DEFAULT 30,
+    max_duration_seconds INTEGER NOT NULL DEFAULT 300,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    phase TEXT NOT NULL DEFAULT 'idle' CHECK (phase IN ('idle', 'claimed', 'firing')),
+    next_run_at_ms INTEGER,
+    last_run_at_ms INTEGER,
+    consecutive_failures INTEGER NOT NULL DEFAULT 0,
+    backoff_until_ms INTEGER,
+    pause_reason TEXT,
+    created_at_ms INTEGER NOT NULL,
+    updated_at_ms INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_schedules_project_created
+    ON schedules(project_id, created_at_ms DESC);
+
+CREATE INDEX IF NOT EXISTS idx_schedules_due
+    ON schedules(enabled, phase, next_run_at_ms);
+
+CREATE TABLE IF NOT EXISTS schedule_runs (
+    id TEXT PRIMARY KEY NOT NULL,
+    schedule_id TEXT NOT NULL REFERENCES schedules(id) ON DELETE CASCADE,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    session_id TEXT,
+    status TEXT NOT NULL CHECK (status IN ('claimed', 'running', 'ok', 'timed-out', 'failed', 'paused')),
+    started_at_ms INTEGER NOT NULL,
+    finished_at_ms INTEGER,
+    summary TEXT,
+    error TEXT,
+    created_at_ms INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_schedule_runs_schedule_started
+    ON schedule_runs(schedule_id, started_at_ms DESC);
+
+CREATE INDEX IF NOT EXISTS idx_schedule_runs_status
+    ON schedule_runs(status);
+
+CREATE TABLE IF NOT EXISTS hooks_trust (
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    dir_path TEXT NOT NULL,
+    sha256_manifest_json TEXT NOT NULL,
+    aggregate_sha256 TEXT NOT NULL,
+    approved_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (project_id, dir_path)
 );
 "#;
 
@@ -2341,6 +2402,760 @@ impl Database {
         )?;
         Ok(changed > 0)
     }
+
+    pub fn list_schedules(
+        &self,
+        project_id: Option<&str>,
+    ) -> Result<Vec<ScheduleRecord>, StorageError> {
+        let conn = self.lock()?;
+        let mut records = Vec::new();
+        match project_id {
+            Some(pid) => {
+                let mut stmt = conn.prepare(
+                    "SELECT id, project_id, name, prompt, cadence_kind, cadence_value, timezone,
+                            allow_web_tools, retention_days, max_duration_seconds, enabled, phase,
+                            next_run_at_ms, last_run_at_ms, consecutive_failures, backoff_until_ms,
+                            pause_reason, created_at_ms, updated_at_ms
+                     FROM schedules
+                     WHERE project_id = ?1
+                     ORDER BY created_at_ms DESC, rowid DESC",
+                )?;
+                let rows = stmt.query_map(params![pid], map_schedule_row)?;
+                for row in rows {
+                    records.push(row?);
+                }
+            }
+            None => {
+                let mut stmt = conn.prepare(
+                    "SELECT id, project_id, name, prompt, cadence_kind, cadence_value, timezone,
+                            allow_web_tools, retention_days, max_duration_seconds, enabled, phase,
+                            next_run_at_ms, last_run_at_ms, consecutive_failures, backoff_until_ms,
+                            pause_reason, created_at_ms, updated_at_ms
+                     FROM schedules
+                     ORDER BY created_at_ms DESC, rowid DESC",
+                )?;
+                let rows = stmt.query_map([], map_schedule_row)?;
+                for row in rows {
+                    records.push(row?);
+                }
+            }
+        }
+        Ok(records)
+    }
+
+    pub fn get_schedule(&self, id: &str) -> Result<Option<ScheduleRecord>, StorageError> {
+        let conn = self.lock()?;
+        get_schedule_tx(&conn, id)
+    }
+
+    pub fn create_schedule(
+        &self,
+        input: CreateScheduleInput,
+    ) -> Result<ScheduleRecord, StorageError> {
+        let project_id = input.project_id.trim();
+        if project_id.is_empty() {
+            return Err(StorageError::InvalidInput(
+                "schedule project_id must not be empty".to_string(),
+            ));
+        }
+        let name = input.name.trim();
+        if name.is_empty() {
+            return Err(StorageError::InvalidInput(
+                "schedule name must not be empty".to_string(),
+            ));
+        }
+        let prompt = input.prompt.trim();
+        if prompt.is_empty() {
+            return Err(StorageError::InvalidInput(
+                "schedule prompt must not be empty".to_string(),
+            ));
+        }
+        let cadence_value = input.cadence_value.trim();
+        if cadence_value.is_empty() {
+            return Err(StorageError::InvalidInput(
+                "schedule cadence_value must not be empty".to_string(),
+            ));
+        }
+        let timezone = input
+            .timezone
+            .as_deref()
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .unwrap_or("local")
+            .to_string();
+        let retention_days = input.retention_days.unwrap_or(30);
+        if retention_days == 0 {
+            return Err(StorageError::InvalidInput(
+                "schedule retention_days must be >= 1".to_string(),
+            ));
+        }
+        let max_duration_seconds = input.max_duration_seconds.unwrap_or(300);
+        if max_duration_seconds == 0 {
+            return Err(StorageError::InvalidInput(
+                "schedule max_duration_seconds must be >= 1".to_string(),
+            ));
+        }
+        let enabled = input.enabled.unwrap_or(true);
+        let redacted_name = redact_text(name).text;
+        let redacted_prompt = redact_text(prompt).text;
+
+        let conn = self.lock()?;
+        if get_project_tx(&conn, project_id)?.is_none() {
+            return Err(StorageError::NotFound(format!("project '{project_id}'")));
+        }
+
+        let id = Uuid::new_v4().to_string();
+        let now = now_ms();
+        conn.execute(
+            "INSERT INTO schedules (
+                 id, project_id, name, prompt, cadence_kind, cadence_value, timezone,
+                 allow_web_tools, retention_days, max_duration_seconds, enabled, phase,
+                 next_run_at_ms, last_run_at_ms, consecutive_failures, backoff_until_ms,
+                 pause_reason, created_at_ms, updated_at_ms
+             )
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, NULL, 0, NULL, NULL, ?14, ?14)",
+            params![
+                id,
+                project_id,
+                redacted_name,
+                redacted_prompt,
+                input.cadence_kind.as_str(),
+                cadence_value,
+                timezone,
+                i64::from(input.allow_web_tools),
+                i64::from(retention_days),
+                i64::from(max_duration_seconds),
+                i64::from(enabled),
+                SchedulePhase::Idle.as_str(),
+                input.next_run_at_ms,
+                now,
+            ],
+        )?;
+
+        Ok(ScheduleRecord {
+            id,
+            project_id: project_id.to_string(),
+            name: redacted_name,
+            prompt: redacted_prompt,
+            cadence_kind: input.cadence_kind,
+            cadence_value: cadence_value.to_string(),
+            timezone,
+            allow_web_tools: input.allow_web_tools,
+            retention_days,
+            max_duration_seconds,
+            enabled,
+            phase: SchedulePhase::Idle,
+            next_run_at_ms: input.next_run_at_ms,
+            last_run_at_ms: None,
+            consecutive_failures: 0,
+            backoff_until_ms: None,
+            pause_reason: None,
+            created_at_ms: now,
+            updated_at_ms: now,
+        })
+    }
+
+    pub fn update_schedule(
+        &self,
+        id: &str,
+        input: UpdateScheduleInput,
+    ) -> Result<ScheduleRecord, StorageError> {
+        let conn = self.lock()?;
+        let existing = get_schedule_tx(&conn, id)?
+            .ok_or_else(|| StorageError::NotFound(format!("schedule '{id}'")))?;
+
+        let name = match input.name {
+            Some(raw) => {
+                let trimmed = raw.trim();
+                if trimmed.is_empty() {
+                    return Err(StorageError::InvalidInput(
+                        "schedule name must not be empty".to_string(),
+                    ));
+                }
+                redact_text(trimmed).text
+            }
+            None => existing.name,
+        };
+        let prompt = match input.prompt {
+            Some(raw) => {
+                let trimmed = raw.trim();
+                if trimmed.is_empty() {
+                    return Err(StorageError::InvalidInput(
+                        "schedule prompt must not be empty".to_string(),
+                    ));
+                }
+                redact_text(trimmed).text
+            }
+            None => existing.prompt,
+        };
+        let cadence_kind = input.cadence_kind.unwrap_or(existing.cadence_kind);
+        let cadence_value = match input.cadence_value {
+            Some(raw) => {
+                let trimmed = raw.trim();
+                if trimmed.is_empty() {
+                    return Err(StorageError::InvalidInput(
+                        "schedule cadence_value must not be empty".to_string(),
+                    ));
+                }
+                trimmed.to_string()
+            }
+            None => existing.cadence_value,
+        };
+        let timezone = match input.timezone {
+            Some(raw) => {
+                let trimmed = raw.trim();
+                if trimmed.is_empty() {
+                    return Err(StorageError::InvalidInput(
+                        "schedule timezone must not be empty".to_string(),
+                    ));
+                }
+                trimmed.to_string()
+            }
+            None => existing.timezone,
+        };
+        let allow_web_tools = input.allow_web_tools.unwrap_or(existing.allow_web_tools);
+        let retention_days = input.retention_days.unwrap_or(existing.retention_days);
+        if retention_days == 0 {
+            return Err(StorageError::InvalidInput(
+                "schedule retention_days must be >= 1".to_string(),
+            ));
+        }
+        let max_duration_seconds = input
+            .max_duration_seconds
+            .unwrap_or(existing.max_duration_seconds);
+        if max_duration_seconds == 0 {
+            return Err(StorageError::InvalidInput(
+                "schedule max_duration_seconds must be >= 1".to_string(),
+            ));
+        }
+        let enabled = input.enabled.unwrap_or(existing.enabled);
+        let next_run_at_ms = input.next_run_at_ms.or(existing.next_run_at_ms);
+        let now = now_ms();
+
+        conn.execute(
+            "UPDATE schedules
+             SET name = ?1,
+                 prompt = ?2,
+                 cadence_kind = ?3,
+                 cadence_value = ?4,
+                 timezone = ?5,
+                 allow_web_tools = ?6,
+                 retention_days = ?7,
+                 max_duration_seconds = ?8,
+                 enabled = ?9,
+                 next_run_at_ms = ?10,
+                 updated_at_ms = ?11
+             WHERE id = ?12",
+            params![
+                name,
+                prompt,
+                cadence_kind.as_str(),
+                cadence_value,
+                timezone,
+                i64::from(allow_web_tools),
+                i64::from(retention_days),
+                i64::from(max_duration_seconds),
+                i64::from(enabled),
+                next_run_at_ms,
+                now,
+                id,
+            ],
+        )?;
+
+        get_schedule_tx(&conn, id)?
+            .ok_or_else(|| StorageError::NotFound(format!("schedule '{id}'")))
+    }
+
+    pub fn update_schedule_runtime_state(
+        &self,
+        id: &str,
+        state: ScheduleRuntimeState,
+    ) -> Result<ScheduleRecord, StorageError> {
+        let pause_reason = state
+            .pause_reason
+            .as_deref()
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .map(|v| redact_text(v).text);
+
+        let conn = self.lock()?;
+        let changed = conn.execute(
+            "UPDATE schedules
+             SET enabled = ?1,
+                 phase = ?2,
+                 next_run_at_ms = ?3,
+                 last_run_at_ms = ?4,
+                 consecutive_failures = ?5,
+                 backoff_until_ms = ?6,
+                 pause_reason = ?7,
+                 updated_at_ms = ?8
+             WHERE id = ?9",
+            params![
+                i64::from(state.enabled),
+                state.phase.as_str(),
+                state.next_run_at_ms,
+                state.last_run_at_ms,
+                i64::from(state.consecutive_failures),
+                state.backoff_until_ms,
+                pause_reason,
+                state.updated_at_ms,
+                id,
+            ],
+        )?;
+        if changed == 0 {
+            return Err(StorageError::NotFound(format!("schedule '{id}'")));
+        }
+
+        get_schedule_tx(&conn, id)?
+            .ok_or_else(|| StorageError::NotFound(format!("schedule '{id}'")))
+    }
+
+    pub fn claim_due_schedules_atomic(
+        &self,
+        now_ms: i64,
+    ) -> Result<Vec<(ScheduleRecord, ScheduleRunRecord)>, StorageError> {
+        let mut conn = self.lock()?;
+        let tx = conn.transaction()?;
+
+        let due: Vec<ScheduleRecord> = {
+            let mut stmt = tx.prepare(
+                "SELECT id, project_id, name, prompt, cadence_kind, cadence_value, timezone,
+                        allow_web_tools, retention_days, max_duration_seconds, enabled, phase,
+                        next_run_at_ms, last_run_at_ms, consecutive_failures, backoff_until_ms,
+                        pause_reason, created_at_ms, updated_at_ms
+                 FROM schedules
+                 WHERE enabled = 1
+                   AND pause_reason IS NULL
+                   AND phase = 'idle'
+                   AND next_run_at_ms IS NOT NULL
+                   AND next_run_at_ms <= ?1
+                   AND (backoff_until_ms IS NULL OR backoff_until_ms <= ?1)
+                 ORDER BY next_run_at_ms ASC, created_at_ms ASC",
+            )?;
+            let rows = stmt.query_map(params![now_ms], map_schedule_row)?;
+            let mut out = Vec::new();
+            for row in rows {
+                out.push(row?);
+            }
+            out
+        };
+
+        let mut claimed = Vec::with_capacity(due.len());
+        for schedule in due {
+            let changed = tx.execute(
+                "UPDATE schedules
+                 SET phase = 'claimed', updated_at_ms = ?1
+                 WHERE id = ?2 AND phase = 'idle' AND enabled = 1 AND pause_reason IS NULL",
+                params![now_ms, schedule.id],
+            )?;
+            if changed == 0 {
+                continue;
+            }
+            let run_id = Uuid::new_v4().to_string();
+            tx.execute(
+                "INSERT INTO schedule_runs (
+                     id, schedule_id, project_id, session_id, status,
+                     started_at_ms, finished_at_ms, summary, error, created_at_ms
+                 )
+                 VALUES (?1, ?2, ?3, NULL, 'claimed', ?4, NULL, NULL, NULL, ?4)",
+                params![run_id, schedule.id, schedule.project_id, now_ms],
+            )?;
+
+            let updated_schedule = get_schedule_tx(&tx, &schedule.id)?
+                .ok_or_else(|| StorageError::NotFound(format!("schedule '{}'", schedule.id)))?;
+            let run = ScheduleRunRecord {
+                id: run_id,
+                schedule_id: schedule.id,
+                project_id: schedule.project_id,
+                session_id: None,
+                status: ScheduleRunStatus::Claimed,
+                started_at_ms: now_ms,
+                finished_at_ms: None,
+                summary: None,
+                error: None,
+                created_at_ms: now_ms,
+            };
+            claimed.push((updated_schedule, run));
+        }
+
+        tx.commit()?;
+        Ok(claimed)
+    }
+
+    pub fn claim_schedule_now_atomic(
+        &self,
+        schedule_id: &str,
+        now_ms: i64,
+    ) -> Result<(ScheduleRecord, ScheduleRunRecord), StorageError> {
+        let mut conn = self.lock()?;
+        let tx = conn.transaction()?;
+
+        let existing = get_schedule_tx(&tx, schedule_id)?
+            .ok_or_else(|| StorageError::NotFound(format!("schedule '{schedule_id}'")))?;
+        if existing.phase != SchedulePhase::Idle {
+            return Err(StorageError::InvalidInput(format!(
+                "schedule '{schedule_id}' is currently '{}' and cannot be triggered",
+                existing.phase.as_str()
+            )));
+        }
+
+        tx.execute(
+            "UPDATE schedules
+             SET phase = 'claimed', updated_at_ms = ?1
+             WHERE id = ?2 AND phase = 'idle'",
+            params![now_ms, schedule_id],
+        )?;
+
+        let run_id = Uuid::new_v4().to_string();
+        tx.execute(
+            "INSERT INTO schedule_runs (
+                 id, schedule_id, project_id, session_id, status,
+                 started_at_ms, finished_at_ms, summary, error, created_at_ms
+             )
+             VALUES (?1, ?2, ?3, NULL, 'claimed', ?4, NULL, NULL, NULL, ?4)",
+            params![run_id, existing.id, existing.project_id, now_ms],
+        )?;
+
+        let updated_schedule = get_schedule_tx(&tx, schedule_id)?
+            .ok_or_else(|| StorageError::NotFound(format!("schedule '{schedule_id}'")))?;
+        let run = ScheduleRunRecord {
+            id: run_id,
+            schedule_id: existing.id,
+            project_id: existing.project_id,
+            session_id: None,
+            status: ScheduleRunStatus::Claimed,
+            started_at_ms: now_ms,
+            finished_at_ms: None,
+            summary: None,
+            error: None,
+            created_at_ms: now_ms,
+        };
+
+        tx.commit()?;
+        Ok((updated_schedule, run))
+    }
+
+    pub fn delete_schedule(&self, id: &str) -> Result<bool, StorageError> {
+        let conn = self.lock()?;
+        let changed = conn.execute("DELETE FROM schedules WHERE id = ?1", params![id])?;
+        Ok(changed > 0)
+    }
+
+    pub fn list_schedule_runs(
+        &self,
+        schedule_id: &str,
+        limit: Option<u32>,
+    ) -> Result<Vec<ScheduleRunRecord>, StorageError> {
+        let conn = self.lock()?;
+        let effective_limit = i64::from(limit.unwrap_or(100).clamp(1, 500));
+        let mut stmt = conn.prepare(
+            "SELECT id, schedule_id, project_id, session_id, status,
+                    started_at_ms, finished_at_ms, summary, error, created_at_ms
+             FROM schedule_runs
+             WHERE schedule_id = ?1
+             ORDER BY started_at_ms DESC, rowid DESC
+             LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![schedule_id, effective_limit], map_schedule_run_row)?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    pub fn list_schedule_runs_by_status(
+        &self,
+        status: ScheduleRunStatus,
+    ) -> Result<Vec<ScheduleRunRecord>, StorageError> {
+        let conn = self.lock()?;
+        let mut stmt = conn.prepare(
+            "SELECT id, schedule_id, project_id, session_id, status,
+                    started_at_ms, finished_at_ms, summary, error, created_at_ms
+             FROM schedule_runs
+             WHERE status = ?1
+             ORDER BY started_at_ms ASC, rowid ASC",
+        )?;
+        let rows = stmt.query_map(params![status.as_str()], map_schedule_run_row)?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    pub fn get_schedule_run(
+        &self,
+        run_id: &str,
+    ) -> Result<Option<ScheduleRunRecord>, StorageError> {
+        let conn = self.lock()?;
+        get_schedule_run_tx(&conn, run_id)
+    }
+
+    pub fn insert_schedule_run(
+        &self,
+        input: NewScheduleRunInput,
+    ) -> Result<ScheduleRunRecord, StorageError> {
+        let conn = self.lock()?;
+        if get_schedule_tx(&conn, &input.schedule_id)?.is_none() {
+            return Err(StorageError::NotFound(format!(
+                "schedule '{}'",
+                input.schedule_id
+            )));
+        }
+
+        let id = Uuid::new_v4().to_string();
+        let created_at_ms = input.started_at_ms;
+        let summary = input
+            .summary
+            .as_deref()
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .map(|v| redact_text(v).text);
+        let error = input
+            .error
+            .as_deref()
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .map(|v| redact_text(v).text);
+
+        conn.execute(
+            "INSERT INTO schedule_runs (
+                 id, schedule_id, project_id, session_id, status,
+                 started_at_ms, finished_at_ms, summary, error, created_at_ms
+             )
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            params![
+                id,
+                input.schedule_id,
+                input.project_id,
+                input.session_id,
+                input.status.as_str(),
+                input.started_at_ms,
+                input.finished_at_ms,
+                summary,
+                error,
+                created_at_ms,
+            ],
+        )?;
+
+        Ok(ScheduleRunRecord {
+            id,
+            schedule_id: input.schedule_id,
+            project_id: input.project_id,
+            session_id: input.session_id,
+            status: input.status,
+            started_at_ms: input.started_at_ms,
+            finished_at_ms: input.finished_at_ms,
+            summary,
+            error,
+            created_at_ms,
+        })
+    }
+
+    pub fn update_schedule_run(
+        &self,
+        run_id: &str,
+        update: UpdateScheduleRunInput,
+    ) -> Result<ScheduleRunRecord, StorageError> {
+        let conn = self.lock()?;
+        let existing = get_schedule_run_tx(&conn, run_id)?
+            .ok_or_else(|| StorageError::NotFound(format!("schedule run '{run_id}'")))?;
+
+        let session_id = match update.session_id {
+            Some(v) => v,
+            None => existing.session_id,
+        };
+        let status = update.status.unwrap_or(existing.status);
+        let finished_at_ms = match update.finished_at_ms {
+            Some(v) => v,
+            None => existing.finished_at_ms,
+        };
+        let summary = match update.summary {
+            Some(opt) => opt
+                .as_deref()
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+                .map(|v| redact_text(v).text),
+            None => existing.summary,
+        };
+        let error = match update.error {
+            Some(opt) => opt
+                .as_deref()
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+                .map(|v| redact_text(v).text),
+            None => existing.error,
+        };
+
+        conn.execute(
+            "UPDATE schedule_runs
+             SET session_id = ?1,
+                 status = ?2,
+                 finished_at_ms = ?3,
+                 summary = ?4,
+                 error = ?5
+             WHERE id = ?6",
+            params![
+                session_id,
+                status.as_str(),
+                finished_at_ms,
+                summary,
+                error,
+                run_id,
+            ],
+        )?;
+
+        get_schedule_run_tx(&conn, run_id)?
+            .ok_or_else(|| StorageError::NotFound(format!("schedule run '{run_id}'")))
+    }
+
+    pub fn prune_schedule_runs(
+        &self,
+        schedule_id: &str,
+        cutoff_ms: i64,
+    ) -> Result<usize, StorageError> {
+        let conn = self.lock()?;
+        let deleted = conn.execute(
+            "DELETE FROM schedule_runs
+             WHERE schedule_id = ?1
+               AND status NOT IN ('claimed', 'running')
+               AND COALESCE(finished_at_ms, started_at_ms) < ?2",
+            params![schedule_id, cutoff_ms],
+        )?;
+        Ok(deleted)
+    }
+
+    pub fn get_hooks_trust(
+        &self,
+        project_id: &str,
+        dir_path: &str,
+    ) -> Result<Option<HooksTrustRecord>, StorageError> {
+        let conn = self.lock()?;
+        conn.query_row(
+            "SELECT project_id, dir_path, sha256_manifest_json, aggregate_sha256, approved_at_ms
+             FROM hooks_trust
+             WHERE project_id = ?1 AND dir_path = ?2",
+            params![project_id, dir_path],
+            map_hooks_trust_row,
+        )
+        .optional()
+        .map_err(StorageError::from)
+    }
+
+    pub fn list_hooks_trust(
+        &self,
+        project_id: Option<&str>,
+    ) -> Result<Vec<HooksTrustRecord>, StorageError> {
+        let conn = self.lock()?;
+        let mut records = Vec::new();
+        match project_id {
+            Some(pid) => {
+                let mut stmt = conn.prepare(
+                    "SELECT project_id, dir_path, sha256_manifest_json, aggregate_sha256, approved_at_ms
+                     FROM hooks_trust
+                     WHERE project_id = ?1
+                     ORDER BY dir_path ASC",
+                )?;
+                let rows = stmt.query_map(params![pid], map_hooks_trust_row)?;
+                for row in rows {
+                    records.push(row?);
+                }
+            }
+            None => {
+                let mut stmt = conn.prepare(
+                    "SELECT project_id, dir_path, sha256_manifest_json, aggregate_sha256, approved_at_ms
+                     FROM hooks_trust
+                     ORDER BY project_id ASC, dir_path ASC",
+                )?;
+                let rows = stmt.query_map([], map_hooks_trust_row)?;
+                for row in rows {
+                    records.push(row?);
+                }
+            }
+        }
+        Ok(records)
+    }
+
+    pub fn upsert_hooks_trust(
+        &self,
+        input: UpsertHooksTrustInput,
+    ) -> Result<HooksTrustRecord, StorageError> {
+        let project_id = input.project_id.trim();
+        if project_id.is_empty() {
+            return Err(StorageError::InvalidInput(
+                "hooks_trust project_id must not be empty".to_string(),
+            ));
+        }
+        let dir_path = input.dir_path.trim();
+        if dir_path.is_empty() {
+            return Err(StorageError::InvalidInput(
+                "hooks_trust dir_path must not be empty".to_string(),
+            ));
+        }
+        let sha256_manifest_json = input.sha256_manifest_json.trim();
+        if sha256_manifest_json.is_empty() {
+            return Err(StorageError::InvalidInput(
+                "hooks_trust sha256_manifest_json must not be empty".to_string(),
+            ));
+        }
+        serde_json::from_str::<Value>(sha256_manifest_json).map_err(|err| {
+            StorageError::InvalidInput(format!(
+                "hooks_trust sha256_manifest_json is not valid JSON: {err}"
+            ))
+        })?;
+        let aggregate_sha256 = input.aggregate_sha256.trim();
+        if aggregate_sha256.is_empty() {
+            return Err(StorageError::InvalidInput(
+                "hooks_trust aggregate_sha256 must not be empty".to_string(),
+            ));
+        }
+
+        let conn = self.lock()?;
+        if get_project_tx(&conn, project_id)?.is_none() {
+            return Err(StorageError::NotFound(format!("project '{project_id}'")));
+        }
+
+        let now = now_ms();
+        conn.execute(
+            "INSERT INTO hooks_trust (
+                 project_id, dir_path, sha256_manifest_json, aggregate_sha256, approved_at_ms
+             )
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(project_id, dir_path) DO UPDATE SET
+                 sha256_manifest_json = excluded.sha256_manifest_json,
+                 aggregate_sha256 = excluded.aggregate_sha256,
+                 approved_at_ms = excluded.approved_at_ms",
+            params![
+                project_id,
+                dir_path,
+                sha256_manifest_json,
+                aggregate_sha256,
+                now,
+            ],
+        )?;
+
+        Ok(HooksTrustRecord {
+            project_id: project_id.to_string(),
+            dir_path: dir_path.to_string(),
+            sha256_manifest_json: sha256_manifest_json.to_string(),
+            aggregate_sha256: aggregate_sha256.to_string(),
+            approved_at_ms: now,
+        })
+    }
+
+    pub fn delete_hooks_trust(
+        &self,
+        project_id: &str,
+        dir_path: &str,
+    ) -> Result<bool, StorageError> {
+        let conn = self.lock()?;
+        let changed = conn.execute(
+            "DELETE FROM hooks_trust WHERE project_id = ?1 AND dir_path = ?2",
+            params![project_id, dir_path],
+        )?;
+        Ok(changed > 0)
+    }
 }
 
 pub fn build_fts5_query(raw: &str) -> Option<String> {
@@ -2413,6 +3228,13 @@ fn run_migrations(conn: &mut Connection) -> Result<(), StorageError> {
         let tx = conn.transaction()?;
         tx.execute_batch(MIGRATION_V4_SQL)?;
         tx.pragma_update(None, "user_version", 4i64)?;
+        tx.commit()?;
+    }
+
+    if current_version < 5 {
+        let tx = conn.transaction()?;
+        tx.execute_batch(MIGRATION_V5_SQL)?;
+        tx.pragma_update(None, "user_version", 5i64)?;
         tx.commit()?;
     }
 
@@ -2841,6 +3663,136 @@ fn map_mcp_trust_row(row: &Row<'_>) -> rusqlite::Result<McpTrustRecord> {
         tool_fingerprints_json: row.get(4)?,
         catalog_json: row.get(5)?,
         updated_at_ms: row.get(6)?,
+    })
+}
+
+fn get_schedule_tx(conn: &Connection, id: &str) -> Result<Option<ScheduleRecord>, StorageError> {
+    conn.query_row(
+        "SELECT id, project_id, name, prompt, cadence_kind, cadence_value, timezone,
+                allow_web_tools, retention_days, max_duration_seconds, enabled, phase,
+                next_run_at_ms, last_run_at_ms, consecutive_failures, backoff_until_ms,
+                pause_reason, created_at_ms, updated_at_ms
+         FROM schedules
+         WHERE id = ?1",
+        params![id],
+        map_schedule_row,
+    )
+    .optional()
+    .map_err(StorageError::from)
+}
+
+fn map_required_u32(row: &Row<'_>, index: usize) -> rusqlite::Result<u32> {
+    let raw: i64 = row.get(index)?;
+    u32::try_from(raw).map_err(|err| {
+        rusqlite::Error::FromSqlConversionFailure(
+            index,
+            rusqlite::types::Type::Integer,
+            Box::new(err),
+        )
+    })
+}
+
+fn map_schedule_row(row: &Row<'_>) -> rusqlite::Result<ScheduleRecord> {
+    let cadence_str: String = row.get(4)?;
+    let cadence_kind = ScheduleCadenceKind::from_db_str(&cadence_str).ok_or_else(|| {
+        rusqlite::Error::FromSqlConversionFailure(
+            4,
+            rusqlite::types::Type::Text,
+            Box::new(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("unknown schedule cadence_kind '{cadence_str}'"),
+            )),
+        )
+    })?;
+
+    let phase_str: String = row.get(11)?;
+    let phase = SchedulePhase::from_db_str(&phase_str).ok_or_else(|| {
+        rusqlite::Error::FromSqlConversionFailure(
+            11,
+            rusqlite::types::Type::Text,
+            Box::new(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("unknown schedule phase '{phase_str}'"),
+            )),
+        )
+    })?;
+
+    let allow_web_int: i64 = row.get(7)?;
+    let enabled_int: i64 = row.get(10)?;
+
+    Ok(ScheduleRecord {
+        id: row.get(0)?,
+        project_id: row.get(1)?,
+        name: row.get(2)?,
+        prompt: row.get(3)?,
+        cadence_kind,
+        cadence_value: row.get(5)?,
+        timezone: row.get(6)?,
+        allow_web_tools: allow_web_int != 0,
+        retention_days: map_required_u32(row, 8)?,
+        max_duration_seconds: map_required_u32(row, 9)?,
+        enabled: enabled_int != 0,
+        phase,
+        next_run_at_ms: row.get(12)?,
+        last_run_at_ms: row.get(13)?,
+        consecutive_failures: map_required_u32(row, 14)?,
+        backoff_until_ms: row.get(15)?,
+        pause_reason: row.get(16)?,
+        created_at_ms: row.get(17)?,
+        updated_at_ms: row.get(18)?,
+    })
+}
+
+fn get_schedule_run_tx(
+    conn: &Connection,
+    id: &str,
+) -> Result<Option<ScheduleRunRecord>, StorageError> {
+    conn.query_row(
+        "SELECT id, schedule_id, project_id, session_id, status,
+                started_at_ms, finished_at_ms, summary, error, created_at_ms
+         FROM schedule_runs
+         WHERE id = ?1",
+        params![id],
+        map_schedule_run_row,
+    )
+    .optional()
+    .map_err(StorageError::from)
+}
+
+fn map_schedule_run_row(row: &Row<'_>) -> rusqlite::Result<ScheduleRunRecord> {
+    let status_str: String = row.get(4)?;
+    let status = ScheduleRunStatus::from_db_str(&status_str).ok_or_else(|| {
+        rusqlite::Error::FromSqlConversionFailure(
+            4,
+            rusqlite::types::Type::Text,
+            Box::new(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("unknown schedule run status '{status_str}'"),
+            )),
+        )
+    })?;
+
+    Ok(ScheduleRunRecord {
+        id: row.get(0)?,
+        schedule_id: row.get(1)?,
+        project_id: row.get(2)?,
+        session_id: row.get(3)?,
+        status,
+        started_at_ms: row.get(5)?,
+        finished_at_ms: row.get(6)?,
+        summary: row.get(7)?,
+        error: row.get(8)?,
+        created_at_ms: row.get(9)?,
+    })
+}
+
+fn map_hooks_trust_row(row: &Row<'_>) -> rusqlite::Result<HooksTrustRecord> {
+    Ok(HooksTrustRecord {
+        project_id: row.get(0)?,
+        dir_path: row.get(1)?,
+        sha256_manifest_json: row.get(2)?,
+        aggregate_sha256: row.get(3)?,
+        approved_at_ms: row.get(4)?,
     })
 }
 
@@ -4676,7 +5628,7 @@ mod tests {
             let user_version: i64 = conn
                 .pragma_query_value(None, "user_version", |r| r.get(0))
                 .unwrap();
-            assert_eq!(user_version, 4);
+            assert_eq!(user_version, LATEST_SCHEMA_VERSION);
 
             for table in ["plans", "review_proposals", "plugins_state", "mcp_trust"] {
                 let exists: Option<String> = conn
@@ -4987,5 +5939,145 @@ mod tests {
             }),
             Err(StorageError::InvalidInput(_))
         ));
+    }
+
+    #[test]
+    fn migrates_v4_to_v5_and_exercises_schedules_runs_hooks_trust_and_cascades() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("v4-upgrade.db");
+
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.pragma_update(None, "journal_mode", "WAL").unwrap();
+            conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+            conn.execute_batch(MIGRATION_V1_SQL).unwrap();
+            conn.execute_batch(MIGRATION_V2_SQL).unwrap();
+            conn.execute_batch(MIGRATION_V3_SQL).unwrap();
+            conn.execute_batch(MIGRATION_V4_SQL).unwrap();
+            conn.pragma_update(None, "user_version", 4i64).unwrap();
+            conn.execute(
+                "INSERT INTO projects (id, name, kind, roots_json, settings_json, archived, created_at_ms, updated_at_ms)
+                 VALUES ('general', 'General', 'general', '[]', '{}', 0, 1000, 1000)",
+                [],
+            )
+            .unwrap();
+        }
+
+        let db = Database::open(&db_path).unwrap();
+        {
+            let conn = db.lock().unwrap();
+            let user_version: i64 = conn
+                .pragma_query_value(None, "user_version", |r| r.get(0))
+                .unwrap();
+            assert_eq!(user_version, LATEST_SCHEMA_VERSION);
+
+            for table in ["schedules", "schedule_runs", "hooks_trust"] {
+                let exists: Option<String> = conn
+                    .query_row(
+                        "SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?1",
+                        params![table],
+                        |r| r.get(0),
+                    )
+                    .optional()
+                    .unwrap();
+                assert_eq!(exists.as_deref(), Some(table), "missing table {table}");
+            }
+        }
+
+        let proj = db
+            .create_project(CreateProjectInput {
+                name: "Automation Project".to_string(),
+                roots: vec!["/workspace/auto".to_string()],
+            })
+            .unwrap();
+
+        let sched = db
+            .create_schedule(CreateScheduleInput {
+                project_id: proj.id.clone(),
+                name: "Nightly audit ghp_1234567890abcdefghijWXYZ".to_string(),
+                prompt: "Check repo with sk-ant-api03-abcdefghijklmnopqrstuvwxyz123456".to_string(),
+                cadence_kind: ScheduleCadenceKind::Cron,
+                cadence_value: "0 9 * * 1-5".to_string(),
+                timezone: Some("UTC".to_string()),
+                allow_web_tools: false,
+                retention_days: Some(14),
+                max_duration_seconds: Some(180),
+                enabled: Some(true),
+                next_run_at_ms: Some(5_000),
+            })
+            .unwrap();
+        assert!(sched.name.contains("[redacted:github-pat:WXYZ]"));
+        assert!(sched.prompt.contains("[redacted:anthropic-key:"));
+        assert_eq!(sched.phase, SchedulePhase::Idle);
+        assert_eq!(sched.retention_days, 14);
+        assert_eq!(sched.max_duration_seconds, 180);
+        assert_eq!(db.list_schedules(Some(&proj.id)).unwrap().len(), 1);
+        assert_eq!(db.list_schedules(None).unwrap().len(), 1);
+
+        let updated = db
+            .update_schedule(
+                &sched.id,
+                UpdateScheduleInput {
+                    name: Some("Morning audit".to_string()),
+                    allow_web_tools: Some(true),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(updated.name, "Morning audit");
+        assert!(updated.allow_web_tools);
+
+        let claimed = db.claim_due_schedules_atomic(6_000).unwrap();
+        assert_eq!(claimed.len(), 1);
+        assert_eq!(claimed[0].0.phase, SchedulePhase::Claimed);
+        assert_eq!(claimed[0].1.status, ScheduleRunStatus::Claimed);
+        assert!(db.claim_due_schedules_atomic(6_000).unwrap().is_empty());
+
+        let run_id = claimed[0].1.id.clone();
+        let finished_run = db
+            .update_schedule_run(
+                &run_id,
+                UpdateScheduleRunInput {
+                    session_id: Some(Some("sess-1".to_string())),
+                    status: Some(ScheduleRunStatus::Ok),
+                    finished_at_ms: Some(Some(6_500)),
+                    summary: Some(Some(
+                        "Done, redacted ghp_1234567890abcdefghijWXYZ".to_string(),
+                    )),
+                    error: Some(None),
+                },
+            )
+            .unwrap();
+        assert_eq!(finished_run.status, ScheduleRunStatus::Ok);
+        assert!(finished_run
+            .summary
+            .as_deref()
+            .unwrap()
+            .contains("[redacted:github-pat:WXYZ]"));
+        assert_eq!(db.list_schedule_runs(&sched.id, Some(10)).unwrap().len(), 1);
+
+        let pruned = db.prune_schedule_runs(&sched.id, 7_000).unwrap();
+        assert_eq!(pruned, 1);
+        assert!(db.list_schedule_runs(&sched.id, None).unwrap().is_empty());
+
+        let trust = db
+            .upsert_hooks_trust(UpsertHooksTrustInput {
+                project_id: proj.id.clone(),
+                dir_path: "/workspace/auto/.seri/hooks".to_string(),
+                sha256_manifest_json: r#"{"hooks.yaml":"abc123"}"#.to_string(),
+                aggregate_sha256: "deadbeef".to_string(),
+            })
+            .unwrap();
+        assert_eq!(
+            db.get_hooks_trust(&proj.id, "/workspace/auto/.seri/hooks")
+                .unwrap(),
+            Some(trust)
+        );
+        assert_eq!(db.list_hooks_trust(Some(&proj.id)).unwrap().len(), 1);
+
+        db.delete_project(&proj.id).unwrap();
+        assert_eq!(db.get_schedule(&sched.id).unwrap(), None);
+        assert!(db.list_schedule_runs(&sched.id, None).unwrap().is_empty());
+        assert!(db.list_hooks_trust(Some(&proj.id)).unwrap().is_empty());
     }
 }

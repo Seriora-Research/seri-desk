@@ -553,3 +553,226 @@ pub struct UpsertMcpTrustInput {
     pub tool_fingerprints_json: String,
     pub catalog_json: Option<String>,
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "lowercase")]
+pub enum ScheduleCadenceKind {
+    Once,
+    Interval,
+    Cron,
+}
+
+impl ScheduleCadenceKind {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Once => "once",
+            Self::Interval => "interval",
+            Self::Cron => "cron",
+        }
+    }
+
+    pub fn from_db_str(value: &str) -> Option<Self> {
+        match value {
+            "once" => Some(Self::Once),
+            "interval" => Some(Self::Interval),
+            "cron" => Some(Self::Cron),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "lowercase")]
+pub enum SchedulePhase {
+    Idle,
+    Claimed,
+    Firing,
+}
+
+impl SchedulePhase {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Idle => "idle",
+            Self::Claimed => "claimed",
+            Self::Firing => "firing",
+        }
+    }
+
+    pub fn from_db_str(value: &str) -> Option<Self> {
+        match value {
+            "idle" => Some(Self::Idle),
+            "claimed" => Some(Self::Claimed),
+            "firing" => Some(Self::Firing),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "kebab-case")]
+pub enum ScheduleRunStatus {
+    Claimed,
+    Running,
+    Ok,
+    TimedOut,
+    Failed,
+    Paused,
+}
+
+impl ScheduleRunStatus {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Claimed => "claimed",
+            Self::Running => "running",
+            Self::Ok => "ok",
+            Self::TimedOut => "timed-out",
+            Self::Failed => "failed",
+            Self::Paused => "paused",
+        }
+    }
+
+    pub fn from_db_str(value: &str) -> Option<Self> {
+        match value {
+            "claimed" => Some(Self::Claimed),
+            "running" => Some(Self::Running),
+            "ok" => Some(Self::Ok),
+            "timed-out" => Some(Self::TimedOut),
+            "failed" => Some(Self::Failed),
+            "paused" => Some(Self::Paused),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ScheduleRecord {
+    pub id: String,
+    pub project_id: String,
+    pub name: String,
+    pub prompt: String,
+    pub cadence_kind: ScheduleCadenceKind,
+    pub cadence_value: String,
+    pub timezone: String,
+    pub allow_web_tools: bool,
+    pub retention_days: u32,
+    pub max_duration_seconds: u32,
+    pub enabled: bool,
+    pub phase: SchedulePhase,
+    #[specta(type = Option<Number>)]
+    pub next_run_at_ms: Option<i64>,
+    #[specta(type = Option<Number>)]
+    pub last_run_at_ms: Option<i64>,
+    pub consecutive_failures: u32,
+    #[specta(type = Option<Number>)]
+    pub backoff_until_ms: Option<i64>,
+    pub pause_reason: Option<String>,
+    #[specta(type = Number)]
+    pub created_at_ms: i64,
+    #[specta(type = Number)]
+    pub updated_at_ms: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateScheduleInput {
+    pub project_id: String,
+    pub name: String,
+    pub prompt: String,
+    pub cadence_kind: ScheduleCadenceKind,
+    pub cadence_value: String,
+    pub timezone: Option<String>,
+    pub allow_web_tools: bool,
+    pub retention_days: Option<u32>,
+    pub max_duration_seconds: Option<u32>,
+    pub enabled: Option<bool>,
+    #[specta(type = Option<Number>)]
+    pub next_run_at_ms: Option<i64>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateScheduleInput {
+    pub name: Option<String>,
+    pub prompt: Option<String>,
+    pub cadence_kind: Option<ScheduleCadenceKind>,
+    pub cadence_value: Option<String>,
+    pub timezone: Option<String>,
+    pub allow_web_tools: Option<bool>,
+    pub retention_days: Option<u32>,
+    pub max_duration_seconds: Option<u32>,
+    pub enabled: Option<bool>,
+    #[specta(type = Option<Number>)]
+    pub next_run_at_ms: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScheduleRuntimeState {
+    pub enabled: bool,
+    pub phase: SchedulePhase,
+    pub next_run_at_ms: Option<i64>,
+    pub last_run_at_ms: Option<i64>,
+    pub consecutive_failures: u32,
+    pub backoff_until_ms: Option<i64>,
+    pub pause_reason: Option<String>,
+    pub updated_at_ms: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ScheduleRunRecord {
+    pub id: String,
+    pub schedule_id: String,
+    pub project_id: String,
+    pub session_id: Option<String>,
+    pub status: ScheduleRunStatus,
+    #[specta(type = Number)]
+    pub started_at_ms: i64,
+    #[specta(type = Option<Number>)]
+    pub finished_at_ms: Option<i64>,
+    pub summary: Option<String>,
+    pub error: Option<String>,
+    #[specta(type = Number)]
+    pub created_at_ms: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewScheduleRunInput {
+    pub schedule_id: String,
+    pub project_id: String,
+    pub session_id: Option<String>,
+    pub status: ScheduleRunStatus,
+    pub started_at_ms: i64,
+    pub finished_at_ms: Option<i64>,
+    pub summary: Option<String>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UpdateScheduleRunInput {
+    pub session_id: Option<Option<String>>,
+    pub status: Option<ScheduleRunStatus>,
+    pub finished_at_ms: Option<Option<i64>>,
+    pub summary: Option<Option<String>>,
+    pub error: Option<Option<String>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct HooksTrustRecord {
+    pub project_id: String,
+    pub dir_path: String,
+    pub sha256_manifest_json: String,
+    pub aggregate_sha256: String,
+    #[specta(type = Number)]
+    pub approved_at_ms: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct UpsertHooksTrustInput {
+    pub project_id: String,
+    pub dir_path: String,
+    pub sha256_manifest_json: String,
+    pub aggregate_sha256: String,
+}
