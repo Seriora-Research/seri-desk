@@ -11,6 +11,7 @@ import type {
   ReasoningEffort,
   ReasoningSupport,
   SessionSummary,
+  SubagentStatus,
   SubscriptionsOverview_Serialize,
   TokenUsage,
 } from "../../bindings/tauri";
@@ -30,6 +31,15 @@ export interface ToolActivityItem {
   diff: FileDiff_Serialize | null;
   denialKind: DenialKind | null;
   denialReason: string | null;
+}
+
+export interface SubagentActivityItem {
+  subagentId: string;
+  role: string;
+  status: SubagentStatus;
+  summary: string;
+  usage: TokenUsage;
+  cost: CostReport_Serialize;
 }
 
 export function extractFileDiffFromPreview(raw: string): {

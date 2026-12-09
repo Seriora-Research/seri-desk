@@ -2,6 +2,7 @@ import { createContext, useContext } from "react";
 import { create, type StoreApi, type UseBoundStore, useStore } from "zustand";
 import type {
   AppInfo,
+  ArchivistConfig,
   AttachedImageView,
   CatalogModel_Serialize,
   CheckpointRecord,
@@ -18,20 +19,29 @@ import type {
   LocalEndpointDiscovery_Serialize,
   LocalEndpointRecord,
   LocalModelOverrideRecord_Serialize,
+  McpServerStatusView,
+  McpToolDescriptor,
+  MemoryContentsView_Serialize,
   MessageSearchHit,
   PermissionMode,
   PermissionPolicy_Deserialize,
   PermissionPolicy_Serialize,
+  PlanRecord_Serialize,
+  PlanStatus,
+  PluginSummary_Serialize,
   Project,
   ProviderStatusView_Serialize,
   ReasoningEffort,
   RestoreOutcome,
   RestorePlan,
+  ReviewProposalView_Serialize,
   SessionSummary,
   SessionSummary_Serialize,
   SessionTranscriptView_Serialize,
+  SkillSummaryView_Serialize,
   SubscriptionStatus_Serialize,
   SubscriptionsOverview_Serialize,
+  TodoItem,
   TokenUsage,
   UpdateLocalEndpointInput_Deserialize,
   UpdateProjectInput_Deserialize,
@@ -48,6 +58,7 @@ import {
   readFileAsDataUrl,
   resolveSelectedModelForSession,
   type SelectedModel,
+  type SubagentActivityItem,
   type ToolActivityItem,
   type TurnMetadata,
 } from "../features/chat/chatModels";
@@ -109,6 +120,19 @@ export interface AppState {
   globalPermissionPolicy: PermissionPolicy_Serialize;
   projectPermissionPolicyByProject: Record<string, PermissionPolicy_Serialize>;
   permissionPolicyLoading: boolean;
+  planMode: boolean;
+  plansBySession: Record<string, PlanRecord_Serialize[]>;
+  todosBySession: Record<string, TodoItem[]>;
+  subagentsBySession: Record<string, SubagentActivityItem[]>;
+  pendingReviews: ReviewProposalView_Serialize[];
+  reviewInboxLoading: boolean;
+  memoryContents: MemoryContentsView_Serialize | null;
+  archivistConfig: ArchivistConfig | null;
+  activeSkills: SkillSummaryView_Serialize[];
+  plugins: PluginSummary_Serialize[];
+  pluginsLoading: boolean;
+  mcpServers: McpServerStatusView[];
+  mcpLoading: boolean;
 }
 
 export interface AppActions {
@@ -202,6 +226,37 @@ export interface AppActions {
   restoreCheckpoint: (sessionId: string, checkpointId: string) => Promise<RestoreOutcome>;
   undoLastCheckpoint: (sessionId: string) => Promise<RestoreOutcome>;
   openPathInOs: (path: string) => Promise<void>;
+  setPlanMode: (enabled: boolean) => void;
+  togglePlanMode: () => void;
+  loadSessionPlans: (sessionId: string) => Promise<PlanRecord_Serialize[]>;
+  decidePlan: (
+    planId: string,
+    status: PlanStatus,
+    feedback?: string | null,
+  ) => Promise<PlanRecord_Serialize>;
+  approveAndExecutePlan: (plan: PlanRecord_Serialize) => Promise<void>;
+  requestPlanChanges: (plan: PlanRecord_Serialize, feedback: string) => Promise<void>;
+  declinePlan: (plan: PlanRecord_Serialize) => Promise<void>;
+  loadPendingReviews: () => Promise<ReviewProposalView_Serialize[]>;
+  approveReviewProposal: (
+    id: string,
+    editedContent?: string | null,
+    expectedBaseSha256?: string | null,
+  ) => Promise<void>;
+  rejectReviewProposal: (id: string) => Promise<void>;
+  loadMemoryAndSkills: (projectId?: string | null) => Promise<void>;
+  saveMemoryContent: (scope: string, projectId: string | null, content: string) => Promise<void>;
+  updateArchivistConfig: (config: ArchivistConfig) => Promise<ArchivistConfig>;
+  loadPluginsAndMcp: (projectId?: string | null) => Promise<void>;
+  installPluginFromFolder: (sourceDir: string) => Promise<PluginSummary_Serialize>;
+  setPluginEnabled: (
+    pluginId: string,
+    scopeKey: string,
+    enabled: boolean,
+  ) => Promise<PluginSummary_Serialize>;
+  uninstallPlugin: (pluginId: string) => Promise<void>;
+  approveMcpStdioServer: (projectId: string, serverName: string) => Promise<void>;
+  refreshMcpServerTools: (projectId: string, serverName: string) => Promise<McpToolDescriptor[]>;
 }
 
 export type AppStore = AppState & AppActions;
@@ -377,6 +432,19 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
       globalPermissionPolicy: { ...DEFAULT_PERMISSION_POLICY },
       projectPermissionPolicyByProject: {},
       permissionPolicyLoading: false,
+      planMode: false,
+      plansBySession: {},
+      todosBySession: {},
+      subagentsBySession: {},
+      pendingReviews: [],
+      reviewInboxLoading: false,
+      memoryContents: null,
+      archivistConfig: null,
+      activeSkills: [],
+      plugins: [],
+      pluginsLoading: false,
+      mcpServers: [],
+      mcpLoading: false,
 
       async bootstrap() {
         set({ loading: true, error: null });
@@ -408,17 +476,20 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
             catalogModels,
             globalPolicy,
             projectPolicy,
+            pendingReviews,
           ] = await Promise.all([
             client.listProviderStatuses().catch(() => get().providerStatuses),
             client.listSubscriptionsOverview().catch(() => get().subscriptionsOverview),
             client.listCatalogModels(false).catch(() => get().catalogModels),
             client.getPermissionPolicy(null).catch(() => get().globalPermissionPolicy),
             client.getPermissionPolicy(activeProjectId).catch(() => null),
+            client.listPendingReviews().catch(() => get().pendingReviews),
           ]);
           set((state) => ({
             providerStatuses,
             subscriptionsOverview,
             catalogModels,
+            pendingReviews,
             globalPermissionPolicy: globalPolicy,
             projectPermissionPolicyByProject: projectPolicy
               ? { ...state.projectPermissionPolicyByProject, [activeProjectId]: projectPolicy }
@@ -831,6 +902,14 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
               ...state.transcriptsBySession,
               [sessionId]: transcript,
             },
+            plansBySession: {
+              ...state.plansBySession,
+              [sessionId]: transcript.plans ?? [],
+            },
+            todosBySession: {
+              ...state.todosBySession,
+              [sessionId]: transcript.todos ?? [],
+            },
           }));
           upsertSessionInList(transcript.session);
           if (get().activeSessionId === sessionId) {
@@ -900,6 +979,10 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
             ...state.toolEventsBySession,
             [sessionId]: [],
           },
+          subagentsBySession: {
+            ...state.subagentsBySession,
+            [sessionId]: [],
+          },
           streamingBySession: {
             ...state.streamingBySession,
             [sessionId]: {
@@ -951,6 +1034,7 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
               credentialKind: model.credentialKind,
               reasoningEffort: effortParam,
               maxDurationSecs: null,
+              planMode: get().planMode,
             },
             (event) => {
               if (event.type === "text-delta") {
@@ -1160,6 +1244,61 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
                     },
                   };
                 });
+              } else if (event.type === "plan-artifact") {
+                const plan: PlanRecord_Serialize = {
+                  ...event.plan,
+                  feedback: event.plan.feedback ?? null,
+                };
+                set((state) => {
+                  const existing = state.plansBySession[sessionId] ?? [];
+                  const idx = existing.findIndex((item) => item.id === plan.id);
+                  const nextPlans =
+                    idx >= 0
+                      ? existing.map((item, i) => (i === idx ? plan : item))
+                      : [...existing, plan];
+                  return {
+                    plansBySession: {
+                      ...state.plansBySession,
+                      [sessionId]: nextPlans,
+                    },
+                  };
+                });
+              } else if (event.type === "todo-updated") {
+                set((state) => ({
+                  todosBySession: {
+                    ...state.todosBySession,
+                    [sessionId]: event.items,
+                  },
+                }));
+              } else if (event.type === "subagent-event") {
+                const subagentItem: SubagentActivityItem = {
+                  subagentId: event.subagentId,
+                  role: event.role,
+                  status: event.status,
+                  summary: event.summary,
+                  usage: event.usage,
+                  cost: {
+                    amountUsd: event.cost.amountUsd ?? null,
+                    status: event.cost.status,
+                    source: event.cost.source,
+                  },
+                };
+                set((state) => {
+                  const existing = state.subagentsBySession[sessionId] ?? [];
+                  const idx = existing.findIndex(
+                    (item) => item.subagentId === subagentItem.subagentId,
+                  );
+                  const nextList =
+                    idx >= 0
+                      ? existing.map((item, i) => (i === idx ? subagentItem : item))
+                      : [...existing, subagentItem];
+                  return {
+                    subagentsBySession: {
+                      ...state.subagentsBySession,
+                      [sessionId]: nextList,
+                    },
+                  };
+                });
               } else if (event.type === "compacted") {
                 set((state) => {
                   const existing = state.transcriptsBySession[sessionId];
@@ -1215,6 +1354,14 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
               transcriptsBySession: {
                 ...state.transcriptsBySession,
                 [sessionId]: transcript,
+              },
+              plansBySession: {
+                ...state.plansBySession,
+                [sessionId]: transcript.plans ?? state.plansBySession[sessionId] ?? [],
+              },
+              todosBySession: {
+                ...state.todosBySession,
+                [sessionId]: transcript.todos ?? state.todosBySession[sessionId] ?? [],
               },
               turnMetaBySession: nextTurnMeta,
               pendingInterruptBySession: {
@@ -1598,6 +1745,182 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
         } catch (err) {
           set({ error: formatError(err) });
         }
+      },
+
+      setPlanMode(enabled) {
+        set({ planMode: enabled });
+      },
+
+      togglePlanMode() {
+        set((state) => ({ planMode: !state.planMode }));
+      },
+
+      async loadSessionPlans(sessionId) {
+        try {
+          const plans = await client.listSessionPlans(sessionId);
+          set((state) => ({
+            plansBySession: {
+              ...state.plansBySession,
+              [sessionId]: plans,
+            },
+          }));
+          return plans;
+        } catch {
+          return get().plansBySession[sessionId] ?? [];
+        }
+      },
+
+      async decidePlan(planId, status, feedback = null) {
+        set({ error: null });
+        const updated = await client.decidePlan(planId, status, feedback ?? null);
+        set((state) => {
+          const sid = updated.sessionId;
+          const existing = state.plansBySession[sid] ?? [];
+          const nextPlans = existing.some((p) => p.id === updated.id)
+            ? existing.map((p) => (p.id === updated.id ? updated : p))
+            : [...existing, updated];
+          return {
+            plansBySession: {
+              ...state.plansBySession,
+              [sid]: nextPlans,
+            },
+          };
+        });
+        return updated;
+      },
+
+      async approveAndExecutePlan(plan) {
+        try {
+          await get().decidePlan(plan.id, "approved", null);
+          set({ planMode: false });
+          const prompt = `Approved plan: "${plan.title}"\n\nPlease implement the approved plan below:\n\n${plan.markdown}`;
+          await get().sendMessage(prompt);
+        } catch (err) {
+          set({ error: formatError(err) });
+        }
+      },
+
+      async requestPlanChanges(plan, feedback) {
+        const trimmed = feedback.trim();
+        if (trimmed.length === 0) {
+          return;
+        }
+        try {
+          await get().decidePlan(plan.id, "superseded", trimmed);
+          set({ planMode: true });
+          const prompt = `Please revise the plan "${plan.title}" based on this feedback and submit an updated plan:\n\n${trimmed}`;
+          await get().sendMessage(prompt);
+        } catch (err) {
+          set({ error: formatError(err) });
+        }
+      },
+
+      async declinePlan(plan) {
+        try {
+          await get().decidePlan(plan.id, "declined", null);
+        } catch (err) {
+          set({ error: formatError(err) });
+        }
+      },
+
+      async loadPendingReviews() {
+        set({ reviewInboxLoading: true });
+        try {
+          const pendingReviews = await client.listPendingReviews();
+          set({ pendingReviews, reviewInboxLoading: false });
+          return pendingReviews;
+        } catch (err) {
+          set({ reviewInboxLoading: false, error: formatError(err) });
+          return get().pendingReviews;
+        }
+      },
+
+      async approveReviewProposal(id, editedContent = null, expectedBaseSha256 = null) {
+        set({ error: null });
+        await client.approveReviewProposal(id, editedContent ?? null, expectedBaseSha256 ?? null);
+        await get().loadPendingReviews();
+        void get().loadMemoryAndSkills(get().activeProjectId);
+      },
+
+      async rejectReviewProposal(id) {
+        set({ error: null });
+        await client.rejectReviewProposal(id);
+        await get().loadPendingReviews();
+      },
+
+      async loadMemoryAndSkills(projectId) {
+        const pid = projectId !== undefined ? projectId : get().activeProjectId;
+        try {
+          const [memoryContents, archivistConfig, activeSkills] = await Promise.all([
+            client.getMemoryContents(pid),
+            client.getArchivistConfig(),
+            pid ? client.listActiveSkills(pid) : Promise.resolve([]),
+          ]);
+          set({ memoryContents, archivistConfig, activeSkills });
+        } catch (err) {
+          set({ error: formatError(err) });
+        }
+      },
+
+      async saveMemoryContent(scope, projectId, content) {
+        set({ error: null });
+        await client.saveMemoryContent(scope, projectId, content);
+        const memoryContents = await client.getMemoryContents(projectId ?? get().activeProjectId);
+        set({ memoryContents });
+      },
+
+      async updateArchivistConfig(config) {
+        set({ error: null });
+        const updated = await client.updateArchivistConfig(config);
+        set({ archivistConfig: updated });
+        return updated;
+      },
+
+      async loadPluginsAndMcp(projectId) {
+        const pid = projectId !== undefined ? projectId : get().activeProjectId;
+        set({ pluginsLoading: true, mcpLoading: true });
+        try {
+          const [plugins, mcpServers] = await Promise.all([
+            client.listPlugins(pid),
+            pid ? client.listMcpServers(pid) : Promise.resolve([]),
+          ]);
+          set({ plugins, mcpServers, pluginsLoading: false, mcpLoading: false });
+        } catch (err) {
+          set({ pluginsLoading: false, mcpLoading: false, error: formatError(err) });
+        }
+      },
+
+      async installPluginFromFolder(sourceDir) {
+        set({ error: null });
+        const installed = await client.installPluginFromFolder(sourceDir);
+        await get().loadPluginsAndMcp(get().activeProjectId);
+        return installed;
+      },
+
+      async setPluginEnabled(pluginId, scopeKey, enabled) {
+        set({ error: null });
+        const updated = await client.setPluginEnabled(pluginId, scopeKey, enabled);
+        await get().loadPluginsAndMcp(get().activeProjectId);
+        return updated;
+      },
+
+      async uninstallPlugin(pluginId) {
+        set({ error: null });
+        await client.uninstallPlugin(pluginId);
+        await get().loadPluginsAndMcp(get().activeProjectId);
+      },
+
+      async approveMcpStdioServer(projectId, serverName) {
+        set({ error: null });
+        await client.approveMcpStdioServer(projectId, serverName);
+        await get().loadPluginsAndMcp(projectId);
+      },
+
+      async refreshMcpServerTools(projectId, serverName) {
+        set({ error: null });
+        const tools = await client.refreshMcpServerTools(projectId, serverName);
+        await get().loadPluginsAndMcp(projectId);
+        return tools;
       },
     };
   });
