@@ -3452,6 +3452,14 @@ version = "0.1.0"
 [[package]]
 name = "seri-providers"
 version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "seri-storage",
+ "specta",
+ "specta-typescript",
+ "thiserror 2.0.21",
+]
 
 [[package]]
 name = "seri-storage"
