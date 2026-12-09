@@ -36,4 +36,8 @@ Each feature file starts with an H1 title and one paragraph describing the user-
 
 - [Projects](./projects.md) covers creating a local workspace project with folder roots, switching between `General` and workspace projects, and proving SQLite persistence across restarts.
 - [Sessions](./sessions.md) covers creating, switching, searching, and deleting sessions inside a project.
-- [Settings](./settings.md) covers opening Settings, renaming, archiving, and deleting projects, verifying `General` protection, and navigating roadmap sections including `Pending Review`.
+- [Settings](./settings.md) covers opening Settings, renaming, archiving, and deleting projects, verifying `General` protection, and navigating all nine v1.0 settings sections.
+- [Chat](./chat.md) covers model & effort selection, streaming turns, attachments, compaction, forking, and Markdown export.
+- [Tools and Checkpoints](./tools-and-checkpoints.md) covers permission modes, inline permission gates, tool activity cards, file diffs, and Write-Ledger-guarded checkpoint undo/restore.
+- [Plan and Review](./plan-and-review.md) covers Plan Mode, Plan Artifact cards, Pending Review for memory/skill proposals, active memory editing, and Plugins & MCP management.
+- [Automations and Diagnostics](./automations-and-diagnostics.md) covers Command Palette (`Ctrl+K`), scheduled read-only Automations, SHA-256 Hooks Trust review, System Diagnostics, GC, Secret Scrub, Desktop preferences, and Update checks.

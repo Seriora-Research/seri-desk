@@ -11,10 +11,15 @@ import {
   type CompactionOutcomeView,
   type CreateLocalEndpointInput,
   type CreateProjectInput,
+  type CreateScheduleInput_Deserialize,
   type CreateSessionInput_Deserialize,
   commands,
+  type DesktopPreferences_Deserialize,
+  type DesktopPreferences_Serialize,
   type DeviceFlowChallenge,
+  type DiagnosticsReport_Serialize,
   type GrokOAuthConfig,
+  type HooksTrustStatusView_Serialize,
   type InterruptResponse_Deserialize,
   type KeyValidationResult_Serialize,
   type LocalEndpointDiscovery_Serialize,
@@ -37,17 +42,23 @@ import {
   type RestoreOutcome,
   type RestorePlan,
   type ReviewProposalView_Serialize,
+  type ScheduleRecord_Serialize,
+  type ScheduleRunRecord_Serialize,
+  type SecretScrubReport,
   type SendChatInput_Deserialize,
   type SessionSummary,
   type SessionSummary_Serialize,
   type SessionTranscriptView_Serialize,
   type SkillSummaryView_Serialize,
+  type StorageGcReport,
   type SubscriptionStatus_Serialize,
   type SubscriptionsOverview_Serialize,
   type TodoItem,
   type TurnEvent_Deserialize,
+  type UpdateCheckResult_Serialize,
   type UpdateLocalEndpointInput_Deserialize,
   type UpdateProjectInput_Deserialize,
+  type UpdateScheduleInput_Deserialize,
   type UpsertLocalModelOverrideInput_Deserialize,
 } from "../bindings/tauri";
 
@@ -178,6 +189,31 @@ export interface DesktopClient {
   listMcpServers(projectId: string): Promise<McpServerStatusView[]>;
   approveMcpStdioServer(projectId: string, serverName: string): Promise<void>;
   refreshMcpServerTools(projectId: string, serverName: string): Promise<McpToolDescriptor[]>;
+  listSchedules(projectId: string | null): Promise<ScheduleRecord_Serialize[]>;
+  createSchedule(input: CreateScheduleInput_Deserialize): Promise<ScheduleRecord_Serialize>;
+  updateSchedule(
+    id: string,
+    input: UpdateScheduleInput_Deserialize,
+  ): Promise<ScheduleRecord_Serialize>;
+  deleteSchedule(id: string): Promise<boolean>;
+  pauseSchedule(id: string, reason?: string | null): Promise<ScheduleRecord_Serialize>;
+  resumeSchedule(id: string): Promise<ScheduleRecord_Serialize>;
+  runScheduleNow(id: string): Promise<ScheduleRunRecord_Serialize>;
+  listScheduleRuns(
+    scheduleId: string,
+    limit?: number | null,
+  ): Promise<ScheduleRunRecord_Serialize[]>;
+  listProjectHooks(projectId: string): Promise<HooksTrustStatusView_Serialize[]>;
+  approveHooksDir(projectId: string, dirPath: string): Promise<HooksTrustStatusView_Serialize>;
+  revokeHooksDir(projectId: string, dirPath: string): Promise<boolean>;
+  runDiagnostics(projectId: string | null): Promise<DiagnosticsReport_Serialize>;
+  runStorageGc(): Promise<StorageGcReport>;
+  runSecretScrub(): Promise<SecretScrubReport>;
+  getDesktopPreferences(): Promise<DesktopPreferences_Serialize>;
+  updateDesktopPreferences(
+    preferences: DesktopPreferences_Deserialize,
+  ): Promise<DesktopPreferences_Serialize>;
+  checkForUpdates(): Promise<UpdateCheckResult_Serialize>;
 }
 
 export interface PreviewMessageSeed {
@@ -283,6 +319,23 @@ export interface PreviewSeed {
     projectId: string,
     serverName: string,
   ) => McpToolDescriptor[] | Promise<McpToolDescriptor[]>;
+  schedules?: ScheduleRecord_Serialize[];
+  scheduleRunsById?: Record<string, ScheduleRunRecord_Serialize[]>;
+  projectHooksByProject?: Record<string, HooksTrustStatusView_Serialize[]>;
+  diagnosticsReport?: DiagnosticsReport_Serialize;
+  desktopPreferences?: DesktopPreferences_Serialize;
+  updateCheckResult?: UpdateCheckResult_Serialize;
+  onRunScheduleNow?: (
+    id: string,
+  ) => ScheduleRunRecord_Serialize | Promise<ScheduleRunRecord_Serialize>;
+  onApproveHooksDir?: (
+    projectId: string,
+    dirPath: string,
+  ) => HooksTrustStatusView_Serialize | Promise<HooksTrustStatusView_Serialize>;
+  onRevokeHooksDir?: (projectId: string, dirPath: string) => boolean | Promise<boolean>;
+  onRunStorageGc?: () => StorageGcReport | Promise<StorageGcReport>;
+  onRunSecretScrub?: () => SecretScrubReport | Promise<SecretScrubReport>;
+  onCheckForUpdates?: () => UpdateCheckResult_Serialize | Promise<UpdateCheckResult_Serialize>;
 }
 
 const DEFAULT_PREVIEW_INFO: AppInfo = {
@@ -524,6 +577,24 @@ export function createTauriClient(): DesktopClient {
     },
     refreshMcpServerTools: (projectId, serverName) =>
       commands.refreshMcpServerTools(projectId, serverName),
+    listSchedules: (projectId) => commands.listSchedules(projectId),
+    createSchedule: (input) => commands.createSchedule(input),
+    updateSchedule: (id, input) => commands.updateSchedule(id, input),
+    deleteSchedule: (id) => commands.deleteSchedule(id),
+    pauseSchedule: (id, reason = null) => commands.pauseSchedule(id, reason ?? null),
+    resumeSchedule: (id) => commands.resumeSchedule(id),
+    runScheduleNow: (id) => commands.runScheduleNow(id),
+    listScheduleRuns: (scheduleId, limit = 50) =>
+      commands.listScheduleRuns(scheduleId, limit ?? null),
+    listProjectHooks: (projectId) => commands.listProjectHooks(projectId),
+    approveHooksDir: (projectId, dirPath) => commands.approveHooksDir(projectId, dirPath),
+    revokeHooksDir: (projectId, dirPath) => commands.revokeHooksDir(projectId, dirPath),
+    runDiagnostics: (projectId) => commands.runDiagnostics(projectId),
+    runStorageGc: () => commands.runStorageGc(),
+    runSecretScrub: () => commands.runSecretScrub(),
+    getDesktopPreferences: () => commands.getDesktopPreferences(),
+    updateDesktopPreferences: (preferences) => commands.updateDesktopPreferences(preferences),
+    checkForUpdates: () => commands.checkForUpdates(),
   };
 }
 
@@ -841,6 +912,54 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
       list.map((s) => ({ ...s, tools: s.tools.map((t) => ({ ...t })) })),
     );
   }
+  const schedulesMap = new Map<string, ScheduleRecord_Serialize>();
+  for (const sched of seed.schedules ?? []) {
+    schedulesMap.set(sched.id, { ...sched });
+  }
+  const scheduleRunsById = new Map<string, ScheduleRunRecord_Serialize[]>();
+  for (const [sid, list] of Object.entries(seed.scheduleRunsById ?? {})) {
+    scheduleRunsById.set(
+      sid,
+      list.map((r) => ({ ...r })),
+    );
+  }
+  const projectHooksByProject = new Map<string, HooksTrustStatusView_Serialize[]>();
+  for (const [pid, list] of Object.entries(seed.projectHooksByProject ?? {})) {
+    projectHooksByProject.set(
+      pid,
+      list.map((h) => ({ ...h, files: h.files.map((f) => ({ ...f })) })),
+    );
+  }
+  let desktopPreferences: DesktopPreferences_Serialize = seed.desktopPreferences
+    ? { ...seed.desktopPreferences }
+    : {
+        notificationsEnabled: true,
+        trayEnabled: false,
+        quickLauncherShortcut: null,
+      };
+  let previewStorageFootprint = seed.diagnosticsReport
+    ? { ...seed.diagnosticsReport.storage }
+    : {
+        dbBytes: 262_144,
+        artifactsBytes: 524_288,
+        checkpointsBytes: 1_048_576,
+        totalBytes: 1_835_008,
+      };
+  let previewSecretScan = seed.diagnosticsReport
+    ? {
+        ...seed.diagnosticsReport.secretScan,
+        findingsByKind: { ...seed.diagnosticsReport.secretScan.findingsByKind },
+      }
+    : {
+        dbMessagesAffected: 0,
+        dbRecapsAffected: 0,
+        memoryFilesAffected: 0,
+        totalHits: 0,
+        findingsByKind: {},
+      };
+  let previewDiagnosticsChecks = seed.diagnosticsReport
+    ? seed.diagnosticsReport.checks.map((c) => ({ ...c, details: [...c.details] }))
+    : null;
 
   const buildTranscript = (sessionId: string): SessionTranscriptView_Serialize => {
     const session = sessions.get(sessionId);
@@ -2066,6 +2185,376 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
       const list = mcpServersByProject.get(projectId) ?? [];
       const found = list.find((s) => s.name === serverName);
       return found ? found.tools.map((t) => ({ ...t })) : [];
+    },
+    async listSchedules(projectId) {
+      const pid = projectId?.trim() || null;
+      return Array.from(schedulesMap.values())
+        .filter((s) => !pid || s.projectId === pid)
+        .sort((a, b) => b.updatedAtMs - a.updatedAtMs)
+        .map((s) => ({ ...s }));
+    },
+    async createSchedule(input) {
+      const name = input.name.trim();
+      const prompt = input.prompt.trim();
+      const cadenceValue = input.cadenceValue.trim();
+      if (!name) {
+        throw new Error("Schedule name cannot be empty.");
+      }
+      if (!prompt) {
+        throw new Error("Schedule prompt cannot be empty.");
+      }
+      if (!cadenceValue) {
+        throw new Error("Cadence value cannot be empty.");
+      }
+      if (input.cadenceKind === "interval") {
+        const secs = Number(cadenceValue);
+        if (!Number.isFinite(secs) || secs <= 0) {
+          throw new Error("Interval cadence must be a positive number of seconds.");
+        }
+      }
+      const now = nextTimestamp();
+      const record: ScheduleRecord_Serialize = {
+        id: nextId("sched"),
+        projectId: input.projectId,
+        name,
+        prompt,
+        cadenceKind: input.cadenceKind,
+        cadenceValue,
+        timezone: input.timezone?.trim() || "UTC",
+        allowWebTools: input.allowWebTools,
+        retentionDays: input.retentionDays ?? 30,
+        maxDurationSeconds: input.maxDurationSeconds ?? 300,
+        enabled: input.enabled ?? true,
+        phase: "idle",
+        nextRunAtMs: input.nextRunAtMs ?? now + 60_000,
+        lastRunAtMs: null,
+        consecutiveFailures: 0,
+        backoffUntilMs: null,
+        pauseReason: null,
+        createdAtMs: now,
+        updatedAtMs: now,
+      };
+      schedulesMap.set(record.id, record);
+      return { ...record };
+    },
+    async updateSchedule(id, input) {
+      const existing = schedulesMap.get(id);
+      if (!existing) {
+        throw new Error(`Schedule '${id}' not found.`);
+      }
+      const updated: ScheduleRecord_Serialize = {
+        ...existing,
+        name: input.name != null ? input.name.trim() : existing.name,
+        prompt: input.prompt != null ? input.prompt.trim() : existing.prompt,
+        cadenceKind: input.cadenceKind ?? existing.cadenceKind,
+        cadenceValue:
+          input.cadenceValue != null ? input.cadenceValue.trim() : existing.cadenceValue,
+        timezone: input.timezone != null ? input.timezone.trim() : existing.timezone,
+        allowWebTools: input.allowWebTools ?? existing.allowWebTools,
+        retentionDays: input.retentionDays ?? existing.retentionDays,
+        maxDurationSeconds: input.maxDurationSeconds ?? existing.maxDurationSeconds,
+        enabled: input.enabled ?? existing.enabled,
+        nextRunAtMs: input.nextRunAtMs !== undefined ? input.nextRunAtMs : existing.nextRunAtMs,
+        updatedAtMs: nextTimestamp(),
+      };
+      schedulesMap.set(id, updated);
+      return { ...updated };
+    },
+    async deleteSchedule(id) {
+      scheduleRunsById.delete(id);
+      return schedulesMap.delete(id);
+    },
+    async pauseSchedule(id, reason = null) {
+      const existing = schedulesMap.get(id);
+      if (!existing) {
+        throw new Error(`Schedule '${id}' not found.`);
+      }
+      const updated: ScheduleRecord_Serialize = {
+        ...existing,
+        enabled: false,
+        pauseReason: reason?.trim() ? reason.trim() : "Paused by user",
+        updatedAtMs: nextTimestamp(),
+      };
+      schedulesMap.set(id, updated);
+      return { ...updated };
+    },
+    async resumeSchedule(id) {
+      const existing = schedulesMap.get(id);
+      if (!existing) {
+        throw new Error(`Schedule '${id}' not found.`);
+      }
+      const now = nextTimestamp();
+      const updated: ScheduleRecord_Serialize = {
+        ...existing,
+        enabled: true,
+        consecutiveFailures: 0,
+        backoffUntilMs: null,
+        pauseReason: null,
+        nextRunAtMs: now + 60_000,
+        updatedAtMs: now,
+      };
+      schedulesMap.set(id, updated);
+      return { ...updated };
+    },
+    async runScheduleNow(id) {
+      const existing = schedulesMap.get(id);
+      if (!existing) {
+        throw new Error(`Schedule '${id}' not found.`);
+      }
+      const run = seed.onRunScheduleNow
+        ? await seed.onRunScheduleNow(id)
+        : {
+            id: nextId("run"),
+            scheduleId: existing.id,
+            projectId: existing.projectId,
+            sessionId: null,
+            status: "ok" as const,
+            startedAtMs: nextTimestamp(),
+            finishedAtMs: nextTimestamp(),
+            summary: `Completed read-only run for "${existing.name}".`,
+            error: null,
+            createdAtMs: nextTimestamp(),
+          };
+      const prev = scheduleRunsById.get(id) ?? [];
+      scheduleRunsById.set(id, [{ ...run }, ...prev]);
+      schedulesMap.set(id, {
+        ...existing,
+        lastRunAtMs: run.finishedAtMs ?? run.startedAtMs,
+        updatedAtMs: nextTimestamp(),
+      });
+      return { ...run };
+    },
+    async listScheduleRuns(scheduleId, limit = 50) {
+      const list = scheduleRunsById.get(scheduleId) ?? [];
+      const capped = limit && limit > 0 ? list.slice(0, limit) : list;
+      return capped.map((r) => ({ ...r }));
+    },
+    async listProjectHooks(projectId) {
+      return (projectHooksByProject.get(projectId) ?? []).map((h) => ({
+        ...h,
+        files: h.files.map((f) => ({ ...f })),
+      }));
+    },
+    async approveHooksDir(projectId, dirPath) {
+      if (seed.onApproveHooksDir) {
+        const updated = await seed.onApproveHooksDir(projectId, dirPath);
+        const list = projectHooksByProject.get(projectId) ?? [];
+        projectHooksByProject.set(
+          projectId,
+          list.map((h) => (h.dirPath === dirPath ? { ...updated } : h)),
+        );
+        return { ...updated, files: updated.files.map((f) => ({ ...f })) };
+      }
+      const list = projectHooksByProject.get(projectId) ?? [];
+      const target = list.find((h) => h.dirPath === dirPath);
+      if (!target) {
+        throw new Error(`Hook directory '${dirPath}' not found.`);
+      }
+      const approvedAt = nextTimestamp();
+      const updated: HooksTrustStatusView_Serialize = {
+        ...target,
+        status: "trusted",
+        approvedAggregateSha256: target.currentAggregateSha256,
+        approvedAtMs: approvedAt,
+        files: target.files
+          .filter((f) => f.changeKind !== "removed")
+          .map((f) => ({
+            ...f,
+            approvedSha256: f.sha256,
+            changeKind: "unchanged",
+          })),
+      };
+      projectHooksByProject.set(
+        projectId,
+        list.map((h) => (h.dirPath === dirPath ? updated : h)),
+      );
+      return { ...updated, files: updated.files.map((f) => ({ ...f })) };
+    },
+    async revokeHooksDir(projectId, dirPath) {
+      if (seed.onRevokeHooksDir) {
+        const revoked = await seed.onRevokeHooksDir(projectId, dirPath);
+        if (revoked) {
+          const list = projectHooksByProject.get(projectId) ?? [];
+          projectHooksByProject.set(
+            projectId,
+            list.map((h) =>
+              h.dirPath === dirPath
+                ? { ...h, status: "untrusted", approvedAggregateSha256: null, approvedAtMs: null }
+                : h,
+            ),
+          );
+        }
+        return revoked;
+      }
+      const list = projectHooksByProject.get(projectId) ?? [];
+      const found = list.some((h) => h.dirPath === dirPath);
+      if (!found) {
+        return false;
+      }
+      projectHooksByProject.set(
+        projectId,
+        list.map((h) =>
+          h.dirPath === dirPath
+            ? {
+                ...h,
+                status: "untrusted",
+                approvedAggregateSha256: null,
+                approvedAtMs: null,
+                files: h.files.map((f) => ({
+                  ...f,
+                  approvedSha256: null,
+                  changeKind: "added",
+                })),
+              }
+            : h,
+        ),
+      );
+      return true;
+    },
+    async runDiagnostics() {
+      const checks = previewDiagnosticsChecks?.map((c) => ({ ...c, details: [...c.details] })) ?? [
+        {
+          id: "sqlite-integrity",
+          title: "SQLite & FTS5 Integrity",
+          status: "ok" as const,
+          summary: "Foreign keys and FTS5 index verified clean.",
+          details: ["PRAGMA foreign_key_check: 0 issues", "FTS5 integrity-check: ok"],
+          actionHint: null,
+        },
+        {
+          id: "credentials",
+          title: "OS Keychain & Credentials",
+          status:
+            providerKeys.size > 0 || grokStatus.connected || codexStatus.connected
+              ? ("ok" as const)
+              : ("info" as const),
+          summary:
+            providerKeys.size > 0 || grokStatus.connected || codexStatus.connected
+              ? `${providerKeys.size} API key(s) configured.`
+              : "No cloud API keys or subscriptions configured yet.",
+          details: [],
+          actionHint: null,
+        },
+        {
+          id: "secret-scan",
+          title: "Residual Secret Scan",
+          status: previewSecretScan.totalHits > 0 ? ("warn" as const) : ("ok" as const),
+          summary:
+            previewSecretScan.totalHits > 0
+              ? `${previewSecretScan.totalHits} potential residual secret hit(s) detected.`
+              : "No residual secrets detected in SQLite or memory files.",
+          details: [],
+          actionHint: previewSecretScan.totalHits > 0 ? "Run Scrub & VACUUM" : null,
+        },
+      ];
+      return {
+        checkedAtMs: nextTimestamp(),
+        checks,
+        storage: { ...previewStorageFootprint },
+        secretScan: {
+          ...previewSecretScan,
+          findingsByKind: { ...previewSecretScan.findingsByKind },
+        },
+      };
+    },
+    async runStorageGc() {
+      if (seed.onRunStorageGc) {
+        return seed.onRunStorageGc();
+      }
+      const before = { ...previewStorageFootprint };
+      const reclaimedCheckpoints = Math.floor(before.checkpointsBytes / 2);
+      const after = {
+        dbBytes: before.dbBytes,
+        artifactsBytes: before.artifactsBytes,
+        checkpointsBytes: before.checkpointsBytes - reclaimedCheckpoints,
+        totalBytes: before.totalBytes - reclaimedCheckpoints,
+      };
+      previewStorageFootprint = after;
+      return {
+        deletedBlobs: reclaimedCheckpoints > 0 ? 3 : 0,
+        deletedArtifacts: 0,
+        deletedScheduleRuns: 1,
+        reclaimedBytes: reclaimedCheckpoints,
+        footprintBefore: before,
+        footprintAfter: after,
+      };
+    },
+    async runSecretScrub() {
+      if (seed.onRunSecretScrub) {
+        const report = await seed.onRunSecretScrub();
+        previewSecretScan = {
+          dbMessagesAffected: 0,
+          dbRecapsAffected: 0,
+          memoryFilesAffected: 0,
+          totalHits: 0,
+          findingsByKind: {},
+        };
+        if (previewDiagnosticsChecks) {
+          previewDiagnosticsChecks = previewDiagnosticsChecks.map((c) =>
+            c.id === "secret-scan"
+              ? {
+                  ...c,
+                  status: "ok",
+                  summary: "No residual secrets detected in SQLite or memory files.",
+                  actionHint: null,
+                }
+              : c,
+          );
+        }
+        return report;
+      }
+      const report: SecretScrubReport = {
+        messagesScrubbed: previewSecretScan.dbMessagesAffected,
+        recapsScrubbed: previewSecretScan.dbRecapsAffected,
+        memoryFilesScrubbed: previewSecretScan.memoryFilesAffected,
+        totalHitsCleaned: previewSecretScan.totalHits,
+        findingsByKind: { ...previewSecretScan.findingsByKind },
+      };
+      previewSecretScan = {
+        dbMessagesAffected: 0,
+        dbRecapsAffected: 0,
+        memoryFilesAffected: 0,
+        totalHits: 0,
+        findingsByKind: {},
+      };
+      if (previewDiagnosticsChecks) {
+        previewDiagnosticsChecks = previewDiagnosticsChecks.map((c) =>
+          c.id === "secret-scan"
+            ? {
+                ...c,
+                status: "ok",
+                summary: "No residual secrets detected in SQLite or memory files.",
+                actionHint: null,
+              }
+            : c,
+        );
+      }
+      return report;
+    },
+    async getDesktopPreferences() {
+      return { ...desktopPreferences };
+    },
+    async updateDesktopPreferences(preferences) {
+      desktopPreferences = {
+        notificationsEnabled: preferences.notificationsEnabled,
+        trayEnabled: preferences.trayEnabled,
+        quickLauncherShortcut: preferences.quickLauncherShortcut ?? null,
+      };
+      return { ...desktopPreferences };
+    },
+    async checkForUpdates() {
+      if (seed.onCheckForUpdates) {
+        return seed.onCheckForUpdates();
+      }
+      if (seed.updateCheckResult) {
+        return { ...seed.updateCheckResult };
+      }
+      return {
+        status: "up-to-date",
+        currentVersion: info.version,
+        latestVersion: info.version,
+        notes: "You are running the latest version.",
+      };
     },
   };
 }

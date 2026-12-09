@@ -1,5 +1,6 @@
 import {
   Activity,
+  Clock,
   Cpu,
   FolderKanban,
   GitPullRequest,
@@ -12,6 +13,8 @@ import {
 } from "lucide-react";
 import { Badge, Button, Modal } from "../../components/ui";
 import { type SettingsSection, useAppSelector } from "../../stores/appStore";
+import { AutomationsSettings } from "./AutomationsSettings";
+import { DiagnosticsSettings } from "./DiagnosticsSettings";
 import { LocalModelsSettings } from "./LocalModelsSettings";
 import { PermissionsSettings } from "./PermissionsSettings";
 import { PluginsSettings } from "./PluginsSettings";
@@ -24,9 +27,6 @@ interface SettingsSectionSpec {
   id: SettingsSection;
   label: string;
   icon: LucideIcon;
-  phase?: string;
-  summary?: string;
-  details?: string;
 }
 
 const SETTINGS_SECTIONS: readonly SettingsSectionSpec[] = [
@@ -56,30 +56,28 @@ const SETTINGS_SECTIONS: readonly SettingsSectionSpec[] = [
     icon: FolderKanban,
   },
   {
+    id: "automations",
+    label: "Automations",
+    icon: Clock,
+  },
+  {
     id: "review",
     label: "Pending Review",
     icon: GitPullRequest,
   },
   {
     id: "plugins",
-    label: "Plugins & MCP",
+    label: "Plugins & Hooks",
     icon: Plug,
   },
   {
     id: "diagnostics",
     label: "Diagnostics",
     icon: Activity,
-    phase: "Phase 6",
-    summary: "SQLite health, FTS5 index status, and retroactive secret scrub.",
-    details:
-      "Run database integrity checks, inspect artifact storage usage, and trigger retroactive secret scrubbing with WAL checkpointing.",
   },
 ];
 
-function renderSettingsSection(
-  activeSection: SettingsSection,
-  currentSpec: SettingsSectionSpec | undefined,
-) {
+function renderSettingsSection(activeSection: SettingsSection) {
   switch (activeSection) {
     case "providers":
       return <ProvidersSettings />;
@@ -91,33 +89,14 @@ function renderSettingsSection(
       return <PermissionsSettings />;
     case "projects":
       return <ProjectsSettings />;
+    case "automations":
+      return <AutomationsSettings />;
     case "review":
       return <ReviewInboxSettings />;
     case "plugins":
       return <PluginsSettings />;
-    default:
-      return (
-        <section className="flex h-full flex-col justify-center">
-          <div className="max-w-md rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-primary)] p-6">
-            <div className="flex items-center gap-2">
-              <h4 className="text-sm font-medium text-[var(--text-primary)]">
-                {currentSpec?.label}
-              </h4>
-              {currentSpec?.phase && <Badge variant="default">{currentSpec.phase}</Badge>}
-            </div>
-            {currentSpec?.summary && (
-              <p className="mt-2 text-xs font-medium text-[var(--text-secondary)]">
-                {currentSpec.summary}
-              </p>
-            )}
-            {currentSpec?.details && (
-              <p className="mt-2 text-xs leading-relaxed text-[var(--text-muted)]">
-                {currentSpec.details}
-              </p>
-            )}
-          </div>
-        </section>
-      );
+    case "diagnostics":
+      return <DiagnosticsSettings />;
   }
 }
 
@@ -190,7 +169,6 @@ export function SettingsModal() {
               <h3 className="text-sm font-medium text-[var(--text-primary)]">
                 {currentSpec?.label ?? "Settings"}
               </h3>
-              {currentSpec?.phase && <Badge variant="muted">{currentSpec.phase}</Badge>}
             </div>
 
             <Button variant="ghost" size="icon" aria-label="Close settings" onClick={closeSettings}>
@@ -198,9 +176,7 @@ export function SettingsModal() {
             </Button>
           </div>
 
-          <div className="flex-1 overflow-y-auto p-6">
-            {renderSettingsSection(activeSection, currentSpec)}
-          </div>
+          <div className="flex-1 overflow-y-auto p-6">{renderSettingsSection(activeSection)}</div>
         </div>
       </div>
     </Modal>
