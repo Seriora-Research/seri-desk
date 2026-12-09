@@ -22,6 +22,14 @@ pub use catalog::{
 };
 pub use cost::{aggregate_costs, compute_cost};
 pub use error::{ProviderError, StallPhase};
+pub use oauth::grok::{
+    apply_grok_catalog_overlay, discover_grok_endpoints, fetch_grok_account_id,
+    fetch_grok_catalog_models, grok_catalog_headers, grok_request_headers,
+    parse_grok_models_payload, poll_grok_device_flow, refresh_grok_grant, start_grok_device_flow,
+    valid_grok_account_id, DeviceFlowChallenge, GrokOAuthConfig, GrokOidcEndpoints,
+    GROK_BORROWED_CLIENT_WARNING, GROK_CLIENT_ID_DEFAULT, GROK_CLIENT_VERSION_DEFAULT,
+    GROK_ISSUER_DEFAULT, GROK_PROVIDER_ID, GROK_PROXY_BASE_URL_DEFAULT,
+};
 pub use oauth::loopback::{
     LoopbackCallbackOutcome, LoopbackServer, LoopbackServerConfig, DEFAULT_LOOPBACK_TIMEOUT,
 };
