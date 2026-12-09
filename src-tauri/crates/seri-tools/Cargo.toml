@@ -11,6 +11,7 @@ regex.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 seri-core = { path = "../seri-core" }
+similar.workspace = true
 specta.workspace = true
 thiserror.workspace = true
 
