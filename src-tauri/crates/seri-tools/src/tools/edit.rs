@@ -15,6 +15,7 @@ const MIN_NEAR_MISS_SIMILARITY: f64 = 0.7;
 pub struct EditFileOutput {
     pub diff: FileDiff,
     pub eol: EolKind,
+    pub written_bytes: Vec<u8>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -361,15 +362,22 @@ pub async fn edit_file(
 
     let encoded = eol.apply(&after_lf).into_owned().into_bytes();
     let target_path = path.to_path_buf();
-    tokio::task::spawn_blocking(move || seri_storage::fs::atomic_write(&target_path, &encoded))
-        .await
-        .map_err(|err| ToolError::Execution(format!("edit write task failed: {err}")))?
-        .map_err(|err| ToolError::Execution(format!("atomic write failed: {err}")))?;
+    let written_bytes = tokio::task::spawn_blocking(move || {
+        seri_storage::fs::atomic_write(&target_path, &encoded)?;
+        Ok::<Vec<u8>, seri_storage::StorageError>(encoded)
+    })
+    .await
+    .map_err(|err| ToolError::Execution(format!("edit write task failed: {err}")))?
+    .map_err(|err| ToolError::Execution(format!("atomic write failed: {err}")))?;
 
     eol_cache.advance_epoch();
     eol_cache.set(path, eol, None);
 
-    Ok(EditFileOutput { diff, eol })
+    Ok(EditFileOutput {
+        diff,
+        eol,
+        written_bytes,
+    })
 }
 
 #[cfg(test)]

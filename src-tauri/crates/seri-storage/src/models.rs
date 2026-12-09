@@ -239,3 +239,133 @@ pub struct UpsertLocalModelOverrideInput {
     pub supports_vision: Option<bool>,
     pub reasoning_wire_format: Option<String>,
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "kebab-case")]
+pub enum CheckpointKind {
+    Mutation,
+    PreUndo,
+    Barrier,
+}
+
+impl CheckpointKind {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Mutation => "mutation",
+            Self::PreUndo => "pre-undo",
+            Self::Barrier => "barrier",
+        }
+    }
+
+    pub fn from_db_str(value: &str) -> Option<Self> {
+        match value {
+            "mutation" => Some(Self::Mutation),
+            "pre-undo" => Some(Self::PreUndo),
+            "barrier" => Some(Self::Barrier),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "lowercase")]
+pub enum CheckpointEntryState {
+    Present,
+    Absent,
+}
+
+impl CheckpointEntryState {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Present => "present",
+            Self::Absent => "absent",
+        }
+    }
+
+    pub fn from_db_str(value: &str) -> Option<Self> {
+        match value {
+            "present" => Some(Self::Present),
+            "absent" => Some(Self::Absent),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct CheckpointRecord {
+    pub id: String,
+    pub session_id: String,
+    pub project_id: String,
+    #[specta(type = Number)]
+    pub seq: i64,
+    pub kind: CheckpointKind,
+    pub tool_name: String,
+    pub summary: String,
+    #[specta(type = Number)]
+    pub created_at_ms: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct CheckpointEntryRecord {
+    pub checkpoint_id: String,
+    pub path: String,
+    pub state: CheckpointEntryState,
+    pub blake3_hash: Option<String>,
+    #[specta(type = Option<Number>)]
+    pub bytes: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct NewCheckpointEntry {
+    pub path: String,
+    pub state: CheckpointEntryState,
+    pub blake3_hash: Option<String>,
+    #[specta(type = Option<Number>)]
+    pub bytes: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct NewCheckpointInput {
+    pub session_id: String,
+    pub project_id: String,
+    pub kind: CheckpointKind,
+    pub tool_name: String,
+    pub summary: String,
+    pub entries: Vec<NewCheckpointEntry>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "lowercase")]
+pub enum RestoreActionKind {
+    Restore,
+    Delete,
+    Preserve,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct RestorePlanEntry {
+    pub path: String,
+    pub action: RestoreActionKind,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct RestorePlan {
+    pub target_checkpoint_id: String,
+    pub entries: Vec<RestorePlanEntry>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct RestoreOutcome {
+    pub pre_undo_checkpoint_id: String,
+    pub restored: Vec<String>,
+    pub deleted: Vec<String>,
+    pub preserved: Vec<String>,
+}

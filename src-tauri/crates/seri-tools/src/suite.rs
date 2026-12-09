@@ -14,6 +14,7 @@ use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
+use crate::checkpoint::CheckpointStore;
 use crate::diff::FileDiff;
 use crate::eol::EolCache;
 use crate::error::ToolError;
@@ -53,6 +54,18 @@ pub trait BeforeMutationHook: Send + Sync {
     ) -> BeforeMutationFuture<'a>;
 }
 
+pub type PostWriteFuture<'a> = Pin<Box<dyn Future<Output = Result<(), ToolError>> + Send + 'a>>;
+
+pub trait PostWriteHook: Send + Sync {
+    fn after_write<'a>(
+        &'a self,
+        ctx: &'a ToolCallContext,
+        tool_name: &'a str,
+        path: &'a Path,
+        bytes: &'a [u8],
+    ) -> PostWriteFuture<'a>;
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InterruptLifecycleEvent {
     Requested(InterruptRequest),
@@ -71,6 +84,7 @@ pub struct ToolSuite {
     web_search_config: Arc<RwLock<WebSearchConfig>>,
     pre_tool_use: Option<Arc<dyn PreToolUseHook>>,
     before_mutation: Option<Arc<dyn BeforeMutationHook>>,
+    post_write: Option<Arc<dyn PostWriteHook>>,
     on_file_diff: Option<FileDiffCallback>,
     on_interrupt: Option<InterruptEventCallback>,
 }
@@ -90,6 +104,7 @@ impl ToolSuite {
             web_search_config: Arc::new(RwLock::new(WebSearchConfig::default())),
             pre_tool_use: None,
             before_mutation: None,
+            post_write: None,
             on_file_diff: None,
             on_interrupt: None,
         })
@@ -117,6 +132,17 @@ impl ToolSuite {
 
     pub fn with_before_mutation(mut self, hook: Arc<dyn BeforeMutationHook>) -> Self {
         self.before_mutation = Some(hook);
+        self
+    }
+
+    pub fn with_post_write(mut self, hook: Arc<dyn PostWriteHook>) -> Self {
+        self.post_write = Some(hook);
+        self
+    }
+
+    pub fn with_checkpoint_store(mut self, store: Arc<CheckpointStore>) -> Self {
+        self.before_mutation = Some(store.clone());
+        self.post_write = Some(store);
         self
     }
 
@@ -293,6 +319,19 @@ impl ToolSuite {
         Ok(())
     }
 
+    async fn run_post_write(
+        &self,
+        ctx: &ToolCallContext,
+        tool_name: &str,
+        path: &Path,
+        bytes: &[u8],
+    ) {
+        if let Some(hook) = &self.post_write {
+            // Missing a write-ledger entry is fail-safe: future restores preserve the file.
+            let _ = hook.after_write(ctx, tool_name, path, bytes).await;
+        }
+    }
+
     async fn execute_inner(
         &self,
         name: &str,
@@ -400,6 +439,8 @@ impl ToolSuite {
 
         match edit_file(&path, old_string, new_string, &self.eol_cache).await {
             Ok(out) => {
+                self.run_post_write(ctx, "edit", &path, &out.written_bytes)
+                    .await;
                 if let Some(cb) = &self.on_file_diff {
                     cb(ctx, &out.diff);
                 }
@@ -447,6 +488,8 @@ impl ToolSuite {
 
         match write_file(&path, content, &self.eol_cache).await {
             Ok(out) => {
+                self.run_post_write(ctx, "write_file", &path, &out.written_bytes)
+                    .await;
                 if let Some(cb) = &self.on_file_diff {
                     cb(ctx, &out.diff);
                 }

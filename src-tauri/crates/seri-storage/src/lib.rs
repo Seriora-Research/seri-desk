@@ -9,5 +9,5 @@ pub mod redact;
 pub mod secrets;
 
 pub use artifacts::{validate_and_sniff_image, ArtifactStore, MAX_IMAGE_BYTES};
-pub use db::{render_session_markdown, Database};
+pub use db::{render_session_markdown, Database, DEFAULT_KEEP_CHECKPOINT_SESSIONS};
 pub use error::StorageError;
