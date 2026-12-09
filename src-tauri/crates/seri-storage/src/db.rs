@@ -1,0 +1,1616 @@
+use std::collections::{BTreeMap, HashSet};
+use std::fmt;
+use std::path::Path;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use rusqlite::{params, Connection, OptionalExtension, Row};
+use serde_json::Value;
+use uuid::Uuid;
+
+use crate::error::StorageError;
+use crate::models::{
+    ArtifactRecord, CreateProjectInput, CreateSessionInput, MessageSearchHit, Project, ProjectKind,
+    ScrubReport, SessionSummary, StoredMessage, UpdateProjectInput, GENERAL_PROJECT_ID,
+};
+use crate::redact::{redact_json, redact_text, SecretKind};
+
+const LATEST_SCHEMA_VERSION: i64 = 1;
+const BUSY_TIMEOUT_MS: i64 = 5_000;
+const DEFAULT_SEARCH_LIMIT: u32 = 20;
+const MAX_SEARCH_LIMIT: u32 = 200;
+const DEFAULT_SESSION_TITLE: &str = "New session";
+
+const MIGRATION_V1_SQL: &str = r#"
+CREATE TABLE IF NOT EXISTS projects (
+    id TEXT PRIMARY KEY NOT NULL,
+    name TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('general', 'workspace')),
+    roots_json TEXT NOT NULL DEFAULT '[]',
+    settings_json TEXT NOT NULL DEFAULT '{}',
+    archived INTEGER NOT NULL DEFAULT 0,
+    created_at_ms INTEGER NOT NULL,
+    updated_at_ms INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS sessions (
+    id TEXT PRIMARY KEY NOT NULL,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    parent_session_id TEXT REFERENCES sessions(id) ON DELETE SET NULL,
+    fork_from_seq INTEGER,
+    title TEXT NOT NULL,
+    model_provider TEXT,
+    model_id TEXT,
+    credential_kind TEXT,
+    reasoning_effort TEXT,
+    compact_window_start INTEGER NOT NULL DEFAULT 0,
+    compact_recap_json TEXT,
+    archivist_cursor INTEGER NOT NULL DEFAULT 0,
+    created_at_ms INTEGER NOT NULL,
+    updated_at_ms INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_sessions_project_updated
+    ON sessions(project_id, updated_at_ms DESC, created_at_ms DESC);
+
+CREATE TABLE IF NOT EXISTS messages (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    seq INTEGER NOT NULL,
+    role TEXT NOT NULL,
+    json TEXT NOT NULL,
+    search_text TEXT NOT NULL DEFAULT '',
+    created_at_ms INTEGER NOT NULL,
+    UNIQUE(session_id, seq)
+);
+
+CREATE INDEX IF NOT EXISTS idx_messages_session_seq
+    ON messages(session_id, seq ASC);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
+    search_text,
+    content='messages',
+    content_rowid='id',
+    tokenize='unicode61'
+);
+
+CREATE TRIGGER IF NOT EXISTS messages_ai AFTER INSERT ON messages BEGIN
+    INSERT INTO messages_fts(rowid, search_text) VALUES (new.id, new.search_text);
+END;
+
+CREATE TRIGGER IF NOT EXISTS messages_ad AFTER DELETE ON messages BEGIN
+    INSERT INTO messages_fts(messages_fts, rowid, search_text)
+    VALUES ('delete', old.id, old.search_text);
+END;
+
+CREATE TRIGGER IF NOT EXISTS messages_au AFTER UPDATE OF search_text ON messages BEGIN
+    INSERT INTO messages_fts(messages_fts, rowid, search_text)
+    VALUES ('delete', old.id, old.search_text);
+    INSERT INTO messages_fts(rowid, search_text) VALUES (new.id, new.search_text);
+END;
+
+CREATE TABLE IF NOT EXISTS app_settings (
+    key TEXT PRIMARY KEY NOT NULL,
+    value_json TEXT NOT NULL,
+    updated_at_ms INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS artifacts (
+    id TEXT PRIMARY KEY NOT NULL,
+    session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    sha256 TEXT NOT NULL,
+    mime TEXT NOT NULL,
+    bytes INTEGER NOT NULL,
+    rel_path TEXT NOT NULL,
+    created_at_ms INTEGER NOT NULL,
+    UNIQUE(session_id, sha256)
+);
+
+CREATE INDEX IF NOT EXISTS idx_artifacts_session
+    ON artifacts(session_id);
+"#;
+
+#[derive(Clone)]
+pub struct Database {
+    conn: Arc<Mutex<Connection>>,
+    is_file_backed: bool,
+}
+
+impl fmt::Debug for Database {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Database")
+            .field("is_file_backed", &self.is_file_backed)
+            .finish_non_exhaustive()
+    }
+}
+
+struct ExistingMessageRow {
+    id: i64,
+    seq: i64,
+    role: String,
+    json_str: String,
+    search_text: String,
+    created_at_ms: i64,
+}
+
+struct PreparedMessageRow {
+    seq: i64,
+    role: String,
+    json_str: String,
+    search_text: String,
+    created_at_ms: i64,
+}
+
+struct PendingScrub {
+    message_updates: Vec<(i64, String, String)>,
+    recap_updates: Vec<(String, String)>,
+    report: ScrubReport,
+}
+
+impl Database {
+    pub fn open(path: &Path) -> Result<Self, StorageError> {
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent)?;
+            }
+        }
+        let conn = Connection::open(path)?;
+        Self::initialize(conn, true)
+    }
+
+    pub fn open_in_memory() -> Result<Self, StorageError> {
+        let conn = Connection::open_in_memory()?;
+        Self::initialize(conn, false)
+    }
+
+    fn initialize(mut conn: Connection, is_file_backed: bool) -> Result<Self, StorageError> {
+        if is_file_backed {
+            let mode: String =
+                conn.pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get(0))?;
+            if !mode.eq_ignore_ascii_case("wal") {
+                return Err(StorageError::Migration(format!(
+                    "expected SQLite WAL journal_mode, got '{mode}'"
+                )));
+            }
+            conn.pragma_update(None, "synchronous", "NORMAL")?;
+        }
+
+        conn.pragma_update(None, "busy_timeout", BUSY_TIMEOUT_MS)?;
+        conn.pragma_update(None, "foreign_keys", "ON")?;
+
+        verify_fts5_available(&conn)?;
+        run_migrations(&mut conn)?;
+        verify_foreign_keys(&conn)?;
+        ensure_general_project(&conn)?;
+
+        Ok(Self {
+            conn: Arc::new(Mutex::new(conn)),
+            is_file_backed,
+        })
+    }
+
+    fn lock(&self) -> Result<MutexGuard<'_, Connection>, StorageError> {
+        self.conn
+            .lock()
+            .map_err(|_| StorageError::Io(std::io::Error::other("database mutex poisoned")))
+    }
+
+    pub fn list_projects(&self, include_archived: bool) -> Result<Vec<Project>, StorageError> {
+        let conn = self.lock()?;
+        let sql = if include_archived {
+            "SELECT id, name, kind, roots_json, archived, created_at_ms, updated_at_ms
+             FROM projects
+             ORDER BY CASE WHEN kind = 'general' THEN 0 ELSE 1 END,
+                      updated_at_ms DESC,
+                      created_at_ms DESC"
+        } else {
+            "SELECT id, name, kind, roots_json, archived, created_at_ms, updated_at_ms
+             FROM projects
+             WHERE archived = 0
+             ORDER BY CASE WHEN kind = 'general' THEN 0 ELSE 1 END,
+                      updated_at_ms DESC,
+                      created_at_ms DESC"
+        };
+
+        let mut stmt = conn.prepare(sql)?;
+        let rows = stmt.query_map([], map_project_row)?;
+        let mut projects = Vec::new();
+        for row in rows {
+            projects.push(row?);
+        }
+        Ok(projects)
+    }
+
+    pub fn get_project(&self, id: &str) -> Result<Option<Project>, StorageError> {
+        let conn = self.lock()?;
+        get_project_tx(&conn, id)
+    }
+
+    pub fn create_project(&self, input: CreateProjectInput) -> Result<Project, StorageError> {
+        let name = validate_project_name(&input.name)?;
+        let roots = normalize_roots(input.roots);
+        let roots_json = serde_json::to_string(&roots)?;
+        let id = Uuid::new_v4().to_string();
+        let now = now_ms();
+
+        let conn = self.lock()?;
+        conn.execute(
+            "INSERT INTO projects (id, name, kind, roots_json, settings_json, archived, created_at_ms, updated_at_ms)
+             VALUES (?1, ?2, ?3, ?4, '{}', 0, ?5, ?5)",
+            params![id, name, ProjectKind::Workspace.as_str(), roots_json, now],
+        )?;
+
+        Ok(Project {
+            id,
+            name,
+            kind: ProjectKind::Workspace,
+            roots,
+            archived: false,
+            created_at_ms: now,
+            updated_at_ms: now,
+        })
+    }
+
+    pub fn update_project(
+        &self,
+        id: &str,
+        input: UpdateProjectInput,
+    ) -> Result<Project, StorageError> {
+        let conn = self.lock()?;
+        let mut project = get_project_tx(&conn, id)?
+            .ok_or_else(|| StorageError::NotFound(format!("project '{id}'")))?;
+
+        if id == GENERAL_PROJECT_ID || project.kind == ProjectKind::General {
+            if input.archived == Some(true) {
+                return Err(StorageError::ProtectedResource(
+                    "the default General project cannot be archived".to_string(),
+                ));
+            }
+            if let Some(ref roots) = input.roots {
+                if !normalize_roots(roots.clone()).is_empty() {
+                    return Err(StorageError::ProtectedResource(
+                        "the default General project cannot bind workspace roots".to_string(),
+                    ));
+                }
+            }
+        }
+
+        if let Some(name) = input.name {
+            project.name = validate_project_name(&name)?;
+        }
+        if let Some(roots) = input.roots {
+            project.roots = normalize_roots(roots);
+        }
+        if let Some(archived) = input.archived {
+            project.archived = archived;
+        }
+        project.updated_at_ms = now_ms();
+
+        let roots_json = serde_json::to_string(&project.roots)?;
+        conn.execute(
+            "UPDATE projects
+             SET name = ?1, roots_json = ?2, archived = ?3, updated_at_ms = ?4
+             WHERE id = ?5",
+            params![
+                project.name,
+                roots_json,
+                i64::from(project.archived),
+                project.updated_at_ms,
+                project.id
+            ],
+        )?;
+
+        Ok(project)
+    }
+
+    pub fn delete_project(&self, id: &str) -> Result<Vec<String>, StorageError> {
+        if id == GENERAL_PROJECT_ID {
+            return Err(StorageError::ProtectedResource(
+                "the default General project cannot be deleted".to_string(),
+            ));
+        }
+
+        let mut conn = self.lock()?;
+        let tx = conn.transaction()?;
+
+        let project = get_project_tx(&tx, id)?
+            .ok_or_else(|| StorageError::NotFound(format!("project '{id}'")))?;
+        if project.kind == ProjectKind::General {
+            return Err(StorageError::ProtectedResource(
+                "the default General project cannot be deleted".to_string(),
+            ));
+        }
+
+        let session_ids: Vec<String> = {
+            let mut stmt = tx.prepare("SELECT id FROM sessions WHERE project_id = ?1")?;
+            let rows = stmt.query_map(params![id], |row| row.get::<_, String>(0))?;
+            let mut ids = Vec::new();
+            for row in rows {
+                ids.push(row?);
+            }
+            ids
+        };
+
+        tx.execute("DELETE FROM projects WHERE id = ?1", params![id])?;
+        tx.commit()?;
+
+        Ok(session_ids)
+    }
+
+    pub fn list_sessions(&self, project_id: &str) -> Result<Vec<SessionSummary>, StorageError> {
+        let conn = self.lock()?;
+        let mut stmt = conn.prepare(
+            "SELECT id, project_id, parent_session_id, fork_from_seq, title,
+                    model_provider, model_id, credential_kind, reasoning_effort,
+                    created_at_ms, updated_at_ms
+             FROM sessions
+             WHERE project_id = ?1
+             ORDER BY updated_at_ms DESC, created_at_ms DESC",
+        )?;
+        let rows = stmt.query_map(params![project_id], map_session_row)?;
+        let mut sessions = Vec::new();
+        for row in rows {
+            sessions.push(row?);
+        }
+        Ok(sessions)
+    }
+
+    pub fn get_session(&self, id: &str) -> Result<Option<SessionSummary>, StorageError> {
+        let conn = self.lock()?;
+        conn.query_row(
+            "SELECT id, project_id, parent_session_id, fork_from_seq, title,
+                    model_provider, model_id, credential_kind, reasoning_effort,
+                    created_at_ms, updated_at_ms
+             FROM sessions
+             WHERE id = ?1",
+            params![id],
+            map_session_row,
+        )
+        .optional()
+        .map_err(StorageError::from)
+    }
+
+    pub fn session_exists(&self, session_id: &str) -> Result<bool, StorageError> {
+        let conn = self.lock()?;
+        let exists: Option<i64> = conn
+            .query_row(
+                "SELECT 1 FROM sessions WHERE id = ?1",
+                params![session_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(exists.is_some())
+    }
+
+    pub fn create_session(
+        &self,
+        input: CreateSessionInput,
+    ) -> Result<SessionSummary, StorageError> {
+        let conn = self.lock()?;
+        if get_project_tx(&conn, &input.project_id)?.is_none() {
+            return Err(StorageError::NotFound(format!(
+                "project '{}'",
+                input.project_id
+            )));
+        }
+
+        let title = input
+            .title
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .unwrap_or(DEFAULT_SESSION_TITLE)
+            .to_string();
+        let id = Uuid::new_v4().to_string();
+        let now = now_ms();
+
+        conn.execute(
+            "INSERT INTO sessions (id, project_id, title, created_at_ms, updated_at_ms)
+             VALUES (?1, ?2, ?3, ?4, ?4)",
+            params![id, input.project_id, title, now],
+        )?;
+
+        Ok(SessionSummary {
+            id,
+            project_id: input.project_id,
+            parent_session_id: None,
+            fork_from_seq: None,
+            title,
+            model_provider: None,
+            model_id: None,
+            credential_kind: None,
+            reasoning_effort: None,
+            created_at_ms: now,
+            updated_at_ms: now,
+        })
+    }
+
+    pub fn delete_session(&self, id: &str) -> Result<bool, StorageError> {
+        let conn = self.lock()?;
+        let changed = conn.execute("DELETE FROM sessions WHERE id = ?1", params![id])?;
+        Ok(changed > 0)
+    }
+
+    pub fn set_session_compact_recap(
+        &self,
+        session_id: &str,
+        recap: Option<&Value>,
+    ) -> Result<(), StorageError> {
+        let redacted_json = match recap {
+            Some(value) => {
+                let (redacted, _) = redact_json(value, &HashSet::new());
+                Some(serde_json::to_string(&redacted)?)
+            }
+            None => None,
+        };
+
+        let conn = self.lock()?;
+        let changed = conn.execute(
+            "UPDATE sessions SET compact_recap_json = ?1, updated_at_ms = ?2 WHERE id = ?3",
+            params![redacted_json, now_ms(), session_id],
+        )?;
+        if changed == 0 {
+            return Err(StorageError::NotFound(format!("session '{session_id}'")));
+        }
+        Ok(())
+    }
+
+    pub fn load_session_messages(
+        &self,
+        session_id: &str,
+    ) -> Result<Vec<StoredMessage>, StorageError> {
+        let conn = self.lock()?;
+        let mut stmt = conn.prepare(
+            "SELECT seq, role, json, search_text, created_at_ms
+             FROM messages
+             WHERE session_id = ?1
+             ORDER BY seq ASC",
+        )?;
+        let rows = stmt.query_map(params![session_id], |row| {
+            let json_str: String = row.get(2)?;
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                json_str,
+                row.get::<_, String>(3)?,
+                row.get::<_, i64>(4)?,
+            ))
+        })?;
+
+        let mut messages = Vec::new();
+        for row in rows {
+            let (seq, role, json_str, search_text, created_at_ms) = row?;
+            let json: Value = serde_json::from_str(&json_str)?;
+            messages.push(StoredMessage {
+                seq,
+                role,
+                json,
+                search_text,
+                created_at_ms,
+            });
+        }
+        Ok(messages)
+    }
+
+    pub fn replace_session_messages(
+        &self,
+        session_id: &str,
+        messages: &[StoredMessage],
+        withheld_tool_call_ids: &HashSet<String>,
+    ) -> Result<(), StorageError> {
+        let mut prepared = Vec::with_capacity(messages.len());
+        let mut seen_seqs = HashSet::with_capacity(messages.len());
+
+        for msg in messages {
+            if msg.seq < 0 {
+                return Err(StorageError::InvalidInput(format!(
+                    "message seq must be non-negative, got {}",
+                    msg.seq
+                )));
+            }
+            if !seen_seqs.insert(msg.seq) {
+                return Err(StorageError::InvalidInput(format!(
+                    "duplicate message seq {}",
+                    msg.seq
+                )));
+            }
+
+            let (redacted_json, _) = redact_json(&msg.json, withheld_tool_call_ids);
+            let json_str = serde_json::to_string(&redacted_json)?;
+            let search_text = redact_text(&msg.search_text).text;
+            prepared.push(PreparedMessageRow {
+                seq: msg.seq,
+                role: msg.role.clone(),
+                json_str,
+                search_text,
+                created_at_ms: msg.created_at_ms,
+            });
+        }
+        prepared.sort_by_key(|row| row.seq);
+
+        let mut conn = self.lock()?;
+        let tx = conn.transaction()?;
+
+        let exists: Option<i64> = tx
+            .query_row(
+                "SELECT 1 FROM sessions WHERE id = ?1",
+                params![session_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if exists.is_none() {
+            return Err(StorageError::NotFound(format!("session '{session_id}'")));
+        }
+
+        let existing: Vec<ExistingMessageRow> = {
+            let mut stmt = tx.prepare(
+                "SELECT id, seq, role, json, search_text, created_at_ms
+                 FROM messages
+                 WHERE session_id = ?1
+                 ORDER BY seq ASC",
+            )?;
+            let rows = stmt.query_map(params![session_id], |row| {
+                Ok(ExistingMessageRow {
+                    id: row.get(0)?,
+                    seq: row.get(1)?,
+                    role: row.get(2)?,
+                    json_str: row.get(3)?,
+                    search_text: row.get(4)?,
+                    created_at_ms: row.get(5)?,
+                })
+            })?;
+            let mut out = Vec::new();
+            for row in rows {
+                out.push(row?);
+            }
+            out
+        };
+
+        let mut prefix_len = 0;
+        let min_len = existing.len().min(prepared.len());
+        while prefix_len < min_len
+            && existing[prefix_len].seq == prepared[prefix_len].seq
+            && message_content_eq(&existing[prefix_len], &prepared[prefix_len])
+        {
+            prefix_len += 1;
+        }
+
+        let max_suffix = (existing.len() - prefix_len).min(prepared.len() - prefix_len);
+        let mut suffix_len = 0;
+        while suffix_len < max_suffix
+            && message_content_eq(
+                &existing[existing.len() - 1 - suffix_len],
+                &prepared[prepared.len() - 1 - suffix_len],
+            )
+        {
+            suffix_len += 1;
+        }
+
+        if prefix_len == existing.len() && prefix_len == prepared.len() {
+            return Ok(());
+        }
+
+        let old_mid_end = existing.len() - suffix_len;
+        let new_mid_end = prepared.len() - suffix_len;
+
+        if prefix_len < old_mid_end {
+            let mut delete_stmt = tx.prepare("DELETE FROM messages WHERE id = ?1")?;
+            for row in &existing[prefix_len..old_mid_end] {
+                delete_stmt.execute(params![row.id])?;
+            }
+        }
+
+        if suffix_len > 0 {
+            let shifted: Vec<(i64, i64)> = existing[old_mid_end..]
+                .iter()
+                .zip(&prepared[new_mid_end..])
+                .filter(|(old_row, new_row)| old_row.seq != new_row.seq)
+                .map(|(old_row, new_row)| (old_row.id, new_row.seq))
+                .collect();
+
+            if !shifted.is_empty() {
+                let mut temp_shift_stmt =
+                    tx.prepare("UPDATE messages SET seq = -id WHERE id = ?1")?;
+                for &(row_id, _) in &shifted {
+                    temp_shift_stmt.execute(params![row_id])?;
+                }
+
+                let mut final_shift_stmt =
+                    tx.prepare("UPDATE messages SET seq = ?1 WHERE id = ?2")?;
+                for &(row_id, target_seq) in &shifted {
+                    final_shift_stmt.execute(params![target_seq, row_id])?;
+                }
+            }
+        }
+
+        if prefix_len < new_mid_end {
+            let mut insert_stmt = tx.prepare(
+                "INSERT INTO messages (session_id, seq, role, json, search_text, created_at_ms)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            )?;
+            for row in &prepared[prefix_len..new_mid_end] {
+                insert_stmt.execute(params![
+                    session_id,
+                    row.seq,
+                    row.role,
+                    row.json_str,
+                    row.search_text,
+                    row.created_at_ms
+                ])?;
+            }
+        }
+
+        tx.execute(
+            "UPDATE sessions SET updated_at_ms = ?1 WHERE id = ?2",
+            params![now_ms(), session_id],
+        )?;
+
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn search_messages(
+        &self,
+        project_id: Option<&str>,
+        query: &str,
+        limit: u32,
+    ) -> Result<Vec<MessageSearchHit>, StorageError> {
+        let Some(fts_query) = build_fts5_query(query) else {
+            return Ok(Vec::new());
+        };
+        let clamped_limit = if limit == 0 {
+            DEFAULT_SEARCH_LIMIT
+        } else {
+            limit.min(MAX_SEARCH_LIMIT)
+        };
+
+        let conn = self.lock()?;
+        let mut stmt = conn.prepare(
+            "SELECT m.session_id,
+                    s.project_id,
+                    s.title,
+                    m.seq,
+                    snippet(messages_fts, 0, '[', ']', '...', 16) AS snippet,
+                    m.created_at_ms
+             FROM messages_fts
+             JOIN messages m ON m.id = messages_fts.rowid
+             JOIN sessions s ON s.id = m.session_id
+             WHERE messages_fts MATCH ?1
+               AND (?2 IS NULL OR s.project_id = ?2)
+             ORDER BY bm25(messages_fts), m.created_at_ms DESC
+             LIMIT ?3",
+        )?;
+
+        let rows = stmt.query_map(
+            params![fts_query, project_id, i64::from(clamped_limit)],
+            |row| {
+                Ok(MessageSearchHit {
+                    session_id: row.get(0)?,
+                    project_id: row.get(1)?,
+                    session_title: row.get(2)?,
+                    seq: row.get(3)?,
+                    snippet: row.get(4)?,
+                    created_at_ms: row.get(5)?,
+                })
+            },
+        )?;
+
+        let mut hits = Vec::new();
+        for row in rows {
+            hits.push(row?);
+        }
+        Ok(hits)
+    }
+
+    pub fn get_setting(&self, key: &str) -> Result<Option<Value>, StorageError> {
+        let conn = self.lock()?;
+        let raw: Option<String> = conn
+            .query_row(
+                "SELECT value_json FROM app_settings WHERE key = ?1",
+                params![key],
+                |row| row.get(0),
+            )
+            .optional()?;
+        match raw {
+            Some(json) => Ok(Some(serde_json::from_str(&json)?)),
+            None => Ok(None),
+        }
+    }
+
+    pub fn set_setting(&self, key: &str, value: &Value) -> Result<(), StorageError> {
+        let key = key.trim();
+        if key.is_empty() {
+            return Err(StorageError::InvalidInput(
+                "setting key must not be empty".to_string(),
+            ));
+        }
+        let value_json = serde_json::to_string(value)?;
+        let conn = self.lock()?;
+        conn.execute(
+            "INSERT INTO app_settings (key, value_json, updated_at_ms)
+             VALUES (?1, ?2, ?3)
+             ON CONFLICT(key) DO UPDATE SET
+                 value_json = excluded.value_json,
+                 updated_at_ms = excluded.updated_at_ms",
+            params![key, value_json, now_ms()],
+        )?;
+        Ok(())
+    }
+
+    pub fn scan_secrets(&self) -> Result<ScrubReport, StorageError> {
+        let conn = self.lock()?;
+        Ok(collect_pending_scrub(&conn)?.report)
+    }
+
+    pub fn scrub_secrets(&self) -> Result<ScrubReport, StorageError> {
+        let mut conn = self.lock()?;
+        let pending = collect_pending_scrub(&conn)?;
+
+        if !pending.message_updates.is_empty() || !pending.recap_updates.is_empty() {
+            let tx = conn.transaction()?;
+
+            if !pending.message_updates.is_empty() {
+                let mut stmt =
+                    tx.prepare("UPDATE messages SET json = ?1, search_text = ?2 WHERE id = ?3")?;
+                for (row_id, json_str, search_text) in &pending.message_updates {
+                    stmt.execute(params![json_str, search_text, row_id])?;
+                }
+            }
+
+            if !pending.recap_updates.is_empty() {
+                let mut stmt =
+                    tx.prepare("UPDATE sessions SET compact_recap_json = ?1 WHERE id = ?2")?;
+                for (session_id, recap_json) in &pending.recap_updates {
+                    stmt.execute(params![recap_json, session_id])?;
+                }
+            }
+
+            tx.commit()?;
+        }
+
+        conn.execute_batch("VACUUM;")?;
+        if self.is_file_backed {
+            conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
+        }
+
+        Ok(pending.report)
+    }
+
+    pub fn insert_or_get_artifact(
+        &self,
+        record: &ArtifactRecord,
+    ) -> Result<ArtifactRecord, StorageError> {
+        let mut conn = self.lock()?;
+        let tx = conn.transaction()?;
+
+        let exists: Option<i64> = tx
+            .query_row(
+                "SELECT 1 FROM sessions WHERE id = ?1",
+                params![record.session_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if exists.is_none() {
+            return Err(StorageError::NotFound(format!(
+                "session '{}'",
+                record.session_id
+            )));
+        }
+
+        tx.execute(
+            "INSERT OR IGNORE INTO artifacts (id, session_id, sha256, mime, bytes, rel_path, created_at_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                record.id,
+                record.session_id,
+                record.sha256,
+                record.mime,
+                record.bytes,
+                record.rel_path,
+                record.created_at_ms
+            ],
+        )?;
+
+        let stored = tx.query_row(
+            "SELECT id, session_id, sha256, mime, bytes, rel_path, created_at_ms
+             FROM artifacts
+             WHERE session_id = ?1 AND sha256 = ?2",
+            params![record.session_id, record.sha256],
+            map_artifact_row,
+        )?;
+
+        tx.commit()?;
+        Ok(stored)
+    }
+
+    pub fn get_artifact(
+        &self,
+        session_id: &str,
+        sha256: &str,
+    ) -> Result<Option<ArtifactRecord>, StorageError> {
+        let conn = self.lock()?;
+        conn.query_row(
+            "SELECT id, session_id, sha256, mime, bytes, rel_path, created_at_ms
+             FROM artifacts
+             WHERE session_id = ?1 AND sha256 = ?2",
+            params![session_id, sha256],
+            map_artifact_row,
+        )
+        .optional()
+        .map_err(StorageError::from)
+    }
+
+    pub fn list_all_artifact_rel_paths(&self) -> Result<HashSet<String>, StorageError> {
+        let conn = self.lock()?;
+        let mut stmt = conn.prepare("SELECT rel_path FROM artifacts")?;
+        let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+        let mut rel_paths = HashSet::new();
+        for row in rows {
+            rel_paths.insert(row?);
+        }
+        Ok(rel_paths)
+    }
+}
+
+pub fn build_fts5_query(raw: &str) -> Option<String> {
+    let mut terms = Vec::new();
+    let mut current = String::new();
+
+    for ch in raw.chars() {
+        if ch.is_alphanumeric() {
+            current.push(ch);
+        } else if !current.is_empty() {
+            terms.push(format!("\"{current}\"*"));
+            current.clear();
+        }
+    }
+    if !current.is_empty() {
+        terms.push(format!("\"{current}\"*"));
+    }
+
+    if terms.is_empty() {
+        None
+    } else {
+        Some(terms.join(" "))
+    }
+}
+
+fn verify_fts5_available(conn: &Connection) -> Result<(), StorageError> {
+    let enabled: i64 = conn.query_row(
+        "SELECT sqlite_compileoption_used('ENABLE_FTS5')",
+        [],
+        |row| row.get(0),
+    )?;
+    if enabled == 0 {
+        return Err(StorageError::Migration(
+            "SQLite FTS5 extension is not enabled".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+fn run_migrations(conn: &mut Connection) -> Result<(), StorageError> {
+    let current_version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    if current_version > LATEST_SCHEMA_VERSION {
+        return Err(StorageError::Migration(format!(
+            "database schema version {current_version} is newer than supported version {LATEST_SCHEMA_VERSION}"
+        )));
+    }
+
+    if current_version < 1 {
+        let tx = conn.transaction()?;
+        tx.execute_batch(MIGRATION_V1_SQL)?;
+        tx.pragma_update(None, "user_version", 1i64)?;
+        tx.commit()?;
+    }
+
+    Ok(())
+}
+
+fn verify_foreign_keys(conn: &Connection) -> Result<(), StorageError> {
+    let mut stmt = conn.prepare("PRAGMA foreign_key_check")?;
+    let mut rows = stmt.query([])?;
+    if let Some(row) = rows.next()? {
+        let table: String = row.get(0)?;
+        let rowid: i64 = row.get(1)?;
+        return Err(StorageError::Migration(format!(
+            "foreign key check failed on table '{table}' rowid {rowid}"
+        )));
+    }
+    Ok(())
+}
+
+fn ensure_general_project(conn: &Connection) -> Result<(), StorageError> {
+    let now = now_ms();
+    conn.execute(
+        "INSERT OR IGNORE INTO projects
+            (id, name, kind, roots_json, settings_json, archived, created_at_ms, updated_at_ms)
+         VALUES (?1, 'General', 'general', '[]', '{}', 0, ?2, ?2)",
+        params![GENERAL_PROJECT_ID, now],
+    )?;
+    Ok(())
+}
+
+fn get_project_tx(conn: &Connection, id: &str) -> Result<Option<Project>, StorageError> {
+    conn.query_row(
+        "SELECT id, name, kind, roots_json, archived, created_at_ms, updated_at_ms
+         FROM projects
+         WHERE id = ?1",
+        params![id],
+        map_project_row,
+    )
+    .optional()
+    .map_err(StorageError::from)
+}
+
+fn map_project_row(row: &Row<'_>) -> rusqlite::Result<Project> {
+    let kind_str: String = row.get(2)?;
+    let kind = ProjectKind::from_db_str(&kind_str).ok_or_else(|| {
+        rusqlite::Error::FromSqlConversionFailure(
+            2,
+            rusqlite::types::Type::Text,
+            Box::new(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("unknown project kind '{kind_str}'"),
+            )),
+        )
+    })?;
+
+    let roots_json: String = row.get(3)?;
+    let roots: Vec<String> = serde_json::from_str(&roots_json).map_err(|err| {
+        rusqlite::Error::FromSqlConversionFailure(3, rusqlite::types::Type::Text, Box::new(err))
+    })?;
+
+    let archived_int: i64 = row.get(4)?;
+
+    Ok(Project {
+        id: row.get(0)?,
+        name: row.get(1)?,
+        kind,
+        roots,
+        archived: archived_int != 0,
+        created_at_ms: row.get(5)?,
+        updated_at_ms: row.get(6)?,
+    })
+}
+
+fn map_session_row(row: &Row<'_>) -> rusqlite::Result<SessionSummary> {
+    Ok(SessionSummary {
+        id: row.get(0)?,
+        project_id: row.get(1)?,
+        parent_session_id: row.get(2)?,
+        fork_from_seq: row.get(3)?,
+        title: row.get(4)?,
+        model_provider: row.get(5)?,
+        model_id: row.get(6)?,
+        credential_kind: row.get(7)?,
+        reasoning_effort: row.get(8)?,
+        created_at_ms: row.get(9)?,
+        updated_at_ms: row.get(10)?,
+    })
+}
+
+fn map_artifact_row(row: &Row<'_>) -> rusqlite::Result<ArtifactRecord> {
+    Ok(ArtifactRecord {
+        id: row.get(0)?,
+        session_id: row.get(1)?,
+        sha256: row.get(2)?,
+        mime: row.get(3)?,
+        bytes: row.get(4)?,
+        rel_path: row.get(5)?,
+        created_at_ms: row.get(6)?,
+    })
+}
+
+fn validate_project_name(raw: &str) -> Result<String, StorageError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(StorageError::InvalidInput(
+            "project name must not be empty".to_string(),
+        ));
+    }
+    Ok(trimmed.to_string())
+}
+
+fn normalize_roots(roots: Vec<String>) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let mut normalized = Vec::with_capacity(roots.len());
+    for root in roots {
+        let trimmed = root.trim();
+        if !trimmed.is_empty() && seen.insert(trimmed.to_string()) {
+            normalized.push(trimmed.to_string());
+        }
+    }
+    normalized
+}
+
+fn message_content_eq(existing: &ExistingMessageRow, prepared: &PreparedMessageRow) -> bool {
+    existing.role == prepared.role
+        && existing.json_str == prepared.json_str
+        && existing.search_text == prepared.search_text
+        && existing.created_at_ms == prepared.created_at_ms
+}
+
+fn merge_findings(target: &mut BTreeMap<SecretKind, usize>, counts: BTreeMap<SecretKind, usize>) {
+    for (kind, count) in counts {
+        if count > 0 {
+            *target.entry(kind).or_insert(0) += count;
+        }
+    }
+}
+
+fn redact_serialized_json(
+    raw: &str,
+) -> Result<(String, BTreeMap<SecretKind, usize>), StorageError> {
+    match serde_json::from_str::<Value>(raw) {
+        Ok(value) => {
+            let (redacted, counts) = redact_json(&value, &HashSet::new());
+            if counts.is_empty() {
+                Ok((raw.to_string(), counts))
+            } else {
+                Ok((serde_json::to_string(&redacted)?, counts))
+            }
+        }
+        Err(_) => {
+            let outcome = redact_text(raw);
+            Ok((outcome.text, outcome.counts))
+        }
+    }
+}
+
+fn collect_pending_scrub(conn: &Connection) -> Result<PendingScrub, StorageError> {
+    let mut message_updates = Vec::new();
+    let mut recap_updates = Vec::new();
+    let mut report = ScrubReport::default();
+
+    {
+        let mut stmt = conn.prepare("SELECT id, json, search_text FROM messages")?;
+        let rows = stmt.query_map([], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        })?;
+
+        for row in rows {
+            let (row_id, json_raw, search_raw) = row?;
+            let (redacted_json, json_counts) = redact_serialized_json(&json_raw)?;
+            let search_outcome = redact_text(&search_raw);
+
+            if !json_counts.is_empty() || !search_outcome.counts.is_empty() {
+                report.messages_scrubbed += 1;
+                merge_findings(&mut report.findings_by_kind, json_counts);
+                merge_findings(&mut report.findings_by_kind, search_outcome.counts);
+                message_updates.push((row_id, redacted_json, search_outcome.text));
+            }
+        }
+    }
+
+    {
+        let mut stmt = conn.prepare(
+            "SELECT id, compact_recap_json FROM sessions WHERE compact_recap_json IS NOT NULL",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+
+        for row in rows {
+            let (session_id, recap_raw) = row?;
+            let (redacted_recap, recap_counts) = redact_serialized_json(&recap_raw)?;
+            if !recap_counts.is_empty() {
+                report.recaps_scrubbed += 1;
+                merge_findings(&mut report.findings_by_kind, recap_counts);
+                recap_updates.push((session_id, redacted_recap));
+            }
+        }
+    }
+
+    Ok(PendingScrub {
+        message_updates,
+        recap_updates,
+        report,
+    })
+}
+
+pub(crate) fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| i64::try_from(duration.as_millis()).unwrap_or(i64::MAX))
+        .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use tempfile::tempdir;
+
+    fn sample_message(seq: i64, role: &str, text: &str, created_at_ms: i64) -> StoredMessage {
+        StoredMessage {
+            seq,
+            role: role.to_string(),
+            json: json!({
+                "role": role,
+                "content": [{ "type": "text", "text": text }]
+            }),
+            search_text: text.to_string(),
+            created_at_ms,
+        }
+    }
+
+    #[test]
+    fn file_db_enables_wal_fts5_foreign_keys_and_idempotent_migrations() {
+        let dir = tempdir().unwrap();
+        let db_path = dir.path().join("nested").join("seri.db");
+
+        let db = Database::open(&db_path).unwrap();
+        {
+            let conn = db.lock().unwrap();
+            let journal_mode: String = conn
+                .pragma_query_value(None, "journal_mode", |r| r.get(0))
+                .unwrap();
+            let busy_timeout: i64 = conn
+                .pragma_query_value(None, "busy_timeout", |r| r.get(0))
+                .unwrap();
+            let foreign_keys: i64 = conn
+                .pragma_query_value(None, "foreign_keys", |r| r.get(0))
+                .unwrap();
+            let user_version: i64 = conn
+                .pragma_query_value(None, "user_version", |r| r.get(0))
+                .unwrap();
+
+            assert_eq!(journal_mode.to_ascii_lowercase(), "wal");
+            assert_eq!(busy_timeout, BUSY_TIMEOUT_MS);
+            assert_eq!(foreign_keys, 1);
+            assert_eq!(user_version, LATEST_SCHEMA_VERSION);
+        }
+
+        let projects = db.list_projects(true).unwrap();
+        assert_eq!(projects.len(), 1);
+        assert_eq!(projects[0].id, GENERAL_PROJECT_ID);
+        assert_eq!(projects[0].kind, ProjectKind::General);
+        assert!(projects[0].roots.is_empty());
+
+        drop(db);
+
+        // Re-opening is idempotent and does not duplicate General.
+        let reopened = Database::open(&db_path).unwrap();
+        let reopened_projects = reopened.list_projects(true).unwrap();
+        assert_eq!(reopened_projects.len(), 1);
+        assert_eq!(reopened_projects[0].id, GENERAL_PROJECT_ID);
+    }
+
+    #[test]
+    fn project_crud_protects_general_and_cascades_sessions_on_delete() {
+        let db = Database::open_in_memory().unwrap();
+
+        assert!(matches!(
+            db.delete_project(GENERAL_PROJECT_ID),
+            Err(StorageError::ProtectedResource(_))
+        ));
+        assert!(matches!(
+            db.update_project(
+                GENERAL_PROJECT_ID,
+                UpdateProjectInput {
+                    archived: Some(true),
+                    ..Default::default()
+                }
+            ),
+            Err(StorageError::ProtectedResource(_))
+        ));
+        assert!(matches!(
+            db.update_project(
+                GENERAL_PROJECT_ID,
+                UpdateProjectInput {
+                    roots: Some(vec!["/tmp/not-allowed".to_string()]),
+                    ..Default::default()
+                }
+            ),
+            Err(StorageError::ProtectedResource(_))
+        ));
+        assert!(matches!(
+            db.create_project(CreateProjectInput {
+                name: "   ".to_string(),
+                roots: vec![],
+            }),
+            Err(StorageError::InvalidInput(_))
+        ));
+
+        let created = db
+            .create_project(CreateProjectInput {
+                name: "  Seri Core  ".to_string(),
+                roots: vec![
+                    "/repo/seri".to_string(),
+                    " ".to_string(),
+                    "/repo/seri".to_string(),
+                    "/repo/docs".to_string(),
+                ],
+            })
+            .unwrap();
+        assert_eq!(created.name, "Seri Core");
+        assert_eq!(created.kind, ProjectKind::Workspace);
+        assert_eq!(created.roots, vec!["/repo/seri", "/repo/docs"]);
+        assert!(!created.archived);
+
+        let all_active = db.list_projects(false).unwrap();
+        assert_eq!(all_active.len(), 2);
+        assert_eq!(all_active[0].id, GENERAL_PROJECT_ID);
+        assert_eq!(all_active[1].id, created.id);
+
+        let updated = db
+            .update_project(
+                &created.id,
+                UpdateProjectInput {
+                    name: Some("Seri Desktop".to_string()),
+                    roots: Some(vec!["/repo/seri-desk".to_string()]),
+                    archived: Some(true),
+                },
+            )
+            .unwrap();
+        assert_eq!(updated.name, "Seri Desktop");
+        assert_eq!(updated.roots, vec!["/repo/seri-desk"]);
+        assert!(updated.archived);
+
+        assert_eq!(db.list_projects(false).unwrap().len(), 1);
+        assert_eq!(db.list_projects(true).unwrap().len(), 2);
+
+        let s1 = db
+            .create_session(CreateSessionInput {
+                project_id: created.id.clone(),
+                title: Some("Alpha".to_string()),
+            })
+            .unwrap();
+        let s2 = db
+            .create_session(CreateSessionInput {
+                project_id: created.id.clone(),
+                title: None,
+            })
+            .unwrap();
+        assert_eq!(s2.title, DEFAULT_SESSION_TITLE);
+
+        let deleted_sessions = db.delete_project(&created.id).unwrap();
+        assert_eq!(deleted_sessions.len(), 2);
+        assert!(deleted_sessions.contains(&s1.id));
+        assert!(deleted_sessions.contains(&s2.id));
+        assert!(db.get_project(&created.id).unwrap().is_none());
+        assert!(db.get_session(&s1.id).unwrap().is_none());
+        assert!(db.list_sessions(&created.id).unwrap().is_empty());
+    }
+
+    #[test]
+    fn session_crud_validates_project_and_deletes_idempotently() {
+        let db = Database::open_in_memory().unwrap();
+
+        assert!(matches!(
+            db.create_session(CreateSessionInput {
+                project_id: "nonexistent".to_string(),
+                title: Some("Orphan".to_string()),
+            }),
+            Err(StorageError::NotFound(_))
+        ));
+
+        let session = db
+            .create_session(CreateSessionInput {
+                project_id: GENERAL_PROJECT_ID.to_string(),
+                title: Some("  Brainstorm  ".to_string()),
+            })
+            .unwrap();
+        assert_eq!(session.title, "Brainstorm");
+        assert_eq!(db.list_sessions(GENERAL_PROJECT_ID).unwrap().len(), 1);
+        assert!(db.session_exists(&session.id).unwrap());
+
+        assert!(db.delete_session(&session.id).unwrap());
+        assert!(!db.delete_session(&session.id).unwrap());
+        assert!(!db.session_exists(&session.id).unwrap());
+    }
+
+    #[test]
+    fn diff_based_message_writes_preserve_unchanged_rowids_and_redact_secrets() {
+        let db = Database::open_in_memory().unwrap();
+        let session = db
+            .create_session(CreateSessionInput {
+                project_id: GENERAL_PROJECT_ID.to_string(),
+                title: Some("Diff test".to_string()),
+            })
+            .unwrap();
+
+        let rowids_for = |session_id: &str| -> Vec<(i64, i64)> {
+            let conn = db.lock().unwrap();
+            let mut stmt = conn
+                .prepare("SELECT id, seq FROM messages WHERE session_id = ?1 ORDER BY seq ASC")
+                .unwrap();
+            stmt.query_map(params![session_id], |r| Ok((r.get(0)?, r.get(1)?)))
+                .unwrap()
+                .map(|r| r.unwrap())
+                .collect()
+        };
+
+        let m0 = sample_message(0, "user", "prefix message", 1000);
+        let m1 = sample_message(1, "assistant", "middle message", 1001);
+        let m2 = sample_message(2, "user", "suffix message alpha", 1002);
+        let m3 = sample_message(3, "assistant", "suffix message beta", 1003);
+
+        db.replace_session_messages(
+            &session.id,
+            &[m0.clone(), m1.clone(), m2.clone(), m3.clone()],
+            &HashSet::new(),
+        )
+        .unwrap();
+        let initial_ids = rowids_for(&session.id);
+        assert_eq!(initial_ids.len(), 4);
+
+        // No-op write preserves every rowid.
+        db.replace_session_messages(
+            &session.id,
+            &[m0.clone(), m1.clone(), m2.clone(), m3.clone()],
+            &HashSet::new(),
+        )
+        .unwrap();
+        assert_eq!(rowids_for(&session.id), initial_ids);
+
+        // Insert a message in the middle (between seq 0 and seq 2) shifting suffix seqs up.
+        let inserted_a = sample_message(1, "assistant", "inserted one", 1010);
+        let inserted_b = sample_message(2, "user", "inserted two", 1011);
+        let mut shifted_m2 = m2.clone();
+        shifted_m2.seq = 3;
+        let mut shifted_m3 = m3.clone();
+        shifted_m3.seq = 4;
+
+        db.replace_session_messages(
+            &session.id,
+            &[
+                m0.clone(),
+                inserted_a.clone(),
+                inserted_b.clone(),
+                shifted_m2.clone(),
+                shifted_m3.clone(),
+            ],
+            &HashSet::new(),
+        )
+        .unwrap();
+
+        let after_insert_ids = rowids_for(&session.id);
+        assert_eq!(after_insert_ids.len(), 5);
+        assert_eq!(
+            after_insert_ids[0],
+            (initial_ids[0].0, 0),
+            "prefix rowid preserved"
+        );
+        assert_eq!(
+            after_insert_ids[3],
+            (initial_ids[2].0, 3),
+            "suffix[0] rowid preserved & shifted"
+        );
+        assert_eq!(
+            after_insert_ids[4],
+            (initial_ids[3].0, 4),
+            "suffix[1] rowid preserved & shifted"
+        );
+
+        // FTS5 still finds the preserved suffix message with its updated seq.
+        let hits = db
+            .search_messages(Some(GENERAL_PROJECT_ID), "suffix alpha", 10)
+            .unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].seq, 3);
+
+        // Secrets and withheld tool-call args are redacted before persisting.
+        let secret_msg = StoredMessage {
+            seq: 5,
+            role: "assistant".to_string(),
+            json: json!({
+                "role": "assistant",
+                "content": [
+                    { "type": "text", "text": "Use key sk-ant-api03-1234567890abcdefghij4321" },
+                    {
+                        "type": "tool-call",
+                        "toolCallId": "denied-1",
+                        "toolName": "shell",
+                        "input": { "command": "cat ~/.ssh/id_rsa" }
+                    }
+                ]
+            }),
+            search_text: "Use key sk-ant-api03-1234567890abcdefghij4321".to_string(),
+            created_at_ms: 1020,
+        };
+        let withheld = HashSet::from(["denied-1".to_string()]);
+
+        db.replace_session_messages(
+            &session.id,
+            &[
+                m0, inserted_a, inserted_b, shifted_m2, shifted_m3, secret_msg,
+            ],
+            &withheld,
+        )
+        .unwrap();
+
+        let loaded = db.load_session_messages(&session.id).unwrap();
+        assert_eq!(loaded.len(), 6);
+        assert_eq!(
+            loaded[5].json["content"][0]["text"],
+            "Use key [redacted:anthropic-key:4321]"
+        );
+        assert_eq!(
+            loaded[5].json["content"][1]["input"]["command"],
+            "[redacted:withheld]"
+        );
+        assert_eq!(
+            loaded[5].search_text,
+            "Use key [redacted:anthropic-key:4321]"
+        );
+        assert_eq!(db.scan_secrets().unwrap().messages_scrubbed, 0);
+    }
+
+    #[test]
+    fn fts5_search_scopes_by_project_and_handles_special_characters() {
+        let db = Database::open_in_memory().unwrap();
+        let proj_a = db
+            .create_project(CreateProjectInput {
+                name: "Alpha".to_string(),
+                roots: vec!["/a".to_string()],
+            })
+            .unwrap();
+        let proj_b = db
+            .create_project(CreateProjectInput {
+                name: "Beta".to_string(),
+                roots: vec!["/b".to_string()],
+            })
+            .unwrap();
+
+        let s_a = db
+            .create_session(CreateSessionInput {
+                project_id: proj_a.id.clone(),
+                title: Some("Auth debug".to_string()),
+            })
+            .unwrap();
+        let s_b = db
+            .create_session(CreateSessionInput {
+                project_id: proj_b.id.clone(),
+                title: Some("Other debug".to_string()),
+            })
+            .unwrap();
+
+        db.replace_session_messages(
+            &s_a.id,
+            &[sample_message(
+                0,
+                "user",
+                "Investigate foo-bar authentication OR timeout in seri-desk",
+                2000,
+            )],
+            &HashSet::new(),
+        )
+        .unwrap();
+        db.replace_session_messages(
+            &s_b.id,
+            &[sample_message(
+                0,
+                "user",
+                "Investigate foo-bar deployment pipeline",
+                2001,
+            )],
+            &HashSet::new(),
+        )
+        .unwrap();
+
+        // Hyphenated, unclosed quotes, boolean operators, wildcards never error.
+        let all_hits = db.search_messages(None, "foo-bar", 10).unwrap();
+        assert_eq!(all_hits.len(), 2);
+
+        let scoped = db
+            .search_messages(Some(&proj_a.id), "\"foo-bar\" OR", 10)
+            .unwrap();
+        assert_eq!(scoped.len(), 1);
+        assert_eq!(scoped[0].session_id, s_a.id);
+        assert_eq!(scoped[0].project_id, proj_a.id);
+        assert_eq!(scoped[0].session_title, "Auth debug");
+
+        assert!(db
+            .search_messages(None, "\"unclosed", 10)
+            .unwrap()
+            .is_empty());
+        assert!(db
+            .search_messages(None, "---\"\"\"***()", 10)
+            .unwrap()
+            .is_empty());
+        assert!(db.search_messages(None, "   ", 10).unwrap().is_empty());
+        assert_eq!(
+            build_fts5_query("foo-bar \"unclosed"),
+            Some("\"foo\"* \"bar\"* \"unclosed\"*".to_string())
+        );
+    }
+
+    #[test]
+    fn settings_roundtrip_and_overwrite() {
+        let db = Database::open_in_memory().unwrap();
+        assert_eq!(db.get_setting("theme").unwrap(), None);
+
+        db.set_setting("theme", &json!({"mode": "dark", "density": "compact"}))
+            .unwrap();
+        assert_eq!(
+            db.get_setting("theme").unwrap(),
+            Some(json!({"mode": "dark", "density": "compact"}))
+        );
+
+        db.set_setting("theme", &json!({"mode": "dark", "density": "comfortable"}))
+            .unwrap();
+        assert_eq!(
+            db.get_setting("theme").unwrap(),
+            Some(json!({"mode": "dark", "density": "comfortable"}))
+        );
+    }
+
+    #[test]
+    fn scan_and_scrub_secrets_cleans_messages_fts_recaps_and_vacuums_file_db() {
+        let dir = tempdir().unwrap();
+        let db_path = dir.path().join("scrub.db");
+        let db = Database::open(&db_path).unwrap();
+
+        let session = db
+            .create_session(CreateSessionInput {
+                project_id: GENERAL_PROJECT_ID.to_string(),
+                title: Some("Legacy session".to_string()),
+            })
+            .unwrap();
+
+        let raw_ghp = "ghp_1234567890abcdefghijWXYZ";
+        let raw_xai = "xai-1234567890abcdefghij9012";
+
+        // Simulate legacy unredacted rows inserted prior to a new redaction rule.
+        {
+            let conn = db.lock().unwrap();
+            conn.execute(
+                "INSERT INTO messages (session_id, seq, role, json, search_text, created_at_ms)
+                 VALUES (?1, 0, 'user', ?2, ?3, 5000)",
+                params![
+                    session.id,
+                    json!({"text": format!("token {raw_ghp}")}).to_string(),
+                    format!("token {raw_ghp}")
+                ],
+            )
+            .unwrap();
+            conn.execute(
+                "UPDATE sessions SET compact_recap_json = ?1 WHERE id = ?2",
+                params![
+                    json!({"summary": format!("used {raw_xai}")}).to_string(),
+                    session.id
+                ],
+            )
+            .unwrap();
+        }
+
+        let scan = db.scan_secrets().unwrap();
+        assert_eq!(scan.messages_scrubbed, 1);
+        assert_eq!(scan.recaps_scrubbed, 1);
+        assert_eq!(scan.findings_by_kind.get(&SecretKind::GithubPat), Some(&2));
+        assert_eq!(scan.findings_by_kind.get(&SecretKind::XaiKey), Some(&1));
+
+        let scrub = db.scrub_secrets().unwrap();
+        assert_eq!(scrub, scan);
+
+        let after_scan = db.scan_secrets().unwrap();
+        assert_eq!(after_scan.messages_scrubbed, 0);
+        assert_eq!(after_scan.recaps_scrubbed, 0);
+        assert!(after_scan.findings_by_kind.is_empty());
+
+        let loaded = db.load_session_messages(&session.id).unwrap();
+        assert_eq!(loaded[0].json["text"], "token [redacted:github-pat:WXYZ]");
+        assert_eq!(loaded[0].search_text, "token [redacted:github-pat:WXYZ]");
+
+        // FTS5 index no longer matches the raw leaked secret.
+        assert!(db.search_messages(None, raw_ghp, 10).unwrap().is_empty());
+
+        let recap_str: String = db
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT compact_recap_json FROM sessions WHERE id = ?1",
+                params![session.id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(!recap_str.contains(raw_xai));
+        assert!(recap_str.contains("[redacted:xai-key:9012]"));
+    }
+}
