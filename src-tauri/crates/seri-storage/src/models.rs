@@ -146,3 +146,89 @@ pub struct CatalogCacheEntry {
     #[specta(type = Number)]
     pub fetched_at_ms: i64,
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "kebab-case")]
+pub enum LocalPreset {
+    Ollama,
+    LmStudio,
+    LlamaCpp,
+    Custom,
+}
+
+impl LocalPreset {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Ollama => "ollama",
+            Self::LmStudio => "lm-studio",
+            Self::LlamaCpp => "llama-cpp",
+            Self::Custom => "custom",
+        }
+    }
+
+    pub fn from_db_str(value: &str) -> Option<Self> {
+        match value {
+            "ollama" => Some(Self::Ollama),
+            "lm-studio" => Some(Self::LmStudio),
+            "llama-cpp" => Some(Self::LlamaCpp),
+            "custom" => Some(Self::Custom),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalEndpointRecord {
+    pub id: String,
+    pub name: String,
+    pub preset: LocalPreset,
+    pub base_url: String,
+    pub enabled: bool,
+    #[specta(type = Number)]
+    pub created_at_ms: i64,
+    #[specta(type = Number)]
+    pub updated_at_ms: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateLocalEndpointInput {
+    pub name: String,
+    pub preset: LocalPreset,
+    pub base_url: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateLocalEndpointInput {
+    pub name: Option<String>,
+    pub base_url: Option<String>,
+    pub enabled: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalModelOverrideRecord {
+    pub endpoint_id: String,
+    pub model_id: String,
+    pub context_window: Option<u32>,
+    pub max_output_tokens: Option<u32>,
+    pub supports_tool_calling: Option<bool>,
+    pub supports_vision: Option<bool>,
+    pub reasoning_wire_format: Option<String>,
+    #[specta(type = Number)]
+    pub updated_at_ms: i64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct UpsertLocalModelOverrideInput {
+    pub endpoint_id: String,
+    pub model_id: String,
+    pub context_window: Option<u32>,
+    pub max_output_tokens: Option<u32>,
+    pub supports_tool_calling: Option<bool>,
+    pub supports_vision: Option<bool>,
+    pub reasoning_wire_format: Option<String>,
+}
