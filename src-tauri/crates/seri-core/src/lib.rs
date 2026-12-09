@@ -6,7 +6,10 @@ pub mod events;
 pub mod history;
 pub mod interrupt;
 pub mod loop_engine;
+pub mod plan;
 pub mod prompt;
+pub mod subagents;
+pub mod todo;
 
 pub use compaction::{
     compact_conversation, elide_oversized_strings, extract_file_lists, find_safe_eviction_boundary,
@@ -28,12 +31,38 @@ pub use interrupt::{
 pub use loop_engine::{
     run_turn, run_turn_with_guard, MaxDuration, ModelStreamer, NoopToolExecutor,
     ProviderChunkStream, ProviderModelStreamer, SessionTurnGuard, SessionTurnRegistry,
-    StreamFuture, ToolCallContext, ToolExecutionOutcome, ToolExecutor, TurnConfig, TurnContext,
-    TurnOutcome, DEFAULT_COMPACTION_THRESHOLD, DEFAULT_CONTEXT_WINDOW,
+    StreamFuture, ToolCallContext, ToolExecutionOutcome, ToolExecutor, ToolUsageRollup, TurnConfig,
+    TurnContext, TurnOutcome, DEFAULT_COMPACTION_THRESHOLD, DEFAULT_CONTEXT_WINDOW,
     DEFAULT_MAX_CONSECUTIVE_DENIALS, DEFAULT_MAX_ITERATIONS, MAX_DURATION_MAX_SECS,
     MAX_DURATION_MIN_SECS,
+};
+pub use plan::{
+    ask_plan_questions_tool_definition, ask_user_tool_definition, execute_ask_plan_questions,
+    execute_ask_user, execute_submit_plan, is_plan_mode_tool, parse_ask_user_args,
+    parse_plan_questions_args, parse_submit_plan_args, plan_mode_tool_definitions,
+    strip_mutating_tool_definitions, submit_plan_tool_definition, validate_ask_user_reply,
+    validate_plan_questions_reply, AskUserArgs, AskUserOutcome, PlanQuestionsOutcome,
+    SubmitPlanArgs, ValidatedPlanAnswer, ASK_PLAN_QUESTIONS_TOOL_NAME, ASK_USER_OVERLAY,
+    ASK_USER_TOOL_NAME, MAX_ASK_CHOICES, MAX_PLAN_QUESTIONS, MIN_ASK_CHOICES, MIN_PLAN_QUESTIONS,
+    PLAN_MODE_OVERLAY, SUBMIT_PLAN_TOOL_NAME,
 };
 pub use prompt::{
     build_session_context_tier, build_stable_tier, build_system_prompt, build_volatile_tier,
     load_agents_md, PromptTiers,
+};
+pub use subagents::{
+    agent_is_readonly, builtin_explore_agent, builtin_plan_agent,
+    dispatch_subagents_tool_definition, execute_dispatch_subagents, is_forbidden_child_tool,
+    is_reserved_agent_name, is_valid_agent_name, load_workspace_agents, parse_agent_markdown,
+    resolve_role_override, AgentDefinition, AgentMarkdownOutcome, AgentRegistry, ChildToolExecutor,
+    DispatchSubagentsResult, ResolvedChildRoute, RoleRouteOverride, RoleRouteTable,
+    SubagentDispatchContext, SubagentRouteResolver, SubagentStatus, SubagentTaskRow,
+    TaskRouteRequest, BUILTIN_EXPLORE_ROLE, BUILTIN_PLAN_ROLE, DISPATCH_SUBAGENTS_TOOL_NAME,
+    FORBIDDEN_CHILD_TOOLS, KNOWN_WORKSPACE_TOOLS, MAX_CHILD_ITERATIONS, MAX_TASKS_PER_DISPATCH,
+    READ_ONLY_BUILTIN_TOOLS, RESERVED_AGENT_NAMES,
+};
+pub use todo::{
+    execute_todo_tool, format_open_todo_lines, format_todo_lines, format_todo_tool_output,
+    todo_list_from_messages, todo_tool_definition, validate_todo_items, TodoItem, TodoStatus,
+    TODO_TOOL_NAME,
 };
