@@ -5,6 +5,7 @@ use tauri_specta::{collect_commands, Builder};
 
 pub mod chat;
 pub mod commands;
+pub mod permissions;
 pub mod state;
 
 pub use commands::{app_info, AppInfo};
@@ -48,6 +49,15 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
         commands::upsert_local_model_override,
         commands::delete_local_model_override,
         commands::list_catalog_models,
+        commands::get_permission_policy,
+        commands::update_permission_policy,
+        commands::reset_project_permission_policy,
+        commands::resolve_interrupt,
+        commands::list_checkpoints,
+        commands::preview_restore_checkpoint,
+        commands::restore_checkpoint,
+        commands::undo_last_checkpoint,
+        commands::open_path_in_os,
     ])
 }
 

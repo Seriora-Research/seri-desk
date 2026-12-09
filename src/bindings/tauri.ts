@@ -42,6 +42,15 @@ export const commands = {
 	upsertLocalModelOverride: (input: UpsertLocalModelOverrideInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<LocalModelOverrideRecord_Serialize>("upsert_local_model_override", { input }, options),
 	deleteLocalModelOverride: (endpointId: string, modelId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_local_model_override", { endpointId, modelId }, options),
 	listCatalogModels: (refreshRemote: boolean, options?: InvokeOptions) => __TAURI_INVOKE<CatalogModel_Serialize[]>("list_catalog_models", { refreshRemote }, options),
+	getPermissionPolicy: (projectId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<PermissionPolicy_Serialize>("get_permission_policy", { projectId }, options),
+	updatePermissionPolicy: (projectId: string | null, policy: PermissionPolicy_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<PermissionPolicy_Serialize>("update_permission_policy", { projectId, policy }, options),
+	resetProjectPermissionPolicy: (projectId: string, options?: InvokeOptions) => __TAURI_INVOKE<PermissionPolicy_Serialize>("reset_project_permission_policy", { projectId }, options),
+	resolveInterrupt: (sessionId: string, interruptId: string, response: InterruptResponse_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<null>("resolve_interrupt", { sessionId, interruptId, response }, options),
+	listCheckpoints: (sessionId: string, options?: InvokeOptions) => __TAURI_INVOKE<CheckpointRecord[]>("list_checkpoints", { sessionId }, options),
+	previewRestoreCheckpoint: (sessionId: string, checkpointId: string, options?: InvokeOptions) => __TAURI_INVOKE<RestorePlan>("preview_restore_checkpoint", { sessionId, checkpointId }, options),
+	restoreCheckpoint: (sessionId: string, checkpointId: string, options?: InvokeOptions) => __TAURI_INVOKE<RestoreOutcome>("restore_checkpoint", { sessionId, checkpointId }, options),
+	undoLastCheckpoint: (sessionId: string, options?: InvokeOptions) => __TAURI_INVOKE<RestoreOutcome>("undo_last_checkpoint", { sessionId }, options),
+	openPathInOs: (path: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("open_path_in_os", { path }, options),
 };
 
 /* Types */
@@ -87,10 +96,34 @@ export type CatalogModel_Serialize = {
 	pricing: ModelPricing_Serialize | null,
 };
 
-export type ChatMessageView = {
+export type CategoryAction = "ask" | "allow" | "deny";
+
+export type ChatMessageView = ChatMessageView_Serialize | ChatMessageView_Deserialize;
+
+export type ChatMessageView_Deserialize = {
 	seq: number,
 	role: string,
-	parts: MessagePartView[],
+	parts: MessagePartView_Deserialize[],
+	createdAtMs: number,
+};
+
+export type ChatMessageView_Serialize = {
+	seq: number,
+	role: string,
+	parts: MessagePartView_Serialize[],
+	createdAtMs: number,
+};
+
+export type CheckpointKind = "mutation" | "pre-undo" | "barrier";
+
+export type CheckpointRecord = {
+	id: string,
+	sessionId: string,
+	projectId: string,
+	seq: number,
+	kind: CheckpointKind,
+	toolName: string,
+	summary: string,
 	createdAtMs: number,
 };
 
@@ -161,7 +194,53 @@ export type DeviceFlowChallenge = {
 	expiresInSecs: number,
 };
 
+export type DiffHunk = DiffHunk_Serialize | DiffHunk_Deserialize;
+
+export type DiffHunk_Deserialize = {
+	header: string,
+	lines: DiffLine_Deserialize[],
+};
+
+export type DiffHunk_Serialize = {
+	header: string,
+	lines: DiffLine_Serialize[],
+};
+
+export type DiffLine = DiffLine_Serialize | DiffLine_Deserialize;
+
+export type DiffLineKind = "context" | "add" | "del";
+
+export type DiffLine_Deserialize = {
+	kind: DiffLineKind,
+	oldLine?: number | null,
+	newLine?: number | null,
+	text: string,
+};
+
+export type DiffLine_Serialize = {
+	kind: DiffLineKind,
+	oldLine: number | null,
+	newLine: number | null,
+	text: string,
+};
+
 export type DoneReason = "no-tool-call" | "max-iterations" | "aborted" | "timed-out" | "repeated-denials" | "destructive-denied" | "plan-submitted" | "model-refusal";
+
+export type FileDiff = FileDiff_Serialize | FileDiff_Deserialize;
+
+export type FileDiff_Deserialize = {
+	path: string,
+	added: number,
+	removed: number,
+	hunks: DiffHunk_Deserialize[],
+};
+
+export type FileDiff_Serialize = {
+	path: string,
+	added: number,
+	removed: number,
+	hunks: DiffHunk_Serialize[],
+};
 
 export type GrokOAuthConfig = {
 	issuer: string,
@@ -175,6 +254,12 @@ export type InterruptRequest = InterruptRequest_Serialize | InterruptRequest_Des
 export type InterruptRequest_Deserialize = { kind: "permission-approval"; interruptId: string; callId: string; toolName: string; category: string; summary: string; detail: string; allowProjectGrant: boolean; suggestedShellPrefix?: string | null } | { kind: "ask-user"; interruptId: string; question: string; options: string[]; allowOther: boolean; multiSelect: boolean } | { kind: "plan-questions"; interruptId: string; questions: PlanQuestionPrompt[] } | { kind: "plan-review"; interruptId: string; planId: string; title: string; markdown: string };
 
 export type InterruptRequest_Serialize = { kind: "permission-approval"; interruptId: string; callId: string; toolName: string; category: string; summary: string; detail: string; allowProjectGrant: boolean; suggestedShellPrefix: string | null } | { kind: "ask-user"; interruptId: string; question: string; options: string[]; allowOther: boolean; multiSelect: boolean } | { kind: "plan-questions"; interruptId: string; questions: PlanQuestionPrompt[] } | { kind: "plan-review"; interruptId: string; planId: string; title: string; markdown: string };
+
+export type InterruptResponse = InterruptResponse_Serialize | InterruptResponse_Deserialize;
+
+export type InterruptResponse_Deserialize = { kind: "permission-decision"; decision: PermissionDecisionKind; note?: string | null; grantedPrefix?: string | null } | { kind: "ask-user-answer"; selected: string[]; otherText?: string | null; cancelled: boolean } | { kind: "plan-questions-answer"; answers: PlanQuestionAnswer_Deserialize[]; cancelled: boolean } | { kind: "plan-review-decision"; action: PlanReviewAction; feedback?: string | null };
+
+export type InterruptResponse_Serialize = { kind: "permission-decision"; decision: PermissionDecisionKind; note: string | null; grantedPrefix: string | null } | { kind: "ask-user-answer"; selected: string[]; otherText: string | null; cancelled: boolean } | { kind: "plan-questions-answer"; answers: PlanQuestionAnswer_Serialize[]; cancelled: boolean } | { kind: "plan-review-decision"; action: PlanReviewAction; feedback: string | null };
 
 export type KeyValidationResult = KeyValidationResult_Serialize | KeyValidationResult_Deserialize;
 
@@ -250,7 +335,11 @@ export type LocalModelOverrideRecord_Serialize = {
 
 export type LocalPreset = "ollama" | "lm-studio" | "llama-cpp" | "custom";
 
-export type MessagePartView = { type: "text"; text: string } | { type: "artifactImage"; sha256: string; mime: string; url: string; bytes: number } | { type: "toolCall"; id: string; name: string; argumentsJson: string } | { type: "toolResult"; toolCallId: string; content: string; isError: boolean };
+export type MessagePartView = MessagePartView_Serialize | MessagePartView_Deserialize;
+
+export type MessagePartView_Deserialize = { type: "text"; text: string } | { type: "artifactImage"; sha256: string; mime: string; url: string; bytes: number } | { type: "toolCall"; id: string; name: string; argumentsJson: string } | { type: "toolResult"; toolCallId: string; content: string; isError: boolean; diff?: FileDiff_Deserialize | null };
+
+export type MessagePartView_Serialize = { type: "text"; text: string } | { type: "artifactImage"; sha256: string; mime: string; url: string; bytes: number } | { type: "toolCall"; id: string; name: string; argumentsJson: string } | { type: "toolResult"; toolCallId: string; content: string; isError: boolean; diff: FileDiff_Serialize | null };
 
 export type MessageSearchHit = {
 	sessionId: string,
@@ -277,6 +366,54 @@ export type ModelPricing_Serialize = {
 	cacheWritePerMillionUsd: number | null,
 };
 
+export type PermissionDecisionKind = "allow-once" | "allow-project" | "allow-prefix" | "deny";
+
+export type PermissionMode = "read-only" | "ask" | "auto";
+
+export type PermissionPolicy = PermissionPolicy_Serialize | PermissionPolicy_Deserialize;
+
+export type PermissionPolicy_Deserialize = {
+	mode: PermissionMode,
+	outsideProjectRead: CategoryAction,
+	projectWrite: CategoryAction,
+	outsideProjectWrite: CategoryAction,
+	shell: CategoryAction,
+	webFetch: CategoryAction,
+	webSearch: CategoryAction,
+	mcp: CategoryAction,
+	shellPrefixAllowlist?: string[],
+	projectAllowedTools?: string[],
+	denyRules?: string[],
+};
+
+export type PermissionPolicy_Serialize = {
+	mode: PermissionMode,
+	outsideProjectRead: CategoryAction,
+	projectWrite: CategoryAction,
+	outsideProjectWrite: CategoryAction,
+	shell: CategoryAction,
+	webFetch: CategoryAction,
+	webSearch: CategoryAction,
+	mcp: CategoryAction,
+	shellPrefixAllowlist: string[],
+	projectAllowedTools: string[],
+	denyRules: string[],
+};
+
+export type PlanQuestionAnswer = PlanQuestionAnswer_Serialize | PlanQuestionAnswer_Deserialize;
+
+export type PlanQuestionAnswer_Deserialize = {
+	id: string,
+	selected: string[],
+	otherText?: string | null,
+};
+
+export type PlanQuestionAnswer_Serialize = {
+	id: string,
+	selected: string[],
+	otherText: string | null,
+};
+
 export type PlanQuestionPrompt = {
 	id: string,
 	question: string,
@@ -284,6 +421,8 @@ export type PlanQuestionPrompt = {
 	allowOther: boolean,
 	multiSelect: boolean,
 };
+
+export type PlanReviewAction = "approve" | "request-changes" | "decline";
 
 export type Project = {
 	id: string,
@@ -326,6 +465,26 @@ export type ProviderStatusView_Serialize = {
 export type ReasoningEffort = "off" | "low" | "medium" | "high" | "max";
 
 export type ReasoningSupport = { type: "none" } | { type: "toggle" } | { type: "effort"; values: ReasoningEffort[] };
+
+export type RestoreActionKind = "restore" | "delete" | "preserve";
+
+export type RestoreOutcome = {
+	preUndoCheckpointId: string,
+	restored: string[],
+	deleted: string[],
+	preserved: string[],
+};
+
+export type RestorePlan = {
+	targetCheckpointId: string,
+	entries: RestorePlanEntry[],
+};
+
+export type RestorePlanEntry = {
+	path: string,
+	action: RestoreActionKind,
+	reason: string,
+};
 
 export type SendChatInput = SendChatInput_Serialize | SendChatInput_Deserialize;
 
@@ -385,14 +544,14 @@ export type SessionTranscriptView = SessionTranscriptView_Serialize | SessionTra
 
 export type SessionTranscriptView_Deserialize = {
 	session: SessionSummary_Deserialize,
-	messages: ChatMessageView[],
+	messages: ChatMessageView_Deserialize[],
 	compactWindowStart: number,
 	estimatedWindowTokens: number,
 };
 
 export type SessionTranscriptView_Serialize = {
 	session: SessionSummary_Serialize,
-	messages: ChatMessageView[],
+	messages: ChatMessageView_Serialize[],
 	compactWindowStart: number,
 	estimatedWindowTokens: number,
 };

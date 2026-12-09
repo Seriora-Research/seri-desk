@@ -1025,6 +1025,16 @@ impl Database {
         Ok(())
     }
 
+    pub fn delete_setting(&self, key: &str) -> Result<bool, StorageError> {
+        let key = key.trim();
+        if key.is_empty() {
+            return Ok(false);
+        }
+        let conn = self.lock()?;
+        let affected = conn.execute("DELETE FROM app_settings WHERE key = ?1", params![key])?;
+        Ok(affected > 0)
+    }
+
     pub fn scan_secrets(&self) -> Result<ScrubReport, StorageError> {
         let conn = self.lock()?;
         Ok(collect_pending_scrub(&conn)?.report)

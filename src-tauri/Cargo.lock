@@ -3898,6 +3898,7 @@ dependencies = [
  "seri-core",
  "seri-providers",
  "seri-storage",
+ "seri-tools",
  "specta",
  "specta-typescript",
  "tauri",
