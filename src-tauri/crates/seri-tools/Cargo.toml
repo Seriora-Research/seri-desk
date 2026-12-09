@@ -6,14 +6,21 @@ license.workspace = true
 authors.workspace = true
 
 [dependencies]
+base64.workspace = true
 globset.workspace = true
+grep-regex.workspace = true
+grep-searcher.workspace = true
+ignore.workspace = true
 regex.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 seri-core = { path = "../seri-core" }
+seri-storage = { path = "../seri-storage" }
 similar.workspace = true
 specta.workspace = true
 thiserror.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem"] }
