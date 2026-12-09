@@ -2,11 +2,24 @@ import { createContext, useContext } from "react";
 import { create, type StoreApi, type UseBoundStore, useStore } from "zustand";
 import type {
   AppInfo,
+  CodexOAuthConfig,
+  CreateLocalEndpointInput,
   CreateProjectInput,
+  DeviceFlowChallenge,
+  GrokOAuthConfig,
+  KeyValidationResult_Serialize,
+  LocalEndpointDiscovery_Serialize,
+  LocalEndpointRecord,
+  LocalModelOverrideRecord_Serialize,
   MessageSearchHit,
   Project,
+  ProviderStatusView_Serialize,
   SessionSummary,
+  SubscriptionStatus_Serialize,
+  SubscriptionsOverview_Serialize,
+  UpdateLocalEndpointInput_Deserialize,
   UpdateProjectInput_Deserialize,
+  UpsertLocalModelOverrideInput_Deserialize,
 } from "../bindings/tauri";
 import {
   createDesktopClient,
@@ -44,6 +57,12 @@ export interface AppState {
   newProjectModalOpen: boolean;
   loading: boolean;
   error: string | null;
+  providerStatuses: ProviderStatusView_Serialize[];
+  providersLoading: boolean;
+  subscriptionsOverview: SubscriptionsOverview_Serialize | null;
+  subscriptionsLoading: boolean;
+  localDiscoveries: LocalEndpointDiscovery_Serialize[];
+  localLoading: boolean;
 }
 
 export interface AppActions {
@@ -65,6 +84,40 @@ export interface AppActions {
   setActiveSettingsSection: (section: SettingsSection) => void;
   setNewProjectModalOpen: (open: boolean) => void;
   clearError: () => void;
+  refreshProviderStatuses: () => Promise<void>;
+  saveProviderApiKey: (
+    providerId: string,
+    apiKey: string,
+    skipValidation: boolean,
+  ) => Promise<KeyValidationResult_Serialize>;
+  deleteProviderApiKey: (providerId: string) => Promise<void>;
+  refreshSubscriptionsOverview: () => Promise<void>;
+  updateGrokOauthConfig: (config: GrokOAuthConfig) => Promise<GrokOAuthConfig>;
+  updateCodexOauthConfig: (config: CodexOAuthConfig) => Promise<CodexOAuthConfig>;
+  startGrokDeviceFlow: () => Promise<DeviceFlowChallenge>;
+  completeGrokDeviceFlow: (
+    deviceCode: string,
+    intervalSecs: number,
+    expiresInSecs: number,
+  ) => Promise<SubscriptionStatus_Serialize>;
+  connectCodexSubscription: () => Promise<SubscriptionStatus_Serialize>;
+  importExternalCodexAuth: () => Promise<SubscriptionStatus_Serialize>;
+  disconnectSubscription: (providerId: string) => Promise<SubscriptionStatus_Serialize>;
+  cancelSubscriptionConnect: (providerId: string) => Promise<void>;
+  discoverLocalEndpoints: () => Promise<void>;
+  createLocalEndpoint: (
+    input: CreateLocalEndpointInput,
+    apiKey?: string,
+  ) => Promise<LocalEndpointRecord>;
+  updateLocalEndpoint: (
+    id: string,
+    input: UpdateLocalEndpointInput_Deserialize,
+  ) => Promise<LocalEndpointRecord>;
+  deleteLocalEndpoint: (id: string) => Promise<void>;
+  upsertLocalModelOverride: (
+    input: UpsertLocalModelOverrideInput_Deserialize,
+  ) => Promise<LocalModelOverrideRecord_Serialize>;
+  deleteLocalModelOverride: (endpointId: string, modelId: string) => Promise<void>;
 }
 
 export type AppStore = AppState & AppActions;
@@ -129,6 +182,14 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
       });
     };
 
+    const syncSubscriptionsAndProviders = async () => {
+      const [overview, providerStatuses] = await Promise.all([
+        client.listSubscriptionsOverview(),
+        client.listProviderStatuses(),
+      ]);
+      set({ subscriptionsOverview: overview, providerStatuses });
+    };
+
     return {
       runtime: client.mode,
       appInfo: null,
@@ -147,6 +208,12 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
       newProjectModalOpen: false,
       loading: false,
       error: null,
+      providerStatuses: [],
+      providersLoading: false,
+      subscriptionsOverview: null,
+      subscriptionsLoading: false,
+      localDiscoveries: [],
+      localLoading: false,
 
       async bootstrap() {
         set({ loading: true, error: null });
@@ -388,6 +455,143 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
 
       clearError() {
         set({ error: null });
+      },
+
+      async refreshProviderStatuses() {
+        set({ providersLoading: true });
+        try {
+          const providerStatuses = await client.listProviderStatuses();
+          set({ providerStatuses, providersLoading: false });
+        } catch (err) {
+          set({ providersLoading: false });
+          throw err;
+        }
+      },
+
+      async saveProviderApiKey(providerId, apiKey, skipValidation) {
+        const result = await client.saveProviderApiKey(providerId, apiKey, skipValidation);
+        if (result.ok) {
+          const providerStatuses = await client.listProviderStatuses();
+          set({ providerStatuses });
+        }
+        return result;
+      },
+
+      async deleteProviderApiKey(providerId) {
+        await client.deleteProviderApiKey(providerId);
+        const providerStatuses = await client.listProviderStatuses();
+        set({ providerStatuses });
+      },
+
+      async refreshSubscriptionsOverview() {
+        set({ subscriptionsLoading: true });
+        try {
+          const subscriptionsOverview = await client.listSubscriptionsOverview();
+          set({ subscriptionsOverview, subscriptionsLoading: false });
+        } catch (err) {
+          set({ subscriptionsLoading: false });
+          throw err;
+        }
+      },
+
+      async updateGrokOauthConfig(config) {
+        const updated = await client.updateGrokOauthConfig(config);
+        set((state) => ({
+          subscriptionsOverview: state.subscriptionsOverview
+            ? { ...state.subscriptionsOverview, grokConfig: updated }
+            : state.subscriptionsOverview,
+        }));
+        return updated;
+      },
+
+      async updateCodexOauthConfig(config) {
+        const updated = await client.updateCodexOauthConfig(config);
+        set((state) => ({
+          subscriptionsOverview: state.subscriptionsOverview
+            ? { ...state.subscriptionsOverview, codexConfig: updated }
+            : state.subscriptionsOverview,
+        }));
+        return updated;
+      },
+
+      async startGrokDeviceFlow() {
+        return client.startGrokDeviceFlow();
+      },
+
+      async completeGrokDeviceFlow(deviceCode, intervalSecs, expiresInSecs) {
+        const status = await client.completeGrokDeviceFlow(deviceCode, intervalSecs, expiresInSecs);
+        await syncSubscriptionsAndProviders();
+        return status;
+      },
+
+      async connectCodexSubscription() {
+        const status = await client.connectCodexSubscription();
+        await syncSubscriptionsAndProviders();
+        return status;
+      },
+
+      async importExternalCodexAuth() {
+        const status = await client.importExternalCodexAuth();
+        await syncSubscriptionsAndProviders();
+        return status;
+      },
+
+      async disconnectSubscription(providerId) {
+        const status = await client.disconnectSubscription(providerId);
+        await syncSubscriptionsAndProviders();
+        return status;
+      },
+
+      async cancelSubscriptionConnect(providerId) {
+        await client.cancelSubscriptionConnect(providerId);
+      },
+
+      async discoverLocalEndpoints() {
+        set({ localLoading: true });
+        try {
+          const localDiscoveries = await client.discoverLocalEndpoints();
+          set({ localDiscoveries, localLoading: false });
+        } catch (err) {
+          set({ localLoading: false });
+          throw err;
+        }
+      },
+
+      async createLocalEndpoint(input, apiKey) {
+        const created = await client.createLocalEndpoint(input);
+        const trimmedKey = apiKey?.trim() ?? "";
+        if (trimmedKey.length > 0) {
+          await client.saveProviderApiKey(created.id, trimmedKey, true);
+        }
+        const localDiscoveries = await client.discoverLocalEndpoints();
+        set({ localDiscoveries });
+        return created;
+      },
+
+      async updateLocalEndpoint(id, input) {
+        const updated = await client.updateLocalEndpoint(id, input);
+        const localDiscoveries = await client.discoverLocalEndpoints();
+        set({ localDiscoveries });
+        return updated;
+      },
+
+      async deleteLocalEndpoint(id) {
+        await client.deleteLocalEndpoint(id);
+        const localDiscoveries = await client.discoverLocalEndpoints();
+        set({ localDiscoveries });
+      },
+
+      async upsertLocalModelOverride(input) {
+        const saved = await client.upsertLocalModelOverride(input);
+        const localDiscoveries = await client.discoverLocalEndpoints();
+        set({ localDiscoveries });
+        return saved;
+      },
+
+      async deleteLocalModelOverride(endpointId, modelId) {
+        await client.deleteLocalModelOverride(endpointId, modelId);
+        const localDiscoveries = await client.discoverLocalEndpoints();
+        set({ localDiscoveries });
       },
     };
   });

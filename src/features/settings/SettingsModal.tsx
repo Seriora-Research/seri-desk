@@ -12,7 +12,10 @@ import {
 } from "lucide-react";
 import { Badge, Button, Modal } from "../../components/ui";
 import { type SettingsSection, useAppSelector } from "../../stores/appStore";
+import { LocalModelsSettings } from "./LocalModelsSettings";
 import { ProjectsSettings } from "./ProjectsSettings";
+import { ProvidersSettings } from "./ProvidersSettings";
+import { SubscriptionsSettings } from "./SubscriptionsSettings";
 
 interface SettingsSectionSpec {
   id: SettingsSection;
@@ -28,28 +31,16 @@ const SETTINGS_SECTIONS: readonly SettingsSectionSpec[] = [
     id: "providers",
     label: "Providers",
     icon: KeyRound,
-    phase: "Phase 2",
-    summary: "API keys and provider routing stored in OS Keychain.",
-    details:
-      "Configure OpenAI, Anthropic, xAI, Gemini, OpenRouter, and custom OpenAI-compatible endpoints without writing secrets to disk.",
   },
   {
     id: "subscriptions",
     label: "Subscriptions",
     icon: Sparkles,
-    phase: "Phase 2",
-    summary: "Consumer OAuth sessions for ChatGPT and Grok.",
-    details:
-      "Connect local OAuth sessions with explicit fallback guardrails so failed subscriptions never silently bill an API key.",
   },
   {
     id: "local",
     label: "Local Models",
     icon: Cpu,
-    phase: "Phase 2",
-    summary: "Ollama, LM Studio, and local OpenAI-compatible servers.",
-    details:
-      "Discover local models, inspect context lengths, and route sessions offline with zero cloud dependencies.",
   },
   {
     id: "permissions",
@@ -93,6 +84,45 @@ const SETTINGS_SECTIONS: readonly SettingsSectionSpec[] = [
       "Run database integrity checks, inspect artifact storage usage, and trigger retroactive secret scrubbing with WAL checkpointing.",
   },
 ];
+
+function renderSettingsSection(
+  activeSection: SettingsSection,
+  currentSpec: SettingsSectionSpec | undefined,
+) {
+  switch (activeSection) {
+    case "providers":
+      return <ProvidersSettings />;
+    case "subscriptions":
+      return <SubscriptionsSettings />;
+    case "local":
+      return <LocalModelsSettings />;
+    case "projects":
+      return <ProjectsSettings />;
+    default:
+      return (
+        <section className="flex h-full flex-col justify-center">
+          <div className="max-w-md rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-primary)] p-6">
+            <div className="flex items-center gap-2">
+              <h4 className="text-sm font-medium text-[var(--text-primary)]">
+                {currentSpec?.label}
+              </h4>
+              {currentSpec?.phase && <Badge variant="default">{currentSpec.phase}</Badge>}
+            </div>
+            {currentSpec?.summary && (
+              <p className="mt-2 text-xs font-medium text-[var(--text-secondary)]">
+                {currentSpec.summary}
+              </p>
+            )}
+            {currentSpec?.details && (
+              <p className="mt-2 text-xs leading-relaxed text-[var(--text-muted)]">
+                {currentSpec.details}
+              </p>
+            )}
+          </div>
+        </section>
+      );
+  }
+}
 
 export function SettingsModal() {
   const settingsOpen = useAppSelector((s) => s.settingsOpen);
@@ -166,30 +196,7 @@ export function SettingsModal() {
           </div>
 
           <div className="flex-1 overflow-y-auto p-6">
-            {activeSection === "projects" ? (
-              <ProjectsSettings />
-            ) : (
-              <section className="flex h-full flex-col justify-center">
-                <div className="max-w-md rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-primary)] p-6">
-                  <div className="flex items-center gap-2">
-                    <h4 className="text-sm font-medium text-[var(--text-primary)]">
-                      {currentSpec?.label}
-                    </h4>
-                    {currentSpec?.phase && <Badge variant="default">{currentSpec.phase}</Badge>}
-                  </div>
-                  {currentSpec?.summary && (
-                    <p className="mt-2 text-xs font-medium text-[var(--text-secondary)]">
-                      {currentSpec.summary}
-                    </p>
-                  )}
-                  {currentSpec?.details && (
-                    <p className="mt-2 text-xs leading-relaxed text-[var(--text-muted)]">
-                      {currentSpec.details}
-                    </p>
-                  )}
-                </div>
-              </section>
-            )}
+            {renderSettingsSection(activeSection, currentSpec)}
           </div>
         </div>
       </div>

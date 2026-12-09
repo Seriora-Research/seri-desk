@@ -19,6 +19,26 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
         commands::create_session,
         commands::delete_session,
         commands::search_messages,
+        commands::list_provider_statuses,
+        commands::save_provider_api_key,
+        commands::delete_provider_api_key,
+        commands::list_subscriptions_overview,
+        commands::update_grok_oauth_config,
+        commands::update_codex_oauth_config,
+        commands::start_grok_device_flow,
+        commands::complete_grok_device_flow,
+        commands::connect_codex_subscription,
+        commands::import_external_codex_auth,
+        commands::disconnect_subscription,
+        commands::cancel_subscription_connect,
+        commands::list_local_endpoints,
+        commands::create_local_endpoint,
+        commands::update_local_endpoint,
+        commands::delete_local_endpoint,
+        commands::discover_local_endpoints,
+        commands::upsert_local_model_override,
+        commands::delete_local_model_override,
+        commands::list_catalog_models,
     ])
 }
 
@@ -37,6 +57,7 @@ pub fn run() {
 
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
         .register_uri_scheme_protocol("seri-artifact", |ctx, request| {
             let app_state = ctx.app_handle().state::<state::AppState>();
             state::handle_artifact_request(&app_state, &request.uri().to_string())
