@@ -204,7 +204,16 @@ mod tests {
             .register::<crate::oauth::SubscriptionStatus>()
             .register::<crate::oauth::grok::GrokOAuthConfig>()
             .register::<crate::oauth::grok::DeviceFlowChallenge>()
-            .register::<crate::oauth::codex::CodexOAuthConfig>();
+            .register::<crate::oauth::codex::CodexOAuthConfig>()
+            .register::<seri_storage::models::LocalPreset>()
+            .register::<seri_storage::models::LocalEndpointRecord>()
+            .register::<seri_storage::models::CreateLocalEndpointInput>()
+            .register::<seri_storage::models::UpdateLocalEndpointInput>()
+            .register::<seri_storage::models::LocalModelOverrideRecord>()
+            .register::<seri_storage::models::UpsertLocalModelOverrideInput>()
+            .register::<crate::local::PresetTemplate>()
+            .register::<crate::local::LocalHealthStatus>()
+            .register::<crate::local::LocalEndpointDiscovery>();
 
         let exported = Typescript::default()
             .export(&types, PassthroughFormat)
@@ -220,6 +229,12 @@ mod tests {
         assert!(exported.contains("GrokOAuthConfig"));
         assert!(exported.contains("DeviceFlowChallenge"));
         assert!(exported.contains("CodexOAuthConfig"));
+        assert!(exported.contains("LocalPreset"));
+        assert!(exported.contains("LocalEndpointRecord"));
+        assert!(exported.contains("LocalModelOverrideRecord"));
+        assert!(exported.contains("PresetTemplate"));
+        assert!(exported.contains("LocalHealthStatus"));
+        assert!(exported.contains("LocalEndpointDiscovery"));
     }
 
     #[test]
