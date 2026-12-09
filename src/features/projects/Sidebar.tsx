@@ -400,7 +400,7 @@ export function Sidebar() {
           {pendingReviewCount > 0 && (
             <span
               data-testid="settings-pending-badge"
-              aria-label={`${pendingReviewCount} pending review proposals`}
+              title={`${pendingReviewCount} pending review proposals`}
               className="inline-flex min-w-[16px] items-center justify-center rounded-full border border-[#2c3a5e] bg-[#162038] px-1 font-mono text-[10px] leading-4 font-medium text-[#93c5fd]"
             >
               {pendingReviewCount}

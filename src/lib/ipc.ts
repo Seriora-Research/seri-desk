@@ -274,11 +274,7 @@ export interface PreviewSeed {
     expectedBaseSha256: string | null,
   ) => void | Promise<void>;
   onRejectReview?: (id: string) => void | Promise<void>;
-  onSaveMemory?: (
-    scope: string,
-    projectId: string | null,
-    content: string,
-  ) => void | Promise<void>;
+  onSaveMemory?: (scope: string, projectId: string | null, content: string) => void | Promise<void>;
   onInstallPlugin?: (
     sourceDir: string,
   ) => PluginSummary_Serialize | Promise<PluginSummary_Serialize>;

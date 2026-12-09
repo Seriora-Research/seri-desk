@@ -32,11 +32,20 @@ export function TodoBlock({ items }: TodoBlockProps) {
         {items.map((item) => (
           <li key={item.id} className="flex items-start gap-2 text-xs">
             {item.status === "done" ? (
-              <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#4ade80]" strokeWidth={1.75} />
+              <CheckCircle2
+                className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#4ade80]"
+                strokeWidth={1.75}
+              />
             ) : item.status === "in_progress" ? (
-              <CircleDot className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#93c5fd]" strokeWidth={1.75} />
+              <CircleDot
+                className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#93c5fd]"
+                strokeWidth={1.75}
+              />
             ) : (
-              <Circle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" strokeWidth={1.5} />
+              <Circle
+                className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]"
+                strokeWidth={1.5}
+              />
             )}
             <span
               className={

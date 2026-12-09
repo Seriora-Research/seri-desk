@@ -187,7 +187,8 @@ function AskUserCard({
   };
 
   const trimmedOther = otherText.trim();
-  const canSubmit = !submitting && (selected.length > 0 || (request.allowOther && trimmedOther.length > 0));
+  const canSubmit =
+    !submitting && (selected.length > 0 || (request.allowOther && trimmedOther.length > 0));
 
   const handleSubmit = async () => {
     if (!canSubmit) return;
@@ -488,11 +489,15 @@ function PlanQuestionsCard({
 export function InterruptCard({ request, onResolve }: InterruptCardProps) {
   switch (request.kind) {
     case "permission-approval":
-      return <PermissionApprovalCard key={request.interruptId} request={request} onResolve={onResolve} />;
+      return (
+        <PermissionApprovalCard key={request.interruptId} request={request} onResolve={onResolve} />
+      );
     case "ask-user":
       return <AskUserCard key={request.interruptId} request={request} onResolve={onResolve} />;
     case "plan-questions":
-      return <PlanQuestionsCard key={request.interruptId} request={request} onResolve={onResolve} />;
+      return (
+        <PlanQuestionsCard key={request.interruptId} request={request} onResolve={onResolve} />
+      );
     default:
       return null;
   }

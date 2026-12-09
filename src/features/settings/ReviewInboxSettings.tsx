@@ -483,9 +483,7 @@ export function ReviewInboxSettings() {
                         </span>
                       )}
                       <Badge variant="muted">{skill.author}</Badge>
-                      {skill.disableModelInvocation && (
-                        <Badge variant="muted">Manual only</Badge>
-                      )}
+                      {skill.disableModelInvocation && <Badge variant="muted">Manual only</Badge>}
                     </div>
                     {skill.description && (
                       <p className="mt-1 text-xs text-[var(--text-secondary)]">
