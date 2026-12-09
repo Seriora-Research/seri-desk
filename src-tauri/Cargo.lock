@@ -3920,7 +3920,10 @@ dependencies = [
  "regex",
  "serde",
  "seri-storage",
+ "seri-tools",
+ "sha2 0.10.9",
  "specta",
+ "tempfile",
  "thiserror 2.0.21",
 ]
 

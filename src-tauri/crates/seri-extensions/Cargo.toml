@@ -9,5 +9,10 @@ authors.workspace = true
 regex.workspace = true
 serde.workspace = true
 seri-storage = { path = "../seri-storage" }
+seri-tools = { path = "../seri-tools" }
+sha2.workspace = true
 specta.workspace = true
 thiserror.workspace = true
+
+[dev-dependencies]
+tempfile = "3"
