@@ -3693,6 +3693,20 @@ dependencies = [
 [[package]]
 name = "seri-core"
 version = "0.1.0"
+dependencies = [
+ "futures-core",
+ "futures-util",
+ "serde",
+ "serde_json",
+ "seri-providers",
+ "seri-storage",
+ "specta",
+ "specta-typescript",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-util",
+]
 
 [[package]]
 name = "seri-desk"
