@@ -1,4 +1,4 @@
-import { ArrowUp, ImagePlus, Square, X } from "lucide-react";
+import { ArrowUp, ImagePlus, Shield, Square, X } from "lucide-react";
 import {
   type ClipboardEvent,
   type DragEvent,
@@ -7,23 +7,46 @@ import {
   useRef,
   useState,
 } from "react";
-import type { AttachedImageView } from "../../bindings/tauri";
+import type { AttachedImageView, PermissionMode } from "../../bindings/tauri";
 import { useAppSelector } from "../../stores/appStore";
 import { MAX_IMAGE_BYTES } from "./chatModels";
 import { EffortSelector } from "./EffortSelector";
 import { ModelSwitcher } from "./ModelSwitcher";
 
+const MODE_CYCLE: readonly PermissionMode[] = ["read-only", "ask", "auto"];
+
+const MODE_LABELS: Record<PermissionMode, string> = {
+  "read-only": "Read-Only",
+  ask: "Ask",
+  auto: "Auto",
+};
+
 export function ChatComposer() {
+  const activeProjectId = useAppSelector((s) => s.activeProjectId);
   const activeSessionId = useAppSelector((s) => s.activeSessionId);
   const streamingBySession = useAppSelector((s) => s.streamingBySession);
   const selectedModel = useAppSelector((s) => s.selectedModel);
   const selectedEffort = useAppSelector((s) => s.selectedEffort);
+  const globalPermissionPolicy = useAppSelector((s) => s.globalPermissionPolicy);
+  const projectPermissionPolicyByProject = useAppSelector(
+    (s) => s.projectPermissionPolicyByProject,
+  );
 
   const setSelectedEffort = useAppSelector((s) => s.setSelectedEffort);
+  const setActiveProjectPermissionMode = useAppSelector((s) => s.setActiveProjectPermissionMode);
   const createSession = useAppSelector((s) => s.createSession);
   const sendMessage = useAppSelector((s) => s.sendMessage);
   const cancelActiveTurn = useAppSelector((s) => s.cancelActiveTurn);
   const attachImage = useAppSelector((s) => s.attachImage);
+
+  const activePermissionMode: PermissionMode =
+    projectPermissionPolicyByProject[activeProjectId]?.mode ?? globalPermissionPolicy.mode;
+
+  const cyclePermissionMode = () => {
+    const idx = MODE_CYCLE.indexOf(activePermissionMode);
+    const next = MODE_CYCLE[(idx + 1) % MODE_CYCLE.length] ?? "ask";
+    void setActiveProjectPermissionMode(next);
+  };
 
   const [draft, setDraft] = useState("");
   const [attachments, setAttachments] = useState<AttachedImageView[]>([]);
@@ -253,6 +276,25 @@ export function ChatComposer() {
               disabled={turnActive}
             />
           )}
+
+          <button
+            type="button"
+            disabled={turnActive}
+            data-testid="composer-perm-mode"
+            aria-label={`Permission mode: ${MODE_LABELS[activePermissionMode]}. Click to switch.`}
+            title={`Permission mode: ${MODE_LABELS[activePermissionMode]} (click to cycle)`}
+            onClick={cyclePermissionMode}
+            className={`inline-flex h-7 items-center gap-1.5 rounded-md border px-2 text-[11px] font-medium transition-colors disabled:pointer-events-none disabled:opacity-45 ${
+              activePermissionMode === "auto"
+                ? "border-[#254434] bg-[#102018] text-[#86efac] hover:border-[#326148]"
+                : activePermissionMode === "read-only"
+                  ? "border-[#3f3422] bg-[#1a1611] text-[#fcd34d] hover:border-[#5b4b31]"
+                  : "border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:border-[#32323a] hover:text-[var(--text-primary)]"
+            }`}
+          >
+            <Shield className="h-3 w-3 shrink-0" strokeWidth={1.5} />
+            <span>{MODE_LABELS[activePermissionMode]}</span>
+          </button>
         </div>
 
         <div className="flex items-center">

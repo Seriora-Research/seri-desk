@@ -13,6 +13,7 @@ import {
 import { Badge, Button, Modal } from "../../components/ui";
 import { type SettingsSection, useAppSelector } from "../../stores/appStore";
 import { LocalModelsSettings } from "./LocalModelsSettings";
+import { PermissionsSettings } from "./PermissionsSettings";
 import { ProjectsSettings } from "./ProjectsSettings";
 import { ProvidersSettings } from "./ProvidersSettings";
 import { SubscriptionsSettings } from "./SubscriptionsSettings";
@@ -46,10 +47,6 @@ const SETTINGS_SECTIONS: readonly SettingsSectionSpec[] = [
     id: "permissions",
     label: "Permissions",
     icon: Shield,
-    phase: "Phase 4",
-    summary: "Tool execution rails, approval modes, and path containment.",
-    details:
-      "Control default permission modes and inspect non-bypassable catastrophic command and workspace containment rails.",
   },
   {
     id: "projects",
@@ -96,6 +93,8 @@ function renderSettingsSection(
       return <SubscriptionsSettings />;
     case "local":
       return <LocalModelsSettings />;
+    case "permissions":
+      return <PermissionsSettings />;
     case "projects":
       return <ProjectsSettings />;
     default:

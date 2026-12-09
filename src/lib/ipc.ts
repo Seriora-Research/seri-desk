@@ -4,7 +4,8 @@ import {
   type AppInfo,
   type AttachedImageView,
   type CatalogModel_Serialize,
-  type ChatMessageView,
+  type ChatMessageView_Serialize,
+  type CheckpointRecord,
   type CodexOAuthConfig,
   type CompactionOutcomeView,
   type CreateLocalEndpointInput,
@@ -13,16 +14,21 @@ import {
   commands,
   type DeviceFlowChallenge,
   type GrokOAuthConfig,
+  type InterruptResponse_Deserialize,
   type KeyValidationResult_Serialize,
   type LocalEndpointDiscovery_Serialize,
   type LocalEndpointRecord,
   type LocalHealthStatus,
   type LocalModelOverrideRecord_Serialize,
-  type MessagePartView,
+  type MessagePartView_Serialize,
   type MessageSearchHit,
+  type PermissionPolicy_Deserialize,
+  type PermissionPolicy_Serialize,
   type Project,
   type ProviderKind,
   type ProviderStatusView_Serialize,
+  type RestoreOutcome,
+  type RestorePlan,
   type SendChatInput_Deserialize,
   type SessionSummary,
   type SessionSummary_Serialize,
@@ -36,6 +42,20 @@ import {
 } from "../bindings/tauri";
 
 export const GENERAL_PROJECT_ID = "general";
+
+export const DEFAULT_PERMISSION_POLICY: PermissionPolicy_Serialize = {
+  mode: "ask",
+  outsideProjectRead: "ask",
+  projectWrite: "ask",
+  outsideProjectWrite: "ask",
+  shell: "ask",
+  webFetch: "ask",
+  webSearch: "ask",
+  mcp: "ask",
+  shellPrefixAllowlist: [],
+  projectAllowedTools: [],
+  denyRules: [],
+};
 
 export type RuntimeMode = "desktop" | "preview";
 
@@ -103,6 +123,22 @@ export interface DesktopClient {
   ): Promise<LocalModelOverrideRecord_Serialize>;
   deleteLocalModelOverride(endpointId: string, modelId: string): Promise<void>;
   listCatalogModels(refreshRemote: boolean): Promise<CatalogModel_Serialize[]>;
+  getPermissionPolicy(projectId: string | null): Promise<PermissionPolicy_Serialize>;
+  updatePermissionPolicy(
+    projectId: string | null,
+    policy: PermissionPolicy_Deserialize,
+  ): Promise<PermissionPolicy_Serialize>;
+  resetProjectPermissionPolicy(projectId: string): Promise<PermissionPolicy_Serialize>;
+  resolveInterrupt(
+    sessionId: string,
+    interruptId: string,
+    response: InterruptResponse_Deserialize,
+  ): Promise<void>;
+  listCheckpoints(sessionId: string): Promise<CheckpointRecord[]>;
+  previewRestoreCheckpoint(sessionId: string, checkpointId: string): Promise<RestorePlan>;
+  restoreCheckpoint(sessionId: string, checkpointId: string): Promise<RestoreOutcome>;
+  undoLastCheckpoint(sessionId: string): Promise<RestoreOutcome>;
+  openPathInOs(path: string): Promise<void>;
 }
 
 export interface PreviewMessageSeed {
@@ -111,7 +147,7 @@ export interface PreviewMessageSeed {
   seq: number;
   role?: string;
   text: string;
-  parts?: MessagePartView[];
+  parts?: MessagePartView_Serialize[];
   createdAtMs?: number;
 }
 
@@ -161,6 +197,21 @@ export interface PreviewSeed {
   connectCodexSubscription?: () =>
     | SubscriptionStatus_Serialize
     | Promise<SubscriptionStatus_Serialize>;
+  globalPermissionPolicy?: PermissionPolicy_Serialize;
+  projectPermissionPolicies?: Record<string, PermissionPolicy_Serialize>;
+  checkpointsBySession?: Record<string, CheckpointRecord[]>;
+  restorePlansByCheckpoint?: Record<string, RestorePlan>;
+  onResolveInterrupt?: (
+    sessionId: string,
+    interruptId: string,
+    response: InterruptResponse_Deserialize,
+  ) => void | Promise<void>;
+  onRestoreCheckpoint?: (
+    sessionId: string,
+    checkpointId: string,
+  ) => RestoreOutcome | Promise<RestoreOutcome>;
+  onUndoLastCheckpoint?: (sessionId: string) => RestoreOutcome | Promise<RestoreOutcome>;
+  onOpenPathInOs?: (path: string) => void | Promise<void>;
 }
 
 const DEFAULT_PREVIEW_INFO: AppInfo = {
@@ -356,6 +407,22 @@ export function createTauriClient(): DesktopClient {
       await commands.deleteLocalModelOverride(endpointId, modelId);
     },
     listCatalogModels: (refreshRemote) => commands.listCatalogModels(refreshRemote),
+    getPermissionPolicy: (projectId) => commands.getPermissionPolicy(projectId),
+    updatePermissionPolicy: (projectId, policy) =>
+      commands.updatePermissionPolicy(projectId, policy),
+    resetProjectPermissionPolicy: (projectId) => commands.resetProjectPermissionPolicy(projectId),
+    resolveInterrupt: async (sessionId, interruptId, response) => {
+      await commands.resolveInterrupt(sessionId, interruptId, response);
+    },
+    listCheckpoints: (sessionId) => commands.listCheckpoints(sessionId),
+    previewRestoreCheckpoint: (sessionId, checkpointId) =>
+      commands.previewRestoreCheckpoint(sessionId, checkpointId),
+    restoreCheckpoint: (sessionId, checkpointId) =>
+      commands.restoreCheckpoint(sessionId, checkpointId),
+    undoLastCheckpoint: (sessionId) => commands.undoLastCheckpoint(sessionId),
+    openPathInOs: async (path) => {
+      await commands.openPathInOs(path);
+    },
   };
 }
 
@@ -565,7 +632,10 @@ function normalizeSessionSummary(session: SessionSummary): SessionSummary_Serial
   };
 }
 
-function estimatePreviewTokens(messages: readonly ChatMessageView[], windowStart: number): number {
+function estimatePreviewTokens(
+  messages: readonly ChatMessageView_Serialize[],
+  windowStart: number,
+): number {
   let chars = 0;
   for (const msg of messages) {
     if (msg.seq < windowStart) continue;
@@ -629,7 +699,7 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
       throw new Error(`Session '${sessionId}' not found.`);
     }
     const windowStart = compactWindowStarts.get(sessionId) ?? 0;
-    const sessionMessages: ChatMessageView[] = messages
+    const sessionMessages: ChatMessageView_Serialize[] = messages
       .filter((msg) => msg.sessionId === sessionId)
       .sort((a, b) => a.seq - b.seq)
       .map((msg) => ({
@@ -705,6 +775,113 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
   }
 
   const cancelledProviders = new Set<string>();
+
+  const clonePolicy = (policy: PermissionPolicy_Deserialize): PermissionPolicy_Serialize => ({
+    mode: policy.mode,
+    outsideProjectRead: policy.outsideProjectRead,
+    projectWrite: policy.projectWrite,
+    outsideProjectWrite: policy.outsideProjectWrite,
+    shell: policy.shell,
+    webFetch: policy.webFetch,
+    webSearch: policy.webSearch,
+    mcp: policy.mcp,
+    shellPrefixAllowlist: [...(policy.shellPrefixAllowlist ?? [])],
+    projectAllowedTools: [...(policy.projectAllowedTools ?? [])],
+    denyRules: [...(policy.denyRules ?? [])],
+  });
+
+  const SHELL_TOOL_NAMES = new Set(["shell", "bash", "powershell", "pwsh", "cmd"]);
+  const UNSAFE_SHELL_VERBS = new Set([
+    "shell",
+    "bash",
+    "sh",
+    "zsh",
+    "fish",
+    "powershell",
+    "pwsh",
+    "cmd",
+    "cmd.exe",
+    "sudo",
+    "su",
+    "env",
+    "exec",
+    "eval",
+    "xargs",
+    "rm",
+    "rmdir",
+    "unlink",
+    "del",
+    "erase",
+    "rd",
+    "ri",
+    "remove-item",
+    "mv",
+    "move",
+    "ren",
+    "rename",
+    "move-item",
+    "rename-item",
+    "robocopy",
+  ]);
+
+  const validatePreviewPolicy = (
+    input: PermissionPolicy_Deserialize,
+  ): PermissionPolicy_Serialize => {
+    const clean = clonePolicy(input);
+    clean.projectAllowedTools = Array.from(
+      new Set(
+        clean.projectAllowedTools
+          .map((t) => t.trim())
+          .filter((t) => t.length > 0 && !SHELL_TOOL_NAMES.has(t.toLowerCase())),
+      ),
+    );
+    clean.shellPrefixAllowlist = Array.from(
+      new Set(clean.shellPrefixAllowlist.map((p) => p.trim()).filter((p) => p.length > 0)),
+    );
+    for (const prefix of clean.shellPrefixAllowlist) {
+      if (/[;\r\n|&><`]|\$\(|\$\{/.test(prefix)) {
+        throw new Error(`invalid shell prefix "${prefix}": contains disallowed shell operator`);
+      }
+      const first = prefix.split(/\s+/)[0]?.toLowerCase() ?? "";
+      if (!first || UNSAFE_SHELL_VERBS.has(first)) {
+        throw new Error(`shell prefix "${prefix}" starts with a disallowed command verb`);
+      }
+    }
+    clean.denyRules = Array.from(
+      new Set(clean.denyRules.map((r) => r.trim()).filter((r) => r.length > 0)),
+    );
+    for (const rule of clean.denyRules) {
+      const openIdx = rule.indexOf("(");
+      if (openIdx <= 0 || !rule.endsWith(")") || rule.slice(openIdx + 1, -1).trim().length === 0) {
+        throw new Error(`invalid deny rule "${rule}": expected tool(glob) syntax`);
+      }
+    }
+    return clean;
+  };
+
+  let globalPermissionPolicy: PermissionPolicy_Serialize = clonePolicy(
+    seed.globalPermissionPolicy ?? DEFAULT_PERMISSION_POLICY,
+  );
+  const projectPermissionPolicies = new Map<string, PermissionPolicy_Serialize>();
+  for (const [pid, pol] of Object.entries(seed.projectPermissionPolicies ?? {})) {
+    projectPermissionPolicies.set(pid, clonePolicy(pol));
+  }
+
+  const checkpointsBySession = new Map<string, CheckpointRecord[]>();
+  for (const [sid, list] of Object.entries(seed.checkpointsBySession ?? {})) {
+    checkpointsBySession.set(
+      sid,
+      list.map((cp) => ({ ...cp })),
+    );
+  }
+
+  const restorePlansByCheckpoint = new Map<string, RestorePlan>();
+  for (const [cid, plan] of Object.entries(seed.restorePlansByCheckpoint ?? {})) {
+    restorePlansByCheckpoint.set(cid, {
+      targetCheckpointId: plan.targetCheckpointId,
+      entries: plan.entries.map((entry) => ({ ...entry })),
+    });
+  }
 
   return {
     mode: "preview",
@@ -870,7 +1047,7 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
           .map((msg) => msg.seq);
         let nextSeq = (existingSeqs.length > 0 ? Math.max(...existingSeqs) : 0) + 1;
 
-        const userParts: MessagePartView[] = [];
+        const userParts: MessagePartView_Serialize[] = [];
         if (trimmedText.length > 0) {
           userParts.push({ type: "text", text: trimmedText });
         }
@@ -1444,6 +1621,94 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
         ? seed.catalogModels.map((m) => ({ ...m }))
         : BUILTIN_PREVIEW_CATALOG_MODELS.map((m) => ({ ...m }));
       return [...baseModels, ...localModels];
+    },
+    async getPermissionPolicy(projectId) {
+      const pid = projectId?.trim() ?? "";
+      if (pid.length > 0) {
+        const override = projectPermissionPolicies.get(pid);
+        if (override) {
+          return clonePolicy(override);
+        }
+      }
+      return clonePolicy(globalPermissionPolicy);
+    },
+    async updatePermissionPolicy(projectId, policy) {
+      const validated = validatePreviewPolicy(policy);
+      const pid = projectId?.trim() ?? "";
+      if (pid.length > 0) {
+        projectPermissionPolicies.set(pid, validated);
+      } else {
+        globalPermissionPolicy = validated;
+      }
+      return clonePolicy(validated);
+    },
+    async resetProjectPermissionPolicy(projectId) {
+      const pid = projectId.trim();
+      if (pid.length > 0) {
+        projectPermissionPolicies.delete(pid);
+      }
+      return clonePolicy(globalPermissionPolicy);
+    },
+    async resolveInterrupt(sessionId, interruptId, response) {
+      await seed.onResolveInterrupt?.(sessionId, interruptId, response);
+    },
+    async listCheckpoints(sessionId) {
+      return (checkpointsBySession.get(sessionId) ?? []).map((cp) => ({ ...cp }));
+    },
+    async previewRestoreCheckpoint(sessionId, checkpointId) {
+      const seeded = restorePlansByCheckpoint.get(checkpointId);
+      if (seeded) {
+        return {
+          targetCheckpointId: seeded.targetCheckpointId,
+          entries: seeded.entries.map((e) => ({ ...e })),
+        };
+      }
+      const list = checkpointsBySession.get(sessionId) ?? [];
+      if (!list.some((cp) => cp.id === checkpointId)) {
+        throw new Error(`checkpoint "${checkpointId}" not found`);
+      }
+      return { targetCheckpointId: checkpointId, entries: [] };
+    },
+    async restoreCheckpoint(sessionId, checkpointId) {
+      if (seed.onRestoreCheckpoint) {
+        return seed.onRestoreCheckpoint(sessionId, checkpointId);
+      }
+      const plan = await this.previewRestoreCheckpoint(sessionId, checkpointId);
+      const list = checkpointsBySession.get(sessionId) ?? [];
+      const nextSeq = list.reduce((max, cp) => Math.max(max, cp.seq), 0) + 1;
+      const preUndoId = nextId("cp-pre-undo");
+      const session = sessions.get(sessionId);
+      list.push({
+        id: preUndoId,
+        sessionId,
+        projectId: session?.projectId ?? GENERAL_PROJECT_ID,
+        seq: nextSeq,
+        kind: "pre-undo",
+        toolName: "restore",
+        summary: `pre-undo before restoring ${checkpointId}`,
+        createdAtMs: nextTimestamp(),
+      });
+      checkpointsBySession.set(sessionId, list);
+      return {
+        preUndoCheckpointId: preUndoId,
+        restored: plan.entries.filter((e) => e.action === "restore").map((e) => e.path),
+        deleted: plan.entries.filter((e) => e.action === "delete").map((e) => e.path),
+        preserved: plan.entries.filter((e) => e.action === "preserve").map((e) => e.path),
+      };
+    },
+    async undoLastCheckpoint(sessionId) {
+      if (seed.onUndoLastCheckpoint) {
+        return seed.onUndoLastCheckpoint(sessionId);
+      }
+      const list = checkpointsBySession.get(sessionId) ?? [];
+      const target = [...list].reverse().find((cp) => cp.kind === "mutation");
+      if (!target) {
+        throw new Error(`no mutation checkpoints found for session "${sessionId}"`);
+      }
+      return this.restoreCheckpoint(sessionId, target.id);
+    },
+    async openPathInOs(path) {
+      await seed.onOpenPathInOs?.(path);
     },
   };
 }

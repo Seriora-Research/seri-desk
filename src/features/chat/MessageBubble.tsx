@@ -9,7 +9,11 @@ import {
   RotateCcw,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { AttachedImageView, ChatMessageView, MessagePartView } from "../../bindings/tauri";
+import type {
+  AttachedImageView,
+  ChatMessageView_Serialize,
+  MessagePartView_Serialize,
+} from "../../bindings/tauri";
 import { useAppSelector } from "../../stores/appStore";
 import {
   type ActiveStreamState,
@@ -20,10 +24,12 @@ import {
   getAvailableCatalogModels,
   modelKey,
   type SelectedModel,
+  type ToolActivityItem,
   type TurnMetadata,
   toSelectedModel,
 } from "./chatModels";
 import { MarkdownContent } from "./MarkdownContent";
+import { ToolActivityCard } from "./ToolActivityCard";
 
 function ReasoningDisclosure({
   reasoning,
@@ -257,29 +263,82 @@ function RerunModelPopover({
 }
 
 export interface MessageBubbleProps {
-  message: ChatMessageView;
+  message: ChatMessageView_Serialize;
   turnMeta?: TurnMetadata;
+  toolResultsByCallId?: ReadonlyMap<
+    string,
+    Extract<MessagePartView_Serialize, { type: "toolResult" }>
+  >;
   disabled?: boolean;
   onFork: (upToSeq: number) => void;
   onForkAndRerun: (upToSeq: number, model: SelectedModel) => void;
+  onOpenFile?: (path: string) => void;
 }
 
 export function MessageBubble({
   message,
   turnMeta,
+  toolResultsByCallId,
   disabled = false,
   onFork,
   onForkAndRerun,
+  onOpenFile,
 }: MessageBubbleProps) {
   const [rerunOpen, setRerunOpen] = useState(false);
 
   const textParts = message.parts.filter(
-    (p): p is Extract<MessagePartView, { type: "text" }> => p.type === "text",
+    (p): p is Extract<MessagePartView_Serialize, { type: "text" }> => p.type === "text",
   );
   const imageParts = message.parts.filter(
-    (p): p is Extract<MessagePartView, { type: "artifactImage" }> => p.type === "artifactImage",
+    (p): p is Extract<MessagePartView_Serialize, { type: "artifactImage" }> =>
+      p.type === "artifactImage",
   );
+  const toolCallParts = message.parts.filter(
+    (p): p is Extract<MessagePartView_Serialize, { type: "toolCall" }> => p.type === "toolCall",
+  );
+  const orphanToolResults =
+    message.role === "tool"
+      ? message.parts.filter(
+          (p): p is Extract<MessagePartView_Serialize, { type: "toolResult" }> =>
+            p.type === "toolResult",
+        )
+      : [];
   const fullText = textParts.map((p) => p.text).join("\n\n");
+
+  const toolActivities: ToolActivityItem[] = useMemo(() => {
+    const items: ToolActivityItem[] = toolCallParts.map((call) => {
+      const result = toolResultsByCallId?.get(call.id);
+      const isDenied =
+        Boolean(result?.isError) &&
+        Boolean(result?.content && /^Permission denied|^User denied/i.test(result.content));
+      return {
+        callId: call.id,
+        name: call.name,
+        argumentsJson: call.argumentsJson,
+        status: !result ? "ok" : isDenied ? "denied" : result.isError ? "error" : "ok",
+        outputPreview: result ? (result.content.split("\n")[0] ?? result.content) : null,
+        outputContent: result?.content ?? null,
+        diff: result?.diff ?? null,
+        denialKind: null,
+        denialReason: isDenied ? (result?.content ?? null) : null,
+      };
+    });
+
+    for (const orphan of orphanToolResults) {
+      items.push({
+        callId: orphan.toolCallId,
+        name: "tool",
+        argumentsJson: "{}",
+        status: orphan.isError ? "error" : "ok",
+        outputPreview: orphan.content.split("\n")[0] ?? orphan.content,
+        outputContent: orphan.content,
+        diff: orphan.diff ?? null,
+        denialKind: null,
+        denialReason: null,
+      });
+    }
+    return items;
+  }, [orphanToolResults, toolCallParts, toolResultsByCallId]);
 
   if (message.role === "user") {
     return (
@@ -329,9 +388,16 @@ export function MessageBubble({
   return (
     <div
       data-testid={`message-assistant-${message.seq}`}
-      className="group flex w-full flex-col items-start"
+      className="group flex w-full flex-col items-start gap-2.5"
     >
       {turnMeta && <ReasoningDisclosure reasoning={turnMeta.reasoning} />}
+      {toolActivities.length > 0 && (
+        <div className="flex w-full flex-col gap-2">
+          {toolActivities.map((item) => (
+            <ToolActivityCard key={item.callId} item={item} onOpenFile={onOpenFile} />
+          ))}
+        </div>
+      )}
       {fullText.length > 0 && <MarkdownContent content={fullText} />}
       <ImageAttachments images={imageParts} />
       <TurnFooter meta={turnMeta} responseText={fullText} />
@@ -359,16 +425,35 @@ export function OptimisticUserBubble({
   );
 }
 
-export function StreamingAssistantBubble({ stream }: { stream: ActiveStreamState }) {
+export function StreamingAssistantBubble({
+  stream,
+  toolEvents = [],
+  onOpenFile,
+}: {
+  stream: ActiveStreamState;
+  toolEvents?: readonly ToolActivityItem[];
+  onOpenFile?: (path: string) => void;
+}) {
   return (
-    <div data-testid="streaming-assistant-bubble" className="flex w-full flex-col items-start">
+    <div
+      data-testid="streaming-assistant-bubble"
+      className="flex w-full flex-col items-start gap-2.5"
+    >
       {stream.reasoning.length > 0 && (
         <ReasoningDisclosure reasoning={stream.reasoning} streaming={stream.turnActive} />
+      )}
+      {toolEvents.length > 0 && (
+        <div className="flex w-full flex-col gap-2">
+          {toolEvents.map((item) => (
+            <ToolActivityCard key={item.callId} item={item} onOpenFile={onOpenFile} />
+          ))}
+        </div>
       )}
       {stream.text.length > 0 ? (
         <MarkdownContent content={stream.text} />
       ) : (
-        stream.turnActive && (
+        stream.turnActive &&
+        toolEvents.length === 0 && (
           <div className="inline-flex items-center gap-2 py-1 text-xs text-[var(--text-muted)]">
             <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-[var(--text-secondary)]" />
             <span>{stream.reasoning.length > 0 ? "Thinking..." : "Generating..."}</span>
