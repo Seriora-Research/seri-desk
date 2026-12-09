@@ -467,6 +467,262 @@ impl Database {
         Ok(changed > 0)
     }
 
+    pub fn update_session_title(
+        &self,
+        session_id: &str,
+        title: &str,
+    ) -> Result<SessionSummary, StorageError> {
+        let trimmed = title.trim();
+        if trimmed.is_empty() {
+            return Err(StorageError::InvalidInput(
+                "session title must not be empty".to_string(),
+            ));
+        }
+
+        let conn = self.lock()?;
+        let changed = conn.execute(
+            "UPDATE sessions SET title = ?1, updated_at_ms = ?2 WHERE id = ?3",
+            params![trimmed, now_ms(), session_id],
+        )?;
+        if changed == 0 {
+            return Err(StorageError::NotFound(format!("session '{session_id}'")));
+        }
+
+        get_session_tx(&conn, session_id)?
+            .ok_or_else(|| StorageError::NotFound(format!("session '{session_id}'")))
+    }
+
+    pub fn update_session_route(
+        &self,
+        session_id: &str,
+        provider_id: &str,
+        model_id: &str,
+        credential_kind: &str,
+        reasoning_effort: Option<&str>,
+    ) -> Result<SessionSummary, StorageError> {
+        let provider_id = provider_id.trim();
+        if provider_id.is_empty() {
+            return Err(StorageError::InvalidInput(
+                "session route provider_id must not be empty".to_string(),
+            ));
+        }
+        let model_id = model_id.trim();
+        if model_id.is_empty() {
+            return Err(StorageError::InvalidInput(
+                "session route model_id must not be empty".to_string(),
+            ));
+        }
+        let credential_kind = credential_kind.trim();
+        if credential_kind.is_empty() {
+            return Err(StorageError::InvalidInput(
+                "session route credential_kind must not be empty".to_string(),
+            ));
+        }
+        let reasoning_effort = reasoning_effort
+            .map(str::trim)
+            .filter(|value| !value.is_empty());
+
+        let conn = self.lock()?;
+        let changed = conn.execute(
+            "UPDATE sessions
+             SET model_provider = ?1,
+                 model_id = ?2,
+                 credential_kind = ?3,
+                 reasoning_effort = ?4,
+                 updated_at_ms = ?5
+             WHERE id = ?6",
+            params![
+                provider_id,
+                model_id,
+                credential_kind,
+                reasoning_effort,
+                now_ms(),
+                session_id
+            ],
+        )?;
+        if changed == 0 {
+            return Err(StorageError::NotFound(format!("session '{session_id}'")));
+        }
+
+        get_session_tx(&conn, session_id)?
+            .ok_or_else(|| StorageError::NotFound(format!("session '{session_id}'")))
+    }
+
+    pub fn fork_session(
+        &self,
+        source_session_id: &str,
+        up_to_seq: i64,
+        new_title: Option<String>,
+    ) -> Result<SessionSummary, StorageError> {
+        if up_to_seq < 0 {
+            return Err(StorageError::InvalidInput(format!(
+                "fork up_to_seq must be non-negative, got {up_to_seq}"
+            )));
+        }
+
+        let mut conn = self.lock()?;
+        let tx = conn.transaction()?;
+
+        let source = get_session_tx(&tx, source_session_id)?
+            .ok_or_else(|| StorageError::NotFound(format!("session '{source_session_id}'")))?;
+
+        let (source_compact_start, source_compact_recap): (i64, Option<String>) = tx.query_row(
+            "SELECT compact_window_start, compact_recap_json
+             FROM sessions
+             WHERE id = ?1",
+            params![source_session_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+
+        let copied_messages: Vec<(i64, String, String, String, i64)> = {
+            let mut stmt = tx.prepare(
+                "SELECT seq, role, json, search_text, created_at_ms
+                 FROM messages
+                 WHERE session_id = ?1 AND seq <= ?2
+                 ORDER BY seq ASC",
+            )?;
+            let rows = stmt.query_map(params![source_session_id, up_to_seq], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, i64>(4)?,
+                ))
+            })?;
+            let mut out = Vec::new();
+            for row in rows {
+                out.push(row?);
+            }
+            out
+        };
+
+        let copied_count_i64 = i64::try_from(copied_messages.len()).unwrap_or(i64::MAX);
+        let max_valid_window = up_to_seq.saturating_add(1).min(copied_count_i64);
+        let (child_compact_start, child_compact_recap) = if source_compact_start > 0
+            && source_compact_start <= max_valid_window
+            && source_compact_recap.is_some()
+        {
+            let redacted = match source_compact_recap.as_deref() {
+                Some(raw) => Some(redact_serialized_json(raw)?.0),
+                None => None,
+            };
+            (source_compact_start, redacted)
+        } else {
+            (0i64, None)
+        };
+
+        let child_id = Uuid::new_v4().to_string();
+        let now = now_ms();
+        let child_title = new_title
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(ToOwned::to_owned)
+            .unwrap_or_else(|| format!("{} (fork)", source.title));
+
+        tx.execute(
+            "INSERT INTO sessions (
+                 id, project_id, parent_session_id, fork_from_seq, title,
+                 model_provider, model_id, credential_kind, reasoning_effort,
+                 compact_window_start, compact_recap_json, created_at_ms, updated_at_ms
+             )
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?12)",
+            params![
+                child_id,
+                source.project_id,
+                source_session_id,
+                up_to_seq,
+                child_title,
+                source.model_provider,
+                source.model_id,
+                source.credential_kind,
+                source.reasoning_effort,
+                child_compact_start,
+                child_compact_recap,
+                now
+            ],
+        )?;
+
+        let mut referenced_shas = HashSet::new();
+        if !copied_messages.is_empty() {
+            let mut insert_msg = tx.prepare(
+                "INSERT INTO messages (session_id, seq, role, json, search_text, created_at_ms)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            )?;
+            for (seq, role, raw_json, raw_search, created_at_ms) in &copied_messages {
+                let (redacted_json, _) = redact_serialized_json(raw_json)?;
+                if let Ok(parsed) = serde_json::from_str::<Value>(&redacted_json) {
+                    collect_artifact_shas(&parsed, &mut referenced_shas);
+                }
+                let redacted_search = redact_text(raw_search).text;
+                insert_msg.execute(params![
+                    child_id,
+                    seq,
+                    role,
+                    redacted_json,
+                    redacted_search,
+                    created_at_ms
+                ])?;
+            }
+        }
+
+        if !referenced_shas.is_empty() {
+            let source_artifacts: Vec<ArtifactRecord> = {
+                let mut stmt = tx.prepare(
+                    "SELECT id, session_id, sha256, mime, bytes, rel_path, created_at_ms
+                     FROM artifacts
+                     WHERE session_id = ?1",
+                )?;
+                let rows = stmt.query_map(params![source_session_id], map_artifact_row)?;
+                let mut out = Vec::new();
+                for row in rows {
+                    out.push(row?);
+                }
+                out
+            };
+
+            let mut insert_art = tx.prepare(
+                "INSERT OR IGNORE INTO artifacts (id, session_id, sha256, mime, bytes, rel_path, created_at_ms)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            )?;
+            for art in source_artifacts {
+                if !referenced_shas.contains(&art.sha256) {
+                    continue;
+                }
+                let filename = art
+                    .rel_path
+                    .rsplit_once('/')
+                    .map(|(_, file)| file)
+                    .unwrap_or(&art.rel_path);
+                let child_rel_path = format!("{child_id}/{filename}");
+                insert_art.execute(params![
+                    Uuid::new_v4().to_string(),
+                    child_id,
+                    art.sha256,
+                    art.mime,
+                    art.bytes,
+                    child_rel_path,
+                    now
+                ])?;
+            }
+        }
+
+        let created = get_session_tx(&tx, &child_id)?
+            .ok_or_else(|| StorageError::NotFound(format!("session '{child_id}'")))?;
+        tx.commit()?;
+
+        Ok(created)
+    }
+
+    pub fn export_session_markdown(&self, session_id: &str) -> Result<String, StorageError> {
+        let session = self
+            .get_session(session_id)?
+            .ok_or_else(|| StorageError::NotFound(format!("session '{session_id}'")))?;
+        let messages = self.load_session_messages(session_id)?;
+        Ok(render_session_markdown(&session, &messages))
+    }
+
     pub fn load_session_compact_state(
         &self,
         session_id: &str,
@@ -822,6 +1078,25 @@ impl Database {
         )
         .optional()
         .map_err(StorageError::from)
+    }
+
+    pub fn list_session_artifacts(
+        &self,
+        session_id: &str,
+    ) -> Result<Vec<ArtifactRecord>, StorageError> {
+        let conn = self.lock()?;
+        let mut stmt = conn.prepare(
+            "SELECT id, session_id, sha256, mime, bytes, rel_path, created_at_ms
+             FROM artifacts
+             WHERE session_id = ?1
+             ORDER BY created_at_ms ASC, id ASC",
+        )?;
+        let rows = stmt.query_map(params![session_id], map_artifact_row)?;
+        let mut records = Vec::new();
+        for row in rows {
+            records.push(row?);
+        }
+        Ok(records)
     }
 
     pub fn list_all_artifact_rel_paths(&self) -> Result<HashSet<String>, StorageError> {
@@ -1208,6 +1483,175 @@ fn get_project_tx(conn: &Connection, id: &str) -> Result<Option<Project>, Storag
     )
     .optional()
     .map_err(StorageError::from)
+}
+
+fn get_session_tx(conn: &Connection, id: &str) -> Result<Option<SessionSummary>, StorageError> {
+    conn.query_row(
+        "SELECT id, project_id, parent_session_id, fork_from_seq, title,
+                model_provider, model_id, credential_kind, reasoning_effort,
+                created_at_ms, updated_at_ms
+         FROM sessions
+         WHERE id = ?1",
+        params![id],
+        map_session_row,
+    )
+    .optional()
+    .map_err(StorageError::from)
+}
+
+fn collect_artifact_shas(value: &Value, out: &mut HashSet<String>) {
+    match value {
+        Value::Object(map) => {
+            let is_artifact_part = map
+                .get("type")
+                .and_then(Value::as_str)
+                .is_some_and(|kind| matches!(kind, "artifact" | "artifactImage"));
+            if is_artifact_part {
+                if let Some(sha) = map.get("sha256").and_then(Value::as_str) {
+                    if !sha.is_empty() {
+                        out.insert(sha.to_string());
+                    }
+                }
+            }
+            for child in map.values() {
+                collect_artifact_shas(child, out);
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                collect_artifact_shas(item, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+pub fn render_session_markdown(session: &SessionSummary, messages: &[StoredMessage]) -> String {
+    let mut out = String::new();
+    out.push_str("# ");
+    out.push_str(&session.title);
+    out.push('\n');
+
+    let mut meta = Vec::new();
+    if let (Some(provider), Some(model)) = (&session.model_provider, &session.model_id) {
+        meta.push(format!("- **Model:** `{provider}/{model}`"));
+    }
+    if let Some(cred) = &session.credential_kind {
+        meta.push(format!("- **Route:** `{cred}`"));
+    }
+    if let (Some(parent), Some(seq)) = (&session.parent_session_id, session.fork_from_seq) {
+        meta.push(format!("- **Forked from:** `{parent}` at message `{seq}`"));
+    }
+    if !meta.is_empty() {
+        out.push('\n');
+        for line in meta {
+            out.push_str(&line);
+            out.push('\n');
+        }
+    }
+
+    for msg in messages {
+        out.push_str("\n## ");
+        out.push_str(match msg.role.as_str() {
+            "user" => "User",
+            "assistant" => "Assistant",
+            "tool" => "Tool",
+            "system" => "System",
+            other => other,
+        });
+        out.push_str("\n\n");
+
+        let mut rendered_any = false;
+        if let Some(parts) = msg.json.get("parts").and_then(Value::as_array) {
+            for part in parts {
+                let kind = part.get("type").and_then(Value::as_str).unwrap_or("");
+                match kind {
+                    "text" => {
+                        if let Some(text) = part.get("text").and_then(Value::as_str) {
+                            if !text.is_empty() {
+                                if rendered_any {
+                                    out.push_str("\n\n");
+                                }
+                                out.push_str(text);
+                                rendered_any = true;
+                            }
+                        }
+                    }
+                    "artifact" | "artifactImage" => {
+                        let mime = part
+                            .get("mime")
+                            .and_then(Value::as_str)
+                            .unwrap_or("application/octet-stream");
+                        let sha = part.get("sha256").and_then(Value::as_str).unwrap_or("");
+                        let short_sha: String = sha.chars().take(12).collect();
+                        if rendered_any {
+                            out.push_str("\n\n");
+                        }
+                        out.push_str(&format!("_[Image attachment: `{mime}` (`{short_sha}`)]_"));
+                        rendered_any = true;
+                    }
+                    "image" => {
+                        let mime = part
+                            .get("media_type")
+                            .or_else(|| part.get("mediaType"))
+                            .and_then(Value::as_str)
+                            .unwrap_or("image");
+                        if rendered_any {
+                            out.push_str("\n\n");
+                        }
+                        out.push_str(&format!("_[Image attachment: `{mime}`]_"));
+                        rendered_any = true;
+                    }
+                    "toolCall" => {
+                        let name = part
+                            .get("name")
+                            .and_then(Value::as_str)
+                            .unwrap_or("unknown");
+                        let args = part
+                            .get("arguments")
+                            .map(|val| serde_json::to_string_pretty(val).unwrap_or_default())
+                            .unwrap_or_else(|| "{}".to_string());
+                        if rendered_any {
+                            out.push_str("\n\n");
+                        }
+                        out.push_str(&format!("**Tool call:** `{name}`\n```json\n{args}\n```"));
+                        rendered_any = true;
+                    }
+                    "toolResult" => {
+                        let call_id = part
+                            .get("tool_call_id")
+                            .or_else(|| part.get("toolCallId"))
+                            .and_then(Value::as_str)
+                            .unwrap_or("");
+                        let is_error = part
+                            .get("is_error")
+                            .or_else(|| part.get("isError"))
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false);
+                        let content = part.get("content").and_then(Value::as_str).unwrap_or("");
+                        let label = if is_error {
+                            "Tool error"
+                        } else {
+                            "Tool result"
+                        };
+                        if rendered_any {
+                            out.push_str("\n\n");
+                        }
+                        out.push_str(&format!("**{label}** (`{call_id}`):\n```\n{content}\n```"));
+                        rendered_any = true;
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        if !rendered_any && !msg.search_text.is_empty() {
+            out.push_str(&msg.search_text);
+        }
+        out.push('\n');
+    }
+
+    out
 }
 
 fn map_project_row(row: &Row<'_>) -> rusqlite::Result<Project> {
@@ -2509,6 +2953,267 @@ mod tests {
 
         assert!(matches!(
             db.load_session_compact_state("missing"),
+            Err(StorageError::NotFound(_))
+        ));
+    }
+
+    #[test]
+    fn update_session_title_and_route_validate_and_persist() {
+        let db = Database::open_in_memory().unwrap();
+        let session = db
+            .create_session(CreateSessionInput {
+                project_id: GENERAL_PROJECT_ID.to_string(),
+                title: None,
+            })
+            .unwrap();
+        assert_eq!(session.title, "New session");
+
+        let renamed = db
+            .update_session_title(&session.id, "  Debug Rust borrow checker  ")
+            .unwrap();
+        assert_eq!(renamed.title, "Debug Rust borrow checker");
+
+        assert!(matches!(
+            db.update_session_title(&session.id, "   "),
+            Err(StorageError::InvalidInput(_))
+        ));
+        assert!(matches!(
+            db.update_session_title("missing", "Valid"),
+            Err(StorageError::NotFound(_))
+        ));
+
+        let routed = db
+            .update_session_route(&session.id, "openai", "gpt-5", "subscription", Some("high"))
+            .unwrap();
+        assert_eq!(routed.model_provider.as_deref(), Some("openai"));
+        assert_eq!(routed.model_id.as_deref(), Some("gpt-5"));
+        assert_eq!(routed.credential_kind.as_deref(), Some("subscription"));
+        assert_eq!(routed.reasoning_effort.as_deref(), Some("high"));
+
+        let cleared_effort = db
+            .update_session_route(
+                &session.id,
+                "anthropic",
+                "claude-sonnet-4-5",
+                "apiKey",
+                None,
+            )
+            .unwrap();
+        assert_eq!(cleared_effort.model_provider.as_deref(), Some("anthropic"));
+        assert_eq!(cleared_effort.reasoning_effort, None);
+
+        assert!(matches!(
+            db.update_session_route(&session.id, "", "m", "apiKey", None),
+            Err(StorageError::InvalidInput(_))
+        ));
+        assert!(matches!(
+            db.update_session_route("missing", "openai", "gpt-5", "apiKey", None),
+            Err(StorageError::NotFound(_))
+        ));
+    }
+
+    #[test]
+    fn fork_session_copies_prefix_redaction_valid_compact_cursor_and_referenced_artifacts() {
+        let db = Database::open_in_memory().unwrap();
+        let parent = db
+            .create_session(CreateSessionInput {
+                project_id: GENERAL_PROJECT_ID.to_string(),
+                title: Some("Original".to_string()),
+            })
+            .unwrap();
+        db.update_session_route(&parent.id, "openai", "gpt-5", "apiKey", Some("medium"))
+            .unwrap();
+
+        let sha_keep = "a".repeat(64);
+        let sha_drop = "b".repeat(64);
+        db.insert_or_get_artifact(&ArtifactRecord {
+            id: "art-keep".to_string(),
+            session_id: parent.id.clone(),
+            sha256: sha_keep.clone(),
+            mime: "image/png".to_string(),
+            bytes: 42,
+            rel_path: format!("{}/{sha_keep}.png", parent.id),
+            created_at_ms: 100,
+        })
+        .unwrap();
+        db.insert_or_get_artifact(&ArtifactRecord {
+            id: "art-drop".to_string(),
+            session_id: parent.id.clone(),
+            sha256: sha_drop.clone(),
+            mime: "image/jpeg".to_string(),
+            bytes: 99,
+            rel_path: format!("{}/{sha_drop}.jpg", parent.id),
+            created_at_ms: 101,
+        })
+        .unwrap();
+
+        let messages = vec![
+            StoredMessage {
+                seq: 0,
+                role: "user".to_string(),
+                json: json!({
+                    "role": "user",
+                    "parts": [
+                        {"type": "text", "text": "Token ghp_1234567890abcdefghijWXYZ"},
+                        {"type": "artifact", "sha256": sha_keep, "mime": "image/png", "bytes": 42}
+                    ]
+                }),
+                search_text: "Token ghp_1234567890abcdefghijWXYZ".to_string(),
+                created_at_ms: 100,
+            },
+            StoredMessage {
+                seq: 1,
+                role: "assistant".to_string(),
+                json: json!({
+                    "role": "assistant",
+                    "parts": [{"type": "text", "text": "First reply"}]
+                }),
+                search_text: "First reply".to_string(),
+                created_at_ms: 101,
+            },
+            StoredMessage {
+                seq: 2,
+                role: "user".to_string(),
+                json: json!({
+                    "role": "user",
+                    "parts": [
+                        {"type": "text", "text": "Later turn"},
+                        {"type": "artifact", "sha256": sha_drop, "mime": "image/jpeg", "bytes": 99}
+                    ]
+                }),
+                search_text: "Later turn".to_string(),
+                created_at_ms: 102,
+            },
+            StoredMessage {
+                seq: 3,
+                role: "assistant".to_string(),
+                json: json!({
+                    "role": "assistant",
+                    "parts": [{"type": "text", "text": "Later reply"}]
+                }),
+                search_text: "Later reply".to_string(),
+                created_at_ms: 103,
+            },
+        ];
+        let recap = json!({
+            "role": "user",
+            "parts": [{"type": "text", "text": "[Compacted history — 2 earlier messages condensed]\nSummary"}]
+        });
+        db.save_session_turn_state(&parent.id, &messages, 2, Some(&recap), &HashSet::new())
+            .unwrap();
+
+        // Fork at up_to_seq = 1: compact_window_start (2) <= 1 + 1, so cursor IS preserved.
+        let child_with_cursor = db
+            .fork_session(&parent.id, 1, Some("Branch A".to_string()))
+            .unwrap();
+        assert_eq!(
+            child_with_cursor.parent_session_id.as_deref(),
+            Some(parent.id.as_str())
+        );
+        assert_eq!(child_with_cursor.fork_from_seq, Some(1));
+        assert_eq!(child_with_cursor.title, "Branch A");
+        assert_eq!(child_with_cursor.model_id.as_deref(), Some("gpt-5"));
+
+        let child_msgs = db.load_session_messages(&child_with_cursor.id).unwrap();
+        assert_eq!(child_msgs.len(), 2);
+        assert_eq!(
+            child_msgs[0].json["parts"][0]["text"],
+            "Token [redacted:github-pat:WXYZ]"
+        );
+
+        let child_compact = db
+            .load_session_compact_state(&child_with_cursor.id)
+            .unwrap();
+        assert_eq!(child_compact.window_start, 2);
+        assert!(child_compact.recap_json.is_some());
+
+        let child_arts = db.list_session_artifacts(&child_with_cursor.id).unwrap();
+        assert_eq!(child_arts.len(), 1);
+        assert_eq!(child_arts[0].sha256, sha_keep);
+        assert_eq!(
+            child_arts[0].rel_path,
+            format!("{}/{sha_keep}.png", child_with_cursor.id)
+        );
+
+        // Fork at up_to_seq = 0: compact_window_start (2) > 0 + 1, so cursor is NOT copied.
+        let child_no_cursor = db.fork_session(&parent.id, 0, None).unwrap();
+        assert_eq!(child_no_cursor.title, "Original (fork)");
+        assert_eq!(
+            db.load_session_messages(&child_no_cursor.id).unwrap().len(),
+            1
+        );
+        let no_cursor_compact = db.load_session_compact_state(&child_no_cursor.id).unwrap();
+        assert_eq!(no_cursor_compact.window_start, 0);
+        assert_eq!(no_cursor_compact.recap_json, None);
+
+        assert!(matches!(
+            db.fork_session(&parent.id, -1, None),
+            Err(StorageError::InvalidInput(_))
+        ));
+        assert!(matches!(
+            db.fork_session("missing", 0, None),
+            Err(StorageError::NotFound(_))
+        ));
+    }
+
+    #[test]
+    fn export_session_markdown_renders_redacted_transcript_with_parts() {
+        let db = Database::open_in_memory().unwrap();
+        let session = db
+            .create_session(CreateSessionInput {
+                project_id: GENERAL_PROJECT_ID.to_string(),
+                title: Some("Export Test".to_string()),
+            })
+            .unwrap();
+        db.update_session_route(
+            &session.id,
+            "anthropic",
+            "claude-sonnet-4-5",
+            "apiKey",
+            None,
+        )
+        .unwrap();
+
+        let sha = "c".repeat(64);
+        db.replace_session_messages(
+            &session.id,
+            &[
+                StoredMessage {
+                    seq: 0,
+                    role: "user".to_string(),
+                    json: json!({
+                        "role": "user",
+                        "parts": [
+                            {"type": "text", "text": "Inspect this screenshot"},
+                            {"type": "artifact", "sha256": sha, "mime": "image/png", "bytes": 128}
+                        ]
+                    }),
+                    search_text: "Inspect this screenshot".to_string(),
+                    created_at_ms: 100,
+                },
+                StoredMessage {
+                    seq: 1,
+                    role: "assistant".to_string(),
+                    json: json!({
+                        "role": "assistant",
+                        "parts": [{"type": "text", "text": "Looks clean!"}]
+                    }),
+                    search_text: "Looks clean!".to_string(),
+                    created_at_ms: 101,
+                },
+            ],
+            &HashSet::new(),
+        )
+        .unwrap();
+
+        let md = db.export_session_markdown(&session.id).unwrap();
+        assert!(md.starts_with("# Export Test\n"));
+        assert!(md.contains("`anthropic/claude-sonnet-4-5`"));
+        assert!(md.contains("## User\n\nInspect this screenshot"));
+        assert!(md.contains("_[Image attachment: `image/png` (`cccccccccccc`)]_"));
+        assert!(md.contains("## Assistant\n\nLooks clean!"));
+        assert!(matches!(
+            db.export_session_markdown("missing"),
             Err(StorageError::NotFound(_))
         ));
     }

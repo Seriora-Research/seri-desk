@@ -13,6 +13,7 @@ use crate::models::ArtifactRecord;
 
 const MAX_SESSION_ID_LEN: usize = 128;
 const SHA256_HEX_LEN: usize = 64;
+pub const MAX_IMAGE_BYTES: usize = 4 * 1024 * 1024;
 
 #[derive(Debug, Clone)]
 pub struct ArtifactStore {
@@ -109,6 +110,34 @@ impl ArtifactStore {
         })?;
 
         Ok((record.mime, bytes))
+    }
+
+    pub fn copy_session_artifacts(
+        &self,
+        db: &Database,
+        source_session_id: &str,
+        target_session_id: &str,
+    ) -> Result<usize, StorageError> {
+        validate_session_id(source_session_id)?;
+        validate_session_id(target_session_id)?;
+
+        let target_records = db.list_session_artifacts(target_session_id)?;
+        if target_records.is_empty() {
+            return Ok(0);
+        }
+
+        fs::create_dir_all(&self.root)?;
+        let mut copied = 0usize;
+
+        for target in &target_records {
+            let (_mime, bytes) = self.read_artifact(db, source_session_id, &target.sha256)?;
+            let dest_path = self.join_validated_rel_path(&target.rel_path)?;
+            atomic_write(&dest_path, &bytes)?;
+            self.verify_existing_within_root(&dest_path)?;
+            copied += 1;
+        }
+
+        Ok(copied)
     }
 
     pub fn delete_session_artifacts(&self, session_id: &str) -> Result<(), StorageError> {
@@ -233,6 +262,36 @@ impl ArtifactStore {
         }
         Ok(canonical_target)
     }
+}
+
+pub fn validate_and_sniff_image(bytes: &[u8]) -> Result<&'static str, StorageError> {
+    if bytes.is_empty() {
+        return Err(StorageError::InvalidInput(
+            "image payload must not be empty".to_string(),
+        ));
+    }
+    if bytes.len() > MAX_IMAGE_BYTES {
+        return Err(StorageError::InvalidInput(format!(
+            "image exceeds maximum allowed size of {} bytes (got {} bytes)",
+            MAX_IMAGE_BYTES,
+            bytes.len()
+        )));
+    }
+    if bytes.starts_with(&[0x89, 0x50, 0x4E, 0x47]) {
+        return Ok("image/png");
+    }
+    if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        return Ok("image/jpeg");
+    }
+    if bytes.starts_with(b"GIF8") {
+        return Ok("image/gif");
+    }
+    if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        return Ok("image/webp");
+    }
+    Err(StorageError::InvalidInput(
+        "unsupported or unrecognized image format; expected PNG, JPEG, GIF, or WebP".to_string(),
+    ))
 }
 
 pub fn validate_session_id(session_id: &str) -> Result<(), StorageError> {
@@ -492,11 +551,143 @@ mod tests {
             .exists());
         assert!(!store.root().join("root-stray.txt").exists());
 
-        // Live artifact remains intact and readable.
         let (mime, bytes) = store
             .read_artifact(&db, &live_session.id, &live_art.sha256)
             .unwrap();
         assert_eq!(mime, "text/plain");
         assert_eq!(bytes, b"keep me");
+    }
+
+    #[test]
+    fn validate_and_sniff_image_detects_supported_formats_and_rejects_oversize_or_invalid() {
+        assert_eq!(
+            validate_and_sniff_image(b"\x89PNG\r\n\x1a\nrest").unwrap(),
+            "image/png"
+        );
+        assert_eq!(
+            validate_and_sniff_image(b"\xFF\xD8\xFF\xE0jpeg-data").unwrap(),
+            "image/jpeg"
+        );
+        assert_eq!(
+            validate_and_sniff_image(b"GIF89a\x01\x00").unwrap(),
+            "image/gif"
+        );
+        assert_eq!(
+            validate_and_sniff_image(b"GIF87a\x01\x00").unwrap(),
+            "image/gif"
+        );
+        assert_eq!(
+            validate_and_sniff_image(b"RIFF\x24\x00\x00\x00WEBPVP8 ").unwrap(),
+            "image/webp"
+        );
+
+        let mut max_ok = vec![0u8; MAX_IMAGE_BYTES];
+        max_ok[..4].copy_from_slice(&[0x89, 0x50, 0x4E, 0x47]);
+        assert_eq!(validate_and_sniff_image(&max_ok).unwrap(), "image/png");
+
+        let mut too_big = vec![0u8; MAX_IMAGE_BYTES + 1];
+        too_big[..4].copy_from_slice(&[0x89, 0x50, 0x4E, 0x47]);
+        assert!(matches!(
+            validate_and_sniff_image(&too_big),
+            Err(StorageError::InvalidInput(_))
+        ));
+
+        for invalid in [
+            b"".as_slice(),
+            b"plain text",
+            b"<svg></svg>",
+            b"RIFF\x00\x00\x00\x00WAVE",
+            b"RIFF\x00\x00",
+            b"\x89PN",
+        ] {
+            assert!(matches!(
+                validate_and_sniff_image(invalid),
+                Err(StorageError::InvalidInput(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn copy_session_artifacts_decouples_forked_session_from_parent_deletion() {
+        let dir = tempdir().unwrap();
+        let db = Database::open_in_memory().unwrap();
+        let store = ArtifactStore::new(dir.path().join("artifacts"));
+
+        let parent = db
+            .create_session(CreateSessionInput {
+                project_id: GENERAL_PROJECT_ID.to_string(),
+                title: Some("Parent".to_string()),
+            })
+            .unwrap();
+
+        let img_a = b"\x89PNG\r\n\x1a\nfirst-image";
+        let img_b = b"\xFF\xD8\xFF\xE0second-image";
+        let art_a = store
+            .store_bytes(&db, &parent.id, "image/png", img_a)
+            .unwrap();
+        let art_b = store
+            .store_bytes(&db, &parent.id, "image/jpeg", img_b)
+            .unwrap();
+
+        db.replace_session_messages(
+            &parent.id,
+            &[
+                crate::models::StoredMessage {
+                    seq: 0,
+                    role: "user".to_string(),
+                    json: serde_json::json!({
+                        "role": "user",
+                        "parts": [
+                            {"type": "text", "text": "See image A"},
+                            {"type": "artifact", "sha256": art_a.sha256, "mime": art_a.mime, "bytes": art_a.bytes}
+                        ]
+                    }),
+                    search_text: "See image A".to_string(),
+                    created_at_ms: 100,
+                },
+                crate::models::StoredMessage {
+                    seq: 1,
+                    role: "assistant".to_string(),
+                    json: serde_json::json!({
+                        "role": "assistant",
+                        "parts": [{"type": "text", "text": "Got A"}]
+                    }),
+                    search_text: "Got A".to_string(),
+                    created_at_ms: 101,
+                },
+                crate::models::StoredMessage {
+                    seq: 2,
+                    role: "user".to_string(),
+                    json: serde_json::json!({
+                        "role": "user",
+                        "parts": [
+                            {"type": "text", "text": "See image B"},
+                            {"type": "artifact", "sha256": art_b.sha256, "mime": art_b.mime, "bytes": art_b.bytes}
+                        ]
+                    }),
+                    search_text: "See image B".to_string(),
+                    created_at_ms: 102,
+                },
+            ],
+            &std::collections::HashSet::new(),
+        )
+        .unwrap();
+
+        let child = db.fork_session(&parent.id, 1, None).unwrap();
+        let copied = store
+            .copy_session_artifacts(&db, &parent.id, &child.id)
+            .unwrap();
+        assert_eq!(copied, 1);
+
+        assert!(db.delete_session(&parent.id).unwrap());
+        store.delete_session_artifacts(&parent.id).unwrap();
+
+        let (mime, bytes) = store.read_artifact(&db, &child.id, &art_a.sha256).unwrap();
+        assert_eq!(mime, "image/png");
+        assert_eq!(bytes, img_a);
+        assert!(matches!(
+            store.read_artifact(&db, &child.id, &art_b.sha256),
+            Err(StorageError::NotFound(_))
+        ));
     }
 }
