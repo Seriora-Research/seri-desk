@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::future::Future;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -25,10 +25,11 @@ use seri_core::{
     DISPATCH_SUBAGENTS_TOOL_NAME, PLAN_MODE_OVERLAY, SUBMIT_PLAN_TOOL_NAME, TODO_TOOL_NAME,
 };
 use seri_extensions::{
-    is_stdio_approved, mcp_tools_to_definitions, model_invocable_skills, redact_mcp_text,
-    render_always_rules_tier, render_skill_invocation, render_skills_tier, skill_tool_definition,
-    sync_server_trust, HookRunner, McpClient, McpServerSpec, McpToolDescriptor, SkillEntry,
-    SKILL_TOOL_NAME,
+    is_stdio_approved, mcp_tools_to_definitions, model_invocable_skills,
+    normalize_posix_relative_path, redact_mcp_text, render_always_rules_tier,
+    render_skill_invocation, render_skills_tier, skill_tool_definition, sync_server_trust,
+    HookRunner, McpClient, McpServerSpec, McpToolDescriptor, RuleInjector, SkillEntry,
+    RULE_MARKER_OPEN, SKILL_TOOL_NAME,
 };
 use seri_providers::{
     apply_local_model_override, capabilities_for_local_model, codex_request_headers,
@@ -359,6 +360,45 @@ fn make_tool_preview(text: &str) -> String {
     }
 }
 
+fn inject_rules_for_file_tool(
+    injector: &StdMutex<RuleInjector>,
+    tool_name: &str,
+    arguments: &Value,
+    workspace_roots: &[PathBuf],
+) -> Option<String> {
+    if !matches!(tool_name, "read_file" | "edit" | "write_file") {
+        return None;
+    }
+    let raw_path = arguments
+        .get("path")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?;
+    let path = Path::new(raw_path);
+    let mut guard = injector.lock().ok()?;
+    if path.is_absolute() {
+        for root in workspace_roots {
+            if let Some(rel) = normalize_posix_relative_path(root, path) {
+                return guard.inject_for_relative_paths(&[rel.as_str()]);
+            }
+        }
+        if let Ok(canon_path) = std::fs::canonicalize(path) {
+            for root in workspace_roots {
+                if let Ok(canon_root) = std::fs::canonicalize(root) {
+                    if let Some(rel) = normalize_posix_relative_path(&canon_root, &canon_path) {
+                        return guard.inject_for_relative_paths(&[rel.as_str()]);
+                    }
+                }
+            }
+        }
+        None
+    } else if let Some(primary) = workspace_roots.first() {
+        guard.inject_for_paths(primary, &[path])
+    } else {
+        guard.inject_for_relative_paths(&[raw_path])
+    }
+}
+
 struct AgentToolRouter {
     base: Arc<ToolSuite>,
     db: Database,
@@ -366,6 +406,7 @@ struct AgentToolRouter {
     emit_event: Arc<dyn Fn(TurnEvent) + Send + Sync>,
     plan_mode: bool,
     skills: Vec<SkillEntry>,
+    rule_injector: StdMutex<RuleInjector>,
     mcp: McpClient,
     mcp_tools: McpToolRegistry,
     subagent_registry: Arc<AgentRegistry>,
@@ -376,6 +417,60 @@ struct AgentToolRouter {
 }
 
 impl AgentToolRouter {
+    fn append_matching_rules(
+        &self,
+        tool_name: &str,
+        arguments: &Value,
+        workspace_roots: &[PathBuf],
+        outcome: ToolExecutionOutcome,
+    ) -> ToolExecutionOutcome {
+        match outcome {
+            ToolExecutionOutcome::Ok {
+                mut output,
+                output_preview,
+            } => {
+                if let Some(rules_block) = inject_rules_for_file_tool(
+                    &self.rule_injector,
+                    tool_name,
+                    arguments,
+                    workspace_roots,
+                ) {
+                    if !output.is_empty() {
+                        output.push_str("\n\n");
+                    }
+                    output.push_str(&rules_block);
+                }
+                ToolExecutionOutcome::Ok {
+                    output,
+                    output_preview,
+                }
+            }
+            ToolExecutionOutcome::OkWithUsage {
+                mut output,
+                output_preview,
+                rollup,
+            } => {
+                if let Some(rules_block) = inject_rules_for_file_tool(
+                    &self.rule_injector,
+                    tool_name,
+                    arguments,
+                    workspace_roots,
+                ) {
+                    if !output.is_empty() {
+                        output.push_str("\n\n");
+                    }
+                    output.push_str(&rules_block);
+                }
+                ToolExecutionOutcome::OkWithUsage {
+                    output,
+                    output_preview,
+                    rollup,
+                }
+            }
+            other => other,
+        }
+    }
+
     async fn execute_mcp_tool(
         &self,
         qualified_name: &str,
@@ -629,7 +724,12 @@ impl ToolExecutor for AgentToolRouter {
                         }
                     });
                 }
-                self.base.execute(other, arguments, ctx, cancel)
+                let workspace_roots = ctx.workspace_roots.clone();
+                let fut = self.base.execute(other, arguments, ctx, cancel);
+                Box::pin(async move {
+                    let outcome = fut.await;
+                    self.append_matching_rules(other, arguments, &workspace_roots, outcome)
+                })
             }
         }
     }
@@ -917,6 +1017,11 @@ where
         .await
     };
 
+    let rule_injector = RuleInjector::new(effective_extensions.rules).unwrap_or_else(|err| {
+        eprintln!("[seri-rules] failed compiling glob rules: {err}");
+        RuleInjector::new(Vec::new()).expect("empty rule injector")
+    });
+
     let agent_router = AgentToolRouter {
         base: tool_suite,
         db: state.db.clone(),
@@ -924,6 +1029,7 @@ where
         emit_event: router_emit,
         plan_mode: input.plan_mode,
         skills: effective_extensions.skills,
+        rule_injector: StdMutex::new(rule_injector),
         mcp: state.mcp.clone(),
         mcp_tools,
         subagent_registry: Arc::new(subagent_registry),
@@ -1396,7 +1502,11 @@ fn stored_message_to_view(session_id: &str, row: StoredMessage) -> Result<ChatMe
                 let diff = if is_error {
                     None
                 } else {
-                    parse_unified_file_diff(&content)
+                    let diff_source = content
+                        .split(&format!("\n\n{RULE_MARKER_OPEN}"))
+                        .next()
+                        .unwrap_or(&content);
+                    parse_unified_file_diff(diff_source)
                 };
                 parts.push(MessagePartView::ToolResult {
                     tool_call_id,
@@ -2780,6 +2890,7 @@ mod tests {
             emit_event: Arc::new(|_| {}),
             plan_mode: true,
             skills: Vec::new(),
+            rule_injector: StdMutex::new(RuleInjector::new(Vec::new()).unwrap()),
             mcp: mcp_client.clone(),
             mcp_tools: McpToolRegistry {
                 definitions: discovered.definitions.clone(),
@@ -2806,6 +2917,7 @@ mod tests {
             emit_event: Arc::new(|_| {}),
             plan_mode: false,
             skills: Vec::new(),
+            rule_injector: StdMutex::new(RuleInjector::new(Vec::new()).unwrap()),
             mcp: mcp_client,
             mcp_tools: discovered,
             subagent_registry,
@@ -2889,5 +3001,175 @@ mod tests {
                 |p| matches!(p, MessagePartView::Text { text } if text == "Ticket 42 is ready."),
             )
         }));
+    }
+
+    #[tokio::test]
+    async fn glob_triggered_mdc_rule_injects_on_first_rust_read_and_not_on_second() {
+        use seri_storage::models::CreateProjectInput;
+
+        let (_data_dir, state) = test_state();
+        let workspace = tempdir().unwrap();
+
+        let rules_dir = workspace.path().join(".seri").join("rules");
+        let src_dir = workspace.path().join("src");
+        std::fs::create_dir_all(&rules_dir).unwrap();
+        std::fs::create_dir_all(&src_dir).unwrap();
+        std::fs::write(
+            rules_dir.join("rust-style.mdc"),
+            "---\ndescription: Rust conventions\nglobs:\n  - \"**/*.rs\"\n---\nAlways run cargo clippy with -D warnings.",
+        )
+        .unwrap();
+        std::fs::write(src_dir.join("lib.rs"), "pub fn answer() -> u32 { 42 }\n").unwrap();
+        std::fs::write(src_dir.join("util.rs"), "pub fn helper() -> u32 { 7 }\n").unwrap();
+
+        let project = state
+            .db
+            .create_project(CreateProjectInput {
+                name: "Rule Injection E2E".to_string(),
+                roots: vec![workspace.path().to_string_lossy().to_string()],
+            })
+            .unwrap();
+        let session = state
+            .db
+            .create_session(CreateSessionInput {
+                project_id: project.id.clone(),
+                title: Some("Glob rules turn".to_string()),
+            })
+            .unwrap();
+
+        let step1_args = json!({ "path": "src/lib.rs" }).to_string();
+        let step1_sse = format!(
+            "data: {}\n\ndata: {}\n\ndata: [DONE]\n\n",
+            json!({
+                "id": "chatcmpl-rule-1",
+                "choices": [{
+                    "index": 0,
+                    "delta": {
+                        "role": "assistant",
+                        "tool_calls": [{
+                            "index": 0,
+                            "id": "call_read_1",
+                            "type": "function",
+                            "function": { "name": "read_file", "arguments": step1_args }
+                        }]
+                    },
+                    "finish_reason": null
+                }]
+            }),
+            json!({
+                "id": "chatcmpl-rule-1",
+                "choices": [{ "index": 0, "delta": {}, "finish_reason": "tool_calls" }],
+                "usage": { "prompt_tokens": 30, "completion_tokens": 10 }
+            })
+        );
+
+        let step2_args = json!({ "path": "src/util.rs" }).to_string();
+        let step2_sse = format!(
+            "data: {}\n\ndata: {}\n\ndata: [DONE]\n\n",
+            json!({
+                "id": "chatcmpl-rule-2",
+                "choices": [{
+                    "index": 0,
+                    "delta": {
+                        "role": "assistant",
+                        "tool_calls": [{
+                            "index": 0,
+                            "id": "call_read_2",
+                            "type": "function",
+                            "function": { "name": "read_file", "arguments": step2_args }
+                        }]
+                    },
+                    "finish_reason": null
+                }]
+            }),
+            json!({
+                "id": "chatcmpl-rule-2",
+                "choices": [{ "index": 0, "delta": {}, "finish_reason": "tool_calls" }],
+                "usage": { "prompt_tokens": 60, "completion_tokens": 10 }
+            })
+        );
+
+        let step3_sse = concat!(
+            "data: {\"id\":\"chatcmpl-rule-3\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"Read both Rust files.\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":90,\"completion_tokens\":8}}\n\n",
+            "data: [DONE]\n\n"
+        )
+        .to_string();
+
+        let (base_url, captured_requests, server_task) =
+            spawn_scripted_openai_sse_server(vec![step1_sse, step2_sse, step3_sse]).await;
+
+        let endpoint = state
+            .db
+            .create_local_endpoint(CreateLocalEndpointInput {
+                name: "Mock Rules Model".to_string(),
+                preset: LocalPreset::Custom,
+                base_url,
+            })
+            .unwrap();
+
+        let transcript = send_chat_message_impl(
+            &state,
+            SendChatInput {
+                session_id: session.id.clone(),
+                text: "Read src/lib.rs and src/util.rs".to_string(),
+                attachment_shas: vec![],
+                provider_id: endpoint.id.clone(),
+                model_id: "qwen-rules".to_string(),
+                credential_kind: CredentialKind::Local,
+                reasoning_effort: None,
+                max_duration_secs: Some(30),
+                plan_mode: false,
+            },
+            |_| {},
+        )
+        .await
+        .unwrap();
+
+        server_task.abort();
+
+        let reqs = captured_requests.lock().await;
+        assert_eq!(reqs.len(), 3);
+
+        let step2_tool_msgs: Vec<&str> = reqs[1]["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|m| m["role"] == "tool")
+            .filter_map(|m| m["content"].as_str())
+            .collect();
+        assert_eq!(step2_tool_msgs.len(), 1);
+        assert!(step2_tool_msgs[0].contains("pub fn answer() -> u32 { 42 }"));
+        assert!(step2_tool_msgs[0].contains("<project-rules matched=\"src/lib.rs\">"));
+        assert!(step2_tool_msgs[0].contains("## rust-style"));
+        assert!(step2_tool_msgs[0].contains("Always run cargo clippy with -D warnings."));
+        assert!(step2_tool_msgs[0].contains("</project-rules>"));
+
+        let step3_tool_msgs: Vec<&str> = reqs[2]["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|m| m["role"] == "tool")
+            .filter_map(|m| m["content"].as_str())
+            .collect();
+        assert_eq!(step3_tool_msgs.len(), 2);
+        assert!(step3_tool_msgs[1].contains("pub fn helper() -> u32 { 7 }"));
+        assert!(
+            !step3_tool_msgs[1].contains(RULE_MARKER_OPEN),
+            "second Rust read must not re-inject the same glob rule"
+        );
+        assert!(!step3_tool_msgs[1].contains("Always run cargo clippy with -D warnings."));
+
+        let tool_results: Vec<&str> = transcript
+            .messages
+            .iter()
+            .flat_map(|m| m.parts.iter())
+            .filter_map(|p| match p {
+                MessagePartView::ToolResult { content, .. } => Some(content.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(tool_results.len(), 2);
+        assert!(tool_results[0].contains("<project-rules matched=\"src/lib.rs\">"));
+        assert!(!tool_results[1].contains(RULE_MARKER_OPEN));
     }
 }
