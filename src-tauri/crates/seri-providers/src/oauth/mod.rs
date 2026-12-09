@@ -213,23 +213,38 @@ impl OAuthSessionManager {
     }
 
     pub fn load_grant(&self, provider_id: &str) -> Result<Option<OAuthGrant>, ProviderError> {
-        let key = SecretKey::subscription_token(provider_id)?;
+        self.load_grant_for_slot(provider_id)
+    }
+
+    pub fn load_grant_for_slot(
+        &self,
+        secret_id: &str,
+    ) -> Result<Option<OAuthGrant>, ProviderError> {
+        let key = SecretKey::subscription_token(secret_id)?;
         let Some(raw) = self.secrets.get(&key)? else {
             return Ok(None);
         };
         let grant = serde_json::from_str::<OAuthGrant>(&raw).map_err(|err| {
             ProviderError::Protocol(format!(
-                "corrupted OAuth grant for provider '{provider_id}': {err}"
+                "corrupted OAuth grant for slot '{secret_id}': {err}"
             ))
         })?;
         Ok(Some(grant))
     }
 
     pub fn save_grant(&self, provider_id: &str, grant: &OAuthGrant) -> Result<(), ProviderError> {
-        let key = SecretKey::subscription_token(provider_id)?;
+        self.save_grant_for_slot(provider_id, grant)
+    }
+
+    pub fn save_grant_for_slot(
+        &self,
+        secret_id: &str,
+        grant: &OAuthGrant,
+    ) -> Result<(), ProviderError> {
+        let key = SecretKey::subscription_token(secret_id)?;
         let raw = serde_json::to_string(grant).map_err(|err| {
             ProviderError::Protocol(format!(
-                "failed to serialize OAuth grant for provider '{provider_id}': {err}"
+                "failed to serialize OAuth grant for slot '{secret_id}': {err}"
             ))
         })?;
         self.secrets.set(&key, &raw)?;
@@ -237,16 +252,36 @@ impl OAuthSessionManager {
     }
 
     pub fn delete_grant(&self, provider_id: &str) -> Result<(), ProviderError> {
-        let key = SecretKey::subscription_token(provider_id)?;
+        self.delete_grant_for_slot(provider_id)
+    }
+
+    pub fn delete_grant_for_slot(&self, secret_id: &str) -> Result<(), ProviderError> {
+        let key = SecretKey::subscription_token(secret_id)?;
         self.secrets.delete(&key)?;
         Ok(())
+    }
+
+    pub fn disconnect(&self, provider_id: &str) -> Result<(), ProviderError> {
+        self.disconnect_for_slot(provider_id)
+    }
+
+    pub fn disconnect_for_slot(&self, secret_id: &str) -> Result<(), ProviderError> {
+        self.delete_grant_for_slot(secret_id)
     }
 
     pub fn subscription_status(
         &self,
         provider_id: &str,
     ) -> Result<SubscriptionStatus, ProviderError> {
-        let grant = self.load_grant(provider_id)?;
+        self.subscription_status_for_slot(provider_id, provider_id)
+    }
+
+    pub fn subscription_status_for_slot(
+        &self,
+        provider_id: &str,
+        secret_id: &str,
+    ) -> Result<SubscriptionStatus, ProviderError> {
+        let grant = self.load_grant_for_slot(secret_id)?;
         let borrowed_client_warning =
             borrowed_client_warning_for(provider_id).map(ToOwned::to_owned);
         Ok(match grant {
@@ -269,6 +304,136 @@ impl OAuthSessionManager {
         })
     }
 
+    pub fn grok_status(&self) -> Result<SubscriptionStatus, ProviderError> {
+        self.grok_status_for_slot(grok::GROK_PROVIDER_ID)
+    }
+
+    pub fn grok_status_for_slot(
+        &self,
+        secret_id: &str,
+    ) -> Result<SubscriptionStatus, ProviderError> {
+        self.subscription_status_for_slot(grok::GROK_PROVIDER_ID, secret_id)
+    }
+
+    pub fn codex_status(&self) -> Result<SubscriptionStatus, ProviderError> {
+        self.codex_status_for_slot(codex::CODEX_PROVIDER_ID)
+    }
+
+    pub fn codex_status_for_slot(
+        &self,
+        secret_id: &str,
+    ) -> Result<SubscriptionStatus, ProviderError> {
+        self.subscription_status_for_slot(codex::CODEX_PROVIDER_ID, secret_id)
+    }
+
+    pub async fn ensure_fresh_grok_grant(
+        &self,
+        config: &grok::GrokOAuthConfig,
+        refresh_skew_ms: i64,
+        cancel: CancellationToken,
+    ) -> Result<OAuthGrant, ProviderError> {
+        self.ensure_fresh_grok_grant_for_slot(
+            grok::GROK_PROVIDER_ID,
+            config,
+            refresh_skew_ms,
+            cancel,
+        )
+        .await
+    }
+
+    pub async fn ensure_fresh_grok_grant_for_slot(
+        &self,
+        secret_id: &str,
+        config: &grok::GrokOAuthConfig,
+        refresh_skew_ms: i64,
+        cancel: CancellationToken,
+    ) -> Result<OAuthGrant, ProviderError> {
+        let grant = self.load_grant_for_slot(secret_id)?.ok_or_else(|| {
+            ProviderError::SubscriptionFailed {
+                provider_id: grok::GROK_PROVIDER_ID.to_string(),
+                kind: SubscriptionFailureKind::ReconnectRequired,
+                message: format!(
+                    "no active consumer subscription connected for provider '{}'",
+                    grok::GROK_PROVIDER_ID
+                ),
+            }
+        })?;
+
+        let needs_refresh = grant
+            .expires_at_ms
+            .is_some_and(|exp| exp <= now_ms().saturating_add(refresh_skew_ms));
+        if !needs_refresh {
+            return Ok(grant);
+        }
+
+        let http = self.http.clone();
+        let cfg = config.clone();
+        let refresh_cancel = cancel.clone();
+        self.refresh_single_flight_for_slot(
+            grok::GROK_PROVIDER_ID,
+            secret_id,
+            move |current| async move {
+                grok::refresh_grok_grant(&http, &cfg, &current, &refresh_cancel).await
+            },
+            cancel,
+        )
+        .await
+    }
+
+    pub async fn ensure_fresh_codex_grant(
+        &self,
+        config: &codex::CodexOAuthConfig,
+        refresh_skew_ms: i64,
+        cancel: CancellationToken,
+    ) -> Result<OAuthGrant, ProviderError> {
+        self.ensure_fresh_codex_grant_for_slot(
+            codex::CODEX_PROVIDER_ID,
+            config,
+            refresh_skew_ms,
+            cancel,
+        )
+        .await
+    }
+
+    pub async fn ensure_fresh_codex_grant_for_slot(
+        &self,
+        secret_id: &str,
+        config: &codex::CodexOAuthConfig,
+        refresh_skew_ms: i64,
+        cancel: CancellationToken,
+    ) -> Result<OAuthGrant, ProviderError> {
+        let grant = self.load_grant_for_slot(secret_id)?.ok_or_else(|| {
+            ProviderError::SubscriptionFailed {
+                provider_id: codex::CODEX_PROVIDER_ID.to_string(),
+                kind: SubscriptionFailureKind::ReconnectRequired,
+                message: format!(
+                    "no active consumer subscription connected for provider '{}'",
+                    codex::CODEX_PROVIDER_ID
+                ),
+            }
+        })?;
+
+        let needs_refresh = grant
+            .expires_at_ms
+            .is_some_and(|exp| exp <= now_ms().saturating_add(refresh_skew_ms));
+        if !needs_refresh {
+            return Ok(grant);
+        }
+
+        let http = self.http.clone();
+        let cfg = config.clone();
+        let refresh_cancel = cancel.clone();
+        self.refresh_single_flight_for_slot(
+            codex::CODEX_PROVIDER_ID,
+            secret_id,
+            move |current| async move {
+                codex::refresh_codex_grant(&http, &cfg, &current, &refresh_cancel).await
+            },
+            cancel,
+        )
+        .await
+    }
+
     pub async fn refresh_single_flight<F, Fut>(
         &self,
         provider_id: &str,
@@ -279,13 +444,29 @@ impl OAuthSessionManager {
         F: FnOnce(OAuthGrant) -> Fut + Send + 'static,
         Fut: Future<Output = Result<OAuthGrant, ProviderError>> + Send + 'static,
     {
-        self.refresh_single_flight_inner(provider_id, None, refresher, cancel)
+        self.refresh_single_flight_for_slot(provider_id, provider_id, refresher, cancel)
+            .await
+    }
+
+    pub async fn refresh_single_flight_for_slot<F, Fut>(
+        &self,
+        provider_id: &str,
+        secret_id: &str,
+        refresher: F,
+        cancel: CancellationToken,
+    ) -> Result<OAuthGrant, ProviderError>
+    where
+        F: FnOnce(OAuthGrant) -> Fut + Send + 'static,
+        Fut: Future<Output = Result<OAuthGrant, ProviderError>> + Send + 'static,
+    {
+        self.refresh_single_flight_inner(provider_id, secret_id, None, refresher, cancel)
             .await
     }
 
     async fn refresh_single_flight_inner<F, Fut>(
         &self,
         provider_id: &str,
+        secret_id: &str,
         stale_access_token: Option<&str>,
         refresher: F,
         cancel: CancellationToken,
@@ -300,10 +481,10 @@ impl OAuthSessionManager {
 
         let mut rx = {
             let mut guard = self.in_flight.lock().await;
-            if let Some(existing) = guard.get(provider_id) {
+            if let Some(existing) = guard.get(secret_id) {
                 existing.clone()
             } else {
-                let current = self.load_grant(provider_id)?.ok_or_else(|| {
+                let current = self.load_grant_for_slot(secret_id)?.ok_or_else(|| {
                     ProviderError::SubscriptionFailed {
                         provider_id: provider_id.to_string(),
                         kind: SubscriptionFailureKind::ReconnectRequired,
@@ -315,14 +496,14 @@ impl OAuthSessionManager {
                     return Ok(current);
                 }
 
+                let secret_key = SecretKey::subscription_token(secret_id)?;
                 let (tx, rx) = watch::channel(None);
-                guard.insert(provider_id.to_string(), rx.clone());
+                guard.insert(secret_id.to_string(), rx.clone());
                 drop(guard);
 
                 let in_flight = Arc::clone(&self.in_flight);
                 let secrets = Arc::clone(&self.secrets);
-                let key_id = provider_id.to_string();
-                let secret_key = SecretKey::subscription_token(provider_id)?;
+                let key_id = secret_id.to_string();
 
                 tokio::spawn(async move {
                     let mut cleanup = InFlightCleanup {
@@ -367,7 +548,7 @@ impl OAuthSessionManager {
                             return outcome.into_result();
                         }
                         return Err(ProviderError::Protocol(format!(
-                            "OAuth refresh task for '{provider_id}' terminated unexpectedly"
+                            "OAuth refresh task for '{secret_id}' terminated unexpectedly"
                         )));
                     }
                 }
@@ -387,17 +568,34 @@ impl OAuthSessionManager {
         F: FnOnce(OAuthGrant) -> Fut + Send + 'static,
         Fut: Future<Output = Result<OAuthGrant, ProviderError>> + Send + 'static,
     {
+        self.execute_authed_for_slot(provider_id, provider_id, build_req, refresher, cancel)
+            .await
+    }
+
+    pub async fn execute_authed_for_slot<B, F, Fut>(
+        &self,
+        provider_id: &str,
+        secret_id: &str,
+        build_req: B,
+        refresher: F,
+        cancel: CancellationToken,
+    ) -> Result<Response, ProviderError>
+    where
+        B: Fn(&Client, &OAuthGrant) -> Result<RequestBuilder, ProviderError>,
+        F: FnOnce(OAuthGrant) -> Fut + Send + 'static,
+        Fut: Future<Output = Result<OAuthGrant, ProviderError>> + Send + 'static,
+    {
         if cancel.is_cancelled() {
             return Err(ProviderError::Cancelled);
         }
 
-        let current =
-            self.load_grant(provider_id)?
-                .ok_or_else(|| ProviderError::SubscriptionFailed {
-                    provider_id: provider_id.to_string(),
-                    kind: SubscriptionFailureKind::ReconnectRequired,
-                    message: format!("no subscription connected for provider '{provider_id}'"),
-                })?;
+        let current = self.load_grant_for_slot(secret_id)?.ok_or_else(|| {
+            ProviderError::SubscriptionFailed {
+                provider_id: provider_id.to_string(),
+                kind: SubscriptionFailureKind::ReconnectRequired,
+                message: format!("no subscription connected for provider '{provider_id}'"),
+            }
+        })?;
 
         let first_req = attach_bearer(build_req(&self.http, &current)?, &current.access_token)?;
         let first_resp = send_cancellable(&self.http, first_req, &cancel).await?;
@@ -418,6 +616,7 @@ impl OAuthSessionManager {
         let refreshed = self
             .refresh_single_flight_inner(
                 provider_id,
+                secret_id,
                 Some(&current.access_token),
                 refresher,
                 cancel.clone(),
@@ -805,5 +1004,108 @@ mod tests {
         assert!(!debug_str.contains("supersecretpayload"));
         assert!(!debug_str.contains("very-secret-token"));
         assert!(debug_str.contains("acct_123"));
+    }
+
+    #[tokio::test]
+    async fn multi_slot_codex_and_grok_grants_refresh_and_disconnect_independently() {
+        let secrets = Arc::new(MemorySecretStore::new());
+        let mgr = Arc::new(OAuthSessionManager::new(secrets, Client::new()));
+
+        let codex_slots = ["openai.acc_1", "openai.acc_2", "openai.acc_3"];
+        for (idx, slot) in codex_slots.iter().enumerate() {
+            let mut grant = sample_grant(
+                &format!("codex-stale-{idx}"),
+                Some(&format!("codex-rt-{idx}")),
+            );
+            grant.account_id = Some(format!("acct_codex_{idx}"));
+            mgr.save_grant_for_slot(slot, &grant).unwrap();
+        }
+
+        let grok_slots = ["xai.acc_1", "xai.acc_2"];
+        for (idx, slot) in grok_slots.iter().enumerate() {
+            let mut grant = sample_grant(
+                &format!("grok-stale-{idx}"),
+                Some(&format!("grok-rt-{idx}")),
+            );
+            grant.account_id = Some(format!("acct_grok_{idx}"));
+            mgr.save_grant_for_slot(slot, &grant).unwrap();
+        }
+
+        let barrier = Arc::new(tokio::sync::Barrier::new(codex_slots.len()));
+        let mut handles = Vec::new();
+        for (idx, slot) in codex_slots.iter().enumerate() {
+            let mgr = Arc::clone(&mgr);
+            let slot = (*slot).to_string();
+            let barrier = Arc::clone(&barrier);
+            handles.push(tokio::spawn(async move {
+                mgr.refresh_single_flight_for_slot(
+                    "openai",
+                    &slot,
+                    move |current| async move {
+                        barrier.wait().await;
+                        Ok(OAuthGrant {
+                            access_token: format!("codex-fresh-{idx}"),
+                            refresh_token: Some(format!("codex-rt-rotated-{idx}")),
+                            ..current
+                        })
+                    },
+                    CancellationToken::new(),
+                )
+                .await
+                .unwrap()
+            }));
+        }
+
+        for (idx, handle) in handles.into_iter().enumerate() {
+            let refreshed = handle.await.unwrap();
+            assert_eq!(refreshed.access_token, format!("codex-fresh-{idx}"));
+            assert_eq!(
+                mgr.load_grant_for_slot(codex_slots[idx])
+                    .unwrap()
+                    .unwrap()
+                    .access_token,
+                format!("codex-fresh-{idx}")
+            );
+            let status = mgr.codex_status_for_slot(codex_slots[idx]).unwrap();
+            assert!(status.connected);
+            assert_eq!(status.provider_id, "openai");
+            assert_eq!(
+                status.account_id.as_deref(),
+                Some(format!("acct_codex_{idx}").as_str())
+            );
+        }
+
+        let grok_refreshed = mgr
+            .refresh_single_flight_for_slot(
+                "xai",
+                grok_slots[0],
+                |current| async move {
+                    Ok(OAuthGrant {
+                        access_token: "grok-fresh-0".to_string(),
+                        ..current
+                    })
+                },
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(grok_refreshed.access_token, "grok-fresh-0");
+        assert_eq!(
+            mgr.load_grant_for_slot(grok_slots[1])
+                .unwrap()
+                .unwrap()
+                .access_token,
+            "grok-stale-1",
+            "refreshing grok slot 0 must not alter grok slot 1"
+        );
+
+        mgr.disconnect_for_slot(codex_slots[1]).unwrap();
+        assert!(!mgr.codex_status_for_slot(codex_slots[1]).unwrap().connected);
+        assert!(mgr.codex_status_for_slot(codex_slots[0]).unwrap().connected);
+        assert!(mgr.codex_status_for_slot(codex_slots[2]).unwrap().connected);
+
+        mgr.disconnect_for_slot(grok_slots[0]).unwrap();
+        assert!(!mgr.grok_status_for_slot(grok_slots[0]).unwrap().connected);
+        assert!(mgr.grok_status_for_slot(grok_slots[1]).unwrap().connected);
     }
 }

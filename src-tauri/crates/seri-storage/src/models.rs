@@ -785,3 +785,58 @@ pub struct UpsertHooksTrustInput {
     pub sha256_manifest_json: String,
     pub aggregate_sha256: String,
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "kebab-case")]
+pub enum CredentialAccountKind {
+    ApiKey,
+    OauthSub,
+}
+
+impl CredentialAccountKind {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::ApiKey => "api-key",
+            Self::OauthSub => "oauth-sub",
+        }
+    }
+
+    pub fn from_db_str(value: &str) -> Option<Self> {
+        match value {
+            "api-key" => Some(Self::ApiKey),
+            "oauth-sub" => Some(Self::OauthSub),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct CredentialAccountRecord {
+    pub id: String,
+    pub kind: CredentialAccountKind,
+    pub provider_id: String,
+    pub label: String,
+    pub secret_id: String,
+    pub masked_hint: Option<String>,
+    pub is_default: bool,
+    #[specta(type = Number)]
+    pub created_at_ms: i64,
+    #[specta(type = Number)]
+    pub updated_at_ms: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateCredentialAccountInput {
+    #[serde(default)]
+    pub id: Option<String>,
+    pub kind: CredentialAccountKind,
+    pub provider_id: String,
+    pub label: String,
+    pub secret_id: String,
+    #[serde(default)]
+    pub masked_hint: Option<String>,
+    #[serde(default)]
+    pub is_default: bool,
+}

@@ -36,12 +36,12 @@ use seri_extensions::{
 };
 use seri_providers::{
     apply_local_model_override, capabilities_for_local_model, codex_request_headers,
-    default_local_capabilities, grok_request_headers, inference_base_url, refresh_codex_grant,
-    refresh_grok_grant, CatalogModel, CatalogService, ChatMessage, ContentPart, CredentialKind,
-    MessageRole, ModelPricing, OAuthSessionManager, OpenRouterOptions, ProtocolAdapterKind,
-    ProviderCapabilities, ProviderClient, ProviderError, ProviderRegistry, ReasoningEffort,
-    ReasoningSupport, StallConfig, StreamRequest, ToolDefinition, CODEX_PROVIDER_ID,
-    DEFAULT_LOCAL_CONTEXT_WINDOW, DEFAULT_LOCAL_MAX_OUTPUT_TOKENS, GROK_PROVIDER_ID,
+    default_local_capabilities, grok_request_headers, inference_base_url, CatalogModel,
+    CatalogService, ChatMessage, ContentPart, CredentialKind, MessageRole, ModelPricing,
+    OAuthSessionManager, OpenRouterOptions, ProtocolAdapterKind, ProviderCapabilities,
+    ProviderClient, ProviderError, ProviderRegistry, ReasoningEffort, ReasoningSupport,
+    StallConfig, StreamRequest, ToolDefinition, CODEX_PROVIDER_ID, DEFAULT_LOCAL_CONTEXT_WINDOW,
+    DEFAULT_LOCAL_MAX_OUTPUT_TOKENS, GROK_PROVIDER_ID,
 };
 use seri_storage::artifacts::{validate_and_sniff_image, ArtifactStore, MAX_IMAGE_BYTES};
 use seri_storage::models::{
@@ -58,6 +58,10 @@ use specta_typescript::Number;
 use tokio_util::sync::CancellationToken;
 
 use crate::commands::{load_codex_oauth_config_from_db, load_grok_oauth_config_from_db};
+use crate::credentials::{
+    has_active_api_key_with, has_active_subscription_with, resolve_api_key_credential_with,
+    resolve_subscription_account_with,
+};
 use crate::extensions::get_archivist_config_impl;
 use crate::permissions::{resolve_effective_policy, save_project_policy_override};
 use crate::settings::{load_subagent_role_route_table, resolve_web_search_config};
@@ -141,6 +145,8 @@ pub struct SendChatInput {
     pub provider_id: String,
     pub model_id: String,
     pub credential_kind: CredentialKind,
+    #[serde(default)]
+    pub credential_id: Option<String>,
     pub reasoning_effort: Option<ReasoningEffort>,
     pub max_duration_secs: Option<u32>,
     #[serde(default)]
@@ -160,6 +166,10 @@ pub(crate) struct ResolvedTurnTarget {
     pub(crate) provider_id: String,
     pub(crate) model_id: String,
     pub(crate) credential_kind: CredentialKind,
+    #[allow(dead_code)]
+    pub(crate) credential_id: Option<String>,
+    #[allow(dead_code)]
+    pub(crate) account_label: Option<String>,
     pub(crate) adapter: ProtocolAdapterKind,
     pub(crate) base_url: String,
     pub(crate) api_key: Option<String>,
@@ -448,11 +458,8 @@ impl AppSubagentRouteResolver {
             .get(provider_id)
             .is_some_and(|desc| desc.supports_subscription);
         let has_subscription_grant =
-            supports_sub && self.oauth.load_grant(provider_id).ok().flatten().is_some();
-        let has_api_key = SecretKey::provider_api_key(provider_id)
-            .ok()
-            .and_then(|key| self.secrets.get(&key).ok().flatten())
-            .is_some_and(|val| !val.trim().is_empty());
+            supports_sub && has_active_subscription_with(&self.db, &self.oauth, provider_id);
+        let has_api_key = has_active_api_key_with(&self.db, self.secrets.as_ref(), provider_id);
 
         let catalog_has_sub_model =
             CatalogService::load_from_db(&self.db)
@@ -482,9 +489,10 @@ impl AppSubagentRouteResolver {
         provider_id: &str,
         model_id: &str,
     ) -> Result<ResolvedTurnTarget, String> {
+        let account = resolve_subscription_account_with(&self.db, &self.oauth, provider_id, None)?;
         let needs_refresh = self
             .oauth
-            .load_grant(provider_id)
+            .load_grant_for_slot(&account.secret_id)
             .map_err(|err| err.to_string())?
             .and_then(|g| g.expires_at_ms)
             .is_some_and(|exp| exp <= now_ms() + OAUTH_REFRESH_SKEW_MS);
@@ -496,6 +504,7 @@ impl AppSubagentRouteResolver {
                 &self.session_id,
                 provider_id,
                 model_id,
+                Some(&account.id),
             );
         }
 
@@ -504,6 +513,7 @@ impl AppSubagentRouteResolver {
         let session_id = self.session_id.clone();
         let provider_owned = provider_id.to_string();
         let model_owned = model_id.to_string();
+        let account_id_owned = account.id;
         let cancel = self.cancel.clone();
 
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
@@ -515,6 +525,7 @@ impl AppSubagentRouteResolver {
                         &session_id,
                         &provider_owned,
                         &model_owned,
+                        Some(&account_id_owned),
                         &cancel,
                     ))
                 });
@@ -532,6 +543,7 @@ impl AppSubagentRouteResolver {
                 &session_id,
                 &provider_owned,
                 &model_owned,
+                Some(&account_id_owned),
                 &cancel,
             ))
         })
@@ -568,6 +580,7 @@ impl SubagentRouteResolver for AppSubagentRouteResolver {
                 &self.session_id,
                 provider_id,
                 model_id,
+                None,
             ),
             CredentialKind::Local => {
                 resolve_local_target_with(&self.db, self.secrets.as_ref(), provider_id, model_id)
@@ -1039,6 +1052,7 @@ where
         &input.provider_id,
         &input.model_id,
         input.credential_kind,
+        input.credential_id.as_deref(),
         &cancel,
     )
     .await?;
@@ -1789,6 +1803,7 @@ pub(crate) async fn compact_session_impl(
         provider_id,
         model_id,
         credential_kind,
+        None,
         &cancel,
     )
     .await?;
@@ -2098,10 +2113,12 @@ pub(crate) async fn resolve_turn_target(
     provider_id: &str,
     model_id: &str,
     credential_kind: CredentialKind,
+    credential_id: Option<&str>,
     cancel: &CancellationToken,
 ) -> Result<ResolvedTurnTarget, String> {
     let provider_id = provider_id.trim();
     let model_id = model_id.trim();
+    let credential_id = credential_id.map(str::trim).filter(|s| !s.is_empty());
     if provider_id.is_empty() {
         return Err("Provider ID cannot be empty.".to_string());
     }
@@ -2116,6 +2133,7 @@ pub(crate) async fn resolve_turn_target(
             session_id,
             provider_id,
             model_id,
+            credential_id,
         ),
         CredentialKind::Subscription => {
             resolve_subscription_target_with(
@@ -2124,11 +2142,15 @@ pub(crate) async fn resolve_turn_target(
                 session_id,
                 provider_id,
                 model_id,
+                credential_id,
                 cancel,
             )
             .await
         }
         CredentialKind::Local => {
+            if credential_id.is_some() {
+                return Err("Local endpoints do not support credential accounts.".to_string());
+            }
             resolve_local_target_with(&state.db, state.secrets.as_ref(), provider_id, model_id)
         }
     }
@@ -2140,6 +2162,7 @@ fn resolve_api_key_target_with(
     session_id: &str,
     provider_id: &str,
     model_id: &str,
+    credential_id: Option<&str>,
 ) -> Result<ResolvedTurnTarget, String> {
     let registry = ProviderRegistry::with_builtins();
     let adapter = registry
@@ -2154,15 +2177,8 @@ fn resolve_api_key_target_with(
         .map_err(|err| err.to_string())?
         .to_string();
 
-    let key = SecretKey::provider_api_key(provider_id).map_err(|err| err.to_string())?;
-    let api_key = secrets
-        .get(&key)
-        .map_err(|err| err.to_string())?
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| {
-            format!("No API key configured for provider '{provider_id}'. Add one in Settings.")
-        })?;
+    let (api_key, account) =
+        resolve_api_key_credential_with(db, secrets, provider_id, credential_id)?;
 
     let catalog_model = find_catalog_model_in_db(db, provider_id, model_id, CredentialKind::ApiKey);
     let (context_window, max_output_tokens, pricing, reasoning_support, model_display_name) =
@@ -2181,6 +2197,8 @@ fn resolve_api_key_target_with(
         provider_id: provider_id.to_string(),
         model_id: model_id.to_string(),
         credential_kind: CredentialKind::ApiKey,
+        credential_id: Some(account.id),
+        account_label: Some(account.label),
         adapter,
         base_url,
         api_key: Some(api_key),
@@ -2200,6 +2218,8 @@ fn finalize_subscription_target(
     session_id: &str,
     provider_id: &str,
     model_id: &str,
+    credential_id: String,
+    account_label: String,
     grant: seri_providers::OAuthGrant,
 ) -> Result<ResolvedTurnTarget, String> {
     let registry = ProviderRegistry::with_builtins();
@@ -2241,6 +2261,8 @@ fn finalize_subscription_target(
         provider_id: provider_id.to_string(),
         model_id: model_id.to_string(),
         credential_kind: CredentialKind::Subscription,
+        credential_id: Some(credential_id),
+        account_label: Some(account_label),
         adapter,
         base_url,
         api_key: Some(grant.access_token),
@@ -2261,16 +2283,27 @@ fn resolve_fresh_subscription_target_with(
     session_id: &str,
     provider_id: &str,
     model_id: &str,
+    credential_id: Option<&str>,
 ) -> Result<ResolvedTurnTarget, String> {
+    let account = resolve_subscription_account_with(db, oauth, provider_id, credential_id)?;
     let grant = oauth
-        .load_grant(provider_id)
+        .load_grant_for_slot(&account.secret_id)
         .map_err(|err| err.to_string())?
         .ok_or_else(|| {
             format!(
-                "No active consumer subscription connected for provider '{provider_id}'. Connect it in Settings."
+                "Consumer subscription '{}' ({provider_id}) is not connected. Reconnect it in Settings.",
+                account.label
             )
         })?;
-    finalize_subscription_target(db, session_id, provider_id, model_id, grant)
+    finalize_subscription_target(
+        db,
+        session_id,
+        provider_id,
+        model_id,
+        account.id,
+        account.label,
+        grant,
+    )
 }
 
 async fn resolve_subscription_target_with(
@@ -2279,64 +2312,52 @@ async fn resolve_subscription_target_with(
     session_id: &str,
     provider_id: &str,
     model_id: &str,
+    credential_id: Option<&str>,
     cancel: &CancellationToken,
 ) -> Result<ResolvedTurnTarget, String> {
-    let mut grant = oauth
-        .load_grant(provider_id)
-        .map_err(|err| err.to_string())?
-        .ok_or_else(|| {
-            format!(
-                "No active consumer subscription connected for provider '{provider_id}'. Connect it in Settings."
-            )
-        })?;
+    let account = resolve_subscription_account_with(db, oauth, provider_id, credential_id)?;
 
-    let needs_refresh = grant
-        .expires_at_ms
-        .is_some_and(|exp| exp <= now_ms() + OAUTH_REFRESH_SKEW_MS);
-
-    if needs_refresh {
-        match provider_id {
-            GROK_PROVIDER_ID => {
-                let config = load_grok_oauth_config_from_db(db)?;
-                let http = oauth.http_client().clone();
-                let cfg_clone = config.clone();
-                let refresh_cancel = cancel.clone();
-                grant = oauth
-                    .refresh_single_flight(
-                        GROK_PROVIDER_ID,
-                        move |current| async move {
-                            refresh_grok_grant(&http, &cfg_clone, &current, &refresh_cancel).await
-                        },
-                        cancel.clone(),
-                    )
-                    .await
-                    .map_err(|err| err.to_string())?;
-            }
-            CODEX_PROVIDER_ID => {
-                let config = load_codex_oauth_config_from_db(db)?;
-                let http = oauth.http_client().clone();
-                let cfg_clone = config.clone();
-                let refresh_cancel = cancel.clone();
-                grant = oauth
-                    .refresh_single_flight(
-                        CODEX_PROVIDER_ID,
-                        move |current| async move {
-                            refresh_codex_grant(&http, &cfg_clone, &current, &refresh_cancel).await
-                        },
-                        cancel.clone(),
-                    )
-                    .await
-                    .map_err(|err| err.to_string())?;
-            }
-            _ => {
-                return Err(format!(
-                    "Provider '{provider_id}' does not support consumer subscriptions."
-                ));
-            }
+    let grant = match provider_id {
+        GROK_PROVIDER_ID => {
+            let config = load_grok_oauth_config_from_db(db)?;
+            oauth
+                .ensure_fresh_grok_grant_for_slot(
+                    &account.secret_id,
+                    &config,
+                    OAUTH_REFRESH_SKEW_MS,
+                    cancel.clone(),
+                )
+                .await
+                .map_err(|err| err.to_string())?
         }
-    }
+        CODEX_PROVIDER_ID => {
+            let config = load_codex_oauth_config_from_db(db)?;
+            oauth
+                .ensure_fresh_codex_grant_for_slot(
+                    &account.secret_id,
+                    &config,
+                    OAUTH_REFRESH_SKEW_MS,
+                    cancel.clone(),
+                )
+                .await
+                .map_err(|err| err.to_string())?
+        }
+        _ => {
+            return Err(format!(
+                "Provider '{provider_id}' does not support consumer subscriptions."
+            ));
+        }
+    };
 
-    finalize_subscription_target(db, session_id, provider_id, model_id, grant)
+    finalize_subscription_target(
+        db,
+        session_id,
+        provider_id,
+        model_id,
+        account.id,
+        account.label,
+        grant,
+    )
 }
 
 fn resolve_local_target_with(
@@ -2389,6 +2410,8 @@ fn resolve_local_target_with(
         provider_id: endpoint.id,
         model_id: model_id.to_string(),
         credential_kind: CredentialKind::Local,
+        credential_id: None,
+        account_label: None,
         adapter: ProtocolAdapterKind::OpenAiChatCompat,
         base_url,
         api_key,
@@ -2684,6 +2707,7 @@ mod tests {
                 provider_id: endpoint.id.clone(),
                 model_id: "llava-mock".to_string(),
                 credential_kind: CredentialKind::Local,
+                credential_id: None,
                 reasoning_effort: None,
                 max_duration_secs: Some(30),
                 plan_mode: false,
@@ -2781,6 +2805,7 @@ mod tests {
                 provider_id: "openai".to_string(),
                 model_id: "gpt-5".to_string(),
                 credential_kind: CredentialKind::Subscription,
+                credential_id: None,
                 reasoning_effort: None,
                 max_duration_secs: None,
                 plan_mode: false,
@@ -3037,6 +3062,7 @@ mod tests {
                 provider_id: endpoint.id.clone(),
                 model_id: "qwen-tools".to_string(),
                 credential_kind: CredentialKind::Local,
+                credential_id: None,
                 reasoning_effort: None,
                 max_duration_secs: Some(30),
                 plan_mode: false,
@@ -3210,6 +3236,7 @@ mod tests {
                 provider_id: endpoint.id.clone(),
                 model_id: "qwen-plan".to_string(),
                 credential_kind: CredentialKind::Local,
+                credential_id: None,
                 reasoning_effort: None,
                 max_duration_secs: Some(30),
                 plan_mode: true,
@@ -3740,6 +3767,7 @@ mod tests {
                 provider_id: endpoint.id.clone(),
                 model_id: "qwen-rules".to_string(),
                 credential_kind: CredentialKind::Local,
+                credential_id: None,
                 reasoning_effort: None,
                 max_duration_secs: Some(30),
                 plan_mode: false,
@@ -4109,5 +4137,231 @@ mod tests {
         assert!(resolver
             .resolve("explore", &unconfigured, &parent_request)
             .is_err());
+    }
+
+    #[tokio::test]
+    async fn resolve_turn_target_routes_by_explicit_credential_id_and_never_falls_back() {
+        let (_dir, state) = test_state();
+        let cancel = CancellationToken::new();
+
+        let api_personal = crate::credentials::add_api_key_account_impl(
+            &state,
+            "openai",
+            Some("OpenAI Personal"),
+            "sk-openai-personal-111111111111",
+            true,
+        )
+        .await
+        .unwrap()
+        .account
+        .unwrap();
+        let api_prod = crate::credentials::add_api_key_account_impl(
+            &state,
+            "openai",
+            Some("OpenAI Prod"),
+            "sk-openai-prod-222222222222",
+            true,
+        )
+        .await
+        .unwrap()
+        .account
+        .unwrap();
+
+        let sub_1_id = uuid::Uuid::new_v4().to_string();
+        let sub_1_secret = format!("openai.{sub_1_id}");
+        state
+            .oauth
+            .save_grant_for_slot(
+                &sub_1_secret,
+                &seri_providers::OAuthGrant {
+                    access_token: "chatgpt-sub-token-1".to_string(),
+                    refresh_token: Some("rt-1".to_string()),
+                    obtained_at_ms: 1_700_000_000_000,
+                    expires_at_ms: Some(4_102_444_800_000),
+                    scope: None,
+                    account_id: Some("acct_sub_1".to_string()),
+                    plan_type: Some("plus".to_string()),
+                },
+            )
+            .unwrap();
+        let sub_1 = state
+            .db
+            .create_credential_account(seri_storage::models::CreateCredentialAccountInput {
+                id: Some(sub_1_id),
+                kind: seri_storage::models::CredentialAccountKind::OauthSub,
+                provider_id: "openai".to_string(),
+                label: "ChatGPT Personal".to_string(),
+                secret_id: sub_1_secret,
+                masked_hint: Some("acct_sub_1".to_string()),
+                is_default: false,
+            })
+            .unwrap();
+
+        let sub_2_id = uuid::Uuid::new_v4().to_string();
+        let sub_2_secret = format!("openai.{sub_2_id}");
+        state
+            .oauth
+            .save_grant_for_slot(
+                &sub_2_secret,
+                &seri_providers::OAuthGrant {
+                    access_token: "chatgpt-sub-token-2".to_string(),
+                    refresh_token: Some("rt-2".to_string()),
+                    obtained_at_ms: 1_700_000_000_000,
+                    expires_at_ms: Some(4_102_444_800_000),
+                    scope: None,
+                    account_id: Some("acct_sub_2".to_string()),
+                    plan_type: Some("pro".to_string()),
+                },
+            )
+            .unwrap();
+        let sub_2 = state
+            .db
+            .create_credential_account(seri_storage::models::CreateCredentialAccountInput {
+                id: Some(sub_2_id),
+                kind: seri_storage::models::CredentialAccountKind::OauthSub,
+                provider_id: "openai".to_string(),
+                label: "ChatGPT Work".to_string(),
+                secret_id: sub_2_secret.clone(),
+                masked_hint: Some("acct_sub_2".to_string()),
+                is_default: false,
+            })
+            .unwrap();
+
+        let target_api_prod = resolve_turn_target(
+            &state,
+            "sess-1",
+            "openai",
+            "gpt-4.1",
+            CredentialKind::ApiKey,
+            Some(&api_prod.id),
+            &cancel,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            target_api_prod.api_key.as_deref(),
+            Some("sk-openai-prod-222222222222")
+        );
+        assert_eq!(
+            target_api_prod.credential_id.as_deref(),
+            Some(api_prod.id.as_str())
+        );
+        assert_eq!(
+            target_api_prod.account_label.as_deref(),
+            Some("OpenAI Prod")
+        );
+
+        let target_api_default = resolve_turn_target(
+            &state,
+            "sess-1",
+            "openai",
+            "gpt-4.1",
+            CredentialKind::ApiKey,
+            None,
+            &cancel,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            target_api_default.api_key.as_deref(),
+            Some("sk-openai-personal-111111111111")
+        );
+        assert_eq!(
+            target_api_default.credential_id.as_deref(),
+            Some(api_personal.id.as_str())
+        );
+
+        let target_sub_2 = resolve_turn_target(
+            &state,
+            "sess-1",
+            "openai",
+            "gpt-5.3-codex",
+            CredentialKind::Subscription,
+            Some(&sub_2.id),
+            &cancel,
+        )
+        .await
+        .unwrap();
+        assert_eq!(target_sub_2.api_key.as_deref(), Some("chatgpt-sub-token-2"));
+        assert_eq!(
+            target_sub_2
+                .extra_headers
+                .get("ChatGPT-Account-Id")
+                .map(String::as_str),
+            Some("acct_sub_2")
+        );
+        assert_eq!(target_sub_2.account_label.as_deref(), Some("ChatGPT Work"));
+
+        let target_sub_default = resolve_turn_target(
+            &state,
+            "sess-1",
+            "openai",
+            "gpt-5.3-codex",
+            CredentialKind::Subscription,
+            None,
+            &cancel,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            target_sub_default.api_key.as_deref(),
+            Some("chatgpt-sub-token-1")
+        );
+        assert_eq!(
+            target_sub_default.credential_id.as_deref(),
+            Some(sub_1.id.as_str())
+        );
+
+        let kind_mismatch = resolve_turn_target(
+            &state,
+            "sess-1",
+            "openai",
+            "gpt-5.3-codex",
+            CredentialKind::Subscription,
+            Some(&api_prod.id),
+            &cancel,
+        )
+        .await
+        .err()
+        .unwrap();
+        assert!(kind_mismatch.contains("not a consumer subscription account"));
+
+        state.oauth.disconnect_for_slot(&sub_2_secret).unwrap();
+        let disconnected_err = resolve_turn_target(
+            &state,
+            "sess-1",
+            "openai",
+            "gpt-5.3-codex",
+            CredentialKind::Subscription,
+            Some(&sub_2.id),
+            &cancel,
+        )
+        .await
+        .err()
+        .unwrap();
+        assert!(disconnected_err.contains("not connected"));
+
+        crate::credentials::add_api_key_account_impl(
+            &state,
+            "xai",
+            Some("xAI API"),
+            "xai-api-key-999999999999",
+            true,
+        )
+        .await
+        .unwrap();
+        let no_grok_sub = resolve_turn_target(
+            &state,
+            "sess-1",
+            "xai",
+            "grok-4",
+            CredentialKind::Subscription,
+            None,
+            &cancel,
+        )
+        .await
+        .err()
+        .unwrap();
+        assert!(no_grok_sub.contains("No active consumer subscription"));
     }
 }

@@ -12,25 +12,28 @@ use uuid::Uuid;
 use crate::error::StorageError;
 use crate::models::{
     ArtifactRecord, CatalogCacheEntry, CheckpointEntryRecord, CheckpointEntryState, CheckpointKind,
-    CheckpointRecord, CreateLocalEndpointInput, CreatePlanInput, CreateProjectInput,
-    CreateScheduleInput, CreateSessionInput, DbIntegrityReport, HooksTrustRecord,
-    LocalEndpointRecord, LocalModelOverrideRecord, LocalPreset, McpTrustRecord, MessageSearchHit,
-    NewCheckpointInput, NewReviewProposalInput, NewScheduleRunInput, PlanRecord, PlanStatus,
-    PluginStateRecord, Project, ProjectKind, ReviewProposalKind, ReviewProposalRecord,
-    ReviewProposalStatus, ScheduleCadenceKind, SchedulePhase, ScheduleRecord, ScheduleRunRecord,
-    ScheduleRunStatus, ScheduleRuntimeState, ScrubReport, SessionCompactState, SessionSummary,
-    StoredMessage, UpdateLocalEndpointInput, UpdateProjectInput, UpdateScheduleInput,
-    UpdateScheduleRunInput, UpsertHooksTrustInput, UpsertLocalModelOverrideInput,
-    UpsertMcpTrustInput, UpsertPluginStateInput, GENERAL_PROJECT_ID,
+    CheckpointRecord, CreateCredentialAccountInput, CreateLocalEndpointInput, CreatePlanInput,
+    CreateProjectInput, CreateScheduleInput, CreateSessionInput, CredentialAccountKind,
+    CredentialAccountRecord, DbIntegrityReport, HooksTrustRecord, LocalEndpointRecord,
+    LocalModelOverrideRecord, LocalPreset, McpTrustRecord, MessageSearchHit, NewCheckpointInput,
+    NewReviewProposalInput, NewScheduleRunInput, PlanRecord, PlanStatus, PluginStateRecord,
+    Project, ProjectKind, ReviewProposalKind, ReviewProposalRecord, ReviewProposalStatus,
+    ScheduleCadenceKind, SchedulePhase, ScheduleRecord, ScheduleRunRecord, ScheduleRunStatus,
+    ScheduleRuntimeState, ScrubReport, SessionCompactState, SessionSummary, StoredMessage,
+    UpdateLocalEndpointInput, UpdateProjectInput, UpdateScheduleInput, UpdateScheduleRunInput,
+    UpsertHooksTrustInput, UpsertLocalModelOverrideInput, UpsertMcpTrustInput,
+    UpsertPluginStateInput, GENERAL_PROJECT_ID,
 };
 use crate::redact::{redact_json, redact_text, SecretKind};
+use crate::secrets::SecretId;
 
-const LATEST_SCHEMA_VERSION: i64 = 5;
+const LATEST_SCHEMA_VERSION: i64 = 6;
 pub const DEFAULT_KEEP_CHECKPOINT_SESSIONS: usize = 30;
 const BUSY_TIMEOUT_MS: i64 = 5_000;
 const DEFAULT_SEARCH_LIMIT: u32 = 20;
 const MAX_SEARCH_LIMIT: u32 = 200;
 const DEFAULT_SESSION_TITLE: &str = "New session";
+pub const MAX_CREDENTIAL_LABEL_CHARS: usize = 80;
 
 const MIGRATION_V1_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS projects (
@@ -314,6 +317,23 @@ CREATE TABLE IF NOT EXISTS hooks_trust (
     approved_at_ms INTEGER NOT NULL,
     PRIMARY KEY (project_id, dir_path)
 );
+"#;
+
+const MIGRATION_V6_SQL: &str = r#"
+CREATE TABLE IF NOT EXISTS credential_accounts (
+    id TEXT PRIMARY KEY NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('api-key', 'oauth-sub')),
+    provider_id TEXT NOT NULL,
+    label TEXT NOT NULL,
+    secret_id TEXT NOT NULL UNIQUE,
+    masked_hint TEXT,
+    is_default INTEGER NOT NULL DEFAULT 0,
+    created_at_ms INTEGER NOT NULL,
+    updated_at_ms INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_credential_accounts_kind_provider
+    ON credential_accounts(kind, provider_id, is_default DESC, created_at_ms ASC);
 "#;
 
 #[derive(Clone)]
@@ -3200,6 +3220,304 @@ impl Database {
         )?;
         Ok(changed > 0)
     }
+
+    pub fn list_credential_accounts(
+        &self,
+        kind: Option<CredentialAccountKind>,
+        provider_id: Option<&str>,
+    ) -> Result<Vec<CredentialAccountRecord>, StorageError> {
+        let conn = self.lock()?;
+        let normalized_provider = provider_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_ascii_lowercase);
+        let mut records = Vec::new();
+        match (kind, normalized_provider.as_deref()) {
+            (Some(kind), Some(provider)) => {
+                let mut stmt = conn.prepare(
+                    "SELECT id, kind, provider_id, label, secret_id, masked_hint,
+                            is_default, created_at_ms, updated_at_ms
+                     FROM credential_accounts
+                     WHERE kind = ?1 AND provider_id = ?2
+                     ORDER BY provider_id ASC, is_default DESC, created_at_ms ASC, rowid ASC",
+                )?;
+                let rows =
+                    stmt.query_map(params![kind.as_str(), provider], map_credential_account_row)?;
+                for row in rows {
+                    records.push(row?);
+                }
+            }
+            (Some(kind), None) => {
+                let mut stmt = conn.prepare(
+                    "SELECT id, kind, provider_id, label, secret_id, masked_hint,
+                            is_default, created_at_ms, updated_at_ms
+                     FROM credential_accounts
+                     WHERE kind = ?1
+                     ORDER BY provider_id ASC, is_default DESC, created_at_ms ASC, rowid ASC",
+                )?;
+                let rows = stmt.query_map(params![kind.as_str()], map_credential_account_row)?;
+                for row in rows {
+                    records.push(row?);
+                }
+            }
+            (None, Some(provider)) => {
+                let mut stmt = conn.prepare(
+                    "SELECT id, kind, provider_id, label, secret_id, masked_hint,
+                            is_default, created_at_ms, updated_at_ms
+                     FROM credential_accounts
+                     WHERE provider_id = ?1
+                     ORDER BY provider_id ASC, is_default DESC, created_at_ms ASC, rowid ASC",
+                )?;
+                let rows = stmt.query_map(params![provider], map_credential_account_row)?;
+                for row in rows {
+                    records.push(row?);
+                }
+            }
+            (None, None) => {
+                let mut stmt = conn.prepare(
+                    "SELECT id, kind, provider_id, label, secret_id, masked_hint,
+                            is_default, created_at_ms, updated_at_ms
+                     FROM credential_accounts
+                     ORDER BY provider_id ASC, is_default DESC, created_at_ms ASC, rowid ASC",
+                )?;
+                let rows = stmt.query_map([], map_credential_account_row)?;
+                for row in rows {
+                    records.push(row?);
+                }
+            }
+        }
+        Ok(records)
+    }
+
+    pub fn get_credential_account(
+        &self,
+        id: &str,
+    ) -> Result<Option<CredentialAccountRecord>, StorageError> {
+        let conn = self.lock()?;
+        get_credential_account_tx(&conn, id)
+    }
+
+    pub fn get_credential_account_by_secret_id(
+        &self,
+        secret_id: &str,
+    ) -> Result<Option<CredentialAccountRecord>, StorageError> {
+        let conn = self.lock()?;
+        conn.query_row(
+            "SELECT id, kind, provider_id, label, secret_id, masked_hint,
+                    is_default, created_at_ms, updated_at_ms
+             FROM credential_accounts
+             WHERE secret_id = ?1",
+            params![secret_id],
+            map_credential_account_row,
+        )
+        .optional()
+        .map_err(StorageError::from)
+    }
+
+    pub fn get_default_credential_account(
+        &self,
+        kind: CredentialAccountKind,
+        provider_id: &str,
+    ) -> Result<Option<CredentialAccountRecord>, StorageError> {
+        let provider_id = validate_credential_provider_id(provider_id)?;
+        let conn = self.lock()?;
+        conn.query_row(
+            "SELECT id, kind, provider_id, label, secret_id, masked_hint,
+                    is_default, created_at_ms, updated_at_ms
+             FROM credential_accounts
+             WHERE kind = ?1 AND provider_id = ?2
+             ORDER BY is_default DESC, created_at_ms ASC, rowid ASC
+             LIMIT 1",
+            params![kind.as_str(), provider_id],
+            map_credential_account_row,
+        )
+        .optional()
+        .map_err(StorageError::from)
+    }
+
+    pub fn create_credential_account(
+        &self,
+        input: CreateCredentialAccountInput,
+    ) -> Result<CredentialAccountRecord, StorageError> {
+        let provider_id = validate_credential_provider_id(&input.provider_id)?;
+        let label = validate_credential_label(&input.label)?;
+        let secret_id = SecretId::new(input.secret_id.trim())?;
+        let masked_hint = normalize_credential_hint(input.masked_hint.as_deref());
+        let id = match input.id {
+            Some(raw) => {
+                let trimmed = raw.trim();
+                if trimmed.is_empty() {
+                    return Err(StorageError::InvalidInput(
+                        "credential account id must not be empty".to_string(),
+                    ));
+                }
+                trimmed.to_string()
+            }
+            None => Uuid::new_v4().to_string(),
+        };
+
+        let now = now_ms();
+        let mut conn = self.lock()?;
+        let tx = conn.transaction()?;
+
+        let sibling_count: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM credential_accounts WHERE kind = ?1 AND provider_id = ?2",
+            params![input.kind.as_str(), provider_id],
+            |row| row.get(0),
+        )?;
+        let is_default = sibling_count == 0 || input.is_default;
+        if is_default {
+            tx.execute(
+                "UPDATE credential_accounts
+                 SET is_default = 0, updated_at_ms = ?1
+                 WHERE kind = ?2 AND provider_id = ?3 AND is_default != 0",
+                params![now, input.kind.as_str(), provider_id],
+            )?;
+        }
+
+        tx.execute(
+            "INSERT INTO credential_accounts (
+                 id, kind, provider_id, label, secret_id, masked_hint,
+                 is_default, created_at_ms, updated_at_ms
+             )
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8)",
+            params![
+                id,
+                input.kind.as_str(),
+                provider_id,
+                label,
+                secret_id.as_str(),
+                masked_hint,
+                i64::from(is_default),
+                now,
+            ],
+        )?;
+        tx.commit()?;
+
+        Ok(CredentialAccountRecord {
+            id,
+            kind: input.kind,
+            provider_id,
+            label,
+            secret_id: secret_id.as_str().to_string(),
+            masked_hint,
+            is_default,
+            created_at_ms: now,
+            updated_at_ms: now,
+        })
+    }
+
+    pub fn rename_credential_account(
+        &self,
+        id: &str,
+        label: &str,
+    ) -> Result<CredentialAccountRecord, StorageError> {
+        let label = validate_credential_label(label)?;
+        let now = now_ms();
+        let conn = self.lock()?;
+        let changed = conn.execute(
+            "UPDATE credential_accounts
+             SET label = ?1, updated_at_ms = ?2
+             WHERE id = ?3",
+            params![label, now, id],
+        )?;
+        if changed == 0 {
+            return Err(StorageError::NotFound(format!("credential account '{id}'")));
+        }
+        get_credential_account_tx(&conn, id)?
+            .ok_or_else(|| StorageError::NotFound(format!("credential account '{id}'")))
+    }
+
+    pub fn update_credential_account_hint(
+        &self,
+        id: &str,
+        masked_hint: Option<&str>,
+    ) -> Result<CredentialAccountRecord, StorageError> {
+        let normalized_hint = normalize_credential_hint(masked_hint);
+        let now = now_ms();
+        let conn = self.lock()?;
+        let changed = conn.execute(
+            "UPDATE credential_accounts
+             SET masked_hint = ?1, updated_at_ms = ?2
+             WHERE id = ?3",
+            params![normalized_hint, now, id],
+        )?;
+        if changed == 0 {
+            return Err(StorageError::NotFound(format!("credential account '{id}'")));
+        }
+        get_credential_account_tx(&conn, id)?
+            .ok_or_else(|| StorageError::NotFound(format!("credential account '{id}'")))
+    }
+
+    pub fn set_default_credential_account(
+        &self,
+        id: &str,
+    ) -> Result<CredentialAccountRecord, StorageError> {
+        let now = now_ms();
+        let mut conn = self.lock()?;
+        let tx = conn.transaction()?;
+
+        let target = get_credential_account_tx(&tx, id)?
+            .ok_or_else(|| StorageError::NotFound(format!("credential account '{id}'")))?;
+
+        tx.execute(
+            "UPDATE credential_accounts
+             SET is_default = 0, updated_at_ms = ?1
+             WHERE kind = ?2 AND provider_id = ?3 AND id != ?4 AND is_default != 0",
+            params![now, target.kind.as_str(), target.provider_id, id],
+        )?;
+        tx.execute(
+            "UPDATE credential_accounts
+             SET is_default = 1, updated_at_ms = ?1
+             WHERE id = ?2",
+            params![now, id],
+        )?;
+
+        let updated = get_credential_account_tx(&tx, id)?
+            .ok_or_else(|| StorageError::NotFound(format!("credential account '{id}'")))?;
+        tx.commit()?;
+        Ok(updated)
+    }
+
+    pub fn delete_credential_account(
+        &self,
+        id: &str,
+    ) -> Result<Option<CredentialAccountRecord>, StorageError> {
+        let now = now_ms();
+        let mut conn = self.lock()?;
+        let tx = conn.transaction()?;
+
+        let Some(existing) = get_credential_account_tx(&tx, id)? else {
+            return Ok(None);
+        };
+
+        tx.execute("DELETE FROM credential_accounts WHERE id = ?1", params![id])?;
+
+        if existing.is_default {
+            let next_default_id: Option<String> = tx
+                .query_row(
+                    "SELECT id
+                     FROM credential_accounts
+                     WHERE kind = ?1 AND provider_id = ?2
+                     ORDER BY created_at_ms ASC, rowid ASC
+                     LIMIT 1",
+                    params![existing.kind.as_str(), existing.provider_id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            if let Some(next_id) = next_default_id {
+                tx.execute(
+                    "UPDATE credential_accounts
+                     SET is_default = 1, updated_at_ms = ?1
+                     WHERE id = ?2",
+                    params![now, next_id],
+                )?;
+            }
+        }
+
+        tx.commit()?;
+        Ok(Some(existing))
+    }
 }
 
 pub fn build_fts5_query(raw: &str) -> Option<String> {
@@ -3279,6 +3597,13 @@ fn run_migrations(conn: &mut Connection) -> Result<(), StorageError> {
         let tx = conn.transaction()?;
         tx.execute_batch(MIGRATION_V5_SQL)?;
         tx.pragma_update(None, "user_version", 5i64)?;
+        tx.commit()?;
+    }
+
+    if current_version < 6 {
+        let tx = conn.transaction()?;
+        tx.execute_batch(MIGRATION_V6_SQL)?;
+        tx.pragma_update(None, "user_version", 6i64)?;
         tx.commit()?;
     }
 
@@ -3837,6 +4162,80 @@ fn map_hooks_trust_row(row: &Row<'_>) -> rusqlite::Result<HooksTrustRecord> {
         sha256_manifest_json: row.get(2)?,
         aggregate_sha256: row.get(3)?,
         approved_at_ms: row.get(4)?,
+    })
+}
+
+fn validate_credential_provider_id(raw: &str) -> Result<String, StorageError> {
+    let normalized = raw.trim().to_ascii_lowercase();
+    if normalized.is_empty() {
+        return Err(StorageError::InvalidInput(
+            "credential account provider_id must not be empty".to_string(),
+        ));
+    }
+    Ok(normalized)
+}
+
+fn validate_credential_label(raw: &str) -> Result<String, StorageError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(StorageError::InvalidInput(
+            "credential account label must not be empty".to_string(),
+        ));
+    }
+    if trimmed.chars().count() > MAX_CREDENTIAL_LABEL_CHARS {
+        return Err(StorageError::InvalidInput(format!(
+            "credential account label exceeds {MAX_CREDENTIAL_LABEL_CHARS} characters"
+        )));
+    }
+    Ok(redact_text(trimmed).text)
+}
+
+fn normalize_credential_hint(raw: Option<&str>) -> Option<String> {
+    raw.map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| redact_text(s).text)
+}
+
+fn get_credential_account_tx(
+    conn: &Connection,
+    id: &str,
+) -> Result<Option<CredentialAccountRecord>, StorageError> {
+    conn.query_row(
+        "SELECT id, kind, provider_id, label, secret_id, masked_hint,
+                is_default, created_at_ms, updated_at_ms
+         FROM credential_accounts
+         WHERE id = ?1",
+        params![id],
+        map_credential_account_row,
+    )
+    .optional()
+    .map_err(StorageError::from)
+}
+
+fn map_credential_account_row(row: &Row<'_>) -> rusqlite::Result<CredentialAccountRecord> {
+    let kind_str: String = row.get(1)?;
+    let kind = CredentialAccountKind::from_db_str(&kind_str).ok_or_else(|| {
+        rusqlite::Error::FromSqlConversionFailure(
+            1,
+            rusqlite::types::Type::Text,
+            Box::new(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("unknown credential account kind '{kind_str}'"),
+            )),
+        )
+    })?;
+    let is_default_int: i64 = row.get(6)?;
+
+    Ok(CredentialAccountRecord {
+        id: row.get(0)?,
+        kind,
+        provider_id: row.get(2)?,
+        label: row.get(3)?,
+        secret_id: row.get(4)?,
+        masked_hint: row.get(5)?,
+        is_default: is_default_int != 0,
+        created_at_ms: row.get(7)?,
+        updated_at_ms: row.get(8)?,
     })
 }
 
@@ -6161,5 +6560,173 @@ mod tests {
         let integrity_after = db.check_integrity().unwrap();
         assert!(integrity_after.foreign_keys_ok);
         assert!(integrity_after.fts5_ok);
+    }
+
+    #[test]
+    fn migrates_v5_to_v6_and_exercises_credential_accounts_crud_defaults_and_redaction() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("v5-upgrade.db");
+
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.pragma_update(None, "journal_mode", "WAL").unwrap();
+            conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+            conn.execute_batch(MIGRATION_V1_SQL).unwrap();
+            conn.execute_batch(MIGRATION_V2_SQL).unwrap();
+            conn.execute_batch(MIGRATION_V3_SQL).unwrap();
+            conn.execute_batch(MIGRATION_V4_SQL).unwrap();
+            conn.execute_batch(MIGRATION_V5_SQL).unwrap();
+            conn.pragma_update(None, "user_version", 5i64).unwrap();
+            conn.execute(
+                "INSERT INTO projects (id, name, kind, roots_json, settings_json, archived, created_at_ms, updated_at_ms)
+                 VALUES ('general', 'General', 'general', '[]', '{}', 0, 1000, 1000)",
+                [],
+            )
+            .unwrap();
+        }
+
+        let db = Database::open(&db_path).unwrap();
+        {
+            let conn = db.lock().unwrap();
+            let user_version: i64 = conn
+                .pragma_query_value(None, "user_version", |r| r.get(0))
+                .unwrap();
+            assert_eq!(user_version, LATEST_SCHEMA_VERSION);
+        }
+
+        let first = db
+            .create_credential_account(CreateCredentialAccountInput {
+                id: None,
+                kind: CredentialAccountKind::ApiKey,
+                provider_id: "OpenRouter".to_string(),
+                label: "Personal".to_string(),
+                secret_id: "openrouter.acc_1".to_string(),
+                masked_hint: Some("sk-o...1111".to_string()),
+                is_default: false,
+            })
+            .unwrap();
+        assert_eq!(first.provider_id, "openrouter");
+        assert!(
+            first.is_default,
+            "first account must auto-promote to default"
+        );
+
+        let second = db
+            .create_credential_account(CreateCredentialAccountInput {
+                id: None,
+                kind: CredentialAccountKind::ApiKey,
+                provider_id: "openrouter".to_string(),
+                label: "Work".to_string(),
+                secret_id: "openrouter.acc_2".to_string(),
+                masked_hint: Some("sk-o...2222".to_string()),
+                is_default: false,
+            })
+            .unwrap();
+        assert!(!second.is_default);
+
+        let third = db
+            .create_credential_account(CreateCredentialAccountInput {
+                id: None,
+                kind: CredentialAccountKind::ApiKey,
+                provider_id: "openrouter".to_string(),
+                label: "Team".to_string(),
+                secret_id: "openrouter.acc_3".to_string(),
+                masked_hint: Some("sk-o...3333".to_string()),
+                is_default: true,
+            })
+            .unwrap();
+        assert!(third.is_default);
+        assert!(
+            !db.get_credential_account(&first.id)
+                .unwrap()
+                .unwrap()
+                .is_default
+        );
+        assert_eq!(
+            db.get_default_credential_account(CredentialAccountKind::ApiKey, "openrouter")
+                .unwrap()
+                .unwrap()
+                .id,
+            third.id
+        );
+
+        let sub = db
+            .create_credential_account(CreateCredentialAccountInput {
+                id: None,
+                kind: CredentialAccountKind::OauthSub,
+                provider_id: "openai".to_string(),
+                label: "ChatGPT #1".to_string(),
+                secret_id: "openai.sub_1".to_string(),
+                masked_hint: Some("acct_1".to_string()),
+                is_default: false,
+            })
+            .unwrap();
+        assert!(sub.is_default);
+
+        let api_list = db
+            .list_credential_accounts(Some(CredentialAccountKind::ApiKey), Some("openrouter"))
+            .unwrap();
+        assert_eq!(api_list.len(), 3);
+        assert_eq!(api_list[0].id, third.id, "default sorts first");
+
+        let renamed = db
+            .rename_credential_account(&second.id, "Work ghp_1234567890abcdefghijWXYZ")
+            .unwrap();
+        assert!(renamed.label.contains("[redacted:github-pat:WXYZ]"));
+        assert!(!renamed.label.contains("ghp_1234567890"));
+
+        let hint_updated = db
+            .update_credential_account_hint(&second.id, Some("sk-o...9999"))
+            .unwrap();
+        assert_eq!(hint_updated.masked_hint.as_deref(), Some("sk-o...9999"));
+
+        let promoted = db.set_default_credential_account(&second.id).unwrap();
+        assert!(promoted.is_default);
+        assert!(
+            !db.get_credential_account(&third.id)
+                .unwrap()
+                .unwrap()
+                .is_default
+        );
+
+        let deleted = db.delete_credential_account(&second.id).unwrap().unwrap();
+        assert_eq!(deleted.id, second.id);
+        let new_default = db
+            .get_default_credential_account(CredentialAccountKind::ApiKey, "openrouter")
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            new_default.id, first.id,
+            "deleting default must promote oldest remaining sibling"
+        );
+        assert!(new_default.is_default);
+
+        let dup_err = db.create_credential_account(CreateCredentialAccountInput {
+            id: None,
+            kind: CredentialAccountKind::ApiKey,
+            provider_id: "openrouter".to_string(),
+            label: "Dup".to_string(),
+            secret_id: "openrouter.acc_1".to_string(),
+            masked_hint: None,
+            is_default: false,
+        });
+        assert!(dup_err.is_err());
+
+        let too_long = "a".repeat(MAX_CREDENTIAL_LABEL_CHARS + 1);
+        assert!(matches!(
+            db.rename_credential_account(&first.id, &too_long),
+            Err(StorageError::InvalidInput(_))
+        ));
+
+        let bad_secret = db.create_credential_account(CreateCredentialAccountInput {
+            id: None,
+            kind: CredentialAccountKind::ApiKey,
+            provider_id: "openrouter".to_string(),
+            label: "Bad".to_string(),
+            secret_id: "bad/secret:id".to_string(),
+            masked_hint: None,
+            is_default: false,
+        });
+        assert!(matches!(bad_secret, Err(StorageError::InvalidSecretKey(_))));
     }
 }

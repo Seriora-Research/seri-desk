@@ -22,7 +22,6 @@ use seri_providers::{
 use seri_storage::models::{
     CreateScheduleInput, CreateSessionInput, ScheduleRecord, ScheduleRunRecord, UpdateScheduleInput,
 };
-use seri_storage::secrets::SecretKey;
 use seri_tools::{
     CategoryAction, PermissionMode, PermissionPolicy, PostToolHook, PreToolHook, ToolSuite,
 };
@@ -32,6 +31,7 @@ use tokio_util::sync::CancellationToken;
 use crate::chat::{
     credential_kind_to_str, parse_credential_kind, parse_reasoning_effort, resolve_turn_target,
 };
+use crate::credentials::{has_active_api_key_with, has_active_subscription_with};
 use crate::settings::resolve_web_search_config;
 use crate::state::AppState;
 
@@ -219,12 +219,11 @@ fn credential_available_for_route(
     credential_kind: CredentialKind,
 ) -> bool {
     match credential_kind {
-        CredentialKind::ApiKey => SecretKey::provider_api_key(provider_id)
-            .ok()
-            .and_then(|key| state.secrets.get(&key).ok().flatten())
-            .is_some_and(|val| !val.trim().is_empty()),
+        CredentialKind::ApiKey => {
+            has_active_api_key_with(&state.db, state.secrets.as_ref(), provider_id)
+        }
         CredentialKind::Subscription => {
-            state.oauth.load_grant(provider_id).ok().flatten().is_some()
+            has_active_subscription_with(&state.db, &state.oauth, provider_id)
         }
         CredentialKind::Local => state
             .db
@@ -465,6 +464,7 @@ async fn run_scheduled_turn_inner(
         &route.provider_id,
         &route.model_id,
         route.credential_kind,
+        None,
         &cancel,
     )
     .await
