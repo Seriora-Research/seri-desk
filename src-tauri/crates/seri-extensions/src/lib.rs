@@ -4,6 +4,7 @@ pub mod archivist;
 pub mod error;
 pub(crate) mod frontmatter;
 pub mod injection_scan;
+pub mod mcp;
 pub mod memory;
 pub mod review;
 pub mod rules;

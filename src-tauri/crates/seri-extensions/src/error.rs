@@ -43,4 +43,10 @@ pub enum ExtensionError {
 
     #[error("provider error: {0}")]
     Provider(#[from] seri_providers::ProviderError),
+
+    #[error("MCP error: {0}")]
+    Mcp(String),
+
+    #[error("trust approval required: {0}")]
+    TrustRequired(String),
 }
