@@ -42,6 +42,7 @@ export function Sidebar() {
   const searchAllProjects = useAppSelector((s) => s.searchAllProjects);
   const searchHits = useAppSelector((s) => s.searchHits);
   const isSearching = useAppSelector((s) => s.isSearching);
+  const pendingReviewCount = useAppSelector((s) => s.pendingReviews.length);
 
   const selectProject = useAppSelector((s) => s.selectProject);
   const selectSession = useAppSelector((s) => s.selectSession);
@@ -391,11 +392,20 @@ export function Sidebar() {
           size="sm"
           data-testid="settings-btn"
           title="Settings (Ctrl+,)"
-          onClick={() => openSettings("projects")}
+          onClick={() => openSettings(pendingReviewCount > 0 ? "review" : "projects")}
           className="px-2"
         >
           <Settings className="h-3.5 w-3.5" strokeWidth={1.5} />
           <span>Settings</span>
+          {pendingReviewCount > 0 && (
+            <span
+              data-testid="settings-pending-badge"
+              title={`${pendingReviewCount} pending review proposals`}
+              className="inline-flex min-w-[16px] items-center justify-center rounded-full border border-[#2c3a5e] bg-[#162038] px-1 font-mono text-[10px] leading-4 font-medium text-[#93c5fd]"
+            >
+              {pendingReviewCount}
+            </span>
+          )}
         </Button>
       </div>
     </aside>

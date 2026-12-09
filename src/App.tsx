@@ -38,16 +38,20 @@ function ErrorBanner() {
 function DesktopShell() {
   const toggleSidebar = useAppSelector((s) => s.toggleSidebar);
   const openSettings = useAppSelector((s) => s.openSettings);
+  const togglePlanMode = useAppSelector((s) => s.togglePlanMode);
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
       if (!(event.metaKey || event.ctrlKey) || event.altKey) {
         return;
       }
-      if (event.key === ",") {
+      if (event.shiftKey && event.key.toLowerCase() === "p") {
+        event.preventDefault();
+        togglePlanMode();
+      } else if (event.key === ",") {
         event.preventDefault();
         openSettings();
-      } else if (event.key.toLowerCase() === "b") {
+      } else if (!event.shiftKey && event.key.toLowerCase() === "b") {
         event.preventDefault();
         toggleSidebar();
       }
@@ -56,7 +60,7 @@ function DesktopShell() {
     return () => {
       window.removeEventListener("keydown", handleKeyDown);
     };
-  }, [openSettings, toggleSidebar]);
+  }, [openSettings, togglePlanMode, toggleSidebar]);
 
   return (
     <div className="flex h-screen w-screen flex-col overflow-hidden bg-[var(--bg-primary)] text-[var(--text-primary)]">

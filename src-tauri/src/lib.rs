@@ -5,6 +5,7 @@ use tauri_specta::{collect_commands, Builder};
 
 pub mod chat;
 pub mod commands;
+pub mod extensions;
 pub mod permissions;
 pub mod state;
 
@@ -58,6 +59,23 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
         commands::restore_checkpoint,
         commands::undo_last_checkpoint,
         commands::open_path_in_os,
+        commands::list_session_plans,
+        commands::decide_plan,
+        commands::list_pending_reviews,
+        commands::approve_review_proposal,
+        commands::reject_review_proposal,
+        commands::get_memory_contents,
+        commands::save_memory_content,
+        commands::get_archivist_config,
+        commands::update_archivist_config,
+        commands::list_active_skills,
+        commands::list_plugins,
+        commands::install_plugin_from_folder,
+        commands::set_plugin_enabled,
+        commands::uninstall_plugin,
+        commands::list_mcp_servers,
+        commands::approve_mcp_stdio_server,
+        commands::refresh_mcp_server_tools,
     ])
 }
 

@@ -2,6 +2,7 @@ import { Channel } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import {
   type AppInfo,
+  type ArchivistConfig,
   type AttachedImageView,
   type CatalogModel_Serialize,
   type ChatMessageView_Serialize,
@@ -20,21 +21,30 @@ import {
   type LocalEndpointRecord,
   type LocalHealthStatus,
   type LocalModelOverrideRecord_Serialize,
+  type McpServerStatusView,
+  type McpToolDescriptor,
+  type MemoryContentsView_Serialize,
   type MessagePartView_Serialize,
   type MessageSearchHit,
   type PermissionPolicy_Deserialize,
   type PermissionPolicy_Serialize,
+  type PlanRecord_Serialize,
+  type PlanStatus,
+  type PluginSummary_Serialize,
   type Project,
   type ProviderKind,
   type ProviderStatusView_Serialize,
   type RestoreOutcome,
   type RestorePlan,
+  type ReviewProposalView_Serialize,
   type SendChatInput_Deserialize,
   type SessionSummary,
   type SessionSummary_Serialize,
   type SessionTranscriptView_Serialize,
+  type SkillSummaryView_Serialize,
   type SubscriptionStatus_Serialize,
   type SubscriptionsOverview_Serialize,
+  type TodoItem,
   type TurnEvent_Deserialize,
   type UpdateLocalEndpointInput_Deserialize,
   type UpdateProjectInput_Deserialize,
@@ -139,6 +149,35 @@ export interface DesktopClient {
   restoreCheckpoint(sessionId: string, checkpointId: string): Promise<RestoreOutcome>;
   undoLastCheckpoint(sessionId: string): Promise<RestoreOutcome>;
   openPathInOs(path: string): Promise<void>;
+  listSessionPlans(sessionId: string): Promise<PlanRecord_Serialize[]>;
+  decidePlan(
+    planId: string,
+    status: PlanStatus,
+    feedback?: string | null,
+  ): Promise<PlanRecord_Serialize>;
+  listPendingReviews(): Promise<ReviewProposalView_Serialize[]>;
+  approveReviewProposal(
+    id: string,
+    editedContent?: string | null,
+    expectedBaseSha256?: string | null,
+  ): Promise<void>;
+  rejectReviewProposal(id: string): Promise<void>;
+  getMemoryContents(projectId: string | null): Promise<MemoryContentsView_Serialize>;
+  saveMemoryContent(scope: string, projectId: string | null, content: string): Promise<void>;
+  getArchivistConfig(): Promise<ArchivistConfig>;
+  updateArchivistConfig(config: ArchivistConfig): Promise<ArchivistConfig>;
+  listActiveSkills(projectId: string): Promise<SkillSummaryView_Serialize[]>;
+  listPlugins(projectId: string | null): Promise<PluginSummary_Serialize[]>;
+  installPluginFromFolder(sourceDir: string): Promise<PluginSummary_Serialize>;
+  setPluginEnabled(
+    pluginId: string,
+    scopeKey: string,
+    enabled: boolean,
+  ): Promise<PluginSummary_Serialize>;
+  uninstallPlugin(pluginId: string): Promise<void>;
+  listMcpServers(projectId: string): Promise<McpServerStatusView[]>;
+  approveMcpStdioServer(projectId: string, serverName: string): Promise<void>;
+  refreshMcpServerTools(projectId: string, serverName: string): Promise<McpToolDescriptor[]>;
 }
 
 export interface PreviewMessageSeed {
@@ -212,6 +251,38 @@ export interface PreviewSeed {
   ) => RestoreOutcome | Promise<RestoreOutcome>;
   onUndoLastCheckpoint?: (sessionId: string) => RestoreOutcome | Promise<RestoreOutcome>;
   onOpenPathInOs?: (path: string) => void | Promise<void>;
+  plansBySession?: Record<string, PlanRecord_Serialize[]>;
+  todosBySession?: Record<string, TodoItem[]>;
+  pendingReviews?: ReviewProposalView_Serialize[];
+  memoryContents?: {
+    user?: string;
+    global?: string;
+    byProject?: Record<string, string>;
+  };
+  archivistConfig?: ArchivistConfig;
+  activeSkillsByProject?: Record<string, SkillSummaryView_Serialize[]>;
+  plugins?: PluginSummary_Serialize[];
+  mcpServersByProject?: Record<string, McpServerStatusView[]>;
+  onDecidePlan?: (
+    planId: string,
+    status: PlanStatus,
+    feedback: string | null,
+  ) => PlanRecord_Serialize | Promise<PlanRecord_Serialize>;
+  onApproveReview?: (
+    id: string,
+    editedContent: string | null,
+    expectedBaseSha256: string | null,
+  ) => void | Promise<void>;
+  onRejectReview?: (id: string) => void | Promise<void>;
+  onSaveMemory?: (scope: string, projectId: string | null, content: string) => void | Promise<void>;
+  onInstallPlugin?: (
+    sourceDir: string,
+  ) => PluginSummary_Serialize | Promise<PluginSummary_Serialize>;
+  onApproveMcpStdio?: (projectId: string, serverName: string) => void | Promise<void>;
+  onRefreshMcpTools?: (
+    projectId: string,
+    serverName: string,
+  ) => McpToolDescriptor[] | Promise<McpToolDescriptor[]>;
 }
 
 const DEFAULT_PREVIEW_INFO: AppInfo = {
@@ -423,6 +494,36 @@ export function createTauriClient(): DesktopClient {
     openPathInOs: async (path) => {
       await commands.openPathInOs(path);
     },
+    listSessionPlans: (sessionId) => commands.listSessionPlans(sessionId),
+    decidePlan: (planId, status, feedback = null) =>
+      commands.decidePlan(planId, status, feedback ?? null),
+    listPendingReviews: () => commands.listPendingReviews(),
+    approveReviewProposal: async (id, editedContent = null, expectedBaseSha256 = null) => {
+      await commands.approveReviewProposal(id, editedContent ?? null, expectedBaseSha256 ?? null);
+    },
+    rejectReviewProposal: async (id) => {
+      await commands.rejectReviewProposal(id);
+    },
+    getMemoryContents: (projectId) => commands.getMemoryContents(projectId),
+    saveMemoryContent: async (scope, projectId, content) => {
+      await commands.saveMemoryContent(scope, projectId, content);
+    },
+    getArchivistConfig: () => commands.getArchivistConfig(),
+    updateArchivistConfig: (config) => commands.updateArchivistConfig(config),
+    listActiveSkills: (projectId) => commands.listActiveSkills(projectId),
+    listPlugins: (projectId) => commands.listPlugins(projectId),
+    installPluginFromFolder: (sourceDir) => commands.installPluginFromFolder(sourceDir),
+    setPluginEnabled: (pluginId, scopeKey, enabled) =>
+      commands.setPluginEnabled(pluginId, scopeKey, enabled),
+    uninstallPlugin: async (pluginId) => {
+      await commands.uninstallPlugin(pluginId);
+    },
+    listMcpServers: (projectId) => commands.listMcpServers(projectId),
+    approveMcpStdioServer: async (projectId, serverName) => {
+      await commands.approveMcpStdioServer(projectId, serverName);
+    },
+    refreshMcpServerTools: (projectId, serverName) =>
+      commands.refreshMcpServerTools(projectId, serverName),
   };
 }
 
@@ -692,6 +793,54 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
   const compactWindowStarts = new Map<string, number>();
   const attachedImages = new Map<string, AttachedImageView>();
   const activeTurnControllers = new Map<string, AbortController>();
+  const plansBySession = new Map<string, PlanRecord_Serialize[]>();
+  for (const [sid, list] of Object.entries(seed.plansBySession ?? {})) {
+    plansBySession.set(
+      sid,
+      list.map((p) => ({ ...p })),
+    );
+  }
+  const todosBySession = new Map<string, TodoItem[]>();
+  for (const [sid, list] of Object.entries(seed.todosBySession ?? {})) {
+    todosBySession.set(
+      sid,
+      list.map((t) => ({ ...t })),
+    );
+  }
+  let pendingReviews: ReviewProposalView_Serialize[] = (seed.pendingReviews ?? []).map((item) => ({
+    ...item,
+    proposal: { ...item.proposal },
+    diff: {
+      ...item.diff,
+      hunks: item.diff.hunks.map((h) => ({ ...h, lines: h.lines.map((l) => ({ ...l })) })),
+    },
+  }));
+  let userMemory = seed.memoryContents?.user ?? "";
+  let globalMemory = seed.memoryContents?.global ?? "";
+  const projectMemories = new Map<string, string>(
+    Object.entries(seed.memoryContents?.byProject ?? {}),
+  );
+  let archivistConfig: ArchivistConfig = seed.archivistConfig
+    ? { ...seed.archivistConfig }
+    : { enabled: true, approvalRequired: true, toolCountThreshold: 10 };
+  const activeSkillsByProject = new Map<string, SkillSummaryView_Serialize[]>();
+  for (const [pid, list] of Object.entries(seed.activeSkillsByProject ?? {})) {
+    activeSkillsByProject.set(
+      pid,
+      list.map((s) => ({ ...s })),
+    );
+  }
+  const pluginsMap = new Map<string, PluginSummary_Serialize>();
+  for (const p of seed.plugins ?? []) {
+    pluginsMap.set(p.id, { ...p });
+  }
+  const mcpServersByProject = new Map<string, McpServerStatusView[]>();
+  for (const [pid, list] of Object.entries(seed.mcpServersByProject ?? {})) {
+    mcpServersByProject.set(
+      pid,
+      list.map((s) => ({ ...s, tools: s.tools.map((t) => ({ ...t })) })),
+    );
+  }
 
   const buildTranscript = (sessionId: string): SessionTranscriptView_Serialize => {
     const session = sessions.get(sessionId);
@@ -714,6 +863,8 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
     return {
       session: { ...session },
       messages: sessionMessages,
+      plans: (plansBySession.get(sessionId) ?? []).map((p) => ({ ...p })),
+      todos: (todosBySession.get(sessionId) ?? []).map((t) => ({ ...t })),
       compactWindowStart: windowStart,
       estimatedWindowTokens: estimatePreviewTokens(sessionMessages, windowStart),
     };
@@ -1092,8 +1243,30 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
         let assistantText = "";
         let cancelled = false;
 
+        const forwardEvent = (event: TurnEvent_Deserialize) => {
+          if (event.type === "plan-artifact") {
+            const normalized: PlanRecord_Serialize = {
+              ...event.plan,
+              feedback: event.plan.feedback ?? null,
+            };
+            const list = plansBySession.get(input.sessionId) ?? [];
+            plansBySession.set(
+              input.sessionId,
+              list.some((p) => p.id === normalized.id)
+                ? list.map((p) => (p.id === normalized.id ? normalized : p))
+                : [...list, normalized],
+            );
+          } else if (event.type === "todo-updated") {
+            todosBySession.set(
+              input.sessionId,
+              event.items.map((item) => ({ ...item })),
+            );
+          }
+          onEvent(event);
+        };
+
         if (seed.sendChatResponder) {
-          const result = await seed.sendChatResponder(input, onEvent, controller.signal);
+          const result = await seed.sendChatResponder(input, forwardEvent, controller.signal);
           assistantText = result?.assistantText ?? "";
           cancelled = result?.cancelled ?? controller.signal.aborted;
         } else {
@@ -1709,6 +1882,190 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
     },
     async openPathInOs(path) {
       await seed.onOpenPathInOs?.(path);
+    },
+    async listSessionPlans(sessionId) {
+      return (plansBySession.get(sessionId) ?? []).map((p) => ({ ...p }));
+    },
+    async decidePlan(planId, status, feedback = null) {
+      if (seed.onDecidePlan) {
+        const updated = await seed.onDecidePlan(planId, status, feedback ?? null);
+        const list = plansBySession.get(updated.sessionId) ?? [];
+        plansBySession.set(
+          updated.sessionId,
+          list.some((p) => p.id === updated.id)
+            ? list.map((p) => (p.id === updated.id ? { ...updated } : p))
+            : [...list, { ...updated }],
+        );
+        return { ...updated };
+      }
+      for (const [sid, list] of plansBySession.entries()) {
+        const idx = list.findIndex((p) => p.id === planId);
+        if (idx >= 0) {
+          const existing = list[idx];
+          if (!existing) continue;
+          const updated: PlanRecord_Serialize = {
+            ...existing,
+            status,
+            feedback: feedback?.trim() ? feedback.trim() : null,
+            updatedAtMs: nextTimestamp(),
+          };
+          const nextList = list.map((p, i) => (i === idx ? updated : p));
+          plansBySession.set(sid, nextList);
+          return { ...updated };
+        }
+      }
+      throw new Error(`Plan '${planId}' not found.`);
+    },
+    async listPendingReviews() {
+      return pendingReviews.map((item) => ({
+        ...item,
+        proposal: { ...item.proposal },
+        diff: {
+          ...item.diff,
+          hunks: item.diff.hunks.map((h) => ({ ...h, lines: h.lines.map((l) => ({ ...l })) })),
+        },
+      }));
+    },
+    async approveReviewProposal(id, editedContent = null, expectedBaseSha256 = null) {
+      await seed.onApproveReview?.(id, editedContent ?? null, expectedBaseSha256 ?? null);
+      const target = pendingReviews.find((item) => item.proposal.id === id);
+      if (!target) {
+        throw new Error(`Review proposal '${id}' not found.`);
+      }
+      pendingReviews = pendingReviews.filter((item) => item.proposal.id !== id);
+    },
+    async rejectReviewProposal(id) {
+      await seed.onRejectReview?.(id);
+      const target = pendingReviews.find((item) => item.proposal.id === id);
+      if (!target) {
+        throw new Error(`Review proposal '${id}' not found.`);
+      }
+      pendingReviews = pendingReviews.filter((item) => item.proposal.id !== id);
+    },
+    async getMemoryContents(projectId) {
+      const pid = projectId?.trim() || null;
+      return {
+        user: userMemory,
+        global: globalMemory,
+        project: pid ? (projectMemories.get(pid) ?? "") : null,
+        userCap: 1375,
+        globalCap: 2200,
+        projectCap: 2200,
+      };
+    },
+    async saveMemoryContent(scope, projectId, content) {
+      await seed.onSaveMemory?.(scope, projectId, content);
+      const normalized = scope.trim().toLowerCase();
+      if (normalized === "user") {
+        userMemory = content;
+      } else if (normalized === "global" || normalized === "memory-global") {
+        globalMemory = content;
+      } else if (normalized === "project" || normalized === "memory-project") {
+        const pid = projectId?.trim();
+        if (!pid) {
+          throw new Error("Project ID is required for project memory scope.");
+        }
+        projectMemories.set(pid, content);
+      } else {
+        throw new Error(`Invalid memory scope '${scope}'.`);
+      }
+    },
+    async getArchivistConfig() {
+      return { ...archivistConfig };
+    },
+    async updateArchivistConfig(config) {
+      archivistConfig = {
+        enabled: config.enabled,
+        approvalRequired: config.approvalRequired,
+        toolCountThreshold: Math.max(1, Math.min(200, config.toolCountThreshold)),
+      };
+      return { ...archivistConfig };
+    },
+    async listActiveSkills(projectId) {
+      return (activeSkillsByProject.get(projectId) ?? []).map((s) => ({ ...s }));
+    },
+    async listPlugins() {
+      return Array.from(pluginsMap.values()).map((p) => ({ ...p }));
+    },
+    async installPluginFromFolder(sourceDir) {
+      const trimmed = sourceDir.trim();
+      if (!trimmed) {
+        throw new Error("Plugin folder path cannot be empty.");
+      }
+      if (seed.onInstallPlugin) {
+        const installed = await seed.onInstallPlugin(trimmed);
+        pluginsMap.set(installed.id, { ...installed });
+        return { ...installed };
+      }
+      const slug = trimmed.split(/[\\/]/).filter(Boolean).pop() ?? nextId("plugin");
+      const id = slug.toLowerCase().replace(/[^a-z0-9-]/g, "-") || nextId("plugin");
+      const summary: PluginSummary_Serialize = {
+        id,
+        name: slug,
+        version: "1.0.0",
+        description: `Installed from ${trimmed}`,
+        installPath: trimmed,
+        sourceUrl: null,
+        globalEnabled: true,
+        projectEnabled: null,
+        skillCount: 1,
+        ruleCount: 0,
+        agentCount: 0,
+        mcpServerCount: 0,
+        hasHooks: false,
+        requiresTrustReview: false,
+      };
+      pluginsMap.set(id, summary);
+      return { ...summary };
+    },
+    async setPluginEnabled(pluginId, scopeKey, enabled) {
+      const existing = pluginsMap.get(pluginId);
+      if (!existing) {
+        throw new Error(`Plugin '${pluginId}' is not installed.`);
+      }
+      const updated: PluginSummary_Serialize =
+        scopeKey === "global"
+          ? { ...existing, globalEnabled: enabled }
+          : { ...existing, projectEnabled: enabled };
+      pluginsMap.set(pluginId, updated);
+      return { ...updated };
+    },
+    async uninstallPlugin(pluginId) {
+      if (!pluginsMap.delete(pluginId)) {
+        throw new Error(`Plugin '${pluginId}' is not installed.`);
+      }
+    },
+    async listMcpServers(projectId) {
+      return (mcpServersByProject.get(projectId) ?? []).map((s) => ({
+        ...s,
+        tools: s.tools.map((t) => ({ ...t })),
+      }));
+    },
+    async approveMcpStdioServer(projectId, serverName) {
+      await seed.onApproveMcpStdio?.(projectId, serverName);
+      const list = mcpServersByProject.get(projectId) ?? [];
+      mcpServersByProject.set(
+        projectId,
+        list.map((s) => (s.name === serverName ? { ...s, approvedStdio: true } : s)),
+      );
+    },
+    async refreshMcpServerTools(projectId, serverName) {
+      if (seed.onRefreshMcpTools) {
+        const tools = await seed.onRefreshMcpTools(projectId, serverName);
+        const list = mcpServersByProject.get(projectId) ?? [];
+        mcpServersByProject.set(
+          projectId,
+          list.map((s) =>
+            s.name === serverName
+              ? { ...s, tools: tools.map((t) => ({ ...t })), toolCount: tools.length }
+              : s,
+          ),
+        );
+        return tools.map((t) => ({ ...t }));
+      }
+      const list = mcpServersByProject.get(projectId) ?? [];
+      const found = list.find((s) => s.name === serverName);
+      return found ? found.tools.map((t) => ({ ...t })) : [];
     },
   };
 }

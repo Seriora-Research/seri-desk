@@ -1,0 +1,316 @@
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
+import { App } from "../../App";
+import type {
+  McpServerStatusView,
+  McpToolDescriptor,
+  PluginSummary_Serialize,
+  ReviewProposalView_Serialize,
+} from "../../bindings/tauri";
+import { createPreviewClient, GENERAL_PROJECT_ID } from "../../lib/ipc";
+import { createAppStore } from "../../stores/appStore";
+
+const SAMPLE_PROPOSALS: ReviewProposalView_Serialize[] = [
+  {
+    proposal: {
+      id: "rev-1",
+      kind: "memory",
+      scope: "memory-global",
+      projectId: null,
+      targetPath: "/data/memories/MEMORY.md",
+      title: "Record pnpm convention",
+      proposedContent: "- [2026-04-02] Use pnpm for frontend checks.",
+      baseSha256: "abc123",
+      status: "pending",
+      createdAtMs: 1_700_000_000_000,
+      resolvedAtMs: null,
+    },
+    currentContent: "",
+    diff: {
+      path: "/data/memories/MEMORY.md",
+      added: 1,
+      removed: 0,
+      hunks: [
+        {
+          header: "@@ -0,0 +1,1 @@",
+          lines: [
+            {
+              kind: "add",
+              oldLine: null,
+              newLine: 1,
+              text: "- [2026-04-02] Use pnpm for frontend checks.",
+            },
+          ],
+        },
+      ],
+    },
+    staleOnDisk: false,
+  },
+  {
+    proposal: {
+      id: "rev-2",
+      kind: "skill",
+      scope: "skill-project",
+      projectId: GENERAL_PROJECT_ID,
+      targetPath: "/workspace/.seri/skills/release/SKILL.md",
+      title: "Add release checklist skill",
+      proposedContent: "---\nname: release\ndescription: Release flow\n---\n\nRun checks.",
+      baseSha256: "def456",
+      status: "pending",
+      createdAtMs: 1_700_000_001_000,
+      resolvedAtMs: null,
+    },
+    currentContent: "",
+    diff: {
+      path: "/workspace/.seri/skills/release/SKILL.md",
+      added: 1,
+      removed: 0,
+      hunks: [
+        {
+          header: "@@ -0,0 +1,1 @@",
+          lines: [{ kind: "add", oldLine: null, newLine: 1, text: "Run checks." }],
+        },
+      ],
+    },
+    staleOnDisk: true,
+  },
+];
+
+const SAMPLE_PLUGINS: PluginSummary_Serialize[] = [
+  {
+    id: "bundle-alpha",
+    name: "Bundle Alpha",
+    version: "1.2.0",
+    description: "Provides project skills and a local stdio MCP server.",
+    installPath: "/data/plugins/bundle-alpha",
+    sourceUrl: null,
+    globalEnabled: false,
+    projectEnabled: null,
+    skillCount: 2,
+    ruleCount: 1,
+    agentCount: 1,
+    mcpServerCount: 1,
+    hasHooks: true,
+    requiresTrustReview: true,
+  },
+];
+
+const SAMPLE_MCP_SERVERS: McpServerStatusView[] = [
+  {
+    name: "local-fs",
+    transportKind: "stdio",
+    displayTarget: "node server.js",
+    source: "plugin:bundle-alpha",
+    approvedStdio: false,
+    toolCount: 1,
+    tools: [
+      {
+        serverName: "local-fs",
+        name: "list_notes",
+        description: "List workspace notes",
+        inputSchema: { type: "object", properties: {} },
+        fingerprint: "9a8b7c6d5e4f",
+      },
+    ],
+  },
+];
+
+describe("Phase 5 Settings: Pending Review (Memory & Skills) and Plugins & MCP", () => {
+  it("shows Settings badge on bootstrap, approves/rejects review proposals, and edits active memory", async () => {
+    const approvedCalls: Array<{
+      id: string;
+      editedContent: string | null;
+      expectedBaseSha256: string | null;
+    }> = [];
+    const rejectedIds: string[] = [];
+    const savedMemoryCalls: Array<{ scope: string; content: string }> = [];
+
+    const client = createPreviewClient({
+      pendingReviews: SAMPLE_PROPOSALS,
+      memoryContents: {
+        user: "- [2026-04-01] Prefers concise summaries.",
+        global: "- [2026-04-01] Uses Rust workspace.",
+        byProject: { [GENERAL_PROJECT_ID]: "- [2026-04-01] General notes." },
+      },
+      activeSkillsByProject: {
+        [GENERAL_PROJECT_ID]: [
+          {
+            name: "verify-seri",
+            description: "Run desktop app verification.",
+            argumentHint: "<target>",
+            disableModelInvocation: false,
+            author: "human",
+            path: "/repo/.agents/skills/verify-seri/SKILL.md",
+          },
+        ],
+      },
+      onApproveReview: (id, editedContent, expectedBaseSha256) => {
+        approvedCalls.push({ id, editedContent, expectedBaseSha256 });
+      },
+      onRejectReview: (id) => {
+        rejectedIds.push(id);
+      },
+      onSaveMemory: (scope, _projectId, content) => {
+        savedMemoryCalls.push({ scope, content });
+      },
+    });
+
+    const store = createAppStore(client);
+    render(<App store={store} />);
+
+    // Badge appears immediately on Settings button after bootstrap.
+    await waitFor(() => {
+      expect(screen.getByTestId("settings-pending-badge")).toHaveTextContent("2");
+    });
+
+    // Clicking Settings opens Pending Review directly when items are pending.
+    fireEvent.click(screen.getByTestId("settings-btn"));
+    const modal = await screen.findByTestId("settings-modal");
+    await waitFor(() => {
+      expect(within(modal).getByTestId("review-inbox-settings")).toBeInTheDocument();
+    });
+
+    expect(within(modal).getByTestId("review-stale-rev-2")).toHaveTextContent("Changed on disk");
+    expect(within(modal).getAllByTestId("diff-viewer")).toHaveLength(2);
+
+    // Edit & Approve first proposal.
+    fireEvent.click(within(modal).getByTestId("review-edit-toggle-rev-1"));
+    fireEvent.change(within(modal).getByTestId("review-edit-input-rev-1"), {
+      target: { value: "- [2026-04-02] Use pnpm 9 for frontend checks." },
+    });
+    fireEvent.click(within(modal).getByTestId("review-approve-rev-1"));
+
+    await waitFor(() => {
+      expect(approvedCalls).toHaveLength(1);
+      expect(screen.getByTestId("settings-pending-badge")).toHaveTextContent("1");
+    });
+    expect(approvedCalls[0]).toEqual({
+      id: "rev-1",
+      editedContent: "- [2026-04-02] Use pnpm 9 for frontend checks.",
+      expectedBaseSha256: "abc123",
+    });
+
+    // Reject second proposal and confirm badge disappears.
+    fireEvent.click(within(modal).getByTestId("review-reject-rev-2"));
+    await waitFor(() => {
+      expect(rejectedIds).toEqual(["rev-2"]);
+      expect(screen.queryByTestId("settings-pending-badge")).not.toBeInTheDocument();
+    });
+
+    // Switch to Active Memory & Skills tab, edit USER.md, and toggle Archivist.
+    fireEvent.click(within(modal).getByTestId("review-tab-active"));
+    await waitFor(() => {
+      expect(within(modal).getByTestId("memory-editor-user")).toHaveValue(
+        "- [2026-04-01] Prefers concise summaries.",
+      );
+    });
+    expect(within(modal).getByText("verify-seri")).toBeInTheDocument();
+
+    fireEvent.change(within(modal).getByTestId("memory-editor-user"), {
+      target: { value: "- [2026-04-02] Updated user preference." },
+    });
+    fireEvent.click(within(modal).getByTestId("memory-save-user"));
+    await waitFor(() => {
+      expect(savedMemoryCalls).toEqual([
+        { scope: "user", content: "- [2026-04-02] Updated user preference." },
+      ]);
+    });
+
+    const archivistToggle = within(modal).getByTestId("archivist-enabled-toggle");
+    expect(archivistToggle).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(archivistToggle);
+    await waitFor(() => {
+      expect(within(modal).getByTestId("archivist-enabled-toggle")).toHaveAttribute(
+        "aria-pressed",
+        "false",
+      );
+    });
+  });
+
+  it("installs, toggles, and uninstalls plugins and approves/refreshes MCP stdio servers", async () => {
+    const approvedStdio = vi.fn();
+    const refreshedTools: McpToolDescriptor[] = [
+      {
+        serverName: "local-fs",
+        name: "list_notes",
+        description: "List workspace notes",
+        inputSchema: { type: "object", properties: {} },
+        fingerprint: "9a8b7c6d5e4f",
+      },
+      {
+        serverName: "local-fs",
+        name: "search_notes",
+        description: "Search notes by keyword",
+        inputSchema: { type: "object", properties: {} },
+        fingerprint: "112233445566",
+      },
+    ];
+
+    const client = createPreviewClient({
+      plugins: SAMPLE_PLUGINS,
+      mcpServersByProject: {
+        [GENERAL_PROJECT_ID]: SAMPLE_MCP_SERVERS,
+      },
+      onApproveMcpStdio: approvedStdio,
+      onRefreshMcpTools: () => refreshedTools,
+    });
+
+    const store = createAppStore(client);
+    render(<App store={store} />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("settings-btn")).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByTestId("settings-btn"));
+    const modal = await screen.findByTestId("settings-modal");
+    fireEvent.click(within(modal).getByTestId("settings-nav-plugins"));
+
+    await waitFor(() => {
+      expect(within(modal).getByTestId("plugins-settings")).toBeInTheDocument();
+      expect(within(modal).getByTestId("plugin-card-bundle-alpha")).toBeInTheDocument();
+    });
+
+    // Trust review badge & Global toggle.
+    expect(within(modal).getByTestId("plugin-trust-warning-bundle-alpha")).toBeInTheDocument();
+    const globalToggle = within(modal).getByTestId("plugin-toggle-global-bundle-alpha");
+    expect(globalToggle).toHaveAttribute("aria-pressed", "false");
+    fireEvent.click(globalToggle);
+    await waitFor(() => {
+      expect(within(modal).getByTestId("plugin-toggle-global-bundle-alpha")).toHaveAttribute(
+        "aria-pressed",
+        "true",
+      );
+    });
+
+    // Install a new plugin via manual path input.
+    fireEvent.change(within(modal).getByTestId("plugin-install-path"), {
+      target: { value: "/plugins/git-helper" },
+    });
+    fireEvent.click(within(modal).getByTestId("plugin-install-submit"));
+    await waitFor(() => {
+      expect(within(modal).getByTestId("plugin-card-git-helper")).toBeInTheDocument();
+    });
+
+    // Uninstall installed plugin.
+    fireEvent.click(within(modal).getByTestId("plugin-uninstall-git-helper"));
+    await waitFor(() => {
+      expect(within(modal).queryByTestId("plugin-card-git-helper")).not.toBeInTheDocument();
+    });
+
+    // Approve stdio MCP server and refresh its tools.
+    expect(within(modal).getByTestId("mcp-server-local-fs")).toHaveTextContent("9a8b7c6d5e4f");
+    fireEvent.click(within(modal).getByTestId("mcp-approve-local-fs"));
+    await waitFor(() => {
+      expect(approvedStdio).toHaveBeenCalledWith(GENERAL_PROJECT_ID, "local-fs");
+      expect(within(modal).queryByTestId("mcp-approve-local-fs")).not.toBeInTheDocument();
+    });
+
+    fireEvent.click(within(modal).getByTestId("mcp-refresh-local-fs"));
+    await waitFor(() => {
+      expect(within(modal).getByTestId("mcp-tool-fp-search_notes")).toHaveTextContent(
+        "112233445566",
+      );
+    });
+  });
+});

@@ -248,8 +248,10 @@ describe("App desktop shell", () => {
     });
 
     fireEvent.click(within(modal).getByTestId("settings-nav-review"));
-    expect(within(modal).getByText(/Memory & Skills proposals/i)).toBeInTheDocument();
-    expect(within(modal).getByText(/side-by-side diffs/i)).toBeInTheDocument();
+    await waitFor(() => {
+      expect(within(modal).getByTestId("review-inbox-settings")).toBeInTheDocument();
+      expect(within(modal).getByText(/No pending memory or skill proposals/i)).toBeInTheDocument();
+    });
 
     fireEvent.keyDown(window, { key: "Escape" });
     await waitFor(() => {
