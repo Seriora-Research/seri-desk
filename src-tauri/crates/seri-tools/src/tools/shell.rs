@@ -318,6 +318,8 @@ pub async fn run_shell(
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::*;
     use crate::eol::EolKind;
     use tempfile::TempDir;
@@ -480,6 +482,4 @@ mod tests {
             "grandchild PID {pid} should be terminated by process-tree kill"
         );
     }
-
-    use std::sync::Arc;
 }

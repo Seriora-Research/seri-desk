@@ -16,6 +16,7 @@ reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 seri-core = { path = "../seri-core" }
+seri-providers = { path = "../seri-providers" }
 seri-storage = { path = "../seri-storage" }
 similar.workspace = true
 specta.workspace = true
@@ -23,6 +24,7 @@ thiserror.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
 url.workspace = true
+uuid.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

@@ -3934,6 +3934,7 @@ dependencies = [
  "serde",
  "serde_json",
  "seri-core",
+ "seri-providers",
  "seri-storage",
  "similar",
  "specta",
@@ -3943,6 +3944,7 @@ dependencies = [
  "tokio",
  "tokio-util",
  "url",
+ "uuid",
  "windows-sys 0.59.0",
 ]
 
