@@ -1,0 +1,50 @@
+[workspace]
+resolver = "2"
+members = [
+  ".",
+  "crates/seri-storage",
+  "crates/seri-providers",
+  "crates/seri-tools",
+  "crates/seri-extensions",
+  "crates/seri-core",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+authors = ["Seriora Research"]
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+specta = { version = "=2.0.0-rc.28", features = ["derive", "function"] }
+specta-typescript = "0.0.15"
+tauri = { version = "2", features = ["specta"] }
+tauri-build = { version = "2", features = [] }
+tauri-specta = { version = "=2.0.0-rc.29", features = ["derive", "typescript"] }
+
+[package]
+name = "seri-desk"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Seri Desktop — local-first AI agent"
+
+[lib]
+name = "seri_desk_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[[bin]]
+name = "seri-desk"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build.workspace = true
+
+[dependencies]
+serde.workspace = true
+specta.workspace = true
+specta-typescript.workspace = true
+tauri.workspace = true
+tauri-specta.workspace = true
