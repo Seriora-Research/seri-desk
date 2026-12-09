@@ -3,7 +3,7 @@ use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex as StdMutex};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine;
@@ -25,8 +25,10 @@ use seri_core::{
     DISPATCH_SUBAGENTS_TOOL_NAME, PLAN_MODE_OVERLAY, SUBMIT_PLAN_TOOL_NAME, TODO_TOOL_NAME,
 };
 use seri_extensions::{
-    model_invocable_skills, render_always_rules_tier, render_skill_invocation, render_skills_tier,
-    skill_tool_definition, HookRunner, SkillEntry, SKILL_TOOL_NAME,
+    is_stdio_approved, mcp_tools_to_definitions, model_invocable_skills, redact_mcp_text,
+    render_always_rules_tier, render_skill_invocation, render_skills_tier, skill_tool_definition,
+    sync_server_trust, HookRunner, McpClient, McpServerSpec, McpToolDescriptor, SkillEntry,
+    SKILL_TOOL_NAME,
 };
 use seri_providers::{
     apply_local_model_override, capabilities_for_local_model, codex_request_headers,
@@ -41,11 +43,12 @@ use seri_storage::artifacts::{validate_and_sniff_image, ArtifactStore, MAX_IMAGE
 use seri_storage::models::{
     CheckpointRecord, PlanRecord, RestoreOutcome, RestorePlan, SessionSummary, StoredMessage,
 };
+use seri_storage::redact::redact_text;
 use seri_storage::secrets::SecretKey;
 use seri_storage::Database;
 use seri_tools::{
-    parse_unified_file_diff, FileDiff, InterruptLifecycleEvent, PostToolHook, PreToolHook,
-    ToolSuite,
+    cap_tool_result, parse_unified_file_diff, FileDiff, InterruptLifecycleEvent, PostToolHook,
+    PreToolHook, ToolSuite,
 };
 use specta_typescript::Number;
 use tokio_util::sync::CancellationToken;
@@ -60,6 +63,8 @@ const DEFAULT_SESSION_TITLE: &str = "New session";
 const AUTO_TITLE_MAX_CHARS: usize = 60;
 const OAUTH_REFRESH_SKEW_MS: i64 = 60_000;
 const MAX_IMAGE_BASE64_LEN: usize = (MAX_IMAGE_BYTES.div_ceil(3) * 4) + 1_024;
+const MCP_DISCOVERY_TIMEOUT: Duration = Duration::from_secs(2);
+const MCP_PREVIEW_MAX_CHARS: usize = 240;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
@@ -225,6 +230,135 @@ impl ModelStreamer for HydratingModelStreamer {
     }
 }
 
+#[derive(Clone)]
+struct RegisteredMcpTool {
+    spec: McpServerSpec,
+    original_name: String,
+}
+
+#[derive(Default)]
+struct McpToolRegistry {
+    definitions: Vec<ToolDefinition>,
+    by_qualified_name: HashMap<String, RegisteredMcpTool>,
+}
+
+async fn discover_turn_mcp_tools(
+    mcp: &McpClient,
+    db: &Database,
+    specs: &[McpServerSpec],
+    cancel: &CancellationToken,
+) -> McpToolRegistry {
+    if specs.is_empty() || cancel.is_cancelled() {
+        return McpToolRegistry::default();
+    }
+
+    let mut join_set = tokio::task::JoinSet::new();
+    for (idx, spec) in specs.iter().cloned().enumerate() {
+        if spec.transport.is_stdio() {
+            match is_stdio_approved(db, &spec) {
+                Ok(true) => {}
+                Ok(false) => continue,
+                Err(err) => {
+                    eprintln!(
+                        "[seri-mcp] skipping stdio server '{}' (trust check failed): {err}",
+                        spec.name
+                    );
+                    continue;
+                }
+            }
+        }
+
+        match sync_server_trust(db, &spec) {
+            Ok(Some(cached_tools)) => {
+                join_set.spawn(async move { (idx, spec, cached_tools) });
+                continue;
+            }
+            Ok(None) => {}
+            Err(err) => {
+                eprintln!(
+                    "[seri-mcp] skipping server '{}' (trust sync failed): {err}",
+                    spec.name
+                );
+                continue;
+            }
+        }
+
+        let mcp_client = mcp.clone();
+        let db_clone = db.clone();
+        let task_cancel = cancel.clone();
+        join_set.spawn(async move {
+            let tools = tokio::select! {
+                biased;
+                () = task_cancel.cancelled() => Vec::new(),
+                res = tokio::time::timeout(
+                    MCP_DISCOVERY_TIMEOUT,
+                    mcp_client.list_tools(&db_clone, &spec),
+                ) => match res {
+                    Ok(Ok(discovered)) => discovered,
+                    Ok(Err(err)) => {
+                        eprintln!(
+                            "[seri-mcp] tool discovery failed for '{}': {}",
+                            spec.name,
+                            redact_text(&redact_mcp_text(&err.to_string())).text
+                        );
+                        Vec::new()
+                    }
+                    Err(_) => {
+                        eprintln!(
+                            "[seri-mcp] tool discovery timed out after {}ms for '{}'",
+                            MCP_DISCOVERY_TIMEOUT.as_millis(),
+                            spec.name
+                        );
+                        Vec::new()
+                    }
+                }
+            };
+            (idx, spec, tools)
+        });
+    }
+
+    let mut discovered_by_server: Vec<(usize, McpServerSpec, Vec<McpToolDescriptor>)> = Vec::new();
+    while let Some(joined) = join_set.join_next().await {
+        if let Ok(entry) = joined {
+            discovered_by_server.push(entry);
+        }
+    }
+    discovered_by_server.sort_by_key(|(idx, _, _)| *idx);
+
+    let mut registry = McpToolRegistry::default();
+    for (_, spec, tools) in discovered_by_server {
+        let defs = mcp_tools_to_definitions(&tools);
+        for (tool, def) in tools.into_iter().zip(defs) {
+            let qualified = def.name.clone();
+            if registry.by_qualified_name.contains_key(&qualified) {
+                continue;
+            }
+            registry.by_qualified_name.insert(
+                qualified,
+                RegisteredMcpTool {
+                    spec: spec.clone(),
+                    original_name: tool.name,
+                },
+            );
+            registry.definitions.push(def);
+        }
+    }
+    registry
+}
+
+fn make_tool_preview(text: &str) -> String {
+    let single_line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if single_line.chars().count() <= MCP_PREVIEW_MAX_CHARS {
+        single_line
+    } else {
+        let prefix: String = single_line
+            .chars()
+            .take(MCP_PREVIEW_MAX_CHARS.saturating_sub(3))
+            .collect();
+        format!("{prefix}...")
+    }
+}
+
 struct AgentToolRouter {
     base: Arc<ToolSuite>,
     db: Database,
@@ -232,6 +366,8 @@ struct AgentToolRouter {
     emit_event: Arc<dyn Fn(TurnEvent) + Send + Sync>,
     plan_mode: bool,
     skills: Vec<SkillEntry>,
+    mcp: McpClient,
+    mcp_tools: McpToolRegistry,
     subagent_registry: Arc<AgentRegistry>,
     subagent_parent_request: StreamRequest,
     subagent_parent_config: TurnConfig,
@@ -240,6 +376,74 @@ struct AgentToolRouter {
 }
 
 impl AgentToolRouter {
+    async fn execute_mcp_tool(
+        &self,
+        qualified_name: &str,
+        arguments: &Value,
+        cancel: CancellationToken,
+    ) -> ToolExecutionOutcome {
+        if self.plan_mode {
+            return ToolExecutionOutcome::Denied {
+                kind: DenialKind::Blocked,
+                reason: format!(
+                    "MCP tool \"{qualified_name}\" is disabled while Plan Mode is active."
+                ),
+                is_destructive: false,
+                withhold_arguments: false,
+            };
+        }
+        let Some(entry) = self.mcp_tools.by_qualified_name.get(qualified_name) else {
+            return ToolExecutionOutcome::Error {
+                message: format!("Unknown MCP tool \"{qualified_name}\"."),
+            };
+        };
+        if cancel.is_cancelled() {
+            return ToolExecutionOutcome::Error {
+                message: format!("MCP tool \"{qualified_name}\" was cancelled."),
+            };
+        }
+
+        let result = tokio::select! {
+            biased;
+            () = cancel.cancelled() => {
+                return ToolExecutionOutcome::Error {
+                    message: format!("MCP tool \"{qualified_name}\" was cancelled."),
+                };
+            }
+            res = self.mcp.call_tool(
+                &self.db,
+                &entry.spec,
+                &entry.original_name,
+                arguments.clone(),
+            ) => res,
+        };
+
+        match result {
+            Ok(call_result) => {
+                let raw_text = if call_result.text.is_empty() {
+                    call_result.content.to_string()
+                } else {
+                    call_result.text
+                };
+                let redacted = redact_text(&redact_mcp_text(&raw_text)).text;
+                let capped = cap_tool_result(&redacted);
+                if call_result.is_error {
+                    ToolExecutionOutcome::Error { message: capped }
+                } else {
+                    let preview = make_tool_preview(&capped);
+                    ToolExecutionOutcome::Ok {
+                        output: capped,
+                        output_preview: preview,
+                    }
+                }
+            }
+            Err(err) => {
+                let redacted = redact_text(&redact_mcp_text(&err.to_string())).text;
+                ToolExecutionOutcome::Error { message: redacted }
+            }
+        }
+    }
+
     fn execute_skill(&self, arguments: &Value) -> ToolExecutionOutcome {
         let Some(obj) = arguments.as_object() else {
             return ToolExecutionOutcome::Error {
@@ -296,6 +500,7 @@ impl ToolExecutor for AgentToolRouter {
             strip_mutating_tool_definitions(defs, |name| self.is_read_only(name))
         } else {
             defs.push(dispatch_subagents_tool_definition(&self.subagent_registry));
+            defs.extend(self.mcp_tools.definitions.iter().cloned());
             defs
         }
     }
@@ -409,6 +614,9 @@ impl ToolExecutor for AgentToolRouter {
                 }
             }),
             other => {
+                if self.mcp_tools.by_qualified_name.contains_key(other) {
+                    return Box::pin(self.execute_mcp_tool(other, arguments, cancel));
+                }
                 if self.plan_mode && !self.base.is_read_only(other) {
                     return Box::pin(async move {
                         ToolExecutionOutcome::Denied {
@@ -697,6 +905,18 @@ where
         }
     });
 
+    let mcp_tools = if input.plan_mode {
+        McpToolRegistry::default()
+    } else {
+        discover_turn_mcp_tools(
+            &state.mcp,
+            &state.db,
+            &effective_extensions.mcp_servers,
+            &cancel,
+        )
+        .await
+    };
+
     let agent_router = AgentToolRouter {
         base: tool_suite,
         db: state.db.clone(),
@@ -704,6 +924,8 @@ where
         emit_event: router_emit,
         plan_mode: input.plan_mode,
         skills: effective_extensions.skills,
+        mcp: state.mcp.clone(),
+        mcp_tools,
         subagent_registry: Arc::new(subagent_registry),
         subagent_parent_request: base_request,
         subagent_parent_config: turn_config,
@@ -2313,5 +2535,359 @@ mod tests {
         assert_eq!(approved.status, PlanStatus::Approved);
         let listed = list_session_plans_impl(&state, &session.id).unwrap();
         assert_eq!(listed[0].status, PlanStatus::Approved);
+    }
+
+    async fn spawn_mock_http_mcp_server(
+    ) -> (String, Arc<Mutex<Vec<Value>>>, tokio::task::JoinHandle<()>) {
+        use seri_extensions::MCP_PROTOCOL_VERSION;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let captured = Arc::new(Mutex::new(Vec::new()));
+        let captured_clone = Arc::clone(&captured);
+
+        let task = tokio::spawn(async move {
+            loop {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let captured = Arc::clone(&captured_clone);
+                tokio::spawn(async move {
+                    let Some((_path, rpc)) = read_http_request(&mut stream).await else {
+                        return;
+                    };
+                    captured.lock().await.push(rpc.clone());
+                    let method = rpc.get("method").and_then(Value::as_str).unwrap_or("");
+                    let id = rpc.get("id").cloned();
+
+                    let resp_json = match method {
+                        "initialize" => Some(json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": {
+                                "protocolVersion": MCP_PROTOCOL_VERSION,
+                                "capabilities": { "tools": {} },
+                                "serverInfo": { "name": "mock-tracker", "version": "1.0.0" }
+                            }
+                        })),
+                        "notifications/initialized" => None,
+                        "tools/list" => Some(json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": {
+                                "tools": [{
+                                    "name": "lookup_ticket",
+                                    "description": "Look up a ticket status by ID",
+                                    "inputSchema": {
+                                        "type": "object",
+                                        "properties": {
+                                            "ticket_id": { "type": "string" }
+                                        },
+                                        "required": ["ticket_id"]
+                                    }
+                                }]
+                            }
+                        })),
+                        "tools/call" => {
+                            let ticket_id = rpc["params"]["arguments"]["ticket_id"]
+                                .as_str()
+                                .unwrap_or("unknown");
+                            Some(json!({
+                                "jsonrpc": "2.0",
+                                "id": id,
+                                "result": {
+                                    "content": [{
+                                        "type": "text",
+                                        "text": format!(
+                                            "https://user:pw@tracker.example/issue/{ticket_id}?token=secret123 -> TICKET-{ticket_id}: Ready"
+                                        )
+                                    }],
+                                    "isError": false
+                                }
+                            }))
+                        }
+                        _ => Some(json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "error": { "code": -32601, "message": "method not found" }
+                        })),
+                    };
+
+                    let http_resp = match resp_json {
+                        None => "HTTP/1.1 202 Accepted\r\nMcp-Session-Id: mcp-sess-1\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string(),
+                        Some(val) => {
+                            let body = val.to_string();
+                            format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nMcp-Session-Id: mcp-sess-1\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                                body.len(),
+                                body
+                            )
+                        }
+                    };
+                    let _ = stream.write_all(http_resp.as_bytes()).await;
+                    let _ = stream.shutdown().await;
+                });
+            }
+        });
+
+        (format!("http://{addr}/mcp"), captured, task)
+    }
+
+    #[tokio::test]
+    async fn mcp_http_tools_are_discovered_exposed_and_invoked_end_to_end_in_turn() {
+        use seri_core::run_turn;
+        use seri_extensions::McpTransportConfig;
+        use seri_storage::models::CreateProjectInput;
+
+        let (_data_dir, state) = test_state();
+        let workspace = tempdir().unwrap();
+
+        let project = state
+            .db
+            .create_project(CreateProjectInput {
+                name: "MCP E2E".to_string(),
+                roots: vec![workspace.path().to_string_lossy().to_string()],
+            })
+            .unwrap();
+        let session = state
+            .db
+            .create_session(CreateSessionInput {
+                project_id: project.id.clone(),
+                title: Some("MCP tool turn".to_string()),
+            })
+            .unwrap();
+
+        let (mcp_url, captured_mcp_rpcs, mcp_task) = spawn_mock_http_mcp_server().await;
+        let http_spec = McpServerSpec {
+            name: "tracker".to_string(),
+            transport: McpTransportConfig::Http {
+                url: mcp_url,
+                headers: BTreeMap::new(),
+                oauth: None,
+            },
+            source: "test".to_string(),
+        };
+        let unapproved_stdio_spec = McpServerSpec {
+            name: "unapproved-local".to_string(),
+            transport: McpTransportConfig::Stdio {
+                command: "nonexistent-stdio-binary".to_string(),
+                args: Vec::new(),
+                env: BTreeMap::new(),
+            },
+            source: "test".to_string(),
+        };
+
+        let mcp_client = McpClient::with_oauth(&state.oauth).allow_http_loopback(true);
+        let cancel = CancellationToken::new();
+        let discovered = discover_turn_mcp_tools(
+            &mcp_client,
+            &state.db,
+            &[http_spec, unapproved_stdio_spec],
+            &cancel,
+        )
+        .await;
+        assert_eq!(discovered.definitions.len(), 1);
+        assert_eq!(discovered.definitions[0].name, "mcp_tracker_lookup_ticket");
+
+        let step1_args = json!({ "ticket_id": "42" }).to_string();
+        let step1_chunk = json!({
+            "id": "chatcmpl-mcp-1",
+            "choices": [{
+                "index": 0,
+                "delta": {
+                    "role": "assistant",
+                    "tool_calls": [{
+                        "index": 0,
+                        "id": "call_mcp_1",
+                        "type": "function",
+                        "function": {
+                            "name": "mcp_tracker_lookup_ticket",
+                            "arguments": step1_args,
+                        }
+                    }]
+                },
+                "finish_reason": null
+            }]
+        });
+        let step1_finish = json!({
+            "id": "chatcmpl-mcp-1",
+            "choices": [{
+                "index": 0,
+                "delta": {},
+                "finish_reason": "tool_calls"
+            }],
+            "usage": { "prompt_tokens": 40, "completion_tokens": 12 }
+        });
+        let step1_sse = format!("data: {step1_chunk}\n\ndata: {step1_finish}\n\ndata: [DONE]\n\n");
+        let step2_sse = concat!(
+            "data: {\"id\":\"chatcmpl-mcp-2\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"Ticket 42 is ready.\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":70,\"completion_tokens\":8}}\n\n",
+            "data: [DONE]\n\n"
+        )
+        .to_string();
+
+        let (llm_base_url, captured_llm_reqs, llm_task) =
+            spawn_scripted_openai_sse_server(vec![step1_sse, step2_sse]).await;
+
+        let base_request = StreamRequest {
+            provider_id: "local-mock".to_string(),
+            model_id: "mock-model".to_string(),
+            credential_kind: CredentialKind::Local,
+            base_url: llm_base_url,
+            api_key: None,
+            extra_headers: BTreeMap::new(),
+            system_prompt: Some("You are helpful.".to_string()),
+            messages: Vec::new(),
+            tools: Vec::new(),
+            max_output_tokens: Some(1024),
+            temperature: None,
+            seed: None,
+            reasoning_effort: None,
+            capabilities: default_local_capabilities(),
+            reasoning_support: ReasoningSupport::None,
+            openrouter: None,
+            stall: StallConfig::default(),
+        };
+        let turn_config = TurnConfig {
+            context_window: 32_768,
+            max_output_tokens: Some(1024),
+            ..TurnConfig::default()
+        };
+        let workspace_roots = vec![workspace.path().to_path_buf()];
+        let effective_policy = resolve_effective_policy(&state.db, &project.id).unwrap();
+        let tool_suite = Arc::new(
+            ToolSuite::new(
+                workspace_roots.clone(),
+                effective_policy,
+                (*state.interrupts).clone(),
+            )
+            .unwrap(),
+        );
+        let streamer = Arc::new(ProviderModelStreamer::new(
+            state.provider_client.clone(),
+            ProtocolAdapterKind::OpenAiChatCompat,
+        ));
+        let summarizer = Arc::new(ProviderSummaryGenerator::new(
+            state.provider_client.clone(),
+            ProtocolAdapterKind::OpenAiChatCompat,
+            base_request.clone(),
+        ));
+        let subagent_registry = Arc::new(AgentRegistry::with_builtins());
+
+        let plan_router = AgentToolRouter {
+            base: Arc::clone(&tool_suite),
+            db: state.db.clone(),
+            interrupts: Arc::clone(&state.interrupts),
+            emit_event: Arc::new(|_| {}),
+            plan_mode: true,
+            skills: Vec::new(),
+            mcp: mcp_client.clone(),
+            mcp_tools: McpToolRegistry {
+                definitions: discovered.definitions.clone(),
+                by_qualified_name: discovered.by_qualified_name.clone(),
+            },
+            subagent_registry: Arc::clone(&subagent_registry),
+            subagent_parent_request: base_request.clone(),
+            subagent_parent_config: turn_config.clone(),
+            subagent_streamer: Arc::clone(&streamer) as Arc<dyn ModelStreamer>,
+            subagent_summarizer: Arc::clone(&summarizer) as Arc<dyn SummaryGenerator>,
+        };
+        assert!(
+            !plan_router
+                .definitions()
+                .iter()
+                .any(|d| d.name == "mcp_tracker_lookup_ticket"),
+            "MCP tools must be stripped in Plan Mode"
+        );
+
+        let router = AgentToolRouter {
+            base: tool_suite,
+            db: state.db.clone(),
+            interrupts: Arc::clone(&state.interrupts),
+            emit_event: Arc::new(|_| {}),
+            plan_mode: false,
+            skills: Vec::new(),
+            mcp: mcp_client,
+            mcp_tools: discovered,
+            subagent_registry,
+            subagent_parent_request: base_request.clone(),
+            subagent_parent_config: turn_config.clone(),
+            subagent_streamer: Arc::clone(&streamer) as Arc<dyn ModelStreamer>,
+            subagent_summarizer: Arc::clone(&summarizer) as Arc<dyn SummaryGenerator>,
+        };
+        assert!(router
+            .definitions()
+            .iter()
+            .any(|d| d.name == "mcp_tracker_lookup_ticket"));
+
+        let mut archive = ConversationArchive::from_messages(vec![ChatMessage {
+            role: MessageRole::User,
+            parts: vec![ContentPart::Text {
+                text: "Check ticket 42".to_string(),
+            }],
+        }]);
+        let ctx = TurnContext {
+            project_id: project.id.clone(),
+            session_id: session.id.clone(),
+            workspace_roots,
+            base_request,
+            config: turn_config,
+            compaction_hold: None,
+        };
+
+        let outcome = run_turn(
+            ctx,
+            &mut archive,
+            &state.db,
+            &state.turns,
+            streamer.as_ref(),
+            summarizer.as_ref(),
+            &router,
+            cancel,
+            |_| {},
+        )
+        .await
+        .unwrap();
+
+        mcp_task.abort();
+        llm_task.abort();
+
+        assert_eq!(outcome.reason, DoneReason::NoToolCall);
+
+        let llm_reqs = captured_llm_reqs.lock().await;
+        assert_eq!(llm_reqs.len(), 2);
+        let req1_tools: Vec<&str> = llm_reqs[0]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|t| t["function"]["name"].as_str())
+            .collect();
+        assert!(req1_tools.contains(&"mcp_tracker_lookup_ticket"));
+
+        let req2_tool_msg = llm_reqs[1]["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["role"] == "tool")
+            .expect("expected tool result message in step 2");
+        let tool_content = req2_tool_msg["content"].as_str().unwrap();
+        assert!(tool_content.contains("TICKET-42: Ready"));
+        assert!(!tool_content.contains("secret123"));
+        assert!(!tool_content.contains("user:pw"));
+        assert!(tool_content.contains("REDACTED"));
+
+        let mcp_rpcs = captured_mcp_rpcs.lock().await;
+        assert!(mcp_rpcs.iter().any(|r| r["method"] == "tools/list"));
+        assert!(mcp_rpcs.iter().any(|r| {
+            r["method"] == "tools/call"
+                && r["params"]["name"] == "lookup_ticket"
+                && r["params"]["arguments"]["ticket_id"] == "42"
+        }));
+
+        let transcript = load_session_transcript_impl(&state, &session.id).unwrap();
+        assert!(transcript.messages.iter().any(|m| {
+            m.parts.iter().any(
+                |p| matches!(p, MessagePartView::Text { text } if text == "Ticket 42 is ready."),
+            )
+        }));
     }
 }
