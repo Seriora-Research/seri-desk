@@ -35,6 +35,7 @@ pub struct AppState {
     pub compaction_holds: Mutex<HashMap<String, CompactionHold>>,
     pub oauth_cancels: Mutex<HashMap<String, CancellationToken>>,
     pub grok_pending_endpoints: Mutex<HashMap<String, GrokOidcEndpoints>>,
+    pub scheduler_cancel: CancellationToken,
 }
 
 impl AppState {
@@ -84,6 +85,7 @@ impl AppState {
             compaction_holds: Mutex::new(HashMap::new()),
             oauth_cancels: Mutex::new(HashMap::new()),
             grok_pending_endpoints: Mutex::new(HashMap::new()),
+            scheduler_cancel: CancellationToken::new(),
         })
     }
 

@@ -68,6 +68,23 @@ export const commands = {
 	listMcpServers: (projectId: string, options?: InvokeOptions) => __TAURI_INVOKE<McpServerStatusView[]>("list_mcp_servers", { projectId }, options),
 	approveMcpStdioServer: (projectId: string, serverName: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("approve_mcp_stdio_server", { projectId, serverName }, options),
 	refreshMcpServerTools: (projectId: string, serverName: string, options?: InvokeOptions) => __TAURI_INVOKE<McpToolDescriptor[]>("refresh_mcp_server_tools", { projectId, serverName }, options),
+	listSchedules: (projectId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<ScheduleRecord_Serialize[]>("list_schedules", { projectId }, options),
+	createSchedule: (input: CreateScheduleInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<ScheduleRecord_Serialize>("create_schedule", { input }, options),
+	updateSchedule: (id: string, input: UpdateScheduleInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<ScheduleRecord_Serialize>("update_schedule", { id, input }, options),
+	deleteSchedule: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("delete_schedule", { id }, options),
+	pauseSchedule: (id: string, reason: string | null, options?: InvokeOptions) => __TAURI_INVOKE<ScheduleRecord_Serialize>("pause_schedule", { id, reason }, options),
+	resumeSchedule: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<ScheduleRecord_Serialize>("resume_schedule", { id }, options),
+	runScheduleNow: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<ScheduleRunRecord_Serialize>("run_schedule_now", { id }, options),
+	listScheduleRuns: (scheduleId: string, limit: number | null, options?: InvokeOptions) => __TAURI_INVOKE<ScheduleRunRecord_Serialize[]>("list_schedule_runs", { scheduleId, limit }, options),
+	listProjectHooks: (projectId: string, options?: InvokeOptions) => __TAURI_INVOKE<HooksTrustStatusView_Serialize[]>("list_project_hooks", { projectId }, options),
+	approveHooksDir: (projectId: string, dirPath: string, options?: InvokeOptions) => __TAURI_INVOKE<HooksTrustStatusView_Serialize>("approve_hooks_dir", { projectId, dirPath }, options),
+	revokeHooksDir: (projectId: string, dirPath: string, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("revoke_hooks_dir", { projectId, dirPath }, options),
+	runDiagnostics: (projectId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<DiagnosticsReport_Serialize>("run_diagnostics", { projectId }, options),
+	runStorageGc: (options?: InvokeOptions) => __TAURI_INVOKE<StorageGcReport>("run_storage_gc", undefined, options),
+	runSecretScrub: (options?: InvokeOptions) => __TAURI_INVOKE<SecretScrubReport>("run_secret_scrub", undefined, options),
+	getDesktopPreferences: (options?: InvokeOptions) => __TAURI_INVOKE<DesktopPreferences_Serialize>("get_desktop_preferences", undefined, options),
+	updateDesktopPreferences: (preferences: DesktopPreferences_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<DesktopPreferences_Serialize>("update_desktop_preferences", { preferences }, options),
+	checkForUpdates: (options?: InvokeOptions) => __TAURI_INVOKE<UpdateCheckResult_Serialize>("check_for_updates", undefined, options),
 };
 
 /* Types */
@@ -192,6 +209,36 @@ export type CreateProjectInput = {
 	roots: string[],
 };
 
+export type CreateScheduleInput = CreateScheduleInput_Serialize | CreateScheduleInput_Deserialize;
+
+export type CreateScheduleInput_Deserialize = {
+	projectId: string,
+	name: string,
+	prompt: string,
+	cadenceKind: ScheduleCadenceKind,
+	cadenceValue: string,
+	timezone?: string | null,
+	allowWebTools: boolean,
+	retentionDays?: number | null,
+	maxDurationSeconds?: number | null,
+	enabled?: boolean | null,
+	nextRunAtMs?: number | null,
+};
+
+export type CreateScheduleInput_Serialize = {
+	projectId: string,
+	name: string,
+	prompt: string,
+	cadenceKind: ScheduleCadenceKind,
+	cadenceValue: string,
+	timezone: string | null,
+	allowWebTools: boolean,
+	retentionDays: number | null,
+	maxDurationSeconds: number | null,
+	enabled: boolean | null,
+	nextRunAtMs: number | null,
+};
+
 export type CreateSessionInput = CreateSessionInput_Serialize | CreateSessionInput_Deserialize;
 
 export type CreateSessionInput_Deserialize = {
@@ -208,6 +255,20 @@ export type CredentialKind = "apiKey" | "subscription" | "local";
 
 export type DenialKind = "blocked" | "declined" | "hook" | "containment";
 
+export type DesktopPreferences = DesktopPreferences_Serialize | DesktopPreferences_Deserialize;
+
+export type DesktopPreferences_Deserialize = {
+	notificationsEnabled: boolean,
+	trayEnabled: boolean,
+	quickLauncherShortcut?: string | null,
+};
+
+export type DesktopPreferences_Serialize = {
+	notificationsEnabled: boolean,
+	trayEnabled: boolean,
+	quickLauncherShortcut: string | null,
+};
+
 export type DeviceFlowChallenge = {
 	userCode: string,
 	verificationUri: string,
@@ -215,6 +276,44 @@ export type DeviceFlowChallenge = {
 	deviceCode: string,
 	intervalSecs: number,
 	expiresInSecs: number,
+};
+
+export type DiagnosticCheck = DiagnosticCheck_Serialize | DiagnosticCheck_Deserialize;
+
+export type DiagnosticCheck_Deserialize = {
+	id: string,
+	title: string,
+	status: DiagnosticStatus,
+	summary: string,
+	details: string[],
+	actionHint?: string | null,
+};
+
+export type DiagnosticCheck_Serialize = {
+	id: string,
+	title: string,
+	status: DiagnosticStatus,
+	summary: string,
+	details: string[],
+	actionHint: string | null,
+};
+
+export type DiagnosticStatus = "ok" | "warn" | "fail" | "info";
+
+export type DiagnosticsReport = DiagnosticsReport_Serialize | DiagnosticsReport_Deserialize;
+
+export type DiagnosticsReport_Deserialize = {
+	checkedAtMs: number,
+	checks: DiagnosticCheck_Deserialize[],
+	storage: StorageFootprint,
+	secretScan: SecretScanSummary,
+};
+
+export type DiagnosticsReport_Serialize = {
+	checkedAtMs: number,
+	checks: DiagnosticCheck_Serialize[],
+	storage: StorageFootprint,
+	secretScan: SecretScanSummary,
 };
 
 export type DiffHunk = DiffHunk_Serialize | DiffHunk_Deserialize;
@@ -270,6 +369,52 @@ export type GrokOAuthConfig = {
 	clientId: string,
 	proxyBaseUrl: string,
 	clientVersion: string,
+};
+
+export type HookFileChangeKind = "unchanged" | "added" | "modified" | "removed";
+
+export type HookFileReviewEntry = HookFileReviewEntry_Serialize | HookFileReviewEntry_Deserialize;
+
+export type HookFileReviewEntry_Deserialize = {
+	relativePath: string,
+	sha256?: string | null,
+	approvedSha256?: string | null,
+	content?: string | null,
+	changeKind: HookFileChangeKind,
+};
+
+export type HookFileReviewEntry_Serialize = {
+	relativePath: string,
+	sha256: string | null,
+	approvedSha256: string | null,
+	content: string | null,
+	changeKind: HookFileChangeKind,
+};
+
+export type HooksSource = "project" | "plugin";
+
+export type HooksTrustStatus = "untrusted" | "trusted" | "modified";
+
+export type HooksTrustStatusView = HooksTrustStatusView_Serialize | HooksTrustStatusView_Deserialize;
+
+export type HooksTrustStatusView_Deserialize = {
+	dirPath: string,
+	source: HooksSource,
+	status: HooksTrustStatus,
+	currentAggregateSha256: string,
+	approvedAggregateSha256?: string | null,
+	files: HookFileReviewEntry_Deserialize[],
+	approvedAtMs?: number | null,
+};
+
+export type HooksTrustStatusView_Serialize = {
+	dirPath: string,
+	source: HooksSource,
+	status: HooksTrustStatus,
+	currentAggregateSha256: string,
+	approvedAggregateSha256: string | null,
+	files: HookFileReviewEntry_Serialize[],
+	approvedAtMs: number | null,
 };
 
 export type InterruptRequest = InterruptRequest_Serialize | InterruptRequest_Deserialize;
@@ -661,6 +806,104 @@ export type ReviewProposalView_Serialize = {
 	staleOnDisk: boolean,
 };
 
+export type ScheduleCadenceKind = "once" | "interval" | "cron";
+
+export type SchedulePhase = "idle" | "claimed" | "firing";
+
+export type ScheduleRecord = ScheduleRecord_Serialize | ScheduleRecord_Deserialize;
+
+export type ScheduleRecord_Deserialize = {
+	id: string,
+	projectId: string,
+	name: string,
+	prompt: string,
+	cadenceKind: ScheduleCadenceKind,
+	cadenceValue: string,
+	timezone: string,
+	allowWebTools: boolean,
+	retentionDays: number,
+	maxDurationSeconds: number,
+	enabled: boolean,
+	phase: SchedulePhase,
+	nextRunAtMs?: number | null,
+	lastRunAtMs?: number | null,
+	consecutiveFailures: number,
+	backoffUntilMs?: number | null,
+	pauseReason?: string | null,
+	createdAtMs: number,
+	updatedAtMs: number,
+};
+
+export type ScheduleRecord_Serialize = {
+	id: string,
+	projectId: string,
+	name: string,
+	prompt: string,
+	cadenceKind: ScheduleCadenceKind,
+	cadenceValue: string,
+	timezone: string,
+	allowWebTools: boolean,
+	retentionDays: number,
+	maxDurationSeconds: number,
+	enabled: boolean,
+	phase: SchedulePhase,
+	nextRunAtMs: number | null,
+	lastRunAtMs: number | null,
+	consecutiveFailures: number,
+	backoffUntilMs: number | null,
+	pauseReason: string | null,
+	createdAtMs: number,
+	updatedAtMs: number,
+};
+
+export type ScheduleRunRecord = ScheduleRunRecord_Serialize | ScheduleRunRecord_Deserialize;
+
+export type ScheduleRunRecord_Deserialize = {
+	id: string,
+	scheduleId: string,
+	projectId: string,
+	sessionId?: string | null,
+	status: ScheduleRunStatus,
+	startedAtMs: number,
+	finishedAtMs?: number | null,
+	summary?: string | null,
+	error?: string | null,
+	createdAtMs: number,
+};
+
+export type ScheduleRunRecord_Serialize = {
+	id: string,
+	scheduleId: string,
+	projectId: string,
+	sessionId: string | null,
+	status: ScheduleRunStatus,
+	startedAtMs: number,
+	finishedAtMs: number | null,
+	summary: string | null,
+	error: string | null,
+	createdAtMs: number,
+};
+
+export type ScheduleRunStatus = "claimed" | "running" | "ok" | "timed-out" | "failed" | "paused";
+
+export type SecretKind = "github-pat" | "github-token" | "aws-access-key" | "anthropic-key" | "sk-key" | "groq-key" | "xai-key" | "google-api-key" | "slack-token" | "gitlab-pat" | "jwt" | "private-key" | "bearer" | "url-credential" | "env-secret" | "withheld";
+
+export type SecretScanSummary = {
+	dbMessagesAffected: number,
+	dbRecapsAffected: number,
+	memoryFilesAffected: number,
+	totalHits: number,
+	findingsByKind: Partial<{ [key in SecretKind]: number }>,
+};
+
+export type SecretScrubReport = {
+	messagesScrubbed: number,
+	recapsScrubbed: number,
+	memoryFilesScrubbed: number,
+	totalHitsCleaned: number,
+	findingsByKind: Partial<{ [key in SecretKind]: number }>,
+};
+
 export type SendChatInput = SendChatInput_Serialize | SendChatInput_Deserialize;
 
 export type SendChatInput_Deserialize = {
@@ -757,6 +1000,22 @@ export type SkillSummaryView_Serialize = {
 	path: string,
 };
 
+export type StorageFootprint = {
+	dbBytes: number,
+	artifactsBytes: number,
+	checkpointsBytes: number,
+	totalBytes: number,
+};
+
+export type StorageGcReport = {
+	deletedBlobs: number,
+	deletedArtifacts: number,
+	deletedScheduleRuns: number,
+	reclaimedBytes: number,
+	footprintBefore: StorageFootprint,
+	footprintAfter: StorageFootprint,
+};
+
 export type SubagentStatus = "started" | "succeeded" | "failed" | "cancelled" | "not-run";
 
 export type SubscriptionStatus = SubscriptionStatus_Serialize | SubscriptionStatus_Deserialize;
@@ -816,6 +1075,22 @@ export type TurnEvent_Deserialize = { type: "text-delta"; text: string } | { typ
 
 export type TurnEvent_Serialize = { type: "text-delta"; text: string } | { type: "reasoning-delta"; text: string } | { type: "tool-call"; callId: string; name: string; argumentsJson: string } | { type: "tool-result"; callId: string; name: string; outputPreview: string; isError: boolean } | { type: "permission-denied"; callId: string; name: string; kind: DenialKind; reason: string } | { type: "interrupt-requested"; request: InterruptRequest_Serialize } | { type: "interrupt-resolved"; interruptId: string } | { type: "plan-artifact"; plan: PlanRecord_Serialize } | { type: "todo-updated"; items: TodoItem[] } | { type: "subagent-event"; subagentId: string; role: string; status: SubagentStatus; summary: string; usage: TokenUsage; cost: CostReport_Serialize } | { type: "compacted"; windowStart: number; tokensBefore: number; tokensAfter: number } | { type: "compaction-held"; remainingTurns: number } | { type: "message-trimmed"; seq: number; tokensAfter: number } | { type: "usage"; usage: TokenUsage; cost: CostReport_Serialize; servedProvider: string; latencyMs: number } | { type: "retry"; attempt: number; reason: string } | { type: "warning"; message: string } | { type: "done"; reason: DoneReason; totalUsage: TokenUsage; totalCost: CostReport_Serialize } | { type: "error"; message: string };
 
+export type UpdateCheckResult = UpdateCheckResult_Serialize | UpdateCheckResult_Deserialize;
+
+export type UpdateCheckResult_Deserialize = {
+	status: UpdateStatusKind,
+	currentVersion: string,
+	latestVersion?: string | null,
+	notes?: string | null,
+};
+
+export type UpdateCheckResult_Serialize = {
+	status: UpdateStatusKind,
+	currentVersion: string,
+	latestVersion: string | null,
+	notes: string | null,
+};
+
 export type UpdateLocalEndpointInput = UpdateLocalEndpointInput_Serialize | UpdateLocalEndpointInput_Deserialize;
 
 export type UpdateLocalEndpointInput_Deserialize = {
@@ -843,6 +1118,36 @@ export type UpdateProjectInput_Serialize = {
 	roots: string[] | null,
 	archived: boolean | null,
 };
+
+export type UpdateScheduleInput = UpdateScheduleInput_Serialize | UpdateScheduleInput_Deserialize;
+
+export type UpdateScheduleInput_Deserialize = {
+	name?: string | null,
+	prompt?: string | null,
+	cadenceKind?: ScheduleCadenceKind | null,
+	cadenceValue?: string | null,
+	timezone?: string | null,
+	allowWebTools?: boolean | null,
+	retentionDays?: number | null,
+	maxDurationSeconds?: number | null,
+	enabled?: boolean | null,
+	nextRunAtMs?: number | null,
+};
+
+export type UpdateScheduleInput_Serialize = {
+	name: string | null,
+	prompt: string | null,
+	cadenceKind: ScheduleCadenceKind | null,
+	cadenceValue: string | null,
+	timezone: string | null,
+	allowWebTools: boolean | null,
+	retentionDays: number | null,
+	maxDurationSeconds: number | null,
+	enabled: boolean | null,
+	nextRunAtMs: number | null,
+};
+
+export type UpdateStatusKind = "unconfigured" | "up-to-date" | "available" | "error";
 
 export type UpsertLocalModelOverrideInput = UpsertLocalModelOverrideInput_Serialize | UpsertLocalModelOverrideInput_Deserialize;
 
