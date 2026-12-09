@@ -3,11 +3,14 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { MessagePartView_Serialize } from "../../bindings/tauri";
 import { Badge } from "../../components/ui";
 import { useAppSelector } from "../../stores/appStore";
+import { PlanArtifactCard } from "../artifacts/PlanArtifactCard";
 import { InterruptCard } from "../interrupts/InterruptCard";
 import { ChatComposer } from "./ChatComposer";
 import { ChatHeader } from "./ChatHeader";
 import { CheckpointPanel } from "./CheckpointPanel";
 import { MessageBubble, OptimisticUserBubble, StreamingAssistantBubble } from "./MessageBubble";
+import { SubagentCard } from "./SubagentCard";
+import { TodoBlock } from "./TodoBlock";
 
 export function ChatView() {
   const projects = useAppSelector((s) => s.projects);
@@ -19,12 +22,18 @@ export function ChatView() {
   const turnMetaBySession = useAppSelector((s) => s.turnMetaBySession);
   const pendingInterruptBySession = useAppSelector((s) => s.pendingInterruptBySession);
   const toolEventsBySession = useAppSelector((s) => s.toolEventsBySession);
+  const plansBySession = useAppSelector((s) => s.plansBySession);
+  const todosBySession = useAppSelector((s) => s.todosBySession);
+  const subagentsBySession = useAppSelector((s) => s.subagentsBySession);
   const loading = useAppSelector((s) => s.loading);
 
   const openSettings = useAppSelector((s) => s.openSettings);
   const forkFromMessage = useAppSelector((s) => s.forkFromMessage);
   const resolveInterrupt = useAppSelector((s) => s.resolveInterrupt);
   const openPathInOs = useAppSelector((s) => s.openPathInOs);
+  const approveAndExecutePlan = useAppSelector((s) => s.approveAndExecutePlan);
+  const requestPlanChanges = useAppSelector((s) => s.requestPlanChanges);
+  const declinePlan = useAppSelector((s) => s.declinePlan);
 
   const [checkpointsOpen, setCheckpointsOpen] = useState(false);
 
@@ -38,6 +47,13 @@ export function ChatView() {
     ? (pendingInterruptBySession[activeSession.id] ?? null)
     : null;
   const liveToolEvents = activeSession ? (toolEventsBySession[activeSession.id] ?? []) : [];
+  const sessionPlans = activeSession
+    ? (plansBySession[activeSession.id] ?? transcript?.plans ?? [])
+    : [];
+  const sessionTodos = activeSession
+    ? (todosBySession[activeSession.id] ?? transcript?.todos ?? [])
+    : [];
+  const sessionSubagents = activeSession ? (subagentsBySession[activeSession.id] ?? []) : [];
 
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const stickToBottomRef = useRef(true);
@@ -79,7 +95,7 @@ export function ChatView() {
     stickToBottomRef.current = distanceFromBottom < 80;
   };
 
-  const scrollTriggerKey = `${activeSessionId ?? ""}:${visibleMessages.length}:${streamState?.text.length ?? 0}:${streamState?.reasoning.length ?? 0}:${streamState?.turnActive ? 1 : 0}:${liveToolEvents.length}:${pendingInterrupt?.interruptId ?? ""}`;
+  const scrollTriggerKey = `${activeSessionId ?? ""}:${visibleMessages.length}:${streamState?.text.length ?? 0}:${streamState?.reasoning.length ?? 0}:${streamState?.turnActive ? 1 : 0}:${liveToolEvents.length}:${pendingInterrupt?.interruptId ?? ""}:${sessionPlans.length}:${sessionTodos.length}:${sessionSubagents.length}`;
   useEffect(() => {
     if (lastSessionIdRef.current !== activeSessionId) {
       lastSessionIdRef.current = activeSessionId;
@@ -233,6 +249,31 @@ export function ChatView() {
                 onOpenFile={(path) => void openPathInOs(path)}
               />
             </>
+          )}
+
+          {sessionTodos.length > 0 && <TodoBlock items={sessionTodos} />}
+
+          {sessionSubagents.length > 0 && (
+            <div className="flex flex-col gap-2">
+              {sessionSubagents.map((sub) => (
+                <SubagentCard key={sub.subagentId} subagent={sub} />
+              ))}
+            </div>
+          )}
+
+          {sessionPlans.length > 0 && (
+            <div className="flex flex-col gap-3">
+              {sessionPlans.map((plan) => (
+                <PlanArtifactCard
+                  key={plan.id}
+                  plan={plan}
+                  disabled={Boolean(streamState?.turnActive)}
+                  onApprove={approveAndExecutePlan}
+                  onRequestChanges={requestPlanChanges}
+                  onDecline={declinePlan}
+                />
+              ))}
+            </div>
           )}
 
           {pendingInterrupt && (

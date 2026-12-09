@@ -1,4 +1,4 @@
-import { ArrowUp, ImagePlus, Shield, Square, X } from "lucide-react";
+import { ArrowUp, Compass, ImagePlus, Shield, Square, X } from "lucide-react";
 import {
   type ClipboardEvent,
   type DragEvent,
@@ -31,9 +31,11 @@ export function ChatComposer() {
   const projectPermissionPolicyByProject = useAppSelector(
     (s) => s.projectPermissionPolicyByProject,
   );
+  const planMode = useAppSelector((s) => s.planMode);
 
   const setSelectedEffort = useAppSelector((s) => s.setSelectedEffort);
   const setActiveProjectPermissionMode = useAppSelector((s) => s.setActiveProjectPermissionMode);
+  const togglePlanMode = useAppSelector((s) => s.togglePlanMode);
   const createSession = useAppSelector((s) => s.createSession);
   const sendMessage = useAppSelector((s) => s.sendMessage);
   const cancelActiveTurn = useAppSelector((s) => s.cancelActiveTurn);
@@ -226,7 +228,9 @@ export function ChatComposer() {
           aria-label="Message input"
           placeholder={
             selectedModel
-              ? `Ask ${selectedModel.displayName}...`
+              ? planMode
+                ? `Plan with ${selectedModel.displayName} (read-only)...`
+                : `Ask ${selectedModel.displayName}...`
               : "Configure a model in Settings to start chatting..."
           }
           onChange={(event) => {
@@ -276,6 +280,24 @@ export function ChatComposer() {
               disabled={turnActive}
             />
           )}
+
+          <button
+            type="button"
+            disabled={turnActive}
+            data-testid="plan-mode-toggle"
+            aria-pressed={planMode}
+            aria-label={planMode ? "Disable Plan Mode" : "Enable Plan Mode"}
+            title="Toggle Plan Mode (Ctrl+Shift+P)"
+            onClick={togglePlanMode}
+            className={`inline-flex h-7 items-center gap-1.5 rounded-md border px-2 text-[11px] font-medium transition-colors disabled:pointer-events-none disabled:opacity-45 ${
+              planMode
+                ? "border-[#2c3a5e] bg-[#111726] text-[#93c5fd] hover:border-[#3e5285]"
+                : "border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:border-[#32323a] hover:text-[var(--text-primary)]"
+            }`}
+          >
+            <Compass className="h-3 w-3 shrink-0" strokeWidth={1.5} />
+            <span>Plan</span>
+          </button>
 
           <button
             type="button"
