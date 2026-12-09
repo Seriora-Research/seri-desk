@@ -14,8 +14,9 @@ use crate::models::{
     ArtifactRecord, CatalogCacheEntry, CheckpointEntryRecord, CheckpointEntryState, CheckpointKind,
     CheckpointRecord, CreateLocalEndpointInput, CreatePlanInput, CreateProjectInput,
     CreateSessionInput, LocalEndpointRecord, LocalModelOverrideRecord, LocalPreset,
-    MessageSearchHit, NewCheckpointInput, PlanRecord, PlanStatus, Project, ProjectKind,
-    ScrubReport, SessionCompactState, SessionSummary, StoredMessage, UpdateLocalEndpointInput,
+    MessageSearchHit, NewCheckpointInput, NewReviewProposalInput, PlanRecord, PlanStatus, Project,
+    ProjectKind, ReviewProposalKind, ReviewProposalRecord, ReviewProposalStatus, ScrubReport,
+    SessionCompactState, SessionSummary, StoredMessage, UpdateLocalEndpointInput,
     UpdateProjectInput, UpsertLocalModelOverrideInput, GENERAL_PROJECT_ID,
 };
 use crate::redact::{redact_json, redact_text, SecretKind};
@@ -1948,6 +1949,154 @@ impl Database {
         get_plan_tx(&conn, plan_id)?
             .ok_or_else(|| StorageError::NotFound(format!("plan '{plan_id}'")))
     }
+
+    pub fn insert_review_proposal(
+        &self,
+        input: NewReviewProposalInput,
+    ) -> Result<ReviewProposalRecord, StorageError> {
+        let scope = input.scope.trim();
+        if scope.is_empty() {
+            return Err(StorageError::InvalidInput(
+                "review proposal scope must not be empty".to_string(),
+            ));
+        }
+        let target_path = input.target_path.trim();
+        if target_path.is_empty() {
+            return Err(StorageError::InvalidInput(
+                "review proposal target_path must not be empty".to_string(),
+            ));
+        }
+        let title = input.title.trim();
+        if title.is_empty() {
+            return Err(StorageError::InvalidInput(
+                "review proposal title must not be empty".to_string(),
+            ));
+        }
+
+        let project_id = input
+            .project_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .map(ToOwned::to_owned);
+        let base_sha256 = input
+            .base_sha256
+            .as_deref()
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .map(ToOwned::to_owned);
+
+        let id = Uuid::new_v4().to_string();
+        let redacted_title = redact_text(title).text;
+        let redacted_content = redact_text(&input.proposed_content).text;
+        let now = now_ms();
+
+        let conn = self.lock()?;
+        conn.execute(
+            "INSERT INTO review_proposals (
+                 id, kind, scope, project_id, target_path, title, proposed_content,
+                 base_sha256, status, created_at_ms, resolved_at_ms
+             )
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, NULL)",
+            params![
+                id,
+                input.kind.as_str(),
+                scope,
+                project_id,
+                target_path,
+                redacted_title,
+                redacted_content,
+                base_sha256,
+                ReviewProposalStatus::Pending.as_str(),
+                now
+            ],
+        )?;
+
+        Ok(ReviewProposalRecord {
+            id,
+            kind: input.kind,
+            scope: scope.to_string(),
+            project_id,
+            target_path: target_path.to_string(),
+            title: redacted_title,
+            proposed_content: redacted_content,
+            base_sha256,
+            status: ReviewProposalStatus::Pending,
+            created_at_ms: now,
+            resolved_at_ms: None,
+        })
+    }
+
+    pub fn list_review_proposals(
+        &self,
+        status_filter: Option<ReviewProposalStatus>,
+    ) -> Result<Vec<ReviewProposalRecord>, StorageError> {
+        let conn = self.lock()?;
+        let mut proposals = Vec::new();
+        match status_filter {
+            Some(status) => {
+                let mut stmt = conn.prepare(
+                    "SELECT id, kind, scope, project_id, target_path, title, proposed_content,
+                            base_sha256, status, created_at_ms, resolved_at_ms
+                     FROM review_proposals
+                     WHERE status = ?1
+                     ORDER BY created_at_ms DESC, rowid DESC",
+                )?;
+                let rows = stmt.query_map(params![status.as_str()], map_review_proposal_row)?;
+                for row in rows {
+                    proposals.push(row?);
+                }
+            }
+            None => {
+                let mut stmt = conn.prepare(
+                    "SELECT id, kind, scope, project_id, target_path, title, proposed_content,
+                            base_sha256, status, created_at_ms, resolved_at_ms
+                     FROM review_proposals
+                     ORDER BY created_at_ms DESC, rowid DESC",
+                )?;
+                let rows = stmt.query_map([], map_review_proposal_row)?;
+                for row in rows {
+                    proposals.push(row?);
+                }
+            }
+        }
+        Ok(proposals)
+    }
+
+    pub fn get_review_proposal(
+        &self,
+        id: &str,
+    ) -> Result<Option<ReviewProposalRecord>, StorageError> {
+        let conn = self.lock()?;
+        get_review_proposal_tx(&conn, id)
+    }
+
+    pub fn resolve_review_proposal(
+        &self,
+        id: &str,
+        status: ReviewProposalStatus,
+    ) -> Result<ReviewProposalRecord, StorageError> {
+        if status == ReviewProposalStatus::Pending {
+            return Err(StorageError::InvalidInput(
+                "resolve_review_proposal requires approved or rejected status".to_string(),
+            ));
+        }
+
+        let now = now_ms();
+        let conn = self.lock()?;
+        let changed = conn.execute(
+            "UPDATE review_proposals
+             SET status = ?1, resolved_at_ms = ?2
+             WHERE id = ?3",
+            params![status.as_str(), now, id],
+        )?;
+        if changed == 0 {
+            return Err(StorageError::NotFound(format!("review proposal '{id}'")));
+        }
+
+        get_review_proposal_tx(&conn, id)?
+            .ok_or_else(|| StorageError::NotFound(format!("review proposal '{id}'")))
+    }
 }
 
 pub fn build_fts5_query(raw: &str) -> Option<String> {
@@ -2366,6 +2515,62 @@ fn map_plan_row(row: &Row<'_>) -> rusqlite::Result<PlanRecord> {
         feedback: row.get(6)?,
         created_at_ms: row.get(7)?,
         updated_at_ms: row.get(8)?,
+    })
+}
+
+fn get_review_proposal_tx(
+    conn: &Connection,
+    id: &str,
+) -> Result<Option<ReviewProposalRecord>, StorageError> {
+    conn.query_row(
+        "SELECT id, kind, scope, project_id, target_path, title, proposed_content,
+                base_sha256, status, created_at_ms, resolved_at_ms
+         FROM review_proposals
+         WHERE id = ?1",
+        params![id],
+        map_review_proposal_row,
+    )
+    .optional()
+    .map_err(StorageError::from)
+}
+
+fn map_review_proposal_row(row: &Row<'_>) -> rusqlite::Result<ReviewProposalRecord> {
+    let kind_str: String = row.get(1)?;
+    let kind = ReviewProposalKind::from_db_str(&kind_str).ok_or_else(|| {
+        rusqlite::Error::FromSqlConversionFailure(
+            1,
+            rusqlite::types::Type::Text,
+            Box::new(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("unknown review proposal kind '{kind_str}'"),
+            )),
+        )
+    })?;
+
+    let status_str: String = row.get(8)?;
+    let status = ReviewProposalStatus::from_db_str(&status_str).ok_or_else(|| {
+        rusqlite::Error::FromSqlConversionFailure(
+            8,
+            rusqlite::types::Type::Text,
+            Box::new(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("unknown review proposal status '{status_str}'"),
+            )),
+        )
+    })?;
+
+    Ok(ReviewProposalRecord {
+        id: row.get(0)?,
+        kind,
+        scope: row.get(2)?,
+        project_id: row.get(3)?,
+        target_path: row.get(4)?,
+        title: row.get(5)?,
+        proposed_content: row.get(6)?,
+        base_sha256: row.get(7)?,
+        status,
+        created_at_ms: row.get(9)?,
+        resolved_at_ms: row.get(10)?,
     })
 }
 
@@ -4290,5 +4495,102 @@ mod tests {
         assert!(db.delete_session("s-v3").unwrap());
         assert!(db.list_session_plans("s-v3").unwrap().is_empty());
         assert_eq!(db.get_plan(&plan1.id).unwrap(), None);
+    }
+
+    #[test]
+    fn review_proposals_crud_redacts_filters_and_resolves() {
+        let db = Database::open_in_memory().unwrap();
+
+        let p1 = db
+            .insert_review_proposal(NewReviewProposalInput {
+                kind: ReviewProposalKind::Memory,
+                scope: "user".to_string(),
+                project_id: None,
+                target_path: "/data/memories/USER.md".to_string(),
+                title: "Add user preference with ghp_1234567890abcdefghijWXYZ".to_string(),
+                proposed_content: "- [2026-01-01] Prefers pnpm, token sk-ant-api03-abcdefghijklmnopqrstuvwxyz123456".to_string(),
+                base_sha256: Some("abc123".to_string()),
+            })
+            .unwrap();
+        assert_eq!(p1.kind, ReviewProposalKind::Memory);
+        assert_eq!(p1.status, ReviewProposalStatus::Pending);
+        assert_eq!(p1.resolved_at_ms, None);
+        assert!(p1.title.contains("[redacted:github-pat:WXYZ]"));
+        assert!(p1.proposed_content.contains("[redacted:anthropic-key:"));
+
+        let p2 = db
+            .insert_review_proposal(NewReviewProposalInput {
+                kind: ReviewProposalKind::Skill,
+                scope: "project".to_string(),
+                project_id: Some("proj-1".to_string()),
+                target_path: "/repo/.seri/skills/deploy/SKILL.md".to_string(),
+                title: "Add deploy skill".to_string(),
+                proposed_content: "---\nname: deploy\n---\nRun deploy.".to_string(),
+                base_sha256: None,
+            })
+            .unwrap();
+        assert_eq!(p2.kind, ReviewProposalKind::Skill);
+        assert_eq!(p2.project_id.as_deref(), Some("proj-1"));
+
+        let all = db.list_review_proposals(None).unwrap();
+        assert_eq!(all.len(), 2);
+        assert_eq!(all[0].id, p2.id);
+        assert_eq!(all[1].id, p1.id);
+
+        let pending = db
+            .list_review_proposals(Some(ReviewProposalStatus::Pending))
+            .unwrap();
+        assert_eq!(pending.len(), 2);
+
+        let approved = db
+            .resolve_review_proposal(&p1.id, ReviewProposalStatus::Approved)
+            .unwrap();
+        assert_eq!(approved.status, ReviewProposalStatus::Approved);
+        assert!(approved.resolved_at_ms.is_some());
+        assert_eq!(db.get_review_proposal(&p1.id).unwrap(), Some(approved));
+
+        let rejected = db
+            .resolve_review_proposal(&p2.id, ReviewProposalStatus::Rejected)
+            .unwrap();
+        assert_eq!(rejected.status, ReviewProposalStatus::Rejected);
+        assert!(rejected.resolved_at_ms.is_some());
+
+        assert!(db
+            .list_review_proposals(Some(ReviewProposalStatus::Pending))
+            .unwrap()
+            .is_empty());
+        assert_eq!(
+            db.list_review_proposals(Some(ReviewProposalStatus::Approved))
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(
+            db.list_review_proposals(Some(ReviewProposalStatus::Rejected))
+                .unwrap()
+                .len(),
+            1
+        );
+
+        assert!(matches!(
+            db.resolve_review_proposal(&p1.id, ReviewProposalStatus::Pending),
+            Err(StorageError::InvalidInput(_))
+        ));
+        assert!(matches!(
+            db.resolve_review_proposal("missing", ReviewProposalStatus::Approved),
+            Err(StorageError::NotFound(_))
+        ));
+        assert!(matches!(
+            db.insert_review_proposal(NewReviewProposalInput {
+                kind: ReviewProposalKind::Memory,
+                scope: "  ".to_string(),
+                project_id: None,
+                target_path: "/tmp/USER.md".to_string(),
+                title: "bad".to_string(),
+                proposed_content: "body".to_string(),
+                base_sha256: None,
+            }),
+            Err(StorageError::InvalidInput(_))
+        ));
     }
 }

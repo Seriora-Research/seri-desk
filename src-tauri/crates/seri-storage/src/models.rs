@@ -424,3 +424,84 @@ pub struct CreatePlanInput {
     pub title: String,
     pub markdown: String,
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "lowercase")]
+pub enum ReviewProposalKind {
+    Memory,
+    Skill,
+}
+
+impl ReviewProposalKind {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Memory => "memory",
+            Self::Skill => "skill",
+        }
+    }
+
+    pub fn from_db_str(value: &str) -> Option<Self> {
+        match value {
+            "memory" => Some(Self::Memory),
+            "skill" => Some(Self::Skill),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "lowercase")]
+pub enum ReviewProposalStatus {
+    Pending,
+    Approved,
+    Rejected,
+}
+
+impl ReviewProposalStatus {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::Approved => "approved",
+            Self::Rejected => "rejected",
+        }
+    }
+
+    pub fn from_db_str(value: &str) -> Option<Self> {
+        match value {
+            "pending" => Some(Self::Pending),
+            "approved" => Some(Self::Approved),
+            "rejected" => Some(Self::Rejected),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ReviewProposalRecord {
+    pub id: String,
+    pub kind: ReviewProposalKind,
+    pub scope: String,
+    pub project_id: Option<String>,
+    pub target_path: String,
+    pub title: String,
+    pub proposed_content: String,
+    pub base_sha256: Option<String>,
+    pub status: ReviewProposalStatus,
+    #[specta(type = Number)]
+    pub created_at_ms: i64,
+    #[specta(type = Option<Number>)]
+    pub resolved_at_ms: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct NewReviewProposalInput {
+    pub kind: ReviewProposalKind,
+    pub scope: String,
+    pub project_id: Option<String>,
+    pub target_path: String,
+    pub title: String,
+    pub proposed_content: String,
+    pub base_sha256: Option<String>,
+}
