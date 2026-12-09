@@ -505,3 +505,51 @@ pub struct NewReviewProposalInput {
     pub proposed_content: String,
     pub base_sha256: Option<String>,
 }
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginStateRecord {
+    pub plugin_id: String,
+    pub scope_key: String,
+    pub enabled: bool,
+    pub install_path: String,
+    pub source_url: Option<String>,
+    pub trusted_digest: Option<String>,
+    #[specta(type = Number)]
+    pub updated_at_ms: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct UpsertPluginStateInput {
+    pub plugin_id: String,
+    pub scope_key: String,
+    pub enabled: bool,
+    pub install_path: String,
+    pub source_url: Option<String>,
+    pub trusted_digest: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct McpTrustRecord {
+    pub server_key: String,
+    pub server_identity: String,
+    pub transport: String,
+    pub approved_stdio: bool,
+    pub tool_fingerprints_json: String,
+    pub catalog_json: Option<String>,
+    #[specta(type = Number)]
+    pub updated_at_ms: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct UpsertMcpTrustInput {
+    pub server_key: String,
+    pub server_identity: String,
+    pub transport: String,
+    pub approved_stdio: bool,
+    pub tool_fingerprints_json: String,
+    pub catalog_json: Option<String>,
+}
