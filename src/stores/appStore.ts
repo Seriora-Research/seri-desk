@@ -331,6 +331,7 @@ function resolveFallbackProjectId(projects: readonly Project[], preferredId: str
 export function createAppStore(client: DesktopClient): AppStoreHook {
   let searchSeq = 0;
   let globalPolicySeq = 0;
+  let desktopPrefsSeq = 0;
   const projectPolicySeq = new Map<string, number>();
 
   const nextPolicySeq = (pid: string | null): number => {
@@ -2162,15 +2163,28 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
       },
 
       async loadDesktopPreferences() {
+        const seq = ++desktopPrefsSeq;
         const desktopPreferences = await client.getDesktopPreferences();
-        set({ desktopPreferences });
+        if (seq === desktopPrefsSeq) {
+          set({ desktopPreferences });
+        }
         return desktopPreferences;
       },
 
       async updateDesktopPreferences(preferences) {
-        set({ error: null });
+        const seq = ++desktopPrefsSeq;
+        set({
+          error: null,
+          desktopPreferences: {
+            notificationsEnabled: preferences.notificationsEnabled,
+            trayEnabled: preferences.trayEnabled,
+            quickLauncherShortcut: preferences.quickLauncherShortcut ?? null,
+          },
+        });
         const updated = await client.updateDesktopPreferences(preferences);
-        set({ desktopPreferences: updated });
+        if (seq === desktopPrefsSeq) {
+          set({ desktopPreferences: updated });
+        }
         return updated;
       },
 
