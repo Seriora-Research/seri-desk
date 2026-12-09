@@ -1,73 +1,88 @@
-import { useEffect, useState } from "react";
-import { type AppInfo, commands } from "./bindings/tauri";
+import { AlertCircle, X } from "lucide-react";
+import { useEffect } from "react";
+import { NewProjectModal } from "./features/projects/NewProjectModal";
+import { Sidebar } from "./features/projects/Sidebar";
+import { SettingsModal } from "./features/settings/SettingsModal";
+import { WorkspacePlaceholder } from "./features/workspace/WorkspacePlaceholder";
+import { AppStoreContext, type AppStoreHook, useAppSelector, useAppStore } from "./stores/appStore";
 
-type RuntimeState =
-  | { status: "loading" }
-  | { status: "ready"; runtime: "desktop" | "web"; info: AppInfo };
+function ErrorBanner() {
+  const error = useAppSelector((s) => s.error);
+  const clearError = useAppSelector((s) => s.clearError);
 
-const WEB_FALLBACK_INFO: AppInfo = {
-  name: "Seri",
-  version: "0.1.0",
-  platform: "web",
-};
-
-export function App() {
-  const [state, setState] = useState<RuntimeState>({ status: "loading" });
-
-  useEffect(() => {
-    let active = true;
-
-    commands
-      .appInfo()
-      .then((info) => {
-        if (active) {
-          setState({ status: "ready", runtime: "desktop", info });
-        }
-      })
-      .catch(() => {
-        if (active) {
-          setState({ status: "ready", runtime: "web", info: WEB_FALLBACK_INFO });
-        }
-      });
-
-    return () => {
-      active = false;
-    };
-  }, []);
-
-  const info = state.status === "ready" ? state.info : WEB_FALLBACK_INFO;
+  if (!error) {
+    return null;
+  }
 
   return (
-    <main className="flex min-h-screen items-center justify-center bg-[var(--bg-primary)] px-6 text-[var(--text-primary)]">
-      <section className="w-full max-w-md rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-8">
-        <div className="flex items-center justify-between gap-4">
-          <h1 className="text-xl font-medium tracking-tight text-[var(--text-primary)]">
-            {info.name}
-          </h1>
-          <span className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2 py-0.5 font-mono text-xs text-[var(--text-secondary)]">
-            v{info.version}
-          </span>
-        </div>
+    <div
+      role="alert"
+      className="flex shrink-0 items-center justify-between gap-3 border-b border-[#3f2226] bg-[#1a1113] px-4 py-2 text-xs text-[#fca5a5]"
+    >
+      <div className="flex min-w-0 items-center gap-2">
+        <AlertCircle className="h-3.5 w-3.5 shrink-0" strokeWidth={1.5} />
+        <span className="truncate">{error}</span>
+      </div>
+      <button
+        type="button"
+        aria-label="Dismiss error"
+        onClick={clearError}
+        className="shrink-0 rounded p-0.5 text-[#fca5a5]/70 transition-colors hover:text-[#fca5a5]"
+      >
+        <X className="h-3.5 w-3.5" strokeWidth={1.5} />
+      </button>
+    </div>
+  );
+}
 
-        <p className="mt-3 text-sm leading-relaxed text-[var(--text-secondary)]">
-          Local-first desktop agent workspace.
-        </p>
+function DesktopShell() {
+  const toggleSidebar = useAppSelector((s) => s.toggleSidebar);
+  const openSettings = useAppSelector((s) => s.openSettings);
 
-        <dl className="mt-6 grid grid-cols-2 gap-3 border-t border-[var(--border-hairline)] pt-5 text-xs">
-          <div>
-            <dt className="text-[var(--text-muted)]">Platform</dt>
-            <dd className="mt-1 font-mono text-[var(--text-secondary)]" data-testid="app-platform">
-              {state.status === "loading" ? "detecting..." : info.platform}
-            </dd>
-          </div>
-          <div>
-            <dt className="text-[var(--text-muted)]">Runtime</dt>
-            <dd className="mt-1 font-mono text-[var(--text-secondary)]" data-testid="app-runtime">
-              {state.status === "loading" ? "connecting..." : state.runtime}
-            </dd>
-          </div>
-        </dl>
-      </section>
-    </main>
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (!(event.metaKey || event.ctrlKey) || event.altKey) {
+        return;
+      }
+      if (event.key === ",") {
+        event.preventDefault();
+        openSettings();
+      } else if (event.key.toLowerCase() === "b") {
+        event.preventDefault();
+        toggleSidebar();
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => {
+      window.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [openSettings, toggleSidebar]);
+
+  return (
+    <div className="flex h-screen w-screen flex-col overflow-hidden bg-[var(--bg-primary)] text-[var(--text-primary)]">
+      <ErrorBanner />
+      <div className="flex min-h-0 flex-1 overflow-hidden">
+        <Sidebar />
+        <WorkspacePlaceholder />
+      </div>
+      <NewProjectModal />
+      <SettingsModal />
+    </div>
+  );
+}
+
+export interface AppProps {
+  store?: AppStoreHook;
+}
+
+export function App({ store = useAppStore }: AppProps) {
+  useEffect(() => {
+    void store.getState().bootstrap();
+  }, [store]);
+
+  return (
+    <AppStoreContext.Provider value={store}>
+      <DesktopShell />
+    </AppStoreContext.Provider>
   );
 }
