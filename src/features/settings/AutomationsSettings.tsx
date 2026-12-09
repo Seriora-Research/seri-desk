@@ -1,0 +1,505 @@
+import {
+  AlertCircle,
+  AlertTriangle,
+  ChevronDown,
+  ChevronRight,
+  Clock,
+  Globe,
+  Pause,
+  Play,
+  Plus,
+  RefreshCw,
+  Shield,
+  Trash2,
+} from "lucide-react";
+import { type FormEvent, useEffect, useState } from "react";
+import type {
+  ScheduleCadenceKind,
+  ScheduleRecord_Serialize,
+  ScheduleRunStatus,
+} from "../../bindings/tauri";
+import { Badge, Button, Input } from "../../components/ui";
+import { formatError } from "../../lib/ipc";
+import { useAppSelector } from "../../stores/appStore";
+
+const CADENCE_HINTS: Record<ScheduleCadenceKind, { placeholder: string; hint: string }> = {
+  cron: {
+    placeholder: "0 9 * * 1-5",
+    hint: "5-field cron expression in local/selected timezone (e.g. 0 9 * * 1-5 for weekdays at 09:00).",
+  },
+  interval: {
+    placeholder: "3600",
+    hint: "Interval in seconds between runs (e.g. 3600 = every hour).",
+  },
+  once: {
+    placeholder: "2026-12-31T09:00:00Z",
+    hint: "One-shot RFC 3339 / ISO-8601 timestamp with explicit timezone offset.",
+  },
+};
+
+function formatTimestamp(ms: number | null): string {
+  if (ms === null || !Number.isFinite(ms)) {
+    return "—";
+  }
+  return new Date(ms).toLocaleString();
+}
+
+function runStatusBadgeClass(status: ScheduleRunStatus): string {
+  switch (status) {
+    case "ok":
+      return "border-[#254434] bg-[#102018] text-[#86efac]";
+    case "running":
+    case "claimed":
+      return "border-[#2c3a5e] bg-[#162038] text-[#93c5fd]";
+    case "paused":
+    case "timed-out":
+      return "border-[#5b4b31] bg-[#1a1611] text-[#fcd34d]";
+    case "failed":
+      return "border-[#3f2226] bg-[#1a1113] text-[#fca5a5]";
+  }
+}
+
+function resolveLocalTimezone(): string {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+  } catch {
+    return "UTC";
+  }
+}
+
+export function AutomationsSettings() {
+  const activeProjectId = useAppSelector((s) => s.activeProjectId);
+  const projects = useAppSelector((s) => s.projects);
+  const schedules = useAppSelector((s) => s.schedules);
+  const schedulesLoading = useAppSelector((s) => s.schedulesLoading);
+  const scheduleRunsById = useAppSelector((s) => s.scheduleRunsById);
+
+  const loadSchedules = useAppSelector((s) => s.loadSchedules);
+  const createSchedule = useAppSelector((s) => s.createSchedule);
+  const deleteSchedule = useAppSelector((s) => s.deleteSchedule);
+  const pauseSchedule = useAppSelector((s) => s.pauseSchedule);
+  const resumeSchedule = useAppSelector((s) => s.resumeSchedule);
+  const runScheduleNow = useAppSelector((s) => s.runScheduleNow);
+  const loadScheduleRuns = useAppSelector((s) => s.loadScheduleRuns);
+
+  const [name, setName] = useState("");
+  const [prompt, setPrompt] = useState("");
+  const [cadenceKind, setCadenceKind] = useState<ScheduleCadenceKind>("cron");
+  const [cadenceValue, setCadenceValue] = useState("0 9 * * 1-5");
+  const [allowWebTools, setAllowWebTools] = useState(false);
+  const [expandedRuns, setExpandedRuns] = useState<Record<string, boolean>>({});
+  const [busyKey, setBusyKey] = useState<string | null>(null);
+  const [localError, setLocalError] = useState<string | null>(null);
+
+  const activeProject = projects.find((p) => p.id === activeProjectId) ?? projects[0];
+
+  useEffect(() => {
+    void loadSchedules(activeProjectId);
+  }, [activeProjectId, loadSchedules]);
+
+  const handleCadenceKindChange = (nextKind: ScheduleCadenceKind) => {
+    setCadenceKind(nextKind);
+    setCadenceValue(CADENCE_HINTS[nextKind].placeholder);
+  };
+
+  const handleCreate = async (event: FormEvent) => {
+    event.preventDefault();
+    const trimmedName = name.trim();
+    const trimmedPrompt = prompt.trim();
+    const trimmedCadence = cadenceValue.trim();
+    if (!trimmedName || !trimmedPrompt || !trimmedCadence) {
+      return;
+    }
+    setBusyKey("create");
+    setLocalError(null);
+    try {
+      await createSchedule({
+        projectId: activeProjectId,
+        name: trimmedName,
+        prompt: trimmedPrompt,
+        cadenceKind,
+        cadenceValue: trimmedCadence,
+        timezone: resolveLocalTimezone(),
+        allowWebTools,
+      });
+      setName("");
+      setPrompt("");
+      setAllowWebTools(false);
+    } catch (err) {
+      setLocalError(formatError(err));
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleTogglePause = async (schedule: ScheduleRecord_Serialize) => {
+    setBusyKey(`toggle:${schedule.id}`);
+    setLocalError(null);
+    try {
+      if (schedule.enabled) {
+        await pauseSchedule(schedule.id, "Paused by user");
+      } else {
+        await resumeSchedule(schedule.id);
+      }
+    } catch (err) {
+      setLocalError(formatError(err));
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleRunNow = async (scheduleId: string) => {
+    setBusyKey(`run:${scheduleId}`);
+    setLocalError(null);
+    try {
+      await runScheduleNow(scheduleId);
+      setExpandedRuns((prev) => ({ ...prev, [scheduleId]: true }));
+    } catch (err) {
+      setLocalError(formatError(err));
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleDelete = async (scheduleId: string) => {
+    setBusyKey(`delete:${scheduleId}`);
+    setLocalError(null);
+    try {
+      await deleteSchedule(scheduleId);
+    } catch (err) {
+      setLocalError(formatError(err));
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleToggleHistory = async (scheduleId: string) => {
+    const willOpen = !expandedRuns[scheduleId];
+    setExpandedRuns((prev) => ({ ...prev, [scheduleId]: willOpen }));
+    if (willOpen) {
+      await loadScheduleRuns(scheduleId, 20);
+    }
+  };
+
+  const cadenceMeta = CADENCE_HINTS[cadenceKind];
+
+  return (
+    <section data-testid="automations-settings" className="flex flex-col gap-6">
+      {localError && (
+        <div
+          role="alert"
+          className="flex items-center gap-2 rounded-lg border border-[#3f2226] bg-[#1a1113] px-3 py-2 text-xs text-[#fca5a5]"
+        >
+          <AlertCircle className="h-3.5 w-3.5 shrink-0" strokeWidth={1.5} />
+          <span>{localError}</span>
+        </div>
+      )}
+
+      <form
+        onSubmit={(event) => void handleCreate(event)}
+        className="flex flex-col gap-3 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-primary)] p-4"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Clock className="h-3.5 w-3.5 text-[var(--text-secondary)]" strokeWidth={1.5} />
+            <h4 className="text-xs font-medium text-[var(--text-primary)]">New Scheduled Task</h4>
+            <Badge className="border-[#254434] bg-[#102018] text-[#86efac]">
+              <Shield className="h-2.5 w-2.5" strokeWidth={1.75} />
+              <span>Read-Only Sandbox</span>
+            </Badge>
+          </div>
+          <span className="font-mono text-[10px] text-[var(--text-muted)]">
+            Project: {activeProject?.name ?? activeProjectId}
+          </span>
+        </div>
+
+        <p className="text-[11px] leading-relaxed text-[var(--text-muted)]">
+          Unattended runs strictly execute in read-only mode (no file writes or shell commands).
+          Missed slots during sleep are skipped without stampedes, and 3 consecutive failures
+          auto-pause the schedule.
+        </p>
+
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <div className="flex flex-col gap-1">
+            <label
+              htmlFor="schedule-name-input"
+              className="text-[11px] text-[var(--text-secondary)]"
+            >
+              Name
+            </label>
+            <Input
+              id="schedule-name-input"
+              value={name}
+              data-testid="schedule-name-input"
+              placeholder="Morning repo digest"
+              disabled={busyKey === "create"}
+              onChange={(event) => setName(event.target.value)}
+            />
+          </div>
+
+          <div className="grid grid-cols-2 gap-2">
+            <label className="flex flex-col gap-1">
+              <span className="text-[11px] text-[var(--text-secondary)]">Cadence</span>
+              <select
+                value={cadenceKind}
+                data-testid="schedule-cadence-kind"
+                disabled={busyKey === "create"}
+                onChange={(event) =>
+                  handleCadenceKindChange(event.target.value as ScheduleCadenceKind)
+                }
+                className="h-8 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2 text-xs text-[var(--text-primary)] focus:border-[#3f3f4a] focus:outline-none"
+              >
+                <option value="cron">Cron</option>
+                <option value="interval">Interval (sec)</option>
+                <option value="once">Once (ISO)</option>
+              </select>
+            </label>
+
+            <div className="flex flex-col gap-1">
+              <label
+                htmlFor="schedule-cadence-value"
+                className="text-[11px] text-[var(--text-secondary)]"
+              >
+                Value
+              </label>
+              <Input
+                id="schedule-cadence-value"
+                value={cadenceValue}
+                data-testid="schedule-cadence-value"
+                placeholder={cadenceMeta.placeholder}
+                disabled={busyKey === "create"}
+                onChange={(event) => setCadenceValue(event.target.value)}
+                className="font-mono text-xs"
+              />
+            </div>
+          </div>
+        </div>
+
+        <p className="text-[11px] text-[var(--text-muted)]">{cadenceMeta.hint}</p>
+
+        <label className="flex flex-col gap-1">
+          <span className="text-[11px] text-[var(--text-secondary)]">Prompt</span>
+          <textarea
+            rows={3}
+            value={prompt}
+            data-testid="schedule-prompt-input"
+            placeholder="Summarize open TODOs and recent git status without modifying files..."
+            disabled={busyKey === "create"}
+            onChange={(event) => setPrompt(event.target.value)}
+            className="w-full resize-y rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5 py-2 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[#3f3f4a] focus:outline-none"
+          />
+        </label>
+
+        <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+          <button
+            type="button"
+            data-testid="schedule-allow-web-toggle"
+            aria-pressed={allowWebTools}
+            disabled={busyKey === "create"}
+            onClick={() => setAllowWebTools((prev) => !prev)}
+            className={`inline-flex items-center gap-2 rounded-md border px-2.5 py-1.5 text-[11px] font-medium transition-colors ${
+              allowWebTools
+                ? "border-[#2c3a5e] bg-[#162038] text-[#93c5fd]"
+                : "border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--text-secondary)]"
+            }`}
+          >
+            <Globe className="h-3.5 w-3.5" strokeWidth={1.5} />
+            <span>Allow web_fetch / web_search: {allowWebTools ? "ON" : "OFF"}</span>
+          </button>
+
+          <Button
+            variant="primary"
+            size="sm"
+            type="submit"
+            data-testid="schedule-create-submit"
+            disabled={
+              busyKey === "create" ||
+              name.trim().length === 0 ||
+              prompt.trim().length === 0 ||
+              cadenceValue.trim().length === 0
+            }
+          >
+            <Plus className="h-3.5 w-3.5" strokeWidth={1.75} />
+            <span>Create Schedule</span>
+          </Button>
+        </div>
+      </form>
+
+      <div className="flex flex-col gap-3">
+        <div className="flex items-center justify-between gap-2">
+          <h4 className="text-xs font-medium text-[var(--text-primary)]">
+            Schedules ({schedules.length})
+          </h4>
+          <Button
+            variant="ghost"
+            size="sm"
+            disabled={schedulesLoading}
+            onClick={() => void loadSchedules(activeProjectId)}
+          >
+            <RefreshCw className="h-3.5 w-3.5" strokeWidth={1.5} />
+            <span>Refresh</span>
+          </Button>
+        </div>
+
+        {schedules.length === 0 ? (
+          <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-primary)] p-5 text-center text-xs text-[var(--text-muted)]">
+            No scheduled tasks configured for this project yet.
+          </div>
+        ) : (
+          <div className="flex flex-col gap-3">
+            {schedules.map((schedule) => {
+              const runs = scheduleRunsById[schedule.id] ?? [];
+              const isExpanded = Boolean(expandedRuns[schedule.id]);
+              return (
+                <article
+                  key={schedule.id}
+                  data-testid={`schedule-card-${schedule.id}`}
+                  className="flex flex-col gap-3 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-primary)] p-4"
+                >
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-xs font-medium text-[var(--text-primary)]">
+                          {schedule.name}
+                        </span>
+                        <Badge variant="default">
+                          {schedule.cadenceKind}: {schedule.cadenceValue}
+                        </Badge>
+                        <Badge variant="muted">
+                          {schedule.allowWebTools ? "Read-only + Web" : "Read-only"}
+                        </Badge>
+                        <Badge
+                          className={
+                            schedule.enabled
+                              ? "border-[#254434] bg-[#102018] text-[#86efac]"
+                              : "border-[#5b4b31] bg-[#1a1611] text-[#fcd34d]"
+                          }
+                        >
+                          {schedule.enabled ? "Active" : "Paused"}
+                        </Badge>
+                      </div>
+                      <p className="mt-1.5 line-clamp-2 text-xs text-[var(--text-secondary)]">
+                        {schedule.prompt}
+                      </p>
+                      <div className="mt-1.5 flex flex-wrap items-center gap-3 font-mono text-[10px] text-[var(--text-muted)]">
+                        <span>Next: {formatTimestamp(schedule.nextRunAtMs)}</span>
+                        <span>Last: {formatTimestamp(schedule.lastRunAtMs)}</span>
+                        <span>TZ: {schedule.timezone}</span>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-1.5">
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        data-testid={`schedule-run-${schedule.id}`}
+                        disabled={busyKey === `run:${schedule.id}`}
+                        onClick={() => void handleRunNow(schedule.id)}
+                      >
+                        <Play className="h-3 w-3" strokeWidth={1.75} />
+                        <span>Run now</span>
+                      </Button>
+
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        data-testid={`schedule-toggle-${schedule.id}`}
+                        disabled={busyKey === `toggle:${schedule.id}`}
+                        onClick={() => void handleTogglePause(schedule)}
+                      >
+                        {schedule.enabled ? (
+                          <>
+                            <Pause className="h-3 w-3" strokeWidth={1.75} />
+                            <span>Pause</span>
+                          </>
+                        ) : (
+                          <>
+                            <Play className="h-3 w-3" strokeWidth={1.75} />
+                            <span>Resume</span>
+                          </>
+                        )}
+                      </Button>
+
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        data-testid={`schedule-delete-${schedule.id}`}
+                        aria-label={`Delete ${schedule.name}`}
+                        disabled={busyKey === `delete:${schedule.id}`}
+                        onClick={() => void handleDelete(schedule.id)}
+                        className="text-[var(--text-muted)] hover:text-[#fca5a5]"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" strokeWidth={1.5} />
+                      </Button>
+                    </div>
+                  </div>
+
+                  {schedule.pauseReason && (
+                    <div
+                      role="status"
+                      className="flex items-center gap-2 rounded-lg border border-[#5b4b31] bg-[#1a1611] px-3 py-2 text-[11px] text-[#fcd34d]"
+                    >
+                      <AlertTriangle className="h-3.5 w-3.5 shrink-0" strokeWidth={1.5} />
+                      <span>{schedule.pauseReason}</span>
+                    </div>
+                  )}
+
+                  <div className="border-t border-[var(--border-hairline)] pt-2">
+                    <button
+                      type="button"
+                      data-testid={`schedule-history-toggle-${schedule.id}`}
+                      onClick={() => void handleToggleHistory(schedule.id)}
+                      className="inline-flex items-center gap-1.5 text-[11px] text-[var(--text-secondary)] transition-colors hover:text-[var(--text-primary)]"
+                    >
+                      {isExpanded ? (
+                        <ChevronDown className="h-3.5 w-3.5" strokeWidth={1.5} />
+                      ) : (
+                        <ChevronRight className="h-3.5 w-3.5" strokeWidth={1.5} />
+                      )}
+                      <span>Run History{runs.length > 0 ? ` (${runs.length})` : ""}</span>
+                    </button>
+
+                    {isExpanded && (
+                      <div className="mt-2 flex flex-col gap-1.5">
+                        {runs.length === 0 ? (
+                          <p className="text-[11px] text-[var(--text-muted)]">
+                            No runs recorded yet.
+                          </p>
+                        ) : (
+                          runs.map((run) => (
+                            <div
+                              key={run.id}
+                              data-testid={`schedule-run-row-${run.id}`}
+                              className="flex flex-col gap-1 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5 py-2"
+                            >
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <Badge className={runStatusBadgeClass(run.status)}>
+                                  {run.status}
+                                </Badge>
+                                <span className="font-mono text-[10px] text-[var(--text-muted)]">
+                                  {formatTimestamp(run.startedAtMs)}
+                                </span>
+                              </div>
+                              {run.summary && (
+                                <p className="text-[11px] text-[var(--text-secondary)]">
+                                  {run.summary}
+                                </p>
+                              )}
+                              {run.error && (
+                                <p className="font-mono text-[11px] text-[#fca5a5]">{run.error}</p>
+                              )}
+                            </div>
+                          ))
+                        )}
+                      </div>
+                    )}
+                  </div>
+                </article>
+              );
+            })}
+          </div>
+        )}
+      </div>
+    </section>
+  );
+}
