@@ -1,7 +1,9 @@
 use serde::{Deserialize, Serialize};
 use seri_providers::{CostReport, TokenUsage};
+use seri_storage::models::PlanRecord;
 
 use crate::interrupt::InterruptRequest;
+use crate::todo::TodoItem;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "kebab-case")]
@@ -60,6 +62,12 @@ pub enum TurnEvent {
     },
     InterruptResolved {
         interrupt_id: String,
+    },
+    PlanArtifact {
+        plan: PlanRecord,
+    },
+    TodoUpdated {
+        items: Vec<TodoItem>,
     },
     Compacted {
         window_start: u32,

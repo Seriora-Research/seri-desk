@@ -840,7 +840,7 @@ where
         let mut stop_after_destructive = false;
 
         for call in &step.tool_calls {
-            if turn_cancel.is_cancelled() {
+            if turn_cancel.is_cancelled() || plan_submitted {
                 break;
             }
             if tools.is_read_only(&call.name) {
@@ -863,7 +863,7 @@ where
                     &mut on_event,
                 )
                 .await;
-                if turn_cancel.is_cancelled() {
+                if turn_cancel.is_cancelled() || plan_submitted {
                     break;
                 }
             }
@@ -901,7 +901,7 @@ where
             );
         }
 
-        if !read_batch.is_empty() && !turn_cancel.is_cancelled() {
+        if !read_batch.is_empty() && !turn_cancel.is_cancelled() && !plan_submitted {
             flush_read_batch(
                 &mut read_batch,
                 &ctx,
@@ -916,6 +916,19 @@ where
                 &mut on_event,
             )
             .await;
+        }
+
+        if plan_submitted {
+            for call in &step.tool_calls {
+                if !answered_ids.contains(&call.id) {
+                    tool_results.push(ContentPart::ToolResult {
+                        tool_call_id: call.id.clone(),
+                        content: "Skipped because a plan was submitted.".to_string(),
+                        is_error: false,
+                    });
+                    answered_ids.insert(call.id.clone());
+                }
+            }
         }
 
         let mut had_unanswered = false;
