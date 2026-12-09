@@ -10,7 +10,9 @@ const MAX_REDACT_PASSES: usize = 8;
 const TAIL_LENGTH: usize = 4;
 const WITHHELD_MARKER: &str = "[redacted:withheld]";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, specta::Type,
+)]
 #[serde(rename_all = "kebab-case")]
 pub enum SecretKind {
     GithubPat,
