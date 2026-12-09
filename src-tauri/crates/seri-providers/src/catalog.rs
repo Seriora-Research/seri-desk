@@ -1,5 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::Duration;
 
+use reqwest::header::{ETAG, IF_NONE_MATCH};
+use reqwest::{Client, StatusCode};
 use serde_json::Value;
 use seri_storage::Database;
 
@@ -8,7 +11,9 @@ use crate::registry::BUILTIN_PROVIDER_IDS;
 use crate::types::{CatalogModel, CredentialKind, ModelPricing, ReasoningEffort, ReasoningSupport};
 
 pub const MODELS_DEV_CACHE_SOURCE: &str = "models.dev";
+pub const MODELS_DEV_API_URL: &str = "https://models.dev/api.json";
 pub const DEFAULT_CATALOG_TTL_MS: i64 = 24 * 60 * 60 * 1000;
+pub const CATALOG_REFRESH_TIMEOUT: Duration = Duration::from_secs(10);
 
 const BUNDLED_CATALOG_SNAPSHOT_JSON: &str = include_str!("catalog_snapshot.json");
 
@@ -17,6 +22,13 @@ pub enum CatalogSource {
     BundledFallback,
     SqliteCache,
     LiveRefresh,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CatalogRefreshOutcome {
+    Updated,
+    NotModified,
+    Fallback,
 }
 
 #[derive(Debug, Clone)]
@@ -172,6 +184,81 @@ impl CatalogService {
         self.find_model(provider_id, model_id, CredentialKind::Subscription)
             .or_else(|| self.find_model(provider_id, model_id, CredentialKind::ApiKey))
             .or_else(|| self.find_model(provider_id, model_id, CredentialKind::Local))
+    }
+}
+
+pub async fn refresh_models_dev_catalog(
+    http_client: &Client,
+    db: &Database,
+    url_override: Option<&str>,
+    now_ms: i64,
+) -> Result<(CatalogService, CatalogRefreshOutcome), ProviderError> {
+    let cached = db.get_catalog_cache(MODELS_DEV_CACHE_SOURCE)?;
+    let url = url_override.unwrap_or(MODELS_DEV_API_URL);
+
+    let mut request = http_client.get(url).timeout(CATALOG_REFRESH_TIMEOUT);
+    if let Some(etag) = cached
+        .as_ref()
+        .and_then(|entry| entry.etag.as_deref())
+        .map(str::trim)
+        .filter(|etag| !etag.is_empty())
+    {
+        request = request.header(IF_NONE_MATCH, etag);
+    }
+
+    let Ok(response) = request.send().await else {
+        return Ok((
+            CatalogService::load_from_db(db)?,
+            CatalogRefreshOutcome::Fallback,
+        ));
+    };
+
+    let response_etag = response
+        .headers()
+        .get(ETAG)
+        .and_then(|val| val.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned);
+
+    match response.status() {
+        StatusCode::NOT_MODIFIED => {
+            if cached.is_some()
+                && db.touch_catalog_cache(
+                    MODELS_DEV_CACHE_SOURCE,
+                    response_etag.as_deref(),
+                    now_ms,
+                )?
+            {
+                let service = CatalogService::load_from_db(db)?;
+                return Ok((service, CatalogRefreshOutcome::NotModified));
+            }
+            Ok((
+                CatalogService::load_from_db(db)?,
+                CatalogRefreshOutcome::Fallback,
+            ))
+        }
+        StatusCode::OK => {
+            let Ok(body) = response.text().await else {
+                return Ok((
+                    CatalogService::load_from_db(db)?,
+                    CatalogRefreshOutcome::Fallback,
+                ));
+            };
+            let mut service = CatalogService::load_from_db(db)?;
+            if service
+                .update_from_models_dev_json(db, &body, response_etag.as_deref(), now_ms)
+                .is_ok()
+            {
+                Ok((service, CatalogRefreshOutcome::Updated))
+            } else {
+                Ok((service, CatalogRefreshOutcome::Fallback))
+            }
+        }
+        _ => Ok((
+            CatalogService::load_from_db(db)?,
+            CatalogRefreshOutcome::Fallback,
+        )),
     }
 }
 

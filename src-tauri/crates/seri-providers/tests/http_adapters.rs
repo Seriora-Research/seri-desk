@@ -8,11 +8,14 @@ use std::time::Duration;
 use futures_util::StreamExt;
 use serde_json::{json, Value};
 use seri_providers::{
-    compute_cost, ChatMessage, ContentPart, CostStatus, CredentialKind, FinishReason, MessageRole,
-    ModelPricing, OpenRouterOptions, ProtocolAdapterKind, ProviderCapabilities, ProviderClient,
-    ProviderError, ProviderRegistry, ReasoningEffort, ReasoningSupport, StallConfig, StallPhase,
-    StreamChunk, StreamRequest, TokenUsage, ToolDefinition,
+    compute_cost, refresh_models_dev_catalog, validate_api_key, validate_api_key_with_timeout,
+    CatalogRefreshOutcome, CatalogSource, ChatMessage, ContentPart, CostStatus, CredentialKind,
+    FinishReason, MessageRole, ModelPricing, OpenRouterOptions, ProtocolAdapterKind,
+    ProviderCapabilities, ProviderClient, ProviderError, ProviderRegistry, ReasoningEffort,
+    ReasoningSupport, StallConfig, StallPhase, StreamChunk, StreamRequest, TokenUsage,
+    ToolDefinition, MODELS_DEV_CACHE_SOURCE,
 };
+use seri_storage::Database;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Mutex;
@@ -867,4 +870,225 @@ async fn provider_client_retries_first_byte_stall_and_enforces_idle_timeout_over
     assert!(!caller.is_cancelled());
 
     server.abort();
+}
+
+#[tokio::test]
+async fn validate_api_key_handles_200_401_403_500_timeout_and_empty_key() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let calls_ref = Arc::clone(&calls);
+    let captured = Arc::new(Mutex::new(Vec::<CapturedRequest>::new()));
+    let captured_ref = Arc::clone(&captured);
+
+    let (base_url, server) = spawn_mock_server(Arc::new(move |req, mut stream| {
+        let n = calls_ref.fetch_add(1, Ordering::SeqCst);
+        let captured_ref = Arc::clone(&captured_ref);
+        Box::pin(async move {
+            captured_ref.lock().await.push(req);
+            match n {
+                0 => {
+                    write_http_response(
+                        &mut stream,
+                        "200 OK",
+                        "text/event-stream",
+                        "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n",
+                    )
+                    .await;
+                }
+                1 => {
+                    write_http_response(
+                        &mut stream,
+                        "401 Unauthorized",
+                        "application/json",
+                        r#"{"error":{"message":"Invalid API key"}}"#,
+                    )
+                    .await;
+                }
+                2 => {
+                    write_http_response(
+                        &mut stream,
+                        "403 Forbidden",
+                        "application/json",
+                        r#"{"error":{"message":"Account lacks access"}}"#,
+                    )
+                    .await;
+                }
+                3 => {
+                    write_http_response(
+                        &mut stream,
+                        "500 Internal Server Error",
+                        "application/json",
+                        r#"{"error":{"message":"upstream temporary outage"}}"#,
+                    )
+                    .await;
+                }
+                _ => {
+                    tokio::time::sleep(Duration::from_secs(5)).await;
+                }
+            }
+        })
+    }))
+    .await;
+
+    let registry = ProviderRegistry::with_builtins();
+    let groq = registry.get("groq").unwrap();
+    let client = ProviderClient::new().unwrap();
+
+    // Empty key fails without hitting network.
+    let empty = validate_api_key(&client, groq, "   ", Some(&base_url)).await;
+    assert!(!empty.ok);
+    assert!(empty.checked);
+    assert!(empty.error.is_some());
+
+    // 200 OK succeeds and records checked: true.
+    let ok = validate_api_key(&client, groq, "gsk_valid", Some(&base_url)).await;
+    assert!(ok.ok);
+    assert!(ok.checked);
+    assert!(ok.warning.is_none());
+    assert!(ok.error.is_none());
+
+    // 401 blocks saving.
+    let unauth = validate_api_key(&client, groq, "gsk_bad", Some(&base_url)).await;
+    assert!(!unauth.ok);
+    assert!(unauth.checked);
+    assert!(unauth.error.as_deref().unwrap().contains("401"));
+
+    // 403 blocks saving.
+    let forbidden = validate_api_key(&client, groq, "gsk_denied", Some(&base_url)).await;
+    assert!(!forbidden.ok);
+    assert!(forbidden.checked);
+    assert!(forbidden.error.as_deref().unwrap().contains("403"));
+
+    // 500 allows saving with warning.
+    let server_err = validate_api_key(&client, groq, "gsk_temp", Some(&base_url)).await;
+    assert!(server_err.ok);
+    assert!(!server_err.checked);
+    assert!(server_err.warning.is_some());
+    assert!(server_err.error.is_none());
+
+    // Timeout allows saving with warning.
+    let timed_out = validate_api_key_with_timeout(
+        &client,
+        groq,
+        "gsk_slow",
+        Some(&base_url),
+        Duration::from_millis(80),
+    )
+    .await;
+    assert!(timed_out.ok);
+    assert!(!timed_out.checked);
+    assert!(timed_out.warning.is_some());
+    assert!(timed_out.error.is_none());
+
+    let requests = captured.lock().await;
+    let first_body = requests[0].json_body();
+    assert_eq!(first_body["model"], json!("llama-3.1-8b-instant"));
+    assert_eq!(first_body["max_tokens"], json!(1));
+
+    server.abort();
+}
+
+#[tokio::test]
+async fn refresh_models_dev_catalog_handles_200_304_etag_and_network_fallback() {
+    let seen_if_none_match = Arc::new(Mutex::new(Vec::<Option<String>>::new()));
+    let seen_ref = Arc::clone(&seen_if_none_match);
+
+    let catalog_json = r#"{
+        "openai": {
+            "models": {
+                "gpt-5-live": {
+                    "id": "gpt-5-live",
+                    "name": "GPT-5 Live",
+                    "tool_call": true,
+                    "limit": { "context": 400000, "output": 128000 },
+                    "cost": { "input": 2.0, "output": 10.0 }
+                }
+            }
+        }
+    }"#;
+
+    let (base_url, server) = spawn_mock_server(Arc::new(move |req, mut stream| {
+        let seen_ref = Arc::clone(&seen_ref);
+        Box::pin(async move {
+            let inm = req.headers.get("if-none-match").cloned();
+            seen_ref.lock().await.push(inm.clone());
+            if inm.as_deref() == Some("\"etag-v1\"") {
+                let resp = "HTTP/1.1 304 Not Modified\r\nETag: \"etag-v1\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                let _ = stream.write_all(resp.as_bytes()).await;
+                let _ = stream.flush().await;
+            } else {
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nETag: \"etag-v1\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{catalog_json}",
+                    catalog_json.len()
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+                let _ = stream.flush().await;
+            }
+        })
+    }))
+    .await;
+
+    let url = format!("{base_url}/api.json");
+    let db = Database::open_in_memory().unwrap();
+    let client = ProviderClient::new().unwrap();
+
+    // 1. Initial 200 OK populates cache with ETag.
+    let (service_1, outcome_1) =
+        refresh_models_dev_catalog(client.http_client(), &db, Some(&url), 10_000)
+            .await
+            .unwrap();
+    assert_eq!(outcome_1, CatalogRefreshOutcome::Updated);
+    assert_eq!(service_1.source(), CatalogSource::LiveRefresh);
+    assert_eq!(service_1.etag(), Some("\"etag-v1\""));
+    assert_eq!(service_1.fetched_at_ms(), Some(10_000));
+    assert!(service_1
+        .find_model("openai", "gpt-5-live", CredentialKind::ApiKey)
+        .is_some());
+
+    let cached_before = db
+        .get_catalog_cache(MODELS_DEV_CACHE_SOURCE)
+        .unwrap()
+        .unwrap();
+
+    // 2. Second request sends If-None-Match and receives 304 Not Modified -> timestamp updated, payload preserved.
+    let (service_2, outcome_2) =
+        refresh_models_dev_catalog(client.http_client(), &db, Some(&url), 25_000)
+            .await
+            .unwrap();
+    assert_eq!(outcome_2, CatalogRefreshOutcome::NotModified);
+    assert_eq!(service_2.source(), CatalogSource::SqliteCache);
+    assert_eq!(service_2.etag(), Some("\"etag-v1\""));
+    assert_eq!(service_2.fetched_at_ms(), Some(25_000));
+    assert!(service_2
+        .find_model("openai", "gpt-5-live", CredentialKind::ApiKey)
+        .is_some());
+
+    let cached_after = db
+        .get_catalog_cache(MODELS_DEV_CACHE_SOURCE)
+        .unwrap()
+        .unwrap();
+    assert_eq!(cached_after.payload_json, cached_before.payload_json);
+    assert_eq!(cached_after.fetched_at_ms, 25_000);
+
+    let inm_headers = seen_if_none_match.lock().await;
+    assert_eq!(
+        inm_headers.as_slice(),
+        &[None, Some("\"etag-v1\"".to_string())]
+    );
+
+    // 3. Network failure falls back gracefully to SQLite cache without failing.
+    server.abort();
+    drop(inm_headers);
+    let dead_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let dead_url = format!("http://{}/api.json", dead_listener.local_addr().unwrap());
+    drop(dead_listener);
+
+    let (service_3, outcome_3) =
+        refresh_models_dev_catalog(client.http_client(), &db, Some(&dead_url), 40_000)
+            .await
+            .unwrap();
+    assert_eq!(outcome_3, CatalogRefreshOutcome::Fallback);
+    assert_eq!(service_3.source(), CatalogSource::SqliteCache);
+    assert!(service_3
+        .find_model("openai", "gpt-5-live", CredentialKind::ApiKey)
+        .is_some());
 }
