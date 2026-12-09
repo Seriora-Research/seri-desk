@@ -6,6 +6,7 @@ pub(crate) mod frontmatter;
 pub mod injection_scan;
 pub mod mcp;
 pub mod memory;
+pub mod plugins;
 pub mod review;
 pub mod rules;
 pub mod skills;
@@ -20,10 +21,24 @@ pub use archivist::{
 };
 pub use error::ExtensionError;
 pub use injection_scan::{scan_for_injection, InjectionCategory, InjectionHit};
+pub use mcp::{
+    approve_stdio_server, cache_server_catalog, canonical_json_string, compute_server_identity,
+    compute_tool_fingerprint, expand_env_refs, filter_valid_mcp_grants, is_stdio_approved,
+    is_valid_mcp_server_name, mcp_grant_key, mcp_tool_name, mcp_tools_to_definitions,
+    parse_mcp_grant_key, parse_mcp_servers_file, parse_mcp_servers_file_with_env, redact_mcp_text,
+    sync_server_trust, McpClient, McpEndpoint, McpOAuthConfig, McpServerSpec,
+    McpServersParseResult, McpToolCallResult, McpToolDescriptor, McpTransportConfig,
+    DEFAULT_MCP_TIMEOUT, MCP_PROTOCOL_VERSION, MCP_TOOL_PREFIX, TOOL_FINGERPRINT_HEX_LEN,
+};
 pub use memory::{
     compute_operation, format_archivist_memory, format_memory_tier, LoadedMemories, MemoryDocument,
     MemoryEntry, MemoryOperation, MemoryScope, MemoryStore, GLOBAL_MEMORY_CAP, PROJECT_MEMORY_CAP,
     USER_MEMORY_CAP,
+};
+pub use plugins::{
+    load_and_validate_manifest, project_scope_key, validate_plugin_id, EffectiveExtensions,
+    PluginManager, PluginManifest, PluginProvides, PluginSummary, GLOBAL_SCOPE_KEY,
+    PLUGIN_MANIFEST_FILENAME,
 };
 pub use review::{
     approve_proposal, hash_file_on_disk, list_pending_views, normalize_lf, read_file_normalized,
@@ -39,3 +54,54 @@ pub use skills::{
     skill_tool_definition, stage_skill_proposal, substitute_skill_args, SkillDiscoveryResult,
     SkillEntry, MAX_SKILL_BODY_CHARS, MAX_SKILL_DESCRIPTION_CHARS, SKILL_FILENAME, SKILL_TOOL_NAME,
 };
+
+#[cfg(test)]
+mod specta_tests {
+    use std::borrow::Cow;
+
+    use seri_storage::models::{
+        McpTrustRecord, PluginStateRecord, UpsertMcpTrustInput, UpsertPluginStateInput,
+    };
+    use specta::{datatype::DataType, Format, FormatError, Types};
+    use specta_typescript::Typescript;
+
+    use super::{McpOAuthConfig, McpToolDescriptor, PluginManifest, PluginProvides, PluginSummary};
+
+    struct PassthroughFormat;
+
+    impl Format for PassthroughFormat {
+        fn map_types(&'_ self, types: &Types) -> Result<Cow<'_, Types>, FormatError> {
+            Ok(Cow::Owned(types.clone()))
+        }
+
+        fn map_type(
+            &'_ self,
+            _types: &Types,
+            dt: &DataType,
+        ) -> Result<Cow<'_, DataType>, FormatError> {
+            Ok(Cow::Owned(dt.clone()))
+        }
+    }
+
+    #[test]
+    fn mcp_and_plugin_types_export_cleanly_with_specta() {
+        let types = Types::default()
+            .register::<PluginStateRecord>()
+            .register::<UpsertPluginStateInput>()
+            .register::<McpTrustRecord>()
+            .register::<UpsertMcpTrustInput>()
+            .register::<McpOAuthConfig>()
+            .register::<McpToolDescriptor>()
+            .register::<PluginProvides>()
+            .register::<PluginManifest>()
+            .register::<PluginSummary>();
+
+        let exported = Typescript::default()
+            .export(&types, PassthroughFormat)
+            .unwrap();
+        assert!(exported.contains("PluginStateRecord"));
+        assert!(exported.contains("McpTrustRecord"));
+        assert!(exported.contains("McpToolDescriptor"));
+        assert!(exported.contains("PluginSummary"));
+    }
+}
