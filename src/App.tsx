@@ -1,6 +1,7 @@
 import { AlertCircle, X } from "lucide-react";
 import { useEffect } from "react";
 import { ChatView } from "./features/chat/ChatView";
+import { CommandPalette } from "./features/palette/CommandPalette";
 import { NewProjectModal } from "./features/projects/NewProjectModal";
 import { Sidebar } from "./features/projects/Sidebar";
 import { SettingsModal } from "./features/settings/SettingsModal";
@@ -39,13 +40,20 @@ function DesktopShell() {
   const toggleSidebar = useAppSelector((s) => s.toggleSidebar);
   const openSettings = useAppSelector((s) => s.openSettings);
   const togglePlanMode = useAppSelector((s) => s.togglePlanMode);
+  const toggleCommandPalette = useAppSelector((s) => s.toggleCommandPalette);
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.isComposing || event.keyCode === 229) {
+        return;
+      }
       if (!(event.metaKey || event.ctrlKey) || event.altKey) {
         return;
       }
-      if (event.shiftKey && event.key.toLowerCase() === "p") {
+      if (!event.shiftKey && event.key.toLowerCase() === "k") {
+        event.preventDefault();
+        toggleCommandPalette();
+      } else if (event.shiftKey && event.key.toLowerCase() === "p") {
         event.preventDefault();
         togglePlanMode();
       } else if (event.key === ",") {
@@ -60,7 +68,7 @@ function DesktopShell() {
     return () => {
       window.removeEventListener("keydown", handleKeyDown);
     };
-  }, [openSettings, togglePlanMode, toggleSidebar]);
+  }, [openSettings, toggleCommandPalette, togglePlanMode, toggleSidebar]);
 
   return (
     <div className="flex h-screen w-screen flex-col overflow-hidden bg-[var(--bg-primary)] text-[var(--text-primary)]">
@@ -71,6 +79,7 @@ function DesktopShell() {
       </div>
       <NewProjectModal />
       <SettingsModal />
+      <CommandPalette />
     </div>
   );
 }
