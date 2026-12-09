@@ -67,6 +67,41 @@ pub trait PostWriteHook: Send + Sync {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PreToolHookDecision {
+    Allow,
+    Veto {
+        reason: String,
+        hook_script: Option<String>,
+    },
+}
+
+pub type PreToolHookFuture<'a> = Pin<Box<dyn Future<Output = PreToolHookDecision> + Send + 'a>>;
+
+pub trait PreToolHook: Send + Sync {
+    fn pre_tool<'a>(
+        &'a self,
+        ctx: &'a ToolCallContext,
+        tool_name: &'a str,
+        arguments: &'a Value,
+        cancel: &'a CancellationToken,
+    ) -> PreToolHookFuture<'a>;
+}
+
+pub type PostToolHookFuture<'a> = Pin<Box<dyn Future<Output = Vec<String>> + Send + 'a>>;
+
+pub trait PostToolHook: Send + Sync {
+    fn post_tool<'a>(
+        &'a self,
+        ctx: &'a ToolCallContext,
+        tool_name: &'a str,
+        arguments: &'a Value,
+        result_text: &'a str,
+        is_error: bool,
+        cancel: &'a CancellationToken,
+    ) -> PostToolHookFuture<'a>;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InterruptLifecycleEvent {
     Requested(InterruptRequest),
     Resolved { interrupt_id: String },
@@ -84,6 +119,8 @@ pub struct ToolSuite {
     http_client: Client,
     web_search_config: Arc<RwLock<WebSearchConfig>>,
     pre_tool_use: Option<Arc<dyn PreToolUseHook>>,
+    pre_tool_hook: Option<Arc<dyn PreToolHook>>,
+    post_tool_hook: Option<Arc<dyn PostToolHook>>,
     before_mutation: Option<Arc<dyn BeforeMutationHook>>,
     post_write: Option<Arc<dyn PostWriteHook>>,
     on_file_diff: Option<FileDiffCallback>,
@@ -105,6 +142,8 @@ impl ToolSuite {
             http_client,
             web_search_config: Arc::new(RwLock::new(WebSearchConfig::default())),
             pre_tool_use: None,
+            pre_tool_hook: None,
+            post_tool_hook: None,
             before_mutation: None,
             post_write: None,
             on_file_diff: None,
@@ -130,6 +169,16 @@ impl ToolSuite {
 
     pub fn with_pre_tool_use(mut self, hook: Arc<dyn PreToolUseHook>) -> Self {
         self.pre_tool_use = Some(hook);
+        self
+    }
+
+    pub fn with_pre_tool_hook(mut self, hook: Arc<dyn PreToolHook>) -> Self {
+        self.pre_tool_hook = Some(hook);
+        self
+    }
+
+    pub fn with_post_tool_hook(mut self, hook: Arc<dyn PostToolHook>) -> Self {
+        self.post_tool_hook = Some(hook);
         self
     }
 
@@ -368,6 +417,25 @@ impl ToolSuite {
             };
         }
 
+        if let Some(hook) = &self.pre_tool_hook {
+            if let PreToolHookDecision::Veto { reason, .. } =
+                hook.pre_tool(&ctx, name, arguments, &cancel).await
+            {
+                return ToolExecutionOutcome::Denied {
+                    kind: DenialKind::Hook,
+                    reason,
+                    is_destructive: false,
+                    withhold_arguments: false,
+                };
+            }
+        }
+
+        if cancel.is_cancelled() {
+            return ToolExecutionOutcome::Error {
+                message: "Tool execution cancelled.".to_string(),
+            };
+        }
+
         let roots = match self.check_permission(name, arguments, &ctx, &cancel).await {
             Ok(roots) => roots,
             Err(outcome) => return outcome,
@@ -379,18 +447,86 @@ impl ToolSuite {
             };
         }
 
-        match name {
+        let outcome = match name {
             "read_file" => self.exec_read_file(arguments, &roots).await,
             "edit" => self.exec_edit(arguments, &roots, &ctx).await,
             "write_file" => self.exec_write_file(arguments, &roots, &ctx).await,
-            "glob" => self.exec_glob(arguments, &roots, cancel).await,
-            "grep" => self.exec_grep(arguments, &roots, cancel).await,
-            "shell" => self.exec_shell(arguments, &roots, &ctx, cancel).await,
-            "web_fetch" => self.exec_web_fetch(arguments, cancel).await,
-            "web_search" => self.exec_web_search(arguments, cancel).await,
+            "glob" => self.exec_glob(arguments, &roots, cancel.clone()).await,
+            "grep" => self.exec_grep(arguments, &roots, cancel.clone()).await,
+            "shell" => {
+                self.exec_shell(arguments, &roots, &ctx, cancel.clone())
+                    .await
+            }
+            "web_fetch" => self.exec_web_fetch(arguments, cancel.clone()).await,
+            "web_search" => self.exec_web_search(arguments, cancel.clone()).await,
             _ => ToolExecutionOutcome::Error {
                 message: format!("Unknown tool \"{name}\": no matching tool definition."),
             },
+        };
+
+        self.apply_post_tool_hook(name, arguments, &ctx, &cancel, outcome)
+            .await
+    }
+
+    async fn apply_post_tool_hook(
+        &self,
+        name: &str,
+        arguments: &Value,
+        ctx: &ToolCallContext,
+        cancel: &CancellationToken,
+        outcome: ToolExecutionOutcome,
+    ) -> ToolExecutionOutcome {
+        let Some(hook) = &self.post_tool_hook else {
+            return outcome;
+        };
+        match outcome {
+            ToolExecutionOutcome::Ok {
+                output,
+                output_preview,
+            } => {
+                let notices = hook
+                    .post_tool(ctx, name, arguments, &output, false, cancel)
+                    .await;
+                ToolExecutionOutcome::Ok {
+                    output: append_hook_notices(output, &notices),
+                    output_preview,
+                }
+            }
+            ToolExecutionOutcome::OkWithUsage {
+                output,
+                output_preview,
+                rollup,
+            } => {
+                let notices = hook
+                    .post_tool(ctx, name, arguments, &output, false, cancel)
+                    .await;
+                ToolExecutionOutcome::OkWithUsage {
+                    output: append_hook_notices(output, &notices),
+                    output_preview,
+                    rollup,
+                }
+            }
+            ToolExecutionOutcome::PlanSubmitted {
+                output,
+                output_preview,
+            } => {
+                let notices = hook
+                    .post_tool(ctx, name, arguments, &output, false, cancel)
+                    .await;
+                ToolExecutionOutcome::PlanSubmitted {
+                    output: append_hook_notices(output, &notices),
+                    output_preview,
+                }
+            }
+            ToolExecutionOutcome::Error { message } => {
+                let notices = hook
+                    .post_tool(ctx, name, arguments, &message, true, cancel)
+                    .await;
+                ToolExecutionOutcome::Error {
+                    message: append_hook_notices(message, &notices),
+                }
+            }
+            denied @ ToolExecutionOutcome::Denied { .. } => denied,
         }
     }
 
@@ -1055,6 +1191,24 @@ fn make_preview(text: &str) -> String {
     format!("{truncated}...")
 }
 
+fn append_hook_notices(base: String, notices: &[String]) -> String {
+    let non_empty: Vec<&str> = notices
+        .iter()
+        .map(String::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    if non_empty.is_empty() {
+        return base;
+    }
+    let block = non_empty.join("\n");
+    if base.is_empty() {
+        format!("[hook notice]\n{block}")
+    } else {
+        format!("{base}\n\n[hook notice]\n{block}")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -1393,5 +1547,115 @@ mod tests {
         assert!(matches!(outcome, ToolExecutionOutcome::Error { .. }));
         assert_eq!(hook.calls.load(Ordering::SeqCst), 1);
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "original\n");
+    }
+
+    struct VetoPreHook {
+        veto_tool: String,
+        reason: String,
+    }
+
+    impl PreToolHook for VetoPreHook {
+        fn pre_tool<'a>(
+            &'a self,
+            _ctx: &'a ToolCallContext,
+            tool_name: &'a str,
+            _arguments: &'a Value,
+            _cancel: &'a CancellationToken,
+        ) -> PreToolHookFuture<'a> {
+            let decision = if tool_name == self.veto_tool {
+                PreToolHookDecision::Veto {
+                    reason: self.reason.clone(),
+                    hook_script: Some("guard.mjs".to_string()),
+                }
+            } else {
+                PreToolHookDecision::Allow
+            };
+            Box::pin(async move { decision })
+        }
+    }
+
+    struct NoticePostHook {
+        calls: AtomicUsize,
+        notice: String,
+    }
+
+    impl PostToolHook for NoticePostHook {
+        fn post_tool<'a>(
+            &'a self,
+            _ctx: &'a ToolCallContext,
+            tool_name: &'a str,
+            _arguments: &'a Value,
+            _result_text: &'a str,
+            is_error: bool,
+            _cancel: &'a CancellationToken,
+        ) -> PostToolHookFuture<'a> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            let msg = format!("{} ({tool_name}, is_error={is_error})", self.notice);
+            Box::pin(async move { vec![msg] })
+        }
+    }
+
+    #[tokio::test]
+    async fn pre_tool_hook_vetoes_before_permission_gate_and_post_tool_hook_appends_notices() {
+        let dir = TempDir::new().unwrap();
+        let file_path = dir.path().join("note.txt");
+        std::fs::write(&file_path, "hello world\n").unwrap();
+
+        let gate = InterruptGate::new();
+        let post_hook = Arc::new(NoticePostHook {
+            calls: AtomicUsize::new(0),
+            notice: "audited".to_string(),
+        });
+
+        let suite = ToolSuite::new(
+            vec![dir.path().to_path_buf()],
+            PermissionPolicy::default(),
+            gate.clone(),
+        )
+        .unwrap()
+        .with_pre_tool_hook(Arc::new(VetoPreHook {
+            veto_tool: "write_file".to_string(),
+            reason: "blocked by policy hook".to_string(),
+        }))
+        .with_post_tool_hook(post_hook.clone());
+
+        // write_file in default Ask mode would normally park on PermissionGate,
+        // but PreToolHook must veto BEFORE prompting the gate and skip PostToolHook.
+        let vetoed = suite
+            .execute(
+                "write_file",
+                &json!({ "path": "blocked.txt", "content": "nope" }),
+                call_ctx(dir.path(), "call-veto"),
+                CancellationToken::new(),
+            )
+            .await;
+        match vetoed {
+            ToolExecutionOutcome::Denied { kind, reason, .. } => {
+                assert_eq!(kind, DenialKind::Hook);
+                assert_eq!(reason, "blocked by policy hook");
+            }
+            other => panic!("expected Hook denial, got {other:?}"),
+        }
+        assert!(gate.pending_request("sess-1").await.is_none());
+        assert!(!dir.path().join("blocked.txt").exists());
+        assert_eq!(post_hook.calls.load(Ordering::SeqCst), 0);
+
+        // Allowed read_file runs normally and receives PostToolHook notice.
+        let read_out = suite
+            .execute(
+                "read_file",
+                &json!({ "path": "note.txt" }),
+                call_ctx(dir.path(), "call-read"),
+                CancellationToken::new(),
+            )
+            .await;
+        match read_out {
+            ToolExecutionOutcome::Ok { output, .. } => {
+                assert!(output.contains("hello world"));
+                assert!(output.contains("[hook notice]\naudited (read_file, is_error=false)"));
+            }
+            other => panic!("expected Ok outcome, got {other:?}"),
+        }
+        assert_eq!(post_hook.calls.load(Ordering::SeqCst), 1);
     }
 }
