@@ -42,7 +42,8 @@ pub use safety::{
 pub use suite::{
     builtin_tool_definitions, BeforeMutationFuture, BeforeMutationHook, FileDiffCallback,
     InterruptEventCallback, InterruptLifecycleEvent, MutationTarget, PolicyUpdatedCallback,
-    PostWriteFuture, PostWriteHook, ToolSuite,
+    PostToolHook, PostToolHookFuture, PostWriteFuture, PostWriteHook, PreToolHook,
+    PreToolHookDecision, PreToolHookFuture, ToolSuite,
 };
 pub use tools::{
     apply_edit_str, build_web_http_client, describe_near_miss, edit_file, glob_files, grep_files,
