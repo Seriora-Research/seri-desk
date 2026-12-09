@@ -4,6 +4,7 @@ pub mod adapters;
 pub mod catalog;
 pub mod cost;
 pub mod error;
+pub mod oauth;
 pub mod reasoning;
 pub mod refusal;
 pub mod registry;
@@ -21,6 +22,10 @@ pub use catalog::{
 };
 pub use cost::{aggregate_costs, compute_cost};
 pub use error::{ProviderError, StallPhase};
+pub use oauth::loopback::{
+    LoopbackCallbackOutcome, LoopbackServer, LoopbackServerConfig, DEFAULT_LOOPBACK_TIMEOUT,
+};
+pub use oauth::{OAuthGrant, OAuthSessionManager, SubscriptionFailureKind, SubscriptionStatus};
 pub use reasoning::{applied_reasoning_effort, build_reasoning_payload};
 pub use refusal::RefusalTracker;
 pub use registry::{default_local_capabilities, ProviderRegistry, BUILTIN_PROVIDER_IDS};
