@@ -102,6 +102,8 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
         commands::check_for_updates,
         commands::get_web_search_config,
         commands::save_web_search_config,
+        commands::get_subagent_role_routes,
+        commands::save_subagent_role_routes,
     ])
 }
 

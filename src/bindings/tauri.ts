@@ -87,6 +87,8 @@ export const commands = {
 	checkForUpdates: (options?: InvokeOptions) => __TAURI_INVOKE<UpdateCheckResult_Serialize>("check_for_updates", undefined, options),
 	getWebSearchConfig: (options?: InvokeOptions) => __TAURI_INVOKE<WebSearchConfigView_Serialize>("get_web_search_config", undefined, options),
 	saveWebSearchConfig: (input: SaveWebSearchConfigInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<WebSearchConfigView_Serialize>("save_web_search_config", { input }, options),
+	getSubagentRoleRoutes: (options?: InvokeOptions) => __TAURI_INVOKE<SubagentRoleRoutesView>("get_subagent_role_routes", undefined, options),
+	saveSubagentRoleRoutes: (input: SaveSubagentRoleRoutesInput, options?: InvokeOptions) => __TAURI_INVOKE<SubagentRoleRoutesView>("save_subagent_role_routes", { input }, options),
 };
 
 /* Types */
@@ -808,6 +810,10 @@ export type ReviewProposalView_Serialize = {
 	staleOnDisk: boolean,
 };
 
+export type SaveSubagentRoleRoutesInput = {
+	routes: SubagentRoleRouteEntry[],
+};
+
 export type SaveWebSearchConfigInput = SaveWebSearchConfigInput_Serialize | SaveWebSearchConfigInput_Deserialize;
 
 export type SaveWebSearchConfigInput_Deserialize = {
@@ -1030,6 +1036,15 @@ export type StorageGcReport = {
 	reclaimedBytes: number,
 	footprintBefore: StorageFootprint,
 	footprintAfter: StorageFootprint,
+};
+
+export type SubagentRoleRouteEntry = {
+	role: string,
+	modelSpec: string,
+};
+
+export type SubagentRoleRoutesView = {
+	routes: SubagentRoleRouteEntry[],
 };
 
 export type SubagentStatus = "started" | "succeeded" | "failed" | "cancelled" | "not-run";
