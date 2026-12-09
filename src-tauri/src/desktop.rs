@@ -1,8 +1,11 @@
+use std::sync::atomic::Ordering;
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager};
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut};
 use tauri_plugin_notification::NotificationExt;
 use tauri_plugin_updater::UpdaterExt;
 
@@ -10,6 +13,7 @@ use crate::state::AppState;
 
 pub const DESKTOP_PREFERENCES_SETTING_KEY: &str = "desktop.preferences";
 pub const SERI_DISABLE_NOTIFICATIONS_ENV: &str = "SERI_DISABLE_NOTIFICATIONS";
+pub const SERI_DISABLE_GLOBAL_SHORTCUT_ENV: &str = "SERI_DISABLE_GLOBAL_SHORTCUT";
 const TRAY_ID: &str = "seri-tray";
 const TRAY_MENU_SHOW_ID: &str = "show-seri";
 const TRAY_MENU_QUIT_ID: &str = "quit-seri";
@@ -67,7 +71,22 @@ fn normalize_shortcut(raw: Option<String>) -> Result<Option<String>, String> {
     if trimmed.chars().any(char::is_control) {
         return Err("Quick launcher shortcut must not contain control characters.".to_string());
     }
+    trimmed.parse::<Shortcut>().map_err(|err| {
+        format!(
+            "Invalid quick launcher shortcut '{trimmed}': {err}. Use a modifier + key combination such as Alt+Space or Ctrl+Shift+Space."
+        )
+    })?;
     Ok(Some(trimmed.to_string()))
+}
+
+pub fn normalize_desktop_preferences(
+    prefs: DesktopPreferences,
+) -> Result<DesktopPreferences, String> {
+    Ok(DesktopPreferences {
+        notifications_enabled: prefs.notifications_enabled,
+        tray_enabled: prefs.tray_enabled,
+        quick_launcher_shortcut: normalize_shortcut(prefs.quick_launcher_shortcut)?,
+    })
 }
 
 pub fn get_desktop_preferences_impl(state: &AppState) -> Result<DesktopPreferences, String> {
@@ -85,11 +104,7 @@ pub fn update_desktop_preferences_impl(
     state: &AppState,
     prefs: DesktopPreferences,
 ) -> Result<DesktopPreferences, String> {
-    let normalized = DesktopPreferences {
-        notifications_enabled: prefs.notifications_enabled,
-        tray_enabled: prefs.tray_enabled,
-        quick_launcher_shortcut: normalize_shortcut(prefs.quick_launcher_shortcut)?,
-    };
+    let normalized = normalize_desktop_preferences(prefs)?;
     let value = serde_json::to_value(&normalized).map_err(|err| err.to_string())?;
     state
         .db
@@ -98,13 +113,33 @@ pub fn update_desktop_preferences_impl(
     Ok(normalized)
 }
 
-fn notifications_disabled_by_env() -> bool {
-    std::env::var(SERI_DISABLE_NOTIFICATIONS_ENV)
+pub fn should_hide_window_on_close(quitting: bool, tray_enabled: bool) -> bool {
+    !quitting && tray_enabled
+}
+
+pub fn should_hide_on_close_request(state: &AppState) -> bool {
+    let quitting = state.quitting.load(Ordering::SeqCst);
+    let tray_enabled = get_desktop_preferences_impl(state)
+        .map(|prefs| prefs.tray_enabled)
+        .unwrap_or(false);
+    should_hide_window_on_close(quitting, tray_enabled)
+}
+
+fn env_flag_enabled(name: &str) -> bool {
+    std::env::var(name)
         .map(|v| {
             let trimmed = v.trim();
             trimmed == "1" || trimmed.eq_ignore_ascii_case("true")
         })
         .unwrap_or(false)
+}
+
+fn notifications_disabled_by_env() -> bool {
+    env_flag_enabled(SERI_DISABLE_NOTIFICATIONS_ENV)
+}
+
+fn global_shortcut_disabled_by_env() -> bool {
+    env_flag_enabled(SERI_DISABLE_GLOBAL_SHORTCUT_ENV)
 }
 
 pub fn notify_if_unfocused(app: &AppHandle, state: &AppState, title: &str, body: &str) {
@@ -125,12 +160,29 @@ pub fn notify_if_unfocused(app: &AppHandle, state: &AppState, title: &str, body:
     let _ = app.notification().builder().title(title).body(body).show();
 }
 
-fn reveal_main_window(app: &AppHandle) {
+pub fn reveal_main_window(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.unminimize();
         let _ = window.show();
         let _ = window.set_focus();
     }
+}
+
+pub fn sync_quick_launcher_shortcut(app: &AppHandle, shortcut: Option<&str>) -> Result<(), String> {
+    if global_shortcut_disabled_by_env() {
+        return Ok(());
+    }
+    let manager = app.global_shortcut();
+    let _ = manager.unregister_all();
+    let Some(raw) = shortcut.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(());
+    };
+    let parsed = raw
+        .parse::<Shortcut>()
+        .map_err(|err| format!("Invalid quick launcher shortcut '{raw}': {err}"))?;
+    manager
+        .register(parsed)
+        .map_err(|err| format!("Failed to register quick launcher shortcut '{raw}': {err}"))
 }
 
 pub fn sync_system_tray(app: &AppHandle, enabled: bool) {
@@ -160,7 +212,12 @@ pub fn sync_system_tray(app: &AppHandle, enabled: bool) {
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id().as_ref() {
             TRAY_MENU_SHOW_ID => reveal_main_window(app),
-            TRAY_MENU_QUIT_ID => app.exit(0),
+            TRAY_MENU_QUIT_ID => {
+                let state = app.state::<AppState>();
+                state.quitting.store(true, Ordering::SeqCst);
+                state.scheduler_cancel.cancel();
+                app.exit(0);
+            }
             _ => {}
         })
         .on_tray_icon_event(|tray, event| {
@@ -329,6 +386,38 @@ mod tests {
         )
         .unwrap_err();
         assert!(err.contains("control characters"));
+
+        let invalid_syntax = update_desktop_preferences_impl(
+            &state,
+            DesktopPreferences {
+                notifications_enabled: true,
+                tray_enabled: false,
+                quick_launcher_shortcut: Some("NotARealKey+++".to_string()),
+            },
+        )
+        .unwrap_err();
+        assert!(invalid_syntax.contains("Invalid quick launcher shortcut"));
+    }
+
+    #[test]
+    fn close_to_tray_hides_only_when_tray_enabled_and_not_quitting() {
+        let (_dir, state) = test_state();
+
+        assert!(!should_hide_on_close_request(&state));
+
+        update_desktop_preferences_impl(
+            &state,
+            DesktopPreferences {
+                notifications_enabled: true,
+                tray_enabled: true,
+                quick_launcher_shortcut: Some("Alt+Space".to_string()),
+            },
+        )
+        .unwrap();
+        assert!(should_hide_on_close_request(&state));
+
+        state.quitting.store(true, Ordering::SeqCst);
+        assert!(!should_hide_on_close_request(&state));
     }
 
     #[test]
