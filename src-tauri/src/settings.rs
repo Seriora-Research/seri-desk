@@ -1,4 +1,8 @@
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
+use seri_core::{is_valid_agent_name, RoleRouteOverride, RoleRouteTable};
+use seri_providers::ReasoningEffort;
 use seri_storage::secrets::SecretKey;
 use seri_tools::{WebSearchConfig, WebSearchProvider};
 use url::Url;
@@ -8,6 +12,9 @@ use crate::state::AppState;
 pub const WEB_SEARCH_CONFIG_SETTING_KEY: &str = "tools.web_search";
 pub const WEB_SEARCH_TAVILY_SECRET_ID: &str = "web_search_tavily";
 pub const WEB_SEARCH_BRAVE_SECRET_ID: &str = "web_search_brave";
+pub const SUBAGENT_ROLE_ROUTES_SETTING_KEY: &str = "subagents.role_routes";
+
+const MAX_MODEL_SPEC_LEN: usize = 256;
 
 const PROVIDER_DUCKDUCKGO: &str = "duckduckgo";
 const PROVIDER_TAVILY: &str = "tavily";
@@ -189,6 +196,155 @@ pub fn resolve_web_search_config(state: &AppState) -> WebSearchConfig {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SubagentRoleRouteEntry {
+    pub role: String,
+    pub model_spec: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SubagentRoleRoutesView {
+    pub routes: Vec<SubagentRoleRouteEntry>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveSubagentRoleRoutesInput {
+    pub routes: Vec<SubagentRoleRouteEntry>,
+}
+
+fn parse_effort_bracket(raw: &str) -> Result<ReasoningEffort, String> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "off" => Ok(ReasoningEffort::Off),
+        "low" => Ok(ReasoningEffort::Low),
+        "medium" => Ok(ReasoningEffort::Medium),
+        "high" => Ok(ReasoningEffort::High),
+        "max" => Ok(ReasoningEffort::Max),
+        other => Err(format!(
+            "Unsupported reasoning effort '{other}' in model spec. Expected off, low, medium, high, or max."
+        )),
+    }
+}
+
+pub fn parse_model_spec_to_override(raw: &str) -> Result<RoleRouteOverride, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("inherit") {
+        return Ok(RoleRouteOverride::default());
+    }
+    if trimmed.chars().count() > MAX_MODEL_SPEC_LEN {
+        return Err(format!(
+            "Subagent model spec exceeds maximum length of {MAX_MODEL_SPEC_LEN} characters."
+        ));
+    }
+    if trimmed.chars().any(char::is_control) {
+        return Err("Subagent model spec must not contain control characters.".to_string());
+    }
+
+    let (base_spec, effort) = if let Some(open_idx) = trimmed.rfind('[') {
+        if !trimmed.ends_with(']') {
+            return Err(format!(
+                "Invalid subagent model spec '{trimmed}': unclosed effort bracket."
+            ));
+        }
+        let effort_raw = &trimmed[open_idx + 1..trimmed.len() - 1];
+        let parsed_effort = parse_effort_bracket(effort_raw)?;
+        (trimmed[..open_idx].trim(), Some(parsed_effort))
+    } else {
+        (trimmed, None)
+    };
+
+    if base_spec.is_empty() {
+        return Err(format!(
+            "Invalid subagent model spec '{trimmed}': missing model identifier."
+        ));
+    }
+
+    let (provider_id, model_id) = if let Some((provider, model)) = base_spec.split_once('/') {
+        let provider = provider.trim();
+        let model = model.trim();
+        if provider.is_empty() || model.is_empty() {
+            return Err(format!(
+                "Invalid subagent model spec '{trimmed}': expected 'provider/model'."
+            ));
+        }
+        (Some(provider.to_ascii_lowercase()), Some(model.to_string()))
+    } else {
+        (None, Some(base_spec.to_string()))
+    };
+
+    Ok(RoleRouteOverride {
+        provider_id,
+        model_id,
+        effort,
+    })
+}
+
+pub fn get_subagent_role_routes_impl(state: &AppState) -> Result<SubagentRoleRoutesView, String> {
+    let Some(value) = state
+        .db
+        .get_setting(SUBAGENT_ROLE_ROUTES_SETTING_KEY)
+        .map_err(|err| err.to_string())?
+    else {
+        return Ok(SubagentRoleRoutesView::default());
+    };
+    let view: SubagentRoleRoutesView = serde_json::from_value(value).unwrap_or_default();
+    Ok(view)
+}
+
+pub fn save_subagent_role_routes_impl(
+    state: &AppState,
+    input: SaveSubagentRoleRoutesInput,
+) -> Result<SubagentRoleRoutesView, String> {
+    let mut normalized_by_role: BTreeMap<String, String> = BTreeMap::new();
+
+    for entry in input.routes {
+        let role = entry.role.trim().to_ascii_lowercase();
+        if !is_valid_agent_name(&role) {
+            return Err(format!(
+                "Invalid subagent role '{role}': expected lowercase letters, digits, and hyphens."
+            ));
+        }
+        let spec = entry.model_spec.trim();
+        if spec.is_empty() || spec.eq_ignore_ascii_case("inherit") {
+            normalized_by_role.remove(&role);
+            continue;
+        }
+        parse_model_spec_to_override(spec)?;
+        normalized_by_role.insert(role, spec.to_string());
+    }
+
+    let view = SubagentRoleRoutesView {
+        routes: normalized_by_role
+            .into_iter()
+            .map(|(role, model_spec)| SubagentRoleRouteEntry { role, model_spec })
+            .collect(),
+    };
+    let value = serde_json::to_value(&view).map_err(|err| err.to_string())?;
+    state
+        .db
+        .set_setting(SUBAGENT_ROLE_ROUTES_SETTING_KEY, &value)
+        .map_err(|err| err.to_string())?;
+    Ok(view)
+}
+
+pub fn load_subagent_role_route_table(state: &AppState) -> RoleRouteTable {
+    let Ok(view) = get_subagent_role_routes_impl(state) else {
+        return RoleRouteTable::new();
+    };
+    let mut table = RoleRouteTable::new();
+    for entry in view.routes {
+        if let Ok(parsed) = parse_model_spec_to_override(&entry.model_spec) {
+            if parsed.provider_id.is_some() || parsed.model_id.is_some() || parsed.effort.is_some()
+            {
+                table.insert(entry.role.to_ascii_lowercase(), parsed);
+            }
+        }
+    }
+    table
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
@@ -353,5 +509,93 @@ mod tests {
         )
         .unwrap_err();
         assert!(unknown.contains("Unsupported web search provider"));
+    }
+
+    #[test]
+    fn subagent_role_routes_persist_and_build_role_route_table() {
+        let (_dir, state) = test_state();
+
+        let initial = get_subagent_role_routes_impl(&state).unwrap();
+        assert!(initial.routes.is_empty());
+        assert!(load_subagent_role_route_table(&state).is_empty());
+
+        let saved = save_subagent_role_routes_impl(
+            &state,
+            SaveSubagentRoleRoutesInput {
+                routes: vec![
+                    SubagentRoleRouteEntry {
+                        role: "Plan".to_string(),
+                        model_spec: "openrouter/anthropic/claude-sonnet-4[high]".to_string(),
+                    },
+                    SubagentRoleRouteEntry {
+                        role: "explore".to_string(),
+                        model_spec: "anthropic/claude-sonnet-4-5".to_string(),
+                    },
+                ],
+            },
+        )
+        .unwrap();
+        assert_eq!(saved.routes.len(), 2);
+        assert_eq!(saved.routes[0].role, "explore");
+        assert_eq!(saved.routes[1].role, "plan");
+
+        let table = load_subagent_role_route_table(&state);
+        assert_eq!(
+            table.get("explore"),
+            Some(&RoleRouteOverride {
+                provider_id: Some("anthropic".to_string()),
+                model_id: Some("claude-sonnet-4-5".to_string()),
+                effort: None,
+            })
+        );
+        assert_eq!(
+            table.get("plan"),
+            Some(&RoleRouteOverride {
+                provider_id: Some("openrouter".to_string()),
+                model_id: Some("anthropic/claude-sonnet-4".to_string()),
+                effort: Some(ReasoningEffort::High),
+            })
+        );
+
+        let cleared = save_subagent_role_routes_impl(
+            &state,
+            SaveSubagentRoleRoutesInput {
+                routes: vec![
+                    SubagentRoleRouteEntry {
+                        role: "explore".to_string(),
+                        model_spec: "inherit".to_string(),
+                    },
+                    SubagentRoleRouteEntry {
+                        role: "plan".to_string(),
+                        model_spec: "   ".to_string(),
+                    },
+                ],
+            },
+        )
+        .unwrap();
+        assert!(cleared.routes.is_empty());
+        assert!(load_subagent_role_route_table(&state).is_empty());
+
+        assert!(save_subagent_role_routes_impl(
+            &state,
+            SaveSubagentRoleRoutesInput {
+                routes: vec![SubagentRoleRouteEntry {
+                    role: "explore".to_string(),
+                    model_spec: "openai/".to_string(),
+                }],
+            },
+        )
+        .is_err());
+
+        assert!(save_subagent_role_routes_impl(
+            &state,
+            SaveSubagentRoleRoutesInput {
+                routes: vec![SubagentRoleRouteEntry {
+                    role: "bad role!".to_string(),
+                    model_spec: "openai/gpt-4.1".to_string(),
+                }],
+            },
+        )
+        .is_err());
     }
 }

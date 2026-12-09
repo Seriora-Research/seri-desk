@@ -17,13 +17,13 @@ use seri_core::{
     format_todo_tool_output, is_plan_mode_tool, load_agents_md, run_turn_with_guard,
     strip_mutating_tool_definitions, submit_plan_tool_definition, todo_list_from_messages,
     todo_tool_definition, AgentRegistry, CompactionHold, CompactionOutcome, ConversationArchive,
-    DenialKind, DoneReason, InterruptGate, InterruptResponse, MaxDuration, ModelStreamer,
-    NoopToolExecutor, PromptTiers, ProviderModelStreamer, ProviderSummaryGenerator, RoleRouteTable,
-    StreamFuture, SubagentDispatchContext, SummaryGenerator, TodoItem, ToolCallContext,
-    ToolExecutionOutcome, ToolExecutor, TurnConfig, TurnContext, TurnEvent,
-    ASK_PLAN_QUESTIONS_TOOL_NAME, ASK_USER_OVERLAY, ASK_USER_TOOL_NAME, DEFAULT_CONTEXT_WINDOW,
-    DEFAULT_PRESERVE_RECENT_TOKENS, DISPATCH_SUBAGENTS_TOOL_NAME, PLAN_MODE_OVERLAY,
-    SUBMIT_PLAN_TOOL_NAME, TODO_TOOL_NAME,
+    CoreError, DenialKind, DoneReason, InterruptGate, InterruptResponse, MaxDuration,
+    ModelStreamer, NoopToolExecutor, PromptTiers, ProviderModelStreamer, ProviderSummaryGenerator,
+    ResolvedChildRoute, RoleRouteOverride, RoleRouteTable, StreamFuture, SubagentDispatchContext,
+    SubagentRouteResolver, SummaryGenerator, TodoItem, ToolCallContext, ToolExecutionOutcome,
+    ToolExecutor, TurnConfig, TurnContext, TurnEvent, ASK_PLAN_QUESTIONS_TOOL_NAME,
+    ASK_USER_OVERLAY, ASK_USER_TOOL_NAME, DEFAULT_CONTEXT_WINDOW, DEFAULT_PRESERVE_RECENT_TOKENS,
+    DISPATCH_SUBAGENTS_TOOL_NAME, PLAN_MODE_OVERLAY, SUBMIT_PLAN_TOOL_NAME, TODO_TOOL_NAME,
 };
 use seri_extensions::{
     is_stdio_approved, mcp_tools_to_definitions, model_invocable_skills,
@@ -38,17 +38,17 @@ use seri_providers::{
     apply_local_model_override, capabilities_for_local_model, codex_request_headers,
     default_local_capabilities, grok_request_headers, inference_base_url, refresh_codex_grant,
     refresh_grok_grant, CatalogModel, CatalogService, ChatMessage, ContentPart, CredentialKind,
-    MessageRole, ModelPricing, OpenRouterOptions, ProtocolAdapterKind, ProviderCapabilities,
-    ProviderError, ProviderRegistry, ReasoningEffort, ReasoningSupport, StallConfig, StreamRequest,
-    ToolDefinition, CODEX_PROVIDER_ID, DEFAULT_LOCAL_CONTEXT_WINDOW,
-    DEFAULT_LOCAL_MAX_OUTPUT_TOKENS, GROK_PROVIDER_ID,
+    MessageRole, ModelPricing, OAuthSessionManager, OpenRouterOptions, ProtocolAdapterKind,
+    ProviderCapabilities, ProviderClient, ProviderError, ProviderRegistry, ReasoningEffort,
+    ReasoningSupport, StallConfig, StreamRequest, ToolDefinition, CODEX_PROVIDER_ID,
+    DEFAULT_LOCAL_CONTEXT_WINDOW, DEFAULT_LOCAL_MAX_OUTPUT_TOKENS, GROK_PROVIDER_ID,
 };
 use seri_storage::artifacts::{validate_and_sniff_image, ArtifactStore, MAX_IMAGE_BYTES};
 use seri_storage::models::{
     CheckpointRecord, PlanRecord, RestoreOutcome, RestorePlan, SessionSummary, StoredMessage,
 };
 use seri_storage::redact::redact_text;
-use seri_storage::secrets::SecretKey;
+use seri_storage::secrets::{SecretKey, SecretStore};
 use seri_storage::Database;
 use seri_tools::{
     cap_tool_result, parse_unified_file_diff, FileDiff, InterruptLifecycleEvent, PostToolHook,
@@ -57,10 +57,10 @@ use seri_tools::{
 use specta_typescript::Number;
 use tokio_util::sync::CancellationToken;
 
-use crate::commands::{load_codex_oauth_config, load_grok_oauth_config};
+use crate::commands::{load_codex_oauth_config_from_db, load_grok_oauth_config_from_db};
 use crate::extensions::get_archivist_config_impl;
 use crate::permissions::{resolve_effective_policy, save_project_policy_override};
-use crate::settings::resolve_web_search_config;
+use crate::settings::{load_subagent_role_route_table, resolve_web_search_config};
 use crate::state::{artifact_url, AppState, ArchivistSessionState};
 
 pub const FILE_DIFF_PREVIEW_MARKER: &str = "\n\n__SERI_FILE_DIFF__";
@@ -404,6 +404,216 @@ fn inject_rules_for_file_tool(
     }
 }
 
+struct AppSubagentRouteResolver {
+    db: Database,
+    artifacts: ArtifactStore,
+    secrets: Arc<dyn SecretStore>,
+    oauth: OAuthSessionManager,
+    provider_client: ProviderClient,
+    session_id: String,
+    cancel: CancellationToken,
+}
+
+impl AppSubagentRouteResolver {
+    fn new(state: &AppState, session_id: String, cancel: CancellationToken) -> Self {
+        Self {
+            db: state.db.clone(),
+            artifacts: state.artifacts.clone(),
+            secrets: Arc::clone(&state.secrets),
+            oauth: state.oauth.clone(),
+            provider_client: state.provider_client.clone(),
+            session_id,
+            cancel,
+        }
+    }
+
+    fn choose_credential_kind(
+        &self,
+        provider_id: &str,
+        model_id: &str,
+        parent_request: &StreamRequest,
+    ) -> CredentialKind {
+        if self
+            .db
+            .get_local_endpoint(provider_id)
+            .ok()
+            .flatten()
+            .is_some()
+        {
+            return CredentialKind::Local;
+        }
+
+        let registry = ProviderRegistry::with_builtins();
+        let supports_sub = registry
+            .get(provider_id)
+            .is_some_and(|desc| desc.supports_subscription);
+        let has_subscription_grant =
+            supports_sub && self.oauth.load_grant(provider_id).ok().flatten().is_some();
+        let has_api_key = SecretKey::provider_api_key(provider_id)
+            .ok()
+            .and_then(|key| self.secrets.get(&key).ok().flatten())
+            .is_some_and(|val| !val.trim().is_empty());
+
+        let catalog_has_sub_model =
+            CatalogService::load_from_db(&self.db)
+                .ok()
+                .is_some_and(|catalog| {
+                    catalog.models_iter().any(|m| {
+                        m.provider_id == provider_id
+                            && m.model_id == model_id
+                            && m.credential_kind == CredentialKind::Subscription
+                    })
+                });
+
+        if has_subscription_grant && (catalog_has_sub_model || !has_api_key) {
+            return CredentialKind::Subscription;
+        }
+        if has_api_key {
+            return CredentialKind::ApiKey;
+        }
+        if provider_id == parent_request.provider_id {
+            return parent_request.credential_kind;
+        }
+        CredentialKind::ApiKey
+    }
+
+    fn resolve_subscription_sync(
+        &self,
+        provider_id: &str,
+        model_id: &str,
+    ) -> Result<ResolvedTurnTarget, String> {
+        let needs_refresh = self
+            .oauth
+            .load_grant(provider_id)
+            .map_err(|err| err.to_string())?
+            .and_then(|g| g.expires_at_ms)
+            .is_some_and(|exp| exp <= now_ms() + OAUTH_REFRESH_SKEW_MS);
+
+        if !needs_refresh {
+            return resolve_fresh_subscription_target_with(
+                &self.db,
+                &self.oauth,
+                &self.session_id,
+                provider_id,
+                model_id,
+            );
+        }
+
+        let db = self.db.clone();
+        let oauth = self.oauth.clone();
+        let session_id = self.session_id.clone();
+        let provider_owned = provider_id.to_string();
+        let model_owned = model_id.to_string();
+        let cancel = self.cancel.clone();
+
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread {
+                return tokio::task::block_in_place(|| {
+                    handle.block_on(resolve_subscription_target_with(
+                        &db,
+                        &oauth,
+                        &session_id,
+                        &provider_owned,
+                        &model_owned,
+                        &cancel,
+                    ))
+                });
+            }
+        }
+
+        std::thread::spawn(move || {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(|err| format!("failed to build refresh runtime: {err}"))?;
+            rt.block_on(resolve_subscription_target_with(
+                &db,
+                &oauth,
+                &session_id,
+                &provider_owned,
+                &model_owned,
+                &cancel,
+            ))
+        })
+        .join()
+        .map_err(|_| "subscription refresh thread panicked".to_string())?
+    }
+}
+
+impl SubagentRouteResolver for AppSubagentRouteResolver {
+    fn resolve(
+        &self,
+        _role: &str,
+        requested: &RoleRouteOverride,
+        parent_request: &StreamRequest,
+    ) -> Result<ResolvedChildRoute, CoreError> {
+        let provider_id = requested
+            .provider_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&parent_request.provider_id);
+        let model_id = requested
+            .model_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&parent_request.model_id);
+
+        let credential_kind = self.choose_credential_kind(provider_id, model_id, parent_request);
+        let target = match credential_kind {
+            CredentialKind::ApiKey => resolve_api_key_target_with(
+                &self.db,
+                self.secrets.as_ref(),
+                &self.session_id,
+                provider_id,
+                model_id,
+            ),
+            CredentialKind::Local => {
+                resolve_local_target_with(&self.db, self.secrets.as_ref(), provider_id, model_id)
+            }
+            CredentialKind::Subscription => self.resolve_subscription_sync(provider_id, model_id),
+        }
+        .map_err(CoreError::InvalidState)?;
+
+        let base_request = StreamRequest {
+            provider_id: target.provider_id,
+            model_id: target.model_id,
+            credential_kind: target.credential_kind,
+            base_url: target.base_url,
+            api_key: target.api_key,
+            extra_headers: target.extra_headers,
+            system_prompt: parent_request.system_prompt.clone(),
+            messages: Vec::new(),
+            tools: Vec::new(),
+            max_output_tokens: target.max_output_tokens,
+            temperature: parent_request.temperature,
+            seed: parent_request.seed,
+            reasoning_effort: requested.effort.or(parent_request.reasoning_effort),
+            capabilities: target.capabilities,
+            reasoning_support: target.reasoning_support,
+            openrouter: target.openrouter,
+            stall: parent_request.stall,
+        };
+
+        let streamer = Arc::new(HydratingModelStreamer::new(
+            ProviderModelStreamer::new(self.provider_client.clone(), target.adapter),
+            self.db.clone(),
+            self.artifacts.clone(),
+            self.session_id.clone(),
+        )) as Arc<dyn ModelStreamer>;
+
+        Ok(ResolvedChildRoute {
+            base_request,
+            streamer,
+            pricing: target.pricing,
+            context_window: target.context_window,
+            max_output_tokens: target.max_output_tokens,
+            inherited: false,
+        })
+    }
+}
+
 struct AgentToolRouter {
     base: Arc<ToolSuite>,
     db: Database,
@@ -415,6 +625,8 @@ struct AgentToolRouter {
     mcp: McpClient,
     mcp_tools: McpToolRegistry,
     subagent_registry: Arc<AgentRegistry>,
+    subagent_role_routes: RoleRouteTable,
+    subagent_route_resolver: Arc<dyn SubagentRouteResolver>,
     subagent_parent_request: StreamRequest,
     subagent_parent_config: TurnConfig,
     subagent_streamer: Arc<dyn ModelStreamer>,
@@ -701,8 +913,8 @@ impl ToolExecutor for AgentToolRouter {
                     summarizer: Arc::clone(&self.subagent_summarizer),
                     parent_tools: Arc::clone(&self.base) as Arc<dyn ToolExecutor>,
                     registry: Arc::clone(&self.subagent_registry),
-                    role_routes: RoleRouteTable::new(),
-                    route_resolver: None,
+                    role_routes: self.subagent_role_routes.clone(),
+                    route_resolver: Some(Arc::clone(&self.subagent_route_resolver)),
                     max_child_iterations: None,
                     on_event: Some(Arc::clone(&self.emit_event)),
                 };
@@ -1028,6 +1240,13 @@ where
         RuleInjector::new(Vec::new()).expect("empty rule injector")
     });
 
+    let subagent_role_routes = load_subagent_role_route_table(state);
+    let subagent_route_resolver = Arc::new(AppSubagentRouteResolver::new(
+        state,
+        session_id.clone(),
+        cancel.clone(),
+    )) as Arc<dyn SubagentRouteResolver>;
+
     let agent_router = AgentToolRouter {
         base: tool_suite,
         db: state.db.clone(),
@@ -1039,6 +1258,8 @@ where
         mcp: state.mcp.clone(),
         mcp_tools,
         subagent_registry: Arc::new(subagent_registry),
+        subagent_role_routes,
+        subagent_route_resolver,
         subagent_parent_request: base_request,
         subagent_parent_config: turn_config,
         subagent_streamer: Arc::clone(&streamer) as Arc<dyn ModelStreamer>,
@@ -1889,16 +2110,33 @@ pub(crate) async fn resolve_turn_target(
     }
 
     match credential_kind {
-        CredentialKind::ApiKey => resolve_api_key_target(state, session_id, provider_id, model_id),
+        CredentialKind::ApiKey => resolve_api_key_target_with(
+            &state.db,
+            state.secrets.as_ref(),
+            session_id,
+            provider_id,
+            model_id,
+        ),
         CredentialKind::Subscription => {
-            resolve_subscription_target(state, session_id, provider_id, model_id, cancel).await
+            resolve_subscription_target_with(
+                &state.db,
+                &state.oauth,
+                session_id,
+                provider_id,
+                model_id,
+                cancel,
+            )
+            .await
         }
-        CredentialKind::Local => resolve_local_target(state, provider_id, model_id),
+        CredentialKind::Local => {
+            resolve_local_target_with(&state.db, state.secrets.as_ref(), provider_id, model_id)
+        }
     }
 }
 
-fn resolve_api_key_target(
-    state: &AppState,
+fn resolve_api_key_target_with(
+    db: &Database,
+    secrets: &dyn SecretStore,
     session_id: &str,
     provider_id: &str,
     model_id: &str,
@@ -1917,8 +2155,7 @@ fn resolve_api_key_target(
         .to_string();
 
     let key = SecretKey::provider_api_key(provider_id).map_err(|err| err.to_string())?;
-    let api_key = state
-        .secrets
+    let api_key = secrets
         .get(&key)
         .map_err(|err| err.to_string())?
         .map(|s| s.trim().to_string())
@@ -1927,7 +2164,7 @@ fn resolve_api_key_target(
             format!("No API key configured for provider '{provider_id}'. Add one in Settings.")
         })?;
 
-    let catalog_model = find_catalog_model(state, provider_id, model_id, CredentialKind::ApiKey);
+    let catalog_model = find_catalog_model_in_db(db, provider_id, model_id, CredentialKind::ApiKey);
     let (context_window, max_output_tokens, pricing, reasoning_support, model_display_name) =
         apply_catalog_metadata(&mut capabilities, catalog_model.as_ref(), model_id);
 
@@ -1958,12 +2195,12 @@ fn resolve_api_key_target(
     })
 }
 
-async fn resolve_subscription_target(
-    state: &AppState,
+fn finalize_subscription_target(
+    db: &Database,
     session_id: &str,
     provider_id: &str,
     model_id: &str,
-    cancel: &CancellationToken,
+    grant: seri_providers::OAuthGrant,
 ) -> Result<ResolvedTurnTarget, String> {
     let registry = ProviderRegistry::with_builtins();
     let adapter = registry
@@ -1974,60 +2211,14 @@ async fn resolve_subscription_target(
         .map_err(|err| err.to_string())?
         .clone();
 
-    let mut grant = state
-        .oauth
-        .load_grant(provider_id)
-        .map_err(|err| err.to_string())?
-        .ok_or_else(|| {
-            format!(
-                "No active consumer subscription connected for provider '{provider_id}'. Connect it in Settings."
-            )
-        })?;
-
-    let needs_refresh = grant
-        .expires_at_ms
-        .is_some_and(|exp| exp <= now_ms() + OAUTH_REFRESH_SKEW_MS);
-
     let (base_url, extra_headers) = match provider_id {
         GROK_PROVIDER_ID => {
-            let config = load_grok_oauth_config(state)?;
-            if needs_refresh {
-                let http = state.oauth.http_client().clone();
-                let cfg_clone = config.clone();
-                let refresh_cancel = cancel.clone();
-                grant = state
-                    .oauth
-                    .refresh_single_flight(
-                        GROK_PROVIDER_ID,
-                        move |current| async move {
-                            refresh_grok_grant(&http, &cfg_clone, &current, &refresh_cancel).await
-                        },
-                        cancel.clone(),
-                    )
-                    .await
-                    .map_err(|err| err.to_string())?;
-            }
+            let config = load_grok_oauth_config_from_db(db)?;
             let headers = grok_request_headers(&grant, &config, model_id, Some(session_id));
             (config.proxy_base_url, headers)
         }
         CODEX_PROVIDER_ID => {
-            let config = load_codex_oauth_config(state)?;
-            if needs_refresh {
-                let http = state.oauth.http_client().clone();
-                let cfg_clone = config.clone();
-                let refresh_cancel = cancel.clone();
-                grant = state
-                    .oauth
-                    .refresh_single_flight(
-                        CODEX_PROVIDER_ID,
-                        move |current| async move {
-                            refresh_codex_grant(&http, &cfg_clone, &current, &refresh_cancel).await
-                        },
-                        cancel.clone(),
-                    )
-                    .await
-                    .map_err(|err| err.to_string())?;
-            }
+            let config = load_codex_oauth_config_from_db(db)?;
             let headers = codex_request_headers(&grant, &config, session_id);
             (config.backend_base_url, headers)
         }
@@ -2039,7 +2230,7 @@ async fn resolve_subscription_target(
     };
 
     let catalog_model =
-        find_catalog_model(state, provider_id, model_id, CredentialKind::Subscription);
+        find_catalog_model_in_db(db, provider_id, model_id, CredentialKind::Subscription);
     let (context_window, mut max_output_tokens, _pricing, reasoning_support, model_display_name) =
         apply_catalog_metadata(&mut capabilities, catalog_model.as_ref(), model_id);
     if !capabilities.supports_max_output_tokens {
@@ -2064,13 +2255,97 @@ async fn resolve_subscription_target(
     })
 }
 
-fn resolve_local_target(
-    state: &AppState,
+fn resolve_fresh_subscription_target_with(
+    db: &Database,
+    oauth: &OAuthSessionManager,
+    session_id: &str,
     provider_id: &str,
     model_id: &str,
 ) -> Result<ResolvedTurnTarget, String> {
-    let endpoint = state
-        .db
+    let grant = oauth
+        .load_grant(provider_id)
+        .map_err(|err| err.to_string())?
+        .ok_or_else(|| {
+            format!(
+                "No active consumer subscription connected for provider '{provider_id}'. Connect it in Settings."
+            )
+        })?;
+    finalize_subscription_target(db, session_id, provider_id, model_id, grant)
+}
+
+async fn resolve_subscription_target_with(
+    db: &Database,
+    oauth: &OAuthSessionManager,
+    session_id: &str,
+    provider_id: &str,
+    model_id: &str,
+    cancel: &CancellationToken,
+) -> Result<ResolvedTurnTarget, String> {
+    let mut grant = oauth
+        .load_grant(provider_id)
+        .map_err(|err| err.to_string())?
+        .ok_or_else(|| {
+            format!(
+                "No active consumer subscription connected for provider '{provider_id}'. Connect it in Settings."
+            )
+        })?;
+
+    let needs_refresh = grant
+        .expires_at_ms
+        .is_some_and(|exp| exp <= now_ms() + OAUTH_REFRESH_SKEW_MS);
+
+    if needs_refresh {
+        match provider_id {
+            GROK_PROVIDER_ID => {
+                let config = load_grok_oauth_config_from_db(db)?;
+                let http = oauth.http_client().clone();
+                let cfg_clone = config.clone();
+                let refresh_cancel = cancel.clone();
+                grant = oauth
+                    .refresh_single_flight(
+                        GROK_PROVIDER_ID,
+                        move |current| async move {
+                            refresh_grok_grant(&http, &cfg_clone, &current, &refresh_cancel).await
+                        },
+                        cancel.clone(),
+                    )
+                    .await
+                    .map_err(|err| err.to_string())?;
+            }
+            CODEX_PROVIDER_ID => {
+                let config = load_codex_oauth_config_from_db(db)?;
+                let http = oauth.http_client().clone();
+                let cfg_clone = config.clone();
+                let refresh_cancel = cancel.clone();
+                grant = oauth
+                    .refresh_single_flight(
+                        CODEX_PROVIDER_ID,
+                        move |current| async move {
+                            refresh_codex_grant(&http, &cfg_clone, &current, &refresh_cancel).await
+                        },
+                        cancel.clone(),
+                    )
+                    .await
+                    .map_err(|err| err.to_string())?;
+            }
+            _ => {
+                return Err(format!(
+                    "Provider '{provider_id}' does not support consumer subscriptions."
+                ));
+            }
+        }
+    }
+
+    finalize_subscription_target(db, session_id, provider_id, model_id, grant)
+}
+
+fn resolve_local_target_with(
+    db: &Database,
+    secrets: &dyn SecretStore,
+    provider_id: &str,
+    model_id: &str,
+) -> Result<ResolvedTurnTarget, String> {
+    let endpoint = db
         .get_local_endpoint(provider_id)
         .map_err(|err| err.to_string())?
         .ok_or_else(|| format!("Local endpoint '{provider_id}' not found."))?;
@@ -2080,15 +2355,13 @@ fn resolve_local_target(
 
     let base_url = inference_base_url(endpoint.preset, &endpoint.base_url);
     let key = SecretKey::provider_api_key(&endpoint.id).map_err(|err| err.to_string())?;
-    let api_key = state
-        .secrets
+    let api_key = secrets
         .get(&key)
         .map_err(|err| err.to_string())?
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
 
-    let overrides = state
-        .db
+    let overrides = db
         .list_local_model_overrides(&endpoint.id)
         .map_err(|err| err.to_string())?;
     let override_rec = overrides.iter().find(|ov| ov.model_id == model_id);
@@ -2130,13 +2403,13 @@ fn resolve_local_target(
     })
 }
 
-fn find_catalog_model(
-    state: &AppState,
+fn find_catalog_model_in_db(
+    db: &Database,
     provider_id: &str,
     model_id: &str,
     preferred_credential: CredentialKind,
 ) -> Option<CatalogModel> {
-    let catalog = CatalogService::load_from_db(&state.db).ok()?;
+    let catalog = CatalogService::load_from_db(db).ok()?;
     let mut fallback = None;
     for model in catalog.models_iter() {
         if model.provider_id == provider_id && model.model_id == model_id {
@@ -3224,6 +3497,11 @@ mod tests {
             base_request.clone(),
         ));
         let subagent_registry = Arc::new(AgentRegistry::with_builtins());
+        let subagent_route_resolver = Arc::new(AppSubagentRouteResolver::new(
+            &state,
+            session.id.clone(),
+            CancellationToken::new(),
+        )) as Arc<dyn SubagentRouteResolver>;
 
         let plan_router = AgentToolRouter {
             base: Arc::clone(&tool_suite),
@@ -3239,6 +3517,8 @@ mod tests {
                 by_qualified_name: discovered.by_qualified_name.clone(),
             },
             subagent_registry: Arc::clone(&subagent_registry),
+            subagent_role_routes: RoleRouteTable::new(),
+            subagent_route_resolver: Arc::clone(&subagent_route_resolver),
             subagent_parent_request: base_request.clone(),
             subagent_parent_config: turn_config.clone(),
             subagent_streamer: Arc::clone(&streamer) as Arc<dyn ModelStreamer>,
@@ -3263,6 +3543,8 @@ mod tests {
             mcp: mcp_client,
             mcp_tools: discovered,
             subagent_registry,
+            subagent_role_routes: RoleRouteTable::new(),
+            subagent_route_resolver,
             subagent_parent_request: base_request.clone(),
             subagent_parent_config: turn_config.clone(),
             subagent_streamer: Arc::clone(&streamer) as Arc<dyn ModelStreamer>,
@@ -3719,5 +4001,113 @@ mod tests {
         .await
         .unwrap();
         assert!(repeat.is_none());
+    }
+
+    #[test]
+    fn subagent_route_resolver_resolves_configured_api_key_and_local_role_routes() {
+        use crate::settings::{
+            load_subagent_role_route_table, save_subagent_role_routes_impl,
+            SaveSubagentRoleRoutesInput, SubagentRoleRouteEntry,
+        };
+
+        let (_dir, state) = test_state();
+        let anthropic_key = SecretKey::provider_api_key("anthropic").unwrap();
+        state
+            .secrets
+            .set(&anthropic_key, "sk-ant-test-subagent-key")
+            .unwrap();
+
+        let local_ep = state
+            .db
+            .create_local_endpoint(CreateLocalEndpointInput {
+                name: "Local Planner".to_string(),
+                preset: LocalPreset::Custom,
+                base_url: "http://127.0.0.1:11434/v1".to_string(),
+            })
+            .unwrap();
+
+        save_subagent_role_routes_impl(
+            &state,
+            SaveSubagentRoleRoutesInput {
+                routes: vec![
+                    SubagentRoleRouteEntry {
+                        role: "explore".to_string(),
+                        model_spec: "anthropic/claude-sonnet-4-5".to_string(),
+                    },
+                    SubagentRoleRouteEntry {
+                        role: "plan".to_string(),
+                        model_spec: format!("{}/qwen2.5-coder:14b", local_ep.id),
+                    },
+                ],
+            },
+        )
+        .unwrap();
+
+        let role_table = load_subagent_role_route_table(&state);
+        let resolver = AppSubagentRouteResolver::new(
+            &state,
+            "session-routing-test".to_string(),
+            CancellationToken::new(),
+        );
+        let parent_request = StreamRequest {
+            provider_id: "openai".to_string(),
+            model_id: "gpt-4.1".to_string(),
+            credential_kind: CredentialKind::ApiKey,
+            base_url: "https://api.openai.com/v1".to_string(),
+            api_key: Some("sk-openai-parent".to_string()),
+            extra_headers: BTreeMap::new(),
+            system_prompt: Some("parent system".to_string()),
+            messages: Vec::new(),
+            tools: Vec::new(),
+            max_output_tokens: Some(4096),
+            temperature: None,
+            seed: None,
+            reasoning_effort: None,
+            capabilities: default_local_capabilities(),
+            reasoning_support: ReasoningSupport::None,
+            openrouter: None,
+            stall: StallConfig::default(),
+        };
+
+        let explore_override = role_table.get("explore").unwrap();
+        let resolved_explore = resolver
+            .resolve("explore", explore_override, &parent_request)
+            .unwrap();
+        assert!(!resolved_explore.inherited);
+        assert_eq!(resolved_explore.base_request.provider_id, "anthropic");
+        assert_eq!(resolved_explore.base_request.model_id, "claude-sonnet-4-5");
+        assert_eq!(
+            resolved_explore.base_request.credential_kind,
+            CredentialKind::ApiKey
+        );
+        assert_eq!(
+            resolved_explore.base_request.api_key.as_deref(),
+            Some("sk-ant-test-subagent-key")
+        );
+
+        let plan_override = role_table.get("plan").unwrap();
+        let resolved_plan = resolver
+            .resolve("plan", plan_override, &parent_request)
+            .unwrap();
+        assert!(!resolved_plan.inherited);
+        assert_eq!(resolved_plan.base_request.provider_id, local_ep.id);
+        assert_eq!(resolved_plan.base_request.model_id, "qwen2.5-coder:14b");
+        assert_eq!(
+            resolved_plan.base_request.credential_kind,
+            CredentialKind::Local
+        );
+        assert_eq!(
+            resolved_plan.base_request.base_url,
+            "http://127.0.0.1:11434/v1"
+        );
+
+        let unconfigured = RoleRouteOverride {
+            provider_id: Some("groq".to_string()),
+            model_id: Some("llama-3.3-70b-versatile".to_string()),
+            effort: None,
+        };
+        assert!(resolver
+            .resolve("explore", &unconfigured, &parent_request)
+            .is_err());
     }
 }

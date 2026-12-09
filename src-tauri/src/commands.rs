@@ -65,8 +65,9 @@ use crate::permissions::{
     reset_project_permission_policy_impl, update_permission_policy_impl,
 };
 use crate::settings::{
-    get_web_search_config_impl, save_web_search_config_impl, SaveWebSearchConfigInput,
-    WebSearchConfigView,
+    get_subagent_role_routes_impl, get_web_search_config_impl, save_subagent_role_routes_impl,
+    save_web_search_config_impl, SaveSubagentRoleRoutesInput, SaveWebSearchConfigInput,
+    SubagentRoleRoutesView, WebSearchConfigView,
 };
 use crate::state::AppState;
 
@@ -1056,6 +1057,23 @@ pub fn save_web_search_config(
     save_web_search_config_impl(&state, input)
 }
 
+#[tauri::command]
+#[specta::specta]
+pub fn get_subagent_role_routes(
+    state: State<'_, AppState>,
+) -> Result<SubagentRoleRoutesView, String> {
+    get_subagent_role_routes_impl(&state)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn save_subagent_role_routes(
+    state: State<'_, AppState>,
+    input: SaveSubagentRoleRoutesInput,
+) -> Result<SubagentRoleRoutesView, String> {
+    save_subagent_role_routes_impl(&state, input)
+}
+
 fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -1096,9 +1114,10 @@ fn validate_non_empty(label: &str, raw: &str) -> Result<String, String> {
     Ok(trimmed.to_string())
 }
 
-pub(crate) fn load_grok_oauth_config(state: &AppState) -> Result<GrokOAuthConfig, String> {
-    let Some(value) = state
-        .db
+pub(crate) fn load_grok_oauth_config_from_db(
+    db: &seri_storage::Database,
+) -> Result<GrokOAuthConfig, String> {
+    let Some(value) = db
         .get_setting(GROK_OAUTH_CONFIG_SETTING_KEY)
         .map_err(|err| err.to_string())?
     else {
@@ -1107,15 +1126,24 @@ pub(crate) fn load_grok_oauth_config(state: &AppState) -> Result<GrokOAuthConfig
     Ok(serde_json::from_value(value).unwrap_or_default())
 }
 
-pub(crate) fn load_codex_oauth_config(state: &AppState) -> Result<CodexOAuthConfig, String> {
-    let Some(value) = state
-        .db
+pub(crate) fn load_codex_oauth_config_from_db(
+    db: &seri_storage::Database,
+) -> Result<CodexOAuthConfig, String> {
+    let Some(value) = db
         .get_setting(CODEX_OAUTH_CONFIG_SETTING_KEY)
         .map_err(|err| err.to_string())?
     else {
         return Ok(CodexOAuthConfig::default());
     };
     Ok(serde_json::from_value(value).unwrap_or_default())
+}
+
+pub(crate) fn load_grok_oauth_config(state: &AppState) -> Result<GrokOAuthConfig, String> {
+    load_grok_oauth_config_from_db(&state.db)
+}
+
+pub(crate) fn load_codex_oauth_config(state: &AppState) -> Result<CodexOAuthConfig, String> {
+    load_codex_oauth_config_from_db(&state.db)
 }
 
 pub(crate) fn update_grok_oauth_config_impl(
