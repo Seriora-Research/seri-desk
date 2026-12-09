@@ -328,4 +328,66 @@ describe("Settings: Providers, Subscriptions & Local Models", () => {
     const endpoints = await client.listLocalEndpoints();
     expect(endpoints).toHaveLength(2);
   });
+
+  it("configures web search providers and subagent per-role model routing", async () => {
+    const { modal, client } = await openSettingsSection("providers");
+
+    const webSearchCard = await within(modal).findByTestId("web-search-settings");
+    const providerSelect = within(webSearchCard).getByTestId("web-search-provider-select");
+    expect(providerSelect).toHaveValue("duckduckgo");
+
+    fireEvent.change(providerSelect, { target: { value: "tavily" } });
+    fireEvent.change(within(webSearchCard).getByTestId("web-search-key-input"), {
+      target: { value: "tvly-test-key-123456" },
+    });
+    fireEvent.click(within(webSearchCard).getByTestId("web-search-save-btn"));
+
+    await waitFor(() => {
+      expect(within(webSearchCard).getByTestId("web-search-feedback")).toHaveTextContent(
+        "Web search provider saved.",
+      );
+      expect(within(webSearchCard).getByText("Key stored in Keychain")).toBeInTheDocument();
+    });
+    expect(await client.getWebSearchConfig()).toEqual({
+      provider: "tavily",
+      searxngUrl: null,
+      hasTavilyKey: true,
+      hasBraveKey: false,
+    });
+
+    fireEvent.change(providerSelect, { target: { value: "searxng" } });
+    fireEvent.change(within(webSearchCard).getByTestId("web-search-searxng-input"), {
+      target: { value: "https://search.example.com/" },
+    });
+    fireEvent.click(within(webSearchCard).getByTestId("web-search-save-btn"));
+
+    await waitFor(async () => {
+      expect(await client.getWebSearchConfig()).toEqual({
+        provider: "searxng",
+        searxngUrl: "https://search.example.com",
+        hasTavilyKey: true,
+        hasBraveKey: false,
+      });
+    });
+
+    const routesCard = within(modal).getByTestId("subagent-routes-settings");
+    const exploreSelect = within(routesCard).getByTestId("subagent-route-explore");
+    const planSelect = within(routesCard).getByTestId("subagent-route-plan");
+
+    fireEvent.change(exploreSelect, { target: { value: "anthropic/claude-sonnet-4-5" } });
+    fireEvent.change(planSelect, { target: { value: "openai/gpt-4.1" } });
+    fireEvent.click(within(routesCard).getByTestId("subagent-routes-save-btn"));
+
+    await waitFor(() => {
+      expect(within(routesCard).getByTestId("subagent-routes-feedback")).toHaveTextContent(
+        "Subagent role routes saved.",
+      );
+    });
+    expect(await client.getSubagentRoleRoutes()).toEqual({
+      routes: [
+        { role: "explore", modelSpec: "anthropic/claude-sonnet-4-5" },
+        { role: "plan", modelSpec: "openai/gpt-4.1" },
+      ],
+    });
+  });
 });
