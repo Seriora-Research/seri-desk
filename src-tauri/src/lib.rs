@@ -3,6 +3,7 @@ use specta_typescript::Typescript;
 use tauri::Manager;
 use tauri_specta::{collect_commands, Builder};
 
+pub mod automation;
 pub mod chat;
 pub mod commands;
 pub mod diagnostics;
