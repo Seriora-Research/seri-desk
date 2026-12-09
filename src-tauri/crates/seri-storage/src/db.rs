@@ -938,6 +938,29 @@ impl Database {
         )?;
         Ok(())
     }
+
+    pub fn touch_catalog_cache(
+        &self,
+        source: &str,
+        etag: Option<&str>,
+        fetched_at_ms: i64,
+    ) -> Result<bool, StorageError> {
+        let source = source.trim();
+        if source.is_empty() {
+            return Err(StorageError::InvalidInput(
+                "catalog cache source must not be empty".to_string(),
+            ));
+        }
+        let conn = self.lock()?;
+        let updated = conn.execute(
+            "UPDATE provider_catalog_cache
+             SET etag = COALESCE(?2, etag),
+                 fetched_at_ms = ?3
+             WHERE source = ?1",
+            params![source, etag, fetched_at_ms],
+        )?;
+        Ok(updated > 0)
+    }
 }
 
 pub fn build_fts5_query(raw: &str) -> Option<String> {
