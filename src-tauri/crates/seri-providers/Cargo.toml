@@ -8,6 +8,7 @@ authors.workspace = true
 [dependencies]
 futures-core.workspace = true
 futures-util.workspace = true
+reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 seri-storage = { path = "../seri-storage" }

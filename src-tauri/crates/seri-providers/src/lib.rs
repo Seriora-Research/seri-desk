@@ -1,5 +1,6 @@
 //! Provider registry, BYOK/OAuth adapters, local model discovery, and routing for Seri.
 
+pub mod adapters;
 pub mod catalog;
 pub mod cost;
 pub mod error;
@@ -11,6 +12,7 @@ pub mod stall;
 pub mod stream;
 pub mod types;
 
+pub use adapters::{parse_openrouter_affordable_tokens, ProviderClient};
 pub use catalog::{
     parse_models_dev_json, CatalogService, CatalogSource, DEFAULT_CATALOG_TTL_MS,
     MODELS_DEV_CACHE_SOURCE,
