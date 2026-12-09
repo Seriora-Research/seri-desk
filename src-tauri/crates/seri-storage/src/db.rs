@@ -10,12 +10,13 @@ use uuid::Uuid;
 
 use crate::error::StorageError;
 use crate::models::{
-    ArtifactRecord, CreateProjectInput, CreateSessionInput, MessageSearchHit, Project, ProjectKind,
-    ScrubReport, SessionSummary, StoredMessage, UpdateProjectInput, GENERAL_PROJECT_ID,
+    ArtifactRecord, CatalogCacheEntry, CreateProjectInput, CreateSessionInput, MessageSearchHit,
+    Project, ProjectKind, ScrubReport, SessionSummary, StoredMessage, UpdateProjectInput,
+    GENERAL_PROJECT_ID,
 };
 use crate::redact::{redact_json, redact_text, SecretKind};
 
-const LATEST_SCHEMA_VERSION: i64 = 1;
+const LATEST_SCHEMA_VERSION: i64 = 2;
 const BUSY_TIMEOUT_MS: i64 = 5_000;
 const DEFAULT_SEARCH_LIMIT: u32 = 20;
 const MAX_SEARCH_LIMIT: u32 = 200;
@@ -108,6 +109,38 @@ CREATE TABLE IF NOT EXISTS artifacts (
 
 CREATE INDEX IF NOT EXISTS idx_artifacts_session
     ON artifacts(session_id);
+"#;
+
+const MIGRATION_V2_SQL: &str = r#"
+CREATE TABLE IF NOT EXISTS provider_catalog_cache (
+    source TEXT PRIMARY KEY NOT NULL,
+    etag TEXT,
+    payload_json TEXT NOT NULL,
+    fetched_at_ms INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS local_endpoints (
+    id TEXT PRIMARY KEY NOT NULL,
+    name TEXT NOT NULL,
+    preset TEXT NOT NULL,
+    base_url TEXT NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    created_at_ms INTEGER NOT NULL,
+    updated_at_ms INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS local_model_overrides (
+    endpoint_id TEXT NOT NULL,
+    model_id TEXT NOT NULL,
+    context_window INTEGER,
+    max_output_tokens INTEGER,
+    supports_tool_calling INTEGER,
+    supports_vision INTEGER,
+    reasoning_wire_format TEXT,
+    updated_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (endpoint_id, model_id),
+    FOREIGN KEY (endpoint_id) REFERENCES local_endpoints(id) ON DELETE CASCADE
+);
 "#;
 
 #[derive(Clone)]
@@ -850,6 +883,61 @@ impl Database {
         }
         Ok(rel_paths)
     }
+
+    pub fn get_catalog_cache(
+        &self,
+        source: &str,
+    ) -> Result<Option<CatalogCacheEntry>, StorageError> {
+        let source = source.trim();
+        if source.is_empty() {
+            return Err(StorageError::InvalidInput(
+                "catalog cache source must not be empty".to_string(),
+            ));
+        }
+        let conn = self.lock()?;
+        conn.query_row(
+            "SELECT source, etag, payload_json, fetched_at_ms
+             FROM provider_catalog_cache
+             WHERE source = ?1",
+            params![source],
+            |row| {
+                Ok(CatalogCacheEntry {
+                    source: row.get(0)?,
+                    etag: row.get(1)?,
+                    payload_json: row.get(2)?,
+                    fetched_at_ms: row.get(3)?,
+                })
+            },
+        )
+        .optional()
+        .map_err(StorageError::from)
+    }
+
+    pub fn put_catalog_cache(
+        &self,
+        source: &str,
+        etag: Option<&str>,
+        payload_json: &str,
+        fetched_at_ms: i64,
+    ) -> Result<(), StorageError> {
+        let source = source.trim();
+        if source.is_empty() {
+            return Err(StorageError::InvalidInput(
+                "catalog cache source must not be empty".to_string(),
+            ));
+        }
+        let conn = self.lock()?;
+        conn.execute(
+            "INSERT INTO provider_catalog_cache (source, etag, payload_json, fetched_at_ms)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(source) DO UPDATE SET
+                 etag = excluded.etag,
+                 payload_json = excluded.payload_json,
+                 fetched_at_ms = excluded.fetched_at_ms",
+            params![source, etag, payload_json, fetched_at_ms],
+        )?;
+        Ok(())
+    }
 }
 
 pub fn build_fts5_query(raw: &str) -> Option<String> {
@@ -901,6 +989,13 @@ fn run_migrations(conn: &mut Connection) -> Result<(), StorageError> {
         let tx = conn.transaction()?;
         tx.execute_batch(MIGRATION_V1_SQL)?;
         tx.pragma_update(None, "user_version", 1i64)?;
+        tx.commit()?;
+    }
+
+    if current_version < 2 {
+        let tx = conn.transaction()?;
+        tx.execute_batch(MIGRATION_V2_SQL)?;
+        tx.pragma_update(None, "user_version", 2i64)?;
         tx.commit()?;
     }
 
@@ -1612,5 +1707,98 @@ mod tests {
             .unwrap();
         assert!(!recap_str.contains(raw_xai));
         assert!(recap_str.contains("[redacted:xai-key:9012]"));
+    }
+
+    #[test]
+    fn migration_v1_to_v2_preserves_existing_data_and_creates_provider_tables() {
+        let dir = tempdir().unwrap();
+        let db_path = dir.path().join("upgrade.db");
+
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.pragma_update(None, "journal_mode", "WAL").unwrap();
+            conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+            conn.execute_batch(MIGRATION_V1_SQL).unwrap();
+            conn.pragma_update(None, "user_version", 1i64).unwrap();
+            conn.execute(
+                "INSERT INTO projects (id, name, kind, roots_json, settings_json, archived, created_at_ms, updated_at_ms)
+                 VALUES ('general', 'General', 'general', '[]', '{}', 0, 1000, 1000)",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO sessions (id, project_id, title, created_at_ms, updated_at_ms)
+                 VALUES ('s-1', 'general', 'Existing v1 session', 1000, 1000)",
+                [],
+            )
+            .unwrap();
+        }
+
+        let db = Database::open(&db_path).unwrap();
+        {
+            let conn = db.lock().unwrap();
+            let user_version: i64 = conn
+                .pragma_query_value(None, "user_version", |r| r.get(0))
+                .unwrap();
+            assert_eq!(user_version, 2);
+
+            conn.execute(
+                "INSERT INTO local_endpoints (id, name, preset, base_url, enabled, created_at_ms, updated_at_ms)
+                 VALUES ('ep-ollama', 'Ollama', 'ollama', 'http://127.0.0.1:11434', 1, 2000, 2000)",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO local_model_overrides
+                    (endpoint_id, model_id, context_window, max_output_tokens, supports_tool_calling, supports_vision, reasoning_wire_format, updated_at_ms)
+                 VALUES ('ep-ollama', 'qwen2.5-coder', 32768, 8192, 1, 0, 'none', 2000)",
+                [],
+            )
+            .unwrap();
+
+            conn.execute("DELETE FROM local_endpoints WHERE id = 'ep-ollama'", [])
+                .unwrap();
+            let remaining_overrides: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM local_model_overrides WHERE endpoint_id = 'ep-ollama'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(remaining_overrides, 0);
+        }
+
+        let existing = db.get_session("s-1").unwrap().unwrap();
+        assert_eq!(existing.title, "Existing v1 session");
+    }
+
+    #[test]
+    fn catalog_cache_roundtrip_overwrite_and_validation() {
+        let db = Database::open_in_memory().unwrap();
+        assert_eq!(db.get_catalog_cache("models.dev").unwrap(), None);
+
+        assert!(matches!(
+            db.get_catalog_cache("   "),
+            Err(StorageError::InvalidInput(_))
+        ));
+        assert!(matches!(
+            db.put_catalog_cache("", None, "{}", 1000),
+            Err(StorageError::InvalidInput(_))
+        ));
+
+        db.put_catalog_cache("models.dev", Some("etag-v1"), r#"{"ok":true}"#, 12_345)
+            .unwrap();
+        let entry = db.get_catalog_cache("models.dev").unwrap().unwrap();
+        assert_eq!(entry.source, "models.dev");
+        assert_eq!(entry.etag.as_deref(), Some("etag-v1"));
+        assert_eq!(entry.payload_json, r#"{"ok":true}"#);
+        assert_eq!(entry.fetched_at_ms, 12_345);
+
+        db.put_catalog_cache("models.dev", None, r#"{"ok":2}"#, 99_999)
+            .unwrap();
+        let updated = db.get_catalog_cache("models.dev").unwrap().unwrap();
+        assert_eq!(updated.etag, None);
+        assert_eq!(updated.payload_json, r#"{"ok":2}"#);
+        assert_eq!(updated.fetched_at_ms, 99_999);
     }
 }

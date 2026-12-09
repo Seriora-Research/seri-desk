@@ -4,3 +4,11 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 authors.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+seri-storage = { path = "../seri-storage" }
+specta.workspace = true
+specta-typescript.workspace = true
+thiserror.workspace = true
