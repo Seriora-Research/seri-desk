@@ -1,0 +1,138 @@
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+use specta_typescript::{Number, Unknown};
+
+use crate::redact::SecretKind;
+
+pub const GENERAL_PROJECT_ID: &str = "general";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "lowercase")]
+pub enum ProjectKind {
+    General,
+    Workspace,
+}
+
+impl ProjectKind {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::General => "general",
+            Self::Workspace => "workspace",
+        }
+    }
+
+    pub fn from_db_str(value: &str) -> Option<Self> {
+        match value {
+            "general" => Some(Self::General),
+            "workspace" => Some(Self::Workspace),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct Project {
+    pub id: String,
+    pub name: String,
+    pub kind: ProjectKind,
+    pub roots: Vec<String>,
+    pub archived: bool,
+    #[specta(type = Number)]
+    pub created_at_ms: i64,
+    #[specta(type = Number)]
+    pub updated_at_ms: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateProjectInput {
+    pub name: String,
+    pub roots: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateProjectInput {
+    pub name: Option<String>,
+    pub roots: Option<Vec<String>>,
+    pub archived: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionSummary {
+    pub id: String,
+    pub project_id: String,
+    pub parent_session_id: Option<String>,
+    #[specta(type = Option<Number>)]
+    pub fork_from_seq: Option<i64>,
+    pub title: String,
+    pub model_provider: Option<String>,
+    pub model_id: Option<String>,
+    pub credential_kind: Option<String>,
+    pub reasoning_effort: Option<String>,
+    #[specta(type = Number)]
+    pub created_at_ms: i64,
+    #[specta(type = Number)]
+    pub updated_at_ms: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateSessionInput {
+    pub project_id: String,
+    pub title: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct StoredMessage {
+    #[specta(type = Number)]
+    pub seq: i64,
+    pub role: String,
+    #[specta(type = Unknown)]
+    pub json: serde_json::Value,
+    pub search_text: String,
+    #[specta(type = Number)]
+    pub created_at_ms: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct MessageSearchHit {
+    pub session_id: String,
+    pub project_id: String,
+    pub session_title: String,
+    #[specta(type = Number)]
+    pub seq: i64,
+    pub snippet: String,
+    #[specta(type = Number)]
+    pub created_at_ms: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ArtifactRecord {
+    pub id: String,
+    pub session_id: String,
+    pub sha256: String,
+    pub mime: String,
+    #[specta(type = Number)]
+    pub bytes: i64,
+    pub rel_path: String,
+    #[specta(type = Number)]
+    pub created_at_ms: i64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ScrubReport {
+    #[specta(type = Number)]
+    pub messages_scrubbed: u64,
+    #[specta(type = Number)]
+    pub recaps_scrubbed: u64,
+    #[specta(type = BTreeMap<SecretKind, Number>)]
+    pub findings_by_kind: BTreeMap<SecretKind, usize>,
+}
