@@ -1,6 +1,8 @@
 use serde::{Deserialize, Serialize};
 use seri_providers::{CostReport, TokenUsage};
 
+use crate::interrupt::InterruptRequest;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "kebab-case")]
 pub enum DoneReason {
@@ -52,6 +54,12 @@ pub enum TurnEvent {
         name: String,
         kind: DenialKind,
         reason: String,
+    },
+    InterruptRequested {
+        request: InterruptRequest,
+    },
+    InterruptResolved {
+        interrupt_id: String,
     },
     Compacted {
         window_start: u32,
@@ -127,6 +135,7 @@ mod tests {
         assert!(exported.contains("export type DoneReason"));
         assert!(exported.contains("export type DenialKind"));
         assert!(exported.contains("export type TurnEvent"));
+        assert!(exported.contains("export type InterruptRequest"));
         assert!(exported.contains("export type TokenUsage"));
         assert!(exported.contains("export type CostReport"));
         assert!(exported.contains("arguments_json"));
@@ -162,5 +171,30 @@ mod tests {
         assert_eq!(serialized["totalUsage"]["inputTokens"], 120);
         let roundtripped: TurnEvent = serde_json::from_value(serialized).unwrap();
         assert_eq!(roundtripped, event);
+
+        let interrupt_event = TurnEvent::InterruptRequested {
+            request: InterruptRequest::AskUser {
+                interrupt_id: "int-42".to_string(),
+                question: "Proceed?".to_string(),
+                options: vec!["Yes".to_string()],
+                allow_other: true,
+                multi_select: false,
+            },
+        };
+        let interrupt_json = serde_json::to_value(&interrupt_event).unwrap();
+        assert_eq!(interrupt_json["type"], "interrupt-requested");
+        assert_eq!(interrupt_json["request"]["kind"], "ask-user");
+        assert_eq!(interrupt_json["request"]["interruptId"], "int-42");
+        let interrupt_roundtrip: TurnEvent = serde_json::from_value(interrupt_json).unwrap();
+        assert_eq!(interrupt_roundtrip, interrupt_event);
+
+        let resolved_event = TurnEvent::InterruptResolved {
+            interrupt_id: "int-42".to_string(),
+        };
+        let resolved_json = serde_json::to_value(&resolved_event).unwrap();
+        assert_eq!(resolved_json["type"], "interrupt-resolved");
+        assert_eq!(resolved_json["interruptId"], "int-42");
+        let resolved_roundtrip: TurnEvent = serde_json::from_value(resolved_json).unwrap();
+        assert_eq!(resolved_roundtrip, resolved_event);
     }
 }
