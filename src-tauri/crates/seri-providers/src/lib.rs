@@ -4,6 +4,7 @@ pub mod adapters;
 pub mod catalog;
 pub mod cost;
 pub mod error;
+pub mod local;
 pub mod oauth;
 pub mod reasoning;
 pub mod refusal;
@@ -22,6 +23,15 @@ pub use catalog::{
 };
 pub use cost::{aggregate_costs, compute_cost};
 pub use error::{ProviderError, StallPhase};
+pub use local::{
+    add_online_local_endpoints_to_snapshot, apply_discoveries_to_catalog,
+    apply_local_model_override, capabilities_for_local_model, inference_base_url,
+    local_preset_templates, ollama_api_root, parse_reasoning_wire_format, preset_template,
+    strip_v1_suffix, sync_local_endpoints_into_registry, LocalEndpointDiscovery, LocalHealthStatus,
+    LocalRuntimeService, PresetTemplate, DEFAULT_LOCAL_CONTEXT_WINDOW,
+    DEFAULT_LOCAL_MAX_OUTPUT_TOKENS, DEFAULT_LOCAL_PROBE_TIMEOUT, LOCAL_PRESET_TEMPLATES,
+    OLLAMA_SHOW_CONCURRENCY,
+};
 pub use oauth::codex::{
     apply_codex_catalog_overlay, build_codex_authorize_url, codex_request_headers,
     decode_jwt_payload, default_codex_home, disconnect_codex, exchange_codex_authorization_code,
