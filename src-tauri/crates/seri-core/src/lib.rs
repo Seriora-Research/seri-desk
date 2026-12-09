@@ -6,6 +6,7 @@ pub mod events;
 pub mod history;
 pub mod interrupt;
 pub mod loop_engine;
+pub mod plan;
 pub mod prompt;
 pub mod todo;
 
@@ -33,6 +34,16 @@ pub use loop_engine::{
     TurnOutcome, DEFAULT_COMPACTION_THRESHOLD, DEFAULT_CONTEXT_WINDOW,
     DEFAULT_MAX_CONSECUTIVE_DENIALS, DEFAULT_MAX_ITERATIONS, MAX_DURATION_MAX_SECS,
     MAX_DURATION_MIN_SECS,
+};
+pub use plan::{
+    ask_plan_questions_tool_definition, ask_user_tool_definition, execute_ask_plan_questions,
+    execute_ask_user, execute_submit_plan, is_plan_mode_tool, parse_ask_user_args,
+    parse_plan_questions_args, parse_submit_plan_args, plan_mode_tool_definitions,
+    strip_mutating_tool_definitions, submit_plan_tool_definition, validate_ask_user_reply,
+    validate_plan_questions_reply, AskUserArgs, AskUserOutcome, PlanQuestionsOutcome,
+    SubmitPlanArgs, ValidatedPlanAnswer, ASK_PLAN_QUESTIONS_TOOL_NAME, ASK_USER_OVERLAY,
+    ASK_USER_TOOL_NAME, MAX_ASK_CHOICES, MAX_PLAN_QUESTIONS, MIN_ASK_CHOICES, MIN_PLAN_QUESTIONS,
+    PLAN_MODE_OVERLAY, SUBMIT_PLAN_TOOL_NAME,
 };
 pub use prompt::{
     build_session_context_tier, build_stable_tier, build_system_prompt, build_volatile_tier,
