@@ -3807,8 +3807,10 @@ name = "seri-tools"
 version = "0.1.0"
 dependencies = [
  "globset",
+ "regex",
  "serde",
  "serde_json",
+ "seri-core",
  "specta",
  "specta-typescript",
  "tempfile",
