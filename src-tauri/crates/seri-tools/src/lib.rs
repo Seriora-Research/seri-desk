@@ -1,10 +1,17 @@
 //! Permission gate, safety rails, workspace tools, and BLAKE3 checkpoints for Seri.
 
+pub mod diff;
+pub mod eol;
 pub mod error;
 pub mod gate;
 pub mod policy;
 pub mod safety;
+pub mod truncate;
 
+pub use diff::{
+    compute_file_diff, DiffHunk, DiffLine, DiffLineKind, FileDiff, DEFAULT_DIFF_CONTEXT_LINES,
+};
+pub use eol::{EolCache, EolKind};
 pub use error::ToolError;
 pub use gate::{
     evaluate_tool_call, GateContext, GateVerdict, OutsideConsent, PreToolUseDecision,
@@ -23,4 +30,8 @@ pub use safety::{
     trees_overlap, walk_symlink_dual, windows_short_path, CatastrophicClass, CatastrophicHit,
     ContainmentClass, ContainmentHit, DestructiveKind, DualPathForms, ShellAnalysis,
     CONTAINMENT_SCAN_LIMIT, MAX_SYMLINK_HOPS,
+};
+pub use truncate::{
+    cap_from_bounded_windows, cap_head_tail, cap_tool_result, omission_marker, utf16_len,
+    BoundedHeadTailSink, DEFAULT_MAX_TOOL_RESULT_UTF16,
 };
