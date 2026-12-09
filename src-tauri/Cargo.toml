@@ -16,7 +16,10 @@ license = "MIT"
 authors = ["Seriora Research"]
 
 [workspace.dependencies]
+futures-core = "0.3"
+futures-util = "0.3"
 regex = "1"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream"] }
 rusqlite = { version = "0.35", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -28,6 +31,8 @@ tauri-build = { version = "2", features = [] }
 tauri-plugin-dialog = "2"
 tauri-specta = { version = "=2.0.0-rc.29", features = ["derive", "typescript"] }
 thiserror = "2"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time", "net", "io-util"] }
+tokio-util = "0.7"
 uuid = { version = "1", features = ["v4"] }
 
 [package]
