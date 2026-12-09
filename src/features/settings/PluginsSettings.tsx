@@ -2,17 +2,45 @@ import {
   AlertCircle,
   AlertTriangle,
   Check,
+  FileCode2,
   FolderOpen,
   Plug,
   RefreshCw,
   Server,
+  ShieldAlert,
   ShieldCheck,
   Trash2,
 } from "lucide-react";
 import { type FormEvent, useEffect, useState } from "react";
+import type { HooksTrustStatus, HooksTrustStatusView_Serialize } from "../../bindings/tauri";
 import { Badge, Button, Input } from "../../components/ui";
 import { formatError } from "../../lib/ipc";
 import { useAppSelector } from "../../stores/appStore";
+import { HookReviewModal } from "./HookReviewModal";
+
+function hookStatusBadge(status: HooksTrustStatus): { label: string; className: string } {
+  switch (status) {
+    case "trusted":
+      return {
+        label: "Trusted",
+        className: "border-[#254434] bg-[#102018] text-[#86efac]",
+      };
+    case "modified":
+      return {
+        label: "Modified",
+        className: "border-[#5b4b31] bg-[#1a1611] text-[#fcd34d]",
+      };
+    case "untrusted":
+      return {
+        label: "Untrusted",
+        className: "border-[#3f2226] bg-[#1a1113] text-[#fca5a5]",
+      };
+  }
+}
+
+function truncateSha(sha: string): string {
+  return sha.length > 12 ? `${sha.slice(0, 12)}…` : sha;
+}
 
 export function PluginsSettings() {
   const activeProjectId = useAppSelector((s) => s.activeProjectId);
@@ -21,9 +49,14 @@ export function PluginsSettings() {
   const pluginsLoading = useAppSelector((s) => s.pluginsLoading);
   const mcpServers = useAppSelector((s) => s.mcpServers);
   const mcpLoading = useAppSelector((s) => s.mcpLoading);
+  const projectHooks = useAppSelector((s) => s.projectHooks);
+  const hooksLoading = useAppSelector((s) => s.hooksLoading);
 
   const pickFolders = useAppSelector((s) => s.pickFolders);
   const loadPluginsAndMcp = useAppSelector((s) => s.loadPluginsAndMcp);
+  const loadProjectHooks = useAppSelector((s) => s.loadProjectHooks);
+  const approveHooksDir = useAppSelector((s) => s.approveHooksDir);
+  const revokeHooksDir = useAppSelector((s) => s.revokeHooksDir);
   const installPluginFromFolder = useAppSelector((s) => s.installPluginFromFolder);
   const setPluginEnabled = useAppSelector((s) => s.setPluginEnabled);
   const uninstallPlugin = useAppSelector((s) => s.uninstallPlugin);
@@ -31,6 +64,7 @@ export function PluginsSettings() {
   const refreshMcpServerTools = useAppSelector((s) => s.refreshMcpServerTools);
 
   const [installPath, setInstallPath] = useState("");
+  const [reviewingHook, setReviewingHook] = useState<HooksTrustStatusView_Serialize | null>(null);
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [localError, setLocalError] = useState<string | null>(null);
 
@@ -38,7 +72,8 @@ export function PluginsSettings() {
 
   useEffect(() => {
     void loadPluginsAndMcp(activeProjectId);
-  }, [activeProjectId, loadPluginsAndMcp]);
+    void loadProjectHooks(activeProjectId);
+  }, [activeProjectId, loadPluginsAndMcp, loadProjectHooks]);
 
   const handleBrowse = async () => {
     setLocalError(null);
@@ -117,6 +152,32 @@ export function PluginsSettings() {
     }
   };
 
+  const handleApproveHooks = async () => {
+    if (!reviewingHook) return;
+    setBusyKey(`hooks-approve:${reviewingHook.dirPath}`);
+    setLocalError(null);
+    try {
+      await approveHooksDir(activeProjectId, reviewingHook.dirPath);
+      setReviewingHook(null);
+    } catch (err) {
+      setLocalError(formatError(err));
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleRevokeHooks = async (dirPath: string) => {
+    setBusyKey(`hooks-revoke:${dirPath}`);
+    setLocalError(null);
+    try {
+      await revokeHooksDir(activeProjectId, dirPath);
+    } catch (err) {
+      setLocalError(formatError(err));
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
   return (
     <section data-testid="plugins-settings" className="flex flex-col gap-6">
       {localError && (
@@ -140,8 +201,11 @@ export function PluginsSettings() {
           <Button
             variant="ghost"
             size="sm"
-            disabled={pluginsLoading || mcpLoading}
-            onClick={() => void loadPluginsAndMcp(activeProjectId)}
+            disabled={pluginsLoading || mcpLoading || hooksLoading}
+            onClick={() => {
+              void loadPluginsAndMcp(activeProjectId);
+              void loadProjectHooks(activeProjectId);
+            }}
           >
             <RefreshCw className="h-3.5 w-3.5" strokeWidth={1.5} />
             <span>Refresh</span>
@@ -403,6 +467,93 @@ export function PluginsSettings() {
           </div>
         )}
       </div>
+
+      <div data-testid="hooks-trust-section" className="flex flex-col gap-3">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <ShieldAlert className="h-3.5 w-3.5 text-[var(--text-secondary)]" strokeWidth={1.5} />
+            <h4 className="text-xs font-medium text-[var(--text-primary)]">
+              Hooks Trust ({projectHooks.length})
+            </h4>
+          </div>
+          <span className="font-mono text-[10px] text-[var(--text-muted)]">
+            SHA-256 content-pinned
+          </span>
+        </div>
+
+        {projectHooks.length === 0 ? (
+          <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-primary)] p-5 text-center text-xs text-[var(--text-muted)]">
+            No hook directories discovered in <code className="font-mono">.seri/hooks/</code> or
+            enabled plugins.
+          </div>
+        ) : (
+          <div className="flex flex-col gap-3">
+            {projectHooks.map((hook, index) => {
+              const badge = hookStatusBadge(hook.status);
+              return (
+                <article
+                  key={hook.dirPath}
+                  data-testid={`hook-dir-card-${index}`}
+                  className="flex flex-col gap-2.5 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-primary)] p-4"
+                >
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <Badge className={badge.className}>{badge.label}</Badge>
+                        <Badge variant="default">{hook.source}</Badge>
+                        <Badge variant="muted">
+                          <FileCode2 className="h-2.5 w-2.5" strokeWidth={1.5} />
+                          <span>
+                            {hook.files.length} file{hook.files.length === 1 ? "" : "s"}
+                          </span>
+                        </Badge>
+                        <Badge variant="muted" title={hook.currentAggregateSha256}>
+                          {truncateSha(hook.currentAggregateSha256)}
+                        </Badge>
+                      </div>
+                      <p className="mt-1.5 truncate font-mono text-[11px] text-[var(--text-secondary)]">
+                        {hook.dirPath}
+                      </p>
+                    </div>
+
+                    <div className="flex items-center gap-2">
+                      <Button
+                        variant={hook.status === "trusted" ? "secondary" : "primary"}
+                        size="sm"
+                        data-testid={`hooks-review-btn-${index}`}
+                        onClick={() => setReviewingHook(hook)}
+                      >
+                        <ShieldCheck className="h-3.5 w-3.5" strokeWidth={1.5} />
+                        <span>Review &amp; Trust</span>
+                      </Button>
+
+                      {hook.status === "trusted" && (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          data-testid={`hooks-revoke-btn-${index}`}
+                          disabled={busyKey === `hooks-revoke:${hook.dirPath}`}
+                          onClick={() => void handleRevokeHooks(hook.dirPath)}
+                          className="text-[var(--text-muted)] hover:text-[#fca5a5]"
+                        >
+                          <span>Revoke</span>
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+                </article>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      <HookReviewModal
+        hook={reviewingHook}
+        busy={reviewingHook ? busyKey === `hooks-approve:${reviewingHook.dirPath}` : false}
+        onApprove={handleApproveHooks}
+        onClose={() => setReviewingHook(null)}
+      />
     </section>
   );
 }
