@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::catalog::CatalogService;
 use crate::error::ProviderError;
+use crate::oauth::SubscriptionFailureKind;
 use crate::registry::ProviderRegistry;
 use crate::types::{CatalogModel, CredentialKind, ProtocolAdapterKind, ProviderKind};
 
@@ -134,6 +135,7 @@ pub fn resolve_route(
     if let Some(message) = creds.failed_subscription_message(requested_provider) {
         return Err(ProviderError::SubscriptionFailed {
             provider_id: requested_provider.to_string(),
+            kind: SubscriptionFailureKind::ReconnectRequired,
             message: message.to_string(),
         });
     }
