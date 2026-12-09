@@ -75,6 +75,7 @@ pub enum InterruptLifecycleEvent {
 pub type FileDiffCallback = Arc<dyn Fn(&ToolCallContext, &FileDiff) + Send + Sync>;
 pub type InterruptEventCallback =
     Arc<dyn Fn(&ToolCallContext, InterruptLifecycleEvent) + Send + Sync>;
+pub type PolicyUpdatedCallback = Arc<dyn Fn(&ToolCallContext, &PermissionPolicy) + Send + Sync>;
 
 pub struct ToolSuite {
     gate_context: Arc<Mutex<GateContext>>,
@@ -87,6 +88,7 @@ pub struct ToolSuite {
     post_write: Option<Arc<dyn PostWriteHook>>,
     on_file_diff: Option<FileDiffCallback>,
     on_interrupt: Option<InterruptEventCallback>,
+    on_policy_updated: Option<PolicyUpdatedCallback>,
 }
 
 impl ToolSuite {
@@ -107,6 +109,7 @@ impl ToolSuite {
             post_write: None,
             on_file_diff: None,
             on_interrupt: None,
+            on_policy_updated: None,
         })
     }
 
@@ -153,6 +156,11 @@ impl ToolSuite {
 
     pub fn with_on_interrupt(mut self, callback: InterruptEventCallback) -> Self {
         self.on_interrupt = Some(callback);
+        self
+    }
+
+    pub fn with_on_policy_updated(mut self, callback: PolicyUpdatedCallback) -> Self {
+        self.on_policy_updated = Some(callback);
         self
     }
 
@@ -290,6 +298,15 @@ impl ToolSuite {
                                     is_destructive: false,
                                     withhold_arguments: true,
                                 });
+                            }
+                            if matches!(
+                                decision,
+                                PermissionDecisionKind::AllowProject
+                                    | PermissionDecisionKind::AllowPrefix
+                            ) {
+                                if let Some(cb) = &self.on_policy_updated {
+                                    cb(ctx, &gate_ctx.policy);
+                                }
                             }
                             Ok(active_roots)
                         }

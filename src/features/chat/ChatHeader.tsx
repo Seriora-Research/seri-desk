@@ -1,10 +1,23 @@
-import { Check, Download, GitFork, Minimize2, PanelLeftOpen, Settings } from "lucide-react";
+import {
+  Check,
+  Download,
+  GitFork,
+  History,
+  Minimize2,
+  PanelLeftOpen,
+  Settings,
+} from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Button } from "../../components/ui";
 import { useAppSelector } from "../../stores/appStore";
 import { formatTokenCount } from "./chatModels";
 
-export function ChatHeader() {
+export interface ChatHeaderProps {
+  checkpointsOpen?: boolean;
+  onToggleCheckpoints?: () => void;
+}
+
+export function ChatHeader({ checkpointsOpen = false, onToggleCheckpoints }: ChatHeaderProps) {
   const sidebarOpen = useAppSelector((s) => s.sidebarOpen);
   const projects = useAppSelector((s) => s.projects);
   const activeProjectId = useAppSelector((s) => s.activeProjectId);
@@ -13,6 +26,7 @@ export function ChatHeader() {
   const transcriptsBySession = useAppSelector((s) => s.transcriptsBySession);
   const streamingBySession = useAppSelector((s) => s.streamingBySession);
   const compactingBySession = useAppSelector((s) => s.compactingBySession);
+  const checkpointsBySession = useAppSelector((s) => s.checkpointsBySession);
   const selectedModel = useAppSelector((s) => s.selectedModel);
 
   const toggleSidebar = useAppSelector((s) => s.toggleSidebar);
@@ -135,6 +149,7 @@ export function ChatHeader() {
   const usageRatio = contextWindow > 0 ? Math.min(1, estimatedTokens / contextWindow) : 0;
   const usagePercent = Math.round(usageRatio * 100);
   const messageCount = transcript?.messages.length ?? 0;
+  const checkpointCount = activeSession ? (checkpointsBySession[activeSession.id]?.length ?? 0) : 0;
 
   return (
     <header className="flex h-11 shrink-0 items-center justify-between gap-3 border-b border-[var(--border-hairline)] px-4">
@@ -230,6 +245,25 @@ export function ChatHeader() {
             >
               {compactStatus}
             </span>
+          )}
+
+          {onToggleCheckpoints && (
+            <Button
+              variant={checkpointsOpen ? "secondary" : "ghost"}
+              size="sm"
+              data-testid="header-checkpoints-btn"
+              title="Inspect checkpoints and undo file changes"
+              onClick={onToggleCheckpoints}
+              className="h-7 px-2 text-[11px]"
+            >
+              <History className="h-3 w-3" strokeWidth={1.5} />
+              <span>Checkpoints</span>
+              {checkpointCount > 0 && (
+                <span className="font-mono text-[10px] text-[var(--text-muted)]">
+                  {checkpointCount}
+                </span>
+              )}
+            </Button>
           )}
 
           <Button

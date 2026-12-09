@@ -4,6 +4,7 @@ import type {
   AppInfo,
   AttachedImageView,
   CatalogModel_Serialize,
+  CheckpointRecord,
   CodexOAuthConfig,
   CompactionOutcomeView,
   CreateLocalEndpointInput,
@@ -11,14 +12,21 @@ import type {
   DeviceFlowChallenge,
   DoneReason,
   GrokOAuthConfig,
+  InterruptRequest_Deserialize,
+  InterruptResponse_Deserialize,
   KeyValidationResult_Serialize,
   LocalEndpointDiscovery_Serialize,
   LocalEndpointRecord,
   LocalModelOverrideRecord_Serialize,
   MessageSearchHit,
+  PermissionMode,
+  PermissionPolicy_Deserialize,
+  PermissionPolicy_Serialize,
   Project,
   ProviderStatusView_Serialize,
   ReasoningEffort,
+  RestoreOutcome,
+  RestorePlan,
   SessionSummary,
   SessionSummary_Serialize,
   SessionTranscriptView_Serialize,
@@ -34,15 +42,18 @@ import {
   clampReasoningEffort,
   createEmptyStreamState,
   effortToRequestParam,
+  extractFileDiffFromPreview,
   getAvailableCatalogModels,
   MAX_IMAGE_BYTES,
   readFileAsDataUrl,
   resolveSelectedModelForSession,
   type SelectedModel,
+  type ToolActivityItem,
   type TurnMetadata,
 } from "../features/chat/chatModels";
 import {
   createDesktopClient,
+  DEFAULT_PERMISSION_POLICY,
   type DesktopClient,
   formatError,
   GENERAL_PROJECT_ID,
@@ -92,6 +103,12 @@ export interface AppState {
   selectedEffort: ReasoningEffort;
   catalogModels: CatalogModel_Serialize[];
   catalogLoading: boolean;
+  pendingInterruptBySession: Record<string, InterruptRequest_Deserialize | null>;
+  toolEventsBySession: Record<string, ToolActivityItem[]>;
+  checkpointsBySession: Record<string, CheckpointRecord[]>;
+  globalPermissionPolicy: PermissionPolicy_Serialize;
+  projectPermissionPolicyByProject: Record<string, PermissionPolicy_Serialize>;
+  permissionPolicyLoading: boolean;
 }
 
 export interface AppActions {
@@ -166,6 +183,25 @@ export interface AppActions {
   setSelectedModel: (model: SelectedModel | null) => void;
   setSelectedEffort: (effort: ReasoningEffort) => void;
   refreshCatalog: (refreshRemote?: boolean) => Promise<void>;
+  loadPermissionPolicy: (projectId?: string | null) => Promise<PermissionPolicy_Serialize | null>;
+  savePermissionPolicy: (
+    projectId: string | null,
+    policy: PermissionPolicy_Deserialize,
+  ) => Promise<PermissionPolicy_Serialize>;
+  resetProjectPermissionPolicy: (projectId: string) => Promise<PermissionPolicy_Serialize>;
+  setActiveProjectPermissionMode: (
+    mode: PermissionMode,
+  ) => Promise<PermissionPolicy_Serialize | null>;
+  resolveInterrupt: (
+    sessionId: string,
+    interruptId: string,
+    response: InterruptResponse_Deserialize,
+  ) => Promise<void>;
+  loadCheckpoints: (sessionId: string) => Promise<CheckpointRecord[]>;
+  previewRestore: (sessionId: string, checkpointId: string) => Promise<RestorePlan>;
+  restoreCheckpoint: (sessionId: string, checkpointId: string) => Promise<RestoreOutcome>;
+  undoLastCheckpoint: (sessionId: string) => Promise<RestoreOutcome>;
+  openPathInOs: (path: string) => Promise<void>;
 }
 
 export type AppStore = AppState & AppActions;
@@ -183,6 +219,21 @@ function resolveFallbackProjectId(projects: readonly Project[], preferredId: str
 
 export function createAppStore(client: DesktopClient): AppStoreHook {
   let searchSeq = 0;
+  let globalPolicySeq = 0;
+  const projectPolicySeq = new Map<string, number>();
+
+  const nextPolicySeq = (pid: string | null): number => {
+    if (pid) {
+      const next = (projectPolicySeq.get(pid) ?? 0) + 1;
+      projectPolicySeq.set(pid, next);
+      return next;
+    }
+    globalPolicySeq += 1;
+    return globalPolicySeq;
+  };
+
+  const isPolicySeqCurrent = (pid: string | null, seq: number): boolean =>
+    pid ? (projectPolicySeq.get(pid) ?? 0) === seq : globalPolicySeq === seq;
 
   return create<AppStore>()((set, get) => {
     const runSearch = async (query: string, projectId: string | null) => {
@@ -320,6 +371,12 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
       selectedEffort: "medium",
       catalogModels: [],
       catalogLoading: false,
+      pendingInterruptBySession: {},
+      toolEventsBySession: {},
+      checkpointsBySession: {},
+      globalPermissionPolicy: { ...DEFAULT_PERMISSION_POLICY },
+      projectPermissionPolicyByProject: {},
+      permissionPolicyLoading: false,
 
       async bootstrap() {
         set({ loading: true, error: null });
@@ -345,16 +402,35 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
             loading: false,
           }));
 
-          const [providerStatuses, subscriptionsOverview, catalogModels] = await Promise.all([
+          const [
+            providerStatuses,
+            subscriptionsOverview,
+            catalogModels,
+            globalPolicy,
+            projectPolicy,
+          ] = await Promise.all([
             client.listProviderStatuses().catch(() => get().providerStatuses),
             client.listSubscriptionsOverview().catch(() => get().subscriptionsOverview),
             client.listCatalogModels(false).catch(() => get().catalogModels),
+            client.getPermissionPolicy(null).catch(() => get().globalPermissionPolicy),
+            client.getPermissionPolicy(activeProjectId).catch(() => null),
           ]);
-          set({ providerStatuses, subscriptionsOverview, catalogModels });
+          set((state) => ({
+            providerStatuses,
+            subscriptionsOverview,
+            catalogModels,
+            globalPermissionPolicy: globalPolicy,
+            projectPermissionPolicyByProject: projectPolicy
+              ? { ...state.projectPermissionPolicyByProject, [activeProjectId]: projectPolicy }
+              : state.projectPermissionPolicyByProject,
+          }));
           reconcileSelectedModel();
 
           if (nextSessionId) {
-            await get().loadTranscript(nextSessionId);
+            await Promise.all([
+              get().loadTranscript(nextSessionId),
+              get().loadCheckpoints(nextSessionId),
+            ]);
           }
         } catch (err) {
           set({ loading: false, error: formatError(err) });
@@ -364,7 +440,10 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
       async selectProject(projectId) {
         set({ activeProjectId: projectId, error: null });
         try {
-          await loadSessionsForProject(projectId);
+          await Promise.all([
+            loadSessionsForProject(projectId),
+            get().loadPermissionPolicy(projectId),
+          ]);
           const { searchQuery, searchAllProjects } = get();
           if (searchQuery.trim().length > 0 && !searchAllProjects) {
             await runSearch(searchQuery, projectId);
@@ -477,7 +556,7 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
         }
         set({ activeSessionId: sessionId });
         if (sessionId) {
-          await get().loadTranscript(sessionId);
+          await Promise.all([get().loadTranscript(sessionId), get().loadCheckpoints(sessionId)]);
         }
       },
 
@@ -522,6 +601,9 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
             const { [id]: _s, ...remainingStreams } = state.streamingBySession;
             const { [id]: _m, ...remainingMeta } = state.turnMetaBySession;
             const { [id]: _c, ...remainingCompacting } = state.compactingBySession;
+            const { [id]: _i, ...remainingInterrupts } = state.pendingInterruptBySession;
+            const { [id]: _te, ...remainingToolEvents } = state.toolEventsBySession;
+            const { [id]: _cp, ...remainingCheckpoints } = state.checkpointsBySession;
 
             return {
               sessionsByProject: updatedByProject,
@@ -530,6 +612,9 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
               streamingBySession: remainingStreams,
               turnMetaBySession: remainingMeta,
               compactingBySession: remainingCompacting,
+              pendingInterruptBySession: remainingInterrupts,
+              toolEventsBySession: remainingToolEvents,
+              checkpointsBySession: remainingCheckpoints,
               searchHits: state.searchHits.filter((hit) => hit.sessionId !== id),
             };
           });
@@ -807,6 +892,14 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
 
         set((state) => ({
           error: null,
+          pendingInterruptBySession: {
+            ...state.pendingInterruptBySession,
+            [sessionId]: null,
+          },
+          toolEventsBySession: {
+            ...state.toolEventsBySession,
+            [sessionId]: [],
+          },
           streamingBySession: {
             ...state.streamingBySession,
             [sessionId]: {
@@ -944,6 +1037,129 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
                     },
                   };
                 });
+              } else if (event.type === "interrupt-requested") {
+                set((state) => ({
+                  pendingInterruptBySession: {
+                    ...state.pendingInterruptBySession,
+                    [sessionId]: event.request,
+                  },
+                }));
+              } else if (event.type === "interrupt-resolved") {
+                set((state) => {
+                  const current = state.pendingInterruptBySession[sessionId];
+                  if (current && current.interruptId !== event.interruptId) {
+                    return {};
+                  }
+                  return {
+                    pendingInterruptBySession: {
+                      ...state.pendingInterruptBySession,
+                      [sessionId]: null,
+                    },
+                  };
+                });
+              } else if (event.type === "tool-call") {
+                set((state) => {
+                  const existing = state.toolEventsBySession[sessionId] ?? [];
+                  const nextItem: ToolActivityItem = {
+                    callId: event.callId,
+                    name: event.name,
+                    argumentsJson: event.argumentsJson,
+                    status: "running",
+                    outputPreview: null,
+                    outputContent: null,
+                    diff: null,
+                    denialKind: null,
+                    denialReason: null,
+                  };
+                  const idx = existing.findIndex((item) => item.callId === event.callId);
+                  const nextList =
+                    idx >= 0
+                      ? existing.map((item, i) => (i === idx ? nextItem : item))
+                      : [...existing, nextItem];
+                  return {
+                    toolEventsBySession: {
+                      ...state.toolEventsBySession,
+                      [sessionId]: nextList,
+                    },
+                  };
+                });
+              } else if (event.type === "tool-result") {
+                const { summary, diff } = extractFileDiffFromPreview(event.outputPreview);
+                set((state) => {
+                  const existing = state.toolEventsBySession[sessionId] ?? [];
+                  const idx = existing.findIndex((item) => item.callId === event.callId);
+                  const nextStatus: ToolActivityItem["status"] = event.isError ? "error" : "ok";
+                  const nextList: ToolActivityItem[] =
+                    idx >= 0
+                      ? existing.map((item, i) =>
+                          i === idx
+                            ? {
+                                ...item,
+                                status: nextStatus,
+                                outputPreview: summary,
+                                diff: diff ?? item.diff,
+                              }
+                            : item,
+                        )
+                      : [
+                          ...existing,
+                          {
+                            callId: event.callId,
+                            name: event.name,
+                            argumentsJson: "{}",
+                            status: nextStatus,
+                            outputPreview: summary,
+                            outputContent: null,
+                            diff,
+                            denialKind: null,
+                            denialReason: null,
+                          },
+                        ];
+                  return {
+                    toolEventsBySession: {
+                      ...state.toolEventsBySession,
+                      [sessionId]: nextList,
+                    },
+                  };
+                });
+              } else if (event.type === "permission-denied") {
+                set((state) => {
+                  const existing = state.toolEventsBySession[sessionId] ?? [];
+                  const idx = existing.findIndex((item) => item.callId === event.callId);
+                  const nextList =
+                    idx >= 0
+                      ? existing.map((item, i) =>
+                          i === idx
+                            ? {
+                                ...item,
+                                status: "denied" as const,
+                                denialKind: event.kind,
+                                denialReason: event.reason,
+                                outputPreview: event.reason,
+                              }
+                            : item,
+                        )
+                      : [
+                          ...existing,
+                          {
+                            callId: event.callId,
+                            name: event.name,
+                            argumentsJson: "{}",
+                            status: "denied" as const,
+                            outputPreview: event.reason,
+                            outputContent: null,
+                            diff: null,
+                            denialKind: event.kind,
+                            denialReason: event.reason,
+                          },
+                        ];
+                  return {
+                    toolEventsBySession: {
+                      ...state.toolEventsBySession,
+                      [sessionId]: nextList,
+                    },
+                  };
+                });
               } else if (event.type === "compacted") {
                 set((state) => {
                   const existing = state.transcriptsBySession[sessionId];
@@ -1001,6 +1217,14 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
                 [sessionId]: transcript,
               },
               turnMetaBySession: nextTurnMeta,
+              pendingInterruptBySession: {
+                ...state.pendingInterruptBySession,
+                [sessionId]: null,
+              },
+              toolEventsBySession: {
+                ...state.toolEventsBySession,
+                [sessionId]: [],
+              },
               streamingBySession: {
                 ...state.streamingBySession,
                 [sessionId]: {
@@ -1015,6 +1239,8 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
             };
           });
           upsertSessionInList(transcript.session);
+          void get().loadCheckpoints(sessionId);
+          void get().loadPermissionPolicy(transcript.session.projectId);
         } catch (err) {
           streamBuffer.flush();
           streamBuffer.dispose();
@@ -1023,6 +1249,14 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
             const currentStream = state.streamingBySession[sessionId] ?? createEmptyStreamState();
             return {
               error: message,
+              pendingInterruptBySession: {
+                ...state.pendingInterruptBySession,
+                [sessionId]: null,
+              },
+              toolEventsBySession: {
+                ...state.toolEventsBySession,
+                [sessionId]: [],
+              },
               streamingBySession: {
                 ...state.streamingBySession,
                 [sessionId]: {
@@ -1035,7 +1269,7 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
               },
             };
           });
-          await get().loadTranscript(sessionId);
+          await Promise.all([get().loadTranscript(sessionId), get().loadCheckpoints(sessionId)]);
         }
       },
 
@@ -1208,6 +1442,161 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
           reconcileSelectedModel();
         } catch (err) {
           set({ catalogLoading: false, error: formatError(err) });
+        }
+      },
+
+      async loadPermissionPolicy(projectId = null) {
+        const pid = projectId?.trim() || null;
+        const seq = nextPolicySeq(pid);
+        set({ permissionPolicyLoading: true });
+        try {
+          const policy = await client.getPermissionPolicy(pid);
+          if (!isPolicySeqCurrent(pid, seq)) {
+            set({ permissionPolicyLoading: false });
+            return pid
+              ? (get().projectPermissionPolicyByProject[pid] ?? get().globalPermissionPolicy)
+              : get().globalPermissionPolicy;
+          }
+          set((state) =>
+            pid
+              ? {
+                  projectPermissionPolicyByProject: {
+                    ...state.projectPermissionPolicyByProject,
+                    [pid]: policy,
+                  },
+                  permissionPolicyLoading: false,
+                }
+              : {
+                  globalPermissionPolicy: policy,
+                  permissionPolicyLoading: false,
+                },
+          );
+          return policy;
+        } catch (err) {
+          set({ permissionPolicyLoading: false, error: formatError(err) });
+          return null;
+        }
+      },
+
+      async savePermissionPolicy(projectId, policy) {
+        const pid = projectId?.trim() || null;
+        const seq = nextPolicySeq(pid);
+        set({ error: null });
+        const saved = await client.updatePermissionPolicy(pid, policy);
+        if (isPolicySeqCurrent(pid, seq)) {
+          set((state) => {
+            if (pid) {
+              return {
+                projectPermissionPolicyByProject: {
+                  ...state.projectPermissionPolicyByProject,
+                  [pid]: saved,
+                },
+              };
+            }
+            return { globalPermissionPolicy: saved };
+          });
+        }
+        if (!pid) {
+          const activePid = get().activeProjectId;
+          if (activePid) {
+            void get().loadPermissionPolicy(activePid);
+          }
+        }
+        return saved;
+      },
+
+      async resetProjectPermissionPolicy(projectId) {
+        const pid = projectId.trim();
+        const seq = nextPolicySeq(pid);
+        set({ error: null });
+        const reset = await client.resetProjectPermissionPolicy(pid);
+        if (isPolicySeqCurrent(pid, seq)) {
+          set((state) => ({
+            projectPermissionPolicyByProject: {
+              ...state.projectPermissionPolicyByProject,
+              [pid]: reset,
+            },
+          }));
+        }
+        return reset;
+      },
+
+      async setActiveProjectPermissionMode(mode) {
+        const projectId = get().activeProjectId;
+        const current =
+          get().projectPermissionPolicyByProject[projectId] ?? get().globalPermissionPolicy;
+        try {
+          return await get().savePermissionPolicy(projectId, {
+            ...current,
+            mode,
+          });
+        } catch (err) {
+          set({ error: formatError(err) });
+          return null;
+        }
+      },
+
+      async resolveInterrupt(sessionId, interruptId, response) {
+        set({ error: null });
+        try {
+          await client.resolveInterrupt(sessionId, interruptId, response);
+          set((state) => {
+            const current = state.pendingInterruptBySession[sessionId];
+            if (current && current.interruptId !== interruptId) {
+              return {};
+            }
+            return {
+              pendingInterruptBySession: {
+                ...state.pendingInterruptBySession,
+                [sessionId]: null,
+              },
+            };
+          });
+        } catch (err) {
+          set({ error: formatError(err) });
+          throw err;
+        }
+      },
+
+      async loadCheckpoints(sessionId) {
+        try {
+          const checkpoints = await client.listCheckpoints(sessionId);
+          set((state) => ({
+            checkpointsBySession: {
+              ...state.checkpointsBySession,
+              [sessionId]: checkpoints,
+            },
+          }));
+          return checkpoints;
+        } catch {
+          return get().checkpointsBySession[sessionId] ?? [];
+        }
+      },
+
+      async previewRestore(sessionId, checkpointId) {
+        set({ error: null });
+        return client.previewRestoreCheckpoint(sessionId, checkpointId);
+      },
+
+      async restoreCheckpoint(sessionId, checkpointId) {
+        set({ error: null });
+        const outcome = await client.restoreCheckpoint(sessionId, checkpointId);
+        await get().loadCheckpoints(sessionId);
+        return outcome;
+      },
+
+      async undoLastCheckpoint(sessionId) {
+        set({ error: null });
+        const outcome = await client.undoLastCheckpoint(sessionId);
+        await get().loadCheckpoints(sessionId);
+        return outcome;
+      },
+
+      async openPathInOs(path) {
+        try {
+          await client.openPathInOs(path);
+        } catch (err) {
+          set({ error: formatError(err) });
         }
       },
     };

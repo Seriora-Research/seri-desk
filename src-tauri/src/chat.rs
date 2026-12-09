@@ -1,5 +1,6 @@
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
@@ -8,9 +9,10 @@ use serde::{Deserialize, Serialize};
 use seri_core::{
     build_session_context_tier, build_stable_tier, build_system_prompt, build_volatile_tier,
     compact_conversation, estimate_window_tokens, load_agents_md, run_turn_with_guard,
-    CompactionHold, CompactionOutcome, ConversationArchive, MaxDuration, ModelStreamer,
-    NoopToolExecutor, PromptTiers, ProviderModelStreamer, ProviderSummaryGenerator, StreamFuture,
-    TurnConfig, TurnContext, TurnEvent, DEFAULT_CONTEXT_WINDOW, DEFAULT_PRESERVE_RECENT_TOKENS,
+    CompactionHold, CompactionOutcome, ConversationArchive, InterruptResponse, MaxDuration,
+    ModelStreamer, NoopToolExecutor, PromptTiers, ProviderModelStreamer, ProviderSummaryGenerator,
+    StreamFuture, ToolExecutor, TurnConfig, TurnContext, TurnEvent, DEFAULT_CONTEXT_WINDOW,
+    DEFAULT_PRESERVE_RECENT_TOKENS,
 };
 use seri_providers::{
     apply_local_model_override, capabilities_for_local_model, codex_request_headers,
@@ -22,14 +24,20 @@ use seri_providers::{
     GROK_PROVIDER_ID,
 };
 use seri_storage::artifacts::{validate_and_sniff_image, ArtifactStore, MAX_IMAGE_BYTES};
-use seri_storage::models::{SessionSummary, StoredMessage};
+use seri_storage::models::{
+    CheckpointRecord, RestoreOutcome, RestorePlan, SessionSummary, StoredMessage,
+};
 use seri_storage::secrets::SecretKey;
 use seri_storage::Database;
+use seri_tools::{parse_unified_file_diff, FileDiff, InterruptLifecycleEvent, ToolSuite};
 use specta_typescript::Number;
 use tokio_util::sync::CancellationToken;
 
 use crate::commands::{load_codex_oauth_config, load_grok_oauth_config};
+use crate::permissions::{resolve_effective_policy, save_project_policy_override};
 use crate::state::{artifact_url, AppState};
+
+pub const FILE_DIFF_PREVIEW_MARKER: &str = "\n\n__SERI_FILE_DIFF__";
 
 const DEFAULT_SESSION_TITLE: &str = "New session";
 const AUTO_TITLE_MAX_CHARS: usize = 60;
@@ -80,6 +88,7 @@ pub enum MessagePartView {
         tool_call_id: String,
         content: String,
         is_error: bool,
+        diff: Option<FileDiff>,
     },
 }
 
@@ -232,7 +241,7 @@ pub(crate) async fn send_chat_message_impl<F>(
     on_event: F,
 ) -> Result<SessionTranscriptView, String>
 where
-    F: FnMut(TurnEvent) + Send,
+    F: FnMut(TurnEvent) + Send + 'static,
 {
     let session_id = input.session_id.trim().to_string();
     if session_id.is_empty() {
@@ -343,13 +352,81 @@ where
         ..TurnConfig::default()
     };
 
+    let effective_policy = resolve_effective_policy(&state.db, &session.project_id)?;
+
     let ctx = TurnContext {
-        project_id: session.project_id,
+        project_id: session.project_id.clone(),
         session_id: session_id.clone(),
-        workspace_roots,
+        workspace_roots: workspace_roots.clone(),
         base_request: base_request.clone(),
         config: turn_config,
         compaction_hold: state.get_compaction_hold(&session_id),
+    };
+
+    let shared_on_event = Arc::new(StdMutex::new(on_event));
+    let pending_diffs: Arc<StdMutex<HashMap<String, FileDiff>>> =
+        Arc::new(StdMutex::new(HashMap::new()));
+
+    let diff_writer = Arc::clone(&pending_diffs);
+    let interrupt_emitter = Arc::clone(&shared_on_event);
+    let policy_db = state.db.clone();
+    let tool_suite = ToolSuite::new(
+        workspace_roots,
+        effective_policy,
+        (*state.interrupts).clone(),
+    )
+    .map_err(|err| err.to_string())?
+    .with_eol_cache(Arc::clone(&state.eol_cache))
+    .with_checkpoint_store(Arc::clone(&state.checkpoints))
+    .with_on_file_diff(Arc::new(move |call_ctx, diff| {
+        if let Ok(mut map) = diff_writer.lock() {
+            map.insert(call_ctx.tool_call_id.clone(), diff.clone());
+        }
+    }))
+    .with_on_interrupt(Arc::new(move |_call_ctx, event| {
+        let turn_event = match event {
+            InterruptLifecycleEvent::Requested(request) => {
+                TurnEvent::InterruptRequested { request }
+            }
+            InterruptLifecycleEvent::Resolved { interrupt_id } => {
+                TurnEvent::InterruptResolved { interrupt_id }
+            }
+        };
+        if let Ok(mut cb) = interrupt_emitter.lock() {
+            cb(turn_event);
+        }
+    }))
+    .with_on_policy_updated(Arc::new(move |call_ctx, updated_policy| {
+        let _ = save_project_policy_override(&policy_db, &call_ctx.project_id, updated_policy);
+    }));
+
+    let diff_reader = Arc::clone(&pending_diffs);
+    let turn_emitter = Arc::clone(&shared_on_event);
+    let forward_event = move |mut event: TurnEvent| {
+        if let TurnEvent::ToolResult {
+            call_id,
+            output_preview,
+            ..
+        } = &mut event
+        {
+            if let Ok(mut map) = diff_reader.lock() {
+                if let Some(diff) = map.remove(call_id) {
+                    if let Ok(diff_json) = serde_json::to_string(&diff) {
+                        output_preview.push_str(FILE_DIFF_PREVIEW_MARKER);
+                        output_preview.push_str(&diff_json);
+                    }
+                }
+            }
+        }
+        if let Ok(mut cb) = turn_emitter.lock() {
+            cb(event);
+        }
+    };
+
+    let tool_executor: &dyn ToolExecutor = if target.capabilities.supports_tool_calling {
+        &tool_suite
+    } else {
+        &NoopToolExecutor
     };
 
     let streamer = HydratingModelStreamer::new(
@@ -368,8 +445,8 @@ where
         &state.db,
         &streamer,
         &summarizer,
-        &NoopToolExecutor,
-        on_event,
+        tool_executor,
+        forward_event,
     )
     .await
     .map_err(|err| err.to_string())?;
@@ -378,8 +455,118 @@ where
     load_session_transcript_impl(state, &session_id)
 }
 
-pub(crate) fn cancel_turn_impl(state: &AppState, session_id: &str) -> bool {
-    state.turns.cancel_session(session_id.trim())
+pub(crate) async fn cancel_turn_impl(state: &AppState, session_id: &str) -> bool {
+    let trimmed = session_id.trim();
+    let cancelled_turn = state.turns.cancel_session(trimmed);
+    let cancelled_interrupt = state.interrupts.cancel_session(trimmed).await;
+    cancelled_turn || cancelled_interrupt
+}
+
+pub(crate) async fn resolve_interrupt_impl(
+    state: &AppState,
+    session_id: &str,
+    interrupt_id: &str,
+    response: InterruptResponse,
+) -> Result<(), String> {
+    let session_id = session_id.trim();
+    let interrupt_id = interrupt_id.trim();
+    if session_id.is_empty() {
+        return Err("Session ID cannot be empty.".to_string());
+    }
+    if interrupt_id.is_empty() {
+        return Err("Interrupt ID cannot be empty.".to_string());
+    }
+    state
+        .interrupts
+        .resolve(session_id, interrupt_id, response)
+        .await
+        .map_err(|err| err.to_string())
+}
+
+pub(crate) fn list_checkpoints_impl(
+    state: &AppState,
+    session_id: &str,
+) -> Result<Vec<CheckpointRecord>, String> {
+    let session_id = session_id.trim();
+    if session_id.is_empty() {
+        return Err("Session ID cannot be empty.".to_string());
+    }
+    state
+        .db
+        .list_checkpoints(session_id)
+        .map_err(|err| err.to_string())
+}
+
+pub(crate) fn preview_restore_checkpoint_with_store(
+    checkpoints: &seri_tools::CheckpointStore,
+    session_id: &str,
+    checkpoint_id: &str,
+) -> Result<RestorePlan, String> {
+    let session_id = session_id.trim();
+    let checkpoint_id = checkpoint_id.trim();
+    if session_id.is_empty() || checkpoint_id.is_empty() {
+        return Err("Session ID and checkpoint ID are required.".to_string());
+    }
+    checkpoints
+        .preview_restore(session_id, checkpoint_id)
+        .map_err(|err| err.to_string())
+}
+
+pub(crate) fn restore_checkpoint_with_store(
+    db: &Database,
+    checkpoints: &seri_tools::CheckpointStore,
+    eol_cache: &seri_tools::EolCache,
+    session_id: &str,
+    checkpoint_id: &str,
+) -> Result<RestoreOutcome, String> {
+    let session_id = session_id.trim();
+    let checkpoint_id = checkpoint_id.trim();
+    if session_id.is_empty() || checkpoint_id.is_empty() {
+        return Err("Session ID and checkpoint ID are required.".to_string());
+    }
+    let session = db
+        .get_session(session_id)
+        .map_err(|err| err.to_string())?
+        .ok_or_else(|| format!("Session '{session_id}' not found."))?;
+    checkpoints
+        .restore_checkpoint(session_id, &session.project_id, checkpoint_id, eol_cache)
+        .map_err(|err| err.to_string())
+}
+
+pub(crate) fn undo_last_checkpoint_with_store(
+    db: &Database,
+    checkpoints: &seri_tools::CheckpointStore,
+    eol_cache: &seri_tools::EolCache,
+    session_id: &str,
+) -> Result<RestoreOutcome, String> {
+    let session_id = session_id.trim();
+    if session_id.is_empty() {
+        return Err("Session ID cannot be empty.".to_string());
+    }
+    let session = db
+        .get_session(session_id)
+        .map_err(|err| err.to_string())?
+        .ok_or_else(|| format!("Session '{session_id}' not found."))?;
+    checkpoints
+        .undo_last(session_id, &session.project_id, eol_cache)
+        .map_err(|err| err.to_string())
+}
+
+#[cfg(test)]
+pub(crate) fn preview_restore_checkpoint_impl(
+    state: &AppState,
+    session_id: &str,
+    checkpoint_id: &str,
+) -> Result<RestorePlan, String> {
+    preview_restore_checkpoint_with_store(&state.checkpoints, session_id, checkpoint_id)
+}
+
+#[cfg(test)]
+pub(crate) fn undo_last_checkpoint_impl(
+    state: &AppState,
+    session_id: &str,
+) -> Result<RestoreOutcome, String> {
+    undo_last_checkpoint_with_store(&state.db, &state.checkpoints, &state.eol_cache, session_id)
 }
 
 pub(crate) async fn compact_session_impl(
@@ -681,11 +868,19 @@ fn stored_message_to_view(session_id: &str, row: StoredMessage) -> Result<ChatMe
                 tool_call_id,
                 content,
                 is_error,
-            } => parts.push(MessagePartView::ToolResult {
-                tool_call_id,
-                content,
-                is_error,
-            }),
+            } => {
+                let diff = if is_error {
+                    None
+                } else {
+                    parse_unified_file_diff(&content)
+                };
+                parts.push(MessagePartView::ToolResult {
+                    tool_call_id,
+                    content,
+                    is_error,
+                    diff,
+                });
+            }
             ContentPart::Image { media_type, .. } => parts.push(MessagePartView::Text {
                 text: format!("[Image: {media_type}]"),
             }),
@@ -1229,7 +1424,8 @@ mod tests {
         assert!(attached.url.contains(&session.id));
         assert!(attached.url.contains(&attached.sha256));
 
-        let mut events = Vec::new();
+        let events = Arc::new(StdMutex::new(Vec::new()));
+        let events_sink = Arc::clone(&events);
         let transcript = send_chat_message_impl(
             &state,
             SendChatInput {
@@ -1242,13 +1438,14 @@ mod tests {
                 reasoning_effort: None,
                 max_duration_secs: Some(30),
             },
-            |ev| events.push(ev),
+            move |ev| events_sink.lock().unwrap().push(ev),
         )
         .await
         .unwrap();
 
         server_task.abort();
 
+        let events = events.lock().unwrap().clone();
         let streamed_text: String = events
             .iter()
             .filter_map(|ev| match ev {
@@ -1438,5 +1635,245 @@ mod tests {
         let titled = derive_session_title(&long).unwrap();
         assert_eq!(titled.chars().count(), AUTO_TITLE_MAX_CHARS);
         assert!(titled.ends_with("..."));
+    }
+
+    async fn spawn_scripted_openai_sse_server(
+        responses: Vec<String>,
+    ) -> (String, Arc<Mutex<Vec<Value>>>, tokio::task::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let base_url = format!("http://{addr}/v1");
+        let captured = Arc::new(Mutex::new(Vec::new()));
+        let captured_clone = Arc::clone(&captured);
+        let queue = Arc::new(Mutex::new(std::collections::VecDeque::from(responses)));
+
+        let task = tokio::spawn(async move {
+            loop {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let captured = Arc::clone(&captured_clone);
+                let queue = Arc::clone(&queue);
+                tokio::spawn(async move {
+                    if let Some((_path, body)) = read_http_request(&mut stream).await {
+                        captured.lock().await.push(body);
+                        let sse = queue.lock().await.pop_front().unwrap_or_default();
+                        let response = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            sse.len(),
+                            sse
+                        );
+                        let _ = stream.write_all(response.as_bytes()).await;
+                        let _ = stream.shutdown().await;
+                    }
+                });
+            }
+        });
+
+        (base_url, captured, task)
+    }
+
+    #[tokio::test]
+    async fn tool_call_turn_parks_on_interrupt_gate_writes_checkpoint_and_undoes_cleanly() {
+        use seri_core::{InterruptRequest, PermissionDecisionKind};
+        use seri_storage::models::{CheckpointKind, CreateProjectInput, RestoreActionKind};
+
+        let (_data_dir, state) = test_state();
+        let state = Arc::new(state);
+        let workspace = tempdir().unwrap();
+
+        let project = state
+            .db
+            .create_project(CreateProjectInput {
+                name: "Tool E2E".to_string(),
+                roots: vec![workspace.path().to_string_lossy().to_string()],
+            })
+            .unwrap();
+        let session = state
+            .db
+            .create_session(CreateSessionInput {
+                project_id: project.id.clone(),
+                title: Some("Write file E2E".to_string()),
+            })
+            .unwrap();
+
+        let step1_args = json!({
+            "path": "hello.txt",
+            "content": "hello from seri\nsecond line\n",
+        })
+        .to_string();
+        let step1_chunk = json!({
+            "id": "chatcmpl-tool-1",
+            "choices": [{
+                "index": 0,
+                "delta": {
+                    "role": "assistant",
+                    "tool_calls": [{
+                        "index": 0,
+                        "id": "call_write_1",
+                        "type": "function",
+                        "function": {
+                            "name": "write_file",
+                            "arguments": step1_args,
+                        }
+                    }]
+                },
+                "finish_reason": null
+            }]
+        });
+        let step1_finish = json!({
+            "id": "chatcmpl-tool-1",
+            "choices": [{
+                "index": 0,
+                "delta": {},
+                "finish_reason": "tool_calls"
+            }],
+            "usage": { "prompt_tokens": 50, "completion_tokens": 20 }
+        });
+        let step1_sse = format!("data: {step1_chunk}\n\ndata: {step1_finish}\n\ndata: [DONE]\n\n");
+
+        let step2_sse = concat!(
+            "data: {\"id\":\"chatcmpl-tool-2\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"Created hello.txt successfully.\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":80,\"completion_tokens\":10}}\n\n",
+            "data: [DONE]\n\n"
+        )
+        .to_string();
+
+        let (base_url, captured_requests, server_task) =
+            spawn_scripted_openai_sse_server(vec![step1_sse, step2_sse]).await;
+
+        let endpoint = state
+            .db
+            .create_local_endpoint(CreateLocalEndpointInput {
+                name: "Mock Tool Model".to_string(),
+                preset: LocalPreset::Custom,
+                base_url,
+            })
+            .unwrap();
+
+        let (interrupt_tx, mut interrupt_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+        let events = Arc::new(StdMutex::new(Vec::<TurnEvent>::new()));
+
+        let resolver_state = Arc::clone(&state);
+        let resolver_session_id = session.id.clone();
+        let resolver_task = tokio::spawn(async move {
+            let interrupt_id = interrupt_rx.recv().await.expect("expected interrupt");
+            assert!(resolver_state
+                .interrupts
+                .pending_request(&resolver_session_id)
+                .await
+                .is_some());
+            resolve_interrupt_impl(
+                &resolver_state,
+                &resolver_session_id,
+                &interrupt_id,
+                InterruptResponse::PermissionDecision {
+                    decision: PermissionDecisionKind::AllowProject,
+                    note: Some("approved in e2e".to_string()),
+                    granted_prefix: None,
+                },
+            )
+            .await
+            .unwrap();
+        });
+
+        let events_sink = Arc::clone(&events);
+        let transcript = send_chat_message_impl(
+            &state,
+            SendChatInput {
+                session_id: session.id.clone(),
+                text: "Create hello.txt".to_string(),
+                attachment_shas: vec![],
+                provider_id: endpoint.id.clone(),
+                model_id: "qwen-tools".to_string(),
+                credential_kind: CredentialKind::Local,
+                reasoning_effort: None,
+                max_duration_secs: Some(30),
+            },
+            move |ev| {
+                if let TurnEvent::InterruptRequested {
+                    request:
+                        InterruptRequest::PermissionApproval {
+                            ref interrupt_id,
+                            ref tool_name,
+                            ..
+                        },
+                } = ev
+                {
+                    assert_eq!(tool_name, "write_file");
+                    let _ = interrupt_tx.send(interrupt_id.clone());
+                }
+                events_sink.lock().unwrap().push(ev);
+            },
+        )
+        .await
+        .unwrap();
+
+        resolver_task.await.unwrap();
+        server_task.abort();
+
+        let created_path = workspace.path().join("hello.txt");
+        assert_eq!(
+            std::fs::read_to_string(&created_path).unwrap(),
+            "hello from seri\nsecond line\n"
+        );
+
+        let recorded_events = events.lock().unwrap().clone();
+        assert!(recorded_events
+            .iter()
+            .any(|ev| matches!(ev, TurnEvent::InterruptRequested { .. })));
+        assert!(recorded_events
+            .iter()
+            .any(|ev| matches!(ev, TurnEvent::InterruptResolved { .. })));
+        assert!(recorded_events.iter().any(|ev| matches!(
+            ev,
+            TurnEvent::ToolResult {
+                name,
+                output_preview,
+                is_error: false,
+                ..
+            } if name == "write_file" && output_preview.contains(FILE_DIFF_PREVIEW_MARKER)
+        )));
+
+        let requests = captured_requests.lock().await;
+        assert_eq!(requests.len(), 2);
+        assert!(!requests[0]["tools"].as_array().unwrap().is_empty());
+
+        let persisted_policy = resolve_effective_policy(&state.db, &project.id).unwrap();
+        assert!(persisted_policy
+            .project_allowed_tools
+            .contains(&"write_file".to_string()));
+
+        let has_diff_part = transcript.messages.iter().any(|msg| {
+            msg.parts.iter().any(|part| {
+                matches!(
+                    part,
+                    MessagePartView::ToolResult {
+                        diff: Some(diff),
+                        is_error: false,
+                        ..
+                    } if diff.added == 2 && diff.removed == 0
+                )
+            })
+        });
+        assert!(has_diff_part, "expected structured FileDiff on ToolResult");
+
+        let checkpoints = list_checkpoints_impl(&state, &session.id).unwrap();
+        assert_eq!(checkpoints.len(), 1);
+        assert_eq!(checkpoints[0].kind, CheckpointKind::Mutation);
+        assert_eq!(checkpoints[0].tool_name, "write_file");
+
+        let plan =
+            preview_restore_checkpoint_impl(&state, &session.id, &checkpoints[0].id).unwrap();
+        assert_eq!(plan.entries.len(), 1);
+        assert_eq!(plan.entries[0].action, RestoreActionKind::Delete);
+
+        let outcome = undo_last_checkpoint_impl(&state, &session.id).unwrap();
+        assert_eq!(outcome.deleted.len(), 1);
+        assert!(outcome.preserved.is_empty());
+        assert!(!created_path.exists());
+
+        let after_undo = list_checkpoints_impl(&state, &session.id).unwrap();
+        assert_eq!(after_undo.len(), 2);
+        assert_eq!(after_undo[1].kind, CheckpointKind::PreUndo);
     }
 }

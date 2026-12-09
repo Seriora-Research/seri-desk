@@ -2,12 +2,13 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use seri_core::{CompactionHold, SessionTurnRegistry};
+use seri_core::{CompactionHold, InterruptGate, SessionTurnRegistry};
 use seri_providers::{GrokOidcEndpoints, LocalRuntimeService, OAuthSessionManager, ProviderClient};
 use seri_storage::artifacts::ArtifactStore;
 use seri_storage::db::Database;
 use seri_storage::secrets::{MemorySecretStore, OsKeychainStore, SecretStore};
 use seri_storage::StorageError;
+use seri_tools::{CheckpointStore, EolCache};
 use tauri::http::{header, Response, StatusCode};
 use tauri::Manager;
 use tokio_util::sync::CancellationToken;
@@ -24,6 +25,9 @@ pub struct AppState {
     pub oauth: OAuthSessionManager,
     pub local_runtime: LocalRuntimeService,
     pub turns: SessionTurnRegistry,
+    pub interrupts: Arc<InterruptGate>,
+    pub checkpoints: Arc<CheckpointStore>,
+    pub eol_cache: Arc<EolCache>,
     pub compaction_holds: Mutex<HashMap<String, CompactionHold>>,
     pub oauth_cancels: Mutex<HashMap<String, CancellationToken>>,
     pub grok_pending_endpoints: Mutex<HashMap<String, GrokOidcEndpoints>>,
@@ -45,6 +49,12 @@ impl AppState {
     ) -> Result<Self, String> {
         let db = Database::open(&data_dir.join("seri.db")).map_err(|err| err.to_string())?;
         let artifacts = ArtifactStore::new(data_dir.join("artifacts"));
+        let checkpoints = Arc::new(CheckpointStore::new(
+            db.clone(),
+            data_dir.join("checkpoints").join("blobs"),
+        ));
+        let interrupts = Arc::new(InterruptGate::new());
+        let eol_cache = Arc::new(EolCache::new());
         let provider_client = ProviderClient::new().map_err(|err| err.to_string())?;
         let oauth =
             OAuthSessionManager::new(Arc::clone(&secrets), provider_client.http_client().clone());
@@ -58,6 +68,9 @@ impl AppState {
             oauth,
             local_runtime,
             turns: SessionTurnRegistry::new(),
+            interrupts,
+            checkpoints,
+            eol_cache,
             compaction_holds: Mutex::new(HashMap::new()),
             oauth_cancels: Mutex::new(HashMap::new()),
             grok_pending_endpoints: Mutex::new(HashMap::new()),
