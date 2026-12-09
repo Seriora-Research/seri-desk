@@ -1,9 +1,16 @@
 //! Agent loop, compaction, interrupt gate, subagents, plan mode, and scheduler for Seri.
 
+pub mod compaction;
 pub mod error;
 pub mod events;
 pub mod history;
 
+pub use compaction::{
+    compact_conversation, elide_oversized_strings, extract_file_lists, find_safe_eviction_boundary,
+    pin_latest_user_task, CompactionHold, CompactionOutcome, CompactionSummary,
+    ProviderSummaryGenerator, SummaryGenerator, SummaryReply, SummaryRequest,
+    DEFAULT_PRESERVE_RECENT_TOKENS, HISTORICAL_SOURCE_RULE,
+};
 pub use error::CoreError;
 pub use events::{DenialKind, DoneReason, TurnEvent};
 pub use history::{
