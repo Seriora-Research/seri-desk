@@ -12,15 +12,15 @@ use uuid::Uuid;
 use crate::error::StorageError;
 use crate::models::{
     ArtifactRecord, CatalogCacheEntry, CheckpointEntryRecord, CheckpointEntryState, CheckpointKind,
-    CheckpointRecord, CreateLocalEndpointInput, CreateProjectInput, CreateSessionInput,
-    LocalEndpointRecord, LocalModelOverrideRecord, LocalPreset, MessageSearchHit,
-    NewCheckpointInput, Project, ProjectKind, ScrubReport, SessionCompactState, SessionSummary,
-    StoredMessage, UpdateLocalEndpointInput, UpdateProjectInput, UpsertLocalModelOverrideInput,
-    GENERAL_PROJECT_ID,
+    CheckpointRecord, CreateLocalEndpointInput, CreatePlanInput, CreateProjectInput,
+    CreateSessionInput, LocalEndpointRecord, LocalModelOverrideRecord, LocalPreset,
+    MessageSearchHit, NewCheckpointInput, PlanRecord, PlanStatus, Project, ProjectKind,
+    ScrubReport, SessionCompactState, SessionSummary, StoredMessage, UpdateLocalEndpointInput,
+    UpdateProjectInput, UpsertLocalModelOverrideInput, GENERAL_PROJECT_ID,
 };
 use crate::redact::{redact_json, redact_text, SecretKind};
 
-const LATEST_SCHEMA_VERSION: i64 = 3;
+const LATEST_SCHEMA_VERSION: i64 = 4;
 pub const DEFAULT_KEEP_CHECKPOINT_SESSIONS: usize = 30;
 const BUSY_TIMEOUT_MS: i64 = 5_000;
 const DEFAULT_SEARCH_LIMIT: u32 = 20;
@@ -192,6 +192,65 @@ CREATE TABLE IF NOT EXISTS write_ledger (
 
 CREATE INDEX IF NOT EXISTS idx_write_ledger_session_recorded
     ON write_ledger(session_id, recorded_at_ms);
+"#;
+
+const MIGRATION_V4_SQL: &str = r#"
+CREATE TABLE IF NOT EXISTS plans (
+    id TEXT PRIMARY KEY NOT NULL,
+    session_id TEXT NOT NULL,
+    project_id TEXT NOT NULL,
+    title TEXT NOT NULL,
+    markdown TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('pending', 'approved', 'declined', 'superseded')),
+    feedback TEXT,
+    created_at_ms INTEGER NOT NULL,
+    updated_at_ms INTEGER NOT NULL,
+    FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_plans_session_created
+    ON plans(session_id, created_at_ms ASC);
+
+CREATE INDEX IF NOT EXISTS idx_plans_project_session
+    ON plans(project_id, session_id);
+
+CREATE TABLE IF NOT EXISTS review_proposals (
+    id TEXT PRIMARY KEY NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('memory', 'skill')),
+    scope TEXT NOT NULL,
+    project_id TEXT,
+    target_path TEXT NOT NULL,
+    title TEXT NOT NULL,
+    proposed_content TEXT NOT NULL,
+    base_sha256 TEXT,
+    status TEXT NOT NULL CHECK (status IN ('pending', 'approved', 'rejected')),
+    created_at_ms INTEGER NOT NULL,
+    resolved_at_ms INTEGER
+);
+
+CREATE INDEX IF NOT EXISTS idx_review_proposals_status
+    ON review_proposals(status, created_at_ms DESC);
+
+CREATE TABLE IF NOT EXISTS plugins_state (
+    plugin_id TEXT NOT NULL,
+    scope_key TEXT NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    install_path TEXT NOT NULL,
+    source_url TEXT,
+    trusted_digest TEXT,
+    updated_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (plugin_id, scope_key)
+);
+
+CREATE TABLE IF NOT EXISTS mcp_trust (
+    server_key TEXT PRIMARY KEY NOT NULL,
+    server_identity TEXT NOT NULL,
+    transport TEXT NOT NULL,
+    approved_stdio INTEGER NOT NULL DEFAULT 0,
+    tool_fingerprints_json TEXT NOT NULL,
+    catalog_json TEXT,
+    updated_at_ms INTEGER NOT NULL
+);
 "#;
 
 #[derive(Clone)]
@@ -1774,6 +1833,121 @@ impl Database {
         tx.commit()?;
         Ok(deleted_checkpoints)
     }
+
+    pub fn insert_plan(&self, input: CreatePlanInput) -> Result<PlanRecord, StorageError> {
+        let session_id = input.session_id.trim();
+        if session_id.is_empty() {
+            return Err(StorageError::InvalidInput(
+                "plan session_id must not be empty".to_string(),
+            ));
+        }
+        let project_id = input.project_id.trim();
+        if project_id.is_empty() {
+            return Err(StorageError::InvalidInput(
+                "plan project_id must not be empty".to_string(),
+            ));
+        }
+        let title = input.title.trim();
+        if title.is_empty() {
+            return Err(StorageError::InvalidInput(
+                "plan title must not be empty".to_string(),
+            ));
+        }
+        let markdown = input.markdown.trim();
+        if markdown.is_empty() {
+            return Err(StorageError::InvalidInput(
+                "plan markdown must not be empty".to_string(),
+            ));
+        }
+
+        let conn = self.lock()?;
+        if get_session_tx(&conn, session_id)?.is_none() {
+            return Err(StorageError::NotFound(format!("session '{session_id}'")));
+        }
+
+        let id = Uuid::new_v4().to_string();
+        let redacted_title = redact_text(title).text;
+        let redacted_markdown = redact_text(markdown).text;
+        let now = now_ms();
+
+        conn.execute(
+            "INSERT INTO plans (
+                 id, session_id, project_id, title, markdown, status, feedback,
+                 created_at_ms, updated_at_ms
+             )
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL, ?7, ?7)",
+            params![
+                id,
+                session_id,
+                project_id,
+                redacted_title,
+                redacted_markdown,
+                PlanStatus::Pending.as_str(),
+                now
+            ],
+        )?;
+
+        Ok(PlanRecord {
+            id,
+            session_id: session_id.to_string(),
+            project_id: project_id.to_string(),
+            title: redacted_title,
+            markdown: redacted_markdown,
+            status: PlanStatus::Pending,
+            feedback: None,
+            created_at_ms: now,
+            updated_at_ms: now,
+        })
+    }
+
+    pub fn get_plan(&self, plan_id: &str) -> Result<Option<PlanRecord>, StorageError> {
+        let conn = self.lock()?;
+        get_plan_tx(&conn, plan_id)
+    }
+
+    pub fn list_session_plans(&self, session_id: &str) -> Result<Vec<PlanRecord>, StorageError> {
+        let conn = self.lock()?;
+        let mut stmt = conn.prepare(
+            "SELECT id, session_id, project_id, title, markdown, status, feedback,
+                    created_at_ms, updated_at_ms
+             FROM plans
+             WHERE session_id = ?1
+             ORDER BY created_at_ms ASC, rowid ASC",
+        )?;
+        let rows = stmt.query_map(params![session_id], map_plan_row)?;
+        let mut plans = Vec::new();
+        for row in rows {
+            plans.push(row?);
+        }
+        Ok(plans)
+    }
+
+    pub fn update_plan_status(
+        &self,
+        plan_id: &str,
+        status: PlanStatus,
+        feedback: Option<&str>,
+    ) -> Result<PlanRecord, StorageError> {
+        let redacted_feedback = feedback
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(|value| redact_text(value).text);
+        let now = now_ms();
+
+        let conn = self.lock()?;
+        let changed = conn.execute(
+            "UPDATE plans
+             SET status = ?1, feedback = ?2, updated_at_ms = ?3
+             WHERE id = ?4",
+            params![status.as_str(), redacted_feedback, now, plan_id],
+        )?;
+        if changed == 0 {
+            return Err(StorageError::NotFound(format!("plan '{plan_id}'")));
+        }
+
+        get_plan_tx(&conn, plan_id)?
+            .ok_or_else(|| StorageError::NotFound(format!("plan '{plan_id}'")))
+    }
 }
 
 pub fn build_fts5_query(raw: &str) -> Option<String> {
@@ -1839,6 +2013,13 @@ fn run_migrations(conn: &mut Connection) -> Result<(), StorageError> {
         let tx = conn.transaction()?;
         tx.execute_batch(MIGRATION_V3_SQL)?;
         tx.pragma_update(None, "user_version", 3i64)?;
+        tx.commit()?;
+    }
+
+    if current_version < 4 {
+        let tx = conn.transaction()?;
+        tx.execute_batch(MIGRATION_V4_SQL)?;
+        tx.pragma_update(None, "user_version", 4i64)?;
         tx.commit()?;
     }
 
@@ -2146,6 +2327,45 @@ fn map_local_endpoint_row(row: &Row<'_>) -> rusqlite::Result<LocalEndpointRecord
         enabled: enabled_int != 0,
         created_at_ms: row.get(5)?,
         updated_at_ms: row.get(6)?,
+    })
+}
+
+fn get_plan_tx(conn: &Connection, plan_id: &str) -> Result<Option<PlanRecord>, StorageError> {
+    conn.query_row(
+        "SELECT id, session_id, project_id, title, markdown, status, feedback,
+                created_at_ms, updated_at_ms
+         FROM plans
+         WHERE id = ?1",
+        params![plan_id],
+        map_plan_row,
+    )
+    .optional()
+    .map_err(StorageError::from)
+}
+
+fn map_plan_row(row: &Row<'_>) -> rusqlite::Result<PlanRecord> {
+    let status_str: String = row.get(5)?;
+    let status = PlanStatus::from_db_str(&status_str).ok_or_else(|| {
+        rusqlite::Error::FromSqlConversionFailure(
+            5,
+            rusqlite::types::Type::Text,
+            Box::new(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("unknown plan status '{status_str}'"),
+            )),
+        )
+    })?;
+
+    Ok(PlanRecord {
+        id: row.get(0)?,
+        session_id: row.get(1)?,
+        project_id: row.get(2)?,
+        title: row.get(3)?,
+        markdown: row.get(4)?,
+        status,
+        feedback: row.get(6)?,
+        created_at_ms: row.get(7)?,
+        updated_at_ms: row.get(8)?,
     })
 }
 
@@ -3722,7 +3942,7 @@ mod tests {
             let user_version: i64 = conn
                 .pragma_query_value(None, "user_version", |r| r.get(0))
                 .unwrap();
-            assert_eq!(user_version, 3);
+            assert_eq!(user_version, LATEST_SCHEMA_VERSION);
         }
 
         let existing = db.get_session("s-v2").unwrap().unwrap();
@@ -3946,5 +4166,129 @@ mod tests {
             }),
             Err(StorageError::InvalidInput(_))
         ));
+    }
+
+    #[test]
+    fn migrates_v3_database_to_v4_creates_phase5_tables_and_runs_plan_crud() {
+        let dir = tempdir().unwrap();
+        let db_path = dir.path().join("upgrade_v3_v4.db");
+
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.pragma_update(None, "journal_mode", "WAL").unwrap();
+            conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+            conn.execute_batch(MIGRATION_V1_SQL).unwrap();
+            conn.execute_batch(MIGRATION_V2_SQL).unwrap();
+            conn.execute_batch(MIGRATION_V3_SQL).unwrap();
+            conn.pragma_update(None, "user_version", 3i64).unwrap();
+            conn.execute(
+                "INSERT INTO projects (id, name, kind, roots_json, settings_json, archived, created_at_ms, updated_at_ms)
+                 VALUES ('general', 'General', 'general', '[]', '{}', 0, 1000, 1000)",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO sessions (id, project_id, title, created_at_ms, updated_at_ms)
+                 VALUES ('s-v3', 'general', 'Existing v3 session', 1000, 1000)",
+                [],
+            )
+            .unwrap();
+        }
+
+        let db = Database::open(&db_path).unwrap();
+        {
+            let conn = db.lock().unwrap();
+            let user_version: i64 = conn
+                .pragma_query_value(None, "user_version", |r| r.get(0))
+                .unwrap();
+            assert_eq!(user_version, 4);
+
+            for table in ["plans", "review_proposals", "plugins_state", "mcp_trust"] {
+                let exists: Option<String> = conn
+                    .query_row(
+                        "SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?1",
+                        params![table],
+                        |r| r.get(0),
+                    )
+                    .optional()
+                    .unwrap();
+                assert_eq!(exists.as_deref(), Some(table), "missing table {table}");
+            }
+        }
+
+        let plan1 = db
+            .insert_plan(CreatePlanInput {
+                session_id: "s-v3".to_string(),
+                project_id: GENERAL_PROJECT_ID.to_string(),
+                title: "Refactor auth with ghp_1234567890abcdefghijWXYZ".to_string(),
+                markdown:
+                    "## Steps\n1. Remove secret sk-ant-api03-abcdefghijklmnopqrstuvwxyz123456"
+                        .to_string(),
+            })
+            .unwrap();
+        assert_eq!(plan1.status, PlanStatus::Pending);
+        assert!(plan1.title.contains("[redacted:github-pat:WXYZ]"));
+        assert!(plan1.markdown.contains("[redacted:anthropic-key:"));
+        assert_eq!(plan1.feedback, None);
+
+        let plan2 = db
+            .insert_plan(CreatePlanInput {
+                session_id: "s-v3".to_string(),
+                project_id: GENERAL_PROJECT_ID.to_string(),
+                title: "Revised plan".to_string(),
+                markdown: "## Steps\n1. Keep it minimal.".to_string(),
+            })
+            .unwrap();
+
+        let listed = db.list_session_plans("s-v3").unwrap();
+        assert_eq!(listed, vec![plan1.clone(), plan2.clone()]);
+
+        let superseded = db
+            .update_plan_status(&plan1.id, PlanStatus::Superseded, None)
+            .unwrap();
+        assert_eq!(superseded.status, PlanStatus::Superseded);
+
+        let approved = db
+            .update_plan_status(
+                &plan2.id,
+                PlanStatus::Approved,
+                Some("Looks great, avoid ghp_9876543210abcdefghijQRST"),
+            )
+            .unwrap();
+        assert_eq!(approved.status, PlanStatus::Approved);
+        assert!(approved
+            .feedback
+            .as_deref()
+            .unwrap()
+            .contains("[redacted:github-pat:QRST]"));
+
+        assert_eq!(db.get_plan(&plan2.id).unwrap(), Some(approved));
+
+        assert!(matches!(
+            db.insert_plan(CreatePlanInput {
+                session_id: "missing-session".to_string(),
+                project_id: GENERAL_PROJECT_ID.to_string(),
+                title: "Plan".to_string(),
+                markdown: "Body".to_string(),
+            }),
+            Err(StorageError::NotFound(_))
+        ));
+        assert!(matches!(
+            db.insert_plan(CreatePlanInput {
+                session_id: "s-v3".to_string(),
+                project_id: GENERAL_PROJECT_ID.to_string(),
+                title: "   ".to_string(),
+                markdown: "Body".to_string(),
+            }),
+            Err(StorageError::InvalidInput(_))
+        ));
+        assert!(matches!(
+            db.update_plan_status("missing-plan", PlanStatus::Declined, None),
+            Err(StorageError::NotFound(_))
+        ));
+
+        assert!(db.delete_session("s-v3").unwrap());
+        assert!(db.list_session_plans("s-v3").unwrap().is_empty());
+        assert_eq!(db.get_plan(&plan1.id).unwrap(), None);
     }
 }

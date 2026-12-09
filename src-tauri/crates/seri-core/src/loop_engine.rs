@@ -105,11 +105,22 @@ pub struct ToolCallContext {
     pub tool_call_id: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
+pub struct ToolUsageRollup {
+    pub usage: TokenUsage,
+    pub cost: CostReport,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub enum ToolExecutionOutcome {
     Ok {
         output: String,
         output_preview: String,
+    },
+    OkWithUsage {
+        output: String,
+        output_preview: String,
+        rollup: Box<ToolUsageRollup>,
     },
     Error {
         message: String,
@@ -420,12 +431,60 @@ pub async fn run_turn_with_guard<F>(
     streamer: &dyn ModelStreamer,
     summarizer: &dyn SummaryGenerator,
     tools: &dyn ToolExecutor,
-    mut on_event: F,
+    on_event: F,
 ) -> Result<TurnOutcome, CoreError>
 where
     F: FnMut(TurnEvent) + Send,
 {
     let turn_cancel = turn_guard.cancel_token();
+    let result = run_turn_inner(
+        ctx,
+        archive,
+        Some(db),
+        streamer,
+        summarizer,
+        tools,
+        turn_cancel,
+        on_event,
+    )
+    .await;
+    drop(turn_guard);
+    result
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn run_ephemeral_loop<F>(
+    ctx: TurnContext,
+    archive: &mut ConversationArchive,
+    streamer: &dyn ModelStreamer,
+    summarizer: &dyn SummaryGenerator,
+    tools: &dyn ToolExecutor,
+    cancel: CancellationToken,
+    on_event: F,
+) -> Result<TurnOutcome, CoreError>
+where
+    F: FnMut(TurnEvent) + Send,
+{
+    run_turn_inner(
+        ctx, archive, None, streamer, summarizer, tools, cancel, on_event,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_turn_inner<F>(
+    ctx: TurnContext,
+    archive: &mut ConversationArchive,
+    db: Option<&Database>,
+    streamer: &dyn ModelStreamer,
+    summarizer: &dyn SummaryGenerator,
+    tools: &dyn ToolExecutor,
+    turn_cancel: CancellationToken,
+    mut on_event: F,
+) -> Result<TurnOutcome, CoreError>
+where
+    F: FnMut(TurnEvent) + Send,
+{
     let timed_out = Arc::new(AtomicBool::new(false));
     let _timer_disarm = arm_duration_timer(
         ctx.config.max_duration,
@@ -703,8 +762,13 @@ where
                             on_event(TurnEvent::Error {
                                 message: err.to_string(),
                             });
-                            let _ =
-                                archive.persist_to_db(db, &ctx.session_id, &withheld_tool_call_ids);
+                            if let Some(db) = db {
+                                let _ = archive.persist_to_db(
+                                    db,
+                                    &ctx.session_id,
+                                    &withheld_tool_call_ids,
+                                );
+                            }
                             return Err(CoreError::Provider(err));
                         }
                         Err(CoreError::Cancelled) => {
@@ -725,8 +789,13 @@ where
                             on_event(TurnEvent::Error {
                                 message: compaction_err.to_string(),
                             });
-                            let _ =
-                                archive.persist_to_db(db, &ctx.session_id, &withheld_tool_call_ids);
+                            if let Some(db) = db {
+                                let _ = archive.persist_to_db(
+                                    db,
+                                    &ctx.session_id,
+                                    &withheld_tool_call_ids,
+                                );
+                            }
                             return Err(compaction_err);
                         }
                     }
@@ -749,7 +818,9 @@ where
                     on_event(TurnEvent::Error {
                         message: err.to_string(),
                     });
-                    let _ = archive.persist_to_db(db, &ctx.session_id, &withheld_tool_call_ids);
+                    if let Some(db) = db {
+                        let _ = archive.persist_to_db(db, &ctx.session_id, &withheld_tool_call_ids);
+                    }
                     return Err(CoreError::Provider(err));
                 }
             }
@@ -840,7 +911,7 @@ where
         let mut stop_after_destructive = false;
 
         for call in &step.tool_calls {
-            if turn_cancel.is_cancelled() {
+            if turn_cancel.is_cancelled() || plan_submitted {
                 break;
             }
             if tools.is_read_only(&call.name) {
@@ -860,10 +931,12 @@ where
                     &mut consecutive_denials,
                     &mut stop_after_destructive,
                     &mut plan_submitted,
+                    &mut total_usage,
+                    &mut step_costs,
                     &mut on_event,
                 )
                 .await;
-                if turn_cancel.is_cancelled() {
+                if turn_cancel.is_cancelled() || plan_submitted {
                     break;
                 }
             }
@@ -897,11 +970,13 @@ where
                 &mut consecutive_denials,
                 &mut stop_after_destructive,
                 &mut plan_submitted,
+                &mut total_usage,
+                &mut step_costs,
                 &mut on_event,
             );
         }
 
-        if !read_batch.is_empty() && !turn_cancel.is_cancelled() {
+        if !read_batch.is_empty() && !turn_cancel.is_cancelled() && !plan_submitted {
             flush_read_batch(
                 &mut read_batch,
                 &ctx,
@@ -913,9 +988,24 @@ where
                 &mut consecutive_denials,
                 &mut stop_after_destructive,
                 &mut plan_submitted,
+                &mut total_usage,
+                &mut step_costs,
                 &mut on_event,
             )
             .await;
+        }
+
+        if plan_submitted {
+            for call in &step.tool_calls {
+                if !answered_ids.contains(&call.id) {
+                    tool_results.push(ContentPart::ToolResult {
+                        tool_call_id: call.id.clone(),
+                        content: "Skipped because a plan was submitted.".to_string(),
+                        is_error: false,
+                    });
+                    answered_ids.insert(call.id.clone());
+                }
+            }
         }
 
         let mut had_unanswered = false;
@@ -1065,7 +1155,7 @@ where
 fn finish_and_persist<F>(
     reason: DoneReason,
     archive: &ConversationArchive,
-    db: &Database,
+    db: Option<&Database>,
     session_id: &str,
     withheld_tool_call_ids: &HashSet<String>,
     total_usage: TokenUsage,
@@ -1077,7 +1167,9 @@ fn finish_and_persist<F>(
 where
     F: FnMut(TurnEvent),
 {
-    archive.persist_to_db(db, session_id, withheld_tool_call_ids)?;
+    if let Some(db) = db {
+        archive.persist_to_db(db, session_id, withheld_tool_call_ids)?;
+    }
     let total_cost = aggregate_costs(step_costs);
     on_event(TurnEvent::Done {
         reason,
@@ -1242,6 +1334,8 @@ async fn flush_read_batch<F>(
     consecutive_denials: &mut u32,
     stop_after_destructive: &mut bool,
     plan_submitted: &mut bool,
+    total_usage: &mut TokenUsage,
+    step_costs: &mut Vec<CostReport>,
     on_event: &mut F,
 ) where
     F: FnMut(TurnEvent),
@@ -1287,6 +1381,8 @@ async fn flush_read_batch<F>(
             consecutive_denials,
             stop_after_destructive,
             plan_submitted,
+            total_usage,
+            step_costs,
             on_event,
         );
     }
@@ -1302,6 +1398,8 @@ fn apply_tool_outcome<F>(
     consecutive_denials: &mut u32,
     stop_after_destructive: &mut bool,
     plan_submitted: &mut bool,
+    total_usage: &mut TokenUsage,
+    step_costs: &mut Vec<CostReport>,
     on_event: &mut F,
 ) where
     F: FnMut(TurnEvent),
@@ -1312,6 +1410,27 @@ fn apply_tool_outcome<F>(
             output_preview,
         } => {
             *consecutive_denials = 0;
+            on_event(TurnEvent::ToolResult {
+                call_id: call.id.clone(),
+                name: call.name.clone(),
+                output_preview,
+                is_error: false,
+            });
+            tool_results.push(ContentPart::ToolResult {
+                tool_call_id: call.id.clone(),
+                content: output,
+                is_error: false,
+            });
+            answered_ids.insert(call.id.clone());
+        }
+        ToolExecutionOutcome::OkWithUsage {
+            output,
+            output_preview,
+            rollup,
+        } => {
+            *consecutive_denials = 0;
+            *total_usage = add_usage(*total_usage, rollup.usage);
+            step_costs.push(rollup.cost);
             on_event(TurnEvent::ToolResult {
                 call_id: call.id.clone(),
                 name: call.name.clone(),

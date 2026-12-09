@@ -422,7 +422,35 @@ export type PlanQuestionPrompt = {
 	multiSelect: boolean,
 };
 
+export type PlanRecord = PlanRecord_Serialize | PlanRecord_Deserialize;
+
+export type PlanRecord_Deserialize = {
+	id: string,
+	sessionId: string,
+	projectId: string,
+	title: string,
+	markdown: string,
+	status: PlanStatus,
+	feedback?: string | null,
+	createdAtMs: number,
+	updatedAtMs: number,
+};
+
+export type PlanRecord_Serialize = {
+	id: string,
+	sessionId: string,
+	projectId: string,
+	title: string,
+	markdown: string,
+	status: PlanStatus,
+	feedback: string | null,
+	createdAtMs: number,
+	updatedAtMs: number,
+};
+
 export type PlanReviewAction = "approve" | "request-changes" | "decline";
+
+export type PlanStatus = "pending" | "approved" | "declined" | "superseded";
 
 export type Project = {
 	id: string,
@@ -556,6 +584,8 @@ export type SessionTranscriptView_Serialize = {
 	estimatedWindowTokens: number,
 };
 
+export type SubagentStatus = "started" | "succeeded" | "failed" | "cancelled" | "not-run";
+
 export type SubscriptionStatus = SubscriptionStatus_Serialize | SubscriptionStatus_Deserialize;
 
 export type SubscriptionStatus_Deserialize = {
@@ -592,6 +622,14 @@ export type SubscriptionsOverview_Serialize = {
 	codexConfig: CodexOAuthConfig,
 };
 
+export type TodoItem = {
+	id: string,
+	content: string,
+	status: TodoStatus,
+};
+
+export type TodoStatus = "pending" | "in_progress" | "done";
+
 export type TokenUsage = {
 	inputTokens: number,
 	outputTokens: number,
@@ -601,9 +639,9 @@ export type TokenUsage = {
 
 export type TurnEvent = TurnEvent_Serialize | TurnEvent_Deserialize;
 
-export type TurnEvent_Deserialize = { type: "text-delta"; text: string } | { type: "reasoning-delta"; text: string } | { type: "tool-call"; callId: string; name: string; argumentsJson: string } | { type: "tool-result"; callId: string; name: string; outputPreview: string; isError: boolean } | { type: "permission-denied"; callId: string; name: string; kind: DenialKind; reason: string } | { type: "interrupt-requested"; request: InterruptRequest_Deserialize } | { type: "interrupt-resolved"; interruptId: string } | { type: "compacted"; windowStart: number; tokensBefore: number; tokensAfter: number } | { type: "compaction-held"; remainingTurns: number } | { type: "message-trimmed"; seq: number; tokensAfter: number } | { type: "usage"; usage: TokenUsage; cost: CostReport_Deserialize; servedProvider: string; latencyMs: number } | { type: "retry"; attempt: number; reason: string } | { type: "warning"; message: string } | { type: "done"; reason: DoneReason; totalUsage: TokenUsage; totalCost: CostReport_Deserialize } | { type: "error"; message: string };
+export type TurnEvent_Deserialize = { type: "text-delta"; text: string } | { type: "reasoning-delta"; text: string } | { type: "tool-call"; callId: string; name: string; argumentsJson: string } | { type: "tool-result"; callId: string; name: string; outputPreview: string; isError: boolean } | { type: "permission-denied"; callId: string; name: string; kind: DenialKind; reason: string } | { type: "interrupt-requested"; request: InterruptRequest_Deserialize } | { type: "interrupt-resolved"; interruptId: string } | { type: "plan-artifact"; plan: PlanRecord_Deserialize } | { type: "todo-updated"; items: TodoItem[] } | { type: "subagent-event"; subagentId: string; role: string; status: SubagentStatus; summary: string; usage: TokenUsage; cost: CostReport_Deserialize } | { type: "compacted"; windowStart: number; tokensBefore: number; tokensAfter: number } | { type: "compaction-held"; remainingTurns: number } | { type: "message-trimmed"; seq: number; tokensAfter: number } | { type: "usage"; usage: TokenUsage; cost: CostReport_Deserialize; servedProvider: string; latencyMs: number } | { type: "retry"; attempt: number; reason: string } | { type: "warning"; message: string } | { type: "done"; reason: DoneReason; totalUsage: TokenUsage; totalCost: CostReport_Deserialize } | { type: "error"; message: string };
 
-export type TurnEvent_Serialize = { type: "text-delta"; text: string } | { type: "reasoning-delta"; text: string } | { type: "tool-call"; callId: string; name: string; argumentsJson: string } | { type: "tool-result"; callId: string; name: string; outputPreview: string; isError: boolean } | { type: "permission-denied"; callId: string; name: string; kind: DenialKind; reason: string } | { type: "interrupt-requested"; request: InterruptRequest_Serialize } | { type: "interrupt-resolved"; interruptId: string } | { type: "compacted"; windowStart: number; tokensBefore: number; tokensAfter: number } | { type: "compaction-held"; remainingTurns: number } | { type: "message-trimmed"; seq: number; tokensAfter: number } | { type: "usage"; usage: TokenUsage; cost: CostReport_Serialize; servedProvider: string; latencyMs: number } | { type: "retry"; attempt: number; reason: string } | { type: "warning"; message: string } | { type: "done"; reason: DoneReason; totalUsage: TokenUsage; totalCost: CostReport_Serialize } | { type: "error"; message: string };
+export type TurnEvent_Serialize = { type: "text-delta"; text: string } | { type: "reasoning-delta"; text: string } | { type: "tool-call"; callId: string; name: string; argumentsJson: string } | { type: "tool-result"; callId: string; name: string; outputPreview: string; isError: boolean } | { type: "permission-denied"; callId: string; name: string; kind: DenialKind; reason: string } | { type: "interrupt-requested"; request: InterruptRequest_Serialize } | { type: "interrupt-resolved"; interruptId: string } | { type: "plan-artifact"; plan: PlanRecord_Serialize } | { type: "todo-updated"; items: TodoItem[] } | { type: "subagent-event"; subagentId: string; role: string; status: SubagentStatus; summary: string; usage: TokenUsage; cost: CostReport_Serialize } | { type: "compacted"; windowStart: number; tokensBefore: number; tokensAfter: number } | { type: "compaction-held"; remainingTurns: number } | { type: "message-trimmed"; seq: number; tokensAfter: number } | { type: "usage"; usage: TokenUsage; cost: CostReport_Serialize; servedProvider: string; latencyMs: number } | { type: "retry"; attempt: number; reason: string } | { type: "warning"; message: string } | { type: "done"; reason: DoneReason; totalUsage: TokenUsage; totalCost: CostReport_Serialize } | { type: "error"; message: string };
 
 export type UpdateLocalEndpointInput = UpdateLocalEndpointInput_Serialize | UpdateLocalEndpointInput_Deserialize;
 
