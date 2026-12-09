@@ -4,6 +4,7 @@ pub mod compaction;
 pub mod error;
 pub mod events;
 pub mod history;
+pub mod interrupt;
 pub mod loop_engine;
 pub mod prompt;
 
@@ -19,6 +20,10 @@ pub use history::{
     close_unanswered_tool_calls, drop_incomplete_tool_calls, estimate_tokens,
     estimate_window_tokens, strip_unsupported_images, trim_oversized_messages, CompactCursor,
     ConversationArchive, COMPACT_HISTORY_PREFIX,
+};
+pub use interrupt::{
+    InterruptGate, InterruptRequest, InterruptResponse, PermissionDecisionKind, PlanQuestionAnswer,
+    PlanQuestionPrompt, PlanReviewAction,
 };
 pub use loop_engine::{
     run_turn, run_turn_with_guard, MaxDuration, ModelStreamer, NoopToolExecutor,
