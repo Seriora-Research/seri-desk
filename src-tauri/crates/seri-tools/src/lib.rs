@@ -6,6 +6,7 @@ pub mod error;
 pub mod gate;
 pub mod policy;
 pub mod safety;
+pub mod tools;
 pub mod truncate;
 
 pub use diff::{
