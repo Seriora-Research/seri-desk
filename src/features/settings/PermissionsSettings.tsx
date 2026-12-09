@@ -1,5 +1,5 @@
 import { AlertCircle, Plus, RotateCcw, Shield, ShieldAlert, X } from "lucide-react";
-import { type FormEvent, useEffect, useState } from "react";
+import { type FormEvent, useEffect, useRef, useState } from "react";
 import type {
   CategoryAction,
   PermissionMode,
@@ -133,28 +133,49 @@ export function PermissionsSettings() {
       ? (projectPolicies[activeProject.id] ?? globalPolicy)
       : globalPolicy;
 
+  const inflightWritesRef = useRef(0);
+  const lastScopeKeyRef = useRef(`${scope}:${targetProjectId ?? "global"}`);
+  const latestPolicyRef = useRef<PermissionPolicy_Serialize>(activePolicy);
+  const currentScopeKey = `${scope}:${targetProjectId ?? "global"}`;
+  if (lastScopeKeyRef.current !== currentScopeKey || inflightWritesRef.current === 0) {
+    lastScopeKeyRef.current = currentScopeKey;
+    latestPolicyRef.current = activePolicy;
+  }
+
   const commitPolicy = async (next: PermissionPolicy_Serialize, savedLabel?: string) => {
+    inflightWritesRef.current += 1;
     setSaving(true);
     setLocalError(null);
     setStatusNote(null);
     try {
-      await savePermissionPolicy(targetProjectId, next);
+      const saved = await savePermissionPolicy(targetProjectId, next);
+      if (inflightWritesRef.current <= 1) {
+        latestPolicyRef.current = saved;
+      }
       if (savedLabel) {
         setStatusNote(savedLabel);
       }
     } catch (err) {
+      latestPolicyRef.current = activePolicy;
       setLocalError(formatError(err));
     } finally {
-      setSaving(false);
+      inflightWritesRef.current = Math.max(0, inflightWritesRef.current - 1);
+      if (inflightWritesRef.current === 0) {
+        setSaving(false);
+      }
     }
   };
 
   const handleModeChange = (mode: PermissionMode) => {
-    void commitPolicy({ ...activePolicy, mode });
+    const next = { ...latestPolicyRef.current, mode };
+    latestPolicyRef.current = next;
+    void commitPolicy(next);
   };
 
   const handleCategoryChange = (field: PolicyCategoryField, action: CategoryAction) => {
-    void commitPolicy({ ...activePolicy, [field]: action });
+    const next = { ...latestPolicyRef.current, [field]: action };
+    latestPolicyRef.current = next;
+    void commitPolicy(next);
   };
 
   const handleAddPrefix = async (event: FormEvent) => {
@@ -165,10 +186,11 @@ export function PermissionsSettings() {
     setLocalError(null);
     setStatusNote(null);
     try {
-      await savePermissionPolicy(targetProjectId, {
-        ...activePolicy,
-        shellPrefixAllowlist: [...activePolicy.shellPrefixAllowlist, trimmed],
+      const saved = await savePermissionPolicy(targetProjectId, {
+        ...latestPolicyRef.current,
+        shellPrefixAllowlist: [...latestPolicyRef.current.shellPrefixAllowlist, trimmed],
       });
+      latestPolicyRef.current = saved;
       setPrefixInput("");
     } catch (err) {
       setLocalError(formatError(err));
@@ -178,10 +200,14 @@ export function PermissionsSettings() {
   };
 
   const handleRemovePrefix = (prefix: string) => {
-    void commitPolicy({
-      ...activePolicy,
-      shellPrefixAllowlist: activePolicy.shellPrefixAllowlist.filter((item) => item !== prefix),
-    });
+    const next = {
+      ...latestPolicyRef.current,
+      shellPrefixAllowlist: latestPolicyRef.current.shellPrefixAllowlist.filter(
+        (item) => item !== prefix,
+      ),
+    };
+    latestPolicyRef.current = next;
+    void commitPolicy(next);
   };
 
   const handleAddDenyRule = async (event: FormEvent) => {
@@ -192,10 +218,11 @@ export function PermissionsSettings() {
     setLocalError(null);
     setStatusNote(null);
     try {
-      await savePermissionPolicy(targetProjectId, {
-        ...activePolicy,
-        denyRules: [...activePolicy.denyRules, trimmed],
+      const saved = await savePermissionPolicy(targetProjectId, {
+        ...latestPolicyRef.current,
+        denyRules: [...latestPolicyRef.current.denyRules, trimmed],
       });
+      latestPolicyRef.current = saved;
       setDenyInput("");
     } catch (err) {
       setLocalError(formatError(err));
@@ -205,17 +232,23 @@ export function PermissionsSettings() {
   };
 
   const handleRemoveDenyRule = (rule: string) => {
-    void commitPolicy({
-      ...activePolicy,
-      denyRules: activePolicy.denyRules.filter((item) => item !== rule),
-    });
+    const next = {
+      ...latestPolicyRef.current,
+      denyRules: latestPolicyRef.current.denyRules.filter((item) => item !== rule),
+    };
+    latestPolicyRef.current = next;
+    void commitPolicy(next);
   };
 
   const handleRevokeProjectTool = (toolName: string) => {
-    void commitPolicy({
-      ...activePolicy,
-      projectAllowedTools: activePolicy.projectAllowedTools.filter((item) => item !== toolName),
-    });
+    const next = {
+      ...latestPolicyRef.current,
+      projectAllowedTools: latestPolicyRef.current.projectAllowedTools.filter(
+        (item) => item !== toolName,
+      ),
+    };
+    latestPolicyRef.current = next;
+    void commitPolicy(next);
   };
 
   const handleResetProject = async () => {
@@ -328,7 +361,6 @@ export function PermissionsSettings() {
                   type="button"
                   data-testid={`perm-mode-${mode.id}`}
                   aria-pressed={selected}
-                  disabled={saving}
                   onClick={() => handleModeChange(mode.id)}
                   className={`rounded-md px-3 py-1 text-xs font-medium transition-colors ${
                     selected
@@ -373,7 +405,6 @@ export function PermissionsSettings() {
                         type="button"
                         data-testid={`perm-cat-${row.id}-${action.id}`}
                         aria-pressed={selected}
-                        disabled={saving}
                         onClick={() => handleCategoryChange(row.field, action.id)}
                         className={`rounded px-2.5 py-1 text-[11px] font-medium transition-colors ${
                           selected

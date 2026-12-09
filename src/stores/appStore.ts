@@ -219,6 +219,21 @@ function resolveFallbackProjectId(projects: readonly Project[], preferredId: str
 
 export function createAppStore(client: DesktopClient): AppStoreHook {
   let searchSeq = 0;
+  let globalPolicySeq = 0;
+  const projectPolicySeq = new Map<string, number>();
+
+  const nextPolicySeq = (pid: string | null): number => {
+    if (pid) {
+      const next = (projectPolicySeq.get(pid) ?? 0) + 1;
+      projectPolicySeq.set(pid, next);
+      return next;
+    }
+    globalPolicySeq += 1;
+    return globalPolicySeq;
+  };
+
+  const isPolicySeqCurrent = (pid: string | null, seq: number): boolean =>
+    pid ? (projectPolicySeq.get(pid) ?? 0) === seq : globalPolicySeq === seq;
 
   return create<AppStore>()((set, get) => {
     const runSearch = async (query: string, projectId: string | null) => {
@@ -1431,15 +1446,23 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
       },
 
       async loadPermissionPolicy(projectId = null) {
+        const pid = projectId?.trim() || null;
+        const seq = nextPolicySeq(pid);
         set({ permissionPolicyLoading: true });
         try {
-          const policy = await client.getPermissionPolicy(projectId ?? null);
+          const policy = await client.getPermissionPolicy(pid);
+          if (!isPolicySeqCurrent(pid, seq)) {
+            set({ permissionPolicyLoading: false });
+            return pid
+              ? (get().projectPermissionPolicyByProject[pid] ?? get().globalPermissionPolicy)
+              : get().globalPermissionPolicy;
+          }
           set((state) =>
-            projectId
+            pid
               ? {
                   projectPermissionPolicyByProject: {
                     ...state.projectPermissionPolicyByProject,
-                    [projectId]: policy,
+                    [pid]: policy,
                   },
                   permissionPolicyLoading: false,
                 }
@@ -1456,20 +1479,24 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
       },
 
       async savePermissionPolicy(projectId, policy) {
+        const pid = projectId?.trim() || null;
+        const seq = nextPolicySeq(pid);
         set({ error: null });
-        const saved = await client.updatePermissionPolicy(projectId, policy);
-        set((state) => {
-          if (projectId) {
-            return {
-              projectPermissionPolicyByProject: {
-                ...state.projectPermissionPolicyByProject,
-                [projectId]: saved,
-              },
-            };
-          }
-          return { globalPermissionPolicy: saved };
-        });
-        if (!projectId) {
+        const saved = await client.updatePermissionPolicy(pid, policy);
+        if (isPolicySeqCurrent(pid, seq)) {
+          set((state) => {
+            if (pid) {
+              return {
+                projectPermissionPolicyByProject: {
+                  ...state.projectPermissionPolicyByProject,
+                  [pid]: saved,
+                },
+              };
+            }
+            return { globalPermissionPolicy: saved };
+          });
+        }
+        if (!pid) {
           const activePid = get().activeProjectId;
           if (activePid) {
             void get().loadPermissionPolicy(activePid);
@@ -1479,14 +1506,18 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
       },
 
       async resetProjectPermissionPolicy(projectId) {
+        const pid = projectId.trim();
+        const seq = nextPolicySeq(pid);
         set({ error: null });
-        const reset = await client.resetProjectPermissionPolicy(projectId);
-        set((state) => ({
-          projectPermissionPolicyByProject: {
-            ...state.projectPermissionPolicyByProject,
-            [projectId]: reset,
-          },
-        }));
+        const reset = await client.resetProjectPermissionPolicy(pid);
+        if (isPolicySeqCurrent(pid, seq)) {
+          set((state) => ({
+            projectPermissionPolicyByProject: {
+              ...state.projectPermissionPolicyByProject,
+              [pid]: reset,
+            },
+          }));
+        }
         return reset;
       },
 
