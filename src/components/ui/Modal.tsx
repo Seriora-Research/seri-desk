@@ -24,7 +24,7 @@ export function Modal({
       return;
     }
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
+      if (event.key === "Escape" && !event.defaultPrevented) {
         event.stopPropagation();
         onClose();
       }
