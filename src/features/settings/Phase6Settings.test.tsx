@@ -162,6 +162,7 @@ describe("Phase 6 Settings: Automations, Hooks Trust Review, and Diagnostics", (
       expect(within(modal).getByText("Hourly changelog watch")).toBeInTheDocument();
       expect(within(modal).getByText("Read-only + Web")).toBeInTheDocument();
       expect(within(modal).getByText("interval: 1800")).toBeInTheDocument();
+      expect(within(modal).getByText("TZ: local")).toBeInTheDocument();
     });
 
     // Delete the existing schedule.

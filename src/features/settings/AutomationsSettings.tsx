@@ -59,13 +59,7 @@ function runStatusBadgeClass(status: ScheduleRunStatus): string {
   }
 }
 
-function resolveLocalTimezone(): string {
-  try {
-    return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
-  } catch {
-    return "UTC";
-  }
-}
+const DEFAULT_SCHEDULE_TIMEZONE = "local";
 
 export function AutomationsSettings() {
   const activeProjectId = useAppSelector((s) => s.activeProjectId);
@@ -119,7 +113,7 @@ export function AutomationsSettings() {
         prompt: trimmedPrompt,
         cadenceKind,
         cadenceValue: trimmedCadence,
-        timezone: resolveLocalTimezone(),
+        timezone: DEFAULT_SCHEDULE_TIMEZONE,
         allowWebTools,
       });
       setName("");
