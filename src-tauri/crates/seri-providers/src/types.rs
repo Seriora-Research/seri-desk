@@ -198,7 +198,8 @@ mod tests {
             .register::<CostStatus>()
             .register::<CostReport>()
             .register::<ProviderDescriptor>()
-            .register::<crate::routing::ResolvedRoute>();
+            .register::<crate::routing::ResolvedRoute>()
+            .register::<crate::validate::KeyValidationResult>();
 
         let exported = Typescript::default()
             .export(&types, PassthroughFormat)
@@ -208,6 +209,7 @@ mod tests {
         assert!(exported.contains("TokenUsage"));
         assert!(exported.contains("CostReport"));
         assert!(exported.contains("ResolvedRoute"));
+        assert!(exported.contains("KeyValidationResult"));
     }
 
     #[test]
