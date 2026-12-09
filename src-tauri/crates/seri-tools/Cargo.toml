@@ -6,10 +6,15 @@ license.workspace = true
 authors.workspace = true
 
 [dependencies]
+globset.workspace = true
 serde.workspace = true
 specta.workspace = true
 thiserror.workspace = true
 
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem"] }
+
 [dev-dependencies]
 serde_json.workspace = true
 specta-typescript.workspace = true
+tempfile = "3"
