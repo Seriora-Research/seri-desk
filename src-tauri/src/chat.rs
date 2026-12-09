@@ -26,7 +26,7 @@ use seri_core::{
 };
 use seri_extensions::{
     model_invocable_skills, render_always_rules_tier, render_skill_invocation, render_skills_tier,
-    skill_tool_definition, SkillEntry, SKILL_TOOL_NAME,
+    skill_tool_definition, HookRunner, SkillEntry, SKILL_TOOL_NAME,
 };
 use seri_providers::{
     apply_local_model_override, capabilities_for_local_model, codex_request_headers,
@@ -43,7 +43,10 @@ use seri_storage::models::{
 };
 use seri_storage::secrets::SecretKey;
 use seri_storage::Database;
-use seri_tools::{parse_unified_file_diff, FileDiff, InterruptLifecycleEvent, ToolSuite};
+use seri_tools::{
+    parse_unified_file_diff, FileDiff, InterruptLifecycleEvent, PostToolHook, PreToolHook,
+    ToolSuite,
+};
 use specta_typescript::Number;
 use tokio_util::sync::CancellationToken;
 
@@ -142,21 +145,21 @@ pub struct CompactionOutcomeView {
     pub tokens_after: u32,
 }
 
-struct ResolvedTurnTarget {
-    provider_id: String,
-    model_id: String,
-    credential_kind: CredentialKind,
-    adapter: ProtocolAdapterKind,
-    base_url: String,
-    api_key: Option<String>,
-    extra_headers: BTreeMap<String, String>,
-    capabilities: ProviderCapabilities,
-    reasoning_support: ReasoningSupport,
-    openrouter: Option<OpenRouterOptions>,
-    context_window: u32,
-    max_output_tokens: Option<u32>,
-    pricing: Option<ModelPricing>,
-    model_display_name: String,
+pub(crate) struct ResolvedTurnTarget {
+    pub(crate) provider_id: String,
+    pub(crate) model_id: String,
+    pub(crate) credential_kind: CredentialKind,
+    pub(crate) adapter: ProtocolAdapterKind,
+    pub(crate) base_url: String,
+    pub(crate) api_key: Option<String>,
+    pub(crate) extra_headers: BTreeMap<String, String>,
+    pub(crate) capabilities: ProviderCapabilities,
+    pub(crate) reasoning_support: ReasoningSupport,
+    pub(crate) openrouter: Option<OpenRouterOptions>,
+    pub(crate) context_window: u32,
+    pub(crate) max_output_tokens: Option<u32>,
+    pub(crate) pricing: Option<ModelPricing>,
+    pub(crate) model_display_name: String,
 }
 
 struct HydratingModelStreamer {
@@ -630,6 +633,12 @@ where
     let diff_writer = Arc::clone(&pending_diffs);
     let interrupt_emitter = Arc::clone(&shared_on_event);
     let policy_db = state.db.clone();
+    let hook_runner = Arc::new(HookRunner::new(
+        state.db.clone(),
+        session.project_id.clone(),
+        workspace_roots.clone(),
+        effective_extensions.hook_dirs.clone(),
+    ));
     let tool_suite = Arc::new(
         ToolSuite::new(
             workspace_roots,
@@ -639,6 +648,8 @@ where
         .map_err(|err| err.to_string())?
         .with_eol_cache(Arc::clone(&state.eol_cache))
         .with_checkpoint_store(Arc::clone(&state.checkpoints))
+        .with_pre_tool_hook(Arc::clone(&hook_runner) as Arc<dyn PreToolHook>)
+        .with_post_tool_hook(hook_runner as Arc<dyn PostToolHook>)
         .with_on_file_diff(Arc::new(move |call_ctx, diff| {
             if let Ok(mut map) = diff_writer.lock() {
                 map.insert(call_ctx.tool_call_id.clone(), diff.clone());
@@ -1186,7 +1197,7 @@ fn stored_message_to_view(session_id: &str, row: StoredMessage) -> Result<ChatMe
     })
 }
 
-async fn resolve_turn_target(
+pub(crate) async fn resolve_turn_target(
     state: &AppState,
     session_id: &str,
     provider_id: &str,
@@ -1519,7 +1530,7 @@ fn derive_session_title(text: &str) -> Option<String> {
     Some(format!("{}...", truncated.trim_end()))
 }
 
-fn credential_kind_to_str(kind: CredentialKind) -> &'static str {
+pub(crate) fn credential_kind_to_str(kind: CredentialKind) -> &'static str {
     match kind {
         CredentialKind::ApiKey => "apiKey",
         CredentialKind::Subscription => "subscription",
@@ -1527,7 +1538,7 @@ fn credential_kind_to_str(kind: CredentialKind) -> &'static str {
     }
 }
 
-fn parse_credential_kind(raw: &str) -> Option<CredentialKind> {
+pub(crate) fn parse_credential_kind(raw: &str) -> Option<CredentialKind> {
     match raw.trim() {
         "apiKey" | "api_key" => Some(CredentialKind::ApiKey),
         "subscription" => Some(CredentialKind::Subscription),
@@ -1536,7 +1547,7 @@ fn parse_credential_kind(raw: &str) -> Option<CredentialKind> {
     }
 }
 
-fn parse_reasoning_effort(raw: &str) -> Option<ReasoningEffort> {
+pub(crate) fn parse_reasoning_effort(raw: &str) -> Option<ReasoningEffort> {
     match raw.trim().to_ascii_lowercase().as_str() {
         "off" => Some(ReasoningEffort::Off),
         "low" => Some(ReasoningEffort::Low),

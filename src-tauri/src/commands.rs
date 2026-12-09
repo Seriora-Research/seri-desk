@@ -2,7 +2,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use seri_core::{InterruptResponse, TurnEvent};
-use seri_extensions::{ArchivistConfig, McpToolDescriptor, PluginSummary, ReviewProposalView};
+use seri_extensions::{
+    ArchivistConfig, HooksTrustStatusView, McpToolDescriptor, PluginSummary, ReviewProposalView,
+};
 use seri_providers::{
     apply_codex_catalog_overlay, apply_discoveries_to_catalog, apply_grok_catalog_overlay,
     disconnect_codex, discover_grok_endpoints, fetch_codex_catalog_models,
@@ -14,19 +16,25 @@ use seri_providers::{
     CODEX_LOGIN_TIMEOUT, CODEX_PROVIDER_ID, GROK_PROVIDER_ID,
 };
 use seri_storage::models::{
-    CheckpointRecord, CreateLocalEndpointInput, CreateProjectInput, CreateSessionInput,
-    LocalEndpointRecord, LocalModelOverrideRecord, MessageSearchHit, PlanRecord, PlanStatus,
-    Project, RestoreOutcome, RestorePlan, SessionSummary, UpdateLocalEndpointInput,
-    UpdateProjectInput, UpsertLocalModelOverrideInput,
+    CheckpointRecord, CreateLocalEndpointInput, CreateProjectInput, CreateScheduleInput,
+    CreateSessionInput, LocalEndpointRecord, LocalModelOverrideRecord, MessageSearchHit,
+    PlanRecord, PlanStatus, Project, RestoreOutcome, RestorePlan, ScheduleRecord,
+    ScheduleRunRecord, ScheduleRunStatus, SessionSummary, UpdateLocalEndpointInput,
+    UpdateProjectInput, UpdateScheduleInput, UpsertLocalModelOverrideInput,
 };
 use seri_storage::secrets::{mask_secret, SecretKey};
 use seri_tools::PermissionPolicy;
 use tauri::ipc::Channel;
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Manager, State};
 use tauri_plugin_opener::OpenerExt;
 use tokio_util::sync::CancellationToken;
 use url::Url;
 
+use crate::automation::{
+    approve_hooks_dir_impl, create_schedule_impl, delete_schedule_impl, list_project_hooks_impl,
+    list_schedule_runs_impl, list_schedules_impl, pause_schedule_impl, resume_schedule_impl,
+    revoke_hooks_dir_impl, run_schedule_now_impl, update_schedule_impl,
+};
 use crate::chat::{
     attach_session_image_impl, cancel_turn_impl, compact_session_impl,
     export_session_markdown_impl, fork_session_impl, list_checkpoints_impl,
@@ -34,6 +42,14 @@ use crate::chat::{
     restore_checkpoint_with_store, send_chat_message_impl, undo_last_checkpoint_with_store,
     update_session_title_impl, AttachedImageView, CompactionOutcomeView, SendChatInput,
     SessionTranscriptView,
+};
+use crate::desktop::{
+    check_for_updates_impl, get_desktop_preferences_impl, notify_if_unfocused, sync_system_tray,
+    update_desktop_preferences_impl, DesktopPreferences, UpdateCheckResult,
+};
+use crate::diagnostics::{
+    run_diagnostics_impl, run_secret_scrub_impl, run_storage_gc_impl, DiagnosticsReport,
+    SecretScrubReport, StorageGcReport,
 };
 use crate::extensions::{
     approve_mcp_stdio_server_impl, approve_review_proposal_impl, decide_plan_impl,
@@ -203,14 +219,36 @@ pub fn load_session_transcript(
 #[tauri::command]
 #[specta::specta]
 pub async fn send_chat_message(
+    app: AppHandle,
     state: State<'_, AppState>,
     input: SendChatInput,
     on_event: Channel<TurnEvent>,
 ) -> Result<SessionTranscriptView, String> {
-    send_chat_message_impl(&state, input, move |event| {
+    let app_for_events = app.clone();
+    let result = send_chat_message_impl(&state, input, move |event| {
+        if matches!(event, TurnEvent::InterruptRequested { .. }) {
+            let app_state = app_for_events.state::<AppState>();
+            notify_if_unfocused(
+                &app_for_events,
+                &app_state,
+                "Seri needs your approval",
+                "An agent action is awaiting your decision.",
+            );
+        }
         let _ = on_event.send(event);
     })
-    .await
+    .await;
+
+    if let Ok(ref transcript) = result {
+        notify_if_unfocused(
+            &app,
+            &state,
+            "Seri finished",
+            &format!("Completed response in \"{}\".", transcript.session.title),
+        );
+    }
+
+    result
 }
 
 #[tauri::command]
@@ -834,6 +872,166 @@ pub async fn refresh_mcp_server_tools(
     server_name: String,
 ) -> Result<Vec<McpToolDescriptor>, String> {
     refresh_mcp_server_tools_impl(&state, &project_id, &server_name).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn list_schedules(
+    state: State<'_, AppState>,
+    project_id: Option<String>,
+) -> Result<Vec<ScheduleRecord>, String> {
+    list_schedules_impl(&state, project_id.as_deref())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn create_schedule(
+    state: State<'_, AppState>,
+    input: CreateScheduleInput,
+) -> Result<ScheduleRecord, String> {
+    create_schedule_impl(&state, input)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn update_schedule(
+    state: State<'_, AppState>,
+    id: String,
+    input: UpdateScheduleInput,
+) -> Result<ScheduleRecord, String> {
+    update_schedule_impl(&state, &id, input)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn delete_schedule(state: State<'_, AppState>, id: String) -> Result<bool, String> {
+    delete_schedule_impl(&state, &id)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn pause_schedule(
+    state: State<'_, AppState>,
+    id: String,
+    reason: Option<String>,
+) -> Result<ScheduleRecord, String> {
+    pause_schedule_impl(&state, &id, reason.as_deref())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn resume_schedule(state: State<'_, AppState>, id: String) -> Result<ScheduleRecord, String> {
+    resume_schedule_impl(&state, &id)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn run_schedule_now(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<ScheduleRunRecord, String> {
+    let run = run_schedule_now_impl(&state, &id).await?;
+    let (title, body) = match run.status {
+        ScheduleRunStatus::Ok => (
+            "Scheduled automation completed",
+            run.summary
+                .as_deref()
+                .unwrap_or("Scheduled run completed successfully."),
+        ),
+        _ => (
+            "Scheduled automation failed",
+            run.error
+                .as_deref()
+                .unwrap_or("Scheduled run did not complete."),
+        ),
+    };
+    notify_if_unfocused(&app, &state, title, body);
+    Ok(run)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn list_schedule_runs(
+    state: State<'_, AppState>,
+    schedule_id: String,
+    limit: Option<u32>,
+) -> Result<Vec<ScheduleRunRecord>, String> {
+    list_schedule_runs_impl(&state, &schedule_id, limit)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn list_project_hooks(
+    state: State<'_, AppState>,
+    project_id: String,
+) -> Result<Vec<HooksTrustStatusView>, String> {
+    list_project_hooks_impl(&state, &project_id)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn approve_hooks_dir(
+    state: State<'_, AppState>,
+    project_id: String,
+    dir_path: String,
+) -> Result<HooksTrustStatusView, String> {
+    approve_hooks_dir_impl(&state, &project_id, &dir_path)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn revoke_hooks_dir(
+    state: State<'_, AppState>,
+    project_id: String,
+    dir_path: String,
+) -> Result<bool, String> {
+    revoke_hooks_dir_impl(&state, &project_id, &dir_path)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn run_diagnostics(
+    state: State<'_, AppState>,
+    project_id: Option<String>,
+) -> Result<DiagnosticsReport, String> {
+    run_diagnostics_impl(&state, project_id.as_deref()).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn run_storage_gc(state: State<'_, AppState>) -> Result<StorageGcReport, String> {
+    run_storage_gc_impl(&state)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn run_secret_scrub(state: State<'_, AppState>) -> Result<SecretScrubReport, String> {
+    run_secret_scrub_impl(&state)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn get_desktop_preferences(state: State<'_, AppState>) -> Result<DesktopPreferences, String> {
+    get_desktop_preferences_impl(&state)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn update_desktop_preferences(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    preferences: DesktopPreferences,
+) -> Result<DesktopPreferences, String> {
+    let saved = update_desktop_preferences_impl(&state, preferences)?;
+    sync_system_tray(&app, saved.tray_enabled);
+    Ok(saved)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn check_for_updates(app: AppHandle) -> Result<UpdateCheckResult, String> {
+    Ok(check_for_updates_impl(&app).await)
 }
 
 fn now_ms() -> i64 {

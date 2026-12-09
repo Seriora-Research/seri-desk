@@ -1,0 +1,870 @@
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use seri_core::{
+    build_stable_tier, build_system_prompt, build_volatile_tier, claim_due_schedules,
+    create_validated_schedule, load_agents_md, mark_run_firing, pause_schedule, prune_old_runs,
+    record_run_outcome, recover_and_skip_missed_schedules, recover_on_tick_if_wake_jump,
+    resume_schedule, run_turn_with_guard, trigger_schedule_now, update_validated_schedule,
+    ClaimedScheduleRun, ConversationArchive, DoneReason, InterruptGate, MaxDuration,
+    NoopToolExecutor, PromptTiers, ProviderModelStreamer, ProviderSummaryGenerator, RunOutcome,
+    ScheduledToolExecutor, ToolExecutor, TurnConfig, TurnContext, DEFAULT_WAKE_JUMP_THRESHOLD_MS,
+};
+use seri_extensions::{
+    discover_hook_dirs, normalize_dir_key, render_always_rules_tier, HookRunner, HooksTrustManager,
+    HooksTrustStatusView,
+};
+use seri_providers::{
+    CatalogService, ChatMessage, ContentPart, CredentialKind, MessageRole, ProviderRegistry,
+    ReasoningEffort, StallConfig, StreamRequest, CODEX_PROVIDER_ID, GROK_PROVIDER_ID,
+};
+use seri_storage::models::{
+    CreateScheduleInput, CreateSessionInput, ScheduleRecord, ScheduleRunRecord, UpdateScheduleInput,
+};
+use seri_storage::secrets::SecretKey;
+use seri_tools::{
+    CategoryAction, PermissionMode, PermissionPolicy, PostToolHook, PreToolHook, ToolSuite,
+};
+use tauri::{AppHandle, Manager};
+use tokio_util::sync::CancellationToken;
+
+use crate::chat::{
+    credential_kind_to_str, parse_credential_kind, parse_reasoning_effort, resolve_turn_target,
+};
+use crate::state::AppState;
+
+pub const SCHEDULER_TICK_INTERVAL: Duration = Duration::from_secs(15);
+const SCHEDULER_PRUNE_INTERVAL_MS: i64 = 60 * 60 * 1_000;
+const SCHEDULED_SUMMARY_MAX_CHARS: usize = 500;
+const SCHEDULED_RUN_OVERLAY: &str = "You are running as an unattended scheduled automation in strict read-only mode. Summarize your findings concisely. Never attempt file modifications, shell execution, or interactive questions.";
+
+fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+fn resolve_project_roots_and_plugin_hook_dirs(
+    state: &AppState,
+    project_id: &str,
+) -> Result<(Vec<PathBuf>, Vec<PathBuf>), String> {
+    let trimmed = project_id.trim();
+    if trimmed.is_empty() {
+        return Err("Project ID cannot be empty.".to_string());
+    }
+    let project = state
+        .db
+        .get_project(trimmed)
+        .map_err(|err| err.to_string())?
+        .ok_or_else(|| format!("Project '{trimmed}' not found."))?;
+    let roots: Vec<PathBuf> = project.roots.iter().map(PathBuf::from).collect();
+    let effective = state
+        .plugins
+        .resolve_effective_extensions(&state.db, &project.id, &roots)
+        .map_err(|err| err.to_string())?;
+    Ok((roots, effective.hook_dirs))
+}
+
+pub fn list_project_hooks_impl(
+    state: &AppState,
+    project_id: &str,
+) -> Result<Vec<HooksTrustStatusView>, String> {
+    let trimmed = project_id.trim();
+    let (roots, plugin_hook_dirs) = resolve_project_roots_and_plugin_hook_dirs(state, trimmed)?;
+    HooksTrustManager::inspect_project_hooks(&state.db, trimmed, &roots, &plugin_hook_dirs)
+        .map_err(|err| err.to_string())
+}
+
+pub fn approve_hooks_dir_impl(
+    state: &AppState,
+    project_id: &str,
+    dir_path: &str,
+) -> Result<HooksTrustStatusView, String> {
+    let trimmed_project = project_id.trim();
+    let trimmed_dir = dir_path.trim();
+    if trimmed_dir.is_empty() {
+        return Err("Hooks directory path cannot be empty.".to_string());
+    }
+
+    let (roots, plugin_hook_dirs) =
+        resolve_project_roots_and_plugin_hook_dirs(state, trimmed_project)?;
+    let discovered = discover_hook_dirs(&roots, &plugin_hook_dirs);
+    let requested_key = normalize_dir_key(Path::new(trimmed_dir));
+    let matched = discovered
+        .into_iter()
+        .find(|dir| normalize_dir_key(&dir.dir_path) == requested_key)
+        .ok_or_else(|| {
+            format!(
+                "Hooks directory '{trimmed_dir}' is not an active hooks directory for project '{trimmed_project}'."
+            )
+        })?;
+
+    HooksTrustManager::approve_hooks_dir(&state.db, trimmed_project, &matched.dir_path)
+        .map_err(|err| err.to_string())?;
+    HooksTrustManager::inspect_hooks_dir(
+        &state.db,
+        trimmed_project,
+        &matched.dir_path,
+        matched.source,
+    )
+    .map_err(|err| err.to_string())
+}
+
+pub fn revoke_hooks_dir_impl(
+    state: &AppState,
+    project_id: &str,
+    dir_path: &str,
+) -> Result<bool, String> {
+    let trimmed_project = project_id.trim();
+    let trimmed_dir = dir_path.trim();
+    if trimmed_project.is_empty() {
+        return Err("Project ID cannot be empty.".to_string());
+    }
+    if trimmed_dir.is_empty() {
+        return Err("Hooks directory path cannot be empty.".to_string());
+    }
+    HooksTrustManager::revoke_hooks_dir(&state.db, trimmed_project, Path::new(trimmed_dir))
+        .map_err(|err| err.to_string())
+}
+
+pub fn list_schedules_impl(
+    state: &AppState,
+    project_id: Option<&str>,
+) -> Result<Vec<ScheduleRecord>, String> {
+    let normalized = project_id.map(str::trim).filter(|s| !s.is_empty());
+    state
+        .db
+        .list_schedules(normalized)
+        .map_err(|err| err.to_string())
+}
+
+pub fn create_schedule_impl(
+    state: &AppState,
+    input: CreateScheduleInput,
+) -> Result<ScheduleRecord, String> {
+    create_validated_schedule(&state.db, input, now_ms()).map_err(|err| err.to_string())
+}
+
+pub fn update_schedule_impl(
+    state: &AppState,
+    id: &str,
+    input: UpdateScheduleInput,
+) -> Result<ScheduleRecord, String> {
+    let trimmed = id.trim();
+    if trimmed.is_empty() {
+        return Err("Schedule ID cannot be empty.".to_string());
+    }
+    update_validated_schedule(&state.db, trimmed, input, now_ms()).map_err(|err| err.to_string())
+}
+
+pub fn delete_schedule_impl(state: &AppState, id: &str) -> Result<bool, String> {
+    let trimmed = id.trim();
+    if trimmed.is_empty() {
+        return Err("Schedule ID cannot be empty.".to_string());
+    }
+    state
+        .db
+        .delete_schedule(trimmed)
+        .map_err(|err| err.to_string())
+}
+
+pub fn pause_schedule_impl(
+    state: &AppState,
+    id: &str,
+    reason: Option<&str>,
+) -> Result<ScheduleRecord, String> {
+    let trimmed = id.trim();
+    if trimmed.is_empty() {
+        return Err("Schedule ID cannot be empty.".to_string());
+    }
+    pause_schedule(&state.db, trimmed, reason, now_ms()).map_err(|err| err.to_string())
+}
+
+pub fn resume_schedule_impl(state: &AppState, id: &str) -> Result<ScheduleRecord, String> {
+    let trimmed = id.trim();
+    if trimmed.is_empty() {
+        return Err("Schedule ID cannot be empty.".to_string());
+    }
+    resume_schedule(&state.db, trimmed, now_ms()).map_err(|err| err.to_string())
+}
+
+pub fn list_schedule_runs_impl(
+    state: &AppState,
+    schedule_id: &str,
+    limit: Option<u32>,
+) -> Result<Vec<ScheduleRunRecord>, String> {
+    let trimmed = schedule_id.trim();
+    if trimmed.is_empty() {
+        return Err("Schedule ID cannot be empty.".to_string());
+    }
+    state
+        .db
+        .list_schedule_runs(trimmed, limit)
+        .map_err(|err| err.to_string())
+}
+
+struct ScheduledModelRoute {
+    provider_id: String,
+    model_id: String,
+    credential_kind: CredentialKind,
+    reasoning_effort: Option<ReasoningEffort>,
+}
+
+fn credential_available_for_route(
+    state: &AppState,
+    provider_id: &str,
+    credential_kind: CredentialKind,
+) -> bool {
+    match credential_kind {
+        CredentialKind::ApiKey => SecretKey::provider_api_key(provider_id)
+            .ok()
+            .and_then(|key| state.secrets.get(&key).ok().flatten())
+            .is_some_and(|val| !val.trim().is_empty()),
+        CredentialKind::Subscription => {
+            state.oauth.load_grant(provider_id).ok().flatten().is_some()
+        }
+        CredentialKind::Local => state
+            .db
+            .get_local_endpoint(provider_id)
+            .ok()
+            .flatten()
+            .is_some_and(|ep| ep.enabled),
+    }
+}
+
+fn find_route_in_sessions(state: &AppState, project_id: &str) -> Option<ScheduledModelRoute> {
+    let sessions = state.db.list_sessions(project_id).ok()?;
+    for session in sessions {
+        let Some(provider_id) = session.model_provider.as_deref().map(str::trim) else {
+            continue;
+        };
+        let Some(model_id) = session.model_id.as_deref().map(str::trim) else {
+            continue;
+        };
+        let Some(credential_kind) = session
+            .credential_kind
+            .as_deref()
+            .and_then(parse_credential_kind)
+        else {
+            continue;
+        };
+        if provider_id.is_empty() || model_id.is_empty() {
+            continue;
+        }
+        if credential_available_for_route(state, provider_id, credential_kind) {
+            return Some(ScheduledModelRoute {
+                provider_id: provider_id.to_string(),
+                model_id: model_id.to_string(),
+                credential_kind,
+                reasoning_effort: session
+                    .reasoning_effort
+                    .as_deref()
+                    .and_then(parse_reasoning_effort),
+            });
+        }
+    }
+    None
+}
+
+fn resolve_scheduled_model_route(
+    state: &AppState,
+    project_id: &str,
+) -> Result<ScheduledModelRoute, String> {
+    if let Some(route) = find_route_in_sessions(state, project_id) {
+        return Ok(route);
+    }
+
+    if let Ok(projects) = state.db.list_projects(false) {
+        for project in projects {
+            if project.id == project_id {
+                continue;
+            }
+            if let Some(route) = find_route_in_sessions(state, &project.id) {
+                return Ok(route);
+            }
+        }
+    }
+
+    let catalog = CatalogService::load_from_db(&state.db).map_err(|err| err.to_string())?;
+
+    for sub_provider in [GROK_PROVIDER_ID, CODEX_PROVIDER_ID] {
+        if credential_available_for_route(state, sub_provider, CredentialKind::Subscription) {
+            if let Some(model) = catalog.models_iter().find(|m| {
+                m.provider_id == sub_provider && m.credential_kind == CredentialKind::Subscription
+            }) {
+                return Ok(ScheduledModelRoute {
+                    provider_id: model.provider_id.clone(),
+                    model_id: model.model_id.clone(),
+                    credential_kind: CredentialKind::Subscription,
+                    reasoning_effort: None,
+                });
+            }
+        }
+    }
+
+    let registry = ProviderRegistry::with_builtins();
+    for desc in registry.list() {
+        if credential_available_for_route(state, &desc.id, CredentialKind::ApiKey) {
+            if let Some(model) = catalog
+                .models_iter()
+                .find(|m| m.provider_id == desc.id && m.credential_kind == CredentialKind::ApiKey)
+            {
+                return Ok(ScheduledModelRoute {
+                    provider_id: model.provider_id.clone(),
+                    model_id: model.model_id.clone(),
+                    credential_kind: CredentialKind::ApiKey,
+                    reasoning_effort: None,
+                });
+            }
+        }
+    }
+
+    Err(
+        "No configured model route available for scheduled run. Configure a provider in Settings or run a chat session first."
+            .to_string(),
+    )
+}
+
+fn scheduled_permission_policy(allow_web_tools: bool) -> PermissionPolicy {
+    let web_action = if allow_web_tools {
+        CategoryAction::Allow
+    } else {
+        CategoryAction::Deny
+    };
+    PermissionPolicy {
+        mode: PermissionMode::ReadOnly,
+        outside_project_read: CategoryAction::Deny,
+        project_write: CategoryAction::Deny,
+        outside_project_write: CategoryAction::Deny,
+        shell: CategoryAction::Deny,
+        web_fetch: web_action,
+        web_search: web_action,
+        mcp: CategoryAction::Deny,
+        shell_prefix_allowlist: Vec::new(),
+        project_allowed_tools: Vec::new(),
+        deny_rules: Vec::new(),
+    }
+}
+
+fn extract_assistant_summary(archive: &ConversationArchive) -> String {
+    let mut text = String::new();
+    for msg in archive.messages.iter().rev() {
+        if msg.role != MessageRole::Assistant {
+            continue;
+        }
+        let combined: String = msg
+            .parts
+            .iter()
+            .filter_map(|p| match p {
+                ContentPart::Text { text } => Some(text.trim()),
+                _ => None,
+            })
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n");
+        if !combined.is_empty() {
+            text = combined;
+            break;
+        }
+    }
+
+    if text.is_empty() {
+        return "Completed with no text output.".to_string();
+    }
+
+    let mut chars = text.chars();
+    let prefix: String = chars.by_ref().take(SCHEDULED_SUMMARY_MAX_CHARS).collect();
+    if chars.next().is_some() {
+        format!("{}...", prefix.trim_end())
+    } else {
+        prefix
+    }
+}
+
+pub async fn execute_claimed_schedule_run(
+    state: &AppState,
+    claimed: ClaimedScheduleRun,
+) -> Result<(ScheduleRecord, ScheduleRunRecord), String> {
+    let schedule = claimed.schedule;
+    let run = claimed.run;
+
+    let session = match state.db.create_session(CreateSessionInput {
+        project_id: schedule.project_id.clone(),
+        title: Some(format!("[Scheduled] {}", schedule.name)),
+    }) {
+        Ok(sess) => sess,
+        Err(err) => {
+            let outcome = RunOutcome::Failed {
+                error: format!("Failed to create scheduled session: {err}"),
+            };
+            return record_run_outcome(&state.db, &schedule.id, &run.id, outcome, now_ms())
+                .map_err(|e| e.to_string());
+        }
+    };
+
+    if let Err(err) = mark_run_firing(
+        &state.db,
+        &schedule.id,
+        &run.id,
+        Some(&session.id),
+        now_ms(),
+    ) {
+        let outcome = RunOutcome::Failed {
+            error: format!("Failed to start scheduled run: {err}"),
+        };
+        return record_run_outcome(&state.db, &schedule.id, &run.id, outcome, now_ms())
+            .map_err(|e| e.to_string());
+    }
+
+    let outcome = run_scheduled_turn_inner(state, &schedule, &session.id).await;
+    record_run_outcome(&state.db, &schedule.id, &run.id, outcome, now_ms())
+        .map_err(|err| err.to_string())
+}
+
+async fn run_scheduled_turn_inner(
+    state: &AppState,
+    schedule: &ScheduleRecord,
+    session_id: &str,
+) -> RunOutcome {
+    let route = match resolve_scheduled_model_route(state, &schedule.project_id) {
+        Ok(route) => route,
+        Err(error) => return RunOutcome::Failed { error },
+    };
+
+    let Some(turn_guard) = state
+        .turns
+        .acquire(session_id, CancellationToken::new())
+        .await
+    else {
+        return RunOutcome::Failed {
+            error: "Scheduled turn was cancelled before starting.".to_string(),
+        };
+    };
+    let cancel = turn_guard.cancel_token();
+
+    let project = match state.db.get_project(&schedule.project_id) {
+        Ok(Some(proj)) => proj,
+        Ok(None) => {
+            return RunOutcome::Failed {
+                error: format!("Project '{}' not found.", schedule.project_id),
+            };
+        }
+        Err(err) => {
+            return RunOutcome::Failed {
+                error: err.to_string(),
+            };
+        }
+    };
+
+    let target = match resolve_turn_target(
+        state,
+        session_id,
+        &route.provider_id,
+        &route.model_id,
+        route.credential_kind,
+        &cancel,
+    )
+    .await
+    {
+        Ok(target) => target,
+        Err(error) => return RunOutcome::Failed { error },
+    };
+
+    let _ = state.db.update_session_route(
+        session_id,
+        &target.provider_id,
+        &target.model_id,
+        credential_kind_to_str(target.credential_kind),
+        route.reasoning_effort.map(ReasoningEffort::as_str),
+    );
+
+    let mut archive = match ConversationArchive::load_from_db(&state.db, session_id) {
+        Ok(a) => a,
+        Err(err) => {
+            return RunOutcome::Failed {
+                error: err.to_string(),
+            };
+        }
+    };
+    archive.push(ChatMessage {
+        role: MessageRole::User,
+        parts: vec![ContentPart::Text {
+            text: schedule.prompt.clone(),
+        }],
+    });
+
+    let workspace_roots: Vec<PathBuf> = project.roots.iter().map(PathBuf::from).collect();
+    let effective_extensions = state
+        .plugins
+        .resolve_effective_extensions(&state.db, &schedule.project_id, &workspace_roots)
+        .unwrap_or_default();
+
+    let agents_md = load_agents_md(&workspace_roots);
+    let always_rules_tier = render_always_rules_tier(&effective_extensions.rules);
+    let session_context = [
+        agents_md.as_deref().unwrap_or_default().trim(),
+        always_rules_tier.trim(),
+    ]
+    .into_iter()
+    .filter(|section| !section.is_empty())
+    .collect::<Vec<_>>()
+    .join("\n\n");
+
+    let memory_tier = state
+        .memories
+        .render_memory_tier(Some(&schedule.project_id))
+        .ok()
+        .filter(|text| !text.trim().is_empty());
+
+    let system_prompt = build_system_prompt(&PromptTiers {
+        stable: build_stable_tier(false),
+        session_context,
+        volatile: build_volatile_tier(
+            &target.model_display_name,
+            std::env::consts::OS,
+            memory_tier.as_deref(),
+            Some(SCHEDULED_RUN_OVERLAY),
+        ),
+    });
+
+    let base_request = StreamRequest {
+        provider_id: target.provider_id.clone(),
+        model_id: target.model_id.clone(),
+        credential_kind: target.credential_kind,
+        base_url: target.base_url.clone(),
+        api_key: target.api_key.clone(),
+        extra_headers: target.extra_headers.clone(),
+        system_prompt: Some(system_prompt),
+        messages: Vec::new(),
+        tools: Vec::new(),
+        max_output_tokens: target.max_output_tokens,
+        temperature: None,
+        seed: None,
+        reasoning_effort: route.reasoning_effort,
+        capabilities: target.capabilities.clone(),
+        reasoning_support: target.reasoning_support.clone(),
+        openrouter: target.openrouter.clone(),
+        stall: StallConfig::default(),
+    };
+
+    let max_duration = match MaxDuration::new(u64::from(schedule.max_duration_seconds)) {
+        Ok(dur) => Some(dur),
+        Err(err) => {
+            return RunOutcome::Failed {
+                error: err.to_string(),
+            };
+        }
+    };
+
+    let turn_config = TurnConfig {
+        context_window: target.context_window,
+        max_output_tokens: target.max_output_tokens,
+        max_duration,
+        pricing: target.pricing.clone(),
+        ..TurnConfig::default()
+    };
+
+    let ctx = TurnContext {
+        project_id: schedule.project_id.clone(),
+        session_id: session_id.to_string(),
+        workspace_roots: workspace_roots.clone(),
+        base_request: base_request.clone(),
+        config: turn_config,
+        compaction_hold: None,
+    };
+
+    let hook_runner = Arc::new(HookRunner::new(
+        state.db.clone(),
+        schedule.project_id.clone(),
+        workspace_roots.clone(),
+        effective_extensions.hook_dirs.clone(),
+    ));
+    let tool_suite = match ToolSuite::new(
+        workspace_roots,
+        scheduled_permission_policy(schedule.allow_web_tools),
+        InterruptGate::new(),
+    ) {
+        Ok(suite) => suite
+            .with_eol_cache(Arc::clone(&state.eol_cache))
+            .with_pre_tool_hook(Arc::clone(&hook_runner) as Arc<dyn PreToolHook>)
+            .with_post_tool_hook(hook_runner as Arc<dyn PostToolHook>),
+        Err(err) => {
+            return RunOutcome::Failed {
+                error: err.to_string(),
+            };
+        }
+    };
+    let scheduled_tools = ScheduledToolExecutor::new(tool_suite, schedule.allow_web_tools);
+
+    let streamer = ProviderModelStreamer::new(state.provider_client.clone(), target.adapter);
+    let summarizer =
+        ProviderSummaryGenerator::new(state.provider_client.clone(), target.adapter, base_request);
+
+    let executor: &dyn ToolExecutor = if target.capabilities.supports_tool_calling {
+        &scheduled_tools
+    } else {
+        &NoopToolExecutor
+    };
+
+    match run_turn_with_guard(
+        turn_guard,
+        ctx,
+        &mut archive,
+        &state.db,
+        &streamer,
+        &summarizer,
+        executor,
+        |_event| {},
+    )
+    .await
+    {
+        Ok(outcome) => match outcome.reason {
+            DoneReason::TimedOut => RunOutcome::TimedOut {
+                error: format!(
+                    "Scheduled run exceeded max duration of {}s.",
+                    schedule.max_duration_seconds
+                ),
+            },
+            DoneReason::Aborted => RunOutcome::Failed {
+                error: "Scheduled run was cancelled.".to_string(),
+            },
+            _ => RunOutcome::Ok {
+                summary: extract_assistant_summary(&archive),
+            },
+        },
+        Err(err) => RunOutcome::Failed {
+            error: err.to_string(),
+        },
+    }
+}
+
+pub async fn run_schedule_now_impl(
+    state: &AppState,
+    schedule_id: &str,
+) -> Result<ScheduleRunRecord, String> {
+    let trimmed = schedule_id.trim();
+    if trimmed.is_empty() {
+        return Err("Schedule ID cannot be empty.".to_string());
+    }
+    let claimed =
+        trigger_schedule_now(&state.db, trimmed, now_ms()).map_err(|err| err.to_string())?;
+    let (_updated_schedule, updated_run) = execute_claimed_schedule_run(state, claimed).await?;
+    Ok(updated_run)
+}
+
+pub type ScheduledRunFinishedCallback =
+    Arc<dyn Fn(&AppHandle, &ScheduleRecord, &ScheduleRunRecord) + Send + Sync>;
+
+pub fn spawn_scheduler_loop(
+    app: AppHandle,
+    cancel: CancellationToken,
+    on_run_finished: ScheduledRunFinishedCallback,
+) {
+    tauri::async_runtime::spawn(async move {
+        let boot_now = now_ms();
+        {
+            let state = app.state::<AppState>();
+            let _ = recover_and_skip_missed_schedules(&state.db, boot_now);
+            let _ = prune_old_runs(&state.db, boot_now);
+        }
+
+        let mut last_tick_ms = boot_now;
+        let mut last_prune_ms = boot_now;
+        let mut interval = tokio::time::interval(SCHEDULER_TICK_INTERVAL);
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        interval.tick().await;
+
+        loop {
+            tokio::select! {
+                _ = cancel.cancelled() => {
+                    break;
+                }
+                _ = interval.tick() => {
+                    let tick_now = now_ms();
+                    let due = {
+                        let state = app.state::<AppState>();
+                        let _ = recover_on_tick_if_wake_jump(
+                            &state.db,
+                            last_tick_ms,
+                            tick_now,
+                            DEFAULT_WAKE_JUMP_THRESHOLD_MS,
+                        );
+                        if tick_now.saturating_sub(last_prune_ms) >= SCHEDULER_PRUNE_INTERVAL_MS {
+                            let _ = prune_old_runs(&state.db, tick_now);
+                            last_prune_ms = tick_now;
+                        }
+                        claim_due_schedules(&state.db, tick_now).unwrap_or_default()
+                    };
+                    last_tick_ms = tick_now;
+
+                    for claimed in due {
+                        let app_handle = app.clone();
+                        let notify = Arc::clone(&on_run_finished);
+                        tauri::async_runtime::spawn(async move {
+                            let state = app_handle.state::<AppState>();
+                            if let Ok((schedule, run)) =
+                                execute_claimed_schedule_run(&state, claimed).await
+                            {
+                                notify(&app_handle, &schedule, &run);
+                            }
+                        });
+                    }
+                }
+            }
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::sync::Arc;
+
+    use seri_extensions::{HookFileChangeKind, HooksSource, HooksTrustStatus};
+    use seri_storage::models::{
+        CreateProjectInput, ScheduleCadenceKind, SchedulePhase, ScheduleRunStatus,
+        GENERAL_PROJECT_ID,
+    };
+    use seri_storage::secrets::MemorySecretStore;
+    use tempfile::tempdir;
+
+    use super::*;
+
+    fn test_state() -> (tempfile::TempDir, AppState) {
+        let dir = tempdir().unwrap();
+        let state = AppState::init_with_secrets(
+            dir.path().to_path_buf(),
+            Arc::new(MemorySecretStore::new()),
+        )
+        .unwrap();
+        (dir, state)
+    }
+
+    #[test]
+    fn project_hooks_trust_lifecycle_detects_single_byte_change_and_revocation() {
+        let (dir, state) = test_state();
+        let workspace = dir.path().join("workspace");
+        let hooks_dir = workspace.join(".seri").join("hooks");
+        fs::create_dir_all(&hooks_dir).unwrap();
+        fs::write(
+            hooks_dir.join("hooks.yaml"),
+            "preToolUse:\n  - tool: \"shell\"\n    script: \"guard.sh\"\n",
+        )
+        .unwrap();
+        let script_path = hooks_dir.join("guard.sh");
+        fs::write(&script_path, "#!/bin/sh\nexit 0\n").unwrap();
+
+        let project = state
+            .db
+            .create_project(CreateProjectInput {
+                name: "Hooks Test".to_string(),
+                roots: vec![workspace.to_string_lossy().into_owned()],
+            })
+            .unwrap();
+
+        let initial = list_project_hooks_impl(&state, &project.id).unwrap();
+        assert_eq!(initial.len(), 1);
+        assert_eq!(initial[0].source, HooksSource::Project);
+        assert_eq!(initial[0].status, HooksTrustStatus::Untrusted);
+
+        let approved = approve_hooks_dir_impl(&state, &project.id, &initial[0].dir_path).unwrap();
+        assert_eq!(approved.status, HooksTrustStatus::Trusted);
+        assert!(approved.approved_at_ms.is_some());
+
+        // Modify a single byte in guard.sh -> must immediately flip to Modified with file metadata.
+        fs::write(&script_path, "#!/bin/sh\nexit 2\n").unwrap();
+        let after_tamper = list_project_hooks_impl(&state, &project.id).unwrap();
+        assert_eq!(after_tamper.len(), 1);
+        assert_eq!(after_tamper[0].status, HooksTrustStatus::Modified);
+        let guard_entry = after_tamper[0]
+            .files
+            .iter()
+            .find(|f| f.relative_path == "guard.sh")
+            .unwrap();
+        assert_eq!(guard_entry.change_kind, HookFileChangeKind::Modified);
+        assert_ne!(guard_entry.sha256, guard_entry.approved_sha256);
+
+        // Revoking trust returns status to Untrusted.
+        let revoked =
+            revoke_hooks_dir_impl(&state, &project.id, &after_tamper[0].dir_path).unwrap();
+        assert!(revoked);
+        let after_revoke = list_project_hooks_impl(&state, &project.id).unwrap();
+        assert_eq!(after_revoke[0].status, HooksTrustStatus::Untrusted);
+    }
+
+    #[tokio::test]
+    async fn schedule_crud_and_run_now_backoff_auto_pause_without_model() {
+        let (_dir, state) = test_state();
+
+        let created = create_schedule_impl(
+            &state,
+            CreateScheduleInput {
+                project_id: GENERAL_PROJECT_ID.to_string(),
+                name: "Daily summary".to_string(),
+                prompt: "Summarize workspace status".to_string(),
+                cadence_kind: ScheduleCadenceKind::Interval,
+                cadence_value: "3600".to_string(),
+                timezone: Some("UTC".to_string()),
+                allow_web_tools: false,
+                retention_days: Some(14),
+                max_duration_seconds: Some(60),
+                enabled: Some(true),
+                next_run_at_ms: None,
+            },
+        )
+        .unwrap();
+        assert!(created.enabled);
+        assert_eq!(created.phase, SchedulePhase::Idle);
+        assert!(created.next_run_at_ms.is_some());
+
+        let listed = list_schedules_impl(&state, Some(GENERAL_PROJECT_ID)).unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].id, created.id);
+
+        let paused = pause_schedule_impl(&state, &created.id, Some("Maintenance")).unwrap();
+        assert!(!paused.enabled);
+        assert_eq!(paused.pause_reason.as_deref(), Some("Maintenance"));
+
+        let resumed = resume_schedule_impl(&state, &created.id).unwrap();
+        assert!(resumed.enabled);
+        assert!(resumed.pause_reason.is_none());
+        assert!(resumed.next_run_at_ms.is_some());
+
+        // Triggering 3 times with no configured model fails cleanly and auto-pauses on the 3rd.
+        for attempt in 1..=3 {
+            let run = run_schedule_now_impl(&state, &created.id).await.unwrap();
+            assert_eq!(run.status, ScheduleRunStatus::Failed);
+            assert!(run.session_id.is_some());
+            assert!(run
+                .error
+                .as_deref()
+                .unwrap_or_default()
+                .contains("No configured model route"));
+
+            let sched = state.db.get_schedule(&created.id).unwrap().unwrap();
+            assert_eq!(sched.phase, SchedulePhase::Idle);
+            assert_eq!(sched.consecutive_failures, attempt);
+            if attempt < 3 {
+                assert!(sched.enabled);
+            } else {
+                assert!(!sched.enabled);
+                assert!(sched
+                    .pause_reason
+                    .as_deref()
+                    .unwrap_or_default()
+                    .contains("Auto-paused after 3 consecutive failures"));
+            }
+        }
+
+        let runs = list_schedule_runs_impl(&state, &created.id, Some(10)).unwrap();
+        assert_eq!(runs.len(), 3);
+
+        let deleted = delete_schedule_impl(&state, &created.id).unwrap();
+        assert!(deleted);
+        assert!(list_schedules_impl(&state, Some(GENERAL_PROJECT_ID))
+            .unwrap()
+            .is_empty());
+    }
+}
