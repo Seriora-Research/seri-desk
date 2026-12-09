@@ -21,11 +21,12 @@ pub use history::{
     ConversationArchive, COMPACT_HISTORY_PREFIX,
 };
 pub use loop_engine::{
-    run_turn, MaxDuration, ModelStreamer, NoopToolExecutor, ProviderChunkStream,
-    ProviderModelStreamer, SessionTurnGuard, SessionTurnRegistry, StreamFuture, ToolCallContext,
-    ToolExecutionOutcome, ToolExecutor, TurnConfig, TurnContext, TurnOutcome,
-    DEFAULT_COMPACTION_THRESHOLD, DEFAULT_CONTEXT_WINDOW, DEFAULT_MAX_CONSECUTIVE_DENIALS,
-    DEFAULT_MAX_ITERATIONS, MAX_DURATION_MAX_SECS, MAX_DURATION_MIN_SECS,
+    run_turn, run_turn_with_guard, MaxDuration, ModelStreamer, NoopToolExecutor,
+    ProviderChunkStream, ProviderModelStreamer, SessionTurnGuard, SessionTurnRegistry,
+    StreamFuture, ToolCallContext, ToolExecutionOutcome, ToolExecutor, TurnConfig, TurnContext,
+    TurnOutcome, DEFAULT_COMPACTION_THRESHOLD, DEFAULT_CONTEXT_WINDOW,
+    DEFAULT_MAX_CONSECUTIVE_DENIALS, DEFAULT_MAX_ITERATIONS, MAX_DURATION_MAX_SECS,
+    MAX_DURATION_MIN_SECS,
 };
 pub use prompt::{
     build_session_context_tier, build_stable_tier, build_system_prompt, build_volatile_tier,
