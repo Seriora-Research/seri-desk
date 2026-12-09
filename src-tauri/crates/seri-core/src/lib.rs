@@ -7,6 +7,7 @@ pub mod history;
 pub mod interrupt;
 pub mod loop_engine;
 pub mod prompt;
+pub mod todo;
 
 pub use compaction::{
     compact_conversation, elide_oversized_strings, extract_file_lists, find_safe_eviction_boundary,
@@ -36,4 +37,9 @@ pub use loop_engine::{
 pub use prompt::{
     build_session_context_tier, build_stable_tier, build_system_prompt, build_volatile_tier,
     load_agents_md, PromptTiers,
+};
+pub use todo::{
+    execute_todo_tool, format_open_todo_lines, format_todo_lines, format_todo_tool_output,
+    todo_list_from_messages, todo_tool_definition, validate_todo_items, TodoItem, TodoStatus,
+    TODO_TOOL_NAME,
 };
