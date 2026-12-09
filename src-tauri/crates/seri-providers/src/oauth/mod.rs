@@ -1,3 +1,4 @@
+pub mod codex;
 pub mod grok;
 pub mod loopback;
 
@@ -7,6 +8,8 @@ use std::future::Future;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine;
 use reqwest::header::{HeaderValue, AUTHORIZATION};
 use reqwest::{Client, Request, RequestBuilder, Response, StatusCode};
 use serde::{Deserialize, Serialize};
@@ -242,9 +245,10 @@ impl OAuthSessionManager {
     pub fn subscription_status(
         &self,
         provider_id: &str,
-        borrowed_client_warning: Option<&str>,
     ) -> Result<SubscriptionStatus, ProviderError> {
         let grant = self.load_grant(provider_id)?;
+        let borrowed_client_warning =
+            borrowed_client_warning_for(provider_id).map(ToOwned::to_owned);
         Ok(match grant {
             Some(grant) => SubscriptionStatus {
                 provider_id: provider_id.to_string(),
@@ -252,7 +256,7 @@ impl OAuthSessionManager {
                 account_id: grant.account_id,
                 plan_type: grant.plan_type,
                 expires_at_ms: grant.expires_at_ms,
-                borrowed_client_warning: borrowed_client_warning.map(ToOwned::to_owned),
+                borrowed_client_warning,
             },
             None => SubscriptionStatus {
                 provider_id: provider_id.to_string(),
@@ -260,7 +264,7 @@ impl OAuthSessionManager {
                 account_id: None,
                 plan_type: None,
                 expires_at_ms: None,
-                borrowed_client_warning: borrowed_client_warning.map(ToOwned::to_owned),
+                borrowed_client_warning,
             },
         })
     }
@@ -500,6 +504,24 @@ pub(crate) fn expires_at_from_secs(
     }
     let delta_ms = i64::try_from(secs).ok()?.checked_mul(1_000)?;
     obtained_at_ms.checked_add(delta_ms)
+}
+
+pub fn borrowed_client_warning_for(provider_id: &str) -> Option<&'static str> {
+    match provider_id {
+        grok::GROK_PROVIDER_ID => Some(grok::GROK_BORROWED_CLIENT_WARNING),
+        codex::CODEX_PROVIDER_ID => Some(codex::CODEX_BORROWED_CLIENT_WARNING),
+        _ => None,
+    }
+}
+
+pub(crate) fn random_base64url(num_bytes: usize) -> Result<String, ProviderError> {
+    let mut bytes = vec![0u8; num_bytes];
+    getrandom::fill(&mut bytes).map_err(|err| {
+        ProviderError::Protocol(format!(
+            "failed to generate cryptographic randomness: {err}"
+        ))
+    })?;
+    Ok(URL_SAFE_NO_PAD.encode(bytes))
 }
 
 pub(crate) fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {

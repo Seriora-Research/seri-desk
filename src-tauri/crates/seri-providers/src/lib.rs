@@ -22,6 +22,19 @@ pub use catalog::{
 };
 pub use cost::{aggregate_costs, compute_cost};
 pub use error::{ProviderError, StallPhase};
+pub use oauth::codex::{
+    apply_codex_catalog_overlay, build_codex_authorize_url, codex_request_headers,
+    decode_jwt_payload, default_codex_home, disconnect_codex, exchange_codex_authorization_code,
+    extract_codex_account_id, extract_codex_plan_type, extract_jwt_expiry_ms,
+    fetch_codex_catalog_models, generate_oauth_state, generate_pkce_verifier,
+    import_external_codex_grant, import_external_codex_grant_into_store, is_codex_ignored,
+    parse_codex_models_page, pkce_challenge_s256, reconnect_external_codex, refresh_codex_grant,
+    set_codex_ignore, start_codex_pkce_flow, CodexAuthFlow, CodexCatalogFetchResult,
+    CodexOAuthConfig, CODEX_BACKEND_BASE_URL_DEFAULT, CODEX_BORROWED_CLIENT_WARNING,
+    CODEX_CALLBACK_PATH, CODEX_CALLBACK_PORTS, CODEX_CLIENT_ID_DEFAULT,
+    CODEX_CLIENT_VERSION_DEFAULT, CODEX_IGNORE_SETTING_KEY, CODEX_ISSUER_DEFAULT,
+    CODEX_LOGIN_TIMEOUT, CODEX_MAX_MODEL_PAGES, CODEX_PROVIDER_ID,
+};
 pub use oauth::grok::{
     apply_grok_catalog_overlay, discover_grok_endpoints, fetch_grok_account_id,
     fetch_grok_catalog_models, grok_catalog_headers, grok_request_headers,
@@ -33,7 +46,10 @@ pub use oauth::grok::{
 pub use oauth::loopback::{
     LoopbackCallbackOutcome, LoopbackServer, LoopbackServerConfig, DEFAULT_LOOPBACK_TIMEOUT,
 };
-pub use oauth::{OAuthGrant, OAuthSessionManager, SubscriptionFailureKind, SubscriptionStatus};
+pub use oauth::{
+    borrowed_client_warning_for, OAuthGrant, OAuthSessionManager, SubscriptionFailureKind,
+    SubscriptionStatus,
+};
 pub use reasoning::{applied_reasoning_effort, build_reasoning_payload};
 pub use refusal::RefusalTracker;
 pub use registry::{default_local_capabilities, ProviderRegistry, BUILTIN_PROVIDER_IDS};

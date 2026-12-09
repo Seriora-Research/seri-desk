@@ -199,7 +199,12 @@ mod tests {
             .register::<CostReport>()
             .register::<ProviderDescriptor>()
             .register::<crate::routing::ResolvedRoute>()
-            .register::<crate::validate::KeyValidationResult>();
+            .register::<crate::validate::KeyValidationResult>()
+            .register::<crate::oauth::SubscriptionFailureKind>()
+            .register::<crate::oauth::SubscriptionStatus>()
+            .register::<crate::oauth::grok::GrokOAuthConfig>()
+            .register::<crate::oauth::grok::DeviceFlowChallenge>()
+            .register::<crate::oauth::codex::CodexOAuthConfig>();
 
         let exported = Typescript::default()
             .export(&types, PassthroughFormat)
@@ -210,6 +215,11 @@ mod tests {
         assert!(exported.contains("CostReport"));
         assert!(exported.contains("ResolvedRoute"));
         assert!(exported.contains("KeyValidationResult"));
+        assert!(exported.contains("SubscriptionFailureKind"));
+        assert!(exported.contains("SubscriptionStatus"));
+        assert!(exported.contains("GrokOAuthConfig"));
+        assert!(exported.contains("DeviceFlowChallenge"));
+        assert!(exported.contains("CodexOAuthConfig"));
     }
 
     #[test]
