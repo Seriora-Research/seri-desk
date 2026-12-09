@@ -92,5 +92,6 @@ tokio-util.workspace = true
 url.workspace = true
 
 [dev-dependencies]
+futures-util.workspace = true
 rusqlite.workspace = true
 tempfile = "3"

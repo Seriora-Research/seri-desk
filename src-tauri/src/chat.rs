@@ -17,19 +17,22 @@ use seri_core::{
     format_todo_tool_output, is_plan_mode_tool, load_agents_md, run_turn_with_guard,
     strip_mutating_tool_definitions, submit_plan_tool_definition, todo_list_from_messages,
     todo_tool_definition, AgentRegistry, CompactionHold, CompactionOutcome, ConversationArchive,
-    DenialKind, InterruptGate, InterruptResponse, MaxDuration, ModelStreamer, NoopToolExecutor,
-    PromptTiers, ProviderModelStreamer, ProviderSummaryGenerator, RoleRouteTable, StreamFuture,
-    SubagentDispatchContext, SummaryGenerator, TodoItem, ToolCallContext, ToolExecutionOutcome,
-    ToolExecutor, TurnConfig, TurnContext, TurnEvent, ASK_PLAN_QUESTIONS_TOOL_NAME,
-    ASK_USER_OVERLAY, ASK_USER_TOOL_NAME, DEFAULT_CONTEXT_WINDOW, DEFAULT_PRESERVE_RECENT_TOKENS,
-    DISPATCH_SUBAGENTS_TOOL_NAME, PLAN_MODE_OVERLAY, SUBMIT_PLAN_TOOL_NAME, TODO_TOOL_NAME,
+    DenialKind, DoneReason, InterruptGate, InterruptResponse, MaxDuration, ModelStreamer,
+    NoopToolExecutor, PromptTiers, ProviderModelStreamer, ProviderSummaryGenerator, RoleRouteTable,
+    StreamFuture, SubagentDispatchContext, SummaryGenerator, TodoItem, ToolCallContext,
+    ToolExecutionOutcome, ToolExecutor, TurnConfig, TurnContext, TurnEvent,
+    ASK_PLAN_QUESTIONS_TOOL_NAME, ASK_USER_OVERLAY, ASK_USER_TOOL_NAME, DEFAULT_CONTEXT_WINDOW,
+    DEFAULT_PRESERVE_RECENT_TOKENS, DISPATCH_SUBAGENTS_TOOL_NAME, PLAN_MODE_OVERLAY,
+    SUBMIT_PLAN_TOOL_NAME, TODO_TOOL_NAME,
 };
 use seri_extensions::{
     is_stdio_approved, mcp_tools_to_definitions, model_invocable_skills,
     normalize_posix_relative_path, redact_mcp_text, render_always_rules_tier,
-    render_skill_invocation, render_skills_tier, skill_tool_definition, sync_server_trust,
-    HookRunner, McpClient, McpServerSpec, McpToolDescriptor, RuleInjector, SkillEntry,
-    RULE_MARKER_OPEN, SKILL_TOOL_NAME,
+    render_skill_invocation, render_skills_tier, run_archivist_pass, should_trigger_archivist,
+    skill_tool_definition, sync_server_trust, ArchivistConfig, ArchivistModelContext,
+    ArchivistRunReport, ArchivistTrigger, ExtensionError, HookRunner, McpClient, McpServerSpec,
+    McpToolDescriptor, MemoryStore, ReviewInbox, RuleInjector, SkillEntry, RULE_MARKER_OPEN,
+    SKILL_TOOL_NAME,
 };
 use seri_providers::{
     apply_local_model_override, capabilities_for_local_model, codex_request_headers,
@@ -55,8 +58,9 @@ use specta_typescript::Number;
 use tokio_util::sync::CancellationToken;
 
 use crate::commands::{load_codex_oauth_config, load_grok_oauth_config};
+use crate::extensions::get_archivist_config_impl;
 use crate::permissions::{resolve_effective_policy, save_project_policy_override};
-use crate::state::{artifact_url, AppState};
+use crate::state::{artifact_url, AppState, ArchivistSessionState};
 
 pub const FILE_DIFF_PREVIEW_MARKER: &str = "\n\n__SERI_FILE_DIFF__";
 
@@ -949,7 +953,7 @@ where
     ));
     let tool_suite = Arc::new(
         ToolSuite::new(
-            workspace_roots,
+            workspace_roots.clone(),
             effective_policy,
             (*state.interrupts).clone(),
         )
@@ -1041,7 +1045,16 @@ where
 
     let diff_reader = Arc::clone(&pending_diffs);
     let turn_emitter = Arc::clone(&shared_on_event);
+    let last_input_tokens: Arc<StdMutex<Option<u32>>> = Arc::new(StdMutex::new(None));
+    let usage_tracker = Arc::clone(&last_input_tokens);
     let forward_event = move |mut event: TurnEvent| {
+        if let TurnEvent::Usage { ref usage, .. } = event {
+            if usage.input_tokens > 0 {
+                if let Ok(mut slot) = usage_tracker.lock() {
+                    *slot = Some(u32::try_from(usage.input_tokens).unwrap_or(u32::MAX));
+                }
+            }
+        }
         if let TurnEvent::ToolResult {
             call_id,
             output_preview,
@@ -1082,7 +1095,310 @@ where
     .map_err(|err| err.to_string())?;
 
     state.set_compaction_hold(&session_id, outcome.compaction_hold);
+
+    if !input.plan_mode && !cancel.is_cancelled() && outcome.reason == DoneReason::NoToolCall {
+        let observed_input_tokens = last_input_tokens
+            .lock()
+            .ok()
+            .and_then(|slot| *slot)
+            .or_else(|| Some(estimate_window_tokens(&archive.active_window())));
+        let archivist_config = agent_router.subagent_parent_config;
+        maybe_spawn_archivist_for_turn(
+            state,
+            Arc::clone(&streamer) as Arc<dyn ModelStreamer>,
+            agent_router.subagent_parent_request,
+            archivist_config.pricing.clone(),
+            &session_id,
+            &session.project_id,
+            &workspace_roots,
+            &archive.messages,
+            observed_input_tokens,
+            archivist_config.usable_input_tokens(),
+            archivist_config.compaction_threshold,
+        );
+    }
+
     load_session_transcript_impl(state, &session_id)
+}
+
+struct ArchivistSessionGuard {
+    sessions: Arc<StdMutex<HashMap<String, ArchivistSessionState>>>,
+    session_id: String,
+    cursor: usize,
+    finished: bool,
+}
+
+impl ArchivistSessionGuard {
+    fn begin(
+        sessions: Arc<StdMutex<HashMap<String, ArchivistSessionState>>>,
+        session_id: String,
+    ) -> Option<Self> {
+        let cursor = {
+            let mut map = sessions.lock().ok()?;
+            let entry = map.entry(session_id.clone()).or_default();
+            if entry.in_flight {
+                return None;
+            }
+            entry.in_flight = true;
+            entry.cursor
+        };
+        Some(Self {
+            sessions,
+            session_id,
+            cursor,
+            finished: false,
+        })
+    }
+
+    fn cursor(&self) -> usize {
+        self.cursor
+    }
+
+    fn finish(mut self, next_cursor: usize) {
+        if let Ok(mut map) = self.sessions.lock() {
+            let entry = map.entry(self.session_id.clone()).or_default();
+            entry.cursor = entry.cursor.max(next_cursor);
+            entry.in_flight = false;
+        }
+        self.finished = true;
+    }
+}
+
+impl Drop for ArchivistSessionGuard {
+    fn drop(&mut self) {
+        if !self.finished {
+            if let Ok(mut map) = self.sessions.lock() {
+                if let Some(entry) = map.get_mut(&self.session_id) {
+                    entry.in_flight = false;
+                }
+            }
+        }
+    }
+}
+
+fn count_tool_calls_since(messages: &[ChatMessage], cursor: usize) -> u32 {
+    messages
+        .get(cursor..)
+        .unwrap_or(&[])
+        .iter()
+        .flat_map(|msg| msg.parts.iter())
+        .filter(|part| matches!(part, ContentPart::ToolResult { .. }))
+        .count()
+        .try_into()
+        .unwrap_or(u32::MAX)
+}
+
+fn resolve_archivist_skills_dir(state: &AppState, workspace_roots: &[PathBuf]) -> PathBuf {
+    workspace_roots
+        .first()
+        .map(|root| root.join(".seri").join("skills"))
+        .unwrap_or_else(|| state.data_dir.join("skills"))
+}
+
+struct ArchivistJob {
+    streamer: Arc<dyn ModelStreamer>,
+    model_ctx: ArchivistModelContext,
+    messages: Vec<ChatMessage>,
+    inbox: ReviewInbox,
+    memories: MemoryStore,
+    skills_dir: PathBuf,
+    sessions: Arc<StdMutex<HashMap<String, ArchivistSessionState>>>,
+    cancel: CancellationToken,
+}
+
+impl ArchivistJob {
+    async fn run(self) -> Result<Option<ArchivistRunReport>, ExtensionError> {
+        if !self.model_ctx.config.enabled || self.messages.is_empty() || self.cancel.is_cancelled()
+        {
+            return Ok(None);
+        }
+        let Some(guard) = ArchivistSessionGuard::begin(
+            Arc::clone(&self.sessions),
+            self.model_ctx.session_id.clone(),
+        ) else {
+            return Ok(None);
+        };
+        let cursor = guard.cursor();
+        let report = run_archivist_pass(
+            self.streamer.as_ref(),
+            &self.model_ctx,
+            &self.messages,
+            cursor,
+            &self.inbox,
+            &self.memories,
+            &self.skills_dir,
+            self.cancel,
+        )
+        .await?;
+        guard.finish(report.next_cursor);
+        Ok(Some(report))
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_archivist_job(
+    state: &AppState,
+    streamer: Arc<dyn ModelStreamer>,
+    base_request: StreamRequest,
+    pricing: Option<ModelPricing>,
+    session_id: &str,
+    project_id: &str,
+    workspace_roots: &[PathBuf],
+    messages: Vec<ChatMessage>,
+    trigger: ArchivistTrigger,
+    config: ArchivistConfig,
+    cancel: CancellationToken,
+) -> ArchivistJob {
+    let mut model_ctx = ArchivistModelContext::new(
+        base_request,
+        session_id,
+        Some(project_id.to_string()),
+        config,
+        trigger,
+    );
+    model_ctx.pricing = pricing;
+    ArchivistJob {
+        streamer,
+        model_ctx,
+        messages,
+        inbox: state.review_inbox(),
+        memories: state.memories.clone(),
+        skills_dir: resolve_archivist_skills_dir(state, workspace_roots),
+        sessions: Arc::clone(&state.archivist_sessions),
+        cancel,
+    }
+}
+
+fn spawn_archivist_job(job: ArchivistJob) {
+    let session_id_for_log = job.model_ctx.session_id.clone();
+    tokio::spawn(async move {
+        if let Err(err) = job.run().await {
+            eprintln!(
+                "[seri-archivist] background pass failed for session '{session_id_for_log}': {err}"
+            );
+        }
+    });
+}
+
+#[allow(clippy::too_many_arguments)]
+fn maybe_spawn_archivist_for_turn(
+    state: &AppState,
+    streamer: Arc<dyn ModelStreamer>,
+    base_request: StreamRequest,
+    pricing: Option<ModelPricing>,
+    session_id: &str,
+    project_id: &str,
+    workspace_roots: &[PathBuf],
+    messages: &[ChatMessage],
+    last_input_tokens: Option<u32>,
+    usable_input_tokens: u32,
+    compaction_threshold: f32,
+) {
+    let Ok(config) = get_archivist_config_impl(state) else {
+        return;
+    };
+    let cursor = state.archivist_cursor(session_id);
+    let tool_calls_since_run = count_tool_calls_since(messages, cursor);
+    let Some(trigger) = should_trigger_archivist(
+        &config,
+        tool_calls_since_run,
+        last_input_tokens,
+        usable_input_tokens,
+        compaction_threshold,
+    ) else {
+        return;
+    };
+    let job = build_archivist_job(
+        state,
+        streamer,
+        base_request,
+        pricing,
+        session_id,
+        project_id,
+        workspace_roots,
+        messages.to_vec(),
+        trigger,
+        config,
+        state.scheduler_cancel.child_token(),
+    );
+    spawn_archivist_job(job);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn maybe_spawn_archivist_for_compaction(
+    state: &AppState,
+    streamer: Arc<dyn ModelStreamer>,
+    base_request: StreamRequest,
+    pricing: Option<ModelPricing>,
+    session_id: &str,
+    project_id: &str,
+    workspace_roots: &[PathBuf],
+    messages: Vec<ChatMessage>,
+) {
+    let Ok(config) = get_archivist_config_impl(state) else {
+        return;
+    };
+    if !config.enabled || messages.is_empty() {
+        return;
+    }
+    let job = build_archivist_job(
+        state,
+        streamer,
+        base_request,
+        pricing,
+        session_id,
+        project_id,
+        workspace_roots,
+        messages,
+        ArchivistTrigger::NearCompaction,
+        config,
+        state.scheduler_cancel.child_token(),
+    );
+    spawn_archivist_job(job);
+}
+
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn maybe_run_archivist_for_turn(
+    state: &AppState,
+    streamer: Arc<dyn ModelStreamer>,
+    base_request: StreamRequest,
+    pricing: Option<ModelPricing>,
+    session_id: &str,
+    project_id: &str,
+    workspace_roots: &[PathBuf],
+    messages: &[ChatMessage],
+    last_input_tokens: Option<u32>,
+    usable_input_tokens: u32,
+    compaction_threshold: f32,
+    cancel: CancellationToken,
+) -> Result<Option<ArchivistRunReport>, String> {
+    let config = get_archivist_config_impl(state)?;
+    let cursor = state.archivist_cursor(session_id);
+    let tool_calls_since_run = count_tool_calls_since(messages, cursor);
+    let Some(trigger) = should_trigger_archivist(
+        &config,
+        tool_calls_since_run,
+        last_input_tokens,
+        usable_input_tokens,
+        compaction_threshold,
+    ) else {
+        return Ok(None);
+    };
+    let job = build_archivist_job(
+        state,
+        streamer,
+        base_request,
+        pricing,
+        session_id,
+        project_id,
+        workspace_roots,
+        messages.to_vec(),
+        trigger,
+        config,
+        cancel,
+    );
+    job.run().await.map_err(|err| err.to_string())
 }
 
 pub(crate) async fn cancel_turn_impl(state: &AppState, session_id: &str) -> bool {
@@ -1256,6 +1572,7 @@ pub(crate) async fn compact_session_impl(
 
     let mut archive =
         ConversationArchive::load_from_db(&state.db, session_id).map_err(|err| err.to_string())?;
+    let pre_compact_messages = archive.messages.clone();
     let tokens_before = estimate_window_tokens(&archive.active_window());
 
     let turn_config = TurnConfig {
@@ -1284,6 +1601,8 @@ pub(crate) async fn compact_session_impl(
         openrouter: target.openrouter,
         stall: StallConfig::default(),
     };
+    let archivist_base_request = base_request.clone();
+    let archivist_pricing = target.pricing;
     let summarizer =
         ProviderSummaryGenerator::new(state.provider_client.clone(), target.adapter, base_request);
 
@@ -1315,6 +1634,27 @@ pub(crate) async fn compact_session_impl(
                 turn_config.compaction_threshold,
             );
             state.set_compaction_hold(session_id, hold);
+            let workspace_roots: Vec<PathBuf> = state
+                .db
+                .get_project(&session.project_id)
+                .ok()
+                .flatten()
+                .map(|p| p.roots.into_iter().map(PathBuf::from).collect())
+                .unwrap_or_default();
+            let archivist_streamer = Arc::new(ProviderModelStreamer::new(
+                state.provider_client.clone(),
+                target.adapter,
+            )) as Arc<dyn ModelStreamer>;
+            maybe_spawn_archivist_for_compaction(
+                state,
+                archivist_streamer,
+                archivist_base_request,
+                archivist_pricing,
+                session_id,
+                &session.project_id,
+                &workspace_roots,
+                pre_compact_messages,
+            );
             CompactionOutcomeView {
                 compacted: true,
                 window_start: u32::try_from(window_start).unwrap_or(u32::MAX),
@@ -3171,5 +3511,211 @@ mod tests {
         assert_eq!(tool_results.len(), 2);
         assert!(tool_results[0].contains("<project-rules matched=\"src/lib.rs\">"));
         assert!(!tool_results[1].contains(RULE_MARKER_OPEN));
+    }
+
+    struct ScriptedArchivistStreamer {
+        steps: Vec<Vec<seri_providers::StreamChunk>>,
+        cursor: std::sync::atomic::AtomicUsize,
+    }
+
+    impl ScriptedArchivistStreamer {
+        fn new(steps: Vec<Vec<seri_providers::StreamChunk>>) -> Self {
+            Self {
+                steps,
+                cursor: std::sync::atomic::AtomicUsize::new(0),
+            }
+        }
+    }
+
+    impl ModelStreamer for ScriptedArchivistStreamer {
+        fn stream<'a>(
+            &'a self,
+            _request: StreamRequest,
+            _cancel: CancellationToken,
+        ) -> StreamFuture<'a> {
+            let idx = self
+                .cursor
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let chunks = self.steps.get(idx).cloned().unwrap_or_default();
+            Box::pin(async move {
+                let s = futures_util::stream::iter(chunks.into_iter().map(Ok));
+                Ok(Box::pin(s) as seri_core::ProviderChunkStream)
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn archivist_triggers_on_tool_count_threshold_and_stages_pending_review_proposal() {
+        use crate::extensions::{list_pending_reviews_impl, update_archivist_config_impl};
+        use seri_providers::{FinishReason, StreamChunk};
+        use seri_storage::models::{CreateProjectInput, ReviewProposalKind};
+
+        let (_data_dir, state) = test_state();
+        let workspace = tempdir().unwrap();
+
+        let project = state
+            .db
+            .create_project(CreateProjectInput {
+                name: "Archivist E2E".to_string(),
+                roots: vec![workspace.path().to_string_lossy().to_string()],
+            })
+            .unwrap();
+        let session = state
+            .db
+            .create_session(CreateSessionInput {
+                project_id: project.id.clone(),
+                title: Some("Archivist threshold test".to_string()),
+            })
+            .unwrap();
+
+        update_archivist_config_impl(
+            &state,
+            ArchivistConfig {
+                enabled: true,
+                approval_required: true,
+                tool_count_threshold: 2,
+            },
+        )
+        .unwrap();
+
+        let streamer = Arc::new(ScriptedArchivistStreamer::new(vec![
+            vec![
+                StreamChunk::ToolCallComplete {
+                    id: "arch-call-1".to_string(),
+                    name: "memory_write".to_string(),
+                    arguments: json!({
+                        "scope": "memory-project",
+                        "action": "add",
+                        "content": "Run cargo clippy with -D warnings in src-tauri before committing.",
+                        "reason": "Observed workspace lint policy",
+                        "durable": true
+                    }),
+                },
+                StreamChunk::Done {
+                    finish_reason: FinishReason::ToolCalls,
+                },
+            ],
+            vec![
+                StreamChunk::TextDelta("Staged 1 project memory proposal.".to_string()),
+                StreamChunk::Done {
+                    finish_reason: FinishReason::Stop,
+                },
+            ],
+        ])) as Arc<dyn ModelStreamer>;
+
+        let base_request = StreamRequest {
+            provider_id: "mock".to_string(),
+            model_id: "mock-archivist".to_string(),
+            credential_kind: CredentialKind::Local,
+            base_url: "http://127.0.0.1:0/v1".to_string(),
+            api_key: None,
+            extra_headers: BTreeMap::new(),
+            system_prompt: None,
+            messages: Vec::new(),
+            tools: Vec::new(),
+            max_output_tokens: Some(1024),
+            temperature: None,
+            seed: None,
+            reasoning_effort: None,
+            capabilities: default_local_capabilities(),
+            reasoning_support: ReasoningSupport::None,
+            openrouter: None,
+            stall: StallConfig::default(),
+        };
+        let workspace_roots = vec![workspace.path().to_path_buf()];
+
+        let mut messages = vec![
+            ChatMessage {
+                role: MessageRole::User,
+                parts: vec![ContentPart::Text {
+                    text: "Inspect the repo and lint policy".to_string(),
+                }],
+            },
+            ChatMessage {
+                role: MessageRole::Tool,
+                parts: vec![ContentPart::ToolResult {
+                    tool_call_id: "c1".to_string(),
+                    content: "Read AGENTS.md".to_string(),
+                    is_error: false,
+                }],
+            },
+        ];
+
+        let skipped = maybe_run_archivist_for_turn(
+            &state,
+            Arc::clone(&streamer),
+            base_request.clone(),
+            None,
+            &session.id,
+            &project.id,
+            &workspace_roots,
+            &messages,
+            Some(500),
+            32_768,
+            0.5,
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        assert!(skipped.is_none());
+        assert!(list_pending_reviews_impl(&state).unwrap().is_empty());
+
+        messages.push(ChatMessage {
+            role: MessageRole::Tool,
+            parts: vec![ContentPart::ToolResult {
+                tool_call_id: "c2".to_string(),
+                content: "Ran cargo clippy --workspace --all-targets -- -D warnings".to_string(),
+                is_error: false,
+            }],
+        });
+
+        let report = maybe_run_archivist_for_turn(
+            &state,
+            Arc::clone(&streamer),
+            base_request.clone(),
+            None,
+            &session.id,
+            &project.id,
+            &workspace_roots,
+            &messages,
+            Some(900),
+            32_768,
+            0.5,
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap()
+        .expect("expected archivist pass to run on tool_count_threshold");
+
+        assert_eq!(report.trigger, ArchivistTrigger::ToolCount);
+        assert_eq!(report.staged.len(), 1);
+        assert_eq!(report.staged[0].kind, ReviewProposalKind::Memory);
+        assert_eq!(state.archivist_cursor(&session.id), messages.len());
+
+        let pending = list_pending_reviews_impl(&state).unwrap();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].proposal.kind, ReviewProposalKind::Memory);
+        assert!(pending[0]
+            .proposal
+            .proposed_content
+            .contains("Run cargo clippy with -D warnings in src-tauri before committing."));
+
+        let repeat = maybe_run_archivist_for_turn(
+            &state,
+            streamer,
+            base_request,
+            None,
+            &session.id,
+            &project.id,
+            &workspace_roots,
+            &messages,
+            Some(900),
+            32_768,
+            0.5,
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        assert!(repeat.is_none());
     }
 }

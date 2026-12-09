@@ -17,6 +17,12 @@ use tokio_util::sync::CancellationToken;
 pub const SERI_DATA_DIR_ENV: &str = "SERI_DATA_DIR";
 pub const SERI_TEST_MEMORY_SECRETS_ENV: &str = "SERI_TEST_MEMORY_SECRETS";
 
+#[derive(Debug, Default, Clone, Copy)]
+pub struct ArchivistSessionState {
+    pub cursor: usize,
+    pub in_flight: bool,
+}
+
 pub struct AppState {
     pub db: Database,
     pub artifacts: ArtifactStore,
@@ -33,6 +39,7 @@ pub struct AppState {
     pub plugins: PluginManager,
     pub mcp: McpClient,
     pub compaction_holds: Mutex<HashMap<String, CompactionHold>>,
+    pub archivist_sessions: Arc<Mutex<HashMap<String, ArchivistSessionState>>>,
     pub oauth_cancels: Mutex<HashMap<String, CancellationToken>>,
     pub grok_pending_endpoints: Mutex<HashMap<String, GrokOidcEndpoints>>,
     pub scheduler_cancel: CancellationToken,
@@ -83,6 +90,7 @@ impl AppState {
             plugins,
             mcp,
             compaction_holds: Mutex::new(HashMap::new()),
+            archivist_sessions: Arc::new(Mutex::new(HashMap::new())),
             oauth_cancels: Mutex::new(HashMap::new()),
             grok_pending_endpoints: Mutex::new(HashMap::new()),
             scheduler_cancel: CancellationToken::new(),
@@ -91,6 +99,14 @@ impl AppState {
 
     pub fn review_inbox(&self) -> ReviewInbox {
         ReviewInbox::new(self.db.clone())
+    }
+
+    pub fn archivist_cursor(&self, session_id: &str) -> usize {
+        self.archivist_sessions
+            .lock()
+            .ok()
+            .and_then(|map| map.get(session_id).map(|s| s.cursor))
+            .unwrap_or(0)
     }
 
     pub fn get_compaction_hold(&self, session_id: &str) -> Option<CompactionHold> {
