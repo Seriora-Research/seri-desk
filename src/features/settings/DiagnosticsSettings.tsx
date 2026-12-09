@@ -13,8 +13,12 @@ import {
   Sparkles,
   XCircle,
 } from "lucide-react";
-import { useEffect, useState } from "react";
-import type { DiagnosticStatus, UpdateStatusKind } from "../../bindings/tauri";
+import { useEffect, useRef, useState } from "react";
+import type {
+  DesktopPreferences_Serialize,
+  DiagnosticStatus,
+  UpdateStatusKind,
+} from "../../bindings/tauri";
 import { Badge, Button } from "../../components/ui";
 import { formatError } from "../../lib/ipc";
 import { useAppSelector } from "../../stores/appStore";
@@ -112,6 +116,15 @@ export function DiagnosticsSettings() {
 
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [localError, setLocalError] = useState<string | null>(null);
+  const latestPrefsRef = useRef<DesktopPreferences_Serialize>({
+    notificationsEnabled: true,
+    trayEnabled: false,
+    quickLauncherShortcut: null,
+  });
+
+  if (desktopPreferences) {
+    latestPrefsRef.current = desktopPreferences;
+  }
 
   useEffect(() => {
     void runDiagnostics(activeProjectId).catch(() => {});
@@ -155,20 +168,18 @@ export function DiagnosticsSettings() {
   };
 
   const handleTogglePreference = async (field: "notificationsEnabled" | "trayEnabled") => {
-    const current = desktopPreferences ?? {
-      notificationsEnabled: true,
-      trayEnabled: false,
-      quickLauncherShortcut: null,
+    const next: DesktopPreferences_Serialize = {
+      ...latestPrefsRef.current,
+      [field]: !latestPrefsRef.current[field],
     };
+    latestPrefsRef.current = next;
     setBusyKey(`pref:${field}`);
     setLocalError(null);
     try {
-      await updateDesktopPreferences({
-        ...current,
-        [field]: !current[field],
-      });
+      await updateDesktopPreferences(next);
     } catch (err) {
       setLocalError(formatError(err));
+      void loadDesktopPreferences().catch(() => {});
     } finally {
       setBusyKey(null);
     }
