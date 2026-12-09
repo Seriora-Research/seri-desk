@@ -1,32 +1,25 @@
 #[cfg(any(debug_assertions, test))]
 use specta_typescript::Typescript;
+use tauri::Manager;
 use tauri_specta::{collect_commands, Builder};
 
-pub mod commands {
-    use serde::{Deserialize, Serialize};
-
-    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
-    pub struct AppInfo {
-        pub name: String,
-        pub version: String,
-        pub platform: String,
-    }
-
-    #[tauri::command]
-    #[specta::specta]
-    pub fn app_info() -> AppInfo {
-        AppInfo {
-            name: "Seri".to_string(),
-            version: env!("CARGO_PKG_VERSION").to_string(),
-            platform: std::env::consts::OS.to_string(),
-        }
-    }
-}
+pub mod commands;
+pub mod state;
 
 pub use commands::{app_info, AppInfo};
 
 pub fn specta_builder() -> Builder<tauri::Wry> {
-    Builder::<tauri::Wry>::new().commands(collect_commands![commands::app_info])
+    Builder::<tauri::Wry>::new().commands(collect_commands![
+        commands::app_info,
+        commands::list_projects,
+        commands::create_project,
+        commands::update_project,
+        commands::delete_project,
+        commands::list_sessions,
+        commands::create_session,
+        commands::delete_session,
+        commands::search_messages,
+    ])
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -43,8 +36,16 @@ pub fn run() {
     }
 
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .register_uri_scheme_protocol("seri-artifact", |ctx, request| {
+            let app_state = ctx.app_handle().state::<state::AppState>();
+            state::handle_artifact_request(&app_state, &request.uri().to_string())
+        })
         .invoke_handler(builder.invoke_handler())
         .setup(move |app| {
+            let data_dir = state::resolve_data_dir(app.handle())?;
+            let app_state = state::AppState::init(data_dir).map_err(|err| err.to_string())?;
+            app.manage(app_state);
             builder.mount_events(app);
             Ok(())
         })
