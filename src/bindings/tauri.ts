@@ -85,6 +85,8 @@ export const commands = {
 	getDesktopPreferences: (options?: InvokeOptions) => __TAURI_INVOKE<DesktopPreferences_Serialize>("get_desktop_preferences", undefined, options),
 	updateDesktopPreferences: (preferences: DesktopPreferences_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<DesktopPreferences_Serialize>("update_desktop_preferences", { preferences }, options),
 	checkForUpdates: (options?: InvokeOptions) => __TAURI_INVOKE<UpdateCheckResult_Serialize>("check_for_updates", undefined, options),
+	getWebSearchConfig: (options?: InvokeOptions) => __TAURI_INVOKE<WebSearchConfigView_Serialize>("get_web_search_config", undefined, options),
+	saveWebSearchConfig: (input: SaveWebSearchConfigInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<WebSearchConfigView_Serialize>("save_web_search_config", { input }, options),
 };
 
 /* Types */
@@ -806,6 +808,20 @@ export type ReviewProposalView_Serialize = {
 	staleOnDisk: boolean,
 };
 
+export type SaveWebSearchConfigInput = SaveWebSearchConfigInput_Serialize | SaveWebSearchConfigInput_Deserialize;
+
+export type SaveWebSearchConfigInput_Deserialize = {
+	provider: string,
+	searxngUrl?: string | null,
+	apiKey?: string | null,
+};
+
+export type SaveWebSearchConfigInput_Serialize = {
+	provider: string,
+	searxngUrl: string | null,
+	apiKey: string | null,
+};
+
 export type ScheduleCadenceKind = "once" | "interval" | "cron";
 
 export type SchedulePhase = "idle" | "claimed" | "firing";
@@ -1169,4 +1185,20 @@ export type UpsertLocalModelOverrideInput_Serialize = {
 	supportsToolCalling: boolean | null,
 	supportsVision: boolean | null,
 	reasoningWireFormat: string | null,
+};
+
+export type WebSearchConfigView = WebSearchConfigView_Serialize | WebSearchConfigView_Deserialize;
+
+export type WebSearchConfigView_Deserialize = {
+	provider: string,
+	searxngUrl?: string | null,
+	hasTavilyKey: boolean,
+	hasBraveKey: boolean,
+};
+
+export type WebSearchConfigView_Serialize = {
+	provider: string,
+	searxngUrl: string | null,
+	hasTavilyKey: boolean,
+	hasBraveKey: boolean,
 };

@@ -60,6 +60,7 @@ use tokio_util::sync::CancellationToken;
 use crate::commands::{load_codex_oauth_config, load_grok_oauth_config};
 use crate::extensions::get_archivist_config_impl;
 use crate::permissions::{resolve_effective_policy, save_project_policy_override};
+use crate::settings::resolve_web_search_config;
 use crate::state::{artifact_url, AppState, ArchivistSessionState};
 
 pub const FILE_DIFF_PREVIEW_MARKER: &str = "\n\n__SERI_FILE_DIFF__";
@@ -959,6 +960,7 @@ where
         )
         .map_err(|err| err.to_string())?
         .with_eol_cache(Arc::clone(&state.eol_cache))
+        .with_web_search_config(resolve_web_search_config(state))
         .with_checkpoint_store(Arc::clone(&state.checkpoints))
         .with_pre_tool_hook(Arc::clone(&hook_runner) as Arc<dyn PreToolHook>)
         .with_post_tool_hook(hook_runner as Arc<dyn PostToolHook>)
