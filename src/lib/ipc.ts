@@ -1,8 +1,12 @@
+import { Channel } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import {
   type AppInfo,
+  type AttachedImageView,
   type CatalogModel_Serialize,
+  type ChatMessageView,
   type CodexOAuthConfig,
+  type CompactionOutcomeView,
   type CreateLocalEndpointInput,
   type CreateProjectInput,
   type CreateSessionInput_Deserialize,
@@ -14,13 +18,18 @@ import {
   type LocalEndpointRecord,
   type LocalHealthStatus,
   type LocalModelOverrideRecord_Serialize,
+  type MessagePartView,
   type MessageSearchHit,
   type Project,
   type ProviderKind,
   type ProviderStatusView_Serialize,
+  type SendChatInput_Deserialize,
   type SessionSummary,
+  type SessionSummary_Serialize,
+  type SessionTranscriptView_Serialize,
   type SubscriptionStatus_Serialize,
   type SubscriptionsOverview_Serialize,
+  type TurnEvent_Deserialize,
   type UpdateLocalEndpointInput_Deserialize,
   type UpdateProjectInput_Deserialize,
   type UpsertLocalModelOverrideInput_Deserialize,
@@ -40,6 +49,21 @@ export interface DesktopClient {
   listSessions(projectId: string): Promise<SessionSummary[]>;
   createSession(input: CreateSessionInput_Deserialize): Promise<SessionSummary>;
   deleteSession(id: string): Promise<void>;
+  loadSessionTranscript(sessionId: string): Promise<SessionTranscriptView_Serialize>;
+  sendChatMessage(
+    input: SendChatInput_Deserialize,
+    onEvent: (event: TurnEvent_Deserialize) => void,
+  ): Promise<SessionTranscriptView_Serialize>;
+  cancelTurn(sessionId: string): Promise<boolean>;
+  compactSession(sessionId: string, instructions?: string | null): Promise<CompactionOutcomeView>;
+  forkSession(
+    sessionId: string,
+    upToSeq: number,
+    newTitle?: string | null,
+  ): Promise<SessionSummary_Serialize>;
+  updateSessionTitle(sessionId: string, title: string): Promise<SessionSummary_Serialize>;
+  attachSessionImage(sessionId: string, bytesBase64: string): Promise<AttachedImageView>;
+  exportSessionMarkdown(sessionId: string): Promise<string>;
   searchMessages(
     projectId: string | null,
     query: string,
@@ -85,9 +109,22 @@ export interface PreviewMessageSeed {
   sessionId: string;
   projectId: string;
   seq: number;
+  role?: string;
   text: string;
+  parts?: MessagePartView[];
   createdAtMs?: number;
 }
+
+export interface PreviewChatResponderResult {
+  assistantText?: string;
+  cancelled?: boolean;
+}
+
+export type PreviewChatResponder = (
+  input: SendChatInput_Deserialize,
+  onEvent: (event: TurnEvent_Deserialize) => void,
+  signal: AbortSignal,
+) => Promise<PreviewChatResponderResult | undefined> | PreviewChatResponderResult | undefined;
 
 export interface PreviewLocalDiscoverySeed {
   status: LocalHealthStatus;
@@ -101,6 +138,8 @@ export interface PreviewSeed {
   projects?: Project[];
   sessions?: SessionSummary[];
   messages?: PreviewMessageSeed[];
+  catalogModels?: CatalogModel_Serialize[];
+  sendChatResponder?: PreviewChatResponder;
   pickFoldersResult?: string[];
   providerKeys?: Record<string, string>;
   grokSubscription?: Partial<SubscriptionStatus_Serialize>;
@@ -263,6 +302,21 @@ export function createTauriClient(): DesktopClient {
     deleteSession: async (id) => {
       await commands.deleteSession(id);
     },
+    loadSessionTranscript: (sessionId) => commands.loadSessionTranscript(sessionId),
+    sendChatMessage: (input, onEvent) => {
+      const channel = new Channel<TurnEvent_Deserialize>();
+      channel.onmessage = onEvent;
+      return commands.sendChatMessage(input, channel);
+    },
+    cancelTurn: (sessionId) => commands.cancelTurn(sessionId),
+    compactSession: (sessionId, instructions = null) =>
+      commands.compactSession(sessionId, instructions ?? null),
+    forkSession: (sessionId, upToSeq, newTitle = null) =>
+      commands.forkSession(sessionId, upToSeq, newTitle ?? null),
+    updateSessionTitle: (sessionId, title) => commands.updateSessionTitle(sessionId, title),
+    attachSessionImage: (sessionId, bytesBase64) =>
+      commands.attachSessionImage(sessionId, bytesBase64),
+    exportSessionMarkdown: (sessionId) => commands.exportSessionMarkdown(sessionId),
     searchMessages: (projectId, query, limit = 50) =>
       commands.searchMessages(projectId, query, limit ?? null),
     pickFolders: async () => {
@@ -349,6 +403,183 @@ function applyPreviewOverride(
   return next;
 }
 
+const BUILTIN_PREVIEW_CATALOG_MODELS: readonly CatalogModel_Serialize[] = [
+  {
+    providerId: "xai",
+    modelId: "grok-4",
+    displayName: "Grok 4",
+    credentialKind: "subscription",
+    contextWindow: 256_000,
+    maxOutputTokens: 16_384,
+    supportsToolCalling: true,
+    supportsVision: true,
+    reasoning: { type: "effort", values: ["low", "high"] },
+    pricing: null,
+  },
+  {
+    providerId: "openai",
+    modelId: "gpt-5.3-codex",
+    displayName: "GPT-5.3 Codex",
+    credentialKind: "subscription",
+    contextWindow: 272_000,
+    maxOutputTokens: 32_768,
+    supportsToolCalling: true,
+    supportsVision: true,
+    reasoning: { type: "effort", values: ["low", "medium", "high", "max"] },
+    pricing: null,
+  },
+  {
+    providerId: "anthropic",
+    modelId: "claude-sonnet-4-5",
+    displayName: "Claude Sonnet 4.5",
+    credentialKind: "apiKey",
+    contextWindow: 200_000,
+    maxOutputTokens: 16_384,
+    supportsToolCalling: true,
+    supportsVision: true,
+    reasoning: { type: "effort", values: ["off", "low", "medium", "high"] },
+    pricing: {
+      inputPerMillionUsd: 3,
+      outputPerMillionUsd: 15,
+      cacheReadPerMillionUsd: 0.3,
+      cacheWritePerMillionUsd: 3.75,
+    },
+  },
+  {
+    providerId: "openai",
+    modelId: "gpt-4.1",
+    displayName: "GPT-4.1",
+    credentialKind: "apiKey",
+    contextWindow: 1_000_000,
+    maxOutputTokens: 32_768,
+    supportsToolCalling: true,
+    supportsVision: true,
+    reasoning: { type: "none" },
+    pricing: {
+      inputPerMillionUsd: 2,
+      outputPerMillionUsd: 8,
+      cacheReadPerMillionUsd: 0.5,
+      cacheWritePerMillionUsd: null,
+    },
+  },
+  {
+    providerId: "google",
+    modelId: "gemini-2.5-pro",
+    displayName: "Gemini 2.5 Pro",
+    credentialKind: "apiKey",
+    contextWindow: 1_048_576,
+    maxOutputTokens: 65_536,
+    supportsToolCalling: true,
+    supportsVision: true,
+    reasoning: { type: "effort", values: ["low", "medium", "high"] },
+    pricing: {
+      inputPerMillionUsd: 1.25,
+      outputPerMillionUsd: 10,
+      cacheReadPerMillionUsd: 0.31,
+      cacheWritePerMillionUsd: null,
+    },
+  },
+  {
+    providerId: "xai",
+    modelId: "grok-3",
+    displayName: "Grok 3",
+    credentialKind: "apiKey",
+    contextWindow: 131_072,
+    maxOutputTokens: 16_384,
+    supportsToolCalling: true,
+    supportsVision: false,
+    reasoning: { type: "none" },
+    pricing: {
+      inputPerMillionUsd: 3,
+      outputPerMillionUsd: 15,
+      cacheReadPerMillionUsd: null,
+      cacheWritePerMillionUsd: null,
+    },
+  },
+  {
+    providerId: "groq",
+    modelId: "llama-3.3-70b-versatile",
+    displayName: "Llama 3.3 70B",
+    credentialKind: "apiKey",
+    contextWindow: 128_000,
+    maxOutputTokens: 32_768,
+    supportsToolCalling: true,
+    supportsVision: false,
+    reasoning: { type: "none" },
+    pricing: {
+      inputPerMillionUsd: 0.59,
+      outputPerMillionUsd: 0.79,
+      cacheReadPerMillionUsd: null,
+      cacheWritePerMillionUsd: null,
+    },
+  },
+  {
+    providerId: "openrouter",
+    modelId: "anthropic/claude-sonnet-4",
+    displayName: "Claude Sonnet 4 (OpenRouter)",
+    credentialKind: "apiKey",
+    contextWindow: 200_000,
+    maxOutputTokens: 16_384,
+    supportsToolCalling: true,
+    supportsVision: true,
+    reasoning: { type: "toggle" },
+    pricing: {
+      inputPerMillionUsd: 3,
+      outputPerMillionUsd: 15,
+      cacheReadPerMillionUsd: null,
+      cacheWritePerMillionUsd: null,
+    },
+  },
+  {
+    providerId: "vercel",
+    modelId: "openai/gpt-4o",
+    displayName: "GPT-4o (Vercel)",
+    credentialKind: "apiKey",
+    contextWindow: 128_000,
+    maxOutputTokens: 16_384,
+    supportsToolCalling: true,
+    supportsVision: true,
+    reasoning: { type: "none" },
+    pricing: {
+      inputPerMillionUsd: 2.5,
+      outputPerMillionUsd: 10,
+      cacheReadPerMillionUsd: null,
+      cacheWritePerMillionUsd: null,
+    },
+  },
+];
+
+function normalizeSessionSummary(session: SessionSummary): SessionSummary_Serialize {
+  return {
+    id: session.id,
+    projectId: session.projectId,
+    parentSessionId: session.parentSessionId ?? null,
+    forkFromSeq: session.forkFromSeq ?? null,
+    title: session.title,
+    modelProvider: session.modelProvider ?? null,
+    modelId: session.modelId ?? null,
+    credentialKind: session.credentialKind ?? null,
+    reasoningEffort: session.reasoningEffort ?? null,
+    createdAtMs: session.createdAtMs,
+    updatedAtMs: session.updatedAtMs,
+  };
+}
+
+function estimatePreviewTokens(messages: readonly ChatMessageView[], windowStart: number): number {
+  let chars = 0;
+  for (const msg of messages) {
+    if (msg.seq < windowStart) continue;
+    for (const part of msg.parts) {
+      if (part.type === "text") {
+        chars += part.text.length;
+      } else if (part.type === "artifactImage") {
+        chars += 1024;
+      }
+    }
+  }
+  return Math.ceil(chars / 4);
+}
+
 export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
   const info: AppInfo = seed.appInfo ?? DEFAULT_PREVIEW_INFO;
   let clock = Date.now();
@@ -378,12 +609,45 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
     projects.set(project.id, { ...project, roots: [...project.roots] });
   }
 
-  const sessions = new Map<string, SessionSummary>();
+  const sessions = new Map<string, SessionSummary_Serialize>();
   for (const session of seed.sessions ?? []) {
-    sessions.set(session.id, { ...session });
+    sessions.set(session.id, normalizeSessionSummary(session));
   }
 
-  const messages: PreviewMessageSeed[] = (seed.messages ?? []).map((msg) => ({ ...msg }));
+  const messages: PreviewMessageSeed[] = (seed.messages ?? []).map((msg) => ({
+    ...msg,
+    parts: msg.parts ? msg.parts.map((part) => ({ ...part })) : undefined,
+  }));
+
+  const compactWindowStarts = new Map<string, number>();
+  const attachedImages = new Map<string, AttachedImageView>();
+  const activeTurnControllers = new Map<string, AbortController>();
+
+  const buildTranscript = (sessionId: string): SessionTranscriptView_Serialize => {
+    const session = sessions.get(sessionId);
+    if (!session) {
+      throw new Error(`Session '${sessionId}' not found.`);
+    }
+    const windowStart = compactWindowStarts.get(sessionId) ?? 0;
+    const sessionMessages: ChatMessageView[] = messages
+      .filter((msg) => msg.sessionId === sessionId)
+      .sort((a, b) => a.seq - b.seq)
+      .map((msg) => ({
+        seq: msg.seq,
+        role: msg.role ?? "user",
+        parts:
+          msg.parts && msg.parts.length > 0
+            ? msg.parts.map((part) => ({ ...part }))
+            : [{ type: "text", text: msg.text }],
+        createdAtMs: msg.createdAtMs ?? session.updatedAtMs,
+      }));
+    return {
+      session: { ...session },
+      messages: sessionMessages,
+      compactWindowStart: windowStart,
+      estimatedWindowTokens: estimatePreviewTokens(sessionMessages, windowStart),
+    };
+  };
 
   const providerKeys = new Map<string, string>();
   for (const [providerId, key] of Object.entries(seed.providerKeys ?? {})) {
@@ -549,7 +813,7 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
       const trimmedTitle = input.title?.trim() ?? "";
       const title = trimmedTitle.length > 0 ? trimmedTitle : DEFAULT_SESSION_TITLE;
       const now = nextTimestamp();
-      const session: SessionSummary = {
+      const session: SessionSummary_Serialize = {
         id: nextId("sess"),
         projectId: input.projectId,
         parentSessionId: null,
@@ -566,12 +830,268 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
       return { ...session };
     },
     async deleteSession(id) {
+      activeTurnControllers.get(id)?.abort();
+      activeTurnControllers.delete(id);
+      compactWindowStarts.delete(id);
       sessions.delete(id);
+      for (const key of Array.from(attachedImages.keys())) {
+        if (key.startsWith(`${id}::`)) {
+          attachedImages.delete(key);
+        }
+      }
       for (let idx = messages.length - 1; idx >= 0; idx -= 1) {
         if (messages[idx]?.sessionId === id) {
           messages.splice(idx, 1);
         }
       }
+    },
+    async loadSessionTranscript(sessionId) {
+      return buildTranscript(sessionId);
+    },
+    async sendChatMessage(input, onEvent) {
+      const session = sessions.get(input.sessionId);
+      if (!session) {
+        throw new Error(`Session '${input.sessionId}' not found.`);
+      }
+      const trimmedText = input.text.trim();
+      if (trimmedText.length === 0 && input.attachmentShas.length === 0) {
+        throw new Error("Message text or at least one image attachment is required.");
+      }
+      if (activeTurnControllers.has(input.sessionId)) {
+        throw new Error("A turn is already active for this session.");
+      }
+
+      const controller = new AbortController();
+      activeTurnControllers.set(input.sessionId, controller);
+
+      try {
+        const existingSeqs = messages
+          .filter((msg) => msg.sessionId === input.sessionId)
+          .map((msg) => msg.seq);
+        let nextSeq = (existingSeqs.length > 0 ? Math.max(...existingSeqs) : 0) + 1;
+
+        const userParts: MessagePartView[] = [];
+        if (trimmedText.length > 0) {
+          userParts.push({ type: "text", text: trimmedText });
+        }
+        for (const sha of input.attachmentShas) {
+          const att = attachedImages.get(`${input.sessionId}::${sha}`);
+          userParts.push({
+            type: "artifactImage",
+            sha256: sha,
+            mime: att?.mime ?? "image/png",
+            url: att?.url ?? `seri-artifact://localhost/${input.sessionId}/${sha}`,
+            bytes: att?.bytes ?? 0,
+          });
+        }
+
+        const now = nextTimestamp();
+        messages.push({
+          sessionId: input.sessionId,
+          projectId: session.projectId,
+          seq: nextSeq,
+          role: "user",
+          text: trimmedText,
+          parts: userParts,
+          createdAtMs: now,
+        });
+        nextSeq += 1;
+
+        const nextTitle =
+          session.title === DEFAULT_SESSION_TITLE && trimmedText.length > 0
+            ? trimmedText.slice(0, 60)
+            : session.title;
+        const updatedSession: SessionSummary_Serialize = {
+          ...session,
+          title: nextTitle,
+          modelProvider: input.providerId,
+          modelId: input.modelId,
+          credentialKind: input.credentialKind,
+          reasoningEffort: input.reasoningEffort ?? null,
+          updatedAtMs: nextTimestamp(),
+        };
+        sessions.set(input.sessionId, updatedSession);
+
+        let assistantText = "";
+        let cancelled = false;
+
+        if (seed.sendChatResponder) {
+          const result = await seed.sendChatResponder(input, onEvent, controller.signal);
+          assistantText = result?.assistantText ?? "";
+          cancelled = result?.cancelled ?? controller.signal.aborted;
+        } else {
+          const reply = `Preview response from ${input.modelId}: ${trimmedText || "Received image attachment."}`;
+          onEvent({ type: "reasoning-delta", text: "Analyzing prompt in preview mode." });
+          onEvent({ type: "text-delta", text: reply });
+          const usage = {
+            inputTokens: Math.max(12, Math.ceil(trimmedText.length / 3)),
+            outputTokens: Math.max(8, Math.ceil(reply.length / 4)),
+            cacheReadTokens: 0,
+            cacheWriteTokens: 0,
+          };
+          const cost =
+            input.credentialKind === "local"
+              ? { amountUsd: 0, status: "local" as const, source: "local" }
+              : input.credentialKind === "subscription"
+                ? { amountUsd: null, status: "included" as const, source: "subscription" }
+                : { amountUsd: 0.0012, status: "estimated" as const, source: "catalog" };
+          onEvent({
+            type: "usage",
+            usage,
+            cost,
+            servedProvider: input.providerId,
+            latencyMs: 140,
+          });
+          onEvent({
+            type: "done",
+            reason: controller.signal.aborted ? "aborted" : "no-tool-call",
+            totalUsage: usage,
+            totalCost: cost,
+          });
+          assistantText = reply;
+          cancelled = controller.signal.aborted;
+        }
+
+        if (!cancelled && assistantText.length > 0) {
+          messages.push({
+            sessionId: input.sessionId,
+            projectId: session.projectId,
+            seq: nextSeq,
+            role: "assistant",
+            text: assistantText,
+            parts: [{ type: "text", text: assistantText }],
+            createdAtMs: nextTimestamp(),
+          });
+          updatedSession.updatedAtMs = nextTimestamp();
+          sessions.set(input.sessionId, updatedSession);
+        }
+
+        return buildTranscript(input.sessionId);
+      } finally {
+        activeTurnControllers.delete(input.sessionId);
+      }
+    },
+    async cancelTurn(sessionId) {
+      const controller = activeTurnControllers.get(sessionId);
+      if (!controller) {
+        return false;
+      }
+      controller.abort();
+      return true;
+    },
+    async compactSession(sessionId) {
+      const transcript = buildTranscript(sessionId);
+      const tokensBefore = transcript.estimatedWindowTokens;
+      const lastSeq = transcript.messages[transcript.messages.length - 1]?.seq ?? 0;
+      const nextWindowStart = Math.max(transcript.compactWindowStart, Math.max(0, lastSeq - 1));
+      const compacted =
+        transcript.messages.length > 2 && nextWindowStart > transcript.compactWindowStart;
+      if (compacted) {
+        compactWindowStarts.set(sessionId, nextWindowStart);
+      }
+      const after = buildTranscript(sessionId);
+      return {
+        compacted,
+        windowStart: after.compactWindowStart,
+        tokensBefore,
+        tokensAfter: after.estimatedWindowTokens,
+      };
+    },
+    async forkSession(sessionId, upToSeq, newTitle) {
+      const parent = sessions.get(sessionId);
+      if (!parent) {
+        throw new Error(`Session '${sessionId}' not found.`);
+      }
+      const trimmedTitle = newTitle?.trim() ?? "";
+      const title = trimmedTitle.length > 0 ? trimmedTitle : `${parent.title} (fork)`;
+      const now = nextTimestamp();
+      const child: SessionSummary_Serialize = {
+        ...parent,
+        id: nextId("sess"),
+        parentSessionId: parent.id,
+        forkFromSeq: upToSeq,
+        title,
+        createdAtMs: now,
+        updatedAtMs: now,
+      };
+      sessions.set(child.id, child);
+      const parentMessages = messages
+        .filter((msg) => msg.sessionId === sessionId && msg.seq <= upToSeq)
+        .sort((a, b) => a.seq - b.seq);
+      for (const msg of parentMessages) {
+        messages.push({
+          ...msg,
+          sessionId: child.id,
+          parts: msg.parts ? msg.parts.map((part) => ({ ...part })) : undefined,
+        });
+      }
+      for (const [key, att] of Array.from(attachedImages.entries())) {
+        if (key.startsWith(`${sessionId}::`)) {
+          attachedImages.set(`${child.id}::${att.sha256}`, {
+            ...att,
+            url: `seri-artifact://localhost/${child.id}/${att.sha256}`,
+          });
+        }
+      }
+      return { ...child };
+    },
+    async updateSessionTitle(sessionId, title) {
+      const existing = sessions.get(sessionId);
+      if (!existing) {
+        throw new Error(`Session '${sessionId}' not found.`);
+      }
+      const trimmed = title.trim();
+      if (trimmed.length === 0) {
+        throw new Error("Session title cannot be empty.");
+      }
+      const updated: SessionSummary_Serialize = {
+        ...existing,
+        title: trimmed,
+        updatedAtMs: nextTimestamp(),
+      };
+      sessions.set(sessionId, updated);
+      return { ...updated };
+    },
+    async attachSessionImage(sessionId, bytesBase64) {
+      if (!sessions.has(sessionId)) {
+        throw new Error(`Session '${sessionId}' not found.`);
+      }
+      const trimmed = bytesBase64.trim();
+      if (trimmed.length === 0) {
+        throw new Error("Image payload cannot be empty.");
+      }
+      const dataUrlMatch = /^data:(image\/[a-zA-Z0-9.+-]+);base64,(.*)$/s.exec(trimmed);
+      const mime = dataUrlMatch?.[1] ?? "image/png";
+      const rawB64 = dataUrlMatch?.[2] ?? trimmed;
+      const bytes = Math.floor((rawB64.length * 3) / 4);
+      const sha256 = nextId("sha256");
+      const url = dataUrlMatch ? trimmed : `data:${mime};base64,${rawB64}`;
+      const view: AttachedImageView = {
+        artifactId: nextId("art"),
+        sha256,
+        mime,
+        bytes,
+        url,
+      };
+      attachedImages.set(`${sessionId}::${sha256}`, view);
+      return { ...view };
+    },
+    async exportSessionMarkdown(sessionId) {
+      const transcript = buildTranscript(sessionId);
+      const lines: string[] = [`# ${transcript.session.title}`, ""];
+      for (const msg of transcript.messages) {
+        const heading =
+          msg.role === "user" ? "User" : msg.role === "assistant" ? "Assistant" : msg.role;
+        lines.push(`## ${heading}`, "");
+        for (const part of msg.parts) {
+          if (part.type === "text") {
+            lines.push(part.text, "");
+          } else if (part.type === "artifactImage") {
+            lines.push(`![Image (${part.mime})](${part.url})`, "");
+          }
+        }
+      }
+      return lines.join("\n").trimEnd();
     },
     async searchMessages(projectId, query, limit = 50) {
       const trimmed = query.trim();
@@ -919,7 +1439,11 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
     },
     async listCatalogModels() {
       const discoveries = await this.discoverLocalEndpoints();
-      return discoveries.flatMap((d) => (d.status === "online" ? d.models : []));
+      const localModels = discoveries.flatMap((d) => (d.status === "online" ? d.models : []));
+      const baseModels = seed.catalogModels
+        ? seed.catalogModels.map((m) => ({ ...m }))
+        : BUILTIN_PREVIEW_CATALOG_MODELS.map((m) => ({ ...m }));
+      return [...baseModels, ...localModels];
     },
   };
 }

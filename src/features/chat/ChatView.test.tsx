@@ -1,0 +1,527 @@
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
+import { App } from "../../App";
+import type { SendChatInput_Deserialize } from "../../bindings/tauri";
+import { createPreviewClient, GENERAL_PROJECT_ID } from "../../lib/ipc";
+import { createStreamBuffer } from "../../lib/streamBuffer";
+import { createAppStore } from "../../stores/appStore";
+
+function createConfiguredSeed() {
+  return {
+    providerKeys: {
+      anthropic: "sk-ant-test-key-1234567890",
+      openrouter: "sk-or-test-key-1234567890",
+    },
+    grokSubscription: {
+      connected: true,
+      accountId: "grok_acct_1",
+    },
+    localEndpoints: [
+      {
+        id: "local-ollama-1",
+        name: "Ollama",
+        preset: "ollama" as const,
+        baseUrl: "http://127.0.0.1:11434/v1",
+        enabled: true,
+        createdAtMs: 1_000,
+        updatedAtMs: 1_000,
+      },
+    ],
+    localDiscoveries: {
+      "local-ollama-1": {
+        status: "online" as const,
+        latencyMs: 8,
+        models: [
+          {
+            providerId: "local-ollama-1",
+            modelId: "qwen2.5-coder:14b",
+            displayName: "qwen2.5-coder:14b",
+            credentialKind: "local" as const,
+            contextWindow: 32_768,
+            maxOutputTokens: 8_192,
+            supportsToolCalling: true,
+            supportsVision: false,
+            reasoning: { type: "none" as const },
+            pricing: null,
+          },
+        ],
+      },
+    },
+  };
+}
+
+describe("createStreamBuffer", () => {
+  it("coalesces rapid text and reasoning deltas into one rAF flush and flushes synchronously before non-delta events", () => {
+    const callbacks = new Map<number, FrameRequestCallback>();
+    let nextId = 1;
+    const rafSpy = vi
+      .spyOn(globalThis, "requestAnimationFrame")
+      .mockImplementation((cb: FrameRequestCallback) => {
+        const id = nextId++;
+        callbacks.set(id, cb);
+        return id;
+      });
+    const cafSpy = vi.spyOn(globalThis, "cancelAnimationFrame").mockImplementation((id: number) => {
+      callbacks.delete(id);
+    });
+
+    try {
+      const flushes: Array<{ text: string; reasoning: string }> = [];
+      const buffer = createStreamBuffer((chunk) => flushes.push(chunk));
+
+      buffer.pushReasoning("Step 1. ");
+      buffer.pushReasoning("Step 2.");
+      buffer.pushText("Hello ");
+      buffer.pushText("world");
+
+      expect(callbacks.size).toBe(1);
+      expect(flushes).toEqual([]);
+
+      const [firstCb] = Array.from(callbacks.values());
+      callbacks.clear();
+      firstCb?.(16);
+
+      expect(flushes).toEqual([{ text: "Hello world", reasoning: "Step 1. Step 2." }]);
+
+      buffer.pushText("Final");
+      expect(callbacks.size).toBe(1);
+      buffer.flush();
+
+      expect(callbacks.size).toBe(0);
+      expect(flushes).toEqual([
+        { text: "Hello world", reasoning: "Step 1. Step 2." },
+        { text: "Final", reasoning: "" },
+      ]);
+
+      buffer.dispose();
+    } finally {
+      rafSpy.mockRestore();
+      cafSpy.mockRestore();
+    }
+  });
+});
+
+describe("Minimalist Chat UI", () => {
+  it("streams rAF-coalesced deltas, renders Markdown code blocks, toggles reasoning, and shows turn metadata", async () => {
+    const rafQueue: FrameRequestCallback[] = [];
+    const rafSpy = vi
+      .spyOn(globalThis, "requestAnimationFrame")
+      .mockImplementation((cb: FrameRequestCallback) => {
+        rafQueue.push(cb);
+        return rafQueue.length;
+      });
+    const cafSpy = vi.spyOn(globalThis, "cancelAnimationFrame").mockImplementation(() => {});
+
+    let emitText: (() => void) | undefined;
+    let finishTurn: (() => void) | undefined;
+
+    const client = createPreviewClient({
+      ...createConfiguredSeed(),
+      sendChatResponder: async (_input, onEvent) => {
+        onEvent({ type: "reasoning-delta", text: "Checking edge cases. " });
+        onEvent({ type: "reasoning-delta", text: "Formulating answer." });
+        await new Promise<void>((resolve) => {
+          emitText = resolve;
+        });
+        onEvent({ type: "text-delta", text: "Here is a snippet:\n\n```ts\nconst x = 42;\n```" });
+        await new Promise<void>((resolve) => {
+          finishTurn = resolve;
+        });
+        const usage = {
+          inputTokens: 120,
+          outputTokens: 45,
+          cacheReadTokens: 0,
+          cacheWriteTokens: 0,
+        };
+        const cost = { amountUsd: 0.0024, status: "actual" as const, source: "provider" };
+        onEvent({
+          type: "usage",
+          usage,
+          cost,
+          servedProvider: "xai",
+          latencyMs: 420,
+        });
+        onEvent({
+          type: "done",
+          reason: "no-tool-call",
+          totalUsage: usage,
+          totalCost: cost,
+        });
+        return {
+          assistantText: "Here is a snippet:\n\n```ts\nconst x = 42;\n```",
+        };
+      },
+    });
+
+    const store = createAppStore(client);
+    try {
+      render(<App store={store} />);
+
+      await waitFor(() => {
+        expect(screen.getByTestId("model-switcher-btn")).toHaveTextContent("Grok 4");
+      });
+
+      const input = screen.getByTestId("chat-input");
+      fireEvent.change(input, { target: { value: "Write a TS constant" } });
+      fireEvent.keyDown(input, { key: "Enter" });
+
+      await waitFor(() => {
+        expect(screen.getByTestId("chat-stop-btn")).toBeInTheDocument();
+        expect(rafQueue.length).toBeGreaterThan(0);
+      });
+
+      act(() => {
+        const cb = rafQueue.shift();
+        cb?.(16);
+      });
+
+      expect(screen.getByTestId("reasoning-toggle")).toHaveTextContent("Thinking...");
+      expect(screen.queryByTestId("reasoning-content")).not.toBeInTheDocument();
+
+      emitText?.();
+      await waitFor(() => {
+        expect(rafQueue.length).toBeGreaterThan(0);
+      });
+      act(() => {
+        const cb = rafQueue.shift();
+        cb?.(32);
+      });
+
+      expect(screen.getByTestId("streaming-assistant-bubble")).toHaveTextContent(
+        "Here is a snippet:",
+      );
+
+      finishTurn?.();
+
+      await waitFor(() => {
+        expect(screen.getByTestId("chat-send-btn")).toBeInTheDocument();
+        expect(screen.getByTestId("turn-metadata")).toHaveTextContent("grok-4");
+      });
+
+      const meta = screen.getByTestId("turn-metadata");
+      expect(meta).toHaveTextContent("Grok Sub");
+      expect(meta).toHaveTextContent("120 in / 45 out");
+      expect(meta).toHaveTextContent("420ms");
+      expect(meta).toHaveTextContent("$0.0024");
+
+      expect(screen.getByText("ts")).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Copy code" })).toBeInTheDocument();
+
+      const reasoningToggle = screen.getByTestId("reasoning-toggle");
+      expect(reasoningToggle).toHaveTextContent("Reasoning");
+      expect(screen.queryByTestId("reasoning-content")).not.toBeInTheDocument();
+
+      fireEvent.click(reasoningToggle);
+      expect(screen.getByTestId("reasoning-content")).toHaveTextContent(
+        "Checking edge cases. Formulating answer.",
+      );
+    } finally {
+      rafSpy.mockRestore();
+      cafSpy.mockRestore();
+    }
+  });
+
+  it("switches models mid-session via ModelSwitcher and adapts EffortSelector to supported tiers", async () => {
+    const sentInputs: SendChatInput_Deserialize[] = [];
+    const client = createPreviewClient({
+      ...createConfiguredSeed(),
+      sendChatResponder: async (input, onEvent) => {
+        sentInputs.push(input);
+        const reply = `Handled by ${input.modelId}`;
+        onEvent({ type: "text-delta", text: reply });
+        const usage = { inputTokens: 10, outputTokens: 5, cacheReadTokens: 0, cacheWriteTokens: 0 };
+        const cost = { amountUsd: 0, status: "local" as const, source: "local" };
+        onEvent({ type: "done", reason: "no-tool-call", totalUsage: usage, totalCost: cost });
+        return { assistantText: reply };
+      },
+    });
+    const store = createAppStore(client);
+    render(<App store={store} />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("model-switcher-btn")).toHaveTextContent("Grok 4");
+    });
+
+    const effortSelector = screen.getByTestId("effort-selector");
+    expect(within(effortSelector).getByTestId("effort-option-low")).toBeInTheDocument();
+    expect(within(effortSelector).getByTestId("effort-option-high")).toBeInTheDocument();
+    expect(within(effortSelector).queryByTestId("effort-option-medium")).not.toBeInTheDocument();
+    expect(within(effortSelector).queryByTestId("effort-option-max")).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId("model-switcher-btn"));
+    const popover = screen.getByTestId("model-switcher-popover");
+    expect(within(popover).getByText("Subscriptions")).toBeInTheDocument();
+    expect(within(popover).getByText("Local")).toBeInTheDocument();
+    expect(within(popover).getByText("BYOK")).toBeInTheDocument();
+    expect(within(popover).getByText("Aggregators")).toBeInTheDocument();
+
+    fireEvent.change(within(popover).getByTestId("model-search-input"), {
+      target: { value: "qwen" },
+    });
+    fireEvent.click(
+      within(popover).getByTestId("model-option-local-local-ollama-1-qwen2.5-coder:14b"),
+    );
+
+    expect(screen.getByTestId("model-switcher-btn")).toHaveTextContent("qwen2.5-coder:14b");
+    expect(screen.queryByTestId("effort-selector")).not.toBeInTheDocument();
+
+    fireEvent.change(screen.getByTestId("chat-input"), { target: { value: "First turn local" } });
+    fireEvent.click(screen.getByTestId("chat-send-btn"));
+
+    await waitFor(() => {
+      expect(screen.getByText("Handled by qwen2.5-coder:14b")).toBeInTheDocument();
+    });
+
+    const activeSessionBeforeSwitch = store.getState().activeSessionId;
+
+    fireEvent.click(screen.getByTestId("model-switcher-btn"));
+    fireEvent.click(
+      within(screen.getByTestId("model-switcher-popover")).getByTestId(
+        "model-option-apiKey-anthropic-claude-sonnet-4-5",
+      ),
+    );
+
+    expect(screen.getByTestId("effort-selector")).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId("effort-option-high"));
+
+    fireEvent.change(screen.getByTestId("chat-input"), { target: { value: "Second turn cloud" } });
+    fireEvent.click(screen.getByTestId("chat-send-btn"));
+
+    await waitFor(() => {
+      expect(screen.getByText("Handled by claude-sonnet-4-5")).toBeInTheDocument();
+    });
+
+    expect(store.getState().activeSessionId).toBe(activeSessionBeforeSwitch);
+    expect(
+      within(screen.getByTestId("chat-transcript")).getByText("First turn local"),
+    ).toBeInTheDocument();
+    expect(sentInputs[0]?.modelId).toBe("qwen2.5-coder:14b");
+    expect(sentInputs[0]?.reasoningEffort).toBeNull();
+    expect(sentInputs[1]?.modelId).toBe("claude-sonnet-4-5");
+    expect(sentInputs[1]?.reasoningEffort).toBe("high");
+  });
+
+  it("forks from a message into a child session and supports fork & re-run with another model", async () => {
+    const sentInputs: SendChatInput_Deserialize[] = [];
+    const client = createPreviewClient({
+      ...createConfiguredSeed(),
+      sessions: [
+        {
+          id: "sess-parent",
+          projectId: GENERAL_PROJECT_ID,
+          parentSessionId: null,
+          forkFromSeq: null,
+          title: "Design review",
+          modelProvider: "xai",
+          modelId: "grok-4",
+          credentialKind: "subscription",
+          reasoningEffort: "low",
+          createdAtMs: 1_000,
+          updatedAtMs: 1_000,
+        },
+      ],
+      messages: [
+        {
+          sessionId: "sess-parent",
+          projectId: GENERAL_PROJECT_ID,
+          seq: 1,
+          role: "user",
+          text: "Compare SQLite WAL and journal modes",
+        },
+        {
+          sessionId: "sess-parent",
+          projectId: GENERAL_PROJECT_ID,
+          seq: 2,
+          role: "assistant",
+          text: "WAL allows concurrent readers.",
+        },
+        {
+          sessionId: "sess-parent",
+          projectId: GENERAL_PROJECT_ID,
+          seq: 3,
+          role: "user",
+          text: "Now explain FTS5 triggers",
+        },
+      ],
+      sendChatResponder: async (input, onEvent) => {
+        sentInputs.push(input);
+        const reply = `Re-run via ${input.modelId}`;
+        onEvent({ type: "text-delta", text: reply });
+        onEvent({
+          type: "done",
+          reason: "no-tool-call",
+          totalUsage: { inputTokens: 15, outputTokens: 8, cacheReadTokens: 0, cacheWriteTokens: 0 },
+          totalCost: { amountUsd: 0.001, status: "estimated", source: "catalog" },
+        });
+        return { assistantText: reply };
+      },
+    });
+    const store = createAppStore(client);
+    render(<App store={store} />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("message-user-1")).toBeInTheDocument();
+      expect(screen.getByTestId("message-user-3")).toBeInTheDocument();
+    });
+
+    const firstUserMsg = screen.getByTestId("message-user-1");
+    fireEvent.click(within(firstUserMsg).getByTestId("fork-msg-btn"));
+
+    await waitFor(() => {
+      expect(screen.getByTestId("active-session-title")).toHaveTextContent("Design review (fork)");
+    });
+    expect(screen.getByTestId("message-user-1")).toBeInTheDocument();
+    expect(screen.queryByTestId("message-user-3")).not.toBeInTheDocument();
+
+    const forkedUserMsg = screen.getByTestId("message-user-1");
+    fireEvent.click(within(forkedUserMsg).getByTestId("rerun-msg-btn"));
+    const rerunMenu = screen.getByTestId("rerun-model-popover");
+    fireEvent.click(within(rerunMenu).getByRole("menuitem", { name: /Claude Sonnet 4\.5/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText("Re-run via claude-sonnet-4-5")).toBeInTheDocument();
+    });
+    expect(sentInputs).toHaveLength(1);
+    expect(sentInputs[0]?.modelId).toBe("claude-sonnet-4-5");
+    expect(sentInputs[0]?.text).toBe("Compare SQLite WAL and journal modes");
+  });
+
+  it("cancels an active streaming turn when Stop is clicked", async () => {
+    let aborted = false;
+    const client = createPreviewClient({
+      ...createConfiguredSeed(),
+      sendChatResponder: async (_input, onEvent, signal) => {
+        onEvent({ type: "text-delta", text: "Partial stream..." });
+        await new Promise<void>((resolve) => {
+          signal.addEventListener("abort", () => {
+            aborted = true;
+            resolve();
+          });
+        });
+        onEvent({
+          type: "done",
+          reason: "aborted",
+          totalUsage: { inputTokens: 10, outputTokens: 3, cacheReadTokens: 0, cacheWriteTokens: 0 },
+          totalCost: { amountUsd: null, status: "included", source: "subscription" },
+        });
+        return { cancelled: true };
+      },
+    });
+    const store = createAppStore(client);
+    render(<App store={store} />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("model-switcher-btn")).toHaveTextContent("Grok 4");
+    });
+
+    fireEvent.change(screen.getByTestId("chat-input"), { target: { value: "Long task" } });
+    fireEvent.click(screen.getByTestId("chat-send-btn"));
+
+    await waitFor(() => {
+      expect(screen.getByTestId("chat-stop-btn")).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByTestId("chat-stop-btn"));
+
+    await waitFor(() => {
+      expect(screen.getByTestId("chat-send-btn")).toBeInTheDocument();
+    });
+    expect(aborted).toBe(true);
+  });
+
+  it("renames session inline, compacts context, and exports Markdown", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+    const anchorClickSpy = vi
+      .spyOn(HTMLAnchorElement.prototype, "click")
+      .mockImplementation(() => {});
+
+    try {
+      const client = createPreviewClient({
+        ...createConfiguredSeed(),
+        sessions: [
+          {
+            id: "sess-compact",
+            projectId: GENERAL_PROJECT_ID,
+            parentSessionId: null,
+            forkFromSeq: null,
+            title: "Long thread",
+            modelProvider: "anthropic",
+            modelId: "claude-sonnet-4-5",
+            credentialKind: "apiKey",
+            reasoningEffort: "medium",
+            createdAtMs: 1_000,
+            updatedAtMs: 2_000,
+          },
+        ],
+        messages: [
+          {
+            sessionId: "sess-compact",
+            projectId: GENERAL_PROJECT_ID,
+            seq: 1,
+            role: "user",
+            text: "First long message explaining requirements ".repeat(10),
+          },
+          {
+            sessionId: "sess-compact",
+            projectId: GENERAL_PROJECT_ID,
+            seq: 2,
+            role: "assistant",
+            text: "First detailed architecture response ".repeat(10),
+          },
+          {
+            sessionId: "sess-compact",
+            projectId: GENERAL_PROJECT_ID,
+            seq: 3,
+            role: "user",
+            text: "Follow up question",
+          },
+          {
+            sessionId: "sess-compact",
+            projectId: GENERAL_PROJECT_ID,
+            seq: 4,
+            role: "assistant",
+            text: "Concise follow up answer",
+          },
+        ],
+      });
+      const store = createAppStore(client);
+      render(<App store={store} />);
+
+      await waitFor(() => {
+        expect(screen.getByTestId("active-session-title")).toHaveTextContent("Long thread");
+      });
+
+      fireEvent.click(screen.getByTestId("active-session-title"));
+      const titleInput = screen.getByTestId("session-title-input");
+      fireEvent.change(titleInput, { target: { value: "Architecture recap" } });
+      fireEvent.keyDown(titleInput, { key: "Enter" });
+
+      await waitFor(() => {
+        expect(screen.getByTestId("active-session-title")).toHaveTextContent("Architecture recap");
+      });
+
+      fireEvent.click(screen.getByTestId("compact-btn"));
+      await waitFor(() => {
+        expect(screen.getByTestId("compact-status")).toHaveTextContent("→");
+      });
+
+      fireEvent.click(screen.getByTestId("export-md-btn"));
+      await waitFor(() => {
+        expect(screen.getByTestId("export-md-status")).toHaveTextContent(/Exported|Copied/i);
+      });
+      expect(writeText).toHaveBeenCalledTimes(1);
+      expect(anchorClickSpy).toHaveBeenCalledTimes(1);
+      const exported = writeText.mock.calls[0]?.[0] as string;
+      expect(exported).toContain("# Architecture recap");
+      expect(exported).toContain("## User");
+      expect(exported).toContain("## Assistant");
+      expect(exported).toContain("Concise follow up answer");
+    } finally {
+      anchorClickSpy.mockRestore();
+    }
+  });
+});

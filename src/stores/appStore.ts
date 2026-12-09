@@ -2,10 +2,14 @@ import { createContext, useContext } from "react";
 import { create, type StoreApi, type UseBoundStore, useStore } from "zustand";
 import type {
   AppInfo,
+  AttachedImageView,
+  CatalogModel_Serialize,
   CodexOAuthConfig,
+  CompactionOutcomeView,
   CreateLocalEndpointInput,
   CreateProjectInput,
   DeviceFlowChallenge,
+  DoneReason,
   GrokOAuthConfig,
   KeyValidationResult_Serialize,
   LocalEndpointDiscovery_Serialize,
@@ -14,13 +18,29 @@ import type {
   MessageSearchHit,
   Project,
   ProviderStatusView_Serialize,
+  ReasoningEffort,
   SessionSummary,
+  SessionSummary_Serialize,
+  SessionTranscriptView_Serialize,
   SubscriptionStatus_Serialize,
   SubscriptionsOverview_Serialize,
+  TokenUsage,
   UpdateLocalEndpointInput_Deserialize,
   UpdateProjectInput_Deserialize,
   UpsertLocalModelOverrideInput_Deserialize,
 } from "../bindings/tauri";
+import {
+  type ActiveStreamState,
+  clampReasoningEffort,
+  createEmptyStreamState,
+  effortToRequestParam,
+  getAvailableCatalogModels,
+  MAX_IMAGE_BYTES,
+  readFileAsDataUrl,
+  resolveSelectedModelForSession,
+  type SelectedModel,
+  type TurnMetadata,
+} from "../features/chat/chatModels";
 import {
   createDesktopClient,
   type DesktopClient,
@@ -28,6 +48,7 @@ import {
   GENERAL_PROJECT_ID,
   type RuntimeMode,
 } from "../lib/ipc";
+import { createStreamBuffer } from "../lib/streamBuffer";
 
 export type SettingsSection =
   | "providers"
@@ -63,6 +84,14 @@ export interface AppState {
   subscriptionsLoading: boolean;
   localDiscoveries: LocalEndpointDiscovery_Serialize[];
   localLoading: boolean;
+  transcriptsBySession: Record<string, SessionTranscriptView_Serialize>;
+  streamingBySession: Record<string, ActiveStreamState>;
+  turnMetaBySession: Record<string, Record<number, TurnMetadata>>;
+  compactingBySession: Record<string, boolean>;
+  selectedModel: SelectedModel | null;
+  selectedEffort: ReasoningEffort;
+  catalogModels: CatalogModel_Serialize[];
+  catalogLoading: boolean;
 }
 
 export interface AppActions {
@@ -118,6 +147,25 @@ export interface AppActions {
     input: UpsertLocalModelOverrideInput_Deserialize,
   ) => Promise<LocalModelOverrideRecord_Serialize>;
   deleteLocalModelOverride: (endpointId: string, modelId: string) => Promise<void>;
+  loadTranscript: (sessionId: string) => Promise<SessionTranscriptView_Serialize | null>;
+  sendMessage: (
+    text: string,
+    attachmentShas?: string[],
+    optimisticAttachments?: AttachedImageView[],
+  ) => Promise<void>;
+  cancelActiveTurn: (sessionId?: string) => Promise<void>;
+  compactActiveSession: (instructions?: string | null) => Promise<CompactionOutcomeView | null>;
+  forkFromMessage: (
+    sessionId: string,
+    upToSeq: number,
+    reRunWithModel?: SelectedModel | null,
+  ) => Promise<SessionSummary_Serialize | null>;
+  renameSession: (sessionId: string, title: string) => Promise<SessionSummary_Serialize | null>;
+  attachImage: (sessionId: string, file: File) => Promise<AttachedImageView | null>;
+  exportMarkdown: (sessionId: string) => Promise<string | null>;
+  setSelectedModel: (model: SelectedModel | null) => void;
+  setSelectedEffort: (effort: ReasoningEffort) => void;
+  refreshCatalog: (refreshRemote?: boolean) => Promise<void>;
 }
 
 export type AppStore = AppState & AppActions;
@@ -160,13 +208,53 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
       }
     };
 
+    const reconcileSelectedModel = () => {
+      const state = get();
+      const available = getAvailableCatalogModels(
+        state.catalogModels,
+        state.providerStatuses,
+        state.subscriptionsOverview,
+      );
+      const activeSessions = state.sessionsByProject[state.activeProjectId] ?? [];
+      const activeSession =
+        activeSessions.find((session) => session.id === state.activeSessionId) ?? null;
+      const nextModel = resolveSelectedModelForSession(
+        available,
+        state.selectedModel,
+        activeSession,
+      );
+      const nextEffort = nextModel
+        ? clampReasoningEffort(nextModel.reasoning, state.selectedEffort)
+        : state.selectedEffort;
+      set({ selectedModel: nextModel, selectedEffort: nextEffort });
+    };
+
+    const upsertSessionInList = (session: SessionSummary_Serialize) => {
+      set((state) => {
+        const list = state.sessionsByProject[session.projectId] ?? [];
+        const exists = list.some((s) => s.id === session.id);
+        const nextList = exists
+          ? list
+              .map((s) => (s.id === session.id ? session : s))
+              .sort((a, b) => b.updatedAtMs - a.updatedAtMs)
+          : [session, ...list];
+        return {
+          sessionsByProject: {
+            ...state.sessionsByProject,
+            [session.projectId]: nextList,
+          },
+        };
+      });
+    };
+
     const loadSessionsForProject = async (
       projectId: string,
       preferredSessionId?: string | null,
     ) => {
       const sessions = await client.listSessions(projectId);
+      let nextActiveId: string | null = null;
       set((state) => {
-        const nextSessionId =
+        nextActiveId =
           preferredSessionId !== undefined
             ? preferredSessionId
             : sessions.some((session) => session.id === state.activeSessionId)
@@ -177,9 +265,18 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
             ...state.sessionsByProject,
             [projectId]: sessions,
           },
-          activeSessionId: nextSessionId,
+          activeSessionId: nextActiveId,
         };
       });
+      if (nextActiveId) {
+        await get().loadTranscript(nextActiveId);
+      }
+    };
+
+    const syncCatalogAndSelection = async (refreshRemote = false) => {
+      const catalogModels = await client.listCatalogModels(refreshRemote);
+      set({ catalogModels });
+      reconcileSelectedModel();
     };
 
     const syncSubscriptionsAndProviders = async () => {
@@ -188,6 +285,7 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
         client.listProviderStatuses(),
       ]);
       set({ subscriptionsOverview: overview, providerStatuses });
+      await syncCatalogAndSelection(false);
     };
 
     return {
@@ -214,6 +312,14 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
       subscriptionsLoading: false,
       localDiscoveries: [],
       localLoading: false,
+      transcriptsBySession: {},
+      streamingBySession: {},
+      turnMetaBySession: {},
+      compactingBySession: {},
+      selectedModel: null,
+      selectedEffort: "medium",
+      catalogModels: [],
+      catalogLoading: false,
 
       async bootstrap() {
         set({ loading: true, error: null });
@@ -224,6 +330,9 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
           ]);
           const activeProjectId = resolveFallbackProjectId(projects, get().activeProjectId);
           const sessions = await client.listSessions(activeProjectId);
+          const nextSessionId = sessions.some((session) => session.id === get().activeSessionId)
+            ? get().activeSessionId
+            : (sessions[0]?.id ?? null);
           set((state) => ({
             appInfo,
             projects,
@@ -232,11 +341,21 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
               ...state.sessionsByProject,
               [activeProjectId]: sessions,
             },
-            activeSessionId: sessions.some((session) => session.id === state.activeSessionId)
-              ? state.activeSessionId
-              : (sessions[0]?.id ?? null),
+            activeSessionId: nextSessionId,
             loading: false,
           }));
+
+          const [providerStatuses, subscriptionsOverview, catalogModels] = await Promise.all([
+            client.listProviderStatuses().catch(() => get().providerStatuses),
+            client.listSubscriptionsOverview().catch(() => get().subscriptionsOverview),
+            client.listCatalogModels(false).catch(() => get().catalogModels),
+          ]);
+          set({ providerStatuses, subscriptionsOverview, catalogModels });
+          reconcileSelectedModel();
+
+          if (nextSessionId) {
+            await get().loadTranscript(nextSessionId);
+          }
         } catch (err) {
           set({ loading: false, error: formatError(err) });
         }
@@ -357,6 +476,9 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
           return;
         }
         set({ activeSessionId: sessionId });
+        if (sessionId) {
+          await get().loadTranscript(sessionId);
+        }
       },
 
       async createSession(title) {
@@ -374,6 +496,7 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
               activeSessionId: created.id,
             };
           });
+          await get().loadTranscript(created.id);
           return created;
         } catch (err) {
           set({ error: formatError(err) });
@@ -385,21 +508,34 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
         set({ error: null });
         try {
           await client.deleteSession(id);
+          let nextActiveId: string | null = null;
           set((state) => {
             const updatedByProject: Record<string, SessionSummary[]> = {};
             for (const [projectId, list] of Object.entries(state.sessionsByProject)) {
               updatedByProject[projectId] = list.filter((session) => session.id !== id);
             }
             const activeList = updatedByProject[state.activeProjectId] ?? [];
-            const nextActiveSessionId =
+            nextActiveId =
               state.activeSessionId === id ? (activeList[0]?.id ?? null) : state.activeSessionId;
+
+            const { [id]: _t, ...remainingTranscripts } = state.transcriptsBySession;
+            const { [id]: _s, ...remainingStreams } = state.streamingBySession;
+            const { [id]: _m, ...remainingMeta } = state.turnMetaBySession;
+            const { [id]: _c, ...remainingCompacting } = state.compactingBySession;
 
             return {
               sessionsByProject: updatedByProject,
-              activeSessionId: nextActiveSessionId,
+              activeSessionId: nextActiveId,
+              transcriptsBySession: remainingTranscripts,
+              streamingBySession: remainingStreams,
+              turnMetaBySession: remainingMeta,
+              compactingBySession: remainingCompacting,
               searchHits: state.searchHits.filter((hit) => hit.sessionId !== id),
             };
           });
+          if (nextActiveId) {
+            await get().loadTranscript(nextActiveId);
+          }
           return true;
         } catch (err) {
           set({ error: formatError(err) });
@@ -473,6 +609,7 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
         if (result.ok) {
           const providerStatuses = await client.listProviderStatuses();
           set({ providerStatuses });
+          await syncCatalogAndSelection(false);
         }
         return result;
       },
@@ -481,6 +618,7 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
         await client.deleteProviderApiKey(providerId);
         const providerStatuses = await client.listProviderStatuses();
         set({ providerStatuses });
+        await syncCatalogAndSelection(false);
       },
 
       async refreshSubscriptionsOverview() {
@@ -551,6 +689,7 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
         try {
           const localDiscoveries = await client.discoverLocalEndpoints();
           set({ localDiscoveries, localLoading: false });
+          await syncCatalogAndSelection(false);
         } catch (err) {
           set({ localLoading: false });
           throw err;
@@ -565,6 +704,7 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
         }
         const localDiscoveries = await client.discoverLocalEndpoints();
         set({ localDiscoveries });
+        await syncCatalogAndSelection(false);
         return created;
       },
 
@@ -572,6 +712,7 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
         const updated = await client.updateLocalEndpoint(id, input);
         const localDiscoveries = await client.discoverLocalEndpoints();
         set({ localDiscoveries });
+        await syncCatalogAndSelection(false);
         return updated;
       },
 
@@ -579,12 +720,14 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
         await client.deleteLocalEndpoint(id);
         const localDiscoveries = await client.discoverLocalEndpoints();
         set({ localDiscoveries });
+        await syncCatalogAndSelection(false);
       },
 
       async upsertLocalModelOverride(input) {
         const saved = await client.upsertLocalModelOverride(input);
         const localDiscoveries = await client.discoverLocalEndpoints();
         set({ localDiscoveries });
+        await syncCatalogAndSelection(false);
         return saved;
       },
 
@@ -592,6 +735,480 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
         await client.deleteLocalModelOverride(endpointId, modelId);
         const localDiscoveries = await client.discoverLocalEndpoints();
         set({ localDiscoveries });
+        await syncCatalogAndSelection(false);
+      },
+
+      async loadTranscript(sessionId) {
+        try {
+          const transcript = await client.loadSessionTranscript(sessionId);
+          set((state) => ({
+            transcriptsBySession: {
+              ...state.transcriptsBySession,
+              [sessionId]: transcript,
+            },
+          }));
+          upsertSessionInList(transcript.session);
+          if (get().activeSessionId === sessionId) {
+            const state = get();
+            const available = getAvailableCatalogModels(
+              state.catalogModels,
+              state.providerStatuses,
+              state.subscriptionsOverview,
+            );
+            const resolved = resolveSelectedModelForSession(
+              available,
+              state.selectedModel,
+              transcript.session,
+            );
+            const effortFromSession = transcript.session.reasoningEffort as ReasoningEffort | null;
+            const nextEffort = resolved
+              ? clampReasoningEffort(resolved.reasoning, effortFromSession ?? state.selectedEffort)
+              : state.selectedEffort;
+            set({ selectedModel: resolved, selectedEffort: nextEffort });
+          }
+          return transcript;
+        } catch (err) {
+          set({ error: formatError(err) });
+          return null;
+        }
+      },
+
+      async sendMessage(text, attachmentShas = [], optimisticAttachments = []) {
+        const trimmed = text.trim();
+        if (trimmed.length === 0 && attachmentShas.length === 0) {
+          return;
+        }
+
+        const model = get().selectedModel;
+        if (!model) {
+          set({
+            error:
+              "No model route is configured. Add a provider, subscription, or local model in Settings.",
+          });
+          return;
+        }
+
+        let sessionId = get().activeSessionId;
+        if (!sessionId) {
+          const created = await get().createSession();
+          if (!created) {
+            return;
+          }
+          sessionId = created.id;
+        }
+
+        if (get().streamingBySession[sessionId]?.turnActive) {
+          return;
+        }
+
+        const existingTranscript = get().transcriptsBySession[sessionId];
+        const prevMaxSeq =
+          existingTranscript?.messages[existingTranscript.messages.length - 1]?.seq ?? 0;
+
+        set((state) => ({
+          error: null,
+          streamingBySession: {
+            ...state.streamingBySession,
+            [sessionId]: {
+              ...createEmptyStreamState(),
+              turnActive: true,
+              optimisticUserText: trimmed,
+              optimisticAttachments: [...optimisticAttachments],
+            },
+          },
+        }));
+
+        let accumulatedReasoning = "";
+        let lastUsage: TokenUsage | null = null;
+        let lastCost: ActiveStreamState["lastCost"] = null;
+        let servedProvider: string | null = null;
+        let latencyMs: number | null = null;
+        let doneReason: DoneReason | null = null;
+
+        const streamBuffer = createStreamBuffer(
+          ({ text: textChunk, reasoning: reasoningChunk }) => {
+            set((state) => {
+              const current = state.streamingBySession[sessionId] ?? createEmptyStreamState();
+              return {
+                streamingBySession: {
+                  ...state.streamingBySession,
+                  [sessionId]: {
+                    ...current,
+                    text: textChunk.length > 0 ? current.text + textChunk : current.text,
+                    reasoning:
+                      reasoningChunk.length > 0
+                        ? current.reasoning + reasoningChunk
+                        : current.reasoning,
+                  },
+                },
+              };
+            });
+          },
+        );
+
+        try {
+          const effortParam = effortToRequestParam(model.reasoning, get().selectedEffort);
+          const transcript = await client.sendChatMessage(
+            {
+              sessionId,
+              text: trimmed,
+              attachmentShas,
+              providerId: model.providerId,
+              modelId: model.modelId,
+              credentialKind: model.credentialKind,
+              reasoningEffort: effortParam,
+              maxDurationSecs: null,
+            },
+            (event) => {
+              if (event.type === "text-delta") {
+                streamBuffer.pushText(event.text);
+                return;
+              }
+              if (event.type === "reasoning-delta") {
+                accumulatedReasoning += event.text;
+                streamBuffer.pushReasoning(event.text);
+                return;
+              }
+
+              streamBuffer.flush();
+
+              if (event.type === "usage") {
+                lastUsage = event.usage;
+                lastCost = {
+                  amountUsd: event.cost.amountUsd ?? null,
+                  status: event.cost.status,
+                  source: event.cost.source,
+                };
+                servedProvider = event.servedProvider;
+                latencyMs = event.latencyMs;
+                set((state) => {
+                  const current = state.streamingBySession[sessionId] ?? createEmptyStreamState();
+                  return {
+                    streamingBySession: {
+                      ...state.streamingBySession,
+                      [sessionId]: {
+                        ...current,
+                        lastUsage,
+                        lastCost,
+                        servedProvider,
+                        latencyMs,
+                      },
+                    },
+                  };
+                });
+              } else if (event.type === "done") {
+                lastUsage = event.totalUsage;
+                lastCost = {
+                  amountUsd: event.totalCost.amountUsd ?? null,
+                  status: event.totalCost.status,
+                  source: event.totalCost.source,
+                };
+                doneReason = event.reason;
+                set((state) => {
+                  const current = state.streamingBySession[sessionId] ?? createEmptyStreamState();
+                  return {
+                    streamingBySession: {
+                      ...state.streamingBySession,
+                      [sessionId]: {
+                        ...current,
+                        lastUsage,
+                        lastCost,
+                        doneReason,
+                      },
+                    },
+                  };
+                });
+              } else if (event.type === "warning") {
+                set((state) => {
+                  const current = state.streamingBySession[sessionId] ?? createEmptyStreamState();
+                  return {
+                    streamingBySession: {
+                      ...state.streamingBySession,
+                      [sessionId]: {
+                        ...current,
+                        warnings: [...current.warnings, event.message],
+                      },
+                    },
+                  };
+                });
+              } else if (event.type === "error") {
+                set((state) => {
+                  const current = state.streamingBySession[sessionId] ?? createEmptyStreamState();
+                  return {
+                    streamingBySession: {
+                      ...state.streamingBySession,
+                      [sessionId]: {
+                        ...current,
+                        errorMessage: event.message,
+                      },
+                    },
+                  };
+                });
+              } else if (event.type === "compacted") {
+                set((state) => {
+                  const existing = state.transcriptsBySession[sessionId];
+                  if (!existing) {
+                    return {};
+                  }
+                  return {
+                    transcriptsBySession: {
+                      ...state.transcriptsBySession,
+                      [sessionId]: {
+                        ...existing,
+                        compactWindowStart: event.windowStart,
+                        estimatedWindowTokens: event.tokensAfter,
+                      },
+                    },
+                  };
+                });
+              }
+            },
+          );
+
+          streamBuffer.flush();
+          streamBuffer.dispose();
+
+          const assistantMsg = [...transcript.messages]
+            .reverse()
+            .find((msg) => msg.role === "assistant" && msg.seq > prevMaxSeq);
+
+          set((state) => {
+            const currentStream = state.streamingBySession[sessionId] ?? createEmptyStreamState();
+            const existingSessionMeta = state.turnMetaBySession[sessionId] ?? {};
+            const nextTurnMeta = assistantMsg
+              ? {
+                  ...state.turnMetaBySession,
+                  [sessionId]: {
+                    ...existingSessionMeta,
+                    [assistantMsg.seq]: {
+                      modelId: model.modelId,
+                      providerId: model.providerId,
+                      credentialKind: model.credentialKind,
+                      servedProvider,
+                      usage: lastUsage,
+                      cost: lastCost,
+                      latencyMs,
+                      reasoning: accumulatedReasoning,
+                      doneReason,
+                    },
+                  },
+                }
+              : state.turnMetaBySession;
+
+            return {
+              transcriptsBySession: {
+                ...state.transcriptsBySession,
+                [sessionId]: transcript,
+              },
+              turnMetaBySession: nextTurnMeta,
+              streamingBySession: {
+                ...state.streamingBySession,
+                [sessionId]: {
+                  ...currentStream,
+                  turnActive: false,
+                  text: "",
+                  reasoning: "",
+                  optimisticUserText: null,
+                  optimisticAttachments: [],
+                },
+              },
+            };
+          });
+          upsertSessionInList(transcript.session);
+        } catch (err) {
+          streamBuffer.flush();
+          streamBuffer.dispose();
+          const message = formatError(err);
+          set((state) => {
+            const currentStream = state.streamingBySession[sessionId] ?? createEmptyStreamState();
+            return {
+              error: message,
+              streamingBySession: {
+                ...state.streamingBySession,
+                [sessionId]: {
+                  ...currentStream,
+                  turnActive: false,
+                  errorMessage: message,
+                  optimisticUserText: null,
+                  optimisticAttachments: [],
+                },
+              },
+            };
+          });
+          await get().loadTranscript(sessionId);
+        }
+      },
+
+      async cancelActiveTurn(sessionId) {
+        const targetId = sessionId ?? get().activeSessionId;
+        if (!targetId) {
+          return;
+        }
+        try {
+          await client.cancelTurn(targetId);
+        } catch (err) {
+          set({ error: formatError(err) });
+        }
+      },
+
+      async compactActiveSession(instructions = null) {
+        const sessionId = get().activeSessionId;
+        if (!sessionId) {
+          return null;
+        }
+        set((state) => ({
+          error: null,
+          compactingBySession: { ...state.compactingBySession, [sessionId]: true },
+        }));
+        try {
+          const outcome = await client.compactSession(sessionId, instructions ?? null);
+          await get().loadTranscript(sessionId);
+          set((state) => ({
+            compactingBySession: { ...state.compactingBySession, [sessionId]: false },
+          }));
+          return outcome;
+        } catch (err) {
+          set((state) => ({
+            error: formatError(err),
+            compactingBySession: { ...state.compactingBySession, [sessionId]: false },
+          }));
+          return null;
+        }
+      },
+
+      async forkFromMessage(sessionId, upToSeq, reRunWithModel = null) {
+        set({ error: null });
+        try {
+          const sourceTranscript =
+            get().transcriptsBySession[sessionId] ?? (await get().loadTranscript(sessionId));
+          const targetMsg = sourceTranscript?.messages.find((msg) => msg.seq === upToSeq);
+
+          const forkSeq = reRunWithModel ? Math.max(0, upToSeq - 1) : upToSeq;
+          const child = await client.forkSession(sessionId, forkSeq, null);
+          upsertSessionInList(child);
+          set({ activeProjectId: child.projectId, activeSessionId: child.id });
+          await get().loadTranscript(child.id);
+
+          if (reRunWithModel && targetMsg) {
+            get().setSelectedModel(reRunWithModel);
+            const promptText = targetMsg.parts
+              .filter((p): p is { type: "text"; text: string } => p.type === "text")
+              .map((p) => p.text)
+              .join("\n")
+              .trim();
+            const attachmentShas = targetMsg.parts
+              .filter(
+                (
+                  p,
+                ): p is {
+                  type: "artifactImage";
+                  sha256: string;
+                  mime: string;
+                  url: string;
+                  bytes: number;
+                } => p.type === "artifactImage",
+              )
+              .map((p) => p.sha256);
+            if (promptText.length > 0 || attachmentShas.length > 0) {
+              void get().sendMessage(promptText, attachmentShas);
+            }
+          }
+
+          return child;
+        } catch (err) {
+          set({ error: formatError(err) });
+          return null;
+        }
+      },
+
+      async renameSession(sessionId, title) {
+        const trimmed = title.trim();
+        if (trimmed.length === 0) {
+          return null;
+        }
+        set({ error: null });
+        try {
+          const updated = await client.updateSessionTitle(sessionId, trimmed);
+          upsertSessionInList(updated);
+          set((state) => {
+            const existing = state.transcriptsBySession[sessionId];
+            if (!existing) {
+              return {};
+            }
+            return {
+              transcriptsBySession: {
+                ...state.transcriptsBySession,
+                [sessionId]: { ...existing, session: updated },
+              },
+            };
+          });
+          return updated;
+        } catch (err) {
+          set({ error: formatError(err) });
+          return null;
+        }
+      },
+
+      async attachImage(sessionId, file) {
+        if (file.size > MAX_IMAGE_BYTES) {
+          set({ error: "Image exceeds the 4 MiB attachment limit." });
+          return null;
+        }
+        set({ error: null });
+        try {
+          const dataUrl = await readFileAsDataUrl(file);
+          return await client.attachSessionImage(sessionId, dataUrl);
+        } catch (err) {
+          set({ error: formatError(err) });
+          return null;
+        }
+      },
+
+      async exportMarkdown(sessionId) {
+        set({ error: null });
+        try {
+          return await client.exportSessionMarkdown(sessionId);
+        } catch (err) {
+          set({ error: formatError(err) });
+          return null;
+        }
+      },
+
+      setSelectedModel(model) {
+        set((state) => ({
+          selectedModel: model,
+          selectedEffort: model
+            ? clampReasoningEffort(model.reasoning, state.selectedEffort)
+            : state.selectedEffort,
+        }));
+      },
+
+      setSelectedEffort(effort) {
+        set((state) => {
+          const model = state.selectedModel;
+          const clamped = model ? clampReasoningEffort(model.reasoning, effort) : effort;
+          return { selectedEffort: clamped };
+        });
+      },
+
+      async refreshCatalog(refreshRemote = false) {
+        set({ catalogLoading: true });
+        try {
+          const [providerStatuses, subscriptionsOverview, catalogModels] = await Promise.all([
+            client.listProviderStatuses(),
+            client.listSubscriptionsOverview(),
+            client.listCatalogModels(refreshRemote),
+          ]);
+          set({
+            providerStatuses,
+            subscriptionsOverview,
+            catalogModels,
+            catalogLoading: false,
+          });
+          reconcileSelectedModel();
+        } catch (err) {
+          set({ catalogLoading: false, error: formatError(err) });
+        }
       },
     };
   });
