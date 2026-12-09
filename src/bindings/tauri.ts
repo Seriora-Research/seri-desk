@@ -14,6 +14,26 @@ export const commands = {
 	createSession: (input: CreateSessionInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<SessionSummary_Serialize>("create_session", { input }, options),
 	deleteSession: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_session", { id }, options),
 	searchMessages: (projectId: string | null, query: string, limit: number | null, options?: InvokeOptions) => __TAURI_INVOKE<MessageSearchHit[]>("search_messages", { projectId, query, limit }, options),
+	listProviderStatuses: (options?: InvokeOptions) => __TAURI_INVOKE<ProviderStatusView_Serialize[]>("list_provider_statuses", undefined, options),
+	saveProviderApiKey: (providerId: string, apiKey: string, skipValidation: boolean, options?: InvokeOptions) => __TAURI_INVOKE<KeyValidationResult_Serialize>("save_provider_api_key", { providerId, apiKey, skipValidation }, options),
+	deleteProviderApiKey: (providerId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_provider_api_key", { providerId }, options),
+	listSubscriptionsOverview: (options?: InvokeOptions) => __TAURI_INVOKE<SubscriptionsOverview_Serialize>("list_subscriptions_overview", undefined, options),
+	updateGrokOauthConfig: (config: GrokOAuthConfig, options?: InvokeOptions) => __TAURI_INVOKE<GrokOAuthConfig>("update_grok_oauth_config", { config }, options),
+	updateCodexOauthConfig: (config: CodexOAuthConfig, options?: InvokeOptions) => __TAURI_INVOKE<CodexOAuthConfig>("update_codex_oauth_config", { config }, options),
+	startGrokDeviceFlow: (options?: InvokeOptions) => __TAURI_INVOKE<DeviceFlowChallenge>("start_grok_device_flow", undefined, options),
+	completeGrokDeviceFlow: (deviceCode: string, intervalSecs: number, expiresInSecs: number, options?: InvokeOptions) => __TAURI_INVOKE<SubscriptionStatus_Serialize>("complete_grok_device_flow", { deviceCode, intervalSecs, expiresInSecs }, options),
+	connectCodexSubscription: (options?: InvokeOptions) => __TAURI_INVOKE<SubscriptionStatus_Serialize>("connect_codex_subscription", undefined, options),
+	importExternalCodexAuth: (options?: InvokeOptions) => __TAURI_INVOKE<SubscriptionStatus_Serialize>("import_external_codex_auth", undefined, options),
+	disconnectSubscription: (providerId: string, options?: InvokeOptions) => __TAURI_INVOKE<SubscriptionStatus_Serialize>("disconnect_subscription", { providerId }, options),
+	cancelSubscriptionConnect: (providerId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("cancel_subscription_connect", { providerId }, options),
+	listLocalEndpoints: (options?: InvokeOptions) => __TAURI_INVOKE<LocalEndpointRecord[]>("list_local_endpoints", undefined, options),
+	createLocalEndpoint: (input: CreateLocalEndpointInput, options?: InvokeOptions) => __TAURI_INVOKE<LocalEndpointRecord>("create_local_endpoint", { input }, options),
+	updateLocalEndpoint: (id: string, input: UpdateLocalEndpointInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<LocalEndpointRecord>("update_local_endpoint", { id, input }, options),
+	deleteLocalEndpoint: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_local_endpoint", { id }, options),
+	discoverLocalEndpoints: (options?: InvokeOptions) => __TAURI_INVOKE<LocalEndpointDiscovery_Serialize[]>("discover_local_endpoints", undefined, options),
+	upsertLocalModelOverride: (input: UpsertLocalModelOverrideInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<LocalModelOverrideRecord_Serialize>("upsert_local_model_override", { input }, options),
+	deleteLocalModelOverride: (endpointId: string, modelId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_local_model_override", { endpointId, modelId }, options),
+	listCatalogModels: (refreshRemote: boolean, options?: InvokeOptions) => __TAURI_INVOKE<CatalogModel_Serialize[]>("list_catalog_models", { refreshRemote }, options),
 };
 
 /* Types */
@@ -21,6 +41,47 @@ export type AppInfo = {
 	name: string,
 	version: string,
 	platform: string,
+};
+
+export type CatalogModel = CatalogModel_Serialize | CatalogModel_Deserialize;
+
+export type CatalogModel_Deserialize = {
+	providerId: string,
+	modelId: string,
+	displayName: string,
+	credentialKind: CredentialKind,
+	contextWindow: number,
+	maxOutputTokens: number,
+	supportsToolCalling: boolean,
+	supportsVision: boolean,
+	reasoning: ReasoningSupport,
+	pricing?: ModelPricing_Deserialize | null,
+};
+
+export type CatalogModel_Serialize = {
+	providerId: string,
+	modelId: string,
+	displayName: string,
+	credentialKind: CredentialKind,
+	contextWindow: number,
+	maxOutputTokens: number,
+	supportsToolCalling: boolean,
+	supportsVision: boolean,
+	reasoning: ReasoningSupport,
+	pricing: ModelPricing_Serialize | null,
+};
+
+export type CodexOAuthConfig = {
+	issuer: string,
+	clientId: string,
+	backendBaseUrl: string,
+	clientVersion: string,
+};
+
+export type CreateLocalEndpointInput = {
+	name: string,
+	preset: LocalPreset,
+	baseUrl: string,
 };
 
 export type CreateProjectInput = {
@@ -40,6 +101,98 @@ export type CreateSessionInput_Serialize = {
 	title: string | null,
 };
 
+export type CredentialKind = "apiKey" | "subscription" | "local";
+
+export type DeviceFlowChallenge = {
+	userCode: string,
+	verificationUri: string,
+	verificationUriComplete: string,
+	deviceCode: string,
+	intervalSecs: number,
+	expiresInSecs: number,
+};
+
+export type GrokOAuthConfig = {
+	issuer: string,
+	clientId: string,
+	proxyBaseUrl: string,
+	clientVersion: string,
+};
+
+export type KeyValidationResult = KeyValidationResult_Serialize | KeyValidationResult_Deserialize;
+
+export type KeyValidationResult_Deserialize = {
+	ok: boolean,
+	checked: boolean,
+	warning?: string | null,
+	error?: string | null,
+};
+
+export type KeyValidationResult_Serialize = {
+	ok: boolean,
+	checked: boolean,
+	warning: string | null,
+	error: string | null,
+};
+
+export type LocalEndpointDiscovery = LocalEndpointDiscovery_Serialize | LocalEndpointDiscovery_Deserialize;
+
+export type LocalEndpointDiscovery_Deserialize = {
+	endpoint: LocalEndpointRecord,
+	status: LocalHealthStatus,
+	latencyMs?: number | null,
+	error?: string | null,
+	models: CatalogModel_Deserialize[],
+	overrides: LocalModelOverrideRecord_Deserialize[],
+};
+
+export type LocalEndpointDiscovery_Serialize = {
+	endpoint: LocalEndpointRecord,
+	status: LocalHealthStatus,
+	latencyMs: number | null,
+	error: string | null,
+	models: CatalogModel_Serialize[],
+	overrides: LocalModelOverrideRecord_Serialize[],
+};
+
+export type LocalEndpointRecord = {
+	id: string,
+	name: string,
+	preset: LocalPreset,
+	baseUrl: string,
+	enabled: boolean,
+	createdAtMs: number,
+	updatedAtMs: number,
+};
+
+export type LocalHealthStatus = "online" | "offline";
+
+export type LocalModelOverrideRecord = LocalModelOverrideRecord_Serialize | LocalModelOverrideRecord_Deserialize;
+
+export type LocalModelOverrideRecord_Deserialize = {
+	endpointId: string,
+	modelId: string,
+	contextWindow?: number | null,
+	maxOutputTokens?: number | null,
+	supportsToolCalling?: boolean | null,
+	supportsVision?: boolean | null,
+	reasoningWireFormat?: string | null,
+	updatedAtMs: number,
+};
+
+export type LocalModelOverrideRecord_Serialize = {
+	endpointId: string,
+	modelId: string,
+	contextWindow: number | null,
+	maxOutputTokens: number | null,
+	supportsToolCalling: boolean | null,
+	supportsVision: boolean | null,
+	reasoningWireFormat: string | null,
+	updatedAtMs: number,
+};
+
+export type LocalPreset = "ollama" | "lm-studio" | "llama-cpp" | "custom";
+
 export type MessageSearchHit = {
 	sessionId: string,
 	projectId: string,
@@ -47,6 +200,22 @@ export type MessageSearchHit = {
 	seq: number,
 	snippet: string,
 	createdAtMs: number,
+};
+
+export type ModelPricing = ModelPricing_Serialize | ModelPricing_Deserialize;
+
+export type ModelPricing_Deserialize = {
+	inputPerMillionUsd: number | null,
+	outputPerMillionUsd: number | null,
+	cacheReadPerMillionUsd?: number | null,
+	cacheWritePerMillionUsd?: number | null,
+};
+
+export type ModelPricing_Serialize = {
+	inputPerMillionUsd: number | null,
+	outputPerMillionUsd: number | null,
+	cacheReadPerMillionUsd: number | null,
+	cacheWritePerMillionUsd: number | null,
 };
 
 export type Project = {
@@ -60,6 +229,36 @@ export type Project = {
 };
 
 export type ProjectKind = "general" | "workspace";
+
+export type ProviderKind = "nativeCloud" | "aggregator" | "localRuntime";
+
+export type ProviderStatusView = ProviderStatusView_Serialize | ProviderStatusView_Deserialize;
+
+export type ProviderStatusView_Deserialize = {
+	id: string,
+	displayName: string,
+	kind: ProviderKind,
+	defaultBaseUrl: string,
+	configured: boolean,
+	maskedKey?: string | null,
+	supportsSubscription: boolean,
+	shadowedBySubscription: boolean,
+};
+
+export type ProviderStatusView_Serialize = {
+	id: string,
+	displayName: string,
+	kind: ProviderKind,
+	defaultBaseUrl: string,
+	configured: boolean,
+	maskedKey: string | null,
+	supportsSubscription: boolean,
+	shadowedBySubscription: boolean,
+};
+
+export type ReasoningEffort = "off" | "low" | "medium" | "high" | "max";
+
+export type ReasoningSupport = { type: "none" } | { type: "toggle" } | { type: "effort"; values: ReasoningEffort[] };
 
 export type SessionSummary = SessionSummary_Serialize | SessionSummary_Deserialize;
 
@@ -91,6 +290,56 @@ export type SessionSummary_Serialize = {
 	updatedAtMs: number,
 };
 
+export type SubscriptionStatus = SubscriptionStatus_Serialize | SubscriptionStatus_Deserialize;
+
+export type SubscriptionStatus_Deserialize = {
+	providerId: string,
+	connected: boolean,
+	accountId?: string | null,
+	planType?: string | null,
+	expiresAtMs?: number | null,
+	borrowedClientWarning?: string | null,
+};
+
+export type SubscriptionStatus_Serialize = {
+	providerId: string,
+	connected: boolean,
+	accountId: string | null,
+	planType: string | null,
+	expiresAtMs: number | null,
+	borrowedClientWarning: string | null,
+};
+
+export type SubscriptionsOverview = SubscriptionsOverview_Serialize | SubscriptionsOverview_Deserialize;
+
+export type SubscriptionsOverview_Deserialize = {
+	grok: SubscriptionStatus_Deserialize,
+	codex: SubscriptionStatus_Deserialize,
+	grokConfig: GrokOAuthConfig,
+	codexConfig: CodexOAuthConfig,
+};
+
+export type SubscriptionsOverview_Serialize = {
+	grok: SubscriptionStatus_Serialize,
+	codex: SubscriptionStatus_Serialize,
+	grokConfig: GrokOAuthConfig,
+	codexConfig: CodexOAuthConfig,
+};
+
+export type UpdateLocalEndpointInput = UpdateLocalEndpointInput_Serialize | UpdateLocalEndpointInput_Deserialize;
+
+export type UpdateLocalEndpointInput_Deserialize = {
+	name?: string | null,
+	baseUrl?: string | null,
+	enabled?: boolean | null,
+};
+
+export type UpdateLocalEndpointInput_Serialize = {
+	name: string | null,
+	baseUrl: string | null,
+	enabled: boolean | null,
+};
+
 export type UpdateProjectInput = UpdateProjectInput_Serialize | UpdateProjectInput_Deserialize;
 
 export type UpdateProjectInput_Deserialize = {
@@ -103,4 +352,26 @@ export type UpdateProjectInput_Serialize = {
 	name: string | null,
 	roots: string[] | null,
 	archived: boolean | null,
+};
+
+export type UpsertLocalModelOverrideInput = UpsertLocalModelOverrideInput_Serialize | UpsertLocalModelOverrideInput_Deserialize;
+
+export type UpsertLocalModelOverrideInput_Deserialize = {
+	endpointId: string,
+	modelId: string,
+	contextWindow?: number | null,
+	maxOutputTokens?: number | null,
+	supportsToolCalling?: boolean | null,
+	supportsVision?: boolean | null,
+	reasoningWireFormat?: string | null,
+};
+
+export type UpsertLocalModelOverrideInput_Serialize = {
+	endpointId: string,
+	modelId: string,
+	contextWindow: number | null,
+	maxOutputTokens: number | null,
+	supportsToolCalling: boolean | null,
+	supportsVision: boolean | null,
+	reasoningWireFormat: string | null,
 };
