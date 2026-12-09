@@ -3916,6 +3916,13 @@ dependencies = [
 [[package]]
 name = "seri-extensions"
 version = "0.1.0"
+dependencies = [
+ "regex",
+ "serde",
+ "seri-storage",
+ "specta",
+ "thiserror 2.0.21",
+]
 
 [[package]]
 name = "seri-providers"
