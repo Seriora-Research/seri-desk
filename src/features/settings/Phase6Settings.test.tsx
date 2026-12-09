@@ -170,6 +170,42 @@ describe("Phase 6 Settings: Automations, Hooks Trust Review, and Diagnostics", (
     await waitFor(() => {
       expect(within(modal).queryByTestId("schedule-card-sched-existing")).not.toBeInTheDocument();
     });
+
+    // Create schedules with explicit UTC and custom fixed offset (-03:00) timezones.
+    fireEvent.change(within(modal).getByTestId("schedule-name-input"), {
+      target: { value: "UTC morning sync" },
+    });
+    fireEvent.change(within(modal).getByTestId("schedule-prompt-input"), {
+      target: { value: "Review CI status." },
+    });
+    fireEvent.change(within(modal).getByTestId("schedule-timezone-select"), {
+      target: { value: "UTC" },
+    });
+    fireEvent.click(within(modal).getByTestId("schedule-create-submit"));
+
+    await waitFor(() => {
+      expect(within(modal).getByText("UTC morning sync")).toBeInTheDocument();
+      expect(within(modal).getByText("TZ: UTC")).toBeInTheDocument();
+    });
+
+    fireEvent.change(within(modal).getByTestId("schedule-name-input"), {
+      target: { value: "Buenos Aires digest" },
+    });
+    fireEvent.change(within(modal).getByTestId("schedule-prompt-input"), {
+      target: { value: "Summarize daily PRs." },
+    });
+    fireEvent.change(within(modal).getByTestId("schedule-timezone-select"), {
+      target: { value: "custom" },
+    });
+    fireEvent.change(within(modal).getByTestId("schedule-timezone-offset"), {
+      target: { value: "-03:00" },
+    });
+    fireEvent.click(within(modal).getByTestId("schedule-create-submit"));
+
+    await waitFor(() => {
+      expect(within(modal).getByText("Buenos Aires digest")).toBeInTheDocument();
+      expect(within(modal).getByText("TZ: -03:00")).toBeInTheDocument();
+    });
   });
 
   it("audits modified hook scripts in HookReviewModal, approves trust, and revokes trust", async () => {
@@ -312,6 +348,26 @@ describe("Phase 6 Settings: Automations, Hooks Trust Review, and Diagnostics", (
         "aria-pressed",
         "true",
       );
+    });
+
+    // Save and clear quick launcher shortcut.
+    fireEvent.change(within(polishCard).getByTestId("pref-shortcut-input"), {
+      target: { value: "Alt+Space" },
+    });
+    fireEvent.click(within(polishCard).getByTestId("pref-shortcut-save"));
+    await waitFor(async () => {
+      expect(within(polishCard).getByTestId("pref-shortcut-feedback")).toHaveTextContent(
+        "Global shortcut set to Alt+Space.",
+      );
+      expect((await client.getDesktopPreferences()).quickLauncherShortcut).toBe("Alt+Space");
+    });
+
+    fireEvent.click(within(polishCard).getByTestId("pref-shortcut-clear"));
+    await waitFor(async () => {
+      expect(within(polishCard).getByTestId("pref-shortcut-feedback")).toHaveTextContent(
+        "Global shortcut cleared.",
+      );
+      expect((await client.getDesktopPreferences()).quickLauncherShortcut).toBeNull();
     });
 
     // Check for Updates.

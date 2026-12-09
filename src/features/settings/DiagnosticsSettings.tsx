@@ -7,6 +7,7 @@ import {
   Download,
   HardDrive,
   Info,
+  Keyboard,
   Monitor,
   RefreshCw,
   ShieldAlert,
@@ -19,7 +20,7 @@ import type {
   DiagnosticStatus,
   UpdateStatusKind,
 } from "../../bindings/tauri";
-import { Badge, Button } from "../../components/ui";
+import { Badge, Button, Input } from "../../components/ui";
 import { formatError } from "../../lib/ipc";
 import { useAppSelector } from "../../stores/appStore";
 
@@ -116,6 +117,8 @@ export function DiagnosticsSettings() {
 
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [localError, setLocalError] = useState<string | null>(null);
+  const [shortcutDraft, setShortcutDraft] = useState("");
+  const [shortcutFeedback, setShortcutFeedback] = useState<string | null>(null);
   const latestPrefsRef = useRef<DesktopPreferences_Serialize>({
     notificationsEnabled: true,
     trayEnabled: false,
@@ -125,6 +128,10 @@ export function DiagnosticsSettings() {
   if (desktopPreferences) {
     latestPrefsRef.current = desktopPreferences;
   }
+
+  useEffect(() => {
+    setShortcutDraft(desktopPreferences?.quickLauncherShortcut ?? "");
+  }, [desktopPreferences?.quickLauncherShortcut]);
 
   useEffect(() => {
     void runDiagnostics(activeProjectId).catch(() => {});
@@ -177,6 +184,33 @@ export function DiagnosticsSettings() {
     setLocalError(null);
     try {
       await updateDesktopPreferences(next);
+    } catch (err) {
+      setLocalError(formatError(err));
+      void loadDesktopPreferences().catch(() => {});
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleSaveShortcut = async (nextShortcut: string | null) => {
+    const trimmed = nextShortcut?.trim() ?? "";
+    const normalized = trimmed.length > 0 ? trimmed : null;
+    const next: DesktopPreferences_Serialize = {
+      ...latestPrefsRef.current,
+      quickLauncherShortcut: normalized,
+    };
+    setBusyKey("pref:shortcut");
+    setLocalError(null);
+    setShortcutFeedback(null);
+    try {
+      const updated = await updateDesktopPreferences(next);
+      latestPrefsRef.current = updated;
+      setShortcutDraft(updated.quickLauncherShortcut ?? "");
+      setShortcutFeedback(
+        updated.quickLauncherShortcut
+          ? `Global shortcut set to ${updated.quickLauncherShortcut}.`
+          : "Global shortcut cleared.",
+      );
     } catch (err) {
       setLocalError(formatError(err));
       void loadDesktopPreferences().catch(() => {});
@@ -476,6 +510,70 @@ export function DiagnosticsSettings() {
             >
               {trayEnabled ? "ON" : "OFF"}
             </button>
+          </div>
+
+          <div className="flex flex-col gap-2.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 py-2.5">
+            <div className="flex min-w-0 items-center gap-2.5">
+              <Keyboard
+                className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]"
+                strokeWidth={1.5}
+              />
+              <div className="min-w-0">
+                <div className="text-xs font-medium text-[var(--text-primary)]">
+                  Quick launcher shortcut
+                </div>
+                <p className="text-[11px] text-[var(--text-muted)]">
+                  Global OS hotkey to reveal and focus Seri from anywhere (e.g. Alt+Space or
+                  Ctrl+Shift+Space).
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="min-w-[180px] flex-1">
+                <Input
+                  value={shortcutDraft}
+                  data-testid="pref-shortcut-input"
+                  aria-label="Quick launcher shortcut"
+                  placeholder="Alt+Space or Ctrl+Shift+Space"
+                  disabled={busyKey === "pref:shortcut"}
+                  onChange={(event) => setShortcutDraft(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter") {
+                      event.preventDefault();
+                      void handleSaveShortcut(shortcutDraft);
+                    }
+                  }}
+                  className="font-mono text-xs"
+                />
+              </div>
+              <Button
+                variant="secondary"
+                size="sm"
+                data-testid="pref-shortcut-save"
+                disabled={busyKey === "pref:shortcut"}
+                onClick={() => void handleSaveShortcut(shortcutDraft)}
+              >
+                <span>{busyKey === "pref:shortcut" ? "Saving..." : "Save"}</span>
+              </Button>
+              {(shortcutDraft.trim().length > 0 || desktopPreferences?.quickLauncherShortcut) && (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  data-testid="pref-shortcut-clear"
+                  disabled={busyKey === "pref:shortcut"}
+                  onClick={() => void handleSaveShortcut(null)}
+                >
+                  <span>Clear</span>
+                </Button>
+              )}
+            </div>
+
+            {shortcutFeedback && (
+              <p data-testid="pref-shortcut-feedback" className="text-[11px] text-[#86efac]">
+                {shortcutFeedback}
+              </p>
+            )}
           </div>
         </div>
 

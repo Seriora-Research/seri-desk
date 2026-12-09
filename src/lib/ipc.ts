@@ -42,6 +42,8 @@ import {
   type RestoreOutcome,
   type RestorePlan,
   type ReviewProposalView_Serialize,
+  type SaveSubagentRoleRoutesInput,
+  type SaveWebSearchConfigInput_Deserialize,
   type ScheduleRecord_Serialize,
   type ScheduleRunRecord_Serialize,
   type SecretScrubReport,
@@ -51,6 +53,7 @@ import {
   type SessionTranscriptView_Serialize,
   type SkillSummaryView_Serialize,
   type StorageGcReport,
+  type SubagentRoleRoutesView,
   type SubscriptionStatus_Serialize,
   type SubscriptionsOverview_Serialize,
   type TodoItem,
@@ -60,6 +63,7 @@ import {
   type UpdateProjectInput_Deserialize,
   type UpdateScheduleInput_Deserialize,
   type UpsertLocalModelOverrideInput_Deserialize,
+  type WebSearchConfigView_Serialize,
 } from "../bindings/tauri";
 
 export const GENERAL_PROJECT_ID = "general";
@@ -214,6 +218,12 @@ export interface DesktopClient {
     preferences: DesktopPreferences_Deserialize,
   ): Promise<DesktopPreferences_Serialize>;
   checkForUpdates(): Promise<UpdateCheckResult_Serialize>;
+  getWebSearchConfig(): Promise<WebSearchConfigView_Serialize>;
+  saveWebSearchConfig(
+    input: SaveWebSearchConfigInput_Deserialize,
+  ): Promise<WebSearchConfigView_Serialize>;
+  getSubagentRoleRoutes(): Promise<SubagentRoleRoutesView>;
+  saveSubagentRoleRoutes(input: SaveSubagentRoleRoutesInput): Promise<SubagentRoleRoutesView>;
 }
 
 export interface PreviewMessageSeed {
@@ -325,6 +335,8 @@ export interface PreviewSeed {
   diagnosticsReport?: DiagnosticsReport_Serialize;
   desktopPreferences?: DesktopPreferences_Serialize;
   updateCheckResult?: UpdateCheckResult_Serialize;
+  webSearchConfig?: WebSearchConfigView_Serialize;
+  subagentRoleRoutes?: SubagentRoleRoutesView;
   onRunScheduleNow?: (
     id: string,
   ) => ScheduleRunRecord_Serialize | Promise<ScheduleRunRecord_Serialize>;
@@ -595,6 +607,10 @@ export function createTauriClient(): DesktopClient {
     getDesktopPreferences: () => commands.getDesktopPreferences(),
     updateDesktopPreferences: (preferences) => commands.updateDesktopPreferences(preferences),
     checkForUpdates: () => commands.checkForUpdates(),
+    getWebSearchConfig: () => commands.getWebSearchConfig(),
+    saveWebSearchConfig: (input) => commands.saveWebSearchConfig(input),
+    getSubagentRoleRoutes: () => commands.getSubagentRoleRoutes(),
+    saveSubagentRoleRoutes: (input) => commands.saveSubagentRoleRoutes(input),
   };
 }
 
@@ -937,6 +953,17 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
         trayEnabled: false,
         quickLauncherShortcut: null,
       };
+  let webSearchConfig: WebSearchConfigView_Serialize = seed.webSearchConfig
+    ? { ...seed.webSearchConfig }
+    : {
+        provider: "duckduckgo",
+        searxngUrl: null,
+        hasTavilyKey: false,
+        hasBraveKey: false,
+      };
+  let subagentRoleRoutes: SubagentRoleRoutesView = seed.subagentRoleRoutes
+    ? { routes: seed.subagentRoleRoutes.routes.map((r) => ({ ...r })) }
+    : { routes: [] };
   let previewStorageFootprint = seed.diagnosticsReport
     ? { ...seed.diagnosticsReport.storage }
     : {
@@ -2555,6 +2582,77 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
         latestVersion: info.version,
         notes: "You are running the latest version.",
       };
+    },
+    async getWebSearchConfig() {
+      return { ...webSearchConfig };
+    },
+    async saveWebSearchConfig(input) {
+      const provider = input.provider.trim().toLowerCase();
+      if (!["duckduckgo", "tavily", "brave", "searxng"].includes(provider)) {
+        throw new Error(`Unsupported web search provider '${provider}'.`);
+      }
+      let searxngUrl = webSearchConfig.searxngUrl;
+      if (input.searxngUrl !== undefined) {
+        const trimmed = input.searxngUrl?.trim() ?? "";
+        if (trimmed.length === 0) {
+          searxngUrl = null;
+        } else {
+          let parsed: URL;
+          try {
+            parsed = new URL(trimmed);
+          } catch {
+            throw new Error("Invalid SearXNG URL.");
+          }
+          if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+            throw new Error("SearXNG URL must be an http(s) URL with a host.");
+          }
+          searxngUrl = trimmed.replace(/\/+$/, "");
+        }
+      }
+      if (provider === "searxng" && !searxngUrl) {
+        throw new Error("SearXNG URL is required when SearXNG is selected.");
+      }
+
+      let hasTavilyKey = webSearchConfig.hasTavilyKey;
+      let hasBraveKey = webSearchConfig.hasBraveKey;
+      if (provider === "tavily" && input.apiKey !== undefined && input.apiKey !== null) {
+        hasTavilyKey = input.apiKey.trim().length > 0;
+      }
+      if (provider === "brave" && input.apiKey !== undefined && input.apiKey !== null) {
+        hasBraveKey = input.apiKey.trim().length > 0;
+      }
+
+      webSearchConfig = {
+        provider,
+        searxngUrl,
+        hasTavilyKey,
+        hasBraveKey,
+      };
+      return { ...webSearchConfig };
+    },
+    async getSubagentRoleRoutes() {
+      return { routes: subagentRoleRoutes.routes.map((r) => ({ ...r })) };
+    },
+    async saveSubagentRoleRoutes(input) {
+      const byRole = new Map<string, string>();
+      for (const entry of input.routes) {
+        const role = entry.role.trim().toLowerCase();
+        if (!role) {
+          throw new Error("Subagent role cannot be empty.");
+        }
+        const modelSpec = entry.modelSpec.trim();
+        if (!modelSpec || modelSpec.toLowerCase() === "inherit") {
+          byRole.delete(role);
+        } else {
+          byRole.set(role, modelSpec);
+        }
+      }
+      subagentRoleRoutes = {
+        routes: Array.from(byRole.entries())
+          .sort(([a], [b]) => a.localeCompare(b))
+          .map(([role, modelSpec]) => ({ role, modelSpec })),
+      };
+      return { routes: subagentRoleRoutes.routes.map((r) => ({ ...r })) };
     },
   };
 }

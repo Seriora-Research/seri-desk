@@ -40,6 +40,8 @@ import type {
   RestoreOutcome,
   RestorePlan,
   ReviewProposalView_Serialize,
+  SaveSubagentRoleRoutesInput,
+  SaveWebSearchConfigInput_Deserialize,
   ScheduleRecord_Serialize,
   ScheduleRunRecord_Serialize,
   SecretScrubReport,
@@ -48,6 +50,7 @@ import type {
   SessionTranscriptView_Serialize,
   SkillSummaryView_Serialize,
   StorageGcReport,
+  SubagentRoleRoutesView,
   SubscriptionStatus_Serialize,
   SubscriptionsOverview_Serialize,
   TodoItem,
@@ -57,6 +60,7 @@ import type {
   UpdateProjectInput_Deserialize,
   UpdateScheduleInput_Deserialize,
   UpsertLocalModelOverrideInput_Deserialize,
+  WebSearchConfigView_Serialize,
 } from "../bindings/tauri";
 import {
   type ActiveStreamState,
@@ -156,6 +160,8 @@ export interface AppState {
   lastScrubReport: SecretScrubReport | null;
   desktopPreferences: DesktopPreferences_Serialize | null;
   updateCheckResult: UpdateCheckResult_Serialize | null;
+  webSearchConfig: WebSearchConfigView_Serialize | null;
+  subagentRoleRoutes: SubagentRoleRoutesView | null;
   commandPaletteOpen: boolean;
 }
 
@@ -313,6 +319,12 @@ export interface AppActions {
     preferences: DesktopPreferences_Deserialize,
   ) => Promise<DesktopPreferences_Serialize>;
   checkForUpdates: () => Promise<UpdateCheckResult_Serialize>;
+  loadWebSearchConfig: () => Promise<WebSearchConfigView_Serialize>;
+  saveWebSearchConfig: (
+    input: SaveWebSearchConfigInput_Deserialize,
+  ) => Promise<WebSearchConfigView_Serialize>;
+  loadSubagentRoleRoutes: () => Promise<SubagentRoleRoutesView>;
+  saveSubagentRoleRoutes: (input: SaveSubagentRoleRoutesInput) => Promise<SubagentRoleRoutesView>;
 }
 
 export type AppStore = AppState & AppActions;
@@ -513,6 +525,8 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
       lastScrubReport: null,
       desktopPreferences: null,
       updateCheckResult: null,
+      webSearchConfig: null,
+      subagentRoleRoutes: null,
       commandPaletteOpen: false,
 
       async bootstrap() {
@@ -2193,6 +2207,32 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
         const result = await client.checkForUpdates();
         set({ updateCheckResult: result });
         return result;
+      },
+
+      async loadWebSearchConfig() {
+        const webSearchConfig = await client.getWebSearchConfig();
+        set({ webSearchConfig });
+        return webSearchConfig;
+      },
+
+      async saveWebSearchConfig(input) {
+        set({ error: null });
+        const webSearchConfig = await client.saveWebSearchConfig(input);
+        set({ webSearchConfig });
+        return webSearchConfig;
+      },
+
+      async loadSubagentRoleRoutes() {
+        const subagentRoleRoutes = await client.getSubagentRoleRoutes();
+        set({ subagentRoleRoutes });
+        return subagentRoleRoutes;
+      },
+
+      async saveSubagentRoleRoutes(input) {
+        set({ error: null });
+        const subagentRoleRoutes = await client.saveSubagentRoleRoutes(input);
+        set({ subagentRoleRoutes });
+        return subagentRoleRoutes;
       },
     };
   });
