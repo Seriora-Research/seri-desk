@@ -415,6 +415,7 @@ fn merge_counts(target: &mut BTreeMap<SecretKind, usize>, addition: BTreeMap<Sec
 
 fn is_image_node(map: &Map<String, Value>) -> bool {
     map.get("mediaType")
+        .or_else(|| map.get("media_type"))
         .or_else(|| map.get("mime"))
         .and_then(Value::as_str)
         .is_some_and(|media| media.starts_with("image/"))
@@ -432,11 +433,15 @@ fn is_withheld_tool_call(map: &Map<String, Value>, withheld_ids: &HashSet<String
     if withheld_ids.is_empty() {
         return false;
     }
-    if map.get("type").and_then(Value::as_str) != Some("tool-call") {
+    let Some(part_type) = map.get("type").and_then(Value::as_str) else {
+        return false;
+    };
+    if part_type != "tool-call" && part_type != "toolCall" {
         return false;
     }
     map.get("toolCallId")
         .or_else(|| map.get("tool_call_id"))
+        .or_else(|| map.get("id"))
         .and_then(Value::as_str)
         .is_some_and(|id| withheld_ids.contains(id))
 }
@@ -483,7 +488,7 @@ fn redact_value(
             let mut next = Map::with_capacity(map.len());
             for (key, entry) in map {
                 let child_mode = if mode == LeafMode::Withhold
-                    || (withhold_call && (key == "input" || key == "args"))
+                    || (withhold_call && (key == "input" || key == "args" || key == "arguments"))
                 {
                     LeafMode::Withhold
                 } else {
@@ -840,5 +845,39 @@ mod tests {
         );
         let parsed: SecretKind = serde_json::from_str("\"url-credential\"").unwrap();
         assert_eq!(parsed, SecretKind::UrlCredential);
+    }
+
+    #[test]
+    fn redact_json_withholds_camel_case_tool_call_arguments_and_skips_snake_case_image() {
+        let payload = json!({
+            "role": "assistant",
+            "parts": [
+                {
+                    "type": "toolCall",
+                    "id": "call-1",
+                    "name": "write_file",
+                    "arguments": {
+                        "path": "/secret/file.env",
+                        "content": "sensitive value"
+                    }
+                },
+                {
+                    "type": "image",
+                    "media_type": "image/png",
+                    "base64_data": "ghp_1234567890abcdefghij9999"
+                }
+            ]
+        });
+        let withheld = HashSet::from(["call-1".to_string()]);
+        let (redacted, counts) = redact_json(&payload, &withheld);
+        assert_eq!(
+            redacted["parts"][0]["arguments"],
+            json!({
+                "path": "[redacted:withheld]",
+                "content": "[redacted:withheld]"
+            })
+        );
+        assert_eq!(redacted["parts"][1], payload["parts"][1]);
+        assert_eq!(counts, BTreeMap::from([(SecretKind::Withheld, 2)]));
     }
 }
