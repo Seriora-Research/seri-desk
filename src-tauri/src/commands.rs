@@ -44,7 +44,8 @@ use crate::chat::{
     SessionTranscriptView,
 };
 use crate::desktop::{
-    check_for_updates_impl, get_desktop_preferences_impl, notify_if_unfocused, sync_system_tray,
+    check_for_updates_impl, get_desktop_preferences_impl, normalize_desktop_preferences,
+    notify_if_unfocused, sync_quick_launcher_shortcut, sync_system_tray,
     update_desktop_preferences_impl, DesktopPreferences, UpdateCheckResult,
 };
 use crate::diagnostics::{
@@ -1023,7 +1024,9 @@ pub fn update_desktop_preferences(
     state: State<'_, AppState>,
     preferences: DesktopPreferences,
 ) -> Result<DesktopPreferences, String> {
-    let saved = update_desktop_preferences_impl(&state, preferences)?;
+    let normalized = normalize_desktop_preferences(preferences)?;
+    sync_quick_launcher_shortcut(&app, normalized.quick_launcher_shortcut.as_deref())?;
+    let saved = update_desktop_preferences_impl(&state, normalized)?;
     sync_system_tray(&app, saved.tray_enabled);
     Ok(saved)
 }

@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
 use seri_core::{CompactionHold, InterruptGate, SessionTurnRegistry};
@@ -43,6 +44,7 @@ pub struct AppState {
     pub oauth_cancels: Mutex<HashMap<String, CancellationToken>>,
     pub grok_pending_endpoints: Mutex<HashMap<String, GrokOidcEndpoints>>,
     pub scheduler_cancel: CancellationToken,
+    pub quitting: AtomicBool,
 }
 
 impl AppState {
@@ -94,6 +96,7 @@ impl AppState {
             oauth_cancels: Mutex::new(HashMap::new()),
             grok_pending_endpoints: Mutex::new(HashMap::new()),
             scheduler_cancel: CancellationToken::new(),
+            quitting: AtomicBool::new(false),
         })
     }
 
