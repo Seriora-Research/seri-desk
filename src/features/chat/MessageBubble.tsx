@@ -1,0 +1,393 @@
+import {
+  AlertTriangle,
+  Brain,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Copy,
+  GitFork,
+  RotateCcw,
+} from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import type { AttachedImageView, ChatMessageView, MessagePartView } from "../../bindings/tauri";
+import { useAppSelector } from "../../stores/appStore";
+import {
+  type ActiveStreamState,
+  formatCostReport,
+  formatLatency,
+  formatShortRouteBadge,
+  formatTokenCount,
+  getAvailableCatalogModels,
+  modelKey,
+  type SelectedModel,
+  type TurnMetadata,
+  toSelectedModel,
+} from "./chatModels";
+import { MarkdownContent } from "./MarkdownContent";
+
+function ReasoningDisclosure({
+  reasoning,
+  streaming = false,
+}: {
+  reasoning: string;
+  streaming?: boolean;
+}) {
+  const [expanded, setExpanded] = useState(false);
+
+  if (reasoning.trim().length === 0) {
+    return null;
+  }
+
+  return (
+    <div className="mb-3">
+      <button
+        type="button"
+        data-testid="reasoning-toggle"
+        aria-expanded={expanded}
+        onClick={() => setExpanded((prev) => !prev)}
+        className="inline-flex items-center gap-1.5 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-secondary)] transition-colors hover:border-[#32323a] hover:text-[var(--text-primary)]"
+      >
+        <Brain className="h-3 w-3 text-[var(--text-muted)]" strokeWidth={1.5} />
+        <span>{streaming ? "Thinking..." : "Reasoning"}</span>
+        {expanded ? (
+          <ChevronDown className="h-3 w-3 text-[var(--text-muted)]" strokeWidth={1.5} />
+        ) : (
+          <ChevronRight className="h-3 w-3 text-[var(--text-muted)]" strokeWidth={1.5} />
+        )}
+      </button>
+      {expanded && (
+        <div
+          data-testid="reasoning-content"
+          className="mt-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 py-2.5 font-mono text-[12px] leading-relaxed whitespace-pre-wrap text-[var(--text-secondary)]"
+        >
+          {reasoning}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function TurnFooter({ meta, responseText }: { meta?: TurnMetadata; responseText: string }) {
+  const [copied, setCopied] = useState(false);
+
+  const items: { id: string; text: string }[] = [];
+  if (meta) {
+    items.push({ id: "model", text: meta.modelId });
+    const route = meta.servedProvider
+      ? `${formatShortRouteBadge(meta.providerId, meta.credentialKind)}${
+          meta.servedProvider !== meta.providerId ? ` (${meta.servedProvider})` : ""
+        }`
+      : formatShortRouteBadge(meta.providerId, meta.credentialKind);
+    items.push({ id: "route", text: route });
+    if (meta.usage) {
+      items.push({
+        id: "usage",
+        text: `${formatTokenCount(meta.usage.inputTokens)} in / ${formatTokenCount(meta.usage.outputTokens)} out`,
+      });
+    }
+    if (meta.latencyMs !== null) {
+      items.push({ id: "latency", text: formatLatency(meta.latencyMs) });
+    }
+    const costLabel = formatCostReport(meta.cost);
+    if (costLabel) {
+      items.push({ id: "cost", text: costLabel });
+    }
+    if (meta.doneReason && meta.doneReason !== "no-tool-call") {
+      items.push({ id: "reason", text: meta.doneReason });
+    }
+  }
+
+  const handleCopy = async () => {
+    try {
+      await navigator.clipboard?.writeText(responseText);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1500);
+    } catch {
+      setCopied(false);
+    }
+  };
+
+  if (items.length === 0 && responseText.length === 0) {
+    return null;
+  }
+
+  return (
+    <div className="mt-2.5 flex items-center justify-between gap-3">
+      {items.length > 0 ? (
+        <div
+          data-testid="turn-metadata"
+          className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 font-mono text-[11px] text-[var(--text-muted)]"
+        >
+          {items.map((item, idx) => (
+            <span key={item.id} className="inline-flex items-center gap-1.5">
+              {idx > 0 && <span aria-hidden="true">·</span>}
+              <span>{item.text}</span>
+            </span>
+          ))}
+        </div>
+      ) : (
+        <span />
+      )}
+      {responseText.length > 0 && (
+        <button
+          type="button"
+          aria-label="Copy response"
+          onClick={() => void handleCopy()}
+          className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-[var(--text-muted)] opacity-0 transition-opacity hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] focus:opacity-100 group-hover:opacity-100"
+        >
+          {copied ? (
+            <>
+              <Check className="h-3 w-3 text-[#86efac]" strokeWidth={1.75} />
+              <span>Copied</span>
+            </>
+          ) : (
+            <>
+              <Copy className="h-3 w-3" strokeWidth={1.5} />
+              <span>Copy</span>
+            </>
+          )}
+        </button>
+      )}
+    </div>
+  );
+}
+
+function ImageAttachments({
+  images,
+}: {
+  images: readonly { sha256: string; mime: string; url: string }[];
+}) {
+  if (images.length === 0) {
+    return null;
+  }
+  return (
+    <div className="mt-2 flex flex-wrap gap-2">
+      {images.map((img) => (
+        <a
+          key={img.sha256}
+          href={img.url}
+          target="_blank"
+          rel="noreferrer noopener"
+          className="block overflow-hidden rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-primary)]"
+        >
+          <img
+            src={img.url}
+            alt={`Attached ${img.mime}`}
+            className="max-h-48 max-w-[240px] object-contain"
+          />
+        </a>
+      ))}
+    </div>
+  );
+}
+
+function RerunModelPopover({
+  onChoose,
+  onClose,
+}: {
+  onChoose: (model: SelectedModel) => void;
+  onClose: () => void;
+}) {
+  const catalogModels = useAppSelector((s) => s.catalogModels);
+  const providerStatuses = useAppSelector((s) => s.providerStatuses);
+  const subscriptionsOverview = useAppSelector((s) => s.subscriptionsOverview);
+  const ref = useRef<HTMLDivElement>(null);
+
+  const available = useMemo(
+    () => getAvailableCatalogModels(catalogModels, providerStatuses, subscriptionsOverview),
+    [catalogModels, providerStatuses, subscriptionsOverview],
+  );
+
+  useEffect(() => {
+    const handlePointerDown = (event: MouseEvent) => {
+      if (ref.current && event.target instanceof Node && !ref.current.contains(event.target)) {
+        onClose();
+      }
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        onClose();
+      }
+    };
+    window.addEventListener("mousedown", handlePointerDown);
+    window.addEventListener("keydown", handleKeyDown);
+    return () => {
+      window.removeEventListener("mousedown", handlePointerDown);
+      window.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [onClose]);
+
+  return (
+    <div
+      ref={ref}
+      role="menu"
+      data-testid="rerun-model-popover"
+      className="absolute top-full right-0 z-30 mt-1 w-64 overflow-hidden rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-1 shadow-xl"
+    >
+      <div className="px-2 py-1 text-[10px] font-medium tracking-wider text-[var(--text-muted)] uppercase">
+        Fork &amp; re-run with
+      </div>
+      <div className="max-h-56 overflow-y-auto">
+        {available.length === 0 ? (
+          <p className="px-2 py-2 text-xs text-[var(--text-muted)]">No models configured.</p>
+        ) : (
+          available.map((model) => (
+            <button
+              key={modelKey(model)}
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                onChoose(toSelectedModel(model));
+                onClose();
+              }}
+              className="flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-xs text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
+            >
+              <span className="truncate font-medium text-[var(--text-primary)]">
+                {model.displayName}
+              </span>
+              <span className="shrink-0 font-mono text-[10px] text-[var(--text-muted)]">
+                {formatShortRouteBadge(model.providerId, model.credentialKind)}
+              </span>
+            </button>
+          ))
+        )}
+      </div>
+    </div>
+  );
+}
+
+export interface MessageBubbleProps {
+  message: ChatMessageView;
+  turnMeta?: TurnMetadata;
+  disabled?: boolean;
+  onFork: (upToSeq: number) => void;
+  onForkAndRerun: (upToSeq: number, model: SelectedModel) => void;
+}
+
+export function MessageBubble({
+  message,
+  turnMeta,
+  disabled = false,
+  onFork,
+  onForkAndRerun,
+}: MessageBubbleProps) {
+  const [rerunOpen, setRerunOpen] = useState(false);
+
+  const textParts = message.parts.filter(
+    (p): p is Extract<MessagePartView, { type: "text" }> => p.type === "text",
+  );
+  const imageParts = message.parts.filter(
+    (p): p is Extract<MessagePartView, { type: "artifactImage" }> => p.type === "artifactImage",
+  );
+  const fullText = textParts.map((p) => p.text).join("\n\n");
+
+  if (message.role === "user") {
+    return (
+      <div
+        data-testid={`message-user-${message.seq}`}
+        className="group flex flex-col items-end gap-1"
+      >
+        <div className="max-w-[85%] rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-4 py-2.5 text-[14px] leading-relaxed text-[var(--text-primary)]">
+          {fullText.length > 0 && <div className="whitespace-pre-wrap break-words">{fullText}</div>}
+          <ImageAttachments images={imageParts} />
+        </div>
+
+        <div className="relative flex items-center gap-1 opacity-0 transition-opacity focus-within:opacity-100 group-hover:opacity-100">
+          <button
+            type="button"
+            disabled={disabled}
+            data-testid="fork-msg-btn"
+            title="Fork from here"
+            onClick={() => onFork(message.seq)}
+            className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] disabled:pointer-events-none disabled:opacity-45"
+          >
+            <GitFork className="h-3 w-3" strokeWidth={1.5} />
+            <span>Fork</span>
+          </button>
+          <button
+            type="button"
+            disabled={disabled}
+            data-testid="rerun-msg-btn"
+            title="Fork and re-run with another model"
+            onClick={() => setRerunOpen((prev) => !prev)}
+            className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] disabled:pointer-events-none disabled:opacity-45"
+          >
+            <RotateCcw className="h-3 w-3" strokeWidth={1.5} />
+            <span>Re-run</span>
+          </button>
+          {rerunOpen && (
+            <RerunModelPopover
+              onChoose={(model) => onForkAndRerun(message.seq, model)}
+              onClose={() => setRerunOpen(false)}
+            />
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div
+      data-testid={`message-assistant-${message.seq}`}
+      className="group flex w-full flex-col items-start"
+    >
+      {turnMeta && <ReasoningDisclosure reasoning={turnMeta.reasoning} />}
+      {fullText.length > 0 && <MarkdownContent content={fullText} />}
+      <ImageAttachments images={imageParts} />
+      <TurnFooter meta={turnMeta} responseText={fullText} />
+    </div>
+  );
+}
+
+export function OptimisticUserBubble({
+  text,
+  attachments,
+}: {
+  text: string | null;
+  attachments: readonly AttachedImageView[];
+}) {
+  if ((!text || text.length === 0) && attachments.length === 0) {
+    return null;
+  }
+  return (
+    <div className="flex flex-col items-end">
+      <div className="max-w-[85%] rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-4 py-2.5 text-[14px] leading-relaxed text-[var(--text-primary)]">
+        {text && text.length > 0 && <div className="whitespace-pre-wrap break-words">{text}</div>}
+        <ImageAttachments images={attachments} />
+      </div>
+    </div>
+  );
+}
+
+export function StreamingAssistantBubble({ stream }: { stream: ActiveStreamState }) {
+  return (
+    <div data-testid="streaming-assistant-bubble" className="flex w-full flex-col items-start">
+      {stream.reasoning.length > 0 && (
+        <ReasoningDisclosure reasoning={stream.reasoning} streaming={stream.turnActive} />
+      )}
+      {stream.text.length > 0 ? (
+        <MarkdownContent content={stream.text} />
+      ) : (
+        stream.turnActive && (
+          <div className="inline-flex items-center gap-2 py-1 text-xs text-[var(--text-muted)]">
+            <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-[var(--text-secondary)]" />
+            <span>{stream.reasoning.length > 0 ? "Thinking..." : "Generating..."}</span>
+          </div>
+        )
+      )}
+      {stream.warnings.length > 0 && (
+        <div className="mt-2 flex flex-col gap-1">
+          {Array.from(new Set(stream.warnings)).map((warning) => (
+            <div
+              key={warning}
+              className="inline-flex items-center gap-1.5 rounded-md border border-[#3f3422] bg-[#1a1611] px-2.5 py-1 text-[11px] text-[#fcd34d]"
+            >
+              <AlertTriangle className="h-3 w-3 shrink-0" strokeWidth={1.5} />
+              <span>{warning}</span>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
