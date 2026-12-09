@@ -1,9 +1,9 @@
 import { AlertCircle, X } from "lucide-react";
 import { useEffect } from "react";
+import { ChatView } from "./features/chat/ChatView";
 import { NewProjectModal } from "./features/projects/NewProjectModal";
 import { Sidebar } from "./features/projects/Sidebar";
 import { SettingsModal } from "./features/settings/SettingsModal";
-import { WorkspacePlaceholder } from "./features/workspace/WorkspacePlaceholder";
 import { AppStoreContext, type AppStoreHook, useAppSelector, useAppStore } from "./stores/appStore";
 
 function ErrorBanner() {
@@ -63,7 +63,7 @@ function DesktopShell() {
       <ErrorBanner />
       <div className="flex min-h-0 flex-1 overflow-hidden">
         <Sidebar />
-        <WorkspacePlaceholder />
+        <ChatView />
       </div>
       <NewProjectModal />
       <SettingsModal />

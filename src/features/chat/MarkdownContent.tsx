@@ -1,0 +1,330 @@
+import { Check, Copy } from "lucide-react";
+import { isValidElement, type ReactNode, useState } from "react";
+import ReactMarkdown, { type Components } from "react-markdown";
+import remarkGfm from "remark-gfm";
+
+const KEYWORD_SET = new Set([
+  "async",
+  "await",
+  "break",
+  "case",
+  "catch",
+  "class",
+  "const",
+  "continue",
+  "def",
+  "default",
+  "elif",
+  "else",
+  "enum",
+  "export",
+  "extends",
+  "false",
+  "fn",
+  "for",
+  "from",
+  "function",
+  "if",
+  "impl",
+  "import",
+  "in",
+  "interface",
+  "let",
+  "loop",
+  "match",
+  "mod",
+  "mut",
+  "new",
+  "null",
+  "pub",
+  "return",
+  "self",
+  "static",
+  "struct",
+  "switch",
+  "throw",
+  "trait",
+  "true",
+  "try",
+  "type",
+  "undefined",
+  "use",
+  "var",
+  "where",
+  "while",
+]);
+
+const HIGHLIGHTABLE_LANGS = new Set([
+  "ts",
+  "tsx",
+  "typescript",
+  "js",
+  "jsx",
+  "javascript",
+  "rs",
+  "rust",
+  "py",
+  "python",
+  "json",
+  "sh",
+  "bash",
+  "zsh",
+  "sql",
+  "go",
+  "java",
+  "c",
+  "cpp",
+  "css",
+]);
+
+interface CodeToken {
+  kind: "plain" | "comment" | "string" | "keyword" | "number";
+  text: string;
+  offset: number;
+}
+
+const TOKEN_COLORS: Record<CodeToken["kind"], string> = {
+  plain: "text-[#e4e4e7]",
+  comment: "text-[#63636e] italic",
+  string: "text-[#86efac]",
+  keyword: "text-[#93c5fd]",
+  number: "text-[#fcd34d]",
+};
+
+function tokenizeLine(line: string, lang: string): CodeToken[] {
+  if (!HIGHLIGHTABLE_LANGS.has(lang.toLowerCase())) {
+    return [{ kind: "plain", text: line, offset: 0 }];
+  }
+
+  const tokens: CodeToken[] = [];
+  const pattern =
+    /(\/\/.*$|#.*$|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|\b\d+(?:\.\d+)?\b|\b[A-Za-z_][A-Za-z0-9_]*\b)/g;
+
+  let lastIndex = 0;
+  let match: RegExpExecArray | null = pattern.exec(line);
+  while (match !== null) {
+    if (match.index > lastIndex) {
+      tokens.push({ kind: "plain", text: line.slice(lastIndex, match.index), offset: lastIndex });
+    }
+    const raw = match[0];
+    if (
+      raw.startsWith("//") ||
+      (raw.startsWith("#") &&
+        (lang === "py" || lang === "python" || lang === "sh" || lang === "bash" || lang === "zsh"))
+    ) {
+      tokens.push({ kind: "comment", text: raw, offset: match.index });
+    } else if (raw.startsWith('"') || raw.startsWith("'") || raw.startsWith("`")) {
+      tokens.push({ kind: "string", text: raw, offset: match.index });
+    } else if (/^\d/.test(raw)) {
+      tokens.push({ kind: "number", text: raw, offset: match.index });
+    } else if (KEYWORD_SET.has(raw)) {
+      tokens.push({ kind: "keyword", text: raw, offset: match.index });
+    } else {
+      tokens.push({ kind: "plain", text: raw, offset: match.index });
+    }
+    lastIndex = match.index + raw.length;
+    match = pattern.exec(line);
+  }
+  if (lastIndex < line.length) {
+    tokens.push({ kind: "plain", text: line.slice(lastIndex), offset: lastIndex });
+  }
+  return tokens;
+}
+
+function buildCodeLines(code: string, language: string) {
+  const rawLines = code.replace(/\n$/, "").split("\n");
+  let offset = 0;
+  return rawLines.map((text) => {
+    const lineOffset = offset;
+    offset += text.length + 1;
+    return {
+      offset: lineOffset,
+      tokens: tokenizeLine(text, language),
+    };
+  });
+}
+
+function CodeBlock({ language, code }: { language: string; code: string }) {
+  const [copied, setCopied] = useState(false);
+
+  const handleCopy = async () => {
+    try {
+      await navigator.clipboard?.writeText(code);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1500);
+    } catch {
+      setCopied(false);
+    }
+  };
+
+  const lines = buildCodeLines(code, language);
+
+  return (
+    <div className="my-3 overflow-hidden rounded-lg border border-[var(--border-hairline)] bg-[#0d0d10]">
+      <div className="flex items-center justify-between border-b border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 py-1.5">
+        <span className="font-mono text-[11px] text-[var(--text-muted)]">{language || "text"}</span>
+        <button
+          type="button"
+          onClick={() => void handleCopy()}
+          aria-label="Copy code"
+          className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
+        >
+          {copied ? (
+            <>
+              <Check className="h-3 w-3 text-[#86efac]" strokeWidth={1.75} />
+              <span>Copied</span>
+            </>
+          ) : (
+            <>
+              <Copy className="h-3 w-3" strokeWidth={1.5} />
+              <span>Copy</span>
+            </>
+          )}
+        </button>
+      </div>
+      <pre className="m-0 overflow-x-auto p-3 font-mono text-[12.5px] leading-relaxed">
+        <code>
+          {lines.map((line) => (
+            <span key={line.offset} className="block">
+              {line.tokens.length === 0 ? "\u00A0" : null}
+              {line.tokens.map((token) => (
+                <span key={token.offset} className={TOKEN_COLORS[token.kind]}>
+                  {token.text}
+                </span>
+              ))}
+            </span>
+          ))}
+        </code>
+      </pre>
+    </div>
+  );
+}
+
+function extractText(node: ReactNode): string {
+  if (typeof node === "string" || typeof node === "number") {
+    return String(node);
+  }
+  if (Array.isArray(node)) {
+    return node.map(extractText).join("");
+  }
+  if (isValidElement<{ children?: ReactNode }>(node)) {
+    return extractText(node.props.children);
+  }
+  return "";
+}
+
+const MARKDOWN_COMPONENTS: Components = {
+  pre({ children }) {
+    if (isValidElement<{ className?: string; children?: ReactNode }>(children)) {
+      const className = children.props.className ?? "";
+      const match = /language-([^\s]+)/.exec(className);
+      const language = match?.[1] ?? "";
+      const code = extractText(children.props.children);
+      return <CodeBlock language={language} code={code} />;
+    }
+    return <CodeBlock language="" code={extractText(children)} />;
+  },
+  code({ className, children, ...rest }) {
+    return (
+      <code
+        className={`rounded border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-1.5 py-0.5 font-mono text-[12.5px] text-[var(--text-primary)] ${className ?? ""}`}
+        {...rest}
+      >
+        {children}
+      </code>
+    );
+  },
+  p({ children }) {
+    return <p className="my-2 leading-relaxed first:mt-0 last:mb-0">{children}</p>;
+  },
+  h1({ children }) {
+    return (
+      <h1 className="mt-5 mb-2 text-lg font-semibold tracking-tight text-[var(--text-primary)] first:mt-0">
+        {children}
+      </h1>
+    );
+  },
+  h2({ children }) {
+    return (
+      <h2 className="mt-4 mb-2 text-base font-semibold tracking-tight text-[var(--text-primary)] first:mt-0">
+        {children}
+      </h2>
+    );
+  },
+  h3({ children }) {
+    return (
+      <h3 className="mt-3 mb-1.5 text-sm font-semibold text-[var(--text-primary)] first:mt-0">
+        {children}
+      </h3>
+    );
+  },
+  ul({ children }) {
+    return <ul className="my-2 list-disc space-y-1 pl-5">{children}</ul>;
+  },
+  ol({ children }) {
+    return <ol className="my-2 list-decimal space-y-1 pl-5">{children}</ol>;
+  },
+  li({ children }) {
+    return <li className="leading-relaxed">{children}</li>;
+  },
+  blockquote({ children }) {
+    return (
+      <blockquote className="my-3 border-l-2 border-[#32323a] pl-3 text-[var(--text-secondary)]">
+        {children}
+      </blockquote>
+    );
+  },
+  a({ href, children }) {
+    return (
+      <a
+        href={href}
+        target="_blank"
+        rel="noreferrer noopener"
+        className="text-[var(--text-primary)] underline decoration-[#52525b] underline-offset-4 transition-colors hover:decoration-[var(--text-primary)]"
+      >
+        {children}
+      </a>
+    );
+  },
+  hr() {
+    return <hr className="my-4 border-t border-[var(--border-hairline)]" />;
+  },
+  table({ children }) {
+    return (
+      <div className="my-3 overflow-x-auto rounded-lg border border-[var(--border-hairline)]">
+        <table className="w-full border-collapse text-left text-xs">{children}</table>
+      </div>
+    );
+  },
+  thead({ children }) {
+    return (
+      <thead className="border-b border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--text-secondary)]">
+        {children}
+      </thead>
+    );
+  },
+  th({ children }) {
+    return <th className="px-3 py-2 font-medium">{children}</th>;
+  },
+  td({ children }) {
+    return (
+      <td className="border-t border-[var(--border-hairline)] px-3 py-2 text-[#e4e4e7]">
+        {children}
+      </td>
+    );
+  },
+};
+
+export interface MarkdownContentProps {
+  content: string;
+}
+
+export function MarkdownContent({ content }: MarkdownContentProps) {
+  return (
+    <div className="min-w-0 text-[14px] text-[#e4e4e7]">
+      <ReactMarkdown remarkPlugins={[remarkGfm]} components={MARKDOWN_COMPONENTS}>
+        {content}
+      </ReactMarkdown>
+    </div>
+  );
+}
