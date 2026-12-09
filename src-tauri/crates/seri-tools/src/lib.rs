@@ -1,5 +1,6 @@
 //! Permission gate, safety rails, workspace tools, and BLAKE3 checkpoints for Seri.
 
+pub mod checkpoint;
 pub mod diff;
 pub mod eol;
 pub mod error;
@@ -10,6 +11,10 @@ pub mod suite;
 pub mod tools;
 pub mod truncate;
 
+pub use checkpoint::{
+    normalize_checkpoint_path, CheckpointStore, CheckpointWarningCallback, DEFAULT_KEEP_SESSIONS,
+    MAX_SHELL_SNAPSHOT_FILES, MAX_SHELL_SNAPSHOT_FILE_BYTES,
+};
 pub use diff::{
     compute_file_diff, DiffHunk, DiffLine, DiffLineKind, FileDiff, DEFAULT_DIFF_CONTEXT_LINES,
 };
@@ -35,7 +40,8 @@ pub use safety::{
 };
 pub use suite::{
     builtin_tool_definitions, BeforeMutationFuture, BeforeMutationHook, FileDiffCallback,
-    InterruptEventCallback, InterruptLifecycleEvent, MutationTarget, ToolSuite,
+    InterruptEventCallback, InterruptLifecycleEvent, MutationTarget, PostWriteFuture,
+    PostWriteHook, ToolSuite,
 };
 pub use tools::{
     apply_edit_str, build_web_http_client, describe_near_miss, edit_file, glob_files, grep_files,

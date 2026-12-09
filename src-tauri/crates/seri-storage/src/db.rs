@@ -11,15 +11,17 @@ use uuid::Uuid;
 
 use crate::error::StorageError;
 use crate::models::{
-    ArtifactRecord, CatalogCacheEntry, CreateLocalEndpointInput, CreateProjectInput,
-    CreateSessionInput, LocalEndpointRecord, LocalModelOverrideRecord, LocalPreset,
-    MessageSearchHit, Project, ProjectKind, ScrubReport, SessionCompactState, SessionSummary,
+    ArtifactRecord, CatalogCacheEntry, CheckpointEntryRecord, CheckpointEntryState, CheckpointKind,
+    CheckpointRecord, CreateLocalEndpointInput, CreateProjectInput, CreateSessionInput,
+    LocalEndpointRecord, LocalModelOverrideRecord, LocalPreset, MessageSearchHit,
+    NewCheckpointInput, Project, ProjectKind, ScrubReport, SessionCompactState, SessionSummary,
     StoredMessage, UpdateLocalEndpointInput, UpdateProjectInput, UpsertLocalModelOverrideInput,
     GENERAL_PROJECT_ID,
 };
 use crate::redact::{redact_json, redact_text, SecretKind};
 
-const LATEST_SCHEMA_VERSION: i64 = 2;
+const LATEST_SCHEMA_VERSION: i64 = 3;
+pub const DEFAULT_KEEP_CHECKPOINT_SESSIONS: usize = 30;
 const BUSY_TIMEOUT_MS: i64 = 5_000;
 const DEFAULT_SEARCH_LIMIT: u32 = 20;
 const MAX_SEARCH_LIMIT: u32 = 200;
@@ -144,6 +146,52 @@ CREATE TABLE IF NOT EXISTS local_model_overrides (
     PRIMARY KEY (endpoint_id, model_id),
     FOREIGN KEY (endpoint_id) REFERENCES local_endpoints(id) ON DELETE CASCADE
 );
+"#;
+
+const MIGRATION_V3_SQL: &str = r#"
+CREATE TABLE IF NOT EXISTS checkpoints (
+    id TEXT PRIMARY KEY NOT NULL,
+    session_id TEXT NOT NULL,
+    project_id TEXT NOT NULL,
+    seq INTEGER NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('mutation', 'pre-undo', 'barrier')),
+    tool_name TEXT NOT NULL,
+    summary TEXT NOT NULL,
+    created_at_ms INTEGER NOT NULL,
+    FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_checkpoints_session_seq
+    ON checkpoints(session_id, seq);
+
+CREATE INDEX IF NOT EXISTS idx_checkpoints_project_session
+    ON checkpoints(project_id, session_id);
+
+CREATE TABLE IF NOT EXISTS checkpoint_entries (
+    checkpoint_id TEXT NOT NULL,
+    path TEXT NOT NULL,
+    state TEXT NOT NULL CHECK (state IN ('present', 'absent')),
+    blake3_hash TEXT,
+    bytes INTEGER,
+    PRIMARY KEY (checkpoint_id, path),
+    FOREIGN KEY (checkpoint_id) REFERENCES checkpoints(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_checkpoint_entries_hash
+    ON checkpoint_entries(blake3_hash)
+    WHERE blake3_hash IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS write_ledger (
+    session_id TEXT NOT NULL,
+    path TEXT NOT NULL,
+    blake3_hash TEXT NOT NULL,
+    recorded_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (session_id, path, blake3_hash),
+    FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_write_ledger_session_recorded
+    ON write_ledger(session_id, recorded_at_ms);
 "#;
 
 #[derive(Clone)]
@@ -1385,6 +1433,337 @@ impl Database {
         )?;
         Ok(changed > 0)
     }
+
+    pub fn insert_checkpoint(
+        &self,
+        input: NewCheckpointInput,
+    ) -> Result<CheckpointRecord, StorageError> {
+        let session_id = input.session_id.trim();
+        if session_id.is_empty() {
+            return Err(StorageError::InvalidInput(
+                "checkpoint session_id must not be empty".to_string(),
+            ));
+        }
+        let project_id = input.project_id.trim();
+        if project_id.is_empty() {
+            return Err(StorageError::InvalidInput(
+                "checkpoint project_id must not be empty".to_string(),
+            ));
+        }
+        let tool_name = input.tool_name.trim();
+        if tool_name.is_empty() {
+            return Err(StorageError::InvalidInput(
+                "checkpoint tool_name must not be empty".to_string(),
+            ));
+        }
+        for entry in &input.entries {
+            if entry.path.trim().is_empty() {
+                return Err(StorageError::InvalidInput(
+                    "checkpoint entry path must not be empty".to_string(),
+                ));
+            }
+            match entry.state {
+                CheckpointEntryState::Present => {
+                    if entry
+                        .blake3_hash
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .is_none()
+                    {
+                        return Err(StorageError::InvalidInput(format!(
+                            "present checkpoint entry '{}' requires blake3_hash",
+                            entry.path
+                        )));
+                    }
+                    if entry.bytes.is_some_and(|b| b < 0) {
+                        return Err(StorageError::InvalidInput(format!(
+                            "present checkpoint entry '{}' bytes must be non-negative",
+                            entry.path
+                        )));
+                    }
+                }
+                CheckpointEntryState::Absent => {
+                    if entry.blake3_hash.is_some() || entry.bytes.is_some() {
+                        return Err(StorageError::InvalidInput(format!(
+                            "absent checkpoint entry '{}' must not carry blake3_hash or bytes",
+                            entry.path
+                        )));
+                    }
+                }
+            }
+        }
+
+        let mut conn = self.lock()?;
+        let tx = conn.transaction()?;
+
+        if get_session_tx(&tx, session_id)?.is_none() {
+            return Err(StorageError::NotFound(format!("session '{session_id}'")));
+        }
+
+        let seq: i64 = tx.query_row(
+            "SELECT COALESCE(MAX(seq), 0) + 1 FROM checkpoints WHERE session_id = ?1",
+            params![session_id],
+            |row| row.get(0),
+        )?;
+        let created_at_ms = next_checkpoint_timestamp_ms(&tx, session_id)?;
+        let id = Uuid::new_v4().to_string();
+        let summary = redact_text(&input.summary).text;
+
+        tx.execute(
+            "INSERT INTO checkpoints (id, session_id, project_id, seq, kind, tool_name, summary, created_at_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                id,
+                session_id,
+                project_id,
+                seq,
+                input.kind.as_str(),
+                tool_name,
+                summary,
+                created_at_ms,
+            ],
+        )?;
+
+        {
+            let mut stmt = tx.prepare(
+                "INSERT OR REPLACE INTO checkpoint_entries (checkpoint_id, path, state, blake3_hash, bytes)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+            )?;
+            for entry in &input.entries {
+                stmt.execute(params![
+                    id,
+                    entry.path,
+                    entry.state.as_str(),
+                    entry.blake3_hash,
+                    entry.bytes,
+                ])?;
+            }
+        }
+
+        tx.commit()?;
+
+        Ok(CheckpointRecord {
+            id,
+            session_id: session_id.to_string(),
+            project_id: project_id.to_string(),
+            seq,
+            kind: input.kind,
+            tool_name: tool_name.to_string(),
+            summary,
+            created_at_ms,
+        })
+    }
+
+    pub fn list_checkpoints(
+        &self,
+        session_id: &str,
+    ) -> Result<Vec<CheckpointRecord>, StorageError> {
+        let conn = self.lock()?;
+        let mut stmt = conn.prepare(
+            "SELECT id, session_id, project_id, seq, kind, tool_name, summary, created_at_ms
+             FROM checkpoints
+             WHERE session_id = ?1
+             ORDER BY seq ASC",
+        )?;
+        let rows = stmt.query_map(params![session_id], map_checkpoint_row)?;
+        let mut records = Vec::new();
+        for row in rows {
+            records.push(row?);
+        }
+        Ok(records)
+    }
+
+    pub fn get_checkpoint(&self, id: &str) -> Result<Option<CheckpointRecord>, StorageError> {
+        let conn = self.lock()?;
+        conn.query_row(
+            "SELECT id, session_id, project_id, seq, kind, tool_name, summary, created_at_ms
+             FROM checkpoints
+             WHERE id = ?1",
+            params![id],
+            map_checkpoint_row,
+        )
+        .optional()
+        .map_err(StorageError::from)
+    }
+
+    pub fn get_checkpoint_entries(
+        &self,
+        checkpoint_id: &str,
+    ) -> Result<Vec<CheckpointEntryRecord>, StorageError> {
+        let conn = self.lock()?;
+        let mut stmt = conn.prepare(
+            "SELECT checkpoint_id, path, state, blake3_hash, bytes
+             FROM checkpoint_entries
+             WHERE checkpoint_id = ?1
+             ORDER BY path ASC",
+        )?;
+        let rows = stmt.query_map(params![checkpoint_id], map_checkpoint_entry_row)?;
+        let mut entries = Vec::new();
+        for row in rows {
+            entries.push(row?);
+        }
+        Ok(entries)
+    }
+
+    pub fn record_write_ledger(
+        &self,
+        session_id: &str,
+        path: &str,
+        blake3_hash: &str,
+    ) -> Result<(), StorageError> {
+        if session_id.trim().is_empty() || path.trim().is_empty() || blake3_hash.trim().is_empty() {
+            return Err(StorageError::InvalidInput(
+                "write_ledger session_id, path, and blake3_hash must not be empty".to_string(),
+            ));
+        }
+
+        let mut conn = self.lock()?;
+        let tx = conn.transaction()?;
+
+        if get_session_tx(&tx, session_id)?.is_none() {
+            return Err(StorageError::NotFound(format!("session '{session_id}'")));
+        }
+
+        let recorded_at_ms = next_checkpoint_timestamp_ms(&tx, session_id)?;
+        tx.execute(
+            "INSERT INTO write_ledger (session_id, path, blake3_hash, recorded_at_ms)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(session_id, path, blake3_hash) DO UPDATE SET
+                 recorded_at_ms = excluded.recorded_at_ms",
+            params![session_id, path, blake3_hash, recorded_at_ms],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn is_hash_in_write_ledger(
+        &self,
+        session_id: &str,
+        path: &str,
+        blake3_hash: &str,
+    ) -> Result<bool, StorageError> {
+        let conn = self.lock()?;
+        #[cfg(any(target_os = "windows", target_os = "macos"))]
+        let sql = "SELECT 1 FROM write_ledger
+                   WHERE session_id = ?1 AND LOWER(path) = LOWER(?2) AND blake3_hash = ?3
+                   LIMIT 1";
+        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+        let sql = "SELECT 1 FROM write_ledger
+                   WHERE session_id = ?1 AND path = ?2 AND blake3_hash = ?3
+                   LIMIT 1";
+
+        let found: Option<i64> = conn
+            .query_row(sql, params![session_id, path, blake3_hash], |row| {
+                row.get(0)
+            })
+            .optional()?;
+        Ok(found.is_some())
+    }
+
+    pub fn list_ledger_paths_after(
+        &self,
+        session_id: &str,
+        after_seq: i64,
+    ) -> Result<Vec<String>, StorageError> {
+        let conn = self.lock()?;
+        let anchor_ms: Option<i64> = conn
+            .query_row(
+                "SELECT MAX(created_at_ms)
+                 FROM checkpoints
+                 WHERE session_id = ?1 AND seq <= ?2",
+                params![session_id, after_seq],
+                |row| row.get(0),
+            )
+            .optional()?
+            .flatten();
+
+        let mut paths = Vec::new();
+        if let Some(ts) = anchor_ms {
+            let mut stmt = conn.prepare(
+                "SELECT DISTINCT path
+                 FROM write_ledger
+                 WHERE session_id = ?1 AND recorded_at_ms > ?2
+                 ORDER BY path ASC",
+            )?;
+            let rows = stmt.query_map(params![session_id, ts], |row| row.get::<_, String>(0))?;
+            for row in rows {
+                paths.push(row?);
+            }
+        } else {
+            let mut stmt = conn.prepare(
+                "SELECT DISTINCT path
+                 FROM write_ledger
+                 WHERE session_id = ?1
+                 ORDER BY path ASC",
+            )?;
+            let rows = stmt.query_map(params![session_id], |row| row.get::<_, String>(0))?;
+            for row in rows {
+                paths.push(row?);
+            }
+        }
+        Ok(paths)
+    }
+
+    pub fn list_referenced_checkpoint_blobs(&self) -> Result<HashSet<String>, StorageError> {
+        let conn = self.lock()?;
+        let mut stmt = conn.prepare(
+            "SELECT DISTINCT blake3_hash
+             FROM checkpoint_entries
+             WHERE blake3_hash IS NOT NULL AND blake3_hash != ''",
+        )?;
+        let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+        let mut hashes = HashSet::new();
+        for row in rows {
+            hashes.insert(row?);
+        }
+        Ok(hashes)
+    }
+
+    pub fn prune_old_checkpoints(
+        &self,
+        project_id: &str,
+        keep_sessions: usize,
+    ) -> Result<usize, StorageError> {
+        let mut conn = self.lock()?;
+        let tx = conn.transaction()?;
+
+        let session_ids: Vec<String> = {
+            let mut stmt = tx.prepare(
+                "SELECT session_id
+                 FROM checkpoints
+                 WHERE project_id = ?1
+                 GROUP BY session_id
+                 ORDER BY MAX(created_at_ms) DESC, session_id ASC",
+            )?;
+            let rows = stmt.query_map(params![project_id], |row| row.get::<_, String>(0))?;
+            let mut ids = Vec::new();
+            for row in rows {
+                ids.push(row?);
+            }
+            ids
+        };
+
+        if session_ids.len() <= keep_sessions {
+            tx.commit()?;
+            return Ok(0);
+        }
+
+        let mut deleted_checkpoints = 0usize;
+        for stale_session in &session_ids[keep_sessions..] {
+            deleted_checkpoints += tx.execute(
+                "DELETE FROM checkpoints WHERE project_id = ?1 AND session_id = ?2",
+                params![project_id, stale_session],
+            )?;
+            tx.execute(
+                "DELETE FROM write_ledger WHERE session_id = ?1",
+                params![stale_session],
+            )?;
+        }
+
+        tx.commit()?;
+        Ok(deleted_checkpoints)
+    }
 }
 
 pub fn build_fts5_query(raw: &str) -> Option<String> {
@@ -1443,6 +1822,13 @@ fn run_migrations(conn: &mut Connection) -> Result<(), StorageError> {
         let tx = conn.transaction()?;
         tx.execute_batch(MIGRATION_V2_SQL)?;
         tx.pragma_update(None, "user_version", 2i64)?;
+        tx.commit()?;
+    }
+
+    if current_version < 3 {
+        let tx = conn.transaction()?;
+        tx.execute_batch(MIGRATION_V3_SQL)?;
+        tx.pragma_update(None, "user_version", 3i64)?;
         tx.commit()?;
     }
 
@@ -1780,6 +2166,82 @@ fn map_local_model_override_row(row: &Row<'_>) -> rusqlite::Result<LocalModelOve
         supports_vision: supports_vision.map(|v| v != 0),
         reasoning_wire_format: row.get(6)?,
         updated_at_ms: row.get(7)?,
+    })
+}
+
+fn next_checkpoint_timestamp_ms(conn: &Connection, session_id: &str) -> Result<i64, StorageError> {
+    let max_checkpoint: Option<i64> = conn
+        .query_row(
+            "SELECT MAX(created_at_ms) FROM checkpoints WHERE session_id = ?1",
+            params![session_id],
+            |row| row.get(0),
+        )
+        .optional()?
+        .flatten();
+    let max_ledger: Option<i64> = conn
+        .query_row(
+            "SELECT MAX(recorded_at_ms) FROM write_ledger WHERE session_id = ?1",
+            params![session_id],
+            |row| row.get(0),
+        )
+        .optional()?
+        .flatten();
+    let max_existing = match (max_checkpoint, max_ledger) {
+        (Some(a), Some(b)) => Some(a.max(b)),
+        (Some(a), None) | (None, Some(a)) => Some(a),
+        (None, None) => None,
+    };
+    let now = now_ms();
+    Ok(match max_existing {
+        Some(prev) if prev >= now => prev + 1,
+        _ => now,
+    })
+}
+
+fn map_checkpoint_row(row: &Row<'_>) -> rusqlite::Result<CheckpointRecord> {
+    let kind_str: String = row.get(4)?;
+    let kind = CheckpointKind::from_db_str(&kind_str).ok_or_else(|| {
+        rusqlite::Error::FromSqlConversionFailure(
+            4,
+            rusqlite::types::Type::Text,
+            Box::new(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("unknown checkpoint kind '{kind_str}'"),
+            )),
+        )
+    })?;
+
+    Ok(CheckpointRecord {
+        id: row.get(0)?,
+        session_id: row.get(1)?,
+        project_id: row.get(2)?,
+        seq: row.get(3)?,
+        kind,
+        tool_name: row.get(5)?,
+        summary: row.get(6)?,
+        created_at_ms: row.get(7)?,
+    })
+}
+
+fn map_checkpoint_entry_row(row: &Row<'_>) -> rusqlite::Result<CheckpointEntryRecord> {
+    let state_str: String = row.get(2)?;
+    let state = CheckpointEntryState::from_db_str(&state_str).ok_or_else(|| {
+        rusqlite::Error::FromSqlConversionFailure(
+            2,
+            rusqlite::types::Type::Text,
+            Box::new(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("unknown checkpoint entry state '{state_str}'"),
+            )),
+        )
+    })?;
+
+    Ok(CheckpointEntryRecord {
+        checkpoint_id: row.get(0)?,
+        path: row.get(1)?,
+        state,
+        blake3_hash: row.get(3)?,
+        bytes: row.get(4)?,
     })
 }
 
@@ -2627,7 +3089,7 @@ mod tests {
             let user_version: i64 = conn
                 .pragma_query_value(None, "user_version", |r| r.get(0))
                 .unwrap();
-            assert_eq!(user_version, 2);
+            assert_eq!(user_version, LATEST_SCHEMA_VERSION);
 
             conn.execute(
                 "INSERT INTO local_endpoints (id, name, preset, base_url, enabled, created_at_ms, updated_at_ms)
@@ -3215,6 +3677,264 @@ mod tests {
         assert!(matches!(
             db.export_session_markdown("missing"),
             Err(StorageError::NotFound(_))
+        ));
+    }
+
+    #[test]
+    fn migration_v2_to_v3_preserves_existing_data_and_creates_checkpoint_tables() {
+        let dir = tempdir().unwrap();
+        let db_path = dir.path().join("upgrade_v2_v3.db");
+
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.pragma_update(None, "journal_mode", "WAL").unwrap();
+            conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+            conn.execute_batch(MIGRATION_V1_SQL).unwrap();
+            conn.execute_batch(MIGRATION_V2_SQL).unwrap();
+            conn.pragma_update(None, "user_version", 2i64).unwrap();
+            conn.execute(
+                "INSERT INTO projects (id, name, kind, roots_json, settings_json, archived, created_at_ms, updated_at_ms)
+                 VALUES ('general', 'General', 'general', '[]', '{}', 0, 1000, 1000)",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO sessions (id, project_id, title, created_at_ms, updated_at_ms)
+                 VALUES ('s-v2', 'general', 'Existing v2 session', 1000, 1000)",
+                [],
+            )
+            .unwrap();
+        }
+
+        let db = Database::open(&db_path).unwrap();
+        {
+            let conn = db.lock().unwrap();
+            let user_version: i64 = conn
+                .pragma_query_value(None, "user_version", |r| r.get(0))
+                .unwrap();
+            assert_eq!(user_version, 3);
+        }
+
+        let existing = db.get_session("s-v2").unwrap().unwrap();
+        assert_eq!(existing.title, "Existing v2 session");
+
+        let cp = db
+            .insert_checkpoint(NewCheckpointInput {
+                session_id: "s-v2".to_string(),
+                project_id: GENERAL_PROJECT_ID.to_string(),
+                kind: CheckpointKind::Mutation,
+                tool_name: "write_file".to_string(),
+                summary: "write README.md".to_string(),
+                entries: vec![crate::models::NewCheckpointEntry {
+                    path: "README.md".to_string(),
+                    state: CheckpointEntryState::Present,
+                    blake3_hash: Some("a".repeat(64)),
+                    bytes: Some(42),
+                }],
+            })
+            .unwrap();
+        db.record_write_ledger("s-v2", "README.md", &"b".repeat(64))
+            .unwrap();
+
+        assert!(db.delete_session("s-v2").unwrap());
+        assert_eq!(db.get_checkpoint(&cp.id).unwrap(), None);
+        assert!(db.get_checkpoint_entries(&cp.id).unwrap().is_empty());
+        assert!(!db
+            .is_hash_in_write_ledger("s-v2", "README.md", &"b".repeat(64))
+            .unwrap());
+    }
+
+    #[test]
+    fn checkpoints_write_ledger_blob_refs_and_pruning_behave_deterministically() {
+        use crate::models::NewCheckpointEntry;
+
+        let db = Database::open_in_memory().unwrap();
+        let project = db
+            .create_project(CreateProjectInput {
+                name: "Repo".to_string(),
+                roots: vec!["/repo".to_string()],
+            })
+            .unwrap();
+
+        let s1 = db
+            .create_session(CreateSessionInput {
+                project_id: project.id.clone(),
+                title: Some("S1".to_string()),
+            })
+            .unwrap();
+        let s2 = db
+            .create_session(CreateSessionInput {
+                project_id: project.id.clone(),
+                title: Some("S2".to_string()),
+            })
+            .unwrap();
+        let s3 = db
+            .create_session(CreateSessionInput {
+                project_id: project.id.clone(),
+                title: Some("S3".to_string()),
+            })
+            .unwrap();
+
+        let h1 = "1".repeat(64);
+        let h2 = "2".repeat(64);
+        let h3 = "3".repeat(64);
+        let h4 = "4".repeat(64);
+
+        let c1 = db
+            .insert_checkpoint(NewCheckpointInput {
+                session_id: s1.id.clone(),
+                project_id: project.id.clone(),
+                kind: CheckpointKind::Mutation,
+                tool_name: "write_file".to_string(),
+                summary: "token ghp_1234567890abcdefghijWXYZ".to_string(),
+                entries: vec![NewCheckpointEntry {
+                    path: "/repo/a.txt".to_string(),
+                    state: CheckpointEntryState::Absent,
+                    blake3_hash: None,
+                    bytes: None,
+                }],
+            })
+            .unwrap();
+        assert_eq!(c1.seq, 1);
+        assert!(c1.summary.contains("[redacted:github-pat:WXYZ]"));
+
+        db.record_write_ledger(&s1.id, "/repo/a.txt", &h1).unwrap();
+
+        let c2 = db
+            .insert_checkpoint(NewCheckpointInput {
+                session_id: s1.id.clone(),
+                project_id: project.id.clone(),
+                kind: CheckpointKind::Mutation,
+                tool_name: "edit".to_string(),
+                summary: "edit a.txt".to_string(),
+                entries: vec![
+                    NewCheckpointEntry {
+                        path: "/repo/a.txt".to_string(),
+                        state: CheckpointEntryState::Present,
+                        blake3_hash: Some(h1.clone()),
+                        bytes: Some(12),
+                    },
+                    NewCheckpointEntry {
+                        path: "/repo/b.txt".to_string(),
+                        state: CheckpointEntryState::Absent,
+                        blake3_hash: None,
+                        bytes: None,
+                    },
+                ],
+            })
+            .unwrap();
+        assert_eq!(c2.seq, 2);
+        db.record_write_ledger(&s1.id, "/repo/b.txt", &h2).unwrap();
+
+        assert_eq!(
+            db.list_checkpoints(&s1.id).unwrap(),
+            vec![c1.clone(), c2.clone()]
+        );
+        assert_eq!(db.get_checkpoint(&c2.id).unwrap(), Some(c2.clone()));
+        assert_eq!(db.get_checkpoint_entries(&c2.id).unwrap().len(), 2);
+
+        assert!(db
+            .is_hash_in_write_ledger(&s1.id, "/repo/a.txt", &h1)
+            .unwrap());
+        assert!(!db
+            .is_hash_in_write_ledger(&s1.id, "/repo/a.txt", &h2)
+            .unwrap());
+
+        assert_eq!(
+            db.list_ledger_paths_after(&s1.id, 1).unwrap(),
+            vec!["/repo/a.txt".to_string(), "/repo/b.txt".to_string()]
+        );
+        assert_eq!(
+            db.list_ledger_paths_after(&s1.id, 2).unwrap(),
+            vec!["/repo/b.txt".to_string()]
+        );
+
+        let _c_s2 = db
+            .insert_checkpoint(NewCheckpointInput {
+                session_id: s2.id.clone(),
+                project_id: project.id.clone(),
+                kind: CheckpointKind::Mutation,
+                tool_name: "write_file".to_string(),
+                summary: "s2 write".to_string(),
+                entries: vec![NewCheckpointEntry {
+                    path: "/repo/s2.txt".to_string(),
+                    state: CheckpointEntryState::Present,
+                    blake3_hash: Some(h3.clone()),
+                    bytes: Some(5),
+                }],
+            })
+            .unwrap();
+
+        let _c_s3 = db
+            .insert_checkpoint(NewCheckpointInput {
+                session_id: s3.id.clone(),
+                project_id: project.id.clone(),
+                kind: CheckpointKind::PreUndo,
+                tool_name: "restore".to_string(),
+                summary: "s3 pre-undo".to_string(),
+                entries: vec![NewCheckpointEntry {
+                    path: "/repo/s3.txt".to_string(),
+                    state: CheckpointEntryState::Present,
+                    blake3_hash: Some(h4.clone()),
+                    bytes: Some(7),
+                }],
+            })
+            .unwrap();
+
+        let refs_before = db.list_referenced_checkpoint_blobs().unwrap();
+        assert!(refs_before.contains(&h1));
+        assert!(refs_before.contains(&h3));
+        assert!(refs_before.contains(&h4));
+
+        // Force deterministic ordering across the three sessions before pruning to keep 2.
+        {
+            let conn = db.lock().unwrap();
+            conn.execute(
+                "UPDATE checkpoints SET created_at_ms = 1000 WHERE session_id = ?1",
+                params![s1.id],
+            )
+            .unwrap();
+            conn.execute(
+                "UPDATE checkpoints SET created_at_ms = 2000 WHERE session_id = ?1",
+                params![s2.id],
+            )
+            .unwrap();
+            conn.execute(
+                "UPDATE checkpoints SET created_at_ms = 3000 WHERE session_id = ?1",
+                params![s3.id],
+            )
+            .unwrap();
+        }
+
+        let deleted = db.prune_old_checkpoints(&project.id, 2).unwrap();
+        assert_eq!(deleted, 2);
+        assert!(db.list_checkpoints(&s1.id).unwrap().is_empty());
+        assert!(!db
+            .is_hash_in_write_ledger(&s1.id, "/repo/a.txt", &h1)
+            .unwrap());
+        assert_eq!(db.list_checkpoints(&s2.id).unwrap().len(), 1);
+        assert_eq!(db.list_checkpoints(&s3.id).unwrap().len(), 1);
+
+        let refs_after = db.list_referenced_checkpoint_blobs().unwrap();
+        assert!(!refs_after.contains(&h1));
+        assert!(refs_after.contains(&h3));
+        assert!(refs_after.contains(&h4));
+
+        assert!(matches!(
+            db.insert_checkpoint(NewCheckpointInput {
+                session_id: s2.id.clone(),
+                project_id: project.id.clone(),
+                kind: CheckpointKind::Mutation,
+                tool_name: "write_file".to_string(),
+                summary: "invalid".to_string(),
+                entries: vec![NewCheckpointEntry {
+                    path: "/repo/bad.txt".to_string(),
+                    state: CheckpointEntryState::Present,
+                    blake3_hash: None,
+                    bytes: Some(1),
+                }],
+            }),
+            Err(StorageError::InvalidInput(_))
         ));
     }
 }

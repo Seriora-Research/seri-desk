@@ -17,6 +17,7 @@ authors = ["Seriora Research"]
 
 [workspace.dependencies]
 base64 = "0.22"
+blake3 = "1"
 futures-core = "0.3"
 futures-util = "0.3"
 getrandom = "0.3"
@@ -43,6 +44,7 @@ tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "process"
 tokio-util = "0.7"
 url = "2"
 uuid = { version = "1", features = ["v4"] }
+zstd = "0.13"
 
 [package]
 name = "seri-desk"
