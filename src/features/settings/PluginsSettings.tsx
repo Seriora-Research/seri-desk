@@ -310,7 +310,8 @@ export function PluginsSettings() {
 
         {mcpServers.length === 0 ? (
           <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-primary)] p-5 text-center text-xs text-[var(--text-muted)]">
-            No MCP servers discovered from enabled plugins or <code className="font-mono">.seri/mcp/</code>.
+            No MCP servers discovered from enabled plugins or{" "}
+            <code className="font-mono">.seri/mcp/</code>.
           </div>
         ) : (
           <div className="flex flex-col gap-3">
