@@ -1,0 +1,355 @@
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
+import { App } from "../../App";
+import type {
+  FileDiff_Serialize,
+  InterruptRequest_Deserialize,
+  InterruptResponse_Deserialize,
+} from "../../bindings/tauri";
+import { createPreviewClient, GENERAL_PROJECT_ID } from "../../lib/ipc";
+import { createAppStore } from "../../stores/appStore";
+import { DiffViewer } from "../artifacts/DiffViewer";
+import { InterruptCard } from "../interrupts/InterruptCard";
+import { FILE_DIFF_PREVIEW_MARKER, type ToolActivityItem } from "./chatModels";
+import { ToolActivityCard } from "./ToolActivityCard";
+
+const SAMPLE_MULTI_HUNK_DIFF: FileDiff_Serialize = {
+  path: "/workspace/alpha/src/main.rs",
+  added: 3,
+  removed: 1,
+  hunks: [
+    {
+      header: "@@ -1,3 +1,4 @@",
+      lines: [
+        { kind: "context", oldLine: 1, newLine: 1, text: "fn main() {" },
+        { kind: "del", oldLine: 2, newLine: null, text: '    println!("old");' },
+        { kind: "add", oldLine: null, newLine: 2, text: '    println!("new");' },
+        { kind: "add", oldLine: null, newLine: 3, text: "    run();" },
+        { kind: "context", oldLine: 3, newLine: 4, text: "}" },
+      ],
+    },
+    {
+      header: "@@ -20,2 +21,3 @@",
+      lines: [
+        { kind: "context", oldLine: 20, newLine: 21, text: "fn helper() {}" },
+        { kind: "add", oldLine: null, newLine: 22, text: "fn run() {}" },
+      ],
+    },
+  ],
+};
+
+describe("Phase 4 Tools, Interrupts, DiffViewer, and Checkpoints UI", () => {
+  it("handles InterruptCard approvals, shell prefix grants, and Enter/Esc keyboard shortcuts", async () => {
+    const resolved: Array<{ id: string; response: InterruptResponse_Deserialize }> = [];
+    const onResolve = vi.fn(async (id: string, response: InterruptResponse_Deserialize) => {
+      resolved.push({ id, response });
+    });
+
+    const writeRequest: InterruptRequest_Deserialize = {
+      kind: "permission-approval",
+      interruptId: "int-write-1",
+      callId: "call-1",
+      toolName: "write_file",
+      category: "project-write",
+      summary: "Create src/hello.ts",
+      detail: "/workspace/alpha/src/hello.ts",
+      allowProjectGrant: true,
+      suggestedShellPrefix: null,
+    };
+
+    const { rerender } = render(<InterruptCard request={writeRequest} onResolve={onResolve} />);
+
+    expect(screen.getByTestId("interrupt-card")).toHaveTextContent("write_file");
+    expect(screen.getByTestId("interrupt-allow-project")).toBeInTheDocument();
+    expect(screen.queryByTestId("interrupt-allow-prefix")).not.toBeInTheDocument();
+
+    fireEvent.change(screen.getByTestId("interrupt-note-input"), {
+      target: { value: "looks safe" },
+    });
+    fireEvent.click(screen.getByTestId("interrupt-allow-project"));
+
+    await waitFor(() => {
+      expect(resolved).toHaveLength(1);
+    });
+    expect(resolved[0]).toEqual({
+      id: "int-write-1",
+      response: {
+        kind: "permission-decision",
+        decision: "allow-project",
+        note: "looks safe",
+        grantedPrefix: null,
+      },
+    });
+
+    const shellRequest: InterruptRequest_Deserialize = {
+      kind: "permission-approval",
+      interruptId: "int-shell-2",
+      callId: "call-2",
+      toolName: "shell",
+      category: "shell",
+      summary: "Run cargo test --workspace",
+      detail: "cargo test --workspace",
+      allowProjectGrant: false,
+      suggestedShellPrefix: "cargo test",
+    };
+
+    rerender(<InterruptCard request={shellRequest} onResolve={onResolve} />);
+
+    expect(screen.queryByTestId("interrupt-allow-project")).not.toBeInTheDocument();
+    expect(screen.getByTestId("interrupt-allow-prefix")).toHaveTextContent("cargo test");
+
+    fireEvent.keyDown(window, { key: "Enter" });
+    await waitFor(() => {
+      expect(resolved).toHaveLength(2);
+    });
+    expect(resolved[1]?.response).toEqual({
+      kind: "permission-decision",
+      decision: "allow-once",
+      note: null,
+      grantedPrefix: null,
+    });
+
+    const denyRequest: InterruptRequest_Deserialize = {
+      ...shellRequest,
+      interruptId: "int-shell-3",
+    };
+    rerender(<InterruptCard request={denyRequest} onResolve={onResolve} />);
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => {
+      expect(resolved).toHaveLength(3);
+    });
+    expect(resolved[2]?.response).toEqual({
+      kind: "permission-decision",
+      decision: "deny",
+      note: null,
+      grantedPrefix: null,
+    });
+  });
+
+  it("renders multi-hunk DiffViewer and collapsible ToolActivityCard with Denied badge", () => {
+    const onOpenFile = vi.fn();
+    render(<DiffViewer diff={SAMPLE_MULTI_HUNK_DIFF} onOpenFile={onOpenFile} />);
+
+    expect(screen.getByTestId("diff-viewer")).toBeInTheDocument();
+    expect(screen.getByTestId("diff-stats")).toHaveTextContent("+3-1");
+    expect(screen.getAllByTestId("diff-hunk")).toHaveLength(2);
+    fireEvent.click(screen.getByTestId("diff-open-file"));
+    expect(onOpenFile).toHaveBeenCalledWith("/workspace/alpha/src/main.rs");
+
+    const editActivity: ToolActivityItem = {
+      callId: "call-edit-1",
+      name: "edit",
+      argumentsJson: JSON.stringify({ path: "/workspace/alpha/src/main.rs" }),
+      status: "ok",
+      outputPreview: "Edited src/main.rs (+3 -1)",
+      outputContent: null,
+      diff: SAMPLE_MULTI_HUNK_DIFF,
+      denialKind: null,
+      denialReason: null,
+    };
+
+    const deniedActivity: ToolActivityItem = {
+      callId: "call-shell-deny",
+      name: "shell",
+      argumentsJson: JSON.stringify({ command: "rm -rf /" }),
+      status: "denied",
+      outputPreview: "Blocked catastrophic command",
+      outputContent: null,
+      diff: null,
+      denialKind: "blocked",
+      denialReason: "Blocked catastrophic command",
+    };
+
+    const { rerender } = render(<ToolActivityCard item={editActivity} onOpenFile={onOpenFile} />);
+    expect(screen.getByTestId("tool-activity-card")).toHaveTextContent("edit");
+    expect(screen.getAllByTestId("diff-viewer").length).toBeGreaterThanOrEqual(1);
+
+    rerender(<ToolActivityCard item={deniedActivity} />);
+    expect(screen.getByTestId("tool-denied-badge")).toHaveTextContent("Denied");
+    expect(screen.getByTestId("tool-activity-card")).toHaveTextContent(
+      "Blocked catastrophic command",
+    );
+  });
+
+  it("streams inline InterruptCard and live ToolActivityCard with DiffViewer inside ChatView", async () => {
+    let releaseApproval: (() => void) | undefined;
+    const approvalGate = new Promise<void>((resolve) => {
+      releaseApproval = resolve;
+    });
+
+    const client = createPreviewClient({
+      providerKeys: { anthropic: "sk-ant-test-key-1234567890" },
+      sessions: [
+        {
+          id: "sess-live-1",
+          projectId: GENERAL_PROJECT_ID,
+          parentSessionId: null,
+          forkFromSeq: null,
+          title: "Live tool session",
+          modelProvider: "anthropic",
+          modelId: "claude-sonnet-4-5",
+          credentialKind: "apiKey",
+          reasoningEffort: "medium",
+          createdAtMs: 1_000,
+          updatedAtMs: 1_000,
+        },
+      ],
+      onResolveInterrupt: () => {
+        releaseApproval?.();
+      },
+      sendChatResponder: async (_input, onEvent) => {
+        onEvent({
+          type: "tool-call",
+          callId: "call-live-edit",
+          name: "edit",
+          argumentsJson: JSON.stringify({ path: "/workspace/alpha/src/main.rs" }),
+        });
+        onEvent({
+          type: "interrupt-requested",
+          request: {
+            kind: "permission-approval",
+            interruptId: "int-live-1",
+            callId: "call-live-edit",
+            toolName: "edit",
+            category: "project-write",
+            summary: "Edit src/main.rs",
+            detail: "/workspace/alpha/src/main.rs",
+            allowProjectGrant: true,
+            suggestedShellPrefix: null,
+          },
+        });
+        await approvalGate;
+        onEvent({ type: "interrupt-resolved", interruptId: "int-live-1" });
+        onEvent({
+          type: "tool-result",
+          callId: "call-live-edit",
+          name: "edit",
+          outputPreview: `Edited src/main.rs (+3 -1)${FILE_DIFF_PREVIEW_MARKER}${JSON.stringify(SAMPLE_MULTI_HUNK_DIFF)}`,
+          isError: false,
+        });
+        return { assistantText: "Updated main.rs cleanly." };
+      },
+    });
+
+    const store = createAppStore(client);
+    render(<App store={store} />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("chat-input")).toBeInTheDocument();
+    });
+
+    fireEvent.change(screen.getByTestId("chat-input"), {
+      target: { value: "Update main.rs" },
+    });
+    fireEvent.click(screen.getByTestId("chat-send-btn"));
+
+    await waitFor(() => {
+      expect(screen.getByTestId("interrupt-card")).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByTestId("interrupt-allow-once"));
+
+    await waitFor(() => {
+      expect(screen.queryByTestId("interrupt-card")).not.toBeInTheDocument();
+      expect(screen.getByText("Updated main.rs cleanly.")).toBeInTheDocument();
+    });
+  });
+
+  it("previews restore plans with Restore, Delete, and Write-Ledger Preserved files and supports Undo", async () => {
+    const client = createPreviewClient({
+      providerKeys: { anthropic: "sk-ant-test-key-1234567890" },
+      sessions: [
+        {
+          id: "sess-cp-1",
+          projectId: GENERAL_PROJECT_ID,
+          parentSessionId: null,
+          forkFromSeq: null,
+          title: "Checkpoint session",
+          modelProvider: "anthropic",
+          modelId: "claude-sonnet-4-5",
+          credentialKind: "apiKey",
+          reasoningEffort: "medium",
+          createdAtMs: 1_000,
+          updatedAtMs: 1_000,
+        },
+      ],
+      checkpointsBySession: {
+        "sess-cp-1": [
+          {
+            id: "cp-1",
+            sessionId: "sess-cp-1",
+            projectId: GENERAL_PROJECT_ID,
+            seq: 1,
+            kind: "mutation",
+            toolName: "edit",
+            summary: "edit src/main.rs",
+            createdAtMs: Date.now() - 30_000,
+          },
+        ],
+      },
+      restorePlansByCheckpoint: {
+        "cp-1": {
+          targetCheckpointId: "cp-1",
+          entries: [
+            {
+              path: "/workspace/alpha/src/main.rs",
+              action: "restore",
+              reason: "restore modified file",
+            },
+            {
+              path: "/workspace/alpha/src/generated.ts",
+              action: "delete",
+              reason: "delete file created by Seri after checkpoint",
+            },
+            {
+              path: "/workspace/alpha/notes-by-user.md",
+              action: "preserve",
+              reason: "externally created or modified outside Seri",
+            },
+          ],
+        },
+      },
+    });
+
+    const store = createAppStore(client);
+    render(<App store={store} />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("header-checkpoints-btn")).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByTestId("header-checkpoints-btn"));
+
+    const panel = await screen.findByTestId("checkpoint-panel");
+    expect(within(panel).getByText("edit src/main.rs")).toBeInTheDocument();
+
+    fireEvent.click(within(panel).getByTestId("preview-restore-btn"));
+
+    const preview = await screen.findByTestId("checkpoint-restore-preview");
+    expect(within(preview).getByTestId("restore-entry-restore")).toHaveTextContent("src/main.rs");
+    expect(within(preview).getByTestId("restore-entry-delete")).toHaveTextContent(
+      "src/generated.ts",
+    );
+    expect(within(preview).getByTestId("restore-entry-preserve")).toHaveTextContent(
+      "notes-by-user.md",
+    );
+    expect(within(preview).getByTestId("restore-entry-preserve")).toHaveTextContent(
+      "externally created or modified outside Seri",
+    );
+
+    fireEvent.click(within(preview).getByTestId("confirm-restore-btn"));
+
+    await waitFor(() => {
+      expect(screen.getByTestId("checkpoint-outcome")).toHaveTextContent(
+        "1 restored · 1 deleted · 1 preserved",
+      );
+      expect(within(panel).getAllByTestId("checkpoint-item")).toHaveLength(2);
+    });
+
+    fireEvent.click(within(panel).getByTestId("undo-last-btn"));
+    await waitFor(() => {
+      expect(within(panel).getAllByTestId("checkpoint-item")).toHaveLength(3);
+    });
+  });
+});
