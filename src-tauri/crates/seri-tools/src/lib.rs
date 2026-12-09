@@ -16,7 +16,8 @@ pub use checkpoint::{
     MAX_SHELL_SNAPSHOT_FILES, MAX_SHELL_SNAPSHOT_FILE_BYTES,
 };
 pub use diff::{
-    compute_file_diff, DiffHunk, DiffLine, DiffLineKind, FileDiff, DEFAULT_DIFF_CONTEXT_LINES,
+    compute_file_diff, parse_unified_file_diff, DiffHunk, DiffLine, DiffLineKind, FileDiff,
+    DEFAULT_DIFF_CONTEXT_LINES,
 };
 pub use eol::{EolCache, EolKind};
 pub use error::ToolError;
@@ -40,8 +41,8 @@ pub use safety::{
 };
 pub use suite::{
     builtin_tool_definitions, BeforeMutationFuture, BeforeMutationHook, FileDiffCallback,
-    InterruptEventCallback, InterruptLifecycleEvent, MutationTarget, PostWriteFuture,
-    PostWriteHook, ToolSuite,
+    InterruptEventCallback, InterruptLifecycleEvent, MutationTarget, PolicyUpdatedCallback,
+    PostWriteFuture, PostWriteHook, ToolSuite,
 };
 pub use tools::{
     apply_edit_str, build_web_http_client, describe_near_miss, edit_file, glob_files, grep_files,

@@ -3,7 +3,9 @@ import type {
   CatalogModel_Serialize,
   CostReport_Serialize,
   CredentialKind,
+  DenialKind,
   DoneReason,
+  FileDiff_Serialize,
   LocalEndpointDiscovery_Serialize,
   ProviderStatusView_Serialize,
   ReasoningEffort,
@@ -14,6 +16,45 @@ import type {
 } from "../../bindings/tauri";
 
 export const MAX_IMAGE_BYTES = 4 * 1024 * 1024;
+export const FILE_DIFF_PREVIEW_MARKER = "\n\n__SERI_FILE_DIFF__";
+
+export type ToolActivityStatus = "running" | "ok" | "error" | "denied";
+
+export interface ToolActivityItem {
+  callId: string;
+  name: string;
+  argumentsJson: string;
+  status: ToolActivityStatus;
+  outputPreview: string | null;
+  outputContent: string | null;
+  diff: FileDiff_Serialize | null;
+  denialKind: DenialKind | null;
+  denialReason: string | null;
+}
+
+export function extractFileDiffFromPreview(raw: string): {
+  summary: string;
+  diff: FileDiff_Serialize | null;
+} {
+  const idx = raw.indexOf(FILE_DIFF_PREVIEW_MARKER);
+  if (idx === -1) {
+    return { summary: raw, diff: null };
+  }
+  const summary = raw.slice(0, idx);
+  const jsonPart = raw.slice(idx + FILE_DIFF_PREVIEW_MARKER.length).trim();
+  if (jsonPart.length === 0) {
+    return { summary, diff: null };
+  }
+  try {
+    const parsed = JSON.parse(jsonPart) as FileDiff_Serialize;
+    if (parsed && typeof parsed.path === "string" && Array.isArray(parsed.hunks)) {
+      return { summary, diff: parsed };
+    }
+  } catch {
+    return { summary, diff: null };
+  }
+  return { summary, diff: null };
+}
 
 export const EFFORT_ORDER: readonly ReasoningEffort[] = ["off", "low", "medium", "high", "max"];
 

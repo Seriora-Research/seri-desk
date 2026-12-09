@@ -1,9 +1,12 @@
 import { AlertCircle, Folder, Globe } from "lucide-react";
-import { useEffect, useRef } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import type { MessagePartView_Serialize } from "../../bindings/tauri";
 import { Badge } from "../../components/ui";
 import { useAppSelector } from "../../stores/appStore";
+import { InterruptCard } from "../interrupts/InterruptCard";
 import { ChatComposer } from "./ChatComposer";
 import { ChatHeader } from "./ChatHeader";
+import { CheckpointPanel } from "./CheckpointPanel";
 import { MessageBubble, OptimisticUserBubble, StreamingAssistantBubble } from "./MessageBubble";
 
 export function ChatView() {
@@ -14,10 +17,16 @@ export function ChatView() {
   const transcriptsBySession = useAppSelector((s) => s.transcriptsBySession);
   const streamingBySession = useAppSelector((s) => s.streamingBySession);
   const turnMetaBySession = useAppSelector((s) => s.turnMetaBySession);
+  const pendingInterruptBySession = useAppSelector((s) => s.pendingInterruptBySession);
+  const toolEventsBySession = useAppSelector((s) => s.toolEventsBySession);
   const loading = useAppSelector((s) => s.loading);
 
   const openSettings = useAppSelector((s) => s.openSettings);
   const forkFromMessage = useAppSelector((s) => s.forkFromMessage);
+  const resolveInterrupt = useAppSelector((s) => s.resolveInterrupt);
+  const openPathInOs = useAppSelector((s) => s.openPathInOs);
+
+  const [checkpointsOpen, setCheckpointsOpen] = useState(false);
 
   const activeProject = projects.find((project) => project.id === activeProjectId) ?? projects[0];
   const sessions = sessionsByProject[activeProjectId] ?? [];
@@ -25,6 +34,10 @@ export function ChatView() {
   const transcript = activeSession ? transcriptsBySession[activeSession.id] : undefined;
   const streamState = activeSession ? streamingBySession[activeSession.id] : undefined;
   const sessionTurnMeta = activeSession ? (turnMetaBySession[activeSession.id] ?? {}) : {};
+  const pendingInterrupt = activeSession
+    ? (pendingInterruptBySession[activeSession.id] ?? null)
+    : null;
+  const liveToolEvents = activeSession ? (toolEventsBySession[activeSession.id] ?? []) : [];
 
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const stickToBottomRef = useRef(true);
@@ -33,6 +46,32 @@ export function ChatView() {
   const messages = transcript?.messages ?? [];
   const compactWindowStart = transcript?.compactWindowStart ?? 0;
 
+  const { pairedCallIds, toolResultsByCallId } = useMemo(() => {
+    const callIds = new Set<string>();
+    const results = new Map<string, Extract<MessagePartView_Serialize, { type: "toolResult" }>>();
+    for (const msg of messages) {
+      for (const part of msg.parts) {
+        if (part.type === "toolCall") {
+          callIds.add(part.id);
+        } else if (part.type === "toolResult") {
+          results.set(part.toolCallId, part);
+        }
+      }
+    }
+    return { pairedCallIds: callIds, toolResultsByCallId: results };
+  }, [messages]);
+
+  const visibleMessages = useMemo(
+    () =>
+      messages.filter((msg) => {
+        if (msg.role !== "tool") return true;
+        return msg.parts.some(
+          (part) => part.type !== "toolResult" || !pairedCallIds.has(part.toolCallId),
+        );
+      }),
+    [messages, pairedCallIds],
+  );
+
   const handleScroll = () => {
     const el = scrollContainerRef.current;
     if (!el) return;
@@ -40,11 +79,12 @@ export function ChatView() {
     stickToBottomRef.current = distanceFromBottom < 80;
   };
 
-  const scrollTriggerKey = `${activeSessionId ?? ""}:${messages.length}:${streamState?.text.length ?? 0}:${streamState?.reasoning.length ?? 0}:${streamState?.turnActive ? 1 : 0}`;
+  const scrollTriggerKey = `${activeSessionId ?? ""}:${visibleMessages.length}:${streamState?.text.length ?? 0}:${streamState?.reasoning.length ?? 0}:${streamState?.turnActive ? 1 : 0}:${liveToolEvents.length}:${pendingInterrupt?.interruptId ?? ""}`;
   useEffect(() => {
     if (lastSessionIdRef.current !== activeSessionId) {
       lastSessionIdRef.current = activeSessionId;
       stickToBottomRef.current = true;
+      setCheckpointsOpen(false);
     }
     void scrollTriggerKey;
     const el = scrollContainerRef.current;
@@ -124,11 +164,21 @@ export function ChatView() {
   }
 
   const firstActiveWindowIdx =
-    compactWindowStart > 0 ? messages.findIndex((msg) => msg.seq >= compactWindowStart) : -1;
+    compactWindowStart > 0 ? visibleMessages.findIndex((msg) => msg.seq >= compactWindowStart) : -1;
 
   return (
     <main className="flex min-w-0 flex-1 flex-col bg-[var(--bg-primary)]">
-      <ChatHeader />
+      <ChatHeader
+        checkpointsOpen={checkpointsOpen}
+        onToggleCheckpoints={() => setCheckpointsOpen((prev) => !prev)}
+      />
+
+      <CheckpointPanel
+        sessionId={activeSession.id}
+        open={checkpointsOpen}
+        disabled={Boolean(streamState?.turnActive)}
+        onClose={() => setCheckpointsOpen(false)}
+      />
 
       <div
         ref={scrollContainerRef}
@@ -137,7 +187,7 @@ export function ChatView() {
         className="flex-1 overflow-y-auto px-6 py-6"
       >
         <div className="mx-auto flex w-full max-w-3xl flex-col gap-6">
-          {messages.length === 0 && !streamState?.turnActive ? (
+          {visibleMessages.length === 0 && !streamState?.turnActive ? (
             <div className="flex flex-col items-center justify-center py-20 text-center">
               <p className="text-sm font-medium text-[var(--text-primary)]">
                 {activeSession.title}
@@ -147,7 +197,7 @@ export function ChatView() {
               </p>
             </div>
           ) : (
-            messages.map((message, idx) => (
+            visibleMessages.map((message, idx) => (
               <div key={message.seq} className="flex flex-col gap-6">
                 {idx === firstActiveWindowIdx && firstActiveWindowIdx > 0 && (
                   <div className="flex items-center gap-3 text-[11px] text-[var(--text-muted)]">
@@ -159,11 +209,13 @@ export function ChatView() {
                 <MessageBubble
                   message={message}
                   turnMeta={sessionTurnMeta[message.seq]}
+                  toolResultsByCallId={toolResultsByCallId}
                   disabled={Boolean(streamState?.turnActive)}
                   onFork={(upToSeq) => void forkFromMessage(activeSession.id, upToSeq, null)}
                   onForkAndRerun={(upToSeq, model) =>
                     void forkFromMessage(activeSession.id, upToSeq, model)
                   }
+                  onOpenFile={(path) => void openPathInOs(path)}
                 />
               </div>
             ))
@@ -175,8 +227,21 @@ export function ChatView() {
                 text={streamState.optimisticUserText}
                 attachments={streamState.optimisticAttachments}
               />
-              <StreamingAssistantBubble stream={streamState} />
+              <StreamingAssistantBubble
+                stream={streamState}
+                toolEvents={liveToolEvents}
+                onOpenFile={(path) => void openPathInOs(path)}
+              />
             </>
+          )}
+
+          {pendingInterrupt && (
+            <InterruptCard
+              request={pendingInterrupt}
+              onResolve={(interruptId, response) =>
+                resolveInterrupt(activeSession.id, interruptId, response)
+              }
+            />
           )}
 
           {!streamState?.turnActive && streamState?.errorMessage && (

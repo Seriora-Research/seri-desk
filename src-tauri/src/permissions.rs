@@ -1,0 +1,222 @@
+use std::collections::HashSet;
+
+use seri_storage::Database;
+use seri_tools::{can_grant_project_tool, PermissionPolicy};
+
+use crate::state::AppState;
+
+pub const GLOBAL_PERMISSION_POLICY_KEY: &str = "permissions.global";
+
+fn project_policy_key(project_id: &str) -> Result<String, String> {
+    let trimmed = project_id.trim();
+    if trimmed.is_empty() {
+        return Err("Project ID cannot be empty.".to_string());
+    }
+    Ok(format!("permissions.project.{trimmed}"))
+}
+
+fn dedupe_trimmed(items: Vec<String>) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::with_capacity(items.len());
+    for raw in items {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if seen.insert(trimmed.to_string()) {
+            out.push(trimmed.to_string());
+        }
+    }
+    out
+}
+
+pub fn sanitize_and_validate_policy(
+    mut policy: PermissionPolicy,
+) -> Result<PermissionPolicy, String> {
+    policy.project_allowed_tools = dedupe_trimmed(policy.project_allowed_tools)
+        .into_iter()
+        .filter(|tool| can_grant_project_tool(tool))
+        .collect();
+    policy.shell_prefix_allowlist = dedupe_trimmed(policy.shell_prefix_allowlist);
+    policy.deny_rules = dedupe_trimmed(policy.deny_rules);
+    policy.validate().map_err(|err| err.to_string())?;
+    Ok(policy)
+}
+
+fn sanitize_loaded_policy(mut policy: PermissionPolicy) -> PermissionPolicy {
+    policy.project_allowed_tools = dedupe_trimmed(policy.project_allowed_tools)
+        .into_iter()
+        .filter(|tool| can_grant_project_tool(tool))
+        .collect();
+    policy.shell_prefix_allowlist = dedupe_trimmed(policy.shell_prefix_allowlist);
+    policy.deny_rules = dedupe_trimmed(policy.deny_rules);
+    policy
+}
+
+pub fn load_global_policy(db: &Database) -> Result<PermissionPolicy, String> {
+    let Some(value) = db
+        .get_setting(GLOBAL_PERMISSION_POLICY_KEY)
+        .map_err(|err| err.to_string())?
+    else {
+        return Ok(PermissionPolicy::default());
+    };
+    let parsed: PermissionPolicy = serde_json::from_value(value).unwrap_or_default();
+    Ok(sanitize_loaded_policy(parsed))
+}
+
+pub fn resolve_effective_policy(
+    db: &Database,
+    project_id: &str,
+) -> Result<PermissionPolicy, String> {
+    let key = project_policy_key(project_id)?;
+    if let Some(value) = db.get_setting(&key).map_err(|err| err.to_string())? {
+        if let Ok(parsed) = serde_json::from_value::<PermissionPolicy>(value) {
+            return Ok(sanitize_loaded_policy(parsed));
+        }
+    }
+    load_global_policy(db)
+}
+
+pub fn save_project_policy_override(
+    db: &Database,
+    project_id: &str,
+    policy: &PermissionPolicy,
+) -> Result<PermissionPolicy, String> {
+    let key = project_policy_key(project_id)?;
+    let validated = sanitize_and_validate_policy(policy.clone())?;
+    let value = serde_json::to_value(&validated).map_err(|err| err.to_string())?;
+    db.set_setting(&key, &value)
+        .map_err(|err| err.to_string())?;
+    Ok(validated)
+}
+
+pub fn delete_project_policy_override(db: &Database, project_id: &str) -> Result<(), String> {
+    let key = project_policy_key(project_id)?;
+    db.delete_setting(&key).map_err(|err| err.to_string())?;
+    Ok(())
+}
+
+pub(crate) fn get_permission_policy_impl(
+    state: &AppState,
+    project_id: Option<&str>,
+) -> Result<PermissionPolicy, String> {
+    match project_id.map(str::trim).filter(|id| !id.is_empty()) {
+        Some(pid) => resolve_effective_policy(&state.db, pid),
+        None => load_global_policy(&state.db),
+    }
+}
+
+pub(crate) fn update_permission_policy_impl(
+    state: &AppState,
+    project_id: Option<&str>,
+    policy: PermissionPolicy,
+) -> Result<PermissionPolicy, String> {
+    let validated = sanitize_and_validate_policy(policy)?;
+    let key = match project_id.map(str::trim).filter(|id| !id.is_empty()) {
+        Some(pid) => project_policy_key(pid)?,
+        None => GLOBAL_PERMISSION_POLICY_KEY.to_string(),
+    };
+    let value = serde_json::to_value(&validated).map_err(|err| err.to_string())?;
+    state
+        .db
+        .set_setting(&key, &value)
+        .map_err(|err| err.to_string())?;
+    Ok(validated)
+}
+
+pub(crate) fn reset_project_permission_policy_impl(
+    state: &AppState,
+    project_id: &str,
+) -> Result<PermissionPolicy, String> {
+    delete_project_policy_override(&state.db, project_id)?;
+    load_global_policy(&state.db)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use seri_storage::secrets::MemorySecretStore;
+    use seri_tools::{CategoryAction, PermissionMode};
+    use tempfile::tempdir;
+
+    use super::*;
+
+    fn test_state() -> (tempfile::TempDir, AppState) {
+        let dir = tempdir().unwrap();
+        let state = AppState::init_with_secrets(
+            dir.path().to_path_buf(),
+            Arc::new(MemorySecretStore::new()),
+        )
+        .unwrap();
+        (dir, state)
+    }
+
+    #[test]
+    fn permission_policy_inherits_global_supports_project_override_and_resets() {
+        let (_dir, state) = test_state();
+
+        let default_global = get_permission_policy_impl(&state, None).unwrap();
+        assert_eq!(default_global, PermissionPolicy::default());
+
+        let global = PermissionPolicy {
+            mode: PermissionMode::ReadOnly,
+            web_search: CategoryAction::Allow,
+            ..PermissionPolicy::default()
+        };
+        let saved_global = update_permission_policy_impl(&state, None, global).unwrap();
+        assert_eq!(saved_global.mode, PermissionMode::ReadOnly);
+
+        let inherited = get_permission_policy_impl(&state, Some("proj-1")).unwrap();
+        assert_eq!(inherited.mode, PermissionMode::ReadOnly);
+        assert_eq!(inherited.web_search, CategoryAction::Allow);
+
+        let mut proj_override = inherited.clone();
+        proj_override.mode = PermissionMode::Auto;
+        proj_override.shell_prefix_allowlist = vec!["cargo test".to_string()];
+        let saved_proj =
+            update_permission_policy_impl(&state, Some("proj-1"), proj_override).unwrap();
+        assert_eq!(saved_proj.mode, PermissionMode::Auto);
+        assert_eq!(saved_proj.shell_prefix_allowlist, vec!["cargo test"]);
+
+        let still_global = get_permission_policy_impl(&state, None).unwrap();
+        assert_eq!(still_global.mode, PermissionMode::ReadOnly);
+
+        let reset = reset_project_permission_policy_impl(&state, "proj-1").unwrap();
+        assert_eq!(reset.mode, PermissionMode::ReadOnly);
+        assert!(reset.shell_prefix_allowlist.is_empty());
+    }
+
+    #[test]
+    fn update_permission_policy_strips_illegal_shell_grants_and_validates_rules() {
+        let (_dir, state) = test_state();
+
+        let policy = PermissionPolicy {
+            project_allowed_tools: vec![
+                "shell".to_string(),
+                "bash".to_string(),
+                "powershell".to_string(),
+                "write_file".to_string(),
+                "write_file".to_string(),
+            ],
+            shell_prefix_allowlist: vec!["cargo test".to_string()],
+            deny_rules: vec!["read_file(**/.env*)".to_string()],
+            ..PermissionPolicy::default()
+        };
+
+        let saved = update_permission_policy_impl(&state, Some("proj-1"), policy).unwrap();
+        assert_eq!(saved.project_allowed_tools, vec!["write_file"]);
+
+        let bad_prefix = PermissionPolicy {
+            shell_prefix_allowlist: vec!["rm -rf".to_string()],
+            ..PermissionPolicy::default()
+        };
+        assert!(update_permission_policy_impl(&state, None, bad_prefix).is_err());
+
+        let bad_deny = PermissionPolicy {
+            deny_rules: vec!["not-a-valid-rule".to_string()],
+            ..PermissionPolicy::default()
+        };
+        assert!(update_permission_policy_impl(&state, None, bad_deny).is_err());
+    }
+}
