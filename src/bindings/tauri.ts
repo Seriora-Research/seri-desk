@@ -6,6 +6,14 @@ import type { InvokeOptions } from "@tauri-apps/api/core";
 /** Commands */
 export const commands = {
 	appInfo: (options?: InvokeOptions) => __TAURI_INVOKE<AppInfo>("app_info", undefined, options),
+	listProjects: (includeArchived: boolean, options?: InvokeOptions) => __TAURI_INVOKE<Project[]>("list_projects", { includeArchived }, options),
+	createProject: (input: CreateProjectInput, options?: InvokeOptions) => __TAURI_INVOKE<Project>("create_project", { input }, options),
+	updateProject: (id: string, input: UpdateProjectInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<Project>("update_project", { id, input }, options),
+	deleteProject: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_project", { id }, options),
+	listSessions: (projectId: string, options?: InvokeOptions) => __TAURI_INVOKE<SessionSummary_Serialize[]>("list_sessions", { projectId }, options),
+	createSession: (input: CreateSessionInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<SessionSummary_Serialize>("create_session", { input }, options),
+	deleteSession: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_session", { id }, options),
+	searchMessages: (projectId: string | null, query: string, limit: number | null, options?: InvokeOptions) => __TAURI_INVOKE<MessageSearchHit[]>("search_messages", { projectId, query, limit }, options),
 };
 
 /* Types */
@@ -13,4 +21,86 @@ export type AppInfo = {
 	name: string,
 	version: string,
 	platform: string,
+};
+
+export type CreateProjectInput = {
+	name: string,
+	roots: string[],
+};
+
+export type CreateSessionInput = CreateSessionInput_Serialize | CreateSessionInput_Deserialize;
+
+export type CreateSessionInput_Deserialize = {
+	projectId: string,
+	title?: string | null,
+};
+
+export type CreateSessionInput_Serialize = {
+	projectId: string,
+	title: string | null,
+};
+
+export type MessageSearchHit = {
+	sessionId: string,
+	projectId: string,
+	sessionTitle: string,
+	seq: number,
+	snippet: string,
+	createdAtMs: number,
+};
+
+export type Project = {
+	id: string,
+	name: string,
+	kind: ProjectKind,
+	roots: string[],
+	archived: boolean,
+	createdAtMs: number,
+	updatedAtMs: number,
+};
+
+export type ProjectKind = "general" | "workspace";
+
+export type SessionSummary = SessionSummary_Serialize | SessionSummary_Deserialize;
+
+export type SessionSummary_Deserialize = {
+	id: string,
+	projectId: string,
+	parentSessionId?: string | null,
+	forkFromSeq?: number | null,
+	title: string,
+	modelProvider?: string | null,
+	modelId?: string | null,
+	credentialKind?: string | null,
+	reasoningEffort?: string | null,
+	createdAtMs: number,
+	updatedAtMs: number,
+};
+
+export type SessionSummary_Serialize = {
+	id: string,
+	projectId: string,
+	parentSessionId: string | null,
+	forkFromSeq: number | null,
+	title: string,
+	modelProvider: string | null,
+	modelId: string | null,
+	credentialKind: string | null,
+	reasoningEffort: string | null,
+	createdAtMs: number,
+	updatedAtMs: number,
+};
+
+export type UpdateProjectInput = UpdateProjectInput_Serialize | UpdateProjectInput_Deserialize;
+
+export type UpdateProjectInput_Deserialize = {
+	name?: string | null,
+	roots?: string[] | null,
+	archived?: boolean | null,
+};
+
+export type UpdateProjectInput_Serialize = {
+	name: string | null,
+	roots: string[] | null,
+	archived: boolean | null,
 };

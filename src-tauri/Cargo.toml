@@ -25,6 +25,7 @@ specta = { version = "=2.0.0-rc.28", features = ["derive", "function", "serde_js
 specta-typescript = "0.0.15"
 tauri = { version = "2", features = ["specta"] }
 tauri-build = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
 tauri-specta = { version = "=2.0.0-rc.29", features = ["derive", "typescript"] }
 thiserror = "2"
 uuid = { version = "1", features = ["v4"] }
@@ -50,7 +51,12 @@ tauri-build.workspace = true
 
 [dependencies]
 serde.workspace = true
+seri-storage = { path = "crates/seri-storage" }
 specta.workspace = true
 specta-typescript.workspace = true
 tauri.workspace = true
+tauri-plugin-dialog.workspace = true
 tauri-specta.workspace = true
+
+[dev-dependencies]
+tempfile = "3"
