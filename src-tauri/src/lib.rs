@@ -13,6 +13,7 @@ pub mod desktop;
 pub mod diagnostics;
 pub mod extensions;
 pub mod permissions;
+pub mod settings;
 pub mod state;
 
 pub use commands::{app_info, AppInfo};
@@ -99,6 +100,10 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
         commands::get_desktop_preferences,
         commands::update_desktop_preferences,
         commands::check_for_updates,
+        commands::get_web_search_config,
+        commands::save_web_search_config,
+        commands::get_subagent_role_routes,
+        commands::save_subagent_role_routes,
     ])
 }
 
@@ -119,6 +124,26 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_opener::init())
+        .plugin(
+            tauri_plugin_global_shortcut::Builder::new()
+                .with_handler(|app, _shortcut, event| {
+                    if event.state() == tauri_plugin_global_shortcut::ShortcutState::Pressed {
+                        desktop::reveal_main_window(app);
+                    }
+                })
+                .build(),
+        )
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                if window.label() == "main" {
+                    let state = window.app_handle().state::<state::AppState>();
+                    if desktop::should_hide_on_close_request(&state) {
+                        api.prevent_close();
+                        let _ = window.hide();
+                    }
+                }
+            }
+        })
         .register_uri_scheme_protocol("seri-artifact", |ctx, request| {
             let app_state = ctx.app_handle().state::<state::AppState>();
             state::handle_artifact_request(&app_state, &request.uri().to_string())
@@ -133,6 +158,12 @@ pub fn run() {
             app.manage(app_state);
             desktop::register_updater_if_configured(app.handle())?;
             desktop::sync_system_tray(app.handle(), desktop_prefs.tray_enabled);
+            if let Err(err) = desktop::sync_quick_launcher_shortcut(
+                app.handle(),
+                desktop_prefs.quick_launcher_shortcut.as_deref(),
+            ) {
+                eprintln!("[seri-desktop] {err}");
+            }
             automation::spawn_scheduler_loop(
                 app.handle().clone(),
                 scheduler_cancel,

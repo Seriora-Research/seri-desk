@@ -44,7 +44,8 @@ use crate::chat::{
     SessionTranscriptView,
 };
 use crate::desktop::{
-    check_for_updates_impl, get_desktop_preferences_impl, notify_if_unfocused, sync_system_tray,
+    check_for_updates_impl, get_desktop_preferences_impl, normalize_desktop_preferences,
+    notify_if_unfocused, sync_quick_launcher_shortcut, sync_system_tray,
     update_desktop_preferences_impl, DesktopPreferences, UpdateCheckResult,
 };
 use crate::diagnostics::{
@@ -62,6 +63,11 @@ use crate::extensions::{
 use crate::permissions::{
     delete_project_policy_override, get_permission_policy_impl,
     reset_project_permission_policy_impl, update_permission_policy_impl,
+};
+use crate::settings::{
+    get_subagent_role_routes_impl, get_web_search_config_impl, save_subagent_role_routes_impl,
+    save_web_search_config_impl, SaveSubagentRoleRoutesInput, SaveWebSearchConfigInput,
+    SubagentRoleRoutesView, WebSearchConfigView,
 };
 use crate::state::AppState;
 
@@ -1023,7 +1029,9 @@ pub fn update_desktop_preferences(
     state: State<'_, AppState>,
     preferences: DesktopPreferences,
 ) -> Result<DesktopPreferences, String> {
-    let saved = update_desktop_preferences_impl(&state, preferences)?;
+    let normalized = normalize_desktop_preferences(preferences)?;
+    sync_quick_launcher_shortcut(&app, normalized.quick_launcher_shortcut.as_deref())?;
+    let saved = update_desktop_preferences_impl(&state, normalized)?;
     sync_system_tray(&app, saved.tray_enabled);
     Ok(saved)
 }
@@ -1032,6 +1040,38 @@ pub fn update_desktop_preferences(
 #[specta::specta]
 pub async fn check_for_updates(app: AppHandle) -> Result<UpdateCheckResult, String> {
     Ok(check_for_updates_impl(&app).await)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn get_web_search_config(state: State<'_, AppState>) -> Result<WebSearchConfigView, String> {
+    get_web_search_config_impl(&state)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn save_web_search_config(
+    state: State<'_, AppState>,
+    input: SaveWebSearchConfigInput,
+) -> Result<WebSearchConfigView, String> {
+    save_web_search_config_impl(&state, input)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn get_subagent_role_routes(
+    state: State<'_, AppState>,
+) -> Result<SubagentRoleRoutesView, String> {
+    get_subagent_role_routes_impl(&state)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn save_subagent_role_routes(
+    state: State<'_, AppState>,
+    input: SaveSubagentRoleRoutesInput,
+) -> Result<SubagentRoleRoutesView, String> {
+    save_subagent_role_routes_impl(&state, input)
 }
 
 fn now_ms() -> i64 {
@@ -1074,9 +1114,10 @@ fn validate_non_empty(label: &str, raw: &str) -> Result<String, String> {
     Ok(trimmed.to_string())
 }
 
-pub(crate) fn load_grok_oauth_config(state: &AppState) -> Result<GrokOAuthConfig, String> {
-    let Some(value) = state
-        .db
+pub(crate) fn load_grok_oauth_config_from_db(
+    db: &seri_storage::Database,
+) -> Result<GrokOAuthConfig, String> {
+    let Some(value) = db
         .get_setting(GROK_OAUTH_CONFIG_SETTING_KEY)
         .map_err(|err| err.to_string())?
     else {
@@ -1085,15 +1126,24 @@ pub(crate) fn load_grok_oauth_config(state: &AppState) -> Result<GrokOAuthConfig
     Ok(serde_json::from_value(value).unwrap_or_default())
 }
 
-pub(crate) fn load_codex_oauth_config(state: &AppState) -> Result<CodexOAuthConfig, String> {
-    let Some(value) = state
-        .db
+pub(crate) fn load_codex_oauth_config_from_db(
+    db: &seri_storage::Database,
+) -> Result<CodexOAuthConfig, String> {
+    let Some(value) = db
         .get_setting(CODEX_OAUTH_CONFIG_SETTING_KEY)
         .map_err(|err| err.to_string())?
     else {
         return Ok(CodexOAuthConfig::default());
     };
     Ok(serde_json::from_value(value).unwrap_or_default())
+}
+
+pub(crate) fn load_grok_oauth_config(state: &AppState) -> Result<GrokOAuthConfig, String> {
+    load_grok_oauth_config_from_db(&state.db)
+}
+
+pub(crate) fn load_codex_oauth_config(state: &AppState) -> Result<CodexOAuthConfig, String> {
+    load_codex_oauth_config_from_db(&state.db)
 }
 
 pub(crate) fn update_grok_oauth_config_impl(

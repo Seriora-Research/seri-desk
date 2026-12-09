@@ -85,6 +85,10 @@ export const commands = {
 	getDesktopPreferences: (options?: InvokeOptions) => __TAURI_INVOKE<DesktopPreferences_Serialize>("get_desktop_preferences", undefined, options),
 	updateDesktopPreferences: (preferences: DesktopPreferences_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<DesktopPreferences_Serialize>("update_desktop_preferences", { preferences }, options),
 	checkForUpdates: (options?: InvokeOptions) => __TAURI_INVOKE<UpdateCheckResult_Serialize>("check_for_updates", undefined, options),
+	getWebSearchConfig: (options?: InvokeOptions) => __TAURI_INVOKE<WebSearchConfigView_Serialize>("get_web_search_config", undefined, options),
+	saveWebSearchConfig: (input: SaveWebSearchConfigInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<WebSearchConfigView_Serialize>("save_web_search_config", { input }, options),
+	getSubagentRoleRoutes: (options?: InvokeOptions) => __TAURI_INVOKE<SubagentRoleRoutesView>("get_subagent_role_routes", undefined, options),
+	saveSubagentRoleRoutes: (input: SaveSubagentRoleRoutesInput, options?: InvokeOptions) => __TAURI_INVOKE<SubagentRoleRoutesView>("save_subagent_role_routes", { input }, options),
 };
 
 /* Types */
@@ -806,6 +810,24 @@ export type ReviewProposalView_Serialize = {
 	staleOnDisk: boolean,
 };
 
+export type SaveSubagentRoleRoutesInput = {
+	routes: SubagentRoleRouteEntry[],
+};
+
+export type SaveWebSearchConfigInput = SaveWebSearchConfigInput_Serialize | SaveWebSearchConfigInput_Deserialize;
+
+export type SaveWebSearchConfigInput_Deserialize = {
+	provider: string,
+	searxngUrl?: string | null,
+	apiKey?: string | null,
+};
+
+export type SaveWebSearchConfigInput_Serialize = {
+	provider: string,
+	searxngUrl: string | null,
+	apiKey: string | null,
+};
+
 export type ScheduleCadenceKind = "once" | "interval" | "cron";
 
 export type SchedulePhase = "idle" | "claimed" | "firing";
@@ -1016,6 +1038,15 @@ export type StorageGcReport = {
 	footprintAfter: StorageFootprint,
 };
 
+export type SubagentRoleRouteEntry = {
+	role: string,
+	modelSpec: string,
+};
+
+export type SubagentRoleRoutesView = {
+	routes: SubagentRoleRouteEntry[],
+};
+
 export type SubagentStatus = "started" | "succeeded" | "failed" | "cancelled" | "not-run";
 
 export type SubscriptionStatus = SubscriptionStatus_Serialize | SubscriptionStatus_Deserialize;
@@ -1169,4 +1200,20 @@ export type UpsertLocalModelOverrideInput_Serialize = {
 	supportsToolCalling: boolean | null,
 	supportsVision: boolean | null,
 	reasoningWireFormat: string | null,
+};
+
+export type WebSearchConfigView = WebSearchConfigView_Serialize | WebSearchConfigView_Deserialize;
+
+export type WebSearchConfigView_Deserialize = {
+	provider: string,
+	searxngUrl?: string | null,
+	hasTavilyKey: boolean,
+	hasBraveKey: boolean,
+};
+
+export type WebSearchConfigView_Serialize = {
+	provider: string,
+	searxngUrl: string | null,
+	hasTavilyKey: boolean,
+	hasBraveKey: boolean,
 };

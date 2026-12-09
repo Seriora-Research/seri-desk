@@ -60,6 +60,7 @@ function runStatusBadgeClass(status: ScheduleRunStatus): string {
 }
 
 const DEFAULT_SCHEDULE_TIMEZONE = "local";
+type ScheduleTimezoneMode = "local" | "UTC" | "custom";
 
 export function AutomationsSettings() {
   const activeProjectId = useAppSelector((s) => s.activeProjectId);
@@ -80,6 +81,8 @@ export function AutomationsSettings() {
   const [prompt, setPrompt] = useState("");
   const [cadenceKind, setCadenceKind] = useState<ScheduleCadenceKind>("cron");
   const [cadenceValue, setCadenceValue] = useState("0 9 * * 1-5");
+  const [timezoneMode, setTimezoneMode] = useState<ScheduleTimezoneMode>(DEFAULT_SCHEDULE_TIMEZONE);
+  const [customTimezoneOffset, setCustomTimezoneOffset] = useState("");
   const [allowWebTools, setAllowWebTools] = useState(false);
   const [expandedRuns, setExpandedRuns] = useState<Record<string, boolean>>({});
   const [busyKey, setBusyKey] = useState<string | null>(null);
@@ -101,7 +104,8 @@ export function AutomationsSettings() {
     const trimmedName = name.trim();
     const trimmedPrompt = prompt.trim();
     const trimmedCadence = cadenceValue.trim();
-    if (!trimmedName || !trimmedPrompt || !trimmedCadence) {
+    const resolvedTimezone = timezoneMode === "custom" ? customTimezoneOffset.trim() : timezoneMode;
+    if (!trimmedName || !trimmedPrompt || !trimmedCadence || !resolvedTimezone) {
       return;
     }
     setBusyKey("create");
@@ -113,11 +117,13 @@ export function AutomationsSettings() {
         prompt: trimmedPrompt,
         cadenceKind,
         cadenceValue: trimmedCadence,
-        timezone: DEFAULT_SCHEDULE_TIMEZONE,
+        timezone: resolvedTimezone,
         allowWebTools,
       });
       setName("");
       setPrompt("");
+      setTimezoneMode(DEFAULT_SCHEDULE_TIMEZONE);
+      setCustomTimezoneOffset("");
       setAllowWebTools(false);
     } catch (err) {
       setLocalError(formatError(err));
@@ -269,6 +275,43 @@ export function AutomationsSettings() {
           </div>
         </div>
 
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+          <label className="flex flex-col gap-1">
+            <span className="text-[11px] text-[var(--text-secondary)]">Timezone</span>
+            <select
+              value={timezoneMode}
+              data-testid="schedule-timezone-select"
+              disabled={busyKey === "create"}
+              onChange={(event) => setTimezoneMode(event.target.value as ScheduleTimezoneMode)}
+              className="h-8 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2 text-xs text-[var(--text-primary)] focus:border-[#3f3f4a] focus:outline-none"
+            >
+              <option value="local">Local OS timezone</option>
+              <option value="UTC">UTC</option>
+              <option value="custom">Custom offset (e.g. -03:00)</option>
+            </select>
+          </label>
+
+          {timezoneMode === "custom" && (
+            <div className="flex flex-col gap-1">
+              <label
+                htmlFor="schedule-timezone-offset"
+                className="text-[11px] text-[var(--text-secondary)]"
+              >
+                Fixed Offset
+              </label>
+              <Input
+                id="schedule-timezone-offset"
+                value={customTimezoneOffset}
+                data-testid="schedule-timezone-offset"
+                placeholder="-03:00 or +02:00"
+                disabled={busyKey === "create"}
+                onChange={(event) => setCustomTimezoneOffset(event.target.value)}
+                className="font-mono text-xs"
+              />
+            </div>
+          )}
+        </div>
+
         <p className="text-[11px] text-[var(--text-muted)]">{cadenceMeta.hint}</p>
 
         <label className="flex flex-col gap-1">
@@ -310,7 +353,8 @@ export function AutomationsSettings() {
               busyKey === "create" ||
               name.trim().length === 0 ||
               prompt.trim().length === 0 ||
-              cadenceValue.trim().length === 0
+              cadenceValue.trim().length === 0 ||
+              (timezoneMode === "custom" && customTimezoneOffset.trim().length === 0)
             }
           >
             <Plus className="h-3.5 w-3.5" strokeWidth={1.75} />
