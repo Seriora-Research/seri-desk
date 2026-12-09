@@ -1,7 +1,7 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
-use seri_core::TurnEvent;
+use seri_core::{InterruptResponse, TurnEvent};
 use seri_providers::{
     apply_codex_catalog_overlay, apply_discoveries_to_catalog, apply_grok_catalog_overlay,
     disconnect_codex, discover_grok_endpoints, fetch_codex_catalog_models,
@@ -13,11 +13,13 @@ use seri_providers::{
     CODEX_LOGIN_TIMEOUT, CODEX_PROVIDER_ID, GROK_PROVIDER_ID,
 };
 use seri_storage::models::{
-    CreateLocalEndpointInput, CreateProjectInput, CreateSessionInput, LocalEndpointRecord,
-    LocalModelOverrideRecord, MessageSearchHit, Project, SessionSummary, UpdateLocalEndpointInput,
-    UpdateProjectInput, UpsertLocalModelOverrideInput,
+    CheckpointRecord, CreateLocalEndpointInput, CreateProjectInput, CreateSessionInput,
+    LocalEndpointRecord, LocalModelOverrideRecord, MessageSearchHit, Project, RestoreOutcome,
+    RestorePlan, SessionSummary, UpdateLocalEndpointInput, UpdateProjectInput,
+    UpsertLocalModelOverrideInput,
 };
 use seri_storage::secrets::{mask_secret, SecretKey};
+use seri_tools::PermissionPolicy;
 use tauri::ipc::Channel;
 use tauri::{AppHandle, State};
 use tauri_plugin_opener::OpenerExt;
@@ -26,9 +28,15 @@ use url::Url;
 
 use crate::chat::{
     attach_session_image_impl, cancel_turn_impl, compact_session_impl,
-    export_session_markdown_impl, fork_session_impl, load_session_transcript_impl,
-    send_chat_message_impl, update_session_title_impl, AttachedImageView, CompactionOutcomeView,
-    SendChatInput, SessionTranscriptView,
+    export_session_markdown_impl, fork_session_impl, list_checkpoints_impl,
+    load_session_transcript_impl, preview_restore_checkpoint_with_store, resolve_interrupt_impl,
+    restore_checkpoint_with_store, send_chat_message_impl, undo_last_checkpoint_with_store,
+    update_session_title_impl, AttachedImageView, CompactionOutcomeView, SendChatInput,
+    SessionTranscriptView,
+};
+use crate::permissions::{
+    delete_project_policy_override, get_permission_policy_impl,
+    reset_project_permission_policy_impl, update_permission_policy_impl,
 };
 use crate::state::AppState;
 
@@ -113,13 +121,15 @@ pub fn update_project(
 
 #[tauri::command]
 #[specta::specta]
-pub fn delete_project(state: State<'_, AppState>, id: String) -> Result<(), String> {
+pub async fn delete_project(state: State<'_, AppState>, id: String) -> Result<(), String> {
     let deleted_sessions = state
         .db
         .delete_project(&id)
         .map_err(|err| err.to_string())?;
+    let _ = delete_project_policy_override(&state.db, &id);
     for session_id in deleted_sessions {
         state.turns.cancel_session(&session_id);
+        state.interrupts.cancel_session(&session_id).await;
         state.set_compaction_hold(&session_id, None);
         state
             .artifacts
@@ -155,8 +165,9 @@ pub fn create_session(
 
 #[tauri::command]
 #[specta::specta]
-pub fn delete_session(state: State<'_, AppState>, id: String) -> Result<(), String> {
+pub async fn delete_session(state: State<'_, AppState>, id: String) -> Result<(), String> {
     state.turns.cancel_session(&id);
+    state.interrupts.cancel_session(&id).await;
     state.set_compaction_hold(&id, None);
     if state
         .db
@@ -195,8 +206,8 @@ pub async fn send_chat_message(
 
 #[tauri::command]
 #[specta::specta]
-pub fn cancel_turn(state: State<'_, AppState>, session_id: String) -> Result<bool, String> {
-    Ok(cancel_turn_impl(&state, &session_id))
+pub async fn cancel_turn(state: State<'_, AppState>, session_id: String) -> Result<bool, String> {
+    Ok(cancel_turn_impl(&state, &session_id).await)
 }
 
 #[tauri::command]
@@ -540,6 +551,129 @@ pub async fn list_catalog_models(
     refresh_remote: bool,
 ) -> Result<Vec<CatalogModel>, String> {
     list_catalog_models_impl(&state, refresh_remote).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn get_permission_policy(
+    state: State<'_, AppState>,
+    project_id: Option<String>,
+) -> Result<PermissionPolicy, String> {
+    get_permission_policy_impl(&state, project_id.as_deref())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn update_permission_policy(
+    state: State<'_, AppState>,
+    project_id: Option<String>,
+    policy: PermissionPolicy,
+) -> Result<PermissionPolicy, String> {
+    update_permission_policy_impl(&state, project_id.as_deref(), policy)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn reset_project_permission_policy(
+    state: State<'_, AppState>,
+    project_id: String,
+) -> Result<PermissionPolicy, String> {
+    reset_project_permission_policy_impl(&state, &project_id)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn resolve_interrupt(
+    state: State<'_, AppState>,
+    session_id: String,
+    interrupt_id: String,
+    response: InterruptResponse,
+) -> Result<(), String> {
+    resolve_interrupt_impl(&state, &session_id, &interrupt_id, response).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn list_checkpoints(
+    state: State<'_, AppState>,
+    session_id: String,
+) -> Result<Vec<CheckpointRecord>, String> {
+    list_checkpoints_impl(&state, &session_id)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn preview_restore_checkpoint(
+    state: State<'_, AppState>,
+    session_id: String,
+    checkpoint_id: String,
+) -> Result<RestorePlan, String> {
+    let checkpoints = std::sync::Arc::clone(&state.checkpoints);
+    tokio::task::spawn_blocking(move || {
+        preview_restore_checkpoint_with_store(&checkpoints, &session_id, &checkpoint_id)
+    })
+    .await
+    .map_err(|err| format!("Failed to preview checkpoint restore: {err}"))?
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn restore_checkpoint(
+    state: State<'_, AppState>,
+    session_id: String,
+    checkpoint_id: String,
+) -> Result<RestoreOutcome, String> {
+    let db = state.db.clone();
+    let checkpoints = std::sync::Arc::clone(&state.checkpoints);
+    let eol_cache = std::sync::Arc::clone(&state.eol_cache);
+    tokio::task::spawn_blocking(move || {
+        restore_checkpoint_with_store(&db, &checkpoints, &eol_cache, &session_id, &checkpoint_id)
+    })
+    .await
+    .map_err(|err| format!("Failed to restore checkpoint: {err}"))?
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn undo_last_checkpoint(
+    state: State<'_, AppState>,
+    session_id: String,
+) -> Result<RestoreOutcome, String> {
+    let db = state.db.clone();
+    let checkpoints = std::sync::Arc::clone(&state.checkpoints);
+    let eol_cache = std::sync::Arc::clone(&state.eol_cache);
+    tokio::task::spawn_blocking(move || {
+        undo_last_checkpoint_with_store(&db, &checkpoints, &eol_cache, &session_id)
+    })
+    .await
+    .map_err(|err| format!("Failed to undo last checkpoint: {err}"))?
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn open_path_in_os(app: AppHandle, path: String) -> Result<(), String> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() || trimmed.contains('\0') {
+        return Err("Path cannot be empty.".to_string());
+    }
+    let candidate = std::path::PathBuf::from(trimmed);
+    let canonical = std::fs::canonicalize(&candidate)
+        .map_err(|err| format!("Cannot open path '{}': {err}", candidate.display()))?;
+    if !canonical.exists() {
+        return Err(format!("Path '{}' does not exist.", canonical.display()));
+    }
+    let disabled = std::env::var("SERI_DISABLE_BROWSER_OPEN")
+        .map(|v| {
+            let t = v.trim();
+            t == "1" || t.eq_ignore_ascii_case("true")
+        })
+        .unwrap_or(false);
+    if disabled {
+        return Ok(());
+    }
+    app.opener()
+        .open_path(canonical.to_string_lossy().as_ref(), None::<&str>)
+        .map_err(|err| format!("Failed to open path in OS: {err}"))
 }
 
 fn now_ms() -> i64 {

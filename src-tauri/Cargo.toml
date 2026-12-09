@@ -72,6 +72,7 @@ serde_json.workspace = true
 seri-core = { path = "crates/seri-core" }
 seri-providers = { path = "crates/seri-providers" }
 seri-storage = { path = "crates/seri-storage" }
+seri-tools = { path = "crates/seri-tools" }
 specta.workspace = true
 specta-typescript.workspace = true
 tauri.workspace = true

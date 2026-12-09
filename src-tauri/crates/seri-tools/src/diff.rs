@@ -158,6 +158,116 @@ pub fn compute_file_diff(path: &str, before: &str, after: &str, context_lines: u
     }
 }
 
+fn parse_hunk_range_start(token: &str, prefix: char) -> Option<u32> {
+    let body = token.strip_prefix(prefix)?;
+    let start_str = body.split(',').next()?;
+    start_str.parse::<u32>().ok()
+}
+
+pub fn parse_unified_file_diff(input: &str) -> Option<FileDiff> {
+    let normalized = EolKind::normalize_to_lf(input);
+    let mut lines = normalized.lines().peekable();
+
+    let mut path: Option<String> = None;
+    while let Some(line) = lines.next() {
+        if let Some(old_path) = line.strip_prefix("--- ") {
+            if let Some(next_line) = lines.peek().copied() {
+                if let Some(new_path) = next_line.strip_prefix("+++ ") {
+                    lines.next();
+                    let chosen = if !new_path.trim().is_empty() {
+                        new_path.trim()
+                    } else {
+                        old_path.trim()
+                    };
+                    path = Some(chosen.to_string());
+                    break;
+                }
+            }
+        }
+    }
+
+    let path = path?;
+    let mut hunks = Vec::new();
+    let mut added: u32 = 0;
+    let mut removed: u32 = 0;
+
+    while let Some(line) = lines.next() {
+        if line == "(no changes)" {
+            return Some(FileDiff {
+                path,
+                added: 0,
+                removed: 0,
+                hunks: Vec::new(),
+            });
+        }
+        if !line.starts_with("@@ ") || !line.ends_with(" @@") {
+            continue;
+        }
+
+        let header = line.to_string();
+        let inner = line.strip_prefix("@@ ")?.strip_suffix(" @@")?;
+        let mut range_parts = inner.split_whitespace();
+        let old_token = range_parts.next()?;
+        let new_token = range_parts.next()?;
+        let mut old_cursor = parse_hunk_range_start(old_token, '-')?;
+        let mut new_cursor = parse_hunk_range_start(new_token, '+')?;
+
+        let mut hunk_lines = Vec::new();
+        while let Some(&next_line) = lines.peek() {
+            if next_line.starts_with("@@ ") || next_line.starts_with("[truncated") {
+                break;
+            }
+            lines.next();
+            if let Some(text) = next_line.strip_prefix(' ') {
+                hunk_lines.push(DiffLine {
+                    kind: DiffLineKind::Context,
+                    old_line: Some(old_cursor),
+                    new_line: Some(new_cursor),
+                    text: text.to_string(),
+                });
+                old_cursor = old_cursor.saturating_add(1);
+                new_cursor = new_cursor.saturating_add(1);
+            } else if let Some(text) = next_line.strip_prefix('-') {
+                removed = removed.saturating_add(1);
+                hunk_lines.push(DiffLine {
+                    kind: DiffLineKind::Del,
+                    old_line: Some(old_cursor),
+                    new_line: None,
+                    text: text.to_string(),
+                });
+                old_cursor = old_cursor.saturating_add(1);
+            } else if let Some(text) = next_line.strip_prefix('+') {
+                added = added.saturating_add(1);
+                hunk_lines.push(DiffLine {
+                    kind: DiffLineKind::Add,
+                    old_line: None,
+                    new_line: Some(new_cursor),
+                    text: text.to_string(),
+                });
+                new_cursor = new_cursor.saturating_add(1);
+            } else {
+                break;
+            }
+        }
+
+        hunks.push(DiffHunk {
+            header,
+            lines: hunk_lines,
+        });
+    }
+
+    if hunks.is_empty() {
+        return None;
+    }
+
+    Some(FileDiff {
+        path,
+        added,
+        removed,
+        hunks,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use std::borrow::Cow;
@@ -237,5 +347,25 @@ mod tests {
         assert_eq!(json["hunks"][0]["lines"][0]["oldLine"], 1);
         let roundtrip: FileDiff = serde_json::from_value(json).unwrap();
         assert_eq!(roundtrip, diff);
+    }
+
+    #[test]
+    fn parse_unified_file_diff_roundtrips_multi_hunk_and_new_file_diffs() {
+        let mut before_lines: Vec<String> = (1..=25).map(|i| format!("line {i}")).collect();
+        let before = format!("{}\n", before_lines.join("\n"));
+        before_lines[1] = "line 2 edited".to_string();
+        before_lines[22] = "line 23 edited".to_string();
+        before_lines.insert(23, "line 23.5 added".to_string());
+        let after = format!("{}\n", before_lines.join("\n"));
+
+        let diff = compute_file_diff("src/app.rs", &before, &after, 2);
+        let formatted = format!("Edited src/app.rs (+3 -2)\n{}", diff.to_unified_string());
+        assert_eq!(parse_unified_file_diff(&formatted), Some(diff));
+
+        let created = compute_file_diff("hello.txt", "", "alpha\nbeta\n", 3);
+        let created_text = format!("Created hello.txt (+2 -0)\n{}", created.to_unified_string());
+        assert_eq!(parse_unified_file_diff(&created_text), Some(created));
+
+        assert_eq!(parse_unified_file_diff("plain output without diff"), None);
     }
 }
