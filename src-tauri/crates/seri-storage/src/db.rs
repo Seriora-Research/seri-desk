@@ -13,9 +13,9 @@ use crate::error::StorageError;
 use crate::models::{
     ArtifactRecord, CatalogCacheEntry, CheckpointEntryRecord, CheckpointEntryState, CheckpointKind,
     CheckpointRecord, CreateLocalEndpointInput, CreatePlanInput, CreateProjectInput,
-    CreateSessionInput, LocalEndpointRecord, LocalModelOverrideRecord, LocalPreset,
-    McpTrustRecord, MessageSearchHit, NewCheckpointInput, NewReviewProposalInput, PlanRecord,
-    PlanStatus, PluginStateRecord, Project, ProjectKind, ReviewProposalKind, ReviewProposalRecord,
+    CreateSessionInput, LocalEndpointRecord, LocalModelOverrideRecord, LocalPreset, McpTrustRecord,
+    MessageSearchHit, NewCheckpointInput, NewReviewProposalInput, PlanRecord, PlanStatus,
+    PluginStateRecord, Project, ProjectKind, ReviewProposalKind, ReviewProposalRecord,
     ReviewProposalStatus, ScrubReport, SessionCompactState, SessionSummary, StoredMessage,
     UpdateLocalEndpointInput, UpdateProjectInput, UpsertLocalModelOverrideInput,
     UpsertMcpTrustInput, UpsertPluginStateInput, GENERAL_PROJECT_ID,
@@ -4922,7 +4922,10 @@ mod tests {
             1
         );
 
-        assert_eq!(db.delete_plugin_state("acme/postgres-kit", None).unwrap(), 1);
+        assert_eq!(
+            db.delete_plugin_state("acme/postgres-kit", None).unwrap(),
+            1
+        );
         assert!(db.list_plugin_states(None).unwrap().is_empty());
 
         assert!(matches!(

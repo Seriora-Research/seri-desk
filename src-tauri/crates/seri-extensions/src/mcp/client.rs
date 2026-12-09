@@ -47,7 +47,10 @@ pub fn mcp_tools_to_definitions(tools: &[McpToolDescriptor]) -> Vec<ToolDefiniti
         .map(|tool| ToolDefinition {
             name: tool.qualified_name(),
             description: if tool.description.trim().is_empty() {
-                format!("MCP tool '{}' from server '{}'", tool.name, tool.server_name)
+                format!(
+                    "MCP tool '{}' from server '{}'",
+                    tool.name, tool.server_name
+                )
             } else {
                 tool.description.clone()
             },
@@ -384,11 +387,12 @@ impl McpClient {
 
         if !has_auth_header {
             if let Some(token) = self.resolve_bearer_token(server_name, oauth)? {
-                let auth_val = HeaderValue::from_str(&format!("Bearer {token}")).map_err(|err| {
-                    ExtensionError::Mcp(format!(
-                        "invalid OAuth bearer token for MCP server '{server_name}': {err}"
-                    ))
-                })?;
+                let auth_val =
+                    HeaderValue::from_str(&format!("Bearer {token}")).map_err(|err| {
+                        ExtensionError::Mcp(format!(
+                            "invalid OAuth bearer token for MCP server '{server_name}': {err}"
+                        ))
+                    })?;
                 map.insert(AUTHORIZATION, auth_val);
             }
         }
@@ -407,18 +411,17 @@ impl McpClient {
 
     async fn http_send_rpc(
         &self,
-        server_name: &str,
-        endpoint: &McpEndpoint,
-        extra_headers: &BTreeMap<String, String>,
-        oauth: Option<&McpOAuthConfig>,
+        target: &HttpRpcTarget<'_>,
         session_id: &mut Option<String>,
         payload: &Value,
         expected_id: Option<u64>,
     ) -> Result<Option<Value>, ExtensionError> {
+        let server_name = target.server_name;
+        let endpoint = target.endpoint;
         let headers = self.build_http_headers(
             server_name,
-            extra_headers,
-            oauth,
+            target.extra_headers,
+            target.oauth,
             session_id.as_deref(),
         )?;
 
@@ -484,35 +487,16 @@ impl McpClient {
 
     async fn http_initialize(
         &self,
-        server_name: &str,
-        endpoint: &McpEndpoint,
-        headers: &BTreeMap<String, String>,
-        oauth: Option<&McpOAuthConfig>,
+        target: &HttpRpcTarget<'_>,
     ) -> Result<Option<String>, ExtensionError> {
         let mut session_id = None;
         let init_req = build_initialize_request(1);
-        self.http_send_rpc(
-            server_name,
-            endpoint,
-            headers,
-            oauth,
-            &mut session_id,
-            &init_req,
-            Some(1),
-        )
-        .await?;
+        self.http_send_rpc(target, &mut session_id, &init_req, Some(1))
+            .await?;
 
         let notif = build_initialized_notification();
-        self.http_send_rpc(
-            server_name,
-            endpoint,
-            headers,
-            oauth,
-            &mut session_id,
-            &notif,
-            None,
-        )
-        .await?;
+        self.http_send_rpc(target, &mut session_id, &notif, None)
+            .await?;
 
         Ok(session_id)
     }
@@ -525,15 +509,18 @@ impl McpClient {
         oauth: Option<&McpOAuthConfig>,
     ) -> Result<Vec<McpToolDescriptor>, ExtensionError> {
         let endpoint = self.parse_endpoint(raw_url)?;
-        let mut session_id = self
-            .http_initialize(server_name, &endpoint, headers, oauth)
-            .await?;
+        let target = HttpRpcTarget {
+            server_name,
+            endpoint: &endpoint,
+            extra_headers: headers,
+            oauth,
+        };
+        let mut session_id = self.http_initialize(&target).await?;
 
         let mut all_tools = Vec::new();
         let mut cursor: Option<String> = None;
-        let mut next_id = 2u64;
 
-        for _ in 0..MAX_TOOLS_LIST_PAGES {
+        for next_id in (2u64..).take(MAX_TOOLS_LIST_PAGES) {
             let params = match &cursor {
                 Some(c) => json!({ "cursor": c }),
                 None => json!({}),
@@ -545,22 +532,13 @@ impl McpClient {
                 "params": params,
             });
             let result = self
-                .http_send_rpc(
-                    server_name,
-                    &endpoint,
-                    headers,
-                    oauth,
-                    &mut session_id,
-                    &req,
-                    Some(next_id),
-                )
+                .http_send_rpc(&target, &mut session_id, &req, Some(next_id))
                 .await?
                 .ok_or_else(|| {
                     ExtensionError::Mcp(format!(
                         "MCP server '{server_name}' returned empty tools/list result"
                     ))
                 })?;
-            next_id += 1;
 
             let (page_tools, next_cursor) = parse_tools_list_result(server_name, &result)?;
             all_tools.extend(page_tools);
@@ -583,9 +561,13 @@ impl McpClient {
         arguments: Value,
     ) -> Result<McpToolCallResult, ExtensionError> {
         let endpoint = self.parse_endpoint(raw_url)?;
-        let mut session_id = self
-            .http_initialize(server_name, &endpoint, headers, oauth)
-            .await?;
+        let target = HttpRpcTarget {
+            server_name,
+            endpoint: &endpoint,
+            extra_headers: headers,
+            oauth,
+        };
+        let mut session_id = self.http_initialize(&target).await?;
 
         let req = json!({
             "jsonrpc": "2.0",
@@ -597,15 +579,7 @@ impl McpClient {
             },
         });
         let result = self
-            .http_send_rpc(
-                server_name,
-                &endpoint,
-                headers,
-                oauth,
-                &mut session_id,
-                &req,
-                Some(2),
-            )
+            .http_send_rpc(&target, &mut session_id, &req, Some(2))
             .await?
             .ok_or_else(|| {
                 ExtensionError::Mcp(format!(
@@ -676,10 +650,9 @@ impl McpClient {
 
         let mut all_tools = Vec::new();
         let mut cursor: Option<String> = None;
-        let mut next_id = 2u64;
 
         let outcome = async {
-            for _ in 0..MAX_TOOLS_LIST_PAGES {
+            for next_id in (2u64..).take(MAX_TOOLS_LIST_PAGES) {
                 let params = match &cursor {
                     Some(c) => json!({ "cursor": c }),
                     None => json!({}),
@@ -691,7 +664,6 @@ impl McpClient {
                     "params": params,
                 });
                 let result = session.request(&req, next_id).await?;
-                next_id += 1;
 
                 let (page_tools, next_cursor) = parse_tools_list_result(server_name, &result)?;
                 all_tools.extend(page_tools);
@@ -740,6 +712,13 @@ impl McpClient {
     }
 }
 
+struct HttpRpcTarget<'a> {
+    server_name: &'a str,
+    endpoint: &'a McpEndpoint,
+    extra_headers: &'a BTreeMap<String, String>,
+    oauth: Option<&'a McpOAuthConfig>,
+}
+
 struct StdioSession {
     server_name: String,
     child: Child,
@@ -778,7 +757,11 @@ impl StdioSession {
         })
     }
 
-    async fn request(&mut self, payload: &Value, expected_id: u64) -> Result<Value, ExtensionError> {
+    async fn request(
+        &mut self,
+        payload: &Value,
+        expected_id: u64,
+    ) -> Result<Value, ExtensionError> {
         self.notify(payload).await?;
 
         let response = tokio::time::timeout(self.timeout, async {
@@ -822,8 +805,7 @@ impl StdioSession {
 
     async fn shutdown(mut self) {
         drop(self.stdin.take());
-        let wait_result =
-            tokio::time::timeout(Duration::from_millis(250), self.child.wait()).await;
+        let wait_result = tokio::time::timeout(Duration::from_millis(250), self.child.wait()).await;
         if wait_result.is_err() {
             let _ = self.child.kill().await;
             let _ = self.child.wait().await;
@@ -1055,7 +1037,10 @@ pub fn parse_mcp_servers_file_with_env(
         )));
     };
 
-    let Some(servers_val) = root_obj.get("servers").or_else(|| root_obj.get("mcpServers")) else {
+    let Some(servers_val) = root_obj
+        .get("servers")
+        .or_else(|| root_obj.get("mcpServers"))
+    else {
         return Ok(McpServersParseResult::default());
     };
 
@@ -1170,7 +1155,9 @@ fn parse_string_map(
         return Ok(BTreeMap::new());
     };
     let Some(map) = raw.as_object() else {
-        return Err(format!("\"{field_name}\" must be a mapping of keys to strings"));
+        return Err(format!(
+            "\"{field_name}\" must be a mapping of keys to strings"
+        ));
     };
     let mut out = BTreeMap::new();
     for (k, v) in map {
@@ -1252,7 +1239,10 @@ fn parse_simple_yaml_document(text: &str) -> Result<Value, String> {
         }
         let indent = cleaned.bytes().take_while(|&b| b == b' ').count();
         if cleaned.as_bytes().get(indent) == Some(&b'\t') {
-            return Err(format!("line {}: tabs are not supported for YAML indentation", idx + 1));
+            return Err(format!(
+                "line {}: tabs are not supported for YAML indentation",
+                idx + 1
+            ));
         }
         lines.push(YamlLine {
             line_no: idx + 1,
@@ -1270,7 +1260,11 @@ fn parse_simple_yaml_document(text: &str) -> Result<Value, String> {
     parse_yaml_block(&lines, &mut pos, base_indent)
 }
 
-fn parse_yaml_block(lines: &[YamlLine], pos: &mut usize, min_indent: usize) -> Result<Value, String> {
+fn parse_yaml_block(
+    lines: &[YamlLine],
+    pos: &mut usize,
+    min_indent: usize,
+) -> Result<Value, String> {
     if *pos >= lines.len() {
         return Ok(Value::Object(Map::new()));
     }
@@ -1691,7 +1685,8 @@ servers:
             },
             "required": ["repo"]
         });
-        let tool = McpToolDescriptor::new("git-hub", "list_issues", "List repo issues", schema.clone());
+        let tool =
+            McpToolDescriptor::new("git-hub", "list_issues", "List repo issues", schema.clone());
         let defs = mcp_tools_to_definitions(&[tool]);
         assert_eq!(defs.len(), 1);
         assert_eq!(defs[0].name, "mcp_git_hub_list_issues");
@@ -1882,11 +1877,14 @@ servers:
 
         let defs = mcp_tools_to_definitions(&tools);
         assert_eq!(defs[0].name, "mcp_mock_http_echo");
-        assert_eq!(defs[0].parameters["properties"]["message"]["type"], "string");
+        assert_eq!(
+            defs[0].parameters["properties"]["message"]["type"],
+            "string"
+        );
 
         let grant_key = tools[0].grant_key();
         assert_eq!(
-            filter_valid_mcp_grants(&[grant_key.clone()], &tools),
+            filter_valid_mcp_grants(std::slice::from_ref(&grant_key), &tools),
             vec![grant_key]
         );
 

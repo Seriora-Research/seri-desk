@@ -78,7 +78,9 @@ impl fmt::Display for McpEndpoint {
 
 impl fmt::Debug for McpEndpoint {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_tuple("McpEndpoint").field(&self.redacted()).finish()
+        f.debug_tuple("McpEndpoint")
+            .field(&self.redacted())
+            .finish()
     }
 }
 
@@ -277,7 +279,10 @@ mod tests {
         let expected = "https://mcp.example.com/v1?token=REDACTED&mode=REDACTED&flag&empty=#sec";
         assert_eq!(ep.to_string(), expected);
         assert_eq!(format!("{ep:?}"), format!("McpEndpoint({expected:?})"));
-        assert_eq!(serde_json::to_string(&ep).unwrap(), format!("\"{expected}\""));
+        assert_eq!(
+            serde_json::to_string(&ep).unwrap(),
+            format!("\"{expected}\"")
+        );
 
         assert!(!ep.to_string().contains("super-secret"));
         assert!(!format!("{ep:?}").contains("tok_999"));
@@ -301,7 +306,8 @@ mod tests {
 
     #[test]
     fn redact_mcp_text_handles_multiple_urls_and_unicode() {
-        let input = "request failed for HTTPS://u:p@host.io/path?a=1&b=2 and http://x@other.io/é?tok=zz";
+        let input =
+            "request failed for HTTPS://u:p@host.io/path?a=1&b=2 and http://x@other.io/é?tok=zz";
         let redacted = redact_mcp_text(input);
         assert_eq!(
             redacted,
