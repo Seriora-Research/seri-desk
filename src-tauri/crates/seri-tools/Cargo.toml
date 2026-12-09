@@ -10,6 +10,7 @@ globset.workspace = true
 regex.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+seri-core = { path = "../seri-core" }
 specta.workspace = true
 thiserror.workspace = true
 

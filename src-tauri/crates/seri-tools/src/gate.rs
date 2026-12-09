@@ -1,0 +1,1058 @@
+use std::path::{Path, PathBuf};
+
+use serde_json::Value;
+use seri_core::{DenialKind, DoneReason, PermissionDecisionKind, DEFAULT_MAX_CONSECUTIVE_DENIALS};
+
+use crate::error::ToolError;
+use crate::policy::{
+    can_grant_project_tool, is_shell_tool, match_shell_prefix, parse_deny_rule,
+    suggest_shell_prefix, CategoryAction, PermissionCategory, PermissionMode, PermissionPolicy,
+};
+use crate::safety::{
+    analyze_shell_command, catastrophic_deny_reason, follow_up_blocked, is_inside_roots,
+    is_mcp_tool_name, match_path_denial, screen_containment, ShellAnalysis,
+};
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum OutsideConsent {
+    #[default]
+    Unasked,
+    AllowedThisTurn,
+    DeniedThisTurn,
+}
+
+impl OutsideConsent {
+    pub const fn reduce(self, granted: bool) -> Self {
+        match self {
+            Self::Unasked => {
+                if granted {
+                    Self::AllowedThisTurn
+                } else {
+                    Self::DeniedThisTurn
+                }
+            }
+            already => already,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PreToolUseDecision {
+    Allow,
+    Deny { reason: String },
+}
+
+pub trait PreToolUseHook: Send + Sync {
+    fn check(&self, tool_name: &str, args_json: &Value) -> PreToolUseDecision;
+}
+
+#[derive(Debug, Clone)]
+pub struct GateContext {
+    pub workspace_roots: Vec<PathBuf>,
+    pub policy: PermissionPolicy,
+    pub turn_denied_targets: Vec<PathBuf>,
+    pub consecutive_human_denials: u32,
+    pub max_consecutive_denials: u32,
+    pub outside_consent: OutsideConsent,
+}
+
+impl GateContext {
+    pub fn new(workspace_roots: Vec<PathBuf>, policy: PermissionPolicy) -> Self {
+        Self {
+            workspace_roots,
+            policy,
+            turn_denied_targets: Vec::new(),
+            consecutive_human_denials: 0,
+            max_consecutive_denials: DEFAULT_MAX_CONSECUTIVE_DENIALS,
+            outside_consent: OutsideConsent::Unasked,
+        }
+    }
+
+    pub fn record_human_approval(
+        &mut self,
+        tool_name: &str,
+        category: PermissionCategory,
+        decision: PermissionDecisionKind,
+        granted_prefix: Option<&str>,
+    ) -> Result<(), ToolError> {
+        self.consecutive_human_denials = 0;
+
+        if matches!(
+            category,
+            PermissionCategory::OutsideProjectRead | PermissionCategory::OutsideProjectWrite
+        ) {
+            self.outside_consent = self.outside_consent.reduce(true);
+        }
+
+        match decision {
+            PermissionDecisionKind::AllowOnce => Ok(()),
+            PermissionDecisionKind::AllowProject => {
+                if matches!(
+                    category,
+                    PermissionCategory::OutsideProjectRead
+                        | PermissionCategory::OutsideProjectWrite
+                        | PermissionCategory::Shell
+                ) {
+                    return Err(ToolError::PermissionDenied(format!(
+                        "category \"{}\" cannot receive an unrestricted project grant",
+                        category.as_str()
+                    )));
+                }
+                self.policy.grant_project_tool(tool_name)
+            }
+            PermissionDecisionKind::AllowPrefix => {
+                if !is_shell_tool(tool_name) {
+                    return Err(ToolError::InvalidInput(format!(
+                        "prefix grants are only supported for shell tools, got \"{tool_name}\""
+                    )));
+                }
+                let prefix = granted_prefix.ok_or_else(|| {
+                    ToolError::InvalidInput(
+                        "granted_prefix is required for allow-prefix".to_string(),
+                    )
+                })?;
+                self.policy.add_shell_prefix(prefix)
+            }
+            PermissionDecisionKind::Deny => Err(ToolError::InvalidInput(
+                "use record_human_denial for Deny decisions".to_string(),
+            )),
+        }
+    }
+
+    pub fn record_human_denial(
+        &mut self,
+        tool_name: &str,
+        args_json: &Value,
+        category: PermissionCategory,
+    ) -> Option<DoneReason> {
+        self.consecutive_human_denials = self.consecutive_human_denials.saturating_add(1);
+
+        if matches!(
+            category,
+            PermissionCategory::OutsideProjectRead | PermissionCategory::OutsideProjectWrite
+        ) {
+            self.outside_consent = self.outside_consent.reduce(false);
+        }
+
+        if is_shell_tool(tool_name) {
+            if let Some(command) = command_from_args(args_json) {
+                let analysis = analyze_shell_command(command, &self.workspace_roots);
+                if analysis.is_destructive {
+                    self.turn_denied_targets
+                        .extend(analysis.destructive_targets);
+                    return Some(DoneReason::DestructiveDenied);
+                }
+            }
+        }
+
+        if self.consecutive_human_denials >= self.max_consecutive_denials.max(1) {
+            return Some(DoneReason::RepeatedDenials);
+        }
+
+        None
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GateVerdict {
+    Allow,
+    NeedsApproval {
+        category: PermissionCategory,
+        summary: String,
+        allow_project_grant: bool,
+        suggested_shell_prefix: Option<String>,
+    },
+    Deny {
+        kind: DenialKind,
+        reason: String,
+        stop_turn: Option<DoneReason>,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ToolKind {
+    FsRead,
+    FsWrite,
+    Shell,
+    WebFetch,
+    WebSearch,
+    Mcp,
+    Other,
+}
+
+fn classify_tool(tool_name: &str) -> ToolKind {
+    let lower = tool_name.trim().to_ascii_lowercase();
+    match lower.as_str() {
+        "read_file" | "glob" | "grep" => ToolKind::FsRead,
+        "write_file" | "edit" => ToolKind::FsWrite,
+        "web_fetch" => ToolKind::WebFetch,
+        "web_search" => ToolKind::WebSearch,
+        _ if is_shell_tool(&lower) => ToolKind::Shell,
+        _ if is_mcp_tool_name(&lower) => ToolKind::Mcp,
+        _ => ToolKind::Other,
+    }
+}
+
+fn path_from_args(args_json: &Value) -> Option<&str> {
+    args_json
+        .as_object()
+        .and_then(|obj| obj.get("path"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+}
+
+fn command_from_args(args_json: &Value) -> Option<&str> {
+    args_json
+        .as_object()
+        .and_then(|obj| obj.get("command"))
+        .and_then(Value::as_str)
+}
+
+fn deny_blocked(reason: impl Into<String>, stop_turn: Option<DoneReason>) -> GateVerdict {
+    GateVerdict::Deny {
+        kind: DenialKind::Blocked,
+        reason: reason.into(),
+        stop_turn,
+    }
+}
+
+fn check_path_denials(
+    ctx: &GateContext,
+    tool_name: &str,
+    tool_kind: ToolKind,
+    args_json: &Value,
+    shell_analysis: Option<&ShellAnalysis>,
+) -> Option<GateVerdict> {
+    if ctx.policy.deny_rules.is_empty() {
+        return None;
+    }
+
+    let mut parsed_rules = Vec::with_capacity(ctx.policy.deny_rules.len());
+    for raw_rule in &ctx.policy.deny_rules {
+        match parse_deny_rule(raw_rule) {
+            Ok(rule) => parsed_rules.push(rule),
+            Err(err) => {
+                return Some(deny_blocked(
+                    format!("Malformed deny rule prevented tool execution: {err}"),
+                    None,
+                ));
+            }
+        }
+    }
+
+    if matches!(tool_kind, ToolKind::FsRead | ToolKind::FsWrite) {
+        if let Some(raw_path) = path_from_args(args_json) {
+            let target = Path::new(raw_path);
+            for rule in &parsed_rules {
+                if (rule.tool == "*" || rule.tool.eq_ignore_ascii_case(tool_name))
+                    && match_path_denial(&rule.pattern, target, &ctx.workspace_roots)
+                {
+                    return Some(deny_blocked(
+                        format!(
+                            "Tool \"{tool_name}\" on \"{raw_path}\" is blocked by deny rule \"{}({})\"",
+                            rule.tool, rule.pattern
+                        ),
+                        None,
+                    ));
+                }
+            }
+        }
+    }
+
+    if let Some(analysis) = shell_analysis {
+        if analysis.is_destructive {
+            for rule in &parsed_rules {
+                let covers_write = rule.tool == "*"
+                    || rule.tool.eq_ignore_ascii_case("write_file")
+                    || rule.tool.eq_ignore_ascii_case("edit")
+                    || is_shell_tool(&rule.tool);
+                if !covers_write {
+                    continue;
+                }
+                if analysis.destructive_targets.is_empty() {
+                    return Some(deny_blocked(
+                        format!(
+                            "Destructive shell command with unresolved target is blocked by deny rule \"{}({})\"",
+                            rule.tool, rule.pattern
+                        ),
+                        None,
+                    ));
+                }
+                for target in &analysis.destructive_targets {
+                    if match_path_denial(&rule.pattern, target, &ctx.workspace_roots) {
+                        return Some(deny_blocked(
+                            format!(
+                                "Destructive shell target \"{}\" is blocked by deny rule \"{}({})\"",
+                                target.display(),
+                                rule.tool,
+                                rule.pattern
+                            ),
+                            None,
+                        ));
+                    }
+                }
+            }
+        }
+
+        for named in &analysis.named_paths {
+            for rule in &parsed_rules {
+                if match_path_denial(&rule.pattern, named, &ctx.workspace_roots) {
+                    return Some(deny_blocked(
+                        format!(
+                            "Shell path argument \"{}\" is blocked by deny rule \"{}({})\"",
+                            named.display(),
+                            rule.tool,
+                            rule.pattern
+                        ),
+                        None,
+                    ));
+                }
+            }
+        }
+    }
+
+    None
+}
+
+fn summarize_call(tool_name: &str, args_json: &Value, outside: bool) -> String {
+    let scope = if outside { " (outside project)" } else { "" };
+    if let Some(cmd) = command_from_args(args_json) {
+        let preview: String = cmd.trim().chars().take(80).collect();
+        return format!("Run shell command{scope}: {preview}");
+    }
+    if let Some(path) = path_from_args(args_json) {
+        return format!("{tool_name}{scope}: {path}");
+    }
+    if let Some(url) = args_json
+        .as_object()
+        .and_then(|o| o.get("url"))
+        .and_then(Value::as_str)
+    {
+        return format!("{tool_name}: {url}");
+    }
+    if let Some(query) = args_json
+        .as_object()
+        .and_then(|o| o.get("query"))
+        .and_then(Value::as_str)
+    {
+        return format!("{tool_name}: {query}");
+    }
+    format!("Invoke tool {tool_name}{scope}")
+}
+
+pub fn evaluate_tool_call(
+    ctx: &GateContext,
+    tool_name: &str,
+    args_json: &Value,
+    pre_tool_use: Option<&dyn PreToolUseHook>,
+) -> GateVerdict {
+    let tool_kind = classify_tool(tool_name);
+    let shell_command = if tool_kind == ToolKind::Shell {
+        command_from_args(args_json)
+    } else {
+        None
+    };
+    let shell_analysis = shell_command.map(|cmd| analyze_shell_command(cmd, &ctx.workspace_roots));
+
+    // Step 1: Destructive Follow-up Block
+    if let Some(analysis) = &shell_analysis {
+        if follow_up_blocked(&ctx.turn_denied_targets, analysis) {
+            return deny_blocked(
+                "Blocked destructive follow-up targeting a path already denied in this turn.",
+                Some(DoneReason::DestructiveDenied),
+            );
+        }
+    }
+
+    // Step 2: Catastrophic Rail (unliftable in every permission mode)
+    if let Some(analysis) = &shell_analysis {
+        if let Some(hit) = &analysis.catastrophic_hit {
+            return deny_blocked(catastrophic_deny_reason(tool_name, hit), None);
+        }
+    }
+
+    // Step 3: Path Denials (always win over every permission mode)
+    if let Some(denied) = check_path_denials(
+        ctx,
+        tool_name,
+        tool_kind,
+        args_json,
+        shell_analysis.as_ref(),
+    ) {
+        return denied;
+    }
+
+    // Step 4: Containment Rail (unliftable in every permission mode)
+    if let Err(hit) = screen_containment(tool_name, args_json) {
+        return GateVerdict::Deny {
+            kind: DenialKind::Containment,
+            reason: hit.deny_reason(tool_name),
+            stop_turn: None,
+        };
+    }
+
+    // Step 5: PreToolUse Hook callback slot
+    if let Some(hook) = pre_tool_use {
+        if let PreToolUseDecision::Deny { reason } = hook.check(tool_name, args_json) {
+            return GateVerdict::Deny {
+                kind: DenialKind::Hook,
+                reason,
+                stop_turn: None,
+            };
+        }
+    }
+
+    // Step 6: FS Boundary Multi-Root
+    let is_outside = match tool_kind {
+        ToolKind::FsRead | ToolKind::FsWrite => match path_from_args(args_json) {
+            Some(raw_path) => !is_inside_roots(Path::new(raw_path), &ctx.workspace_roots),
+            None if matches!(
+                tool_name.trim().to_ascii_lowercase().as_str(),
+                "glob" | "grep"
+            ) =>
+            {
+                ctx.workspace_roots.is_empty()
+            }
+            None => {
+                return deny_blocked(
+                    format!("Tool \"{tool_name}\" requires a non-empty \"path\" argument."),
+                    None,
+                );
+            }
+        },
+        ToolKind::Shell => shell_analysis.as_ref().is_some_and(|analysis| {
+            analysis
+                .named_paths
+                .iter()
+                .any(|path| !is_inside_roots(path, &ctx.workspace_roots))
+        }),
+        ToolKind::WebFetch | ToolKind::WebSearch | ToolKind::Mcp | ToolKind::Other => false,
+    };
+
+    if is_outside && ctx.outside_consent == OutsideConsent::DeniedThisTurn {
+        return GateVerdict::Deny {
+            kind: DenialKind::Declined,
+            reason: "Access outside authorized project roots was denied for this turn.".to_string(),
+            stop_turn: None,
+        };
+    }
+
+    // Step 7: Policy & Mode evaluation
+    let summary = summarize_call(tool_name, args_json, is_outside);
+    let mode = ctx.policy.mode;
+
+    match tool_kind {
+        ToolKind::FsRead => {
+            if !is_outside {
+                return GateVerdict::Allow;
+            }
+            match ctx.policy.outside_project_read {
+                CategoryAction::Deny => deny_blocked(
+                    format!("Reading outside project roots is denied by policy ({tool_name})."),
+                    None,
+                ),
+                CategoryAction::Allow => GateVerdict::Allow,
+                CategoryAction::Ask => {
+                    if ctx.outside_consent == OutsideConsent::AllowedThisTurn {
+                        GateVerdict::Allow
+                    } else {
+                        GateVerdict::NeedsApproval {
+                            category: PermissionCategory::OutsideProjectRead,
+                            summary,
+                            allow_project_grant: false,
+                            suggested_shell_prefix: None,
+                        }
+                    }
+                }
+            }
+        }
+        ToolKind::FsWrite => {
+            if mode == PermissionMode::ReadOnly {
+                return deny_blocked(
+                    format!("Tool \"{tool_name}\" is blocked in read-only mode."),
+                    None,
+                );
+            }
+            if !is_outside {
+                match ctx.policy.project_write {
+                    CategoryAction::Deny => deny_blocked(
+                        format!("Project writes are denied by policy ({tool_name})."),
+                        None,
+                    ),
+                    CategoryAction::Allow => GateVerdict::Allow,
+                    CategoryAction::Ask => {
+                        if mode == PermissionMode::Auto
+                            || ctx.policy.is_tool_project_allowed(tool_name)
+                        {
+                            GateVerdict::Allow
+                        } else {
+                            GateVerdict::NeedsApproval {
+                                category: PermissionCategory::ProjectWrite,
+                                summary,
+                                allow_project_grant: can_grant_project_tool(tool_name),
+                                suggested_shell_prefix: None,
+                            }
+                        }
+                    }
+                }
+            } else {
+                match ctx.policy.outside_project_write {
+                    CategoryAction::Deny => deny_blocked(
+                        format!("Writing outside project roots is denied by policy ({tool_name})."),
+                        None,
+                    ),
+                    CategoryAction::Allow => GateVerdict::Allow,
+                    CategoryAction::Ask => {
+                        if ctx.outside_consent == OutsideConsent::AllowedThisTurn
+                            && (mode == PermissionMode::Auto
+                                || ctx.policy.is_tool_project_allowed(tool_name))
+                        {
+                            GateVerdict::Allow
+                        } else {
+                            GateVerdict::NeedsApproval {
+                                category: PermissionCategory::OutsideProjectWrite,
+                                summary,
+                                allow_project_grant: false,
+                                suggested_shell_prefix: None,
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        ToolKind::Shell => {
+            if mode == PermissionMode::ReadOnly {
+                return deny_blocked(
+                    format!("Shell tool \"{tool_name}\" is blocked in read-only mode."),
+                    None,
+                );
+            }
+            let cmd = shell_command.unwrap_or_default();
+            let is_destructive = shell_analysis
+                .as_ref()
+                .is_some_and(|analysis| analysis.is_destructive);
+            let suggested_prefix = if !is_destructive && !is_outside {
+                suggest_shell_prefix(cmd)
+            } else {
+                None
+            };
+
+            match ctx.policy.shell {
+                CategoryAction::Deny => deny_blocked("Shell execution is denied by policy.", None),
+                CategoryAction::Allow => {
+                    if is_outside && ctx.outside_consent != OutsideConsent::AllowedThisTurn {
+                        GateVerdict::NeedsApproval {
+                            category: PermissionCategory::Shell,
+                            summary,
+                            allow_project_grant: false,
+                            suggested_shell_prefix: None,
+                        }
+                    } else {
+                        GateVerdict::Allow
+                    }
+                }
+                CategoryAction::Ask => {
+                    if !is_outside
+                        && (mode == PermissionMode::Auto
+                            || (!is_destructive
+                                && match_shell_prefix(cmd, &ctx.policy.shell_prefix_allowlist)
+                                    .is_some()))
+                    {
+                        GateVerdict::Allow
+                    } else {
+                        GateVerdict::NeedsApproval {
+                            category: PermissionCategory::Shell,
+                            summary,
+                            allow_project_grant: false,
+                            suggested_shell_prefix: suggested_prefix,
+                        }
+                    }
+                }
+            }
+        }
+        ToolKind::WebFetch | ToolKind::WebSearch => {
+            let category = if tool_kind == ToolKind::WebFetch {
+                PermissionCategory::WebFetch
+            } else {
+                PermissionCategory::WebSearch
+            };
+            match ctx.policy.action_for(category) {
+                CategoryAction::Deny => deny_blocked(
+                    format!("Category \"{}\" is denied by policy.", category.as_str()),
+                    None,
+                ),
+                CategoryAction::Allow => GateVerdict::Allow,
+                CategoryAction::Ask => {
+                    if mode == PermissionMode::Auto || ctx.policy.is_tool_project_allowed(tool_name)
+                    {
+                        GateVerdict::Allow
+                    } else {
+                        GateVerdict::NeedsApproval {
+                            category,
+                            summary,
+                            allow_project_grant: can_grant_project_tool(tool_name),
+                            suggested_shell_prefix: None,
+                        }
+                    }
+                }
+            }
+        }
+        ToolKind::Mcp => {
+            if mode == PermissionMode::ReadOnly {
+                return deny_blocked(
+                    format!("MCP tool \"{tool_name}\" is blocked in read-only mode."),
+                    None,
+                );
+            }
+            match ctx.policy.mcp {
+                CategoryAction::Deny => deny_blocked("MCP tools are denied by policy.", None),
+                CategoryAction::Allow => GateVerdict::Allow,
+                CategoryAction::Ask => {
+                    if mode == PermissionMode::Auto || ctx.policy.is_tool_project_allowed(tool_name)
+                    {
+                        GateVerdict::Allow
+                    } else {
+                        GateVerdict::NeedsApproval {
+                            category: PermissionCategory::Mcp,
+                            summary,
+                            allow_project_grant: can_grant_project_tool(tool_name),
+                            suggested_shell_prefix: None,
+                        }
+                    }
+                }
+            }
+        }
+        ToolKind::Other => {
+            if mode == PermissionMode::ReadOnly {
+                return deny_blocked(
+                    format!("Tool \"{tool_name}\" is blocked in read-only mode."),
+                    None,
+                );
+            }
+            if mode == PermissionMode::Auto || ctx.policy.is_tool_project_allowed(tool_name) {
+                GateVerdict::Allow
+            } else {
+                GateVerdict::NeedsApproval {
+                    category: PermissionCategory::ProjectWrite,
+                    summary,
+                    allow_project_grant: can_grant_project_tool(tool_name),
+                    suggested_shell_prefix: None,
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use serde_json::json;
+    use tempfile::TempDir;
+
+    use super::*;
+
+    struct DenyHook(&'static str);
+
+    impl PreToolUseHook for DenyHook {
+        fn check(&self, tool_name: &str, _args_json: &Value) -> PreToolUseDecision {
+            if tool_name == self.0 {
+                PreToolUseDecision::Deny {
+                    reason: format!("blocked by PreToolUse hook for {tool_name}"),
+                }
+            } else {
+                PreToolUseDecision::Allow
+            }
+        }
+    }
+
+    fn auto_policy() -> PermissionPolicy {
+        PermissionPolicy {
+            mode: PermissionMode::Auto,
+            ..PermissionPolicy::default()
+        }
+    }
+
+    #[test]
+    fn step_1_destructive_denial_stops_turn_and_blocks_followup_retries() {
+        let workspace = TempDir::new().unwrap();
+        let mut ctx = GateContext::new(
+            vec![workspace.path().to_path_buf()],
+            PermissionPolicy::default(),
+        );
+
+        let rm_args = json!({ "command": "rm -rf src" });
+        assert!(matches!(
+            evaluate_tool_call(&ctx, "shell", &rm_args, None),
+            GateVerdict::NeedsApproval {
+                category: PermissionCategory::Shell,
+                allow_project_grant: false,
+                suggested_shell_prefix: None,
+                ..
+            }
+        ));
+
+        let stop = ctx.record_human_denial("shell", &rm_args, PermissionCategory::Shell);
+        assert_eq!(stop, Some(DoneReason::DestructiveDenied));
+
+        // Even if policy switches to Auto, follow-up targeting overlapping subtree is blocked.
+        ctx.policy.mode = PermissionMode::Auto;
+        let retry = json!({ "command": "rm src/lib.rs" });
+        let verdict = evaluate_tool_call(&ctx, "shell", &retry, None);
+        assert!(matches!(
+            verdict,
+            GateVerdict::Deny {
+                kind: DenialKind::Blocked,
+                stop_turn: Some(DoneReason::DestructiveDenied),
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn step_2_and_step_4_catastrophic_and_containment_rails_are_unliftable_in_auto_mode() {
+        let workspace = TempDir::new().unwrap();
+        let mut policy = auto_policy();
+        policy.shell = CategoryAction::Allow;
+        policy.web_fetch = CategoryAction::Allow;
+        policy.mcp = CategoryAction::Allow;
+        let ctx = GateContext::new(vec![workspace.path().to_path_buf()], policy);
+
+        let catastrophic =
+            evaluate_tool_call(&ctx, "shell", &json!({ "command": "rm -rf /" }), None);
+        assert!(matches!(
+            catastrophic,
+            GateVerdict::Deny {
+                kind: DenialKind::Blocked,
+                stop_turn: None,
+                ..
+            }
+        ));
+
+        let imds = evaluate_tool_call(
+            &ctx,
+            "shell",
+            &json!({ "command": "curl http://169.254.169.254/latest/meta-data/" }),
+            None,
+        );
+        assert!(matches!(
+            imds,
+            GateVerdict::Deny {
+                kind: DenialKind::Containment,
+                stop_turn: None,
+                ..
+            }
+        ));
+
+        let web_imds = evaluate_tool_call(
+            &ctx,
+            "web_fetch",
+            &json!({ "url": "http://169.254.169.254/latest/api/token" }),
+            None,
+        );
+        assert!(matches!(
+            web_imds,
+            GateVerdict::Deny {
+                kind: DenialKind::Containment,
+                ..
+            }
+        ));
+
+        let mcp_tunnel = evaluate_tool_call(
+            &ctx,
+            "mcp__net",
+            &json!({ "arguments": { "cmd": "ngrok http 8080" } }),
+            None,
+        );
+        assert!(matches!(
+            mcp_tunnel,
+            GateVerdict::Deny {
+                kind: DenialKind::Containment,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn step_3_deny_rules_override_auto_mode_for_fs_and_shell_paths() {
+        let workspace = TempDir::new().unwrap();
+        let env_path = workspace.path().join(".env");
+        fs::write(&env_path, "API_KEY=secret").unwrap();
+
+        let mut policy = auto_policy();
+        policy.deny_rules.push("read_file(**/.env*)".to_string());
+        let ctx = GateContext::new(vec![workspace.path().to_path_buf()], policy);
+
+        let fs_read = evaluate_tool_call(
+            &ctx,
+            "read_file",
+            &json!({ "path": env_path.to_string_lossy() }),
+            None,
+        );
+        assert!(matches!(
+            fs_read,
+            GateVerdict::Deny {
+                kind: DenialKind::Blocked,
+                ..
+            }
+        ));
+
+        // Shell cannot bypass read_file(**/.env*) via `cat .env`!
+        let shell_bypass =
+            evaluate_tool_call(&ctx, "shell", &json!({ "command": "cat ./.env" }), None);
+        assert!(matches!(
+            shell_bypass,
+            GateVerdict::Deny {
+                kind: DenialKind::Blocked,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn step_5_pre_tool_use_hook_blocks_before_policy() {
+        let workspace = TempDir::new().unwrap();
+        let ctx = GateContext::new(vec![workspace.path().to_path_buf()], auto_policy());
+        let hook = DenyHook("write_file");
+
+        let verdict = evaluate_tool_call(
+            &ctx,
+            "write_file",
+            &json!({ "path": workspace.path().join("ok.txt").to_string_lossy() }),
+            Some(&hook),
+        );
+        assert!(matches!(
+            verdict,
+            GateVerdict::Deny {
+                kind: DenialKind::Hook,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn step_6_and_step_7_fs_boundary_outside_consent_and_modes() {
+        let workspace = TempDir::new().unwrap();
+        let outside = TempDir::new().unwrap();
+        let inside_file = workspace.path().join("src.rs");
+        let outside_file = outside.path().join("notes.txt");
+
+        let mut ctx = GateContext::new(
+            vec![workspace.path().to_path_buf()],
+            PermissionPolicy::default(),
+        );
+
+        // Inside read allowed in Ask mode; outside read asks.
+        assert_eq!(
+            evaluate_tool_call(
+                &ctx,
+                "read_file",
+                &json!({ "path": inside_file.to_string_lossy() }),
+                None,
+            ),
+            GateVerdict::Allow
+        );
+        assert!(matches!(
+            evaluate_tool_call(
+                &ctx,
+                "read_file",
+                &json!({ "path": outside_file.to_string_lossy() }),
+                None,
+            ),
+            GateVerdict::NeedsApproval {
+                category: PermissionCategory::OutsideProjectRead,
+                allow_project_grant: false,
+                ..
+            }
+        ));
+
+        // Even in Auto mode, outside write asks until outside_consent is granted.
+        ctx.policy.mode = PermissionMode::Auto;
+        assert!(matches!(
+            evaluate_tool_call(
+                &ctx,
+                "write_file",
+                &json!({ "path": outside_file.to_string_lossy() }),
+                None,
+            ),
+            GateVerdict::NeedsApproval {
+                category: PermissionCategory::OutsideProjectWrite,
+                allow_project_grant: false,
+                ..
+            }
+        ));
+
+        ctx.record_human_approval(
+            "write_file",
+            PermissionCategory::OutsideProjectWrite,
+            PermissionDecisionKind::AllowOnce,
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            evaluate_tool_call(
+                &ctx,
+                "write_file",
+                &json!({ "path": outside_file.to_string_lossy() }),
+                None,
+            ),
+            GateVerdict::Allow
+        );
+
+        // ReadOnly mode blocks writes, shell, and MCP, while permitting inside reads.
+        let ro_ctx = GateContext::new(
+            vec![workspace.path().to_path_buf()],
+            PermissionPolicy {
+                mode: PermissionMode::ReadOnly,
+                ..PermissionPolicy::default()
+            },
+        );
+        assert_eq!(
+            evaluate_tool_call(
+                &ro_ctx,
+                "read_file",
+                &json!({ "path": inside_file.to_string_lossy() }),
+                None,
+            ),
+            GateVerdict::Allow
+        );
+        assert!(matches!(
+            evaluate_tool_call(
+                &ro_ctx,
+                "write_file",
+                &json!({ "path": inside_file.to_string_lossy() }),
+                None,
+            ),
+            GateVerdict::Deny {
+                kind: DenialKind::Blocked,
+                ..
+            }
+        ));
+        assert!(matches!(
+            evaluate_tool_call(&ro_ctx, "shell", &json!({ "command": "git status" }), None),
+            GateVerdict::Deny {
+                kind: DenialKind::Blocked,
+                ..
+            }
+        ));
+        assert!(matches!(
+            evaluate_tool_call(&ro_ctx, "mcp__github", &json!({ "arguments": {} }), None),
+            GateVerdict::Deny {
+                kind: DenialKind::Blocked,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn shell_never_gets_unrestricted_always_only_simple_prefix_allowlist() {
+        let workspace = TempDir::new().unwrap();
+        let mut policy = PermissionPolicy::default();
+        // Tamper project_allowed_tools directly with "shell" to verify defense in depth.
+        policy.project_allowed_tools.push("shell".to_string());
+        let mut ctx = GateContext::new(vec![workspace.path().to_path_buf()], policy);
+
+        let verdict = evaluate_tool_call(
+            &ctx,
+            "shell",
+            &json!({ "command": "cargo test --workspace" }),
+            None,
+        );
+        assert!(matches!(
+            verdict,
+            GateVerdict::NeedsApproval {
+                category: PermissionCategory::Shell,
+                allow_project_grant: false,
+                suggested_shell_prefix: Some(ref p),
+                ..
+            } if p == "cargo test"
+        ));
+
+        // Project-level unrestricted shell grant is rejected.
+        assert!(ctx
+            .record_human_approval(
+                "shell",
+                PermissionCategory::Shell,
+                PermissionDecisionKind::AllowProject,
+                None,
+            )
+            .is_err());
+
+        // Safe prefix grant succeeds and allows simple matching commands ONLY.
+        ctx.record_human_approval(
+            "shell",
+            PermissionCategory::Shell,
+            PermissionDecisionKind::AllowPrefix,
+            Some("cargo test"),
+        )
+        .unwrap();
+
+        assert_eq!(
+            evaluate_tool_call(
+                &ctx,
+                "shell",
+                &json!({ "command": "cargo test --workspace" }),
+                None,
+            ),
+            GateVerdict::Allow
+        );
+
+        // Chained command with allowlisted prefix MUST still ask!
+        assert!(matches!(
+            evaluate_tool_call(
+                &ctx,
+                "shell",
+                &json!({ "command": "cargo test && whoami" }),
+                None,
+            ),
+            GateVerdict::NeedsApproval {
+                category: PermissionCategory::Shell,
+                suggested_shell_prefix: None,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn three_consecutive_human_denials_trigger_repeated_denials_and_approval_resets_counter() {
+        let workspace = TempDir::new().unwrap();
+        let mut ctx = GateContext::new(
+            vec![workspace.path().to_path_buf()],
+            PermissionPolicy::default(),
+        );
+        let write_args = json!({ "path": workspace.path().join("a.txt").to_string_lossy() });
+
+        assert_eq!(
+            ctx.record_human_denial("write_file", &write_args, PermissionCategory::ProjectWrite),
+            None
+        );
+        assert_eq!(
+            ctx.record_human_denial("write_file", &write_args, PermissionCategory::ProjectWrite),
+            None
+        );
+
+        // Approval resets consecutive denial streak.
+        ctx.record_human_approval(
+            "write_file",
+            PermissionCategory::ProjectWrite,
+            PermissionDecisionKind::AllowOnce,
+            None,
+        )
+        .unwrap();
+        assert_eq!(ctx.consecutive_human_denials, 0);
+
+        // Now 3 consecutive denials trigger RepeatedDenials.
+        assert_eq!(
+            ctx.record_human_denial("write_file", &write_args, PermissionCategory::ProjectWrite),
+            None
+        );
+        assert_eq!(
+            ctx.record_human_denial("write_file", &write_args, PermissionCategory::ProjectWrite),
+            None
+        );
+        assert_eq!(
+            ctx.record_human_denial("write_file", &write_args, PermissionCategory::ProjectWrite),
+            Some(DoneReason::RepeatedDenials)
+        );
+    }
+}
