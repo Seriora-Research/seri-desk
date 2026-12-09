@@ -278,8 +278,28 @@ pub async fn poll_grok_device_flow(
     endpoints: &GrokOidcEndpoints,
     cancel: CancellationToken,
 ) -> Result<OAuthGrant, ProviderError> {
+    poll_grok_device_flow_for_slot(
+        session_mgr,
+        GROK_PROVIDER_ID,
+        config,
+        challenge,
+        endpoints,
+        cancel,
+    )
+    .await
+}
+
+pub async fn poll_grok_device_flow_for_slot(
+    session_mgr: &OAuthSessionManager,
+    secret_id: &str,
+    config: &GrokOAuthConfig,
+    challenge: &DeviceFlowChallenge,
+    endpoints: &GrokOidcEndpoints,
+    cancel: CancellationToken,
+) -> Result<OAuthGrant, ProviderError> {
     poll_grok_device_flow_with_sleep(
         session_mgr,
+        secret_id,
         config,
         challenge,
         endpoints,
@@ -300,6 +320,7 @@ pub async fn poll_grok_device_flow(
 
 async fn poll_grok_device_flow_with_sleep<S, Fut>(
     session_mgr: &OAuthSessionManager,
+    secret_id: &str,
     config: &GrokOAuthConfig,
     challenge: &DeviceFlowChallenge,
     endpoints: &GrokOidcEndpoints,
@@ -392,7 +413,7 @@ where
                 account_id: Some(account_id),
                 plan_type: None,
             };
-            session_mgr.save_grant(GROK_PROVIDER_ID, &grant)?;
+            session_mgr.save_grant_for_slot(secret_id, &grant)?;
             return Ok(grant);
         }
 
@@ -660,14 +681,24 @@ pub async fn fetch_grok_catalog_models(
     config: &GrokOAuthConfig,
     cancel: CancellationToken,
 ) -> Result<Vec<CatalogModel>, ProviderError> {
+    fetch_grok_catalog_models_for_slot(session_mgr, GROK_PROVIDER_ID, config, cancel).await
+}
+
+pub async fn fetch_grok_catalog_models_for_slot(
+    session_mgr: &OAuthSessionManager,
+    secret_id: &str,
+    config: &GrokOAuthConfig,
+    cancel: CancellationToken,
+) -> Result<Vec<CatalogModel>, ProviderError> {
     let url = join_endpoint(&config.proxy_base_url, "/models");
     let http_for_refresh = session_mgr.http_client().clone();
     let cfg_for_refresh = config.clone();
     let cancel_for_refresh = cancel.clone();
 
     let response = session_mgr
-        .execute_authed(
+        .execute_authed_for_slot(
             GROK_PROVIDER_ID,
+            secret_id,
             |http, grant| {
                 let headers = grok_catalog_headers(grant, config);
                 apply_extra_headers(http.get(&url), &headers)
@@ -893,6 +924,7 @@ mod tests {
 
         let grant = poll_grok_device_flow_with_sleep(
             &mgr,
+            GROK_PROVIDER_ID,
             &config,
             &challenge,
             &endpoints,
@@ -1023,6 +1055,7 @@ mod tests {
             let mgr = OAuthSessionManager::new(Arc::new(MemorySecretStore::new()), Client::new());
             let err = poll_grok_device_flow_with_sleep(
                 &mgr,
+                GROK_PROVIDER_ID,
                 &config,
                 &challenge,
                 &endpoints,
