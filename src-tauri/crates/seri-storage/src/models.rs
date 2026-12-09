@@ -136,3 +136,13 @@ pub struct ScrubReport {
     #[specta(type = BTreeMap<SecretKind, Number>)]
     pub findings_by_kind: BTreeMap<SecretKind, usize>,
 }
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct CatalogCacheEntry {
+    pub source: String,
+    pub etag: Option<String>,
+    pub payload_json: String,
+    #[specta(type = Number)]
+    pub fetched_at_ms: i64,
+}
