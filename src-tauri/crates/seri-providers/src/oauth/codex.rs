@@ -238,6 +238,19 @@ impl CodexAuthFlow {
         timeout: Duration,
         cancel: CancellationToken,
     ) -> Result<OAuthGrant, ProviderError> {
+        self.finish_for_slot(session_mgr, CODEX_PROVIDER_ID, config, db, timeout, cancel)
+            .await
+    }
+
+    pub async fn finish_for_slot(
+        self,
+        session_mgr: &OAuthSessionManager,
+        secret_id: &str,
+        config: &CodexOAuthConfig,
+        db: Option<&Database>,
+        timeout: Duration,
+        cancel: CancellationToken,
+    ) -> Result<OAuthGrant, ProviderError> {
         let outcome = self
             .server
             .wait_for_callback(&self.state, timeout, cancel.clone())
@@ -281,7 +294,7 @@ impl CodexAuthFlow {
         )
         .await?;
 
-        session_mgr.save_grant(CODEX_PROVIDER_ID, &grant)?;
+        session_mgr.save_grant_for_slot(secret_id, &grant)?;
         if let Some(db) = db {
             set_codex_ignore(db, false)?;
         }
@@ -560,13 +573,32 @@ pub fn import_external_codex_grant_into_store(
     db: &Database,
     codex_home_override: Option<&Path>,
 ) -> Result<Option<OAuthGrant>, ProviderError> {
-    if is_codex_ignored(db)? {
+    import_external_codex_grant_into_slot(
+        session_mgr,
+        CODEX_PROVIDER_ID,
+        db,
+        codex_home_override,
+        true,
+    )
+}
+
+pub fn import_external_codex_grant_into_slot(
+    session_mgr: &OAuthSessionManager,
+    secret_id: &str,
+    db: &Database,
+    codex_home_override: Option<&Path>,
+    respect_ignore: bool,
+) -> Result<Option<OAuthGrant>, ProviderError> {
+    if respect_ignore && is_codex_ignored(db)? {
         return Ok(None);
     }
     let Some(grant) = import_external_codex_grant(codex_home_override)? else {
         return Ok(None);
     };
-    session_mgr.save_grant(CODEX_PROVIDER_ID, &grant)?;
+    session_mgr.save_grant_for_slot(secret_id, &grant)?;
+    if !respect_ignore {
+        set_codex_ignore(db, false)?;
+    }
     Ok(Some(grant))
 }
 
@@ -574,8 +606,19 @@ pub fn disconnect_codex(
     session_mgr: &OAuthSessionManager,
     db: &Database,
 ) -> Result<(), ProviderError> {
-    session_mgr.delete_grant(CODEX_PROVIDER_ID)?;
-    set_codex_ignore(db, true)?;
+    disconnect_codex_slot(session_mgr, CODEX_PROVIDER_ID, db, true)
+}
+
+pub fn disconnect_codex_slot(
+    session_mgr: &OAuthSessionManager,
+    secret_id: &str,
+    db: &Database,
+    mark_ignored: bool,
+) -> Result<(), ProviderError> {
+    session_mgr.delete_grant_for_slot(secret_id)?;
+    if mark_ignored {
+        set_codex_ignore(db, true)?;
+    }
     Ok(())
 }
 
@@ -748,6 +791,15 @@ pub async fn fetch_codex_catalog_models(
     config: &CodexOAuthConfig,
     cancel: CancellationToken,
 ) -> Result<CodexCatalogFetchResult, ProviderError> {
+    fetch_codex_catalog_models_for_slot(session_mgr, CODEX_PROVIDER_ID, config, cancel).await
+}
+
+pub async fn fetch_codex_catalog_models_for_slot(
+    session_mgr: &OAuthSessionManager,
+    secret_id: &str,
+    config: &CodexOAuthConfig,
+    cancel: CancellationToken,
+) -> Result<CodexCatalogFetchResult, ProviderError> {
     let session_id = Uuid::new_v4().to_string();
     let mut models = Vec::new();
     let mut plan_type: Option<String> = None;
@@ -775,8 +827,9 @@ pub async fn fetch_codex_catalog_models(
         let session_id_ref = session_id.as_str();
 
         let response = session_mgr
-            .execute_authed(
+            .execute_authed_for_slot(
                 CODEX_PROVIDER_ID,
+                secret_id,
                 |http, grant| {
                     let mut headers = codex_request_headers(grant, config, session_id_ref);
                     headers.insert("accept".to_string(), "application/json".to_string());

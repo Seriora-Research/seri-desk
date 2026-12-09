@@ -9,6 +9,7 @@ use tauri_specta::{collect_commands, Builder};
 pub mod automation;
 pub mod chat;
 pub mod commands;
+pub mod credentials;
 pub mod desktop;
 pub mod diagnostics;
 pub mod extensions;
@@ -49,6 +50,15 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
         commands::import_external_codex_auth,
         commands::disconnect_subscription,
         commands::cancel_subscription_connect,
+        commands::list_credential_accounts,
+        commands::add_api_key_account,
+        commands::test_api_key_account,
+        commands::rename_credential_account,
+        commands::set_default_credential_account,
+        commands::delete_credential_account,
+        commands::complete_grok_device_flow_account,
+        commands::connect_codex_subscription_account,
+        commands::import_external_codex_auth_account,
         commands::list_local_endpoints,
         commands::create_local_endpoint,
         commands::update_local_endpoint,

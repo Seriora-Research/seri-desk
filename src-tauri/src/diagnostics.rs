@@ -8,10 +8,14 @@ use seri_core::prune_old_runs;
 use seri_extensions::{is_stdio_approved, HooksTrustManager, HooksTrustStatus, MemoryScope};
 use seri_providers::{LocalHealthStatus, ProviderRegistry, CODEX_PROVIDER_ID, GROK_PROVIDER_ID};
 use seri_storage::fs::atomic_write;
+use seri_storage::models::CredentialAccountKind;
 use seri_storage::redact::{redact_text, SecretKind};
 use seri_storage::secrets::SecretKey;
 use specta_typescript::Number;
 
+use crate::credentials::{
+    provider_display_name, subscription_service_display_name, sync_legacy_credentials,
+};
 use crate::state::AppState;
 
 const LOCAL_DISCOVERY_TIMEOUT: Duration = Duration::from_secs(3);
@@ -313,42 +317,89 @@ fn check_sqlite_integrity(state: &AppState) -> DiagnosticCheck {
 }
 
 fn check_credentials(state: &AppState, now: i64) -> DiagnosticCheck {
-    let registry = ProviderRegistry::with_builtins();
-    let mut configured_api_providers = Vec::new();
     let mut keychain_errors = Vec::new();
+    if let Err(err) = sync_legacy_credentials(state) {
+        keychain_errors.push(err);
+    }
 
-    for desc in registry.list() {
-        match SecretKey::provider_api_key(&desc.id).and_then(|key| state.secrets.get(&key)) {
+    let registry = ProviderRegistry::with_builtins();
+    let api_accounts = match state
+        .db
+        .list_credential_accounts(Some(CredentialAccountKind::ApiKey), None)
+    {
+        Ok(rows) => rows,
+        Err(err) => {
+            keychain_errors.push(format!("SQLite credential_accounts: {err}"));
+            Vec::new()
+        }
+    };
+    let sub_accounts = match state
+        .db
+        .list_credential_accounts(Some(CredentialAccountKind::OauthSub), None)
+    {
+        Ok(rows) => rows,
+        Err(err) => {
+            keychain_errors.push(format!("SQLite credential_accounts: {err}"));
+            Vec::new()
+        }
+    };
+
+    let mut configured_api_keys = 0usize;
+    let mut labels_by_provider: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut has_warning = false;
+    let mut action_hint = None;
+
+    for account in &api_accounts {
+        let provider_name = provider_display_name(&registry, &account.provider_id);
+        match SecretKey::provider_api_key(&account.secret_id)
+            .and_then(|key| state.secrets.get(&key))
+        {
             Ok(Some(val)) if !val.trim().is_empty() => {
-                configured_api_providers.push(desc.display_name.clone());
+                configured_api_keys += 1;
+                labels_by_provider
+                    .entry(provider_name)
+                    .or_default()
+                    .push(account.label.clone());
             }
-            Ok(_) => {}
+            Ok(_) => {
+                has_warning = true;
+                action_hint = Some("Re-add missing API key account in Settings".to_string());
+                labels_by_provider
+                    .entry(provider_name)
+                    .or_default()
+                    .push(format!("{} (missing secret)", account.label));
+            }
             Err(err) => {
-                keychain_errors.push(format!("{}: {err}", desc.display_name));
+                keychain_errors.push(format!("{provider_name} ({}): {err}", account.label));
             }
         }
     }
 
     let mut details = Vec::new();
-    if configured_api_providers.is_empty() {
+    if configured_api_keys == 0 && labels_by_provider.is_empty() {
         details.push("API keys configured: 0".to_string());
     } else {
+        let grouped: Vec<String> = labels_by_provider
+            .into_iter()
+            .map(|(provider, labels)| format!("{provider} ({})", labels.join(", ")))
+            .collect();
         details.push(format!(
-            "API keys configured ({}): {}",
-            configured_api_providers.len(),
-            configured_api_providers.join(", ")
+            "API keys configured ({configured_api_keys}): {}",
+            grouped.join("; ")
         ));
     }
 
     let mut connected_subscriptions = 0usize;
-    let mut has_warning = false;
-    let mut action_hint = None;
+    let mut seen_services = BTreeSet::new();
 
-    for (provider_id, label) in [
-        (GROK_PROVIDER_ID, "Grok subscription"),
-        (CODEX_PROVIDER_ID, "ChatGPT subscription"),
-    ] {
-        match state.oauth.subscription_status(provider_id) {
+    for account in &sub_accounts {
+        seen_services.insert(account.provider_id.clone());
+        let service = subscription_service_display_name(&account.provider_id);
+        let default_tag = if account.is_default { " [default]" } else { "" };
+        match state
+            .oauth
+            .subscription_status_for_slot(&account.provider_id, &account.secret_id)
+        {
             Ok(status) if status.connected => {
                 connected_subscriptions += 1;
                 match status.expires_at_ms {
@@ -356,27 +407,53 @@ fn check_credentials(state: &AppState, now: i64) -> DiagnosticCheck {
                         has_warning = true;
                         action_hint =
                             Some("Reconnect expired subscription in Settings".to_string());
-                        details.push(format!("{label}: connected (token expired)"));
+                        details.push(format!(
+                            "{service} ({}){default_tag}: connected (token expired)",
+                            account.label
+                        ));
                     }
                     Some(exp) if exp <= now.saturating_add(OAUTH_EXPIRING_SOON_MS) => {
                         has_warning = true;
                         let hours = ((exp - now).max(0) / 3_600_000).max(1);
-                        details.push(format!("{label}: connected (expiring within {hours}h)"));
+                        details.push(format!(
+                            "{service} ({}){default_tag}: connected (expiring within {hours}h)",
+                            account.label
+                        ));
                     }
                     Some(_) => {
-                        details.push(format!("{label}: connected (token active)"));
+                        details.push(format!(
+                            "{service} ({}){default_tag}: connected (token active)",
+                            account.label
+                        ));
                     }
                     None => {
-                        details.push(format!("{label}: connected"));
+                        details.push(format!(
+                            "{service} ({}){default_tag}: connected",
+                            account.label
+                        ));
                     }
                 }
             }
             Ok(_) => {
-                details.push(format!("{label}: not connected"));
+                has_warning = true;
+                action_hint = Some("Reconnect disconnected subscription in Settings".to_string());
+                details.push(format!(
+                    "{service} ({}){default_tag}: not connected",
+                    account.label
+                ));
             }
             Err(err) => {
-                keychain_errors.push(format!("{label}: {err}"));
+                keychain_errors.push(format!("{service} ({}): {err}", account.label));
             }
+        }
+    }
+
+    for (provider_id, label) in [
+        (GROK_PROVIDER_ID, "Grok subscription"),
+        (CODEX_PROVIDER_ID, "ChatGPT subscription"),
+    ] {
+        if !seen_services.contains(provider_id) {
+            details.push(format!("{label}: not connected"));
         }
     }
 
@@ -392,14 +469,12 @@ fn check_credentials(state: &AppState, now: i64) -> DiagnosticCheck {
         };
     }
 
-    let total_creds = configured_api_providers.len() + connected_subscriptions;
+    let total_creds = configured_api_keys + connected_subscriptions;
     let (status, summary) = if has_warning {
         (
             DiagnosticStatus::Warn,
             format!(
-                "{} API key(s), {} subscription(s) — an OAuth token is expired or expiring soon.",
-                configured_api_providers.len(),
-                connected_subscriptions
+                "{configured_api_keys} API key(s), {connected_subscriptions} subscription(s) — an account requires attention."
             ),
         )
     } else if total_creds == 0 {
@@ -411,9 +486,7 @@ fn check_credentials(state: &AppState, now: i64) -> DiagnosticCheck {
         (
             DiagnosticStatus::Ok,
             format!(
-                "{} API key(s) and {} OAuth subscription(s) ready.",
-                configured_api_providers.len(),
-                connected_subscriptions
+                "{configured_api_keys} API key(s) and {connected_subscriptions} OAuth subscription(s) ready."
             ),
         )
     };
@@ -1058,5 +1131,118 @@ mod tests {
             .read_artifact(&state.db, &session.id, &keep_artifact.sha256)
             .unwrap();
         assert_eq!(loaded, png_bytes);
+    }
+
+    #[tokio::test]
+    async fn diagnostics_reports_all_multi_account_api_keys_and_subscriptions_without_leaking_secrets(
+    ) {
+        let (_dir, state) = test_state();
+        let secret_1 = "sk-or-v1-supersecret-diagnostic-111111";
+        let secret_2 = "sk-or-v1-supersecret-diagnostic-222222";
+        let secret_3 = "sk-ant-supersecret-diagnostic-333333";
+
+        crate::credentials::add_api_key_account_impl(
+            &state,
+            "openrouter",
+            Some("Personal"),
+            secret_1,
+            true,
+        )
+        .await
+        .unwrap();
+        crate::credentials::add_api_key_account_impl(
+            &state,
+            "openrouter",
+            Some("Work"),
+            secret_2,
+            true,
+        )
+        .await
+        .unwrap();
+        crate::credentials::add_api_key_account_impl(
+            &state,
+            "anthropic",
+            Some("Primary"),
+            secret_3,
+            true,
+        )
+        .await
+        .unwrap();
+
+        let future_exp = now_ms() + (72 * 60 * 60 * 1_000);
+        for (provider, label, token) in [
+            (CODEX_PROVIDER_ID, "ChatGPT Personal", "codex-secret-tok-1"),
+            (CODEX_PROVIDER_ID, "ChatGPT Work", "codex-secret-tok-2"),
+            (GROK_PROVIDER_ID, "Grok Main", "grok-secret-tok-1"),
+        ] {
+            let id = uuid::Uuid::new_v4().to_string();
+            let secret_id = format!("{provider}.{id}");
+            state
+                .oauth
+                .save_grant_for_slot(
+                    &secret_id,
+                    &seri_providers::OAuthGrant {
+                        access_token: token.to_string(),
+                        refresh_token: Some(format!("rt-{token}")),
+                        obtained_at_ms: now_ms(),
+                        expires_at_ms: Some(future_exp),
+                        scope: None,
+                        account_id: Some(format!("acct_{label}")),
+                        plan_type: None,
+                    },
+                )
+                .unwrap();
+            state
+                .db
+                .create_credential_account(seri_storage::models::CreateCredentialAccountInput {
+                    id: Some(id),
+                    kind: CredentialAccountKind::OauthSub,
+                    provider_id: provider.to_string(),
+                    label: label.to_string(),
+                    secret_id,
+                    masked_hint: None,
+                    is_default: false,
+                })
+                .unwrap();
+        }
+
+        let report = run_diagnostics_impl(&state, Some(GENERAL_PROJECT_ID))
+            .await
+            .unwrap();
+        let cred_check = report
+            .checks
+            .iter()
+            .find(|c| c.id == "credentials")
+            .unwrap();
+        assert_eq!(cred_check.status, DiagnosticStatus::Ok);
+        assert!(cred_check
+            .summary
+            .contains("3 API key(s) and 3 OAuth subscription(s) ready"));
+
+        let joined = format!(
+            "{} | {}",
+            cred_check.summary,
+            cred_check.details.join(" | ")
+        );
+        assert!(joined.contains("ChatGPT (ChatGPT Personal)"));
+        assert!(joined.contains("ChatGPT (ChatGPT Work)"));
+        assert!(joined.contains("Grok (Grok Main)"));
+        assert!(joined.contains("Personal"));
+        assert!(joined.contains("Work"));
+        assert!(joined.contains("Primary"));
+
+        for secret in [
+            secret_1,
+            secret_2,
+            secret_3,
+            "codex-secret-tok-1",
+            "codex-secret-tok-2",
+            "grok-secret-tok-1",
+        ] {
+            assert!(
+                !joined.contains(secret),
+                "diagnostics leaked secret {secret}"
+            );
+        }
     }
 }
