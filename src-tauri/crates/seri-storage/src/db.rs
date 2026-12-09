@@ -13,8 +13,8 @@ use crate::error::StorageError;
 use crate::models::{
     ArtifactRecord, CatalogCacheEntry, CreateLocalEndpointInput, CreateProjectInput,
     CreateSessionInput, LocalEndpointRecord, LocalModelOverrideRecord, LocalPreset,
-    MessageSearchHit, Project, ProjectKind, ScrubReport, SessionSummary, StoredMessage,
-    UpdateLocalEndpointInput, UpdateProjectInput, UpsertLocalModelOverrideInput,
+    MessageSearchHit, Project, ProjectKind, ScrubReport, SessionCompactState, SessionSummary,
+    StoredMessage, UpdateLocalEndpointInput, UpdateProjectInput, UpsertLocalModelOverrideInput,
     GENERAL_PROJECT_ID,
 };
 use crate::redact::{redact_json, redact_text, SecretKind};
@@ -467,18 +467,69 @@ impl Database {
         Ok(changed > 0)
     }
 
+    pub fn load_session_compact_state(
+        &self,
+        session_id: &str,
+    ) -> Result<SessionCompactState, StorageError> {
+        let conn = self.lock()?;
+        let row: Option<(i64, Option<String>)> = conn
+            .query_row(
+                "SELECT compact_window_start, compact_recap_json
+                 FROM sessions
+                 WHERE id = ?1",
+                params![session_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        let Some((raw_start, raw_recap)) = row else {
+            return Err(StorageError::NotFound(format!("session '{session_id}'")));
+        };
+        let window_start = usize::try_from(raw_start).map_err(|_| {
+            StorageError::InvalidInput(format!(
+                "invalid compact_window_start {raw_start} for session '{session_id}'"
+            ))
+        })?;
+        let recap_json = match raw_recap {
+            Some(raw) => Some(serde_json::from_str(&raw)?),
+            None => None,
+        };
+        Ok(SessionCompactState {
+            window_start,
+            recap_json,
+        })
+    }
+
+    pub fn save_session_compact_state(
+        &self,
+        session_id: &str,
+        window_start: usize,
+        recap: Option<&Value>,
+    ) -> Result<(), StorageError> {
+        let window_start_i64 = i64::try_from(window_start).map_err(|_| {
+            StorageError::InvalidInput(format!(
+                "compact_window_start {window_start} exceeds SQLite integer range"
+            ))
+        })?;
+        let redacted_json = serialize_redacted_recap(recap)?;
+        let conn = self.lock()?;
+        let changed = conn.execute(
+            "UPDATE sessions
+             SET compact_window_start = ?1, compact_recap_json = ?2, updated_at_ms = ?3
+             WHERE id = ?4",
+            params![window_start_i64, redacted_json, now_ms(), session_id],
+        )?;
+        if changed == 0 {
+            return Err(StorageError::NotFound(format!("session '{session_id}'")));
+        }
+        Ok(())
+    }
+
     pub fn set_session_compact_recap(
         &self,
         session_id: &str,
         recap: Option<&Value>,
     ) -> Result<(), StorageError> {
-        let redacted_json = match recap {
-            Some(value) => {
-                let (redacted, _) = redact_json(value, &HashSet::new());
-                Some(serde_json::to_string(&redacted)?)
-            }
-            None => None,
-        };
+        let redacted_json = serialize_redacted_recap(recap)?;
 
         let conn = self.lock()?;
         let changed = conn.execute(
@@ -534,151 +585,48 @@ impl Database {
         messages: &[StoredMessage],
         withheld_tool_call_ids: &HashSet<String>,
     ) -> Result<(), StorageError> {
-        let mut prepared = Vec::with_capacity(messages.len());
-        let mut seen_seqs = HashSet::with_capacity(messages.len());
-
-        for msg in messages {
-            if msg.seq < 0 {
-                return Err(StorageError::InvalidInput(format!(
-                    "message seq must be non-negative, got {}",
-                    msg.seq
-                )));
-            }
-            if !seen_seqs.insert(msg.seq) {
-                return Err(StorageError::InvalidInput(format!(
-                    "duplicate message seq {}",
-                    msg.seq
-                )));
-            }
-
-            let (redacted_json, _) = redact_json(&msg.json, withheld_tool_call_ids);
-            let json_str = serde_json::to_string(&redacted_json)?;
-            let search_text = redact_text(&msg.search_text).text;
-            prepared.push(PreparedMessageRow {
-                seq: msg.seq,
-                role: msg.role.clone(),
-                json_str,
-                search_text,
-                created_at_ms: msg.created_at_ms,
-            });
-        }
-        prepared.sort_by_key(|row| row.seq);
+        let prepared = prepare_message_rows(messages, withheld_tool_call_ids)?;
 
         let mut conn = self.lock()?;
         let tx = conn.transaction()?;
 
-        let exists: Option<i64> = tx
-            .query_row(
-                "SELECT 1 FROM sessions WHERE id = ?1",
-                params![session_id],
-                |row| row.get(0),
-            )
-            .optional()?;
-        if exists.is_none() {
-            return Err(StorageError::NotFound(format!("session '{session_id}'")));
-        }
-
-        let existing: Vec<ExistingMessageRow> = {
-            let mut stmt = tx.prepare(
-                "SELECT id, seq, role, json, search_text, created_at_ms
-                 FROM messages
-                 WHERE session_id = ?1
-                 ORDER BY seq ASC",
+        let changed = replace_session_messages_tx(&tx, session_id, &prepared)?;
+        if changed {
+            tx.execute(
+                "UPDATE sessions SET updated_at_ms = ?1 WHERE id = ?2",
+                params![now_ms(), session_id],
             )?;
-            let rows = stmt.query_map(params![session_id], |row| {
-                Ok(ExistingMessageRow {
-                    id: row.get(0)?,
-                    seq: row.get(1)?,
-                    role: row.get(2)?,
-                    json_str: row.get(3)?,
-                    search_text: row.get(4)?,
-                    created_at_ms: row.get(5)?,
-                })
-            })?;
-            let mut out = Vec::new();
-            for row in rows {
-                out.push(row?);
-            }
-            out
-        };
-
-        let mut prefix_len = 0;
-        let min_len = existing.len().min(prepared.len());
-        while prefix_len < min_len
-            && existing[prefix_len].seq == prepared[prefix_len].seq
-            && message_content_eq(&existing[prefix_len], &prepared[prefix_len])
-        {
-            prefix_len += 1;
         }
 
-        let max_suffix = (existing.len() - prefix_len).min(prepared.len() - prefix_len);
-        let mut suffix_len = 0;
-        while suffix_len < max_suffix
-            && message_content_eq(
-                &existing[existing.len() - 1 - suffix_len],
-                &prepared[prepared.len() - 1 - suffix_len],
-            )
-        {
-            suffix_len += 1;
-        }
+        tx.commit()?;
+        Ok(())
+    }
 
-        if prefix_len == existing.len() && prefix_len == prepared.len() {
-            return Ok(());
-        }
+    pub fn save_session_turn_state(
+        &self,
+        session_id: &str,
+        messages: &[StoredMessage],
+        compact_window_start: usize,
+        compact_recap: Option<&Value>,
+        withheld_tool_call_ids: &HashSet<String>,
+    ) -> Result<(), StorageError> {
+        let window_start_i64 = i64::try_from(compact_window_start).map_err(|_| {
+            StorageError::InvalidInput(format!(
+                "compact_window_start {compact_window_start} exceeds SQLite integer range"
+            ))
+        })?;
+        let prepared = prepare_message_rows(messages, withheld_tool_call_ids)?;
+        let redacted_recap = serialize_redacted_recap(compact_recap)?;
 
-        let old_mid_end = existing.len() - suffix_len;
-        let new_mid_end = prepared.len() - suffix_len;
+        let mut conn = self.lock()?;
+        let tx = conn.transaction()?;
 
-        if prefix_len < old_mid_end {
-            let mut delete_stmt = tx.prepare("DELETE FROM messages WHERE id = ?1")?;
-            for row in &existing[prefix_len..old_mid_end] {
-                delete_stmt.execute(params![row.id])?;
-            }
-        }
-
-        if suffix_len > 0 {
-            let shifted: Vec<(i64, i64)> = existing[old_mid_end..]
-                .iter()
-                .zip(&prepared[new_mid_end..])
-                .filter(|(old_row, new_row)| old_row.seq != new_row.seq)
-                .map(|(old_row, new_row)| (old_row.id, new_row.seq))
-                .collect();
-
-            if !shifted.is_empty() {
-                let mut temp_shift_stmt =
-                    tx.prepare("UPDATE messages SET seq = -id WHERE id = ?1")?;
-                for &(row_id, _) in &shifted {
-                    temp_shift_stmt.execute(params![row_id])?;
-                }
-
-                let mut final_shift_stmt =
-                    tx.prepare("UPDATE messages SET seq = ?1 WHERE id = ?2")?;
-                for &(row_id, target_seq) in &shifted {
-                    final_shift_stmt.execute(params![target_seq, row_id])?;
-                }
-            }
-        }
-
-        if prefix_len < new_mid_end {
-            let mut insert_stmt = tx.prepare(
-                "INSERT INTO messages (session_id, seq, role, json, search_text, created_at_ms)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            )?;
-            for row in &prepared[prefix_len..new_mid_end] {
-                insert_stmt.execute(params![
-                    session_id,
-                    row.seq,
-                    row.role,
-                    row.json_str,
-                    row.search_text,
-                    row.created_at_ms
-                ])?;
-            }
-        }
-
+        replace_session_messages_tx(&tx, session_id, &prepared)?;
         tx.execute(
-            "UPDATE sessions SET updated_at_ms = ?1 WHERE id = ?2",
-            params![now_ms(), session_id],
+            "UPDATE sessions
+             SET compact_window_start = ?1, compact_recap_json = ?2, updated_at_ms = ?3
+             WHERE id = ?4",
+            params![window_start_i64, redacted_recap, now_ms(), session_id],
         )?;
 
         tx.commit()?;
@@ -1451,6 +1399,167 @@ fn normalize_roots(roots: Vec<String>) -> Vec<String> {
         }
     }
     normalized
+}
+
+fn serialize_redacted_recap(recap: Option<&Value>) -> Result<Option<String>, StorageError> {
+    match recap {
+        Some(value) => {
+            let (redacted, _) = redact_json(value, &HashSet::new());
+            Ok(Some(serde_json::to_string(&redacted)?))
+        }
+        None => Ok(None),
+    }
+}
+
+fn prepare_message_rows(
+    messages: &[StoredMessage],
+    withheld_tool_call_ids: &HashSet<String>,
+) -> Result<Vec<PreparedMessageRow>, StorageError> {
+    let mut prepared = Vec::with_capacity(messages.len());
+    let mut seen_seqs = HashSet::with_capacity(messages.len());
+
+    for msg in messages {
+        if msg.seq < 0 {
+            return Err(StorageError::InvalidInput(format!(
+                "message seq must be non-negative, got {}",
+                msg.seq
+            )));
+        }
+        if !seen_seqs.insert(msg.seq) {
+            return Err(StorageError::InvalidInput(format!(
+                "duplicate message seq {}",
+                msg.seq
+            )));
+        }
+
+        let (redacted_json, _) = redact_json(&msg.json, withheld_tool_call_ids);
+        let json_str = serde_json::to_string(&redacted_json)?;
+        let search_text = redact_text(&msg.search_text).text;
+        prepared.push(PreparedMessageRow {
+            seq: msg.seq,
+            role: msg.role.clone(),
+            json_str,
+            search_text,
+            created_at_ms: msg.created_at_ms,
+        });
+    }
+    prepared.sort_by_key(|row| row.seq);
+    Ok(prepared)
+}
+
+fn replace_session_messages_tx(
+    tx: &rusqlite::Transaction<'_>,
+    session_id: &str,
+    prepared: &[PreparedMessageRow],
+) -> Result<bool, StorageError> {
+    let exists: Option<i64> = tx
+        .query_row(
+            "SELECT 1 FROM sessions WHERE id = ?1",
+            params![session_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if exists.is_none() {
+        return Err(StorageError::NotFound(format!("session '{session_id}'")));
+    }
+
+    let existing: Vec<ExistingMessageRow> = {
+        let mut stmt = tx.prepare(
+            "SELECT id, seq, role, json, search_text, created_at_ms
+             FROM messages
+             WHERE session_id = ?1
+             ORDER BY seq ASC",
+        )?;
+        let rows = stmt.query_map(params![session_id], |row| {
+            Ok(ExistingMessageRow {
+                id: row.get(0)?,
+                seq: row.get(1)?,
+                role: row.get(2)?,
+                json_str: row.get(3)?,
+                search_text: row.get(4)?,
+                created_at_ms: row.get(5)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        out
+    };
+
+    let mut prefix_len = 0;
+    let min_len = existing.len().min(prepared.len());
+    while prefix_len < min_len
+        && existing[prefix_len].seq == prepared[prefix_len].seq
+        && message_content_eq(&existing[prefix_len], &prepared[prefix_len])
+    {
+        prefix_len += 1;
+    }
+
+    let max_suffix = (existing.len() - prefix_len).min(prepared.len() - prefix_len);
+    let mut suffix_len = 0;
+    while suffix_len < max_suffix
+        && message_content_eq(
+            &existing[existing.len() - 1 - suffix_len],
+            &prepared[prepared.len() - 1 - suffix_len],
+        )
+    {
+        suffix_len += 1;
+    }
+
+    if prefix_len == existing.len() && prefix_len == prepared.len() {
+        return Ok(false);
+    }
+
+    let old_mid_end = existing.len() - suffix_len;
+    let new_mid_end = prepared.len() - suffix_len;
+
+    if prefix_len < old_mid_end {
+        let mut delete_stmt = tx.prepare("DELETE FROM messages WHERE id = ?1")?;
+        for row in &existing[prefix_len..old_mid_end] {
+            delete_stmt.execute(params![row.id])?;
+        }
+    }
+
+    if suffix_len > 0 {
+        let shifted: Vec<(i64, i64)> = existing[old_mid_end..]
+            .iter()
+            .zip(&prepared[new_mid_end..])
+            .filter(|(old_row, new_row)| old_row.seq != new_row.seq)
+            .map(|(old_row, new_row)| (old_row.id, new_row.seq))
+            .collect();
+
+        if !shifted.is_empty() {
+            let mut temp_shift_stmt = tx.prepare("UPDATE messages SET seq = -id WHERE id = ?1")?;
+            for &(row_id, _) in &shifted {
+                temp_shift_stmt.execute(params![row_id])?;
+            }
+
+            let mut final_shift_stmt = tx.prepare("UPDATE messages SET seq = ?1 WHERE id = ?2")?;
+            for &(row_id, target_seq) in &shifted {
+                final_shift_stmt.execute(params![target_seq, row_id])?;
+            }
+        }
+    }
+
+    if prefix_len < new_mid_end {
+        let mut insert_stmt = tx.prepare(
+            "INSERT INTO messages (session_id, seq, role, json, search_text, created_at_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        )?;
+        for row in &prepared[prefix_len..new_mid_end] {
+            insert_stmt.execute(params![
+                session_id,
+                row.seq,
+                row.role,
+                row.json_str,
+                row.search_text,
+                row.created_at_ms
+            ])?;
+        }
+    }
+
+    Ok(true)
 }
 
 fn message_content_eq(existing: &ExistingMessageRow, prepared: &PreparedMessageRow) -> bool {
@@ -2323,5 +2432,84 @@ mod tests {
             .unwrap()
             .is_empty());
         assert_eq!(db.list_local_endpoints().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn session_compact_state_and_atomic_turn_persistence_redact_and_roundtrip() {
+        let db = Database::open_in_memory().unwrap();
+        let session = db
+            .create_session(CreateSessionInput {
+                project_id: GENERAL_PROJECT_ID.to_string(),
+                title: Some("Turn persistence".to_string()),
+            })
+            .unwrap();
+
+        let initial = db.load_session_compact_state(&session.id).unwrap();
+        assert_eq!(initial.window_start, 0);
+        assert_eq!(initial.recap_json, None);
+
+        let messages = vec![
+            StoredMessage {
+                seq: 0,
+                role: "user".to_string(),
+                json: json!({
+                    "role": "user",
+                    "parts": [{"type": "text", "text": "Use ghp_1234567890abcdefghijWXYZ"}]
+                }),
+                search_text: "Use ghp_1234567890abcdefghijWXYZ".to_string(),
+                created_at_ms: 100,
+            },
+            StoredMessage {
+                seq: 1,
+                role: "assistant".to_string(),
+                json: json!({
+                    "role": "assistant",
+                    "parts": [{
+                        "type": "toolCall",
+                        "id": "call-denied",
+                        "name": "bash",
+                        "arguments": {"command": "cat /etc/shadow"}
+                    }]
+                }),
+                search_text: String::new(),
+                created_at_ms: 101,
+            },
+        ];
+        let recap = json!({
+            "role": "user",
+            "parts": [{"type": "text", "text": "[Compacted history — 1 earlier messages condensed]\nGoal: rotate ghp_1234567890abcdefghijWXYZ"}]
+        });
+        let withheld = HashSet::from(["call-denied".to_string()]);
+
+        db.save_session_turn_state(&session.id, &messages, 1, Some(&recap), &withheld)
+            .unwrap();
+
+        let loaded_msgs = db.load_session_messages(&session.id).unwrap();
+        assert_eq!(loaded_msgs.len(), 2);
+        assert_eq!(
+            loaded_msgs[0].json["parts"][0]["text"],
+            "Use [redacted:github-pat:WXYZ]"
+        );
+        assert_eq!(
+            loaded_msgs[1].json["parts"][0]["arguments"]["command"],
+            "[redacted:withheld]"
+        );
+
+        let compact = db.load_session_compact_state(&session.id).unwrap();
+        assert_eq!(compact.window_start, 1);
+        assert_eq!(
+            compact.recap_json.as_ref().unwrap()["parts"][0]["text"],
+            "[Compacted history — 1 earlier messages condensed]\nGoal: rotate [redacted:github-pat:WXYZ]"
+        );
+
+        db.save_session_compact_state(&session.id, 0, None).unwrap();
+        let reset = db.load_session_compact_state(&session.id).unwrap();
+        assert_eq!(reset.window_start, 0);
+        assert_eq!(reset.recap_json, None);
+
+        assert!(matches!(
+            db.load_session_compact_state("missing"),
+            Err(StorageError::NotFound(_))
+        ));
     }
 }
