@@ -5,6 +5,7 @@ use tauri_specta::{collect_commands, Builder};
 
 pub mod chat;
 pub mod commands;
+pub mod diagnostics;
 pub mod extensions;
 pub mod permissions;
 pub mod state;

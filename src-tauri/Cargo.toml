@@ -88,4 +88,5 @@ tokio-util.workspace = true
 url.workspace = true
 
 [dev-dependencies]
+rusqlite.workspace = true
 tempfile = "3"
