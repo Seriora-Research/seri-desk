@@ -2,6 +2,7 @@
 
 pub mod error;
 pub mod fs;
+pub mod models;
 pub mod redact;
 pub mod secrets;
 
