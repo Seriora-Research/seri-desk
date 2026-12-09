@@ -21,7 +21,7 @@ use crate::events::{DenialKind, DoneReason, TurnEvent};
 use crate::history::ConversationArchive;
 use crate::loop_engine::{
     run_ephemeral_loop, ModelStreamer, ToolCallContext, ToolExecutionOutcome, ToolExecutor,
-    TurnConfig, TurnContext,
+    ToolUsageRollup, TurnConfig, TurnContext,
 };
 use crate::plan::{ASK_PLAN_QUESTIONS_TOOL_NAME, ASK_USER_TOOL_NAME, SUBMIT_PLAN_TOOL_NAME};
 use crate::todo::TODO_TOOL_NAME;
@@ -180,8 +180,10 @@ impl DispatchSubagentsResult {
         ToolExecutionOutcome::OkWithUsage {
             output,
             output_preview: preview,
-            usage: self.total_usage,
-            cost: self.total_cost,
+            rollup: Box::new(ToolUsageRollup {
+                usage: self.total_usage,
+                cost: self.total_cost,
+            }),
         }
     }
 }

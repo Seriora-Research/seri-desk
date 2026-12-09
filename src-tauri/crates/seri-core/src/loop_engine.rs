@@ -106,6 +106,12 @@ pub struct ToolCallContext {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub struct ToolUsageRollup {
+    pub usage: TokenUsage,
+    pub cost: CostReport,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub enum ToolExecutionOutcome {
     Ok {
         output: String,
@@ -114,8 +120,7 @@ pub enum ToolExecutionOutcome {
     OkWithUsage {
         output: String,
         output_preview: String,
-        usage: TokenUsage,
-        cost: CostReport,
+        rollup: Box<ToolUsageRollup>,
     },
     Error {
         message: String,
@@ -1421,12 +1426,11 @@ fn apply_tool_outcome<F>(
         ToolExecutionOutcome::OkWithUsage {
             output,
             output_preview,
-            usage,
-            cost,
+            rollup,
         } => {
             *consecutive_denials = 0;
-            *total_usage = add_usage(*total_usage, usage);
-            step_costs.push(cost);
+            *total_usage = add_usage(*total_usage, rollup.usage);
+            step_costs.push(rollup.cost);
             on_event(TurnEvent::ToolResult {
                 call_id: call.id.clone(),
                 name: call.name.clone(),
