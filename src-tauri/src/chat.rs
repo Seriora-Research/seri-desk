@@ -1,0 +1,1442 @@
+use std::collections::{BTreeMap, HashSet};
+use std::path::PathBuf;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
+use base64::Engine;
+use serde::{Deserialize, Serialize};
+use seri_core::{
+    build_session_context_tier, build_stable_tier, build_system_prompt, build_volatile_tier,
+    compact_conversation, estimate_window_tokens, load_agents_md, run_turn_with_guard,
+    CompactionHold, CompactionOutcome, ConversationArchive, MaxDuration, ModelStreamer,
+    NoopToolExecutor, PromptTiers, ProviderModelStreamer, ProviderSummaryGenerator, StreamFuture,
+    TurnConfig, TurnContext, TurnEvent, DEFAULT_CONTEXT_WINDOW, DEFAULT_PRESERVE_RECENT_TOKENS,
+};
+use seri_providers::{
+    apply_local_model_override, capabilities_for_local_model, codex_request_headers,
+    default_local_capabilities, grok_request_headers, inference_base_url, refresh_codex_grant,
+    refresh_grok_grant, CatalogModel, CatalogService, ChatMessage, ContentPart, CredentialKind,
+    MessageRole, ModelPricing, OpenRouterOptions, ProtocolAdapterKind, ProviderCapabilities,
+    ProviderError, ProviderRegistry, ReasoningEffort, ReasoningSupport, StallConfig, StreamRequest,
+    CODEX_PROVIDER_ID, DEFAULT_LOCAL_CONTEXT_WINDOW, DEFAULT_LOCAL_MAX_OUTPUT_TOKENS,
+    GROK_PROVIDER_ID,
+};
+use seri_storage::artifacts::{validate_and_sniff_image, ArtifactStore, MAX_IMAGE_BYTES};
+use seri_storage::models::{SessionSummary, StoredMessage};
+use seri_storage::secrets::SecretKey;
+use seri_storage::Database;
+use specta_typescript::Number;
+use tokio_util::sync::CancellationToken;
+
+use crate::commands::{load_codex_oauth_config, load_grok_oauth_config};
+use crate::state::{artifact_url, AppState};
+
+const DEFAULT_SESSION_TITLE: &str = "New session";
+const AUTO_TITLE_MAX_CHARS: usize = 60;
+const OAUTH_REFRESH_SKEW_MS: i64 = 60_000;
+const MAX_IMAGE_BASE64_LEN: usize = (MAX_IMAGE_BYTES.div_ceil(3) * 4) + 1_024;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionTranscriptView {
+    pub session: SessionSummary,
+    pub messages: Vec<ChatMessageView>,
+    pub compact_window_start: u32,
+    pub estimated_window_tokens: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatMessageView {
+    pub seq: u32,
+    pub role: String,
+    pub parts: Vec<MessagePartView>,
+    #[specta(type = Number)]
+    pub created_at_ms: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum MessagePartView {
+    Text {
+        text: String,
+    },
+    ArtifactImage {
+        sha256: String,
+        mime: String,
+        url: String,
+        bytes: u32,
+    },
+    ToolCall {
+        id: String,
+        name: String,
+        arguments_json: String,
+    },
+    ToolResult {
+        tool_call_id: String,
+        content: String,
+        is_error: bool,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AttachedImageView {
+    pub artifact_id: String,
+    pub sha256: String,
+    pub mime: String,
+    pub bytes: u32,
+    pub url: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SendChatInput {
+    pub session_id: String,
+    pub text: String,
+    pub attachment_shas: Vec<String>,
+    pub provider_id: String,
+    pub model_id: String,
+    pub credential_kind: CredentialKind,
+    pub reasoning_effort: Option<ReasoningEffort>,
+    pub max_duration_secs: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct CompactionOutcomeView {
+    pub compacted: bool,
+    pub window_start: u32,
+    pub tokens_before: u32,
+    pub tokens_after: u32,
+}
+
+struct ResolvedTurnTarget {
+    provider_id: String,
+    model_id: String,
+    credential_kind: CredentialKind,
+    adapter: ProtocolAdapterKind,
+    base_url: String,
+    api_key: Option<String>,
+    extra_headers: BTreeMap<String, String>,
+    capabilities: ProviderCapabilities,
+    reasoning_support: ReasoningSupport,
+    openrouter: Option<OpenRouterOptions>,
+    context_window: u32,
+    max_output_tokens: Option<u32>,
+    pricing: Option<ModelPricing>,
+    model_display_name: String,
+}
+
+struct HydratingModelStreamer {
+    inner: ProviderModelStreamer,
+    db: Database,
+    artifacts: ArtifactStore,
+    session_id: String,
+}
+
+impl HydratingModelStreamer {
+    fn new(
+        inner: ProviderModelStreamer,
+        db: Database,
+        artifacts: ArtifactStore,
+        session_id: String,
+    ) -> Self {
+        Self {
+            inner,
+            db,
+            artifacts,
+            session_id,
+        }
+    }
+
+    fn hydrate_messages(&self, messages: &mut [ChatMessage]) -> Result<(), ProviderError> {
+        for msg in messages {
+            for part in &mut msg.parts {
+                let sha256 = match part {
+                    ContentPart::Artifact { sha256, .. } => sha256.clone(),
+                    _ => continue,
+                };
+                let (mime, bytes) = self
+                    .artifacts
+                    .read_artifact(&self.db, &self.session_id, &sha256)
+                    .map_err(|err| {
+                        ProviderError::Protocol(format!(
+                            "failed to load image artifact '{sha256}': {err}"
+                        ))
+                    })?;
+                let base64_data = BASE64_STANDARD.encode(&bytes);
+                *part = ContentPart::Image {
+                    media_type: mime,
+                    base64_data,
+                };
+            }
+        }
+        Ok(())
+    }
+}
+
+impl ModelStreamer for HydratingModelStreamer {
+    fn stream<'a>(
+        &'a self,
+        mut request: StreamRequest,
+        cancel: CancellationToken,
+    ) -> StreamFuture<'a> {
+        Box::pin(async move {
+            if request.capabilities.supports_vision {
+                self.hydrate_messages(&mut request.messages)?;
+            }
+            self.inner.stream(request, cancel).await
+        })
+    }
+}
+
+pub(crate) fn load_session_transcript_impl(
+    state: &AppState,
+    session_id: &str,
+) -> Result<SessionTranscriptView, String> {
+    let session = state
+        .db
+        .get_session(session_id)
+        .map_err(|err| err.to_string())?
+        .ok_or_else(|| format!("Session '{session_id}' not found."))?;
+    let stored = state
+        .db
+        .load_session_messages(session_id)
+        .map_err(|err| err.to_string())?;
+    let archive =
+        ConversationArchive::load_from_db(&state.db, session_id).map_err(|err| err.to_string())?;
+    let estimated_window_tokens = estimate_window_tokens(&archive.active_window());
+    let compact_window_start = u32::try_from(archive.compact.window_start).unwrap_or(u32::MAX);
+
+    let messages = stored
+        .into_iter()
+        .map(|row| stored_message_to_view(session_id, row))
+        .collect::<Result<Vec<_>, _>>()?;
+
+    Ok(SessionTranscriptView {
+        session,
+        messages,
+        compact_window_start,
+        estimated_window_tokens,
+    })
+}
+
+pub(crate) async fn send_chat_message_impl<F>(
+    state: &AppState,
+    input: SendChatInput,
+    on_event: F,
+) -> Result<SessionTranscriptView, String>
+where
+    F: FnMut(TurnEvent) + Send,
+{
+    let session_id = input.session_id.trim().to_string();
+    if session_id.is_empty() {
+        return Err("Session ID cannot be empty.".to_string());
+    }
+
+    let trimmed_text = input.text.trim().to_string();
+    if trimmed_text.is_empty() && input.attachment_shas.is_empty() {
+        return Err("Message text or at least one image attachment is required.".to_string());
+    }
+
+    let max_duration = match input.max_duration_secs {
+        Some(secs) => Some(MaxDuration::new(u64::from(secs)).map_err(|err| err.to_string())?),
+        None => None,
+    };
+
+    let Some(turn_guard) = state
+        .turns
+        .acquire(&session_id, CancellationToken::new())
+        .await
+    else {
+        return Err("Turn was cancelled before starting.".to_string());
+    };
+    let cancel = turn_guard.cancel_token();
+
+    let session = state
+        .db
+        .get_session(&session_id)
+        .map_err(|err| err.to_string())?
+        .ok_or_else(|| format!("Session '{session_id}' not found."))?;
+    let project = state
+        .db
+        .get_project(&session.project_id)
+        .map_err(|err| err.to_string())?
+        .ok_or_else(|| format!("Project '{}' not found.", session.project_id))?;
+
+    let target = resolve_turn_target(
+        state,
+        &session_id,
+        &input.provider_id,
+        &input.model_id,
+        input.credential_kind,
+        &cancel,
+    )
+    .await?;
+
+    let user_parts =
+        build_user_message_parts(state, &session_id, &trimmed_text, &input.attachment_shas)?;
+    let mut archive =
+        ConversationArchive::load_from_db(&state.db, &session_id).map_err(|err| err.to_string())?;
+    let should_auto_title = session.title == DEFAULT_SESSION_TITLE && archive.messages.is_empty();
+
+    archive.push(ChatMessage {
+        role: MessageRole::User,
+        parts: user_parts,
+    });
+
+    state
+        .db
+        .update_session_route(
+            &session_id,
+            &target.provider_id,
+            &target.model_id,
+            credential_kind_to_str(target.credential_kind),
+            input.reasoning_effort.map(ReasoningEffort::as_str),
+        )
+        .map_err(|err| err.to_string())?;
+
+    if should_auto_title {
+        if let Some(auto_title) = derive_session_title(&trimmed_text) {
+            let _ = state.db.update_session_title(&session_id, &auto_title);
+        }
+    }
+
+    let workspace_roots: Vec<PathBuf> = project.roots.iter().map(PathBuf::from).collect();
+    let agents_md = load_agents_md(&workspace_roots);
+    let system_prompt = build_system_prompt(&PromptTiers {
+        stable: build_stable_tier(true),
+        session_context: build_session_context_tier(agents_md.as_deref(), &[], &[]),
+        volatile: build_volatile_tier(&target.model_display_name, std::env::consts::OS, None, None),
+    });
+
+    let base_request = StreamRequest {
+        provider_id: target.provider_id.clone(),
+        model_id: target.model_id.clone(),
+        credential_kind: target.credential_kind,
+        base_url: target.base_url.clone(),
+        api_key: target.api_key.clone(),
+        extra_headers: target.extra_headers.clone(),
+        system_prompt: Some(system_prompt),
+        messages: Vec::new(),
+        tools: Vec::new(),
+        max_output_tokens: target.max_output_tokens,
+        temperature: None,
+        seed: None,
+        reasoning_effort: input.reasoning_effort,
+        capabilities: target.capabilities.clone(),
+        reasoning_support: target.reasoning_support.clone(),
+        openrouter: target.openrouter.clone(),
+        stall: StallConfig::default(),
+    };
+
+    let turn_config = TurnConfig {
+        context_window: target.context_window,
+        max_output_tokens: target.max_output_tokens,
+        max_duration,
+        pricing: target.pricing.clone(),
+        ..TurnConfig::default()
+    };
+
+    let ctx = TurnContext {
+        project_id: session.project_id,
+        session_id: session_id.clone(),
+        workspace_roots,
+        base_request: base_request.clone(),
+        config: turn_config,
+        compaction_hold: state.get_compaction_hold(&session_id),
+    };
+
+    let streamer = HydratingModelStreamer::new(
+        ProviderModelStreamer::new(state.provider_client.clone(), target.adapter),
+        state.db.clone(),
+        state.artifacts.clone(),
+        session_id.clone(),
+    );
+    let summarizer =
+        ProviderSummaryGenerator::new(state.provider_client.clone(), target.adapter, base_request);
+
+    let outcome = run_turn_with_guard(
+        turn_guard,
+        ctx,
+        &mut archive,
+        &state.db,
+        &streamer,
+        &summarizer,
+        &NoopToolExecutor,
+        on_event,
+    )
+    .await
+    .map_err(|err| err.to_string())?;
+
+    state.set_compaction_hold(&session_id, outcome.compaction_hold);
+    load_session_transcript_impl(state, &session_id)
+}
+
+pub(crate) fn cancel_turn_impl(state: &AppState, session_id: &str) -> bool {
+    state.turns.cancel_session(session_id.trim())
+}
+
+pub(crate) async fn compact_session_impl(
+    state: &AppState,
+    session_id: &str,
+    instructions: Option<String>,
+) -> Result<CompactionOutcomeView, String> {
+    let session_id = session_id.trim();
+    if session_id.is_empty() {
+        return Err("Session ID cannot be empty.".to_string());
+    }
+
+    let Some(turn_guard) = state
+        .turns
+        .acquire(session_id, CancellationToken::new())
+        .await
+    else {
+        return Err("Compaction was cancelled before starting.".to_string());
+    };
+    let cancel = turn_guard.cancel_token();
+
+    let session = state
+        .db
+        .get_session(session_id)
+        .map_err(|err| err.to_string())?
+        .ok_or_else(|| format!("Session '{session_id}' not found."))?;
+
+    let provider_id = session
+        .model_provider
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| "Session has no active model configured for compaction.".to_string())?;
+    let model_id = session
+        .model_id
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| "Session has no active model configured for compaction.".to_string())?;
+    let credential_kind = session
+        .credential_kind
+        .as_deref()
+        .and_then(parse_credential_kind)
+        .ok_or_else(|| "Session has no active credential route for compaction.".to_string())?;
+    let reasoning_effort = session
+        .reasoning_effort
+        .as_deref()
+        .and_then(parse_reasoning_effort);
+
+    let target = resolve_turn_target(
+        state,
+        session_id,
+        provider_id,
+        model_id,
+        credential_kind,
+        &cancel,
+    )
+    .await?;
+
+    let mut archive =
+        ConversationArchive::load_from_db(&state.db, session_id).map_err(|err| err.to_string())?;
+    let tokens_before = estimate_window_tokens(&archive.active_window());
+
+    let turn_config = TurnConfig {
+        context_window: target.context_window,
+        max_output_tokens: target.max_output_tokens,
+        ..TurnConfig::default()
+    };
+    let usable_input = turn_config.usable_input_tokens();
+
+    let base_request = StreamRequest {
+        provider_id: target.provider_id,
+        model_id: target.model_id,
+        credential_kind: target.credential_kind,
+        base_url: target.base_url,
+        api_key: target.api_key,
+        extra_headers: target.extra_headers,
+        system_prompt: None,
+        messages: Vec::new(),
+        tools: Vec::new(),
+        max_output_tokens: target.max_output_tokens,
+        temperature: None,
+        seed: None,
+        reasoning_effort,
+        capabilities: target.capabilities,
+        reasoning_support: target.reasoning_support,
+        openrouter: target.openrouter,
+        stall: StallConfig::default(),
+    };
+    let summarizer =
+        ProviderSummaryGenerator::new(state.provider_client.clone(), target.adapter, base_request);
+
+    let outcome = compact_conversation(
+        &mut archive,
+        &summarizer,
+        usable_input,
+        DEFAULT_PRESERVE_RECENT_TOKENS,
+        instructions.as_deref(),
+        cancel,
+    )
+    .await
+    .map_err(|err| err.to_string())?;
+
+    archive
+        .persist_to_db(&state.db, session_id, &HashSet::new())
+        .map_err(|err| err.to_string())?;
+
+    let view = match outcome {
+        CompactionOutcome::Compacted {
+            window_start,
+            tokens_before,
+            tokens_after,
+            ..
+        } => {
+            let hold = CompactionHold::arm_if_low_yield(
+                tokens_after,
+                usable_input,
+                turn_config.compaction_threshold,
+            );
+            state.set_compaction_hold(session_id, hold);
+            CompactionOutcomeView {
+                compacted: true,
+                window_start: u32::try_from(window_start).unwrap_or(u32::MAX),
+                tokens_before,
+                tokens_after,
+            }
+        }
+        CompactionOutcome::Skipped { .. } => {
+            let tokens_after = estimate_window_tokens(&archive.active_window());
+            CompactionOutcomeView {
+                compacted: false,
+                window_start: u32::try_from(archive.compact.window_start).unwrap_or(u32::MAX),
+                tokens_before,
+                tokens_after,
+            }
+        }
+    };
+
+    Ok(view)
+}
+
+pub(crate) fn fork_session_impl(
+    state: &AppState,
+    session_id: &str,
+    up_to_seq: u32,
+    new_title: Option<String>,
+) -> Result<SessionSummary, String> {
+    let child = state
+        .db
+        .fork_session(session_id, i64::from(up_to_seq), new_title)
+        .map_err(|err| err.to_string())?;
+
+    if let Err(err) = state
+        .artifacts
+        .copy_session_artifacts(&state.db, session_id, &child.id)
+    {
+        let _ = state.db.delete_session(&child.id);
+        let _ = state.artifacts.delete_session_artifacts(&child.id);
+        return Err(err.to_string());
+    }
+
+    Ok(child)
+}
+
+pub(crate) fn update_session_title_impl(
+    state: &AppState,
+    session_id: &str,
+    title: String,
+) -> Result<SessionSummary, String> {
+    state
+        .db
+        .update_session_title(session_id, &title)
+        .map_err(|err| err.to_string())
+}
+
+pub(crate) fn attach_session_image_impl(
+    state: &AppState,
+    session_id: &str,
+    bytes_base64: String,
+) -> Result<AttachedImageView, String> {
+    let payload = strip_base64_data_url_prefix(bytes_base64.trim());
+    if payload.is_empty() {
+        return Err("Image payload cannot be empty.".to_string());
+    }
+    if payload.len() > MAX_IMAGE_BASE64_LEN {
+        return Err(format!(
+            "Image exceeds maximum allowed size of {} bytes.",
+            MAX_IMAGE_BYTES
+        ));
+    }
+
+    let cleaned: String = payload.chars().filter(|ch| !ch.is_whitespace()).collect();
+    let bytes = BASE64_STANDARD
+        .decode(cleaned)
+        .map_err(|err| format!("Invalid base64 image payload: {err}"))?;
+    let mime = validate_and_sniff_image(&bytes).map_err(|err| err.to_string())?;
+    let record = state
+        .artifacts
+        .store_bytes(&state.db, session_id, mime, &bytes)
+        .map_err(|err| err.to_string())?;
+
+    Ok(AttachedImageView {
+        artifact_id: record.id,
+        url: artifact_url(session_id, &record.sha256),
+        sha256: record.sha256,
+        mime: record.mime,
+        bytes: u32::try_from(record.bytes).unwrap_or(u32::MAX),
+    })
+}
+
+pub(crate) fn export_session_markdown_impl(
+    state: &AppState,
+    session_id: &str,
+) -> Result<String, String> {
+    state
+        .db
+        .export_session_markdown(session_id)
+        .map_err(|err| err.to_string())
+}
+
+fn strip_base64_data_url_prefix(raw: &str) -> &str {
+    if let Some(rest) = raw.strip_prefix("data:") {
+        if let Some((_, b64)) = rest.split_once(";base64,") {
+            return b64.trim();
+        }
+    }
+    raw
+}
+
+fn build_user_message_parts(
+    state: &AppState,
+    session_id: &str,
+    trimmed_text: &str,
+    attachment_shas: &[String],
+) -> Result<Vec<ContentPart>, String> {
+    let mut parts = Vec::new();
+    if !trimmed_text.is_empty() {
+        parts.push(ContentPart::Text {
+            text: trimmed_text.to_string(),
+        });
+    }
+
+    let mut seen = HashSet::new();
+    for raw_sha in attachment_shas {
+        let sha = raw_sha.trim();
+        if sha.is_empty() || !seen.insert(sha.to_string()) {
+            continue;
+        }
+        let record = state
+            .db
+            .get_artifact(session_id, sha)
+            .map_err(|err| err.to_string())?
+            .ok_or_else(|| format!("Attached artifact '{sha}' not found in session."))?;
+        parts.push(ContentPart::Artifact {
+            sha256: record.sha256,
+            mime: record.mime,
+            bytes: u64::try_from(record.bytes).unwrap_or(0),
+        });
+    }
+
+    if parts.is_empty() {
+        return Err("Message text or at least one image attachment is required.".to_string());
+    }
+
+    Ok(parts)
+}
+
+fn stored_message_to_view(session_id: &str, row: StoredMessage) -> Result<ChatMessageView, String> {
+    let msg: ChatMessage = serde_json::from_value(row.json).map_err(|err| {
+        format!(
+            "Failed to deserialize stored message seq {} in session '{session_id}': {err}",
+            row.seq
+        )
+    })?;
+
+    let mut parts = Vec::with_capacity(msg.parts.len());
+    for part in msg.parts {
+        match part {
+            ContentPart::Text { text } => parts.push(MessagePartView::Text { text }),
+            ContentPart::Artifact {
+                sha256,
+                mime,
+                bytes,
+            } => parts.push(MessagePartView::ArtifactImage {
+                url: artifact_url(session_id, &sha256),
+                sha256,
+                mime,
+                bytes: u32::try_from(bytes).unwrap_or(u32::MAX),
+            }),
+            ContentPart::ToolCall {
+                id,
+                name,
+                arguments,
+            } => parts.push(MessagePartView::ToolCall {
+                id,
+                name,
+                arguments_json: serde_json::to_string(&arguments)
+                    .unwrap_or_else(|_| "{}".to_string()),
+            }),
+            ContentPart::ToolResult {
+                tool_call_id,
+                content,
+                is_error,
+            } => parts.push(MessagePartView::ToolResult {
+                tool_call_id,
+                content,
+                is_error,
+            }),
+            ContentPart::Image { media_type, .. } => parts.push(MessagePartView::Text {
+                text: format!("[Image: {media_type}]"),
+            }),
+        }
+    }
+
+    Ok(ChatMessageView {
+        seq: u32::try_from(row.seq).unwrap_or(u32::MAX),
+        role: row.role,
+        parts,
+        created_at_ms: row.created_at_ms,
+    })
+}
+
+async fn resolve_turn_target(
+    state: &AppState,
+    session_id: &str,
+    provider_id: &str,
+    model_id: &str,
+    credential_kind: CredentialKind,
+    cancel: &CancellationToken,
+) -> Result<ResolvedTurnTarget, String> {
+    let provider_id = provider_id.trim();
+    let model_id = model_id.trim();
+    if provider_id.is_empty() {
+        return Err("Provider ID cannot be empty.".to_string());
+    }
+    if model_id.is_empty() {
+        return Err("Model ID cannot be empty.".to_string());
+    }
+
+    match credential_kind {
+        CredentialKind::ApiKey => resolve_api_key_target(state, session_id, provider_id, model_id),
+        CredentialKind::Subscription => {
+            resolve_subscription_target(state, session_id, provider_id, model_id, cancel).await
+        }
+        CredentialKind::Local => resolve_local_target(state, provider_id, model_id),
+    }
+}
+
+fn resolve_api_key_target(
+    state: &AppState,
+    session_id: &str,
+    provider_id: &str,
+    model_id: &str,
+) -> Result<ResolvedTurnTarget, String> {
+    let registry = ProviderRegistry::with_builtins();
+    let adapter = registry
+        .adapter_for(provider_id, CredentialKind::ApiKey)
+        .map_err(|err| err.to_string())?;
+    let mut capabilities = registry
+        .capabilities_for(provider_id, CredentialKind::ApiKey)
+        .map_err(|err| err.to_string())?
+        .clone();
+    let base_url = registry
+        .base_url_for(provider_id, CredentialKind::ApiKey)
+        .map_err(|err| err.to_string())?
+        .to_string();
+
+    let key = SecretKey::provider_api_key(provider_id).map_err(|err| err.to_string())?;
+    let api_key = state
+        .secrets
+        .get(&key)
+        .map_err(|err| err.to_string())?
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            format!("No API key configured for provider '{provider_id}'. Add one in Settings.")
+        })?;
+
+    let catalog_model = find_catalog_model(state, provider_id, model_id, CredentialKind::ApiKey);
+    let (context_window, max_output_tokens, pricing, reasoning_support, model_display_name) =
+        apply_catalog_metadata(&mut capabilities, catalog_model.as_ref(), model_id);
+
+    let openrouter = if provider_id == "openrouter" {
+        Some(OpenRouterOptions {
+            session_id: Some(session_id.to_string()),
+            provider_order: None,
+        })
+    } else {
+        None
+    };
+
+    Ok(ResolvedTurnTarget {
+        provider_id: provider_id.to_string(),
+        model_id: model_id.to_string(),
+        credential_kind: CredentialKind::ApiKey,
+        adapter,
+        base_url,
+        api_key: Some(api_key),
+        extra_headers: BTreeMap::new(),
+        capabilities,
+        reasoning_support,
+        openrouter,
+        context_window,
+        max_output_tokens,
+        pricing,
+        model_display_name,
+    })
+}
+
+async fn resolve_subscription_target(
+    state: &AppState,
+    session_id: &str,
+    provider_id: &str,
+    model_id: &str,
+    cancel: &CancellationToken,
+) -> Result<ResolvedTurnTarget, String> {
+    let registry = ProviderRegistry::with_builtins();
+    let adapter = registry
+        .adapter_for(provider_id, CredentialKind::Subscription)
+        .map_err(|err| err.to_string())?;
+    let mut capabilities = registry
+        .capabilities_for(provider_id, CredentialKind::Subscription)
+        .map_err(|err| err.to_string())?
+        .clone();
+
+    let mut grant = state
+        .oauth
+        .load_grant(provider_id)
+        .map_err(|err| err.to_string())?
+        .ok_or_else(|| {
+            format!(
+                "No active consumer subscription connected for provider '{provider_id}'. Connect it in Settings."
+            )
+        })?;
+
+    let needs_refresh = grant
+        .expires_at_ms
+        .is_some_and(|exp| exp <= now_ms() + OAUTH_REFRESH_SKEW_MS);
+
+    let (base_url, extra_headers) = match provider_id {
+        GROK_PROVIDER_ID => {
+            let config = load_grok_oauth_config(state)?;
+            if needs_refresh {
+                let http = state.oauth.http_client().clone();
+                let cfg_clone = config.clone();
+                let refresh_cancel = cancel.clone();
+                grant = state
+                    .oauth
+                    .refresh_single_flight(
+                        GROK_PROVIDER_ID,
+                        move |current| async move {
+                            refresh_grok_grant(&http, &cfg_clone, &current, &refresh_cancel).await
+                        },
+                        cancel.clone(),
+                    )
+                    .await
+                    .map_err(|err| err.to_string())?;
+            }
+            let headers = grok_request_headers(&grant, &config, model_id, Some(session_id));
+            (config.proxy_base_url, headers)
+        }
+        CODEX_PROVIDER_ID => {
+            let config = load_codex_oauth_config(state)?;
+            if needs_refresh {
+                let http = state.oauth.http_client().clone();
+                let cfg_clone = config.clone();
+                let refresh_cancel = cancel.clone();
+                grant = state
+                    .oauth
+                    .refresh_single_flight(
+                        CODEX_PROVIDER_ID,
+                        move |current| async move {
+                            refresh_codex_grant(&http, &cfg_clone, &current, &refresh_cancel).await
+                        },
+                        cancel.clone(),
+                    )
+                    .await
+                    .map_err(|err| err.to_string())?;
+            }
+            let headers = codex_request_headers(&grant, &config, session_id);
+            (config.backend_base_url, headers)
+        }
+        _ => {
+            return Err(format!(
+                "Provider '{provider_id}' does not support consumer subscriptions."
+            ));
+        }
+    };
+
+    let catalog_model =
+        find_catalog_model(state, provider_id, model_id, CredentialKind::Subscription);
+    let (context_window, mut max_output_tokens, _pricing, reasoning_support, model_display_name) =
+        apply_catalog_metadata(&mut capabilities, catalog_model.as_ref(), model_id);
+    if !capabilities.supports_max_output_tokens {
+        max_output_tokens = None;
+    }
+
+    Ok(ResolvedTurnTarget {
+        provider_id: provider_id.to_string(),
+        model_id: model_id.to_string(),
+        credential_kind: CredentialKind::Subscription,
+        adapter,
+        base_url,
+        api_key: Some(grant.access_token),
+        extra_headers,
+        capabilities,
+        reasoning_support,
+        openrouter: None,
+        context_window,
+        max_output_tokens,
+        pricing: None,
+        model_display_name,
+    })
+}
+
+fn resolve_local_target(
+    state: &AppState,
+    provider_id: &str,
+    model_id: &str,
+) -> Result<ResolvedTurnTarget, String> {
+    let endpoint = state
+        .db
+        .get_local_endpoint(provider_id)
+        .map_err(|err| err.to_string())?
+        .ok_or_else(|| format!("Local endpoint '{provider_id}' not found."))?;
+    if !endpoint.enabled {
+        return Err(format!("Local endpoint '{}' is disabled.", endpoint.name));
+    }
+
+    let base_url = inference_base_url(endpoint.preset, &endpoint.base_url);
+    let key = SecretKey::provider_api_key(&endpoint.id).map_err(|err| err.to_string())?;
+    let api_key = state
+        .secrets
+        .get(&key)
+        .map_err(|err| err.to_string())?
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+
+    let overrides = state
+        .db
+        .list_local_model_overrides(&endpoint.id)
+        .map_err(|err| err.to_string())?;
+    let override_rec = overrides.iter().find(|ov| ov.model_id == model_id);
+
+    let mut local_model = CatalogModel {
+        provider_id: endpoint.id.clone(),
+        model_id: model_id.to_string(),
+        display_name: model_id.to_string(),
+        credential_kind: CredentialKind::Local,
+        context_window: DEFAULT_LOCAL_CONTEXT_WINDOW,
+        max_output_tokens: DEFAULT_LOCAL_MAX_OUTPUT_TOKENS,
+        supports_tool_calling: true,
+        supports_vision: false,
+        reasoning: ReasoningSupport::None,
+        pricing: None,
+    };
+    if let Some(ov) = override_rec {
+        apply_local_model_override(&mut local_model, ov);
+    }
+
+    let capabilities =
+        capabilities_for_local_model(default_local_capabilities(), &local_model, override_rec);
+
+    Ok(ResolvedTurnTarget {
+        provider_id: endpoint.id,
+        model_id: model_id.to_string(),
+        credential_kind: CredentialKind::Local,
+        adapter: ProtocolAdapterKind::OpenAiChatCompat,
+        base_url,
+        api_key,
+        extra_headers: BTreeMap::new(),
+        capabilities,
+        reasoning_support: local_model.reasoning,
+        openrouter: None,
+        context_window: local_model.context_window,
+        max_output_tokens: Some(local_model.max_output_tokens),
+        pricing: None,
+        model_display_name: local_model.display_name,
+    })
+}
+
+fn find_catalog_model(
+    state: &AppState,
+    provider_id: &str,
+    model_id: &str,
+    preferred_credential: CredentialKind,
+) -> Option<CatalogModel> {
+    let catalog = CatalogService::load_from_db(&state.db).ok()?;
+    let mut fallback = None;
+    for model in catalog.models_iter() {
+        if model.provider_id == provider_id && model.model_id == model_id {
+            if model.credential_kind == preferred_credential {
+                return Some(model.clone());
+            }
+            if fallback.is_none() {
+                fallback = Some(model.clone());
+            }
+        }
+    }
+    fallback
+}
+
+fn apply_catalog_metadata(
+    capabilities: &mut ProviderCapabilities,
+    catalog_model: Option<&CatalogModel>,
+    fallback_model_id: &str,
+) -> (
+    u32,
+    Option<u32>,
+    Option<ModelPricing>,
+    ReasoningSupport,
+    String,
+) {
+    match catalog_model {
+        Some(model) => {
+            capabilities.supports_vision = model.supports_vision;
+            capabilities.supports_tool_calling = model.supports_tool_calling;
+            let max_out = if model.max_output_tokens > 0 {
+                Some(model.max_output_tokens)
+            } else {
+                None
+            };
+            (
+                model.context_window.max(1),
+                max_out,
+                model.pricing.clone(),
+                model.reasoning.clone(),
+                model.display_name.clone(),
+            )
+        }
+        None => (
+            DEFAULT_CONTEXT_WINDOW,
+            None,
+            None,
+            ReasoningSupport::None,
+            fallback_model_id.to_string(),
+        ),
+    }
+}
+
+fn derive_session_title(text: &str) -> Option<String> {
+    let normalized = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if normalized.is_empty() {
+        return None;
+    }
+    if normalized.chars().count() <= AUTO_TITLE_MAX_CHARS {
+        return Some(normalized);
+    }
+    let truncated: String = normalized
+        .chars()
+        .take(AUTO_TITLE_MAX_CHARS.saturating_sub(3))
+        .collect();
+    Some(format!("{}...", truncated.trim_end()))
+}
+
+fn credential_kind_to_str(kind: CredentialKind) -> &'static str {
+    match kind {
+        CredentialKind::ApiKey => "apiKey",
+        CredentialKind::Subscription => "subscription",
+        CredentialKind::Local => "local",
+    }
+}
+
+fn parse_credential_kind(raw: &str) -> Option<CredentialKind> {
+    match raw.trim() {
+        "apiKey" | "api_key" => Some(CredentialKind::ApiKey),
+        "subscription" => Some(CredentialKind::Subscription),
+        "local" => Some(CredentialKind::Local),
+        _ => None,
+    }
+}
+
+fn parse_reasoning_effort(raw: &str) -> Option<ReasoningEffort> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "off" => Some(ReasoningEffort::Off),
+        "low" => Some(ReasoningEffort::Low),
+        "medium" => Some(ReasoningEffort::Medium),
+        "high" => Some(ReasoningEffort::High),
+        "max" => Some(ReasoningEffort::Max),
+        _ => None,
+    }
+}
+
+fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use serde_json::{json, Value};
+    use seri_core::DoneReason;
+    use seri_providers::CostStatus;
+    use seri_storage::models::{
+        CreateLocalEndpointInput, CreateSessionInput, LocalPreset, UpsertLocalModelOverrideInput,
+        GENERAL_PROJECT_ID,
+    };
+    use seri_storage::secrets::MemorySecretStore;
+    use tempfile::tempdir;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::{TcpListener, TcpStream};
+    use tokio::sync::Mutex;
+
+    use super::*;
+
+    fn test_state() -> (tempfile::TempDir, AppState) {
+        let dir = tempdir().unwrap();
+        let state = AppState::init_with_secrets(
+            dir.path().to_path_buf(),
+            Arc::new(MemorySecretStore::new()),
+        )
+        .unwrap();
+        (dir, state)
+    }
+
+    async fn read_http_request(stream: &mut TcpStream) -> Option<(String, Value)> {
+        let mut buf = Vec::new();
+        let mut tmp = [0u8; 4096];
+        let header_end;
+        loop {
+            let n = stream.read(&mut tmp).await.ok()?;
+            if n == 0 {
+                return None;
+            }
+            buf.extend_from_slice(&tmp[..n]);
+            if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                header_end = pos + 4;
+                break;
+            }
+        }
+
+        let head = String::from_utf8_lossy(&buf[..header_end - 4]);
+        let mut lines = head.lines();
+        let path = lines
+            .next()?
+            .split_whitespace()
+            .nth(1)
+            .unwrap_or("")
+            .to_string();
+        let mut content_length = 0usize;
+        for line in lines {
+            if let Some((name, val)) = line.split_once(':') {
+                if name.eq_ignore_ascii_case("content-length") {
+                    content_length = val.trim().parse().unwrap_or(0);
+                }
+            }
+        }
+
+        while buf.len() < header_end + content_length {
+            let n = stream.read(&mut tmp).await.ok()?;
+            if n == 0 {
+                break;
+            }
+            buf.extend_from_slice(&tmp[..n]);
+        }
+
+        let body_bytes = &buf[header_end..header_end + content_length.min(buf.len() - header_end)];
+        let json_body: Value = serde_json::from_slice(body_bytes).unwrap_or(Value::Null);
+        Some((path, json_body))
+    }
+
+    async fn spawn_mock_openai_sse_server(
+        sse_body: String,
+    ) -> (String, Arc<Mutex<Vec<Value>>>, tokio::task::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let base_url = format!("http://{addr}/v1");
+        let captured = Arc::new(Mutex::new(Vec::new()));
+        let captured_clone = Arc::clone(&captured);
+
+        let task = tokio::spawn(async move {
+            loop {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let captured = Arc::clone(&captured_clone);
+                let sse = sse_body.clone();
+                tokio::spawn(async move {
+                    if let Some((_path, body)) = read_http_request(&mut stream).await {
+                        captured.lock().await.push(body);
+                        let response = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            sse.len(),
+                            sse
+                        );
+                        let _ = stream.write_all(response.as_bytes()).await;
+                        let _ = stream.shutdown().await;
+                    }
+                });
+            }
+        });
+
+        (base_url, captured, task)
+    }
+
+    #[tokio::test]
+    async fn send_chat_message_streams_events_autotitles_hydrates_images_and_keeps_sqlite_lightweight(
+    ) {
+        let (_dir, state) = test_state();
+
+        let sse = concat!(
+            "data: {\"id\":\"chatcmpl-1\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"Hello \"},\"finish_reason\":null}]}\n\n",
+            "data: {\"id\":\"chatcmpl-1\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"world!\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":42,\"completion_tokens\":7}}\n\n",
+            "data: [DONE]\n\n"
+        )
+        .to_string();
+        let (base_url, captured_requests, server_task) = spawn_mock_openai_sse_server(sse).await;
+
+        let endpoint = state
+            .db
+            .create_local_endpoint(CreateLocalEndpointInput {
+                name: "Mock Local Vision".to_string(),
+                preset: LocalPreset::Custom,
+                base_url,
+            })
+            .unwrap();
+        state
+            .db
+            .upsert_local_model_override(UpsertLocalModelOverrideInput {
+                endpoint_id: endpoint.id.clone(),
+                model_id: "llava-mock".to_string(),
+                context_window: Some(32_768),
+                max_output_tokens: Some(4_096),
+                supports_tool_calling: Some(true),
+                supports_vision: Some(true),
+                reasoning_wire_format: None,
+            })
+            .unwrap();
+
+        let session = state
+            .db
+            .create_session(CreateSessionInput {
+                project_id: GENERAL_PROJECT_ID.to_string(),
+                title: None,
+            })
+            .unwrap();
+        assert_eq!(session.title, "New session");
+
+        let png_bytes = b"\x89PNG\r\n\x1a\nmock-png-image-payload";
+        let attached =
+            attach_session_image_impl(&state, &session.id, BASE64_STANDARD.encode(png_bytes))
+                .unwrap();
+        assert_eq!(attached.mime, "image/png");
+        assert_eq!(attached.bytes, png_bytes.len() as u32);
+        assert!(attached.url.contains(&session.id));
+        assert!(attached.url.contains(&attached.sha256));
+
+        let mut events = Vec::new();
+        let transcript = send_chat_message_impl(
+            &state,
+            SendChatInput {
+                session_id: session.id.clone(),
+                text: "Describe this PNG screenshot carefully".to_string(),
+                attachment_shas: vec![attached.sha256.clone()],
+                provider_id: endpoint.id.clone(),
+                model_id: "llava-mock".to_string(),
+                credential_kind: CredentialKind::Local,
+                reasoning_effort: None,
+                max_duration_secs: Some(30),
+            },
+            |ev| events.push(ev),
+        )
+        .await
+        .unwrap();
+
+        server_task.abort();
+
+        let streamed_text: String = events
+            .iter()
+            .filter_map(|ev| match ev {
+                TurnEvent::TextDelta { text } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(streamed_text, "Hello world!");
+        assert!(events.iter().any(|ev| matches!(
+            ev,
+            TurnEvent::Done {
+                reason: DoneReason::NoToolCall,
+                total_cost,
+                ..
+            } if total_cost.status == CostStatus::Local
+        )));
+
+        assert_eq!(
+            transcript.session.title,
+            "Describe this PNG screenshot carefully"
+        );
+        assert_eq!(
+            transcript.session.model_provider.as_deref(),
+            Some(endpoint.id.as_str())
+        );
+        assert_eq!(transcript.session.model_id.as_deref(), Some("llava-mock"));
+        assert_eq!(transcript.session.credential_kind.as_deref(), Some("local"));
+        assert_eq!(transcript.messages.len(), 2);
+        assert!(matches!(
+            &transcript.messages[0].parts[1],
+            MessagePartView::ArtifactImage { sha256, mime, .. }
+                if sha256 == &attached.sha256 && mime == "image/png"
+        ));
+        assert!(matches!(
+            &transcript.messages[1].parts[0],
+            MessagePartView::Text { text } if text == "Hello world!"
+        ));
+
+        let stored = state.db.load_session_messages(&session.id).unwrap();
+        let stored_user_str = serde_json::to_string(&stored[0].json).unwrap();
+        assert_eq!(stored[0].json["parts"][1]["type"], "artifact");
+        assert_eq!(stored[0].json["parts"][1]["sha256"], attached.sha256);
+        assert!(!stored_user_str.contains(&BASE64_STANDARD.encode(png_bytes)));
+
+        let requests = captured_requests.lock().await;
+        assert_eq!(requests.len(), 1);
+        let outbound_user = requests[0]["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["role"] == "user")
+            .unwrap();
+        let expected_data_url = format!(
+            "data:image/png;base64,{}",
+            BASE64_STANDARD.encode(png_bytes)
+        );
+        assert_eq!(
+            outbound_user["content"][1]["image_url"]["url"],
+            json!(expected_data_url)
+        );
+    }
+
+    #[tokio::test]
+    async fn missing_subscription_never_falls_back_to_configured_api_key() {
+        let (_dir, state) = test_state();
+        let key = SecretKey::provider_api_key("openai").unwrap();
+        state.secrets.set(&key, "sk-paid-key-1234567890").unwrap();
+
+        let session = state
+            .db
+            .create_session(CreateSessionInput {
+                project_id: GENERAL_PROJECT_ID.to_string(),
+                title: Some("Sub test".to_string()),
+            })
+            .unwrap();
+
+        let err = send_chat_message_impl(
+            &state,
+            SendChatInput {
+                session_id: session.id,
+                text: "Hello".to_string(),
+                attachment_shas: vec![],
+                provider_id: "openai".to_string(),
+                model_id: "gpt-5".to_string(),
+                credential_kind: CredentialKind::Subscription,
+                reasoning_effort: None,
+                max_duration_secs: None,
+            },
+            |_| {},
+        )
+        .await
+        .unwrap_err();
+
+        assert!(err.contains("subscription"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn attach_image_fork_and_markdown_export_work_through_chat_impls() {
+        let (_dir, state) = test_state();
+        let parent = state
+            .db
+            .create_session(CreateSessionInput {
+                project_id: GENERAL_PROJECT_ID.to_string(),
+                title: Some("Chat Parent".to_string()),
+            })
+            .unwrap();
+
+        let gif_bytes = b"GIF89a\x01\x00\x01\x00";
+        let attached = attach_session_image_impl(
+            &state,
+            &parent.id,
+            format!(
+                "data:image/gif;base64,{}",
+                BASE64_STANDARD.encode(gif_bytes)
+            ),
+        )
+        .unwrap();
+        assert_eq!(attached.mime, "image/gif");
+
+        let bad_img =
+            attach_session_image_impl(&state, &parent.id, BASE64_STANDARD.encode(b"not an image"));
+        assert!(bad_img.is_err());
+
+        let archive = ConversationArchive::from_messages(vec![
+            ChatMessage {
+                role: MessageRole::User,
+                parts: vec![
+                    ContentPart::Text {
+                        text: "Check gif".to_string(),
+                    },
+                    ContentPart::Artifact {
+                        sha256: attached.sha256.clone(),
+                        mime: attached.mime.clone(),
+                        bytes: u64::from(attached.bytes),
+                    },
+                ],
+            },
+            ChatMessage {
+                role: MessageRole::Assistant,
+                parts: vec![ContentPart::Text {
+                    text: "Looks animated".to_string(),
+                }],
+            },
+        ]);
+        archive
+            .persist_to_db(&state.db, &parent.id, &HashSet::new())
+            .unwrap();
+
+        let child =
+            fork_session_impl(&state, &parent.id, 0, Some("Forked Gif".to_string())).unwrap();
+        assert_eq!(child.parent_session_id.as_deref(), Some(parent.id.as_str()));
+        assert_eq!(child.fork_from_seq, Some(0));
+
+        assert!(state.db.delete_session(&parent.id).unwrap());
+        state
+            .artifacts
+            .delete_session_artifacts(&parent.id)
+            .unwrap();
+
+        let transcript = load_session_transcript_impl(&state, &child.id).unwrap();
+        assert_eq!(transcript.messages.len(), 1);
+        let (mime, bytes) = state
+            .artifacts
+            .read_artifact(&state.db, &child.id, &attached.sha256)
+            .unwrap();
+        assert_eq!(mime, "image/gif");
+        assert_eq!(bytes, gif_bytes);
+
+        let renamed =
+            update_session_title_impl(&state, &child.id, "  Renamed Fork  ".to_string()).unwrap();
+        assert_eq!(renamed.title, "Renamed Fork");
+
+        let md = export_session_markdown_impl(&state, &child.id).unwrap();
+        assert!(md.starts_with("# Renamed Fork\n"));
+        assert!(md.contains("Check gif"));
+        assert!(md.contains("image/gif"));
+    }
+
+    #[test]
+    fn derive_session_title_caps_length_and_normalizes_whitespace() {
+        assert_eq!(derive_session_title("   \n\t "), None);
+        assert_eq!(
+            derive_session_title("  Fix\n  login   bug  ").as_deref(),
+            Some("Fix login bug")
+        );
+        let long = "a".repeat(100);
+        let titled = derive_session_title(&long).unwrap();
+        assert_eq!(titled.chars().count(), AUTO_TITLE_MAX_CHARS);
+        assert!(titled.ends_with("..."));
+    }
+}

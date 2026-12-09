@@ -3,6 +3,7 @@ use specta_typescript::Typescript;
 use tauri::Manager;
 use tauri_specta::{collect_commands, Builder};
 
+pub mod chat;
 pub mod commands;
 pub mod state;
 
@@ -18,6 +19,14 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
         commands::list_sessions,
         commands::create_session,
         commands::delete_session,
+        commands::load_session_transcript,
+        commands::send_chat_message,
+        commands::cancel_turn,
+        commands::compact_session,
+        commands::fork_session,
+        commands::update_session_title,
+        commands::attach_session_image,
+        commands::export_session_markdown,
         commands::search_messages,
         commands::list_provider_statuses,
         commands::save_provider_api_key,

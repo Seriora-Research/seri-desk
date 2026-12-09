@@ -59,8 +59,10 @@ path = "src/main.rs"
 tauri-build.workspace = true
 
 [dependencies]
+base64.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+seri-core = { path = "crates/seri-core" }
 seri-providers = { path = "crates/seri-providers" }
 seri-storage = { path = "crates/seri-storage" }
 specta.workspace = true
