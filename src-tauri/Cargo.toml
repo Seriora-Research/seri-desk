@@ -70,6 +70,7 @@ base64.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 seri-core = { path = "crates/seri-core" }
+seri-extensions = { path = "crates/seri-extensions" }
 seri-providers = { path = "crates/seri-providers" }
 seri-storage = { path = "crates/seri-storage" }
 seri-tools = { path = "crates/seri-tools" }
