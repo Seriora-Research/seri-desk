@@ -10,9 +10,14 @@ import type {
   CompactionOutcomeView,
   CreateLocalEndpointInput,
   CreateProjectInput,
+  CreateScheduleInput_Deserialize,
+  DesktopPreferences_Deserialize,
+  DesktopPreferences_Serialize,
   DeviceFlowChallenge,
+  DiagnosticsReport_Serialize,
   DoneReason,
   GrokOAuthConfig,
+  HooksTrustStatusView_Serialize,
   InterruptRequest_Deserialize,
   InterruptResponse_Deserialize,
   KeyValidationResult_Serialize,
@@ -35,16 +40,22 @@ import type {
   RestoreOutcome,
   RestorePlan,
   ReviewProposalView_Serialize,
+  ScheduleRecord_Serialize,
+  ScheduleRunRecord_Serialize,
+  SecretScrubReport,
   SessionSummary,
   SessionSummary_Serialize,
   SessionTranscriptView_Serialize,
   SkillSummaryView_Serialize,
+  StorageGcReport,
   SubscriptionStatus_Serialize,
   SubscriptionsOverview_Serialize,
   TodoItem,
   TokenUsage,
+  UpdateCheckResult_Serialize,
   UpdateLocalEndpointInput_Deserialize,
   UpdateProjectInput_Deserialize,
+  UpdateScheduleInput_Deserialize,
   UpsertLocalModelOverrideInput_Deserialize,
 } from "../bindings/tauri";
 import {
@@ -78,6 +89,7 @@ export type SettingsSection =
   | "local"
   | "permissions"
   | "projects"
+  | "automations"
   | "review"
   | "plugins"
   | "diagnostics";
@@ -133,6 +145,18 @@ export interface AppState {
   pluginsLoading: boolean;
   mcpServers: McpServerStatusView[];
   mcpLoading: boolean;
+  schedules: ScheduleRecord_Serialize[];
+  schedulesLoading: boolean;
+  scheduleRunsById: Record<string, ScheduleRunRecord_Serialize[]>;
+  projectHooks: HooksTrustStatusView_Serialize[];
+  hooksLoading: boolean;
+  diagnosticsReport: DiagnosticsReport_Serialize | null;
+  diagnosticsLoading: boolean;
+  lastGcReport: StorageGcReport | null;
+  lastScrubReport: SecretScrubReport | null;
+  desktopPreferences: DesktopPreferences_Serialize | null;
+  updateCheckResult: UpdateCheckResult_Serialize | null;
+  commandPaletteOpen: boolean;
 }
 
 export interface AppActions {
@@ -257,6 +281,38 @@ export interface AppActions {
   uninstallPlugin: (pluginId: string) => Promise<void>;
   approveMcpStdioServer: (projectId: string, serverName: string) => Promise<void>;
   refreshMcpServerTools: (projectId: string, serverName: string) => Promise<McpToolDescriptor[]>;
+  setCommandPaletteOpen: (open: boolean) => void;
+  toggleCommandPalette: () => void;
+  searchSessions: (
+    query: string,
+    projectId?: string | null,
+    limit?: number | null,
+  ) => Promise<MessageSearchHit[]>;
+  loadSchedules: (projectId?: string | null) => Promise<ScheduleRecord_Serialize[]>;
+  createSchedule: (input: CreateScheduleInput_Deserialize) => Promise<ScheduleRecord_Serialize>;
+  updateSchedule: (
+    id: string,
+    input: UpdateScheduleInput_Deserialize,
+  ) => Promise<ScheduleRecord_Serialize>;
+  deleteSchedule: (id: string) => Promise<boolean>;
+  pauseSchedule: (id: string, reason?: string | null) => Promise<ScheduleRecord_Serialize>;
+  resumeSchedule: (id: string) => Promise<ScheduleRecord_Serialize>;
+  runScheduleNow: (id: string) => Promise<ScheduleRunRecord_Serialize>;
+  loadScheduleRuns: (
+    scheduleId: string,
+    limit?: number | null,
+  ) => Promise<ScheduleRunRecord_Serialize[]>;
+  loadProjectHooks: (projectId?: string) => Promise<HooksTrustStatusView_Serialize[]>;
+  approveHooksDir: (projectId: string, dirPath: string) => Promise<HooksTrustStatusView_Serialize>;
+  revokeHooksDir: (projectId: string, dirPath: string) => Promise<boolean>;
+  runDiagnostics: (projectId?: string | null) => Promise<DiagnosticsReport_Serialize>;
+  runStorageGc: () => Promise<StorageGcReport>;
+  runSecretScrub: () => Promise<SecretScrubReport>;
+  loadDesktopPreferences: () => Promise<DesktopPreferences_Serialize>;
+  updateDesktopPreferences: (
+    preferences: DesktopPreferences_Deserialize,
+  ) => Promise<DesktopPreferences_Serialize>;
+  checkForUpdates: () => Promise<UpdateCheckResult_Serialize>;
 }
 
 export type AppStore = AppState & AppActions;
@@ -445,6 +501,18 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
       pluginsLoading: false,
       mcpServers: [],
       mcpLoading: false,
+      schedules: [],
+      schedulesLoading: false,
+      scheduleRunsById: {},
+      projectHooks: [],
+      hooksLoading: false,
+      diagnosticsReport: null,
+      diagnosticsLoading: false,
+      lastGcReport: null,
+      lastScrubReport: null,
+      desktopPreferences: null,
+      updateCheckResult: null,
+      commandPaletteOpen: false,
 
       async bootstrap() {
         set({ loading: true, error: null });
@@ -1921,6 +1989,196 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
         const tools = await client.refreshMcpServerTools(projectId, serverName);
         await get().loadPluginsAndMcp(projectId);
         return tools;
+      },
+
+      setCommandPaletteOpen(open) {
+        set({ commandPaletteOpen: open });
+      },
+
+      toggleCommandPalette() {
+        set((state) => ({ commandPaletteOpen: !state.commandPaletteOpen }));
+      },
+
+      async searchSessions(query, projectId = null, limit = 15) {
+        const trimmed = query.trim();
+        if (trimmed.length === 0) {
+          return [];
+        }
+        return client.searchMessages(projectId ?? null, trimmed, limit ?? 15);
+      },
+
+      async loadSchedules(projectId) {
+        const pid = projectId !== undefined ? projectId : get().activeProjectId;
+        set({ schedulesLoading: true });
+        try {
+          const schedules = await client.listSchedules(pid);
+          set({ schedules, schedulesLoading: false });
+          return schedules;
+        } catch (err) {
+          set({ schedulesLoading: false, error: formatError(err) });
+          return get().schedules;
+        }
+      },
+
+      async createSchedule(input) {
+        set({ error: null });
+        const created = await client.createSchedule(input);
+        set((state) => ({
+          schedules: [created, ...state.schedules.filter((s) => s.id !== created.id)],
+        }));
+        return created;
+      },
+
+      async updateSchedule(id, input) {
+        set({ error: null });
+        const updated = await client.updateSchedule(id, input);
+        set((state) => ({
+          schedules: state.schedules.map((s) => (s.id === id ? updated : s)),
+        }));
+        return updated;
+      },
+
+      async deleteSchedule(id) {
+        set({ error: null });
+        const deleted = await client.deleteSchedule(id);
+        if (deleted) {
+          set((state) => {
+            const { [id]: _removed, ...restRuns } = state.scheduleRunsById;
+            return {
+              schedules: state.schedules.filter((s) => s.id !== id),
+              scheduleRunsById: restRuns,
+            };
+          });
+        }
+        return deleted;
+      },
+
+      async pauseSchedule(id, reason = null) {
+        set({ error: null });
+        const updated = await client.pauseSchedule(id, reason ?? null);
+        set((state) => ({
+          schedules: state.schedules.map((s) => (s.id === id ? updated : s)),
+        }));
+        return updated;
+      },
+
+      async resumeSchedule(id) {
+        set({ error: null });
+        const updated = await client.resumeSchedule(id);
+        set((state) => ({
+          schedules: state.schedules.map((s) => (s.id === id ? updated : s)),
+        }));
+        return updated;
+      },
+
+      async runScheduleNow(id) {
+        set({ error: null });
+        const run = await client.runScheduleNow(id);
+        set((state) => {
+          const prev = state.scheduleRunsById[id] ?? [];
+          return {
+            scheduleRunsById: {
+              ...state.scheduleRunsById,
+              [id]: [run, ...prev.filter((r) => r.id !== run.id)],
+            },
+          };
+        });
+        await get().loadSchedules(get().activeProjectId);
+        return run;
+      },
+
+      async loadScheduleRuns(scheduleId, limit = 50) {
+        try {
+          const runs = await client.listScheduleRuns(scheduleId, limit ?? 50);
+          set((state) => ({
+            scheduleRunsById: {
+              ...state.scheduleRunsById,
+              [scheduleId]: runs,
+            },
+          }));
+          return runs;
+        } catch (err) {
+          set({ error: formatError(err) });
+          return get().scheduleRunsById[scheduleId] ?? [];
+        }
+      },
+
+      async loadProjectHooks(projectId) {
+        const pid = projectId ?? get().activeProjectId;
+        set({ hooksLoading: true });
+        try {
+          const projectHooks = await client.listProjectHooks(pid);
+          set({ projectHooks, hooksLoading: false });
+          return projectHooks;
+        } catch (err) {
+          set({ hooksLoading: false, error: formatError(err) });
+          return get().projectHooks;
+        }
+      },
+
+      async approveHooksDir(projectId, dirPath) {
+        set({ error: null });
+        const updated = await client.approveHooksDir(projectId, dirPath);
+        set((state) => ({
+          projectHooks: state.projectHooks.map((h) => (h.dirPath === dirPath ? updated : h)),
+        }));
+        return updated;
+      },
+
+      async revokeHooksDir(projectId, dirPath) {
+        set({ error: null });
+        const revoked = await client.revokeHooksDir(projectId, dirPath);
+        await get().loadProjectHooks(projectId);
+        return revoked;
+      },
+
+      async runDiagnostics(projectId) {
+        const pid = projectId !== undefined ? projectId : get().activeProjectId;
+        set({ diagnosticsLoading: true, error: null });
+        try {
+          const diagnosticsReport = await client.runDiagnostics(pid);
+          set({ diagnosticsReport, diagnosticsLoading: false });
+          return diagnosticsReport;
+        } catch (err) {
+          set({ diagnosticsLoading: false, error: formatError(err) });
+          throw err;
+        }
+      },
+
+      async runStorageGc() {
+        set({ error: null });
+        const report = await client.runStorageGc();
+        set({ lastGcReport: report });
+        await get().runDiagnostics(get().activeProjectId);
+        return report;
+      },
+
+      async runSecretScrub() {
+        set({ error: null });
+        const report = await client.runSecretScrub();
+        set({ lastScrubReport: report });
+        await get().runDiagnostics(get().activeProjectId);
+        return report;
+      },
+
+      async loadDesktopPreferences() {
+        const desktopPreferences = await client.getDesktopPreferences();
+        set({ desktopPreferences });
+        return desktopPreferences;
+      },
+
+      async updateDesktopPreferences(preferences) {
+        set({ error: null });
+        const updated = await client.updateDesktopPreferences(preferences);
+        set({ desktopPreferences: updated });
+        return updated;
+      },
+
+      async checkForUpdates() {
+        set({ error: null });
+        const result = await client.checkForUpdates();
+        set({ updateCheckResult: result });
+        return result;
       },
     };
   });
