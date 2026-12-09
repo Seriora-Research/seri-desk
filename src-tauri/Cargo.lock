@@ -3916,6 +3916,23 @@ dependencies = [
 [[package]]
 name = "seri-extensions"
 version = "0.1.0"
+dependencies = [
+ "futures-util",
+ "globset",
+ "regex",
+ "serde",
+ "serde_json",
+ "seri-core",
+ "seri-providers",
+ "seri-storage",
+ "seri-tools",
+ "sha2 0.10.9",
+ "specta",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-util",
+]
 
 [[package]]
 name = "seri-providers"
