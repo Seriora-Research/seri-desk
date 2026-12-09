@@ -32,6 +32,7 @@ use tokio_util::sync::CancellationToken;
 use crate::chat::{
     credential_kind_to_str, parse_credential_kind, parse_reasoning_effort, resolve_turn_target,
 };
+use crate::settings::resolve_web_search_config;
 use crate::state::AppState;
 
 pub const SCHEDULER_TICK_INTERVAL: Duration = Duration::from_secs(15);
@@ -586,10 +587,17 @@ async fn run_scheduled_turn_inner(
         scheduled_permission_policy(schedule.allow_web_tools),
         InterruptGate::new(),
     ) {
-        Ok(suite) => suite
-            .with_eol_cache(Arc::clone(&state.eol_cache))
-            .with_pre_tool_hook(Arc::clone(&hook_runner) as Arc<dyn PreToolHook>)
-            .with_post_tool_hook(hook_runner as Arc<dyn PostToolHook>),
+        Ok(suite) => {
+            let suite = suite
+                .with_eol_cache(Arc::clone(&state.eol_cache))
+                .with_pre_tool_hook(Arc::clone(&hook_runner) as Arc<dyn PreToolHook>)
+                .with_post_tool_hook(hook_runner as Arc<dyn PostToolHook>);
+            if schedule.allow_web_tools {
+                suite.with_web_search_config(resolve_web_search_config(state))
+            } else {
+                suite
+            }
+        }
         Err(err) => {
             return RunOutcome::Failed {
                 error: err.to_string(),

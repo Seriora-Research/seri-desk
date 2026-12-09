@@ -13,6 +13,7 @@ pub mod desktop;
 pub mod diagnostics;
 pub mod extensions;
 pub mod permissions;
+pub mod settings;
 pub mod state;
 
 pub use commands::{app_info, AppInfo};
@@ -99,6 +100,8 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
         commands::get_desktop_preferences,
         commands::update_desktop_preferences,
         commands::check_for_updates,
+        commands::get_web_search_config,
+        commands::save_web_search_config,
     ])
 }
 

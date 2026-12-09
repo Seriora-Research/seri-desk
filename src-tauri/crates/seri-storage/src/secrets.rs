@@ -70,6 +70,7 @@ pub enum SecretKey {
     ProviderApiKey(SecretId),
     SubscriptionToken(SecretId),
     McpOAuthToken(SecretId),
+    ToolApiKey(SecretId),
 }
 
 impl SecretKey {
@@ -85,11 +86,16 @@ impl SecretKey {
         Ok(Self::McpOAuthToken(SecretId::new(id)?))
     }
 
+    pub fn tool_api_key(id: impl Into<String>) -> Result<Self, StorageError> {
+        Ok(Self::ToolApiKey(SecretId::new(id)?))
+    }
+
     pub fn id(&self) -> &str {
         match self {
-            Self::ProviderApiKey(id) | Self::SubscriptionToken(id) | Self::McpOAuthToken(id) => {
-                id.as_str()
-            }
+            Self::ProviderApiKey(id)
+            | Self::SubscriptionToken(id)
+            | Self::McpOAuthToken(id)
+            | Self::ToolApiKey(id) => id.as_str(),
         }
     }
 
@@ -98,6 +104,7 @@ impl SecretKey {
             Self::ProviderApiKey(id) => format!("provider:{}:api_key", id.as_str()),
             Self::SubscriptionToken(id) => format!("sub:{}", id.as_str()),
             Self::McpOAuthToken(id) => format!("mcp:{}", id.as_str()),
+            Self::ToolApiKey(id) => format!("tool:{}:api_key", id.as_str()),
         }
     }
 }
@@ -250,11 +257,14 @@ mod tests {
         let provider = SecretKey::provider_api_key("openai").unwrap();
         let sub = SecretKey::subscription_token("xai").unwrap();
         let mcp = SecretKey::mcp_oauth_token("github_mcp-1.0").unwrap();
+        let tool = SecretKey::tool_api_key("web_search_tavily").unwrap();
 
         assert_eq!(provider.storage_key(), "provider:openai:api_key");
         assert_eq!(sub.storage_key(), "sub:xai");
         assert_eq!(mcp.storage_key(), "mcp:github_mcp-1.0");
+        assert_eq!(tool.storage_key(), "tool:web_search_tavily:api_key");
         assert_eq!(provider.id(), "openai");
+        assert_eq!(tool.id(), "web_search_tavily");
         assert_eq!(provider.to_string(), "provider:openai:api_key");
     }
 

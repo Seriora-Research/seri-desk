@@ -64,6 +64,10 @@ use crate::permissions::{
     delete_project_policy_override, get_permission_policy_impl,
     reset_project_permission_policy_impl, update_permission_policy_impl,
 };
+use crate::settings::{
+    get_web_search_config_impl, save_web_search_config_impl, SaveWebSearchConfigInput,
+    WebSearchConfigView,
+};
 use crate::state::AppState;
 
 const GROK_OAUTH_CONFIG_SETTING_KEY: &str = "oauth.xai.config";
@@ -1035,6 +1039,21 @@ pub fn update_desktop_preferences(
 #[specta::specta]
 pub async fn check_for_updates(app: AppHandle) -> Result<UpdateCheckResult, String> {
     Ok(check_for_updates_impl(&app).await)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn get_web_search_config(state: State<'_, AppState>) -> Result<WebSearchConfigView, String> {
+    get_web_search_config_impl(&state)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn save_web_search_config(
+    state: State<'_, AppState>,
+    input: SaveWebSearchConfigInput,
+) -> Result<WebSearchConfigView, String> {
+    save_web_search_config_impl(&state, input)
 }
 
 fn now_ms() -> i64 {
