@@ -1,0 +1,2316 @@
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::future::Future;
+use std::path::PathBuf;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use futures_util::future::join_all;
+use futures_util::stream::BoxStream;
+use futures_util::StreamExt;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use seri_providers::{
+    aggregate_costs, compute_cost, ChatMessage, ContentPart, CostReport, FinishReason, MessageRole,
+    ModelPricing, ProtocolAdapterKind, ProviderClient, ProviderError, StreamChunk, StreamRequest,
+    TokenUsage, ToolDefinition,
+};
+use seri_storage::Database;
+use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
+use tokio_util::sync::CancellationToken;
+
+use crate::compaction::{
+    compact_conversation, CompactionHold, CompactionOutcome, SummaryGenerator,
+    DEFAULT_PRESERVE_RECENT_TOKENS,
+};
+use crate::error::CoreError;
+use crate::events::{DenialKind, DoneReason, TurnEvent};
+use crate::history::{
+    close_unanswered_tool_calls, drop_incomplete_tool_calls, estimate_window_tokens,
+    is_incomplete_tool_call_arguments, strip_unsupported_images, ConversationArchive,
+};
+
+pub const DEFAULT_MAX_ITERATIONS: u32 = 500;
+pub const DEFAULT_COMPACTION_THRESHOLD: f32 = 0.5;
+pub const DEFAULT_CONTEXT_WINDOW: u32 = 131_072;
+pub const DEFAULT_MAX_CONSECUTIVE_DENIALS: u32 = 3;
+pub const MAX_DURATION_MIN_SECS: u64 = 1;
+pub const MAX_DURATION_MAX_SECS: u64 = 86_400;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct MaxDuration(u64);
+
+impl MaxDuration {
+    pub fn new(seconds: u64) -> Result<Self, CoreError> {
+        if !(MAX_DURATION_MIN_SECS..=MAX_DURATION_MAX_SECS).contains(&seconds) {
+            return Err(CoreError::InvalidState(format!(
+                "max_duration must be between {MAX_DURATION_MIN_SECS} and {MAX_DURATION_MAX_SECS} seconds, got {seconds}"
+            )));
+        }
+        Ok(Self(seconds))
+    }
+
+    pub const fn as_secs(self) -> u64 {
+        self.0
+    }
+
+    pub const fn as_duration(self) -> Duration {
+        Duration::from_secs(self.0)
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct TurnConfig {
+    pub max_iterations: u32,
+    pub compaction_threshold: f32,
+    pub preserve_recent_tokens: u32,
+    pub context_window: u32,
+    pub max_output_tokens: Option<u32>,
+    pub max_duration: Option<MaxDuration>,
+    pub pricing: Option<ModelPricing>,
+    pub max_consecutive_denials: u32,
+}
+
+impl Default for TurnConfig {
+    fn default() -> Self {
+        Self {
+            max_iterations: DEFAULT_MAX_ITERATIONS,
+            compaction_threshold: DEFAULT_COMPACTION_THRESHOLD,
+            preserve_recent_tokens: DEFAULT_PRESERVE_RECENT_TOKENS,
+            context_window: DEFAULT_CONTEXT_WINDOW,
+            max_output_tokens: None,
+            max_duration: None,
+            pricing: None,
+            max_consecutive_denials: DEFAULT_MAX_CONSECUTIVE_DENIALS,
+        }
+    }
+}
+
+impl TurnConfig {
+    pub fn usable_input_tokens(&self) -> u32 {
+        let window = self.context_window.max(1);
+        match self.max_output_tokens {
+            Some(out) if out > 0 && out < window => window - out,
+            _ => window,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct ToolCallContext {
+    pub project_id: String,
+    pub session_id: String,
+    pub workspace_roots: Vec<PathBuf>,
+    pub tool_call_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ToolExecutionOutcome {
+    Ok {
+        output: String,
+        output_preview: String,
+    },
+    Error {
+        message: String,
+    },
+    Denied {
+        kind: DenialKind,
+        reason: String,
+        is_destructive: bool,
+        withhold_arguments: bool,
+    },
+    PlanSubmitted {
+        output: String,
+        output_preview: String,
+    },
+}
+
+pub trait ToolExecutor: Send + Sync {
+    fn definitions(&self) -> Vec<ToolDefinition>;
+
+    fn is_read_only(&self, name: &str) -> bool;
+
+    fn execute<'a>(
+        &'a self,
+        name: &'a str,
+        arguments: &'a Value,
+        ctx: ToolCallContext,
+        cancel: CancellationToken,
+    ) -> Pin<Box<dyn Future<Output = ToolExecutionOutcome> + Send + 'a>>;
+}
+
+#[derive(Debug, Default, Clone, Copy)]
+pub struct NoopToolExecutor;
+
+impl ToolExecutor for NoopToolExecutor {
+    fn definitions(&self) -> Vec<ToolDefinition> {
+        Vec::new()
+    }
+
+    fn is_read_only(&self, _name: &str) -> bool {
+        false
+    }
+
+    fn execute<'a>(
+        &'a self,
+        name: &'a str,
+        _arguments: &'a Value,
+        _ctx: ToolCallContext,
+        _cancel: CancellationToken,
+    ) -> Pin<Box<dyn Future<Output = ToolExecutionOutcome> + Send + 'a>> {
+        let message = format!("Unknown tool \"{name}\": no matching tool definition.");
+        Box::pin(async move { ToolExecutionOutcome::Error { message } })
+    }
+}
+
+pub type ProviderChunkStream = BoxStream<'static, Result<StreamChunk, ProviderError>>;
+pub type StreamFuture<'a> =
+    Pin<Box<dyn Future<Output = Result<ProviderChunkStream, ProviderError>> + Send + 'a>>;
+
+pub trait ModelStreamer: Send + Sync {
+    fn stream<'a>(&'a self, request: StreamRequest, cancel: CancellationToken) -> StreamFuture<'a>;
+}
+
+#[derive(Debug, Clone)]
+pub struct ProviderModelStreamer {
+    client: ProviderClient,
+    adapter: ProtocolAdapterKind,
+}
+
+impl ProviderModelStreamer {
+    pub fn new(client: ProviderClient, adapter: ProtocolAdapterKind) -> Self {
+        Self { client, adapter }
+    }
+}
+
+impl ModelStreamer for ProviderModelStreamer {
+    fn stream<'a>(&'a self, request: StreamRequest, cancel: CancellationToken) -> StreamFuture<'a> {
+        Box::pin(async move { self.client.stream(self.adapter, request, cancel).await })
+    }
+}
+
+struct SessionSlot {
+    turn_lock: Arc<AsyncMutex<()>>,
+    active_cancel: Option<(u64, CancellationToken)>,
+}
+
+#[derive(Clone, Default)]
+pub struct SessionTurnRegistry {
+    inner: Arc<Mutex<RegistryState>>,
+}
+
+#[derive(Default)]
+struct RegistryState {
+    next_guard_id: u64,
+    slots: HashMap<String, SessionSlot>,
+}
+
+impl std::fmt::Debug for SessionTurnRegistry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SessionTurnRegistry")
+            .finish_non_exhaustive()
+    }
+}
+
+pub struct SessionTurnGuard {
+    registry: SessionTurnRegistry,
+    session_id: String,
+    guard_id: u64,
+    turn_cancel: CancellationToken,
+    _lock_guard: OwnedMutexGuard<()>,
+}
+
+impl SessionTurnGuard {
+    pub fn cancel_token(&self) -> CancellationToken {
+        self.turn_cancel.clone()
+    }
+}
+
+impl Drop for SessionTurnGuard {
+    fn drop(&mut self) {
+        if let Ok(mut state) = self.registry.inner.lock() {
+            if let Some(slot) = state.slots.get_mut(&self.session_id) {
+                if slot
+                    .active_cancel
+                    .as_ref()
+                    .is_some_and(|(id, _)| *id == self.guard_id)
+                {
+                    slot.active_cancel = None;
+                }
+            }
+        }
+    }
+}
+
+impl SessionTurnRegistry {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub async fn acquire(
+        &self,
+        session_id: impl Into<String>,
+        caller_cancel: CancellationToken,
+    ) -> Option<SessionTurnGuard> {
+        let session_id = session_id.into();
+        let turn_lock = {
+            let mut state = self.inner.lock().ok()?;
+            let slot = state
+                .slots
+                .entry(session_id.clone())
+                .or_insert_with(|| SessionSlot {
+                    turn_lock: Arc::new(AsyncMutex::new(())),
+                    active_cancel: None,
+                });
+            Arc::clone(&slot.turn_lock)
+        };
+
+        let lock_guard = tokio::select! {
+            biased;
+            () = caller_cancel.cancelled() => return None,
+            guard = turn_lock.lock_owned() => guard,
+        };
+
+        let turn_cancel = caller_cancel.child_token();
+        let guard_id = {
+            let mut state = self.inner.lock().ok()?;
+            state.next_guard_id = state.next_guard_id.wrapping_add(1);
+            let id = state.next_guard_id;
+            if let Some(slot) = state.slots.get_mut(&session_id) {
+                slot.active_cancel = Some((id, turn_cancel.clone()));
+            }
+            id
+        };
+
+        Some(SessionTurnGuard {
+            registry: self.clone(),
+            session_id,
+            guard_id,
+            turn_cancel,
+            _lock_guard: lock_guard,
+        })
+    }
+
+    pub fn cancel_session(&self, session_id: &str) -> bool {
+        let token = {
+            let Ok(state) = self.inner.lock() else {
+                return false;
+            };
+            state
+                .slots
+                .get(session_id)
+                .and_then(|slot| slot.active_cancel.as_ref().map(|(_, t)| t.clone()))
+        };
+        if let Some(token) = token {
+            token.cancel();
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn is_session_active(&self, session_id: &str) -> bool {
+        let Ok(state) = self.inner.lock() else {
+            return false;
+        };
+        state
+            .slots
+            .get(session_id)
+            .and_then(|slot| slot.active_cancel.as_ref())
+            .is_some()
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct TurnContext {
+    pub project_id: String,
+    pub session_id: String,
+    pub workspace_roots: Vec<PathBuf>,
+    pub base_request: StreamRequest,
+    pub config: TurnConfig,
+    pub compaction_hold: Option<CompactionHold>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct TurnOutcome {
+    pub reason: DoneReason,
+    pub total_usage: TokenUsage,
+    pub total_cost: CostReport,
+    pub compaction_hold: Option<CompactionHold>,
+    pub iterations: u32,
+}
+
+struct TimerDisarm(CancellationToken);
+
+impl Drop for TimerDisarm {
+    fn drop(&mut self) {
+        self.0.cancel();
+    }
+}
+
+#[derive(Debug, Clone)]
+struct PlannedToolCall {
+    id: String,
+    name: String,
+    arguments: Value,
+}
+
+#[derive(Debug, Default)]
+struct PartialToolCall {
+    id: Option<String>,
+    name: Option<String>,
+    arguments_raw: String,
+}
+
+struct StreamStepOutput {
+    text: String,
+    tool_calls: Vec<PlannedToolCall>,
+    usage: TokenUsage,
+    cost: CostReport,
+    served_provider: String,
+    latency_ms: u32,
+    refusal: Option<String>,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn run_turn<F>(
+    ctx: TurnContext,
+    archive: &mut ConversationArchive,
+    db: &Database,
+    registry: &SessionTurnRegistry,
+    streamer: &dyn ModelStreamer,
+    summarizer: &dyn SummaryGenerator,
+    tools: &dyn ToolExecutor,
+    cancel: CancellationToken,
+    mut on_event: F,
+) -> Result<TurnOutcome, CoreError>
+where
+    F: FnMut(TurnEvent) + Send,
+{
+    let Some(turn_guard) = registry.acquire(&ctx.session_id, cancel).await else {
+        let total_usage = TokenUsage::default();
+        let total_cost = aggregate_costs(&[]);
+        on_event(TurnEvent::Done {
+            reason: DoneReason::Aborted,
+            total_usage,
+            total_cost: total_cost.clone(),
+        });
+        return Ok(TurnOutcome {
+            reason: DoneReason::Aborted,
+            total_usage,
+            total_cost,
+            compaction_hold: ctx.compaction_hold,
+            iterations: 0,
+        });
+    };
+
+    let turn_cancel = turn_guard.cancel_token();
+    let timed_out = Arc::new(AtomicBool::new(false));
+    let _timer_disarm = arm_duration_timer(
+        ctx.config.max_duration,
+        turn_cancel.clone(),
+        Arc::clone(&timed_out),
+    );
+
+    let usable_input = ctx.config.usable_input_tokens();
+    let mut compaction_hold = ctx.compaction_hold;
+    let mut total_usage = TokenUsage::default();
+    let mut step_costs: Vec<CostReport> = Vec::new();
+    let mut withheld_tool_call_ids: HashSet<String> = HashSet::new();
+    let mut last_input_tokens: u32 = 0;
+    let mut consecutive_denials: u32 = 0;
+    let mut iterations_run: u32 = 0;
+
+    drop_incomplete_tool_calls(&mut archive.messages, archive.compact.window_start);
+    close_unanswered_tool_calls(&mut archive.messages);
+
+    for iteration in 0..ctx.config.max_iterations {
+        if turn_cancel.is_cancelled() {
+            return finish_and_persist(
+                stop_reason(&timed_out),
+                archive,
+                db,
+                &ctx.session_id,
+                &withheld_tool_call_ids,
+                total_usage,
+                &step_costs,
+                compaction_hold,
+                iterations_run,
+                &mut on_event,
+            );
+        }
+        iterations_run = iteration + 1;
+
+        emit_live_trims(archive, usable_input, &mut on_event);
+
+        let mut estimated_tokens = estimate_window_tokens(&archive.active_window());
+        if let Some(hold) = compaction_hold {
+            compaction_hold = hold.tick(estimated_tokens, usable_input);
+        }
+
+        let mut compacted_this_iteration = false;
+        let effective_tokens = last_input_tokens.max(estimated_tokens);
+        let threshold_tokens =
+            ((f64::from(usable_input) * f64::from(ctx.config.compaction_threshold)).floor())
+                .max(1.0) as u32;
+
+        if effective_tokens >= threshold_tokens && compaction_hold.is_none() {
+            match compact_conversation(
+                archive,
+                summarizer,
+                usable_input,
+                ctx.config.preserve_recent_tokens,
+                None,
+                turn_cancel.clone(),
+            )
+            .await
+            {
+                Ok(CompactionOutcome::Compacted {
+                    window_start,
+                    tokens_before,
+                    tokens_after,
+                    usage,
+                    actual_cost_usd,
+                    trimmed,
+                    ..
+                }) => {
+                    for (seq, after) in trimmed {
+                        on_event(TurnEvent::MessageTrimmed {
+                            seq: u32::try_from(seq).unwrap_or(u32::MAX),
+                            tokens_after: after,
+                        });
+                    }
+                    total_usage = add_usage(total_usage, usage);
+                    step_costs.push(compute_cost(
+                        ctx.base_request.credential_kind,
+                        ctx.config.pricing.as_ref(),
+                        &usage,
+                        actual_cost_usd,
+                    ));
+                    estimated_tokens = tokens_after;
+                    compacted_this_iteration = true;
+                    on_event(TurnEvent::Compacted {
+                        window_start: u32::try_from(window_start).unwrap_or(u32::MAX),
+                        tokens_before,
+                        tokens_after,
+                    });
+                    if let Some(hold) = CompactionHold::arm_if_low_yield(
+                        tokens_after,
+                        usable_input,
+                        ctx.config.compaction_threshold,
+                    ) {
+                        compaction_hold = Some(hold);
+                        on_event(TurnEvent::CompactionHeld {
+                            remaining_turns: hold.remaining_turns,
+                        });
+                    }
+                }
+                Ok(CompactionOutcome::Skipped { trimmed }) => {
+                    for (seq, after) in trimmed {
+                        on_event(TurnEvent::MessageTrimmed {
+                            seq: u32::try_from(seq).unwrap_or(u32::MAX),
+                            tokens_after: after,
+                        });
+                    }
+                }
+                Err(CoreError::Cancelled) => {
+                    return finish_and_persist(
+                        stop_reason(&timed_out),
+                        archive,
+                        db,
+                        &ctx.session_id,
+                        &withheld_tool_call_ids,
+                        total_usage,
+                        &step_costs,
+                        compaction_hold,
+                        iterations_run,
+                        &mut on_event,
+                    );
+                }
+                Err(err) => {
+                    on_event(TurnEvent::Warning {
+                        message: format!("Proactive compaction skipped: {err}"),
+                    });
+                }
+            }
+        }
+
+        let mut overflow_retried = false;
+        let mut credit_retried = false;
+        let mut retry_attempt: u32 = 0;
+        let mut current_max_output = ctx
+            .config
+            .max_output_tokens
+            .or(ctx.base_request.max_output_tokens);
+
+        let step = loop {
+            if turn_cancel.is_cancelled() {
+                return finish_and_persist(
+                    stop_reason(&timed_out),
+                    archive,
+                    db,
+                    &ctx.session_id,
+                    &withheld_tool_call_ids,
+                    total_usage,
+                    &step_costs,
+                    compaction_hold,
+                    iterations_run,
+                    &mut on_event,
+                );
+            }
+
+            emit_live_trims(archive, usable_input, &mut on_event);
+
+            let mut outbound = archive.active_window();
+            let removed_images = strip_unsupported_images(
+                &mut outbound,
+                ctx.base_request.capabilities.supports_vision,
+            );
+            if removed_images > 0 {
+                on_event(TurnEvent::Warning {
+                    message: format!(
+                        "Removed {removed_images} image(s) because model '{}' does not support vision.",
+                        ctx.base_request.model_id
+                    ),
+                });
+            }
+
+            let mut request = ctx.base_request.clone();
+            request.messages = outbound;
+            request.tools = tools.definitions();
+            request.max_output_tokens = current_max_output;
+
+            match execute_stream_step(
+                streamer,
+                request,
+                ctx.config.pricing.as_ref(),
+                turn_cancel.clone(),
+                &mut on_event,
+            )
+            .await
+            {
+                Ok(step) => break step,
+                Err(ProviderError::Cancelled) => {
+                    return finish_and_persist(
+                        stop_reason(&timed_out),
+                        archive,
+                        db,
+                        &ctx.session_id,
+                        &withheld_tool_call_ids,
+                        total_usage,
+                        &step_costs,
+                        compaction_hold,
+                        iterations_run,
+                        &mut on_event,
+                    );
+                }
+                Err(ProviderError::InsufficientCredits {
+                    affordable_output_tokens: Some(affordable),
+                    ..
+                }) if !credit_retried && current_max_output.is_none_or(|cur| affordable < cur) => {
+                    credit_retried = true;
+                    retry_attempt += 1;
+                    current_max_output = Some(affordable);
+                    on_event(TurnEvent::Retry {
+                        attempt: retry_attempt,
+                        reason: format!(
+                            "Reducing max_output_tokens to {affordable} after insufficient credits"
+                        ),
+                    });
+                    continue;
+                }
+                Err(ProviderError::ContextOverflow(detail)) if !overflow_retried => {
+                    overflow_retried = true;
+                    retry_attempt += 1;
+                    on_event(TurnEvent::Retry {
+                        attempt: retry_attempt,
+                        reason: format!("Compacting context after overflow: {detail}"),
+                    });
+                    match compact_conversation(
+                        archive,
+                        summarizer,
+                        usable_input,
+                        ctx.config.preserve_recent_tokens,
+                        None,
+                        turn_cancel.clone(),
+                    )
+                    .await
+                    {
+                        Ok(CompactionOutcome::Compacted {
+                            window_start,
+                            tokens_before,
+                            tokens_after,
+                            usage,
+                            actual_cost_usd,
+                            trimmed,
+                            ..
+                        }) => {
+                            for (seq, after) in trimmed {
+                                on_event(TurnEvent::MessageTrimmed {
+                                    seq: u32::try_from(seq).unwrap_or(u32::MAX),
+                                    tokens_after: after,
+                                });
+                            }
+                            total_usage = add_usage(total_usage, usage);
+                            step_costs.push(compute_cost(
+                                ctx.base_request.credential_kind,
+                                ctx.config.pricing.as_ref(),
+                                &usage,
+                                actual_cost_usd,
+                            ));
+                            estimated_tokens = tokens_after;
+                            compacted_this_iteration = true;
+                            on_event(TurnEvent::Compacted {
+                                window_start: u32::try_from(window_start).unwrap_or(u32::MAX),
+                                tokens_before,
+                                tokens_after,
+                            });
+                            if let Some(hold) = CompactionHold::arm_if_low_yield(
+                                tokens_after,
+                                usable_input,
+                                ctx.config.compaction_threshold,
+                            ) {
+                                compaction_hold = Some(hold);
+                                on_event(TurnEvent::CompactionHeld {
+                                    remaining_turns: hold.remaining_turns,
+                                });
+                            }
+                            continue;
+                        }
+                        Ok(CompactionOutcome::Skipped { .. }) => {
+                            let err = ProviderError::ContextOverflow(detail);
+                            on_event(TurnEvent::Error {
+                                message: err.to_string(),
+                            });
+                            let _ =
+                                archive.persist_to_db(db, &ctx.session_id, &withheld_tool_call_ids);
+                            return Err(CoreError::Provider(err));
+                        }
+                        Err(CoreError::Cancelled) => {
+                            return finish_and_persist(
+                                stop_reason(&timed_out),
+                                archive,
+                                db,
+                                &ctx.session_id,
+                                &withheld_tool_call_ids,
+                                total_usage,
+                                &step_costs,
+                                compaction_hold,
+                                iterations_run,
+                                &mut on_event,
+                            );
+                        }
+                        Err(compaction_err) => {
+                            on_event(TurnEvent::Error {
+                                message: compaction_err.to_string(),
+                            });
+                            let _ =
+                                archive.persist_to_db(db, &ctx.session_id, &withheld_tool_call_ids);
+                            return Err(compaction_err);
+                        }
+                    }
+                }
+                Err(err) => {
+                    if turn_cancel.is_cancelled() {
+                        return finish_and_persist(
+                            stop_reason(&timed_out),
+                            archive,
+                            db,
+                            &ctx.session_id,
+                            &withheld_tool_call_ids,
+                            total_usage,
+                            &step_costs,
+                            compaction_hold,
+                            iterations_run,
+                            &mut on_event,
+                        );
+                    }
+                    on_event(TurnEvent::Error {
+                        message: err.to_string(),
+                    });
+                    let _ = archive.persist_to_db(db, &ctx.session_id, &withheld_tool_call_ids);
+                    return Err(CoreError::Provider(err));
+                }
+            }
+        };
+
+        total_usage = add_usage(total_usage, step.usage);
+        step_costs.push(step.cost.clone());
+        last_input_tokens = u32::try_from(step.usage.input_tokens).unwrap_or(u32::MAX);
+        if compacted_this_iteration && compaction_hold.is_none() {
+            if let Some(hold) = CompactionHold::arm_if_low_yield(
+                last_input_tokens.max(estimated_tokens),
+                usable_input,
+                ctx.config.compaction_threshold,
+            ) {
+                compaction_hold = Some(hold);
+                on_event(TurnEvent::CompactionHeld {
+                    remaining_turns: hold.remaining_turns,
+                });
+            }
+        }
+        on_event(TurnEvent::Usage {
+            usage: step.usage,
+            cost: step.cost,
+            served_provider: step.served_provider,
+            latency_ms: step.latency_ms,
+        });
+
+        if let Some(refusal_text) = step.refusal {
+            archive.push(ChatMessage {
+                role: MessageRole::Assistant,
+                parts: vec![ContentPart::Text { text: refusal_text }],
+            });
+            return finish_and_persist(
+                DoneReason::ModelRefusal,
+                archive,
+                db,
+                &ctx.session_id,
+                &withheld_tool_call_ids,
+                total_usage,
+                &step_costs,
+                compaction_hold,
+                iterations_run,
+                &mut on_event,
+            );
+        }
+
+        if step.tool_calls.is_empty() {
+            if !step.text.is_empty() {
+                archive.push(ChatMessage {
+                    role: MessageRole::Assistant,
+                    parts: vec![ContentPart::Text { text: step.text }],
+                });
+            }
+            return finish_and_persist(
+                DoneReason::NoToolCall,
+                archive,
+                db,
+                &ctx.session_id,
+                &withheld_tool_call_ids,
+                total_usage,
+                &step_costs,
+                compaction_hold,
+                iterations_run,
+                &mut on_event,
+            );
+        }
+
+        let mut assistant_parts = Vec::with_capacity(step.tool_calls.len() + 1);
+        if !step.text.is_empty() {
+            assistant_parts.push(ContentPart::Text { text: step.text });
+        }
+        for call in &step.tool_calls {
+            assistant_parts.push(ContentPart::ToolCall {
+                id: call.id.clone(),
+                name: call.name.clone(),
+                arguments: call.arguments.clone(),
+            });
+        }
+        archive.push(ChatMessage {
+            role: MessageRole::Assistant,
+            parts: assistant_parts,
+        });
+
+        let mut tool_results: Vec<ContentPart> = Vec::with_capacity(step.tool_calls.len());
+        let mut answered_ids: HashSet<String> = HashSet::with_capacity(step.tool_calls.len());
+        let mut read_batch: Vec<PlannedToolCall> = Vec::new();
+        let mut plan_submitted = false;
+        let mut stop_after_destructive = false;
+
+        for call in &step.tool_calls {
+            if turn_cancel.is_cancelled() {
+                break;
+            }
+            if tools.is_read_only(&call.name) {
+                read_batch.push(call.clone());
+                continue;
+            }
+
+            if !read_batch.is_empty() {
+                flush_read_batch(
+                    &mut read_batch,
+                    &ctx,
+                    tools,
+                    turn_cancel.clone(),
+                    &mut tool_results,
+                    &mut answered_ids,
+                    &mut withheld_tool_call_ids,
+                    &mut consecutive_denials,
+                    &mut stop_after_destructive,
+                    &mut plan_submitted,
+                    &mut on_event,
+                )
+                .await;
+                if turn_cancel.is_cancelled() {
+                    break;
+                }
+            }
+
+            on_event(TurnEvent::ToolCall {
+                call_id: call.id.clone(),
+                name: call.name.clone(),
+                arguments_json: serde_json::to_string(&call.arguments).unwrap_or_default(),
+            });
+
+            let call_ctx = ToolCallContext {
+                project_id: ctx.project_id.clone(),
+                session_id: ctx.session_id.clone(),
+                workspace_roots: ctx.workspace_roots.clone(),
+                tool_call_id: call.id.clone(),
+            };
+            let outcome = tools
+                .execute(&call.name, &call.arguments, call_ctx, turn_cancel.clone())
+                .await;
+
+            if turn_cancel.is_cancelled() {
+                break;
+            }
+
+            apply_tool_outcome(
+                call,
+                outcome,
+                &mut tool_results,
+                &mut answered_ids,
+                &mut withheld_tool_call_ids,
+                &mut consecutive_denials,
+                &mut stop_after_destructive,
+                &mut plan_submitted,
+                &mut on_event,
+            );
+        }
+
+        if !read_batch.is_empty() && !turn_cancel.is_cancelled() {
+            flush_read_batch(
+                &mut read_batch,
+                &ctx,
+                tools,
+                turn_cancel.clone(),
+                &mut tool_results,
+                &mut answered_ids,
+                &mut withheld_tool_call_ids,
+                &mut consecutive_denials,
+                &mut stop_after_destructive,
+                &mut plan_submitted,
+                &mut on_event,
+            )
+            .await;
+        }
+
+        let mut had_unanswered = false;
+        for call in &step.tool_calls {
+            if !answered_ids.contains(&call.id) {
+                had_unanswered = true;
+                let reason = if timed_out.load(Ordering::SeqCst) {
+                    format!(
+                        "Tool \"{}\" was cancelled because the run reached its time limit before it completed.",
+                        call.name
+                    )
+                } else {
+                    format!("Tool \"{}\" was cancelled before completion.", call.name)
+                };
+                tool_results.push(ContentPart::ToolResult {
+                    tool_call_id: call.id.clone(),
+                    content: reason,
+                    is_error: true,
+                });
+            }
+        }
+
+        archive.push(ChatMessage {
+            role: MessageRole::Tool,
+            parts: tool_results,
+        });
+
+        if had_unanswered || turn_cancel.is_cancelled() {
+            return finish_and_persist(
+                stop_reason(&timed_out),
+                archive,
+                db,
+                &ctx.session_id,
+                &withheld_tool_call_ids,
+                total_usage,
+                &step_costs,
+                compaction_hold,
+                iterations_run,
+                &mut on_event,
+            );
+        }
+        if plan_submitted {
+            return finish_and_persist(
+                DoneReason::PlanSubmitted,
+                archive,
+                db,
+                &ctx.session_id,
+                &withheld_tool_call_ids,
+                total_usage,
+                &step_costs,
+                compaction_hold,
+                iterations_run,
+                &mut on_event,
+            );
+        }
+        if stop_after_destructive {
+            return finish_and_persist(
+                DoneReason::DestructiveDenied,
+                archive,
+                db,
+                &ctx.session_id,
+                &withheld_tool_call_ids,
+                total_usage,
+                &step_costs,
+                compaction_hold,
+                iterations_run,
+                &mut on_event,
+            );
+        }
+        if consecutive_denials >= ctx.config.max_consecutive_denials {
+            return finish_and_persist(
+                DoneReason::RepeatedDenials,
+                archive,
+                db,
+                &ctx.session_id,
+                &withheld_tool_call_ids,
+                total_usage,
+                &step_costs,
+                compaction_hold,
+                iterations_run,
+                &mut on_event,
+            );
+        }
+    }
+
+    let final_reason = if turn_cancel.is_cancelled() {
+        stop_reason(&timed_out)
+    } else {
+        DoneReason::MaxIterations
+    };
+    finish_and_persist(
+        final_reason,
+        archive,
+        db,
+        &ctx.session_id,
+        &withheld_tool_call_ids,
+        total_usage,
+        &step_costs,
+        compaction_hold,
+        iterations_run,
+        &mut on_event,
+    )
+}
+
+fn arm_duration_timer(
+    max_duration: Option<MaxDuration>,
+    turn_cancel: CancellationToken,
+    timed_out: Arc<AtomicBool>,
+) -> Option<TimerDisarm> {
+    let limit = max_duration?;
+    let disarm = CancellationToken::new();
+    let disarm_child = disarm.clone();
+    tokio::spawn(async move {
+        tokio::select! {
+            biased;
+            () = disarm_child.cancelled() => {}
+            () = tokio::time::sleep(limit.as_duration()) => {
+                timed_out.store(true, Ordering::SeqCst);
+                turn_cancel.cancel();
+            }
+        }
+    });
+    Some(TimerDisarm(disarm))
+}
+
+fn stop_reason(timed_out: &AtomicBool) -> DoneReason {
+    if timed_out.load(Ordering::SeqCst) {
+        DoneReason::TimedOut
+    } else {
+        DoneReason::Aborted
+    }
+}
+
+fn emit_live_trims<F>(archive: &mut ConversationArchive, usable_input: u32, on_event: &mut F)
+where
+    F: FnMut(TurnEvent),
+{
+    for (seq, tokens_after) in archive.trim_live_oversized(usable_input) {
+        on_event(TurnEvent::MessageTrimmed {
+            seq: u32::try_from(seq).unwrap_or(u32::MAX),
+            tokens_after,
+        });
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn finish_and_persist<F>(
+    reason: DoneReason,
+    archive: &ConversationArchive,
+    db: &Database,
+    session_id: &str,
+    withheld_tool_call_ids: &HashSet<String>,
+    total_usage: TokenUsage,
+    step_costs: &[CostReport],
+    compaction_hold: Option<CompactionHold>,
+    iterations: u32,
+    on_event: &mut F,
+) -> Result<TurnOutcome, CoreError>
+where
+    F: FnMut(TurnEvent),
+{
+    archive.persist_to_db(db, session_id, withheld_tool_call_ids)?;
+    let total_cost = aggregate_costs(step_costs);
+    on_event(TurnEvent::Done {
+        reason,
+        total_usage,
+        total_cost: total_cost.clone(),
+    });
+    Ok(TurnOutcome {
+        reason,
+        total_usage,
+        total_cost,
+        compaction_hold,
+        iterations,
+    })
+}
+
+async fn execute_stream_step<F>(
+    streamer: &dyn ModelStreamer,
+    request: StreamRequest,
+    pricing: Option<&ModelPricing>,
+    cancel: CancellationToken,
+    on_event: &mut F,
+) -> Result<StreamStepOutput, ProviderError>
+where
+    F: FnMut(TurnEvent),
+{
+    let credential_kind = request.credential_kind;
+    let default_provider = request.provider_id.clone();
+    let started = Instant::now();
+    let mut stream = streamer.stream(request, cancel.clone()).await?;
+
+    let mut text = String::new();
+    let mut tool_calls: Vec<PlannedToolCall> = Vec::new();
+    let mut seen_call_ids: HashSet<String> = HashSet::new();
+    let mut partial_calls: BTreeMap<usize, PartialToolCall> = BTreeMap::new();
+    let mut usage = TokenUsage::default();
+    let mut actual_cost_usd: Option<f64> = None;
+    let mut served_provider: Option<String> = None;
+    let mut refusal: Option<String> = None;
+
+    while let Some(item) = stream.next().await {
+        if cancel.is_cancelled() {
+            return Err(ProviderError::Cancelled);
+        }
+        match item? {
+            StreamChunk::Hold => {}
+            StreamChunk::TextDelta(delta) => {
+                if !delta.is_empty() {
+                    text.push_str(&delta);
+                    on_event(TurnEvent::TextDelta { text: delta });
+                }
+            }
+            StreamChunk::ReasoningDelta(delta) => {
+                if !delta.is_empty() {
+                    on_event(TurnEvent::ReasoningDelta { text: delta });
+                }
+            }
+            StreamChunk::ToolCallDelta {
+                index,
+                id,
+                name,
+                arguments_delta,
+            } => {
+                let entry = partial_calls.entry(index).or_default();
+                if let Some(call_id) = id.filter(|s| !s.is_empty()) {
+                    entry.id = Some(call_id);
+                }
+                if let Some(tool_name) = name.filter(|s| !s.is_empty()) {
+                    entry.name = Some(tool_name);
+                }
+                entry.arguments_raw.push_str(&arguments_delta);
+            }
+            StreamChunk::ToolCallComplete {
+                id,
+                name,
+                arguments,
+            } => {
+                if !is_incomplete_tool_call_arguments(&arguments)
+                    && seen_call_ids.insert(id.clone())
+                {
+                    tool_calls.push(PlannedToolCall {
+                        id,
+                        name,
+                        arguments,
+                    });
+                }
+            }
+            StreamChunk::Usage {
+                usage: chunk_usage,
+                actual_cost_usd: chunk_cost,
+                served_provider: chunk_provider,
+            } => {
+                usage = chunk_usage;
+                if chunk_cost.is_some() {
+                    actual_cost_usd = chunk_cost;
+                }
+                if chunk_provider.is_some() {
+                    served_provider = chunk_provider;
+                }
+            }
+            StreamChunk::Refusal(msg) => {
+                refusal = Some(msg);
+            }
+            StreamChunk::Done { finish_reason } => {
+                if finish_reason == FinishReason::Refusal && refusal.is_none() {
+                    refusal = Some(if text.is_empty() {
+                        "Model refused the request.".to_string()
+                    } else {
+                        text.clone()
+                    });
+                }
+            }
+        }
+    }
+
+    for (_, partial) in partial_calls {
+        let (Some(id), Some(name)) = (partial.id, partial.name) else {
+            continue;
+        };
+        if seen_call_ids.contains(&id) {
+            continue;
+        }
+        let parsed: Value = if partial.arguments_raw.trim().is_empty() {
+            Value::Object(serde_json::Map::new())
+        } else {
+            match serde_json::from_str(&partial.arguments_raw) {
+                Ok(val) => val,
+                Err(_) => continue,
+            }
+        };
+        if !is_incomplete_tool_call_arguments(&parsed) && seen_call_ids.insert(id.clone()) {
+            tool_calls.push(PlannedToolCall {
+                id,
+                name,
+                arguments: parsed,
+            });
+        }
+    }
+
+    let latency_ms = u32::try_from(started.elapsed().as_millis()).unwrap_or(u32::MAX);
+    let cost = compute_cost(credential_kind, pricing, &usage, actual_cost_usd);
+
+    Ok(StreamStepOutput {
+        text,
+        tool_calls,
+        usage,
+        cost,
+        served_provider: served_provider.unwrap_or(default_provider),
+        latency_ms,
+        refusal,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn flush_read_batch<F>(
+    read_batch: &mut Vec<PlannedToolCall>,
+    ctx: &TurnContext,
+    tools: &dyn ToolExecutor,
+    cancel: CancellationToken,
+    tool_results: &mut Vec<ContentPart>,
+    answered_ids: &mut HashSet<String>,
+    withheld_tool_call_ids: &mut HashSet<String>,
+    consecutive_denials: &mut u32,
+    stop_after_destructive: &mut bool,
+    plan_submitted: &mut bool,
+    on_event: &mut F,
+) where
+    F: FnMut(TurnEvent),
+{
+    let batch = std::mem::take(read_batch);
+    if batch.is_empty() {
+        return;
+    }
+
+    for call in &batch {
+        on_event(TurnEvent::ToolCall {
+            call_id: call.id.clone(),
+            name: call.name.clone(),
+            arguments_json: serde_json::to_string(&call.arguments).unwrap_or_default(),
+        });
+    }
+
+    let futures: Vec<_> = batch
+        .iter()
+        .map(|call| {
+            let call_ctx = ToolCallContext {
+                project_id: ctx.project_id.clone(),
+                session_id: ctx.session_id.clone(),
+                workspace_roots: ctx.workspace_roots.clone(),
+                tool_call_id: call.id.clone(),
+            };
+            tools.execute(&call.name, &call.arguments, call_ctx, cancel.clone())
+        })
+        .collect();
+
+    let outcomes = join_all(futures).await;
+    if cancel.is_cancelled() {
+        return;
+    }
+
+    for (call, outcome) in batch.iter().zip(outcomes) {
+        apply_tool_outcome(
+            call,
+            outcome,
+            tool_results,
+            answered_ids,
+            withheld_tool_call_ids,
+            consecutive_denials,
+            stop_after_destructive,
+            plan_submitted,
+            on_event,
+        );
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_tool_outcome<F>(
+    call: &PlannedToolCall,
+    outcome: ToolExecutionOutcome,
+    tool_results: &mut Vec<ContentPart>,
+    answered_ids: &mut HashSet<String>,
+    withheld_tool_call_ids: &mut HashSet<String>,
+    consecutive_denials: &mut u32,
+    stop_after_destructive: &mut bool,
+    plan_submitted: &mut bool,
+    on_event: &mut F,
+) where
+    F: FnMut(TurnEvent),
+{
+    match outcome {
+        ToolExecutionOutcome::Ok {
+            output,
+            output_preview,
+        } => {
+            *consecutive_denials = 0;
+            on_event(TurnEvent::ToolResult {
+                call_id: call.id.clone(),
+                name: call.name.clone(),
+                output_preview,
+                is_error: false,
+            });
+            tool_results.push(ContentPart::ToolResult {
+                tool_call_id: call.id.clone(),
+                content: output,
+                is_error: false,
+            });
+            answered_ids.insert(call.id.clone());
+        }
+        ToolExecutionOutcome::PlanSubmitted {
+            output,
+            output_preview,
+        } => {
+            *consecutive_denials = 0;
+            *plan_submitted = true;
+            on_event(TurnEvent::ToolResult {
+                call_id: call.id.clone(),
+                name: call.name.clone(),
+                output_preview,
+                is_error: false,
+            });
+            tool_results.push(ContentPart::ToolResult {
+                tool_call_id: call.id.clone(),
+                content: output,
+                is_error: false,
+            });
+            answered_ids.insert(call.id.clone());
+        }
+        ToolExecutionOutcome::Error { message } => {
+            on_event(TurnEvent::ToolResult {
+                call_id: call.id.clone(),
+                name: call.name.clone(),
+                output_preview: message.clone(),
+                is_error: true,
+            });
+            tool_results.push(ContentPart::ToolResult {
+                tool_call_id: call.id.clone(),
+                content: message,
+                is_error: true,
+            });
+            answered_ids.insert(call.id.clone());
+        }
+        ToolExecutionOutcome::Denied {
+            kind,
+            reason,
+            is_destructive,
+            withhold_arguments,
+        } => {
+            if withhold_arguments {
+                withheld_tool_call_ids.insert(call.id.clone());
+            }
+            if kind == DenialKind::Declined {
+                *consecutive_denials = consecutive_denials.saturating_add(1);
+            }
+            if is_destructive {
+                *stop_after_destructive = true;
+            }
+            on_event(TurnEvent::PermissionDenied {
+                call_id: call.id.clone(),
+                name: call.name.clone(),
+                kind,
+                reason: reason.clone(),
+            });
+            tool_results.push(ContentPart::ToolResult {
+                tool_call_id: call.id.clone(),
+                content: reason,
+                is_error: true,
+            });
+            answered_ids.insert(call.id.clone());
+        }
+    }
+}
+
+fn add_usage(a: TokenUsage, b: TokenUsage) -> TokenUsage {
+    TokenUsage {
+        input_tokens: a.input_tokens.saturating_add(b.input_tokens),
+        output_tokens: a.output_tokens.saturating_add(b.output_tokens),
+        cache_read_tokens: a.cache_read_tokens.saturating_add(b.cache_read_tokens),
+        cache_write_tokens: a.cache_write_tokens.saturating_add(b.cache_write_tokens),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::VecDeque;
+    use std::sync::atomic::AtomicUsize;
+
+    use futures_util::stream;
+    use serde_json::json;
+    use seri_providers::{
+        CredentialKind, ProviderCapabilities, ReasoningSupport, ReasoningWireFormat, StallConfig,
+    };
+    use seri_storage::models::{CreateSessionInput, GENERAL_PROJECT_ID};
+    use tokio::sync::Notify;
+
+    use super::*;
+    use crate::compaction::{SummaryReply, SummaryRequest};
+
+    fn test_capabilities(supports_vision: bool) -> ProviderCapabilities {
+        ProviderCapabilities {
+            requires_streaming: true,
+            supports_max_output_tokens: true,
+            supports_temperature: true,
+            supports_seed: true,
+            supports_vision,
+            supports_tool_calling: true,
+            reasoning_wire_format: ReasoningWireFormat::None,
+            needs_refusal_recovery: false,
+            supports_prompt_cache_pinning: false,
+        }
+    }
+
+    fn base_request(provider_id: &str, supports_vision: bool) -> StreamRequest {
+        StreamRequest {
+            provider_id: provider_id.to_string(),
+            model_id: "test-model".to_string(),
+            credential_kind: CredentialKind::ApiKey,
+            base_url: "https://example.invalid".to_string(),
+            api_key: None,
+            extra_headers: BTreeMap::new(),
+            system_prompt: Some("You are Seri.".to_string()),
+            messages: Vec::new(),
+            tools: Vec::new(),
+            max_output_tokens: Some(4_096),
+            temperature: None,
+            seed: None,
+            reasoning_effort: None,
+            capabilities: test_capabilities(supports_vision),
+            reasoning_support: ReasoningSupport::None,
+            openrouter: None,
+            stall: StallConfig::default(),
+        }
+    }
+
+    fn text_msg(role: MessageRole, text: &str) -> ChatMessage {
+        ChatMessage {
+            role,
+            parts: vec![ContentPart::Text {
+                text: text.to_string(),
+            }],
+        }
+    }
+
+    fn setup_db_session() -> (Database, String) {
+        let db = Database::open_in_memory().unwrap();
+        let session = db
+            .create_session(CreateSessionInput {
+                project_id: GENERAL_PROJECT_ID.to_string(),
+                title: Some("Loop test".to_string()),
+            })
+            .unwrap();
+        (db, session.id)
+    }
+
+    type MockStreamFactory = Box<
+        dyn Fn(
+                StreamRequest,
+                CancellationToken,
+            ) -> Pin<
+                Box<
+                    dyn Future<
+                            Output = Result<
+                                BoxStream<'static, Result<StreamChunk, ProviderError>>,
+                                ProviderError,
+                            >,
+                        > + Send,
+                >,
+            > + Send
+            + Sync,
+    >;
+
+    struct ScriptedStreamer {
+        steps: Mutex<VecDeque<MockStreamFactory>>,
+        seen_requests: Arc<Mutex<Vec<StreamRequest>>>,
+    }
+
+    impl ScriptedStreamer {
+        fn from_results(
+            results: Vec<Result<Vec<Result<StreamChunk, ProviderError>>, ProviderError>>,
+        ) -> (Self, Arc<Mutex<Vec<StreamRequest>>>) {
+            let seen = Arc::new(Mutex::new(Vec::new()));
+            let mut steps: VecDeque<MockStreamFactory> = VecDeque::new();
+            for result in results {
+                let result = Arc::new(Mutex::new(Some(result)));
+                steps.push_back(Box::new(move |_req, _cancel| {
+                    let item = result.lock().unwrap().take().unwrap();
+                    Box::pin(async move {
+                        match item {
+                            Ok(chunks) => Ok(stream::iter(chunks).boxed()),
+                            Err(err) => Err(err),
+                        }
+                    })
+                }));
+            }
+            (
+                Self {
+                    steps: Mutex::new(steps),
+                    seen_requests: Arc::clone(&seen),
+                },
+                seen,
+            )
+        }
+
+        fn with_factories(
+            factories: Vec<MockStreamFactory>,
+        ) -> (Self, Arc<Mutex<Vec<StreamRequest>>>) {
+            let seen = Arc::new(Mutex::new(Vec::new()));
+            (
+                Self {
+                    steps: Mutex::new(factories.into()),
+                    seen_requests: Arc::clone(&seen),
+                },
+                seen,
+            )
+        }
+    }
+
+    impl ModelStreamer for ScriptedStreamer {
+        fn stream<'a>(
+            &'a self,
+            request: StreamRequest,
+            cancel: CancellationToken,
+        ) -> StreamFuture<'a> {
+            self.seen_requests.lock().unwrap().push(request.clone());
+            let factory = self
+                .steps
+                .lock()
+                .unwrap()
+                .pop_front()
+                .expect("unexpected extra model stream call");
+            factory(request, cancel)
+        }
+    }
+
+    struct StubSummarizer {
+        calls: Arc<AtomicUsize>,
+        summary_json: String,
+    }
+
+    impl StubSummarizer {
+        fn new(summary_json: &str) -> (Self, Arc<AtomicUsize>) {
+            let calls = Arc::new(AtomicUsize::new(0));
+            (
+                Self {
+                    calls: Arc::clone(&calls),
+                    summary_json: summary_json.to_string(),
+                },
+                calls,
+            )
+        }
+    }
+
+    impl SummaryGenerator for StubSummarizer {
+        fn generate<'a>(
+            &'a self,
+            _req: SummaryRequest,
+            _cancel: CancellationToken,
+        ) -> Pin<Box<dyn Future<Output = Result<SummaryReply, CoreError>> + Send + 'a>> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            let text = self.summary_json.clone();
+            Box::pin(async move {
+                Ok(SummaryReply {
+                    text,
+                    reasoned: false,
+                    usage: TokenUsage {
+                        input_tokens: 50,
+                        output_tokens: 20,
+                        ..Default::default()
+                    },
+                    actual_cost_usd: None,
+                    served_provider: Some("test-summarizer".to_string()),
+                })
+            })
+        }
+    }
+
+    #[test]
+    fn max_duration_validates_bounds() {
+        assert!(MaxDuration::new(0).is_err());
+        assert!(MaxDuration::new(MAX_DURATION_MAX_SECS + 1).is_err());
+        assert_eq!(MaxDuration::new(1).unwrap().as_secs(), 1);
+        assert_eq!(
+            MaxDuration::new(MAX_DURATION_MAX_SECS).unwrap().as_secs(),
+            MAX_DURATION_MAX_SECS
+        );
+    }
+
+    #[tokio::test]
+    async fn openrouter_402_retries_once_with_affordable_max_output_tokens() {
+        let (db, session_id) = setup_db_session();
+        let registry = SessionTurnRegistry::new();
+        let (streamer, seen_requests) = ScriptedStreamer::from_results(vec![
+            Err(ProviderError::InsufficientCredits {
+                affordable_output_tokens: Some(1024),
+                message: "can only afford 1024".to_string(),
+            }),
+            Ok(vec![
+                Ok(StreamChunk::TextDelta("Recovered reply".to_string())),
+                Ok(StreamChunk::Usage {
+                    usage: TokenUsage {
+                        input_tokens: 100,
+                        output_tokens: 25,
+                        ..Default::default()
+                    },
+                    actual_cost_usd: Some(0.001),
+                    served_provider: Some("openrouter/anthropic".to_string()),
+                }),
+                Ok(StreamChunk::Done {
+                    finish_reason: FinishReason::Stop,
+                }),
+            ]),
+        ]);
+        let (summarizer, _) =
+            StubSummarizer::new(r#"{"goal":"g","progress":"p","blockers":"","next_steps":"n"}"#);
+        let mut archive =
+            ConversationArchive::from_messages(vec![text_msg(MessageRole::User, "Hello")]);
+
+        let ctx = TurnContext {
+            project_id: GENERAL_PROJECT_ID.to_string(),
+            session_id: session_id.clone(),
+            workspace_roots: Vec::new(),
+            base_request: base_request("openrouter", true),
+            config: TurnConfig {
+                max_output_tokens: Some(8192),
+                ..Default::default()
+            },
+            compaction_hold: None,
+        };
+
+        let mut events = Vec::new();
+        let outcome = run_turn(
+            ctx,
+            &mut archive,
+            &db,
+            &registry,
+            &streamer,
+            &summarizer,
+            &NoopToolExecutor,
+            CancellationToken::new(),
+            |ev| events.push(ev),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(outcome.reason, DoneReason::NoToolCall);
+        let requests = seen_requests.lock().unwrap();
+        assert_eq!(requests.len(), 2);
+        assert_eq!(requests[0].max_output_tokens, Some(8192));
+        assert_eq!(requests[1].max_output_tokens, Some(1024));
+        assert!(events
+            .iter()
+            .any(|ev| matches!(ev, TurnEvent::Retry { attempt: 1, .. })));
+        assert_eq!(archive.messages.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn context_overflow_bypasses_compaction_hold_and_retries_once() {
+        let (db, session_id) = setup_db_session();
+        let registry = SessionTurnRegistry::new();
+        let (streamer, seen_requests) = ScriptedStreamer::from_results(vec![
+            Err(ProviderError::ContextOverflow(
+                "maximum context length exceeded".to_string(),
+            )),
+            Ok(vec![
+                Ok(StreamChunk::TextDelta("After compaction".to_string())),
+                Ok(StreamChunk::Usage {
+                    usage: TokenUsage {
+                        input_tokens: 150,
+                        output_tokens: 10,
+                        ..Default::default()
+                    },
+                    actual_cost_usd: None,
+                    served_provider: None,
+                }),
+                Ok(StreamChunk::Done {
+                    finish_reason: FinishReason::Stop,
+                }),
+            ]),
+        ]);
+        let (summarizer, summary_calls) = StubSummarizer::new(
+            r#"{"goal":"Keep coding","progress":"Done 1-4","blockers":"","next_steps":"Finish"}"#,
+        );
+        let mut archive = ConversationArchive::from_messages(vec![
+            text_msg(MessageRole::User, "Turn 1: inspect architecture"),
+            text_msg(MessageRole::Assistant, "Reply 1: read docs"),
+            text_msg(MessageRole::User, "Turn 2: write implementation"),
+            text_msg(MessageRole::Assistant, "Reply 2: wrote modules"),
+            text_msg(MessageRole::User, "Turn 3: run verification checks"),
+            text_msg(MessageRole::Assistant, "Reply 3: checks passed cleanly"),
+        ]);
+
+        let ctx = TurnContext {
+            project_id: GENERAL_PROJECT_ID.to_string(),
+            session_id: session_id.clone(),
+            workspace_roots: Vec::new(),
+            base_request: base_request("anthropic", true),
+            config: TurnConfig {
+                context_window: 10_000,
+                preserve_recent_tokens: 10,
+                ..Default::default()
+            },
+            compaction_hold: Some(CompactionHold {
+                remaining_turns: 8,
+                tokens_at_hold: 10,
+            }),
+        };
+
+        let mut events = Vec::new();
+        let outcome = run_turn(
+            ctx,
+            &mut archive,
+            &db,
+            &registry,
+            &streamer,
+            &summarizer,
+            &NoopToolExecutor,
+            CancellationToken::new(),
+            |ev| events.push(ev),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(outcome.reason, DoneReason::NoToolCall);
+        assert_eq!(summary_calls.load(Ordering::SeqCst), 1);
+        assert!(archive.compact.is_compacted());
+        assert_eq!(archive.messages.len(), 7);
+        assert_eq!(seen_requests.lock().unwrap().len(), 2);
+        assert!(events
+            .iter()
+            .any(|ev| matches!(ev, TurnEvent::Compacted { .. })));
+
+        let reloaded = ConversationArchive::load_from_db(&db, &session_id).unwrap();
+        assert_eq!(reloaded.compact.window_start, archive.compact.window_start);
+        assert_eq!(reloaded.messages.len(), 7);
+    }
+
+    #[tokio::test]
+    async fn concurrent_read_tools_run_in_parallel_and_flush_before_mutating_write() {
+        struct BarrierToolExecutor {
+            in_flight_reads: AtomicUsize,
+            max_concurrent_reads: AtomicUsize,
+            read_gate: Arc<Notify>,
+            order: Mutex<Vec<String>>,
+        }
+
+        impl ToolExecutor for BarrierToolExecutor {
+            fn definitions(&self) -> Vec<ToolDefinition> {
+                vec![
+                    ToolDefinition {
+                        name: "read_file".to_string(),
+                        description: "read".to_string(),
+                        parameters: json!({"type": "object"}),
+                    },
+                    ToolDefinition {
+                        name: "write_file".to_string(),
+                        description: "write".to_string(),
+                        parameters: json!({"type": "object"}),
+                    },
+                ]
+            }
+
+            fn is_read_only(&self, name: &str) -> bool {
+                name == "read_file"
+            }
+
+            fn execute<'a>(
+                &'a self,
+                name: &'a str,
+                arguments: &'a Value,
+                _ctx: ToolCallContext,
+                _cancel: CancellationToken,
+            ) -> Pin<Box<dyn Future<Output = ToolExecutionOutcome> + Send + 'a>> {
+                let path = arguments["path"].as_str().unwrap_or("").to_string();
+                let is_read = name == "read_file";
+                Box::pin(async move {
+                    if is_read {
+                        let now = self.in_flight_reads.fetch_add(1, Ordering::SeqCst) + 1;
+                        self.max_concurrent_reads.fetch_max(now, Ordering::SeqCst);
+                        if now >= 2 {
+                            self.read_gate.notify_waiters();
+                        } else {
+                            let _ = tokio::time::timeout(
+                                Duration::from_millis(500),
+                                self.read_gate.notified(),
+                            )
+                            .await;
+                        }
+                        self.in_flight_reads.fetch_sub(1, Ordering::SeqCst);
+                        self.order.lock().unwrap().push(format!("read:{path}"));
+                    } else {
+                        assert_eq!(
+                            self.in_flight_reads.load(Ordering::SeqCst),
+                            0,
+                            "write_file must not run while reads are still in flight"
+                        );
+                        self.order.lock().unwrap().push(format!("write:{path}"));
+                    }
+                    ToolExecutionOutcome::Ok {
+                        output: format!("ok:{path}"),
+                        output_preview: format!("ok:{path}"),
+                    }
+                })
+            }
+        }
+
+        let (db, session_id) = setup_db_session();
+        let registry = SessionTurnRegistry::new();
+        let (streamer, _) = ScriptedStreamer::from_results(vec![
+            Ok(vec![
+                Ok(StreamChunk::ToolCallComplete {
+                    id: "r1".to_string(),
+                    name: "read_file".to_string(),
+                    arguments: json!({"path": "a.rs"}),
+                }),
+                Ok(StreamChunk::ToolCallComplete {
+                    id: "r2".to_string(),
+                    name: "read_file".to_string(),
+                    arguments: json!({"path": "b.rs"}),
+                }),
+                Ok(StreamChunk::ToolCallComplete {
+                    id: "w1".to_string(),
+                    name: "write_file".to_string(),
+                    arguments: json!({"path": "out.rs"}),
+                }),
+                Ok(StreamChunk::Done {
+                    finish_reason: FinishReason::ToolCalls,
+                }),
+            ]),
+            Ok(vec![
+                Ok(StreamChunk::TextDelta("All done".to_string())),
+                Ok(StreamChunk::Done {
+                    finish_reason: FinishReason::Stop,
+                }),
+            ]),
+        ]);
+        let (summarizer, _) =
+            StubSummarizer::new(r#"{"goal":"g","progress":"p","blockers":"","next_steps":"n"}"#);
+        let tools = BarrierToolExecutor {
+            in_flight_reads: AtomicUsize::new(0),
+            max_concurrent_reads: AtomicUsize::new(0),
+            read_gate: Arc::new(Notify::new()),
+            order: Mutex::new(Vec::new()),
+        };
+
+        let mut archive = ConversationArchive::from_messages(vec![text_msg(
+            MessageRole::User,
+            "Inspect & write",
+        )]);
+        let ctx = TurnContext {
+            project_id: GENERAL_PROJECT_ID.to_string(),
+            session_id: session_id.clone(),
+            workspace_roots: Vec::new(),
+            base_request: base_request("anthropic", true),
+            config: TurnConfig::default(),
+            compaction_hold: None,
+        };
+
+        let mut result_ids = Vec::new();
+        let outcome = run_turn(
+            ctx,
+            &mut archive,
+            &db,
+            &registry,
+            &streamer,
+            &summarizer,
+            &tools,
+            CancellationToken::new(),
+            |ev| {
+                if let TurnEvent::ToolResult { call_id, .. } = ev {
+                    result_ids.push(call_id);
+                }
+            },
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(outcome.reason, DoneReason::NoToolCall);
+        assert_eq!(tools.max_concurrent_reads.load(Ordering::SeqCst), 2);
+        assert_eq!(result_ids, vec!["r1", "r2", "w1"]);
+        let order = tools.order.lock().unwrap();
+        assert_eq!(order.last().map(String::as_str), Some("write:out.rs"));
+    }
+
+    #[tokio::test]
+    async fn max_duration_emits_timed_out_distinct_from_caller_aborted() {
+        let (db, session_id) = setup_db_session();
+        let registry = SessionTurnRegistry::new();
+
+        let pending_factory = || -> MockStreamFactory {
+            Box::new(|_req, cancel| {
+                Box::pin(async move {
+                    cancel.cancelled().await;
+                    Err(ProviderError::Cancelled)
+                })
+            })
+        };
+
+        let (streamer_timeout, _) = ScriptedStreamer::with_factories(vec![pending_factory()]);
+        let (summarizer, _) =
+            StubSummarizer::new(r#"{"goal":"g","progress":"p","blockers":"","next_steps":"n"}"#);
+        let mut archive =
+            ConversationArchive::from_messages(vec![text_msg(MessageRole::User, "Wait")]);
+        let ctx_timeout = TurnContext {
+            project_id: GENERAL_PROJECT_ID.to_string(),
+            session_id: session_id.clone(),
+            workspace_roots: Vec::new(),
+            base_request: base_request("anthropic", true),
+            config: TurnConfig {
+                max_duration: Some(MaxDuration::new(1).unwrap()),
+                ..Default::default()
+            },
+            compaction_hold: None,
+        };
+        let timeout_outcome = run_turn(
+            ctx_timeout,
+            &mut archive,
+            &db,
+            &registry,
+            &streamer_timeout,
+            &summarizer,
+            &NoopToolExecutor,
+            CancellationToken::new(),
+            |_| {},
+        )
+        .await
+        .unwrap();
+        assert_eq!(timeout_outcome.reason, DoneReason::TimedOut);
+
+        let (streamer_abort, _) = ScriptedStreamer::with_factories(vec![pending_factory()]);
+        let cancel = CancellationToken::new();
+        let cancel_trigger = cancel.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            cancel_trigger.cancel();
+        });
+        let ctx_abort = TurnContext {
+            project_id: GENERAL_PROJECT_ID.to_string(),
+            session_id: session_id.clone(),
+            workspace_roots: Vec::new(),
+            base_request: base_request("anthropic", true),
+            config: TurnConfig {
+                max_duration: Some(MaxDuration::new(60).unwrap()),
+                ..Default::default()
+            },
+            compaction_hold: None,
+        };
+        let abort_outcome = run_turn(
+            ctx_abort,
+            &mut archive,
+            &db,
+            &registry,
+            &streamer_abort,
+            &summarizer,
+            &NoopToolExecutor,
+            cancel,
+            |_| {},
+        )
+        .await
+        .unwrap();
+        assert_eq!(abort_outcome.reason, DoneReason::Aborted);
+    }
+
+    #[tokio::test]
+    async fn persists_messages_and_compact_cursor_to_sqlite_before_emitting_done() {
+        let (db, session_id) = setup_db_session();
+        let registry = SessionTurnRegistry::new();
+        let (streamer, _) = ScriptedStreamer::from_results(vec![Ok(vec![
+            Ok(StreamChunk::ReasoningDelta("hidden thoughts".to_string())),
+            Ok(StreamChunk::TextDelta("Persisted answer".to_string())),
+            Ok(StreamChunk::Done {
+                finish_reason: FinishReason::Stop,
+            }),
+        ])]);
+        let (summarizer, _) =
+            StubSummarizer::new(r#"{"goal":"g","progress":"p","blockers":"","next_steps":"n"}"#);
+        let mut archive = ConversationArchive::from_messages(vec![text_msg(
+            MessageRole::User,
+            "My key is ghp_1234567890abcdefghijWXYZ",
+        )]);
+
+        let ctx = TurnContext {
+            project_id: GENERAL_PROJECT_ID.to_string(),
+            session_id: session_id.clone(),
+            workspace_roots: Vec::new(),
+            base_request: base_request("anthropic", true),
+            config: TurnConfig::default(),
+            compaction_hold: None,
+        };
+
+        let db_check = db.clone();
+        let sid_check = session_id.clone();
+        let mut observed_persisted_on_done = false;
+        let mut saw_reasoning = false;
+
+        let outcome = run_turn(
+            ctx,
+            &mut archive,
+            &db,
+            &registry,
+            &streamer,
+            &summarizer,
+            &NoopToolExecutor,
+            CancellationToken::new(),
+            |ev| match ev {
+                TurnEvent::ReasoningDelta { .. } => saw_reasoning = true,
+                TurnEvent::Done { reason, .. } => {
+                    assert_eq!(reason, DoneReason::NoToolCall);
+                    let persisted = db_check.load_session_messages(&sid_check).unwrap();
+                    assert_eq!(persisted.len(), 2);
+                    assert_eq!(
+                        persisted[0].json["parts"][0]["text"],
+                        "My key is [redacted:github-pat:WXYZ]"
+                    );
+                    assert_eq!(persisted[1].json["parts"][0]["text"], "Persisted answer");
+                    observed_persisted_on_done = true;
+                }
+                _ => {}
+            },
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(outcome.reason, DoneReason::NoToolCall);
+        assert!(saw_reasoning);
+        assert!(observed_persisted_on_done);
+    }
+
+    #[tokio::test]
+    async fn session_turn_registry_serializes_same_session_and_isolates_cancellation() {
+        let registry = SessionTurnRegistry::new();
+        let guard_a1 = registry
+            .acquire("session-a", CancellationToken::new())
+            .await
+            .unwrap();
+        assert!(registry.is_session_active("session-a"));
+
+        let guard_b = registry
+            .acquire("session-b", CancellationToken::new())
+            .await
+            .unwrap();
+        assert!(registry.is_session_active("session-b"));
+
+        assert!(registry.cancel_session("session-a"));
+        assert!(guard_a1.cancel_token().is_cancelled());
+        assert!(!guard_b.cancel_token().is_cancelled());
+
+        let reg_clone = registry.clone();
+        let acquired_flag = Arc::new(AtomicBool::new(false));
+        let flag_clone = Arc::clone(&acquired_flag);
+        let waiter = tokio::spawn(async move {
+            let _guard_a2 = reg_clone
+                .acquire("session-a", CancellationToken::new())
+                .await
+                .unwrap();
+            flag_clone.store(true, Ordering::SeqCst);
+        });
+
+        tokio::task::yield_now().await;
+        assert!(!acquired_flag.load(Ordering::SeqCst));
+
+        drop(guard_a1);
+        waiter.await.unwrap();
+        assert!(acquired_flag.load(Ordering::SeqCst));
+        assert!(!registry.is_session_active("session-a"));
+        drop(guard_b);
+        assert!(!registry.is_session_active("session-b"));
+    }
+
+    #[tokio::test]
+    async fn strips_unsupported_images_with_warning_and_handles_model_refusal() {
+        let (db, session_id) = setup_db_session();
+        let registry = SessionTurnRegistry::new();
+        let (streamer, seen_requests) = ScriptedStreamer::from_results(vec![Ok(vec![
+            Ok(StreamChunk::Refusal("Cannot comply.".to_string())),
+            Ok(StreamChunk::Done {
+                finish_reason: FinishReason::Refusal,
+            }),
+        ])]);
+        let (summarizer, _) =
+            StubSummarizer::new(r#"{"goal":"g","progress":"p","blockers":"","next_steps":"n"}"#);
+        let mut archive = ConversationArchive::from_messages(vec![ChatMessage {
+            role: MessageRole::User,
+            parts: vec![
+                ContentPart::Text {
+                    text: "Check image".to_string(),
+                },
+                ContentPart::Image {
+                    media_type: "image/png".to_string(),
+                    base64_data: "AAAA".to_string(),
+                },
+            ],
+        }]);
+
+        let ctx = TurnContext {
+            project_id: GENERAL_PROJECT_ID.to_string(),
+            session_id,
+            workspace_roots: Vec::new(),
+            base_request: base_request("openai", false),
+            config: TurnConfig::default(),
+            compaction_hold: None,
+        };
+
+        let mut saw_warning = false;
+        let outcome = run_turn(
+            ctx,
+            &mut archive,
+            &db,
+            &registry,
+            &streamer,
+            &summarizer,
+            &NoopToolExecutor,
+            CancellationToken::new(),
+            |ev| {
+                if let TurnEvent::Warning { message } = ev {
+                    if message.contains("does not support vision") {
+                        saw_warning = true;
+                    }
+                }
+            },
+        )
+        .await
+        .unwrap();
+
+        assert!(saw_warning);
+        assert_eq!(outcome.reason, DoneReason::ModelRefusal);
+        let sent = &seen_requests.lock().unwrap()[0].messages[0].parts;
+        assert_eq!(sent.len(), 1);
+        assert!(matches!(&sent[0], ContentPart::Text { text } if text == "Check image"));
+    }
+
+    #[tokio::test]
+    async fn withheld_denied_tool_call_is_redacted_in_sqlite_and_stops_on_destructive_deny() {
+        struct DenyToolExecutor;
+
+        impl ToolExecutor for DenyToolExecutor {
+            fn definitions(&self) -> Vec<ToolDefinition> {
+                vec![ToolDefinition {
+                    name: "shell".to_string(),
+                    description: "shell".to_string(),
+                    parameters: json!({"type": "object"}),
+                }]
+            }
+
+            fn is_read_only(&self, _name: &str) -> bool {
+                false
+            }
+
+            fn execute<'a>(
+                &'a self,
+                _name: &'a str,
+                _arguments: &'a Value,
+                _ctx: ToolCallContext,
+                _cancel: CancellationToken,
+            ) -> Pin<Box<dyn Future<Output = ToolExecutionOutcome> + Send + 'a>> {
+                Box::pin(async {
+                    ToolExecutionOutcome::Denied {
+                        kind: DenialKind::Blocked,
+                        reason: "Catastrophic command blocked.".to_string(),
+                        is_destructive: true,
+                        withhold_arguments: true,
+                    }
+                })
+            }
+        }
+
+        let (db, session_id) = setup_db_session();
+        let registry = SessionTurnRegistry::new();
+        let (streamer, _) = ScriptedStreamer::from_results(vec![Ok(vec![
+            Ok(StreamChunk::ToolCallComplete {
+                id: "call-bad".to_string(),
+                name: "shell".to_string(),
+                arguments: json!({"command": "rm -rf /secret-token"}),
+            }),
+            Ok(StreamChunk::Done {
+                finish_reason: FinishReason::ToolCalls,
+            }),
+        ])]);
+        let (summarizer, _) =
+            StubSummarizer::new(r#"{"goal":"g","progress":"p","blockers":"","next_steps":"n"}"#);
+        let mut archive =
+            ConversationArchive::from_messages(vec![text_msg(MessageRole::User, "Clean up")]);
+        let ctx = TurnContext {
+            project_id: GENERAL_PROJECT_ID.to_string(),
+            session_id: session_id.clone(),
+            workspace_roots: Vec::new(),
+            base_request: base_request("anthropic", true),
+            config: TurnConfig::default(),
+            compaction_hold: None,
+        };
+
+        let mut events = Vec::new();
+        let outcome = run_turn(
+            ctx,
+            &mut archive,
+            &db,
+            &registry,
+            &streamer,
+            &summarizer,
+            &DenyToolExecutor,
+            CancellationToken::new(),
+            |ev| events.push(ev),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(outcome.reason, DoneReason::DestructiveDenied);
+        assert!(events.iter().any(|ev| matches!(
+            ev,
+            TurnEvent::PermissionDenied {
+                call_id,
+                kind: DenialKind::Blocked,
+                ..
+            } if call_id == "call-bad"
+        )));
+
+        let stored = db.load_session_messages(&session_id).unwrap();
+        assert_eq!(stored.len(), 3);
+        assert_eq!(
+            stored[1].json["parts"][0]["arguments"]["command"],
+            "[redacted:withheld]"
+        );
+    }
+
+    #[tokio::test]
+    async fn proactive_compaction_arms_hold_when_yield_is_low_and_skips_next_turn() {
+        let (db, session_id) = setup_db_session();
+        let registry = SessionTurnRegistry::new();
+        let (streamer, _) = ScriptedStreamer::from_results(vec![
+            Ok(vec![
+                Ok(StreamChunk::TextDelta("Step 1".to_string())),
+                Ok(StreamChunk::Done {
+                    finish_reason: FinishReason::Stop,
+                }),
+            ]),
+            Ok(vec![
+                Ok(StreamChunk::TextDelta("Step 2".to_string())),
+                Ok(StreamChunk::Done {
+                    finish_reason: FinishReason::Stop,
+                }),
+            ]),
+        ]);
+        let (summarizer, summary_calls) = StubSummarizer::new(
+            r#"{"goal":"Keep all details","progress":"Lots of progress retained","blockers":"None","next_steps":"Continue"}"#,
+        );
+        let mut archive = ConversationArchive::from_messages(vec![
+            text_msg(MessageRole::User, &"a".repeat(200)),
+            text_msg(MessageRole::Assistant, &"b".repeat(200)),
+            text_msg(MessageRole::User, &"c".repeat(200)),
+            text_msg(MessageRole::Assistant, &"d".repeat(200)),
+            text_msg(MessageRole::User, &"e".repeat(360)),
+            text_msg(MessageRole::Assistant, &"f".repeat(360)),
+        ]);
+
+        let ctx1 = TurnContext {
+            project_id: GENERAL_PROJECT_ID.to_string(),
+            session_id: session_id.clone(),
+            workspace_roots: Vec::new(),
+            base_request: base_request("anthropic", true),
+            config: TurnConfig {
+                context_window: 400,
+                max_output_tokens: None,
+                compaction_threshold: 0.5,
+                preserve_recent_tokens: 180,
+                ..Default::default()
+            },
+            compaction_hold: None,
+        };
+
+        let mut events1 = Vec::new();
+        let outcome1 = run_turn(
+            ctx1.clone(),
+            &mut archive,
+            &db,
+            &registry,
+            &streamer,
+            &summarizer,
+            &NoopToolExecutor,
+            CancellationToken::new(),
+            |ev| events1.push(ev),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(summary_calls.load(Ordering::SeqCst), 1);
+        assert!(events1
+            .iter()
+            .any(|ev| matches!(ev, TurnEvent::Compacted { .. })));
+        assert!(events1.iter().any(|ev| matches!(
+            ev,
+            TurnEvent::CompactionHeld {
+                remaining_turns: 10
+            }
+        )));
+        assert!(outcome1.compaction_hold.is_some());
+
+        archive.push(text_msg(MessageRole::User, "follow up"));
+        let ctx2 = TurnContext {
+            compaction_hold: outcome1.compaction_hold,
+            ..ctx1
+        };
+        let outcome2 = run_turn(
+            ctx2,
+            &mut archive,
+            &db,
+            &registry,
+            &streamer,
+            &summarizer,
+            &NoopToolExecutor,
+            CancellationToken::new(),
+            |_| {},
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(summary_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(outcome2.compaction_hold.map(|h| h.remaining_turns), Some(9));
+    }
+}

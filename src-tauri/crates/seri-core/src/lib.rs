@@ -4,6 +4,7 @@ pub mod compaction;
 pub mod error;
 pub mod events;
 pub mod history;
+pub mod loop_engine;
 pub mod prompt;
 
 pub use compaction::{
@@ -18,6 +19,13 @@ pub use history::{
     close_unanswered_tool_calls, drop_incomplete_tool_calls, estimate_tokens,
     estimate_window_tokens, strip_unsupported_images, trim_oversized_messages, CompactCursor,
     ConversationArchive, COMPACT_HISTORY_PREFIX,
+};
+pub use loop_engine::{
+    run_turn, MaxDuration, ModelStreamer, NoopToolExecutor, ProviderChunkStream,
+    ProviderModelStreamer, SessionTurnGuard, SessionTurnRegistry, StreamFuture, ToolCallContext,
+    ToolExecutionOutcome, ToolExecutor, TurnConfig, TurnContext, TurnOutcome,
+    DEFAULT_COMPACTION_THRESHOLD, DEFAULT_CONTEXT_WINDOW, DEFAULT_MAX_CONSECUTIVE_DENIALS,
+    DEFAULT_MAX_ITERATIONS, MAX_DURATION_MAX_SECS, MAX_DURATION_MIN_SECS,
 };
 pub use prompt::{
     build_session_context_tier, build_stable_tier, build_system_prompt, build_volatile_tier,
