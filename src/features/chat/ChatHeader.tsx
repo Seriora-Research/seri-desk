@@ -19,29 +19,12 @@ import {
   X,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
+import { SeriLogo } from "../../components/SeriLogo";
 import { useAppSelector } from "../../stores/appStore";
 import { effectiveContextWindow, formatTokenCount } from "./chatModels";
 
 function hasTauriWindow(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
-}
-
-function SeriMark() {
-  return (
-    <svg
-      width="16"
-      height="16"
-      viewBox="0 0 24 24"
-      fill="none"
-      aria-hidden="true"
-      className="shrink-0 text-[#E4E4E7]"
-    >
-      <path
-        d="M12 3.2C8.4 3.2 5.7 5.4 5.7 8.4c0 2.7 2.2 4.1 5.6 4.9l1.4.33c2.4.57 3.6 1.25 3.6 2.55 0 1.6-1.6 2.62-4.1 2.62-2.2 0-3.9-.86-4.7-2.2l-2.1 1.45C6.7 20.1 9.1 21.2 12.2 21.2c3.9 0 6.7-2.2 6.7-5.3 0-2.8-2.1-4.2-5.7-5.05l-1.4-.33c-2.2-.52-3.5-1.15-3.5-2.32 0-1.45 1.4-2.4 3.7-2.4 1.9 0 3.3.7 4.1 1.85l2.05-1.42C16.9 4.2 14.8 3.2 12 3.2Z"
-        fill="currentColor"
-      />
-    </svg>
-  );
 }
 
 export function ChatHeader() {
@@ -362,8 +345,8 @@ export function ChatHeader() {
     >
       {/* Left chrome cluster: Seri mark + sidebar toggle + history arrows + search */}
       <div className="flex h-full shrink-0 items-center gap-0.5 pl-1">
-        <div className="mr-1.5 flex h-7 items-center gap-1.5 px-1" title="Seri Desktop">
-          <SeriMark />
+        <div className="mr-1.5 flex h-7 items-center gap-1.5 px-1.5" title="Seri Desktop">
+          <SeriLogo width={44} height={9} className="shrink-0 text-[#E4E4E7]" />
         </div>
 
         <button
