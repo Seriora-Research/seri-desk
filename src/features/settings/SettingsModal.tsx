@@ -5,6 +5,7 @@ import {
   FolderKanban,
   GitPullRequest,
   KeyRound,
+  Layers,
   type LucideIcon,
   Plug,
   Shield,
@@ -16,6 +17,7 @@ import { type SettingsSection, useAppSelector } from "../../stores/appStore";
 import { AutomationsSettings } from "./AutomationsSettings";
 import { DiagnosticsSettings } from "./DiagnosticsSettings";
 import { LocalModelsSettings } from "./LocalModelsSettings";
+import { ModelsSettings } from "./ModelsSettings";
 import { PermissionsSettings } from "./PermissionsSettings";
 import { PluginsSettings } from "./PluginsSettings";
 import { ProjectsSettings } from "./ProjectsSettings";
@@ -30,6 +32,11 @@ interface SettingsSectionSpec {
 }
 
 const SETTINGS_SECTIONS: readonly SettingsSectionSpec[] = [
+  {
+    id: "models",
+    label: "Models",
+    icon: Layers,
+  },
   {
     id: "providers",
     label: "Providers",
@@ -79,6 +86,8 @@ const SETTINGS_SECTIONS: readonly SettingsSectionSpec[] = [
 
 function renderSettingsSection(activeSection: SettingsSection) {
   switch (activeSection) {
+    case "models":
+      return <ModelsSettings />;
     case "providers":
       return <ProvidersSettings />;
     case "subscriptions":

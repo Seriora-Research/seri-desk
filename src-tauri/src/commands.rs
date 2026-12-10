@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -85,6 +85,7 @@ const GROK_OAUTH_CONFIG_SETTING_KEY: &str = "oauth.xai.config";
 const CODEX_OAUTH_CONFIG_SETTING_KEY: &str = "oauth.openai.config";
 pub(crate) const GROK_SUB_CATALOG_CACHE_KEY: &str = "catalog.xai.subscription_models";
 pub(crate) const CODEX_SUB_CATALOG_CACHE_KEY: &str = "catalog.openai.subscription_models";
+const MODEL_VISIBILITY_SETTING_KEY: &str = "catalog.model_visibility";
 const SUBSCRIPTION_CATALOG_FETCH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(6);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
@@ -657,6 +658,21 @@ pub async fn list_catalog_models(
     refresh_remote: bool,
 ) -> Result<Vec<CatalogModel>, String> {
     list_catalog_models_impl(&state, refresh_remote).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn get_model_visibility(state: State<'_, AppState>) -> Result<BTreeMap<String, bool>, String> {
+    get_model_visibility_impl(&state)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn update_model_visibility(
+    state: State<'_, AppState>,
+    updates: BTreeMap<String, bool>,
+) -> Result<BTreeMap<String, bool>, String> {
+    update_model_visibility_impl(&state, updates)
 }
 
 #[tauri::command]
@@ -1250,6 +1266,40 @@ pub(crate) fn delete_local_endpoint_impl(state: &AppState, id: &str) -> Result<(
     Ok(())
 }
 
+pub(crate) fn get_model_visibility_impl(
+    state: &AppState,
+) -> Result<BTreeMap<String, bool>, String> {
+    let Some(value) = state
+        .db
+        .get_setting(MODEL_VISIBILITY_SETTING_KEY)
+        .map_err(|err| err.to_string())?
+    else {
+        return Ok(BTreeMap::new());
+    };
+    let parsed: BTreeMap<String, bool> = serde_json::from_value(value).unwrap_or_default();
+    Ok(parsed)
+}
+
+pub(crate) fn update_model_visibility_impl(
+    state: &AppState,
+    updates: BTreeMap<String, bool>,
+) -> Result<BTreeMap<String, bool>, String> {
+    let mut current = get_model_visibility_impl(state)?;
+    for (key, enabled) in updates {
+        let trimmed = key.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        current.insert(trimmed.to_string(), enabled);
+    }
+    let value = serde_json::to_value(&current).map_err(|err| err.to_string())?;
+    state
+        .db
+        .set_setting(MODEL_VISIBILITY_SETTING_KEY, &value)
+        .map_err(|err| err.to_string())?;
+    Ok(current)
+}
+
 pub(crate) fn ollama_endpoint_ids(db: &seri_storage::Database) -> HashSet<String> {
     db.list_local_endpoints()
         .unwrap_or_default()
@@ -1599,5 +1649,44 @@ mod tests {
                     && m.credential_kind == seri_providers::CredentialKind::Subscription),
             "expected disconnected Grok subscription models to disappear"
         );
+    }
+
+    #[test]
+    fn model_visibility_persists_and_merges_updates_in_sqlite() {
+        let (_dir, state) = test_state();
+
+        assert!(get_model_visibility_impl(&state).unwrap().is_empty());
+
+        let first = update_model_visibility_impl(
+            &state,
+            BTreeMap::from([
+                ("apiKey::openrouter::openai/gpt-5.6-luna".to_string(), true),
+                ("  ".to_string(), true),
+            ]),
+        )
+        .unwrap();
+        assert_eq!(first.len(), 1);
+        assert_eq!(
+            first.get("apiKey::openrouter::openai/gpt-5.6-luna"),
+            Some(&true)
+        );
+
+        let second = update_model_visibility_impl(
+            &state,
+            BTreeMap::from([
+                ("subscription::xai::grok-4.7".to_string(), false),
+                ("apiKey::openrouter::openai/gpt-5.6-luna".to_string(), false),
+            ]),
+        )
+        .unwrap();
+        assert_eq!(second.len(), 2);
+        assert_eq!(
+            second.get("apiKey::openrouter::openai/gpt-5.6-luna"),
+            Some(&false)
+        );
+        assert_eq!(second.get("subscription::xai::grok-4.7"), Some(&false));
+
+        let reloaded = get_model_visibility_impl(&state).unwrap();
+        assert_eq!(reloaded, second);
     }
 }
