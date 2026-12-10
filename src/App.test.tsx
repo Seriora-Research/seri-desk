@@ -280,4 +280,53 @@ describe("App desktop shell", () => {
     fireEvent.keyDown(window, { key: ",", ctrlKey: true });
     expect(screen.getByTestId("settings-modal")).toBeInTheDocument();
   });
+
+  it("renders custom borderless titlebar controls and navigates conversation history back and forward", async () => {
+    const client = createPreviewClient({
+      sessions: [
+        makeSession({
+          id: "sess-1",
+          projectId: GENERAL_PROJECT_ID,
+          title: "First thread",
+          updatedAtMs: 5_000,
+        }),
+        makeSession({
+          id: "sess-2",
+          projectId: GENERAL_PROJECT_ID,
+          title: "Second thread",
+          updatedAtMs: 3_000,
+        }),
+      ],
+    });
+    const store = createAppStore(client);
+    render(<App store={store} />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("active-session-title")).toHaveTextContent("First thread");
+    });
+    expect(screen.getByTestId("window-minimize-btn")).toBeInTheDocument();
+    expect(screen.getByTestId("window-maximize-btn")).toBeInTheDocument();
+    expect(screen.getByTestId("window-close-btn")).toBeInTheDocument();
+    expect(screen.getByTestId("nav-back-btn")).toBeDisabled();
+    expect(screen.getByTestId("nav-forward-btn")).toBeDisabled();
+
+    fireEvent.click(
+      within(screen.getByTestId("session-list")).getByRole("button", { name: "Second thread" }),
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId("active-session-title")).toHaveTextContent("Second thread");
+    });
+    expect(screen.getByTestId("nav-back-btn")).not.toBeDisabled();
+
+    fireEvent.click(screen.getByTestId("nav-back-btn"));
+    await waitFor(() => {
+      expect(screen.getByTestId("active-session-title")).toHaveTextContent("First thread");
+    });
+    expect(screen.getByTestId("nav-forward-btn")).not.toBeDisabled();
+
+    fireEvent.click(screen.getByTestId("nav-forward-btn"));
+    await waitFor(() => {
+      expect(screen.getByTestId("active-session-title")).toHaveTextContent("Second thread");
+    });
+  });
 });
