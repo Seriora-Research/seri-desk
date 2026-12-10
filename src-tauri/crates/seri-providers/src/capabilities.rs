@@ -105,6 +105,16 @@ const CLIENT_BUDGET_CONTEXT_RULES: &[ClientBudgetContextRule] = &[
         min_context_window: 500_000,
         lower_tier_tokens: 256_000,
     },
+    ClientBudgetContextRule {
+        provider_id: "openrouter",
+        min_context_window: 400_000,
+        lower_tier_tokens: 256_000,
+    },
+    ClientBudgetContextRule {
+        provider_id: "vercel",
+        min_context_window: 400_000,
+        lower_tier_tokens: 256_000,
+    },
 ];
 
 pub fn format_context_label(tokens: u32) -> String {
@@ -595,7 +605,7 @@ mod tests {
     }
 
     #[test]
-    fn openrouter_gets_throughput_fast_mode_and_google_gets_context_tiers() {
+    fn openrouter_and_vercel_large_context_models_get_context_tiers_while_small_models_do_not() {
         let mut models = vec![
             make_model(
                 "openrouter",
@@ -603,6 +613,13 @@ mod tests {
                 CredentialKind::ApiKey,
                 200_000,
             ),
+            make_model(
+                "openrouter",
+                "openai/gpt-5.6-luna",
+                CredentialKind::ApiKey,
+                1_050_000,
+            ),
+            make_model("vercel", "xai/grok-4.7", CredentialKind::ApiKey, 500_000),
             make_model(
                 "google",
                 "gemini-2.5-pro",
@@ -629,9 +646,32 @@ mod tests {
 
         assert_eq!(models[1].context_tiers.len(), 2);
         assert_eq!(models[1].context_tiers[0].tokens, 256_000);
-        assert_eq!(models[1].context_tiers[1].tokens, 1_048_576);
-        assert_eq!(models[1].context_tiers[1].label, "1M");
-        assert!(models[1].speed_tiers.is_empty());
+        assert_eq!(models[1].context_tiers[0].label, "256k");
+        assert!(!models[1].context_tiers[0].is_default);
+        assert_eq!(models[1].context_tiers[1].tokens, 1_050_000);
+        assert_eq!(models[1].context_tiers[1].label, "1.1M");
+        assert!(models[1].context_tiers[1].is_default);
+        assert_eq!(models[1].speed_tiers.len(), 2);
+        let or_256k = resolve_execution_options(
+            &models[1],
+            &TurnExecutionOptions {
+                context_window: Some(256_000),
+                speed_mode: SpeedMode::Fast,
+            },
+        );
+        assert_eq!(or_256k.effective_context_window, 256_000);
+        assert_eq!(or_256k.openrouter_sort.as_deref(), Some("throughput"));
+
+        assert_eq!(models[2].context_tiers.len(), 2);
+        assert_eq!(models[2].context_tiers[0].tokens, 256_000);
+        assert_eq!(models[2].context_tiers[1].tokens, 500_000);
+        assert_eq!(models[2].context_tiers[1].label, "500k");
+
+        assert_eq!(models[3].context_tiers.len(), 2);
+        assert_eq!(models[3].context_tiers[0].tokens, 256_000);
+        assert_eq!(models[3].context_tiers[1].tokens, 1_048_576);
+        assert_eq!(models[3].context_tiers[1].label, "1M");
+        assert!(models[3].speed_tiers.is_empty());
     }
 
     #[test]
