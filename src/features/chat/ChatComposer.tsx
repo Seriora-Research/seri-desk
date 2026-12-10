@@ -1,9 +1,10 @@
-import { ArrowUp, Compass, ImagePlus, Shield, Square, X } from "lucide-react";
+import { ArrowUp, ImagePlus, Square, X } from "lucide-react";
 import {
   type ClipboardEvent,
   type DragEvent,
   type KeyboardEvent,
   useEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
@@ -12,14 +13,16 @@ import { useAppSelector } from "../../stores/appStore";
 import { MAX_IMAGE_BYTES } from "./chatModels";
 import { EffortSelector } from "./EffortSelector";
 import { ModelSwitcher } from "./ModelSwitcher";
+import {
+  buildSlashCommands,
+  filterSlashCommands,
+  isStandaloneBuiltinSlash,
+  parseSlashInput,
+  type SlashCommandDef,
+} from "./slashCommands";
 
-const MODE_CYCLE: readonly PermissionMode[] = ["read-only", "ask", "auto"];
-
-const MODE_LABELS: Record<PermissionMode, string> = {
-  "read-only": "Read-Only",
-  ask: "Ask",
-  auto: "Auto",
-};
+const COMPOSER_TEXT_CLASSES =
+  "w-full text-[14.5px] leading-[1.6] tracking-[-0.006em] whitespace-pre-wrap break-words";
 
 export function ChatComposer() {
   const activeProjectId = useAppSelector((s) => s.activeProjectId);
@@ -32,11 +35,15 @@ export function ChatComposer() {
     (s) => s.projectPermissionPolicyByProject,
   );
   const planMode = useAppSelector((s) => s.planMode);
+  const activeSkills = useAppSelector((s) => s.activeSkills);
 
   const setSelectedEffort = useAppSelector((s) => s.setSelectedEffort);
   const setActiveProjectPermissionMode = useAppSelector((s) => s.setActiveProjectPermissionMode);
+  const setPlanMode = useAppSelector((s) => s.setPlanMode);
   const togglePlanMode = useAppSelector((s) => s.togglePlanMode);
   const createSession = useAppSelector((s) => s.createSession);
+  const compactActiveSession = useAppSelector((s) => s.compactActiveSession);
+  const undoLastCheckpoint = useAppSelector((s) => s.undoLastCheckpoint);
   const sendMessage = useAppSelector((s) => s.sendMessage);
   const cancelActiveTurn = useAppSelector((s) => s.cancelActiveTurn);
   const attachImage = useAppSelector((s) => s.attachImage);
@@ -44,18 +51,15 @@ export function ChatComposer() {
   const activePermissionMode: PermissionMode =
     projectPermissionPolicyByProject[activeProjectId]?.mode ?? globalPermissionPolicy.mode;
 
-  const cyclePermissionMode = () => {
-    const idx = MODE_CYCLE.indexOf(activePermissionMode);
-    const next = MODE_CYCLE[(idx + 1) % MODE_CYCLE.length] ?? "ask";
-    void setActiveProjectPermissionMode(next);
-  };
-
   const [draft, setDraft] = useState("");
   const [attachments, setAttachments] = useState<AttachedImageView[]>([]);
   const [attachmentError, setAttachmentError] = useState<string | null>(null);
   const [dragging, setDragging] = useState(false);
+  const [menuDismissed, setMenuDismissed] = useState(false);
+  const [selectedMenuIdx, setSelectedMenuIdx] = useState(0);
 
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const mirrorRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const lastSessionIdRef = useRef<string | null>(activeSessionId);
 
@@ -63,10 +67,42 @@ export function ChatComposer() {
     ? Boolean(streamingBySession[activeSessionId]?.turnActive)
     : false;
 
+  const slashCommands = useMemo(() => buildSlashCommands(activeSkills), [activeSkills]);
+  const parsedSlash = useMemo(() => parseSlashInput(draft, slashCommands), [draft, slashCommands]);
+  const filteredCommands = useMemo(
+    () =>
+      parsedSlash.isTypingCommand ? filterSlashCommands(slashCommands, parsedSlash.token) : [],
+    [parsedSlash.isTypingCommand, parsedSlash.token, slashCommands],
+  );
+  const slashMenuOpen =
+    !turnActive && parsedSlash.isTypingCommand && !menuDismissed && filteredCommands.length > 0;
+  const activeMenuIdx =
+    filteredCommands.length > 0 ? Math.min(selectedMenuIdx, filteredCommands.length - 1) : 0;
+
+  const syncMirrorScroll = (el: HTMLTextAreaElement | null) => {
+    if (el && mirrorRef.current) {
+      mirrorRef.current.scrollTop = el.scrollTop;
+    }
+  };
+
   const resizeTextarea = (el: HTMLTextAreaElement | null) => {
     if (!el) return;
     el.style.height = "auto";
     el.style.height = `${Math.min(el.scrollHeight, 200)}px`;
+    syncMirrorScroll(el);
+  };
+
+  const resetDraft = () => {
+    setDraft("");
+    setMenuDismissed(false);
+    setSelectedMenuIdx(0);
+    if (textareaRef.current) {
+      textareaRef.current.style.height = "auto";
+      textareaRef.current.scrollTop = 0;
+    }
+    if (mirrorRef.current) {
+      mirrorRef.current.scrollTop = 0;
+    }
   };
 
   useEffect(() => {
@@ -103,24 +139,157 @@ export function ChatComposer() {
     }
   };
 
+  const executeBuiltinSlash = async (
+    cmd: SlashCommandDef,
+    args: string,
+    currentAttachments: AttachedImageView[],
+  ): Promise<boolean> => {
+    const shas = currentAttachments.map((a) => a.sha256);
+
+    if (cmd.name === "plan") {
+      if (args.length === 0) {
+        resetDraft();
+        togglePlanMode();
+        return true;
+      }
+      if (!selectedModel) return true;
+      setPlanMode(true);
+      resetDraft();
+      setAttachments([]);
+      setAttachmentError(null);
+      await sendMessage(args, shas, currentAttachments);
+      return true;
+    }
+
+    if (cmd.permissionMode) {
+      if (args.length === 0) {
+        resetDraft();
+        await setActiveProjectPermissionMode(cmd.permissionMode);
+        return true;
+      }
+      if (!selectedModel) return true;
+      resetDraft();
+      setAttachments([]);
+      setAttachmentError(null);
+      await setActiveProjectPermissionMode(cmd.permissionMode);
+      await sendMessage(args, shas, currentAttachments);
+      return true;
+    }
+
+    if (cmd.name === "compact") {
+      resetDraft();
+      await compactActiveSession(args.length > 0 ? args : null);
+      return true;
+    }
+
+    if (cmd.name === "undo") {
+      resetDraft();
+      if (activeSessionId) {
+        await undoLastCheckpoint(activeSessionId);
+      }
+      return true;
+    }
+
+    if (cmd.name === "new") {
+      resetDraft();
+      await createSession();
+      return true;
+    }
+
+    return false;
+  };
+
+  const acceptMenuCommand = (cmd: SlashCommandDef, preferInsert: boolean) => {
+    if (!preferInsert && !cmd.takesArgs && cmd.kind === "builtin") {
+      void executeBuiltinSlash(cmd, "", attachments);
+      return;
+    }
+    const nextValue = `${cmd.command} `;
+    setDraft(nextValue);
+    setMenuDismissed(false);
+    setSelectedMenuIdx(0);
+    window.requestAnimationFrame(() => {
+      const el = textareaRef.current;
+      if (el) {
+        el.focus();
+        el.setSelectionRange(nextValue.length, nextValue.length);
+        resizeTextarea(el);
+      }
+    });
+  };
+
   const handleSubmit = async () => {
     if (turnActive) return;
     const trimmed = draft.trim();
     if (trimmed.length === 0 && attachments.length === 0) return;
 
     const currentAttachments = attachments;
-    const shas = currentAttachments.map((a) => a.sha256);
-    setDraft("");
-    if (textareaRef.current) {
-      textareaRef.current.style.height = "auto";
+
+    if (parsedSlash.command?.kind === "builtin") {
+      const handled = await executeBuiltinSlash(
+        parsedSlash.command,
+        parsedSlash.args,
+        currentAttachments,
+      );
+      if (handled) return;
     }
+
+    if (!selectedModel) return;
+
+    const shas = currentAttachments.map((a) => a.sha256);
+    resetDraft();
     setAttachments([]);
     setAttachmentError(null);
     await sendMessage(trimmed, shas, currentAttachments);
   };
 
   const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+    if (event.nativeEvent.isComposing) {
+      return;
+    }
+
+    if (slashMenuOpen) {
+      if (event.key === "ArrowDown") {
+        event.preventDefault();
+        setSelectedMenuIdx((prev) => (prev + 1) % filteredCommands.length);
+        return;
+      }
+      if (event.key === "ArrowUp") {
+        event.preventDefault();
+        setSelectedMenuIdx(
+          (prev) => (prev - 1 + filteredCommands.length) % filteredCommands.length,
+        );
+        return;
+      }
+      if (event.key === "Escape") {
+        event.preventDefault();
+        setMenuDismissed(true);
+        return;
+      }
+      if (event.key === "Tab") {
+        const chosen = filteredCommands[activeMenuIdx];
+        if (chosen) {
+          event.preventDefault();
+          acceptMenuCommand(chosen, true);
+        }
+        return;
+      }
+      if (event.key === "Enter" && !event.shiftKey) {
+        const chosen = filteredCommands[activeMenuIdx];
+        if (chosen) {
+          event.preventDefault();
+          const isExactTyped = parsedSlash.token.toLowerCase() === chosen.command.toLowerCase();
+          if (isExactTyped) {
+            void handleSubmit();
+          } else {
+            acceptMenuCommand(chosen, false);
+          }
+          return;
+        }
+      }
+    }
+
+    if (event.key === "Enter" && !event.shiftKey) {
       event.preventDefault();
       void handleSubmit();
     }
@@ -162,8 +331,11 @@ export function ChatComposer() {
     }
   };
 
+  const hasHighlightedSlash = parsedSlash.command !== null;
   const canSend =
-    !turnActive && selectedModel !== null && (draft.trim().length > 0 || attachments.length > 0);
+    !turnActive &&
+    (isStandaloneBuiltinSlash(parsedSlash) ||
+      (selectedModel !== null && (draft.trim().length > 0 || attachments.length > 0)));
 
   return (
     <form
@@ -174,12 +346,58 @@ export function ChatComposer() {
       onDragOver={handleDragOver}
       onDragLeave={handleDragLeave}
       onDrop={handleDrop}
-      className={`rounded-xl border bg-[var(--bg-surface)] transition-colors ${
+      className={`relative rounded-xl border bg-[var(--bg-surface)] transition-colors ${
         dragging
           ? "border-[#71717a] bg-[var(--bg-elevated)]"
           : "border-[var(--border-hairline)] focus-within:border-[#3a3a44]"
       }`}
     >
+      {slashMenuOpen && (
+        <div
+          role="listbox"
+          aria-label="Slash commands"
+          data-testid="slash-command-menu"
+          className="absolute right-0 bottom-full left-0 z-40 mb-2 max-h-64 overflow-y-auto rounded-xl border border-white/[0.08] bg-[#111114] p-1.5 shadow-2xl"
+        >
+          {filteredCommands.map((cmd, idx) => {
+            const isSelected = idx === activeMenuIdx;
+            return (
+              <button
+                key={cmd.command}
+                type="button"
+                role="option"
+                aria-selected={isSelected}
+                data-testid={`slash-command-item-${cmd.name}`}
+                onMouseDown={(event) => event.preventDefault()}
+                onMouseEnter={() => setSelectedMenuIdx(idx)}
+                onClick={() => acceptMenuCommand(cmd, false)}
+                className={`flex w-full items-center justify-between gap-3 rounded-lg px-2.5 py-2 text-left transition-colors ${
+                  isSelected ? "bg-white/[0.07]" : "hover:bg-white/[0.04]"
+                }`}
+              >
+                <div className="flex min-w-0 items-center gap-2">
+                  <span
+                    aria-hidden="true"
+                    className={`h-1.5 w-1.5 shrink-0 rounded-full ${cmd.dotClass}`}
+                  />
+                  <span className={`shrink-0 text-[12.5px] font-semibold ${cmd.colorClass}`}>
+                    {cmd.command}
+                  </span>
+                  {cmd.argHint && (
+                    <span className="truncate font-mono text-[11px] text-[var(--text-muted)]">
+                      {cmd.argHint}
+                    </span>
+                  )}
+                </div>
+                <span className="truncate text-[11.5px] text-[var(--text-secondary)]">
+                  {cmd.description}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+
       {attachments.length > 0 && (
         <div
           data-testid="composer-attachments"
@@ -220,31 +438,56 @@ export function ChatComposer() {
       )}
 
       <div className="px-3.5 pt-3 pb-1">
-        <textarea
-          ref={textareaRef}
-          rows={1}
-          value={draft}
-          data-testid="chat-input"
-          aria-label="Message input"
-          placeholder={
-            selectedModel
-              ? planMode
-                ? `Plan with ${selectedModel.displayName} (read-only)...`
-                : `Ask ${selectedModel.displayName}...`
-              : "Configure a model in Settings to start chatting..."
-          }
-          onChange={(event) => {
-            setDraft(event.target.value);
-            resizeTextarea(event.target);
-          }}
-          onKeyDown={handleKeyDown}
-          onPaste={handlePaste}
-          className="max-h-[200px] min-h-[24px] w-full resize-none bg-transparent text-[14px] leading-relaxed text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
-        />
+        <div className="relative w-full">
+          {hasHighlightedSlash && parsedSlash.command && (
+            <div
+              ref={mirrorRef}
+              aria-hidden="true"
+              className={`pointer-events-none absolute inset-0 max-h-[200px] min-h-[24px] overflow-hidden select-none ${COMPOSER_TEXT_CLASSES}`}
+            >
+              <span
+                data-testid="composer-slash-highlight"
+                className={`font-semibold ${parsedSlash.command.colorClass}`}
+              >
+                {parsedSlash.token}
+              </span>
+              <span className="text-[var(--text-primary)]">{parsedSlash.rawRest}</span>
+              {draft.endsWith("\n") ? "\n" : null}
+            </div>
+          )}
+          <textarea
+            ref={textareaRef}
+            rows={1}
+            value={draft}
+            data-testid="chat-input"
+            aria-label="Message input"
+            placeholder={
+              selectedModel
+                ? planMode
+                  ? `Plan with ${selectedModel.displayName}... (type / for commands)`
+                  : `Ask ${selectedModel.displayName}... (type / for commands)`
+                : "Configure a model in Settings to start chatting..."
+            }
+            onChange={(event) => {
+              setDraft(event.target.value);
+              setMenuDismissed(false);
+              setSelectedMenuIdx(0);
+              resizeTextarea(event.target);
+            }}
+            onScroll={(event) => syncMirrorScroll(event.currentTarget)}
+            onKeyDown={handleKeyDown}
+            onPaste={handlePaste}
+            className={`relative block max-h-[200px] min-h-[24px] resize-none overflow-y-auto bg-transparent p-0 placeholder:text-[var(--text-muted)] focus:outline-none ${COMPOSER_TEXT_CLASSES} ${
+              hasHighlightedSlash
+                ? "text-transparent caret-[var(--text-primary)] selection:bg-white/15"
+                : "text-[var(--text-primary)]"
+            }`}
+          />
+        </div>
       </div>
 
-      <div className="flex flex-wrap items-center justify-between gap-2 px-2.5 pb-2.5 pt-1">
-        <div className="flex flex-wrap items-center gap-1.5">
+      <div className="flex flex-wrap items-center justify-between gap-2 px-2.5 pt-1 pb-2.5">
+        <div className="flex flex-wrap items-center gap-1">
           <input
             ref={fileInputRef}
             type="file"
@@ -265,7 +508,7 @@ export function ChatComposer() {
             aria-label="Attach image"
             title="Attach image (up to 4 MiB)"
             onClick={() => fileInputRef.current?.click()}
-            className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-transparent text-[var(--text-secondary)] transition-colors hover:border-[var(--border-hairline)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] disabled:pointer-events-none disabled:opacity-45"
+            className="inline-flex h-7 w-7 items-center justify-center rounded-lg text-[var(--text-secondary)] transition-colors hover:bg-white/[0.05] hover:text-[var(--text-primary)] disabled:pointer-events-none disabled:opacity-45"
           >
             <ImagePlus className="h-3.5 w-3.5" strokeWidth={1.5} />
           </button>
@@ -281,42 +524,46 @@ export function ChatComposer() {
             />
           )}
 
-          <button
-            type="button"
-            disabled={turnActive}
-            data-testid="plan-mode-toggle"
-            aria-pressed={planMode}
-            aria-label={planMode ? "Disable Plan Mode" : "Enable Plan Mode"}
-            title="Toggle Plan Mode (Ctrl+Shift+P)"
-            onClick={togglePlanMode}
-            className={`inline-flex h-7 items-center gap-1.5 rounded-md border px-2 text-[11px] font-medium transition-colors disabled:pointer-events-none disabled:opacity-45 ${
-              planMode
-                ? "border-[#2c3a5e] bg-[#111726] text-[#93c5fd] hover:border-[#3e5285]"
-                : "border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:border-[#32323a] hover:text-[var(--text-primary)]"
-            }`}
-          >
-            <Compass className="h-3 w-3 shrink-0" strokeWidth={1.5} />
-            <span>Plan</span>
-          </button>
+          {planMode && (
+            <button
+              type="button"
+              disabled={turnActive}
+              data-testid="active-plan-indicator"
+              aria-label="Exit Plan Mode"
+              title="Plan Mode active (Ctrl+Shift+P or click to exit)"
+              onClick={() => setPlanMode(false)}
+              className="inline-flex h-6 items-center gap-1.5 rounded-full bg-[#93c5fd]/10 px-2 text-[11px] font-medium text-[#93c5fd] transition-colors hover:bg-[#93c5fd]/15 disabled:pointer-events-none disabled:opacity-45"
+            >
+              <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-[#93c5fd]" />
+              <span>Plan</span>
+              <X className="h-2.5 w-2.5 opacity-75" strokeWidth={2} />
+            </button>
+          )}
 
-          <button
-            type="button"
-            disabled={turnActive}
-            data-testid="composer-perm-mode"
-            aria-label={`Permission mode: ${MODE_LABELS[activePermissionMode]}. Click to switch.`}
-            title={`Permission mode: ${MODE_LABELS[activePermissionMode]} (click to cycle)`}
-            onClick={cyclePermissionMode}
-            className={`inline-flex h-7 items-center gap-1.5 rounded-md border px-2 text-[11px] font-medium transition-colors disabled:pointer-events-none disabled:opacity-45 ${
-              activePermissionMode === "auto"
-                ? "border-[#254434] bg-[#102018] text-[#86efac] hover:border-[#326148]"
-                : activePermissionMode === "read-only"
-                  ? "border-[#3f3422] bg-[#1a1611] text-[#fcd34d] hover:border-[#5b4b31]"
-                  : "border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:border-[#32323a] hover:text-[var(--text-primary)]"
-            }`}
-          >
-            <Shield className="h-3 w-3 shrink-0" strokeWidth={1.5} />
-            <span>{MODE_LABELS[activePermissionMode]}</span>
-          </button>
+          {activePermissionMode !== "ask" && (
+            <button
+              type="button"
+              disabled={turnActive}
+              data-testid="active-perm-indicator"
+              aria-label={`Permission mode: ${activePermissionMode === "auto" ? "Auto" : "Read-only"}. Click to reset to Ask.`}
+              title="Click to reset permission mode to Ask"
+              onClick={() => void setActiveProjectPermissionMode("ask")}
+              className={`inline-flex h-6 items-center gap-1.5 rounded-full px-2 text-[11px] font-medium transition-colors disabled:pointer-events-none disabled:opacity-45 ${
+                activePermissionMode === "auto"
+                  ? "bg-[#86efac]/10 text-[#86efac] hover:bg-[#86efac]/15"
+                  : "bg-[#fcd34d]/10 text-[#fcd34d] hover:bg-[#fcd34d]/15"
+              }`}
+            >
+              <span
+                aria-hidden="true"
+                className={`h-1.5 w-1.5 rounded-full ${
+                  activePermissionMode === "auto" ? "bg-[#86efac]" : "bg-[#fcd34d]"
+                }`}
+              />
+              <span>{activePermissionMode === "auto" ? "Auto" : "Read-only"}</span>
+              <X className="h-2.5 w-2.5 opacity-75" strokeWidth={2} />
+            </button>
+          )}
         </div>
 
         <div className="flex items-center">
@@ -327,7 +574,7 @@ export function ChatComposer() {
               aria-label="Stop generating"
               title="Stop generating"
               onClick={() => void cancelActiveTurn(activeSessionId ?? undefined)}
-              className="inline-flex h-7 items-center gap-1.5 rounded-md border border-[#3f2226] bg-[#1a1113] px-2.5 text-xs font-medium text-[#fca5a5] transition-colors hover:border-[#692b32] hover:bg-[#241316]"
+              className="inline-flex h-7 items-center gap-1.5 rounded-lg border border-[#3f2226] bg-[#1a1113] px-2.5 text-xs font-medium text-[#fca5a5] transition-colors hover:border-[#692b32] hover:bg-[#241316]"
             >
               <Square className="h-3 w-3 fill-current" strokeWidth={1.5} />
               <span>Stop</span>
@@ -340,7 +587,7 @@ export function ChatComposer() {
               aria-label="Send message"
               title="Send message (Enter)"
               onClick={() => void handleSubmit()}
-              className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-[var(--text-primary)] bg-[var(--text-primary)] text-[var(--bg-primary)] transition-colors hover:bg-[#e4e4e7] disabled:pointer-events-none disabled:border-[var(--border-hairline)] disabled:bg-[var(--bg-elevated)] disabled:text-[var(--text-muted)]"
+              className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-[var(--text-primary)] bg-[var(--text-primary)] text-[var(--bg-primary)] transition-colors hover:bg-[#e4e4e7] disabled:pointer-events-none disabled:border-[var(--border-hairline)] disabled:bg-[var(--bg-elevated)] disabled:text-[var(--text-muted)]"
             >
               <ArrowUp className="h-3.5 w-3.5" strokeWidth={2} />
             </button>

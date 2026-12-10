@@ -97,23 +97,33 @@ describe("PermissionsSettings and Composer Permission Mode", () => {
     });
   });
 
-  it("cycles the active project permission mode from the ChatComposer pill", async () => {
+  it("switches the active project permission mode via /auto, /readonly, and /ask slash commands", async () => {
     const client = createPreviewClient(createProjectSeed());
     const store = createAppStore(client);
 
     render(<App store={store} />);
     await waitFor(() => {
-      expect(screen.getByTestId("composer-perm-mode")).toHaveTextContent("Ask");
+      expect(screen.getByTestId("chat-input")).toBeInTheDocument();
+    });
+    expect(screen.queryByTestId("active-perm-indicator")).not.toBeInTheDocument();
+
+    const input = screen.getByTestId("chat-input");
+    fireEvent.change(input, { target: { value: "/auto" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() => {
+      expect(screen.getByTestId("active-perm-indicator")).toHaveTextContent("Auto");
     });
 
-    fireEvent.click(screen.getByTestId("composer-perm-mode"));
+    fireEvent.change(input, { target: { value: "/readonly" } });
+    fireEvent.keyDown(input, { key: "Enter" });
     await waitFor(() => {
-      expect(screen.getByTestId("composer-perm-mode")).toHaveTextContent("Auto");
+      expect(screen.getByTestId("active-perm-indicator")).toHaveTextContent("Read-only");
     });
 
-    fireEvent.click(screen.getByTestId("composer-perm-mode"));
+    fireEvent.change(input, { target: { value: "/ask" } });
+    fireEvent.keyDown(input, { key: "Enter" });
     await waitFor(() => {
-      expect(screen.getByTestId("composer-perm-mode")).toHaveTextContent("Read-Only");
+      expect(screen.queryByTestId("active-perm-indicator")).not.toBeInTheDocument();
     });
   });
 });
