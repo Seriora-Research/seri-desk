@@ -128,13 +128,13 @@ export function SplitSessionPane({ sessionId }: { sessionId: string }) {
         </div>
       </div>
 
-      <div ref={scrollRef} className="flex-1 overflow-y-auto px-4 py-4">
+      <div ref={scrollRef} className="flex-1 overflow-x-hidden overflow-y-auto px-4 py-4">
         {messages.length === 0 && !streamState?.turnActive && !pendingInterrupt ? (
           <p className="py-8 text-center text-[12px] text-[#52525B]">
             No messages yet. Send a mailbox task below to wake this session.
           </p>
         ) : (
-          <div className="flex flex-col gap-4">
+          <div className="flex min-w-0 flex-col gap-4">
             {messages
               .filter((m) => m.role !== "tool")
               .map((msg) => (
