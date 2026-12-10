@@ -20,15 +20,16 @@ use crate::models::{
     PluginStateRecord, Project, ProjectKind, ReviewProposalKind, ReviewProposalRecord,
     ReviewProposalStatus, ScheduleCadenceKind, SchedulePhase, ScheduleRecord, ScheduleRunRecord,
     ScheduleRunStatus, ScheduleRuntimeState, ScrubReport, SessionCompactState, SessionSummary,
-    StoredMessage, TrajectoryEventRecord, TrajectoryStats, TrajectoryTierCount,
-    UpdateLocalEndpointInput, UpdateProjectInput, UpdateScheduleInput, UpdateScheduleRunInput,
-    UpsertHooksTrustInput, UpsertLocalModelOverrideInput, UpsertMcpTrustInput,
-    UpsertPluginStateInput, GENERAL_PROJECT_ID,
+    StoredMessage, TrajectoryCompactionRecord, TrajectoryEventRecord, TrajectoryStats,
+    TrajectoryTierCount, UncompactedSessionCandidate, UpdateLocalEndpointInput, UpdateProjectInput,
+    UpdateScheduleInput, UpdateScheduleRunInput, UpsertHooksTrustInput,
+    UpsertLocalModelOverrideInput, UpsertMcpTrustInput, UpsertPluginStateInput,
+    UpsertTrajectoryCompactionInput, GENERAL_PROJECT_ID,
 };
 use crate::redact::{redact_json, redact_text, SecretKind};
 use crate::secrets::SecretId;
 
-const LATEST_SCHEMA_VERSION: i64 = 7;
+const LATEST_SCHEMA_VERSION: i64 = 8;
 pub const DEFAULT_KEEP_CHECKPOINT_SESSIONS: usize = 30;
 const BUSY_TIMEOUT_MS: i64 = 5_000;
 const DEFAULT_SEARCH_LIMIT: u32 = 20;
@@ -366,6 +367,29 @@ CREATE INDEX IF NOT EXISTS idx_trajectory_events_project_created
 
 CREATE INDEX IF NOT EXISTS idx_trajectory_events_created
     ON trajectory_events(created_at_ms ASC);
+"#;
+
+const MIGRATION_V8_SQL: &str = r#"
+CREATE TABLE IF NOT EXISTS trajectory_compactions (
+    session_id TEXT PRIMARY KEY NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    schema_version INTEGER NOT NULL DEFAULT 1,
+    last_event_seq INTEGER NOT NULL,
+    primary_model_id TEXT,
+    primary_provider_id TEXT,
+    effective_tier TEXT NOT NULL,
+    tier_mixed INTEGER NOT NULL DEFAULT 0,
+    metrics_json TEXT NOT NULL,
+    narrative_json TEXT NOT NULL,
+    created_at_ms INTEGER NOT NULL,
+    updated_at_ms INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_trajectory_compactions_tier_updated
+    ON trajectory_compactions(effective_tier, updated_at_ms DESC);
+
+CREATE INDEX IF NOT EXISTS idx_trajectory_compactions_project_updated
+    ON trajectory_compactions(project_id, updated_at_ms DESC);
 "#;
 
 #[derive(Clone)]
@@ -3697,9 +3721,161 @@ impl Database {
     }
 
     pub fn clear_trajectory_events(&self) -> Result<u64, StorageError> {
-        let conn = self.lock()?;
-        let deleted = conn.execute("DELETE FROM trajectory_events", [])?;
+        let mut conn = self.lock()?;
+        let tx = conn.transaction()?;
+        let deleted = tx.execute("DELETE FROM trajectory_events", [])?;
+        let _ = tx.execute("DELETE FROM trajectory_compactions", [])?;
+        tx.commit()?;
         Ok(deleted as u64)
+    }
+
+    pub fn upsert_trajectory_compaction(
+        &self,
+        input: UpsertTrajectoryCompactionInput,
+    ) -> Result<TrajectoryCompactionRecord, StorageError> {
+        let session_id = input.session_id.trim();
+        let project_id = input.project_id.trim();
+        let effective_tier = input.effective_tier.trim();
+        if session_id.is_empty() || project_id.is_empty() || effective_tier.is_empty() {
+            return Err(StorageError::InvalidInput(
+                "trajectory compaction requires non-empty session_id, project_id, and effective_tier"
+                    .to_string(),
+            ));
+        }
+
+        let parsed_narrative: Value = serde_json::from_str(&input.narrative_json)
+            .unwrap_or_else(|_| Value::String(input.narrative_json.clone()));
+        let (redacted_narrative, _) = redact_json(&parsed_narrative, &HashSet::new());
+        let narrative_json = serde_json::to_string(&redacted_narrative)?;
+        let now = now_ms();
+        let schema_version = input.schema_version.max(1);
+
+        let conn = self.lock()?;
+        conn.execute(
+            "INSERT INTO trajectory_compactions (
+                session_id, project_id, schema_version, last_event_seq,
+                primary_model_id, primary_provider_id, effective_tier, tier_mixed,
+                metrics_json, narrative_json, created_at_ms, updated_at_ms
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11)
+             ON CONFLICT(session_id) DO UPDATE SET
+                project_id = excluded.project_id,
+                schema_version = excluded.schema_version,
+                last_event_seq = excluded.last_event_seq,
+                primary_model_id = excluded.primary_model_id,
+                primary_provider_id = excluded.primary_provider_id,
+                effective_tier = excluded.effective_tier,
+                tier_mixed = excluded.tier_mixed,
+                metrics_json = excluded.metrics_json,
+                narrative_json = excluded.narrative_json,
+                updated_at_ms = excluded.updated_at_ms",
+            params![
+                session_id,
+                project_id,
+                i64::from(schema_version),
+                i64::from(input.last_event_seq),
+                input.primary_model_id,
+                input.primary_provider_id,
+                effective_tier,
+                i64::from(input.tier_mixed),
+                input.metrics_json,
+                narrative_json,
+                now,
+            ],
+        )?;
+
+        conn.query_row(
+            "SELECT session_id, project_id, schema_version, last_event_seq,
+                    primary_model_id, primary_provider_id, effective_tier, tier_mixed,
+                    metrics_json, narrative_json, created_at_ms, updated_at_ms
+             FROM trajectory_compactions
+             WHERE session_id = ?1",
+            params![session_id],
+            row_to_trajectory_compaction,
+        )
+        .map_err(StorageError::from)
+    }
+
+    pub fn get_trajectory_compaction(
+        &self,
+        session_id: &str,
+    ) -> Result<Option<TrajectoryCompactionRecord>, StorageError> {
+        let conn = self.lock()?;
+        conn.query_row(
+            "SELECT session_id, project_id, schema_version, last_event_seq,
+                    primary_model_id, primary_provider_id, effective_tier, tier_mixed,
+                    metrics_json, narrative_json, created_at_ms, updated_at_ms
+             FROM trajectory_compactions
+             WHERE session_id = ?1",
+            params![session_id.trim()],
+            row_to_trajectory_compaction,
+        )
+        .optional()
+        .map_err(StorageError::from)
+    }
+
+    pub fn list_trajectory_compactions(
+        &self,
+        allowed_tiers: Option<&[&str]>,
+        limit: u32,
+    ) -> Result<Vec<TrajectoryCompactionRecord>, StorageError> {
+        let conn = self.lock()?;
+        let capped = i64::from(limit.clamp(1, 500));
+        let mut stmt = conn.prepare(
+            "SELECT session_id, project_id, schema_version, last_event_seq,
+                    primary_model_id, primary_provider_id, effective_tier, tier_mixed,
+                    metrics_json, narrative_json, created_at_ms, updated_at_ms
+             FROM trajectory_compactions
+             ORDER BY updated_at_ms DESC
+             LIMIT ?1",
+        )?;
+        let rows = stmt.query_map(params![capped], row_to_trajectory_compaction)?;
+        let mut results = Vec::new();
+        for row in rows {
+            let record = row?;
+            if let Some(tiers) = allowed_tiers {
+                if !tiers.iter().any(|t| *t == record.effective_tier) {
+                    continue;
+                }
+            }
+            results.push(record);
+        }
+        Ok(results)
+    }
+
+    pub fn list_uncompacted_trajectory_sessions(
+        &self,
+        since_ms: Option<i64>,
+        limit: u32,
+    ) -> Result<Vec<UncompactedSessionCandidate>, StorageError> {
+        let conn = self.lock()?;
+        let capped = i64::from(limit.clamp(1, 500));
+        let mut stmt = conn.prepare(
+            "SELECT te.session_id,
+                    te.project_id,
+                    MAX(te.seq) AS latest_seq,
+                    MAX(te.created_at_ms) AS latest_ms
+             FROM trajectory_events te
+             LEFT JOIN trajectory_compactions tc ON tc.session_id = te.session_id
+             WHERE (?1 IS NULL OR te.created_at_ms >= ?1)
+             GROUP BY te.session_id, te.project_id
+             HAVING tc.session_id IS NULL OR MAX(te.seq) > tc.last_event_seq
+             ORDER BY latest_ms DESC
+             LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![since_ms, capped], |row| {
+            let latest_seq: i64 = row.get(2)?;
+            Ok(UncompactedSessionCandidate {
+                session_id: row.get(0)?,
+                project_id: row.get(1)?,
+                latest_event_seq: u32::try_from(latest_seq.max(0)).unwrap_or(u32::MAX),
+                latest_event_ms: row.get(3)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
     }
 
     pub fn trajectory_stats(&self) -> Result<TrajectoryStats, StorageError> {
@@ -3796,6 +3972,26 @@ impl Database {
         }
         Ok(out)
     }
+}
+
+fn row_to_trajectory_compaction(row: &Row<'_>) -> rusqlite::Result<TrajectoryCompactionRecord> {
+    let schema_version: i64 = row.get(2)?;
+    let last_event_seq: i64 = row.get(3)?;
+    let tier_mixed: i64 = row.get(7)?;
+    Ok(TrajectoryCompactionRecord {
+        session_id: row.get(0)?,
+        project_id: row.get(1)?,
+        schema_version: u32::try_from(schema_version.max(1)).unwrap_or(1),
+        last_event_seq: u32::try_from(last_event_seq.max(0)).unwrap_or(0),
+        primary_model_id: row.get(4)?,
+        primary_provider_id: row.get(5)?,
+        effective_tier: row.get(6)?,
+        tier_mixed: tier_mixed != 0,
+        metrics_json: row.get(8)?,
+        narrative_json: row.get(9)?,
+        created_at_ms: row.get(10)?,
+        updated_at_ms: row.get(11)?,
+    })
 }
 
 fn row_to_trajectory_event(row: &Row<'_>) -> rusqlite::Result<TrajectoryEventRecord> {
@@ -3909,6 +4105,13 @@ fn run_migrations(conn: &mut Connection) -> Result<(), StorageError> {
         let tx = conn.transaction()?;
         tx.execute_batch(MIGRATION_V7_SQL)?;
         tx.pragma_update(None, "user_version", 7i64)?;
+        tx.commit()?;
+    }
+
+    if current_version < 8 {
+        let tx = conn.transaction()?;
+        tx.execute_batch(MIGRATION_V8_SQL)?;
+        tx.pragma_update(None, "user_version", 8i64)?;
         tx.commit()?;
     }
 
@@ -7120,5 +7323,95 @@ mod tests {
             .unwrap()
             .is_empty());
         assert_eq!(db.list_trajectory_events(&new_session.id).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn migration_v8_trajectory_compactions_is_incremental_and_redacts_narrative() {
+        let db = Database::open_in_memory().unwrap();
+        let proj = db
+            .create_project(CreateProjectInput {
+                name: "Demo".to_string(),
+                roots: Vec::new(),
+            })
+            .unwrap();
+        let session = db
+            .create_session(CreateSessionInput {
+                project_id: proj.id.clone(),
+                title: Some("S1".to_string()),
+            })
+            .unwrap();
+
+        db.insert_trajectory_event(NewTrajectoryEventInput {
+            v: 1,
+            session_id: session.id.clone(),
+            project_id: proj.id.clone(),
+            kind: "turn_start".to_string(),
+            actor: "parent".to_string(),
+            provider_id: Some("openai".to_string()),
+            model_id: Some("gpt-5.4".to_string()),
+            model_tier: Some("frontier".to_string()),
+            credential_kind: Some("subscription".to_string()),
+            payload_json: "{}".to_string(),
+            created_at_ms: Some(1_000),
+        })
+        .unwrap();
+
+        let pending = db.list_uncompacted_trajectory_sessions(None, 50).unwrap();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].session_id, session.id);
+        assert_eq!(pending[0].latest_event_seq, 1);
+
+        let saved = db
+            .upsert_trajectory_compaction(UpsertTrajectoryCompactionInput {
+                session_id: session.id.clone(),
+                project_id: proj.id.clone(),
+                schema_version: 1,
+                last_event_seq: 1,
+                primary_model_id: Some("gpt-5.4".to_string()),
+                primary_provider_id: Some("openai".to_string()),
+                effective_tier: "frontier".to_string(),
+                tier_mixed: false,
+                metrics_json: r#"{"toolCallsTotal":0}"#.to_string(),
+                narrative_json: serde_json::json!({
+                    "summary": "Used key ghp_1234567890abcdefghijWXYZ in output"
+                })
+                .to_string(),
+            })
+            .unwrap();
+        assert!(saved.narrative_json.contains("[redacted:github-pat:WXYZ]"));
+        assert!(!saved.narrative_json.contains("ghp_1234567890"));
+
+        assert!(db
+            .list_uncompacted_trajectory_sessions(None, 50)
+            .unwrap()
+            .is_empty());
+
+        // Appending a new event marks the session stale for incremental recompaction.
+        db.insert_trajectory_event(NewTrajectoryEventInput {
+            v: 1,
+            session_id: session.id.clone(),
+            project_id: proj.id.clone(),
+            kind: "done".to_string(),
+            actor: "parent".to_string(),
+            provider_id: Some("openai".to_string()),
+            model_id: Some("gpt-5.4".to_string()),
+            model_tier: Some("frontier".to_string()),
+            credential_kind: Some("subscription".to_string()),
+            payload_json: r#"{"reason":"no-tool-call"}"#.to_string(),
+            created_at_ms: Some(2_000),
+        })
+        .unwrap();
+        let stale = db.list_uncompacted_trajectory_sessions(None, 50).unwrap();
+        assert_eq!(stale.len(), 1);
+        assert_eq!(stale[0].latest_event_seq, 2);
+
+        let frontier_only = db
+            .list_trajectory_compactions(Some(&["frontier"]), 20)
+            .unwrap();
+        assert_eq!(frontier_only.len(), 1);
+        assert!(db
+            .list_trajectory_compactions(Some(&["local-small"]), 20)
+            .unwrap()
+            .is_empty());
     }
 }

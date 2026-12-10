@@ -897,3 +897,44 @@ pub struct TrajectoryStats {
     pub newest_event_ms: Option<i64>,
     pub by_tier: Vec<TrajectoryTierCount>,
 }
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct TrajectoryCompactionRecord {
+    pub session_id: String,
+    pub project_id: String,
+    pub schema_version: u32,
+    pub last_event_seq: u32,
+    pub primary_model_id: Option<String>,
+    pub primary_provider_id: Option<String>,
+    pub effective_tier: String,
+    pub tier_mixed: bool,
+    pub metrics_json: String,
+    pub narrative_json: String,
+    #[specta(type = Number)]
+    pub created_at_ms: i64,
+    #[specta(type = Number)]
+    pub updated_at_ms: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UpsertTrajectoryCompactionInput {
+    pub session_id: String,
+    pub project_id: String,
+    pub schema_version: u32,
+    pub last_event_seq: u32,
+    pub primary_model_id: Option<String>,
+    pub primary_provider_id: Option<String>,
+    pub effective_tier: String,
+    pub tier_mixed: bool,
+    pub metrics_json: String,
+    pub narrative_json: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UncompactedSessionCandidate {
+    pub session_id: String,
+    pub project_id: String,
+    pub latest_event_seq: u32,
+    pub latest_event_ms: i64,
+}
