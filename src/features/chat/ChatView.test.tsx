@@ -250,10 +250,10 @@ describe("Minimalist Chat UI", () => {
 
     fireEvent.click(screen.getByTestId("model-switcher-btn"));
     const popover = screen.getByTestId("model-switcher-popover");
-    expect(within(popover).getByText("Subscriptions")).toBeInTheDocument();
-    expect(within(popover).getByText("Local")).toBeInTheDocument();
-    expect(within(popover).getByText("BYOK")).toBeInTheDocument();
-    expect(within(popover).getByText("Aggregators")).toBeInTheDocument();
+    expect(within(popover).getByText("Subscription · Grok · Grok #1")).toBeInTheDocument();
+    expect(within(popover).getByText("Local Models")).toBeInTheDocument();
+    expect(within(popover).getByText("API Key · Anthropic · Anthropic #1")).toBeInTheDocument();
+    expect(within(popover).getByText("API Key · OpenRouter · OpenRouter #1")).toBeInTheDocument();
 
     fireEvent.change(within(popover).getByTestId("model-search-input"), {
       target: { value: "qwen" },
@@ -274,10 +274,13 @@ describe("Minimalist Chat UI", () => {
 
     const activeSessionBeforeSwitch = store.getState().activeSessionId;
 
+    const anthropicAccountId =
+      store.getState().credentialAccounts?.apiKeys.find((acc) => acc.providerId === "anthropic")
+        ?.id ?? "";
     fireEvent.click(screen.getByTestId("model-switcher-btn"));
     fireEvent.click(
       within(screen.getByTestId("model-switcher-popover")).getByTestId(
-        "model-option-apiKey-anthropic-claude-sonnet-4-5",
+        `model-option-apiKey-anthropic-${anthropicAccountId}-claude-sonnet-4-5`,
       ),
     );
 
@@ -523,5 +526,106 @@ describe("Minimalist Chat UI", () => {
     } finally {
       anchorClickSpy.mockRestore();
     }
+  });
+
+  it("differentiates multiple subscriptions and API keys for the same provider in ModelSwitcher and routes credentialId on send", async () => {
+    const sentInputs: SendChatInput_Deserialize[] = [];
+    const client = createPreviewClient({
+      subscriptionAccounts: [
+        {
+          id: "sub-chatgpt-personal",
+          providerId: "openai",
+          label: "Personal",
+          accountId: "chatgpt_personal_1",
+          planType: "plus",
+          isDefault: true,
+        },
+        {
+          id: "sub-chatgpt-work",
+          providerId: "openai",
+          label: "Work",
+          accountId: "chatgpt_work_2",
+          planType: "pro",
+          isDefault: false,
+        },
+      ],
+      apiKeyAccounts: [
+        {
+          id: "api-openai-prod",
+          providerId: "openai",
+          label: "Prod",
+          apiKey: "sk-openai-prod-1234567890",
+          isDefault: true,
+        },
+      ],
+      sendChatResponder: async (input, onEvent) => {
+        sentInputs.push(input);
+        const reply = `Routed via ${input.credentialKind}:${input.credentialId}`;
+        onEvent({ type: "text-delta", text: reply });
+        onEvent({
+          type: "done",
+          reason: "no-tool-call",
+          totalUsage: { inputTokens: 10, outputTokens: 5, cacheReadTokens: 0, cacheWriteTokens: 0 },
+          totalCost: { amountUsd: null, status: "included", source: "subscription" },
+        });
+        return { assistantText: reply };
+      },
+    });
+    const store = createAppStore(client);
+    render(<App store={store} />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("model-switcher-btn")).toHaveTextContent("GPT-5.3 Codex");
+      expect(screen.getByTestId("model-switcher-active-pill")).toHaveTextContent("Sub · Personal");
+    });
+
+    fireEvent.click(screen.getByTestId("model-switcher-btn"));
+    const popover = screen.getByTestId("model-switcher-popover");
+    expect(within(popover).getByText("Subscription · ChatGPT · Personal")).toBeInTheDocument();
+    expect(within(popover).getByText("Subscription · ChatGPT · Work")).toBeInTheDocument();
+    expect(within(popover).getByText("API Key · OpenAI · Prod")).toBeInTheDocument();
+
+    const prodApiOption = within(popover).getByTestId(
+      "model-option-apiKey-openai-api-openai-prod-gpt-4.1",
+    );
+    expect(prodApiOption).toHaveTextContent("API · Prod");
+    fireEvent.click(prodApiOption);
+
+    expect(store.getState().selectedModel?.credentialKind).toBe("apiKey");
+    expect(store.getState().selectedModel?.credentialId).toBe("api-openai-prod");
+    expect(screen.getByTestId("model-switcher-active-pill")).toHaveTextContent("API · Prod");
+
+    fireEvent.change(screen.getByTestId("chat-input"), { target: { value: "Use API Prod" } });
+    fireEvent.click(screen.getByTestId("chat-send-btn"));
+
+    await waitFor(() => {
+      expect(screen.getByText("Routed via apiKey:api-openai-prod")).toBeInTheDocument();
+    });
+    expect(sentInputs[0]?.credentialKind).toBe("apiKey");
+    expect(sentInputs[0]?.credentialId).toBe("api-openai-prod");
+
+    fireEvent.click(screen.getByTestId("model-switcher-btn"));
+    const reopened = screen.getByTestId("model-switcher-popover");
+    fireEvent.change(within(reopened).getByTestId("model-search-input"), {
+      target: { value: "sub work" },
+    });
+    const workSubOption = within(reopened).getByTestId(
+      "model-option-subscription-openai-sub-chatgpt-work-gpt-5.3-codex",
+    );
+    expect(workSubOption).toHaveTextContent("Sub · Work");
+    fireEvent.click(workSubOption);
+
+    expect(store.getState().selectedModel?.credentialKind).toBe("subscription");
+    expect(store.getState().selectedModel?.credentialId).toBe("sub-chatgpt-work");
+    expect(screen.getByTestId("model-switcher-active-pill")).toHaveTextContent("Sub · Work");
+
+    fireEvent.change(screen.getByTestId("chat-input"), { target: { value: "Use Sub Work" } });
+    fireEvent.click(screen.getByTestId("chat-send-btn"));
+
+    await waitFor(() => {
+      expect(screen.getByText("Routed via subscription:sub-chatgpt-work")).toBeInTheDocument();
+    });
+    expect(sentInputs[1]?.credentialKind).toBe("subscription");
+    expect(sentInputs[1]?.credentialId).toBe("sub-chatgpt-work");
   });
 });
