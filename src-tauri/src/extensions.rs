@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use seri_extensions::{
     approve_stdio_server, is_stdio_approved, redact_mcp_text, sync_server_trust, ArchivistConfig,
     EffectiveExtensions, McpServerSpec, McpToolDescriptor, McpTransportConfig, MemoryScope,
@@ -16,6 +17,8 @@ use crate::state::AppState;
 
 const ARCHIVIST_CONFIG_SETTING_KEY: &str = "extensions.archivist.config";
 const USER_MCP_SERVERS_SETTING_KEY: &str = "extensions.mcp.user_servers";
+const OFFICIAL_MCP_REGISTRY_URL: &str = "https://registry.modelcontextprotocol.io/v0/servers";
+const MCP_REGISTRY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
@@ -98,6 +101,31 @@ struct StoredUserMcpServer {
 
 fn default_user_mcp_source() -> String {
     "user".to_string()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct McpRegistryFieldSpec {
+    pub name: String,
+    pub description: Option<String>,
+    pub is_secret: bool,
+    pub is_required: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct McpRegistryServerEntry {
+    pub registry_name: String,
+    pub suggested_name: String,
+    pub title: String,
+    pub description: String,
+    pub version: String,
+    pub website_url: Option<String>,
+    pub transport_kind: String,
+    pub url: Option<String>,
+    pub command: Option<String>,
+    pub args: Vec<String>,
+    pub fields: Vec<McpRegistryFieldSpec>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
@@ -746,6 +774,301 @@ pub(crate) fn set_user_mcp_server_enabled_impl(
     list_mcp_servers_impl(state, project_id)
 }
 
+fn suggest_registry_server_name(registry_name: &str) -> String {
+    let tail = registry_name
+        .rsplit('/')
+        .next()
+        .unwrap_or(registry_name)
+        .trim();
+    let mut out = String::with_capacity(tail.len().min(48));
+    for ch in tail.chars() {
+        if ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.') {
+            out.push(ch.to_ascii_lowercase());
+        } else {
+            out.push('-');
+        }
+        if out.len() >= 48 {
+            break;
+        }
+    }
+    let cleaned = out.trim_matches(|c| c == '-' || c == '.' || c == '_');
+    if cleaned.is_empty() {
+        "mcp-server".to_string()
+    } else {
+        cleaned.to_string()
+    }
+}
+
+fn parse_registry_fields(arr: Option<&Vec<Value>>) -> Vec<McpRegistryFieldSpec> {
+    let Some(items) = arr else {
+        return Vec::new();
+    };
+    let mut fields = Vec::new();
+    for item in items {
+        let Some(obj) = item.as_object() else {
+            continue;
+        };
+        let Some(name) = obj
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        let description = obj
+            .get("description")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned);
+        let is_secret = obj
+            .get("isSecret")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let is_required = obj
+            .get("isRequired")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        fields.push(McpRegistryFieldSpec {
+            name: name.to_string(),
+            description,
+            is_secret,
+            is_required,
+        });
+    }
+    fields
+}
+
+struct ParsedRegistryTransport {
+    transport_kind: String,
+    url: Option<String>,
+    command: Option<String>,
+    args: Vec<String>,
+    fields: Vec<McpRegistryFieldSpec>,
+}
+
+fn parse_mcp_registry_response(body: &Value) -> Vec<McpRegistryServerEntry> {
+    let Some(servers) = body.get("servers").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+
+    let mut deduped: BTreeMap<String, (bool, usize, McpRegistryServerEntry)> = BTreeMap::new();
+
+    for (idx, item) in servers.iter().enumerate() {
+        let Some(server) = item.get("server").and_then(Value::as_object) else {
+            continue;
+        };
+        let Some(registry_name) = server
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        let is_latest = item
+            .get("_meta")
+            .and_then(|m| m.get("io.modelcontextprotocol.registry/official"))
+            .and_then(|o| o.get("isLatest"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+
+        let title = server
+            .get("title")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(registry_name)
+            .to_string();
+        let description = server
+            .get("description")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or_default()
+            .to_string();
+        let version = server
+            .get("version")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or("latest")
+            .to_string();
+        let website_url = server
+            .get("websiteUrl")
+            .and_then(Value::as_str)
+            .or_else(|| {
+                server
+                    .get("repository")
+                    .and_then(|r| r.get("url"))
+                    .and_then(Value::as_str)
+            })
+            .map(str::trim)
+            .filter(|s| s.starts_with("https://") || s.starts_with("http://"))
+            .map(ToOwned::to_owned);
+
+        let mut transport: Option<ParsedRegistryTransport> = None;
+
+        if let Some(remotes) = server.get("remotes").and_then(Value::as_array) {
+            for remote in remotes {
+                let Some(obj) = remote.as_object() else {
+                    continue;
+                };
+                let remote_type = obj.get("type").and_then(Value::as_str).unwrap_or("");
+                if !matches!(remote_type, "streamable-http" | "http") {
+                    continue;
+                }
+                let Some(url) = obj
+                    .get("url")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|u| u.starts_with("https://") || u.starts_with("http://"))
+                else {
+                    continue;
+                };
+                let fields = parse_registry_fields(obj.get("headers").and_then(Value::as_array));
+                transport = Some(ParsedRegistryTransport {
+                    transport_kind: "http".to_string(),
+                    url: Some(url.to_string()),
+                    command: None,
+                    args: Vec::new(),
+                    fields,
+                });
+                break;
+            }
+        }
+
+        if transport.is_none() {
+            if let Some(packages) = server.get("packages").and_then(Value::as_array) {
+                for pkg in packages {
+                    let Some(obj) = pkg.as_object() else {
+                        continue;
+                    };
+                    let pkg_transport = obj
+                        .get("transport")
+                        .and_then(|t| t.get("type"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("stdio");
+                    if pkg_transport != "stdio" {
+                        continue;
+                    }
+                    let Some(identifier) = obj
+                        .get("identifier")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    else {
+                        continue;
+                    };
+                    let registry_type = obj
+                        .get("registryType")
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    let (cmd, args) = match registry_type {
+                        "npm" => (
+                            "npx".to_string(),
+                            vec!["-y".to_string(), identifier.to_string()],
+                        ),
+                        "pypi" => ("uvx".to_string(), vec![identifier.to_string()]),
+                        _ => continue,
+                    };
+                    let fields = parse_registry_fields(
+                        obj.get("environmentVariables").and_then(Value::as_array),
+                    );
+                    transport = Some(ParsedRegistryTransport {
+                        transport_kind: "stdio".to_string(),
+                        url: None,
+                        command: Some(cmd),
+                        args,
+                        fields,
+                    });
+                    break;
+                }
+            }
+        }
+
+        let Some(ParsedRegistryTransport {
+            transport_kind,
+            url,
+            command,
+            args,
+            fields,
+        }) = transport
+        else {
+            continue;
+        };
+
+        let entry = McpRegistryServerEntry {
+            registry_name: registry_name.to_string(),
+            suggested_name: suggest_registry_server_name(registry_name),
+            title,
+            description,
+            version,
+            website_url,
+            transport_kind,
+            url,
+            command,
+            args,
+            fields,
+        };
+
+        match deduped.get(registry_name) {
+            Some((existing_latest, _, _)) if *existing_latest && !is_latest => {}
+            _ => {
+                deduped.insert(registry_name.to_string(), (is_latest, idx, entry));
+            }
+        }
+    }
+
+    let mut ordered: Vec<(usize, McpRegistryServerEntry)> = deduped
+        .into_values()
+        .map(|(_, idx, entry)| (idx, entry))
+        .collect();
+    ordered.sort_by_key(|(idx, _)| *idx);
+    ordered.into_iter().map(|(_, entry)| entry).collect()
+}
+
+pub(crate) async fn search_mcp_registry_impl(
+    state: &AppState,
+    query: &str,
+    limit: Option<u32>,
+) -> Result<Vec<McpRegistryServerEntry>, String> {
+    let mut url = Url::parse(OFFICIAL_MCP_REGISTRY_URL).map_err(|err| err.to_string())?;
+    let capped_limit = limit.unwrap_or(25).clamp(1, 50);
+    {
+        let mut pairs = url.query_pairs_mut();
+        pairs.append_pair("version", "latest");
+        pairs.append_pair("limit", &capped_limit.to_string());
+        let trimmed = query.trim();
+        if !trimmed.is_empty() {
+            pairs.append_pair("search", trimmed);
+        }
+    }
+
+    let response = state
+        .provider_client
+        .http_client()
+        .get(url)
+        .timeout(MCP_REGISTRY_TIMEOUT)
+        .header("Accept", "application/json")
+        .send()
+        .await
+        .map_err(|err| format!("Failed to reach Official MCP Registry: {err}"))?;
+
+    if !response.status().is_success() {
+        return Err(format!(
+            "Official MCP Registry returned HTTP {}.",
+            response.status().as_u16()
+        ));
+    }
+
+    let body: Value = response
+        .json()
+        .await
+        .map_err(|err| format!("Invalid Official MCP Registry JSON: {err}"))?;
+
+    Ok(parse_mcp_registry_response(&body))
+}
+
 pub(crate) fn delete_user_mcp_server_impl(
     state: &AppState,
     project_id: &str,
@@ -1172,5 +1495,103 @@ mod tests {
         assert_eq!(after_delete[0].name, "local-mcp");
         let secret_key = SecretKey::tool_api_key("mcp-h-context7-0-authorization").unwrap();
         assert!(!state.secrets.has(&secret_key).unwrap());
+    }
+
+    #[test]
+    fn mcp_registry_parser_prefers_latest_and_maps_http_and_npm_stdio() {
+        let payload = serde_json::json!({
+            "servers": [
+                {
+                    "server": {
+                        "name": "io.github.upstash/context7",
+                        "title": "Context7 Old",
+                        "description": "Old version",
+                        "version": "1.0.0",
+                        "remotes": [
+                            { "type": "streamable-http", "url": "https://old.example/mcp" }
+                        ]
+                    },
+                    "_meta": { "io.modelcontextprotocol.registry/official": { "isLatest": false } }
+                },
+                {
+                    "server": {
+                        "name": "io.github.upstash/context7",
+                        "title": "Context7",
+                        "description": "Up-to-date docs",
+                        "version": "4.9.8",
+                        "websiteUrl": "https://context7.com",
+                        "remotes": [
+                            {
+                                "type": "streamable-http",
+                                "url": "https://mcp.context7.com/mcp",
+                                "headers": [
+                                    {
+                                        "name": "Authorization",
+                                        "description": "API key",
+                                        "isSecret": true,
+                                        "isRequired": false
+                                    }
+                                ]
+                            }
+                        ]
+                    },
+                    "_meta": { "io.modelcontextprotocol.registry/official": { "isLatest": true } }
+                },
+                {
+                    "server": {
+                        "name": "io.github.example/filesystem",
+                        "title": "Filesystem",
+                        "description": "Local FS",
+                        "version": "2.0.0",
+                        "packages": [
+                            {
+                                "registryType": "npm",
+                                "identifier": "@example/fs-mcp",
+                                "transport": { "type": "stdio" },
+                                "environmentVariables": [
+                                    {
+                                        "name": "FS_TOKEN",
+                                        "isSecret": true,
+                                        "isRequired": true
+                                    }
+                                ]
+                            }
+                        ]
+                    },
+                    "_meta": { "io.modelcontextprotocol.registry/official": { "isLatest": true } }
+                },
+                {
+                    "server": {
+                        "name": "io.github.example/unsupported",
+                        "title": "OCI Only",
+                        "version": "1.0.0",
+                        "packages": [
+                            { "registryType": "oci", "identifier": "ghcr.io/x/y", "transport": { "type": "stdio" } }
+                        ]
+                    }
+                }
+            ]
+        });
+
+        let parsed = parse_mcp_registry_response(&payload);
+        assert_eq!(parsed.len(), 2);
+
+        assert_eq!(parsed[0].suggested_name, "context7");
+        assert_eq!(parsed[0].version, "4.9.8");
+        assert_eq!(parsed[0].transport_kind, "http");
+        assert_eq!(
+            parsed[0].url.as_deref(),
+            Some("https://mcp.context7.com/mcp")
+        );
+        assert_eq!(parsed[0].fields.len(), 1);
+        assert_eq!(parsed[0].fields[0].name, "Authorization");
+        assert!(parsed[0].fields[0].is_secret);
+
+        assert_eq!(parsed[1].suggested_name, "filesystem");
+        assert_eq!(parsed[1].transport_kind, "stdio");
+        assert_eq!(parsed[1].command.as_deref(), Some("npx"));
+        assert_eq!(parsed[1].args, vec!["-y", "@example/fs-mcp"]);
+        assert_eq!(parsed[1].fields[0].name, "FS_TOKEN");
+        assert!(parsed[1].fields[0].is_required);
     }
 }
