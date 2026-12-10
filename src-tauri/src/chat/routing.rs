@@ -597,7 +597,7 @@ pub(crate) fn credential_kind_to_str(kind: CredentialKind) -> &'static str {
 
 pub(crate) fn parse_credential_kind(raw: &str) -> Option<CredentialKind> {
     match raw.trim() {
-        "apiKey" | "api_key" => Some(CredentialKind::ApiKey),
+        "apiKey" | "api_key" | "api-key" => Some(CredentialKind::ApiKey),
         "subscription" => Some(CredentialKind::Subscription),
         "local" => Some(CredentialKind::Local),
         _ => None,

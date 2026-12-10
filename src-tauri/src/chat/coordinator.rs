@@ -901,7 +901,9 @@ pub(crate) fn schedule_mailbox_wakeup(state: AppState, session_id: String) {
             run_mailbox_worker(state, session_id).await;
         });
     } else {
-        state.finish_mailbox_worker(&session_id);
+        tauri::async_runtime::spawn(async move {
+            run_mailbox_worker(state, session_id).await;
+        });
     }
 }
 
