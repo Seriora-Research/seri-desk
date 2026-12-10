@@ -1,4 +1,15 @@
-import { AlertCircle, Plus, RotateCcw, Shield, ShieldAlert, X } from "lucide-react";
+import {
+  AlertCircle,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Lock,
+  Plus,
+  RotateCcw,
+  Shield,
+  ShieldAlert,
+  X,
+} from "lucide-react";
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import type {
   CategoryAction,
@@ -15,6 +26,7 @@ interface ModeSpec {
   id: PermissionMode;
   label: string;
   description: string;
+  icon: typeof Lock;
 }
 
 const MODES: readonly ModeSpec[] = [
@@ -22,16 +34,19 @@ const MODES: readonly ModeSpec[] = [
     id: "read-only",
     label: "Read-Only",
     description: "Read workspace files only. Mutations, shell, web, and MCP are blocked.",
+    icon: Lock,
   },
   {
     id: "ask",
     label: "Ask",
     description: "Prompt before mutating files, running shell commands, or crossing roots.",
+    icon: Shield,
   },
   {
     id: "auto",
     label: "Auto",
     description: "Run allowed actions automatically while keeping catastrophic rails active.",
+    icon: ShieldAlert,
   },
 ];
 
@@ -114,6 +129,7 @@ export function PermissionsSettings() {
   const activeProject = projects.find((p) => p.id === activeProjectId) ?? projects[0] ?? null;
 
   const [scope, setScope] = useState<PolicyScope>("global");
+  const [advancedOpen, setAdvancedOpen] = useState(false);
   const [prefixInput, setPrefixInput] = useState("");
   const [denyInput, setDenyInput] = useState("");
   const [saving, setSaving] = useState(false);
@@ -266,7 +282,15 @@ export function PermissionsSettings() {
     }
   };
 
-  const activeModeSpec = MODES.find((m) => m.id === activePolicy.mode) ?? MODES[1];
+  const customCategoryCount = CATEGORY_ROWS.filter(
+    (row) => activePolicy[row.field] !== "ask",
+  ).length;
+  const customRuleCount =
+    customCategoryCount +
+    activePolicy.shellPrefixAllowlist.length +
+    activePolicy.denyRules.length +
+    activePolicy.projectAllowedTools.length;
+  const showAdvanced = advancedOpen || customRuleCount > 0;
 
   return (
     <div data-testid="permissions-settings" className="flex flex-col gap-5">
@@ -344,252 +368,306 @@ export function PermissionsSettings() {
         </div>
       )}
 
-      <section className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-primary)] p-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h4 className="text-xs font-medium text-[var(--text-primary)]">Permission mode</h4>
-            <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
-              {activeModeSpec?.description ?? ""}
-            </p>
-          </div>
-          <div className="inline-flex rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-0.5">
-            {MODES.map((mode) => {
-              const selected = activePolicy.mode === mode.id;
-              return (
-                <button
-                  key={mode.id}
-                  type="button"
-                  data-testid={`perm-mode-${mode.id}`}
-                  aria-pressed={selected}
-                  onClick={() => handleModeChange(mode.id)}
-                  className={`rounded-md px-3 py-1 text-xs font-medium transition-colors ${
-                    selected
-                      ? "bg-[var(--text-primary)] text-[var(--bg-primary)]"
-                      : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                  }`}
-                >
-                  {mode.label}
-                </button>
-              );
-            })}
-          </div>
+      <section className="flex flex-col gap-2">
+        <div className="px-0.5">
+          <h4 className="text-xs font-medium text-[var(--text-primary)]">Permission mode</h4>
+          <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+            Catastrophic shell blocks, SSRF/IMDS containment, and symlink escape rails stay
+            non-bypassable in every mode.
+          </p>
         </div>
-      </section>
-
-      <section className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-primary)] p-4">
-        <div className="mb-3 flex items-center justify-between">
-          <h4 className="text-xs font-medium text-[var(--text-primary)]">Category rules</h4>
-          <span className="font-mono text-[10px] text-[var(--text-muted)]">
-            Evaluated after catastrophic &amp; deny rails
-          </span>
-        </div>
-
-        <div className="divide-y divide-[var(--border-hairline)]">
-          {CATEGORY_ROWS.map((row) => {
-            const current = activePolicy[row.field];
+        <div className="flex flex-col gap-1.5">
+          {MODES.map((mode) => {
+            const Icon = mode.icon;
+            const selected = activePolicy.mode === mode.id;
             return (
-              <div
-                key={row.id}
-                className="flex flex-wrap items-center justify-between gap-2 py-2.5 first:pt-0 last:pb-0"
+              <button
+                key={mode.id}
+                type="button"
+                data-testid={`perm-mode-${mode.id}`}
+                aria-pressed={selected}
+                onClick={() => handleModeChange(mode.id)}
+                className={`flex w-full items-start gap-3 rounded-xl border px-3.5 py-2.5 text-left transition-colors ${
+                  selected
+                    ? "border-white/[0.16] bg-white/[0.06]"
+                    : "border-[var(--border-hairline)] bg-[var(--bg-primary)] hover:border-white/[0.1] hover:bg-white/[0.02]"
+                }`}
               >
-                <div className="min-w-0">
-                  <div className="text-xs font-medium text-[var(--text-primary)]">{row.label}</div>
-                  <div className="text-[11px] text-[var(--text-muted)]">{row.hint}</div>
+                <Icon
+                  className={`mt-0.5 h-4 w-4 shrink-0 ${
+                    mode.id === "auto"
+                      ? "text-[#4ADE80]"
+                      : mode.id === "read-only"
+                        ? "text-[#FCD34D]"
+                        : "text-[#A1A1AA]"
+                  }`}
+                  strokeWidth={1.65}
+                />
+                <div className="min-w-0 flex-1">
+                  <div className="text-[13px] font-semibold tracking-[-0.01em] text-[var(--text-primary)]">
+                    {mode.label}
+                  </div>
+                  <p className="mt-0.5 text-[11.5px] leading-snug text-[var(--text-secondary)]">
+                    {mode.description}
+                  </p>
                 </div>
-                <div className="inline-flex rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-0.5">
-                  {ACTIONS.map((action) => {
-                    const selected = current === action.id;
-                    return (
-                      <button
-                        key={action.id}
-                        type="button"
-                        data-testid={`perm-cat-${row.id}-${action.id}`}
-                        aria-pressed={selected}
-                        onClick={() => handleCategoryChange(row.field, action.id)}
-                        className={`rounded px-2.5 py-1 text-[11px] font-medium transition-colors ${
-                          selected
-                            ? action.id === "deny"
-                              ? "bg-[#2b1518] text-[#fca5a5]"
-                              : action.id === "allow"
-                                ? "bg-[#12261c] text-[#86efac]"
-                                : "bg-[var(--bg-elevated)] text-[var(--text-primary)]"
-                            : "text-[var(--text-muted)] hover:text-[var(--text-secondary)]"
-                        }`}
-                      >
-                        {action.label}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
+                {selected && (
+                  <Check
+                    className="mt-0.5 h-4 w-4 shrink-0 text-[var(--text-primary)]"
+                    strokeWidth={2}
+                  />
+                )}
+              </button>
             );
           })}
         </div>
       </section>
 
-      <section className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-primary)] p-4">
-        <div className="flex items-start justify-between gap-3">
-          <div>
-            <h4 className="text-xs font-medium text-[var(--text-primary)]">
-              Shell prefix allowlist
-            </h4>
-            <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
-              Allow specific safe command prefixes (for example{" "}
-              <code className="font-mono text-[var(--text-secondary)]">cargo test</code> or{" "}
-              <code className="font-mono text-[var(--text-secondary)]">git status</code>).
-              Unrestricted permanent &ldquo;always&rdquo; approval on generic shell execution is
-              disabled by design.
-            </p>
-          </div>
-          <Badge variant="muted">Prefix only</Badge>
-        </div>
-
-        <form onSubmit={(e) => void handleAddPrefix(e)} className="mt-3 flex items-center gap-2">
-          <Input
-            value={prefixInput}
-            data-testid="shell-prefix-input"
-            placeholder="e.g. cargo test"
-            aria-label="Shell command prefix"
-            onChange={(e) => setPrefixInput(e.target.value)}
-            className="flex-1 font-mono text-xs"
-          />
-          <Button
-            type="submit"
-            variant="secondary"
-            size="sm"
-            data-testid="shell-prefix-add"
-            disabled={saving || prefixInput.trim().length === 0}
-          >
-            <Plus className="h-3.5 w-3.5" strokeWidth={1.5} />
-            <span>Add</span>
-          </Button>
-        </form>
-
-        {activePolicy.shellPrefixAllowlist.length > 0 ? (
-          <div className="mt-3 flex flex-wrap gap-1.5">
-            {activePolicy.shellPrefixAllowlist.map((prefix) => (
-              <span
-                key={prefix}
-                data-testid="shell-prefix-item"
-                className="inline-flex items-center gap-1.5 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2 py-1 font-mono text-[11px] text-[var(--text-primary)]"
-              >
-                <span>{prefix}</span>
-                <button
-                  type="button"
-                  aria-label={`Remove shell prefix ${prefix}`}
-                  onClick={() => handleRemovePrefix(prefix)}
-                  className="text-[var(--text-muted)] transition-colors hover:text-[var(--text-primary)]"
-                >
-                  <X className="h-3 w-3" strokeWidth={1.5} />
-                </button>
-              </span>
-            ))}
-          </div>
-        ) : (
-          <p className="mt-2.5 text-[11px] text-[var(--text-muted)]">
-            No shell command prefixes allowlisted.
-          </p>
-        )}
-      </section>
-
-      <section className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-primary)] p-4">
-        <div className="flex items-start justify-between gap-3">
-          <div>
-            <h4 className="text-xs font-medium text-[var(--text-primary)]">Deny glob rules</h4>
-            <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
-              Block matching tool targets unconditionally using{" "}
-              <code className="font-mono text-[var(--text-secondary)]">tool(glob)</code> syntax (for
-              example{" "}
-              <code className="font-mono text-[var(--text-secondary)]">read_file(**/.env*)</code>).
-            </p>
-          </div>
-          <Badge variant="muted">Hard deny</Badge>
-        </div>
-
-        <form onSubmit={(e) => void handleAddDenyRule(e)} className="mt-3 flex items-center gap-2">
-          <Input
-            value={denyInput}
-            data-testid="deny-rule-input"
-            placeholder="read_file(**/.env*)"
-            aria-label="Deny glob rule"
-            onChange={(e) => setDenyInput(e.target.value)}
-            className="flex-1 font-mono text-xs"
-          />
-          <Button
-            type="submit"
-            variant="secondary"
-            size="sm"
-            data-testid="deny-rule-add"
-            disabled={saving || denyInput.trim().length === 0}
-          >
-            <Plus className="h-3.5 w-3.5" strokeWidth={1.5} />
-            <span>Add</span>
-          </Button>
-        </form>
-
-        {activePolicy.denyRules.length > 0 ? (
-          <div className="mt-3 flex flex-wrap gap-1.5">
-            {activePolicy.denyRules.map((rule) => (
-              <span
-                key={rule}
-                data-testid="deny-rule-item"
-                className="inline-flex items-center gap-1.5 rounded-md border border-[#3f2226] bg-[#1a1113] px-2 py-1 font-mono text-[11px] text-[#fca5a5]"
-              >
-                <span>{rule}</span>
-                <button
-                  type="button"
-                  aria-label={`Remove deny rule ${rule}`}
-                  onClick={() => handleRemoveDenyRule(rule)}
-                  className="text-[#fca5a5]/70 transition-colors hover:text-[#fca5a5]"
-                >
-                  <X className="h-3 w-3" strokeWidth={1.5} />
-                </button>
-              </span>
-            ))}
-          </div>
-        ) : (
-          <p className="mt-2.5 text-[11px] text-[var(--text-muted)]">No custom deny rules set.</p>
-        )}
-      </section>
-
-      {activePolicy.projectAllowedTools.length > 0 && (
-        <section className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-primary)] p-4">
+      <div className="flex flex-col gap-3">
+        <button
+          type="button"
+          data-testid="perm-advanced-toggle"
+          aria-expanded={showAdvanced}
+          onClick={() => setAdvancedOpen((prev) => !prev)}
+          className="flex w-full items-center justify-between gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-primary)] px-3.5 py-2.5 text-left transition-colors hover:border-white/[0.12]"
+        >
           <div className="flex items-center gap-2">
-            <Shield className="h-3.5 w-3.5 text-[var(--text-secondary)]" strokeWidth={1.5} />
-            <h4 className="text-xs font-medium text-[var(--text-primary)]">
-              Granted project tools
-            </h4>
+            {showAdvanced ? (
+              <ChevronDown className="h-3.5 w-3.5 text-[var(--text-muted)]" strokeWidth={1.75} />
+            ) : (
+              <ChevronRight className="h-3.5 w-3.5 text-[var(--text-muted)]" strokeWidth={1.75} />
+            )}
+            <span className="text-xs font-medium text-[var(--text-primary)]">Advanced rules</span>
+            <span className="text-[11px] text-[var(--text-muted)]">
+              Categories, shell prefix allowlist, deny globs
+            </span>
           </div>
-          <div className="mt-2.5 flex flex-wrap gap-1.5">
-            {activePolicy.projectAllowedTools.map((tool) => (
-              <span
-                key={tool}
-                className="inline-flex items-center gap-1.5 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2 py-1 font-mono text-[11px] text-[var(--text-secondary)]"
-              >
-                <span>{tool}</span>
-                <button
-                  type="button"
-                  aria-label={`Revoke tool ${tool}`}
-                  onClick={() => handleRevokeProjectTool(tool)}
-                  className="text-[var(--text-muted)] transition-colors hover:text-[var(--text-primary)]"
-                >
-                  <X className="h-3 w-3" strokeWidth={1.5} />
-                </button>
-              </span>
-            ))}
-          </div>
-        </section>
-      )}
+          {customRuleCount > 0 && <Badge variant="muted">{customRuleCount} custom</Badge>}
+        </button>
 
-      <div className="flex items-start gap-2.5 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-primary)] p-3.5 text-[11px] leading-relaxed text-[var(--text-muted)]">
-        <ShieldAlert
-          className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--text-secondary)]"
-          strokeWidth={1.5}
-        />
-        <span>
-          Catastrophic shell blocks, SSRF/IMDS containment, and symlink escape rails remain
-          non-bypassable in every mode, including Auto.
-        </span>
+        {showAdvanced && (
+          <div className="flex flex-col gap-4">
+            <section className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-primary)] p-4">
+              <div className="mb-3 flex items-center justify-between">
+                <h4 className="text-xs font-medium text-[var(--text-primary)]">Category rules</h4>
+                <span className="font-mono text-[10px] text-[var(--text-muted)]">
+                  Evaluated after catastrophic &amp; deny rails
+                </span>
+              </div>
+
+              <div className="divide-y divide-[var(--border-hairline)]">
+                {CATEGORY_ROWS.map((row) => {
+                  const current = activePolicy[row.field];
+                  return (
+                    <div
+                      key={row.id}
+                      className="flex flex-wrap items-center justify-between gap-2 py-2.5 first:pt-0 last:pb-0"
+                    >
+                      <div className="min-w-0">
+                        <div className="text-xs font-medium text-[var(--text-primary)]">
+                          {row.label}
+                        </div>
+                        <div className="text-[11px] text-[var(--text-muted)]">{row.hint}</div>
+                      </div>
+                      <div className="inline-flex rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-0.5">
+                        {ACTIONS.map((action) => {
+                          const selected = current === action.id;
+                          return (
+                            <button
+                              key={action.id}
+                              type="button"
+                              data-testid={`perm-cat-${row.id}-${action.id}`}
+                              aria-pressed={selected}
+                              onClick={() => handleCategoryChange(row.field, action.id)}
+                              className={`rounded px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                                selected
+                                  ? action.id === "deny"
+                                    ? "bg-[#2b1518] text-[#fca5a5]"
+                                    : action.id === "allow"
+                                      ? "bg-[#12261c] text-[#86efac]"
+                                      : "bg-[var(--bg-elevated)] text-[var(--text-primary)]"
+                                  : "text-[var(--text-muted)] hover:text-[var(--text-secondary)]"
+                              }`}
+                            >
+                              {action.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+
+            <section className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-primary)] p-4">
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <h4 className="text-xs font-medium text-[var(--text-primary)]">
+                    Shell prefix allowlist
+                  </h4>
+                  <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+                    Allow specific safe command prefixes (for example{" "}
+                    <code className="font-mono text-[var(--text-secondary)]">cargo test</code> or{" "}
+                    <code className="font-mono text-[var(--text-secondary)]">git status</code>).
+                    Unrestricted permanent &ldquo;always&rdquo; approval on generic shell execution
+                    is disabled by design.
+                  </p>
+                </div>
+                <Badge variant="muted">Prefix only</Badge>
+              </div>
+
+              <form
+                onSubmit={(e) => void handleAddPrefix(e)}
+                className="mt-3 flex items-center gap-2"
+              >
+                <Input
+                  value={prefixInput}
+                  data-testid="shell-prefix-input"
+                  placeholder="e.g. cargo test"
+                  aria-label="Shell command prefix"
+                  onChange={(e) => setPrefixInput(e.target.value)}
+                  className="flex-1 font-mono text-xs"
+                />
+                <Button
+                  type="submit"
+                  variant="secondary"
+                  size="sm"
+                  data-testid="shell-prefix-add"
+                  disabled={saving || prefixInput.trim().length === 0}
+                >
+                  <Plus className="h-3.5 w-3.5" strokeWidth={1.5} />
+                  <span>Add</span>
+                </Button>
+              </form>
+
+              {activePolicy.shellPrefixAllowlist.length > 0 ? (
+                <div className="mt-3 flex flex-wrap gap-1.5">
+                  {activePolicy.shellPrefixAllowlist.map((prefix) => (
+                    <span
+                      key={prefix}
+                      data-testid="shell-prefix-item"
+                      className="inline-flex items-center gap-1.5 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2 py-1 font-mono text-[11px] text-[var(--text-primary)]"
+                    >
+                      <span>{prefix}</span>
+                      <button
+                        type="button"
+                        aria-label={`Remove shell prefix ${prefix}`}
+                        onClick={() => handleRemovePrefix(prefix)}
+                        className="text-[var(--text-muted)] transition-colors hover:text-[var(--text-primary)]"
+                      >
+                        <X className="h-3 w-3" strokeWidth={1.5} />
+                      </button>
+                    </span>
+                  ))}
+                </div>
+              ) : (
+                <p className="mt-2.5 text-[11px] text-[var(--text-muted)]">
+                  No shell command prefixes allowlisted.
+                </p>
+              )}
+            </section>
+
+            <section className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-primary)] p-4">
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <h4 className="text-xs font-medium text-[var(--text-primary)]">
+                    Deny glob rules
+                  </h4>
+                  <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+                    Block matching tool targets unconditionally using{" "}
+                    <code className="font-mono text-[var(--text-secondary)]">tool(glob)</code>{" "}
+                    syntax (for example{" "}
+                    <code className="font-mono text-[var(--text-secondary)]">
+                      read_file(**/.env*)
+                    </code>
+                    ).
+                  </p>
+                </div>
+                <Badge variant="muted">Hard deny</Badge>
+              </div>
+
+              <form
+                onSubmit={(e) => void handleAddDenyRule(e)}
+                className="mt-3 flex items-center gap-2"
+              >
+                <Input
+                  value={denyInput}
+                  data-testid="deny-rule-input"
+                  placeholder="read_file(**/.env*)"
+                  aria-label="Deny glob rule"
+                  onChange={(e) => setDenyInput(e.target.value)}
+                  className="flex-1 font-mono text-xs"
+                />
+                <Button
+                  type="submit"
+                  variant="secondary"
+                  size="sm"
+                  data-testid="deny-rule-add"
+                  disabled={saving || denyInput.trim().length === 0}
+                >
+                  <Plus className="h-3.5 w-3.5" strokeWidth={1.5} />
+                  <span>Add</span>
+                </Button>
+              </form>
+
+              {activePolicy.denyRules.length > 0 ? (
+                <div className="mt-3 flex flex-wrap gap-1.5">
+                  {activePolicy.denyRules.map((rule) => (
+                    <span
+                      key={rule}
+                      data-testid="deny-rule-item"
+                      className="inline-flex items-center gap-1.5 rounded-md border border-[#3f2226] bg-[#1a1113] px-2 py-1 font-mono text-[11px] text-[#fca5a5]"
+                    >
+                      <span>{rule}</span>
+                      <button
+                        type="button"
+                        aria-label={`Remove deny rule ${rule}`}
+                        onClick={() => handleRemoveDenyRule(rule)}
+                        className="text-[#fca5a5]/70 transition-colors hover:text-[#fca5a5]"
+                      >
+                        <X className="h-3 w-3" strokeWidth={1.5} />
+                      </button>
+                    </span>
+                  ))}
+                </div>
+              ) : (
+                <p className="mt-2.5 text-[11px] text-[var(--text-muted)]">
+                  No custom deny rules set.
+                </p>
+              )}
+            </section>
+
+            {activePolicy.projectAllowedTools.length > 0 && (
+              <section className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-primary)] p-4">
+                <div className="flex items-center gap-2">
+                  <Shield className="h-3.5 w-3.5 text-[var(--text-secondary)]" strokeWidth={1.5} />
+                  <h4 className="text-xs font-medium text-[var(--text-primary)]">
+                    Granted project tools
+                  </h4>
+                </div>
+                <div className="mt-2.5 flex flex-wrap gap-1.5">
+                  {activePolicy.projectAllowedTools.map((tool) => (
+                    <span
+                      key={tool}
+                      className="inline-flex items-center gap-1.5 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2 py-1 font-mono text-[11px] text-[var(--text-secondary)]"
+                    >
+                      <span>{tool}</span>
+                      <button
+                        type="button"
+                        aria-label={`Revoke tool ${tool}`}
+                        onClick={() => handleRevokeProjectTool(tool)}
+                        className="text-[var(--text-muted)] transition-colors hover:text-[var(--text-primary)]"
+                      >
+                        <X className="h-3 w-3" strokeWidth={1.5} />
+                      </button>
+                    </span>
+                  ))}
+                </div>
+              </section>
+            )}
+          </div>
+        )}
       </div>
     </div>
   );
