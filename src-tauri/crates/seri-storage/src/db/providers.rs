@@ -24,7 +24,7 @@ impl Database {
                 "catalog cache source must not be empty".to_string(),
             ));
         }
-        let conn = self.lock()?;
+        let conn = self.read_lock()?;
         conn.query_row(
             "SELECT source, etag, payload_json, fetched_at_ms
              FROM provider_catalog_cache
@@ -66,6 +66,7 @@ impl Database {
                  fetched_at_ms = excluded.fetched_at_ms",
             params![source, etag, payload_json, fetched_at_ms],
         )?;
+        self.bump_catalog_generation();
         Ok(())
     }
 
@@ -93,7 +94,7 @@ impl Database {
     }
 
     pub fn list_local_endpoints(&self) -> Result<Vec<LocalEndpointRecord>, StorageError> {
-        let conn = self.lock()?;
+        let conn = self.read_lock()?;
         let mut stmt = conn.prepare(
             "SELECT id, name, preset, base_url, enabled, created_at_ms, updated_at_ms
              FROM local_endpoints
@@ -111,7 +112,7 @@ impl Database {
         &self,
         id: &str,
     ) -> Result<Option<LocalEndpointRecord>, StorageError> {
-        let conn = self.lock()?;
+        let conn = self.read_lock()?;
         get_local_endpoint_tx(&conn, id)
     }
 
@@ -188,7 +189,7 @@ impl Database {
         &self,
         endpoint_id: &str,
     ) -> Result<Vec<LocalModelOverrideRecord>, StorageError> {
-        let conn = self.lock()?;
+        let conn = self.read_lock()?;
         let mut stmt = conn.prepare(
             "SELECT endpoint_id, model_id, context_window, max_output_tokens,
                     supports_tool_calling, supports_vision, reasoning_wire_format, updated_at_ms
@@ -295,7 +296,7 @@ impl Database {
         kind: Option<CredentialAccountKind>,
         provider_id: Option<&str>,
     ) -> Result<Vec<CredentialAccountRecord>, StorageError> {
-        let conn = self.lock()?;
+        let conn = self.read_lock()?;
         let normalized_provider = provider_id
             .map(str::trim)
             .filter(|s| !s.is_empty())
@@ -362,7 +363,7 @@ impl Database {
         &self,
         id: &str,
     ) -> Result<Option<CredentialAccountRecord>, StorageError> {
-        let conn = self.lock()?;
+        let conn = self.read_lock()?;
         get_credential_account_tx(&conn, id)
     }
 
@@ -370,7 +371,7 @@ impl Database {
         &self,
         secret_id: &str,
     ) -> Result<Option<CredentialAccountRecord>, StorageError> {
-        let conn = self.lock()?;
+        let conn = self.read_lock()?;
         conn.query_row(
             "SELECT id, kind, provider_id, label, secret_id, masked_hint,
                     is_default, created_at_ms, updated_at_ms
@@ -389,7 +390,7 @@ impl Database {
         provider_id: &str,
     ) -> Result<Option<CredentialAccountRecord>, StorageError> {
         let provider_id = validate_credential_provider_id(provider_id)?;
-        let conn = self.lock()?;
+        let conn = self.read_lock()?;
         conn.query_row(
             "SELECT id, kind, provider_id, label, secret_id, masked_hint,
                     is_default, created_at_ms, updated_at_ms

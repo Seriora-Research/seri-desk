@@ -1,13 +1,22 @@
 import { AlertCircle, X } from "lucide-react";
-import { useEffect } from "react";
+import { lazy, Suspense, useEffect } from "react";
 import { ChatHeader } from "./features/chat/ChatHeader";
 import { ChatView } from "./features/chat/ChatView";
-import { CommandPalette } from "./features/palette/CommandPalette";
-import { NewProjectModal } from "./features/projects/NewProjectModal";
 import { Sidebar } from "./features/projects/Sidebar";
-import { EvolveModal } from "./features/settings/EvolveModal";
-import { SettingsModal } from "./features/settings/SettingsModal";
 import { AppStoreContext, type AppStoreHook, useAppSelector, useAppStore } from "./stores/appStore";
+
+const CommandPalette = lazy(() =>
+  import("./features/palette/CommandPalette").then((m) => ({ default: m.CommandPalette })),
+);
+const NewProjectModal = lazy(() =>
+  import("./features/projects/NewProjectModal").then((m) => ({ default: m.NewProjectModal })),
+);
+const EvolveModal = lazy(() =>
+  import("./features/settings/EvolveModal").then((m) => ({ default: m.EvolveModal })),
+);
+const SettingsModal = lazy(() =>
+  import("./features/settings/SettingsModal").then((m) => ({ default: m.SettingsModal })),
+);
 
 function ErrorBanner() {
   const error = useAppSelector((s) => s.error);
@@ -44,6 +53,10 @@ function DesktopShell() {
   const togglePlanMode = useAppSelector((s) => s.togglePlanMode);
   const toggleCommandPalette = useAppSelector((s) => s.toggleCommandPalette);
   const startNewConversation = useAppSelector((s) => s.startNewConversation);
+  const newProjectModalOpen = useAppSelector((s) => s.newProjectModalOpen);
+  const settingsOpen = useAppSelector((s) => s.settingsOpen);
+  const evolveModalOpen = useAppSelector((s) => s.evolveModalOpen);
+  const commandPaletteOpen = useAppSelector((s) => s.commandPaletteOpen);
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -84,10 +97,12 @@ function DesktopShell() {
         <Sidebar />
         <ChatView />
       </div>
-      <NewProjectModal />
-      <SettingsModal />
-      <EvolveModal />
-      <CommandPalette />
+      <Suspense fallback={null}>
+        {newProjectModalOpen && <NewProjectModal />}
+        {settingsOpen && <SettingsModal />}
+        {evolveModalOpen && <EvolveModal />}
+        {commandPaletteOpen && <CommandPalette />}
+      </Suspense>
     </div>
   );
 }

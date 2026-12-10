@@ -1,11 +1,13 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 
 use seri_core::{CompactionHold, InterruptGate, SessionTurnRegistry, TrajectoryRecorder};
 use seri_extensions::{McpClient, MemoryStore, PluginManager, PolicyStore, ReviewInbox};
-use seri_providers::{GrokOidcEndpoints, LocalRuntimeService, OAuthSessionManager, ProviderClient};
+use seri_providers::{
+    CatalogModel, GrokOidcEndpoints, LocalRuntimeService, OAuthSessionManager, ProviderClient,
+};
 use seri_storage::artifacts::ArtifactStore;
 use seri_storage::db::Database;
 use seri_storage::secrets::{MemorySecretStore, OsKeychainStore, SecretStore};
@@ -22,6 +24,40 @@ pub const SERI_TEST_MEMORY_SECRETS_ENV: &str = "SERI_TEST_MEMORY_SECRETS";
 pub struct ArchivistSessionState {
     pub cursor: usize,
     pub in_flight: bool,
+}
+
+#[derive(Debug, Default)]
+pub struct CatalogMemoryCache {
+    entries: RwLock<Option<(u64, Arc<Vec<CatalogModel>>)>>,
+}
+
+impl CatalogMemoryCache {
+    pub fn get_for_generation(&self, generation: u64) -> Option<Arc<Vec<CatalogModel>>> {
+        self.entries.read().ok().and_then(|guard| {
+            guard
+                .as_ref()
+                .filter(|(stored_gen, _)| *stored_gen == generation)
+                .map(|(_, arc)| Arc::clone(arc))
+        })
+    }
+
+    pub fn set_for_generation(
+        &self,
+        generation: u64,
+        models: Vec<CatalogModel>,
+    ) -> Arc<Vec<CatalogModel>> {
+        let arc = Arc::new(models);
+        if let Ok(mut guard) = self.entries.write() {
+            *guard = Some((generation, Arc::clone(&arc)));
+        }
+        arc
+    }
+
+    pub fn invalidate(&self) {
+        if let Ok(mut guard) = self.entries.write() {
+            *guard = None;
+        }
+    }
 }
 
 pub struct AppState {
@@ -41,6 +77,7 @@ pub struct AppState {
     pub plugins: PluginManager,
     pub mcp: McpClient,
     pub trajectories: TrajectoryRecorder,
+    pub catalog_cache: Arc<CatalogMemoryCache>,
     pub compaction_holds: Mutex<HashMap<String, CompactionHold>>,
     pub archivist_sessions: Arc<Mutex<HashMap<String, ArchivistSessionState>>>,
     pub oauth_cancels: Mutex<HashMap<String, CancellationToken>>,
@@ -97,6 +134,7 @@ impl AppState {
             plugins,
             mcp,
             trajectories,
+            catalog_cache: Arc::new(CatalogMemoryCache::default()),
             compaction_holds: Mutex::new(HashMap::new()),
             archivist_sessions: Arc::new(Mutex::new(HashMap::new())),
             oauth_cancels: Mutex::new(HashMap::new()),

@@ -43,7 +43,7 @@ struct PendingScrub {
 
 impl Database {
     pub fn list_projects(&self, include_archived: bool) -> Result<Vec<Project>, StorageError> {
-        let conn = self.lock()?;
+        let conn = self.read_lock()?;
         let sql = if include_archived {
             "SELECT id, name, kind, roots_json, archived, created_at_ms, updated_at_ms
              FROM projects
@@ -69,7 +69,7 @@ impl Database {
     }
 
     pub fn get_project(&self, id: &str) -> Result<Option<Project>, StorageError> {
-        let conn = self.lock()?;
+        let conn = self.read_lock()?;
         get_project_tx(&conn, id)
     }
 
@@ -185,7 +185,7 @@ impl Database {
     }
 
     pub fn list_sessions(&self, project_id: &str) -> Result<Vec<SessionSummary>, StorageError> {
-        let conn = self.lock()?;
+        let conn = self.read_lock()?;
         let mut stmt = conn.prepare(
             "SELECT id, project_id, parent_session_id, fork_from_seq, title,
                     model_provider, model_id, credential_kind, reasoning_effort,
@@ -203,7 +203,7 @@ impl Database {
     }
 
     pub fn get_session(&self, id: &str) -> Result<Option<SessionSummary>, StorageError> {
-        let conn = self.lock()?;
+        let conn = self.read_lock()?;
         conn.query_row(
             "SELECT id, project_id, parent_session_id, fork_from_seq, title,
                     model_provider, model_id, credential_kind, reasoning_effort,
@@ -218,7 +218,7 @@ impl Database {
     }
 
     pub fn session_exists(&self, session_id: &str) -> Result<bool, StorageError> {
-        let conn = self.lock()?;
+        let conn = self.read_lock()?;
         let exists: Option<i64> = conn
             .query_row(
                 "SELECT 1 FROM sessions WHERE id = ?1",
@@ -538,7 +538,7 @@ impl Database {
         &self,
         session_id: &str,
     ) -> Result<SessionCompactState, StorageError> {
-        let conn = self.lock()?;
+        let conn = self.read_lock()?;
         let row: Option<(i64, Option<String>)> = conn
             .query_row(
                 "SELECT compact_window_start, compact_recap_json
@@ -613,7 +613,7 @@ impl Database {
         &self,
         session_id: &str,
     ) -> Result<Vec<StoredMessage>, StorageError> {
-        let conn = self.lock()?;
+        let conn = self.read_lock()?;
         let mut stmt = conn.prepare(
             "SELECT seq, role, json, search_text, created_at_ms
              FROM messages
@@ -715,7 +715,7 @@ impl Database {
             limit.min(MAX_SEARCH_LIMIT)
         };
 
-        let conn = self.lock()?;
+        let conn = self.read_lock()?;
         let mut stmt = conn.prepare(
             "SELECT m.session_id,
                     s.project_id,
@@ -754,7 +754,7 @@ impl Database {
     }
 
     pub fn get_setting(&self, key: &str) -> Result<Option<Value>, StorageError> {
-        let conn = self.lock()?;
+        let conn = self.read_lock()?;
         let raw: Option<String> = conn
             .query_row(
                 "SELECT value_json FROM app_settings WHERE key = ?1",
@@ -785,6 +785,9 @@ impl Database {
                  updated_at_ms = excluded.updated_at_ms",
             params![key, value_json, now_ms()],
         )?;
+        if key.starts_with("catalog.") {
+            self.bump_catalog_generation();
+        }
         Ok(())
     }
 
@@ -795,11 +798,14 @@ impl Database {
         }
         let conn = self.lock()?;
         let affected = conn.execute("DELETE FROM app_settings WHERE key = ?1", params![key])?;
+        if affected > 0 && key.starts_with("catalog.") {
+            self.bump_catalog_generation();
+        }
         Ok(affected > 0)
     }
 
     pub fn scan_secrets(&self) -> Result<ScrubReport, StorageError> {
-        let conn = self.lock()?;
+        let conn = self.read_lock()?;
         Ok(collect_pending_scrub(&conn)?.report)
     }
 
@@ -933,7 +939,7 @@ impl Database {
         session_id: &str,
         sha256: &str,
     ) -> Result<Option<ArtifactRecord>, StorageError> {
-        let conn = self.lock()?;
+        let conn = self.read_lock()?;
         conn.query_row(
             "SELECT id, session_id, sha256, mime, bytes, rel_path, created_at_ms
              FROM artifacts
@@ -949,7 +955,7 @@ impl Database {
         &self,
         session_id: &str,
     ) -> Result<Vec<ArtifactRecord>, StorageError> {
-        let conn = self.lock()?;
+        let conn = self.read_lock()?;
         let mut stmt = conn.prepare(
             "SELECT id, session_id, sha256, mime, bytes, rel_path, created_at_ms
              FROM artifacts

@@ -139,7 +139,7 @@ impl Database {
         &self,
         session_id: &str,
     ) -> Result<Vec<CheckpointRecord>, StorageError> {
-        let conn = self.lock()?;
+        let conn = self.read_lock()?;
         let mut stmt = conn.prepare(
             "SELECT id, session_id, project_id, seq, kind, tool_name, summary, created_at_ms
              FROM checkpoints
@@ -155,7 +155,7 @@ impl Database {
     }
 
     pub fn get_checkpoint(&self, id: &str) -> Result<Option<CheckpointRecord>, StorageError> {
-        let conn = self.lock()?;
+        let conn = self.read_lock()?;
         conn.query_row(
             "SELECT id, session_id, project_id, seq, kind, tool_name, summary, created_at_ms
              FROM checkpoints
@@ -171,7 +171,7 @@ impl Database {
         &self,
         checkpoint_id: &str,
     ) -> Result<Vec<CheckpointEntryRecord>, StorageError> {
-        let conn = self.lock()?;
+        let conn = self.read_lock()?;
         let mut stmt = conn.prepare(
             "SELECT checkpoint_id, path, state, blake3_hash, bytes
              FROM checkpoint_entries
@@ -223,7 +223,7 @@ impl Database {
         path: &str,
         blake3_hash: &str,
     ) -> Result<bool, StorageError> {
-        let conn = self.lock()?;
+        let conn = self.read_lock()?;
         #[cfg(any(target_os = "windows", target_os = "macos"))]
         let sql = "SELECT 1 FROM write_ledger
                    WHERE session_id = ?1 AND LOWER(path) = LOWER(?2) AND blake3_hash = ?3
@@ -246,7 +246,7 @@ impl Database {
         session_id: &str,
         after_seq: i64,
     ) -> Result<Vec<String>, StorageError> {
-        let conn = self.lock()?;
+        let conn = self.read_lock()?;
         let anchor_ms: Option<i64> = conn
             .query_row(
                 "SELECT MAX(created_at_ms)
@@ -286,7 +286,7 @@ impl Database {
     }
 
     pub fn list_referenced_checkpoint_blobs(&self) -> Result<HashSet<String>, StorageError> {
-        let conn = self.lock()?;
+        let conn = self.read_lock()?;
         let mut stmt = conn.prepare(
             "SELECT DISTINCT blake3_hash
              FROM checkpoint_entries

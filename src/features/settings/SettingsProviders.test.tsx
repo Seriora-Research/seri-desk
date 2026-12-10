@@ -18,7 +18,7 @@ async function openSettingsSection(
   });
 
   fireEvent.click(screen.getByTestId("settings-btn"));
-  const modal = screen.getByTestId("settings-modal");
+  const modal = await screen.findByTestId("settings-modal");
   fireEvent.click(within(modal).getByTestId(`settings-nav-${section}`));
 
   if (section === "providers") {
