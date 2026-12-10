@@ -77,6 +77,7 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
         commands::preview_restore_checkpoint,
         commands::restore_checkpoint,
         commands::undo_last_checkpoint,
+        commands::undo_to_message,
         commands::open_path_in_os,
         commands::list_session_plans,
         commands::decide_plan,

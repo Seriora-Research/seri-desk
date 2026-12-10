@@ -39,8 +39,8 @@ use crate::chat::{
     export_session_markdown_impl, fork_session_impl, list_checkpoints_impl,
     load_session_transcript_impl, preview_restore_checkpoint_with_store, resolve_interrupt_impl,
     restore_checkpoint_with_store, send_chat_message_impl, undo_last_checkpoint_with_store,
-    update_session_title_impl, AttachedImageView, CompactionOutcomeView, SendChatInput,
-    SessionTranscriptView,
+    undo_to_message_with_store, update_session_title_impl, AttachedImageView,
+    CompactionOutcomeView, SendChatInput, SessionTranscriptView, UndoToMessageOutcome,
 };
 use crate::credentials::{
     add_api_key_account_impl, complete_grok_device_flow_account_impl,
@@ -772,6 +772,39 @@ pub async fn undo_last_checkpoint(
     })
     .await
     .map_err(|err| format!("Failed to undo last checkpoint: {err}"))?
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn undo_to_message(
+    state: State<'_, AppState>,
+    session_id: String,
+    message_seq: u32,
+) -> Result<UndoToMessageOutcome, String> {
+    let trimmed = session_id.trim().to_string();
+    let Some(_guard) = state
+        .turns
+        .acquire(&trimmed, CancellationToken::new())
+        .await
+    else {
+        return Err("Cannot undo while a turn is running in this session.".to_string());
+    };
+    let db = state.db.clone();
+    let checkpoints = std::sync::Arc::clone(&state.checkpoints);
+    let eol_cache = std::sync::Arc::clone(&state.eol_cache);
+    let sid = trimmed.clone();
+    let (restored_prompt, file_restore) = tokio::task::spawn_blocking(move || {
+        undo_to_message_with_store(&db, &checkpoints, &eol_cache, &sid, message_seq)
+    })
+    .await
+    .map_err(|err| format!("Failed to undo to message: {err}"))??;
+
+    let transcript = load_session_transcript_impl(&state, &trimmed)?;
+    Ok(UndoToMessageOutcome {
+        transcript,
+        restored_prompt,
+        file_restore,
+    })
 }
 
 #[tauri::command]

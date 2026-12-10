@@ -56,7 +56,9 @@ export function ChatComposer() {
   const selectedModel = useAppSelector((s) => s.selectedModel);
   const planMode = useAppSelector((s) => s.planMode);
   const activeSkills = useAppSelector((s) => s.activeSkills);
+  const composerDraftRequest = useAppSelector((s) => s.composerDraftRequest);
 
+  const clearComposerDraftRequest = useAppSelector((s) => s.clearComposerDraftRequest);
   const setActiveProjectPermissionMode = useAppSelector((s) => s.setActiveProjectPermissionMode);
   const setPlanMode = useAppSelector((s) => s.setPlanMode);
   const togglePlanMode = useAppSelector((s) => s.togglePlanMode);
@@ -128,6 +130,23 @@ export function ChatComposer() {
       setAttachmentError(null);
     }
   }, [activeSessionId]);
+
+  useEffect(() => {
+    if (!composerDraftRequest || composerDraftRequest.sessionId !== activeSessionId) {
+      return;
+    }
+    setDraft(composerDraftRequest.text);
+    setMenuDismissed(false);
+    clearComposerDraftRequest();
+    window.requestAnimationFrame(() => {
+      const el = textareaRef.current;
+      if (!el) return;
+      el.focus();
+      el.setSelectionRange(el.value.length, el.value.length);
+      el.style.height = "auto";
+      el.style.height = `${Math.min(el.scrollHeight, 200)}px`;
+    });
+  }, [activeSessionId, clearComposerDraftRequest, composerDraftRequest]);
 
   const handleImageFiles = async (files: FileList | File[]) => {
     const list = Array.from(files).filter((file) => file.type.startsWith("image/"));

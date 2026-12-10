@@ -65,6 +65,7 @@ import {
   type SubscriptionsOverview_Serialize,
   type TodoItem,
   type TurnEvent_Deserialize,
+  type UndoToMessageOutcome_Serialize,
   type UpdateCheckResult_Serialize,
   type UpdateLocalEndpointInput_Deserialize,
   type UpdateProjectInput_Deserialize,
@@ -199,6 +200,7 @@ export interface DesktopClient {
   previewRestoreCheckpoint(sessionId: string, checkpointId: string): Promise<RestorePlan>;
   restoreCheckpoint(sessionId: string, checkpointId: string): Promise<RestoreOutcome>;
   undoLastCheckpoint(sessionId: string): Promise<RestoreOutcome>;
+  undoToMessage(sessionId: string, messageSeq: number): Promise<UndoToMessageOutcome_Serialize>;
   openPathInOs(path: string): Promise<void>;
   listSessionPlans(sessionId: string): Promise<PlanRecord_Serialize[]>;
   decidePlan(
@@ -660,6 +662,7 @@ export function createTauriClient(): DesktopClient {
     restoreCheckpoint: (sessionId, checkpointId) =>
       commands.restoreCheckpoint(sessionId, checkpointId),
     undoLastCheckpoint: (sessionId) => commands.undoLastCheckpoint(sessionId),
+    undoToMessage: (sessionId, messageSeq) => commands.undoToMessage(sessionId, messageSeq),
     openPathInOs: async (path) => {
       await commands.openPathInOs(path);
     },
@@ -2723,6 +2726,44 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
         throw new Error(`no mutation checkpoints found for session "${sessionId}"`);
       }
       return this.restoreCheckpoint(sessionId, target.id);
+    },
+    async undoToMessage(sessionId, messageSeq) {
+      const target = messages.find((m) => m.sessionId === sessionId && m.seq === messageSeq);
+      if (!target) {
+        throw new Error(`Message #${messageSeq} not found in session.`);
+      }
+      if ((target.role ?? "user") !== "user") {
+        throw new Error("Undo to this point is only supported on user messages.");
+      }
+      const restoredPrompt = target.parts
+        ? target.parts
+            .filter((p): p is { type: "text"; text: string } => p.type === "text")
+            .map((p) => p.text)
+            .filter((t) => t.trim().length > 0)
+            .join("\n\n")
+        : target.text;
+
+      const targetTime = target.createdAtMs ?? 0;
+      const list = checkpointsBySession.get(sessionId) ?? [];
+      const earliestMutation = list
+        .filter((cp) => cp.kind === "mutation" && cp.createdAtMs >= targetTime)
+        .sort((a, b) => a.createdAtMs - b.createdAtMs || a.seq - b.seq)[0];
+      const fileRestore = earliestMutation
+        ? await this.restoreCheckpoint(sessionId, earliestMutation.id)
+        : null;
+
+      for (let i = messages.length - 1; i >= 0; i -= 1) {
+        const entry = messages[i];
+        if (entry && entry.sessionId === sessionId && entry.seq >= messageSeq) {
+          messages.splice(i, 1);
+        }
+      }
+      const transcript = buildTranscript(sessionId);
+      return {
+        transcript,
+        restoredPrompt,
+        fileRestore,
+      };
     },
     async openPathInOs(path) {
       await seed.onOpenPathInOs?.(path);

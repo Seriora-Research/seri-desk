@@ -184,6 +184,7 @@ export function ChatView() {
   const setCheckpointsOpen = useAppSelector((s) => s.setCheckpointsOpen);
   const openSettings = useAppSelector((s) => s.openSettings);
   const forkFromMessage = useAppSelector((s) => s.forkFromMessage);
+  const undoToMessage = useAppSelector((s) => s.undoToMessage);
   const resolveInterrupt = useAppSelector((s) => s.resolveInterrupt);
   const openPathInOs = useAppSelector((s) => s.openPathInOs);
   const approveAndExecutePlan = useAppSelector((s) => s.approveAndExecutePlan);
@@ -380,6 +381,7 @@ export function ChatView() {
                     message={item.message}
                     disabled={Boolean(streamState?.turnActive)}
                     onFork={(upToSeq) => void forkFromMessage(activeSession.id, upToSeq, null)}
+                    onUndo={(messageSeq) => void undoToMessage(activeSession.id, messageSeq)}
                     onForkAndRerun={(upToSeq, model) =>
                       void forkFromMessage(activeSession.id, upToSeq, model)
                     }
@@ -395,6 +397,7 @@ export function ChatView() {
                     workDurationMs={item.workDurationMs}
                     disabled={Boolean(streamState?.turnActive)}
                     onFork={(upToSeq) => void forkFromMessage(activeSession.id, upToSeq, null)}
+                    onUndo={(messageSeq) => void undoToMessage(activeSession.id, messageSeq)}
                     onForkAndRerun={(upToSeq, model) =>
                       void forkFromMessage(activeSession.id, upToSeq, model)
                     }
