@@ -180,15 +180,13 @@ function ApiKeyAccountCard({ account, providerMeta }: ApiKeyAccountCardProps) {
   return (
     <article
       data-testid={`api-key-account-${account.id}`}
-      className="flex flex-col gap-2.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-primary)] p-3.5"
+      className="flex flex-col gap-2 py-3 first:pt-1 last:pb-1"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex min-w-0 flex-wrap items-center gap-2">
-          <Badge className="border-[#254434] bg-[#102018] text-[#86efac]">API</Badge>
-          <span className="text-xs text-[var(--text-secondary)]">
-            {account.providerDisplayName}
-          </span>
-          <span aria-hidden="true" className="text-xs text-[var(--text-muted)]">
+          <Badge className="bg-[#102018] text-[#86efac]">API</Badge>
+          <span className="text-xs text-[#A1A1AA]">{account.providerDisplayName}</span>
+          <span aria-hidden="true" className="text-xs text-[#52525B]">
             ·
           </span>
           <AccountLabelEditor
@@ -205,14 +203,14 @@ function ApiKeyAccountCard({ account, providerMeta }: ApiKeyAccountCardProps) {
           {account.isDefault && (
             <Badge
               data-testid={`default-account-badge-${account.id}`}
-              className="border-[#254434] bg-[#102018] text-[#86efac]"
+              className="bg-[#102018] text-[#86efac]"
             >
               Active
             </Badge>
           )}
           <span
             data-testid={`api-key-masked-${account.id}`}
-            className="rounded border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2 py-0.5 font-mono text-[11px] text-[var(--text-secondary)]"
+            className="rounded-md bg-white/[0.045] px-2 py-0.5 font-mono text-[11px] text-[#A1A1AA]"
           >
             {account.maskedKey}
           </span>
@@ -260,12 +258,12 @@ function ApiKeyAccountCard({ account, providerMeta }: ApiKeyAccountCardProps) {
         <div
           data-testid={`api-key-feedback-${account.id}`}
           role={feedback.tone === "error" ? "alert" : "status"}
-          className={`flex items-start gap-2 rounded-md border px-2.5 py-2 text-xs ${
+          className={`flex items-start gap-2 rounded-lg px-2.5 py-2 text-xs ${
             feedback.tone === "error"
-              ? "border-[#3f2226] bg-[#1a1113] text-[#f87171]"
+              ? "bg-[#241316] text-[#fca5a5]"
               : feedback.tone === "warning"
-                ? "border-[#3f331d] bg-[#1a160f] text-[#fbbf24]"
-                : "border-[#223629] bg-[#101a14] text-[#86efac]"
+                ? "bg-[#1f1910] text-[#fcd34d]"
+                : "bg-[#102018] text-[#86efac]"
           }`}
         >
           {feedback.tone !== "success" && (
@@ -342,24 +340,26 @@ function WebSearchSettingsCard() {
   return (
     <article
       data-testid="web-search-settings"
-      className="flex flex-col gap-3 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-primary)] p-4"
+      className="flex flex-col gap-3 border-t border-white/[0.06] pt-6"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
-          <Globe className="h-3.5 w-3.5 text-[var(--text-secondary)]" strokeWidth={1.5} />
-          <h4 className="text-xs font-medium text-[var(--text-primary)]">Web Search Provider</h4>
+          <Globe className="h-3.5 w-3.5 text-[#8E8E99]" strokeWidth={1.5} />
+          <h4 className="text-[13px] font-semibold tracking-[-0.01em] text-[#FAFAFA]">
+            Web Search Provider
+          </h4>
         </div>
         <Badge variant="muted">{provider}</Badge>
       </div>
 
-      <p className="text-[11px] leading-relaxed text-[var(--text-muted)]">
+      <p className="text-xs leading-relaxed text-[#71717A]">
         Choose the search backend used by the built-in <span className="font-mono">web_search</span>{" "}
         tool in chat and web-enabled automations. API keys are stored in your OS Keychain.
       </p>
 
       <div className="flex flex-col gap-2.5">
         <label className="flex flex-col gap-1">
-          <span className="text-[11px] text-[var(--text-secondary)]">Provider</span>
+          <span className="text-[11px] text-[#8E8E99]">Provider</span>
           <select
             value={provider}
             data-testid="web-search-provider-select"
@@ -369,22 +369,27 @@ function WebSearchSettingsCard() {
               setApiKeyDraft("");
               setFeedback(null);
             }}
-            className="h-8 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2 text-xs text-[var(--text-primary)] focus:border-[#3f3f4a] focus:outline-none"
+            className="h-8 rounded-lg bg-white/[0.045] px-2.5 text-xs text-[#FAFAFA] transition-colors focus:bg-white/[0.07] focus:outline-none focus:ring-1 focus:ring-white/[0.16] disabled:opacity-50"
           >
-            <option value="duckduckgo">DuckDuckGo (Default, no key required)</option>
-            <option value="tavily">Tavily Search API</option>
-            <option value="brave">Brave Search API</option>
-            <option value="searxng">SearXNG (Self-hosted)</option>
+            <option value="duckduckgo" className="bg-[#131317]">
+              DuckDuckGo (Default, no key required)
+            </option>
+            <option value="tavily" className="bg-[#131317]">
+              Tavily Search API
+            </option>
+            <option value="brave" className="bg-[#131317]">
+              Brave Search API
+            </option>
+            <option value="searxng" className="bg-[#131317]">
+              SearXNG (Self-hosted)
+            </option>
           </select>
         </label>
 
         {needsKey && (
           <div className="flex flex-col gap-1">
             <div className="flex items-center justify-between gap-2">
-              <label
-                htmlFor="web-search-key-input"
-                className="text-[11px] text-[var(--text-secondary)]"
-              >
+              <label htmlFor="web-search-key-input" className="text-[11px] text-[#8E8E99]">
                 {provider === "tavily" ? "Tavily API Key" : "Brave Search API Key"}
               </label>
               {activeKeyConfigured && <Badge variant="default">Key stored in Keychain</Badge>}
@@ -408,10 +413,7 @@ function WebSearchSettingsCard() {
 
         {provider === "searxng" && (
           <div className="flex flex-col gap-1">
-            <label
-              htmlFor="web-search-searxng-input"
-              className="text-[11px] text-[var(--text-secondary)]"
-            >
+            <label htmlFor="web-search-searxng-input" className="text-[11px] text-[#8E8E99]">
               SearXNG Base URL
             </label>
             <Input
@@ -457,10 +459,10 @@ function WebSearchSettingsCard() {
         <div
           data-testid="web-search-feedback"
           role={feedback.tone === "error" ? "alert" : "status"}
-          className={`flex items-start gap-2 rounded-md border px-2.5 py-2 text-xs ${
+          className={`flex items-start gap-2 rounded-lg px-2.5 py-2 text-xs ${
             feedback.tone === "error"
-              ? "border-[#3f2226] bg-[#1a1113] text-[#f87171]"
-              : "border-[#223629] bg-[#101a14] text-[#86efac]"
+              ? "bg-[#241316] text-[#fca5a5]"
+              : "bg-[#102018] text-[#86efac]"
           }`}
         >
           <span>{feedback.message}</span>
@@ -536,21 +538,23 @@ function SubagentRoleRoutesCard() {
   return (
     <article
       data-testid="subagent-routes-settings"
-      className="flex flex-col gap-3 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-primary)] p-4"
+      className="flex flex-col gap-3 border-t border-white/[0.06] pt-6"
     >
       <div className="flex items-center gap-2">
-        <GitBranch className="h-3.5 w-3.5 text-[var(--text-secondary)]" strokeWidth={1.5} />
-        <h4 className="text-xs font-medium text-[var(--text-primary)]">Subagent Role Routing</h4>
+        <GitBranch className="h-3.5 w-3.5 text-[#8E8E99]" strokeWidth={1.5} />
+        <h4 className="text-[13px] font-semibold tracking-[-0.01em] text-[#FAFAFA]">
+          Subagent Role Routing
+        </h4>
       </div>
 
-      <p className="text-[11px] leading-relaxed text-[var(--text-muted)]">
+      <p className="text-xs leading-relaxed text-[#71717A]">
         Optionally assign dedicated models to built-in subagent roles. Unset roles inherit the
         active chat model.
       </p>
 
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <label className="flex flex-col gap-1">
-          <span className="text-[11px] text-[var(--text-secondary)]">Explore subagent</span>
+          <span className="text-[11px] text-[#8E8E99]">Explore subagent</span>
           <select
             value={exploreSpec}
             data-testid="subagent-route-explore"
@@ -559,11 +563,13 @@ function SubagentRoleRoutesCard() {
               setExploreSpec(event.target.value);
               setFeedback(null);
             }}
-            className="h-8 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2 text-xs text-[var(--text-primary)] focus:border-[#3f3f4a] focus:outline-none"
+            className="h-8 rounded-lg bg-white/[0.045] px-2.5 text-xs text-[#FAFAFA] transition-colors focus:bg-white/[0.07] focus:outline-none focus:ring-1 focus:ring-white/[0.16] disabled:opacity-50"
           >
-            <option value="">Inherit active model</option>
+            <option value="" className="bg-[#131317]">
+              Inherit active model
+            </option>
             {modelOptions.map((opt) => (
-              <option key={opt.value} value={opt.value}>
+              <option key={opt.value} value={opt.value} className="bg-[#131317]">
                 {opt.label}
               </option>
             ))}
@@ -571,7 +577,7 @@ function SubagentRoleRoutesCard() {
         </label>
 
         <label className="flex flex-col gap-1">
-          <span className="text-[11px] text-[var(--text-secondary)]">Plan subagent</span>
+          <span className="text-[11px] text-[#8E8E99]">Plan subagent</span>
           <select
             value={planSpec}
             data-testid="subagent-route-plan"
@@ -580,11 +586,13 @@ function SubagentRoleRoutesCard() {
               setPlanSpec(event.target.value);
               setFeedback(null);
             }}
-            className="h-8 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2 text-xs text-[var(--text-primary)] focus:border-[#3f3f4a] focus:outline-none"
+            className="h-8 rounded-lg bg-white/[0.045] px-2.5 text-xs text-[#FAFAFA] transition-colors focus:bg-white/[0.07] focus:outline-none focus:ring-1 focus:ring-white/[0.16] disabled:opacity-50"
           >
-            <option value="">Inherit active model</option>
+            <option value="" className="bg-[#131317]">
+              Inherit active model
+            </option>
             {modelOptions.map((opt) => (
-              <option key={opt.value} value={opt.value}>
+              <option key={opt.value} value={opt.value} className="bg-[#131317]">
                 {opt.label}
               </option>
             ))}
@@ -609,10 +617,10 @@ function SubagentRoleRoutesCard() {
         <div
           data-testid="subagent-routes-feedback"
           role={feedback.tone === "error" ? "alert" : "status"}
-          className={`flex items-start gap-2 rounded-md border px-2.5 py-2 text-xs ${
+          className={`flex items-start gap-2 rounded-lg px-2.5 py-2 text-xs ${
             feedback.tone === "error"
-              ? "border-[#3f2226] bg-[#1a1113] text-[#f87171]"
-              : "border-[#223629] bg-[#101a14] text-[#86efac]"
+              ? "bg-[#241316] text-[#fca5a5]"
+              : "bg-[#102018] text-[#86efac]"
           }`}
         >
           <span>{feedback.message}</span>
@@ -698,41 +706,40 @@ export function ProvidersSettings() {
   };
 
   return (
-    <div className="flex flex-col gap-5" data-testid="providers-settings">
+    <div className="flex flex-col gap-6" data-testid="providers-settings">
       <div>
-        <h3 className="text-sm font-medium text-[var(--text-primary)]">
+        <h3 className="text-[13px] font-semibold tracking-[-0.01em] text-[#FAFAFA]">
           API Keys &amp; Aggregators
         </h3>
-        <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
+        <p className="mt-0.5 text-xs text-[#71717A]">
           Add one or more API keys per provider or aggregator. Secrets are stored in your OS
           Keychain, never in plaintext config files.
         </p>
       </div>
 
       {loadError && (
-        <div
-          role="alert"
-          className="rounded-md border border-[#3f2226] bg-[#1a1113] px-3 py-2 text-xs text-[#f87171]"
-        >
+        <div role="alert" className="rounded-lg bg-[#241316] px-3 py-2 text-xs text-[#fca5a5]">
           {loadError}
         </div>
       )}
 
       <section
         data-testid="add-api-key-card"
-        className="flex flex-col gap-3.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-primary)] p-4"
+        className="flex flex-col gap-3.5 rounded-xl bg-white/[0.025] p-4"
       >
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <KeyRound className="h-3.5 w-3.5 text-[#86efac]" strokeWidth={1.5} />
-            <h4 className="text-xs font-medium text-[var(--text-primary)]">Add API Key</h4>
+            <h4 className="text-[13px] font-semibold tracking-[-0.01em] text-[#FAFAFA]">
+              Add API Key
+            </h4>
           </div>
-          <Badge className="border-[#254434] bg-[#102018] text-[#86efac]">API Key</Badge>
+          <Badge className="bg-[#102018] text-[#86efac]">API Key</Badge>
         </div>
 
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <label className="flex flex-col gap-1">
-            <span className="text-[11px] text-[var(--text-secondary)]">Provider</span>
+            <span className="text-[11px] text-[#8E8E99]">Provider</span>
             <select
               value={selectedProviderId}
               data-testid="api-key-provider-select"
@@ -741,10 +748,10 @@ export function ProvidersSettings() {
                 setSelectedProviderId(event.target.value);
                 setFeedback(null);
               }}
-              className="h-8 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2 text-xs text-[var(--text-primary)] focus:border-[#3f3f4a] focus:outline-none disabled:opacity-50"
+              className="h-8 rounded-lg bg-white/[0.045] px-2.5 text-xs text-[#FAFAFA] transition-colors focus:bg-white/[0.07] focus:outline-none focus:ring-1 focus:ring-white/[0.16] disabled:opacity-50"
             >
               {providerOptions.map((provider) => (
-                <option key={provider.id} value={provider.id}>
+                <option key={provider.id} value={provider.id} className="bg-[#131317]">
                   {provider.displayName} ({provider.kind === "aggregator" ? "Aggregator" : "Native"}
                   )
                 </option>
@@ -770,14 +777,14 @@ export function ProvidersSettings() {
             </Badge>
             <span
               data-testid="api-key-provider-base-url"
-              className="font-mono text-[11px] text-[var(--text-muted)]"
+              className="font-mono text-[11px] text-[#71717A]"
             >
               {activeProvider.defaultBaseUrl}
             </span>
             {activeProvider.shadowedBySubscription && (
               <Badge
                 data-testid={`provider-shadowed-${activeProvider.id}`}
-                className="border-[#2c3a5e] bg-[#111726] text-[#93c5fd]"
+                className="bg-[#141e33] text-[#93c5fd]"
               >
                 <ShieldCheck className="h-2.5 w-2.5" strokeWidth={1.75} />
                 <span>Subscription also connected</span>
@@ -832,12 +839,12 @@ export function ProvidersSettings() {
           <div
             data-testid="add-api-key-feedback"
             role={feedback.tone === "error" ? "alert" : "status"}
-            className={`flex items-start gap-2 rounded-md border px-2.5 py-2 text-xs ${
+            className={`flex items-start gap-2 rounded-lg px-2.5 py-2 text-xs ${
               feedback.tone === "error"
-                ? "border-[#3f2226] bg-[#1a1113] text-[#f87171]"
+                ? "bg-[#241316] text-[#fca5a5]"
                 : feedback.tone === "warning"
-                  ? "border-[#3f331d] bg-[#1a160f] text-[#fbbf24]"
-                  : "border-[#223629] bg-[#101a14] text-[#86efac]"
+                  ? "bg-[#1f1910] text-[#fcd34d]"
+                  : "bg-[#102018] text-[#86efac]"
             }`}
           >
             {feedback.tone !== "success" && (
@@ -848,21 +855,22 @@ export function ProvidersSettings() {
         )}
       </section>
 
-      <section className="flex flex-col gap-3" data-testid="connected-api-keys-list">
-        <div className="flex items-center justify-between gap-2">
-          <h4 className="text-xs font-medium tracking-wide text-[var(--text-secondary)] uppercase">
-            Connected API Keys ({apiKeys.length})
-          </h4>
-        </div>
+      <section
+        className="flex flex-col gap-3 border-t border-white/[0.06] pt-6"
+        data-testid="connected-api-keys-list"
+      >
+        <h4 className="text-[13px] font-semibold tracking-[-0.01em] text-[#FAFAFA]">
+          Connected API Keys ({apiKeys.length})
+        </h4>
 
         {providersLoading && !credentialAccounts ? (
-          <p className="text-xs text-[var(--text-muted)]">Loading API keys...</p>
+          <p className="py-2 text-xs text-[#71717A]">Loading API keys...</p>
         ) : apiKeys.length === 0 ? (
-          <div className="rounded-lg border border-dashed border-[var(--border-hairline)] bg-[var(--bg-primary)] px-4 py-6 text-center text-xs text-[var(--text-muted)]">
+          <p className="py-2 text-xs text-[#71717A]">
             No API keys configured yet. Choose a provider above to add one or more keys.
-          </div>
+          </p>
         ) : (
-          <div className="flex flex-col gap-2.5">
+          <div className="divide-y divide-white/[0.06]">
             {apiKeys.map((account) => (
               <ApiKeyAccountCard
                 key={account.id}
