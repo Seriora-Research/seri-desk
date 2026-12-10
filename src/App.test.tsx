@@ -46,7 +46,9 @@ describe("App desktop shell", () => {
     await waitFor(() => {
       expect(screen.getByTestId("workspace-project-name")).toHaveTextContent("General");
     });
-    expect(screen.getByTestId("project-selector")).toHaveTextContent("General");
+    expect(screen.getByTestId("sidebar-projects-toggle")).toBeInTheDocument();
+    expect(screen.getByTestId("sidebar-conversations-toggle")).toBeInTheDocument();
+    expect(screen.queryByTestId("search-input")).not.toBeInTheDocument();
     expect(screen.queryByText("Preview")).not.toBeInTheDocument();
   });
 
@@ -88,10 +90,9 @@ describe("App desktop shell", () => {
     });
     expect(screen.getByText("/repos/seri-desk")).toBeInTheDocument();
     expect(screen.getByText("/repos/seri-docs")).toBeInTheDocument();
-    expect(screen.getByTestId("project-selector")).toHaveTextContent("Seri Core");
+    expect(screen.getByTestId("sidebar-projects-list")).toHaveTextContent("Seri Core");
 
-    fireEvent.click(screen.getByTestId("project-selector"));
-    fireEvent.click(screen.getByRole("menuitem", { name: "General" }));
+    fireEvent.click(screen.getByTestId("sidebar-conversations-toggle"));
     await waitFor(() => {
       expect(screen.getByTestId("workspace-project-name")).toHaveTextContent("General");
     });
@@ -167,15 +168,18 @@ describe("App desktop shell", () => {
       expect(screen.getByTestId("active-session-title")).toHaveTextContent("Architecture notes");
     });
 
-    fireEvent.change(screen.getByTestId("search-input"), { target: { value: "FTS5" } });
-
-    await waitFor(() => {
-      const results = screen.getByTestId("search-results");
-      expect(within(results).getByText("SQLite setup")).toBeInTheDocument();
-      expect(within(results).getByText(/external content triggers/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId("command-palette-trigger"));
+    const palette = await screen.findByTestId("command-palette");
+    fireEvent.change(within(palette).getByTestId("command-palette-input"), {
+      target: { value: "FTS5" },
     });
 
-    fireEvent.click(within(screen.getByTestId("search-results")).getByRole("button"));
+    await waitFor(() => {
+      expect(within(palette).getByText("SQLite setup")).toBeInTheDocument();
+      expect(within(palette).getByText(/external content triggers/i)).toBeInTheDocument();
+    });
+
+    fireEvent.click(within(palette).getByText("SQLite setup"));
 
     await waitFor(() => {
       expect(screen.getByTestId("active-session-title")).toHaveTextContent("SQLite setup");
@@ -259,23 +263,44 @@ describe("App desktop shell", () => {
     });
   });
 
-  it("toggles sidebar via button and keyboard shortcuts", async () => {
-    const store = createAppStore(createPreviewClient());
+  it("collapses sidebar into an icon rail, toggles projects tree, and supports shortcuts", async () => {
+    const client = createPreviewClient({
+      projects: [makeWorkspace({ id: "proj-seri", name: "seri-desk", roots: ["/work/seri-desk"] })],
+      sessions: [
+        makeSession({
+          id: "sess-seri",
+          projectId: "proj-seri",
+          title: "Desktop polish",
+          updatedAtMs: 5_000,
+        }),
+      ],
+    });
+    const store = createAppStore(client);
     render(<App store={store} />);
 
     await waitFor(() => {
       expect(screen.getByTestId("workspace-project-name")).toHaveTextContent("General");
+      expect(screen.getByTestId("project-sessions-proj-seri")).toHaveTextContent("Desktop polish");
     });
 
+    // Collapse the whole Projects section and expand again.
+    fireEvent.click(screen.getByTestId("sidebar-projects-toggle"));
+    expect(screen.queryByTestId("sidebar-projects-list")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByTestId("sidebar-projects-toggle"));
+    expect(screen.getByTestId("sidebar-projects-list")).toBeInTheDocument();
+
+    // Collapse sidebar into Icon Rail (keeps icons visible instead of hiding completely).
     fireEvent.click(screen.getByRole("button", { name: "Collapse sidebar" }));
-    expect(screen.queryByTestId("project-selector")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("workspace-sidebar")).not.toBeInTheDocument();
+    expect(screen.getByTestId("sidebar-icon-rail")).toBeInTheDocument();
     expect(screen.getByTestId("reopen-sidebar-btn")).toBeInTheDocument();
+    expect(screen.getByTestId("settings-btn")).toBeInTheDocument();
 
     fireEvent.click(screen.getByTestId("reopen-sidebar-btn"));
-    expect(screen.getByTestId("project-selector")).toBeInTheDocument();
+    expect(screen.getByTestId("workspace-sidebar")).toBeInTheDocument();
 
     fireEvent.keyDown(window, { key: "b", ctrlKey: true });
-    expect(screen.queryByTestId("project-selector")).not.toBeInTheDocument();
+    expect(screen.getByTestId("sidebar-icon-rail")).toBeInTheDocument();
 
     fireEvent.keyDown(window, { key: ",", ctrlKey: true });
     expect(screen.getByTestId("settings-modal")).toBeInTheDocument();
