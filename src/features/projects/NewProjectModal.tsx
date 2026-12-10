@@ -69,16 +69,16 @@ export function NewProjectModal() {
       testId="new-project-modal"
       className="max-w-lg"
     >
-      <form onSubmit={(event) => void handleSubmit(event)}>
-        <div className="flex items-start justify-between border-b border-[var(--border-hairline)] px-5 py-4">
+      <form onSubmit={(event) => void handleSubmit(event)} className="flex flex-col">
+        <div className="flex items-start justify-between px-5 pt-5 pb-3">
           <div>
             <h2
               id="new-project-title"
-              className="text-sm font-medium tracking-tight text-[var(--text-primary)]"
+              className="text-[14px] font-semibold tracking-[-0.014em] text-[#FAFAFA]"
             >
               New Project
             </h2>
-            <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
+            <p className="mt-0.5 text-xs text-[#71717A]">
               Attach one or more local workspace folders.
             </p>
           </div>
@@ -87,7 +87,7 @@ export function NewProjectModal() {
           </Button>
         </div>
 
-        <div className="flex flex-col gap-4 px-5 py-4">
+        <div className="flex flex-col gap-4 px-5 py-2">
           <Input
             id="new-project-name"
             label="Project name"
@@ -100,10 +100,8 @@ export function NewProjectModal() {
 
           <div className="flex flex-col gap-2">
             <div className="flex items-center justify-between">
-              <span className="text-xs font-medium text-[var(--text-secondary)]">
-                Workspace folders
-              </span>
-              <Button variant="secondary" size="sm" onClick={() => void handlePickFolders()}>
+              <span className="text-[11.5px] font-medium text-[#8E8E99]">Workspace folders</span>
+              <Button variant="ghost" size="sm" onClick={() => void handlePickFolders()}>
                 <FolderPlus className="h-3.5 w-3.5" strokeWidth={1.5} />
                 <span>Add Folder</span>
               </Button>
@@ -125,9 +123,10 @@ export function NewProjectModal() {
               />
               <Button
                 variant="secondary"
-                size="md"
+                size="sm"
                 onClick={handleAddManualRoot}
                 disabled={manualRoot.trim().length === 0}
+                className="h-8 px-3"
               >
                 Add
               </Button>
@@ -138,14 +137,14 @@ export function NewProjectModal() {
                 {roots.map((root) => (
                   <li
                     key={root}
-                    className="flex max-w-full items-center gap-1.5 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-primary)] px-2 py-1 font-mono text-[11px] text-[var(--text-secondary)]"
+                    className="flex max-w-full items-center gap-1.5 rounded-md bg-white/[0.045] px-2 py-1 font-mono text-[11px] text-[#A1A1AA]"
                   >
                     <span className="truncate">{root}</span>
                     <button
                       type="button"
                       aria-label={`Remove ${root}`}
                       onClick={() => setRoots((prev) => prev.filter((item) => item !== root))}
-                      className="shrink-0 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                      className="shrink-0 text-[#71717A] transition-colors hover:text-[#FAFAFA]"
                     >
                       <X className="h-3 w-3" strokeWidth={1.5} />
                     </button>
@@ -153,20 +152,21 @@ export function NewProjectModal() {
                 ))}
               </ul>
             ) : (
-              <p className="text-[11px] text-[var(--text-muted)]">
+              <p className="text-[11px] text-[#63636E]">
                 No folders selected yet. You can add or edit roots later in Settings.
               </p>
             )}
           </div>
         </div>
 
-        <div className="flex items-center justify-end gap-2 border-t border-[var(--border-hairline)] bg-[var(--bg-primary)] px-5 py-3">
-          <Button variant="ghost" onClick={handleClose} disabled={submitting}>
+        <div className="flex items-center justify-end gap-2 px-5 pt-4 pb-5">
+          <Button variant="ghost" size="sm" onClick={handleClose} disabled={submitting}>
             Cancel
           </Button>
           <Button
             type="submit"
             variant="primary"
+            size="sm"
             data-testid="create-project-submit"
             disabled={name.trim().length === 0 || submitting}
           >
