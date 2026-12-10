@@ -1,16 +1,23 @@
-import { Check, ChevronDown, ChevronRight, RefreshCw, Search, Settings, Zap } from "lucide-react";
+import {
+  Check,
+  ChevronDown,
+  ChevronRight,
+  RefreshCw,
+  Settings,
+  SlidersHorizontal,
+  Zap,
+} from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { CredentialKind } from "../../bindings/tauri";
 import { ProviderLogo } from "../../components/ProviderLogo";
 import { useAppSelector } from "../../stores/appStore";
 import {
   type AvailableModelOption,
-  formatAccountRoutePill,
   formatAccountTriggerLabel,
   formatEffortLabel,
   formatModelOptionSummary,
-  formatShortRouteBadge,
   getAvailableCatalogModels,
+  getVisibleCatalogModels,
   groupAvailableModels,
   type ModelExecutionPrefs,
   modelHasConfigurableOptions,
@@ -19,7 +26,6 @@ import {
   resolveModelExecutionState,
   type SelectedModel,
   shouldShowTriggerAccountLabel,
-  subscriptionServiceName,
   supportedEffortsFor,
   supportsFastMode,
   toSelectedModel,
@@ -43,6 +49,7 @@ export function ModelSwitcher({ disabled = false, onSelect }: ModelSwitcherProps
   const subscriptionsOverview = useAppSelector((s) => s.subscriptionsOverview);
   const credentialAccounts = useAppSelector((s) => s.credentialAccounts);
   const localDiscoveries = useAppSelector((s) => s.localDiscoveries);
+  const modelVisibility = useAppSelector((s) => s.modelVisibility);
   const selectedModel = useAppSelector((s) => s.selectedModel);
   const selectedEffort = useAppSelector((s) => s.selectedEffort);
   const selectedContextWindow = useAppSelector((s) => s.selectedContextWindow);
@@ -54,20 +61,16 @@ export function ModelSwitcher({ disabled = false, onSelect }: ModelSwitcherProps
   const openSettings = useAppSelector((s) => s.openSettings);
 
   const [open, setOpen] = useState(false);
-  const [query, setQuery] = useState("");
   const [inspectedKey, setInspectedKey] = useState<string | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
-  const inputRef = useRef<HTMLInputElement>(null);
 
   const activeKey = selectedModel ? modelKey(selectedModel) : null;
 
   useEffect(() => {
     if (!open) {
-      setQuery("");
       setInspectedKey(null);
       return;
     }
-    inputRef.current?.focus();
     const handlePointerDown = (event: MouseEvent) => {
       if (
         containerRef.current &&
@@ -102,51 +105,14 @@ export function ModelSwitcher({ disabled = false, onSelect }: ModelSwitcherProps
     [catalogModels, providerStatuses, subscriptionsOverview, credentialAccounts, localDiscoveries],
   );
 
-  const filteredGroups = useMemo(() => {
-    const tokens = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
-    const providerDisplayById = new Map(providerStatuses.map((p) => [p.id, p.displayName]));
-    const filtered =
-      tokens.length === 0
-        ? availableModels
-        : availableModels.filter((model) => {
-            const pill = formatAccountRoutePill(model);
-            const route = formatShortRouteBadge(
-              model.providerId,
-              model.credentialKind,
-              model.accountLabel,
-            );
-            const providerDisplay = providerDisplayById.get(model.providerId) ?? model.providerId;
-            const serviceName =
-              model.credentialKind === "subscription"
-                ? subscriptionServiceName(model.providerId)
-                : "";
-            const kindKeywords =
-              model.routeKind === "subscription"
-                ? "sub subscription oauth"
-                : model.routeKind === "api-key"
-                  ? "api api-key key byok"
-                  : "local offline";
-            const haystack = [
-              model.displayName,
-              model.modelId,
-              model.providerId,
-              providerDisplay,
-              serviceName,
-              model.accountLabel ?? "",
-              pill,
-              route,
-              kindKeywords,
-            ]
-              .join(" ")
-              .toLowerCase();
-            return tokens.every((token) => haystack.includes(token));
-          });
-    return groupAvailableModels(filtered, providerStatuses);
-  }, [availableModels, providerStatuses, query]);
-
   const visibleModels = useMemo(
-    () => filteredGroups.flatMap((group) => group.models),
-    [filteredGroups],
+    () => getVisibleCatalogModels(availableModels, modelVisibility),
+    [availableModels, modelVisibility],
+  );
+
+  const visibleGroups = useMemo(
+    () => groupAvailableModels(visibleModels, providerStatuses),
+    [visibleModels, providerStatuses],
   );
 
   const flyoutModel = useMemo(() => {
@@ -214,7 +180,7 @@ export function ModelSwitcher({ disabled = false, onSelect }: ModelSwitcherProps
     selectedModel && supportsFastMode(selectedModel) && selectedSpeedMode === "fast",
   );
   const showTriggerAccountLabel = Boolean(
-    selectedModel && shouldShowTriggerAccountLabel(availableModels, selectedModel),
+    selectedModel && shouldShowTriggerAccountLabel(visibleModels, selectedModel),
   );
 
   const flyoutState = flyoutModel ? resolveOptionsForModel(flyoutModel) : null;
@@ -299,24 +265,7 @@ export function ModelSwitcher({ disabled = false, onSelect }: ModelSwitcherProps
           data-testid="model-switcher-popover"
           className="absolute bottom-full left-0 z-40 mb-2"
         >
-          <div className="flex max-h-[min(65vh,380px)] w-[310px] flex-col overflow-hidden rounded-xl border border-white/[0.08] bg-[#141418] shadow-2xl">
-            <div className="flex shrink-0 items-center justify-between gap-2 border-b border-white/[0.06] px-3 py-2">
-              <span className="shrink-0 text-[11.5px] font-medium text-[#71717A]">Model</span>
-              <div className="flex min-w-0 flex-1 items-center gap-1.5 rounded-md bg-white/[0.03] px-2 py-1">
-                <Search className="h-3 w-3 shrink-0 text-[#71717A]" strokeWidth={1.5} />
-                <input
-                  ref={inputRef}
-                  type="text"
-                  value={query}
-                  onChange={(event) => setQuery(event.target.value)}
-                  placeholder="Search..."
-                  aria-label="Search models"
-                  data-testid="model-search-input"
-                  className="w-full bg-transparent text-[12px] text-[#FAFAFA] placeholder:text-[#71717A] focus:outline-none"
-                />
-              </div>
-            </div>
-
+          <div className="flex max-h-[min(65vh,380px)] w-[290px] flex-col overflow-hidden rounded-xl border border-white/[0.08] bg-[#141418] shadow-2xl">
             <div className="min-h-0 flex-1 overflow-y-auto p-1.5">
               {availableModels.length === 0 ? (
                 <div className="flex flex-col items-start gap-2.5 p-3">
@@ -336,10 +285,26 @@ export function ModelSwitcher({ disabled = false, onSelect }: ModelSwitcherProps
                     <span>Configure in Settings</span>
                   </button>
                 </div>
-              ) : filteredGroups.length === 0 ? (
-                <p className="px-3 py-5 text-center text-xs text-[#71717A]">No matching models.</p>
+              ) : visibleGroups.length === 0 ? (
+                <div className="flex flex-col items-start gap-2.5 p-3">
+                  <p className="text-xs leading-relaxed text-[#8E8E99]">
+                    No models are enabled for the switcher yet.
+                  </p>
+                  <button
+                    type="button"
+                    data-testid="manage-models-empty-btn"
+                    onClick={() => {
+                      setOpen(false);
+                      openSettings("models");
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.08] bg-white/[0.04] px-2.5 py-1.5 text-xs font-medium text-[#FAFAFA] transition-colors hover:bg-white/[0.08]"
+                  >
+                    <SlidersHorizontal className="h-3.5 w-3.5" strokeWidth={1.5} />
+                    <span>Enable models in Settings</span>
+                  </button>
+                </div>
               ) : (
-                filteredGroups.map((group) => (
+                visibleGroups.map((group) => (
                   <div key={group.id} className="mb-2 last:mb-0">
                     <div
                       data-testid="model-group-header"
@@ -435,14 +400,15 @@ export function ModelSwitcher({ disabled = false, onSelect }: ModelSwitcherProps
             <div className="flex shrink-0 items-center justify-between border-t border-white/[0.06] bg-[#101014] px-3 py-1.5">
               <button
                 type="button"
+                data-testid="manage-models-settings-btn"
                 onClick={() => {
                   setOpen(false);
-                  openSettings("providers");
+                  openSettings("models");
                 }}
                 className="inline-flex items-center gap-1.5 text-[11px] text-[#8E8E99] transition-colors hover:text-[#FAFAFA]"
               >
-                <Settings className="h-3 w-3" strokeWidth={1.5} />
-                <span>Configure in Settings</span>
+                <SlidersHorizontal className="h-3 w-3" strokeWidth={1.5} />
+                <span>Manage models</span>
               </button>
               <button
                 type="button"

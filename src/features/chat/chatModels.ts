@@ -326,6 +326,8 @@ export function shouldShowTriggerAccountLabel(
   return accountKeys.size > 1;
 }
 
+export const AUTO_ENABLE_API_MODEL_LIMIT = 8;
+
 export function modelKey(model: {
   providerId: string;
   modelId: string;
@@ -333,6 +335,115 @@ export function modelKey(model: {
   credentialId?: string | null;
 }): string {
   return `${model.credentialKind}::${model.providerId}::${model.credentialId ?? "default"}::${model.modelId}`;
+}
+
+export function routeModelKey(model: {
+  providerId: string;
+  modelId: string;
+  credentialKind: CredentialKind;
+}): string {
+  return `${model.credentialKind}::${model.providerId}::${model.modelId}`;
+}
+
+function routeBucketKey(model: { providerId: string; credentialKind: CredentialKind }): string {
+  return `${model.credentialKind}::${model.providerId}`;
+}
+
+export function countDistinctModelsPerRoute(
+  availableModels: readonly Pick<
+    AvailableModelOption,
+    "credentialKind" | "providerId" | "modelId"
+  >[],
+): Map<string, number> {
+  const seenPerRoute = new Map<string, Set<string>>();
+  for (const model of availableModels) {
+    const bucket = routeBucketKey(model);
+    let set = seenPerRoute.get(bucket);
+    if (!set) {
+      set = new Set<string>();
+      seenPerRoute.set(bucket, set);
+    }
+    set.add(model.modelId);
+  }
+  const counts = new Map<string, number>();
+  for (const [bucket, set] of seenPerRoute) {
+    counts.set(bucket, set.size);
+  }
+  return counts;
+}
+
+export function isModelEnabledByDefault(
+  model: Pick<AvailableModelOption, "credentialKind">,
+  routeModelCount: number,
+): boolean {
+  if (model.credentialKind === "subscription" || model.credentialKind === "local") {
+    return true;
+  }
+  return routeModelCount <= AUTO_ENABLE_API_MODEL_LIMIT;
+}
+
+export function isModelVisibleInSwitcher(
+  model: Pick<AvailableModelOption, "credentialKind" | "providerId" | "modelId">,
+  visibilityOverrides: Readonly<Record<string, boolean>>,
+  routeModelCount: number,
+): boolean {
+  const override = visibilityOverrides[routeModelKey(model)];
+  if (typeof override === "boolean") {
+    return override;
+  }
+  return isModelEnabledByDefault(model, routeModelCount);
+}
+
+export function getVisibleCatalogModels(
+  availableModels: readonly AvailableModelOption[],
+  visibilityOverrides: Readonly<Record<string, boolean>>,
+): AvailableModelOption[] {
+  const routeCounts = countDistinctModelsPerRoute(availableModels);
+  return availableModels.filter((model) =>
+    isModelVisibleInSwitcher(
+      model,
+      visibilityOverrides,
+      routeCounts.get(routeBucketKey(model)) ?? 0,
+    ),
+  );
+}
+
+export interface CuratableRouteModel {
+  key: string;
+  model: AvailableModelOption;
+  enabled: boolean;
+  routeModelCount: number;
+  accountLabels: string[];
+}
+
+export function listCuratableRouteModels(
+  availableModels: readonly AvailableModelOption[],
+  visibilityOverrides: Readonly<Record<string, boolean>>,
+): CuratableRouteModel[] {
+  const routeCounts = countDistinctModelsPerRoute(availableModels);
+  const byKey = new Map<string, CuratableRouteModel>();
+  const ordered: CuratableRouteModel[] = [];
+  for (const model of availableModels) {
+    const key = routeModelKey(model);
+    const existing = byKey.get(key);
+    if (existing) {
+      if (model.accountLabel && !existing.accountLabels.includes(model.accountLabel)) {
+        existing.accountLabels.push(model.accountLabel);
+      }
+      continue;
+    }
+    const routeModelCount = routeCounts.get(routeBucketKey(model)) ?? 0;
+    const entry: CuratableRouteModel = {
+      key,
+      model,
+      enabled: isModelVisibleInSwitcher(model, visibilityOverrides, routeModelCount),
+      routeModelCount,
+      accountLabels: model.accountLabel ? [model.accountLabel] : [],
+    };
+    byKey.set(key, entry);
+    ordered.push(entry);
+  }
+  return ordered;
 }
 
 export function supportedEffortsFor(reasoning: ReasoningSupport): ReasoningEffort[] {

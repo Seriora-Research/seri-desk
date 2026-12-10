@@ -67,6 +67,8 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
         commands::upsert_local_model_override,
         commands::delete_local_model_override,
         commands::list_catalog_models,
+        commands::get_model_visibility,
+        commands::update_model_visibility,
         commands::get_permission_policy,
         commands::update_permission_policy,
         commands::reset_project_permission_policy,
