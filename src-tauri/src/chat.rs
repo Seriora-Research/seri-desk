@@ -2398,6 +2398,8 @@ fn resolve_local_target_with(
         supports_vision: false,
         reasoning: ReasoningSupport::None,
         pricing: None,
+        context_tiers: Vec::new(),
+        speed_tiers: Vec::new(),
     };
     if let Some(ov) = override_rec {
         apply_local_model_override(&mut local_model, ov);

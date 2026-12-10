@@ -431,6 +431,8 @@ mod tests {
             supports_vision: false,
             reasoning: ReasoningSupport::None,
             pricing: None,
+            context_tiers: Vec::new(),
+            speed_tiers: Vec::new(),
         }]);
 
         // Local request when endpoint is offline NEVER reroutes to cloud anthropic key.

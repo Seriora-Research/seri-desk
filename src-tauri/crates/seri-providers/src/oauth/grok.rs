@@ -670,6 +670,8 @@ pub fn parse_grok_models_payload(body: &Value) -> Vec<CatalogModel> {
             supports_vision: true,
             reasoning: ReasoningSupport::Toggle,
             pricing: None,
+            context_tiers: Vec::new(),
+            speed_tiers: Vec::new(),
         });
     }
     models
