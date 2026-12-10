@@ -44,6 +44,7 @@ import {
   type PlanStatus,
   type PluginSummary_Serialize,
   type PolicyEvolvePreview_Serialize,
+  type PolicyEvolveProgress,
   type PolicyEvolveReport_Serialize,
   type PolicyOverviewView_Serialize,
   type Project,
@@ -240,7 +241,10 @@ export interface DesktopClient {
   previewPolicyEvolve(
     input: RunPolicyEvolveInput_Deserialize,
   ): Promise<PolicyEvolvePreview_Serialize>;
-  runPolicyEvolve(input: RunPolicyEvolveInput_Deserialize): Promise<PolicyEvolveReport_Serialize>;
+  runPolicyEvolve(
+    input: RunPolicyEvolveInput_Deserialize,
+    onProgress?: (event: PolicyEvolveProgress) => void,
+  ): Promise<PolicyEvolveReport_Serialize>;
   listActiveSkills(projectId: string): Promise<SkillSummaryView_Serialize[]>;
   listPlugins(projectId: string | null): Promise<PluginSummary_Serialize[]>;
   installPluginFromFolder(sourceDir: string): Promise<PluginSummary_Serialize>;
@@ -437,6 +441,7 @@ export interface PreviewSeed {
   policyEvolvePreview?: PolicyEvolvePreview_Serialize;
   onRunPolicyEvolve?: (
     input: RunPolicyEvolveInput_Deserialize,
+    onProgress?: (event: PolicyEvolveProgress) => void,
   ) => PolicyEvolveReport_Serialize | Promise<PolicyEvolveReport_Serialize>;
   desktopPreferences?: DesktopPreferences_Serialize;
   updateCheckResult?: UpdateCheckResult_Serialize;
@@ -726,7 +731,13 @@ export function createTauriClient(): DesktopClient {
       commands.savePolicyContent(tier, content, note ?? null),
     rollbackPolicyVersion: (tier, version) => commands.rollbackPolicyVersion(tier, version),
     previewPolicyEvolve: (input) => commands.previewPolicyEvolve(input),
-    runPolicyEvolve: (input) => commands.runPolicyEvolve(input),
+    runPolicyEvolve: (input, onProgress) => {
+      const channel = new Channel<PolicyEvolveProgress>();
+      channel.onmessage = (event) => {
+        onProgress?.(event);
+      };
+      return commands.runPolicyEvolve(input, channel);
+    },
     listActiveSkills: (projectId) => commands.listActiveSkills(projectId),
     listPlugins: (projectId) => commands.listPlugins(projectId),
     installPluginFromFolder: (sourceDir) => commands.installPluginFromFolder(sourceDir),
@@ -3083,10 +3094,38 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
         blockedReason: null,
       };
     },
-    async runPolicyEvolve(input) {
+    async runPolicyEvolve(input, onProgress) {
       if (seed.onRunPolicyEvolve) {
-        return seed.onRunPolicyEvolve(input);
+        return seed.onRunPolicyEvolve(input, onProgress);
       }
+      onProgress?.({
+        stage: "compacting",
+        current: 1,
+        total: 1,
+        percent: 35,
+        message: "Compacting session 1 of 1...",
+      });
+      onProgress?.({
+        stage: "filtering",
+        current: 4,
+        total: 4,
+        percent: 60,
+        message: `Selecting eligible '${input.targetTier}' trajectories...`,
+      });
+      onProgress?.({
+        stage: "analyzing",
+        current: 4,
+        total: 4,
+        percent: 75,
+        message: "Analyzing recurring harness patterns across 4 sessions...",
+      });
+      onProgress?.({
+        stage: "validating",
+        current: 4,
+        total: 4,
+        percent: 90,
+        message: "Validating evidence, rule shape, and safety checks...",
+      });
       const id = `rev-policy-${Date.now()}`;
       pendingReviews.unshift({
         proposal: {
@@ -3123,6 +3162,13 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
           ],
         },
         staleOnDisk: false,
+      });
+      onProgress?.({
+        stage: "done",
+        current: 4,
+        total: 4,
+        percent: 100,
+        message: "Staged 1 policy update(s) in Pending Review.",
       });
       return {
         targetTier: input.targetTier,

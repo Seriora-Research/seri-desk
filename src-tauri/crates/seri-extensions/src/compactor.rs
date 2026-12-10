@@ -709,13 +709,34 @@ pub async fn compact_pending_trajectories(
     limit: u32,
     cancel: CancellationToken,
 ) -> Result<CompactionBatchReport, ExtensionError> {
+    compact_pending_trajectories_with_progress(
+        db,
+        summarizer,
+        since_ms,
+        limit,
+        cancel,
+        &|_, _, _| {},
+    )
+    .await
+}
+
+pub async fn compact_pending_trajectories_with_progress(
+    db: &Database,
+    summarizer: &dyn SummaryGenerator,
+    since_ms: Option<i64>,
+    limit: u32,
+    cancel: CancellationToken,
+    on_session: &(dyn Fn(usize, usize, &str) + Send + Sync),
+) -> Result<CompactionBatchReport, ExtensionError> {
     let candidates = db.list_uncompacted_trajectory_sessions(since_ms, limit)?;
+    let total = candidates.len();
     let mut report = CompactionBatchReport::default();
 
-    for candidate in candidates {
+    for (idx, candidate) in candidates.into_iter().enumerate() {
         if cancel.is_cancelled() {
             break;
         }
+        on_session(idx + 1, total, &candidate.session_id);
         match compact_session_trajectory(db, &candidate.session_id, summarizer, cancel.clone())
             .await
         {

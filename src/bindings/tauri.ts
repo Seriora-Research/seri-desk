@@ -77,7 +77,7 @@ export const commands = {
 	savePolicyContent: (tier: ModelTier, content: string, note: string | null, options?: InvokeOptions) => __TAURI_INVOKE<PolicyOverviewView_Serialize>("save_policy_content", { tier, content, note }, options),
 	rollbackPolicyVersion: (tier: ModelTier, version: number, options?: InvokeOptions) => __TAURI_INVOKE<PolicyOverviewView_Serialize>("rollback_policy_version", { tier, version }, options),
 	previewPolicyEvolve: (input: RunPolicyEvolveInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<PolicyEvolvePreview_Serialize>("preview_policy_evolve", { input }, options),
-	runPolicyEvolve: (input: RunPolicyEvolveInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<PolicyEvolveReport_Serialize>("run_policy_evolve", { input }, options),
+	runPolicyEvolve: (input: RunPolicyEvolveInput_Deserialize, onEvent: Channel<PolicyEvolveProgress>, options?: InvokeOptions) => __TAURI_INVOKE<PolicyEvolveReport_Serialize>("run_policy_evolve", { input, onEvent }, options),
 	listActiveSkills: (projectId: string, options?: InvokeOptions) => __TAURI_INVOKE<SkillSummaryView_Serialize[]>("list_active_skills", { projectId }, options),
 	listPlugins: (projectId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<PluginSummary_Serialize[]>("list_plugins", { projectId }, options),
 	installPluginFromFolder: (sourceDir: string, options?: InvokeOptions) => __TAURI_INVOKE<PluginSummary_Serialize>("install_plugin_from_folder", { sourceDir }, options),
@@ -923,6 +923,14 @@ export type PolicyEvolvePreview_Serialize = {
 	blockedReason: string | null,
 };
 
+export type PolicyEvolveProgress = {
+	stage: PolicyEvolveStage,
+	current: number,
+	total: number,
+	percent: number,
+	message: string,
+};
+
 export type PolicyEvolveReport = PolicyEvolveReport_Serialize | PolicyEvolveReport_Deserialize;
 
 export type PolicyEvolveReport_Deserialize = {
@@ -948,6 +956,8 @@ export type PolicyEvolveReport_Serialize = {
 	summary: string,
 	usage: TokenUsage,
 };
+
+export type PolicyEvolveStage = "compacting" | "filtering" | "analyzing" | "validating" | "done";
 
 export type PolicyOverviewView = PolicyOverviewView_Serialize | PolicyOverviewView_Deserialize;
 
