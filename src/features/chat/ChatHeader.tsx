@@ -84,6 +84,7 @@ export function ChatHeader() {
   const [compactStatus, setCompactStatus] = useState<string | null>(null);
   const [actionsMenuOpen, setActionsMenuOpen] = useState(false);
   const [isMaximized, setIsMaximized] = useState(false);
+  const headerRef = useRef<HTMLElement>(null);
   const titleInputRef = useRef<HTMLInputElement>(null);
   const actionsMenuRef = useRef<HTMLDivElement>(null);
   const lastSessionIdRef = useRef<string | null>(activeSessionId);
@@ -151,6 +152,37 @@ export function ChatHeader() {
     return () => {
       mounted = false;
       window.removeEventListener("resize", syncMaximized);
+    };
+  }, []);
+
+  useEffect(() => {
+    const header = headerRef.current;
+    if (!header || !hasTauriWindow()) {
+      return;
+    }
+    const handleMouseDown = (event: MouseEvent) => {
+      if (event.button !== 0) {
+        return;
+      }
+      const target = event.target instanceof Element ? event.target : null;
+      if (target?.closest("button, input, textarea, select, a, [role='menu'], [role='menuitem']")) {
+        return;
+      }
+      event.preventDefault();
+      const win = getCurrentWindow();
+      if (event.detail === 2) {
+        void win
+          .toggleMaximize()
+          .then(() => win.isMaximized())
+          .then(setIsMaximized)
+          .catch(() => {});
+      } else {
+        void win.startDragging().catch(() => {});
+      }
+    };
+    header.addEventListener("mousedown", handleMouseDown);
+    return () => {
+      header.removeEventListener("mousedown", handleMouseDown);
     };
   }, []);
 
@@ -273,16 +305,13 @@ export function ChatHeader() {
 
   return (
     <header
+      ref={headerRef}
       data-testid="app-titlebar"
       className="flex h-10 shrink-0 select-none items-center justify-between bg-[var(--bg-surface)] px-2"
     >
       {/* Left chrome cluster: Seri mark + sidebar toggle + history arrows + search */}
-      <div className="flex shrink-0 items-center gap-0.5 pl-1">
-        <div
-          className="mr-1.5 flex h-7 items-center gap-1.5 px-1"
-          title="Seri Desktop"
-          data-tauri-drag-region
-        >
+      <div className="flex h-full shrink-0 items-center gap-0.5 pl-1">
+        <div className="mr-1.5 flex h-7 items-center gap-1.5 px-1" title="Seri Desktop">
           <SeriMark />
         </div>
 
@@ -334,7 +363,7 @@ export function ChatHeader() {
       </div>
 
       {/* Center breadcrumb + draggable window handle */}
-      <div className="flex min-w-0 flex-1 items-center gap-1.5 pl-4">
+      <div className="flex h-full min-w-0 flex-1 items-center gap-1.5 pl-4">
         <span
           data-testid={activeSession ? "workspace-project-name" : undefined}
           className="shrink-0 truncate text-[12px] font-medium text-[#71717A]"
@@ -385,7 +414,7 @@ export function ChatHeader() {
           </>
         )}
 
-        <div data-tauri-drag-region className="h-full min-w-6 flex-1" />
+        <div className="h-full min-w-6 flex-1" />
       </div>
 
       {/* Right cluster: session controls + native window buttons */}
