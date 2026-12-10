@@ -1,5 +1,6 @@
 import { AlertCircle, X } from "lucide-react";
 import { useEffect } from "react";
+import { ChatHeader } from "./features/chat/ChatHeader";
 import { ChatView } from "./features/chat/ChatView";
 import { CommandPalette } from "./features/palette/CommandPalette";
 import { NewProjectModal } from "./features/projects/NewProjectModal";
@@ -71,7 +72,8 @@ function DesktopShell() {
   }, [openSettings, toggleCommandPalette, togglePlanMode, toggleSidebar]);
 
   return (
-    <div className="flex h-screen w-screen flex-col overflow-hidden bg-[var(--bg-primary)] text-[var(--text-primary)]">
+    <div className="flex h-screen w-screen flex-col overflow-hidden bg-[var(--bg-surface)] text-[var(--text-primary)]">
+      <ChatHeader />
       <ErrorBanner />
       <div className="flex min-h-0 flex-1 overflow-hidden">
         <Sidebar />
