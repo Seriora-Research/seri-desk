@@ -123,8 +123,8 @@ describe("CommandPalette (Ctrl+K)", () => {
       expect(screen.getByTestId("active-session-title")).toHaveTextContent("Refactor pass");
     });
 
-    // Trigger Undo Last Change from palette.
-    fireEvent.click(screen.getByTestId("command-palette-trigger"));
+    // Trigger Undo Last Change from Ctrl+K palette.
+    fireEvent.keyDown(window, { key: "k", ctrlKey: true });
     let palette = await screen.findByTestId("command-palette");
     fireEvent.click(within(palette).getByTestId("command-palette-item-action-undo-last-change"));
     await waitFor(() => {
@@ -294,5 +294,45 @@ describe("CommandPalette (Ctrl+K)", () => {
       );
       expect(screen.getByTestId("model-switcher-active-pill")).toHaveTextContent("Prod");
     });
+  });
+
+  it("opens in Conversations category from topbar search icon and switches categories cleanly", async () => {
+    const now = Date.now();
+    const client = createPreviewClient({
+      projects: [makeWorkspace({ id: "proj-halo", name: "halo-competition" })],
+      sessions: [
+        makeSession({
+          id: "sess-halo",
+          projectId: "proj-halo",
+          title: "Post Training Analysis",
+          updatedAtMs: now - 3 * 86_400_000,
+        }),
+      ],
+    });
+    const store = createAppStore(client);
+    render(<App store={store} />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("command-palette-trigger")).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByTestId("command-palette-trigger"));
+    const palette = await screen.findByTestId("command-palette");
+    expect(within(palette).getByTestId("search-category-trigger")).toHaveTextContent(
+      "Conversations",
+    );
+    const convRow = within(palette).getByTestId("command-palette-item-conversation-sess-halo");
+    expect(convRow).toHaveTextContent("Post Training Analysis");
+    expect(convRow).toHaveTextContent("halo-competition");
+    expect(convRow).toHaveTextContent("3d");
+
+    // Switch category dropdown to Settings and open Plugins & MCP.
+    fireEvent.click(within(palette).getByTestId("search-category-trigger"));
+    fireEvent.click(within(palette).getByTestId("search-category-option-settings"));
+    expect(within(palette).getByTestId("search-category-trigger")).toHaveTextContent("Settings");
+    fireEvent.click(within(palette).getByTestId("command-palette-item-settings-plugins"));
+
+    const modal = await screen.findByTestId("settings-modal");
+    expect(within(modal).getByTestId("plugins-settings")).toBeInTheDocument();
   });
 });

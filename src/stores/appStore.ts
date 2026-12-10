@@ -113,6 +113,8 @@ export type SettingsSection =
   | "plugins"
   | "diagnostics";
 
+export type SearchModalCategory = "all" | "conversations" | "projects" | "commands" | "settings";
+
 export interface NavHistoryEntry {
   projectId: string;
   sessionId: string | null;
@@ -189,6 +191,7 @@ export interface AppState {
   webSearchConfig: WebSearchConfigView_Serialize | null;
   subagentRoleRoutes: SubagentRoleRoutesView | null;
   commandPaletteOpen: boolean;
+  commandPaletteCategory: SearchModalCategory;
   checkpointsOpen: boolean;
   navHistory: NavHistoryEntry[];
   navIndex: number;
@@ -367,8 +370,9 @@ export interface AppActions {
   ) => Promise<void>;
   deleteUserMcpServer: (projectId: string, serverName: string) => Promise<void>;
   searchMcpRegistry: (query: string, limit?: number | null) => Promise<McpRegistryServerEntry[]>;
-  setCommandPaletteOpen: (open: boolean) => void;
-  toggleCommandPalette: () => void;
+  setCommandPaletteOpen: (open: boolean, category?: SearchModalCategory) => void;
+  setCommandPaletteCategory: (category: SearchModalCategory) => void;
+  toggleCommandPalette: (category?: SearchModalCategory) => void;
   searchSessions: (
     query: string,
     projectId?: string | null,
@@ -632,6 +636,7 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
       webSearchConfig: null,
       subagentRoleRoutes: null,
       commandPaletteOpen: false,
+      commandPaletteCategory: "all",
       checkpointsOpen: false,
       navHistory: [],
       navIndex: -1,
@@ -2452,12 +2457,25 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
         return client.searchMcpRegistry(query, limit);
       },
 
-      setCommandPaletteOpen(open) {
-        set({ commandPaletteOpen: open });
+      setCommandPaletteOpen(open, category) {
+        set((state) => ({
+          commandPaletteOpen: open,
+          commandPaletteCategory: category ?? (open ? state.commandPaletteCategory : "all"),
+        }));
       },
 
-      toggleCommandPalette() {
-        set((state) => ({ commandPaletteOpen: !state.commandPaletteOpen }));
+      setCommandPaletteCategory(category) {
+        set({ commandPaletteCategory: category });
+      },
+
+      toggleCommandPalette(category) {
+        set((state) => {
+          const nextOpen = !state.commandPaletteOpen;
+          return {
+            commandPaletteOpen: nextOpen,
+            commandPaletteCategory: nextOpen ? (category ?? "all") : "all",
+          };
+        });
       },
 
       async searchSessions(query, projectId = null, limit = 15) {
