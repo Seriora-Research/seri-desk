@@ -82,6 +82,9 @@ use crate::state::AppState;
 
 const GROK_OAUTH_CONFIG_SETTING_KEY: &str = "oauth.xai.config";
 const CODEX_OAUTH_CONFIG_SETTING_KEY: &str = "oauth.openai.config";
+const GROK_SUB_CATALOG_CACHE_KEY: &str = "catalog.xai.subscription_models";
+const CODEX_SUB_CATALOG_CACHE_KEY: &str = "catalog.openai.subscription_models";
+const SUBSCRIPTION_CATALOG_FETCH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(6);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 pub struct AppInfo {
@@ -1246,56 +1249,114 @@ pub(crate) fn delete_local_endpoint_impl(state: &AppState, id: &str) -> Result<(
     Ok(())
 }
 
+fn load_cached_subscription_models(
+    db: &seri_storage::Database,
+    setting_key: &str,
+) -> Option<Vec<CatalogModel>> {
+    let value = db.get_setting(setting_key).ok().flatten()?;
+    let models: Vec<CatalogModel> = serde_json::from_value(value).ok()?;
+    (!models.is_empty()).then_some(models)
+}
+
+fn save_cached_subscription_models(
+    db: &seri_storage::Database,
+    setting_key: &str,
+    models: &[CatalogModel],
+) {
+    if models.is_empty() {
+        return;
+    }
+    if let Ok(value) = serde_json::to_value(models) {
+        let _ = db.set_setting(setting_key, &value);
+    }
+}
+
 pub(crate) async fn list_catalog_models_impl(
     state: &AppState,
     refresh_remote: bool,
 ) -> Result<Vec<CatalogModel>, String> {
     let mut catalog = if refresh_remote {
-        let (refreshed, _) = refresh_models_dev_catalog(
+        match refresh_models_dev_catalog(
             state.provider_client.http_client(),
             &state.db,
             None,
             now_ms(),
         )
         .await
-        .map_err(|err| err.to_string())?;
-        refreshed
+        {
+            Ok((refreshed, _)) => refreshed,
+            Err(_) => CatalogService::load_from_db(&state.db).map_err(|err| err.to_string())?,
+        }
     } else {
         CatalogService::load_from_db(&state.db).map_err(|err| err.to_string())?
     };
 
-    if refresh_remote {
-        if let Ok(grok_acc) =
-            resolve_subscription_account_with(&state.db, &state.oauth, GROK_PROVIDER_ID, None)
-        {
+    if let Ok(grok_acc) =
+        resolve_subscription_account_with(&state.db, &state.oauth, GROK_PROVIDER_ID, None)
+    {
+        let cached = load_cached_subscription_models(&state.db, GROK_SUB_CATALOG_CACHE_KEY);
+        let live_models = if refresh_remote || cached.is_none() {
             if let Ok(cfg) = load_grok_oauth_config(state) {
-                if let Ok(models) = fetch_grok_catalog_models_for_slot(
-                    &state.oauth,
-                    &grok_acc.secret_id,
-                    &cfg,
-                    CancellationToken::new(),
+                tokio::time::timeout(
+                    SUBSCRIPTION_CATALOG_FETCH_TIMEOUT,
+                    fetch_grok_catalog_models_for_slot(
+                        &state.oauth,
+                        &grok_acc.secret_id,
+                        &cfg,
+                        CancellationToken::new(),
+                    ),
                 )
                 .await
-                {
-                    apply_grok_catalog_overlay(&mut catalog, models);
-                }
+                .ok()
+                .and_then(Result::ok)
+                .filter(|models| !models.is_empty())
+            } else {
+                None
             }
+        } else {
+            None
+        };
+
+        if let Some(models) = live_models {
+            save_cached_subscription_models(&state.db, GROK_SUB_CATALOG_CACHE_KEY, &models);
+            apply_grok_catalog_overlay(&mut catalog, models);
+        } else if let Some(models) = cached {
+            apply_grok_catalog_overlay(&mut catalog, models);
         }
-        if let Ok(codex_acc) =
-            resolve_subscription_account_with(&state.db, &state.oauth, CODEX_PROVIDER_ID, None)
-        {
+    }
+
+    if let Ok(codex_acc) =
+        resolve_subscription_account_with(&state.db, &state.oauth, CODEX_PROVIDER_ID, None)
+    {
+        let cached = load_cached_subscription_models(&state.db, CODEX_SUB_CATALOG_CACHE_KEY);
+        let live_models = if refresh_remote || cached.is_none() {
             if let Ok(cfg) = load_codex_oauth_config(state) {
-                if let Ok(fetched) = fetch_codex_catalog_models_for_slot(
-                    &state.oauth,
-                    &codex_acc.secret_id,
-                    &cfg,
-                    CancellationToken::new(),
+                tokio::time::timeout(
+                    SUBSCRIPTION_CATALOG_FETCH_TIMEOUT,
+                    fetch_codex_catalog_models_for_slot(
+                        &state.oauth,
+                        &codex_acc.secret_id,
+                        &cfg,
+                        CancellationToken::new(),
+                    ),
                 )
                 .await
-                {
-                    apply_codex_catalog_overlay(&mut catalog, fetched.models);
-                }
+                .ok()
+                .and_then(Result::ok)
+                .map(|fetched| fetched.models)
+                .filter(|models| !models.is_empty())
+            } else {
+                None
             }
+        } else {
+            None
+        };
+
+        if let Some(models) = live_models {
+            save_cached_subscription_models(&state.db, CODEX_SUB_CATALOG_CACHE_KEY, &models);
+            apply_codex_catalog_overlay(&mut catalog, models);
+        } else if let Some(models) = cached {
+            apply_codex_catalog_overlay(&mut catalog, models);
         }
     }
 
@@ -1451,5 +1512,58 @@ mod tests {
 
         let models = list_catalog_models_impl(&state, false).await.unwrap();
         assert!(!models.is_empty());
+    }
+
+    #[tokio::test]
+    async fn subscription_catalog_models_persist_across_non_remote_loads_and_drop_on_disconnect() {
+        let (_dir, state) = test_state();
+
+        let grok_grant = OAuthGrant {
+            access_token: "grok-tok-persist".to_string(),
+            refresh_token: Some("grok-rt".to_string()),
+            obtained_at_ms: now_ms(),
+            expires_at_ms: Some(now_ms() + 3_600_000),
+            scope: None,
+            account_id: Some("acct_grok".to_string()),
+            plan_type: Some("supergrok".to_string()),
+        };
+        state
+            .oauth
+            .save_grant_for_slot(GROK_PROVIDER_ID, &grok_grant)
+            .unwrap();
+
+        let cached_grok = vec![CatalogModel {
+            provider_id: GROK_PROVIDER_ID.to_string(),
+            model_id: "grok-4.7".to_string(),
+            display_name: "Grok 4.7".to_string(),
+            credential_kind: seri_providers::CredentialKind::Subscription,
+            context_window: 500_000,
+            max_output_tokens: 32_768,
+            supports_tool_calling: true,
+            supports_vision: true,
+            reasoning: seri_providers::ReasoningSupport::None,
+            pricing: None,
+        }];
+        save_cached_subscription_models(&state.db, GROK_SUB_CATALOG_CACHE_KEY, &cached_grok);
+
+        // Non-remote load (e.g., returning from Settings or restarting) must preserve sub models.
+        let models = list_catalog_models_impl(&state, false).await.unwrap();
+        assert!(
+            models.iter().any(|m| m.provider_id == GROK_PROVIDER_ID
+                && m.model_id == "grok-4.7"
+                && m.credential_kind == seri_providers::CredentialKind::Subscription),
+            "expected cached Grok subscription model on non-remote load"
+        );
+
+        // Disconnecting the subscription removes subscription models cleanly.
+        disconnect_subscription_impl(&state, GROK_PROVIDER_ID).unwrap();
+        let after_disconnect = list_catalog_models_impl(&state, false).await.unwrap();
+        assert!(
+            !after_disconnect
+                .iter()
+                .any(|m| m.provider_id == GROK_PROVIDER_ID
+                    && m.credential_kind == seri_providers::CredentialKind::Subscription),
+            "expected disconnected Grok subscription models to disappear"
+        );
     }
 }
