@@ -391,10 +391,8 @@ pub(crate) async fn preview_policy_evolve_impl(
     state: &AppState,
     input: RunPolicyEvolveInput,
 ) -> Result<PolicyEvolvePreview, String> {
-    let analyzer_tier =
-        classify_model_tier(&input.provider_id, &input.model_id, input.credential_kind);
     let cancel = state.scheduler_cancel.child_token();
-    let (in_rate, out_rate) = match crate::chat::resolve_turn_target(
+    let (analyzer_tier, in_rate, out_rate) = match crate::chat::resolve_turn_target(
         state,
         "policy-evolve-preview",
         &input.provider_id,
@@ -406,16 +404,23 @@ pub(crate) async fn preview_policy_evolve_impl(
     )
     .await
     {
-        Ok(target) => target
-            .pricing
-            .map(|p| {
-                (
-                    Some(p.input_per_million_usd),
-                    Some(p.output_per_million_usd),
-                )
-            })
-            .unwrap_or((None, None)),
-        Err(_) => (None, None),
+        Ok(target) => {
+            let (in_r, out_r) = target
+                .pricing
+                .map(|p| {
+                    (
+                        Some(p.input_per_million_usd),
+                        Some(p.output_per_million_usd),
+                    )
+                })
+                .unwrap_or((None, None));
+            (target.model_tier, in_r, out_r)
+        }
+        Err(_) => (
+            classify_model_tier(&input.provider_id, &input.model_id, input.credential_kind),
+            None,
+            None,
+        ),
     };
 
     preview_evolve_run(

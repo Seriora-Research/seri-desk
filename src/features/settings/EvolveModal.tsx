@@ -8,22 +8,17 @@ import type {
 import { Badge, Button, Modal } from "../../components/ui";
 import { formatError } from "../../lib/ipc";
 import { useAppSelector } from "../../stores/appStore";
-import { getAvailableCatalogModels, type SelectedModel } from "../chat/chatModels";
+import { type AvailableModelOption, getAvailableCatalogModels } from "../chat/chatModels";
 
 const TIER_OPTIONS: Array<{ id: ModelTier; label: string; hint: string }> = [
-  { id: "frontier", label: "Frontier", hint: "Opus, Sonnet, GPT-5, Grok 4, Gemini Pro" },
-  { id: "standard", label: "Standard", hint: "Mini, Flash, Haiku, fast models" },
+  {
+    id: "frontier",
+    label: "Frontier",
+    hint: "Flagship reasoning models (GPT-5/6, Opus, Sonnet, Fable, Grok 4, Gemini Pro)",
+  },
+  { id: "standard", label: "Standard", hint: "Mini, Flash, Haiku, fast/mid-tier models" },
   { id: "local-small", label: "Local Small", hint: "Local models under 70B" },
 ];
-
-function isLikelyFrontierModel(model: SelectedModel): boolean {
-  if (model.credentialKind === "local") return false;
-  const slug = (model.modelId.split("/").pop() ?? model.modelId).toLowerCase();
-  if (/\b(mini|nano|flash|haiku|lite|small|instant|fast)\b/.test(slug)) return false;
-  return /(opus|sonnet|gpt-5|gpt-4\.5|\bo3\b|\bo4\b|codex|grok-4|grok-3|gemini-2\.5-pro|gemini-3|gemini-4|deepseek-r1|deepseek-v3|deepseek-v4|qwen3-max|qwen4-max|qwen-max|kimi-k2|glm-4\.5|glm-5)/.test(
-    slug,
-  );
-}
 
 function formatUsdEstimate(cost: number | null): string {
   if (cost === null || !Number.isFinite(cost)) return "Included / unknown";
@@ -45,7 +40,7 @@ export function EvolveModal() {
   const previewPolicyEvolve = useAppSelector((s) => s.previewPolicyEvolve);
   const runPolicyEvolve = useAppSelector((s) => s.runPolicyEvolve);
 
-  const availableModels = useMemo<SelectedModel[]>(
+  const availableModels = useMemo<AvailableModelOption[]>(
     () =>
       getAvailableCatalogModels(
         catalogModels,
@@ -57,10 +52,18 @@ export function EvolveModal() {
     [catalogModels, credentialAccounts, localDiscoveries, providerStatuses, subscriptionsOverview],
   );
 
-  const recommendedAnalyzer = useMemo<SelectedModel | null>(() => {
-    const frontier = availableModels.find(isLikelyFrontierModel);
+  const recommendedAnalyzer = useMemo<AvailableModelOption | null>(() => {
+    const frontier = availableModels.find((model) => model.modelTier === "frontier");
     if (frontier) return frontier;
-    if (selectedModel) return selectedModel;
+    if (selectedModel) {
+      const selectedMatch = availableModels.find(
+        (m) =>
+          m.credentialKind === selectedModel.credentialKind &&
+          m.providerId === selectedModel.providerId &&
+          m.modelId === selectedModel.modelId,
+      );
+      if (selectedMatch) return selectedMatch;
+    }
     return availableModels[0] ?? null;
   }, [availableModels, selectedModel]);
 
@@ -84,7 +87,7 @@ export function EvolveModal() {
     }
   }, [open, policyTier, recommendedAnalyzer]);
 
-  const activeAnalyzer = useMemo<SelectedModel | null>(() => {
+  const activeAnalyzer = useMemo<AvailableModelOption | null>(() => {
     const matched = availableModels.find(
       (m) => `${m.credentialKind}:${m.providerId}:${m.modelId}` === analyzerKey,
     );

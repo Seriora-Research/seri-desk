@@ -45,6 +45,7 @@ function createConfiguredSeed() {
             pricing: null,
             contextTiers: [],
             speedTiers: [],
+            modelTier: "local-small" as const,
           },
         ],
       },
@@ -864,6 +865,7 @@ describe("Minimalist Chat UI", () => {
             },
           ],
           speedTiers: [],
+          modelTier: "frontier",
         },
         {
           providerId: "openai",
@@ -904,6 +906,7 @@ describe("Minimalist Chat UI", () => {
               wire: { kind: "open-ai-service-tier", tier: "priority" },
             },
           ],
+          modelTier: "frontier",
         },
         {
           providerId: "openai",
@@ -918,6 +921,7 @@ describe("Minimalist Chat UI", () => {
           pricing: null,
           contextTiers: [],
           speedTiers: [],
+          modelTier: "standard",
         },
       ],
       sendChatResponder: async (input, onEvent) => {
@@ -1105,6 +1109,7 @@ describe("Minimalist Chat UI", () => {
       pricing: null,
       contextTiers: [],
       speedTiers: [],
+      modelTier: (idx === 7 ? "frontier" : "standard") as "frontier" | "standard",
     }));
 
     const client = createPreviewClient({
@@ -1129,6 +1134,7 @@ describe("Minimalist Chat UI", () => {
           pricing: null,
           contextTiers: [],
           speedTiers: [],
+          modelTier: "frontier",
         },
         ...openrouterModels.map((m) => ({
           ...m,
