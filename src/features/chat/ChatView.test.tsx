@@ -277,9 +277,7 @@ describe("Minimalist Chat UI", () => {
     expect(openrouterOption.querySelector('[data-provider-logo="openrouter"]')).not.toBeNull();
     expect(openrouterOption.querySelector('[data-provider-logo="anthropic"]')).toBeNull();
 
-    fireEvent.change(within(popover).getByTestId("model-search-input"), {
-      target: { value: "qwen" },
-    });
+    expect(within(popover).queryByTestId("model-search-input")).not.toBeInTheDocument();
     const qwenOption = within(popover).getByTestId(
       "model-option-local-local-ollama-1-qwen2.5-coder:14b",
     );
@@ -640,9 +638,6 @@ describe("Minimalist Chat UI", () => {
 
     fireEvent.click(screen.getByTestId("model-switcher-btn"));
     const reopened = screen.getByTestId("model-switcher-popover");
-    fireEvent.change(within(reopened).getByTestId("model-search-input"), {
-      target: { value: "sub work" },
-    });
     const workSubOption = within(reopened).getByTestId(
       "model-option-subscription-openai-sub-chatgpt-work-gpt-5.3-codex",
     );
@@ -1081,5 +1076,117 @@ describe("Minimalist Chat UI", () => {
     fireEvent.change(input, { target: { value: "/fast" } });
     expect(screen.queryByTestId("slash-command-menu")).not.toBeInTheDocument();
     expect(screen.queryByTestId("composer-slash-highlight")).not.toBeInTheDocument();
+  });
+
+  it("curates large API catalogs via Settings Models search and switches while keeping ModelSwitcher search-free", async () => {
+    const openrouterModels = Array.from({ length: 10 }, (_, idx) => ({
+      providerId: "openrouter",
+      modelId: idx === 7 ? "openai/gpt-5.6-luna" : `vendor/model-${idx}`,
+      displayName: idx === 7 ? "GPT-5.6 Luna" : `Vendor Model ${idx}`,
+      credentialKind: "apiKey" as const,
+      contextWindow: idx === 7 ? 1_050_000 : 128_000,
+      maxOutputTokens: 16_384,
+      supportsToolCalling: true,
+      supportsVision: true,
+      reasoning: { type: "effort" as const, values: ["low", "medium", "high"] as const },
+      pricing: null,
+      contextTiers: [],
+      speedTiers: [],
+    }));
+
+    const client = createPreviewClient({
+      grokSubscription: {
+        connected: true,
+        accountId: "grok_acct_1",
+      },
+      providerKeys: {
+        openrouter: "sk-or-test-key-1234567890",
+      },
+      catalogModels: [
+        {
+          providerId: "xai",
+          modelId: "grok-4.7",
+          displayName: "Grok 4.7",
+          credentialKind: "subscription",
+          contextWindow: 500_000,
+          maxOutputTokens: 32_768,
+          supportsToolCalling: true,
+          supportsVision: true,
+          reasoning: { type: "effort", values: ["low", "high"] },
+          pricing: null,
+          contextTiers: [],
+          speedTiers: [],
+        },
+        ...openrouterModels.map((m) => ({
+          ...m,
+          reasoning: { type: "effort" as const, values: [...m.reasoning.values] },
+        })),
+      ],
+    });
+
+    const store = createAppStore(client);
+    render(<App store={store} />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("model-switcher-btn")).toHaveTextContent("Grok 4.7");
+    });
+
+    fireEvent.click(screen.getByTestId("model-switcher-btn"));
+    const popover = screen.getByTestId("model-switcher-popover");
+    expect(within(popover).queryByTestId("model-search-input")).not.toBeInTheDocument();
+    expect(
+      within(popover)
+        .getAllByTestId("model-group-header")
+        .map((h) => h.textContent),
+    ).toEqual(["Grok #1Sub"]);
+
+    fireEvent.click(within(popover).getByTestId("manage-models-settings-btn"));
+    const settingsModal = await screen.findByTestId("settings-modal");
+    const searchInput = within(settingsModal).getByTestId("settings-models-search");
+    expect(searchInput).toBeInTheDocument();
+
+    fireEvent.change(searchInput, { target: { value: "5.6 luna" } });
+    const lunaToggle = within(settingsModal).getByTestId(
+      "model-visibility-toggle-apiKey::openrouter::openai/gpt-5.6-luna",
+    );
+    expect(lunaToggle).toHaveAttribute("role", "switch");
+    expect(lunaToggle).toHaveAttribute("aria-checked", "false");
+
+    fireEvent.click(lunaToggle);
+    await waitFor(() => {
+      expect(lunaToggle).toHaveAttribute("aria-checked", "true");
+    });
+
+    fireEvent.change(searchInput, { target: { value: "grok 4.7" } });
+    const grokToggle = within(settingsModal).getByTestId(
+      "model-visibility-toggle-subscription::xai::grok-4.7",
+    );
+    expect(grokToggle).toHaveAttribute("aria-checked", "true");
+    fireEvent.click(grokToggle);
+    await waitFor(() => {
+      expect(grokToggle).toHaveAttribute("aria-checked", "false");
+    });
+
+    fireEvent.click(within(settingsModal).getByRole("button", { name: "Close settings" }));
+
+    await waitFor(() => {
+      expect(screen.getByTestId("model-switcher-btn")).toHaveTextContent("GPT-5.6 Luna");
+    });
+
+    fireEvent.click(screen.getByTestId("model-switcher-btn"));
+    const updatedPopover = screen.getByTestId("model-switcher-popover");
+    expect(
+      within(updatedPopover)
+        .getAllByTestId("model-group-header")
+        .map((h) => h.textContent),
+    ).toEqual(["OpenRouter #1API"]);
+    const openrouterAccountId =
+      store.getState().credentialAccounts?.apiKeys.find((acc) => acc.providerId === "openrouter")
+        ?.id ?? "";
+    expect(
+      within(updatedPopover).getByTestId(
+        `model-option-apiKey-openrouter-${openrouterAccountId}-openai/gpt-5.6-luna`,
+      ),
+    ).toBeInTheDocument();
   });
 });

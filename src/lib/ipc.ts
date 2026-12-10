@@ -180,6 +180,8 @@ export interface DesktopClient {
   ): Promise<LocalModelOverrideRecord_Serialize>;
   deleteLocalModelOverride(endpointId: string, modelId: string): Promise<void>;
   listCatalogModels(refreshRemote: boolean): Promise<CatalogModel_Serialize[]>;
+  getModelVisibility(): Promise<Record<string, boolean>>;
+  updateModelVisibility(updates: Record<string, boolean>): Promise<Record<string, boolean>>;
   getPermissionPolicy(projectId: string | null): Promise<PermissionPolicy_Serialize>;
   updatePermissionPolicy(
     projectId: string | null,
@@ -311,6 +313,7 @@ export interface PreviewSeed {
   sessions?: SessionSummary[];
   messages?: PreviewMessageSeed[];
   catalogModels?: CatalogModel_Serialize[];
+  modelVisibility?: Record<string, boolean>;
   sendChatResponder?: PreviewChatResponder;
   pickFoldersResult?: string[];
   providerKeys?: Record<string, string>;
@@ -630,6 +633,8 @@ export function createTauriClient(): DesktopClient {
       await commands.deleteLocalModelOverride(endpointId, modelId);
     },
     listCatalogModels: (refreshRemote) => commands.listCatalogModels(refreshRemote),
+    getModelVisibility: () => commands.getModelVisibility(),
+    updateModelVisibility: (updates) => commands.updateModelVisibility(updates),
     getPermissionPolicy: (projectId) => commands.getPermissionPolicy(projectId),
     updatePermissionPolicy: (projectId, policy) =>
       commands.updatePermissionPolicy(projectId, policy),
@@ -1429,6 +1434,7 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
   }
 
   const localOverrides = new Map<string, LocalModelOverrideRecord_Serialize>();
+  const modelVisibility: Record<string, boolean> = { ...(seed.modelVisibility ?? {}) };
   for (const ov of seed.localOverrides ?? []) {
     localOverrides.set(`${ov.endpointId}::${ov.modelId}`, { ...ov });
   }
@@ -2601,6 +2607,17 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
         ? seed.catalogModels.map((m) => ({ ...m }))
         : BUILTIN_PREVIEW_CATALOG_MODELS.map((m) => ({ ...m }));
       return [...baseModels, ...localModels];
+    },
+    async getModelVisibility() {
+      return { ...modelVisibility };
+    },
+    async updateModelVisibility(updates) {
+      for (const [key, enabled] of Object.entries(updates)) {
+        const trimmed = key.trim();
+        if (trimmed.length === 0) continue;
+        modelVisibility[trimmed] = Boolean(enabled);
+      }
+      return { ...modelVisibility };
     },
     async getPermissionPolicy(projectId) {
       const pid = projectId?.trim() ?? "";
