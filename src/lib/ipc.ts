@@ -30,6 +30,7 @@ import {
   type LocalEndpointRecord,
   type LocalHealthStatus,
   type LocalModelOverrideRecord_Serialize,
+  type McpRegistryServerEntry,
   type McpServerStatusView,
   type McpToolDescriptor,
   type MemoryContentsView_Serialize,
@@ -235,6 +236,7 @@ export interface DesktopClient {
     enabled: boolean,
   ): Promise<McpServerStatusView[]>;
   deleteUserMcpServer(projectId: string, serverName: string): Promise<McpServerStatusView[]>;
+  searchMcpRegistry(query: string, limit?: number | null): Promise<McpRegistryServerEntry[]>;
   listSchedules(projectId: string | null): Promise<ScheduleRecord_Serialize[]>;
   createSchedule(input: CreateScheduleInput_Deserialize): Promise<ScheduleRecord_Serialize>;
   updateSchedule(
@@ -373,6 +375,7 @@ export interface PreviewSeed {
   activeSkillsByProject?: Record<string, SkillSummaryView_Serialize[]>;
   plugins?: PluginSummary_Serialize[];
   mcpServersByProject?: Record<string, McpServerStatusView[]>;
+  mcpRegistryEntries?: McpRegistryServerEntry[];
   onDecidePlan?: (
     planId: string,
     status: PlanStatus,
@@ -694,6 +697,7 @@ export function createTauriClient(): DesktopClient {
       commands.setUserMcpServerEnabled(projectId, serverName, enabled),
     deleteUserMcpServer: (projectId, serverName) =>
       commands.deleteUserMcpServer(projectId, serverName),
+    searchMcpRegistry: (query, limit = null) => commands.searchMcpRegistry(query, limit),
     listSchedules: (projectId) => commands.listSchedules(projectId),
     createSchedule: (input) => commands.createSchedule(input),
     updateSchedule: (id, input) => commands.updateSchedule(id, input),
@@ -2972,6 +2976,22 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
         throw new Error(`User MCP server '${serverName}' not found.`);
       }
       return this.listMcpServers(projectId);
+    },
+    async searchMcpRegistry(query, limit) {
+      const q = query.trim().toLowerCase();
+      const source = seed.mcpRegistryEntries ?? [];
+      const filtered =
+        q.length === 0
+          ? source
+          : source.filter((entry) =>
+              `${entry.title} ${entry.registryName} ${entry.description}`.toLowerCase().includes(q),
+            );
+      const max = limit ?? 25;
+      return filtered.slice(0, max).map((e) => ({
+        ...e,
+        args: [...e.args],
+        fields: e.fields.map((f) => ({ ...f })),
+      }));
     },
     async listSchedules(projectId) {
       const pid = projectId?.trim() || null;

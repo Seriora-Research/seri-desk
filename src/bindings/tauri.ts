@@ -82,6 +82,7 @@ export const commands = {
 	saveUserMcpServer: (input: SaveUserMcpServerInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<McpServerStatusView>("save_user_mcp_server", { input }, options),
 	setUserMcpServerEnabled: (projectId: string, serverName: string, enabled: boolean, options?: InvokeOptions) => __TAURI_INVOKE<McpServerStatusView[]>("set_user_mcp_server_enabled", { projectId, serverName, enabled }, options),
 	deleteUserMcpServer: (projectId: string, serverName: string, options?: InvokeOptions) => __TAURI_INVOKE<McpServerStatusView[]>("delete_user_mcp_server", { projectId, serverName }, options),
+	searchMcpRegistry: (query: string, limit: number | null, options?: InvokeOptions) => __TAURI_INVOKE<McpRegistryServerEntry_Serialize[]>("search_mcp_registry", { query, limit }, options),
 	listSchedules: (projectId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<ScheduleRecord_Serialize[]>("list_schedules", { projectId }, options),
 	createSchedule: (input: CreateScheduleInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<ScheduleRecord_Serialize>("create_schedule", { input }, options),
 	updateSchedule: (id: string, input: UpdateScheduleInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<ScheduleRecord_Serialize>("update_schedule", { id, input }, options),
@@ -614,6 +615,52 @@ export type McpKeyValueInput_Serialize = {
 	key: string,
 	value: string,
 	isSecret: boolean,
+};
+
+export type McpRegistryFieldSpec = McpRegistryFieldSpec_Serialize | McpRegistryFieldSpec_Deserialize;
+
+export type McpRegistryFieldSpec_Deserialize = {
+	name: string,
+	description?: string | null,
+	isSecret: boolean,
+	isRequired: boolean,
+};
+
+export type McpRegistryFieldSpec_Serialize = {
+	name: string,
+	description: string | null,
+	isSecret: boolean,
+	isRequired: boolean,
+};
+
+export type McpRegistryServerEntry = McpRegistryServerEntry_Serialize | McpRegistryServerEntry_Deserialize;
+
+export type McpRegistryServerEntry_Deserialize = {
+	registryName: string,
+	suggestedName: string,
+	title: string,
+	description: string,
+	version: string,
+	websiteUrl?: string | null,
+	transportKind: string,
+	url?: string | null,
+	command?: string | null,
+	args: string[],
+	fields: McpRegistryFieldSpec_Deserialize[],
+};
+
+export type McpRegistryServerEntry_Serialize = {
+	registryName: string,
+	suggestedName: string,
+	title: string,
+	description: string,
+	version: string,
+	websiteUrl: string | null,
+	transportKind: string,
+	url: string | null,
+	command: string | null,
+	args: string[],
+	fields: McpRegistryFieldSpec_Serialize[],
 };
 
 export type McpServerStatusView = {

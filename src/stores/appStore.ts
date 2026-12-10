@@ -27,6 +27,7 @@ import type {
   LocalEndpointDiscovery_Serialize,
   LocalEndpointRecord,
   LocalModelOverrideRecord_Serialize,
+  McpRegistryServerEntry,
   McpServerStatusView,
   McpToolDescriptor,
   MemoryContentsView_Serialize,
@@ -352,6 +353,7 @@ export interface AppActions {
     enabled: boolean,
   ) => Promise<void>;
   deleteUserMcpServer: (projectId: string, serverName: string) => Promise<void>;
+  searchMcpRegistry: (query: string, limit?: number | null) => Promise<McpRegistryServerEntry[]>;
   setCommandPaletteOpen: (open: boolean) => void;
   toggleCommandPalette: () => void;
   searchSessions: (
@@ -2342,6 +2344,10 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
         set({ error: null });
         const updated = await client.deleteUserMcpServer(projectId, serverName);
         set({ mcpServers: updated });
+      },
+
+      async searchMcpRegistry(query, limit = null) {
+        return client.searchMcpRegistry(query, limit);
       },
 
       setCommandPaletteOpen(open) {
