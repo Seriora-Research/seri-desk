@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { App } from "./App";
 import type { Project, SessionSummary } from "./bindings/tauri";
@@ -352,6 +352,74 @@ describe("App desktop shell", () => {
     fireEvent.click(screen.getByTestId("nav-forward-btn"));
     await waitFor(() => {
       expect(screen.getByTestId("active-session-title")).toHaveTextContent("Second thread");
+    });
+  });
+
+  it("shows compact sidebar ages, animated working indicator when streaming, and relative message timestamps", async () => {
+    const now = Date.now();
+    const client = createPreviewClient({
+      sessions: [
+        makeSession({
+          id: "sess-live",
+          projectId: GENERAL_PROJECT_ID,
+          title: "Live status thread",
+          updatedAtMs: now - 2 * 86_400_000,
+        }),
+      ],
+      messages: [
+        {
+          sessionId: "sess-live",
+          projectId: GENERAL_PROJECT_ID,
+          seq: 1,
+          role: "user",
+          text: "Status check",
+          createdAtMs: now - 13 * 60_000,
+        },
+        {
+          sessionId: "sess-live",
+          projectId: GENERAL_PROJECT_ID,
+          seq: 2,
+          role: "assistant",
+          text: "Everything is healthy.",
+          createdAtMs: now - 12 * 60_000,
+        },
+      ],
+    });
+    const store = createAppStore(client);
+    render(<App store={store} />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("session-age-sess-live")).toHaveTextContent("2d");
+      expect(screen.getByTestId("message-time-1")).toHaveTextContent("13m ago");
+      expect(screen.getByTestId("message-time-2")).toHaveTextContent("12m ago");
+    });
+
+    // Simulate active streaming turn on sess-live -> sidebar swaps timestamp for animated working icon.
+    act(() => {
+      store.setState((state) => ({
+        streamingBySession: {
+          ...state.streamingBySession,
+          "sess-live": {
+            turnActive: true,
+            text: "Working...",
+            reasoning: "",
+            warnings: [],
+            optimisticUserText: null,
+            optimisticAttachments: [],
+            lastUsage: null,
+            lastCost: null,
+            servedProvider: null,
+            latencyMs: null,
+            doneReason: null,
+            errorMessage: null,
+          },
+        },
+      }));
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId("session-working-sess-live")).toBeInTheDocument();
+      expect(screen.queryByTestId("session-age-sess-live")).not.toBeInTheDocument();
     });
   });
 });

@@ -14,6 +14,11 @@ import type {
   ChatMessageView_Serialize,
   MessagePartView_Serialize,
 } from "../../bindings/tauri";
+import {
+  formatExactLocalTime,
+  formatRelativeAgo,
+  useRelativeTimeNow,
+} from "../../lib/relativeTime";
 import { useAppSelector } from "../../stores/appStore";
 import {
   type ActiveStreamState,
@@ -75,8 +80,22 @@ function ReasoningDisclosure({
   );
 }
 
-function TurnFooter({ meta, responseText }: { meta?: TurnMetadata; responseText: string }) {
+function TurnFooter({
+  meta,
+  responseText,
+  createdAtMs,
+  seq,
+  nowMs,
+}: {
+  meta?: TurnMetadata;
+  responseText: string;
+  createdAtMs: number;
+  seq: number;
+  nowMs: number;
+}) {
   const [copied, setCopied] = useState(false);
+  const relativeTime = createdAtMs > 0 ? formatRelativeAgo(createdAtMs, nowMs) : "";
+  const exactTime = createdAtMs > 0 ? formatExactLocalTime(createdAtMs) : "";
 
   const primaryItems: { id: string; text: string }[] = [];
   const secondaryItems: { id: string; text: string }[] = [];
@@ -124,55 +143,65 @@ function TurnFooter({ meta, responseText }: { meta?: TurnMetadata; responseText:
     }
   };
 
-  if (primaryItems.length === 0 && responseText.length === 0) {
+  if (primaryItems.length === 0 && responseText.length === 0 && relativeTime.length === 0) {
     return null;
   }
 
   return (
-    <div className="mt-2 flex w-full items-center justify-between gap-3">
-      {primaryItems.length > 0 ? (
-        <div
-          data-testid="turn-metadata"
-          className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] text-[#52525b]"
-        >
-          {primaryItems.map((item, idx) => (
-            <span key={item.id} className="inline-flex items-center gap-1.5">
-              {idx > 0 && <span aria-hidden="true">·</span>}
-              <span>{item.text}</span>
-            </span>
-          ))}
-          {secondaryItems.length > 0 && (
-            <span
-              data-testid="turn-metadata-details"
-              className="inline-flex flex-wrap items-center gap-x-1.5 opacity-0 transition-opacity duration-150 group-hover:opacity-100"
-            >
-              {secondaryItems.map((item) => (
-                <span key={item.id} className="inline-flex items-center gap-1.5">
-                  <span aria-hidden="true">·</span>
-                  <span>{item.text}</span>
-                </span>
-              ))}
-            </span>
-          )}
-        </div>
-      ) : (
-        <span />
-      )}
-      {responseText.length > 0 && (
-        <button
-          type="button"
-          aria-label="Copy response"
-          title={copied ? "Copied" : "Copy response"}
-          onClick={() => void handleCopy()}
-          className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[#52525b] opacity-0 transition-all duration-150 hover:bg-white/[0.05] hover:text-[var(--text-primary)] focus:opacity-100 group-hover:opacity-100"
-        >
-          {copied ? (
-            <Check className="h-3.5 w-3.5 text-[#86efac]" strokeWidth={1.75} />
-          ) : (
-            <Copy className="h-3.5 w-3.5" strokeWidth={1.5} />
-          )}
-        </button>
-      )}
+    <div className="mt-1.5 flex w-full items-center justify-between gap-3">
+      <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-[#52525b]">
+        {responseText.length > 0 && (
+          <button
+            type="button"
+            aria-label="Copy response"
+            title={copied ? "Copied" : "Copy response"}
+            onClick={() => void handleCopy()}
+            className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[#63636e] transition-colors hover:bg-white/[0.05] hover:text-[var(--text-primary)]"
+          >
+            {copied ? (
+              <Check className="h-3.5 w-3.5 text-[#86efac]" strokeWidth={1.75} />
+            ) : (
+              <Copy className="h-3.5 w-3.5" strokeWidth={1.5} />
+            )}
+          </button>
+        )}
+        {relativeTime.length > 0 && (
+          <time
+            data-testid={`message-time-${seq}`}
+            title={exactTime}
+            className="text-[11px] tabular-nums text-[#63636e]"
+          >
+            {relativeTime}
+          </time>
+        )}
+        {primaryItems.length > 0 && (
+          <div
+            data-testid="turn-metadata"
+            className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] text-[#52525b]"
+          >
+            {relativeTime.length > 0 && <span aria-hidden="true">·</span>}
+            {primaryItems.map((item, idx) => (
+              <span key={item.id} className="inline-flex items-center gap-1.5">
+                {idx > 0 && <span aria-hidden="true">·</span>}
+                <span>{item.text}</span>
+              </span>
+            ))}
+            {secondaryItems.length > 0 && (
+              <span
+                data-testid="turn-metadata-details"
+                className="inline-flex flex-wrap items-center gap-x-1.5 opacity-0 transition-opacity duration-150 group-hover:opacity-100"
+              >
+                {secondaryItems.map((item) => (
+                  <span key={item.id} className="inline-flex items-center gap-1.5">
+                    <span aria-hidden="true">·</span>
+                    <span>{item.text}</span>
+                  </span>
+                ))}
+              </span>
+            )}
+          </div>
+        )}
+      </div>
     </div>
   );
 }
@@ -323,6 +352,7 @@ export function MessageBubble({
   onOpenFile,
 }: MessageBubbleProps) {
   const [rerunOpen, setRerunOpen] = useState(false);
+  const nowMs = useRelativeTimeNow();
 
   const textParts = message.parts.filter(
     (p): p is Extract<MessagePartView_Serialize, { type: "text" }> => p.type === "text",
@@ -383,39 +413,52 @@ export function MessageBubble({
   }, [mergedToolActivities, orphanToolResults, toolCallParts, toolResultsByCallId]);
 
   if (message.role === "user") {
+    const userAge = message.createdAtMs > 0 ? formatRelativeAgo(message.createdAtMs, nowMs) : "";
+    const userExact = message.createdAtMs > 0 ? formatExactLocalTime(message.createdAtMs) : "";
     return (
       <div
         data-testid={`message-user-${message.seq}`}
         className="group flex flex-col items-end gap-1"
       >
-        <div className="max-w-[85%] rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-4 py-2.5 text-[14.5px] leading-[1.6] tracking-[-0.006em] text-[var(--text-primary)]">
+        <div className="max-w-[85%] rounded-2xl bg-[var(--bg-elevated)] px-4 py-2.5 text-[14.5px] leading-[1.6] tracking-[-0.006em] text-[var(--text-primary)]">
           {fullText.length > 0 && <div className="whitespace-pre-wrap break-words">{fullText}</div>}
           <ImageAttachments images={imageParts} />
         </div>
 
-        <div className="relative flex items-center gap-1 opacity-0 transition-opacity focus-within:opacity-100 group-hover:opacity-100">
-          <button
-            type="button"
-            disabled={disabled}
-            data-testid="fork-msg-btn"
-            title="Fork from here"
-            onClick={() => onFork(message.seq)}
-            className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] disabled:pointer-events-none disabled:opacity-45"
-          >
-            <GitFork className="h-3 w-3" strokeWidth={1.5} />
-            <span>Fork</span>
-          </button>
-          <button
-            type="button"
-            disabled={disabled}
-            data-testid="rerun-msg-btn"
-            title="Fork and re-run with another model"
-            onClick={() => setRerunOpen((prev) => !prev)}
-            className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] disabled:pointer-events-none disabled:opacity-45"
-          >
-            <RotateCcw className="h-3 w-3" strokeWidth={1.5} />
-            <span>Re-run</span>
-          </button>
+        <div className="relative flex items-center gap-1.5">
+          {userAge.length > 0 && (
+            <time
+              data-testid={`message-time-${message.seq}`}
+              title={userExact}
+              className="text-[11px] tabular-nums text-[#52525b] transition-opacity group-hover:text-[#71717a]"
+            >
+              {userAge}
+            </time>
+          )}
+          <div className="flex items-center gap-1 opacity-0 transition-opacity focus-within:opacity-100 group-hover:opacity-100">
+            <button
+              type="button"
+              disabled={disabled}
+              data-testid="fork-msg-btn"
+              title="Fork from here"
+              onClick={() => onFork(message.seq)}
+              className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] disabled:pointer-events-none disabled:opacity-45"
+            >
+              <GitFork className="h-3 w-3" strokeWidth={1.5} />
+              <span>Fork</span>
+            </button>
+            <button
+              type="button"
+              disabled={disabled}
+              data-testid="rerun-msg-btn"
+              title="Fork and re-run with another model"
+              onClick={() => setRerunOpen((prev) => !prev)}
+              className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] disabled:pointer-events-none disabled:opacity-45"
+            >
+              <RotateCcw className="h-3 w-3" strokeWidth={1.5} />
+              <span>Re-run</span>
+            </button>
+          </div>
           {rerunOpen && (
             <RerunModelPopover
               onChoose={(model) => onForkAndRerun(message.seq, model)}
@@ -446,7 +489,13 @@ export function MessageBubble({
       )}
       {fullText.length > 0 && <MarkdownContent content={fullText} />}
       <ImageAttachments images={resolvedImages} />
-      <TurnFooter meta={turnMeta} responseText={fullText} />
+      <TurnFooter
+        meta={turnMeta}
+        responseText={fullText}
+        createdAtMs={message.createdAtMs}
+        seq={message.seq}
+        nowMs={nowMs}
+      />
     </div>
   );
 }
