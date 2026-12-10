@@ -59,7 +59,7 @@ export function ChatHeader() {
   const navIndex = useAppSelector((s) => s.navIndex);
 
   const toggleSidebar = useAppSelector((s) => s.toggleSidebar);
-  const toggleCommandPalette = useAppSelector((s) => s.toggleCommandPalette);
+  const setCommandPaletteOpen = useAppSelector((s) => s.setCommandPaletteOpen);
   const toggleCheckpointsOpen = useAppSelector((s) => s.toggleCheckpointsOpen);
   const goBackSession = useAppSelector((s) => s.goBackSession);
   const goForwardSession = useAppSelector((s) => s.goForwardSession);
@@ -324,9 +324,9 @@ export function ChatHeader() {
         <button
           type="button"
           data-testid="command-palette-trigger"
-          aria-label="Open command palette"
-          title="Search (Ctrl+K)"
-          onClick={toggleCommandPalette}
+          aria-label="Search conversations"
+          title="Search conversations (Ctrl+K)"
+          onClick={() => setCommandPaletteOpen(true, "conversations")}
           className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[#8E8E99] transition-colors hover:bg-white/[0.06] hover:text-[#FAFAFA]"
         >
           <Search className="h-[15px] w-[15px]" strokeWidth={1.6} />
