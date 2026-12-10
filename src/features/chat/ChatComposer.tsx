@@ -24,11 +24,8 @@ import {
 } from "react";
 import type { AttachedImageView, PermissionMode } from "../../bindings/tauri";
 import { useAppSelector } from "../../stores/appStore";
-import { ContextSelector } from "./ContextSelector";
 import { MAX_IMAGE_BYTES } from "./chatModels";
-import { EffortSelector } from "./EffortSelector";
 import { ModelSwitcher } from "./ModelSwitcher";
-import { SpeedSelector } from "./SpeedSelector";
 import {
   buildSlashCommands,
   filterSlashCommands,
@@ -57,9 +54,6 @@ export function ChatComposer() {
   const activeSessionId = useAppSelector((s) => s.activeSessionId);
   const streamingBySession = useAppSelector((s) => s.streamingBySession);
   const selectedModel = useAppSelector((s) => s.selectedModel);
-  const selectedEffort = useAppSelector((s) => s.selectedEffort);
-  const selectedContextWindow = useAppSelector((s) => s.selectedContextWindow);
-  const selectedSpeedMode = useAppSelector((s) => s.selectedSpeedMode);
   const globalPermissionPolicy = useAppSelector((s) => s.globalPermissionPolicy);
   const projectPermissionPolicyByProject = useAppSelector(
     (s) => s.projectPermissionPolicyByProject,
@@ -67,9 +61,6 @@ export function ChatComposer() {
   const planMode = useAppSelector((s) => s.planMode);
   const activeSkills = useAppSelector((s) => s.activeSkills);
 
-  const setSelectedEffort = useAppSelector((s) => s.setSelectedEffort);
-  const setSelectedContextWindow = useAppSelector((s) => s.setSelectedContextWindow);
-  const setSelectedSpeedMode = useAppSelector((s) => s.setSelectedSpeedMode);
   const setActiveProjectPermissionMode = useAppSelector((s) => s.setActiveProjectPermissionMode);
   const setPlanMode = useAppSelector((s) => s.setPlanMode);
   const togglePlanMode = useAppSelector((s) => s.togglePlanMode);
@@ -539,29 +530,6 @@ export function ChatComposer() {
           </button>
 
           <ModelSwitcher disabled={turnActive} />
-
-          {selectedModel && (
-            <>
-              <EffortSelector
-                reasoning={selectedModel.reasoning}
-                value={selectedEffort}
-                onChange={setSelectedEffort}
-                disabled={turnActive}
-              />
-              <ContextSelector
-                contextTiers={selectedModel.contextTiers}
-                value={selectedContextWindow}
-                onChange={setSelectedContextWindow}
-                disabled={turnActive}
-              />
-              <SpeedSelector
-                speedTiers={selectedModel.speedTiers}
-                value={selectedSpeedMode}
-                onChange={setSelectedSpeedMode}
-                disabled={turnActive}
-              />
-            </>
-          )}
 
           {planMode && (
             <button
