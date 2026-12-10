@@ -11,6 +11,7 @@ pub mod prompt;
 pub mod scheduler;
 pub mod subagents;
 pub mod todo;
+pub mod trajectory;
 
 pub use compaction::{
     compact_conversation, elide_oversized_strings, extract_file_lists, find_safe_eviction_boundary,
@@ -80,4 +81,10 @@ pub use todo::{
     execute_todo_tool, format_open_todo_lines, format_todo_lines, format_todo_tool_output,
     todo_list_from_messages, todo_tool_definition, validate_todo_items, TodoItem, TodoStatus,
     TODO_TOOL_NAME,
+};
+pub use trajectory::{
+    classify_edit_error, summarize_tool_args, summarize_tool_result, EditOutcomeStatus,
+    TrajectoryConfig, TrajectoryRecorder, TrajectoryTurnMeta, DEFAULT_TRAJECTORY_RETENTION_DAYS,
+    MAX_TRAJECTORY_RETENTION_DAYS, MIN_TRAJECTORY_RETENTION_DAYS, TRAJECTORY_CONFIG_SETTING_KEY,
+    TRAJECTORY_SCHEMA_VERSION,
 };

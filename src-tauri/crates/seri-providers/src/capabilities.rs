@@ -33,6 +33,157 @@ pub struct ContextTier {
 }
 
 #[derive(
+    Debug,
+    Clone,
+    Copy,
+    Default,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    Serialize,
+    Deserialize,
+    specta::Type,
+)]
+#[serde(rename_all = "kebab-case")]
+pub enum ModelTier {
+    LocalSmall,
+    #[default]
+    Standard,
+    Frontier,
+}
+
+impl ModelTier {
+    pub const ALL: [ModelTier; 3] = [
+        ModelTier::Frontier,
+        ModelTier::Standard,
+        ModelTier::LocalSmall,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ModelTier::LocalSmall => "local-small",
+            ModelTier::Standard => "standard",
+            ModelTier::Frontier => "frontier",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "local-small" | "local_small" | "local" => Some(ModelTier::LocalSmall),
+            "standard" | "mid" => Some(ModelTier::Standard),
+            "frontier" | "strong" => Some(ModelTier::Frontier),
+            _ => None,
+        }
+    }
+
+    pub fn is_eligible_source_for(self, target: ModelTier) -> bool {
+        self >= target
+    }
+}
+
+fn contains_token_delimited(haystack: &str, needle: &str) -> bool {
+    let mut start = 0;
+    while let Some(pos) = haystack[start..].find(needle) {
+        let abs = start + pos;
+        let before_ok = abs == 0
+            || !haystack[..abs]
+                .chars()
+                .next_back()
+                .is_some_and(|c| c.is_ascii_alphanumeric());
+        let after = abs + needle.len();
+        let after_ok = after == haystack.len()
+            || !haystack[after..]
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_alphanumeric());
+        if before_ok && after_ok {
+            return true;
+        }
+        start = abs + needle.len();
+    }
+    false
+}
+
+pub fn classify_model_tier(
+    _provider_id: &str,
+    model_id: &str,
+    credential_kind: CredentialKind,
+) -> ModelTier {
+    let slug = model_id
+        .trim()
+        .rsplit('/')
+        .next()
+        .unwrap_or(model_id)
+        .to_ascii_lowercase();
+
+    if credential_kind == CredentialKind::Local {
+        const LARGE_LOCAL_TOKENS: &[&str] =
+            &["70b", "72b", "120b", "123b", "235b", "405b", "671b", "685b"];
+        if LARGE_LOCAL_TOKENS
+            .iter()
+            .any(|tok| contains_token_delimited(&slug, tok))
+            || slug.contains("deepseek-r1")
+            || slug.contains("deepseek-v3")
+            || slug.contains("deepseek-v4")
+        {
+            return ModelTier::Standard;
+        }
+        return ModelTier::LocalSmall;
+    }
+
+    const STANDARD_DISQUALIFIERS: &[&str] = &[
+        "mini", "nano", "flash", "haiku", "lite", "small", "instant", "fast",
+    ];
+    if STANDARD_DISQUALIFIERS
+        .iter()
+        .any(|tok| contains_token_delimited(&slug, tok))
+    {
+        return ModelTier::Standard;
+    }
+
+    const SMALL_PARAM_TOKENS: &[&str] = &[
+        "1b", "2b", "3b", "4b", "7b", "8b", "9b", "12b", "14b", "16b", "24b", "27b", "32b",
+    ];
+    if SMALL_PARAM_TOKENS
+        .iter()
+        .any(|tok| contains_token_delimited(&slug, tok))
+    {
+        return ModelTier::Standard;
+    }
+
+    const FRONTIER_MARKERS: &[&str] = &[
+        "opus",
+        "sonnet",
+        "gpt-5",
+        "gpt-4.5",
+        "o3",
+        "o4",
+        "codex",
+        "grok-4",
+        "grok-3",
+        "gemini-2.5-pro",
+        "gemini-3",
+        "gemini-4",
+        "deepseek-r1",
+        "deepseek-v3",
+        "deepseek-v4",
+        "qwen3-max",
+        "qwen4-max",
+        "qwen-max",
+        "kimi-k2",
+        "glm-4.5",
+        "glm-5",
+    ];
+    if FRONTIER_MARKERS.iter().any(|marker| slug.contains(marker)) {
+        return ModelTier::Frontier;
+    }
+
+    ModelTier::Standard
+}
+
+#[derive(
     Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, specta::Type,
 )]
 #[serde(rename_all = "kebab-case")]
@@ -780,5 +931,71 @@ mod tests {
         let parsed: CatalogModel = serde_json::from_value(legacy).unwrap();
         assert!(parsed.context_tiers.is_empty());
         assert!(parsed.speed_tiers.is_empty());
+    }
+
+    #[test]
+    fn classify_model_tier_separates_frontier_standard_and_local_small() {
+        assert_eq!(
+            classify_model_tier("anthropic", "claude-opus-4-6", CredentialKind::ApiKey),
+            ModelTier::Frontier
+        );
+        assert_eq!(
+            classify_model_tier(
+                "openrouter",
+                "anthropic/claude-sonnet-4.5",
+                CredentialKind::ApiKey
+            ),
+            ModelTier::Frontier
+        );
+        assert_eq!(
+            classify_model_tier("openai", "gpt-5.4", CredentialKind::Subscription),
+            ModelTier::Frontier
+        );
+        assert_eq!(
+            classify_model_tier("xai", "grok-4.7", CredentialKind::Subscription),
+            ModelTier::Frontier
+        );
+        assert_eq!(
+            classify_model_tier("openrouter", "qwen/qwen4-max", CredentialKind::ApiKey),
+            ModelTier::Frontier
+        );
+
+        assert_eq!(
+            classify_model_tier("openai", "gpt-5-mini", CredentialKind::ApiKey),
+            ModelTier::Standard
+        );
+        assert_eq!(
+            classify_model_tier("anthropic", "claude-haiku-4-5", CredentialKind::ApiKey),
+            ModelTier::Standard
+        );
+        assert_eq!(
+            classify_model_tier("google", "gemini-2.5-flash", CredentialKind::ApiKey),
+            ModelTier::Standard
+        );
+        assert_eq!(
+            classify_model_tier("xai", "grok-4.7-fast", CredentialKind::Subscription),
+            ModelTier::Standard
+        );
+        assert_eq!(
+            classify_model_tier("openrouter", "qwen/qwen3-14b", CredentialKind::ApiKey),
+            ModelTier::Standard
+        );
+
+        assert_eq!(
+            classify_model_tier("local-ollama", "qwen3:8b", CredentialKind::Local),
+            ModelTier::LocalSmall
+        );
+        assert_eq!(
+            classify_model_tier("local-ollama", "llama3.3:70b", CredentialKind::Local),
+            ModelTier::Standard
+        );
+
+        assert!(ModelTier::Frontier.is_eligible_source_for(ModelTier::Frontier));
+        assert!(ModelTier::Frontier.is_eligible_source_for(ModelTier::Standard));
+        assert!(!ModelTier::Standard.is_eligible_source_for(ModelTier::Frontier));
+        assert!(!ModelTier::LocalSmall.is_eligible_source_for(ModelTier::Standard));
+        assert_eq!(ModelTier::parse("local-small"), Some(ModelTier::LocalSmall));
+        assert_eq!(ModelTier::parse("standard"), Some(ModelTier::Standard));
+        assert_eq!(ModelTier::parse("frontier"), Some(ModelTier::Frontier));
     }
 }

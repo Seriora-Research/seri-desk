@@ -4,11 +4,11 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
-use seri_core::prune_old_runs;
+use seri_core::{prune_old_runs, TrajectoryConfig};
 use seri_extensions::{is_stdio_approved, HooksTrustManager, HooksTrustStatus, MemoryScope};
 use seri_providers::{LocalHealthStatus, ProviderRegistry, CODEX_PROVIDER_ID, GROK_PROVIDER_ID};
 use seri_storage::fs::atomic_write;
-use seri_storage::models::CredentialAccountKind;
+use seri_storage::models::{CredentialAccountKind, TrajectoryStats};
 use seri_storage::redact::{redact_text, SecretKind};
 use seri_storage::secrets::SecretKey;
 use specta_typescript::Number;
@@ -898,6 +898,7 @@ pub fn run_storage_gc_impl(state: &AppState) -> Result<StorageGcReport, String> 
         .map_err(|err| err.to_string())?;
     let deleted_schedule_runs =
         prune_old_runs(&state.db, now_ms()).map_err(|err| err.to_string())?;
+    let _ = state.trajectories.prune_now(now_ms(), None);
 
     state
         .db
@@ -941,6 +942,39 @@ pub fn run_secret_scrub_impl(state: &AppState) -> Result<SecretScrubReport, Stri
         total_hits_cleaned,
         findings_by_kind,
     })
+}
+
+pub fn get_trajectory_config_impl(state: &AppState) -> TrajectoryConfig {
+    state.trajectories.config()
+}
+
+pub fn set_trajectory_config_impl(
+    state: &AppState,
+    config: TrajectoryConfig,
+) -> Result<TrajectoryConfig, String> {
+    state.trajectories.set_config(config)
+}
+
+pub fn get_trajectory_stats_impl(state: &AppState) -> Result<TrajectoryStats, String> {
+    state.db.trajectory_stats().map_err(|err| err.to_string())
+}
+
+pub fn export_trajectories_jsonl_impl(
+    state: &AppState,
+    project_id: Option<&str>,
+) -> Result<String, String> {
+    state
+        .db
+        .export_trajectory_events_jsonl(project_id, None)
+        .map_err(|err| err.to_string())
+}
+
+pub fn clear_trajectories_impl(state: &AppState) -> Result<u32, String> {
+    let deleted = state
+        .db
+        .clear_trajectory_events()
+        .map_err(|err| err.to_string())?;
+    Ok(u32::try_from(deleted).unwrap_or(u32::MAX))
 }
 
 #[cfg(test)]

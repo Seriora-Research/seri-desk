@@ -378,4 +378,54 @@ describe("Phase 6 Settings: Automations, Hooks Trust Review, and Diagnostics", (
       expect(polishCard).toHaveTextContent("Includes faster scheduler wake recovery.");
     });
   });
+
+  it("manages trajectory telemetry recording, retention, and clearing in Diagnostics", async () => {
+    const client = createPreviewClient({
+      diagnosticsReport: SAMPLE_DIAGNOSTICS,
+      trajectoryConfig: { enabled: true, retentionDays: 30 },
+      trajectoryStats: {
+        eventCount: 14,
+        sessionCount: 3,
+        oldestEventMs: 1_700_000_000_000,
+        newestEventMs: 1_700_000_090_000,
+        byTier: [{ tier: "frontier", sessions: 3, events: 14 }],
+      },
+    });
+    const store = createAppStore(client);
+    render(<App store={store} />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("settings-btn")).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByTestId("settings-btn"));
+    const modal = await screen.findByTestId("settings-modal");
+    fireEvent.click(within(modal).getByTestId("settings-nav-diagnostics"));
+
+    const trajSection = await within(modal).findByTestId("trajectory-telemetry-section");
+    await waitFor(() => {
+      expect(within(trajSection).getByTestId("trajectory-stats-summary")).toHaveTextContent(
+        "3 session(s) · 14 event(s)",
+      );
+      expect(trajSection).toHaveTextContent("frontier: 3s / 14e");
+    });
+
+    fireEvent.click(within(trajSection).getByTestId("trajectory-enabled-toggle"));
+    fireEvent.click(within(trajSection).getByTestId("trajectory-retention-14"));
+    await waitFor(async () => {
+      const cfg = await client.getTrajectoryConfig();
+      expect(cfg.enabled).toBe(false);
+      expect(cfg.retentionDays).toBe(14);
+    });
+
+    fireEvent.click(within(trajSection).getByTestId("trajectory-clear-btn"));
+    await waitFor(() => {
+      expect(within(trajSection).getByTestId("trajectory-stats-summary")).toHaveTextContent(
+        "0 session(s) · 0 event(s)",
+      );
+      expect(within(trajSection).getByTestId("trajectory-feedback")).toHaveTextContent(
+        "Cleared 14 recorded trajectory event(s).",
+      );
+    });
+  });
 });

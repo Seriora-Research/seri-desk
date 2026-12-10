@@ -1,0 +1,1027 @@
+use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::{Arc, RwLock};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use seri_providers::{CostReport, CostStatus, CredentialKind, ModelTier, TokenUsage};
+use seri_storage::models::NewTrajectoryEventInput;
+use seri_storage::Database;
+
+use crate::events::{DenialKind, DoneReason, TurnEvent};
+use crate::subagents::SubagentStatus;
+
+pub const TRAJECTORY_SCHEMA_VERSION: u32 = 1;
+pub const TRAJECTORY_CONFIG_SETTING_KEY: &str = "trajectory.config";
+pub const DEFAULT_TRAJECTORY_RETENTION_DAYS: u32 = 30;
+pub const MIN_TRAJECTORY_RETENTION_DAYS: u32 = 1;
+pub const MAX_TRAJECTORY_RETENTION_DAYS: u32 = 365;
+
+const PRUNE_INTERVAL_MS: i64 = 60 * 60 * 1_000;
+const MS_PER_DAY: i64 = 86_400_000;
+const MAX_GENERIC_JSON_BYTES: usize = 4_096;
+const MAX_COMMAND_CHARS: usize = 512;
+const MAX_ERROR_SUMMARY_CHARS: usize = 320;
+const FILE_DIFF_MARKER: &str = "\n\n__SERI_FILE_DIFF__";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct TrajectoryConfig {
+    pub enabled: bool,
+    pub retention_days: u32,
+}
+
+impl Default for TrajectoryConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            retention_days: DEFAULT_TRAJECTORY_RETENTION_DAYS,
+        }
+    }
+}
+
+impl TrajectoryConfig {
+    pub fn normalized(self) -> Self {
+        Self {
+            enabled: self.enabled,
+            retention_days: self
+                .retention_days
+                .clamp(MIN_TRAJECTORY_RETENTION_DAYS, MAX_TRAJECTORY_RETENTION_DAYS),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum EditOutcomeStatus {
+    Ok,
+    NearMiss,
+    Ambiguous,
+    NotFound,
+    Validation,
+    Error,
+}
+
+impl EditOutcomeStatus {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Ok => "ok",
+            Self::NearMiss => "near-miss",
+            Self::Ambiguous => "ambiguous",
+            Self::NotFound => "not-found",
+            Self::Validation => "validation",
+            Self::Error => "error",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrajectoryTurnMeta {
+    pub session_id: String,
+    pub project_id: String,
+    pub provider_id: String,
+    pub model_id: String,
+    pub model_tier: ModelTier,
+    pub credential_kind: CredentialKind,
+}
+
+fn credential_kind_str(kind: CredentialKind) -> &'static str {
+    match kind {
+        CredentialKind::ApiKey => "api-key",
+        CredentialKind::Subscription => "subscription",
+        CredentialKind::Local => "local",
+    }
+}
+
+fn done_reason_str(reason: DoneReason) -> &'static str {
+    match reason {
+        DoneReason::NoToolCall => "no-tool-call",
+        DoneReason::MaxIterations => "max-iterations",
+        DoneReason::Aborted => "aborted",
+        DoneReason::TimedOut => "timed-out",
+        DoneReason::RepeatedDenials => "repeated-denials",
+        DoneReason::DestructiveDenied => "destructive-denied",
+        DoneReason::PlanSubmitted => "plan-submitted",
+        DoneReason::ModelRefusal => "model-refusal",
+    }
+}
+
+fn denial_kind_str(kind: DenialKind) -> &'static str {
+    match kind {
+        DenialKind::Blocked => "blocked",
+        DenialKind::Declined => "declined",
+        DenialKind::Hook => "hook",
+        DenialKind::Containment => "containment",
+    }
+}
+
+fn cost_status_str(status: CostStatus) -> &'static str {
+    match status {
+        CostStatus::Actual => "actual",
+        CostStatus::Estimated => "estimated",
+        CostStatus::Included => "included",
+        CostStatus::Local => "local",
+        CostStatus::Unknown => "unknown",
+    }
+}
+
+fn subagent_status_str(status: SubagentStatus) -> Option<&'static str> {
+    match status {
+        SubagentStatus::Succeeded => Some("succeeded"),
+        SubagentStatus::Failed => Some("failed"),
+        SubagentStatus::Cancelled => Some("cancelled"),
+        SubagentStatus::NotRun => Some("not-run"),
+        SubagentStatus::Started => None,
+    }
+}
+
+fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+fn truncate_chars(input: &str, max_chars: usize) -> (String, bool) {
+    let mut chars = input.chars();
+    let truncated: String = chars.by_ref().take(max_chars).collect();
+    let was_truncated = chars.next().is_some();
+    (truncated, was_truncated)
+}
+
+fn cap_json_value(value: Value, max_bytes: usize) -> Value {
+    let Ok(serialized) = serde_json::to_string(&value) else {
+        return json!({ "elided": { "reason": "unserializable" } });
+    };
+    if serialized.len() <= max_bytes {
+        return value;
+    }
+    let (preview, _) = truncate_chars(&serialized, 256);
+    json!({
+        "preview": preview,
+        "elided": {
+            "originalBytes": serialized.len(),
+            "reason": "size-cap"
+        }
+    })
+}
+
+pub fn classify_edit_error(message: &str) -> EditOutcomeStatus {
+    let lower = message.to_ascii_lowercase();
+    if lower.contains("near miss")
+        || lower.contains("near-miss")
+        || lower.contains("closest match")
+        || lower.contains("not found in")
+        || lower.contains("did not match")
+        || lower.contains("no match")
+    {
+        EditOutcomeStatus::NearMiss
+    } else if lower.contains("ambiguous")
+        || lower.contains("multiple matches")
+        || lower.contains("matched ")
+        || lower.contains("occurrences")
+    {
+        EditOutcomeStatus::Ambiguous
+    } else if lower.contains("no such file")
+        || lower.contains("does not exist")
+        || lower.contains("file not found")
+    {
+        EditOutcomeStatus::NotFound
+    } else if lower.contains("invalid")
+        || lower.contains("empty")
+        || lower.contains("identical")
+        || lower.contains("disproportionate")
+    {
+        EditOutcomeStatus::Validation
+    } else {
+        EditOutcomeStatus::Error
+    }
+}
+
+pub fn summarize_tool_args(name: &str, arguments_json: &str) -> Value {
+    let parsed: Value = serde_json::from_str(arguments_json).unwrap_or(Value::Null);
+    let obj = parsed.as_object();
+
+    match name {
+        "write_file" => {
+            let path = obj
+                .and_then(|m| m.get("path"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let content_bytes = obj
+                .and_then(|m| m.get("content"))
+                .and_then(Value::as_str)
+                .map(str::len)
+                .unwrap_or(0);
+            json!({
+                "path": path,
+                "contentBytes": content_bytes,
+                "elided": { "field": "content", "originalBytes": content_bytes }
+            })
+        }
+        "edit" => {
+            let path = obj
+                .and_then(|m| m.get("path"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let old_bytes = obj
+                .and_then(|m| m.get("old_string").or_else(|| m.get("oldString")))
+                .and_then(Value::as_str)
+                .map(str::len)
+                .unwrap_or(0);
+            let new_bytes = obj
+                .and_then(|m| m.get("new_string").or_else(|| m.get("newString")))
+                .and_then(Value::as_str)
+                .map(str::len)
+                .unwrap_or(0);
+            let replace_all = obj
+                .and_then(|m| m.get("replace_all").or_else(|| m.get("replaceAll")))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            json!({
+                "path": path,
+                "oldBytes": old_bytes,
+                "newBytes": new_bytes,
+                "replaceAll": replace_all,
+                "elided": { "fields": ["old_string", "new_string"], "originalBytes": old_bytes + new_bytes }
+            })
+        }
+        "read_file" => {
+            let path = obj
+                .and_then(|m| m.get("path"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let offset = obj
+                .and_then(|m| m.get("offset").or_else(|| m.get("start_line")))
+                .and_then(Value::as_u64);
+            let limit = obj
+                .and_then(|m| m.get("limit").or_else(|| m.get("end_line")))
+                .and_then(Value::as_u64);
+            json!({
+                "path": path,
+                "offset": offset,
+                "limit": limit,
+            })
+        }
+        "grep" | "glob" => {
+            let pattern = obj
+                .and_then(|m| m.get("pattern"))
+                .and_then(Value::as_str)
+                .map(|s| truncate_chars(s, 256).0)
+                .unwrap_or_default();
+            let path = obj
+                .and_then(|m| m.get("path"))
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned);
+            let glob = obj
+                .and_then(|m| m.get("glob"))
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned);
+            json!({
+                "pattern": pattern,
+                "path": path,
+                "glob": glob,
+            })
+        }
+        "shell" => {
+            let raw_cmd = obj
+                .and_then(|m| m.get("command"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let (cmd, truncated) = truncate_chars(raw_cmd, MAX_COMMAND_CHARS);
+            let cwd = obj
+                .and_then(|m| m.get("cwd"))
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned);
+            let mut summary = json!({
+                "command": cmd,
+                "cwd": cwd,
+            });
+            if truncated {
+                summary["elided"] = json!({ "field": "command", "originalBytes": raw_cmd.len() });
+            }
+            summary
+        }
+        "web_fetch" | "web_search" => {
+            let target = obj
+                .and_then(|m| m.get("url").or_else(|| m.get("query")))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let (capped, truncated) = truncate_chars(target, MAX_COMMAND_CHARS);
+            let mut summary = json!({ "target": capped });
+            if truncated {
+                summary["elided"] = json!({ "originalBytes": target.len() });
+            }
+            summary
+        }
+        _ => cap_json_value(parsed, MAX_GENERIC_JSON_BYTES),
+    }
+}
+
+pub fn summarize_tool_result(
+    name: &str,
+    output_preview: &str,
+    is_error: bool,
+) -> (Value, Option<EditOutcomeStatus>) {
+    let clean = output_preview
+        .split(FILE_DIFF_MARKER)
+        .next()
+        .unwrap_or(output_preview);
+    let bytes = clean.len();
+    let lines = if clean.is_empty() {
+        0
+    } else {
+        clean.lines().count()
+    };
+
+    let edit_outcome = if name == "edit" {
+        if is_error {
+            Some(classify_edit_error(clean))
+        } else {
+            Some(EditOutcomeStatus::Ok)
+        }
+    } else {
+        None
+    };
+
+    let mut value = match name {
+        "read_file" => json!({
+            "bytes": bytes,
+            "lines": lines,
+            "isError": is_error,
+            "elided": { "originalBytes": bytes }
+        }),
+        "grep" | "glob" => json!({
+            "bytes": bytes,
+            "matchLines": lines,
+            "isError": is_error,
+            "elided": { "originalBytes": bytes }
+        }),
+        _ => json!({
+            "bytes": bytes,
+            "lines": lines,
+            "isError": is_error,
+        }),
+    };
+
+    if is_error {
+        let (summary, truncated) = truncate_chars(clean.trim(), MAX_ERROR_SUMMARY_CHARS);
+        value["errorSummary"] = Value::String(summary);
+        if truncated {
+            value["errorElidedBytes"] = json!(bytes);
+        }
+    }
+
+    (value, edit_outcome)
+}
+
+#[derive(Clone)]
+pub struct TrajectoryRecorder {
+    db: Database,
+    config: Arc<RwLock<TrajectoryConfig>>,
+    last_prune_ms: Arc<AtomicI64>,
+}
+
+impl std::fmt::Debug for TrajectoryRecorder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TrajectoryRecorder")
+            .field("config", &self.config())
+            .finish_non_exhaustive()
+    }
+}
+
+impl TrajectoryRecorder {
+    pub fn new(db: Database) -> Self {
+        let initial = load_config_from_db(&db);
+        Self {
+            db,
+            config: Arc::new(RwLock::new(initial)),
+            last_prune_ms: Arc::new(AtomicI64::new(0)),
+        }
+    }
+
+    pub fn config(&self) -> TrajectoryConfig {
+        self.config
+            .read()
+            .map(|guard| guard.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn set_config(&self, next: TrajectoryConfig) -> Result<TrajectoryConfig, String> {
+        let normalized = next.normalized();
+        let value = serde_json::to_value(&normalized).map_err(|err| err.to_string())?;
+        self.db
+            .set_setting(TRAJECTORY_CONFIG_SETTING_KEY, &value)
+            .map_err(|err| err.to_string())?;
+        if let Ok(mut guard) = self.config.write() {
+            *guard = normalized.clone();
+        }
+        Ok(normalized)
+    }
+
+    pub fn is_enabled(&self) -> bool {
+        self.config().enabled
+    }
+
+    pub fn prune_if_due(&self, keep_session_id: Option<&str>) {
+        let cfg = self.config();
+        if !cfg.enabled {
+            return;
+        }
+        let now = now_ms();
+        let prev = self.last_prune_ms.load(Ordering::Relaxed);
+        if prev != 0 && now.saturating_sub(prev) < PRUNE_INTERVAL_MS {
+            return;
+        }
+        if self
+            .last_prune_ms
+            .compare_exchange(prev, now, Ordering::SeqCst, Ordering::Relaxed)
+            .is_err()
+        {
+            return;
+        }
+        let _ = self.prune_now(now, keep_session_id);
+    }
+
+    pub fn prune_now(&self, now_ms_val: i64, keep_session_id: Option<&str>) -> u64 {
+        let cfg = self.config();
+        let cutoff = now_ms_val.saturating_sub(i64::from(cfg.retention_days) * MS_PER_DAY);
+        match self.db.prune_trajectory_events(cutoff, keep_session_id) {
+            Ok(deleted) => deleted,
+            Err(err) => {
+                eprintln!("[seri:trajectory] prune failed: {err}");
+                0
+            }
+        }
+    }
+
+    fn emit(&self, input: NewTrajectoryEventInput) {
+        if !self.is_enabled() {
+            return;
+        }
+        if let Err(err) = self.db.insert_trajectory_event(input) {
+            eprintln!("[seri:trajectory] insert failed: {err}");
+        }
+    }
+
+    pub fn record_turn_start(
+        &self,
+        meta: &TrajectoryTurnMeta,
+        plan_mode: bool,
+        reasoning_effort: Option<&str>,
+        speed_mode: &str,
+    ) {
+        if !self.is_enabled() {
+            return;
+        }
+        self.prune_if_due(Some(&meta.session_id));
+        self.emit(NewTrajectoryEventInput {
+            v: TRAJECTORY_SCHEMA_VERSION,
+            session_id: meta.session_id.clone(),
+            project_id: meta.project_id.clone(),
+            kind: "turn_start".to_string(),
+            actor: "parent".to_string(),
+            provider_id: Some(meta.provider_id.clone()),
+            model_id: Some(meta.model_id.clone()),
+            model_tier: Some(meta.model_tier.as_str().to_string()),
+            credential_kind: Some(credential_kind_str(meta.credential_kind).to_string()),
+            payload_json: json!({
+                "planMode": plan_mode,
+                "reasoningEffort": reasoning_effort,
+                "speedMode": speed_mode,
+            })
+            .to_string(),
+            created_at_ms: None,
+        });
+    }
+
+    pub fn record_turn_event(&self, meta: &TrajectoryTurnMeta, event: &TurnEvent) {
+        if !self.is_enabled() {
+            return;
+        }
+        let provider_id = Some(meta.provider_id.clone());
+        let model_id = Some(meta.model_id.clone());
+        let model_tier = Some(meta.model_tier.as_str().to_string());
+        let credential_kind = Some(credential_kind_str(meta.credential_kind).to_string());
+
+        match event {
+            TurnEvent::ToolCall {
+                call_id,
+                name,
+                arguments_json,
+            } => {
+                let args = summarize_tool_args(name, arguments_json);
+                self.emit(NewTrajectoryEventInput {
+                    v: TRAJECTORY_SCHEMA_VERSION,
+                    session_id: meta.session_id.clone(),
+                    project_id: meta.project_id.clone(),
+                    kind: "tool_call".to_string(),
+                    actor: "parent".to_string(),
+                    provider_id,
+                    model_id,
+                    model_tier,
+                    credential_kind,
+                    payload_json: json!({
+                        "callId": call_id,
+                        "name": name,
+                        "args": args,
+                    })
+                    .to_string(),
+                    created_at_ms: None,
+                });
+            }
+            TurnEvent::ToolResult {
+                call_id,
+                name,
+                output_preview,
+                is_error,
+            } => {
+                let (result_summary, edit_outcome) =
+                    summarize_tool_result(name, output_preview, *is_error);
+                self.emit(NewTrajectoryEventInput {
+                    v: TRAJECTORY_SCHEMA_VERSION,
+                    session_id: meta.session_id.clone(),
+                    project_id: meta.project_id.clone(),
+                    kind: "tool_result".to_string(),
+                    actor: "parent".to_string(),
+                    provider_id: provider_id.clone(),
+                    model_id: model_id.clone(),
+                    model_tier: model_tier.clone(),
+                    credential_kind: credential_kind.clone(),
+                    payload_json: json!({
+                        "callId": call_id,
+                        "name": name,
+                        "result": result_summary,
+                    })
+                    .to_string(),
+                    created_at_ms: None,
+                });
+                if let Some(status) = edit_outcome {
+                    self.emit(NewTrajectoryEventInput {
+                        v: TRAJECTORY_SCHEMA_VERSION,
+                        session_id: meta.session_id.clone(),
+                        project_id: meta.project_id.clone(),
+                        kind: "edit_outcome".to_string(),
+                        actor: "parent".to_string(),
+                        provider_id,
+                        model_id,
+                        model_tier,
+                        credential_kind,
+                        payload_json: json!({
+                            "callId": call_id,
+                            "status": status.as_str(),
+                        })
+                        .to_string(),
+                        created_at_ms: None,
+                    });
+                }
+            }
+            TurnEvent::PermissionDenied {
+                call_id,
+                name,
+                kind,
+                reason,
+            } => {
+                let (capped_reason, _) = truncate_chars(reason, MAX_ERROR_SUMMARY_CHARS);
+                self.emit(NewTrajectoryEventInput {
+                    v: TRAJECTORY_SCHEMA_VERSION,
+                    session_id: meta.session_id.clone(),
+                    project_id: meta.project_id.clone(),
+                    kind: "denial".to_string(),
+                    actor: "parent".to_string(),
+                    provider_id,
+                    model_id,
+                    model_tier,
+                    credential_kind,
+                    payload_json: json!({
+                        "callId": call_id,
+                        "name": name,
+                        "denialKind": denial_kind_str(*kind),
+                        "reason": capped_reason,
+                    })
+                    .to_string(),
+                    created_at_ms: None,
+                });
+            }
+            TurnEvent::Usage {
+                usage,
+                cost,
+                served_provider,
+                latency_ms,
+            } => {
+                self.emit(NewTrajectoryEventInput {
+                    v: TRAJECTORY_SCHEMA_VERSION,
+                    session_id: meta.session_id.clone(),
+                    project_id: meta.project_id.clone(),
+                    kind: "usage".to_string(),
+                    actor: "parent".to_string(),
+                    provider_id,
+                    model_id,
+                    model_tier,
+                    credential_kind,
+                    payload_json: json!({
+                        "source": "turn",
+                        "servedProvider": served_provider,
+                        "latencyMs": latency_ms,
+                        "inputTokens": usage.input_tokens,
+                        "outputTokens": usage.output_tokens,
+                        "cacheReadTokens": usage.cache_read_tokens,
+                        "cacheWriteTokens": usage.cache_write_tokens,
+                        "costUsd": cost.amount_usd,
+                        "costStatus": cost_status_str(cost.status),
+                    })
+                    .to_string(),
+                    created_at_ms: None,
+                });
+            }
+            TurnEvent::SubagentEvent {
+                subagent_id,
+                role,
+                status,
+                usage,
+                cost,
+                ..
+            } => {
+                let Some(terminal_status) = subagent_status_str(*status) else {
+                    return;
+                };
+                self.emit(NewTrajectoryEventInput {
+                    v: TRAJECTORY_SCHEMA_VERSION,
+                    session_id: meta.session_id.clone(),
+                    project_id: meta.project_id.clone(),
+                    kind: "subagent".to_string(),
+                    actor: format!("child:{role}"),
+                    provider_id,
+                    model_id,
+                    model_tier,
+                    credential_kind,
+                    payload_json: json!({
+                        "subagentId": subagent_id,
+                        "role": role,
+                        "status": terminal_status,
+                        "inputTokens": usage.input_tokens,
+                        "outputTokens": usage.output_tokens,
+                        "cacheReadTokens": usage.cache_read_tokens,
+                        "cacheWriteTokens": usage.cache_write_tokens,
+                        "costUsd": cost.amount_usd,
+                        "costStatus": cost_status_str(cost.status),
+                    })
+                    .to_string(),
+                    created_at_ms: None,
+                });
+            }
+            TurnEvent::Compacted {
+                window_start,
+                tokens_before,
+                tokens_after,
+            } => {
+                self.emit(NewTrajectoryEventInput {
+                    v: TRAJECTORY_SCHEMA_VERSION,
+                    session_id: meta.session_id.clone(),
+                    project_id: meta.project_id.clone(),
+                    kind: "compacted".to_string(),
+                    actor: "parent".to_string(),
+                    provider_id,
+                    model_id,
+                    model_tier,
+                    credential_kind,
+                    payload_json: json!({
+                        "windowStart": window_start,
+                        "tokensBefore": tokens_before,
+                        "tokensAfter": tokens_after,
+                    })
+                    .to_string(),
+                    created_at_ms: None,
+                });
+            }
+            TurnEvent::Retry { attempt, reason } => {
+                let (capped_reason, _) = truncate_chars(reason, MAX_ERROR_SUMMARY_CHARS);
+                self.emit(NewTrajectoryEventInput {
+                    v: TRAJECTORY_SCHEMA_VERSION,
+                    session_id: meta.session_id.clone(),
+                    project_id: meta.project_id.clone(),
+                    kind: "retry".to_string(),
+                    actor: "parent".to_string(),
+                    provider_id,
+                    model_id,
+                    model_tier,
+                    credential_kind,
+                    payload_json: json!({
+                        "attempt": attempt,
+                        "reason": capped_reason,
+                    })
+                    .to_string(),
+                    created_at_ms: None,
+                });
+            }
+            TurnEvent::Done {
+                reason,
+                total_usage,
+                total_cost,
+            } => {
+                self.emit(NewTrajectoryEventInput {
+                    v: TRAJECTORY_SCHEMA_VERSION,
+                    session_id: meta.session_id.clone(),
+                    project_id: meta.project_id.clone(),
+                    kind: "done".to_string(),
+                    actor: "parent".to_string(),
+                    provider_id,
+                    model_id,
+                    model_tier,
+                    credential_kind,
+                    payload_json: json!({
+                        "reason": done_reason_str(*reason),
+                        "inputTokens": total_usage.input_tokens,
+                        "outputTokens": total_usage.output_tokens,
+                        "cacheReadTokens": total_usage.cache_read_tokens,
+                        "cacheWriteTokens": total_usage.cache_write_tokens,
+                        "costUsd": total_cost.amount_usd,
+                        "costStatus": cost_status_str(total_cost.status),
+                    })
+                    .to_string(),
+                    created_at_ms: None,
+                });
+            }
+            TurnEvent::Error { message } => {
+                let (capped, _) = truncate_chars(message, MAX_ERROR_SUMMARY_CHARS);
+                self.emit(NewTrajectoryEventInput {
+                    v: TRAJECTORY_SCHEMA_VERSION,
+                    session_id: meta.session_id.clone(),
+                    project_id: meta.project_id.clone(),
+                    kind: "error".to_string(),
+                    actor: "parent".to_string(),
+                    provider_id,
+                    model_id,
+                    model_tier,
+                    credential_kind,
+                    payload_json: json!({ "message": capped }).to_string(),
+                    created_at_ms: None,
+                });
+            }
+            TurnEvent::TextDelta { .. }
+            | TurnEvent::ReasoningDelta { .. }
+            | TurnEvent::InterruptRequested { .. }
+            | TurnEvent::InterruptResolved { .. }
+            | TurnEvent::PlanArtifact { .. }
+            | TurnEvent::TodoUpdated { .. }
+            | TurnEvent::CompactionHeld { .. }
+            | TurnEvent::MessageTrimmed { .. }
+            | TurnEvent::Warning { .. } => {}
+        }
+    }
+
+    pub fn record_checkpoint(
+        &self,
+        session_id: &str,
+        project_id: &str,
+        op: &str,
+        checkpoint_id: Option<&str>,
+        files_affected: usize,
+    ) {
+        self.emit(NewTrajectoryEventInput {
+            v: TRAJECTORY_SCHEMA_VERSION,
+            session_id: session_id.to_string(),
+            project_id: project_id.to_string(),
+            kind: "checkpoint".to_string(),
+            actor: "user".to_string(),
+            provider_id: None,
+            model_id: None,
+            model_tier: None,
+            credential_kind: None,
+            payload_json: json!({
+                "op": op,
+                "checkpointId": checkpoint_id,
+                "filesAffected": files_affected,
+            })
+            .to_string(),
+            created_at_ms: None,
+        });
+    }
+
+    pub fn record_user_action(
+        &self,
+        session_id: &str,
+        project_id: &str,
+        action: &str,
+        detail: Value,
+    ) {
+        self.emit(NewTrajectoryEventInput {
+            v: TRAJECTORY_SCHEMA_VERSION,
+            session_id: session_id.to_string(),
+            project_id: project_id.to_string(),
+            kind: "user_action".to_string(),
+            actor: "user".to_string(),
+            provider_id: None,
+            model_id: None,
+            model_tier: None,
+            credential_kind: None,
+            payload_json: json!({
+                "action": action,
+                "detail": cap_json_value(detail, MAX_GENERIC_JSON_BYTES),
+            })
+            .to_string(),
+            created_at_ms: None,
+        });
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_archivist(
+        &self,
+        session_id: &str,
+        project_id: &str,
+        provider_id: &str,
+        model_id: &str,
+        model_tier: ModelTier,
+        credential_kind: CredentialKind,
+        usage: &TokenUsage,
+        cost: &CostReport,
+        proposals_created: usize,
+    ) {
+        self.emit(NewTrajectoryEventInput {
+            v: TRAJECTORY_SCHEMA_VERSION,
+            session_id: session_id.to_string(),
+            project_id: project_id.to_string(),
+            kind: "usage".to_string(),
+            actor: "archivist".to_string(),
+            provider_id: Some(provider_id.to_string()),
+            model_id: Some(model_id.to_string()),
+            model_tier: Some(model_tier.as_str().to_string()),
+            credential_kind: Some(credential_kind_str(credential_kind).to_string()),
+            payload_json: json!({
+                "source": "archivist",
+                "proposalsCreated": proposals_created,
+                "inputTokens": usage.input_tokens,
+                "outputTokens": usage.output_tokens,
+                "cacheReadTokens": usage.cache_read_tokens,
+                "cacheWriteTokens": usage.cache_write_tokens,
+                "costUsd": cost.amount_usd,
+                "costStatus": cost_status_str(cost.status),
+            })
+            .to_string(),
+            created_at_ms: None,
+        });
+    }
+}
+
+fn load_config_from_db(db: &Database) -> TrajectoryConfig {
+    db.get_setting(TRAJECTORY_CONFIG_SETTING_KEY)
+        .ok()
+        .flatten()
+        .and_then(|val| serde_json::from_value::<TrajectoryConfig>(val).ok())
+        .map(TrajectoryConfig::normalized)
+        .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use seri_storage::models::{CreateProjectInput, CreateSessionInput};
+
+    fn test_meta(session_id: &str, project_id: &str) -> TrajectoryTurnMeta {
+        TrajectoryTurnMeta {
+            session_id: session_id.to_string(),
+            project_id: project_id.to_string(),
+            provider_id: "openrouter".to_string(),
+            model_id: "anthropic/claude-opus-4-6".to_string(),
+            model_tier: ModelTier::Frontier,
+            credential_kind: CredentialKind::ApiKey,
+        }
+    }
+
+    #[test]
+    fn summarize_elides_file_bodies_and_classifies_edit_errors() {
+        let huge = "x".repeat(50_000);
+        let write_args = json!({ "path": "src/main.rs", "content": huge }).to_string();
+        let summarized_write = summarize_tool_args("write_file", &write_args);
+        assert_eq!(summarized_write["path"], "src/main.rs");
+        assert_eq!(summarized_write["contentBytes"], 50_000);
+        assert!(!summarized_write.to_string().contains("xxxx"));
+
+        let edit_args = json!({
+            "path": "src/lib.rs",
+            "old_string": "a".repeat(2_000),
+            "new_string": "b".repeat(3_000),
+        })
+        .to_string();
+        let summarized_edit = summarize_tool_args("edit", &edit_args);
+        assert_eq!(summarized_edit["oldBytes"], 2_000);
+        assert_eq!(summarized_edit["newBytes"], 3_000);
+        assert!(!summarized_edit.to_string().contains("aaaa"));
+
+        let (read_summary, edit_status) = summarize_tool_result("read_file", &huge, false);
+        assert_eq!(read_summary["bytes"], 50_000);
+        assert!(edit_status.is_none());
+        assert!(!read_summary.to_string().contains("xxxx"));
+
+        assert_eq!(
+            classify_edit_error("old_string not found in file; closest match at line 12"),
+            EditOutcomeStatus::NearMiss
+        );
+        assert_eq!(
+            classify_edit_error("edit is ambiguous: matched 3 occurrences"),
+            EditOutcomeStatus::Ambiguous
+        );
+        assert_eq!(
+            classify_edit_error("No such file or directory"),
+            EditOutcomeStatus::NotFound
+        );
+    }
+
+    #[test]
+    fn recorder_tracks_model_tier_skips_deltas_and_respects_disabled_flag() {
+        let db = Database::open_in_memory().unwrap();
+        let project = db
+            .create_project(CreateProjectInput {
+                name: "Test".to_string(),
+                roots: Vec::new(),
+            })
+            .unwrap();
+        let session = db
+            .create_session(CreateSessionInput {
+                project_id: project.id.clone(),
+                title: Some("Session".to_string()),
+            })
+            .unwrap();
+
+        let recorder = TrajectoryRecorder::new(db.clone());
+        let meta = test_meta(&session.id, &project.id);
+
+        recorder.record_turn_start(&meta, false, Some("high"), "standard");
+        recorder.record_turn_event(
+            &meta,
+            &TurnEvent::TextDelta {
+                text: "streaming text".to_string(),
+            },
+        );
+        recorder.record_turn_event(
+            &meta,
+            &TurnEvent::ToolCall {
+                call_id: "c1".to_string(),
+                name: "edit".to_string(),
+                arguments_json: json!({
+                    "path": "a.rs",
+                    "old_string": "old",
+                    "new_string": "new"
+                })
+                .to_string(),
+            },
+        );
+        recorder.record_turn_event(
+            &meta,
+            &TurnEvent::ToolResult {
+                call_id: "c1".to_string(),
+                name: "edit".to_string(),
+                output_preview: "old_string not found in a.rs".to_string(),
+                is_error: true,
+            },
+        );
+        recorder.record_turn_event(
+            &meta,
+            &TurnEvent::Done {
+                reason: DoneReason::NoToolCall,
+                total_usage: TokenUsage {
+                    input_tokens: 100,
+                    output_tokens: 25,
+                    cache_read_tokens: 0,
+                    cache_write_tokens: 0,
+                },
+                total_cost: CostReport {
+                    amount_usd: Some(0.003),
+                    status: CostStatus::Actual,
+                    source: "openrouter".to_string(),
+                },
+            },
+        );
+        recorder.record_checkpoint(&session.id, &project.id, "undo", Some("cp-1"), 2);
+
+        let events = db.list_trajectory_events(&session.id).unwrap();
+        let kinds: Vec<&str> = events.iter().map(|e| e.kind.as_str()).collect();
+        assert_eq!(
+            kinds,
+            vec![
+                "turn_start",
+                "tool_call",
+                "tool_result",
+                "edit_outcome",
+                "done",
+                "checkpoint",
+            ]
+        );
+        assert_eq!(events[0].model_tier.as_deref(), Some("frontier"));
+        let edit_payload: Value = serde_json::from_str(&events[3].payload_json).unwrap();
+        assert_eq!(edit_payload["status"], "near-miss");
+
+        recorder
+            .set_config(TrajectoryConfig {
+                enabled: false,
+                retention_days: 14,
+            })
+            .unwrap();
+        recorder.record_checkpoint(&session.id, &project.id, "restore", Some("cp-2"), 1);
+        assert_eq!(
+            db.list_trajectory_events(&session.id).unwrap().len(),
+            6,
+            "disabled recorder must not append events"
+        );
+    }
+}

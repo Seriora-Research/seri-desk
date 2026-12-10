@@ -22,10 +22,10 @@ use seri_core::{
     ProviderModelStreamer, ProviderSummaryGenerator, ResolvedChildRoute, RoleRouteOverride,
     RoleRouteTable, RuntimePromptContext, StreamFuture, SubagentDispatchContext,
     SubagentRouteResolver, SummaryGenerator, SummaryRequest, TodoItem, ToolCallContext,
-    ToolExecutionOutcome, ToolExecutor, TurnConfig, TurnContext, TurnEvent,
-    ASK_PLAN_QUESTIONS_TOOL_NAME, ASK_USER_OVERLAY, ASK_USER_TOOL_NAME, DEFAULT_CONTEXT_WINDOW,
-    DEFAULT_PRESERVE_RECENT_TOKENS, DISPATCH_SUBAGENTS_TOOL_NAME, PLAN_MODE_OVERLAY,
-    SUBMIT_PLAN_TOOL_NAME, TODO_TOOL_NAME,
+    ToolExecutionOutcome, ToolExecutor, TrajectoryRecorder, TrajectoryTurnMeta, TurnConfig,
+    TurnContext, TurnEvent, ASK_PLAN_QUESTIONS_TOOL_NAME, ASK_USER_OVERLAY, ASK_USER_TOOL_NAME,
+    DEFAULT_CONTEXT_WINDOW, DEFAULT_PRESERVE_RECENT_TOKENS, DISPATCH_SUBAGENTS_TOOL_NAME,
+    PLAN_MODE_OVERLAY, SUBMIT_PLAN_TOOL_NAME, TODO_TOOL_NAME,
 };
 use seri_extensions::{
     is_stdio_approved, mcp_tools_to_definitions, model_invocable_skills,
@@ -37,10 +37,10 @@ use seri_extensions::{
     SKILL_TOOL_NAME,
 };
 use seri_providers::{
-    apply_local_model_override, capabilities_for_local_model, codex_request_headers,
-    default_local_capabilities, enrich_catalog_models, grok_request_headers, inference_base_url,
-    resolve_execution_options, CatalogModel, CatalogService, ChatMessage, ContentPart,
-    CredentialKind, MessageRole, ModelPricing, OAuthSessionManager, OpenRouterOptions,
+    apply_local_model_override, capabilities_for_local_model, classify_model_tier,
+    codex_request_headers, default_local_capabilities, enrich_catalog_models, grok_request_headers,
+    inference_base_url, resolve_execution_options, CatalogModel, CatalogService, ChatMessage,
+    ContentPart, CredentialKind, MessageRole, ModelPricing, OAuthSessionManager, OpenRouterOptions,
     ProtocolAdapterKind, ProviderCapabilities, ProviderClient, ProviderError, ProviderRegistry,
     ReasoningEffort, ReasoningSupport, SpeedMode, StallConfig, StreamRequest, ToolDefinition,
     TurnExecutionOptions, CODEX_PROVIDER_ID, DEFAULT_LOCAL_CONTEXT_WINDOW,
@@ -1229,7 +1229,37 @@ where
         compaction_hold: state.get_compaction_hold(&session_id),
     };
 
-    let shared_on_event = Arc::new(StdMutex::new(on_event));
+    let trajectory_meta = TrajectoryTurnMeta {
+        session_id: session_id.clone(),
+        project_id: session.project_id.clone(),
+        provider_id: target.provider_id.clone(),
+        model_id: target.model_id.clone(),
+        model_tier: classify_model_tier(
+            &target.provider_id,
+            &target.model_id,
+            target.credential_kind,
+        ),
+        credential_kind: target.credential_kind,
+    };
+    let speed_mode_str = match input.speed_mode.unwrap_or_default() {
+        SpeedMode::Standard => "standard",
+        SpeedMode::Fast => "fast",
+    };
+    let effort_str = input.reasoning_effort.map(ReasoningEffort::as_str);
+    state.trajectories.record_turn_start(
+        &trajectory_meta,
+        input.plan_mode,
+        effort_str,
+        speed_mode_str,
+    );
+
+    let trajectory_recorder = state.trajectories.clone();
+    let trajectory_event_meta = trajectory_meta.clone();
+    let mut inner_on_event = on_event;
+    let shared_on_event = Arc::new(StdMutex::new(move |event: TurnEvent| {
+        trajectory_recorder.record_turn_event(&trajectory_event_meta, &event);
+        inner_on_event(event);
+    }));
     let pending_diffs: Arc<StdMutex<HashMap<String, FileDiff>>> =
         Arc::new(StdMutex::new(HashMap::new()));
 
@@ -1504,6 +1534,7 @@ struct ArchivistJob {
     memories: MemoryStore,
     skills_dir: PathBuf,
     sessions: Arc<StdMutex<HashMap<String, ArchivistSessionState>>>,
+    trajectories: TrajectoryRecorder,
     cancel: CancellationToken,
 }
 
@@ -1531,6 +1562,23 @@ impl ArchivistJob {
             self.cancel,
         )
         .await?;
+        let project_id = self.model_ctx.project_id.as_deref().unwrap_or("general");
+        let tier = classify_model_tier(
+            &self.model_ctx.base_request.provider_id,
+            &self.model_ctx.base_request.model_id,
+            self.model_ctx.base_request.credential_kind,
+        );
+        self.trajectories.record_archivist(
+            &self.model_ctx.session_id,
+            project_id,
+            &self.model_ctx.base_request.provider_id,
+            &self.model_ctx.base_request.model_id,
+            tier,
+            self.model_ctx.base_request.credential_kind,
+            &report.usage,
+            &report.cost,
+            report.staged.len() + report.applied_direct.len(),
+        );
         guard.finish(report.next_cursor);
         Ok(Some(report))
     }
@@ -1577,6 +1625,7 @@ fn build_archivist_job(
         memories: state.memories.clone(),
         skills_dir: resolve_archivist_skills_dir(state, workspace_roots),
         sessions: Arc::clone(&state.archivist_sessions),
+        trajectories: state.trajectories.clone(),
         cancel,
     }
 }
@@ -1774,6 +1823,7 @@ pub(crate) fn restore_checkpoint_with_store(
     db: &Database,
     checkpoints: &seri_tools::CheckpointStore,
     eol_cache: &seri_tools::EolCache,
+    trajectories: &TrajectoryRecorder,
     session_id: &str,
     checkpoint_id: &str,
 ) -> Result<RestoreOutcome, String> {
@@ -1786,9 +1836,18 @@ pub(crate) fn restore_checkpoint_with_store(
         .get_session(session_id)
         .map_err(|err| err.to_string())?
         .ok_or_else(|| format!("Session '{session_id}' not found."))?;
-    checkpoints
+    let outcome = checkpoints
         .restore_checkpoint(session_id, &session.project_id, checkpoint_id, eol_cache)
-        .map_err(|err| err.to_string())
+        .map_err(|err| err.to_string())?;
+    let files_affected = outcome.restored.len() + outcome.deleted.len();
+    trajectories.record_checkpoint(
+        session_id,
+        &session.project_id,
+        "restore",
+        Some(checkpoint_id),
+        files_affected,
+    );
+    Ok(outcome)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
@@ -1803,6 +1862,7 @@ pub(crate) fn undo_to_message_with_store(
     db: &Database,
     checkpoints: &seri_tools::CheckpointStore,
     eol_cache: &seri_tools::EolCache,
+    trajectories: &TrajectoryRecorder,
     session_id: &str,
     message_seq: u32,
 ) -> Result<(String, Option<RestoreOutcome>), String> {
@@ -1883,6 +1943,18 @@ pub(crate) fn undo_to_message_with_store(
     )
     .map_err(|err| err.to_string())?;
 
+    let files_affected = file_restore
+        .as_ref()
+        .map(|res| res.restored.len() + res.deleted.len())
+        .unwrap_or(0);
+    trajectories.record_checkpoint(
+        session_id,
+        &session.project_id,
+        "undo-to-message",
+        earliest_mutation.map(|cp| cp.id.as_str()),
+        files_affected,
+    );
+
     Ok((restored_prompt, file_restore))
 }
 
@@ -1890,6 +1962,7 @@ pub(crate) fn undo_last_checkpoint_with_store(
     db: &Database,
     checkpoints: &seri_tools::CheckpointStore,
     eol_cache: &seri_tools::EolCache,
+    trajectories: &TrajectoryRecorder,
     session_id: &str,
 ) -> Result<RestoreOutcome, String> {
     let session_id = session_id.trim();
@@ -1900,9 +1973,18 @@ pub(crate) fn undo_last_checkpoint_with_store(
         .get_session(session_id)
         .map_err(|err| err.to_string())?
         .ok_or_else(|| format!("Session '{session_id}' not found."))?;
-    checkpoints
+    let outcome = checkpoints
         .undo_last(session_id, &session.project_id, eol_cache)
-        .map_err(|err| err.to_string())
+        .map_err(|err| err.to_string())?;
+    let files_affected = outcome.restored.len() + outcome.deleted.len();
+    trajectories.record_checkpoint(
+        session_id,
+        &session.project_id,
+        "undo",
+        None,
+        files_affected,
+    );
+    Ok(outcome)
 }
 
 #[cfg(test)]
@@ -1919,7 +2001,13 @@ pub(crate) fn undo_last_checkpoint_impl(
     state: &AppState,
     session_id: &str,
 ) -> Result<RestoreOutcome, String> {
-    undo_last_checkpoint_with_store(&state.db, &state.checkpoints, &state.eol_cache, session_id)
+    undo_last_checkpoint_with_store(
+        &state.db,
+        &state.checkpoints,
+        &state.eol_cache,
+        &state.trajectories,
+        session_id,
+    )
 }
 
 pub(crate) async fn compact_session_impl(
@@ -2107,6 +2195,16 @@ pub(crate) fn fork_session_impl(
         let _ = state.artifacts.delete_session_artifacts(&child.id);
         return Err(err.to_string());
     }
+
+    state.trajectories.record_user_action(
+        session_id,
+        &child.project_id,
+        "fork",
+        serde_json::json!({
+            "childSessionId": child.id,
+            "upToSeq": up_to_seq,
+        }),
+    );
 
     Ok(child)
 }
@@ -5194,6 +5292,7 @@ mod tests {
             &state.db,
             &state.checkpoints,
             &state.eol_cache,
+            &state.trajectories,
             &session.id,
             3,
         )
@@ -5201,6 +5300,11 @@ mod tests {
 
         assert_eq!(restored_prompt, "Second prompt to undo");
         assert!(file_restore.is_none());
+
+        let traj_events = state.db.list_trajectory_events(&session.id).unwrap();
+        assert_eq!(traj_events.len(), 1);
+        assert_eq!(traj_events[0].kind, "checkpoint");
+        assert!(traj_events[0].payload_json.contains("undo-to-message"));
 
         let transcript = load_session_transcript_impl(&state, &session.id).unwrap();
         assert_eq!(transcript.messages.len(), 2);
@@ -5212,6 +5316,7 @@ mod tests {
             &state.db,
             &state.checkpoints,
             &state.eol_cache,
+            &state.trajectories,
             &session.id,
             2,
         )

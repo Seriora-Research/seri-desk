@@ -840,3 +840,60 @@ pub struct CreateCredentialAccountInput {
     #[serde(default)]
     pub is_default: bool,
 }
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct TrajectoryEventRecord {
+    #[specta(type = Number)]
+    pub id: i64,
+    pub v: u32,
+    pub session_id: String,
+    pub project_id: String,
+    pub seq: u32,
+    pub kind: String,
+    pub actor: String,
+    pub provider_id: Option<String>,
+    pub model_id: Option<String>,
+    pub model_tier: Option<String>,
+    pub credential_kind: Option<String>,
+    pub payload_json: String,
+    #[specta(type = Number)]
+    pub created_at_ms: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewTrajectoryEventInput {
+    pub v: u32,
+    pub session_id: String,
+    pub project_id: String,
+    pub kind: String,
+    pub actor: String,
+    pub provider_id: Option<String>,
+    pub model_id: Option<String>,
+    pub model_tier: Option<String>,
+    pub credential_kind: Option<String>,
+    pub payload_json: String,
+    pub created_at_ms: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct TrajectoryTierCount {
+    pub tier: String,
+    pub sessions: u32,
+    pub events: u32,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct TrajectoryStats {
+    #[specta(type = Number)]
+    pub event_count: u64,
+    #[specta(type = Number)]
+    pub session_count: u64,
+    #[specta(type = Option<Number>)]
+    pub oldest_event_ms: Option<i64>,
+    #[specta(type = Option<Number>)]
+    pub newest_event_ms: Option<i64>,
+    pub by_tier: Vec<TrajectoryTierCount>,
+}
