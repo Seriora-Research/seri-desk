@@ -49,7 +49,7 @@ export function Sidebar() {
 
   const selectProject = useAppSelector((s) => s.selectProject);
   const selectSession = useAppSelector((s) => s.selectSession);
-  const createSession = useAppSelector((s) => s.createSession);
+  const startNewConversation = useAppSelector((s) => s.startNewConversation);
   const deleteSession = useAppSelector((s) => s.deleteSession);
   const openSettings = useAppSelector((s) => s.openSettings);
   const setNewProjectModalOpen = useAppSelector((s) => s.setNewProjectModalOpen);
@@ -93,7 +93,7 @@ export function Sidebar() {
             data-testid="new-session-btn"
             aria-label="New conversation"
             title="New Conversation (Ctrl+N)"
-            onClick={() => void createSession()}
+            onClick={() => void startNewConversation()}
             className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-[#1A1A20] text-[#E4E4E7] transition-colors hover:bg-[#23232B] hover:text-[#FAFAFA]"
           >
             <Plus className="h-4 w-4" strokeWidth={1.75} />
@@ -274,7 +274,7 @@ export function Sidebar() {
         <button
           type="button"
           data-testid="new-session-btn"
-          onClick={() => void createSession()}
+          onClick={() => void startNewConversation()}
           className="group mb-1 flex h-8 w-full items-center justify-between rounded-lg bg-[#1A1A20] px-2.5 text-[12.5px] font-medium text-[#EAEAEF] transition-colors hover:bg-[#22222A] hover:text-[#FAFAFA]"
         >
           <span className="flex items-center gap-2">
@@ -391,7 +391,7 @@ export function Sidebar() {
                           onClick={(event) => {
                             event.stopPropagation();
                             setCollapsedProjects((prev) => ({ ...prev, [project.id]: false }));
-                            void createSession(null, project.id);
+                            void startNewConversation(project.id);
                           }}
                           className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-[#71717A] opacity-0 transition-opacity hover:bg-white/[0.08] hover:text-[#FAFAFA] focus:opacity-100 group-hover:opacity-100"
                         >
@@ -449,7 +449,7 @@ export function Sidebar() {
               title="New general conversation"
               onClick={() => {
                 setConversationsSectionOpen(true);
-                void createSession(null, GENERAL_PROJECT_ID);
+                void startNewConversation(GENERAL_PROJECT_ID);
               }}
               className="inline-flex h-5 w-5 items-center justify-center rounded text-[#71717A] transition-colors hover:bg-white/[0.06] hover:text-[#FAFAFA]"
             >

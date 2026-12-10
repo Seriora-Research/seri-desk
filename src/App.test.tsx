@@ -98,8 +98,11 @@ describe("App desktop shell", () => {
     });
   });
 
-  it("creates, selects, and deletes sessions from the sidebar", async () => {
+  it("starts lazy draft conversations without creating empty sessions, creates on first message with contextual title, and deletes sessions", async () => {
     const client = createPreviewClient({
+      providerKeys: {
+        anthropic: "sk-ant-test-key-1234567890",
+      },
       sessions: [
         makeSession({
           id: "sess-init",
@@ -108,6 +111,7 @@ describe("App desktop shell", () => {
           updatedAtMs: 5_000,
         }),
       ],
+      generateSessionTitleResponder: () => "SQLite WAL Lock Debugging",
     });
     const store = createAppStore(client);
 
@@ -117,11 +121,31 @@ describe("App desktop shell", () => {
       expect(screen.getByTestId("active-session-title")).toHaveTextContent("Initial thread");
     });
 
+    // Clicking New Conversation repeatedly must never persist empty sessions.
+    fireEvent.click(screen.getByTestId("new-session-btn"));
     fireEvent.click(screen.getByTestId("new-session-btn"));
 
     await waitFor(() => {
-      expect(screen.getByTestId("active-session-title")).toHaveTextContent("New session");
+      expect(screen.queryByTestId("active-session-title")).not.toBeInTheDocument();
+      expect(screen.getByTestId("chat-empty-state")).toBeInTheDocument();
+      expect(screen.getByTestId("chat-center-spacer").className).toContain("flex-[1.15_1_0%]");
     });
+    expect(store.getState().sessionsByProject[GENERAL_PROJECT_ID]).toHaveLength(1);
+
+    // Sending the first message lazily creates the session, transitions the composer down, and refines its title.
+    const input = screen.getByTestId("chat-input");
+    fireEvent.change(input, {
+      target: { value: "Hola, podes revisar por qué se traba SQLite con WAL?" },
+    });
+    fireEvent.keyDown(input, { key: "Enter" });
+
+    await waitFor(() => {
+      expect(screen.getByTestId("chat-center-spacer").className).toContain("flex-[0_0_0px]");
+      expect(screen.getByTestId("active-session-title")).toHaveTextContent(
+        "SQLite WAL Lock Debugging",
+      );
+    });
+    expect(store.getState().sessionsByProject[GENERAL_PROJECT_ID]).toHaveLength(2);
 
     const sessionList = screen.getByTestId("session-list");
     fireEvent.click(within(sessionList).getByRole("button", { name: "Initial thread" }));
@@ -131,7 +155,9 @@ describe("App desktop shell", () => {
 
     await waitFor(() => {
       expect(screen.queryByRole("button", { name: "Initial thread" })).not.toBeInTheDocument();
-      expect(screen.getByTestId("active-session-title")).toHaveTextContent("New session");
+      expect(screen.getByTestId("active-session-title")).toHaveTextContent(
+        "SQLite WAL Lock Debugging",
+      );
     });
   });
 

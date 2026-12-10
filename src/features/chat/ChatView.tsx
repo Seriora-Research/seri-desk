@@ -1,7 +1,6 @@
 import { AlertCircle, Folder, Globe } from "lucide-react";
 import { useEffect, useMemo, useRef } from "react";
 import type { ChatMessageView_Serialize, MessagePartView_Serialize } from "../../bindings/tauri";
-import { Badge } from "../../components/ui";
 import { useAppSelector } from "../../stores/appStore";
 import { PlanArtifactCard } from "../artifacts/PlanArtifactCard";
 import { InterruptCard } from "../interrupts/InterruptCard";
@@ -266,75 +265,15 @@ export function ChatView() {
     el.scrollTop = el.scrollHeight;
   }, [activeSessionId, scrollTriggerKey]);
 
-  if (!activeSession) {
-    return (
-      <main className="flex min-w-0 flex-1 flex-col overflow-hidden rounded-tl-xl bg-[var(--bg-primary)]">
-        <div className="flex flex-1 flex-col items-center justify-center overflow-y-auto px-6 py-10">
-          <div className="flex w-full max-w-2xl flex-col gap-6">
-            <div className="flex flex-col gap-3">
-              <div className="flex items-center gap-2.5">
-                <div className="flex h-8 w-8 items-center justify-center rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--text-secondary)]">
-                  {activeProject?.kind === "workspace" ? (
-                    <Folder className="h-4 w-4" strokeWidth={1.5} />
-                  ) : (
-                    <Globe className="h-4 w-4" strokeWidth={1.5} />
-                  )}
-                </div>
-                <div className="flex min-w-0 items-center gap-2">
-                  <h1
-                    data-testid="workspace-project-name"
-                    className="truncate text-lg font-semibold tracking-[-0.014em] text-[var(--text-primary)]"
-                  >
-                    {activeProject?.name ?? "General"}
-                  </h1>
-                  <Badge variant="default">
-                    {activeProject?.kind === "workspace" ? "Workspace" : "General"}
-                  </Badge>
-                </div>
-              </div>
-
-              {activeProject?.kind === "workspace" ? (
-                <div className="flex flex-wrap items-center gap-1.5">
-                  {activeProject.roots.length > 0 ? (
-                    activeProject.roots.map((root) => (
-                      <span
-                        key={root}
-                        className="max-w-full truncate rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2 py-1 font-mono text-[11px] text-[var(--text-secondary)]"
-                      >
-                        {root}
-                      </span>
-                    ))
-                  ) : (
-                    <span className="text-xs text-[var(--text-muted)]">
-                      No folders mounted to this workspace.
-                    </span>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => openSettings("projects")}
-                    className="px-1.5 py-1 text-xs text-[var(--text-secondary)] underline-offset-4 transition-colors hover:text-[var(--text-primary)] hover:underline"
-                  >
-                    Manage in Settings
-                  </button>
-                </div>
-              ) : (
-                <p className="text-xs leading-relaxed text-[var(--text-secondary)]">
-                  Local-first conversations in {activeProject?.name ?? "General"}. Send a message
-                  below to start a new thread.
-                </p>
-              )}
-            </div>
-
-            {loading ? (
-              <p className="text-xs text-[var(--text-muted)]">Loading workspace...</p>
-            ) : (
-              <ChatComposer />
-            )}
-          </div>
-        </div>
-      </main>
-    );
-  }
+  const isEmptyConversation =
+    !activeSession ||
+    (transcriptItems.length === 0 &&
+      !streamState?.turnActive &&
+      !pendingInterrupt &&
+      sessionPlans.length === 0 &&
+      sessionTodos.length === 0 &&
+      sessionSubagents.length === 0 &&
+      !streamState?.errorMessage);
 
   const firstActiveWindowIdx =
     compactWindowStart > 0
@@ -343,31 +282,88 @@ export function ChatView() {
 
   return (
     <main className="flex min-w-0 flex-1 flex-col overflow-hidden rounded-tl-xl bg-[var(--bg-primary)]">
-      <CheckpointPanel
-        sessionId={activeSession.id}
-        open={checkpointsOpen}
-        disabled={Boolean(streamState?.turnActive)}
-        onClose={() => setCheckpointsOpen(false)}
-      />
+      {activeSession && (
+        <CheckpointPanel
+          sessionId={activeSession.id}
+          open={checkpointsOpen}
+          disabled={Boolean(streamState?.turnActive)}
+          onClose={() => setCheckpointsOpen(false)}
+        />
+      )}
 
       <div
         ref={scrollContainerRef}
         onScroll={handleScroll}
         data-testid="chat-transcript"
-        className="flex-1 overflow-y-auto px-6 py-6"
+        data-empty={isEmptyConversation ? "true" : "false"}
+        className={`flex-1 px-6 ${
+          isEmptyConversation
+            ? "flex flex-col justify-end overflow-hidden pb-7"
+            : "overflow-y-auto py-6"
+        }`}
       >
-        <div className="mx-auto flex w-full max-w-3xl flex-col gap-6">
-          {transcriptItems.length === 0 && !streamState?.turnActive ? (
-            <div className="flex flex-col items-center justify-center py-20 text-center">
-              <p className="text-sm font-semibold tracking-[-0.014em] text-[var(--text-primary)]">
-                {activeSession.title}
-              </p>
-              <p className="mt-1 text-xs text-[var(--text-muted)]">
-                Ask anything or attach an image to begin.
-              </p>
+        {isEmptyConversation ? (
+          <div
+            data-testid="chat-empty-state"
+            className="mx-auto flex w-full max-w-3xl flex-col items-center text-center"
+          >
+            <svg
+              width="30"
+              height="30"
+              viewBox="0 0 24 24"
+              fill="none"
+              aria-hidden="true"
+              className="mb-4 text-white/20"
+            >
+              <path
+                d="M12 3.2C8.4 3.2 5.7 5.4 5.7 8.4c0 2.7 2.2 4.1 5.6 4.9l1.4.33c2.4.57 3.6 1.25 3.6 2.55 0 1.6-1.6 2.62-4.1 2.62-2.2 0-3.9-.86-4.7-2.2l-2.1 1.45C6.7 20.1 9.1 21.2 12.2 21.2c3.9 0 6.7-2.2 6.7-5.3 0-2.8-2.1-4.2-5.7-5.05l-1.4-.33c-2.2-.52-3.5-1.15-3.5-2.32 0-1.45 1.4-2.4 3.7-2.4 1.9 0 3.3.7 4.1 1.85l2.05-1.42C16.9 4.2 14.8 3.2 12 3.2Z"
+                fill="currentColor"
+              />
+            </svg>
+
+            <h1 className="text-[22px] font-semibold tracking-[-0.024em] text-[#FAFAFA]">
+              {activeSession && activeSession.title !== "New session"
+                ? activeSession.title
+                : "Where should we pick up?"}
+            </h1>
+
+            <div className="mt-2.5 flex flex-wrap items-center justify-center gap-1.5">
+              <span
+                data-testid={!activeSession ? "workspace-project-name" : undefined}
+                className="inline-flex items-center gap-1.5 rounded-full bg-white/[0.045] px-2.5 py-0.5 text-[11.5px] font-medium text-[#A1A1AA]"
+              >
+                {activeProject?.kind === "workspace" ? (
+                  <Folder className="h-3 w-3 text-[#71717A]" strokeWidth={1.6} />
+                ) : (
+                  <Globe className="h-3 w-3 text-[#71717A]" strokeWidth={1.6} />
+                )}
+                <span>{activeProject?.name ?? "General"}</span>
+              </span>
+
+              {activeProject?.kind === "workspace" &&
+                activeProject.roots.map((root) => (
+                  <span
+                    key={root}
+                    className="max-w-xs truncate rounded-full bg-white/[0.03] px-2.5 py-0.5 font-mono text-[10.5px] text-[#71717A]"
+                  >
+                    {root}
+                  </span>
+                ))}
+
+              {activeProject?.kind === "workspace" && (
+                <button
+                  type="button"
+                  onClick={() => openSettings("projects")}
+                  className="px-1.5 py-0.5 text-[11px] text-[#71717A] transition-colors hover:text-[#D4D4D8]"
+                >
+                  Manage in Settings
+                </button>
+              )}
             </div>
-          ) : (
-            transcriptItems.map((item, idx) => (
+          </div>
+        ) : (
+          <div className="mx-auto flex w-full max-w-3xl flex-col gap-6">
+            {transcriptItems.map((item, idx) => (
               <div key={item.key} className="flex flex-col gap-6">
                 {idx === firstActiveWindowIdx && firstActiveWindowIdx > 0 && (
                   <div className="flex items-center gap-3 text-[11px] text-[var(--text-muted)]">
@@ -405,74 +401,86 @@ export function ChatView() {
                   />
                 )}
               </div>
-            ))
-          )}
+            ))}
 
-          {streamState?.turnActive && (
-            <>
-              <OptimisticUserBubble
-                text={streamState.optimisticUserText}
-                attachments={streamState.optimisticAttachments}
-              />
-              <StreamingAssistantBubble
-                stream={streamState}
-                toolEvents={liveToolEvents}
-                onOpenFile={(path) => void openPathInOs(path)}
-              />
-            </>
-          )}
-
-          {sessionTodos.length > 0 && <TodoBlock items={sessionTodos} />}
-
-          {sessionSubagents.length > 0 && (
-            <div className="flex flex-col gap-2">
-              {sessionSubagents.map((sub) => (
-                <SubagentCard key={sub.subagentId} subagent={sub} />
-              ))}
-            </div>
-          )}
-
-          {sessionPlans.length > 0 && (
-            <div className="flex flex-col gap-3">
-              {sessionPlans.map((plan) => (
-                <PlanArtifactCard
-                  key={plan.id}
-                  plan={plan}
-                  disabled={Boolean(streamState?.turnActive)}
-                  onApprove={approveAndExecutePlan}
-                  onRequestChanges={requestPlanChanges}
-                  onDecline={declinePlan}
+            {streamState?.turnActive && (
+              <>
+                <OptimisticUserBubble
+                  text={streamState.optimisticUserText}
+                  attachments={streamState.optimisticAttachments}
                 />
-              ))}
-            </div>
-          )}
+                <StreamingAssistantBubble
+                  stream={streamState}
+                  toolEvents={liveToolEvents}
+                  onOpenFile={(path) => void openPathInOs(path)}
+                />
+              </>
+            )}
 
-          {pendingInterrupt && (
-            <InterruptCard
-              request={pendingInterrupt}
-              onResolve={(interruptId, response) =>
-                resolveInterrupt(activeSession.id, interruptId, response)
-              }
-            />
-          )}
+            {sessionTodos.length > 0 && <TodoBlock items={sessionTodos} />}
 
-          {!streamState?.turnActive && streamState?.errorMessage && (
-            <div
-              role="alert"
-              className="flex items-center gap-2 rounded-lg border border-[#3f2226] bg-[#1a1113] px-3 py-2 text-xs text-[#fca5a5]"
-            >
-              <AlertCircle className="h-3.5 w-3.5 shrink-0" strokeWidth={1.5} />
-              <span>{streamState.errorMessage}</span>
-            </div>
-          )}
-        </div>
+            {sessionSubagents.length > 0 && (
+              <div className="flex flex-col gap-2">
+                {sessionSubagents.map((sub) => (
+                  <SubagentCard key={sub.subagentId} subagent={sub} />
+                ))}
+              </div>
+            )}
+
+            {sessionPlans.length > 0 && (
+              <div className="flex flex-col gap-3">
+                {sessionPlans.map((plan) => (
+                  <PlanArtifactCard
+                    key={plan.id}
+                    plan={plan}
+                    disabled={Boolean(streamState?.turnActive)}
+                    onApprove={approveAndExecutePlan}
+                    onRequestChanges={requestPlanChanges}
+                    onDecline={declinePlan}
+                  />
+                ))}
+              </div>
+            )}
+
+            {pendingInterrupt && (
+              <InterruptCard
+                request={pendingInterrupt}
+                onResolve={(interruptId, response) =>
+                  resolveInterrupt(activeSession.id, interruptId, response)
+                }
+              />
+            )}
+
+            {!streamState?.turnActive && streamState?.errorMessage && (
+              <div
+                role="alert"
+                className="flex items-center gap-2 rounded-lg bg-[#241316] px-3 py-2 text-xs text-[#fca5a5]"
+              >
+                <AlertCircle className="h-3.5 w-3.5 shrink-0" strokeWidth={1.5} />
+                <span>{streamState.errorMessage}</span>
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       <div className="shrink-0 px-6 pb-5 pt-2">
         <div className="mx-auto w-full max-w-3xl">
-          <ChatComposer />
+          {loading && !activeSession ? (
+            <p className="py-3 text-center text-xs text-[#71717A]">Loading workspace...</p>
+          ) : (
+            <ChatComposer />
+          )}
         </div>
       </div>
+
+      <div
+        aria-hidden="true"
+        data-testid="chat-center-spacer"
+        className={`pointer-events-none transition-[flex-grow] duration-500 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none ${
+          isEmptyConversation ? "flex-[1.15_1_0%]" : "flex-[0_0_0px]"
+        }`}
+      />
     </main>
   );
 }

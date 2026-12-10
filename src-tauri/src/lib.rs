@@ -35,6 +35,7 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
         commands::compact_session,
         commands::fork_session,
         commands::update_session_title,
+        commands::generate_session_title,
         commands::attach_session_image,
         commands::export_session_markdown,
         commands::search_messages,

@@ -22,6 +22,7 @@ import {
   type DesktopPreferences_Serialize,
   type DeviceFlowChallenge,
   type DiagnosticsReport_Serialize,
+  type GenerateSessionTitleInput_Deserialize,
   type GrokOAuthConfig,
   type HooksTrustStatusView_Serialize,
   type InterruptResponse_Deserialize,
@@ -115,6 +116,9 @@ export interface DesktopClient {
     newTitle?: string | null,
   ): Promise<SessionSummary_Serialize>;
   updateSessionTitle(sessionId: string, title: string): Promise<SessionSummary_Serialize>;
+  generateSessionTitle(
+    input: GenerateSessionTitleInput_Deserialize,
+  ): Promise<SessionSummary_Serialize>;
   attachSessionImage(sessionId: string, bytesBase64: string): Promise<AttachedImageView>;
   exportSessionMarkdown(sessionId: string): Promise<string>;
   searchMessages(
@@ -418,6 +422,9 @@ export interface PreviewSeed {
   onRunStorageGc?: () => StorageGcReport | Promise<StorageGcReport>;
   onRunSecretScrub?: () => SecretScrubReport | Promise<SecretScrubReport>;
   onCheckForUpdates?: () => UpdateCheckResult_Serialize | Promise<UpdateCheckResult_Serialize>;
+  generateSessionTitleResponder?: (
+    input: GenerateSessionTitleInput_Deserialize,
+  ) => string | null | Promise<string | null>;
 }
 
 const DEFAULT_PREVIEW_INFO: AppInfo = {
@@ -579,6 +586,7 @@ export function createTauriClient(): DesktopClient {
     forkSession: (sessionId, upToSeq, newTitle = null) =>
       commands.forkSession(sessionId, upToSeq, newTitle ?? null),
     updateSessionTitle: (sessionId, title) => commands.updateSessionTitle(sessionId, title),
+    generateSessionTitle: (input) => commands.generateSessionTitle(input),
     attachSessionImage: (sessionId, bytesBase64) =>
       commands.attachSessionImage(sessionId, bytesBase64),
     exportSessionMarkdown: (sessionId) => commands.exportSessionMarkdown(sessionId),
@@ -1947,6 +1955,30 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
         updatedAtMs: nextTimestamp(),
       };
       sessions.set(sessionId, updated);
+      return { ...updated };
+    },
+    async generateSessionTitle(input) {
+      const existing = sessions.get(input.sessionId);
+      if (!existing) {
+        throw new Error(`Session '${input.sessionId}' not found.`);
+      }
+      if (input.expectedCurrentTitle && existing.title !== input.expectedCurrentTitle) {
+        return { ...existing };
+      }
+      if (!seed.generateSessionTitleResponder) {
+        return { ...existing };
+      }
+      const generated = await seed.generateSessionTitleResponder(input);
+      const trimmed = generated?.trim() ?? "";
+      if (trimmed.length === 0) {
+        return { ...existing };
+      }
+      const updated: SessionSummary_Serialize = {
+        ...existing,
+        title: trimmed,
+        updatedAtMs: nextTimestamp(),
+      };
+      sessions.set(input.sessionId, updated);
       return { ...updated };
     },
     async attachSessionImage(sessionId, bytesBase64) {

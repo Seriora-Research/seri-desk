@@ -20,10 +20,11 @@ use seri_core::{
     CoreError, DenialKind, DoneReason, InterruptGate, InterruptResponse, MaxDuration,
     ModelStreamer, NoopToolExecutor, PromptTiers, ProviderModelStreamer, ProviderSummaryGenerator,
     ResolvedChildRoute, RoleRouteOverride, RoleRouteTable, StreamFuture, SubagentDispatchContext,
-    SubagentRouteResolver, SummaryGenerator, TodoItem, ToolCallContext, ToolExecutionOutcome,
-    ToolExecutor, TurnConfig, TurnContext, TurnEvent, ASK_PLAN_QUESTIONS_TOOL_NAME,
-    ASK_USER_OVERLAY, ASK_USER_TOOL_NAME, DEFAULT_CONTEXT_WINDOW, DEFAULT_PRESERVE_RECENT_TOKENS,
-    DISPATCH_SUBAGENTS_TOOL_NAME, PLAN_MODE_OVERLAY, SUBMIT_PLAN_TOOL_NAME, TODO_TOOL_NAME,
+    SubagentRouteResolver, SummaryGenerator, SummaryRequest, TodoItem, ToolCallContext,
+    ToolExecutionOutcome, ToolExecutor, TurnConfig, TurnContext, TurnEvent,
+    ASK_PLAN_QUESTIONS_TOOL_NAME, ASK_USER_OVERLAY, ASK_USER_TOOL_NAME, DEFAULT_CONTEXT_WINDOW,
+    DEFAULT_PRESERVE_RECENT_TOKENS, DISPATCH_SUBAGENTS_TOOL_NAME, PLAN_MODE_OVERLAY,
+    SUBMIT_PLAN_TOOL_NAME, TODO_TOOL_NAME,
 };
 use seri_extensions::{
     is_stdio_approved, mcp_tools_to_definitions, model_invocable_skills,
@@ -76,6 +77,9 @@ pub const FILE_DIFF_PREVIEW_MARKER: &str = "\n\n__SERI_FILE_DIFF__";
 
 const DEFAULT_SESSION_TITLE: &str = "New session";
 const AUTO_TITLE_MAX_CHARS: usize = 60;
+const TITLE_GEN_MAX_OUTPUT_TOKENS: u32 = 48;
+const TITLE_GEN_TIMEOUT: Duration = Duration::from_secs(12);
+const TITLE_GEN_SYSTEM_PROMPT: &str = "Generate a concise 3 to 6 word title summarizing the user's request in the same language as the user's message. Output ONLY the plain title text: no quotes, no markdown, no prefixes like 'Title:', and no trailing period.";
 const OAUTH_REFRESH_SKEW_MS: i64 = 60_000;
 const MAX_IMAGE_BASE64_LEN: usize = (MAX_IMAGE_BYTES.div_ceil(3) * 4) + 1_024;
 const MCP_DISCOVERY_TIMEOUT: Duration = Duration::from_secs(2);
@@ -139,6 +143,19 @@ pub struct AttachedImageView {
     pub mime: String,
     pub bytes: u32,
     pub url: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct GenerateSessionTitleInput {
+    pub session_id: String,
+    pub provider_id: String,
+    pub model_id: String,
+    pub credential_kind: CredentialKind,
+    #[serde(default)]
+    pub credential_id: Option<String>,
+    #[serde(default)]
+    pub expected_current_title: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
@@ -2078,6 +2095,172 @@ pub(crate) fn update_session_title_impl(
         .db
         .update_session_title(session_id, &title)
         .map_err(|err| err.to_string())
+}
+
+pub(crate) async fn generate_session_title_impl(
+    state: &AppState,
+    input: GenerateSessionTitleInput,
+) -> Result<SessionSummary, String> {
+    let session_id = input.session_id.trim();
+    if session_id.is_empty() {
+        return Err("Session ID cannot be empty.".to_string());
+    }
+
+    let session = state
+        .db
+        .get_session(session_id)
+        .map_err(|err| err.to_string())?
+        .ok_or_else(|| format!("Session '{session_id}' not found."))?;
+
+    if let Some(expected) = input.expected_current_title.as_deref() {
+        if session.title != expected {
+            return Ok(session);
+        }
+    }
+
+    let archive =
+        ConversationArchive::load_from_db(&state.db, session_id).map_err(|err| err.to_string())?;
+    let first_user = extract_first_role_text(&archive.messages, MessageRole::User, 600);
+    let first_assistant = extract_first_role_text(&archive.messages, MessageRole::Assistant, 400);
+    if first_user.is_empty() && first_assistant.is_empty() {
+        return Ok(session);
+    }
+
+    let cancel = CancellationToken::new();
+    let execution = TurnExecutionOptions::default();
+    let target = resolve_turn_target(
+        state,
+        session_id,
+        &input.provider_id,
+        &input.model_id,
+        input.credential_kind,
+        input.credential_id.as_deref(),
+        &execution,
+        &cancel,
+    )
+    .await?;
+
+    let base_request = StreamRequest {
+        provider_id: target.provider_id.clone(),
+        model_id: target.model_id.clone(),
+        credential_kind: target.credential_kind,
+        base_url: target.base_url.clone(),
+        api_key: target.api_key.clone(),
+        extra_headers: target.extra_headers.clone(),
+        system_prompt: Some(TITLE_GEN_SYSTEM_PROMPT.to_string()),
+        messages: Vec::new(),
+        tools: Vec::new(),
+        max_output_tokens: Some(
+            target
+                .max_output_tokens
+                .map_or(TITLE_GEN_MAX_OUTPUT_TOKENS, |n| {
+                    n.min(TITLE_GEN_MAX_OUTPUT_TOKENS)
+                }),
+        ),
+        temperature: Some(0.2),
+        seed: None,
+        reasoning_effort: None,
+        capabilities: target.capabilities.clone(),
+        reasoning_support: target.reasoning_support.clone(),
+        openrouter: target.openrouter.clone(),
+        service_tier: target.service_tier.clone(),
+        ollama_num_ctx: target.ollama_num_ctx,
+        openrouter_sort: target.openrouter_sort.clone(),
+        stall: StallConfig::default(),
+    };
+
+    let mut prompt_sections = Vec::new();
+    if !first_user.is_empty() {
+        prompt_sections.push(format!("User message:\n{first_user}"));
+    }
+    if !first_assistant.is_empty() {
+        prompt_sections.push(format!("Assistant context:\n{first_assistant}"));
+    }
+    let user_prompt = prompt_sections.join("\n\n");
+
+    let generator =
+        ProviderSummaryGenerator::new(state.provider_client.clone(), target.adapter, base_request);
+    let reply = tokio::time::timeout(
+        TITLE_GEN_TIMEOUT,
+        generator.generate(
+            SummaryRequest {
+                system_prompt: TITLE_GEN_SYSTEM_PROMPT.to_string(),
+                user_prompt,
+            },
+            cancel,
+        ),
+    )
+    .await
+    .map_err(|_| "Title generation timed out.".to_string())?
+    .map_err(|err| err.to_string())?;
+
+    let Some(clean_title) = sanitize_generated_title(&reply.text) else {
+        return Ok(session);
+    };
+
+    let latest = state
+        .db
+        .get_session(session_id)
+        .map_err(|err| err.to_string())?
+        .ok_or_else(|| format!("Session '{session_id}' not found."))?;
+    if let Some(expected) = input.expected_current_title.as_deref() {
+        if latest.title != expected {
+            return Ok(latest);
+        }
+    }
+
+    state
+        .db
+        .update_session_title(session_id, &clean_title)
+        .map_err(|err| err.to_string())
+}
+
+fn extract_first_role_text(
+    messages: &[ChatMessage],
+    role: MessageRole,
+    max_chars: usize,
+) -> String {
+    let Some(msg) = messages.iter().find(|m| m.role == role) else {
+        return String::new();
+    };
+    let joined = msg
+        .parts
+        .iter()
+        .filter_map(|part| match part {
+            ContentPart::Text { text } if !text.trim().is_empty() => Some(text.trim()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    joined.chars().take(max_chars).collect()
+}
+
+fn sanitize_generated_title(raw: &str) -> Option<String> {
+    let first_line = raw.lines().map(str::trim).find(|line| !line.is_empty())?;
+    let mut cleaned = first_line.trim();
+    for prefix in [
+        "Title:", "title:", "Título:", "título:", "Titulo:", "titulo:", "- ", "* ", "• ",
+    ] {
+        if let Some(rest) = cleaned.strip_prefix(prefix) {
+            cleaned = rest.trim();
+        }
+    }
+    cleaned = cleaned.trim_matches(|ch| matches!(ch, '"' | '\'' | '`' | '“' | '”' | '*'));
+    cleaned = cleaned.trim_end_matches(['.', ':', ';']).trim();
+    let normalized = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+    if normalized.chars().count() < 2 {
+        return None;
+    }
+    if normalized.chars().count() <= AUTO_TITLE_MAX_CHARS {
+        return Some(normalized);
+    }
+    let truncated: String = normalized.chars().take(AUTO_TITLE_MAX_CHARS).collect();
+    if let Some(last_space) = truncated.rfind(' ') {
+        if last_space >= 12 {
+            return Some(truncated[..last_space].trim_end().to_string());
+        }
+    }
+    Some(truncated.trim_end().to_string())
 }
 
 pub(crate) fn attach_session_image_impl(
@@ -5009,5 +5192,115 @@ mod tests {
         )
         .unwrap_err();
         assert!(err.contains("user messages"));
+    }
+
+    #[test]
+    fn sanitize_generated_title_strips_quotes_prefixes_and_caps_cleanly() {
+        assert_eq!(sanitize_generated_title("   \n  "), None);
+        assert_eq!(
+            sanitize_generated_title("Title: \"Refactor auth flow.\"\nExtra line").as_deref(),
+            Some("Refactor auth flow")
+        );
+        assert_eq!(
+            sanitize_generated_title("Título: Análisis del proyecto ml-kb.").as_deref(),
+            Some("Análisis del proyecto ml-kb")
+        );
+        let long =
+            "Debugging PostgreSQL connection pooling timeout errors under heavy concurrent load";
+        let capped = sanitize_generated_title(long).unwrap();
+        assert!(capped.chars().count() <= AUTO_TITLE_MAX_CHARS);
+        assert!(!capped.ends_with(' '));
+    }
+
+    #[tokio::test]
+    async fn generate_session_title_updates_db_and_respects_manual_rename() {
+        let (_dir, state) = test_state();
+        let sse = concat!(
+            "data: {\"id\":\"chatcmpl-title\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"\\\"Análisis del proyecto ml-kb.\\\"\"},\"finish_reason\":\"stop\"}]}\n\n",
+            "data: [DONE]\n\n"
+        )
+        .to_string();
+        let (base_url, _captured, server_task) = spawn_mock_openai_sse_server(sse).await;
+
+        let endpoint = state
+            .db
+            .create_local_endpoint(CreateLocalEndpointInput {
+                name: "Mock Local Title".to_string(),
+                preset: LocalPreset::Custom,
+                base_url,
+            })
+            .unwrap();
+
+        let session = state
+            .db
+            .create_session(CreateSessionInput {
+                project_id: GENERAL_PROJECT_ID.to_string(),
+                title: Some("Analiza el proyecto ml-kb".to_string()),
+            })
+            .unwrap();
+
+        let now = now_ms();
+        state
+            .db
+            .replace_session_messages(
+                &session.id,
+                &[
+                    StoredMessage {
+                        seq: 1,
+                        role: "user".to_string(),
+                        json: json!({
+                            "role": "user",
+                            "parts": [{ "type": "text", "text": "analiza el proyecto C:\\ml-kb y decime de que se trata" }]
+                        }),
+                        search_text: "analiza el proyecto".to_string(),
+                        created_at_ms: now,
+                    },
+                    StoredMessage {
+                        seq: 2,
+                        role: "assistant".to_string(),
+                        json: json!({
+                            "role": "assistant",
+                            "parts": [{ "type": "text", "text": "Es una base de conocimiento interactiva de ML." }]
+                        }),
+                        search_text: "base de conocimiento".to_string(),
+                        created_at_ms: now + 50,
+                    },
+                ],
+                &HashSet::new(),
+            )
+            .unwrap();
+
+        let updated = generate_session_title_impl(
+            &state,
+            GenerateSessionTitleInput {
+                session_id: session.id.clone(),
+                provider_id: endpoint.id.clone(),
+                model_id: "qwen2.5".to_string(),
+                credential_kind: CredentialKind::Local,
+                credential_id: None,
+                expected_current_title: Some("Analiza el proyecto ml-kb".to_string()),
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(updated.title, "Análisis del proyecto ml-kb");
+
+        // If the user manually renamed the title, expected_current_title mismatch prevents overwrite.
+        let skipped = generate_session_title_impl(
+            &state,
+            GenerateSessionTitleInput {
+                session_id: session.id.clone(),
+                provider_id: endpoint.id.clone(),
+                model_id: "qwen2.5".to_string(),
+                credential_kind: CredentialKind::Local,
+                credential_id: None,
+                expected_current_title: Some("Stale initial title".to_string()),
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(skipped.title, "Análisis del proyecto ml-kb");
+
+        server_task.abort();
     }
 }
