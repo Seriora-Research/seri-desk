@@ -23,11 +23,11 @@ async function openSettingsSection(
 
   if (section === "providers") {
     await waitFor(() => {
-      expect(within(modal).getByTestId("provider-row-anthropic")).toBeInTheDocument();
+      expect(within(modal).getByTestId("add-api-key-card")).toBeInTheDocument();
     });
   } else if (section === "subscriptions") {
     await waitFor(() => {
-      expect(within(modal).getByTestId("subscription-card-xai")).toBeInTheDocument();
+      expect(within(modal).getByTestId("add-subscription-card")).toBeInTheDocument();
     });
   } else {
     await waitFor(() => {
@@ -40,8 +40,8 @@ async function openSettingsSection(
 }
 
 describe("Settings: Providers, Subscriptions & Local Models", () => {
-  it("lists all 7 providers, tests & masks API keys, shows warnings/errors, shadows by subscription, and deletes keys", async () => {
-    const { modal } = await openSettingsSection("providers", {
+  it("adds 3 API keys for the same provider via selector, tests, renames, switches active, and deletes without removing siblings", async () => {
+    const { modal, store } = await openSettingsSection("providers", {
       grokSubscription: { connected: true, accountId: "grok_acct_99" },
       validateProviderKey: (_providerId, apiKey) => {
         if (apiKey === "sk-bad-key-1234567890") {
@@ -64,73 +64,131 @@ describe("Settings: Providers, Subscriptions & Local Models", () => {
       },
     });
 
-    await waitFor(() => {
-      expect(within(modal).getByTestId("provider-row-anthropic")).toBeInTheDocument();
-    });
+    const addCard = within(modal).getByTestId("add-api-key-card");
+    const providerSelect = within(addCard).getByTestId("api-key-provider-select");
+    const optionValues = Array.from((providerSelect as HTMLSelectElement).options).map(
+      (opt) => opt.value,
+    );
+    expect(optionValues).toEqual([
+      "anthropic",
+      "openai",
+      "google",
+      "xai",
+      "groq",
+      "openrouter",
+      "vercel",
+    ]);
 
-    for (const id of ["anthropic", "openai", "google", "xai", "groq", "openrouter", "vercel"]) {
-      expect(within(modal).getByTestId(`provider-row-${id}`)).toBeInTheDocument();
-    }
-
-    const xaiRow = within(modal).getByTestId("provider-row-xai");
-    expect(within(xaiRow).getByTestId("provider-shadowed-xai")).toHaveTextContent(
-      "Covered by subscription",
+    fireEvent.change(providerSelect, { target: { value: "xai" } });
+    expect(within(addCard).getByTestId("provider-shadowed-xai")).toHaveTextContent(
+      "Subscription also connected",
     );
 
-    const openrouterRow = within(modal).getByTestId("provider-row-openrouter");
-    expect(within(openrouterRow).getByText("Aggregator")).toBeInTheDocument();
+    fireEvent.change(providerSelect, { target: { value: "openrouter" } });
+    expect(within(addCard).getByTestId("api-key-provider-base-url")).toHaveTextContent(
+      "https://openrouter.ai/api/v1",
+    );
 
-    const anthropicRow = within(modal).getByTestId("provider-row-anthropic");
-    expect(within(anthropicRow).getByText("Native")).toBeInTheDocument();
-
-    fireEvent.change(within(anthropicRow).getByTestId("provider-key-input-anthropic"), {
+    fireEvent.change(within(addCard).getByTestId("api-key-secret-input"), {
       target: { value: "sk-bad-key-1234567890" },
     });
-    fireEvent.click(within(anthropicRow).getByTestId("provider-key-save-anthropic"));
+    fireEvent.click(within(addCard).getByTestId("api-key-test-save-btn"));
     await waitFor(() => {
-      expect(within(anthropicRow).getByTestId("provider-feedback-anthropic")).toHaveTextContent(
-        "HTTP 401",
-      );
+      expect(within(addCard).getByTestId("add-api-key-feedback")).toHaveTextContent("HTTP 401");
     });
-    expect(
-      within(anthropicRow).queryByTestId("provider-masked-key-anthropic"),
-    ).not.toBeInTheDocument();
+    expect(store.getState().credentialAccounts?.apiKeys ?? []).toHaveLength(0);
 
-    fireEvent.change(within(anthropicRow).getByTestId("provider-key-input-anthropic"), {
+    fireEvent.change(within(addCard).getByTestId("api-key-label-input"), {
+      target: { value: "Production" },
+    });
+    fireEvent.change(within(addCard).getByTestId("api-key-secret-input"), {
       target: { value: "sk-warn-key-1234567890" },
     });
-    fireEvent.click(within(anthropicRow).getByTestId("provider-key-save-anthropic"));
+    fireEvent.click(within(addCard).getByTestId("api-key-test-save-btn"));
     await waitFor(() => {
-      expect(within(anthropicRow).getByTestId("provider-masked-key-anthropic")).toHaveTextContent(
-        "sk-w...7890",
-      );
-      expect(within(anthropicRow).getByTestId("provider-feedback-anthropic")).toHaveTextContent(
+      expect(within(addCard).getByTestId("add-api-key-feedback")).toHaveTextContent(
         "Rate limit exceeded",
       );
+      expect(store.getState().credentialAccounts?.apiKeys ?? []).toHaveLength(1);
     });
 
-    fireEvent.click(within(anthropicRow).getByTestId("provider-key-delete-anthropic"));
+    fireEvent.change(within(addCard).getByTestId("api-key-label-input"), {
+      target: { value: "Staging" },
+    });
+    fireEvent.change(within(addCard).getByTestId("api-key-secret-input"), {
+      target: { value: "sk-or-v1-staging123456" },
+    });
+    fireEvent.click(within(addCard).getByTestId("api-key-save-btn"));
+    await waitFor(() => {
+      expect(store.getState().credentialAccounts?.apiKeys ?? []).toHaveLength(2);
+    });
+
+    fireEvent.change(within(addCard).getByTestId("api-key-secret-input"), {
+      target: { value: "sk-or-v1-sandbox987654" },
+    });
+    fireEvent.click(within(addCard).getByTestId("api-key-save-btn"));
+    await waitFor(() => {
+      expect(store.getState().credentialAccounts?.apiKeys ?? []).toHaveLength(3);
+    });
+
+    const list = within(modal).getByTestId("connected-api-keys-list");
+    expect(within(list).getByText("Connected API Keys (3)")).toBeInTheDocument();
+
+    const accounts = store.getState().credentialAccounts?.apiKeys ?? [];
+    const prod = accounts.find((a) => a.label === "Production");
+    const staging = accounts.find((a) => a.label === "Staging");
+    const autoThird = accounts.find((a) => a.label !== "Production" && a.label !== "Staging");
+    if (!prod || !staging || !autoThird) {
+      throw new Error("Expected 3 OpenRouter API key accounts.");
+    }
+    expect(prod.isDefault).toBe(true);
+    expect(staging.isDefault).toBe(false);
+    expect(autoThird.label).toBe("OpenRouter #1");
+
+    const stagingCard = within(list).getByTestId(`api-key-account-${staging.id}`);
+    expect(within(stagingCard).getByTestId(`api-key-masked-${staging.id}`)).toHaveTextContent(
+      "sk-o...3456",
+    );
+
+    fireEvent.click(within(stagingCard).getByTestId(`rename-account-${staging.id}`));
+    fireEvent.change(within(stagingCard).getByTestId(`rename-account-input-${staging.id}`), {
+      target: { value: "Client Alpha" },
+    });
+    fireEvent.click(within(stagingCard).getByTestId(`rename-account-save-${staging.id}`));
+    await waitFor(() => {
+      expect(within(stagingCard).getByTestId(`account-label-${staging.id}`)).toHaveTextContent(
+        "Client Alpha",
+      );
+    });
+
+    fireEvent.click(within(stagingCard).getByTestId(`set-default-account-${staging.id}`));
     await waitFor(() => {
       expect(
-        within(anthropicRow).queryByTestId("provider-masked-key-anthropic"),
-      ).not.toBeInTheDocument();
+        within(stagingCard).getByTestId(`default-account-badge-${staging.id}`),
+      ).toHaveTextContent("Active");
     });
 
-    fireEvent.change(within(openrouterRow).getByTestId("provider-key-input-openrouter"), {
-      target: { value: "sk-or-v1-offline123456" },
-    });
-    fireEvent.click(within(openrouterRow).getByTestId("provider-key-save-offline-openrouter"));
+    fireEvent.click(within(stagingCard).getByTestId(`test-api-key-${staging.id}`));
     await waitFor(() => {
-      expect(within(openrouterRow).getByTestId("provider-masked-key-openrouter")).toHaveTextContent(
-        "sk-o...3456",
+      expect(within(stagingCard).getByTestId(`api-key-feedback-${staging.id}`)).toHaveTextContent(
+        "Live key probe succeeded.",
       );
+    });
+
+    const prodCard = within(list).getByTestId(`api-key-account-${prod.id}`);
+    fireEvent.click(within(prodCard).getByTestId(`delete-account-${prod.id}`));
+    await waitFor(() => {
+      expect(within(list).getByText("Connected API Keys (2)")).toBeInTheDocument();
+      expect(within(list).queryByTestId(`api-key-account-${prod.id}`)).not.toBeInTheDocument();
+      expect(within(list).getByTestId(`api-key-account-${staging.id}`)).toBeInTheDocument();
+      expect(within(list).getByTestId(`api-key-account-${autoThird.id}`)).toBeInTheDocument();
     });
   });
 
-  it("runs Grok Device Flow UI, imports & disconnects Codex auth, and updates advanced OAuth config", async () => {
+  it("connects multiple ChatGPT and Grok subscriptions via selector, switches active, renames, reconnects, disconnects one, and updates advanced OAuth config", async () => {
     let resolveGrokPoll: ((status: SubscriptionStatus_Serialize) => void) | undefined;
 
-    const { modal } = await openSettingsSection("subscriptions", {
+    const { modal, store } = await openSettingsSection("subscriptions", {
       grokDeviceChallenge: {
         userCode: "XAI-9942",
         verificationUri: "https://auth.x.ai/device",
@@ -149,26 +207,40 @@ describe("Settings: Providers, Subscriptions & Local Models", () => {
       },
     });
 
+    const addCard = within(modal).getByTestId("add-subscription-card");
+    const serviceSelect = within(addCard).getByTestId("subscription-service-select");
+    expect(serviceSelect).toHaveValue("openai");
+
+    fireEvent.change(within(addCard).getByTestId("subscription-label-input"), {
+      target: { value: "Work" },
+    });
+    fireEvent.click(within(addCard).getByTestId("connect-subscription-btn"));
     await waitFor(() => {
-      expect(within(modal).getByTestId("subscription-card-xai")).toBeInTheDocument();
-      expect(within(modal).getByTestId("subscription-card-openai")).toBeInTheDocument();
+      expect(store.getState().credentialAccounts?.subscriptions ?? []).toHaveLength(1);
     });
 
-    const grokCard = within(modal).getByTestId("subscription-card-xai");
-    expect(within(grokCard).getByTestId("grok-borrowed-warning")).toHaveTextContent(
-      /Grok Build's OAuth client id/i,
-    );
+    fireEvent.change(within(addCard).getByTestId("subscription-label-input"), {
+      target: { value: "Personal" },
+    });
+    fireEvent.click(within(addCard).getByTestId("import-codex-auth-btn"));
+    await waitFor(() => {
+      expect(store.getState().credentialAccounts?.subscriptions ?? []).toHaveLength(2);
+    });
 
-    fireEvent.click(within(grokCard).getByTestId("connect-grok-btn"));
+    fireEvent.change(serviceSelect, { target: { value: "xai" } });
+    fireEvent.change(within(addCard).getByTestId("subscription-label-input"), {
+      target: { value: "Research" },
+    });
+    fireEvent.click(within(addCard).getByTestId("connect-subscription-btn"));
 
     await waitFor(() => {
-      expect(within(grokCard).getByTestId("grok-device-challenge")).toBeInTheDocument();
-      expect(within(grokCard).getByTestId("grok-user-code")).toHaveTextContent("XAI-9942");
-      expect(within(grokCard).getByTestId("grok-verification-link")).toHaveAttribute(
+      expect(within(addCard).getByTestId("grok-device-challenge")).toBeInTheDocument();
+      expect(within(addCard).getByTestId("grok-user-code")).toHaveTextContent("XAI-9942");
+      expect(within(addCard).getByTestId("grok-verification-link")).toHaveAttribute(
         "href",
         "https://auth.x.ai/device?user_code=XAI-9942",
       );
-      expect(within(grokCard).getByTestId("cancel-grok-btn")).toBeInTheDocument();
+      expect(within(addCard).getByTestId("cancel-subscription-btn")).toBeInTheDocument();
     });
 
     resolveGrokPoll?.({
@@ -181,47 +253,81 @@ describe("Settings: Providers, Subscriptions & Local Models", () => {
     });
 
     await waitFor(() => {
-      expect(within(grokCard).getByTestId("subscription-status-xai")).toHaveTextContent(
-        "Connected",
-      );
-      expect(within(grokCard).getByTestId("subscription-account-xai")).toHaveTextContent(
-        "xai_user_777",
+      expect(store.getState().credentialAccounts?.subscriptions ?? []).toHaveLength(3);
+    });
+
+    const list = within(modal).getByTestId("connected-subscriptions-list");
+    expect(within(list).getByText("Connected Subscriptions (3)")).toBeInTheDocument();
+
+    const subs = store.getState().credentialAccounts?.subscriptions ?? [];
+    const workSub = subs.find((s) => s.label === "Work");
+    const personalSub = subs.find((s) => s.label === "Personal");
+    const grokSub = subs.find((s) => s.label === "Research");
+    if (!workSub || !personalSub || !grokSub) {
+      throw new Error("Expected 3 subscription accounts.");
+    }
+
+    expect(workSub.isDefault).toBe(true);
+    expect(personalSub.isDefault).toBe(false);
+    expect(grokSub.isDefault).toBe(true);
+
+    const personalCard = within(list).getByTestId(`subscription-account-${personalSub.id}`);
+    expect(personalCard).toHaveTextContent("chatgpt_acct_42");
+    expect(personalCard).toHaveTextContent("pro");
+
+    fireEvent.click(within(personalCard).getByTestId(`set-default-account-${personalSub.id}`));
+    await waitFor(() => {
+      expect(
+        within(personalCard).getByTestId(`default-account-badge-${personalSub.id}`),
+      ).toHaveTextContent("Active");
+    });
+
+    fireEvent.click(within(personalCard).getByTestId(`rename-account-${personalSub.id}`));
+    fireEvent.change(within(personalCard).getByTestId(`rename-account-input-${personalSub.id}`), {
+      target: { value: "Home Pro" },
+    });
+    fireEvent.click(within(personalCard).getByTestId(`rename-account-save-${personalSub.id}`));
+    await waitFor(() => {
+      expect(within(personalCard).getByTestId(`account-label-${personalSub.id}`)).toHaveTextContent(
+        "Home Pro",
       );
     });
 
-    const codexCard = within(modal).getByTestId("subscription-card-openai");
-    expect(within(codexCard).getByTestId("codex-borrowed-warning")).toHaveTextContent(
-      /Codex CLI's OAuth client id/i,
-    );
-
-    fireEvent.click(within(codexCard).getByTestId("import-codex-btn"));
+    const workCard = within(list).getByTestId(`subscription-account-${workSub.id}`);
+    fireEvent.click(within(workCard).getByTestId(`reconnect-subscription-${workSub.id}`));
     await waitFor(() => {
-      expect(within(codexCard).getByTestId("subscription-status-openai")).toHaveTextContent(
-        "Connected",
+      expect(within(addCard).getByTestId("subscription-feedback")).toHaveTextContent(
+        'Reconnected ChatGPT subscription "Work".',
       );
-      expect(within(codexCard).getByTestId("subscription-account-openai")).toHaveTextContent(
-        "chatgpt_acct_42",
-      );
-      expect(within(codexCard).getByTestId("subscription-plan-openai")).toHaveTextContent("pro");
     });
+    expect(store.getState().credentialAccounts?.subscriptions ?? []).toHaveLength(3);
 
-    fireEvent.click(within(codexCard).getByTestId("disconnect-codex-btn"));
+    fireEvent.click(within(workCard).getByTestId(`delete-account-${workSub.id}`));
     await waitFor(() => {
-      expect(within(codexCard).getByTestId("subscription-status-openai")).toHaveTextContent(
-        "Disconnected",
-      );
-      expect(within(codexCard).getByTestId("codex-feedback")).toHaveTextContent(
+      expect(within(list).getByText("Connected Subscriptions (2)")).toBeInTheDocument();
+      expect(
+        within(list).queryByTestId(`subscription-account-${workSub.id}`),
+      ).not.toBeInTheDocument();
+      expect(
+        within(list).getByTestId(`subscription-account-${personalSub.id}`),
+      ).toBeInTheDocument();
+      expect(within(list).getByTestId(`subscription-account-${grokSub.id}`)).toBeInTheDocument();
+      expect(within(addCard).getByTestId("subscription-feedback")).toHaveTextContent(
         /auth\.json was not modified/i,
       );
     });
 
-    fireEvent.click(within(grokCard).getByTestId("grok-advanced-toggle"));
-    fireEvent.change(within(grokCard).getByLabelText("Grok client version"), {
+    fireEvent.change(serviceSelect, { target: { value: "xai" } });
+    fireEvent.click(within(addCard).getByTestId("subscription-advanced-toggle"));
+    expect(within(addCard).getByTestId("subscription-borrowed-warning")).toHaveTextContent(
+      /Grok Build's OAuth client id/i,
+    );
+    fireEvent.change(within(addCard).getByLabelText("Grok client version"), {
       target: { value: "2.1.0" },
     });
-    fireEvent.click(within(grokCard).getByTestId("grok-config-save"));
+    fireEvent.click(within(addCard).getByTestId("subscription-config-save"));
     await waitFor(() => {
-      expect(within(grokCard).getByTestId("grok-feedback")).toHaveTextContent(
+      expect(within(addCard).getByTestId("subscription-feedback")).toHaveTextContent(
         "Grok OAuth config updated.",
       );
     });

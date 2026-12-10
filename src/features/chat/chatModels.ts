@@ -2,6 +2,7 @@ import type {
   AttachedImageView,
   CatalogModel_Serialize,
   CostReport_Serialize,
+  CredentialAccountsOverview_Serialize,
   CredentialKind,
   DenialKind,
   DoneReason,
@@ -68,10 +69,20 @@ export function extractFileDiffFromPreview(raw: string): {
 
 export const EFFORT_ORDER: readonly ReasoningEffort[] = ["off", "low", "medium", "high", "max"];
 
+export type RouteKind = "local" | "subscription" | "api-key";
+
+export interface AvailableModelOption extends CatalogModel_Serialize {
+  credentialId: string | null;
+  accountLabel: string | null;
+  routeKind: RouteKind;
+}
+
 export interface SelectedModel {
   providerId: string;
   modelId: string;
   credentialKind: CredentialKind;
+  credentialId: string | null;
+  accountLabel: string | null;
   displayName: string;
   contextWindow: number;
   reasoning: ReasoningSupport;
@@ -81,6 +92,8 @@ export interface TurnMetadata {
   modelId: string;
   providerId: string;
   credentialKind: CredentialKind;
+  credentialId?: string | null;
+  accountLabel?: string | null;
   servedProvider: string | null;
   usage: TokenUsage | null;
   cost: CostReport_Serialize | null;
@@ -104,12 +117,11 @@ export interface ActiveStreamState {
   optimisticAttachments: AttachedImageView[];
 }
 
-export type ModelGroupId = "subscriptions" | "local" | "byok" | "aggregators";
-
 export interface ModelGroup {
-  id: ModelGroupId;
+  id: string;
+  kind: RouteKind;
   label: string;
-  models: CatalogModel_Serialize[];
+  models: AvailableModelOption[];
 }
 
 export function createEmptyStreamState(): ActiveStreamState {
@@ -129,11 +141,18 @@ export function createEmptyStreamState(): ActiveStreamState {
   };
 }
 
-export function toSelectedModel(model: CatalogModel_Serialize): SelectedModel {
+export function toSelectedModel(
+  model: CatalogModel_Serialize & {
+    credentialId?: string | null;
+    accountLabel?: string | null;
+  },
+): SelectedModel {
   return {
     providerId: model.providerId,
     modelId: model.modelId,
     credentialKind: model.credentialKind,
+    credentialId: model.credentialId ?? null,
+    accountLabel: model.accountLabel ?? null,
     displayName: model.displayName,
     contextWindow: model.contextWindow,
     reasoning: model.reasoning,
@@ -144,8 +163,9 @@ export function modelKey(model: {
   providerId: string;
   modelId: string;
   credentialKind: CredentialKind;
+  credentialId?: string | null;
 }): string {
-  return `${model.credentialKind}::${model.providerId}::${model.modelId}`;
+  return `${model.credentialKind}::${model.providerId}::${model.credentialId ?? "default"}::${model.modelId}`;
 }
 
 export function supportedEffortsFor(reasoning: ReasoningSupport): ReasoningEffort[] {
@@ -216,79 +236,199 @@ export function isModelRouteAvailable(
   return Boolean(provider?.configured);
 }
 
+function toRouteKind(credentialKind: CredentialKind): RouteKind {
+  if (credentialKind === "local") return "local";
+  if (credentialKind === "subscription") return "subscription";
+  return "api-key";
+}
+
+function shortProviderDisplayName(
+  providerId: string,
+  providerStatuses?: readonly ProviderStatusView_Serialize[],
+): string {
+  const fromStatus = providerStatuses?.find((p) => p.id === providerId)?.displayName;
+  if (fromStatus) {
+    return fromStatus;
+  }
+  const labels: Record<string, string> = {
+    anthropic: "Anthropic",
+    openai: "OpenAI",
+    google: "Google",
+    xai: "xAI",
+    groq: "Groq",
+    openrouter: "OpenRouter",
+    vercel: "Vercel",
+  };
+  return labels[providerId] ?? providerId;
+}
+
+export function subscriptionServiceName(providerId: string): string {
+  if (providerId === "xai") return "Grok";
+  if (providerId === "openai") return "ChatGPT";
+  return shortProviderDisplayName(providerId);
+}
+
 export function getAvailableCatalogModels(
   catalogModels: readonly CatalogModel_Serialize[],
   providerStatuses: readonly ProviderStatusView_Serialize[],
   subscriptionsOverview: SubscriptionsOverview_Serialize | null,
-): CatalogModel_Serialize[] {
+  credentialAccounts?: CredentialAccountsOverview_Serialize | null,
+  localDiscoveries?: readonly LocalEndpointDiscovery_Serialize[],
+): AvailableModelOption[] {
   const seen = new Set<string>();
-  const available: CatalogModel_Serialize[] = [];
+  const available: AvailableModelOption[] = [];
+  const pushUnique = (option: AvailableModelOption) => {
+    const key = modelKey(option);
+    if (seen.has(key)) {
+      return;
+    }
+    seen.add(key);
+    available.push(option);
+  };
+
+  if (credentialAccounts) {
+    const connectedSubs = credentialAccounts.subscriptions.filter((acc) => acc.connected);
+    for (const acc of connectedSubs) {
+      for (const model of catalogModels) {
+        if (model.credentialKind === "subscription" && model.providerId === acc.providerId) {
+          pushUnique({
+            ...model,
+            credentialKind: "subscription",
+            credentialId: acc.id,
+            accountLabel: acc.label,
+            routeKind: "subscription",
+          });
+        }
+      }
+    }
+
+    for (const model of catalogModels) {
+      if (model.credentialKind !== "local") continue;
+      const endpointName =
+        localDiscoveries?.find((d) => d.endpoint.id === model.providerId)?.endpoint.name ?? null;
+      pushUnique({
+        ...model,
+        credentialKind: "local",
+        credentialId: null,
+        accountLabel: endpointName,
+        routeKind: "local",
+      });
+    }
+
+    for (const acc of credentialAccounts.apiKeys) {
+      for (const model of catalogModels) {
+        if (model.credentialKind === "apiKey" && model.providerId === acc.providerId) {
+          pushUnique({
+            ...model,
+            credentialKind: "apiKey",
+            credentialId: acc.id,
+            accountLabel: acc.label,
+            routeKind: "api-key",
+          });
+        }
+      }
+    }
+
+    return available;
+  }
+
   for (const model of catalogModels) {
     if (!isModelRouteAvailable(model, providerStatuses, subscriptionsOverview)) {
       continue;
     }
-    const key = modelKey(model);
-    if (seen.has(key)) {
-      continue;
-    }
-    seen.add(key);
-    available.push(model);
+    const endpointName =
+      model.credentialKind === "local"
+        ? (localDiscoveries?.find((d) => d.endpoint.id === model.providerId)?.endpoint.name ?? null)
+        : null;
+    pushUnique({
+      ...model,
+      credentialId: null,
+      accountLabel: endpointName,
+      routeKind: toRouteKind(model.credentialKind),
+    });
   }
   return available;
 }
 
 export function groupAvailableModels(
-  models: readonly CatalogModel_Serialize[],
+  models: readonly AvailableModelOption[],
   providerStatuses: readonly ProviderStatusView_Serialize[],
 ): ModelGroup[] {
-  const providerKindById = new Map(providerStatuses.map((p) => [p.id, p.kind]));
+  const groupsById = new Map<string, ModelGroup>();
+  const orderedIds: string[] = [];
 
-  const subscriptions: CatalogModel_Serialize[] = [];
-  const local: CatalogModel_Serialize[] = [];
-  const byok: CatalogModel_Serialize[] = [];
-  const aggregators: CatalogModel_Serialize[] = [];
+  const appendToGroup = (
+    id: string,
+    kind: RouteKind,
+    label: string,
+    model: AvailableModelOption,
+  ) => {
+    let group = groupsById.get(id);
+    if (!group) {
+      group = { id, kind, label, models: [] };
+      groupsById.set(id, group);
+      orderedIds.push(id);
+    }
+    group.models.push(model);
+  };
 
   for (const model of models) {
-    if (model.credentialKind === "subscription") {
-      subscriptions.push(model);
-    } else if (model.credentialKind === "local") {
-      local.push(model);
+    if (model.routeKind === "subscription") {
+      const serviceName = subscriptionServiceName(model.providerId);
+      const label = model.accountLabel
+        ? `Subscription · ${serviceName} · ${model.accountLabel}`
+        : `Subscription · ${serviceName}`;
+      appendToGroup(
+        `sub::${model.providerId}::${model.credentialId ?? "default"}`,
+        "subscription",
+        label,
+        model,
+      );
+    } else if (model.routeKind === "local") {
+      appendToGroup("local", "local", "Local Models", model);
     } else {
-      const kind = providerKindById.get(model.providerId);
-      if (
-        kind === "aggregator" ||
-        model.providerId === "openrouter" ||
-        model.providerId === "vercel"
-      ) {
-        aggregators.push(model);
-      } else {
-        byok.push(model);
-      }
+      const providerName = shortProviderDisplayName(model.providerId, providerStatuses);
+      const label = model.accountLabel
+        ? `API Key · ${providerName} · ${model.accountLabel}`
+        : `API Key · ${providerName}`;
+      appendToGroup(
+        `api::${model.providerId}::${model.credentialId ?? "default"}`,
+        "api-key",
+        label,
+        model,
+      );
     }
   }
 
-  const groups: ModelGroup[] = [];
-  if (subscriptions.length > 0) {
-    groups.push({ id: "subscriptions", label: "Subscriptions", models: subscriptions });
-  }
-  if (local.length > 0) {
-    groups.push({ id: "local", label: "Local", models: local });
-  }
-  if (byok.length > 0) {
-    groups.push({ id: "byok", label: "BYOK", models: byok });
-  }
-  if (aggregators.length > 0) {
-    groups.push({ id: "aggregators", label: "Aggregators", models: aggregators });
-  }
-  return groups;
+  const kindOrder: Record<RouteKind, number> = {
+    subscription: 0,
+    local: 1,
+    "api-key": 2,
+  };
+
+  return orderedIds
+    .map((id) => groupsById.get(id))
+    .filter((group): group is ModelGroup => Boolean(group))
+    .sort((a, b) => kindOrder[a.kind] - kindOrder[b.kind]);
 }
 
 export function resolveSelectedModelForSession(
-  availableModels: readonly CatalogModel_Serialize[],
+  availableModels: readonly AvailableModelOption[],
   current: SelectedModel | null,
   session: SessionSummary | null,
 ): SelectedModel | null {
   if (session?.modelProvider && session.modelId) {
+    if (
+      current &&
+      current.providerId === session.modelProvider &&
+      current.modelId === session.modelId &&
+      (!session.credentialKind || current.credentialKind === session.credentialKind)
+    ) {
+      const exactCurrent = availableModels.find((m) => modelKey(m) === modelKey(current));
+      if (exactCurrent) {
+        return toSelectedModel(exactCurrent);
+      }
+    }
     const match = availableModels.find(
       (m) =>
         m.providerId === session.modelProvider &&
@@ -311,44 +451,68 @@ export function resolveSelectedModelForSession(
   return first ? toSelectedModel(first) : null;
 }
 
+export function routePillClassName(credentialKind: CredentialKind): string {
+  if (credentialKind === "subscription") {
+    return "border border-[#2c3a5e] bg-[#111726] text-[#93c5fd]";
+  }
+  if (credentialKind === "apiKey") {
+    return "border border-[#254434] bg-[#102018] text-[#86efac]";
+  }
+  return "border border-[#32323a] bg-[#1a1a20] text-[#d4d4d8]";
+}
+
+export function formatAccountRoutePill(model: {
+  providerId: string;
+  credentialKind: CredentialKind;
+  accountLabel?: string | null;
+}): string {
+  if (model.credentialKind === "subscription") {
+    return model.accountLabel
+      ? `Sub · ${model.accountLabel}`
+      : `Sub · ${subscriptionServiceName(model.providerId)}`;
+  }
+  if (model.credentialKind === "local") {
+    return model.accountLabel ? `Local · ${model.accountLabel}` : "Local · $0";
+  }
+  return model.accountLabel
+    ? `API · ${model.accountLabel}`
+    : `API · ${shortProviderDisplayName(model.providerId)}`;
+}
+
 export function formatRouteLabel(
   providerId: string,
   credentialKind: CredentialKind,
   providerStatuses: readonly ProviderStatusView_Serialize[],
   localDiscoveries: readonly LocalEndpointDiscovery_Serialize[],
+  accountLabel?: string | null,
 ): string {
   if (credentialKind === "subscription") {
-    if (providerId === "xai") return "Grok Sub";
-    if (providerId === "openai") return "ChatGPT Sub";
-    return `${providerId} Sub`;
+    const base = `${subscriptionServiceName(providerId)} Sub`;
+    return accountLabel ? `${base} · ${accountLabel}` : base;
   }
   if (credentialKind === "local") {
     const ep = localDiscoveries.find((d) => d.endpoint.id === providerId);
-    return ep ? `${ep.endpoint.name} · Local · $0` : "Local · $0";
+    const name = accountLabel ?? ep?.endpoint.name ?? null;
+    return name ? `${name} · Local · $0` : "Local · $0";
   }
-  const provider = providerStatuses.find((p) => p.id === providerId);
-  return provider?.displayName ?? providerId;
+  const name = shortProviderDisplayName(providerId, providerStatuses);
+  return accountLabel ? `${name} API · ${accountLabel}` : `${name} API`;
 }
 
-export function formatShortRouteBadge(providerId: string, credentialKind: CredentialKind): string {
+export function formatShortRouteBadge(
+  providerId: string,
+  credentialKind: CredentialKind,
+  accountLabel?: string | null,
+): string {
   if (credentialKind === "subscription") {
-    if (providerId === "xai") return "Grok Sub";
-    if (providerId === "openai") return "ChatGPT Sub";
-    return "Sub";
+    const base = `${subscriptionServiceName(providerId)} Sub`;
+    return accountLabel ? `${base} · ${accountLabel}` : base;
   }
   if (credentialKind === "local") {
-    return "Local · $0";
+    return accountLabel ? `Local · ${accountLabel}` : "Local · $0";
   }
-  const labels: Record<string, string> = {
-    anthropic: "Anthropic",
-    openai: "OpenAI",
-    google: "Google",
-    xai: "xAI",
-    groq: "Groq",
-    openrouter: "OpenRouter",
-    vercel: "Vercel",
-  };
-  return labels[providerId] ?? providerId;
+  const base = shortProviderDisplayName(providerId);
+  return accountLabel ? `${base} · ${accountLabel}` : base;
 }
 
 export function formatTokenCount(tokens: number): string {
