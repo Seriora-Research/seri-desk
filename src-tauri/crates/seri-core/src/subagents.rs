@@ -16,6 +16,10 @@ use tokio::sync::Mutex as AsyncMutex;
 use tokio_util::sync::CancellationToken;
 
 use crate::compaction::SummaryGenerator;
+use crate::coordinator::{
+    LIST_PROJECT_SESSIONS_TOOL_NAME, READ_SESSION_SUMMARY_TOOL_NAME,
+    SEND_SESSION_MESSAGE_TOOL_NAME, SPAWN_AGENT_SESSION_TOOL_NAME,
+};
 use crate::error::CoreError;
 use crate::events::{DenialKind, DoneReason, TurnEvent};
 use crate::history::ConversationArchive;
@@ -50,6 +54,10 @@ pub const FORBIDDEN_CHILD_TOOLS: &[&str] = &[
     ASK_USER_TOOL_NAME,
     ASK_PLAN_QUESTIONS_TOOL_NAME,
     SUBMIT_PLAN_TOOL_NAME,
+    SPAWN_AGENT_SESSION_TOOL_NAME,
+    SEND_SESSION_MESSAGE_TOOL_NAME,
+    LIST_PROJECT_SESSIONS_TOOL_NAME,
+    READ_SESSION_SUMMARY_TOOL_NAME,
 ];
 pub const RESERVED_AGENT_NAMES: &[&str] = &[
     BUILTIN_EXPLORE_ROLE,

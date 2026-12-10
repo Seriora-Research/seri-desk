@@ -2287,3 +2287,140 @@ fn wal_read_pool_serves_concurrent_reads_while_writer_lock_is_held() {
         }
     });
 }
+
+#[test]
+fn migration_v10_agent_sessions_and_mailbox_enforce_isolation_and_redaction() {
+    let db = Database::open_in_memory().unwrap();
+    let proj_a = db
+        .create_project(CreateProjectInput {
+            name: "Project A".to_string(),
+            roots: Vec::new(),
+        })
+        .unwrap();
+    let proj_b = db
+        .create_project(CreateProjectInput {
+            name: "Project B".to_string(),
+            roots: Vec::new(),
+        })
+        .unwrap();
+
+    let lead = db
+        .create_agent_session(CreateAgentSessionInput {
+            project_id: proj_a.id.clone(),
+            parent_session_id: None,
+            title: Some("Coordinator".to_string()),
+            agent_name: Some("@Lead".to_string()),
+            system_prompt_override: Some("Coordinate work carefully.".to_string()),
+            model_provider: Some("openrouter".to_string()),
+            model_id: Some("openai/gpt-6.2-astra".to_string()),
+            credential_kind: Some("apiKey".to_string()),
+            credential_id: Some("cred-1".to_string()),
+            reasoning_effort: Some("high".to_string()),
+            workspace_mode: SessionWorkspaceMode::Inherit,
+            worktree_path: None,
+            worktree_branch: None,
+        })
+        .unwrap();
+    assert_eq!(lead.agent_name.as_deref(), Some("lead"));
+    assert_eq!(lead.credential_id.as_deref(), Some("cred-1"));
+    assert_eq!(lead.agent_state, SessionAgentState::Idle);
+    assert_eq!(lead.unread_mail_count, 0);
+
+    // Duplicate agent_name in the same project fails.
+    let dup = db.create_agent_session(CreateAgentSessionInput {
+        project_id: proj_a.id.clone(),
+        parent_session_id: Some(lead.id.clone()),
+        title: None,
+        agent_name: Some("LEAD".to_string()),
+        system_prompt_override: None,
+        model_provider: None,
+        model_id: None,
+        credential_kind: None,
+        credential_id: None,
+        reasoning_effort: None,
+        workspace_mode: SessionWorkspaceMode::Inherit,
+        worktree_path: None,
+        worktree_branch: None,
+    });
+    assert!(dup.is_err());
+
+    let researcher = db
+        .create_agent_session(CreateAgentSessionInput {
+            project_id: proj_a.id.clone(),
+            parent_session_id: Some(lead.id.clone()),
+            title: None,
+            agent_name: Some("researcher".to_string()),
+            system_prompt_override: Some("Audit docs.".to_string()),
+            model_provider: None,
+            model_id: None,
+            credential_kind: None,
+            credential_id: None,
+            reasoning_effort: None,
+            workspace_mode: SessionWorkspaceMode::Inherit,
+            worktree_path: None,
+            worktree_branch: None,
+        })
+        .unwrap();
+    assert_eq!(researcher.title, "@researcher");
+    assert_eq!(db.count_project_agent_sessions(&proj_a.id).unwrap(), 2);
+
+    let other_session = db
+        .create_session(CreateSessionInput {
+            project_id: proj_b.id.clone(),
+            title: Some("Other".to_string()),
+        })
+        .unwrap();
+
+    // Cross-project mail is rejected.
+    let cross = db.insert_session_mail(NewSessionMailInput {
+        project_id: proj_a.id.clone(),
+        from_session_id: Some(lead.id.clone()),
+        to_session_id: other_session.id.clone(),
+        kind: MailboxMessageKind::Task,
+        hop_depth: 1,
+        correlation_id: Some("corr-1".to_string()),
+        body: "Should fail".to_string(),
+        context_refs: Vec::new(),
+    });
+    assert!(cross.is_err());
+
+    // Same-project mail redacts secrets and increments unread_mail_count.
+    let sent = db
+        .insert_session_mail(NewSessionMailInput {
+            project_id: proj_a.id.clone(),
+            from_session_id: Some(lead.id.clone()),
+            to_session_id: researcher.id.clone(),
+            kind: MailboxMessageKind::Task,
+            hop_depth: 1,
+            correlation_id: Some("corr-1".to_string()),
+            body: "Check key sk-ant-api03-abcdefghijklmnopqrstuvwxyz1234567890 please".to_string(),
+            context_refs: vec![MailboxContextRef {
+                kind: "file".to_string(),
+                label: "spec".to_string(),
+                target: "docs/00-architecture.md".to_string(),
+            }],
+        })
+        .unwrap();
+    assert!(!sent.body.contains("sk-ant-api03-"));
+    assert_eq!(sent.from_agent_name.as_deref(), Some("lead"));
+    assert_eq!(db.count_unread_mail(&researcher.id).unwrap(), 1);
+    let found = db
+        .find_session_by_ref(&proj_a.id, "@researcher")
+        .unwrap()
+        .unwrap();
+    assert_eq!(found.unread_mail_count, 1);
+
+    // Atomic claim transitions unread -> delivered once.
+    let claimed = db.claim_unread_mail(&researcher.id).unwrap();
+    assert_eq!(claimed.len(), 1);
+    assert_eq!(claimed[0].status, MailboxMessageStatus::Delivered);
+    assert_eq!(db.count_unread_mail(&researcher.id).unwrap(), 0);
+    assert!(db.claim_unread_mail(&researcher.id).unwrap().is_empty());
+
+    db.mark_mail_status(&[claimed[0].id.clone()], MailboxMessageStatus::Processed)
+        .unwrap();
+    let processed = db
+        .list_session_mail(&researcher.id, Some(MailboxMessageStatus::Processed), 20)
+        .unwrap();
+    assert_eq!(processed.len(), 1);
+}
