@@ -24,7 +24,7 @@ pub const GROK_PROVIDER_ID: &str = "xai";
 pub const GROK_ISSUER_DEFAULT: &str = "https://auth.x.ai";
 pub const GROK_CLIENT_ID_DEFAULT: &str = "b1a00492-073a-47ea-816f-4c329264a828";
 pub const GROK_PROXY_BASE_URL_DEFAULT: &str = "https://cli-chat-proxy.grok.com/v1";
-pub const GROK_CLIENT_VERSION_DEFAULT: &str = "1.0.6";
+pub const GROK_CLIENT_VERSION_DEFAULT: &str = "1.0.44";
 pub const GROK_CLIENT_IDENTIFIER: &str = "seri";
 pub const GROK_SCOPE: &str = "openid profile email offline_access grok-cli:access api:access";
 pub const GROK_BORROWED_CLIENT_WARNING: &str = "This uses Grok Build's OAuth client id, which seri does not own. Traffic from the connected account is attributed to that id. If xAI rate-limits, revokes, or rotates it, this subscription stops working, and every other harness using the same id breaks at the same moment.";
@@ -33,6 +33,32 @@ const DEFAULT_POLL_INTERVAL_SECS: u64 = 5;
 const SLOW_DOWN_INCREMENT_SECS: u64 = 5;
 const DEFAULT_GROK_CONTEXT_WINDOW: u32 = 131_072;
 const DEFAULT_GROK_MAX_OUTPUT_TOKENS: u32 = 16_384;
+
+fn parse_semver_tuple(raw: &str) -> Option<(u64, u64, u64)> {
+    let core = raw.trim().split(['-', '+']).next()?;
+    let mut parts = core.split('.');
+    let major = parts.next()?.parse::<u64>().ok()?;
+    let minor = parts.next()?.parse::<u64>().ok()?;
+    let patch = parts.next().unwrap_or("0").parse::<u64>().ok()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    Some((major, minor, patch))
+}
+
+pub fn ensure_min_grok_client_version(version: &str) -> String {
+    let trimmed = version.trim();
+    if trimmed.is_empty() {
+        return GROK_CLIENT_VERSION_DEFAULT.to_string();
+    }
+    match (
+        parse_semver_tuple(trimmed),
+        parse_semver_tuple(GROK_CLIENT_VERSION_DEFAULT),
+    ) {
+        (Some(current), Some(floor)) if current < floor => GROK_CLIENT_VERSION_DEFAULT.to_string(),
+        _ => trimmed.to_string(),
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
@@ -906,7 +932,7 @@ mod tests {
             issuer: base.clone(),
             client_id: "test-grok-client".to_string(),
             proxy_base_url: format!("{base}/v1"),
-            client_version: "1.0.6".to_string(),
+            client_version: GROK_CLIENT_VERSION_DEFAULT.to_string(),
         };
 
         let secrets = Arc::new(MemorySecretStore::new());
@@ -1037,7 +1063,7 @@ mod tests {
                 issuer: base.clone(),
                 client_id: "c".to_string(),
                 proxy_base_url: base.clone(),
-                client_version: "1.0.6".to_string(),
+                client_version: GROK_CLIENT_VERSION_DEFAULT.to_string(),
             };
             let endpoints = GrokOidcEndpoints {
                 device_authorization_endpoint: format!("{base}/device"),
@@ -1076,5 +1102,26 @@ mod tests {
                 "expected {expected_kind:?}, got {err:?}"
             );
         }
+    }
+
+    #[test]
+    fn ensure_min_grok_client_version_upgrades_stale_defaults_and_preserves_newer() {
+        assert_eq!(
+            ensure_min_grok_client_version("1.0.6"),
+            GROK_CLIENT_VERSION_DEFAULT
+        );
+        assert_eq!(
+            ensure_min_grok_client_version("1.0.12"),
+            GROK_CLIENT_VERSION_DEFAULT
+        );
+        assert_eq!(
+            ensure_min_grok_client_version(""),
+            GROK_CLIENT_VERSION_DEFAULT
+        );
+        assert_eq!(
+            ensure_min_grok_client_version(GROK_CLIENT_VERSION_DEFAULT),
+            GROK_CLIENT_VERSION_DEFAULT
+        );
+        assert_eq!(ensure_min_grok_client_version("2.0.0"), "2.0.0");
     }
 }

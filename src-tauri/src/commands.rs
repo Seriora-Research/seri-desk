@@ -1172,7 +1172,10 @@ pub(crate) fn load_grok_oauth_config_from_db(
     else {
         return Ok(GrokOAuthConfig::default());
     };
-    Ok(serde_json::from_value(value).unwrap_or_default())
+    let mut config: GrokOAuthConfig = serde_json::from_value(value).unwrap_or_default();
+    config.client_version =
+        seri_providers::oauth::grok::ensure_min_grok_client_version(&config.client_version);
+    Ok(config)
 }
 
 pub(crate) fn load_codex_oauth_config_from_db(
