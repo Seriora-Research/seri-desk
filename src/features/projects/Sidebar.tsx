@@ -234,8 +234,10 @@ export function Sidebar() {
           data-testid={`session-item-${session.id}`}
           onClick={() => void selectSession(session.id, session.projectId)}
           className={`flex w-full min-w-0 items-center justify-between gap-2 rounded-lg py-1.5 pr-2.5 text-left text-[12.5px] transition-colors ${
-            indented ? "pl-6" : "pl-2.5"
-          } ${
+            selected
+              ? "group-focus-within:pr-8 group-hover:pr-8"
+              : "group-focus-within:pr-13 group-hover:pr-13"
+          } ${indented ? "pl-6" : "pl-2.5"} ${
             selected
               ? "bg-white/[0.07] font-medium text-[#FAFAFA]"
               : isPinnedSplit
@@ -255,6 +257,8 @@ export function Sidebar() {
             <span className="truncate">
               {session.agentName && session.title === `@${session.agentName}` ? "" : session.title}
             </span>
+          </span>
+          <span className="flex shrink-0 items-center gap-1.5 transition-opacity group-focus-within:opacity-0 group-hover:opacity-0">
             {session.workspaceMode === "worktree" && (
               <GitBranch
                 aria-label="Isolated worktree"
@@ -262,8 +266,6 @@ export function Sidebar() {
                 strokeWidth={1.6}
               />
             )}
-          </span>
-          <span className="flex shrink-0 items-center gap-1.5 transition-opacity group-hover:opacity-0">
             {unreadMail > 0 && (
               <span
                 data-testid={`session-unread-mail-${session.id}`}

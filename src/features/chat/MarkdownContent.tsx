@@ -160,14 +160,16 @@ function CodeBlock({ language, code }: { language: string; code: string }) {
   const lines = buildCodeLines(code, language);
 
   return (
-    <div className="my-3 overflow-hidden rounded-lg border border-[var(--border-hairline)] bg-[#0d0d10]">
+    <div className="my-3 w-full max-w-full overflow-hidden rounded-lg border border-[var(--border-hairline)] bg-[#0d0d10]">
       <div className="flex items-center justify-between border-b border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 py-1.5">
-        <span className="font-mono text-[11px] text-[var(--text-muted)]">{language || "text"}</span>
+        <span className="truncate font-mono text-[11px] text-[var(--text-muted)]">
+          {language || "text"}
+        </span>
         <button
           type="button"
           onClick={() => void handleCopy()}
           aria-label="Copy code"
-          className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
+          className="inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
         >
           {copied ? (
             <>
@@ -182,7 +184,7 @@ function CodeBlock({ language, code }: { language: string; code: string }) {
           )}
         </button>
       </div>
-      <pre className="m-0 overflow-x-auto p-3 font-mono text-[12.5px] leading-relaxed">
+      <pre className="m-0 max-w-full overflow-x-auto p-3 font-mono text-[12.5px] leading-relaxed">
         <code>
           {lines.map((line) => (
             <span key={line.offset} className="block">
@@ -227,7 +229,7 @@ const MARKDOWN_COMPONENTS: Components = {
   code({ className, children, ...rest }) {
     return (
       <code
-        className={`rounded border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-1.5 py-0.5 font-mono text-[12.5px] text-[var(--text-primary)] ${className ?? ""}`}
+        className={`break-words rounded border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-1.5 py-0.5 font-mono text-[12.5px] text-[var(--text-primary)] ${className ?? ""}`}
         {...rest}
       >
         {children}
@@ -291,7 +293,7 @@ const MARKDOWN_COMPONENTS: Components = {
   },
   table({ children }) {
     return (
-      <div className="my-3 overflow-x-auto rounded-lg border border-[var(--border-hairline)]">
+      <div className="my-3 w-full max-w-full overflow-x-auto rounded-lg border border-[var(--border-hairline)]">
         <table className="w-full border-collapse text-left text-xs">{children}</table>
       </div>
     );
@@ -321,7 +323,7 @@ export interface MarkdownContentProps {
 
 export function MarkdownContent({ content }: MarkdownContentProps) {
   return (
-    <div className="min-w-0 text-[14.5px] leading-[1.68] tracking-[-0.006em] text-[#e4e4e7]">
+    <div className="w-full min-w-0 max-w-full break-words text-[14.5px] leading-[1.68] tracking-[-0.006em] text-[#e4e4e7]">
       <ReactMarkdown remarkPlugins={[remarkGfm]} components={MARKDOWN_COMPONENTS}>
         {content}
       </ReactMarkdown>

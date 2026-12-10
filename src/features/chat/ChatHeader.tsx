@@ -114,11 +114,14 @@ export function ChatHeader() {
   const activeWorktreeStatus = activeWorktreeId
     ? (worktreeStatusBySession[activeWorktreeId] ?? null)
     : null;
+  const messageCount = transcript?.messages.length ?? 0;
 
   useEffect(() => {
     if (!activeWorktreeId) return;
-    void refreshWorktreeStatus(activeWorktreeId);
-  }, [activeWorktreeId, refreshWorktreeStatus]);
+    if (!isStreaming && messageCount >= 0) {
+      void refreshWorktreeStatus(activeWorktreeId);
+    }
+  }, [activeWorktreeId, isStreaming, messageCount, refreshWorktreeStatus]);
 
   useEffect(() => {
     if (editingTitle) {
@@ -347,7 +350,6 @@ export function ChatHeader() {
   const contextWindow = effectiveContextWindow(selectedModel, selectedContextWindow) ?? 128_000;
   const usageRatio = contextWindow > 0 ? Math.min(1, estimatedTokens / contextWindow) : 0;
   const usagePercent = Math.round(usageRatio * 100);
-  const messageCount = transcript?.messages.length ?? 0;
   const checkpointCount = activeSession ? (checkpointsBySession[activeSession.id]?.length ?? 0) : 0;
   const canGoBack = navIndex > 0;
   const canGoForward = navIndex >= 0 && navIndex < navHistory.length - 1;
