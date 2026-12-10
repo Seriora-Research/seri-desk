@@ -90,6 +90,7 @@ export interface SelectedModel {
 
 export interface TurnMetadata {
   modelId: string;
+  modelDisplayName?: string;
   providerId: string;
   credentialKind: CredentialKind;
   credentialId?: string | null;
