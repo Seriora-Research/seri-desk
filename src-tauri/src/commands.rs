@@ -1543,6 +1543,8 @@ mod tests {
             supports_vision: true,
             reasoning: seri_providers::ReasoningSupport::None,
             pricing: None,
+            context_tiers: Vec::new(),
+            speed_tiers: Vec::new(),
         }];
         save_cached_subscription_models(&state.db, GROK_SUB_CATALOG_CACHE_KEY, &cached_grok);
 

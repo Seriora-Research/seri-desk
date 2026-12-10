@@ -409,6 +409,8 @@ impl LocalRuntimeService {
                 supports_vision: meta.supports_vision.unwrap_or(false),
                 reasoning,
                 pricing: None,
+                context_tiers: Vec::new(),
+                speed_tiers: Vec::new(),
             };
 
             if let Some(override_rec) = override_map.get(model_id.as_str()) {
@@ -547,6 +549,8 @@ fn build_openai_catalog_models(
             supports_vision,
             reasoning: ReasoningSupport::None,
             pricing: None,
+            context_tiers: Vec::new(),
+            speed_tiers: Vec::new(),
         };
 
         if let Some(override_rec) = override_map.get(entry.id.as_str()) {
@@ -815,6 +819,8 @@ mod tests {
             supports_vision: false,
             reasoning: ReasoningSupport::None,
             pricing: None,
+            context_tiers: Vec::new(),
+            speed_tiers: Vec::new(),
         };
 
         let ov = LocalModelOverrideRecord {

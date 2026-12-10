@@ -1,6 +1,8 @@
 use serde::{Deserialize, Serialize};
 use specta_typescript::Number;
 
+use crate::capabilities::{ContextTier, SpeedTier};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub enum CredentialKind {
@@ -105,6 +107,10 @@ pub struct CatalogModel {
     pub supports_vision: bool,
     pub reasoning: ReasoningSupport,
     pub pricing: Option<ModelPricing>,
+    #[serde(default)]
+    pub context_tiers: Vec<ContextTier>,
+    #[serde(default)]
+    pub speed_tiers: Vec<SpeedTier>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
@@ -193,6 +199,12 @@ mod tests {
             .register::<ReasoningWireFormat>()
             .register::<ProviderCapabilities>()
             .register::<ModelPricing>()
+            .register::<crate::capabilities::ContextWireStrategy>()
+            .register::<crate::capabilities::ContextTier>()
+            .register::<crate::capabilities::SpeedMode>()
+            .register::<crate::capabilities::SpeedWireStrategy>()
+            .register::<crate::capabilities::SpeedTier>()
+            .register::<crate::capabilities::TurnExecutionOptions>()
             .register::<CatalogModel>()
             .register::<TokenUsage>()
             .register::<CostStatus>()
@@ -220,6 +232,12 @@ mod tests {
             .unwrap();
         assert!(exported.contains("ProviderDescriptor"));
         assert!(exported.contains("CatalogModel"));
+        assert!(exported.contains("ContextTier"));
+        assert!(exported.contains("ContextWireStrategy"));
+        assert!(exported.contains("SpeedMode"));
+        assert!(exported.contains("SpeedTier"));
+        assert!(exported.contains("SpeedWireStrategy"));
+        assert!(exported.contains("TurnExecutionOptions"));
         assert!(exported.contains("TokenUsage"));
         assert!(exported.contains("CostReport"));
         assert!(exported.contains("ResolvedRoute"));
