@@ -794,6 +794,9 @@ async fn end_to_end_registry_routing_streaming_cost_and_strict_local_cloud_isola
         seed: None,
         extra_headers: BTreeMap::new(),
         openrouter: None,
+        service_tier: None,
+        ollama_num_ctx: None,
+        openrouter_sort: None,
         stall: StallConfig::default(),
     };
 

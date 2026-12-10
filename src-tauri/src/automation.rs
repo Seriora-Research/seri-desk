@@ -465,6 +465,7 @@ async fn run_scheduled_turn_inner(
         &route.model_id,
         route.credential_kind,
         None,
+        &seri_providers::TurnExecutionOptions::default(),
         &cancel,
     )
     .await
@@ -547,6 +548,9 @@ async fn run_scheduled_turn_inner(
         capabilities: target.capabilities.clone(),
         reasoning_support: target.reasoning_support.clone(),
         openrouter: target.openrouter.clone(),
+        service_tier: target.service_tier.clone(),
+        ollama_num_ctx: target.ollama_num_ctx,
+        openrouter_sort: target.openrouter_sort.clone(),
         stall: StallConfig::default(),
     };
 

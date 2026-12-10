@@ -754,6 +754,8 @@ pub fn parse_codex_models_page(
             supports_vision: true,
             reasoning,
             pricing: None,
+            context_tiers: Vec::new(),
+            speed_tiers: Vec::new(),
         });
     }
 

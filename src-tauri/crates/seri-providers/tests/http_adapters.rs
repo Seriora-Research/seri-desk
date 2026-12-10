@@ -174,6 +174,9 @@ fn sample_request(
             ],
         },
         openrouter: None,
+        service_tier: None,
+        ollama_num_ctx: None,
+        openrouter_sort: None,
         stall: StallConfig {
             first_byte_timeout: Duration::from_secs(5),
             idle_timeout: Duration::from_secs(5),
@@ -1091,4 +1094,165 @@ async fn refresh_models_dev_catalog_handles_200_304_etag_and_network_fallback() 
     assert!(service_3
         .find_model("openai", "gpt-5-live", CredentialKind::ApiKey)
         .is_some());
+}
+
+#[tokio::test]
+async fn adapters_translate_service_tier_ollama_num_ctx_openrouter_sort_and_anthropic_beta() {
+    let captured = Arc::new(Mutex::new(Vec::<CapturedRequest>::new()));
+    let captured_ref = Arc::clone(&captured);
+
+    let (base_url, server) = spawn_mock_server(Arc::new(move |req, mut stream| {
+        let captured_ref = Arc::clone(&captured_ref);
+        Box::pin(async move {
+            let path = req.path.clone();
+            captured_ref.lock().await.push(req);
+            let sse = if path.ends_with("/messages") {
+                "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+            } else if path.ends_with("/responses") {
+                "data: {\"type\":\"response.completed\",\"response\":{}}\n\n"
+            } else {
+                "data: [DONE]\n\n"
+            };
+            write_http_response(&mut stream, "200 OK", "text/event-stream", sse).await;
+        })
+    }))
+    .await;
+
+    let registry = ProviderRegistry::with_builtins();
+    let client = ProviderClient::new().unwrap();
+
+    // 1. OpenAI Responses emits service_tier: "priority" (both API key and Subscription paths).
+    let mut responses_req = sample_request(
+        "openai",
+        "gpt-5.6-luna",
+        CredentialKind::Subscription,
+        base_url.clone(),
+        registry
+            .capabilities_for("openai", CredentialKind::Subscription)
+            .unwrap()
+            .clone(),
+    );
+    responses_req.service_tier = Some("priority".to_string());
+    let mut stream = client
+        .stream(
+            ProtocolAdapterKind::OpenAiResponses,
+            responses_req,
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    while let Some(item) = stream.next().await {
+        item.unwrap();
+    }
+
+    // 2. OpenAI Chat Compat emits service_tier and Ollama options.num_ctx.
+    let mut ollama_req = sample_request(
+        "local-ollama",
+        "qwen3:32b",
+        CredentialKind::Local,
+        base_url.clone(),
+        seri_providers::default_local_capabilities(),
+    );
+    ollama_req.service_tier = Some("priority".to_string());
+    ollama_req.ollama_num_ctx = Some(32_768);
+    let mut stream = client
+        .stream(
+            ProtocolAdapterKind::OpenAiChatCompat,
+            ollama_req,
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    while let Some(item) = stream.next().await {
+        item.unwrap();
+    }
+
+    // 3. OpenRouter merges provider.sort = "throughput" alongside existing provider.order without overwriting.
+    let mut or_req = sample_request(
+        "openrouter",
+        "anthropic/claude-sonnet-4.5",
+        CredentialKind::ApiKey,
+        base_url.clone(),
+        registry
+            .capabilities_for("openrouter", CredentialKind::ApiKey)
+            .unwrap()
+            .clone(),
+    );
+    or_req.openrouter = Some(OpenRouterOptions {
+        session_id: None,
+        provider_order: Some(vec!["Anthropic".to_string()]),
+    });
+    or_req.openrouter_sort = Some("throughput".to_string());
+    let mut stream = client
+        .stream(
+            ProtocolAdapterKind::OpenAiChatCompat,
+            or_req,
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    while let Some(item) = stream.next().await {
+        item.unwrap();
+    }
+
+    // 4. Anthropic merges multiple / duplicate anthropic-beta headers cleanly.
+    let mut anthropic_req = sample_request(
+        "anthropic",
+        "claude-sonnet-4-5",
+        CredentialKind::ApiKey,
+        base_url,
+        registry
+            .capabilities_for("anthropic", CredentialKind::ApiKey)
+            .unwrap()
+            .clone(),
+    );
+    anthropic_req.extra_headers.insert(
+        "Anthropic-Beta".to_string(),
+        "interleaved-thinking-2025-05-14".to_string(),
+    );
+    anthropic_req.extra_headers.insert(
+        "anthropic-beta".to_string(),
+        "context-1m-2025-08-07, interleaved-thinking-2025-05-14".to_string(),
+    );
+    let mut stream = client
+        .stream(
+            ProtocolAdapterKind::AnthropicMessages,
+            anthropic_req,
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    while let Some(item) = stream.next().await {
+        item.unwrap();
+    }
+
+    let requests = captured.lock().await;
+    assert_eq!(requests.len(), 4);
+
+    let responses_body = requests[0].json_body();
+    assert_eq!(responses_body["service_tier"], json!("priority"));
+
+    let ollama_body = requests[1].json_body();
+    assert_eq!(ollama_body["service_tier"], json!("priority"));
+    assert_eq!(ollama_body["options"], json!({ "num_ctx": 32_768 }));
+
+    let or_body = requests[2].json_body();
+    assert_eq!(
+        or_body["provider"],
+        json!({
+            "order": ["Anthropic"],
+            "allow_fallbacks": false,
+            "sort": "throughput"
+        })
+    );
+
+    assert_eq!(
+        requests[3]
+            .headers
+            .get("anthropic-beta")
+            .map(String::as_str),
+        Some("interleaved-thinking-2025-05-14,context-1m-2025-08-07")
+    );
+
+    server.abort();
 }

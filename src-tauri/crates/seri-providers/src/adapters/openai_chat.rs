@@ -125,6 +125,42 @@ pub(crate) fn build_body(req: &StreamRequest) -> Value {
         }
     }
 
+    if let Some(service_tier) = req
+        .service_tier
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        body.insert("service_tier".to_string(), json!(service_tier));
+    }
+
+    if let Some(num_ctx) = req.ollama_num_ctx.filter(|&n| n > 0) {
+        match body.get_mut("options").and_then(Value::as_object_mut) {
+            Some(options) => {
+                options.insert("num_ctx".to_string(), json!(num_ctx));
+            }
+            None => {
+                body.insert("options".to_string(), json!({ "num_ctx": num_ctx }));
+            }
+        }
+    }
+
+    if let Some(sort) = req
+        .openrouter_sort
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        match body.get_mut("provider").and_then(Value::as_object_mut) {
+            Some(provider) => {
+                provider.insert("sort".to_string(), json!(sort));
+            }
+            None => {
+                body.insert("provider".to_string(), json!({ "sort": sort }));
+            }
+        }
+    }
+
     Value::Object(body)
 }
 
