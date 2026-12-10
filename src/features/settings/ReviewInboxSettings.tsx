@@ -65,7 +65,7 @@ function ProposalCard({
   return (
     <article
       data-testid={`review-proposal-${proposal.id}`}
-      className="flex flex-col gap-3 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-primary)] p-4"
+      className="flex flex-col gap-3 py-4 first:pt-1 last:pb-1"
     >
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div className="min-w-0 flex-1">
@@ -73,8 +73,8 @@ function ProposalCard({
             <Badge
               className={
                 proposal.kind === "memory"
-                  ? "border-[#2c3a5e] bg-[#111726] text-[#93c5fd]"
-                  : "border-[#3f3422] bg-[#1a1611] text-[#fcd34d]"
+                  ? "bg-[#141e33] text-[#93c5fd]"
+                  : "bg-[#1f1910] text-[#fcd34d]"
               }
             >
               {proposal.kind === "memory" ? "Memory" : "Skill"}
@@ -83,24 +83,22 @@ function ProposalCard({
             {view.staleOnDisk && (
               <Badge
                 data-testid={`review-stale-${proposal.id}`}
-                className="border-[#5b4b31] bg-[#1a1611] text-[#fcd34d]"
+                className="bg-[#1f1910] text-[#fcd34d]"
               >
                 <AlertTriangle className="h-2.5 w-2.5" strokeWidth={1.75} />
                 <span>Changed on disk</span>
               </Badge>
             )}
           </div>
-          <h4 className="mt-1.5 text-xs font-medium text-[var(--text-primary)]">
-            {proposal.title}
-          </h4>
-          <p className="mt-0.5 truncate font-mono text-[10px] text-[var(--text-muted)]">
+          <h4 className="mt-1.5 text-[13px] font-medium text-[#FAFAFA]">{proposal.title}</h4>
+          <p className="mt-0.5 truncate font-mono text-[10.5px] text-[#71717A]">
             {proposal.targetPath}
           </p>
         </div>
       </div>
 
       {view.staleOnDisk && (
-        <div className="flex items-center gap-2 rounded-lg border border-[#3f3422] bg-[#1a1611] px-3 py-2 text-[11px] text-[#fcd34d]">
+        <div className="flex items-center gap-2 rounded-lg bg-[#1f1910] px-3 py-2 text-[11px] text-[#fcd34d]">
           <AlertTriangle className="h-3.5 w-3.5 shrink-0" strokeWidth={1.5} />
           <span>
             Target file changed on disk after this proposal was staged. Approving with stale state
@@ -115,7 +113,7 @@ function ProposalCard({
         <div className="flex flex-col gap-1.5">
           <label
             htmlFor={`edit-proposal-${proposal.id}`}
-            className="text-[11px] font-medium text-[var(--text-secondary)]"
+            className="text-[11px] font-medium text-[#A1A1AA]"
           >
             Edit content before approving
           </label>
@@ -126,7 +124,7 @@ function ProposalCard({
             value={draftContent}
             disabled={busy}
             onChange={(e) => setDraftContent(e.target.value)}
-            className="w-full resize-y rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 py-2 font-mono text-xs text-[var(--text-primary)] focus:border-[#3f3f4a] focus:outline-none"
+            className="w-full resize-y rounded-lg bg-white/[0.045] px-3 py-2 font-mono text-xs text-[#FAFAFA] focus:bg-white/[0.07] focus:outline-none focus:ring-1 focus:ring-white/[0.16]"
           />
         </div>
       )}
@@ -134,7 +132,7 @@ function ProposalCard({
       {localError && (
         <div
           role="alert"
-          className="flex items-center gap-2 rounded-lg border border-[#3f2226] bg-[#1a1113] px-3 py-2 text-xs text-[#fca5a5]"
+          className="flex items-center gap-2 rounded-lg bg-[#241316] px-3 py-2 text-xs text-[#fca5a5]"
         >
           <AlertCircle className="h-3.5 w-3.5 shrink-0" strokeWidth={1.5} />
           <span>{localError}</span>
@@ -255,17 +253,17 @@ export function ReviewInboxSettings() {
 
   return (
     <section data-testid="review-inbox-settings" className="flex flex-col gap-5">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="inline-flex rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-primary)] p-0.5">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.06] pb-3">
+        <div className="flex items-center gap-1">
           <button
             type="button"
             data-testid="review-tab-pending"
             aria-pressed={tab === "pending"}
             onClick={() => setTab("pending")}
-            className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
+            className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
               tab === "pending"
-                ? "bg-[var(--bg-elevated)] text-[var(--text-primary)]"
-                : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                ? "bg-white/[0.1] text-[#FAFAFA]"
+                : "text-[#8E8E99] hover:text-[#FAFAFA]"
             }`}
           >
             <span>Pending</span>
@@ -278,10 +276,10 @@ export function ReviewInboxSettings() {
             data-testid="review-tab-active"
             aria-pressed={tab === "active"}
             onClick={() => setTab("active")}
-            className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
+            className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
               tab === "active"
-                ? "bg-[var(--bg-elevated)] text-[var(--text-primary)]"
-                : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                ? "bg-white/[0.1] text-[#FAFAFA]"
+                : "text-[#8E8E99] hover:text-[#FAFAFA]"
             }`}
           >
             <span>Active Memory &amp; Skills</span>
@@ -304,17 +302,17 @@ export function ReviewInboxSettings() {
 
       {tab === "pending" ? (
         pendingReviews.length === 0 ? (
-          <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-primary)] p-6 text-center">
-            <p className="text-xs font-medium text-[var(--text-primary)]">
+          <div className="py-6 text-center">
+            <p className="text-xs font-medium text-[#D4D4D8]">
               No pending memory or skill proposals.
             </p>
-            <p className="mt-1 text-xs text-[var(--text-muted)]">
+            <p className="mt-1 text-xs text-[#71717A]">
               Proposed updates from the Background Archivist will appear here with diffs for review
               before writing to disk.
             </p>
           </div>
         ) : (
-          <div className="flex flex-col gap-4">
+          <div className="divide-y divide-white/[0.06]">
             {pendingReviews.map((view) => (
               <ProposalCard
                 key={view.proposal.id}
@@ -326,11 +324,11 @@ export function ReviewInboxSettings() {
           </div>
         )
       ) : (
-        <div className="flex flex-col gap-5">
+        <div className="flex flex-col gap-6">
           {memoryError && (
             <div
               role="alert"
-              className="flex items-center gap-2 rounded-lg border border-[#3f2226] bg-[#1a1113] px-3 py-2 text-xs text-[#fca5a5]"
+              className="flex items-center gap-2 rounded-lg bg-[#241316] px-3 py-2 text-xs text-[#fca5a5]"
             >
               <AlertCircle className="h-3.5 w-3.5 shrink-0" strokeWidth={1.5} />
               <span>{memoryError}</span>
@@ -338,33 +336,33 @@ export function ReviewInboxSettings() {
           )}
 
           {memoryFeedback && (
-            <div className="rounded-lg border border-[#254434] bg-[#102018] px-3 py-2 text-xs text-[#86efac]">
+            <div className="rounded-lg bg-[#102018] px-3 py-2 text-xs text-[#86efac]">
               {memoryFeedback}
             </div>
           )}
 
-          <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-primary)] p-4">
+          <div className="rounded-xl bg-white/[0.025] p-4">
             <div className="flex items-center gap-2">
-              <Sparkles className="h-3.5 w-3.5 text-[var(--text-secondary)]" strokeWidth={1.5} />
-              <h4 className="text-xs font-medium text-[var(--text-primary)]">
+              <Sparkles className="h-3.5 w-3.5 text-[#8E8E99]" strokeWidth={1.5} />
+              <h4 className="text-[13px] font-semibold tracking-[-0.01em] text-[#FAFAFA]">
                 Background Archivist
               </h4>
             </div>
-            <p className="mt-1 text-[11px] text-[var(--text-muted)]">
+            <p className="mt-1 text-[11.5px] text-[#71717A]">
               Extracts durable preferences, workspace conventions, and recurring skills from long
               sessions.
             </p>
 
-            <div className="mt-3 flex flex-wrap items-center gap-3">
+            <div className="mt-3 flex flex-wrap items-center gap-2">
               <button
                 type="button"
                 data-testid="archivist-enabled-toggle"
                 aria-pressed={archivistConfig?.enabled ?? true}
                 onClick={() => void handleToggleArchivist("enabled")}
-                className={`inline-flex items-center gap-2 rounded-md border px-2.5 py-1.5 text-xs font-medium transition-colors ${
+                className={`inline-flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors ${
                   (archivistConfig?.enabled ?? true)
-                    ? "border-[#254434] bg-[#102018] text-[#86efac]"
-                    : "border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--text-muted)]"
+                    ? "bg-[#102018] text-[#86efac]"
+                    : "bg-white/[0.04] text-[#71717A] hover:text-[#FAFAFA]"
                 }`}
               >
                 <span>Archivist: {(archivistConfig?.enabled ?? true) ? "ON" : "OFF"}</span>
@@ -375,10 +373,10 @@ export function ReviewInboxSettings() {
                 data-testid="archivist-approval-toggle"
                 aria-pressed={archivistConfig?.approvalRequired ?? true}
                 onClick={() => void handleToggleArchivist("approvalRequired")}
-                className={`inline-flex items-center gap-2 rounded-md border px-2.5 py-1.5 text-xs font-medium transition-colors ${
+                className={`inline-flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors ${
                   (archivistConfig?.approvalRequired ?? true)
-                    ? "border-[#2c3a5e] bg-[#111726] text-[#93c5fd]"
-                    : "border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--text-muted)]"
+                    ? "bg-[#141e33] text-[#93c5fd]"
+                    : "bg-white/[0.04] text-[#71717A] hover:text-[#FAFAFA]"
                 }`}
               >
                 <span>
@@ -388,7 +386,7 @@ export function ReviewInboxSettings() {
             </div>
           </div>
 
-          <div className="flex flex-col gap-4">
+          <div className="divide-y divide-white/[0.06]">
             {[
               {
                 scope: "user" as const,
@@ -412,18 +410,15 @@ export function ReviewInboxSettings() {
                 cap: memoryContents?.projectCap ?? 2200,
               },
             ].map((item) => (
-              <div
-                key={item.scope}
-                className="flex flex-col gap-2 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-primary)] p-4"
-              >
+              <div key={item.scope} className="flex flex-col gap-2 py-4 first:pt-0 last:pb-0">
                 <div className="flex items-center justify-between gap-2">
                   <label
                     htmlFor={`memory-editor-${item.scope}`}
-                    className="text-xs font-medium text-[var(--text-primary)]"
+                    className="text-xs font-medium text-[#FAFAFA]"
                   >
                     {item.label}
                   </label>
-                  <span className="font-mono text-[10px] text-[var(--text-muted)]">
+                  <span className="font-mono text-[10.5px] text-[#71717A]">
                     {item.value.length} / {item.cap} chars
                   </span>
                 </div>
@@ -434,7 +429,7 @@ export function ReviewInboxSettings() {
                   value={item.value}
                   onChange={(e) => item.onChange(e.target.value)}
                   placeholder="No entries yet."
-                  className="w-full resize-y rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 py-2 font-mono text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[#3f3f4a] focus:outline-none"
+                  className="w-full resize-y rounded-lg bg-white/[0.045] px-3 py-2 font-mono text-xs text-[#FAFAFA] placeholder:text-[#63636E] focus:bg-white/[0.07] focus:outline-none focus:ring-1 focus:ring-white/[0.16]"
                 />
                 <div className="flex justify-end">
                   <Button
@@ -452,33 +447,30 @@ export function ReviewInboxSettings() {
             ))}
           </div>
 
-          <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-primary)] p-4">
+          <div className="border-t border-white/[0.06] pt-6">
             <div className="flex items-center justify-between gap-2">
-              <h4 className="text-xs font-medium text-[var(--text-primary)]">
+              <h4 className="text-[13px] font-semibold tracking-[-0.01em] text-[#FAFAFA]">
                 Active Skills ({activeSkills.length})
               </h4>
-              <span className="font-mono text-[10px] text-[var(--text-muted)]">
+              <span className="font-mono text-[10.5px] text-[#71717A]">
                 {activeProject?.name ?? activeProjectId}
               </span>
             </div>
 
             {activeSkills.length === 0 ? (
-              <p className="mt-2 text-xs text-[var(--text-muted)]">
+              <p className="mt-2 text-xs text-[#71717A]">
                 No skills discovered in this project or enabled plugins.
               </p>
             ) : (
-              <ul className="mt-3 flex flex-col gap-2">
+              <ul className="mt-2 divide-y divide-white/[0.06]">
                 {activeSkills.map((skill) => (
-                  <li
-                    key={skill.name}
-                    className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 py-2"
-                  >
+                  <li key={skill.name} className="py-2.5 first:pt-1 last:pb-1">
                     <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="font-mono text-xs font-medium text-[var(--text-primary)]">
+                      <span className="font-mono text-xs font-medium text-[#FAFAFA]">
                         {skill.name}
                       </span>
                       {skill.argumentHint && (
-                        <span className="font-mono text-[10px] text-[var(--text-muted)]">
+                        <span className="font-mono text-[10.5px] text-[#71717A]">
                           {skill.argumentHint}
                         </span>
                       )}
@@ -486,9 +478,7 @@ export function ReviewInboxSettings() {
                       {skill.disableModelInvocation && <Badge variant="muted">Manual only</Badge>}
                     </div>
                     {skill.description && (
-                      <p className="mt-1 text-xs text-[var(--text-secondary)]">
-                        {skill.description}
-                      </p>
+                      <p className="mt-1 text-xs text-[#A1A1AA]">{skill.description}</p>
                     )}
                   </li>
                 ))}

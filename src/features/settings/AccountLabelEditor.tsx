@@ -69,7 +69,7 @@ export function AccountLabelEditor({
               setEditing(false);
             }
           }}
-          className="h-6 w-40 rounded border border-[#3f3f4a] bg-[var(--bg-surface)] px-2 text-xs text-[var(--text-primary)] focus:outline-none"
+          className="h-6 w-40 rounded-md bg-white/[0.06] px-2 text-xs text-[#FAFAFA] focus:outline-none focus:ring-1 focus:ring-white/[0.2]"
         />
         <Button
           variant="ghost"
@@ -118,7 +118,7 @@ export function AccountLabelEditor({
           setDraft(label);
           setEditing(true);
         }}
-        className="rounded p-0.5 text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] disabled:pointer-events-none disabled:opacity-45"
+        className="rounded p-0.5 text-[#71717A] transition-colors hover:bg-white/[0.07] hover:text-[#FAFAFA] disabled:pointer-events-none disabled:opacity-45"
       >
         <Pencil className="h-3 w-3" strokeWidth={1.5} />
       </button>

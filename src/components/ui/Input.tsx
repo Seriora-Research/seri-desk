@@ -8,7 +8,7 @@ export function Input({ label, id, className = "", ...rest }: InputProps) {
   const inputElement = (
     <input
       id={id}
-      className={`h-8 w-full rounded-md border border-[var(--border-hairline)] bg-[var(--bg-primary)] px-2.5 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] transition-colors focus:border-[#3f3f4a] focus:outline-none focus:ring-1 focus:ring-[#3f3f4a] disabled:opacity-50 ${className}`}
+      className={`h-8 w-full rounded-lg bg-white/[0.045] px-2.5 text-xs text-[var(--text-primary)] placeholder:text-[#63636E] transition-colors focus:bg-white/[0.07] focus:outline-none focus:ring-1 focus:ring-white/[0.16] disabled:opacity-50 ${className}`}
       {...rest}
     />
   );

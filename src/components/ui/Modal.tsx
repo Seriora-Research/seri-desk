@@ -54,7 +54,7 @@ export function Modal({
         aria-labelledby={titleId}
         aria-label={ariaLabel}
         data-testid={testId}
-        className={`relative z-10 w-full overflow-hidden rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-2xl ${className}`}
+        className={`relative z-10 w-full overflow-hidden rounded-2xl bg-[#131317] text-[var(--text-primary)] shadow-2xl ring-1 ring-white/[0.08] ${className}`}
       >
         {children}
       </div>
