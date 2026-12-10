@@ -7,8 +7,8 @@ use uuid::Uuid;
 use crate::error::StorageError;
 use crate::models::{
     ArtifactRecord, CreateProjectInput, CreateSessionInput, DbIntegrityReport, MessageSearchHit,
-    Project, ProjectKind, ScrubReport, SessionCompactState, SessionSummary, StoredMessage,
-    UpdateProjectInput, GENERAL_PROJECT_ID,
+    Project, ProjectKind, ScrubReport, SessionAgentState, SessionCompactState, SessionSummary,
+    SessionWorkspaceMode, StoredMessage, UpdateProjectInput, GENERAL_PROJECT_ID,
 };
 use crate::redact::{redact_json, redact_text, SecretKind};
 
@@ -16,6 +16,15 @@ use super::{now_ms, Database};
 
 const DEFAULT_SEARCH_LIMIT: u32 = 20;
 const MAX_SEARCH_LIMIT: u32 = 200;
+pub(super) const SESSION_SELECT_SQL: &str =
+    "SELECT s.id, s.project_id, s.parent_session_id, s.fork_from_seq, s.title,
+            s.model_provider, s.model_id, s.credential_kind, s.reasoning_effort,
+            s.agent_name, s.system_prompt_override, s.credential_id,
+            s.workspace_mode, s.worktree_path, s.worktree_branch, s.agent_state,
+            (SELECT COUNT(*) FROM session_mailbox m WHERE m.to_session_id = s.id AND m.status = 'unread') AS unread_mail_count,
+            s.created_at_ms, s.updated_at_ms
+     FROM sessions s";
+
 pub(super) const DEFAULT_SESSION_TITLE: &str = "New session";
 
 struct ExistingMessageRow {
@@ -186,14 +195,12 @@ impl Database {
 
     pub fn list_sessions(&self, project_id: &str) -> Result<Vec<SessionSummary>, StorageError> {
         let conn = self.read_lock()?;
-        let mut stmt = conn.prepare(
-            "SELECT id, project_id, parent_session_id, fork_from_seq, title,
-                    model_provider, model_id, credential_kind, reasoning_effort,
-                    created_at_ms, updated_at_ms
-             FROM sessions
-             WHERE project_id = ?1
-             ORDER BY updated_at_ms DESC, created_at_ms DESC",
-        )?;
+        let sql = format!(
+            "{SESSION_SELECT_SQL}
+             WHERE s.project_id = ?1
+             ORDER BY s.updated_at_ms DESC, s.created_at_ms DESC"
+        );
+        let mut stmt = conn.prepare(&sql)?;
         let rows = stmt.query_map(params![project_id], map_session_row)?;
         let mut sessions = Vec::new();
         for row in rows {
@@ -204,17 +211,10 @@ impl Database {
 
     pub fn get_session(&self, id: &str) -> Result<Option<SessionSummary>, StorageError> {
         let conn = self.read_lock()?;
-        conn.query_row(
-            "SELECT id, project_id, parent_session_id, fork_from_seq, title,
-                    model_provider, model_id, credential_kind, reasoning_effort,
-                    created_at_ms, updated_at_ms
-             FROM sessions
-             WHERE id = ?1",
-            params![id],
-            map_session_row,
-        )
-        .optional()
-        .map_err(StorageError::from)
+        let sql = format!("{SESSION_SELECT_SQL} WHERE s.id = ?1");
+        conn.query_row(&sql, params![id], map_session_row)
+            .optional()
+            .map_err(StorageError::from)
     }
 
     pub fn session_exists(&self, session_id: &str) -> Result<bool, StorageError> {
@@ -267,6 +267,14 @@ impl Database {
             model_id: None,
             credential_kind: None,
             reasoning_effort: None,
+            agent_name: None,
+            system_prompt_override: None,
+            credential_id: None,
+            workspace_mode: SessionWorkspaceMode::Inherit,
+            worktree_path: None,
+            worktree_branch: None,
+            agent_state: SessionAgentState::Idle,
+            unread_mail_count: 0,
             created_at_ms: now,
             updated_at_ms: now,
         })
@@ -1021,17 +1029,10 @@ pub(super) fn get_session_tx(
     conn: &Connection,
     id: &str,
 ) -> Result<Option<SessionSummary>, StorageError> {
-    conn.query_row(
-        "SELECT id, project_id, parent_session_id, fork_from_seq, title,
-                model_provider, model_id, credential_kind, reasoning_effort,
-                created_at_ms, updated_at_ms
-         FROM sessions
-         WHERE id = ?1",
-        params![id],
-        map_session_row,
-    )
-    .optional()
-    .map_err(StorageError::from)
+    let sql = format!("{SESSION_SELECT_SQL} WHERE s.id = ?1");
+    conn.query_row(&sql, params![id], map_session_row)
+        .optional()
+        .map_err(StorageError::from)
 }
 
 fn collect_artifact_shas(value: &Value, out: &mut HashSet<String>) {
@@ -1220,7 +1221,15 @@ fn map_project_row(row: &Row<'_>) -> rusqlite::Result<Project> {
     })
 }
 
-fn map_session_row(row: &Row<'_>) -> rusqlite::Result<SessionSummary> {
+pub(super) fn map_session_row(row: &Row<'_>) -> rusqlite::Result<SessionSummary> {
+    let workspace_mode_raw: String = row.get(12)?;
+    let workspace_mode = SessionWorkspaceMode::from_db_str(&workspace_mode_raw)
+        .unwrap_or(SessionWorkspaceMode::Inherit);
+    let agent_state_raw: String = row.get(15)?;
+    let agent_state =
+        SessionAgentState::from_db_str(&agent_state_raw).unwrap_or(SessionAgentState::Idle);
+    let unread_raw: i64 = row.get(16)?;
+
     Ok(SessionSummary {
         id: row.get(0)?,
         project_id: row.get(1)?,
@@ -1231,8 +1240,16 @@ fn map_session_row(row: &Row<'_>) -> rusqlite::Result<SessionSummary> {
         model_id: row.get(6)?,
         credential_kind: row.get(7)?,
         reasoning_effort: row.get(8)?,
-        created_at_ms: row.get(9)?,
-        updated_at_ms: row.get(10)?,
+        agent_name: row.get(9)?,
+        system_prompt_override: row.get(10)?,
+        credential_id: row.get(11)?,
+        workspace_mode,
+        worktree_path: row.get(13)?,
+        worktree_branch: row.get(14)?,
+        agent_state,
+        unread_mail_count: u32::try_from(unread_raw.max(0)).unwrap_or(u32::MAX),
+        created_at_ms: row.get(17)?,
+        updated_at_ms: row.get(18)?,
     })
 }
 

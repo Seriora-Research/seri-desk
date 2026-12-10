@@ -60,6 +60,66 @@ pub struct UpdateProjectInput {
     pub archived: Option<bool>,
 }
 
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, specta::Type,
+)]
+#[serde(rename_all = "kebab-case")]
+pub enum SessionWorkspaceMode {
+    #[default]
+    Inherit,
+    Worktree,
+}
+
+impl SessionWorkspaceMode {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Inherit => "inherit",
+            Self::Worktree => "worktree",
+        }
+    }
+
+    pub fn from_db_str(raw: &str) -> Option<Self> {
+        match raw {
+            "inherit" => Some(Self::Inherit),
+            "worktree" => Some(Self::Worktree),
+            _ => None,
+        }
+    }
+}
+
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, specta::Type,
+)]
+#[serde(rename_all = "kebab-case")]
+pub enum SessionAgentState {
+    #[default]
+    Idle,
+    Working,
+    WaitingHuman,
+    Error,
+}
+
+impl SessionAgentState {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Idle => "idle",
+            Self::Working => "working",
+            Self::WaitingHuman => "waiting-human",
+            Self::Error => "error",
+        }
+    }
+
+    pub fn from_db_str(raw: &str) -> Option<Self> {
+        match raw {
+            "idle" => Some(Self::Idle),
+            "working" => Some(Self::Working),
+            "waiting-human" => Some(Self::WaitingHuman),
+            "error" => Some(Self::Error),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionSummary {
@@ -73,10 +133,154 @@ pub struct SessionSummary {
     pub model_id: Option<String>,
     pub credential_kind: Option<String>,
     pub reasoning_effort: Option<String>,
+    #[serde(default)]
+    pub agent_name: Option<String>,
+    #[serde(default)]
+    pub system_prompt_override: Option<String>,
+    #[serde(default)]
+    pub credential_id: Option<String>,
+    #[serde(default)]
+    pub workspace_mode: SessionWorkspaceMode,
+    #[serde(default)]
+    pub worktree_path: Option<String>,
+    #[serde(default)]
+    pub worktree_branch: Option<String>,
+    #[serde(default)]
+    pub agent_state: SessionAgentState,
+    #[serde(default)]
+    pub unread_mail_count: u32,
     #[specta(type = Number)]
     pub created_at_ms: i64,
     #[specta(type = Number)]
     pub updated_at_ms: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateAgentSessionInput {
+    pub project_id: String,
+    pub parent_session_id: Option<String>,
+    pub title: Option<String>,
+    pub agent_name: Option<String>,
+    pub system_prompt_override: Option<String>,
+    pub model_provider: Option<String>,
+    pub model_id: Option<String>,
+    pub credential_kind: Option<String>,
+    pub credential_id: Option<String>,
+    pub reasoning_effort: Option<String>,
+    #[serde(default)]
+    pub workspace_mode: SessionWorkspaceMode,
+    pub worktree_path: Option<String>,
+    pub worktree_branch: Option<String>,
+}
+
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, specta::Type,
+)]
+#[serde(rename_all = "kebab-case")]
+pub enum MailboxMessageKind {
+    #[default]
+    Task,
+    Reply,
+    Note,
+    Handoff,
+}
+
+impl MailboxMessageKind {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Task => "task",
+            Self::Reply => "reply",
+            Self::Note => "note",
+            Self::Handoff => "handoff",
+        }
+    }
+
+    pub fn from_db_str(raw: &str) -> Option<Self> {
+        match raw {
+            "task" => Some(Self::Task),
+            "reply" => Some(Self::Reply),
+            "note" => Some(Self::Note),
+            "handoff" => Some(Self::Handoff),
+            _ => None,
+        }
+    }
+}
+
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, specta::Type,
+)]
+#[serde(rename_all = "kebab-case")]
+pub enum MailboxMessageStatus {
+    #[default]
+    Unread,
+    Delivered,
+    Processed,
+    Dropped,
+}
+
+impl MailboxMessageStatus {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Unread => "unread",
+            Self::Delivered => "delivered",
+            Self::Processed => "processed",
+            Self::Dropped => "dropped",
+        }
+    }
+
+    pub fn from_db_str(raw: &str) -> Option<Self> {
+        match raw {
+            "unread" => Some(Self::Unread),
+            "delivered" => Some(Self::Delivered),
+            "processed" => Some(Self::Processed),
+            "dropped" => Some(Self::Dropped),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct MailboxContextRef {
+    pub kind: String,
+    pub label: String,
+    pub target: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionMailRecord {
+    pub id: String,
+    pub project_id: String,
+    pub from_session_id: Option<String>,
+    pub from_agent_name: Option<String>,
+    pub to_session_id: String,
+    pub kind: MailboxMessageKind,
+    pub hop_depth: u32,
+    pub correlation_id: Option<String>,
+    pub body: String,
+    pub context_refs: Vec<MailboxContextRef>,
+    pub status: MailboxMessageStatus,
+    #[specta(type = Number)]
+    pub created_at_ms: i64,
+    #[specta(type = Option<Number>)]
+    pub delivered_at_ms: Option<i64>,
+    #[specta(type = Option<Number>)]
+    pub processed_at_ms: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NewSessionMailInput {
+    pub project_id: String,
+    pub from_session_id: Option<String>,
+    pub to_session_id: String,
+    pub kind: MailboxMessageKind,
+    pub hop_depth: u32,
+    pub correlation_id: Option<String>,
+    pub body: String,
+    pub context_refs: Vec<MailboxContextRef>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]

@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
+use std::sync::atomic::AtomicU32;
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
@@ -9,15 +10,18 @@ use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine;
 use serde_json::Value;
 use seri_core::{
-    ask_plan_questions_tool_definition, ask_user_tool_definition,
+    ask_plan_questions_tool_definition, ask_user_tool_definition, coordinator_tool_definitions,
     dispatch_subagents_tool_definition, execute_ask_plan_questions, execute_ask_user,
     execute_dispatch_subagents, execute_submit_plan, execute_todo_tool, format_todo_tool_output,
-    is_plan_mode_tool, strip_mutating_tool_definitions, submit_plan_tool_definition,
-    todo_tool_definition, AgentRegistry, CoreError, DenialKind, InterruptGate, ModelStreamer,
-    ProviderModelStreamer, ResolvedChildRoute, RoleRouteOverride, RoleRouteTable, StreamFuture,
-    SubagentDispatchContext, SubagentRouteResolver, SummaryGenerator, ToolCallContext,
-    ToolExecutionOutcome, ToolExecutor, TurnConfig, TurnEvent, ASK_PLAN_QUESTIONS_TOOL_NAME,
-    ASK_USER_TOOL_NAME, DISPATCH_SUBAGENTS_TOOL_NAME, SUBMIT_PLAN_TOOL_NAME, TODO_TOOL_NAME,
+    is_coordinator_read_only_tool, is_plan_mode_tool, strip_mutating_tool_definitions,
+    submit_plan_tool_definition, todo_tool_definition, AgentRegistry, CoreError, DenialKind,
+    InterruptGate, ModelStreamer, ProviderModelStreamer, ResolvedChildRoute, RoleRouteOverride,
+    RoleRouteTable, StreamFuture, SubagentDispatchContext, SubagentRouteResolver, SummaryGenerator,
+    ToolCallContext, ToolExecutionOutcome, ToolExecutor, TurnConfig, TurnEvent,
+    ASK_PLAN_QUESTIONS_TOOL_NAME, ASK_USER_TOOL_NAME, DISPATCH_SUBAGENTS_TOOL_NAME,
+    LIST_PROJECT_SESSIONS_TOOL_NAME, READ_SESSION_SUMMARY_TOOL_NAME,
+    SEND_SESSION_MESSAGE_TOOL_NAME, SPAWN_AGENT_SESSION_TOOL_NAME, SUBMIT_PLAN_TOOL_NAME,
+    TODO_TOOL_NAME,
 };
 use seri_extensions::{
     is_stdio_approved, mcp_tools_to_definitions, model_invocable_skills,
@@ -41,6 +45,10 @@ use crate::credentials::{
 };
 use crate::state::{AppState, CatalogMemoryCache};
 
+use super::coordinator::{
+    execute_list_project_sessions, execute_read_session_summary, execute_send_session_message,
+    execute_spawn_agent_session, SessionRouteSnapshot,
+};
 use super::now_ms;
 use super::routing::{
     load_or_populate_enriched_catalog, resolve_api_key_target_with,
@@ -512,6 +520,7 @@ impl SubagentRouteResolver for AppSubagentRouteResolver {
 }
 
 pub(super) struct AgentToolRouter {
+    pub(super) app_state: AppState,
     pub(super) base: Arc<ToolSuite>,
     pub(super) db: Database,
     pub(super) interrupts: Arc<InterruptGate>,
@@ -528,6 +537,10 @@ pub(super) struct AgentToolRouter {
     pub(super) subagent_parent_config: TurnConfig,
     pub(super) subagent_streamer: Arc<dyn ModelStreamer>,
     pub(super) subagent_summarizer: Arc<dyn SummaryGenerator>,
+    pub(super) parent_route: SessionRouteSnapshot,
+    pub(super) current_hop_depth: u32,
+    pub(super) correlation_id: Option<String>,
+    pub(super) spawns_this_turn: Arc<AtomicU32>,
 }
 
 impl AgentToolRouter {
@@ -703,6 +716,7 @@ impl ToolExecutor for AgentToolRouter {
         if let Some(skill_def) = skill_tool_definition(&self.skills) {
             defs.push(skill_def);
         }
+        defs.extend(coordinator_tool_definitions());
         if self.plan_mode {
             defs.push(ask_plan_questions_tool_definition());
             defs.push(submit_plan_tool_definition());
@@ -717,6 +731,7 @@ impl ToolExecutor for AgentToolRouter {
     fn is_read_only(&self, name: &str) -> bool {
         self.base.is_read_only(name)
             || is_plan_mode_tool(name)
+            || is_coordinator_read_only_tool(name)
             || matches!(name, TODO_TOOL_NAME | SKILL_TOOL_NAME)
     }
 
@@ -790,6 +805,52 @@ impl ToolExecutor for AgentToolRouter {
                 }
             }),
             SKILL_TOOL_NAME => Box::pin(async move { self.execute_skill(arguments) }),
+            SPAWN_AGENT_SESSION_TOOL_NAME => Box::pin(async move {
+                if self.plan_mode {
+                    return ToolExecutionOutcome::Denied {
+                        kind: DenialKind::Blocked,
+                        reason: "spawn_agent_session is disabled while Plan Mode is active."
+                            .to_string(),
+                        is_destructive: false,
+                        withhold_arguments: false,
+                    };
+                }
+                execute_spawn_agent_session(
+                    &self.app_state,
+                    &ctx,
+                    arguments,
+                    &self.parent_route,
+                    self.current_hop_depth,
+                    self.correlation_id.as_deref(),
+                    &self.spawns_this_turn,
+                )
+            }),
+            SEND_SESSION_MESSAGE_TOOL_NAME => Box::pin(async move {
+                if self.plan_mode {
+                    return ToolExecutionOutcome::Denied {
+                        kind: DenialKind::Blocked,
+                        reason: "send_session_message is disabled while Plan Mode is active."
+                            .to_string(),
+                        is_destructive: false,
+                        withhold_arguments: false,
+                    };
+                }
+                execute_send_session_message(
+                    &self.app_state,
+                    &ctx,
+                    arguments,
+                    self.current_hop_depth,
+                    self.correlation_id.as_deref(),
+                )
+            }),
+            LIST_PROJECT_SESSIONS_TOOL_NAME => {
+                Box::pin(async move { execute_list_project_sessions(&self.app_state, &ctx) })
+            }
+            READ_SESSION_SUMMARY_TOOL_NAME => {
+                Box::pin(
+                    async move { execute_read_session_summary(&self.app_state, &ctx, arguments) },
+                )
+            }
             DISPATCH_SUBAGENTS_TOOL_NAME => Box::pin(async move {
                 if self.plan_mode {
                     return ToolExecutionOutcome::Denied {

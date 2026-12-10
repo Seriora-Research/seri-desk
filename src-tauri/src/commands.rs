@@ -18,10 +18,10 @@ use seri_providers::{
 use seri_storage::models::{
     CheckpointRecord, CreateLocalEndpointInput, CreateProjectInput, CreateScheduleInput,
     CreateSessionInput, CredentialAccountRecord, LocalEndpointRecord, LocalModelOverrideRecord,
-    LocalPreset, MessageSearchHit, PlanRecord, PlanStatus, Project, RestoreOutcome, RestorePlan,
-    ScheduleRecord, ScheduleRunRecord, ScheduleRunStatus, SessionSummary, TrajectoryStats,
-    UpdateLocalEndpointInput, UpdateProjectInput, UpdateScheduleInput,
-    UpsertLocalModelOverrideInput,
+    LocalPreset, MailboxMessageStatus, MessageSearchHit, PlanRecord, PlanStatus, Project,
+    RestoreOutcome, RestorePlan, ScheduleRecord, ScheduleRunRecord, ScheduleRunStatus,
+    SessionMailRecord, SessionSummary, TrajectoryStats, UpdateLocalEndpointInput,
+    UpdateProjectInput, UpdateScheduleInput, UpsertLocalModelOverrideInput,
 };
 use seri_storage::secrets::SecretKey;
 use seri_tools::PermissionPolicy;
@@ -37,13 +37,15 @@ use crate::automation::{
     revoke_hooks_dir_impl, run_schedule_now_impl, update_schedule_impl,
 };
 use crate::chat::{
-    attach_session_image_impl, cancel_turn_impl, compact_session_impl,
+    attach_session_image_impl, cancel_turn_impl, compact_session_impl, create_agent_session_impl,
     export_session_markdown_impl, fork_session_impl, generate_session_title_impl,
-    list_checkpoints_impl, load_session_transcript_impl, preview_restore_checkpoint_with_store,
-    resolve_interrupt_impl, restore_checkpoint_with_store, send_chat_message_impl,
-    undo_last_checkpoint_with_store, undo_to_message_with_store, update_session_title_impl,
-    AttachedImageView, CompactionOutcomeView, GenerateSessionTitleInput, SendChatInput,
-    SessionTranscriptView, UndoToMessageOutcome,
+    list_checkpoints_impl, list_session_mail_impl, load_session_transcript_impl,
+    preview_restore_checkpoint_with_store, resolve_interrupt_impl, restore_checkpoint_with_store,
+    send_chat_message_impl, send_session_mail_impl, undo_last_checkpoint_with_store,
+    undo_to_message_with_store, update_session_agent_config_impl, update_session_title_impl,
+    AttachedImageView, CompactionOutcomeView, CreateAgentSessionRequest, GenerateSessionTitleInput,
+    SendChatInput, SendSessionMailRequest, SendSessionMailResponse, SessionTranscriptView,
+    UndoToMessageOutcome, UpdateSessionAgentConfigRequest,
 };
 use crate::credentials::{
     add_api_key_account_impl, complete_grok_device_flow_account_impl,
@@ -215,6 +217,44 @@ pub fn create_session(
         .db
         .create_session(input)
         .map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn create_agent_session(
+    state: State<'_, AppState>,
+    input: CreateAgentSessionRequest,
+) -> Result<SessionSummary, String> {
+    create_agent_session_impl(&state, input)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn send_session_mail(
+    state: State<'_, AppState>,
+    input: SendSessionMailRequest,
+) -> Result<SendSessionMailResponse, String> {
+    send_session_mail_impl(&state, input)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn list_session_mail(
+    state: State<'_, AppState>,
+    session_id: String,
+    status: Option<MailboxMessageStatus>,
+    limit: Option<u32>,
+) -> Result<Vec<SessionMailRecord>, String> {
+    list_session_mail_impl(&state, &session_id, status, limit)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn update_session_agent_config(
+    state: State<'_, AppState>,
+    input: UpdateSessionAgentConfigRequest,
+) -> Result<SessionSummary, String> {
+    update_session_agent_config_impl(&state, input)
 }
 
 #[tauri::command]
