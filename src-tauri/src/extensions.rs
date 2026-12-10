@@ -242,6 +242,9 @@ fn parse_memory_scope(scope: &str, project_id: Option<&str>) -> Result<MemorySco
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .ok_or_else(|| "Project ID is required for project memory scope.".to_string())?;
+            if pid.eq_ignore_ascii_case(seri_storage::models::GENERAL_PROJECT_ID) {
+                return Ok(MemoryScope::Global);
+            }
             Ok(MemoryScope::Project {
                 project_id: pid.to_string(),
             })
@@ -1239,15 +1242,18 @@ mod tests {
         save_memory_content_impl(
             &state,
             "project",
-            Some(GENERAL_PROJECT_ID),
+            Some("proj-alpha"),
             "- [2026-04-01] Project note",
         )
         .unwrap();
 
-        let contents = get_memory_contents_impl(&state, Some(GENERAL_PROJECT_ID)).unwrap();
-        assert!(contents.user.contains("Prefers concise replies"));
+        let general_contents = get_memory_contents_impl(&state, Some(GENERAL_PROJECT_ID)).unwrap();
+        assert!(general_contents.user.contains("Prefers concise replies"));
+        assert!(general_contents.project.is_none());
+
+        let workspace_contents = get_memory_contents_impl(&state, Some("proj-alpha")).unwrap();
         assert_eq!(
-            contents.project.as_deref(),
+            workspace_contents.project.as_deref(),
             Some("- [2026-04-01] Project note")
         );
 

@@ -2,7 +2,9 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use seri_storage::fs::atomic_write;
-use seri_storage::models::{NewReviewProposalInput, ReviewProposalKind, ReviewProposalRecord};
+use seri_storage::models::{
+    NewReviewProposalInput, ReviewProposalKind, ReviewProposalRecord, GENERAL_PROJECT_ID,
+};
 use seri_storage::redact::redact_text;
 
 use crate::error::ExtensionError;
@@ -96,6 +98,38 @@ pub struct MemoryStore {
     memories_dir: PathBuf,
 }
 
+pub fn normalize_project_memory_id(project_id: Option<&str>) -> Option<&str> {
+    project_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case(GENERAL_PROJECT_ID))
+}
+
+pub fn normalize_memory_entry_key(line: &str) -> String {
+    let trimmed = line.trim();
+    let without_bullet = if let Some(rest) = trimmed.strip_prefix("- [") {
+        if let Some((date, text)) = rest.split_once("] ") {
+            if is_iso_date(date) {
+                text
+            } else {
+                trimmed
+            }
+        } else {
+            trimmed
+        }
+    } else if let Some(rest) = trimmed.strip_prefix("- ") {
+        rest
+    } else {
+        trimmed
+    };
+    without_bullet
+        .trim()
+        .trim_end_matches(['.', ';', ':', '!', '?'])
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_ascii_lowercase()
+}
+
 impl MemoryStore {
     pub fn new(data_dir: impl Into<PathBuf>) -> Self {
         Self {
@@ -145,7 +179,7 @@ impl MemoryStore {
     pub fn load_all(&self, project_id: Option<&str>) -> Result<LoadedMemories, ExtensionError> {
         let user = self.read_scope(&MemoryScope::User)?;
         let global = self.read_scope(&MemoryScope::Global)?;
-        let project = match project_id.map(str::trim).filter(|s| !s.is_empty()) {
+        let project = match normalize_project_memory_id(project_id) {
             Some(pid) => Some(self.read_scope(&MemoryScope::Project {
                 project_id: pid.to_string(),
             })?),
@@ -247,6 +281,18 @@ pub fn compute_operation(
         MemoryOperation::Add { content } => {
             let clean = validate_single_line_entry(content)?;
             let redacted = redact_text(&clean).text;
+            let candidate_key = normalize_memory_entry_key(&redacted);
+            if !candidate_key.is_empty()
+                && doc
+                    .entries
+                    .iter()
+                    .any(|entry| normalize_memory_entry_key(&entry.text) == candidate_key)
+            {
+                return Err(ExtensionError::InvalidInput(format!(
+                    "Duplicate memory entry already exists in {}; use replace to update it.",
+                    doc.scope.label()
+                )));
+            }
             lines.push(format!("- [{today}] {redacted}"));
             lines.join("\n")
         }
@@ -616,5 +662,48 @@ mod tests {
             ),
             Err(ExtensionError::InjectionBlocked(_))
         ));
+    }
+
+    #[test]
+    fn general_workspace_omits_duplicate_project_memory_and_add_rejects_duplicates() {
+        let dir = tempdir().unwrap();
+        let store = MemoryStore::new(dir.path());
+
+        let loaded_general = store.load_all(Some(GENERAL_PROJECT_ID)).unwrap();
+        assert!(loaded_general.project.is_none());
+
+        let loaded_workspace = store.load_all(Some("proj-alpha")).unwrap();
+        assert!(loaded_workspace.project.is_some());
+
+        for scope in [
+            MemoryScope::User,
+            MemoryScope::Global,
+            MemoryScope::Project {
+                project_id: "proj-alpha".to_string(),
+            },
+        ] {
+            store
+                .apply_operation_direct(
+                    &scope,
+                    &MemoryOperation::Add {
+                        content: "User writes in Spanish; reply in Spanish.".to_string(),
+                    },
+                    "language preference",
+                    "2026-12-10",
+                )
+                .unwrap();
+
+            let err = store
+                .apply_operation_direct(
+                    &scope,
+                    &MemoryOperation::Add {
+                        content: "  user writes in spanish; reply in spanish  ".to_string(),
+                    },
+                    "duplicate preference",
+                    "2026-12-11",
+                )
+                .unwrap_err();
+            assert!(matches!(err, ExtensionError::InvalidInput(_)));
+        }
     }
 }

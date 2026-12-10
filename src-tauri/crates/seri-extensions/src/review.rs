@@ -4,7 +4,9 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 use seri_storage::fs::atomic_write;
-use seri_storage::models::{NewReviewProposalInput, ReviewProposalRecord, ReviewProposalStatus};
+use seri_storage::models::{
+    NewReviewProposalInput, ReviewProposalKind, ReviewProposalRecord, ReviewProposalStatus,
+};
 use seri_storage::redact::redact_text;
 use seri_storage::Database;
 use seri_tools::{compute_file_diff, FileDiff, DEFAULT_DIFF_CONTEXT_LINES};
@@ -12,6 +14,7 @@ use sha2::{Digest, Sha256};
 
 use crate::error::ExtensionError;
 use crate::injection_scan::scan_for_injection;
+use crate::memory::normalize_memory_entry_key;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
@@ -42,6 +45,22 @@ impl ReviewInbox {
     ) -> Result<ReviewProposalRecord, ExtensionError> {
         scan_for_injection(&input.proposed_content)?;
         scan_for_injection(&input.title)?;
+
+        let existing_pending = self
+            .db
+            .list_review_proposals(Some(ReviewProposalStatus::Pending))?;
+        if let Some(duplicate) = existing_pending.into_iter().find(|existing| {
+            existing.kind == input.kind
+                && existing.target_path == input.target_path
+                && proposal_contents_equivalent(
+                    input.kind,
+                    &existing.proposed_content,
+                    &input.proposed_content,
+                )
+        }) {
+            return Ok(duplicate);
+        }
+
         Ok(self.db.insert_review_proposal(input)?)
     }
 
@@ -91,6 +110,28 @@ pub fn read_file_normalized(path: &Path) -> Result<String, ExtensionError> {
 
 pub fn normalize_lf(raw: &str) -> String {
     raw.replace("\r\n", "\n")
+}
+
+fn proposal_contents_equivalent(kind: ReviewProposalKind, a: &str, b: &str) -> bool {
+    let norm_a = normalize_lf(a);
+    let norm_b = normalize_lf(b);
+    if norm_a.trim() == norm_b.trim() {
+        return true;
+    }
+    if kind == ReviewProposalKind::Memory {
+        let keys_a: Vec<String> = norm_a
+            .lines()
+            .map(normalize_memory_entry_key)
+            .filter(|key| !key.is_empty())
+            .collect();
+        let keys_b: Vec<String> = norm_b
+            .lines()
+            .map(normalize_memory_entry_key)
+            .filter(|key| !key.is_empty())
+            .collect();
+        return !keys_a.is_empty() && keys_a == keys_b;
+    }
+    false
 }
 
 pub fn list_pending_views(db: &Database) -> Result<Vec<ReviewProposalView>, ExtensionError> {
@@ -352,5 +393,42 @@ mod tests {
             reject_proposal(&db, &proposal.id),
             Err(ExtensionError::InvalidInput(_))
         ));
+    }
+
+    #[test]
+    fn stage_deduplicates_equivalent_pending_memory_and_skill_proposals() {
+        let dir = tempdir().unwrap();
+        let db = Database::open_in_memory().unwrap();
+        let inbox = ReviewInbox::new(db.clone());
+
+        let user_target = dir.path().join("USER.md").to_string_lossy().into_owned();
+        let first = inbox
+            .stage(NewReviewProposalInput {
+                kind: ReviewProposalKind::Memory,
+                scope: "user".to_string(),
+                project_id: None,
+                target_path: user_target.clone(),
+                title: "Update USER.md (add): Spanish".to_string(),
+                proposed_content: "- [2026-12-10] User writes in Spanish; reply in Spanish."
+                    .to_string(),
+                base_sha256: None,
+            })
+            .unwrap();
+
+        let second = inbox
+            .stage(NewReviewProposalInput {
+                kind: ReviewProposalKind::Memory,
+                scope: "user".to_string(),
+                project_id: None,
+                target_path: user_target,
+                title: "Update USER.md (add): Spanish again".to_string(),
+                proposed_content: "- [2026-12-11] user writes in spanish; reply in spanish"
+                    .to_string(),
+                base_sha256: None,
+            })
+            .unwrap();
+
+        assert_eq!(first.id, second.id);
+        assert_eq!(inbox.list_pending_views().unwrap().len(), 1);
     }
 }

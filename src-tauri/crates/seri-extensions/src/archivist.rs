@@ -17,7 +17,7 @@ use seri_storage::models::ReviewProposalKind;
 use tokio_util::sync::CancellationToken;
 
 use crate::error::ExtensionError;
-use crate::memory::{MemoryOperation, MemoryScope, MemoryStore};
+use crate::memory::{normalize_project_memory_id, MemoryOperation, MemoryScope, MemoryStore};
 use crate::review::ReviewInbox;
 use crate::skills::stage_skill_proposal;
 
@@ -32,8 +32,8 @@ pub const ARCHIVIST_SYSTEM_PROMPT: &str = r#"You are Seri's background archivist
 
 Write a fact only if it will still be true and useful in a future session. If you would mark `durable` false, write nothing. User corrections, repository conventions, toolchain requirements, and stated preferences qualify. Never record session diaries or past-tense summaries of what happened in this turn.
 - `content` must be a single line of plain prose with no newlines, no leading `-`, and no date prefix.
-- Before `add`, check Current memory for an entry on the same subject and `replace` it with a unique `target` substring.
-- Scope by authority: personal preferences go in `user`; cross-project environment facts go in `memory-global`; repository-specific requirements or exceptions go in `memory-project`.
+- Before `add`, check both Current memory and Already pending human review so you never propose a duplicate fact. If an entry on the same subject already exists in Current memory, use `replace` with a unique `target` substring.
+- Scope by authority: personal preferences go in `user`; PC/environment facts and general notes go in `memory-global`; workspace-specific requirements or exceptions go in `memory-project` (when no workspace project is active, use `memory-global`).
 - Respect hard character caps; consolidate with `replace` or `remove` when near the cap.
 
 Write a skill with `skill_write` only when all three hold: the transcript shows the steps ran and succeeded, something was non-obvious (ordering, traps, verification checks), and the workflow recurs.
@@ -317,16 +317,11 @@ impl ArchivistToolExecutor {
         let scope = match scope_str {
             "user" => MemoryScope::User,
             "memory-global" => MemoryScope::Global,
-            "memory-project" => match self.project_id.as_deref().filter(|s| !s.trim().is_empty()) {
+            "memory-project" => match normalize_project_memory_id(self.project_id.as_deref()) {
                 Some(pid) => MemoryScope::Project {
                     project_id: pid.to_string(),
                 },
-                None => {
-                    return ToolExecutionOutcome::Error {
-                        message: "memory_write refused: memory-project scope requires an active project_id."
-                            .to_string(),
-                    };
-                }
+                None => MemoryScope::Global,
             },
             other => {
                 return ToolExecutionOutcome::Error {
@@ -585,7 +580,9 @@ pub async fn run_archivist_pass(
         return Ok(empty_report(model_ctx.trigger, clamped_cursor));
     }
 
-    let memory_snapshot = memory_store.render_archivist_memory(model_ctx.project_id.as_deref())?;
+    let active_project = normalize_project_memory_id(model_ctx.project_id.as_deref());
+    let memory_snapshot = memory_store.render_archivist_memory(active_project)?;
+    let pending_snapshot = render_pending_proposals_for_archivist(inbox, active_project);
     let serialized_transcript = serde_json::to_string(slice).unwrap_or_else(|_| "[]".to_string());
     let truncated_transcript =
         truncate_transcript(&serialized_transcript, MAX_ARCHIVIST_TRANSCRIPT_CHARS);
@@ -595,10 +592,16 @@ pub async fn run_archivist_pass(
     } else {
         memory_snapshot.as_str()
     };
+    let pending_section = if pending_snapshot.is_empty() {
+        String::new()
+    } else {
+        format!("\n\nAlready pending human review (do not propose duplicates):\n{pending_snapshot}")
+    };
     let goal = format!(
-        "Trigger: {}.\n\nCurrent memory:\n{}\n\nTranscript slice to review:\n{}",
+        "Trigger: {}.\n\nCurrent memory:\n{}{}\n\nTranscript slice to review:\n{}",
         model_ctx.trigger.as_str(),
         memory_block,
+        pending_section,
         truncated_transcript
     );
 
@@ -794,6 +797,38 @@ pub async fn run_archivist_pass(
         usage: total_usage,
         cost: aggregate_costs(&step_costs),
     })
+}
+
+fn render_pending_proposals_for_archivist(
+    inbox: &ReviewInbox,
+    active_project: Option<&str>,
+) -> String {
+    let Ok(views) = inbox.list_pending_views() else {
+        return String::new();
+    };
+    let mut lines = Vec::new();
+    for view in views {
+        let p = &view.proposal;
+        let relevant = match p.kind {
+            ReviewProposalKind::Skill => true,
+            ReviewProposalKind::Memory => match p.project_id.as_deref() {
+                None => true,
+                Some(pid) => active_project.is_some_and(|active| active == pid),
+            },
+        };
+        if !relevant {
+            continue;
+        }
+        let preview = p
+            .proposed_content
+            .lines()
+            .last()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(p.title.as_str());
+        lines.push(format!("- [{}] {}: {}", p.scope, p.title, preview));
+    }
+    lines.join("\n")
 }
 
 fn empty_report(trigger: ArchivistTrigger, cursor: usize) -> ArchivistRunReport {

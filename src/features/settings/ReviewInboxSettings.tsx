@@ -390,35 +390,53 @@ export function ReviewInboxSettings() {
             {[
               {
                 scope: "user" as const,
-                label: "USER.md (Personal preferences)",
+                title: "Personal preferences",
+                fileLabel: "USER.md",
+                hint: "Your style, language, and personal preferences across all chats.",
                 value: userDraft,
                 onChange: setUserDraft,
                 cap: memoryContents?.userCap ?? 1375,
               },
               {
                 scope: "global" as const,
-                label: "MEMORY.md (Global environment)",
+                title: "Global memory",
+                fileLabel: "MEMORY.md",
+                hint: "Your PC, environment, and general notes shared across all workspaces.",
                 value: globalDraft,
                 onChange: setGlobalDraft,
                 cap: memoryContents?.globalCap ?? 2200,
               },
-              {
-                scope: "project" as const,
-                label: `${activeProject?.name ?? activeProjectId} MEMORY.md (Project scope)`,
-                value: projectDraft,
-                onChange: setProjectDraft,
-                cap: memoryContents?.projectCap ?? 2200,
-              },
+              ...(activeProject?.kind === "workspace"
+                ? [
+                    {
+                      scope: "project" as const,
+                      title: `Project: ${activeProject.name}`,
+                      fileLabel: `${activeProject.id}/MEMORY.md`,
+                      hint: "Notes scoped only to this project workspace.",
+                      value: projectDraft,
+                      onChange: setProjectDraft,
+                      cap: memoryContents?.projectCap ?? 2200,
+                    },
+                  ]
+                : []),
             ].map((item) => (
               <div key={item.scope} className="flex flex-col gap-2 py-4 first:pt-0 last:pb-0">
-                <div className="flex items-center justify-between gap-2">
-                  <label
-                    htmlFor={`memory-editor-${item.scope}`}
-                    className="text-xs font-medium text-[#FAFAFA]"
-                  >
-                    {item.label}
-                  </label>
-                  <span className="font-mono text-[10.5px] text-[#71717A]">
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <label
+                        htmlFor={`memory-editor-${item.scope}`}
+                        className="text-xs font-medium text-[#FAFAFA]"
+                      >
+                        {item.title}
+                      </label>
+                      <span className="font-mono text-[10.5px] text-[#71717A]">
+                        {item.fileLabel}
+                      </span>
+                    </div>
+                    <p className="mt-0.5 text-[11px] text-[#71717A]">{item.hint}</p>
+                  </div>
+                  <span className="shrink-0 font-mono text-[10.5px] text-[#71717A]">
                     {item.value.length} / {item.cap} chars
                   </span>
                 </div>
@@ -429,7 +447,7 @@ export function ReviewInboxSettings() {
                   value={item.value}
                   onChange={(e) => item.onChange(e.target.value)}
                   placeholder="No entries yet."
-                  className="w-full resize-y rounded-lg bg-white/[0.045] px-3 py-2 font-mono text-xs text-[#FAFAFA] placeholder:text-[#63636E] focus:bg-white/[0.07] focus:outline-none focus:ring-1 focus:ring-white/[0.16]"
+                  className="w-full resize-y rounded-lg bg-white/[0.045] px-3 py-2 font-mono text-xs text-[#FAFAFA] placeholder:text-[#63636E] focus:bg-white/[0.07] focus:outline-none focus:ring-1 focus:ring-white/[0.1]"
                 />
                 <div className="flex justify-end">
                   <Button
