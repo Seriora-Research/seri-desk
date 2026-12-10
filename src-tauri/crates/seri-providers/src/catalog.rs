@@ -338,6 +338,8 @@ fn parse_models_dev_entry(provider_id: &str, raw: &Value) -> Option<CatalogModel
         supports_vision,
         reasoning,
         pricing,
+        context_tiers: Vec::new(),
+        speed_tiers: Vec::new(),
     })
 }
 
@@ -608,6 +610,8 @@ mod tests {
                 supports_vision: true,
                 reasoning: ReasoningSupport::Toggle,
                 pricing: None,
+                context_tiers: Vec::new(),
+                speed_tiers: Vec::new(),
             }],
         );
         let grok_sub = reloaded
@@ -629,6 +633,8 @@ mod tests {
                 supports_vision: false,
                 reasoning: ReasoningSupport::None,
                 pricing: None,
+                context_tiers: Vec::new(),
+                speed_tiers: Vec::new(),
             }],
         );
         assert!(reloaded
@@ -649,6 +655,8 @@ mod tests {
             supports_vision: false,
             reasoning: ReasoningSupport::None,
             pricing: None,
+            context_tiers: Vec::new(),
+            speed_tiers: Vec::new(),
         }]);
         let local = reloaded
             .find_model("local-ollama", "qwen2.5-coder:32b", CredentialKind::Local)

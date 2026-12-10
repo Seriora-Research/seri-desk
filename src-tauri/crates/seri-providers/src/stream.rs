@@ -81,6 +81,9 @@ pub struct StreamRequest {
     pub capabilities: ProviderCapabilities,
     pub reasoning_support: ReasoningSupport,
     pub openrouter: Option<OpenRouterOptions>,
+    pub service_tier: Option<String>,
+    pub ollama_num_ctx: Option<u32>,
+    pub openrouter_sort: Option<String>,
     pub stall: StallConfig,
 }
 

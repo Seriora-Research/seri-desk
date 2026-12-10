@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -7,7 +8,7 @@ use seri_extensions::{
 };
 use seri_providers::{
     apply_codex_catalog_overlay, apply_discoveries_to_catalog, apply_grok_catalog_overlay,
-    fetch_codex_catalog_models_for_slot, fetch_grok_catalog_models_for_slot,
+    enrich_catalog_models, fetch_codex_catalog_models_for_slot, fetch_grok_catalog_models_for_slot,
     refresh_models_dev_catalog, start_grok_device_flow as start_grok_device_flow_oidc,
     CatalogModel, CatalogService, CodexOAuthConfig, DeviceFlowChallenge, GrokOAuthConfig,
     KeyValidationResult, LocalEndpointDiscovery, ProviderKind, SubscriptionStatus,
@@ -16,8 +17,8 @@ use seri_providers::{
 use seri_storage::models::{
     CheckpointRecord, CreateLocalEndpointInput, CreateProjectInput, CreateScheduleInput,
     CreateSessionInput, CredentialAccountRecord, LocalEndpointRecord, LocalModelOverrideRecord,
-    MessageSearchHit, PlanRecord, PlanStatus, Project, RestoreOutcome, RestorePlan, ScheduleRecord,
-    ScheduleRunRecord, ScheduleRunStatus, SessionSummary, UpdateLocalEndpointInput,
+    LocalPreset, MessageSearchHit, PlanRecord, PlanStatus, Project, RestoreOutcome, RestorePlan,
+    ScheduleRecord, ScheduleRunRecord, ScheduleRunStatus, SessionSummary, UpdateLocalEndpointInput,
     UpdateProjectInput, UpdateScheduleInput, UpsertLocalModelOverrideInput,
 };
 use seri_storage::secrets::SecretKey;
@@ -82,8 +83,8 @@ use crate::state::AppState;
 
 const GROK_OAUTH_CONFIG_SETTING_KEY: &str = "oauth.xai.config";
 const CODEX_OAUTH_CONFIG_SETTING_KEY: &str = "oauth.openai.config";
-const GROK_SUB_CATALOG_CACHE_KEY: &str = "catalog.xai.subscription_models";
-const CODEX_SUB_CATALOG_CACHE_KEY: &str = "catalog.openai.subscription_models";
+pub(crate) const GROK_SUB_CATALOG_CACHE_KEY: &str = "catalog.xai.subscription_models";
+pub(crate) const CODEX_SUB_CATALOG_CACHE_KEY: &str = "catalog.openai.subscription_models";
 const SUBSCRIPTION_CATALOG_FETCH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(6);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
@@ -1249,6 +1250,28 @@ pub(crate) fn delete_local_endpoint_impl(state: &AppState, id: &str) -> Result<(
     Ok(())
 }
 
+pub(crate) fn ollama_endpoint_ids(db: &seri_storage::Database) -> HashSet<String> {
+    db.list_local_endpoints()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|ep| ep.preset == LocalPreset::Ollama)
+        .map(|ep| ep.id)
+        .collect()
+}
+
+pub(crate) fn load_catalog_with_cached_overlays(
+    db: &seri_storage::Database,
+) -> Option<CatalogService> {
+    let mut catalog = CatalogService::load_from_db(db).ok()?;
+    if let Some(models) = load_cached_subscription_models(db, GROK_SUB_CATALOG_CACHE_KEY) {
+        apply_grok_catalog_overlay(&mut catalog, models);
+    }
+    if let Some(models) = load_cached_subscription_models(db, CODEX_SUB_CATALOG_CACHE_KEY) {
+        apply_codex_catalog_overlay(&mut catalog, models);
+    }
+    Some(catalog)
+}
+
 fn load_cached_subscription_models(
     db: &seri_storage::Database,
     setting_key: &str,
@@ -1367,7 +1390,10 @@ pub(crate) async fn list_catalog_models_impl(
         .map_err(|err| err.to_string())?;
     apply_discoveries_to_catalog(&mut catalog, &discoveries);
 
-    Ok(catalog.models())
+    let mut models = catalog.models();
+    let ollama_ids = ollama_endpoint_ids(&state.db);
+    enrich_catalog_models(&mut models, &ollama_ids);
+    Ok(models)
 }
 
 #[cfg(test)]
@@ -1543,17 +1569,25 @@ mod tests {
             supports_vision: true,
             reasoning: seri_providers::ReasoningSupport::None,
             pricing: None,
+            context_tiers: Vec::new(),
+            speed_tiers: Vec::new(),
         }];
         save_cached_subscription_models(&state.db, GROK_SUB_CATALOG_CACHE_KEY, &cached_grok);
 
         // Non-remote load (e.g., returning from Settings or restarting) must preserve sub models.
         let models = list_catalog_models_impl(&state, false).await.unwrap();
-        assert!(
-            models.iter().any(|m| m.provider_id == GROK_PROVIDER_ID
-                && m.model_id == "grok-4.7"
-                && m.credential_kind == seri_providers::CredentialKind::Subscription),
-            "expected cached Grok subscription model on non-remote load"
-        );
+        let grok = models
+            .iter()
+            .find(|m| {
+                m.provider_id == GROK_PROVIDER_ID
+                    && m.model_id == "grok-4.7"
+                    && m.credential_kind == seri_providers::CredentialKind::Subscription
+            })
+            .expect("expected cached Grok subscription model on non-remote load");
+        assert_eq!(grok.context_tiers.len(), 2);
+        assert_eq!(grok.context_tiers[0].tokens, 256_000);
+        assert_eq!(grok.context_tiers[1].tokens, 500_000);
+        assert!(grok.speed_tiers.is_empty());
 
         // Disconnecting the subscription removes subscription models cleanly.
         disconnect_subscription_impl(&state, GROK_PROVIDER_ID).unwrap();

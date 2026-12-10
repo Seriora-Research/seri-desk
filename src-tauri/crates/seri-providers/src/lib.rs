@@ -1,6 +1,7 @@
 //! Provider registry, BYOK/OAuth adapters, local model discovery, and routing for Seri.
 
 pub mod adapters;
+pub mod capabilities;
 pub mod catalog;
 pub mod cost;
 pub mod error;
@@ -16,6 +17,12 @@ pub mod types;
 pub mod validate;
 
 pub use adapters::{parse_openrouter_affordable_tokens, ProviderClient};
+pub use capabilities::{
+    enrich_catalog_models, format_context_label, resolve_execution_options, ContextTier,
+    ContextWireStrategy, ResolvedExecutionOptions, SpeedMode, SpeedTier, SpeedWireStrategy,
+    TurnExecutionOptions, ANTHROPIC_1M_BETA_HEADER, OPENAI_PRIORITY_SERVICE_TIER,
+    OPENROUTER_FAST_SORT,
+};
 pub use catalog::{
     parse_models_dev_json, refresh_models_dev_catalog, CatalogRefreshOutcome, CatalogService,
     CatalogSource, CATALOG_REFRESH_TIMEOUT, DEFAULT_CATALOG_TTL_MS, MODELS_DEV_API_URL,

@@ -43,6 +43,8 @@ function createConfiguredSeed() {
             supportsVision: false,
             reasoning: { type: "none" as const },
             pricing: null,
+            contextTiers: [],
+            speedTiers: [],
           },
         ],
       },
