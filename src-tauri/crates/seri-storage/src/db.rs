@@ -16,10 +16,11 @@ use crate::models::{
     CreateProjectInput, CreateScheduleInput, CreateSessionInput, CredentialAccountKind,
     CredentialAccountRecord, DbIntegrityReport, HooksTrustRecord, LocalEndpointRecord,
     LocalModelOverrideRecord, LocalPreset, McpTrustRecord, MessageSearchHit, NewCheckpointInput,
-    NewReviewProposalInput, NewScheduleRunInput, PlanRecord, PlanStatus, PluginStateRecord,
-    Project, ProjectKind, ReviewProposalKind, ReviewProposalRecord, ReviewProposalStatus,
-    ScheduleCadenceKind, SchedulePhase, ScheduleRecord, ScheduleRunRecord, ScheduleRunStatus,
-    ScheduleRuntimeState, ScrubReport, SessionCompactState, SessionSummary, StoredMessage,
+    NewReviewProposalInput, NewScheduleRunInput, NewTrajectoryEventInput, PlanRecord, PlanStatus,
+    PluginStateRecord, Project, ProjectKind, ReviewProposalKind, ReviewProposalRecord,
+    ReviewProposalStatus, ScheduleCadenceKind, SchedulePhase, ScheduleRecord, ScheduleRunRecord,
+    ScheduleRunStatus, ScheduleRuntimeState, ScrubReport, SessionCompactState, SessionSummary,
+    StoredMessage, TrajectoryEventRecord, TrajectoryStats, TrajectoryTierCount,
     UpdateLocalEndpointInput, UpdateProjectInput, UpdateScheduleInput, UpdateScheduleRunInput,
     UpsertHooksTrustInput, UpsertLocalModelOverrideInput, UpsertMcpTrustInput,
     UpsertPluginStateInput, GENERAL_PROJECT_ID,
@@ -27,7 +28,7 @@ use crate::models::{
 use crate::redact::{redact_json, redact_text, SecretKind};
 use crate::secrets::SecretId;
 
-const LATEST_SCHEMA_VERSION: i64 = 6;
+const LATEST_SCHEMA_VERSION: i64 = 7;
 pub const DEFAULT_KEEP_CHECKPOINT_SESSIONS: usize = 30;
 const BUSY_TIMEOUT_MS: i64 = 5_000;
 const DEFAULT_SEARCH_LIMIT: u32 = 20;
@@ -334,6 +335,37 @@ CREATE TABLE IF NOT EXISTS credential_accounts (
 
 CREATE INDEX IF NOT EXISTS idx_credential_accounts_kind_provider
     ON credential_accounts(kind, provider_id, is_default DESC, created_at_ms ASC);
+"#;
+
+const MIGRATION_V7_SQL: &str = r#"
+CREATE TABLE IF NOT EXISTS trajectory_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    v INTEGER NOT NULL DEFAULT 1,
+    session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    seq INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    actor TEXT NOT NULL DEFAULT 'parent',
+    provider_id TEXT,
+    model_id TEXT,
+    model_tier TEXT,
+    credential_kind TEXT,
+    payload_json TEXT NOT NULL DEFAULT '{}',
+    created_at_ms INTEGER NOT NULL,
+    UNIQUE(session_id, seq)
+);
+
+CREATE INDEX IF NOT EXISTS idx_trajectory_events_session_seq
+    ON trajectory_events(session_id, seq ASC);
+
+CREATE INDEX IF NOT EXISTS idx_trajectory_events_tier_created
+    ON trajectory_events(model_tier, created_at_ms DESC);
+
+CREATE INDEX IF NOT EXISTS idx_trajectory_events_project_created
+    ON trajectory_events(project_id, created_at_ms DESC);
+
+CREATE INDEX IF NOT EXISTS idx_trajectory_events_created
+    ON trajectory_events(created_at_ms ASC);
 "#;
 
 #[derive(Clone)]
@@ -3518,6 +3550,272 @@ impl Database {
         tx.commit()?;
         Ok(Some(existing))
     }
+
+    pub fn insert_trajectory_event(
+        &self,
+        input: NewTrajectoryEventInput,
+    ) -> Result<TrajectoryEventRecord, StorageError> {
+        let session_id = input.session_id.trim();
+        let project_id = input.project_id.trim();
+        let kind = input.kind.trim();
+        if session_id.is_empty() || project_id.is_empty() || kind.is_empty() {
+            return Err(StorageError::InvalidInput(
+                "trajectory event requires non-empty session_id, project_id, and kind".to_string(),
+            ));
+        }
+
+        let actor = {
+            let trimmed = input.actor.trim();
+            if trimmed.is_empty() {
+                "parent".to_string()
+            } else {
+                trimmed.to_string()
+            }
+        };
+
+        let parsed_payload: Value = serde_json::from_str(&input.payload_json)
+            .unwrap_or_else(|_| Value::String(input.payload_json.clone()));
+        let (redacted_payload, _) = redact_json(&parsed_payload, &HashSet::new());
+        let payload_json = serde_json::to_string(&redacted_payload)?;
+        let created_at_ms = input.created_at_ms.unwrap_or_else(now_ms);
+        let v = input.v.max(1);
+
+        let mut conn = self.lock()?;
+        let tx = conn.transaction()?;
+        let next_seq: i64 = tx.query_row(
+            "SELECT COALESCE(MAX(seq), 0) + 1 FROM trajectory_events WHERE session_id = ?1",
+            params![session_id],
+            |row| row.get(0),
+        )?;
+
+        tx.execute(
+            "INSERT INTO trajectory_events (
+                v, session_id, project_id, seq, kind, actor,
+                provider_id, model_id, model_tier, credential_kind,
+                payload_json, created_at_ms
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+            params![
+                i64::from(v),
+                session_id,
+                project_id,
+                next_seq,
+                kind,
+                actor,
+                input.provider_id,
+                input.model_id,
+                input.model_tier,
+                input.credential_kind,
+                payload_json,
+                created_at_ms,
+            ],
+        )?;
+        let id = tx.last_insert_rowid();
+        let record = tx.query_row(
+            "SELECT id, v, session_id, project_id, seq, kind, actor,
+                    provider_id, model_id, model_tier, credential_kind,
+                    payload_json, created_at_ms
+             FROM trajectory_events
+             WHERE id = ?1",
+            params![id],
+            row_to_trajectory_event,
+        )?;
+        tx.commit()?;
+        Ok(record)
+    }
+
+    pub fn list_trajectory_events(
+        &self,
+        session_id: &str,
+    ) -> Result<Vec<TrajectoryEventRecord>, StorageError> {
+        let conn = self.lock()?;
+        let mut stmt = conn.prepare(
+            "SELECT id, v, session_id, project_id, seq, kind, actor,
+                    provider_id, model_id, model_tier, credential_kind,
+                    payload_json, created_at_ms
+             FROM trajectory_events
+             WHERE session_id = ?1
+             ORDER BY seq ASC",
+        )?;
+        let rows = stmt.query_map(params![session_id.trim()], row_to_trajectory_event)?;
+        let mut events = Vec::new();
+        for row in rows {
+            events.push(row?);
+        }
+        Ok(events)
+    }
+
+    pub fn list_trajectory_session_ids(
+        &self,
+        since_ms: Option<i64>,
+        project_id: Option<&str>,
+        model_tier: Option<&str>,
+    ) -> Result<Vec<String>, StorageError> {
+        let conn = self.lock()?;
+        let mut stmt = conn.prepare(
+            "SELECT session_id
+             FROM trajectory_events
+             WHERE (?1 IS NULL OR created_at_ms >= ?1)
+               AND (?2 IS NULL OR project_id = ?2)
+               AND (?3 IS NULL OR model_tier = ?3)
+             GROUP BY session_id
+             ORDER BY MAX(created_at_ms) DESC",
+        )?;
+        let rows = stmt.query_map(
+            params![
+                since_ms,
+                project_id.map(str::trim).filter(|s| !s.is_empty()),
+                model_tier.map(str::trim).filter(|s| !s.is_empty()),
+            ],
+            |row| row.get::<_, String>(0),
+        )?;
+        let mut ids = Vec::new();
+        for row in rows {
+            ids.push(row?);
+        }
+        Ok(ids)
+    }
+
+    pub fn prune_trajectory_events(
+        &self,
+        cutoff_ms: i64,
+        keep_session_id: Option<&str>,
+    ) -> Result<u64, StorageError> {
+        let conn = self.lock()?;
+        let keep = keep_session_id.map(str::trim).filter(|s| !s.is_empty());
+        let deleted = conn.execute(
+            "DELETE FROM trajectory_events
+             WHERE session_id IN (
+                 SELECT session_id
+                 FROM trajectory_events
+                 GROUP BY session_id
+                 HAVING MAX(created_at_ms) < ?1
+             )
+               AND (?2 IS NULL OR session_id != ?2)",
+            params![cutoff_ms, keep],
+        )?;
+        Ok(deleted as u64)
+    }
+
+    pub fn clear_trajectory_events(&self) -> Result<u64, StorageError> {
+        let conn = self.lock()?;
+        let deleted = conn.execute("DELETE FROM trajectory_events", [])?;
+        Ok(deleted as u64)
+    }
+
+    pub fn trajectory_stats(&self) -> Result<TrajectoryStats, StorageError> {
+        let conn = self.lock()?;
+        let (event_count, session_count, oldest_event_ms, newest_event_ms): (
+            i64,
+            i64,
+            Option<i64>,
+            Option<i64>,
+        ) = conn.query_row(
+            "SELECT COUNT(*), COUNT(DISTINCT session_id), MIN(created_at_ms), MAX(created_at_ms)
+             FROM trajectory_events",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )?;
+
+        let mut stmt = conn.prepare(
+            "SELECT COALESCE(model_tier, 'unknown') AS tier,
+                    COUNT(DISTINCT session_id) AS sessions,
+                    COUNT(*) AS events
+             FROM trajectory_events
+             WHERE model_tier IS NOT NULL
+             GROUP BY tier
+             ORDER BY events DESC, tier ASC",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            let tier: String = row.get(0)?;
+            let sessions: i64 = row.get(1)?;
+            let events: i64 = row.get(2)?;
+            Ok(TrajectoryTierCount {
+                tier,
+                sessions: u32::try_from(sessions.max(0)).unwrap_or(u32::MAX),
+                events: u32::try_from(events.max(0)).unwrap_or(u32::MAX),
+            })
+        })?;
+        let mut by_tier = Vec::new();
+        for row in rows {
+            by_tier.push(row?);
+        }
+
+        Ok(TrajectoryStats {
+            event_count: u64::try_from(event_count.max(0)).unwrap_or(0),
+            session_count: u64::try_from(session_count.max(0)).unwrap_or(0),
+            oldest_event_ms,
+            newest_event_ms,
+            by_tier,
+        })
+    }
+
+    pub fn export_trajectory_events_jsonl(
+        &self,
+        project_id: Option<&str>,
+        since_ms: Option<i64>,
+    ) -> Result<String, StorageError> {
+        let conn = self.lock()?;
+        let mut stmt = conn.prepare(
+            "SELECT id, v, session_id, project_id, seq, kind, actor,
+                    provider_id, model_id, model_tier, credential_kind,
+                    payload_json, created_at_ms
+             FROM trajectory_events
+             WHERE (?1 IS NULL OR project_id = ?1)
+               AND (?2 IS NULL OR created_at_ms >= ?2)
+             ORDER BY created_at_ms ASC, session_id ASC, seq ASC",
+        )?;
+        let rows = stmt.query_map(
+            params![
+                project_id.map(str::trim).filter(|s| !s.is_empty()),
+                since_ms,
+            ],
+            row_to_trajectory_event,
+        )?;
+
+        let mut out = String::new();
+        for row in rows {
+            let ev = row?;
+            let payload: Value =
+                serde_json::from_str(&ev.payload_json).unwrap_or(Value::Object(Default::default()));
+            let line = serde_json::json!({
+                "v": ev.v,
+                "sessionId": ev.session_id,
+                "projectId": ev.project_id,
+                "seq": ev.seq,
+                "kind": ev.kind,
+                "actor": ev.actor,
+                "providerId": ev.provider_id,
+                "modelId": ev.model_id,
+                "modelTier": ev.model_tier,
+                "credentialKind": ev.credential_kind,
+                "payload": payload,
+                "createdAtMs": ev.created_at_ms,
+            });
+            out.push_str(&serde_json::to_string(&line)?);
+            out.push('\n');
+        }
+        Ok(out)
+    }
+}
+
+fn row_to_trajectory_event(row: &Row<'_>) -> rusqlite::Result<TrajectoryEventRecord> {
+    let v: i64 = row.get(1)?;
+    let seq: i64 = row.get(4)?;
+    Ok(TrajectoryEventRecord {
+        id: row.get(0)?,
+        v: u32::try_from(v.max(1)).unwrap_or(1),
+        session_id: row.get(2)?,
+        project_id: row.get(3)?,
+        seq: u32::try_from(seq.max(0)).unwrap_or(0),
+        kind: row.get(5)?,
+        actor: row.get(6)?,
+        provider_id: row.get(7)?,
+        model_id: row.get(8)?,
+        model_tier: row.get(9)?,
+        credential_kind: row.get(10)?,
+        payload_json: row.get(11)?,
+        created_at_ms: row.get(12)?,
+    })
 }
 
 pub fn build_fts5_query(raw: &str) -> Option<String> {
@@ -3604,6 +3902,13 @@ fn run_migrations(conn: &mut Connection) -> Result<(), StorageError> {
         let tx = conn.transaction()?;
         tx.execute_batch(MIGRATION_V6_SQL)?;
         tx.pragma_update(None, "user_version", 6i64)?;
+        tx.commit()?;
+    }
+
+    if current_version < 7 {
+        let tx = conn.transaction()?;
+        tx.execute_batch(MIGRATION_V7_SQL)?;
+        tx.pragma_update(None, "user_version", 7i64)?;
         tx.commit()?;
     }
 
@@ -6728,5 +7033,92 @@ mod tests {
             is_default: false,
         });
         assert!(matches!(bad_secret, Err(StorageError::InvalidSecretKey(_))));
+    }
+
+    #[test]
+    fn migration_v7_trajectory_events_redacts_prunes_and_exports_jsonl() {
+        let db = Database::open_in_memory().unwrap();
+        let proj = db
+            .create_project(CreateProjectInput {
+                name: "Demo".to_string(),
+                roots: Vec::new(),
+            })
+            .unwrap();
+        let old_session = db
+            .create_session(CreateSessionInput {
+                project_id: proj.id.clone(),
+                title: Some("Old".to_string()),
+            })
+            .unwrap();
+        let new_session = db
+            .create_session(CreateSessionInput {
+                project_id: proj.id.clone(),
+                title: Some("New".to_string()),
+            })
+            .unwrap();
+
+        let e1 = db
+            .insert_trajectory_event(NewTrajectoryEventInput {
+                v: 1,
+                session_id: old_session.id.clone(),
+                project_id: proj.id.clone(),
+                kind: "tool_call".to_string(),
+                actor: "parent".to_string(),
+                provider_id: Some("openrouter".to_string()),
+                model_id: Some("anthropic/claude-opus-4-6".to_string()),
+                model_tier: Some("frontier".to_string()),
+                credential_kind: Some("api_key".to_string()),
+                payload_json: serde_json::json!({
+                    "name": "shell",
+                    "command": "echo ghp_1234567890abcdefghijWXYZ"
+                })
+                .to_string(),
+                created_at_ms: Some(1_000),
+            })
+            .unwrap();
+        assert_eq!(e1.seq, 1);
+        assert!(e1.payload_json.contains("[redacted:github-pat:WXYZ]"));
+        assert!(!e1.payload_json.contains("ghp_1234567890"));
+
+        let e2 = db
+            .insert_trajectory_event(NewTrajectoryEventInput {
+                v: 1,
+                session_id: new_session.id.clone(),
+                project_id: proj.id.clone(),
+                kind: "done".to_string(),
+                actor: "parent".to_string(),
+                provider_id: Some("xai".to_string()),
+                model_id: Some("grok-4.7-fast".to_string()),
+                model_tier: Some("standard".to_string()),
+                credential_kind: Some("subscription".to_string()),
+                payload_json: serde_json::json!({ "reason": "no-tool-call" }).to_string(),
+                created_at_ms: Some(10_000),
+            })
+            .unwrap();
+        assert_eq!(e2.seq, 1);
+
+        let stats = db.trajectory_stats().unwrap();
+        assert_eq!(stats.event_count, 2);
+        assert_eq!(stats.session_count, 2);
+        assert_eq!(stats.by_tier.len(), 2);
+
+        let jsonl = db
+            .export_trajectory_events_jsonl(Some(&proj.id), None)
+            .unwrap();
+        let lines: Vec<&str> = jsonl.lines().collect();
+        assert_eq!(lines.len(), 2);
+        let parsed0: Value = serde_json::from_str(lines[0]).unwrap();
+        assert_eq!(parsed0["modelTier"], "frontier");
+        assert_eq!(parsed0["v"], 1);
+
+        let deleted = db
+            .prune_trajectory_events(5_000, Some(&new_session.id))
+            .unwrap();
+        assert_eq!(deleted, 1);
+        assert!(db
+            .list_trajectory_events(&old_session.id)
+            .unwrap()
+            .is_empty());
+        assert_eq!(db.list_trajectory_events(&new_session.id).unwrap().len(), 1);
     }
 }

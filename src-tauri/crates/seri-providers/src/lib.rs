@@ -18,10 +18,10 @@ pub mod validate;
 
 pub use adapters::{parse_openrouter_affordable_tokens, ProviderClient};
 pub use capabilities::{
-    enrich_catalog_models, format_context_label, resolve_execution_options, ContextTier,
-    ContextWireStrategy, ResolvedExecutionOptions, SpeedMode, SpeedTier, SpeedWireStrategy,
-    TurnExecutionOptions, ANTHROPIC_1M_BETA_HEADER, OPENAI_PRIORITY_SERVICE_TIER,
-    OPENROUTER_FAST_SORT,
+    classify_model_tier, enrich_catalog_models, format_context_label, resolve_execution_options,
+    ContextTier, ContextWireStrategy, ModelTier, ResolvedExecutionOptions, SpeedMode, SpeedTier,
+    SpeedWireStrategy, TurnExecutionOptions, ANTHROPIC_1M_BETA_HEADER,
+    OPENAI_PRIORITY_SERVICE_TIER, OPENROUTER_FAST_SORT,
 };
 pub use catalog::{
     parse_models_dev_json, refresh_models_dev_catalog, CatalogRefreshOutcome, CatalogService,

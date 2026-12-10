@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
-use seri_core::{CompactionHold, InterruptGate, SessionTurnRegistry};
+use seri_core::{CompactionHold, InterruptGate, SessionTurnRegistry, TrajectoryRecorder};
 use seri_extensions::{McpClient, MemoryStore, PluginManager, ReviewInbox};
 use seri_providers::{GrokOidcEndpoints, LocalRuntimeService, OAuthSessionManager, ProviderClient};
 use seri_storage::artifacts::ArtifactStore;
@@ -39,6 +39,7 @@ pub struct AppState {
     pub memories: MemoryStore,
     pub plugins: PluginManager,
     pub mcp: McpClient,
+    pub trajectories: TrajectoryRecorder,
     pub compaction_holds: Mutex<HashMap<String, CompactionHold>>,
     pub archivist_sessions: Arc<Mutex<HashMap<String, ArchivistSessionState>>>,
     pub oauth_cancels: Mutex<HashMap<String, CancellationToken>>,
@@ -76,6 +77,7 @@ impl AppState {
         let memories = MemoryStore::from_memories_dir(data_dir.join("memories"));
         let plugins = PluginManager::new(data_dir.join("plugins"));
         let mcp = McpClient::with_oauth(&oauth);
+        let trajectories = TrajectoryRecorder::new(db.clone());
         Ok(Self {
             db,
             artifacts,
@@ -91,6 +93,7 @@ impl AppState {
             memories,
             plugins,
             mcp,
+            trajectories,
             compaction_holds: Mutex::new(HashMap::new()),
             archivist_sessions: Arc::new(Mutex::new(HashMap::new())),
             oauth_cancels: Mutex::new(HashMap::new()),

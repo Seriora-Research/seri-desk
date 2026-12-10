@@ -65,6 +65,8 @@ import {
   type SubscriptionStatus_Serialize,
   type SubscriptionsOverview_Serialize,
   type TodoItem,
+  type TrajectoryConfig,
+  type TrajectoryStats_Serialize,
   type TurnEvent_Deserialize,
   type UndoToMessageOutcome_Serialize,
   type UpdateCheckResult_Serialize,
@@ -264,6 +266,11 @@ export interface DesktopClient {
   runDiagnostics(projectId: string | null): Promise<DiagnosticsReport_Serialize>;
   runStorageGc(): Promise<StorageGcReport>;
   runSecretScrub(): Promise<SecretScrubReport>;
+  getTrajectoryConfig(): Promise<TrajectoryConfig>;
+  setTrajectoryConfig(config: TrajectoryConfig): Promise<TrajectoryConfig>;
+  getTrajectoryStats(): Promise<TrajectoryStats_Serialize>;
+  exportTrajectoriesJsonl(projectId: string | null): Promise<string>;
+  clearTrajectories(): Promise<number>;
   getDesktopPreferences(): Promise<DesktopPreferences_Serialize>;
   updateDesktopPreferences(
     preferences: DesktopPreferences_Deserialize,
@@ -407,6 +414,9 @@ export interface PreviewSeed {
   scheduleRunsById?: Record<string, ScheduleRunRecord_Serialize[]>;
   projectHooksByProject?: Record<string, HooksTrustStatusView_Serialize[]>;
   diagnosticsReport?: DiagnosticsReport_Serialize;
+  trajectoryConfig?: TrajectoryConfig;
+  trajectoryStats?: TrajectoryStats_Serialize;
+  trajectoryJsonl?: string;
   desktopPreferences?: DesktopPreferences_Serialize;
   updateCheckResult?: UpdateCheckResult_Serialize;
   webSearchConfig?: WebSearchConfigView_Serialize;
@@ -726,6 +736,11 @@ export function createTauriClient(): DesktopClient {
     runDiagnostics: (projectId) => commands.runDiagnostics(projectId),
     runStorageGc: () => commands.runStorageGc(),
     runSecretScrub: () => commands.runSecretScrub(),
+    getTrajectoryConfig: () => commands.getTrajectoryConfig(),
+    setTrajectoryConfig: (config) => commands.setTrajectoryConfig(config),
+    getTrajectoryStats: () => commands.getTrajectoryStats(),
+    exportTrajectoriesJsonl: (projectId) => commands.exportTrajectoriesJsonl(projectId),
+    clearTrajectories: () => commands.clearTrajectories(),
     getDesktopPreferences: () => commands.getDesktopPreferences(),
     updateDesktopPreferences: (preferences) => commands.updateDesktopPreferences(preferences),
     checkForUpdates: () => commands.checkForUpdates(),
@@ -1087,6 +1102,18 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
       list.map((h) => ({ ...h, files: h.files.map((f) => ({ ...f })) })),
     );
   }
+  let trajectoryConfig: TrajectoryConfig = seed.trajectoryConfig
+    ? { ...seed.trajectoryConfig }
+    : { enabled: true, retentionDays: 30 };
+  let trajectoryStats: TrajectoryStats_Serialize = seed.trajectoryStats
+    ? { ...seed.trajectoryStats, byTier: seed.trajectoryStats.byTier.map((t) => ({ ...t })) }
+    : {
+        eventCount: 0,
+        sessionCount: 0,
+        oldestEventMs: null,
+        newestEventMs: null,
+        byTier: [],
+      };
   let desktopPreferences: DesktopPreferences_Serialize = seed.desktopPreferences
     ? { ...seed.desktopPreferences }
     : {
@@ -3446,6 +3473,36 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
         );
       }
       return report;
+    },
+    async getTrajectoryConfig() {
+      return { ...trajectoryConfig };
+    },
+    async setTrajectoryConfig(config) {
+      trajectoryConfig = {
+        enabled: config.enabled,
+        retentionDays: Math.min(365, Math.max(1, Math.round(config.retentionDays))),
+      };
+      return { ...trajectoryConfig };
+    },
+    async getTrajectoryStats() {
+      return {
+        ...trajectoryStats,
+        byTier: trajectoryStats.byTier.map((t) => ({ ...t })),
+      };
+    },
+    async exportTrajectoriesJsonl() {
+      return seed.trajectoryJsonl ?? "";
+    },
+    async clearTrajectories() {
+      const deleted = trajectoryStats.eventCount;
+      trajectoryStats = {
+        eventCount: 0,
+        sessionCount: 0,
+        oldestEventMs: null,
+        newestEventMs: null,
+        byTier: [],
+      };
+      return deleted;
     },
     async getDesktopPreferences() {
       return { ...desktopPreferences };

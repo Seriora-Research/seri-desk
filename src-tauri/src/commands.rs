@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
-use seri_core::{InterruptResponse, TurnEvent};
+use seri_core::{InterruptResponse, TrajectoryConfig, TurnEvent};
 use seri_extensions::{
     ArchivistConfig, HooksTrustStatusView, McpToolDescriptor, PluginSummary, ReviewProposalView,
 };
@@ -18,8 +18,9 @@ use seri_storage::models::{
     CheckpointRecord, CreateLocalEndpointInput, CreateProjectInput, CreateScheduleInput,
     CreateSessionInput, CredentialAccountRecord, LocalEndpointRecord, LocalModelOverrideRecord,
     LocalPreset, MessageSearchHit, PlanRecord, PlanStatus, Project, RestoreOutcome, RestorePlan,
-    ScheduleRecord, ScheduleRunRecord, ScheduleRunStatus, SessionSummary, UpdateLocalEndpointInput,
-    UpdateProjectInput, UpdateScheduleInput, UpsertLocalModelOverrideInput,
+    ScheduleRecord, ScheduleRunRecord, ScheduleRunStatus, SessionSummary, TrajectoryStats,
+    UpdateLocalEndpointInput, UpdateProjectInput, UpdateScheduleInput,
+    UpsertLocalModelOverrideInput,
 };
 use seri_storage::secrets::SecretKey;
 use seri_tools::PermissionPolicy;
@@ -60,8 +61,9 @@ use crate::desktop::{
     update_desktop_preferences_impl, DesktopPreferences, UpdateCheckResult,
 };
 use crate::diagnostics::{
-    run_diagnostics_impl, run_secret_scrub_impl, run_storage_gc_impl, DiagnosticsReport,
-    SecretScrubReport, StorageGcReport,
+    clear_trajectories_impl, export_trajectories_jsonl_impl, get_trajectory_config_impl,
+    get_trajectory_stats_impl, run_diagnostics_impl, run_secret_scrub_impl, run_storage_gc_impl,
+    set_trajectory_config_impl, DiagnosticsReport, SecretScrubReport, StorageGcReport,
 };
 use crate::extensions::{
     approve_mcp_stdio_server_impl, approve_review_proposal_impl, decide_plan_impl,
@@ -761,8 +763,16 @@ pub async fn restore_checkpoint(
     let db = state.db.clone();
     let checkpoints = std::sync::Arc::clone(&state.checkpoints);
     let eol_cache = std::sync::Arc::clone(&state.eol_cache);
+    let trajectories = state.trajectories.clone();
     tokio::task::spawn_blocking(move || {
-        restore_checkpoint_with_store(&db, &checkpoints, &eol_cache, &session_id, &checkpoint_id)
+        restore_checkpoint_with_store(
+            &db,
+            &checkpoints,
+            &eol_cache,
+            &trajectories,
+            &session_id,
+            &checkpoint_id,
+        )
     })
     .await
     .map_err(|err| format!("Failed to restore checkpoint: {err}"))?
@@ -777,8 +787,9 @@ pub async fn undo_last_checkpoint(
     let db = state.db.clone();
     let checkpoints = std::sync::Arc::clone(&state.checkpoints);
     let eol_cache = std::sync::Arc::clone(&state.eol_cache);
+    let trajectories = state.trajectories.clone();
     tokio::task::spawn_blocking(move || {
-        undo_last_checkpoint_with_store(&db, &checkpoints, &eol_cache, &session_id)
+        undo_last_checkpoint_with_store(&db, &checkpoints, &eol_cache, &trajectories, &session_id)
     })
     .await
     .map_err(|err| format!("Failed to undo last checkpoint: {err}"))?
@@ -802,9 +813,17 @@ pub async fn undo_to_message(
     let db = state.db.clone();
     let checkpoints = std::sync::Arc::clone(&state.checkpoints);
     let eol_cache = std::sync::Arc::clone(&state.eol_cache);
+    let trajectories = state.trajectories.clone();
     let sid = trimmed.clone();
     let (restored_prompt, file_restore) = tokio::task::spawn_blocking(move || {
-        undo_to_message_with_store(&db, &checkpoints, &eol_cache, &sid, message_seq)
+        undo_to_message_with_store(
+            &db,
+            &checkpoints,
+            &eol_cache,
+            &trajectories,
+            &sid,
+            message_seq,
+        )
     })
     .await
     .map_err(|err| format!("Failed to undo to message: {err}"))??;
@@ -1178,6 +1197,42 @@ pub async fn run_storage_gc(state: State<'_, AppState>) -> Result<StorageGcRepor
 #[specta::specta]
 pub async fn run_secret_scrub(state: State<'_, AppState>) -> Result<SecretScrubReport, String> {
     run_secret_scrub_impl(&state)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn get_trajectory_config(state: State<'_, AppState>) -> Result<TrajectoryConfig, String> {
+    Ok(get_trajectory_config_impl(&state))
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn set_trajectory_config(
+    state: State<'_, AppState>,
+    config: TrajectoryConfig,
+) -> Result<TrajectoryConfig, String> {
+    set_trajectory_config_impl(&state, config)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn get_trajectory_stats(state: State<'_, AppState>) -> Result<TrajectoryStats, String> {
+    get_trajectory_stats_impl(&state)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn export_trajectories_jsonl(
+    state: State<'_, AppState>,
+    project_id: Option<String>,
+) -> Result<String, String> {
+    export_trajectories_jsonl_impl(&state, project_id.as_deref())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn clear_trajectories(state: State<'_, AppState>) -> Result<u32, String> {
+    clear_trajectories_impl(&state)
 }
 
 #[tauri::command]
