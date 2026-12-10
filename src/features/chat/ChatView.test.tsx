@@ -267,6 +267,15 @@ describe("Minimalist Chat UI", () => {
       `model-option-subscription-xai-${store.getState().credentialAccounts?.subscriptions[0]?.id ?? ""}-grok-4`,
     );
     expect(grokOption).not.toHaveTextContent("Sub · Grok #1");
+    expect(grokOption.querySelector('[data-provider-logo="xai"]')).not.toBeNull();
+    const openrouterAccountId =
+      store.getState().credentialAccounts?.apiKeys.find((acc) => acc.providerId === "openrouter")
+        ?.id ?? "";
+    const openrouterOption = within(popover).getByTestId(
+      `model-option-apiKey-openrouter-${openrouterAccountId}-anthropic/claude-sonnet-4`,
+    );
+    expect(openrouterOption.querySelector('[data-provider-logo="openrouter"]')).not.toBeNull();
+    expect(openrouterOption.querySelector('[data-provider-logo="anthropic"]')).toBeNull();
 
     fireEvent.change(within(popover).getByTestId("model-search-input"), {
       target: { value: "qwen" },
@@ -929,7 +938,11 @@ describe("Minimalist Chat UI", () => {
       expect(screen.getByTestId("model-switcher-btn")).toHaveTextContent("Grok 4.7");
     });
 
-    expect(screen.getByTestId("model-switcher-option-summary")).toHaveTextContent("Low · 500k");
+    const triggerBtn = screen.getByTestId("model-switcher-btn");
+    expect(triggerBtn.querySelector('[data-provider-logo="xai"]')).not.toBeNull();
+    expect(screen.getByTestId("model-switcher-option-summary")).toHaveTextContent(/^Low$/);
+    expect(triggerBtn).not.toHaveTextContent("500k");
+    expect(screen.queryByTestId("model-switcher-active-pill")).not.toBeInTheDocument();
     expect(screen.queryByTestId("model-switcher-fast-indicator")).not.toBeInTheDocument();
     expect(screen.getByTestId("context-usage-bar")).toHaveTextContent("/ 500k");
 
@@ -940,14 +953,15 @@ describe("Minimalist Chat UI", () => {
     expect(within(grokFlyout).queryByTestId("speed-selector")).not.toBeInTheDocument();
 
     fireEvent.click(within(grokFlyout).getByTestId("effort-option-high"));
-    expect(screen.getByTestId("model-switcher-option-summary")).toHaveTextContent("High · 500k");
+    expect(screen.getByTestId("model-switcher-option-summary")).toHaveTextContent(/^High$/);
 
     fireEvent.click(screen.getByTestId("model-switcher-btn"));
     fireEvent.click(
       within(screen.getByTestId("model-options-flyout")).getByTestId("context-option-256k"),
     );
 
-    expect(screen.getByTestId("model-switcher-option-summary")).toHaveTextContent("High · 256k");
+    expect(screen.getByTestId("model-switcher-option-summary")).toHaveTextContent(/^High$/);
+    expect(screen.getByTestId("model-switcher-btn")).not.toHaveTextContent("256k");
     expect(screen.getByTestId("context-usage-bar")).toHaveTextContent("/ 256k");
 
     fireEvent.change(screen.getByTestId("chat-input"), { target: { value: "Grok turn" } });
@@ -982,14 +996,22 @@ describe("Minimalist Chat UI", () => {
       within(screen.getByTestId("model-options-flyout")).getByTestId("speed-selector"),
     ).toHaveAttribute("aria-checked", "true");
     expect(screen.getByTestId("model-switcher-btn")).toHaveTextContent("GPT-5.6-Luna");
-    expect(screen.getByTestId("model-switcher-fast-indicator")).toHaveTextContent("Fast");
+    expect(
+      screen.getByTestId("model-switcher-btn").querySelector('[data-provider-logo="openai"]'),
+    ).not.toBeNull();
+    const fastIndicator = screen.getByTestId("model-switcher-fast-indicator");
+    expect(fastIndicator).toHaveTextContent("Fast");
+    expect(fastIndicator.className).toContain("text-[#4ADE80]");
+    expect(fastIndicator.querySelector("svg")).not.toBeNull();
+    expect(screen.getByTestId("model-switcher-active-pill")).toHaveTextContent("ChatGPT #1");
     expect(screen.getByTestId("context-usage-bar")).toHaveTextContent("/ 1.1M");
 
     fireEvent.click(
       within(screen.getByTestId("model-options-flyout")).getByTestId("effort-option-medium"),
     );
     expect(screen.queryByTestId("model-switcher-popover")).not.toBeInTheDocument();
-    expect(screen.getByTestId("model-switcher-option-summary")).toHaveTextContent("Medium · 1.1M");
+    expect(screen.getByTestId("model-switcher-option-summary")).toHaveTextContent(/^Medium$/);
+    expect(screen.getByTestId("model-switcher-btn")).not.toHaveTextContent("1.1M");
 
     fireEvent.change(screen.getByTestId("chat-input"), { target: { value: "Luna fast turn" } });
     fireEvent.click(screen.getByTestId("chat-send-btn"));
@@ -1032,7 +1054,7 @@ describe("Minimalist Chat UI", () => {
         `model-option-subscription-openai-${codexSubId}-gpt-5.6-luna`,
       ),
     );
-    expect(screen.getByTestId("model-switcher-option-summary")).toHaveTextContent("Medium · 1.1M");
+    expect(screen.getByTestId("model-switcher-option-summary")).toHaveTextContent(/^Medium$/);
     expect(screen.getByTestId("model-switcher-fast-indicator")).toHaveTextContent("Fast");
 
     const grokSubId =
@@ -1044,7 +1066,8 @@ describe("Minimalist Chat UI", () => {
         `model-option-subscription-xai-${grokSubId}-grok-4.7`,
       ),
     );
-    expect(screen.getByTestId("model-switcher-option-summary")).toHaveTextContent("High · 256k");
+    expect(screen.getByTestId("model-switcher-option-summary")).toHaveTextContent(/^High$/);
+    expect(screen.getByTestId("model-switcher-btn")).not.toHaveTextContent("256k");
     expect(screen.queryByTestId("model-switcher-fast-indicator")).not.toBeInTheDocument();
     expect(screen.getByTestId("context-usage-bar")).toHaveTextContent("/ 256k");
 

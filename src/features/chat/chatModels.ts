@@ -288,13 +288,13 @@ export function formatModelOptionSummary(
   effort: ReasoningEffort,
   contextWindow: number | null,
   speedMode: SpeedMode,
-  options?: { includeFast?: boolean },
+  options?: { includeContext?: boolean; includeFast?: boolean },
 ): string | null {
   const parts: string[] = [];
   if (supportedEffortsFor(model.reasoning).length > 0) {
     parts.push(formatEffortLabel(model.reasoning, clampReasoningEffort(model.reasoning, effort)));
   }
-  if (model.contextTiers.length > 1) {
+  if (options?.includeContext && model.contextTiers.length > 1) {
     const activeTier =
       model.contextTiers.find((tier) => tier.tokens === contextWindow) ??
       model.contextTiers.find((tier) => tier.isDefault) ??
@@ -307,6 +307,23 @@ export function formatModelOptionSummary(
     parts.push("Fast");
   }
   return parts.length > 0 ? parts.join(" · ") : null;
+}
+
+export function shouldShowTriggerAccountLabel(
+  availableModels: readonly AvailableModelOption[],
+  selectedModel: Pick<SelectedModel, "providerId" | "credentialKind">,
+): boolean {
+  const accountKeys = new Set<string>();
+  for (const model of availableModels) {
+    if (selectedModel.credentialKind === "local") {
+      if (model.credentialKind === "local") {
+        accountKeys.add(model.providerId);
+      }
+    } else if (model.providerId === selectedModel.providerId) {
+      accountKeys.add(`${model.credentialKind}::${model.credentialId ?? "default"}`);
+    }
+  }
+  return accountKeys.size > 1;
 }
 
 export function modelKey(model: {
