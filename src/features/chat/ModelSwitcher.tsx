@@ -1,15 +1,16 @@
 import { Check, ChevronDown, RefreshCw, Search, Settings } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
+import type { CredentialKind } from "../../bindings/tauri";
 import { useAppSelector } from "../../stores/appStore";
 import {
   formatAccountRoutePill,
+  formatAccountTriggerLabel,
   formatShortRouteBadge,
   formatTokenCount,
   getAvailableCatalogModels,
   groupAvailableModels,
   modelKey,
   type RouteKind,
-  routePillClassName,
   type SelectedModel,
   subscriptionServiceName,
   toSelectedModel,
@@ -21,9 +22,21 @@ export interface ModelSwitcherProps {
 }
 
 function groupDotClassName(kind: RouteKind): string {
-  if (kind === "subscription") return "bg-[#60a5fa]";
-  if (kind === "api-key") return "bg-[#4ade80]";
+  if (kind === "subscription") return "bg-[#818cf8]";
+  if (kind === "api-key") return "bg-[#34d399]";
   return "bg-[#a1a1aa]";
+}
+
+function credentialDotClassName(kind: CredentialKind): string {
+  if (kind === "subscription") return "bg-[#818cf8]";
+  if (kind === "apiKey") return "bg-[#34d399]";
+  return "bg-[#a1a1aa]";
+}
+
+function credentialRouteKind(kind: CredentialKind): RouteKind {
+  if (kind === "subscription") return "subscription";
+  if (kind === "apiKey") return "api-key";
+  return "local";
 }
 
 export function ModelSwitcher({ disabled = false, onSelect }: ModelSwitcherProps) {
@@ -142,25 +155,34 @@ export function ModelSwitcher({ disabled = false, onSelect }: ModelSwitcherProps
         type="button"
         disabled={disabled}
         data-testid="model-switcher-btn"
+        data-route-kind={
+          selectedModel ? credentialRouteKind(selectedModel.credentialKind) : undefined
+        }
         aria-expanded={open}
         aria-haspopup="listbox"
         onClick={() => setOpen((prev) => !prev)}
-        className="inline-flex h-7 max-w-[340px] items-center gap-1.5 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2 text-xs text-[var(--text-primary)] transition-colors hover:border-[#32323a] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--text-secondary)] disabled:pointer-events-none disabled:opacity-50"
+        className="inline-flex h-7 max-w-[340px] items-center gap-1.5 rounded-lg px-2 py-1 text-left text-[var(--text-primary)] transition-colors hover:bg-white/[0.05] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--text-secondary)] disabled:pointer-events-none disabled:opacity-50"
       >
         {selectedModel ? (
           <>
-            <span className="truncate font-medium">{selectedModel.displayName}</span>
+            <span
+              aria-hidden="true"
+              className={`h-1.5 w-1.5 shrink-0 rounded-full ${credentialDotClassName(selectedModel.credentialKind)}`}
+            />
+            <span className="truncate text-[12.5px] font-semibold tracking-[-0.01em] text-[var(--text-primary)]">
+              {selectedModel.displayName}
+            </span>
             <span
               data-testid="model-switcher-active-pill"
-              className={`shrink-0 rounded px-1.5 py-0.5 font-mono text-[10px] ${routePillClassName(selectedModel.credentialKind)}`}
+              className="shrink-0 truncate text-[11.5px] font-normal text-[var(--text-muted)]"
             >
-              {formatAccountRoutePill(selectedModel)}
+              {formatAccountTriggerLabel(selectedModel)}
             </span>
           </>
         ) : (
-          <span className="truncate text-[var(--text-muted)]">Select model</span>
+          <span className="truncate text-[12.5px] text-[var(--text-muted)]">Select model</span>
         )}
-        <ChevronDown className="h-3 w-3 shrink-0 text-[var(--text-muted)]" strokeWidth={1.5} />
+        <ChevronDown className="h-3 w-3 shrink-0 text-[var(--text-muted)]" strokeWidth={1.75} />
       </button>
 
       {open && (
@@ -168,19 +190,19 @@ export function ModelSwitcher({ disabled = false, onSelect }: ModelSwitcherProps
           role="dialog"
           aria-label="Select model and route"
           data-testid="model-switcher-popover"
-          className="absolute bottom-full left-0 z-40 mb-2 w-96 overflow-hidden rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] shadow-2xl"
+          className="absolute bottom-full left-0 z-40 mb-2 w-80 overflow-hidden rounded-xl border border-white/[0.08] bg-[#111114] shadow-2xl"
         >
-          <div className="flex items-center gap-2 border-b border-[var(--border-hairline)] px-2.5 py-2">
+          <div className="flex items-center gap-2 border-b border-white/[0.06] px-3 py-2.5">
             <Search className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" strokeWidth={1.5} />
             <input
               ref={inputRef}
               type="text"
               value={query}
               onChange={(event) => setQuery(event.target.value)}
-              placeholder="Search model, sub/api/local, or account label..."
+              placeholder="Search models or accounts..."
               aria-label="Search models"
               data-testid="model-search-input"
-              className="w-full bg-transparent text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
+              className="w-full bg-transparent text-[12.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
             />
           </div>
 
@@ -197,7 +219,7 @@ export function ModelSwitcher({ disabled = false, onSelect }: ModelSwitcherProps
                     setOpen(false);
                     openSettings("providers");
                   }}
-                  className="inline-flex items-center gap-1.5 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 py-1.5 text-xs font-medium text-[var(--text-primary)] transition-colors hover:border-[#32323a]"
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.08] bg-white/[0.04] px-2.5 py-1.5 text-xs font-medium text-[var(--text-primary)] transition-colors hover:bg-white/[0.08]"
                 >
                   <Settings className="h-3.5 w-3.5" strokeWidth={1.5} />
                   <span>Configure in Settings</span>
@@ -209,13 +231,21 @@ export function ModelSwitcher({ disabled = false, onSelect }: ModelSwitcherProps
               </p>
             ) : (
               filteredGroups.map((group) => (
-                <div key={group.id} className="mb-2 last:mb-0">
-                  <div className="flex items-center gap-1.5 px-2 py-1 text-[10px] font-medium tracking-wider text-[var(--text-muted)] uppercase">
-                    <span
-                      aria-hidden="true"
-                      className={`h-1.5 w-1.5 shrink-0 rounded-full ${groupDotClassName(group.kind)}`}
-                    />
-                    <span className="truncate">{group.label}</span>
+                <div key={group.id} className="mb-2.5 last:mb-0">
+                  <div
+                    data-testid="model-group-header"
+                    className="flex items-center justify-between gap-2 px-2.5 py-1 text-[11.5px] font-medium tracking-[-0.01em] text-[var(--text-secondary)]"
+                  >
+                    <div className="flex min-w-0 items-center gap-1.5">
+                      <span
+                        aria-hidden="true"
+                        className={`h-1.5 w-1.5 shrink-0 rounded-full ${groupDotClassName(group.kind)}`}
+                      />
+                      <span className="truncate">{group.label}</span>
+                    </div>
+                    <span className="shrink-0 text-[10.5px] font-normal text-[var(--text-muted)]">
+                      {group.kindTag}
+                    </span>
                   </div>
                   <div role="listbox" className="flex flex-col gap-0.5">
                     {group.models.map((model) => {
@@ -234,35 +264,30 @@ export function ModelSwitcher({ disabled = false, onSelect }: ModelSwitcherProps
                           data-credential-id={model.credentialId ?? undefined}
                           data-route-kind={model.routeKind}
                           onClick={() => handleChoose(toSelectedModel(model))}
-                          className={`flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-xs transition-colors ${
+                          className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left transition-colors ${
                             isSelected
-                              ? "bg-[#222229] text-[var(--text-primary)]"
-                              : "text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
+                              ? "bg-white/[0.08] text-[var(--text-primary)]"
+                              : "text-[var(--text-secondary)] hover:bg-white/[0.04] hover:text-[var(--text-primary)]"
                           }`}
                         >
                           <div className="flex min-w-0 flex-col">
-                            <span className="truncate font-medium text-[var(--text-primary)]">
+                            <span className="truncate text-[12.5px] font-semibold tracking-[-0.01em] text-[var(--text-primary)]">
                               {model.displayName}
                             </span>
                             {model.displayName !== model.modelId && (
-                              <span className="truncate font-mono text-[10px] text-[var(--text-muted)]">
+                              <span className="truncate font-mono text-[10.5px] text-[var(--text-muted)]">
                                 {model.modelId}
                               </span>
                             )}
                           </div>
-                          <div className="flex shrink-0 items-center gap-1.5">
-                            <span
-                              className={`max-w-[140px] truncate rounded px-1.5 py-0.5 font-mono text-[10px] ${routePillClassName(model.credentialKind)}`}
-                            >
-                              {formatAccountRoutePill(model)}
-                            </span>
-                            <span className="font-mono text-[10px] text-[var(--text-muted)]">
+                          <div className="flex shrink-0 items-center gap-2">
+                            <span className="font-mono text-[10.5px] text-[var(--text-muted)]">
                               {formatTokenCount(model.contextWindow)}
                             </span>
                             {isSelected && (
                               <Check
-                                className="h-3 w-3 text-[var(--text-primary)]"
-                                strokeWidth={1.75}
+                                className="h-3.5 w-3.5 text-[var(--text-primary)]"
+                                strokeWidth={2}
                               />
                             )}
                           </div>
@@ -275,7 +300,7 @@ export function ModelSwitcher({ disabled = false, onSelect }: ModelSwitcherProps
             )}
           </div>
 
-          <div className="flex items-center justify-between border-t border-[var(--border-hairline)] bg-[var(--bg-primary)] px-2.5 py-1.5">
+          <div className="flex items-center justify-between border-t border-white/[0.06] bg-[#0c0c0f] px-3 py-2">
             <button
               type="button"
               onClick={() => {

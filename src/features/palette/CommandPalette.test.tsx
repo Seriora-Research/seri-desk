@@ -247,7 +247,11 @@ describe("CommandPalette (Ctrl+K)", () => {
     render(<App store={store} />);
 
     await waitFor(() => {
-      expect(screen.getByTestId("model-switcher-active-pill")).toHaveTextContent("Sub · Work");
+      expect(screen.getByTestId("model-switcher-btn")).toHaveAttribute(
+        "data-route-kind",
+        "subscription",
+      );
+      expect(screen.getByTestId("model-switcher-active-pill")).toHaveTextContent("Work");
     });
 
     fireEvent.keyDown(window, { key: "k", ctrlKey: true });
@@ -265,7 +269,11 @@ describe("CommandPalette (Ctrl+K)", () => {
     await waitFor(() => {
       expect(store.getState().selectedModel?.credentialKind).toBe("subscription");
       expect(store.getState().selectedModel?.credentialId).toBe("sub-personal");
-      expect(screen.getByTestId("model-switcher-active-pill")).toHaveTextContent("Sub · Personal");
+      expect(screen.getByTestId("model-switcher-btn")).toHaveAttribute(
+        "data-route-kind",
+        "subscription",
+      );
+      expect(screen.getByTestId("model-switcher-active-pill")).toHaveTextContent("Personal");
     });
 
     fireEvent.keyDown(window, { key: "k", ctrlKey: true });
@@ -280,7 +288,11 @@ describe("CommandPalette (Ctrl+K)", () => {
     await waitFor(() => {
       expect(store.getState().selectedModel?.credentialKind).toBe("apiKey");
       expect(store.getState().selectedModel?.credentialId).toBe("api-prod");
-      expect(screen.getByTestId("model-switcher-active-pill")).toHaveTextContent("API · Prod");
+      expect(screen.getByTestId("model-switcher-btn")).toHaveAttribute(
+        "data-route-kind",
+        "api-key",
+      );
+      expect(screen.getByTestId("model-switcher-active-pill")).toHaveTextContent("Prod");
     });
   });
 });

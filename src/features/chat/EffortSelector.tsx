@@ -1,3 +1,5 @@
+import { Check, ChevronDown } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
 import type { ReasoningEffort, ReasoningSupport } from "../../bindings/tauri";
 import { supportedEffortsFor } from "./chatModels";
 
@@ -16,45 +18,103 @@ export interface EffortSelectorProps {
   disabled?: boolean;
 }
 
+function labelForTier(reasoning: ReasoningSupport, tier: ReasoningEffort): string {
+  if (reasoning.type === "toggle") {
+    return tier === "off" ? "Off" : "Think";
+  }
+  return EFFORT_LABELS[tier];
+}
+
 export function EffortSelector({
   reasoning,
   value,
   onChange,
   disabled = false,
 }: EffortSelectorProps) {
+  const [open, setOpen] = useState(false);
+  const containerRef = useRef<HTMLDivElement>(null);
+
   const supported = supportedEffortsFor(reasoning);
+
+  useEffect(() => {
+    if (!open) return;
+    const handlePointerDown = (event: MouseEvent) => {
+      if (
+        containerRef.current &&
+        event.target instanceof Node &&
+        !containerRef.current.contains(event.target)
+      ) {
+        setOpen(false);
+      }
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setOpen(false);
+      }
+    };
+    window.addEventListener("mousedown", handlePointerDown);
+    window.addEventListener("keydown", handleKeyDown);
+    return () => {
+      window.removeEventListener("mousedown", handlePointerDown);
+      window.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [open]);
+
   if (supported.length === 0) {
     return null;
   }
 
+  const activeTier = supported.includes(value) ? value : (supported[0] ?? "medium");
+
   return (
-    <fieldset
-      aria-label="Reasoning effort"
-      data-testid="effort-selector"
-      className="m-0 inline-flex h-7 items-center rounded-md border border-[var(--border-hairline)] bg-[var(--bg-primary)] p-0.5"
-    >
-      {supported.map((tier) => {
-        const active = value === tier;
-        const label =
-          reasoning.type === "toggle" ? (tier === "off" ? "Off" : "Think") : EFFORT_LABELS[tier];
-        return (
-          <button
-            key={tier}
-            type="button"
-            disabled={disabled}
-            aria-pressed={active}
-            data-testid={`effort-option-${tier}`}
-            onClick={() => onChange(tier)}
-            className={`h-full rounded px-2 text-[11px] font-medium transition-colors disabled:pointer-events-none disabled:opacity-45 ${
-              active
-                ? "bg-[var(--bg-elevated)] text-[var(--text-primary)]"
-                : "text-[var(--text-muted)] hover:text-[var(--text-secondary)]"
-            }`}
-          >
-            {label}
-          </button>
-        );
-      })}
-    </fieldset>
+    <div ref={containerRef} className="relative">
+      <button
+        type="button"
+        disabled={disabled}
+        data-testid="effort-selector"
+        aria-label="Reasoning effort"
+        aria-expanded={open}
+        aria-haspopup="listbox"
+        onClick={() => setOpen((prev) => !prev)}
+        className="inline-flex h-7 items-center gap-1 rounded-lg px-2 py-1 text-[11.5px] font-medium text-[var(--text-secondary)] transition-colors hover:bg-white/[0.05] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--text-secondary)] disabled:pointer-events-none disabled:opacity-45"
+      >
+        <span>{labelForTier(reasoning, activeTier)}</span>
+        <ChevronDown className="h-3 w-3 shrink-0 text-[var(--text-muted)]" strokeWidth={1.75} />
+      </button>
+
+      {open && (
+        <div
+          role="listbox"
+          aria-label="Reasoning effort options"
+          data-testid="effort-menu"
+          className="absolute bottom-full left-0 z-40 mb-1.5 min-w-[96px] overflow-hidden rounded-lg border border-white/[0.08] bg-[#111114] p-1 shadow-xl"
+        >
+          {supported.map((tier) => {
+            const active = activeTier === tier;
+            return (
+              <button
+                key={tier}
+                type="button"
+                role="option"
+                aria-selected={active}
+                data-testid={`effort-option-${tier}`}
+                onClick={() => {
+                  onChange(tier);
+                  setOpen(false);
+                }}
+                className={`flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-[12px] transition-colors ${
+                  active
+                    ? "bg-white/[0.08] font-medium text-[var(--text-primary)]"
+                    : "text-[var(--text-secondary)] hover:bg-white/[0.04] hover:text-[var(--text-primary)]"
+                }`}
+              >
+                <span>{labelForTier(reasoning, tier)}</span>
+                {active && <Check className="h-3 w-3 text-[var(--text-primary)]" strokeWidth={2} />}
+              </button>
+            );
+          })}
+        </div>
+      )}
+    </div>
   );
 }

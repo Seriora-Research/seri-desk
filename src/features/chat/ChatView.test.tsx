@@ -243,17 +243,27 @@ describe("Minimalist Chat UI", () => {
     });
 
     const effortSelector = screen.getByTestId("effort-selector");
-    expect(within(effortSelector).getByTestId("effort-option-low")).toBeInTheDocument();
-    expect(within(effortSelector).getByTestId("effort-option-high")).toBeInTheDocument();
-    expect(within(effortSelector).queryByTestId("effort-option-medium")).not.toBeInTheDocument();
-    expect(within(effortSelector).queryByTestId("effort-option-max")).not.toBeInTheDocument();
+    fireEvent.click(effortSelector);
+    const effortMenu = screen.getByTestId("effort-menu");
+    expect(within(effortMenu).getByTestId("effort-option-low")).toBeInTheDocument();
+    expect(within(effortMenu).getByTestId("effort-option-high")).toBeInTheDocument();
+    expect(within(effortMenu).queryByTestId("effort-option-medium")).not.toBeInTheDocument();
+    expect(within(effortMenu).queryByTestId("effort-option-max")).not.toBeInTheDocument();
+    fireEvent.click(effortSelector);
 
     fireEvent.click(screen.getByTestId("model-switcher-btn"));
     const popover = screen.getByTestId("model-switcher-popover");
-    expect(within(popover).getByText("Subscription · Grok · Grok #1")).toBeInTheDocument();
-    expect(within(popover).getByText("Local Models")).toBeInTheDocument();
-    expect(within(popover).getByText("API Key · Anthropic · Anthropic #1")).toBeInTheDocument();
-    expect(within(popover).getByText("API Key · OpenRouter · OpenRouter #1")).toBeInTheDocument();
+    const groupHeaders = within(popover).getAllByTestId("model-group-header");
+    expect(groupHeaders.map((h) => h.textContent)).toEqual([
+      "Grok #1Sub",
+      "Local ModelsLocal",
+      "Anthropic #1API",
+      "OpenRouter #1API",
+    ]);
+    const grokOption = within(popover).getByTestId(
+      `model-option-subscription-xai-${store.getState().credentialAccounts?.subscriptions[0]?.id ?? ""}-grok-4`,
+    );
+    expect(grokOption).not.toHaveTextContent("Sub · Grok #1");
 
     fireEvent.change(within(popover).getByTestId("model-search-input"), {
       target: { value: "qwen" },
@@ -285,6 +295,7 @@ describe("Minimalist Chat UI", () => {
     );
 
     expect(screen.getByTestId("effort-selector")).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId("effort-selector"));
     fireEvent.click(screen.getByTestId("effort-option-high"));
 
     fireEvent.change(screen.getByTestId("chat-input"), { target: { value: "Second turn cloud" } });
@@ -576,24 +587,28 @@ describe("Minimalist Chat UI", () => {
 
     await waitFor(() => {
       expect(screen.getByTestId("model-switcher-btn")).toHaveTextContent("GPT-5.3 Codex");
-      expect(screen.getByTestId("model-switcher-active-pill")).toHaveTextContent("Sub · Personal");
+      expect(screen.getByTestId("model-switcher-btn")).toHaveAttribute(
+        "data-route-kind",
+        "subscription",
+      );
+      expect(screen.getByTestId("model-switcher-active-pill")).toHaveTextContent("Personal");
     });
 
     fireEvent.click(screen.getByTestId("model-switcher-btn"));
     const popover = screen.getByTestId("model-switcher-popover");
-    expect(within(popover).getByText("Subscription · ChatGPT · Personal")).toBeInTheDocument();
-    expect(within(popover).getByText("Subscription · ChatGPT · Work")).toBeInTheDocument();
-    expect(within(popover).getByText("API Key · OpenAI · Prod")).toBeInTheDocument();
+    const headers = within(popover).getAllByTestId("model-group-header");
+    expect(headers.map((h) => h.textContent)).toEqual(["PersonalSub", "WorkSub", "ProdAPI"]);
 
     const prodApiOption = within(popover).getByTestId(
       "model-option-apiKey-openai-api-openai-prod-gpt-4.1",
     );
-    expect(prodApiOption).toHaveTextContent("API · Prod");
+    expect(prodApiOption).not.toHaveTextContent("API · Prod");
     fireEvent.click(prodApiOption);
 
     expect(store.getState().selectedModel?.credentialKind).toBe("apiKey");
     expect(store.getState().selectedModel?.credentialId).toBe("api-openai-prod");
-    expect(screen.getByTestId("model-switcher-active-pill")).toHaveTextContent("API · Prod");
+    expect(screen.getByTestId("model-switcher-btn")).toHaveAttribute("data-route-kind", "api-key");
+    expect(screen.getByTestId("model-switcher-active-pill")).toHaveTextContent("Prod");
 
     fireEvent.change(screen.getByTestId("chat-input"), { target: { value: "Use API Prod" } });
     fireEvent.click(screen.getByTestId("chat-send-btn"));
@@ -612,12 +627,16 @@ describe("Minimalist Chat UI", () => {
     const workSubOption = within(reopened).getByTestId(
       "model-option-subscription-openai-sub-chatgpt-work-gpt-5.3-codex",
     );
-    expect(workSubOption).toHaveTextContent("Sub · Work");
+    expect(workSubOption).not.toHaveTextContent("Sub · Work");
     fireEvent.click(workSubOption);
 
     expect(store.getState().selectedModel?.credentialKind).toBe("subscription");
     expect(store.getState().selectedModel?.credentialId).toBe("sub-chatgpt-work");
-    expect(screen.getByTestId("model-switcher-active-pill")).toHaveTextContent("Sub · Work");
+    expect(screen.getByTestId("model-switcher-btn")).toHaveAttribute(
+      "data-route-kind",
+      "subscription",
+    );
+    expect(screen.getByTestId("model-switcher-active-pill")).toHaveTextContent("Work");
 
     fireEvent.change(screen.getByTestId("chat-input"), { target: { value: "Use Sub Work" } });
     fireEvent.click(screen.getByTestId("chat-send-btn"));
