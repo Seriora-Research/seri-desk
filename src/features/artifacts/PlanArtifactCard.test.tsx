@@ -242,12 +242,13 @@ describe("PlanArtifactCard, Question InterruptCards, and Plan Mode ChatView flow
     render(<App store={store} />);
 
     await waitFor(() => {
-      expect(screen.getByTestId("plan-mode-toggle")).toBeInTheDocument();
+      expect(screen.getByTestId("chat-input")).toBeInTheDocument();
     });
+    expect(screen.queryByTestId("active-plan-indicator")).not.toBeInTheDocument();
 
     // Toggle Plan Mode via keyboard shortcut Ctrl+Shift+P.
     fireEvent.keyDown(window, { key: "P", ctrlKey: true, shiftKey: true });
-    expect(screen.getByTestId("plan-mode-toggle")).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByTestId("active-plan-indicator")).toHaveTextContent("Plan");
 
     fireEvent.change(screen.getByTestId("chat-input"), {
       target: { value: "Plan Phase 5 integration" },
@@ -271,7 +272,7 @@ describe("PlanArtifactCard, Question InterruptCards, and Plan Mode ChatView flow
     });
     expect(sentInputs[1]?.planMode).toBe(false);
     expect(sentInputs[1]?.text).toContain("Add Phase 5 wiring");
-    expect(screen.getByTestId("plan-mode-toggle")).toHaveAttribute("aria-pressed", "false");
+    expect(screen.queryByTestId("active-plan-indicator")).not.toBeInTheDocument();
     expect(screen.getByTestId("plan-artifact-card")).toHaveTextContent("Approved");
   });
 });

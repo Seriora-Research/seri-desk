@@ -235,37 +235,37 @@ const MARKDOWN_COMPONENTS: Components = {
     );
   },
   p({ children }) {
-    return <p className="my-2 leading-relaxed first:mt-0 last:mb-0">{children}</p>;
+    return <p className="my-2.5 leading-[1.68] first:mt-0 last:mb-0">{children}</p>;
   },
   h1({ children }) {
     return (
-      <h1 className="mt-5 mb-2 text-lg font-semibold tracking-tight text-[var(--text-primary)] first:mt-0">
+      <h1 className="mt-5 mb-2 text-lg font-semibold tracking-[-0.014em] text-[var(--text-primary)] first:mt-0">
         {children}
       </h1>
     );
   },
   h2({ children }) {
     return (
-      <h2 className="mt-4 mb-2 text-base font-semibold tracking-tight text-[var(--text-primary)] first:mt-0">
+      <h2 className="mt-4 mb-2 text-base font-semibold tracking-[-0.014em] text-[var(--text-primary)] first:mt-0">
         {children}
       </h2>
     );
   },
   h3({ children }) {
     return (
-      <h3 className="mt-3 mb-1.5 text-sm font-semibold text-[var(--text-primary)] first:mt-0">
+      <h3 className="mt-3 mb-1.5 text-[14.5px] font-semibold tracking-[-0.014em] text-[var(--text-primary)] first:mt-0">
         {children}
       </h3>
     );
   },
   ul({ children }) {
-    return <ul className="my-2 list-disc space-y-1 pl-5">{children}</ul>;
+    return <ul className="my-2.5 list-disc space-y-1 pl-5">{children}</ul>;
   },
   ol({ children }) {
-    return <ol className="my-2 list-decimal space-y-1 pl-5">{children}</ol>;
+    return <ol className="my-2.5 list-decimal space-y-1 pl-5">{children}</ol>;
   },
   li({ children }) {
-    return <li className="leading-relaxed">{children}</li>;
+    return <li className="leading-[1.68]">{children}</li>;
   },
   blockquote({ children }) {
     return (
@@ -321,7 +321,7 @@ export interface MarkdownContentProps {
 
 export function MarkdownContent({ content }: MarkdownContentProps) {
   return (
-    <div className="min-w-0 text-[14px] text-[#e4e4e7]">
+    <div className="min-w-0 text-[14.5px] leading-[1.68] tracking-[-0.006em] text-[#e4e4e7]">
       <ReactMarkdown remarkPlugins={[remarkGfm]} components={MARKDOWN_COMPONENTS}>
         {content}
       </ReactMarkdown>

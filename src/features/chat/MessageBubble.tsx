@@ -47,26 +47,26 @@ function ReasoningDisclosure({
   }
 
   return (
-    <div className="mb-3">
+    <div className="mb-2">
       <button
         type="button"
         data-testid="reasoning-toggle"
         aria-expanded={expanded}
         onClick={() => setExpanded((prev) => !prev)}
-        className="inline-flex items-center gap-1.5 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-secondary)] transition-colors hover:border-[#32323a] hover:text-[var(--text-primary)]"
+        className="inline-flex items-center gap-1.5 py-0.5 text-[12px] font-medium text-[#71717a] transition-colors hover:text-[#e4e4e7]"
       >
-        <Brain className="h-3 w-3 text-[var(--text-muted)]" strokeWidth={1.5} />
+        <Brain className="h-3.5 w-3.5 shrink-0" strokeWidth={1.5} />
         <span>{streaming ? "Thinking..." : "Reasoning"}</span>
         {expanded ? (
-          <ChevronDown className="h-3 w-3 text-[var(--text-muted)]" strokeWidth={1.5} />
+          <ChevronDown className="h-3 w-3 shrink-0 opacity-75" strokeWidth={1.75} />
         ) : (
-          <ChevronRight className="h-3 w-3 text-[var(--text-muted)]" strokeWidth={1.5} />
+          <ChevronRight className="h-3 w-3 shrink-0 opacity-75" strokeWidth={1.75} />
         )}
       </button>
       {expanded && (
         <div
           data-testid="reasoning-content"
-          className="mt-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 py-2.5 font-mono text-[12px] leading-relaxed whitespace-pre-wrap text-[var(--text-secondary)]"
+          className="mt-1.5 border-l-2 border-white/[0.08] pl-3.5 text-[12.5px] leading-relaxed whitespace-pre-wrap text-[var(--text-secondary)]"
         >
           {reasoning}
         </div>
@@ -78,9 +78,18 @@ function ReasoningDisclosure({
 function TurnFooter({ meta, responseText }: { meta?: TurnMetadata; responseText: string }) {
   const [copied, setCopied] = useState(false);
 
-  const items: { id: string; text: string }[] = [];
+  const primaryItems: { id: string; text: string }[] = [];
+  const secondaryItems: { id: string; text: string }[] = [];
   if (meta) {
-    items.push({ id: "model", text: meta.modelId });
+    const primaryLabel = meta.modelDisplayName || meta.modelId;
+    primaryItems.push({ id: "model", text: primaryLabel });
+    if (meta.latencyMs !== null) {
+      primaryItems.push({ id: "latency", text: formatLatency(meta.latencyMs) });
+    }
+
+    if (meta.modelDisplayName && meta.modelDisplayName !== meta.modelId) {
+      secondaryItems.push({ id: "model-id", text: meta.modelId });
+    }
     const baseRoute = formatShortRouteBadge(
       meta.providerId,
       meta.credentialKind,
@@ -89,22 +98,19 @@ function TurnFooter({ meta, responseText }: { meta?: TurnMetadata; responseText:
     const route = meta.servedProvider
       ? `${baseRoute}${meta.servedProvider !== meta.providerId ? ` (${meta.servedProvider})` : ""}`
       : baseRoute;
-    items.push({ id: "route", text: route });
+    secondaryItems.push({ id: "route", text: route });
     if (meta.usage) {
-      items.push({
+      secondaryItems.push({
         id: "usage",
         text: `${formatTokenCount(meta.usage.inputTokens)} in / ${formatTokenCount(meta.usage.outputTokens)} out`,
       });
     }
-    if (meta.latencyMs !== null) {
-      items.push({ id: "latency", text: formatLatency(meta.latencyMs) });
-    }
     const costLabel = formatCostReport(meta.cost);
     if (costLabel) {
-      items.push({ id: "cost", text: costLabel });
+      secondaryItems.push({ id: "cost", text: costLabel });
     }
     if (meta.doneReason && meta.doneReason !== "no-tool-call") {
-      items.push({ id: "reason", text: meta.doneReason });
+      secondaryItems.push({ id: "reason", text: meta.doneReason });
     }
   }
 
@@ -118,23 +124,36 @@ function TurnFooter({ meta, responseText }: { meta?: TurnMetadata; responseText:
     }
   };
 
-  if (items.length === 0 && responseText.length === 0) {
+  if (primaryItems.length === 0 && responseText.length === 0) {
     return null;
   }
 
   return (
-    <div className="mt-2.5 flex items-center justify-between gap-3">
-      {items.length > 0 ? (
+    <div className="mt-2 flex w-full items-center justify-between gap-3">
+      {primaryItems.length > 0 ? (
         <div
           data-testid="turn-metadata"
-          className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 font-mono text-[11px] text-[var(--text-muted)]"
+          className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] text-[#52525b]"
         >
-          {items.map((item, idx) => (
+          {primaryItems.map((item, idx) => (
             <span key={item.id} className="inline-flex items-center gap-1.5">
               {idx > 0 && <span aria-hidden="true">·</span>}
               <span>{item.text}</span>
             </span>
           ))}
+          {secondaryItems.length > 0 && (
+            <span
+              data-testid="turn-metadata-details"
+              className="inline-flex flex-wrap items-center gap-x-1.5 opacity-0 transition-opacity duration-150 group-hover:opacity-100"
+            >
+              {secondaryItems.map((item) => (
+                <span key={item.id} className="inline-flex items-center gap-1.5">
+                  <span aria-hidden="true">·</span>
+                  <span>{item.text}</span>
+                </span>
+              ))}
+            </span>
+          )}
         </div>
       ) : (
         <span />
@@ -143,19 +162,14 @@ function TurnFooter({ meta, responseText }: { meta?: TurnMetadata; responseText:
         <button
           type="button"
           aria-label="Copy response"
+          title={copied ? "Copied" : "Copy response"}
           onClick={() => void handleCopy()}
-          className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-[var(--text-muted)] opacity-0 transition-opacity hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] focus:opacity-100 group-hover:opacity-100"
+          className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[#52525b] opacity-0 transition-all duration-150 hover:bg-white/[0.05] hover:text-[var(--text-primary)] focus:opacity-100 group-hover:opacity-100"
         >
           {copied ? (
-            <>
-              <Check className="h-3 w-3 text-[#86efac]" strokeWidth={1.75} />
-              <span>Copied</span>
-            </>
+            <Check className="h-3.5 w-3.5 text-[#86efac]" strokeWidth={1.75} />
           ) : (
-            <>
-              <Copy className="h-3 w-3" strokeWidth={1.5} />
-              <span>Copy</span>
-            </>
+            <Copy className="h-3.5 w-3.5" strokeWidth={1.5} />
           )}
         </button>
       )}
@@ -362,7 +376,7 @@ export function MessageBubble({
         data-testid={`message-user-${message.seq}`}
         className="group flex flex-col items-end gap-1"
       >
-        <div className="max-w-[85%] rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-4 py-2.5 text-[14px] leading-relaxed text-[var(--text-primary)]">
+        <div className="max-w-[85%] rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-4 py-2.5 text-[14.5px] leading-[1.6] tracking-[-0.006em] text-[var(--text-primary)]">
           {fullText.length > 0 && <div className="whitespace-pre-wrap break-words">{fullText}</div>}
           <ImageAttachments images={imageParts} />
         </div>
@@ -433,7 +447,7 @@ export function OptimisticUserBubble({
   }
   return (
     <div className="flex flex-col items-end">
-      <div className="max-w-[85%] rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-4 py-2.5 text-[14px] leading-relaxed text-[var(--text-primary)]">
+      <div className="max-w-[85%] rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-4 py-2.5 text-[14.5px] leading-[1.6] tracking-[-0.006em] text-[var(--text-primary)]">
         {text && text.length > 0 && <div className="whitespace-pre-wrap break-words">{text}</div>}
         <ImageAttachments images={attachments} />
       </div>
