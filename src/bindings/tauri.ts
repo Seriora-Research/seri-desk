@@ -157,6 +157,8 @@ export type CatalogModel_Deserialize = {
 	supportsVision: boolean,
 	reasoning: ReasoningSupport,
 	pricing?: ModelPricing_Deserialize | null,
+	contextTiers?: ContextTier[],
+	speedTiers?: SpeedTier[],
 };
 
 export type CatalogModel_Serialize = {
@@ -170,6 +172,8 @@ export type CatalogModel_Serialize = {
 	supportsVision: boolean,
 	reasoning: ReasoningSupport,
 	pricing: ModelPricing_Serialize | null,
+	contextTiers: ContextTier[],
+	speedTiers: SpeedTier[],
 };
 
 export type CategoryAction = "ask" | "allow" | "deny";
@@ -216,6 +220,16 @@ export type CompactionOutcomeView = {
 	tokensBefore: number,
 	tokensAfter: number,
 };
+
+export type ContextTier = {
+	id: string,
+	label: string,
+	tokens: number,
+	isDefault: boolean,
+	wire: ContextWireStrategy,
+};
+
+export type ContextWireStrategy = { kind: "client-budget-only" } | { kind: "anthropic-beta-header"; header: string } | { kind: "ollama-num-ctx" };
 
 export type CostReport = CostReport_Serialize | CostReport_Deserialize;
 
@@ -1015,6 +1029,8 @@ export type SendChatInput_Deserialize = {
 	reasoningEffort?: ReasoningEffort | null,
 	maxDurationSecs?: number | null,
 	planMode?: boolean,
+	contextWindow?: number | null,
+	speedMode?: SpeedMode | null,
 };
 
 export type SendChatInput_Serialize = {
@@ -1028,6 +1044,8 @@ export type SendChatInput_Serialize = {
 	reasoningEffort: ReasoningEffort | null,
 	maxDurationSecs: number | null,
 	planMode: boolean,
+	contextWindow: number | null,
+	speedMode: SpeedMode | null,
 };
 
 export type SessionSummary = SessionSummary_Serialize | SessionSummary_Deserialize;
@@ -1099,6 +1117,16 @@ export type SkillSummaryView_Serialize = {
 	author: string,
 	path: string,
 };
+
+export type SpeedMode = "standard" | "fast";
+
+export type SpeedTier = {
+	mode: SpeedMode,
+	label: string,
+	wire: SpeedWireStrategy,
+};
+
+export type SpeedWireStrategy = { kind: "default" } | { kind: "open-ai-service-tier"; tier: string } | { kind: "model-id-variant"; modelId: string } | { kind: "open-router-sort-throughput" };
 
 export type StorageFootprint = {
 	dbBytes: number,

@@ -351,6 +351,8 @@ describe("Settings: Providers, Subscriptions & Local Models", () => {
               supportsVision: false,
               reasoning: { type: "none" },
               pricing: null,
+              contextTiers: [],
+              speedTiers: [],
             },
           ],
         },
