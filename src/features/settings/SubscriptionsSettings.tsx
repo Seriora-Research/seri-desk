@@ -60,7 +60,7 @@ function subscriptionExpiryBadge(account: SubscriptionAccountView_Serialize): {
   if (!account.connected) {
     return {
       label: "Disconnected",
-      className: "border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--text-muted)]",
+      className: "bg-white/[0.04] text-[#71717A]",
     };
   }
   if (account.expiresAtMs !== null) {
@@ -68,19 +68,19 @@ function subscriptionExpiryBadge(account: SubscriptionAccountView_Serialize): {
     if (remaining <= 0) {
       return {
         label: "Expired",
-        className: "border-[#3f2226] bg-[#1a1113] text-[#f87171]",
+        className: "bg-[#241316] text-[#fca5a5]",
       };
     }
     if (remaining <= EXPIRING_SOON_MS) {
       return {
         label: "Expiring soon",
-        className: "border-[#3f331d] bg-[#1a160f] text-[#fbbf24]",
+        className: "bg-[#1f1910] text-[#fcd34d]",
       };
     }
   }
   return {
     label: "Connected",
-    className: "border-[#26382b] bg-[#111c15] text-[#86efac]",
+    className: "bg-[#102018] text-[#86efac]",
   };
 }
 
@@ -410,31 +410,28 @@ export function SubscriptionsSettings() {
       </div>
 
       {loadError && (
-        <div
-          role="alert"
-          className="rounded-md border border-[#3f2226] bg-[#1a1113] px-3 py-2 text-xs text-[#f87171]"
-        >
+        <div role="alert" className="rounded-lg bg-[#241316] px-3 py-2 text-xs text-[#fca5a5]">
           {loadError}
         </div>
       )}
 
       <section
         data-testid="add-subscription-card"
-        className="flex flex-col gap-3.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-primary)] p-4"
+        className="flex flex-col gap-3.5 rounded-xl bg-white/[0.025] p-4"
       >
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <Sparkles className="h-3.5 w-3.5 text-[#93c5fd]" strokeWidth={1.5} />
-            <h4 className="text-xs font-medium text-[var(--text-primary)]">
+            <h4 className="text-[13px] font-semibold tracking-[-0.01em] text-[#FAFAFA]">
               Connect a Subscription
             </h4>
           </div>
-          <Badge className="border-[#2c3a5e] bg-[#111726] text-[#93c5fd]">OAuth Sub</Badge>
+          <Badge className="bg-[#141e33] text-[#93c5fd]">OAuth Sub</Badge>
         </div>
 
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          <label className="flex flex-col gap-1">
-            <span className="text-[11px] text-[var(--text-secondary)]">Service</span>
+          <label className="flex flex-col gap-1.5">
+            <span className="text-xs font-medium text-[#A1A1AA]">Service</span>
             <select
               value={selectedService}
               data-testid="subscription-service-select"
@@ -443,10 +440,14 @@ export function SubscriptionsSettings() {
                 setSelectedService(event.target.value as SubscriptionServiceId);
                 setFeedback(null);
               }}
-              className="h-8 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2 text-xs text-[var(--text-primary)] focus:border-[#3f3f4a] focus:outline-none disabled:opacity-50"
+              className="h-8 rounded-lg bg-white/[0.045] px-2.5 text-xs text-[#FAFAFA] focus:bg-white/[0.07] focus:outline-none focus:ring-1 focus:ring-white/[0.16] disabled:opacity-50"
             >
-              <option value="openai">ChatGPT (OpenAI / Codex)</option>
-              <option value="xai">Grok (xAI)</option>
+              <option value="openai" className="bg-[#131317]">
+                ChatGPT (OpenAI / Codex)
+              </option>
+              <option value="xai" className="bg-[#131317]">
+                Grok (xAI)
+              </option>
             </select>
           </label>
 
@@ -507,8 +508,8 @@ export function SubscriptionsSettings() {
         </div>
 
         {connectingService === "openai" && (
-          <div className="flex items-center gap-2 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 py-2 text-xs text-[var(--text-secondary)]">
-            <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--text-primary)]" />
+          <div className="flex items-center gap-2 rounded-lg bg-white/[0.04] px-3 py-2 text-xs text-[#A1A1AA]">
+            <Loader2 className="h-3.5 w-3.5 animate-spin text-[#FAFAFA]" />
             <span>Complete ChatGPT sign-in in your browser. Waiting for loopback callback...</span>
           </div>
         )}
@@ -516,11 +517,11 @@ export function SubscriptionsSettings() {
         {challenge && (
           <div
             data-testid="grok-device-challenge"
-            className="flex flex-col gap-2.5 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-3"
+            className="flex flex-col gap-2.5 rounded-lg bg-white/[0.04] p-3"
           >
             <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2 text-xs text-[var(--text-secondary)]">
-                <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--text-primary)]" />
+              <div className="flex items-center gap-2 text-xs text-[#A1A1AA]">
+                <Loader2 className="h-3.5 w-3.5 animate-spin text-[#FAFAFA]" />
                 <span>Enter this code in your browser to authorize Seri:</span>
               </div>
               <Button variant="ghost" size="sm" onClick={() => void handleCopyCode()}>
@@ -541,7 +542,7 @@ export function SubscriptionsSettings() {
             <div className="flex flex-wrap items-center justify-between gap-2">
               <code
                 data-testid="grok-user-code"
-                className="rounded border border-[var(--border-hairline)] bg-[var(--bg-primary)] px-3 py-1.5 font-mono text-sm font-medium tracking-widest text-[var(--text-primary)]"
+                className="rounded-md bg-white/[0.06] px-3 py-1.5 font-mono text-sm font-medium tracking-widest text-[#FAFAFA]"
               >
                 {challenge.userCode}
               </code>
@@ -550,7 +551,7 @@ export function SubscriptionsSettings() {
                 target="_blank"
                 rel="noreferrer"
                 data-testid="grok-verification-link"
-                className="inline-flex items-center gap-1.5 text-xs text-[var(--text-primary)] underline decoration-[#3f3f4a] underline-offset-4 hover:decoration-[var(--text-primary)]"
+                className="inline-flex items-center gap-1.5 text-xs text-[#FAFAFA] underline decoration-[#52525B] underline-offset-4 hover:decoration-[#FAFAFA]"
               >
                 <span>Open verification page</span>
                 <ExternalLink className="h-3 w-3" strokeWidth={1.5} />
@@ -563,23 +564,23 @@ export function SubscriptionsSettings() {
           <div
             data-testid="subscription-feedback"
             role={feedback.tone === "error" ? "alert" : "status"}
-            className={`rounded-md border px-2.5 py-2 text-xs ${
+            className={`rounded-lg px-2.5 py-2 text-xs ${
               feedback.tone === "error"
-                ? "border-[#3f2226] bg-[#1a1113] text-[#f87171]"
-                : "border-[#223629] bg-[#101a14] text-[#86efac]"
+                ? "bg-[#241316] text-[#fca5a5]"
+                : "bg-[#102018] text-[#86efac]"
             }`}
           >
             {feedback.message}
           </div>
         )}
 
-        <div className="border-t border-[var(--border-hairline)] pt-2.5">
+        <div className="border-t border-white/[0.06] pt-2.5">
           <button
             type="button"
             data-testid="subscription-advanced-toggle"
             aria-expanded={advancedOpen}
             onClick={() => setAdvancedOpen((prev) => !prev)}
-            className="flex items-center gap-1.5 text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+            className="flex items-center gap-1.5 text-xs text-[#8E8E99] transition-colors hover:text-[#FAFAFA]"
           >
             {advancedOpen ? (
               <ChevronDown className="h-3.5 w-3.5" strokeWidth={1.5} />
@@ -593,7 +594,7 @@ export function SubscriptionsSettings() {
             <div className="mt-3 flex flex-col gap-3">
               <div
                 data-testid="subscription-borrowed-warning"
-                className="flex items-start gap-2 rounded-md border border-[#3f331d] bg-[#1a160f] px-3 py-2 text-[11px] leading-relaxed text-[#e4c47a]"
+                className="flex items-start gap-2 rounded-lg bg-[#1f1910] px-3 py-2 text-[11px] leading-relaxed text-[#e4c47a]"
               >
                 <AlertTriangle
                   className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#fbbf24]"
@@ -720,21 +721,22 @@ export function SubscriptionsSettings() {
         </div>
       </section>
 
-      <section className="flex flex-col gap-3" data-testid="connected-subscriptions-list">
-        <div className="flex items-center justify-between gap-2">
-          <h4 className="text-xs font-medium tracking-wide text-[var(--text-secondary)] uppercase">
-            Connected Subscriptions ({subscriptions.length})
-          </h4>
-        </div>
+      <section
+        className="flex flex-col gap-2 border-t border-white/[0.06] pt-6"
+        data-testid="connected-subscriptions-list"
+      >
+        <h4 className="text-[13px] font-semibold tracking-[-0.01em] text-[#FAFAFA]">
+          Connected Subscriptions ({subscriptions.length})
+        </h4>
 
         {subscriptionsLoading && !credentialAccounts ? (
-          <p className="text-xs text-[var(--text-muted)]">Loading subscriptions...</p>
+          <p className="py-2 text-xs text-[#71717A]">Loading subscriptions...</p>
         ) : subscriptions.length === 0 ? (
-          <div className="rounded-lg border border-dashed border-[var(--border-hairline)] bg-[var(--bg-primary)] px-4 py-6 text-center text-xs text-[var(--text-muted)]">
+          <p className="py-2 text-xs text-[#71717A]">
             No subscriptions connected yet. Choose ChatGPT or Grok above to add an account.
-          </div>
+          </p>
         ) : (
-          <div className="flex flex-col gap-2.5">
+          <div className="divide-y divide-white/[0.06]">
             {subscriptions.map((account) => {
               const expiry = subscriptionExpiryBadge(account);
               const isBusy = busyAccountId === account.id || reconnectingId === account.id;
@@ -742,15 +744,13 @@ export function SubscriptionsSettings() {
                 <article
                   key={account.id}
                   data-testid={`subscription-account-${account.id}`}
-                  className="flex flex-col gap-2.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-primary)] p-3.5"
+                  className="flex flex-col gap-1.5 py-3 first:pt-1 last:pb-1"
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex min-w-0 flex-wrap items-center gap-2">
-                      <Badge className="border-[#2c3a5e] bg-[#111726] text-[#93c5fd]">Sub</Badge>
-                      <span className="text-xs text-[var(--text-secondary)]">
-                        {account.serviceDisplayName}
-                      </span>
-                      <span aria-hidden="true" className="text-xs text-[var(--text-muted)]">
+                      <Badge className="bg-[#141e33] text-[#93c5fd]">Sub</Badge>
+                      <span className="text-xs text-[#A1A1AA]">{account.serviceDisplayName}</span>
+                      <span aria-hidden="true" className="text-xs text-[#52525B]">
                         ·
                       </span>
                       <AccountLabelEditor
@@ -764,7 +764,7 @@ export function SubscriptionsSettings() {
                       {account.isDefault && (
                         <Badge
                           data-testid={`default-account-badge-${account.id}`}
-                          className="border-[#2c3a5e] bg-[#162038] text-[#93c5fd]"
+                          className="bg-[#141e33] text-[#93c5fd]"
                         >
                           Active
                         </Badge>

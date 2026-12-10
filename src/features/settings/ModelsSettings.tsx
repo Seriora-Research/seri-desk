@@ -185,8 +185,8 @@ export function ModelsSettings() {
     <div className="flex h-full flex-col gap-4">
       <div className="flex items-start justify-between gap-3">
         <div>
-          <h3 className="text-sm font-medium text-[var(--text-primary)]">Models</h3>
-          <p className="mt-1 text-xs text-[var(--text-secondary)]">
+          <h3 className="text-[13px] font-semibold tracking-[-0.01em] text-[#FAFAFA]">Models</h3>
+          <p className="mt-0.5 text-xs text-[#71717A]">
             Choose which models appear in the chat model selector. All tool-capable models remain
             searchable here.
           </p>
@@ -197,7 +197,7 @@ export function ModelsSettings() {
           onClick={() => void refreshCatalog(true)}
           aria-label="Refresh model catalog"
           title="Refresh model catalog"
-          className="inline-flex h-7 items-center gap-1.5 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5 text-xs text-[var(--text-secondary)] transition-colors hover:border-[var(--border-subtle)] hover:text-[var(--text-primary)] disabled:opacity-45"
+          className="inline-flex h-7 items-center gap-1.5 rounded-md bg-white/[0.045] px-2.5 text-xs text-[#A1A1AA] transition-colors hover:bg-white/[0.09] hover:text-[#FAFAFA] disabled:opacity-45"
         >
           <RefreshCw
             className={`h-3 w-3 ${catalogLoading ? "animate-spin" : ""}`}
@@ -208,8 +208,8 @@ export function ModelsSettings() {
       </div>
 
       {curatableModels.length === 0 ? (
-        <div className="flex flex-col items-start gap-3 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-5">
-          <p className="text-xs leading-relaxed text-[var(--text-secondary)]">
+        <div className="flex flex-col items-start gap-3 rounded-xl bg-white/[0.025] p-5">
+          <p className="text-xs leading-relaxed text-[#A1A1AA]">
             No subscriptions, API keys, or local endpoints are connected yet. Connect a service to
             choose which models appear in your chat switcher.
           </p>
@@ -232,8 +232,8 @@ export function ModelsSettings() {
         </div>
       ) : (
         <>
-          <div className="flex items-center gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 py-2 focus-within:border-[var(--border-subtle)]">
-            <Search className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" strokeWidth={1.6} />
+          <div className="flex items-center gap-2 rounded-lg bg-white/[0.045] px-3 py-2 transition-colors focus-within:bg-white/[0.07] focus-within:ring-1 focus-within:ring-white/[0.16]">
+            <Search className="h-3.5 w-3.5 shrink-0 text-[#71717A]" strokeWidth={1.6} />
             <input
               ref={searchInputRef}
               type="text"
@@ -242,14 +242,14 @@ export function ModelsSettings() {
               placeholder="Search models, providers, or services..."
               aria-label="Search models"
               data-testid="settings-models-search"
-              className="w-full bg-transparent text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
+              className="w-full bg-transparent text-xs text-[#FAFAFA] placeholder:text-[#71717A] focus:outline-none"
             />
             {query.length > 0 && (
               <button
                 type="button"
                 aria-label="Clear search"
                 onClick={() => setQuery("")}
-                className="rounded p-0.5 text-[var(--text-muted)] transition-colors hover:text-[var(--text-primary)]"
+                className="rounded p-0.5 text-[#71717A] transition-colors hover:text-[#FAFAFA]"
               >
                 <X className="h-3.5 w-3.5" strokeWidth={1.75} />
               </button>
@@ -335,7 +335,7 @@ export function ModelsSettings() {
                       </span>
                     </div>
 
-                    <div className="divide-y divide-white/[0.05] overflow-hidden rounded-lg border border-white/[0.07] bg-[var(--bg-surface)]">
+                    <div className="divide-y divide-white/[0.05]">
                       {visibleItems.map((entry) => {
                         const { model } = entry;
                         const showSlug = model.modelId !== model.displayName;
@@ -343,7 +343,7 @@ export function ModelsSettings() {
                           <div
                             key={entry.key}
                             data-testid={`settings-model-row-${entry.key}`}
-                            className="flex items-center justify-between gap-3 px-3 py-2 transition-colors hover:bg-white/[0.02]"
+                            className="flex items-center justify-between gap-3 rounded-lg px-2 py-2 transition-colors hover:bg-white/[0.03]"
                           >
                             <div className="flex min-w-0 items-center gap-2.5">
                               <ProviderLogo
@@ -399,7 +399,7 @@ export function ModelsSettings() {
                       <button
                         type="button"
                         onClick={() => setExpandedGroups((prev) => ({ ...prev, [group.id]: true }))}
-                        className="w-full rounded-md border border-dashed border-white/[0.08] py-1.5 text-center text-[11.5px] text-[#8E8E99] transition-colors hover:border-white/[0.14] hover:text-[#FAFAFA]"
+                        className="w-full rounded-lg bg-white/[0.03] py-1.5 text-center text-[11.5px] text-[#8E8E99] transition-colors hover:bg-white/[0.06] hover:text-[#FAFAFA]"
                       >
                         Show {hiddenCount} more models in {group.label}
                       </button>

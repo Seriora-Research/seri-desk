@@ -47,15 +47,15 @@ function formatTimestamp(ms: number | null): string {
 function runStatusBadgeClass(status: ScheduleRunStatus): string {
   switch (status) {
     case "ok":
-      return "border-[#254434] bg-[#102018] text-[#86efac]";
+      return "bg-[#102018] text-[#86efac]";
     case "running":
     case "claimed":
-      return "border-[#2c3a5e] bg-[#162038] text-[#93c5fd]";
+      return "bg-[#141e33] text-[#93c5fd]";
     case "paused":
     case "timed-out":
-      return "border-[#5b4b31] bg-[#1a1611] text-[#fcd34d]";
+      return "bg-[#1f1910] text-[#fcd34d]";
     case "failed":
-      return "border-[#3f2226] bg-[#1a1113] text-[#fca5a5]";
+      return "bg-[#241316] text-[#fca5a5]";
   }
 }
 
@@ -188,7 +188,7 @@ export function AutomationsSettings() {
       {localError && (
         <div
           role="alert"
-          className="flex items-center gap-2 rounded-lg border border-[#3f2226] bg-[#1a1113] px-3 py-2 text-xs text-[#fca5a5]"
+          className="flex items-center gap-2 rounded-lg bg-[#241316] px-3 py-2 text-xs text-[#fca5a5]"
         >
           <AlertCircle className="h-3.5 w-3.5 shrink-0" strokeWidth={1.5} />
           <span>{localError}</span>
@@ -197,23 +197,25 @@ export function AutomationsSettings() {
 
       <form
         onSubmit={(event) => void handleCreate(event)}
-        className="flex flex-col gap-3 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-primary)] p-4"
+        className="flex flex-col gap-3 rounded-xl bg-white/[0.025] p-4"
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
-            <Clock className="h-3.5 w-3.5 text-[var(--text-secondary)]" strokeWidth={1.5} />
-            <h4 className="text-xs font-medium text-[var(--text-primary)]">New Scheduled Task</h4>
-            <Badge className="border-[#254434] bg-[#102018] text-[#86efac]">
+            <Clock className="h-3.5 w-3.5 text-[#8E8E99]" strokeWidth={1.5} />
+            <h4 className="text-[13px] font-semibold tracking-[-0.01em] text-[#FAFAFA]">
+              New Scheduled Task
+            </h4>
+            <Badge className="bg-[#102018] text-[#86efac]">
               <Shield className="h-2.5 w-2.5" strokeWidth={1.75} />
               <span>Read-Only Sandbox</span>
             </Badge>
           </div>
-          <span className="font-mono text-[10px] text-[var(--text-muted)]">
+          <span className="font-mono text-[10.5px] text-[#71717A]">
             Project: {activeProject?.name ?? activeProjectId}
           </span>
         </div>
 
-        <p className="text-[11px] leading-relaxed text-[var(--text-muted)]">
+        <p className="text-[11.5px] leading-relaxed text-[#71717A]">
           Unattended runs strictly execute in read-only mode (no file writes or shell commands).
           Missed slots during sleep are skipped without stampedes, and 3 consecutive failures
           auto-pause the schedule.
@@ -221,10 +223,7 @@ export function AutomationsSettings() {
 
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <div className="flex flex-col gap-1">
-            <label
-              htmlFor="schedule-name-input"
-              className="text-[11px] text-[var(--text-secondary)]"
-            >
+            <label htmlFor="schedule-name-input" className="text-[11px] text-[#A1A1AA]">
               Name
             </label>
             <Input
@@ -239,7 +238,7 @@ export function AutomationsSettings() {
 
           <div className="grid grid-cols-2 gap-2">
             <label className="flex flex-col gap-1">
-              <span className="text-[11px] text-[var(--text-secondary)]">Cadence</span>
+              <span className="text-[11px] text-[#A1A1AA]">Cadence</span>
               <select
                 value={cadenceKind}
                 data-testid="schedule-cadence-kind"
@@ -247,19 +246,22 @@ export function AutomationsSettings() {
                 onChange={(event) =>
                   handleCadenceKindChange(event.target.value as ScheduleCadenceKind)
                 }
-                className="h-8 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2 text-xs text-[var(--text-primary)] focus:border-[#3f3f4a] focus:outline-none"
+                className="h-8 rounded-lg bg-white/[0.045] px-2 text-xs text-[#FAFAFA] focus:bg-white/[0.07] focus:outline-none focus:ring-1 focus:ring-white/[0.16]"
               >
-                <option value="cron">Cron</option>
-                <option value="interval">Interval (sec)</option>
-                <option value="once">Once (ISO)</option>
+                <option value="cron" className="bg-[#131317]">
+                  Cron
+                </option>
+                <option value="interval" className="bg-[#131317]">
+                  Interval (sec)
+                </option>
+                <option value="once" className="bg-[#131317]">
+                  Once (ISO)
+                </option>
               </select>
             </label>
 
             <div className="flex flex-col gap-1">
-              <label
-                htmlFor="schedule-cadence-value"
-                className="text-[11px] text-[var(--text-secondary)]"
-              >
+              <label htmlFor="schedule-cadence-value" className="text-[11px] text-[#A1A1AA]">
                 Value
               </label>
               <Input
@@ -277,26 +279,29 @@ export function AutomationsSettings() {
 
         <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
           <label className="flex flex-col gap-1">
-            <span className="text-[11px] text-[var(--text-secondary)]">Timezone</span>
+            <span className="text-[11px] text-[#A1A1AA]">Timezone</span>
             <select
               value={timezoneMode}
               data-testid="schedule-timezone-select"
               disabled={busyKey === "create"}
               onChange={(event) => setTimezoneMode(event.target.value as ScheduleTimezoneMode)}
-              className="h-8 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2 text-xs text-[var(--text-primary)] focus:border-[#3f3f4a] focus:outline-none"
+              className="h-8 rounded-lg bg-white/[0.045] px-2 text-xs text-[#FAFAFA] focus:bg-white/[0.07] focus:outline-none focus:ring-1 focus:ring-white/[0.16]"
             >
-              <option value="local">Local OS timezone</option>
-              <option value="UTC">UTC</option>
-              <option value="custom">Custom offset (e.g. -03:00)</option>
+              <option value="local" className="bg-[#131317]">
+                Local OS timezone
+              </option>
+              <option value="UTC" className="bg-[#131317]">
+                UTC
+              </option>
+              <option value="custom" className="bg-[#131317]">
+                Custom offset (e.g. -03:00)
+              </option>
             </select>
           </label>
 
           {timezoneMode === "custom" && (
             <div className="flex flex-col gap-1">
-              <label
-                htmlFor="schedule-timezone-offset"
-                className="text-[11px] text-[var(--text-secondary)]"
-              >
+              <label htmlFor="schedule-timezone-offset" className="text-[11px] text-[#A1A1AA]">
                 Fixed Offset
               </label>
               <Input
@@ -312,10 +317,10 @@ export function AutomationsSettings() {
           )}
         </div>
 
-        <p className="text-[11px] text-[var(--text-muted)]">{cadenceMeta.hint}</p>
+        <p className="text-[11px] text-[#71717A]">{cadenceMeta.hint}</p>
 
         <label className="flex flex-col gap-1">
-          <span className="text-[11px] text-[var(--text-secondary)]">Prompt</span>
+          <span className="text-[11px] text-[#A1A1AA]">Prompt</span>
           <textarea
             rows={3}
             value={prompt}
@@ -323,7 +328,7 @@ export function AutomationsSettings() {
             placeholder="Summarize open TODOs and recent git status without modifying files..."
             disabled={busyKey === "create"}
             onChange={(event) => setPrompt(event.target.value)}
-            className="w-full resize-y rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5 py-2 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[#3f3f4a] focus:outline-none"
+            className="w-full resize-y rounded-lg bg-white/[0.045] px-2.5 py-2 text-xs text-[#FAFAFA] placeholder:text-[#63636E] focus:bg-white/[0.07] focus:outline-none focus:ring-1 focus:ring-white/[0.16]"
           />
         </label>
 
@@ -334,10 +339,10 @@ export function AutomationsSettings() {
             aria-pressed={allowWebTools}
             disabled={busyKey === "create"}
             onClick={() => setAllowWebTools((prev) => !prev)}
-            className={`inline-flex items-center gap-2 rounded-md border px-2.5 py-1.5 text-[11px] font-medium transition-colors ${
+            className={`inline-flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-[11.5px] font-medium transition-colors ${
               allowWebTools
-                ? "border-[#2c3a5e] bg-[#162038] text-[#93c5fd]"
-                : "border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--text-secondary)]"
+                ? "bg-[#141e33] text-[#93c5fd]"
+                : "bg-white/[0.04] text-[#8E8E99] hover:text-[#FAFAFA]"
             }`}
           >
             <Globe className="h-3.5 w-3.5" strokeWidth={1.5} />
@@ -363,11 +368,14 @@ export function AutomationsSettings() {
         </div>
       </form>
 
-      <div className="flex flex-col gap-3">
+      <div className="flex flex-col gap-3 border-t border-white/[0.06] pt-6">
         <div className="flex items-center justify-between gap-2">
-          <h4 className="text-xs font-medium text-[var(--text-primary)]">
-            Schedules ({schedules.length})
-          </h4>
+          <div className="flex items-baseline gap-2">
+            <h4 className="text-[13px] font-semibold tracking-[-0.01em] text-[#FAFAFA]">
+              Schedules
+            </h4>
+            <span className="text-[11px] text-[#71717A]">{schedules.length}</span>
+          </div>
           <Button
             variant="ghost"
             size="sm"
@@ -380,11 +388,11 @@ export function AutomationsSettings() {
         </div>
 
         {schedules.length === 0 ? (
-          <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-primary)] p-5 text-center text-xs text-[var(--text-muted)]">
+          <p className="py-2 text-xs text-[#71717A]">
             No scheduled tasks configured for this project yet.
-          </div>
+          </p>
         ) : (
-          <div className="flex flex-col gap-3">
+          <div className="divide-y divide-white/[0.06]">
             {schedules.map((schedule) => {
               const runs = scheduleRunsById[schedule.id] ?? [];
               const isExpanded = Boolean(expandedRuns[schedule.id]);
@@ -392,12 +400,12 @@ export function AutomationsSettings() {
                 <article
                   key={schedule.id}
                   data-testid={`schedule-card-${schedule.id}`}
-                  className="flex flex-col gap-3 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-primary)] p-4"
+                  className="flex flex-col gap-3 py-3.5 first:pt-1 last:pb-1"
                 >
                   <div className="flex flex-wrap items-start justify-between gap-2">
                     <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="text-xs font-medium text-[var(--text-primary)]">
+                        <span className="text-[13px] font-semibold text-[#FAFAFA]">
                           {schedule.name}
                         </span>
                         <Badge variant="default">
@@ -409,17 +417,17 @@ export function AutomationsSettings() {
                         <Badge
                           className={
                             schedule.enabled
-                              ? "border-[#254434] bg-[#102018] text-[#86efac]"
-                              : "border-[#5b4b31] bg-[#1a1611] text-[#fcd34d]"
+                              ? "bg-[#102018] text-[#86efac]"
+                              : "bg-[#1f1910] text-[#fcd34d]"
                           }
                         >
                           {schedule.enabled ? "Active" : "Paused"}
                         </Badge>
                       </div>
-                      <p className="mt-1.5 line-clamp-2 text-xs text-[var(--text-secondary)]">
+                      <p className="mt-1.5 line-clamp-2 text-xs text-[#A1A1AA]">
                         {schedule.prompt}
                       </p>
-                      <div className="mt-1.5 flex flex-wrap items-center gap-3 font-mono text-[10px] text-[var(--text-muted)]">
+                      <div className="mt-1.5 flex flex-wrap items-center gap-3 font-mono text-[10.5px] text-[#71717A]">
                         <span>Next: {formatTimestamp(schedule.nextRunAtMs)}</span>
                         <span>Last: {formatTimestamp(schedule.lastRunAtMs)}</span>
                         <span>TZ: {schedule.timezone}</span>
@@ -465,7 +473,7 @@ export function AutomationsSettings() {
                         aria-label={`Delete ${schedule.name}`}
                         disabled={busyKey === `delete:${schedule.id}`}
                         onClick={() => void handleDelete(schedule.id)}
-                        className="text-[var(--text-muted)] hover:text-[#fca5a5]"
+                        className="text-[#71717A] hover:text-[#fca5a5]"
                       >
                         <Trash2 className="h-3.5 w-3.5" strokeWidth={1.5} />
                       </Button>
@@ -475,19 +483,19 @@ export function AutomationsSettings() {
                   {schedule.pauseReason && (
                     <div
                       role="status"
-                      className="flex items-center gap-2 rounded-lg border border-[#5b4b31] bg-[#1a1611] px-3 py-2 text-[11px] text-[#fcd34d]"
+                      className="flex items-center gap-2 rounded-lg bg-[#1f1910] px-3 py-2 text-[11px] text-[#fcd34d]"
                     >
                       <AlertTriangle className="h-3.5 w-3.5 shrink-0" strokeWidth={1.5} />
                       <span>{schedule.pauseReason}</span>
                     </div>
                   )}
 
-                  <div className="border-t border-[var(--border-hairline)] pt-2">
+                  <div>
                     <button
                       type="button"
                       data-testid={`schedule-history-toggle-${schedule.id}`}
                       onClick={() => void handleToggleHistory(schedule.id)}
-                      className="inline-flex items-center gap-1.5 text-[11px] text-[var(--text-secondary)] transition-colors hover:text-[var(--text-primary)]"
+                      className="inline-flex items-center gap-1.5 text-[11.5px] text-[#8E8E99] transition-colors hover:text-[#FAFAFA]"
                     >
                       {isExpanded ? (
                         <ChevronDown className="h-3.5 w-3.5" strokeWidth={1.5} />
@@ -498,30 +506,26 @@ export function AutomationsSettings() {
                     </button>
 
                     {isExpanded && (
-                      <div className="mt-2 flex flex-col gap-1.5">
+                      <div className="mt-2 ml-1 flex flex-col gap-2 border-l border-white/[0.08] pl-3">
                         {runs.length === 0 ? (
-                          <p className="text-[11px] text-[var(--text-muted)]">
-                            No runs recorded yet.
-                          </p>
+                          <p className="text-[11px] text-[#71717A]">No runs recorded yet.</p>
                         ) : (
                           runs.map((run) => (
                             <div
                               key={run.id}
                               data-testid={`schedule-run-row-${run.id}`}
-                              className="flex flex-col gap-1 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5 py-2"
+                              className="flex flex-col gap-1 py-1"
                             >
                               <div className="flex flex-wrap items-center justify-between gap-2">
                                 <Badge className={runStatusBadgeClass(run.status)}>
                                   {run.status}
                                 </Badge>
-                                <span className="font-mono text-[10px] text-[var(--text-muted)]">
+                                <span className="font-mono text-[10px] text-[#71717A]">
                                   {formatTimestamp(run.startedAtMs)}
                                 </span>
                               </div>
                               {run.summary && (
-                                <p className="text-[11px] text-[var(--text-secondary)]">
-                                  {run.summary}
-                                </p>
+                                <p className="text-[11px] text-[#A1A1AA]">{run.summary}</p>
                               )}
                               {run.error && (
                                 <p className="font-mono text-[11px] text-[#fca5a5]">{run.error}</p>

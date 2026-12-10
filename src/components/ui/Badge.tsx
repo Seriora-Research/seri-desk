@@ -7,10 +7,9 @@ export interface BadgeProps extends HTMLAttributes<HTMLSpanElement> {
 }
 
 const BADGE_CLASSES: Record<BadgeVariant, string> = {
-  default:
-    "border border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[var(--text-secondary)]",
-  muted: "border border-[var(--border-hairline)] bg-transparent text-[var(--text-muted)]",
-  subtle: "border border-[#2e2e36] bg-[#1a1a20] text-[var(--text-primary)]",
+  default: "bg-white/[0.06] text-[#A1A1AA]",
+  muted: "bg-white/[0.035] text-[#71717A]",
+  subtle: "bg-white/[0.09] text-[#E4E4E7]",
 };
 
 export function Badge({ variant = "default", className = "", ...rest }: BadgeProps) {
