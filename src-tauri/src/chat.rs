@@ -606,6 +606,9 @@ impl SubagentRouteResolver for AppSubagentRouteResolver {
             capabilities: target.capabilities,
             reasoning_support: target.reasoning_support,
             openrouter: target.openrouter,
+            service_tier: None,
+            ollama_num_ctx: None,
+            openrouter_sort: None,
             stall: parent_request.stall,
         };
 
@@ -1143,6 +1146,9 @@ where
         capabilities: target.capabilities.clone(),
         reasoning_support: target.reasoning_support.clone(),
         openrouter: target.openrouter.clone(),
+        service_tier: None,
+        ollama_num_ctx: None,
+        openrouter_sort: None,
         stall: StallConfig::default(),
     };
 
@@ -1837,6 +1843,9 @@ pub(crate) async fn compact_session_impl(
         capabilities: target.capabilities,
         reasoning_support: target.reasoning_support,
         openrouter: target.openrouter,
+        service_tier: None,
+        ollama_num_ctx: None,
+        openrouter_sort: None,
         stall: StallConfig::default(),
     };
     let archivist_base_request = base_request.clone();
@@ -3499,6 +3508,9 @@ mod tests {
             capabilities: default_local_capabilities(),
             reasoning_support: ReasoningSupport::None,
             openrouter: None,
+            service_tier: None,
+            ollama_num_ctx: None,
+            openrouter_sort: None,
             stall: StallConfig::default(),
         };
         let turn_config = TurnConfig {
@@ -3934,6 +3946,9 @@ mod tests {
             capabilities: default_local_capabilities(),
             reasoning_support: ReasoningSupport::None,
             openrouter: None,
+            service_tier: None,
+            ollama_num_ctx: None,
+            openrouter_sort: None,
             stall: StallConfig::default(),
         };
         let workspace_roots = vec![workspace.path().to_path_buf()];
@@ -4096,6 +4111,9 @@ mod tests {
             capabilities: default_local_capabilities(),
             reasoning_support: ReasoningSupport::None,
             openrouter: None,
+            service_tier: None,
+            ollama_num_ctx: None,
+            openrouter_sort: None,
             stall: StallConfig::default(),
         };
 

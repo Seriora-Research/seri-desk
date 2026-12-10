@@ -41,7 +41,34 @@ pub(crate) fn build_request(
         builder = builder.header("x-api-key", key);
     }
 
-    apply_extra_headers(builder, &req.extra_headers)
+    let (merged_beta, filtered_headers) = extract_merged_anthropic_beta(&req.extra_headers);
+    if let Some(beta) = merged_beta {
+        builder = builder.header("anthropic-beta", beta);
+    }
+
+    apply_extra_headers(builder, &filtered_headers)
+}
+
+fn extract_merged_anthropic_beta(
+    extra_headers: &BTreeMap<String, String>,
+) -> (Option<String>, BTreeMap<String, String>) {
+    let mut beta_flags: Vec<String> = Vec::new();
+    let mut rest = BTreeMap::new();
+
+    for (key, value) in extra_headers {
+        if key.eq_ignore_ascii_case("anthropic-beta") {
+            for flag in value.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                if !beta_flags.iter().any(|existing| existing == flag) {
+                    beta_flags.push(flag.to_string());
+                }
+            }
+        } else {
+            rest.insert(key.clone(), value.clone());
+        }
+    }
+
+    let merged = (!beta_flags.is_empty()).then(|| beta_flags.join(","));
+    (merged, rest)
 }
 
 pub(crate) fn build_body(req: &StreamRequest) -> Value {

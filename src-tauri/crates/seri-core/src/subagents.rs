@@ -1527,6 +1527,9 @@ mod tests {
             },
             reasoning_support: ReasoningSupport::None,
             openrouter: None,
+            service_tier: None,
+            ollama_num_ctx: None,
+            openrouter_sort: None,
             stall: StallConfig::default(),
         }
     }

@@ -105,6 +105,9 @@ pub async fn validate_api_key_with_timeout(
         capabilities: descriptor.capabilities.clone(),
         reasoning_support: ReasoningSupport::None,
         openrouter,
+        service_tier: None,
+        ollama_num_ctx: None,
+        openrouter_sort: None,
         stall: StallConfig {
             first_byte_timeout: timeout,
             idle_timeout: timeout,
