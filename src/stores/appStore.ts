@@ -604,6 +604,7 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
             globalPolicy,
             projectPolicy,
             pendingReviews,
+            activeSkills,
           ] = await Promise.all([
             client.listProviderStatuses().catch(() => get().providerStatuses),
             client.listSubscriptionsOverview().catch(() => get().subscriptionsOverview),
@@ -612,6 +613,7 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
             client.getPermissionPolicy(null).catch(() => get().globalPermissionPolicy),
             client.getPermissionPolicy(activeProjectId).catch(() => null),
             client.listPendingReviews().catch(() => get().pendingReviews),
+            client.listActiveSkills(activeProjectId).catch(() => get().activeSkills),
           ]);
           set((state) => ({
             providerStatuses,
@@ -619,6 +621,7 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
             credentialAccounts,
             catalogModels,
             pendingReviews,
+            activeSkills,
             globalPermissionPolicy: globalPolicy,
             projectPermissionPolicyByProject: projectPolicy
               ? { ...state.projectPermissionPolicyByProject, [activeProjectId]: projectPolicy }
@@ -640,10 +643,12 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
       async selectProject(projectId) {
         set({ activeProjectId: projectId, error: null });
         try {
-          await Promise.all([
+          const [, , activeSkills] = await Promise.all([
             loadSessionsForProject(projectId),
             get().loadPermissionPolicy(projectId),
+            client.listActiveSkills(projectId).catch(() => []),
           ]);
+          set({ activeSkills });
           const { searchQuery, searchAllProjects } = get();
           if (searchQuery.trim().length > 0 && !searchAllProjects) {
             await runSearch(searchQuery, projectId);
@@ -1575,6 +1580,7 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
                     ...existingSessionMeta,
                     [assistantMsg.seq]: {
                       modelId: model.modelId,
+                      modelDisplayName: model.displayName,
                       providerId: model.providerId,
                       credentialKind: model.credentialKind,
                       credentialId: model.credentialId,

@@ -90,6 +90,7 @@ export interface SelectedModel {
 
 export interface TurnMetadata {
   modelId: string;
+  modelDisplayName?: string;
   providerId: string;
   credentialKind: CredentialKind;
   credentialId?: string | null;
@@ -121,6 +122,7 @@ export interface ModelGroup {
   id: string;
   kind: RouteKind;
   label: string;
+  kindTag: string;
   models: AvailableModelOption[];
 }
 
@@ -361,11 +363,12 @@ export function groupAvailableModels(
     id: string,
     kind: RouteKind,
     label: string,
+    kindTag: string,
     model: AvailableModelOption,
   ) => {
     let group = groupsById.get(id);
     if (!group) {
-      group = { id, kind, label, models: [] };
+      group = { id, kind, label, kindTag, models: [] };
       groupsById.set(id, group);
       orderedIds.push(id);
     }
@@ -374,27 +377,31 @@ export function groupAvailableModels(
 
   for (const model of models) {
     if (model.routeKind === "subscription") {
-      const serviceName = subscriptionServiceName(model.providerId);
-      const label = model.accountLabel
-        ? `Subscription · ${serviceName} · ${model.accountLabel}`
-        : `Subscription · ${serviceName}`;
+      const label = model.accountLabel ?? subscriptionServiceName(model.providerId);
       appendToGroup(
         `sub::${model.providerId}::${model.credentialId ?? "default"}`,
         "subscription",
         label,
+        "Sub",
         model,
       );
     } else if (model.routeKind === "local") {
-      appendToGroup("local", "local", "Local Models", model);
+      const label = model.accountLabel ?? "Local Models";
+      appendToGroup(
+        model.accountLabel ? `local::${model.providerId}` : "local",
+        "local",
+        label,
+        "Local",
+        model,
+      );
     } else {
-      const providerName = shortProviderDisplayName(model.providerId, providerStatuses);
-      const label = model.accountLabel
-        ? `API Key · ${providerName} · ${model.accountLabel}`
-        : `API Key · ${providerName}`;
+      const label =
+        model.accountLabel ?? shortProviderDisplayName(model.providerId, providerStatuses);
       appendToGroup(
         `api::${model.providerId}::${model.credentialId ?? "default"}`,
         "api-key",
         label,
+        "API",
         model,
       );
     }
@@ -459,6 +466,23 @@ export function routePillClassName(credentialKind: CredentialKind): string {
     return "border border-[#254434] bg-[#102018] text-[#86efac]";
   }
   return "border border-[#32323a] bg-[#1a1a20] text-[#d4d4d8]";
+}
+
+export function formatAccountTriggerLabel(model: {
+  providerId: string;
+  credentialKind: CredentialKind;
+  accountLabel?: string | null;
+}): string {
+  if (model.accountLabel && model.accountLabel.trim().length > 0) {
+    return model.accountLabel;
+  }
+  if (model.credentialKind === "subscription") {
+    return subscriptionServiceName(model.providerId);
+  }
+  if (model.credentialKind === "local") {
+    return "Local";
+  }
+  return shortProviderDisplayName(model.providerId);
 }
 
 export function formatAccountRoutePill(model: {

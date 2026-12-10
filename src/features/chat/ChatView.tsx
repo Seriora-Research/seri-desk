@@ -126,7 +126,7 @@ export function ChatView() {
                 <div className="flex min-w-0 items-center gap-2">
                   <h1
                     data-testid="workspace-project-name"
-                    className="truncate text-lg font-medium tracking-tight text-[var(--text-primary)]"
+                    className="truncate text-lg font-semibold tracking-[-0.014em] text-[var(--text-primary)]"
                   >
                     {activeProject?.name ?? "General"}
                   </h1>
@@ -205,7 +205,7 @@ export function ChatView() {
         <div className="mx-auto flex w-full max-w-3xl flex-col gap-6">
           {visibleMessages.length === 0 && !streamState?.turnActive ? (
             <div className="flex flex-col items-center justify-center py-20 text-center">
-              <p className="text-sm font-medium text-[var(--text-primary)]">
+              <p className="text-sm font-semibold tracking-[-0.014em] text-[var(--text-primary)]">
                 {activeSession.title}
               </p>
               <p className="mt-1 text-xs text-[var(--text-muted)]">

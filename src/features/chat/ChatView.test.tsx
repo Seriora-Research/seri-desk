@@ -243,17 +243,27 @@ describe("Minimalist Chat UI", () => {
     });
 
     const effortSelector = screen.getByTestId("effort-selector");
-    expect(within(effortSelector).getByTestId("effort-option-low")).toBeInTheDocument();
-    expect(within(effortSelector).getByTestId("effort-option-high")).toBeInTheDocument();
-    expect(within(effortSelector).queryByTestId("effort-option-medium")).not.toBeInTheDocument();
-    expect(within(effortSelector).queryByTestId("effort-option-max")).not.toBeInTheDocument();
+    fireEvent.click(effortSelector);
+    const effortMenu = screen.getByTestId("effort-menu");
+    expect(within(effortMenu).getByTestId("effort-option-low")).toBeInTheDocument();
+    expect(within(effortMenu).getByTestId("effort-option-high")).toBeInTheDocument();
+    expect(within(effortMenu).queryByTestId("effort-option-medium")).not.toBeInTheDocument();
+    expect(within(effortMenu).queryByTestId("effort-option-max")).not.toBeInTheDocument();
+    fireEvent.click(effortSelector);
 
     fireEvent.click(screen.getByTestId("model-switcher-btn"));
     const popover = screen.getByTestId("model-switcher-popover");
-    expect(within(popover).getByText("Subscription · Grok · Grok #1")).toBeInTheDocument();
-    expect(within(popover).getByText("Local Models")).toBeInTheDocument();
-    expect(within(popover).getByText("API Key · Anthropic · Anthropic #1")).toBeInTheDocument();
-    expect(within(popover).getByText("API Key · OpenRouter · OpenRouter #1")).toBeInTheDocument();
+    const groupHeaders = within(popover).getAllByTestId("model-group-header");
+    expect(groupHeaders.map((h) => h.textContent)).toEqual([
+      "Grok #1Sub",
+      "Local ModelsLocal",
+      "Anthropic #1API",
+      "OpenRouter #1API",
+    ]);
+    const grokOption = within(popover).getByTestId(
+      `model-option-subscription-xai-${store.getState().credentialAccounts?.subscriptions[0]?.id ?? ""}-grok-4`,
+    );
+    expect(grokOption).not.toHaveTextContent("Sub · Grok #1");
 
     fireEvent.change(within(popover).getByTestId("model-search-input"), {
       target: { value: "qwen" },
@@ -285,6 +295,7 @@ describe("Minimalist Chat UI", () => {
     );
 
     expect(screen.getByTestId("effort-selector")).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId("effort-selector"));
     fireEvent.click(screen.getByTestId("effort-option-high"));
 
     fireEvent.change(screen.getByTestId("chat-input"), { target: { value: "Second turn cloud" } });
@@ -576,24 +587,28 @@ describe("Minimalist Chat UI", () => {
 
     await waitFor(() => {
       expect(screen.getByTestId("model-switcher-btn")).toHaveTextContent("GPT-5.3 Codex");
-      expect(screen.getByTestId("model-switcher-active-pill")).toHaveTextContent("Sub · Personal");
+      expect(screen.getByTestId("model-switcher-btn")).toHaveAttribute(
+        "data-route-kind",
+        "subscription",
+      );
+      expect(screen.getByTestId("model-switcher-active-pill")).toHaveTextContent("Personal");
     });
 
     fireEvent.click(screen.getByTestId("model-switcher-btn"));
     const popover = screen.getByTestId("model-switcher-popover");
-    expect(within(popover).getByText("Subscription · ChatGPT · Personal")).toBeInTheDocument();
-    expect(within(popover).getByText("Subscription · ChatGPT · Work")).toBeInTheDocument();
-    expect(within(popover).getByText("API Key · OpenAI · Prod")).toBeInTheDocument();
+    const headers = within(popover).getAllByTestId("model-group-header");
+    expect(headers.map((h) => h.textContent)).toEqual(["PersonalSub", "WorkSub", "ProdAPI"]);
 
     const prodApiOption = within(popover).getByTestId(
       "model-option-apiKey-openai-api-openai-prod-gpt-4.1",
     );
-    expect(prodApiOption).toHaveTextContent("API · Prod");
+    expect(prodApiOption).not.toHaveTextContent("API · Prod");
     fireEvent.click(prodApiOption);
 
     expect(store.getState().selectedModel?.credentialKind).toBe("apiKey");
     expect(store.getState().selectedModel?.credentialId).toBe("api-openai-prod");
-    expect(screen.getByTestId("model-switcher-active-pill")).toHaveTextContent("API · Prod");
+    expect(screen.getByTestId("model-switcher-btn")).toHaveAttribute("data-route-kind", "api-key");
+    expect(screen.getByTestId("model-switcher-active-pill")).toHaveTextContent("Prod");
 
     fireEvent.change(screen.getByTestId("chat-input"), { target: { value: "Use API Prod" } });
     fireEvent.click(screen.getByTestId("chat-send-btn"));
@@ -612,12 +627,16 @@ describe("Minimalist Chat UI", () => {
     const workSubOption = within(reopened).getByTestId(
       "model-option-subscription-openai-sub-chatgpt-work-gpt-5.3-codex",
     );
-    expect(workSubOption).toHaveTextContent("Sub · Work");
+    expect(workSubOption).not.toHaveTextContent("Sub · Work");
     fireEvent.click(workSubOption);
 
     expect(store.getState().selectedModel?.credentialKind).toBe("subscription");
     expect(store.getState().selectedModel?.credentialId).toBe("sub-chatgpt-work");
-    expect(screen.getByTestId("model-switcher-active-pill")).toHaveTextContent("Sub · Work");
+    expect(screen.getByTestId("model-switcher-btn")).toHaveAttribute(
+      "data-route-kind",
+      "subscription",
+    );
+    expect(screen.getByTestId("model-switcher-active-pill")).toHaveTextContent("Work");
 
     fireEvent.change(screen.getByTestId("chat-input"), { target: { value: "Use Sub Work" } });
     fireEvent.click(screen.getByTestId("chat-send-btn"));
@@ -627,5 +646,127 @@ describe("Minimalist Chat UI", () => {
     });
     expect(sentInputs[1]?.credentialKind).toBe("subscription");
     expect(sentInputs[1]?.credentialId).toBe("sub-chatgpt-work");
+  });
+
+  it("autocompletes slash commands, renders inline syntax coloring, and runs /plan, permission, and session commands", async () => {
+    const sentInputs: SendChatInput_Deserialize[] = [];
+    const undoCalls: string[] = [];
+    const client = createPreviewClient({
+      ...createConfiguredSeed(),
+      activeSkillsByProject: {
+        [GENERAL_PROJECT_ID]: [
+          {
+            name: "review-pr",
+            description: "Inspect pull request changes",
+            argumentHint: "[pr-number]",
+            disableModelInvocation: false,
+            author: "workspace",
+            path: "/skills/review-pr/SKILL.md",
+          },
+        ],
+      },
+      onUndoLastCheckpoint: (sessionId) => {
+        undoCalls.push(sessionId);
+        return {
+          preUndoCheckpointId: "chk-pre-undo",
+          restored: [],
+          deleted: [],
+          preserved: [],
+        };
+      },
+      sendChatResponder: async (input, onEvent) => {
+        sentInputs.push(input);
+        const reply = `Reply for: ${input.text}`;
+        onEvent({ type: "text-delta", text: reply });
+        onEvent({
+          type: "done",
+          reason: "no-tool-call",
+          totalUsage: { inputTokens: 10, outputTokens: 5, cacheReadTokens: 0, cacheWriteTokens: 0 },
+          totalCost: { amountUsd: null, status: "included", source: "subscription" },
+        });
+        return { assistantText: reply };
+      },
+    });
+
+    const store = createAppStore(client);
+    render(<App store={store} />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("chat-input")).toBeInTheDocument();
+      expect(screen.getByTestId("model-switcher-btn")).toHaveTextContent("Grok 4");
+    });
+
+    expect(screen.queryByTestId("active-plan-indicator")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("active-perm-indicator")).not.toBeInTheDocument();
+
+    const input = screen.getByTestId("chat-input") as HTMLTextAreaElement;
+
+    fireEvent.change(input, { target: { value: "/" } });
+    const menu = screen.getByTestId("slash-command-menu");
+    expect(within(menu).getByTestId("slash-command-item-plan")).toBeInTheDocument();
+    expect(within(menu).getByTestId("slash-command-item-auto")).toBeInTheDocument();
+    expect(within(menu).getByTestId("slash-command-item-readonly")).toBeInTheDocument();
+    expect(within(menu).getByTestId("slash-command-item-review-pr")).toBeInTheDocument();
+
+    fireEvent.keyDown(input, { key: "ArrowDown" });
+    fireEvent.keyDown(input, { key: "ArrowUp" });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(input.value).toBe("/plan ");
+    expect(screen.queryByTestId("slash-command-menu")).not.toBeInTheDocument();
+
+    fireEvent.change(input, { target: { value: "/plan refactor auth" } });
+    const highlight = screen.getByTestId("composer-slash-highlight");
+    expect(highlight).toHaveTextContent("/plan");
+    expect(highlight.className).toContain("text-[#93c5fd]");
+
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() => {
+      expect(sentInputs).toHaveLength(1);
+      expect(screen.getByText("Reply for: refactor auth")).toBeInTheDocument();
+    });
+    expect(sentInputs[0]?.planMode).toBe(true);
+    expect(sentInputs[0]?.text).toBe("refactor auth");
+    expect(screen.getByTestId("active-plan-indicator")).toHaveTextContent("Plan");
+
+    fireEvent.click(screen.getByTestId("active-plan-indicator"));
+    expect(screen.queryByTestId("active-plan-indicator")).not.toBeInTheDocument();
+
+    const activeInput = screen.getByTestId("chat-input") as HTMLTextAreaElement;
+
+    fireEvent.change(activeInput, { target: { value: "/auto" } });
+    expect(screen.getByTestId("composer-slash-highlight").className).toContain("text-[#86efac]");
+    fireEvent.keyDown(activeInput, { key: "Enter" });
+    await waitFor(() => {
+      expect(screen.getByTestId("active-perm-indicator")).toHaveTextContent("Auto");
+    });
+
+    fireEvent.change(activeInput, { target: { value: "/readonly" } });
+    expect(screen.getByTestId("composer-slash-highlight").className).toContain("text-[#fcd34d]");
+    fireEvent.keyDown(activeInput, { key: "Enter" });
+    await waitFor(() => {
+      expect(screen.getByTestId("active-perm-indicator")).toHaveTextContent("Read-only");
+    });
+
+    fireEvent.change(activeInput, { target: { value: "/ask" } });
+    expect(screen.getByTestId("composer-slash-highlight").className).toContain("text-[#67e8f9]");
+    fireEvent.keyDown(activeInput, { key: "Enter" });
+    await waitFor(() => {
+      expect(screen.queryByTestId("active-perm-indicator")).not.toBeInTheDocument();
+    });
+
+    const activeSessionId = store.getState().activeSessionId;
+    expect(activeSessionId).toBeTruthy();
+    fireEvent.change(activeInput, { target: { value: "/undo" } });
+    expect(screen.getByTestId("composer-slash-highlight").className).toContain("text-[#c4b5fd]");
+    fireEvent.keyDown(activeInput, { key: "Enter" });
+    await waitFor(() => {
+      expect(undoCalls).toEqual([activeSessionId]);
+    });
+
+    fireEvent.change(activeInput, { target: { value: "/new" } });
+    fireEvent.keyDown(activeInput, { key: "Enter" });
+    await waitFor(() => {
+      expect(store.getState().activeSessionId).not.toBe(activeSessionId);
+    });
   });
 });
