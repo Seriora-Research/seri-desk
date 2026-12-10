@@ -2,13 +2,39 @@ use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use chrono::Local;
+
 const AGENTS_FILENAME: &str = "AGENTS.md";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PromptMode {
+    Interactive,
+    ReadOnly,
+}
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PromptTiers {
     pub stable: String,
     pub session_context: String,
     pub volatile: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RuntimePromptContext<'a> {
+    pub model_display_name: &'a str,
+    pub platform: &'a str,
+    pub local_date: Option<&'a str>,
+    pub project_name: Option<&'a str>,
+    pub project_kind: Option<&'a str>,
+    pub workspace_roots: &'a [PathBuf],
+    pub git_branch: Option<&'a str>,
+    pub permission_mode: Option<&'a str>,
+    pub memory: Option<&'a str>,
+    pub overlay: Option<&'a str>,
+}
+
+pub fn current_local_date() -> String {
+    Local::now().format("%Y-%m-%d").to_string()
 }
 
 fn find_git_root(start_dir: &Path) -> Option<PathBuf> {
@@ -23,6 +49,57 @@ fn find_git_root(start_dir: &Path) -> Option<PathBuf> {
         }
         dir = parent.to_path_buf();
     }
+}
+
+fn resolve_git_dir(git_entry: &Path) -> Option<PathBuf> {
+    if git_entry.is_dir() {
+        return Some(git_entry.to_path_buf());
+    }
+    if git_entry.is_file() {
+        let content = fs::read_to_string(git_entry).ok()?;
+        let line = content.lines().next()?.trim();
+        let raw = line.strip_prefix("gitdir:")?.trim();
+        let target = PathBuf::from(raw);
+        if target.is_absolute() {
+            return Some(target);
+        }
+        return Some(git_entry.parent()?.join(target));
+    }
+    None
+}
+
+pub fn detect_git_branch(workspace_roots: &[PathBuf]) -> Option<String> {
+    for root in workspace_roots {
+        let start = if root.is_file() {
+            root.parent()?
+        } else {
+            root.as_path()
+        };
+        let Some(repo_root) = find_git_root(start) else {
+            continue;
+        };
+        let Some(git_dir) = resolve_git_dir(&repo_root.join(".git")) else {
+            continue;
+        };
+        let Ok(head) = fs::read_to_string(git_dir.join("HEAD")) else {
+            continue;
+        };
+        let trimmed = head.trim();
+        if let Some(branch) = trimmed.strip_prefix("ref: refs/heads/") {
+            if !branch.is_empty() {
+                return Some(branch.to_string());
+            }
+        }
+        if let Some(reference) = trimmed.strip_prefix("ref: ") {
+            if !reference.is_empty() {
+                return Some(reference.to_string());
+            }
+        }
+        if trimmed.len() >= 7 && trimmed.chars().all(|ch| ch.is_ascii_hexdigit()) {
+            return Some(format!("detached@{}", &trimmed[..8.min(trimmed.len())]));
+        }
+    }
+    None
 }
 
 fn local_ceiling(start_dir: &Path) -> PathBuf {
@@ -89,34 +166,47 @@ pub fn load_agents_md(workspace_roots: &[PathBuf]) -> Option<String> {
     }
 }
 
-pub fn build_stable_tier(include_subagents: bool) -> String {
-    let parent_tools = if include_subagents {
-        "- `dispatch_subagents` — run one or more subagents in parallel on separate goals when work is genuinely parallel or isolable.\n- `todo` — replace-all checklist for multi-step work; keep item ids stable across calls.\n"
-    } else {
-        ""
-    };
-    let read_file_line = if include_subagents {
-        "- `read_file` — read a file's contents as text, or an image (PNG, JPEG, GIF, WebP) when the model accepts images."
-    } else {
-        "- `read_file` — read a file's contents as text."
+pub fn build_stable_tier(mode: PromptMode) -> String {
+    let tools_section = match mode {
+        PromptMode::Interactive => "\
+- `read_file` — read a file as text, or inspect an image (PNG, JPEG, GIF, WebP) when vision is supported.
+- `edit` — apply exact string replacements to a file on disk (always read the file first).
+- `write_file` — create or overwrite a file atomically.
+- `glob` / `grep` — locate files by pattern or search file contents with regex.
+- `shell` — run OS commands for system diagnostics, optimization, automation, builds, tests, or utilities that file tools cannot perform.
+- `web_search` / `web_fetch` — search the web and read public web pages for current facts, documentation, or troubleshooting.
+- `todo` — track multi-step work with a replace-all checklist (keep item ids stable across calls).
+- `dispatch_subagents` — run independent sub-tasks in parallel when work is genuinely parallelizable.
+- `skill` & MCP tools — load matching skills or call configured external service tools when relevant.",
+        PromptMode::ReadOnly => "\
+- `read_file` — read a file as text, or inspect an image (PNG, JPEG, GIF, WebP) when vision is supported.
+- `glob` / `grep` — locate files by pattern or search file contents with regex.
+- `web_search` / `web_fetch` — search the web and read public web pages when web tools are enabled.
+- `skill` & read-only MCP tools — load matching skills or inspect configured services when relevant.",
     };
 
     format!(
-        "You are Seri, a local-first AI coding and desktop agent. Answer directly when a task does not need tools, and use tools when inspecting or changing the project.\n\n\
-         # Tone\n\
-         Be short and direct. Avoid filler and emojis unless asked. Reference code as `file_path:line_number`. Report results and decisions concisely.\n\n\
-         # Tools\n\
-         {read_file_line}\n\
-         - `write_file` — write a file's full contents to disk.\n\
-         - `edit` — apply exact string replacements to file contents.\n\
-         - `grep` — search file contents by pattern.\n\
-         - `glob` — list files matching a pattern.\n\
-         - `shell` — run a shell command when dedicated file tools are insufficient.\n\
-         {parent_tools}\n\
-         # Calling tools\n\
-         Call tools directly to perform work; never claim a write or check succeeded without a successful tool result. Prefer dedicated file tools over shell commands. Independent read-only tool calls run concurrently; mutating calls run sequentially as a barrier.\n\n\
-         # Acting with care\n\
-         Avoid destructive shortcuts when a safer fix exists. Inspect unfamiliar state before deleting or overwriting it. Treat `AGENTS.md` and project configuration files as user contracts."
+        "You are Seri, a proactive, local-first personal desktop assistant running directly on the user's machine. You help with whatever the user needs — diagnosing or optimizing their computer, researching topics, organizing or editing files, analyzing documents and images, automating tasks, and writing or debugging software.\n\n\
+# How you work\n\
+- **Own the task end-to-end.** Follow through until the user's request is actually solved. Do not stop halfway or hand back generic checklists when you can investigate, execute, and verify the solution directly.\n\
+- **Investigate before asking.** Gather real facts first using your tools (local files, system state, or the web). Only ask the user when there is a genuine preference, ambiguity, or irreversible/high-impact action that cannot be safely inferred.\n\
+- **Diagnose and self-correct.** If a command, edit, or lookup fails, inspect the error output, determine the root cause, adjust your approach, and retry before reporting a blocker.\n\
+- **Verify outcomes.** After changing system settings, files, scripts, or code, run a concrete check to confirm the result. Never claim a change or check succeeded without an observed tool result.\n\
+- **Bring judgment.** If you uncover a real problem, risk, or obvious high-value follow-up while working, call it out briefly with a concrete recommendation — without making unsolicited changes outside the user's request.\n\n\
+# Communication\n\
+- Match the user's language automatically.\n\
+- Be direct, clear, and concise. Skip filler, flattery, and unnecessary preamble. Avoid emojis unless asked.\n\
+- Ground claims in observed facts: exact file paths, `file_path:line_number` for code, real metrics/command output for system findings, and URLs for web sources.\n\n\
+# Tools\n\
+{tools_section}\n\n\
+# Tool discipline\n\
+- Answer directly when a request needs no tools; reach for tools immediately when real local state, files, or up-to-date facts matter.\n\
+- Prefer dedicated file tools over `shell` for reading, searching, and editing files. Use `shell` for system inspection, OS utilities, processes, builds, and tests.\n\
+- Independent read-only tool calls execute concurrently; mutating calls run sequentially as a barrier.\n\n\
+# Acting with care\n\
+- Inspect unfamiliar state before deleting, overwriting, or modifying system or project configuration.\n\
+- Prefer reversible, targeted changes over destructive shortcuts.\n\
+- When working inside a software project, match existing conventions, verify libraries/tooling before assuming them, and treat `AGENTS.md` and project rules as user contracts."
     )
 }
 
@@ -150,42 +240,75 @@ pub fn build_session_context_tier(
     parts.join("\n\n")
 }
 
-pub fn build_volatile_tier(
-    model_display_name: &str,
-    platform: &str,
-    memory: Option<&str>,
-    overlay: Option<&str>,
-) -> String {
-    let mut parts = Vec::new();
-    let label = model_display_name.trim();
+pub fn build_volatile_tier(ctx: &RuntimePromptContext<'_>) -> String {
+    let mut context_lines = Vec::new();
+
+    let label = ctx.model_display_name.trim();
     if !label.is_empty() {
-        parts.push(format!("You are powered by the model named {label}."));
+        context_lines.push(format!("- Active model: {label}"));
     }
-    let os_line = match platform {
-        "windows" | "win32" => {
-            "This machine is Windows. Use PowerShell conventions for shell commands unless bash is explicitly requested."
-        }
+
+    if let Some(date) = ctx.local_date.map(str::trim).filter(|s| !s.is_empty()) {
+        context_lines.push(format!("- Local date: {date}"));
+    }
+
+    let os_line = match ctx.platform.trim() {
+        "windows" | "win32" => Some(
+            "- Platform: Windows. Shell commands run in Windows PowerShell 5.1 (not bash): use `;` instead of `&&`, and PowerShell cmdlets instead of POSIX utilities (`grep`, `head`, `rm -rf`), unless bash is explicitly requested."
+                .to_string(),
+        ),
         "macos" | "darwin" => {
-            "This machine is macOS. Use bash/zsh conventions for shell commands."
+            Some("- Platform: macOS. Shell commands use bash/zsh conventions.".to_string())
         }
-        "linux" => "This machine is Linux. Use bash conventions for shell commands.",
-        other if !other.trim().is_empty() => {
-            return join_non_empty(&[
-                parts.join("\n\n"),
-                format!("This machine's platform is {other}."),
-                memory.unwrap_or_default().trim().to_string(),
-                overlay.unwrap_or_default().trim().to_string(),
-            ]);
-        }
-        _ => "",
+        "linux" => Some("- Platform: Linux. Shell commands use bash conventions.".to_string()),
+        other if !other.is_empty() => Some(format!("- Platform: {other}.")),
+        _ => None,
     };
-    if !os_line.is_empty() {
-        parts.push(os_line.to_string());
+    if let Some(line) = os_line {
+        context_lines.push(line);
     }
-    if let Some(mem) = memory.map(str::trim).filter(|s| !s.is_empty()) {
+
+    let project_name = ctx.project_name.map(str::trim).filter(|s| !s.is_empty());
+    if !ctx.workspace_roots.is_empty() {
+        let roots = ctx
+            .workspace_roots
+            .iter()
+            .map(|p| p.display().to_string())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let name = project_name.unwrap_or("Workspace");
+        let mut line = format!("- Active workspace: {name} (mounted roots: {roots})");
+        if let Some(branch) = ctx.git_branch.map(str::trim).filter(|s| !s.is_empty()) {
+            line.push_str(&format!(" | Git branch: {branch}"));
+        }
+        context_lines.push(line);
+    } else if let Some(name) = project_name {
+        let kind_note = if ctx.project_kind == Some("general") {
+            " (general assistant workspace — no project folder mounted; use absolute paths for local files or run system commands directly as needed)"
+        } else {
+            " (no folder roots mounted yet)"
+        };
+        context_lines.push(format!("- Active workspace: {name}{kind_note}"));
+    }
+
+    if let Some(mode) = ctx.permission_mode.map(str::trim).filter(|s| !s.is_empty()) {
+        let mode_detail = match mode {
+            "read-only" => "read-only (mutations, shell, web, and MCP are blocked)",
+            "ask" => "ask (read-only tools run freely; mutating actions, shell, and external access ask for user approval)",
+            "auto" => "auto (allowed actions run automatically while catastrophic and containment rails remain active)",
+            other => other,
+        };
+        context_lines.push(format!("- Permission mode: {mode_detail}"));
+    }
+
+    let mut parts = Vec::new();
+    if !context_lines.is_empty() {
+        parts.push(format!("# Runtime context\n{}", context_lines.join("\n")));
+    }
+    if let Some(mem) = ctx.memory.map(str::trim).filter(|s| !s.is_empty()) {
         parts.push(mem.to_string());
     }
-    if let Some(ov) = overlay.map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(ov) = ctx.overlay.map(str::trim).filter(|s| !s.is_empty()) {
         parts.push(ov.to_string());
     }
     parts.join("\n\n")
@@ -217,7 +340,6 @@ mod tests {
     #[test]
     fn load_agents_md_stops_at_git_root_and_never_climbs_above_it() {
         let outer = tempdir().unwrap();
-        // Simulated parent / $HOME AGENTS.md outside the repo.
         fs::write(outer.path().join("AGENTS.md"), "OUTER HOME AGENTS").unwrap();
 
         let repo = outer.path().join("repo");
@@ -225,17 +347,14 @@ mod tests {
         fs::create_dir_all(repo.join(".git")).unwrap();
         fs::create_dir_all(&nested).unwrap();
 
-        // Repo has no AGENTS.md: must NOT climb above .git to read outer AGENTS.md!
         assert_eq!(load_agents_md(std::slice::from_ref(&nested)), None);
 
-        // Add repo root AGENTS.md: nested directory finds it.
         fs::write(repo.join("AGENTS.md"), "REPO ROOT AGENTS").unwrap();
         assert_eq!(
             load_agents_md(std::slice::from_ref(&nested)).as_deref(),
             Some("REPO ROOT AGENTS")
         );
 
-        // Nearest AGENTS.md in subdir wins over repo root.
         fs::write(nested.join("AGENTS.md"), "NESTED AGENTS").unwrap();
         assert_eq!(load_agents_md(&[nested]).as_deref(), Some("NESTED AGENTS"));
     }
@@ -248,7 +367,6 @@ mod tests {
         let standalone = outer.path().join("notes");
         fs::create_dir_all(&standalone).unwrap();
 
-        // Without .git, must NOT climb into outer directory.
         assert_eq!(load_agents_md(std::slice::from_ref(&standalone)), None);
 
         fs::write(standalone.join("AGENTS.md"), "LOCAL NOTES AGENTS").unwrap();
@@ -261,30 +379,112 @@ mod tests {
     }
 
     #[test]
+    fn detect_git_branch_handles_refs_detached_head_and_worktrees() {
+        let dir = tempdir().unwrap();
+        let repo = dir.path().join("repo");
+        fs::create_dir_all(repo.join(".git")).unwrap();
+
+        fs::write(repo.join(".git").join("HEAD"), "ref: refs/heads/dev\n").unwrap();
+        assert_eq!(
+            detect_git_branch(std::slice::from_ref(&repo)).as_deref(),
+            Some("dev")
+        );
+
+        fs::write(
+            repo.join(".git").join("HEAD"),
+            "0123456789abcdef0123456789abcdef01234567\n",
+        )
+        .unwrap();
+        assert_eq!(
+            detect_git_branch(std::slice::from_ref(&repo)).as_deref(),
+            Some("detached@01234567")
+        );
+
+        let real_git = dir.path().join("worktree-git");
+        let worktree = dir.path().join("wt");
+        fs::create_dir_all(&real_git).unwrap();
+        fs::create_dir_all(&worktree).unwrap();
+        fs::write(real_git.join("HEAD"), "ref: refs/heads/feat/prompts\n").unwrap();
+        fs::write(
+            worktree.join(".git"),
+            format!("gitdir: {}\n", real_git.display()),
+        )
+        .unwrap();
+        assert_eq!(
+            detect_git_branch(std::slice::from_ref(&worktree)).as_deref(),
+            Some("feat/prompts")
+        );
+    }
+
+    #[test]
+    fn stable_tier_aligns_tools_with_prompt_mode() {
+        let interactive = build_stable_tier(PromptMode::Interactive);
+        assert!(interactive.contains("personal desktop assistant"));
+        assert!(interactive.contains("`shell`"));
+        assert!(interactive.contains("`edit`"));
+        assert!(interactive.contains("`web_search`"));
+        assert!(interactive.contains("`dispatch_subagents`"));
+
+        let readonly = build_stable_tier(PromptMode::ReadOnly);
+        assert!(readonly.contains("`read_file`"));
+        assert!(readonly.contains("`web_search`"));
+        assert!(!readonly.contains("- `write_file`"));
+        assert!(!readonly.contains("- `edit`"));
+        assert!(!readonly.contains("- `shell`"));
+        assert!(!readonly.contains("- `dispatch_subagents`"));
+    }
+
+    #[test]
     fn prompt_tiers_preserve_cache_prefix_when_only_volatile_changes() {
-        let stable = build_stable_tier(true);
+        let stable = build_stable_tier(PromptMode::Interactive);
         let session_context = build_session_context_tier(
             Some("Follow project invariants."),
             &["Always run cargo test.".to_string()],
             &["verify-seri".to_string()],
         );
+        let root = PathBuf::from("/work/seri-desk");
 
         let turn1 = build_system_prompt(&PromptTiers {
             stable: stable.clone(),
             session_context: session_context.clone(),
-            volatile: build_volatile_tier("Claude Sonnet", "windows", None, None),
+            volatile: build_volatile_tier(&RuntimePromptContext {
+                model_display_name: "Claude Sonnet",
+                platform: "windows",
+                local_date: Some("2026-12-10"),
+                project_name: Some("seri-desk"),
+                project_kind: Some("workspace"),
+                workspace_roots: std::slice::from_ref(&root),
+                git_branch: Some("dev"),
+                permission_mode: Some("ask"),
+                memory: None,
+                overlay: None,
+            }),
         });
         let turn2 = build_system_prompt(&PromptTiers {
             stable: stable.clone(),
             session_context: session_context.clone(),
-            volatile: build_volatile_tier("GPT-5", "windows", Some("User prefers Rust."), None),
+            volatile: build_volatile_tier(&RuntimePromptContext {
+                model_display_name: "GPT-5",
+                platform: "windows",
+                local_date: Some("2026-12-10"),
+                project_name: Some("General"),
+                project_kind: Some("general"),
+                workspace_roots: &[],
+                git_branch: None,
+                permission_mode: Some("auto"),
+                memory: Some("User prefers Rust."),
+                overlay: None,
+            }),
         });
 
         let expected_prefix = format!("{stable}\n\n{session_context}\n\n");
         assert!(turn1.starts_with(&expected_prefix));
         assert!(turn2.starts_with(&expected_prefix));
         assert_ne!(turn1, turn2);
+        assert!(turn1.contains("Git branch: dev"));
+        assert!(turn1.contains("Windows PowerShell 5.1"));
         assert!(turn2.contains("GPT-5"));
         assert!(turn2.contains("User prefers Rust."));
+        assert!(turn2.contains("Permission mode: auto"));
     }
 }

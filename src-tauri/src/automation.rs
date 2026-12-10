@@ -4,11 +4,12 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use seri_core::{
     build_stable_tier, build_system_prompt, build_volatile_tier, claim_due_schedules,
-    create_validated_schedule, load_agents_md, mark_run_firing, pause_schedule, prune_old_runs,
-    record_run_outcome, recover_and_skip_missed_schedules, recover_on_tick_if_wake_jump,
-    resume_schedule, run_turn_with_guard, trigger_schedule_now, update_validated_schedule,
-    ClaimedScheduleRun, ConversationArchive, DoneReason, InterruptGate, MaxDuration,
-    NoopToolExecutor, PromptTiers, ProviderModelStreamer, ProviderSummaryGenerator, RunOutcome,
+    create_validated_schedule, current_local_date, detect_git_branch, load_agents_md,
+    mark_run_firing, pause_schedule, prune_old_runs, record_run_outcome,
+    recover_and_skip_missed_schedules, recover_on_tick_if_wake_jump, resume_schedule,
+    run_turn_with_guard, trigger_schedule_now, update_validated_schedule, ClaimedScheduleRun,
+    ConversationArchive, DoneReason, InterruptGate, MaxDuration, NoopToolExecutor, PromptMode,
+    PromptTiers, ProviderModelStreamer, ProviderSummaryGenerator, RunOutcome, RuntimePromptContext,
     ScheduledToolExecutor, ToolExecutor, TurnConfig, TurnContext, DEFAULT_WAKE_JUMP_THRESHOLD_MS,
 };
 use seri_extensions::{
@@ -521,15 +522,23 @@ async fn run_scheduled_turn_inner(
         .ok()
         .filter(|text| !text.trim().is_empty());
 
+    let local_date = current_local_date();
+    let git_branch = detect_git_branch(&workspace_roots);
     let system_prompt = build_system_prompt(&PromptTiers {
-        stable: build_stable_tier(false),
+        stable: build_stable_tier(PromptMode::ReadOnly),
         session_context,
-        volatile: build_volatile_tier(
-            &target.model_display_name,
-            std::env::consts::OS,
-            memory_tier.as_deref(),
-            Some(SCHEDULED_RUN_OVERLAY),
-        ),
+        volatile: build_volatile_tier(&RuntimePromptContext {
+            model_display_name: &target.model_display_name,
+            platform: std::env::consts::OS,
+            local_date: Some(&local_date),
+            project_name: Some(&project.name),
+            project_kind: Some(project.kind.as_str()),
+            workspace_roots: &workspace_roots,
+            git_branch: git_branch.as_deref(),
+            permission_mode: Some(PermissionMode::ReadOnly.as_str()),
+            memory: memory_tier.as_deref(),
+            overlay: Some(SCHEDULED_RUN_OVERLAY),
+        }),
     });
 
     let base_request = StreamRequest {

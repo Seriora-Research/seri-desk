@@ -1019,7 +1019,7 @@ pub fn builtin_tool_definitions() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: "edit".to_string(),
-            description: "Replace a unique text span directly in a file on disk, preserving line endings and returning a multi-hunk diff."
+            description: "Replace a unique text span directly in a file on disk, preserving line endings and returning a multi-hunk diff. Always read the target file first and include enough surrounding context so `old_string` matches uniquely."
                 .to_string(),
             parameters: json!({
                 "type": "object",
@@ -1080,7 +1080,7 @@ pub fn builtin_tool_definitions() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: "shell".to_string(),
-            description: "Execute a shell command inside the workspace with bounded output, timeout (default 120s, max 600s), and full process-tree termination on cancel."
+            description: "Execute a shell command for system diagnostics, OS utilities, automation, builds, tests, or tasks dedicated file tools cannot perform. Bounded output, timeout (default 120s, max 600s), and full process-tree termination on cancel."
                 .to_string(),
             parameters: json!({
                 "type": "object",
