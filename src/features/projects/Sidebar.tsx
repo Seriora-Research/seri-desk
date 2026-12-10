@@ -233,11 +233,9 @@ export function Sidebar() {
           aria-label={session.title}
           data-testid={`session-item-${session.id}`}
           onClick={() => void selectSession(session.id, session.projectId)}
-          className={`flex w-full min-w-0 items-center justify-between gap-2 rounded-lg py-1.5 pr-2.5 text-left text-[12.5px] transition-colors ${
-            selected
-              ? "group-focus-within:pr-8 group-hover:pr-8"
-              : "group-focus-within:pr-13 group-hover:pr-13"
-          } ${indented ? "pl-6" : "pl-2.5"} ${
+          className={`flex w-full min-w-0 items-center justify-between gap-2 rounded-lg py-1.5 pr-2.5 text-left text-[12.5px] transition-colors duration-150 ${
+            indented ? "pl-6" : "pl-2.5"
+          } ${
             selected
               ? "bg-white/[0.07] font-medium text-[#FAFAFA]"
               : isPinnedSplit
@@ -258,7 +256,7 @@ export function Sidebar() {
               {session.agentName && session.title === `@${session.agentName}` ? "" : session.title}
             </span>
           </span>
-          <span className="flex shrink-0 items-center gap-1.5 transition-opacity group-focus-within:opacity-0 group-hover:opacity-0">
+          <span className="flex shrink-0 items-center gap-1.5 transition-opacity duration-150 group-focus-within:opacity-0 group-hover:opacity-0">
             {session.workspaceMode === "worktree" && (
               <GitBranch
                 aria-label="Isolated worktree"
@@ -308,7 +306,13 @@ export function Sidebar() {
             )}
           </span>
         </button>
-        <div className="absolute right-1 flex items-center gap-0.5 opacity-0 transition-opacity focus-within:opacity-100 group-hover:opacity-100">
+        <div
+          className={`pointer-events-none absolute top-0.5 right-1 bottom-0.5 flex items-center gap-0.5 rounded-r-lg bg-gradient-to-l pl-3 opacity-0 transition-opacity duration-150 focus-within:pointer-events-auto focus-within:opacity-100 group-hover:pointer-events-auto group-hover:opacity-100 ${
+            selected
+              ? "from-[#1d1d22] via-[#1d1d22]/95 to-transparent"
+              : "from-[#17171b] via-[#17171b]/95 to-transparent"
+          }`}
+        >
           {!selected && (
             <button
               type="button"
