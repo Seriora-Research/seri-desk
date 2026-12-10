@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 
@@ -14,6 +16,10 @@ use seri_storage::models::{
     CreateAgentSessionInput, MailboxContextRef, MailboxMessageKind, MailboxMessageStatus,
     NewSessionMailInput, SessionAgentState, SessionMailRecord, SessionSummary,
     SessionWorkspaceMode,
+};
+use seri_tools::{
+    apply_worktree_to_base, create_session_worktree, discard_session_worktree,
+    inspect_worktree_status, prune_orphan_worktrees, WorktreeApplyOutcome, WorktreeStatusView,
 };
 use uuid::Uuid;
 
@@ -115,17 +121,213 @@ fn validate_mail_payload(body: &str, context_refs: &[MailboxContextRef]) -> Resu
     Ok(())
 }
 
+fn provision_session_worktree_if_requested(
+    state: &AppState,
+    session: SessionSummary,
+) -> Result<SessionSummary, String> {
+    if session.workspace_mode != SessionWorkspaceMode::Worktree {
+        return Ok(session);
+    }
+    let project = match state.db.get_project(&session.project_id) {
+        Ok(Some(p)) => p,
+        Ok(None) => {
+            let _ = state.db.delete_session(&session.id);
+            return Err(format!("Project '{}' not found.", session.project_id));
+        }
+        Err(err) => {
+            let _ = state.db.delete_session(&session.id);
+            return Err(err.to_string());
+        }
+    };
+    let Some(primary_root) = project.roots.first().map(PathBuf::from) else {
+        let _ = state.db.delete_session(&session.id);
+        return Err(
+            "Project has no attached workspace folder; cannot create an isolated git worktree."
+                .to_string(),
+        );
+    };
+    let created = match create_session_worktree(
+        &primary_root,
+        &state.data_dir,
+        &session.project_id,
+        &session.id,
+    ) {
+        Ok(wt) => wt,
+        Err(err) => {
+            let _ = state.db.delete_session(&session.id);
+            return Err(format!("Failed to create isolated git worktree: {err}"));
+        }
+    };
+
+    let wt_path_str = created.worktree_path.to_string_lossy().to_string();
+    match state.db.update_session_worktree(
+        &session.id,
+        SessionWorkspaceMode::Worktree,
+        Some(&wt_path_str),
+        Some(&created.branch),
+    ) {
+        Ok(updated) => Ok(updated),
+        Err(err) => {
+            let _ = discard_session_worktree(
+                Some(&created.repo_root),
+                &created.worktree_path,
+                Some(&created.branch),
+            );
+            let _ = state.db.delete_session(&session.id);
+            Err(err.to_string())
+        }
+    }
+}
+
+pub(crate) fn cleanup_session_worktree_best_effort(state: &AppState, session_id: &str) {
+    let Ok(Some(session)) = state.db.get_session(session_id) else {
+        return;
+    };
+    let Some(ref wt_path) = session.worktree_path else {
+        return;
+    };
+    let primary_root = state
+        .db
+        .get_project(&session.project_id)
+        .ok()
+        .flatten()
+        .and_then(|p| p.roots.into_iter().next())
+        .map(PathBuf::from);
+    if let Err(err) = discard_session_worktree(
+        primary_root.as_deref(),
+        &PathBuf::from(wt_path),
+        session.worktree_branch.as_deref(),
+    ) {
+        eprintln!("[seri-worktree] cleanup failed for session '{session_id}': {err}");
+    }
+}
+
+pub(crate) fn get_session_worktree_status_impl(
+    state: &AppState,
+    session_id: &str,
+) -> Result<WorktreeStatusView, String> {
+    let session = state
+        .db
+        .get_session(session_id)
+        .map_err(|err| err.to_string())?
+        .ok_or_else(|| format!("Session '{session_id}' not found."))?;
+    let wt_path = session
+        .worktree_path
+        .as_deref()
+        .ok_or_else(|| "Session does not have an active git worktree.".to_string())?;
+    let branch = session
+        .worktree_branch
+        .as_deref()
+        .unwrap_or("seri/session-unknown");
+    let project = state
+        .db
+        .get_project(&session.project_id)
+        .map_err(|err| err.to_string())?
+        .ok_or_else(|| format!("Project '{}' not found.", session.project_id))?;
+    let primary_root = project
+        .roots
+        .first()
+        .map(PathBuf::from)
+        .ok_or_else(|| "Project has no workspace root configured.".to_string())?;
+    inspect_worktree_status(&primary_root, &PathBuf::from(wt_path), branch)
+        .map_err(|err| err.to_string())
+}
+
+pub(crate) fn apply_session_worktree_impl(
+    state: &AppState,
+    session_id: &str,
+) -> Result<WorktreeApplyOutcome, String> {
+    let session = state
+        .db
+        .get_session(session_id)
+        .map_err(|err| err.to_string())?
+        .ok_or_else(|| format!("Session '{session_id}' not found."))?;
+    let wt_path = session
+        .worktree_path
+        .as_deref()
+        .ok_or_else(|| "Session does not have an active git worktree.".to_string())?;
+    let branch = session
+        .worktree_branch
+        .as_deref()
+        .ok_or_else(|| "Session worktree branch metadata is missing.".to_string())?;
+    let project = state
+        .db
+        .get_project(&session.project_id)
+        .map_err(|err| err.to_string())?
+        .ok_or_else(|| format!("Project '{}' not found.", session.project_id))?;
+    let primary_root = project
+        .roots
+        .first()
+        .map(PathBuf::from)
+        .ok_or_else(|| "Project has no workspace root configured.".to_string())?;
+    apply_worktree_to_base(&primary_root, &PathBuf::from(wt_path), branch)
+        .map_err(|err| err.to_string())
+}
+
+pub(crate) fn discard_session_worktree_impl(
+    state: &AppState,
+    session_id: &str,
+) -> Result<SessionSummary, String> {
+    let session = state
+        .db
+        .get_session(session_id)
+        .map_err(|err| err.to_string())?
+        .ok_or_else(|| format!("Session '{session_id}' not found."))?;
+    let Some(ref wt_path) = session.worktree_path else {
+        return Ok(session);
+    };
+    let primary_root = state
+        .db
+        .get_project(&session.project_id)
+        .ok()
+        .flatten()
+        .and_then(|p| p.roots.into_iter().next())
+        .map(PathBuf::from);
+    discard_session_worktree(
+        primary_root.as_deref(),
+        &PathBuf::from(wt_path),
+        session.worktree_branch.as_deref(),
+    )
+    .map_err(|err| err.to_string())?;
+
+    state
+        .db
+        .update_session_worktree(session_id, SessionWorkspaceMode::Inherit, None, None)
+        .map_err(|err| err.to_string())
+}
+
+pub(crate) fn collect_active_worktree_paths_and_roots(
+    state: &AppState,
+) -> (HashSet<PathBuf>, Vec<PathBuf>) {
+    let mut active_paths = HashSet::new();
+    let mut repo_roots = Vec::new();
+    if let Ok(projects) = state.db.list_projects(true) {
+        for project in projects {
+            if let Some(primary) = project.roots.first() {
+                repo_roots.push(PathBuf::from(primary));
+            }
+            if let Ok(sessions) = state.db.list_sessions(&project.id) {
+                for session in sessions {
+                    if let Some(wt) = session.worktree_path {
+                        active_paths.insert(PathBuf::from(wt));
+                    }
+                }
+            }
+        }
+    }
+    (active_paths, repo_roots)
+}
+
+pub(crate) fn prune_orphan_worktrees_impl(state: &AppState) -> Result<u32, String> {
+    let (active_paths, repo_roots) = collect_active_worktree_paths_and_roots(state);
+    let removed = prune_orphan_worktrees(&state.data_dir, &active_paths, &repo_roots);
+    Ok(u32::try_from(removed).unwrap_or(u32::MAX))
+}
+
 pub(crate) fn create_agent_session_impl(
     state: &AppState,
     req: CreateAgentSessionRequest,
 ) -> Result<SessionSummary, String> {
-    if req.workspace_mode == SessionWorkspaceMode::Worktree {
-        return Err(
-            "Git worktree isolation is not enabled in this build yet; use workspace_mode='inherit'."
-                .to_string(),
-        );
-    }
-
     if let Some(ref prompt) = req.system_prompt_override {
         if !prompt.trim().is_empty() {
             if let Err(hit) = scan_for_injection(prompt) {
@@ -152,7 +354,7 @@ pub(crate) fn create_agent_session_impl(
         ));
     }
 
-    let session = state
+    let created = state
         .db
         .create_agent_session(CreateAgentSessionInput {
             project_id: req.project_id.clone(),
@@ -170,6 +372,8 @@ pub(crate) fn create_agent_session_impl(
             worktree_branch: None,
         })
         .map_err(|err| err.to_string())?;
+
+    let session = provision_session_worktree_if_requested(state, created)?;
 
     state.set_session_agent_state(&session.id, &session.project_id, SessionAgentState::Idle);
 
@@ -313,12 +517,6 @@ pub(super) fn execute_spawn_agent_session(
         Err(message) => return ToolExecutionOutcome::Error { message },
     };
 
-    if args.workspace_mode == SessionWorkspaceMode::Worktree {
-        return ToolExecutionOutcome::Error {
-            message: "Git worktree isolation is not enabled in this build yet; use workspace_mode='inherit'.".to_string(),
-        };
-    }
-
     if let Err(hit) = scan_for_injection(&args.system_prompt) {
         return ToolExecutionOutcome::Error {
             message: format!(
@@ -390,7 +588,10 @@ pub(super) fn execute_spawn_agent_session(
         worktree_path: None,
         worktree_branch: None,
     }) {
-        Ok(session) => session,
+        Ok(session) => match provision_session_worktree_if_requested(state, session) {
+            Ok(provisioned) => provisioned,
+            Err(message) => return ToolExecutionOutcome::Error { message },
+        },
         Err(err) => {
             return ToolExecutionOutcome::Error {
                 message: err.to_string(),
@@ -446,6 +647,7 @@ pub(super) fn execute_spawn_agent_session(
         "providerId": created.model_provider,
         "modelId": created.model_id,
         "workspaceMode": created.workspace_mode,
+        "worktreeBranch": created.worktree_branch,
         "woken": woken,
         "pauseNotice": pause_notice,
     })

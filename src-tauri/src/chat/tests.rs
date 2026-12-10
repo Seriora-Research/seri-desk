@@ -2542,3 +2542,133 @@ async fn coordinator_spawns_agent_session_wakes_via_mailbox_and_enforces_guardra
 
     server_task.abort();
 }
+
+#[tokio::test]
+async fn worktree_session_isolates_workspace_fails_closed_and_cleans_up_completely() {
+    let (_dir, state) = test_state();
+
+    // 1. Non-git project fails closed and leaves zero orphan session rows.
+    let non_git_dir = tempdir().unwrap();
+    let non_git_proj = state
+        .db
+        .create_project(seri_storage::models::CreateProjectInput {
+            name: "NoGit".to_string(),
+            roots: vec![non_git_dir.path().to_string_lossy().to_string()],
+        })
+        .unwrap();
+    let err = create_agent_session_impl(
+        &state,
+        CreateAgentSessionRequest {
+            project_id: non_git_proj.id.clone(),
+            agent_name: Some("isolated".to_string()),
+            title: None,
+            system_prompt_override: Some("Edit safely.".to_string()),
+            parent_session_id: None,
+            model_provider: None,
+            model_id: None,
+            credential_kind: None,
+            credential_id: None,
+            reasoning_effort: None,
+            workspace_mode: SessionWorkspaceMode::Worktree,
+            initial_task: None,
+            wake: false,
+        },
+    )
+    .expect_err("non-git project must fail closed for worktree mode");
+    assert!(err.contains("worktree"));
+    assert!(state.db.list_sessions(&non_git_proj.id).unwrap().is_empty());
+
+    // 2. Real git repo succeeds, isolates edits, exposes status, applies, and discards cleanly.
+    let repo_dir = tempdir().unwrap();
+    let git_ok = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(repo_dir.path())
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    git_ok(&["init"]);
+    std::fs::write(repo_dir.path().join("app.txt"), "base line\n").unwrap();
+    git_ok(&["add", "app.txt"]);
+    git_ok(&[
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@local",
+        "commit",
+        "-m",
+        "init",
+    ]);
+
+    let git_proj = state
+        .db
+        .create_project(seri_storage::models::CreateProjectInput {
+            name: "GitRepo".to_string(),
+            roots: vec![repo_dir.path().to_string_lossy().to_string()],
+        })
+        .unwrap();
+
+    let wt_session = create_agent_session_impl(
+        &state,
+        CreateAgentSessionRequest {
+            project_id: git_proj.id.clone(),
+            agent_name: Some("worker".to_string()),
+            title: Some("Isolated Worker".to_string()),
+            system_prompt_override: Some("Work in isolated branch.".to_string()),
+            parent_session_id: None,
+            model_provider: None,
+            model_id: None,
+            credential_kind: None,
+            credential_id: None,
+            reasoning_effort: None,
+            workspace_mode: SessionWorkspaceMode::Worktree,
+            initial_task: None,
+            wake: false,
+        },
+    )
+    .unwrap();
+    assert_eq!(wt_session.workspace_mode, SessionWorkspaceMode::Worktree);
+    let wt_path = PathBuf::from(wt_session.worktree_path.as_deref().unwrap());
+    assert!(wt_path.exists());
+    assert!(wt_session
+        .worktree_branch
+        .as_deref()
+        .unwrap()
+        .starts_with("seri/session-"));
+
+    // Modify file in worktree; base repo remains untouched until apply.
+    std::fs::write(wt_path.join("feature.txt"), "isolated change\n").unwrap();
+    assert!(!repo_dir.path().join("feature.txt").exists());
+
+    let status = get_session_worktree_status_impl(&state, &wt_session.id).unwrap();
+    assert!(status.exists);
+    assert_eq!(status.changed_files.len(), 1);
+    assert_eq!(status.changed_files[0].path, "feature.txt");
+
+    let apply = apply_session_worktree_impl(&state, &wt_session.id).unwrap();
+    assert!(apply.applied);
+    assert!(repo_dir.path().join("feature.txt").exists());
+
+    let cleared = discard_session_worktree_impl(&state, &wt_session.id).unwrap();
+    assert_eq!(cleared.workspace_mode, SessionWorkspaceMode::Inherit);
+    assert!(cleared.worktree_path.is_none());
+    assert!(!wt_path.exists());
+
+    // Diagnostics reports 0 orphans.
+    let diag = crate::diagnostics::run_diagnostics_impl(&state, Some(&git_proj.id))
+        .await
+        .unwrap();
+    let wt_check = diag
+        .checks
+        .iter()
+        .find(|c| c.id == "worktrees")
+        .expect("worktrees diagnostic check");
+    assert_eq!(wt_check.status, crate::diagnostics::DiagnosticStatus::Ok);
+}
