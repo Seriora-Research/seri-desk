@@ -10,6 +10,12 @@ const MAX_SECRET_ID_LEN: usize = 128;
 const SHORT_SECRET_MASK: &str = "••••";
 const MASK_THRESHOLD_CHARS: usize = 12;
 const MASK_VISIBLE_EDGE_CHARS: usize = 4;
+const CHUNK_MANIFEST_PREFIX: &str = "__seri_chunked_v1__:";
+// Windows Credential Manager caps password blobs at 2,560 bytes of UTF-16LE (1,280 UTF-16 code
+// units). Keep inline entries and individual chunks comfortably below that ceiling.
+const MAX_INLINE_UTF16_UNITS: usize = 1024;
+const MAX_CHUNK_UTF16_UNITS: usize = 1000;
+const MAX_CHUNKS_PER_SECRET: usize = 256;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct SecretId(String);
@@ -124,6 +130,132 @@ pub trait SecretStore: Send + Sync {
     }
 }
 
+trait RawKeychainBackend {
+    fn get_raw(&self, account: &str) -> Result<Option<String>, StorageError>;
+    fn set_raw(&self, account: &str, value: &str) -> Result<(), StorageError>;
+    fn delete_raw(&self, account: &str) -> Result<(), StorageError>;
+}
+
+fn chunk_account_key(base_key: &str, index: usize) -> String {
+    format!("{base_key}#c{index}")
+}
+
+fn parse_chunk_manifest(raw: &str) -> Option<usize> {
+    let rest = raw.strip_prefix(CHUNK_MANIFEST_PREFIX)?;
+    let count = rest.parse::<usize>().ok()?;
+    (1..=MAX_CHUNKS_PER_SECRET)
+        .contains(&count)
+        .then_some(count)
+}
+
+fn split_utf16_bounded(value: &str, max_units: usize) -> Vec<&str> {
+    if value.is_empty() {
+        return vec![""];
+    }
+
+    let mut chunks = Vec::new();
+    let mut chunk_start = 0;
+    let mut units = 0;
+
+    for (idx, ch) in value.char_indices() {
+        let ch_units = ch.len_utf16();
+        if units + ch_units > max_units && idx > chunk_start {
+            chunks.push(&value[chunk_start..idx]);
+            chunk_start = idx;
+            units = 0;
+        }
+        units += ch_units;
+    }
+
+    if chunk_start < value.len() {
+        chunks.push(&value[chunk_start..]);
+    }
+    chunks
+}
+
+fn chunked_get<B: RawKeychainBackend>(
+    backend: &B,
+    base_key: &str,
+) -> Result<Option<String>, StorageError> {
+    let Some(primary) = backend.get_raw(base_key)? else {
+        return Ok(None);
+    };
+
+    let Some(chunk_count) = parse_chunk_manifest(&primary) else {
+        return Ok(Some(primary));
+    };
+
+    let mut assembled = String::new();
+    for index in 0..chunk_count {
+        let chunk_key = chunk_account_key(base_key, index);
+        let chunk = backend.get_raw(&chunk_key)?.ok_or_else(|| {
+            StorageError::Keychain(format!(
+                "missing chunk {index}/{chunk_count} for secret '{base_key}'"
+            ))
+        })?;
+        assembled.push_str(&chunk);
+    }
+
+    Ok(Some(assembled))
+}
+
+fn chunked_set<B: RawKeychainBackend>(
+    backend: &B,
+    base_key: &str,
+    value: &str,
+) -> Result<(), StorageError> {
+    let prev_chunks = backend
+        .get_raw(base_key)?
+        .as_deref()
+        .and_then(parse_chunk_manifest)
+        .unwrap_or(0);
+
+    let needs_chunking = value.starts_with(CHUNK_MANIFEST_PREFIX)
+        || value.encode_utf16().count() > MAX_INLINE_UTF16_UNITS;
+
+    if !needs_chunking {
+        backend.set_raw(base_key, value)?;
+        for index in 0..prev_chunks {
+            let _ = backend.delete_raw(&chunk_account_key(base_key, index));
+        }
+        return Ok(());
+    }
+
+    let chunks = split_utf16_bounded(value, MAX_CHUNK_UTF16_UNITS);
+    if chunks.len() > MAX_CHUNKS_PER_SECRET {
+        return Err(StorageError::Keychain(format!(
+            "secret '{base_key}' exceeds maximum chunked capacity"
+        )));
+    }
+
+    for (index, chunk) in chunks.iter().enumerate() {
+        backend.set_raw(&chunk_account_key(base_key, index), chunk)?;
+    }
+
+    let manifest = format!("{CHUNK_MANIFEST_PREFIX}{}", chunks.len());
+    backend.set_raw(base_key, &manifest)?;
+
+    for index in chunks.len()..prev_chunks {
+        let _ = backend.delete_raw(&chunk_account_key(base_key, index));
+    }
+
+    Ok(())
+}
+
+fn chunked_delete<B: RawKeychainBackend>(backend: &B, base_key: &str) -> Result<(), StorageError> {
+    let prev_chunks = backend
+        .get_raw(base_key)?
+        .as_deref()
+        .and_then(parse_chunk_manifest)
+        .unwrap_or(0);
+
+    for index in 0..prev_chunks {
+        backend.delete_raw(&chunk_account_key(base_key, index))?;
+    }
+
+    backend.delete_raw(base_key)
+}
+
 #[derive(Debug, Clone)]
 pub struct OsKeychainStore {
     service: String,
@@ -148,15 +280,15 @@ impl OsKeychainStore {
         }
     }
 
-    fn entry(&self, key: &SecretKey) -> Result<keyring::Entry, StorageError> {
-        keyring::Entry::new(&self.service, &key.storage_key())
+    fn entry_for_account(&self, account: &str) -> Result<keyring::Entry, StorageError> {
+        keyring::Entry::new(&self.service, account)
             .map_err(|err| StorageError::Keychain(err.to_string()))
     }
 }
 
-impl SecretStore for OsKeychainStore {
-    fn get(&self, key: &SecretKey) -> Result<Option<String>, StorageError> {
-        let entry = self.entry(key)?;
+impl RawKeychainBackend for OsKeychainStore {
+    fn get_raw(&self, account: &str) -> Result<Option<String>, StorageError> {
+        let entry = self.entry_for_account(account)?;
         match entry.get_password() {
             Ok(secret) => Ok(Some(secret)),
             Err(keyring::Error::NoEntry) => Ok(None),
@@ -164,19 +296,33 @@ impl SecretStore for OsKeychainStore {
         }
     }
 
-    fn set(&self, key: &SecretKey, value: &str) -> Result<(), StorageError> {
-        let entry = self.entry(key)?;
+    fn set_raw(&self, account: &str, value: &str) -> Result<(), StorageError> {
+        let entry = self.entry_for_account(account)?;
         entry
             .set_password(value)
             .map_err(|err| StorageError::Keychain(err.to_string()))
     }
 
-    fn delete(&self, key: &SecretKey) -> Result<(), StorageError> {
-        let entry = self.entry(key)?;
+    fn delete_raw(&self, account: &str) -> Result<(), StorageError> {
+        let entry = self.entry_for_account(account)?;
         match entry.delete_credential() {
             Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
             Err(err) => Err(StorageError::Keychain(err.to_string())),
         }
+    }
+}
+
+impl SecretStore for OsKeychainStore {
+    fn get(&self, key: &SecretKey) -> Result<Option<String>, StorageError> {
+        chunked_get(self, &key.storage_key())
+    }
+
+    fn set(&self, key: &SecretKey, value: &str) -> Result<(), StorageError> {
+        chunked_set(self, &key.storage_key(), value)
+    }
+
+    fn delete(&self, key: &SecretKey) -> Result<(), StorageError> {
+        chunked_delete(self, &key.storage_key())
     }
 }
 
@@ -376,9 +522,129 @@ mod tests {
             Some("smoke-test-value-1234")
         );
 
+        // Realistic ChatGPT OAuth grant JSON exceeding Windows Credential Manager's 2,560-byte
+        // UTF-16 limit (1,280 ASCII chars) must roundtrip cleanly via transparent chunking.
+        let large_oauth_json = format!(
+            "{{\"accessToken\":\"eyJhbGciOiJSUzI1NiJ9.{}.sig\",\"refreshToken\":\"rt_{}\",\"planType\":\"plus\"}}",
+            "A".repeat(3200),
+            "B".repeat(600)
+        );
+        store.set(&key, &large_oauth_json).unwrap();
+        assert_eq!(
+            store.get(&key).unwrap().as_deref(),
+            Some(large_oauth_json.as_str())
+        );
+
         store.delete(&key).unwrap();
         store.delete(&key).unwrap();
         assert!(!store.has(&key).unwrap());
         assert_eq!(store.get(&key).unwrap(), None);
+    }
+
+    #[test]
+    fn chunked_storage_handles_windows_utf16_limit_growth_shrink_and_cleanup() {
+        struct WindowsCappedBackend {
+            map: RwLock<HashMap<String, String>>,
+        }
+
+        impl WindowsCappedBackend {
+            fn new() -> Self {
+                Self {
+                    map: RwLock::new(HashMap::new()),
+                }
+            }
+
+            fn len(&self) -> usize {
+                self.map.read().unwrap().len()
+            }
+        }
+
+        impl RawKeychainBackend for WindowsCappedBackend {
+            fn get_raw(&self, account: &str) -> Result<Option<String>, StorageError> {
+                Ok(self.map.read().unwrap().get(account).cloned())
+            }
+
+            fn set_raw(&self, account: &str, value: &str) -> Result<(), StorageError> {
+                // Mirror Windows CRED_MAX_CREDENTIAL_BLOB_SIZE (2,560 UTF-16LE bytes = 1,280 units).
+                let utf16_bytes = value.encode_utf16().count() * 2;
+                if utf16_bytes > 2560 {
+                    return Err(StorageError::Keychain(format!(
+                        "Attribute 'password encoded as UTF-16' is longer than platform limit of 2560 chars (got {utf16_bytes})"
+                    )));
+                }
+                self.map
+                    .write()
+                    .unwrap()
+                    .insert(account.to_string(), value.to_string());
+                Ok(())
+            }
+
+            fn delete_raw(&self, account: &str) -> Result<(), StorageError> {
+                self.map.write().unwrap().remove(account);
+                Ok(())
+            }
+        }
+
+        let backend = WindowsCappedBackend::new();
+        let base_key = "sub:openai.acc_test_1";
+
+        // 1. Short secret stored inline (single entry, backwards-compatible).
+        chunked_set(&backend, base_key, "short-secret").unwrap();
+        assert_eq!(backend.len(), 1);
+        assert_eq!(
+            chunked_get(&backend, base_key).unwrap().as_deref(),
+            Some("short-secret")
+        );
+
+        // 2. Large OAuth grant JSON (~4,500 chars > Windows 2,560 UTF-16 byte cap).
+        let large_grant = format!(
+            "{{\"accessToken\":\"{}\",\"refreshToken\":\"{}\"}}",
+            "x".repeat(3800),
+            "y".repeat(700)
+        );
+        chunked_set(&backend, base_key, &large_grant).unwrap();
+        assert!(backend.len() > 2);
+        assert_eq!(
+            chunked_get(&backend, base_key).unwrap().as_deref(),
+            Some(large_grant.as_str())
+        );
+
+        // 3. Overwriting with a smaller chunked payload cleans up excess trailing chunks.
+        let medium_grant = "m".repeat(1600);
+        chunked_set(&backend, base_key, &medium_grant).unwrap();
+        assert_eq!(backend.len(), 3); // manifest + 2 chunks
+        assert_eq!(
+            chunked_get(&backend, base_key).unwrap().as_deref(),
+            Some(medium_grant.as_str())
+        );
+
+        // 4. Shrinking back to inline removes all chunks cleanly.
+        chunked_set(&backend, base_key, "tiny").unwrap();
+        assert_eq!(backend.len(), 1);
+        assert_eq!(
+            chunked_get(&backend, base_key).unwrap().as_deref(),
+            Some("tiny")
+        );
+
+        // 5. Multibyte UTF-8 / surrogate pairs (emoji = 2 UTF-16 units) stay within UTF-16 bounds.
+        let emoji_secret = "🔑".repeat(900); // 1,800 UTF-16 units > inline cap
+        chunked_set(&backend, base_key, &emoji_secret).unwrap();
+        assert_eq!(
+            chunked_get(&backend, base_key).unwrap().as_deref(),
+            Some(emoji_secret.as_str())
+        );
+
+        // 6. Literal value colliding with manifest prefix is safely chunked and roundtripped.
+        let colliding = format!("{CHUNK_MANIFEST_PREFIX}99");
+        chunked_set(&backend, base_key, &colliding).unwrap();
+        assert_eq!(
+            chunked_get(&backend, base_key).unwrap().as_deref(),
+            Some(colliding.as_str())
+        );
+
+        // 7. Delete removes manifest AND all chunks leaving zero orphan entries.
+        chunked_delete(&backend, base_key).unwrap();
+        assert_eq!(backend.len(), 0);
+        assert_eq!(chunked_get(&backend, base_key).unwrap(), None);
     }
 }
