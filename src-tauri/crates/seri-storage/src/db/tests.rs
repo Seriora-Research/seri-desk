@@ -1,0 +1,2247 @@
+use super::migrations::*;
+use super::projects::DEFAULT_SESSION_TITLE;
+use super::*;
+use crate::models::*;
+use crate::redact::SecretKind;
+use rusqlite::{params, Connection, OptionalExtension};
+use serde_json::{json, Value};
+use std::collections::HashSet;
+use tempfile::tempdir;
+
+fn sample_message(seq: i64, role: &str, text: &str, created_at_ms: i64) -> StoredMessage {
+    StoredMessage {
+        seq,
+        role: role.to_string(),
+        json: json!({
+            "role": role,
+            "content": [{ "type": "text", "text": text }]
+        }),
+        search_text: text.to_string(),
+        created_at_ms,
+    }
+}
+
+#[test]
+fn file_db_enables_wal_fts5_foreign_keys_and_idempotent_migrations() {
+    let dir = tempdir().unwrap();
+    let db_path = dir.path().join("nested").join("seri.db");
+
+    let db = Database::open(&db_path).unwrap();
+    {
+        let conn = db.lock().unwrap();
+        let journal_mode: String = conn
+            .pragma_query_value(None, "journal_mode", |r| r.get(0))
+            .unwrap();
+        let busy_timeout: i64 = conn
+            .pragma_query_value(None, "busy_timeout", |r| r.get(0))
+            .unwrap();
+        let foreign_keys: i64 = conn
+            .pragma_query_value(None, "foreign_keys", |r| r.get(0))
+            .unwrap();
+        let user_version: i64 = conn
+            .pragma_query_value(None, "user_version", |r| r.get(0))
+            .unwrap();
+
+        assert_eq!(journal_mode.to_ascii_lowercase(), "wal");
+        assert_eq!(busy_timeout, BUSY_TIMEOUT_MS);
+        assert_eq!(foreign_keys, 1);
+        assert_eq!(user_version, LATEST_SCHEMA_VERSION);
+    }
+
+    let projects = db.list_projects(true).unwrap();
+    assert_eq!(projects.len(), 1);
+    assert_eq!(projects[0].id, GENERAL_PROJECT_ID);
+    assert_eq!(projects[0].kind, ProjectKind::General);
+    assert!(projects[0].roots.is_empty());
+
+    drop(db);
+
+    // Re-opening is idempotent and does not duplicate General.
+    let reopened = Database::open(&db_path).unwrap();
+    let reopened_projects = reopened.list_projects(true).unwrap();
+    assert_eq!(reopened_projects.len(), 1);
+    assert_eq!(reopened_projects[0].id, GENERAL_PROJECT_ID);
+}
+
+#[test]
+fn project_crud_protects_general_and_cascades_sessions_on_delete() {
+    let db = Database::open_in_memory().unwrap();
+
+    assert!(matches!(
+        db.delete_project(GENERAL_PROJECT_ID),
+        Err(StorageError::ProtectedResource(_))
+    ));
+    assert!(matches!(
+        db.update_project(
+            GENERAL_PROJECT_ID,
+            UpdateProjectInput {
+                archived: Some(true),
+                ..Default::default()
+            }
+        ),
+        Err(StorageError::ProtectedResource(_))
+    ));
+    assert!(matches!(
+        db.update_project(
+            GENERAL_PROJECT_ID,
+            UpdateProjectInput {
+                roots: Some(vec!["/tmp/not-allowed".to_string()]),
+                ..Default::default()
+            }
+        ),
+        Err(StorageError::ProtectedResource(_))
+    ));
+    assert!(matches!(
+        db.create_project(CreateProjectInput {
+            name: "   ".to_string(),
+            roots: vec![],
+        }),
+        Err(StorageError::InvalidInput(_))
+    ));
+
+    let created = db
+        .create_project(CreateProjectInput {
+            name: "  Seri Core  ".to_string(),
+            roots: vec![
+                "/repo/seri".to_string(),
+                " ".to_string(),
+                "/repo/seri".to_string(),
+                "/repo/docs".to_string(),
+            ],
+        })
+        .unwrap();
+    assert_eq!(created.name, "Seri Core");
+    assert_eq!(created.kind, ProjectKind::Workspace);
+    assert_eq!(created.roots, vec!["/repo/seri", "/repo/docs"]);
+    assert!(!created.archived);
+
+    let all_active = db.list_projects(false).unwrap();
+    assert_eq!(all_active.len(), 2);
+    assert_eq!(all_active[0].id, GENERAL_PROJECT_ID);
+    assert_eq!(all_active[1].id, created.id);
+
+    let updated = db
+        .update_project(
+            &created.id,
+            UpdateProjectInput {
+                name: Some("Seri Desktop".to_string()),
+                roots: Some(vec!["/repo/seri-desk".to_string()]),
+                archived: Some(true),
+            },
+        )
+        .unwrap();
+    assert_eq!(updated.name, "Seri Desktop");
+    assert_eq!(updated.roots, vec!["/repo/seri-desk"]);
+    assert!(updated.archived);
+
+    assert_eq!(db.list_projects(false).unwrap().len(), 1);
+    assert_eq!(db.list_projects(true).unwrap().len(), 2);
+
+    let s1 = db
+        .create_session(CreateSessionInput {
+            project_id: created.id.clone(),
+            title: Some("Alpha".to_string()),
+        })
+        .unwrap();
+    let s2 = db
+        .create_session(CreateSessionInput {
+            project_id: created.id.clone(),
+            title: None,
+        })
+        .unwrap();
+    assert_eq!(s2.title, DEFAULT_SESSION_TITLE);
+
+    let deleted_sessions = db.delete_project(&created.id).unwrap();
+    assert_eq!(deleted_sessions.len(), 2);
+    assert!(deleted_sessions.contains(&s1.id));
+    assert!(deleted_sessions.contains(&s2.id));
+    assert!(db.get_project(&created.id).unwrap().is_none());
+    assert!(db.get_session(&s1.id).unwrap().is_none());
+    assert!(db.list_sessions(&created.id).unwrap().is_empty());
+}
+
+#[test]
+fn session_crud_validates_project_and_deletes_idempotently() {
+    let db = Database::open_in_memory().unwrap();
+
+    assert!(matches!(
+        db.create_session(CreateSessionInput {
+            project_id: "nonexistent".to_string(),
+            title: Some("Orphan".to_string()),
+        }),
+        Err(StorageError::NotFound(_))
+    ));
+
+    let session = db
+        .create_session(CreateSessionInput {
+            project_id: GENERAL_PROJECT_ID.to_string(),
+            title: Some("  Brainstorm  ".to_string()),
+        })
+        .unwrap();
+    assert_eq!(session.title, "Brainstorm");
+    assert_eq!(db.list_sessions(GENERAL_PROJECT_ID).unwrap().len(), 1);
+    assert!(db.session_exists(&session.id).unwrap());
+
+    assert!(db.delete_session(&session.id).unwrap());
+    assert!(!db.delete_session(&session.id).unwrap());
+    assert!(!db.session_exists(&session.id).unwrap());
+}
+
+#[test]
+fn diff_based_message_writes_preserve_unchanged_rowids_and_redact_secrets() {
+    let db = Database::open_in_memory().unwrap();
+    let session = db
+        .create_session(CreateSessionInput {
+            project_id: GENERAL_PROJECT_ID.to_string(),
+            title: Some("Diff test".to_string()),
+        })
+        .unwrap();
+
+    let rowids_for = |session_id: &str| -> Vec<(i64, i64)> {
+        let conn = db.lock().unwrap();
+        let mut stmt = conn
+            .prepare("SELECT id, seq FROM messages WHERE session_id = ?1 ORDER BY seq ASC")
+            .unwrap();
+        stmt.query_map(params![session_id], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect()
+    };
+
+    let m0 = sample_message(0, "user", "prefix message", 1000);
+    let m1 = sample_message(1, "assistant", "middle message", 1001);
+    let m2 = sample_message(2, "user", "suffix message alpha", 1002);
+    let m3 = sample_message(3, "assistant", "suffix message beta", 1003);
+
+    db.replace_session_messages(
+        &session.id,
+        &[m0.clone(), m1.clone(), m2.clone(), m3.clone()],
+        &HashSet::new(),
+    )
+    .unwrap();
+    let initial_ids = rowids_for(&session.id);
+    assert_eq!(initial_ids.len(), 4);
+
+    // No-op write preserves every rowid.
+    db.replace_session_messages(
+        &session.id,
+        &[m0.clone(), m1.clone(), m2.clone(), m3.clone()],
+        &HashSet::new(),
+    )
+    .unwrap();
+    assert_eq!(rowids_for(&session.id), initial_ids);
+
+    // Insert a message in the middle (between seq 0 and seq 2) shifting suffix seqs up.
+    let inserted_a = sample_message(1, "assistant", "inserted one", 1010);
+    let inserted_b = sample_message(2, "user", "inserted two", 1011);
+    let mut shifted_m2 = m2.clone();
+    shifted_m2.seq = 3;
+    let mut shifted_m3 = m3.clone();
+    shifted_m3.seq = 4;
+
+    db.replace_session_messages(
+        &session.id,
+        &[
+            m0.clone(),
+            inserted_a.clone(),
+            inserted_b.clone(),
+            shifted_m2.clone(),
+            shifted_m3.clone(),
+        ],
+        &HashSet::new(),
+    )
+    .unwrap();
+
+    let after_insert_ids = rowids_for(&session.id);
+    assert_eq!(after_insert_ids.len(), 5);
+    assert_eq!(
+        after_insert_ids[0],
+        (initial_ids[0].0, 0),
+        "prefix rowid preserved"
+    );
+    assert_eq!(
+        after_insert_ids[3],
+        (initial_ids[2].0, 3),
+        "suffix[0] rowid preserved & shifted"
+    );
+    assert_eq!(
+        after_insert_ids[4],
+        (initial_ids[3].0, 4),
+        "suffix[1] rowid preserved & shifted"
+    );
+
+    // FTS5 still finds the preserved suffix message with its updated seq.
+    let hits = db
+        .search_messages(Some(GENERAL_PROJECT_ID), "suffix alpha", 10)
+        .unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].seq, 3);
+
+    // Secrets and withheld tool-call args are redacted before persisting.
+    let secret_msg = StoredMessage {
+        seq: 5,
+        role: "assistant".to_string(),
+        json: json!({
+            "role": "assistant",
+            "content": [
+                { "type": "text", "text": "Use key sk-ant-api03-1234567890abcdefghij4321" },
+                {
+                    "type": "tool-call",
+                    "toolCallId": "denied-1",
+                    "toolName": "shell",
+                    "input": { "command": "cat ~/.ssh/id_rsa" }
+                }
+            ]
+        }),
+        search_text: "Use key sk-ant-api03-1234567890abcdefghij4321".to_string(),
+        created_at_ms: 1020,
+    };
+    let withheld = HashSet::from(["denied-1".to_string()]);
+
+    db.replace_session_messages(
+        &session.id,
+        &[
+            m0, inserted_a, inserted_b, shifted_m2, shifted_m3, secret_msg,
+        ],
+        &withheld,
+    )
+    .unwrap();
+
+    let loaded = db.load_session_messages(&session.id).unwrap();
+    assert_eq!(loaded.len(), 6);
+    assert_eq!(
+        loaded[5].json["content"][0]["text"],
+        "Use key [redacted:anthropic-key:4321]"
+    );
+    assert_eq!(
+        loaded[5].json["content"][1]["input"]["command"],
+        "[redacted:withheld]"
+    );
+    assert_eq!(
+        loaded[5].search_text,
+        "Use key [redacted:anthropic-key:4321]"
+    );
+    assert_eq!(db.scan_secrets().unwrap().messages_scrubbed, 0);
+}
+
+#[test]
+fn fts5_search_scopes_by_project_and_handles_special_characters() {
+    let db = Database::open_in_memory().unwrap();
+    let proj_a = db
+        .create_project(CreateProjectInput {
+            name: "Alpha".to_string(),
+            roots: vec!["/a".to_string()],
+        })
+        .unwrap();
+    let proj_b = db
+        .create_project(CreateProjectInput {
+            name: "Beta".to_string(),
+            roots: vec!["/b".to_string()],
+        })
+        .unwrap();
+
+    let s_a = db
+        .create_session(CreateSessionInput {
+            project_id: proj_a.id.clone(),
+            title: Some("Auth debug".to_string()),
+        })
+        .unwrap();
+    let s_b = db
+        .create_session(CreateSessionInput {
+            project_id: proj_b.id.clone(),
+            title: Some("Other debug".to_string()),
+        })
+        .unwrap();
+
+    db.replace_session_messages(
+        &s_a.id,
+        &[sample_message(
+            0,
+            "user",
+            "Investigate foo-bar authentication OR timeout in seri-desk",
+            2000,
+        )],
+        &HashSet::new(),
+    )
+    .unwrap();
+    db.replace_session_messages(
+        &s_b.id,
+        &[sample_message(
+            0,
+            "user",
+            "Investigate foo-bar deployment pipeline",
+            2001,
+        )],
+        &HashSet::new(),
+    )
+    .unwrap();
+
+    // Hyphenated, unclosed quotes, boolean operators, wildcards never error.
+    let all_hits = db.search_messages(None, "foo-bar", 10).unwrap();
+    assert_eq!(all_hits.len(), 2);
+
+    let scoped = db
+        .search_messages(Some(&proj_a.id), "\"foo-bar\" OR", 10)
+        .unwrap();
+    assert_eq!(scoped.len(), 1);
+    assert_eq!(scoped[0].session_id, s_a.id);
+    assert_eq!(scoped[0].project_id, proj_a.id);
+    assert_eq!(scoped[0].session_title, "Auth debug");
+
+    assert!(db
+        .search_messages(None, "\"unclosed", 10)
+        .unwrap()
+        .is_empty());
+    assert!(db
+        .search_messages(None, "---\"\"\"***()", 10)
+        .unwrap()
+        .is_empty());
+    assert!(db.search_messages(None, "   ", 10).unwrap().is_empty());
+    assert_eq!(
+        build_fts5_query("foo-bar \"unclosed"),
+        Some("\"foo\"* \"bar\"* \"unclosed\"*".to_string())
+    );
+}
+
+#[test]
+fn settings_roundtrip_and_overwrite() {
+    let db = Database::open_in_memory().unwrap();
+    assert_eq!(db.get_setting("theme").unwrap(), None);
+
+    db.set_setting("theme", &json!({"mode": "dark", "density": "compact"}))
+        .unwrap();
+    assert_eq!(
+        db.get_setting("theme").unwrap(),
+        Some(json!({"mode": "dark", "density": "compact"}))
+    );
+
+    db.set_setting("theme", &json!({"mode": "dark", "density": "comfortable"}))
+        .unwrap();
+    assert_eq!(
+        db.get_setting("theme").unwrap(),
+        Some(json!({"mode": "dark", "density": "comfortable"}))
+    );
+}
+
+#[test]
+fn scan_and_scrub_secrets_cleans_messages_fts_recaps_and_vacuums_file_db() {
+    let dir = tempdir().unwrap();
+    let db_path = dir.path().join("scrub.db");
+    let db = Database::open(&db_path).unwrap();
+
+    let session = db
+        .create_session(CreateSessionInput {
+            project_id: GENERAL_PROJECT_ID.to_string(),
+            title: Some("Legacy session".to_string()),
+        })
+        .unwrap();
+
+    let raw_ghp = "ghp_1234567890abcdefghijWXYZ";
+    let raw_xai = "xai-1234567890abcdefghij9012";
+
+    // Simulate legacy unredacted rows inserted prior to a new redaction rule.
+    {
+        let conn = db.lock().unwrap();
+        conn.execute(
+            "INSERT INTO messages (session_id, seq, role, json, search_text, created_at_ms)
+                 VALUES (?1, 0, 'user', ?2, ?3, 5000)",
+            params![
+                session.id,
+                json!({"text": format!("token {raw_ghp}")}).to_string(),
+                format!("token {raw_ghp}")
+            ],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE sessions SET compact_recap_json = ?1 WHERE id = ?2",
+            params![
+                json!({"summary": format!("used {raw_xai}")}).to_string(),
+                session.id
+            ],
+        )
+        .unwrap();
+    }
+
+    let scan = db.scan_secrets().unwrap();
+    assert_eq!(scan.messages_scrubbed, 1);
+    assert_eq!(scan.recaps_scrubbed, 1);
+    assert_eq!(scan.findings_by_kind.get(&SecretKind::GithubPat), Some(&2));
+    assert_eq!(scan.findings_by_kind.get(&SecretKind::XaiKey), Some(&1));
+
+    let scrub = db.scrub_secrets().unwrap();
+    assert_eq!(scrub, scan);
+
+    let after_scan = db.scan_secrets().unwrap();
+    assert_eq!(after_scan.messages_scrubbed, 0);
+    assert_eq!(after_scan.recaps_scrubbed, 0);
+    assert!(after_scan.findings_by_kind.is_empty());
+
+    let loaded = db.load_session_messages(&session.id).unwrap();
+    assert_eq!(loaded[0].json["text"], "token [redacted:github-pat:WXYZ]");
+    assert_eq!(loaded[0].search_text, "token [redacted:github-pat:WXYZ]");
+
+    // FTS5 index no longer matches the raw leaked secret.
+    assert!(db.search_messages(None, raw_ghp, 10).unwrap().is_empty());
+
+    let recap_str: String = db
+        .lock()
+        .unwrap()
+        .query_row(
+            "SELECT compact_recap_json FROM sessions WHERE id = ?1",
+            params![session.id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(!recap_str.contains(raw_xai));
+    assert!(recap_str.contains("[redacted:xai-key:9012]"));
+}
+
+#[test]
+fn migration_v1_to_v2_preserves_existing_data_and_creates_provider_tables() {
+    let dir = tempdir().unwrap();
+    let db_path = dir.path().join("upgrade.db");
+
+    {
+        let conn = Connection::open(&db_path).unwrap();
+        conn.pragma_update(None, "journal_mode", "WAL").unwrap();
+        conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+        conn.execute_batch(MIGRATION_V1_SQL).unwrap();
+        conn.pragma_update(None, "user_version", 1i64).unwrap();
+        conn.execute(
+                "INSERT INTO projects (id, name, kind, roots_json, settings_json, archived, created_at_ms, updated_at_ms)
+                 VALUES ('general', 'General', 'general', '[]', '{}', 0, 1000, 1000)",
+                [],
+            )
+            .unwrap();
+        conn.execute(
+            "INSERT INTO sessions (id, project_id, title, created_at_ms, updated_at_ms)
+                 VALUES ('s-1', 'general', 'Existing v1 session', 1000, 1000)",
+            [],
+        )
+        .unwrap();
+    }
+
+    let db = Database::open(&db_path).unwrap();
+    {
+        let conn = db.lock().unwrap();
+        let user_version: i64 = conn
+            .pragma_query_value(None, "user_version", |r| r.get(0))
+            .unwrap();
+        assert_eq!(user_version, LATEST_SCHEMA_VERSION);
+
+        conn.execute(
+                "INSERT INTO local_endpoints (id, name, preset, base_url, enabled, created_at_ms, updated_at_ms)
+                 VALUES ('ep-ollama', 'Ollama', 'ollama', 'http://127.0.0.1:11434', 1, 2000, 2000)",
+                [],
+            )
+            .unwrap();
+        conn.execute(
+                "INSERT INTO local_model_overrides
+                    (endpoint_id, model_id, context_window, max_output_tokens, supports_tool_calling, supports_vision, reasoning_wire_format, updated_at_ms)
+                 VALUES ('ep-ollama', 'qwen2.5-coder', 32768, 8192, 1, 0, 'none', 2000)",
+                [],
+            )
+            .unwrap();
+
+        conn.execute("DELETE FROM local_endpoints WHERE id = 'ep-ollama'", [])
+            .unwrap();
+        let remaining_overrides: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM local_model_overrides WHERE endpoint_id = 'ep-ollama'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(remaining_overrides, 0);
+    }
+
+    let existing = db.get_session("s-1").unwrap().unwrap();
+    assert_eq!(existing.title, "Existing v1 session");
+}
+
+#[test]
+fn catalog_cache_roundtrip_overwrite_and_validation() {
+    let db = Database::open_in_memory().unwrap();
+    assert_eq!(db.get_catalog_cache("models.dev").unwrap(), None);
+
+    assert!(matches!(
+        db.get_catalog_cache("   "),
+        Err(StorageError::InvalidInput(_))
+    ));
+    assert!(matches!(
+        db.put_catalog_cache("", None, "{}", 1000),
+        Err(StorageError::InvalidInput(_))
+    ));
+
+    db.put_catalog_cache("models.dev", Some("etag-v1"), r#"{"ok":true}"#, 12_345)
+        .unwrap();
+    let entry = db.get_catalog_cache("models.dev").unwrap().unwrap();
+    assert_eq!(entry.source, "models.dev");
+    assert_eq!(entry.etag.as_deref(), Some("etag-v1"));
+    assert_eq!(entry.payload_json, r#"{"ok":true}"#);
+    assert_eq!(entry.fetched_at_ms, 12_345);
+
+    db.put_catalog_cache("models.dev", None, r#"{"ok":2}"#, 99_999)
+        .unwrap();
+    let updated = db.get_catalog_cache("models.dev").unwrap().unwrap();
+    assert_eq!(updated.etag, None);
+    assert_eq!(updated.payload_json, r#"{"ok":2}"#);
+    assert_eq!(updated.fetched_at_ms, 99_999);
+}
+
+#[test]
+fn local_endpoints_crud_validation_and_fk_cascade_delete() {
+    let db = Database::open_in_memory().unwrap();
+    assert!(db.list_local_endpoints().unwrap().is_empty());
+
+    for bad in [
+        CreateLocalEndpointInput {
+            name: "   ".to_string(),
+            preset: LocalPreset::Ollama,
+            base_url: "http://127.0.0.1:11434".to_string(),
+        },
+        CreateLocalEndpointInput {
+            name: "Bad Scheme".to_string(),
+            preset: LocalPreset::Custom,
+            base_url: "ftp://127.0.0.1:8000/v1".to_string(),
+        },
+        CreateLocalEndpointInput {
+            name: "Not a URL".to_string(),
+            preset: LocalPreset::Custom,
+            base_url: "localhost:8000".to_string(),
+        },
+        CreateLocalEndpointInput {
+            name: "Missing Host".to_string(),
+            preset: LocalPreset::Custom,
+            base_url: "http:///v1".to_string(),
+        },
+    ] {
+        assert!(matches!(
+            db.create_local_endpoint(bad),
+            Err(StorageError::InvalidInput(_))
+        ));
+    }
+
+    let ollama = db
+        .create_local_endpoint(CreateLocalEndpointInput {
+            name: "  Ollama Local  ".to_string(),
+            preset: LocalPreset::Ollama,
+            base_url: "http://127.0.0.1:11434/".to_string(),
+        })
+        .unwrap();
+    assert!(ollama.id.starts_with("local-ollama-"));
+    assert_eq!(ollama.name, "Ollama Local");
+    assert_eq!(ollama.preset, LocalPreset::Ollama);
+    assert_eq!(ollama.base_url, "http://127.0.0.1:11434");
+    assert!(ollama.enabled);
+    assert!(crate::secrets::SecretKey::provider_api_key(&ollama.id).is_ok());
+
+    let lm_studio = db
+        .create_local_endpoint(CreateLocalEndpointInput {
+            name: "LM Studio".to_string(),
+            preset: LocalPreset::LmStudio,
+            base_url: "https://lan.example.local:1234/v1/".to_string(),
+        })
+        .unwrap();
+    assert!(lm_studio.id.starts_with("local-lm-studio-"));
+    assert_eq!(lm_studio.base_url, "https://lan.example.local:1234/v1");
+
+    let listed = db.list_local_endpoints().unwrap();
+    assert_eq!(listed.len(), 2);
+    assert_eq!(
+        db.get_local_endpoint(&ollama.id).unwrap(),
+        Some(ollama.clone())
+    );
+
+    let updated = db
+        .update_local_endpoint(
+            &ollama.id,
+            UpdateLocalEndpointInput {
+                name: Some("Ollama Box".to_string()),
+                base_url: Some("http://127.0.0.1:11435/".to_string()),
+                enabled: Some(false),
+            },
+        )
+        .unwrap();
+    assert_eq!(updated.name, "Ollama Box");
+    assert_eq!(updated.base_url, "http://127.0.0.1:11435");
+    assert!(!updated.enabled);
+    assert!(updated.updated_at_ms >= ollama.created_at_ms);
+
+    assert!(matches!(
+        db.update_local_endpoint("missing-id", UpdateLocalEndpointInput::default()),
+        Err(StorageError::NotFound(_))
+    ));
+    assert!(matches!(
+        db.update_local_endpoint(
+            &ollama.id,
+            UpdateLocalEndpointInput {
+                base_url: Some("file:///etc/passwd".to_string()),
+                ..Default::default()
+            }
+        ),
+        Err(StorageError::InvalidInput(_))
+    ));
+
+    let ov = db
+        .upsert_local_model_override(UpsertLocalModelOverrideInput {
+            endpoint_id: ollama.id.clone(),
+            model_id: " qwen2.5-coder:32b ".to_string(),
+            context_window: Some(65_536),
+            max_output_tokens: Some(16_384),
+            supports_tool_calling: Some(true),
+            supports_vision: Some(false),
+            reasoning_wire_format: Some("openAiReasoningEffort".to_string()),
+        })
+        .unwrap();
+    assert_eq!(ov.model_id, "qwen2.5-coder:32b");
+    assert_eq!(ov.context_window, Some(65_536));
+    assert_eq!(ov.max_output_tokens, Some(16_384));
+    assert_eq!(ov.supports_tool_calling, Some(true));
+    assert_eq!(ov.supports_vision, Some(false));
+    assert_eq!(
+        ov.reasoning_wire_format.as_deref(),
+        Some("openAiReasoningEffort")
+    );
+
+    let ov_updated = db
+        .upsert_local_model_override(UpsertLocalModelOverrideInput {
+            endpoint_id: ollama.id.clone(),
+            model_id: "qwen2.5-coder:32b".to_string(),
+            context_window: Some(131_072),
+            max_output_tokens: None,
+            supports_tool_calling: Some(false),
+            supports_vision: Some(true),
+            reasoning_wire_format: Some("   ".to_string()),
+        })
+        .unwrap();
+    assert_eq!(ov_updated.context_window, Some(131_072));
+    assert_eq!(ov_updated.max_output_tokens, None);
+    assert_eq!(ov_updated.supports_tool_calling, Some(false));
+    assert_eq!(ov_updated.supports_vision, Some(true));
+    assert_eq!(ov_updated.reasoning_wire_format, None);
+
+    let overrides = db.list_local_model_overrides(&ollama.id).unwrap();
+    assert_eq!(overrides.len(), 1);
+    assert_eq!(overrides[0], ov_updated);
+
+    assert!(matches!(
+        db.upsert_local_model_override(UpsertLocalModelOverrideInput {
+            endpoint_id: "nonexistent".to_string(),
+            model_id: "m".to_string(),
+            ..Default::default()
+        }),
+        Err(StorageError::NotFound(_))
+    ));
+    assert!(matches!(
+        db.upsert_local_model_override(UpsertLocalModelOverrideInput {
+            endpoint_id: ollama.id.clone(),
+            model_id: "  ".to_string(),
+            ..Default::default()
+        }),
+        Err(StorageError::InvalidInput(_))
+    ));
+    assert!(matches!(
+        db.upsert_local_model_override(UpsertLocalModelOverrideInput {
+            endpoint_id: ollama.id.clone(),
+            model_id: "m".to_string(),
+            context_window: Some(0),
+            ..Default::default()
+        }),
+        Err(StorageError::InvalidInput(_))
+    ));
+
+    db.upsert_local_model_override(UpsertLocalModelOverrideInput {
+        endpoint_id: ollama.id.clone(),
+        model_id: "llama3.2:latest".to_string(),
+        context_window: Some(8_192),
+        ..Default::default()
+    })
+    .unwrap();
+    assert_eq!(db.list_local_model_overrides(&ollama.id).unwrap().len(), 2);
+
+    assert!(db
+        .delete_local_model_override(&ollama.id, "llama3.2:latest")
+        .unwrap());
+    assert!(!db
+        .delete_local_model_override(&ollama.id, "llama3.2:latest")
+        .unwrap());
+    assert_eq!(db.list_local_model_overrides(&ollama.id).unwrap().len(), 1);
+
+    assert!(db.delete_local_endpoint(&ollama.id).unwrap());
+    assert!(!db.delete_local_endpoint(&ollama.id).unwrap());
+    assert_eq!(db.get_local_endpoint(&ollama.id).unwrap(), None);
+    assert!(db
+        .list_local_model_overrides(&ollama.id)
+        .unwrap()
+        .is_empty());
+    assert_eq!(db.list_local_endpoints().unwrap().len(), 1);
+}
+
+#[test]
+fn session_compact_state_and_atomic_turn_persistence_redact_and_roundtrip() {
+    let db = Database::open_in_memory().unwrap();
+    let session = db
+        .create_session(CreateSessionInput {
+            project_id: GENERAL_PROJECT_ID.to_string(),
+            title: Some("Turn persistence".to_string()),
+        })
+        .unwrap();
+
+    let initial = db.load_session_compact_state(&session.id).unwrap();
+    assert_eq!(initial.window_start, 0);
+    assert_eq!(initial.recap_json, None);
+
+    let messages = vec![
+        StoredMessage {
+            seq: 0,
+            role: "user".to_string(),
+            json: json!({
+                "role": "user",
+                "parts": [{"type": "text", "text": "Use ghp_1234567890abcdefghijWXYZ"}]
+            }),
+            search_text: "Use ghp_1234567890abcdefghijWXYZ".to_string(),
+            created_at_ms: 100,
+        },
+        StoredMessage {
+            seq: 1,
+            role: "assistant".to_string(),
+            json: json!({
+                "role": "assistant",
+                "parts": [{
+                    "type": "toolCall",
+                    "id": "call-denied",
+                    "name": "bash",
+                    "arguments": {"command": "cat /etc/shadow"}
+                }]
+            }),
+            search_text: String::new(),
+            created_at_ms: 101,
+        },
+    ];
+    let recap = json!({
+        "role": "user",
+        "parts": [{"type": "text", "text": "[Compacted history — 1 earlier messages condensed]\nGoal: rotate ghp_1234567890abcdefghijWXYZ"}]
+    });
+    let withheld = HashSet::from(["call-denied".to_string()]);
+
+    db.save_session_turn_state(&session.id, &messages, 1, Some(&recap), &withheld)
+        .unwrap();
+
+    let loaded_msgs = db.load_session_messages(&session.id).unwrap();
+    assert_eq!(loaded_msgs.len(), 2);
+    assert_eq!(
+        loaded_msgs[0].json["parts"][0]["text"],
+        "Use [redacted:github-pat:WXYZ]"
+    );
+    assert_eq!(
+        loaded_msgs[1].json["parts"][0]["arguments"]["command"],
+        "[redacted:withheld]"
+    );
+
+    let compact = db.load_session_compact_state(&session.id).unwrap();
+    assert_eq!(compact.window_start, 1);
+    assert_eq!(
+            compact.recap_json.as_ref().unwrap()["parts"][0]["text"],
+            "[Compacted history — 1 earlier messages condensed]\nGoal: rotate [redacted:github-pat:WXYZ]"
+        );
+
+    db.save_session_compact_state(&session.id, 0, None).unwrap();
+    let reset = db.load_session_compact_state(&session.id).unwrap();
+    assert_eq!(reset.window_start, 0);
+    assert_eq!(reset.recap_json, None);
+
+    assert!(matches!(
+        db.load_session_compact_state("missing"),
+        Err(StorageError::NotFound(_))
+    ));
+}
+
+#[test]
+fn update_session_title_and_route_validate_and_persist() {
+    let db = Database::open_in_memory().unwrap();
+    let session = db
+        .create_session(CreateSessionInput {
+            project_id: GENERAL_PROJECT_ID.to_string(),
+            title: None,
+        })
+        .unwrap();
+    assert_eq!(session.title, "New session");
+
+    let renamed = db
+        .update_session_title(&session.id, "  Debug Rust borrow checker  ")
+        .unwrap();
+    assert_eq!(renamed.title, "Debug Rust borrow checker");
+
+    assert!(matches!(
+        db.update_session_title(&session.id, "   "),
+        Err(StorageError::InvalidInput(_))
+    ));
+    assert!(matches!(
+        db.update_session_title("missing", "Valid"),
+        Err(StorageError::NotFound(_))
+    ));
+
+    let routed = db
+        .update_session_route(&session.id, "openai", "gpt-5", "subscription", Some("high"))
+        .unwrap();
+    assert_eq!(routed.model_provider.as_deref(), Some("openai"));
+    assert_eq!(routed.model_id.as_deref(), Some("gpt-5"));
+    assert_eq!(routed.credential_kind.as_deref(), Some("subscription"));
+    assert_eq!(routed.reasoning_effort.as_deref(), Some("high"));
+
+    let cleared_effort = db
+        .update_session_route(
+            &session.id,
+            "anthropic",
+            "claude-sonnet-4-5",
+            "apiKey",
+            None,
+        )
+        .unwrap();
+    assert_eq!(cleared_effort.model_provider.as_deref(), Some("anthropic"));
+    assert_eq!(cleared_effort.reasoning_effort, None);
+
+    assert!(matches!(
+        db.update_session_route(&session.id, "", "m", "apiKey", None),
+        Err(StorageError::InvalidInput(_))
+    ));
+    assert!(matches!(
+        db.update_session_route("missing", "openai", "gpt-5", "apiKey", None),
+        Err(StorageError::NotFound(_))
+    ));
+}
+
+#[test]
+fn fork_session_copies_prefix_redaction_valid_compact_cursor_and_referenced_artifacts() {
+    let db = Database::open_in_memory().unwrap();
+    let parent = db
+        .create_session(CreateSessionInput {
+            project_id: GENERAL_PROJECT_ID.to_string(),
+            title: Some("Original".to_string()),
+        })
+        .unwrap();
+    db.update_session_route(&parent.id, "openai", "gpt-5", "apiKey", Some("medium"))
+        .unwrap();
+
+    let sha_keep = "a".repeat(64);
+    let sha_drop = "b".repeat(64);
+    db.insert_or_get_artifact(&ArtifactRecord {
+        id: "art-keep".to_string(),
+        session_id: parent.id.clone(),
+        sha256: sha_keep.clone(),
+        mime: "image/png".to_string(),
+        bytes: 42,
+        rel_path: format!("{}/{sha_keep}.png", parent.id),
+        created_at_ms: 100,
+    })
+    .unwrap();
+    db.insert_or_get_artifact(&ArtifactRecord {
+        id: "art-drop".to_string(),
+        session_id: parent.id.clone(),
+        sha256: sha_drop.clone(),
+        mime: "image/jpeg".to_string(),
+        bytes: 99,
+        rel_path: format!("{}/{sha_drop}.jpg", parent.id),
+        created_at_ms: 101,
+    })
+    .unwrap();
+
+    let messages = vec![
+        StoredMessage {
+            seq: 0,
+            role: "user".to_string(),
+            json: json!({
+                "role": "user",
+                "parts": [
+                    {"type": "text", "text": "Token ghp_1234567890abcdefghijWXYZ"},
+                    {"type": "artifact", "sha256": sha_keep, "mime": "image/png", "bytes": 42}
+                ]
+            }),
+            search_text: "Token ghp_1234567890abcdefghijWXYZ".to_string(),
+            created_at_ms: 100,
+        },
+        StoredMessage {
+            seq: 1,
+            role: "assistant".to_string(),
+            json: json!({
+                "role": "assistant",
+                "parts": [{"type": "text", "text": "First reply"}]
+            }),
+            search_text: "First reply".to_string(),
+            created_at_ms: 101,
+        },
+        StoredMessage {
+            seq: 2,
+            role: "user".to_string(),
+            json: json!({
+                "role": "user",
+                "parts": [
+                    {"type": "text", "text": "Later turn"},
+                    {"type": "artifact", "sha256": sha_drop, "mime": "image/jpeg", "bytes": 99}
+                ]
+            }),
+            search_text: "Later turn".to_string(),
+            created_at_ms: 102,
+        },
+        StoredMessage {
+            seq: 3,
+            role: "assistant".to_string(),
+            json: json!({
+                "role": "assistant",
+                "parts": [{"type": "text", "text": "Later reply"}]
+            }),
+            search_text: "Later reply".to_string(),
+            created_at_ms: 103,
+        },
+    ];
+    let recap = json!({
+        "role": "user",
+        "parts": [{"type": "text", "text": "[Compacted history — 2 earlier messages condensed]\nSummary"}]
+    });
+    db.save_session_turn_state(&parent.id, &messages, 2, Some(&recap), &HashSet::new())
+        .unwrap();
+
+    // Fork at up_to_seq = 1: compact_window_start (2) <= 1 + 1, so cursor IS preserved.
+    let child_with_cursor = db
+        .fork_session(&parent.id, 1, Some("Branch A".to_string()))
+        .unwrap();
+    assert_eq!(
+        child_with_cursor.parent_session_id.as_deref(),
+        Some(parent.id.as_str())
+    );
+    assert_eq!(child_with_cursor.fork_from_seq, Some(1));
+    assert_eq!(child_with_cursor.title, "Branch A");
+    assert_eq!(child_with_cursor.model_id.as_deref(), Some("gpt-5"));
+
+    let child_msgs = db.load_session_messages(&child_with_cursor.id).unwrap();
+    assert_eq!(child_msgs.len(), 2);
+    assert_eq!(
+        child_msgs[0].json["parts"][0]["text"],
+        "Token [redacted:github-pat:WXYZ]"
+    );
+
+    let child_compact = db
+        .load_session_compact_state(&child_with_cursor.id)
+        .unwrap();
+    assert_eq!(child_compact.window_start, 2);
+    assert!(child_compact.recap_json.is_some());
+
+    let child_arts = db.list_session_artifacts(&child_with_cursor.id).unwrap();
+    assert_eq!(child_arts.len(), 1);
+    assert_eq!(child_arts[0].sha256, sha_keep);
+    assert_eq!(
+        child_arts[0].rel_path,
+        format!("{}/{sha_keep}.png", child_with_cursor.id)
+    );
+
+    // Fork at up_to_seq = 0: compact_window_start (2) > 0 + 1, so cursor is NOT copied.
+    let child_no_cursor = db.fork_session(&parent.id, 0, None).unwrap();
+    assert_eq!(child_no_cursor.title, "Original (fork)");
+    assert_eq!(
+        db.load_session_messages(&child_no_cursor.id).unwrap().len(),
+        1
+    );
+    let no_cursor_compact = db.load_session_compact_state(&child_no_cursor.id).unwrap();
+    assert_eq!(no_cursor_compact.window_start, 0);
+    assert_eq!(no_cursor_compact.recap_json, None);
+
+    assert!(matches!(
+        db.fork_session(&parent.id, -1, None),
+        Err(StorageError::InvalidInput(_))
+    ));
+    assert!(matches!(
+        db.fork_session("missing", 0, None),
+        Err(StorageError::NotFound(_))
+    ));
+}
+
+#[test]
+fn export_session_markdown_renders_redacted_transcript_with_parts() {
+    let db = Database::open_in_memory().unwrap();
+    let session = db
+        .create_session(CreateSessionInput {
+            project_id: GENERAL_PROJECT_ID.to_string(),
+            title: Some("Export Test".to_string()),
+        })
+        .unwrap();
+    db.update_session_route(
+        &session.id,
+        "anthropic",
+        "claude-sonnet-4-5",
+        "apiKey",
+        None,
+    )
+    .unwrap();
+
+    let sha = "c".repeat(64);
+    db.replace_session_messages(
+        &session.id,
+        &[
+            StoredMessage {
+                seq: 0,
+                role: "user".to_string(),
+                json: json!({
+                    "role": "user",
+                    "parts": [
+                        {"type": "text", "text": "Inspect this screenshot"},
+                        {"type": "artifact", "sha256": sha, "mime": "image/png", "bytes": 128}
+                    ]
+                }),
+                search_text: "Inspect this screenshot".to_string(),
+                created_at_ms: 100,
+            },
+            StoredMessage {
+                seq: 1,
+                role: "assistant".to_string(),
+                json: json!({
+                    "role": "assistant",
+                    "parts": [{"type": "text", "text": "Looks clean!"}]
+                }),
+                search_text: "Looks clean!".to_string(),
+                created_at_ms: 101,
+            },
+        ],
+        &HashSet::new(),
+    )
+    .unwrap();
+
+    let md = db.export_session_markdown(&session.id).unwrap();
+    assert!(md.starts_with("# Export Test\n"));
+    assert!(md.contains("`anthropic/claude-sonnet-4-5`"));
+    assert!(md.contains("## User\n\nInspect this screenshot"));
+    assert!(md.contains("_[Image attachment: `image/png` (`cccccccccccc`)]_"));
+    assert!(md.contains("## Assistant\n\nLooks clean!"));
+    assert!(matches!(
+        db.export_session_markdown("missing"),
+        Err(StorageError::NotFound(_))
+    ));
+}
+
+#[test]
+fn migration_v2_to_v3_preserves_existing_data_and_creates_checkpoint_tables() {
+    let dir = tempdir().unwrap();
+    let db_path = dir.path().join("upgrade_v2_v3.db");
+
+    {
+        let conn = Connection::open(&db_path).unwrap();
+        conn.pragma_update(None, "journal_mode", "WAL").unwrap();
+        conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+        conn.execute_batch(MIGRATION_V1_SQL).unwrap();
+        conn.execute_batch(MIGRATION_V2_SQL).unwrap();
+        conn.pragma_update(None, "user_version", 2i64).unwrap();
+        conn.execute(
+                "INSERT INTO projects (id, name, kind, roots_json, settings_json, archived, created_at_ms, updated_at_ms)
+                 VALUES ('general', 'General', 'general', '[]', '{}', 0, 1000, 1000)",
+                [],
+            )
+            .unwrap();
+        conn.execute(
+            "INSERT INTO sessions (id, project_id, title, created_at_ms, updated_at_ms)
+                 VALUES ('s-v2', 'general', 'Existing v2 session', 1000, 1000)",
+            [],
+        )
+        .unwrap();
+    }
+
+    let db = Database::open(&db_path).unwrap();
+    {
+        let conn = db.lock().unwrap();
+        let user_version: i64 = conn
+            .pragma_query_value(None, "user_version", |r| r.get(0))
+            .unwrap();
+        assert_eq!(user_version, LATEST_SCHEMA_VERSION);
+    }
+
+    let existing = db.get_session("s-v2").unwrap().unwrap();
+    assert_eq!(existing.title, "Existing v2 session");
+
+    let cp = db
+        .insert_checkpoint(NewCheckpointInput {
+            session_id: "s-v2".to_string(),
+            project_id: GENERAL_PROJECT_ID.to_string(),
+            kind: CheckpointKind::Mutation,
+            tool_name: "write_file".to_string(),
+            summary: "write README.md".to_string(),
+            entries: vec![crate::models::NewCheckpointEntry {
+                path: "README.md".to_string(),
+                state: CheckpointEntryState::Present,
+                blake3_hash: Some("a".repeat(64)),
+                bytes: Some(42),
+            }],
+        })
+        .unwrap();
+    db.record_write_ledger("s-v2", "README.md", &"b".repeat(64))
+        .unwrap();
+
+    assert!(db.delete_session("s-v2").unwrap());
+    assert_eq!(db.get_checkpoint(&cp.id).unwrap(), None);
+    assert!(db.get_checkpoint_entries(&cp.id).unwrap().is_empty());
+    assert!(!db
+        .is_hash_in_write_ledger("s-v2", "README.md", &"b".repeat(64))
+        .unwrap());
+}
+
+#[test]
+fn checkpoints_write_ledger_blob_refs_and_pruning_behave_deterministically() {
+    use crate::models::NewCheckpointEntry;
+
+    let db = Database::open_in_memory().unwrap();
+    let project = db
+        .create_project(CreateProjectInput {
+            name: "Repo".to_string(),
+            roots: vec!["/repo".to_string()],
+        })
+        .unwrap();
+
+    let s1 = db
+        .create_session(CreateSessionInput {
+            project_id: project.id.clone(),
+            title: Some("S1".to_string()),
+        })
+        .unwrap();
+    let s2 = db
+        .create_session(CreateSessionInput {
+            project_id: project.id.clone(),
+            title: Some("S2".to_string()),
+        })
+        .unwrap();
+    let s3 = db
+        .create_session(CreateSessionInput {
+            project_id: project.id.clone(),
+            title: Some("S3".to_string()),
+        })
+        .unwrap();
+
+    let h1 = "1".repeat(64);
+    let h2 = "2".repeat(64);
+    let h3 = "3".repeat(64);
+    let h4 = "4".repeat(64);
+
+    let c1 = db
+        .insert_checkpoint(NewCheckpointInput {
+            session_id: s1.id.clone(),
+            project_id: project.id.clone(),
+            kind: CheckpointKind::Mutation,
+            tool_name: "write_file".to_string(),
+            summary: "token ghp_1234567890abcdefghijWXYZ".to_string(),
+            entries: vec![NewCheckpointEntry {
+                path: "/repo/a.txt".to_string(),
+                state: CheckpointEntryState::Absent,
+                blake3_hash: None,
+                bytes: None,
+            }],
+        })
+        .unwrap();
+    assert_eq!(c1.seq, 1);
+    assert!(c1.summary.contains("[redacted:github-pat:WXYZ]"));
+
+    db.record_write_ledger(&s1.id, "/repo/a.txt", &h1).unwrap();
+
+    let c2 = db
+        .insert_checkpoint(NewCheckpointInput {
+            session_id: s1.id.clone(),
+            project_id: project.id.clone(),
+            kind: CheckpointKind::Mutation,
+            tool_name: "edit".to_string(),
+            summary: "edit a.txt".to_string(),
+            entries: vec![
+                NewCheckpointEntry {
+                    path: "/repo/a.txt".to_string(),
+                    state: CheckpointEntryState::Present,
+                    blake3_hash: Some(h1.clone()),
+                    bytes: Some(12),
+                },
+                NewCheckpointEntry {
+                    path: "/repo/b.txt".to_string(),
+                    state: CheckpointEntryState::Absent,
+                    blake3_hash: None,
+                    bytes: None,
+                },
+            ],
+        })
+        .unwrap();
+    assert_eq!(c2.seq, 2);
+    db.record_write_ledger(&s1.id, "/repo/b.txt", &h2).unwrap();
+
+    assert_eq!(
+        db.list_checkpoints(&s1.id).unwrap(),
+        vec![c1.clone(), c2.clone()]
+    );
+    assert_eq!(db.get_checkpoint(&c2.id).unwrap(), Some(c2.clone()));
+    assert_eq!(db.get_checkpoint_entries(&c2.id).unwrap().len(), 2);
+
+    assert!(db
+        .is_hash_in_write_ledger(&s1.id, "/repo/a.txt", &h1)
+        .unwrap());
+    assert!(!db
+        .is_hash_in_write_ledger(&s1.id, "/repo/a.txt", &h2)
+        .unwrap());
+
+    assert_eq!(
+        db.list_ledger_paths_after(&s1.id, 1).unwrap(),
+        vec!["/repo/a.txt".to_string(), "/repo/b.txt".to_string()]
+    );
+    assert_eq!(
+        db.list_ledger_paths_after(&s1.id, 2).unwrap(),
+        vec!["/repo/b.txt".to_string()]
+    );
+
+    let _c_s2 = db
+        .insert_checkpoint(NewCheckpointInput {
+            session_id: s2.id.clone(),
+            project_id: project.id.clone(),
+            kind: CheckpointKind::Mutation,
+            tool_name: "write_file".to_string(),
+            summary: "s2 write".to_string(),
+            entries: vec![NewCheckpointEntry {
+                path: "/repo/s2.txt".to_string(),
+                state: CheckpointEntryState::Present,
+                blake3_hash: Some(h3.clone()),
+                bytes: Some(5),
+            }],
+        })
+        .unwrap();
+
+    let _c_s3 = db
+        .insert_checkpoint(NewCheckpointInput {
+            session_id: s3.id.clone(),
+            project_id: project.id.clone(),
+            kind: CheckpointKind::PreUndo,
+            tool_name: "restore".to_string(),
+            summary: "s3 pre-undo".to_string(),
+            entries: vec![NewCheckpointEntry {
+                path: "/repo/s3.txt".to_string(),
+                state: CheckpointEntryState::Present,
+                blake3_hash: Some(h4.clone()),
+                bytes: Some(7),
+            }],
+        })
+        .unwrap();
+
+    let refs_before = db.list_referenced_checkpoint_blobs().unwrap();
+    assert!(refs_before.contains(&h1));
+    assert!(refs_before.contains(&h3));
+    assert!(refs_before.contains(&h4));
+
+    // Force deterministic ordering across the three sessions before pruning to keep 2.
+    {
+        let conn = db.lock().unwrap();
+        conn.execute(
+            "UPDATE checkpoints SET created_at_ms = 1000 WHERE session_id = ?1",
+            params![s1.id],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE checkpoints SET created_at_ms = 2000 WHERE session_id = ?1",
+            params![s2.id],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE checkpoints SET created_at_ms = 3000 WHERE session_id = ?1",
+            params![s3.id],
+        )
+        .unwrap();
+    }
+
+    let deleted = db.prune_old_checkpoints(&project.id, 2).unwrap();
+    assert_eq!(deleted, 2);
+    assert!(db.list_checkpoints(&s1.id).unwrap().is_empty());
+    assert!(!db
+        .is_hash_in_write_ledger(&s1.id, "/repo/a.txt", &h1)
+        .unwrap());
+    assert_eq!(db.list_checkpoints(&s2.id).unwrap().len(), 1);
+    assert_eq!(db.list_checkpoints(&s3.id).unwrap().len(), 1);
+
+    let refs_after = db.list_referenced_checkpoint_blobs().unwrap();
+    assert!(!refs_after.contains(&h1));
+    assert!(refs_after.contains(&h3));
+    assert!(refs_after.contains(&h4));
+
+    assert!(matches!(
+        db.insert_checkpoint(NewCheckpointInput {
+            session_id: s2.id.clone(),
+            project_id: project.id.clone(),
+            kind: CheckpointKind::Mutation,
+            tool_name: "write_file".to_string(),
+            summary: "invalid".to_string(),
+            entries: vec![NewCheckpointEntry {
+                path: "/repo/bad.txt".to_string(),
+                state: CheckpointEntryState::Present,
+                blake3_hash: None,
+                bytes: Some(1),
+            }],
+        }),
+        Err(StorageError::InvalidInput(_))
+    ));
+}
+
+#[test]
+fn migrates_v3_database_to_v4_creates_phase5_tables_and_runs_plan_crud() {
+    let dir = tempdir().unwrap();
+    let db_path = dir.path().join("upgrade_v3_v4.db");
+
+    {
+        let conn = Connection::open(&db_path).unwrap();
+        conn.pragma_update(None, "journal_mode", "WAL").unwrap();
+        conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+        conn.execute_batch(MIGRATION_V1_SQL).unwrap();
+        conn.execute_batch(MIGRATION_V2_SQL).unwrap();
+        conn.execute_batch(MIGRATION_V3_SQL).unwrap();
+        conn.pragma_update(None, "user_version", 3i64).unwrap();
+        conn.execute(
+                "INSERT INTO projects (id, name, kind, roots_json, settings_json, archived, created_at_ms, updated_at_ms)
+                 VALUES ('general', 'General', 'general', '[]', '{}', 0, 1000, 1000)",
+                [],
+            )
+            .unwrap();
+        conn.execute(
+            "INSERT INTO sessions (id, project_id, title, created_at_ms, updated_at_ms)
+                 VALUES ('s-v3', 'general', 'Existing v3 session', 1000, 1000)",
+            [],
+        )
+        .unwrap();
+    }
+
+    let db = Database::open(&db_path).unwrap();
+    {
+        let conn = db.lock().unwrap();
+        let user_version: i64 = conn
+            .pragma_query_value(None, "user_version", |r| r.get(0))
+            .unwrap();
+        assert_eq!(user_version, LATEST_SCHEMA_VERSION);
+
+        for table in ["plans", "review_proposals", "plugins_state", "mcp_trust"] {
+            let exists: Option<String> = conn
+                .query_row(
+                    "SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?1",
+                    params![table],
+                    |r| r.get(0),
+                )
+                .optional()
+                .unwrap();
+            assert_eq!(exists.as_deref(), Some(table), "missing table {table}");
+        }
+    }
+
+    let plan1 = db
+        .insert_plan(CreatePlanInput {
+            session_id: "s-v3".to_string(),
+            project_id: GENERAL_PROJECT_ID.to_string(),
+            title: "Refactor auth with ghp_1234567890abcdefghijWXYZ".to_string(),
+            markdown: "## Steps\n1. Remove secret sk-ant-api03-abcdefghijklmnopqrstuvwxyz123456"
+                .to_string(),
+        })
+        .unwrap();
+    assert_eq!(plan1.status, PlanStatus::Pending);
+    assert!(plan1.title.contains("[redacted:github-pat:WXYZ]"));
+    assert!(plan1.markdown.contains("[redacted:anthropic-key:"));
+    assert_eq!(plan1.feedback, None);
+
+    let plan2 = db
+        .insert_plan(CreatePlanInput {
+            session_id: "s-v3".to_string(),
+            project_id: GENERAL_PROJECT_ID.to_string(),
+            title: "Revised plan".to_string(),
+            markdown: "## Steps\n1. Keep it minimal.".to_string(),
+        })
+        .unwrap();
+
+    let listed = db.list_session_plans("s-v3").unwrap();
+    assert_eq!(listed, vec![plan1.clone(), plan2.clone()]);
+
+    let superseded = db
+        .update_plan_status(&plan1.id, PlanStatus::Superseded, None)
+        .unwrap();
+    assert_eq!(superseded.status, PlanStatus::Superseded);
+
+    let approved = db
+        .update_plan_status(
+            &plan2.id,
+            PlanStatus::Approved,
+            Some("Looks great, avoid ghp_9876543210abcdefghijQRST"),
+        )
+        .unwrap();
+    assert_eq!(approved.status, PlanStatus::Approved);
+    assert!(approved
+        .feedback
+        .as_deref()
+        .unwrap()
+        .contains("[redacted:github-pat:QRST]"));
+
+    assert_eq!(db.get_plan(&plan2.id).unwrap(), Some(approved));
+
+    assert!(matches!(
+        db.insert_plan(CreatePlanInput {
+            session_id: "missing-session".to_string(),
+            project_id: GENERAL_PROJECT_ID.to_string(),
+            title: "Plan".to_string(),
+            markdown: "Body".to_string(),
+        }),
+        Err(StorageError::NotFound(_))
+    ));
+    assert!(matches!(
+        db.insert_plan(CreatePlanInput {
+            session_id: "s-v3".to_string(),
+            project_id: GENERAL_PROJECT_ID.to_string(),
+            title: "   ".to_string(),
+            markdown: "Body".to_string(),
+        }),
+        Err(StorageError::InvalidInput(_))
+    ));
+    assert!(matches!(
+        db.update_plan_status("missing-plan", PlanStatus::Declined, None),
+        Err(StorageError::NotFound(_))
+    ));
+
+    assert!(db.delete_session("s-v3").unwrap());
+    assert!(db.list_session_plans("s-v3").unwrap().is_empty());
+    assert_eq!(db.get_plan(&plan1.id).unwrap(), None);
+}
+
+#[test]
+fn review_proposals_crud_redacts_filters_and_resolves() {
+    let db = Database::open_in_memory().unwrap();
+
+    let p1 = db
+        .insert_review_proposal(NewReviewProposalInput {
+            kind: ReviewProposalKind::Memory,
+            scope: "user".to_string(),
+            project_id: None,
+            target_path: "/data/memories/USER.md".to_string(),
+            title: "Add user preference with ghp_1234567890abcdefghijWXYZ".to_string(),
+            proposed_content:
+                "- [2026-01-01] Prefers pnpm, token sk-ant-api03-abcdefghijklmnopqrstuvwxyz123456"
+                    .to_string(),
+            base_sha256: Some("abc123".to_string()),
+        })
+        .unwrap();
+    assert_eq!(p1.kind, ReviewProposalKind::Memory);
+    assert_eq!(p1.status, ReviewProposalStatus::Pending);
+    assert_eq!(p1.resolved_at_ms, None);
+    assert!(p1.title.contains("[redacted:github-pat:WXYZ]"));
+    assert!(p1.proposed_content.contains("[redacted:anthropic-key:"));
+
+    let p2 = db
+        .insert_review_proposal(NewReviewProposalInput {
+            kind: ReviewProposalKind::Skill,
+            scope: "project".to_string(),
+            project_id: Some("proj-1".to_string()),
+            target_path: "/repo/.seri/skills/deploy/SKILL.md".to_string(),
+            title: "Add deploy skill".to_string(),
+            proposed_content: "---\nname: deploy\n---\nRun deploy.".to_string(),
+            base_sha256: None,
+        })
+        .unwrap();
+    assert_eq!(p2.kind, ReviewProposalKind::Skill);
+    assert_eq!(p2.project_id.as_deref(), Some("proj-1"));
+
+    let all = db.list_review_proposals(None).unwrap();
+    assert_eq!(all.len(), 2);
+    assert_eq!(all[0].id, p2.id);
+    assert_eq!(all[1].id, p1.id);
+
+    let pending = db
+        .list_review_proposals(Some(ReviewProposalStatus::Pending))
+        .unwrap();
+    assert_eq!(pending.len(), 2);
+
+    let approved = db
+        .resolve_review_proposal(&p1.id, ReviewProposalStatus::Approved)
+        .unwrap();
+    assert_eq!(approved.status, ReviewProposalStatus::Approved);
+    assert!(approved.resolved_at_ms.is_some());
+    assert_eq!(db.get_review_proposal(&p1.id).unwrap(), Some(approved));
+
+    let rejected = db
+        .resolve_review_proposal(&p2.id, ReviewProposalStatus::Rejected)
+        .unwrap();
+    assert_eq!(rejected.status, ReviewProposalStatus::Rejected);
+    assert!(rejected.resolved_at_ms.is_some());
+
+    assert!(db
+        .list_review_proposals(Some(ReviewProposalStatus::Pending))
+        .unwrap()
+        .is_empty());
+    assert_eq!(
+        db.list_review_proposals(Some(ReviewProposalStatus::Approved))
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        db.list_review_proposals(Some(ReviewProposalStatus::Rejected))
+            .unwrap()
+            .len(),
+        1
+    );
+
+    assert!(matches!(
+        db.resolve_review_proposal(&p1.id, ReviewProposalStatus::Pending),
+        Err(StorageError::InvalidInput(_))
+    ));
+    assert!(matches!(
+        db.resolve_review_proposal("missing", ReviewProposalStatus::Approved),
+        Err(StorageError::NotFound(_))
+    ));
+    assert!(matches!(
+        db.insert_review_proposal(NewReviewProposalInput {
+            kind: ReviewProposalKind::Memory,
+            scope: "  ".to_string(),
+            project_id: None,
+            target_path: "/tmp/USER.md".to_string(),
+            title: "bad".to_string(),
+            proposed_content: "body".to_string(),
+            base_sha256: None,
+        }),
+        Err(StorageError::InvalidInput(_))
+    ));
+}
+
+#[test]
+fn plugins_state_crud_lists_upserts_and_deletes_by_scope() {
+    let db = Database::open_in_memory().unwrap();
+
+    let global = db
+        .upsert_plugin_state(UpsertPluginStateInput {
+            plugin_id: "acme/postgres-kit".to_string(),
+            scope_key: "global".to_string(),
+            enabled: true,
+            install_path: "/data/plugins/acme__postgres-kit".to_string(),
+            source_url: Some("https://example.com/postgres-kit.git".to_string()),
+            trusted_digest: Some("deadbeef".to_string()),
+        })
+        .unwrap();
+    assert!(global.enabled);
+    assert_eq!(global.scope_key, "global");
+
+    let proj = db
+        .upsert_plugin_state(UpsertPluginStateInput {
+            plugin_id: "acme/postgres-kit".to_string(),
+            scope_key: "project:p1".to_string(),
+            enabled: false,
+            install_path: "/data/plugins/acme__postgres-kit".to_string(),
+            source_url: None,
+            trusted_digest: Some("deadbeef".to_string()),
+        })
+        .unwrap();
+    assert!(!proj.enabled);
+
+    let updated = db
+        .upsert_plugin_state(UpsertPluginStateInput {
+            plugin_id: "acme/postgres-kit".to_string(),
+            scope_key: "project:p1".to_string(),
+            enabled: true,
+            install_path: "/data/plugins/acme__postgres-kit".to_string(),
+            source_url: None,
+            trusted_digest: Some("cafebabe".to_string()),
+        })
+        .unwrap();
+    assert!(updated.enabled);
+    assert_eq!(updated.trusted_digest.as_deref(), Some("cafebabe"));
+
+    let filtered = db.list_plugin_states(Some("acme/postgres-kit")).unwrap();
+    assert_eq!(filtered.len(), 2);
+    assert_eq!(db.list_plugin_states(None).unwrap().len(), 2);
+
+    assert_eq!(
+        db.delete_plugin_state("acme/postgres-kit", Some("project:p1"))
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        db.list_plugin_states(Some("acme/postgres-kit"))
+            .unwrap()
+            .len(),
+        1
+    );
+
+    assert_eq!(
+        db.delete_plugin_state("acme/postgres-kit", None).unwrap(),
+        1
+    );
+    assert!(db.list_plugin_states(None).unwrap().is_empty());
+
+    assert!(matches!(
+        db.upsert_plugin_state(UpsertPluginStateInput {
+            plugin_id: "  ".to_string(),
+            scope_key: "global".to_string(),
+            enabled: true,
+            install_path: "/data/plugins/x".to_string(),
+            source_url: None,
+            trusted_digest: None,
+        }),
+        Err(StorageError::InvalidInput(_))
+    ));
+}
+
+#[test]
+fn mcp_trust_crud_validates_json_upserts_and_deletes() {
+    let db = Database::open_in_memory().unwrap();
+
+    let rec = db
+        .upsert_mcp_trust(UpsertMcpTrustInput {
+            server_key: "github".to_string(),
+            server_identity: "id-hash-1".to_string(),
+            transport: "http".to_string(),
+            approved_stdio: false,
+            tool_fingerprints_json: r#"{"mcp_github_search":"0123456789ab"}"#.to_string(),
+            catalog_json: Some(r#"[{"name":"search"}]"#.to_string()),
+        })
+        .unwrap();
+    assert_eq!(db.get_mcp_trust("github").unwrap(), Some(rec));
+    assert_eq!(db.list_mcp_trust().unwrap().len(), 1);
+
+    let updated = db
+        .upsert_mcp_trust(UpsertMcpTrustInput {
+            server_key: "github".to_string(),
+            server_identity: "id-hash-2".to_string(),
+            transport: "stdio".to_string(),
+            approved_stdio: true,
+            tool_fingerprints_json: "{}".to_string(),
+            catalog_json: None,
+        })
+        .unwrap();
+    assert!(updated.approved_stdio);
+    assert_eq!(updated.server_identity, "id-hash-2");
+    assert_eq!(updated.catalog_json, None);
+
+    assert!(db.delete_mcp_trust("github").unwrap());
+    assert!(!db.delete_mcp_trust("github").unwrap());
+    assert_eq!(db.get_mcp_trust("github").unwrap(), None);
+
+    assert!(matches!(
+        db.upsert_mcp_trust(UpsertMcpTrustInput {
+            server_key: "bad".to_string(),
+            server_identity: "id".to_string(),
+            transport: "http".to_string(),
+            approved_stdio: false,
+            tool_fingerprints_json: "not-json".to_string(),
+            catalog_json: None,
+        }),
+        Err(StorageError::InvalidInput(_))
+    ));
+}
+
+#[test]
+fn migrates_v4_to_v5_and_exercises_schedules_runs_hooks_trust_and_cascades() {
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = dir.path().join("v4-upgrade.db");
+
+    {
+        let conn = Connection::open(&db_path).unwrap();
+        conn.pragma_update(None, "journal_mode", "WAL").unwrap();
+        conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+        conn.execute_batch(MIGRATION_V1_SQL).unwrap();
+        conn.execute_batch(MIGRATION_V2_SQL).unwrap();
+        conn.execute_batch(MIGRATION_V3_SQL).unwrap();
+        conn.execute_batch(MIGRATION_V4_SQL).unwrap();
+        conn.pragma_update(None, "user_version", 4i64).unwrap();
+        conn.execute(
+                "INSERT INTO projects (id, name, kind, roots_json, settings_json, archived, created_at_ms, updated_at_ms)
+                 VALUES ('general', 'General', 'general', '[]', '{}', 0, 1000, 1000)",
+                [],
+            )
+            .unwrap();
+    }
+
+    let db = Database::open(&db_path).unwrap();
+    {
+        let conn = db.lock().unwrap();
+        let user_version: i64 = conn
+            .pragma_query_value(None, "user_version", |r| r.get(0))
+            .unwrap();
+        assert_eq!(user_version, LATEST_SCHEMA_VERSION);
+
+        for table in ["schedules", "schedule_runs", "hooks_trust"] {
+            let exists: Option<String> = conn
+                .query_row(
+                    "SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?1",
+                    params![table],
+                    |r| r.get(0),
+                )
+                .optional()
+                .unwrap();
+            assert_eq!(exists.as_deref(), Some(table), "missing table {table}");
+        }
+    }
+
+    let proj = db
+        .create_project(CreateProjectInput {
+            name: "Automation Project".to_string(),
+            roots: vec!["/workspace/auto".to_string()],
+        })
+        .unwrap();
+
+    let sched = db
+        .create_schedule(CreateScheduleInput {
+            project_id: proj.id.clone(),
+            name: "Nightly audit ghp_1234567890abcdefghijWXYZ".to_string(),
+            prompt: "Check repo with sk-ant-api03-abcdefghijklmnopqrstuvwxyz123456".to_string(),
+            cadence_kind: ScheduleCadenceKind::Cron,
+            cadence_value: "0 9 * * 1-5".to_string(),
+            timezone: Some("UTC".to_string()),
+            allow_web_tools: false,
+            retention_days: Some(14),
+            max_duration_seconds: Some(180),
+            enabled: Some(true),
+            next_run_at_ms: Some(5_000),
+        })
+        .unwrap();
+    assert!(sched.name.contains("[redacted:github-pat:WXYZ]"));
+    assert!(sched.prompt.contains("[redacted:anthropic-key:"));
+    assert_eq!(sched.phase, SchedulePhase::Idle);
+    assert_eq!(sched.retention_days, 14);
+    assert_eq!(sched.max_duration_seconds, 180);
+    assert_eq!(db.list_schedules(Some(&proj.id)).unwrap().len(), 1);
+    assert_eq!(db.list_schedules(None).unwrap().len(), 1);
+
+    let updated = db
+        .update_schedule(
+            &sched.id,
+            UpdateScheduleInput {
+                name: Some("Morning audit".to_string()),
+                allow_web_tools: Some(true),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(updated.name, "Morning audit");
+    assert!(updated.allow_web_tools);
+
+    let claimed = db.claim_due_schedules_atomic(6_000).unwrap();
+    assert_eq!(claimed.len(), 1);
+    assert_eq!(claimed[0].0.phase, SchedulePhase::Claimed);
+    assert_eq!(claimed[0].1.status, ScheduleRunStatus::Claimed);
+    assert!(db.claim_due_schedules_atomic(6_000).unwrap().is_empty());
+
+    let run_id = claimed[0].1.id.clone();
+    let finished_run = db
+        .update_schedule_run(
+            &run_id,
+            UpdateScheduleRunInput {
+                session_id: Some(Some("sess-1".to_string())),
+                status: Some(ScheduleRunStatus::Ok),
+                finished_at_ms: Some(Some(6_500)),
+                summary: Some(Some(
+                    "Done, redacted ghp_1234567890abcdefghijWXYZ".to_string(),
+                )),
+                error: Some(None),
+            },
+        )
+        .unwrap();
+    assert_eq!(finished_run.status, ScheduleRunStatus::Ok);
+    assert!(finished_run
+        .summary
+        .as_deref()
+        .unwrap()
+        .contains("[redacted:github-pat:WXYZ]"));
+    assert_eq!(db.list_schedule_runs(&sched.id, Some(10)).unwrap().len(), 1);
+
+    let pruned = db.prune_schedule_runs(&sched.id, 7_000).unwrap();
+    assert_eq!(pruned, 1);
+    assert!(db.list_schedule_runs(&sched.id, None).unwrap().is_empty());
+
+    let trust = db
+        .upsert_hooks_trust(UpsertHooksTrustInput {
+            project_id: proj.id.clone(),
+            dir_path: "/workspace/auto/.seri/hooks".to_string(),
+            sha256_manifest_json: r#"{"hooks.yaml":"abc123"}"#.to_string(),
+            aggregate_sha256: "deadbeef".to_string(),
+        })
+        .unwrap();
+    assert_eq!(
+        db.get_hooks_trust(&proj.id, "/workspace/auto/.seri/hooks")
+            .unwrap(),
+        Some(trust)
+    );
+    assert_eq!(db.list_hooks_trust(Some(&proj.id)).unwrap().len(), 1);
+
+    db.delete_project(&proj.id).unwrap();
+    assert_eq!(db.get_schedule(&sched.id).unwrap(), None);
+    assert!(db.list_schedule_runs(&sched.id, None).unwrap().is_empty());
+    assert!(db.list_hooks_trust(Some(&proj.id)).unwrap().is_empty());
+}
+
+#[test]
+fn integrity_check_and_vacuum_succeed_on_populated_file_db() {
+    let dir = tempdir().unwrap();
+    let db_path = dir.path().join("seri.db");
+    let db = Database::open(&db_path).unwrap();
+
+    let session = db
+        .create_session(CreateSessionInput {
+            project_id: GENERAL_PROJECT_ID.to_string(),
+            title: Some("Integrity test".to_string()),
+        })
+        .unwrap();
+    db.replace_session_messages(
+            &session.id,
+            &[StoredMessage {
+                seq: 0,
+                role: "user".to_string(),
+                json: serde_json::json!({ "role": "user", "parts": [{ "type": "text", "text": "hello fts5" }] }),
+                search_text: "hello fts5".to_string(),
+                created_at_ms: 1_000,
+            }],
+            &HashSet::new(),
+        )
+        .unwrap();
+
+    let integrity = db.check_integrity().unwrap();
+    assert!(integrity.foreign_keys_ok);
+    assert!(integrity.foreign_key_errors.is_empty());
+    assert!(integrity.fts5_ok);
+    assert!(integrity.fts5_error.is_none());
+
+    db.vacuum_and_checkpoint().unwrap();
+
+    let integrity_after = db.check_integrity().unwrap();
+    assert!(integrity_after.foreign_keys_ok);
+    assert!(integrity_after.fts5_ok);
+}
+
+#[test]
+fn migrates_v5_to_v6_and_exercises_credential_accounts_crud_defaults_and_redaction() {
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = dir.path().join("v5-upgrade.db");
+
+    {
+        let conn = Connection::open(&db_path).unwrap();
+        conn.pragma_update(None, "journal_mode", "WAL").unwrap();
+        conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+        conn.execute_batch(MIGRATION_V1_SQL).unwrap();
+        conn.execute_batch(MIGRATION_V2_SQL).unwrap();
+        conn.execute_batch(MIGRATION_V3_SQL).unwrap();
+        conn.execute_batch(MIGRATION_V4_SQL).unwrap();
+        conn.execute_batch(MIGRATION_V5_SQL).unwrap();
+        conn.pragma_update(None, "user_version", 5i64).unwrap();
+        conn.execute(
+                "INSERT INTO projects (id, name, kind, roots_json, settings_json, archived, created_at_ms, updated_at_ms)
+                 VALUES ('general', 'General', 'general', '[]', '{}', 0, 1000, 1000)",
+                [],
+            )
+            .unwrap();
+    }
+
+    let db = Database::open(&db_path).unwrap();
+    {
+        let conn = db.lock().unwrap();
+        let user_version: i64 = conn
+            .pragma_query_value(None, "user_version", |r| r.get(0))
+            .unwrap();
+        assert_eq!(user_version, LATEST_SCHEMA_VERSION);
+    }
+
+    let first = db
+        .create_credential_account(CreateCredentialAccountInput {
+            id: None,
+            kind: CredentialAccountKind::ApiKey,
+            provider_id: "OpenRouter".to_string(),
+            label: "Personal".to_string(),
+            secret_id: "openrouter.acc_1".to_string(),
+            masked_hint: Some("sk-o...1111".to_string()),
+            is_default: false,
+        })
+        .unwrap();
+    assert_eq!(first.provider_id, "openrouter");
+    assert!(
+        first.is_default,
+        "first account must auto-promote to default"
+    );
+
+    let second = db
+        .create_credential_account(CreateCredentialAccountInput {
+            id: None,
+            kind: CredentialAccountKind::ApiKey,
+            provider_id: "openrouter".to_string(),
+            label: "Work".to_string(),
+            secret_id: "openrouter.acc_2".to_string(),
+            masked_hint: Some("sk-o...2222".to_string()),
+            is_default: false,
+        })
+        .unwrap();
+    assert!(!second.is_default);
+
+    let third = db
+        .create_credential_account(CreateCredentialAccountInput {
+            id: None,
+            kind: CredentialAccountKind::ApiKey,
+            provider_id: "openrouter".to_string(),
+            label: "Team".to_string(),
+            secret_id: "openrouter.acc_3".to_string(),
+            masked_hint: Some("sk-o...3333".to_string()),
+            is_default: true,
+        })
+        .unwrap();
+    assert!(third.is_default);
+    assert!(
+        !db.get_credential_account(&first.id)
+            .unwrap()
+            .unwrap()
+            .is_default
+    );
+    assert_eq!(
+        db.get_default_credential_account(CredentialAccountKind::ApiKey, "openrouter")
+            .unwrap()
+            .unwrap()
+            .id,
+        third.id
+    );
+
+    let sub = db
+        .create_credential_account(CreateCredentialAccountInput {
+            id: None,
+            kind: CredentialAccountKind::OauthSub,
+            provider_id: "openai".to_string(),
+            label: "ChatGPT #1".to_string(),
+            secret_id: "openai.sub_1".to_string(),
+            masked_hint: Some("acct_1".to_string()),
+            is_default: false,
+        })
+        .unwrap();
+    assert!(sub.is_default);
+
+    let api_list = db
+        .list_credential_accounts(Some(CredentialAccountKind::ApiKey), Some("openrouter"))
+        .unwrap();
+    assert_eq!(api_list.len(), 3);
+    assert_eq!(api_list[0].id, third.id, "default sorts first");
+
+    let renamed = db
+        .rename_credential_account(&second.id, "Work ghp_1234567890abcdefghijWXYZ")
+        .unwrap();
+    assert!(renamed.label.contains("[redacted:github-pat:WXYZ]"));
+    assert!(!renamed.label.contains("ghp_1234567890"));
+
+    let hint_updated = db
+        .update_credential_account_hint(&second.id, Some("sk-o...9999"))
+        .unwrap();
+    assert_eq!(hint_updated.masked_hint.as_deref(), Some("sk-o...9999"));
+
+    let promoted = db.set_default_credential_account(&second.id).unwrap();
+    assert!(promoted.is_default);
+    assert!(
+        !db.get_credential_account(&third.id)
+            .unwrap()
+            .unwrap()
+            .is_default
+    );
+
+    let deleted = db.delete_credential_account(&second.id).unwrap().unwrap();
+    assert_eq!(deleted.id, second.id);
+    let new_default = db
+        .get_default_credential_account(CredentialAccountKind::ApiKey, "openrouter")
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        new_default.id, first.id,
+        "deleting default must promote oldest remaining sibling"
+    );
+    assert!(new_default.is_default);
+
+    let dup_err = db.create_credential_account(CreateCredentialAccountInput {
+        id: None,
+        kind: CredentialAccountKind::ApiKey,
+        provider_id: "openrouter".to_string(),
+        label: "Dup".to_string(),
+        secret_id: "openrouter.acc_1".to_string(),
+        masked_hint: None,
+        is_default: false,
+    });
+    assert!(dup_err.is_err());
+
+    let too_long = "a".repeat(MAX_CREDENTIAL_LABEL_CHARS + 1);
+    assert!(matches!(
+        db.rename_credential_account(&first.id, &too_long),
+        Err(StorageError::InvalidInput(_))
+    ));
+
+    let bad_secret = db.create_credential_account(CreateCredentialAccountInput {
+        id: None,
+        kind: CredentialAccountKind::ApiKey,
+        provider_id: "openrouter".to_string(),
+        label: "Bad".to_string(),
+        secret_id: "bad/secret:id".to_string(),
+        masked_hint: None,
+        is_default: false,
+    });
+    assert!(matches!(bad_secret, Err(StorageError::InvalidSecretKey(_))));
+}
+
+#[test]
+fn migration_v7_trajectory_events_redacts_prunes_and_exports_jsonl() {
+    let db = Database::open_in_memory().unwrap();
+    let proj = db
+        .create_project(CreateProjectInput {
+            name: "Demo".to_string(),
+            roots: Vec::new(),
+        })
+        .unwrap();
+    let old_session = db
+        .create_session(CreateSessionInput {
+            project_id: proj.id.clone(),
+            title: Some("Old".to_string()),
+        })
+        .unwrap();
+    let new_session = db
+        .create_session(CreateSessionInput {
+            project_id: proj.id.clone(),
+            title: Some("New".to_string()),
+        })
+        .unwrap();
+
+    let e1 = db
+        .insert_trajectory_event(NewTrajectoryEventInput {
+            v: 1,
+            session_id: old_session.id.clone(),
+            project_id: proj.id.clone(),
+            kind: "tool_call".to_string(),
+            actor: "parent".to_string(),
+            provider_id: Some("openrouter".to_string()),
+            model_id: Some("anthropic/claude-opus-4-6".to_string()),
+            model_tier: Some("frontier".to_string()),
+            credential_kind: Some("api_key".to_string()),
+            payload_json: serde_json::json!({
+                "name": "shell",
+                "command": "echo ghp_1234567890abcdefghijWXYZ"
+            })
+            .to_string(),
+            created_at_ms: Some(1_000),
+        })
+        .unwrap();
+    assert_eq!(e1.seq, 1);
+    assert!(e1.payload_json.contains("[redacted:github-pat:WXYZ]"));
+    assert!(!e1.payload_json.contains("ghp_1234567890"));
+
+    let e2 = db
+        .insert_trajectory_event(NewTrajectoryEventInput {
+            v: 1,
+            session_id: new_session.id.clone(),
+            project_id: proj.id.clone(),
+            kind: "done".to_string(),
+            actor: "parent".to_string(),
+            provider_id: Some("xai".to_string()),
+            model_id: Some("grok-4.7-fast".to_string()),
+            model_tier: Some("standard".to_string()),
+            credential_kind: Some("subscription".to_string()),
+            payload_json: serde_json::json!({ "reason": "no-tool-call" }).to_string(),
+            created_at_ms: Some(10_000),
+        })
+        .unwrap();
+    assert_eq!(e2.seq, 1);
+
+    let stats = db.trajectory_stats().unwrap();
+    assert_eq!(stats.event_count, 2);
+    assert_eq!(stats.session_count, 2);
+    assert_eq!(stats.by_tier.len(), 2);
+
+    let jsonl = db
+        .export_trajectory_events_jsonl(Some(&proj.id), None)
+        .unwrap();
+    let lines: Vec<&str> = jsonl.lines().collect();
+    assert_eq!(lines.len(), 2);
+    let parsed0: Value = serde_json::from_str(lines[0]).unwrap();
+    assert_eq!(parsed0["modelTier"], "frontier");
+    assert_eq!(parsed0["v"], 1);
+
+    let deleted = db
+        .prune_trajectory_events(5_000, Some(&new_session.id))
+        .unwrap();
+    assert_eq!(deleted, 1);
+    assert!(db
+        .list_trajectory_events(&old_session.id)
+        .unwrap()
+        .is_empty());
+    assert_eq!(db.list_trajectory_events(&new_session.id).unwrap().len(), 1);
+}
+
+#[test]
+fn migration_v8_trajectory_compactions_is_incremental_and_redacts_narrative() {
+    let db = Database::open_in_memory().unwrap();
+    let proj = db
+        .create_project(CreateProjectInput {
+            name: "Demo".to_string(),
+            roots: Vec::new(),
+        })
+        .unwrap();
+    let session = db
+        .create_session(CreateSessionInput {
+            project_id: proj.id.clone(),
+            title: Some("S1".to_string()),
+        })
+        .unwrap();
+
+    db.insert_trajectory_event(NewTrajectoryEventInput {
+        v: 1,
+        session_id: session.id.clone(),
+        project_id: proj.id.clone(),
+        kind: "turn_start".to_string(),
+        actor: "parent".to_string(),
+        provider_id: Some("openai".to_string()),
+        model_id: Some("gpt-5.4".to_string()),
+        model_tier: Some("frontier".to_string()),
+        credential_kind: Some("subscription".to_string()),
+        payload_json: "{}".to_string(),
+        created_at_ms: Some(1_000),
+    })
+    .unwrap();
+
+    let pending = db.list_uncompacted_trajectory_sessions(None, 50).unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].session_id, session.id);
+    assert_eq!(pending[0].latest_event_seq, 1);
+
+    let saved = db
+        .upsert_trajectory_compaction(UpsertTrajectoryCompactionInput {
+            session_id: session.id.clone(),
+            project_id: proj.id.clone(),
+            schema_version: 1,
+            last_event_seq: 1,
+            primary_model_id: Some("gpt-5.4".to_string()),
+            primary_provider_id: Some("openai".to_string()),
+            effective_tier: "frontier".to_string(),
+            tier_mixed: false,
+            metrics_json: r#"{"toolCallsTotal":0}"#.to_string(),
+            narrative_json: serde_json::json!({
+                "summary": "Used key ghp_1234567890abcdefghijWXYZ in output"
+            })
+            .to_string(),
+        })
+        .unwrap();
+    assert!(saved.narrative_json.contains("[redacted:github-pat:WXYZ]"));
+    assert!(!saved.narrative_json.contains("ghp_1234567890"));
+
+    assert!(db
+        .list_uncompacted_trajectory_sessions(None, 50)
+        .unwrap()
+        .is_empty());
+
+    // Appending a new event marks the session stale for incremental recompaction.
+    db.insert_trajectory_event(NewTrajectoryEventInput {
+        v: 1,
+        session_id: session.id.clone(),
+        project_id: proj.id.clone(),
+        kind: "done".to_string(),
+        actor: "parent".to_string(),
+        provider_id: Some("openai".to_string()),
+        model_id: Some("gpt-5.4".to_string()),
+        model_tier: Some("frontier".to_string()),
+        credential_kind: Some("subscription".to_string()),
+        payload_json: r#"{"reason":"no-tool-call"}"#.to_string(),
+        created_at_ms: Some(2_000),
+    })
+    .unwrap();
+    let stale = db.list_uncompacted_trajectory_sessions(None, 50).unwrap();
+    assert_eq!(stale.len(), 1);
+    assert_eq!(stale[0].latest_event_seq, 2);
+
+    let frontier_only = db
+        .list_trajectory_compactions(Some(&["frontier"]), 20)
+        .unwrap();
+    assert_eq!(frontier_only.len(), 1);
+    assert!(db
+        .list_trajectory_compactions(Some(&["local-small"]), 20)
+        .unwrap()
+        .is_empty());
+}
