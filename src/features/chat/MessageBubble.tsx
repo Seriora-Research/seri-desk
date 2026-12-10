@@ -6,7 +6,9 @@ import {
   ChevronRight,
   Copy,
   GitFork,
+  Mail,
   RotateCcw,
+  Send,
   Undo2,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -37,7 +39,142 @@ import {
   toSelectedModel,
 } from "./chatModels";
 import { MarkdownContent } from "./MarkdownContent";
+import { type ParsedSessionMailBlock, parseSessionMailBlocks } from "./sessionMail";
 import { TurnWorkDisclosure } from "./ToolActivityCard";
+
+function SessionMailDisclosure({ block }: { block: ParsedSessionMailBlock }) {
+  const [expanded, setExpanded] = useState(false);
+
+  return (
+    <div data-testid="session-mail-block" className="w-full max-w-2xl">
+      <button
+        type="button"
+        data-testid="session-mail-toggle"
+        aria-expanded={expanded}
+        onClick={() => setExpanded((prev) => !prev)}
+        className="inline-flex items-center gap-1.5 rounded-lg bg-white/[0.04] px-2.5 py-1 text-[11.5px] font-medium text-[#A1A1AA] transition-colors hover:bg-white/[0.07] hover:text-[#FAFAFA]"
+      >
+        <Mail className="h-3 w-3 shrink-0 text-[#93c5fd]" strokeWidth={1.6} />
+        <span>
+          Mail from <span className="font-mono text-[#D4D4D8]">{block.from}</span>
+        </span>
+        <span className="text-[#52525B]">·</span>
+        <span className="text-[#71717A]">{block.kind}</span>
+        {block.hop > 0 && (
+          <>
+            <span className="text-[#52525B]">·</span>
+            <span className="font-mono text-[10.5px] text-[#71717A]">hop {block.hop}</span>
+          </>
+        )}
+        {expanded ? (
+          <ChevronDown className="h-3 w-3 shrink-0 opacity-75" strokeWidth={1.75} />
+        ) : (
+          <ChevronRight className="h-3 w-3 shrink-0 opacity-75" strokeWidth={1.75} />
+        )}
+      </button>
+      {expanded && (
+        <div
+          data-testid="session-mail-body"
+          className="mt-1.5 border-l-2 border-white/[0.08] pl-3 text-[12.5px] leading-relaxed whitespace-pre-wrap text-[#D4D4D8]"
+        >
+          <div>{block.body}</div>
+          {block.contextRefs.length > 0 && (
+            <ul className="mt-2 flex flex-col gap-0.5 font-mono text-[11px] text-[#71717A]">
+              {block.contextRefs.map((ref) => (
+                <li key={ref}>{ref}</li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function SendToSessionPopover({ excerpt, onClose }: { excerpt: string; onClose: () => void }) {
+  const activeProjectId = useAppSelector((s) => s.activeProjectId);
+  const activeSessionId = useAppSelector((s) => s.activeSessionId);
+  const sessionsByProject = useAppSelector((s) => s.sessionsByProject);
+  const sendSessionMail = useAppSelector((s) => s.sendSessionMail);
+  const ref = useRef<HTMLDivElement>(null);
+  const [sentTo, setSentTo] = useState<string | null>(null);
+
+  const peers = (sessionsByProject[activeProjectId] ?? []).filter((s) => s.id !== activeSessionId);
+
+  useEffect(() => {
+    const handlePointerDown = (event: MouseEvent) => {
+      if (ref.current && event.target instanceof Node && !ref.current.contains(event.target)) {
+        onClose();
+      }
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") onClose();
+    };
+    window.addEventListener("mousedown", handlePointerDown);
+    window.addEventListener("keydown", handleKeyDown);
+    return () => {
+      window.removeEventListener("mousedown", handlePointerDown);
+      window.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [onClose]);
+
+  const handleSend = async (target: string, label: string) => {
+    const trimmed = excerpt.trim().slice(0, 4000);
+    if (!trimmed) return;
+    const res = await sendSessionMail({
+      projectId: activeProjectId,
+      fromSessionId: activeSessionId,
+      target,
+      body: trimmed,
+      kind: "note",
+      contextRefs: [],
+      wake: true,
+    });
+    if (res) {
+      setSentTo(label);
+      window.setTimeout(onClose, 900);
+    }
+  };
+
+  return (
+    <div
+      ref={ref}
+      role="menu"
+      data-testid="send-to-session-popover"
+      className="absolute bottom-7 left-0 z-40 w-56 rounded-lg bg-[#18181d] p-1 shadow-2xl ring-1 ring-white/[0.08]"
+    >
+      <div className="px-2 py-1 text-[10.5px] font-medium text-[#71717A]">
+        Send context to session
+      </div>
+      {sentTo ? (
+        <div className="px-2 py-1.5 text-[11.5px] text-[#86efac]">Sent to {sentTo}</div>
+      ) : peers.length === 0 ? (
+        <div className="px-2 py-1.5 text-[11.5px] text-[#52525B]">No other sessions in project</div>
+      ) : (
+        peers.map((peer) => {
+          const target = peer.agentName ? `@${peer.agentName}` : peer.id;
+          const label = peer.agentName ? `@${peer.agentName}` : peer.title;
+          return (
+            <button
+              key={peer.id}
+              type="button"
+              role="menuitem"
+              onClick={() => void handleSend(target, label)}
+              className="flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-[12px] text-[#D4D4D8] transition-colors hover:bg-white/[0.06] hover:text-[#FAFAFA]"
+            >
+              <span className="truncate">{label}</span>
+              {peer.agentName && peer.title !== `@${peer.agentName}` && (
+                <span className="max-w-[90px] truncate text-[10.5px] text-[#71717A]">
+                  {peer.title}
+                </span>
+              )}
+            </button>
+          );
+        })
+      )}
+    </div>
+  );
+}
 
 function ReasoningDisclosure({
   reasoning,
@@ -99,6 +236,11 @@ function TurnFooter({
   onFork: (upToSeq: number) => void;
 }) {
   const [copied, setCopied] = useState(false);
+  const [forwardOpen, setForwardOpen] = useState(false);
+  const peerCount = useAppSelector((s) => {
+    const list = s.sessionsByProject[s.activeProjectId] ?? [];
+    return list.filter((item) => item.id !== s.activeSessionId).length;
+  });
   const relativeTime = createdAtMs > 0 ? formatRelativeAgo(createdAtMs, nowMs) : "";
   const exactTime = createdAtMs > 0 ? formatExactLocalTime(createdAtMs) : "";
 
@@ -181,6 +323,24 @@ function TurnFooter({
         >
           <GitFork className="h-3.5 w-3.5" strokeWidth={1.5} />
         </button>
+        {peerCount > 0 && responseText.length > 0 && (
+          <div className="relative">
+            <button
+              type="button"
+              disabled={disabled}
+              data-testid="send-context-msg-btn"
+              aria-label="Send context to another session"
+              title="Send context to another session"
+              onClick={() => setForwardOpen((prev) => !prev)}
+              className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[#63636e] transition-colors hover:bg-white/[0.05] hover:text-[var(--text-primary)] disabled:pointer-events-none disabled:opacity-45"
+            >
+              <Send className="h-3 w-3" strokeWidth={1.5} />
+            </button>
+            {forwardOpen && (
+              <SendToSessionPopover excerpt={responseText} onClose={() => setForwardOpen(false)} />
+            )}
+          </div>
+        )}
         {relativeTime.length > 0 && (
           <time
             data-testid={`message-time-${seq}`}
@@ -473,6 +633,31 @@ export function MessageBubble({
       }
     };
     const actionsVisible = rerunOpen || undoConfirmOpen;
+    const parsedMail = parseSessionMailBlocks(fullText);
+    if (parsedMail.mailBlocks.length > 0 && parsedMail.remainingText.length === 0) {
+      return (
+        <div
+          data-testid={`message-user-${message.seq}`}
+          className="group flex flex-col items-start gap-1.5"
+        >
+          {parsedMail.mailBlocks.map((block) => (
+            <SessionMailDisclosure
+              key={`${message.seq}-${block.from}-${block.kind}-${block.hop}-${block.body.slice(0, 24)}`}
+              block={block}
+            />
+          ))}
+          {userAge.length > 0 && (
+            <time
+              data-testid={`message-time-${message.seq}`}
+              title={userExact}
+              className="text-[11px] tabular-nums text-[#63636e] opacity-0 transition-opacity group-hover:opacity-100"
+            >
+              {userAge}
+            </time>
+          )}
+        </div>
+      );
+    }
     return (
       <div
         data-testid={`message-user-${message.seq}`}

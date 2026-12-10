@@ -3,8 +3,10 @@ import {
   ArrowLeft,
   ArrowRight,
   Check,
+  Columns2,
   Copy,
   Download,
+  GitBranch,
   GitFork,
   History,
   Minimize2,
@@ -48,6 +50,8 @@ export function ChatHeader() {
   const activeProjectId = useAppSelector((s) => s.activeProjectId);
   const sessionsByProject = useAppSelector((s) => s.sessionsByProject);
   const activeSessionId = useAppSelector((s) => s.activeSessionId);
+  const splitSessionId = useAppSelector((s) => s.splitSessionId);
+  const worktreeStatusBySession = useAppSelector((s) => s.worktreeStatusBySession);
   const transcriptsBySession = useAppSelector((s) => s.transcriptsBySession);
   const streamingBySession = useAppSelector((s) => s.streamingBySession);
   const compactingBySession = useAppSelector((s) => s.compactingBySession);
@@ -68,6 +72,10 @@ export function ChatHeader() {
   const compactActiveSession = useAppSelector((s) => s.compactActiveSession);
   const forkFromMessage = useAppSelector((s) => s.forkFromMessage);
   const exportMarkdown = useAppSelector((s) => s.exportMarkdown);
+  const setSplitSessionId = useAppSelector((s) => s.setSplitSessionId);
+  const refreshWorktreeStatus = useAppSelector((s) => s.refreshWorktreeStatus);
+  const applySessionWorktree = useAppSelector((s) => s.applySessionWorktree);
+  const discardSessionWorktree = useAppSelector((s) => s.discardSessionWorktree);
 
   const activeProject = projects.find((project) => project.id === activeProjectId) ?? projects[0];
   const sessions = sessionsByProject[activeProjectId] ?? [];
@@ -82,6 +90,8 @@ export function ChatHeader() {
   const [titleDraft, setTitleDraft] = useState("");
   const [exportStatus, setExportStatus] = useState<string | null>(null);
   const [compactStatus, setCompactStatus] = useState<string | null>(null);
+  const [worktreeNotice, setWorktreeNotice] = useState<string | null>(null);
+  const [worktreeBusy, setWorktreeBusy] = useState(false);
   const [actionsMenuOpen, setActionsMenuOpen] = useState(false);
   const [isMaximized, setIsMaximized] = useState(false);
   const headerRef = useRef<HTMLElement>(null);
@@ -95,9 +105,20 @@ export function ChatHeader() {
       setEditingTitle(false);
       setExportStatus(null);
       setCompactStatus(null);
+      setWorktreeNotice(null);
       setActionsMenuOpen(false);
     }
   }, [activeSessionId]);
+
+  const activeWorktreeId = activeSession?.workspaceMode === "worktree" ? activeSession.id : null;
+  const activeWorktreeStatus = activeWorktreeId
+    ? (worktreeStatusBySession[activeWorktreeId] ?? null)
+    : null;
+
+  useEffect(() => {
+    if (!activeWorktreeId) return;
+    void refreshWorktreeStatus(activeWorktreeId);
+  }, [activeWorktreeId, refreshWorktreeStatus]);
 
   useEffect(() => {
     if (editingTitle) {
@@ -294,6 +315,34 @@ export function ChatHeader() {
     window.setTimeout(() => setExportStatus(null), 2000);
   };
 
+  const handleApplyWorktree = async () => {
+    if (!activeWorktreeId || worktreeBusy) return;
+    setWorktreeBusy(true);
+    try {
+      const outcome = await applySessionWorktree(activeWorktreeId);
+      if (outcome) {
+        setWorktreeNotice(
+          outcome.applied ? "Applied" : `Conflicts (${outcome.conflictFiles.length})`,
+        );
+        window.setTimeout(() => setWorktreeNotice(null), 3000);
+      }
+    } finally {
+      setWorktreeBusy(false);
+    }
+  };
+
+  const handleDiscardWorktree = async () => {
+    if (!activeWorktreeId || worktreeBusy) return;
+    setWorktreeBusy(true);
+    try {
+      await discardSessionWorktree(activeWorktreeId);
+    } finally {
+      setWorktreeBusy(false);
+    }
+  };
+
+  const splitCandidate = sessions.find((s) => s.id !== activeSessionId) ?? null;
+
   const estimatedTokens = transcript?.estimatedWindowTokens ?? 0;
   const contextWindow = effectiveContextWindow(selectedModel, selectedContextWindow) ?? 128_000;
   const usageRatio = contextWindow > 0 ? Math.min(1, estimatedTokens / contextWindow) : 0;
@@ -421,6 +470,58 @@ export function ChatHeader() {
       <div className="flex shrink-0 items-center gap-0.5">
         {activeSession ? (
           <>
+            {activeWorktreeId && (
+              <div
+                data-testid="worktree-header-bar"
+                className="mr-1.5 flex items-center gap-1.5 rounded-md bg-white/[0.045] px-2 py-0.5 text-[11px]"
+              >
+                <GitBranch className="h-3 w-3 shrink-0 text-[#93c5fd]" strokeWidth={1.6} />
+                <span
+                  title={activeSession.worktreeBranch ?? "Isolated worktree"}
+                  className="max-w-[110px] truncate font-mono text-[10.5px] text-[#D4D4D8]"
+                >
+                  {(activeSession.worktreeBranch ?? "worktree").replace(/^seri\//, "")}
+                </span>
+                {activeWorktreeStatus && (
+                  <span className="hidden font-mono text-[10px] text-[#71717A] sm:inline">
+                    <span className="text-[#86efac]">+{activeWorktreeStatus.insertions}</span>{" "}
+                    <span className="text-[#fca5a5]">-{activeWorktreeStatus.deletions}</span>
+                  </span>
+                )}
+                {worktreeNotice ? (
+                  <span
+                    data-testid="worktree-action-notice"
+                    className="font-mono text-[10px] text-[#86efac]"
+                  >
+                    {worktreeNotice}
+                  </span>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      data-testid="worktree-apply-btn"
+                      disabled={worktreeBusy || isStreaming}
+                      title="Merge worktree changes into base branch"
+                      onClick={() => void handleApplyWorktree()}
+                      className="rounded px-1.5 py-0.5 text-[10.5px] font-medium text-[#86efac] transition-colors hover:bg-white/[0.08] disabled:opacity-40"
+                    >
+                      Apply
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="worktree-discard-btn"
+                      disabled={worktreeBusy || isStreaming}
+                      title="Delete isolated worktree and branch"
+                      onClick={() => void handleDiscardWorktree()}
+                      className="rounded px-1.5 py-0.5 text-[10.5px] font-medium text-[#fca5a5] transition-colors hover:bg-white/[0.08] disabled:opacity-40"
+                    >
+                      Discard
+                    </button>
+                  </>
+                )}
+              </div>
+            )}
+
             {compactStatus && (
               <span
                 data-testid="compact-status"
@@ -456,6 +557,29 @@ export function ChatHeader() {
                 />
               </div>
             </div>
+
+            {(splitSessionId || splitCandidate) && (
+              <button
+                type="button"
+                data-testid="toggle-split-view-btn"
+                aria-label={splitSessionId ? "Close split view" : "Open split view"}
+                title={splitSessionId ? "Close split view" : "Split view with another session"}
+                onClick={() => {
+                  if (splitSessionId) {
+                    void setSplitSessionId(null);
+                  } else if (splitCandidate) {
+                    void setSplitSessionId(splitCandidate.id);
+                  }
+                }}
+                className={`inline-flex h-7 w-7 items-center justify-center rounded-md transition-colors ${
+                  splitSessionId
+                    ? "bg-white/[0.1] text-[#FAFAFA]"
+                    : "text-[#8E8E99] hover:bg-white/[0.06] hover:text-[#FAFAFA]"
+                }`}
+              >
+                <Columns2 className="h-3.5 w-3.5" strokeWidth={1.6} />
+              </button>
+            )}
 
             <button
               type="button"

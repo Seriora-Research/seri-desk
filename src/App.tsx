@@ -1,15 +1,32 @@
+import { listen } from "@tauri-apps/api/event";
 import { AlertCircle, X } from "lucide-react";
 import { lazy, Suspense, useEffect } from "react";
 import { ChatHeader } from "./features/chat/ChatHeader";
 import { ChatView } from "./features/chat/ChatView";
 import { Sidebar } from "./features/projects/Sidebar";
-import { AppStoreContext, type AppStoreHook, useAppSelector, useAppStore } from "./stores/appStore";
+import {
+  AppStoreContext,
+  type AppStoreHook,
+  type MailboxUpdatedEvent,
+  type SessionInterruptEvent,
+  type SessionStateChangedEvent,
+  useAppSelector,
+  useAppStore,
+} from "./stores/appStore";
 
 const CommandPalette = lazy(() =>
   import("./features/palette/CommandPalette").then((m) => ({ default: m.CommandPalette })),
 );
 const NewProjectModal = lazy(() =>
   import("./features/projects/NewProjectModal").then((m) => ({ default: m.NewProjectModal })),
+);
+const NewAgentSessionModal = lazy(() =>
+  import("./features/projects/NewAgentSessionModal").then((m) => ({
+    default: m.NewAgentSessionModal,
+  })),
+);
+const SplitSessionPane = lazy(() =>
+  import("./features/chat/SplitSessionPane").then((m) => ({ default: m.SplitSessionPane })),
 );
 const EvolveModal = lazy(() =>
   import("./features/settings/EvolveModal").then((m) => ({ default: m.EvolveModal })),
@@ -54,6 +71,8 @@ function DesktopShell() {
   const toggleCommandPalette = useAppSelector((s) => s.toggleCommandPalette);
   const startNewConversation = useAppSelector((s) => s.startNewConversation);
   const newProjectModalOpen = useAppSelector((s) => s.newProjectModalOpen);
+  const newAgentModalOpen = useAppSelector((s) => s.newAgentModalOpen);
+  const splitSessionId = useAppSelector((s) => s.splitSessionId);
   const settingsOpen = useAppSelector((s) => s.settingsOpen);
   const evolveModalOpen = useAppSelector((s) => s.evolveModalOpen);
   const commandPaletteOpen = useAppSelector((s) => s.commandPaletteOpen);
@@ -96,9 +115,15 @@ function DesktopShell() {
       <div className="flex min-h-0 flex-1 overflow-hidden">
         <Sidebar />
         <ChatView />
+        {splitSessionId && (
+          <Suspense fallback={null}>
+            <SplitSessionPane sessionId={splitSessionId} />
+          </Suspense>
+        )}
       </div>
       <Suspense fallback={null}>
         {newProjectModalOpen && <NewProjectModal />}
+        {newAgentModalOpen && <NewAgentSessionModal />}
         {settingsOpen && <SettingsModal />}
         {evolveModalOpen && <EvolveModal />}
         {commandPaletteOpen && <CommandPalette />}
@@ -114,6 +139,38 @@ export interface AppProps {
 export function App({ store = useAppStore }: AppProps) {
   useEffect(() => {
     void store.getState().bootstrap();
+  }, [store]);
+
+  useEffect(() => {
+    if (typeof window === "undefined" || !("__TAURI_INTERNALS__" in window)) {
+      return;
+    }
+    let disposed = false;
+    const unlisteners: Array<() => void> = [];
+    void Promise.all([
+      listen<SessionStateChangedEvent>("session-state-changed", (event) => {
+        store.getState().handleSessionStateChanged(event.payload);
+      }),
+      listen<MailboxUpdatedEvent>("mailbox-updated", (event) => {
+        store.getState().handleMailboxUpdated(event.payload);
+      }),
+      listen<SessionInterruptEvent>("session-interrupt-requested", (event) => {
+        store.getState().handleSessionInterruptRequested(event.payload);
+      }),
+    ])
+      .then((fns) => {
+        if (disposed) {
+          for (const unlisten of fns) unlisten();
+        } else {
+          unlisteners.push(...fns);
+        }
+      })
+      .catch(() => {});
+
+    return () => {
+      disposed = true;
+      for (const unlisten of unlisteners) unlisten();
+    };
   }, [store]);
 
   return (

@@ -1,11 +1,14 @@
 import {
   Blocks,
+  Bot,
   ChevronDown,
   ChevronRight,
   Clock,
+  Columns2,
   Folder,
   FolderOpen,
   FolderPlus,
+  GitBranch,
   Globe,
   Plus,
   Settings,
@@ -42,6 +45,7 @@ export function Sidebar() {
   const activeProjectId = useAppSelector((s) => s.activeProjectId);
   const sessionsByProject = useAppSelector((s) => s.sessionsByProject);
   const activeSessionId = useAppSelector((s) => s.activeSessionId);
+  const splitSessionId = useAppSelector((s) => s.splitSessionId);
   const streamingBySession = useAppSelector((s) => s.streamingBySession);
   const pendingInterruptBySession = useAppSelector((s) => s.pendingInterruptBySession);
   const pendingReviewCount = useAppSelector((s) => s.pendingReviews.length);
@@ -49,10 +53,12 @@ export function Sidebar() {
 
   const selectProject = useAppSelector((s) => s.selectProject);
   const selectSession = useAppSelector((s) => s.selectSession);
+  const setSplitSessionId = useAppSelector((s) => s.setSplitSessionId);
   const startNewConversation = useAppSelector((s) => s.startNewConversation);
   const deleteSession = useAppSelector((s) => s.deleteSession);
   const openSettings = useAppSelector((s) => s.openSettings);
   const setNewProjectModalOpen = useAppSelector((s) => s.setNewProjectModalOpen);
+  const setNewAgentModalOpen = useAppSelector((s) => s.setNewAgentModalOpen);
 
   const [projectsSectionOpen, setProjectsSectionOpen] = useState(true);
   const [conversationsSectionOpen, setConversationsSectionOpen] = useState(true);
@@ -97,6 +103,17 @@ export function Sidebar() {
             className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-[#1A1A20] text-[#E4E4E7] transition-colors hover:bg-[#23232B] hover:text-[#FAFAFA]"
           >
             <Plus className="h-4 w-4" strokeWidth={1.75} />
+          </button>
+
+          <button
+            type="button"
+            data-testid="new-agent-session-btn"
+            aria-label="New agent session"
+            title="New Agent Session"
+            onClick={() => setNewAgentModalOpen(true)}
+            className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-[#8E8E99] transition-colors hover:bg-white/[0.06] hover:text-[#FAFAFA]"
+          >
+            <Bot className="h-4 w-4" strokeWidth={1.5} />
           </button>
 
           <button
@@ -199,8 +216,13 @@ export function Sidebar() {
 
   const renderSessionRow = (session: SessionSummary, indented: boolean) => {
     const selected = session.id === activeSessionId;
-    const isWorking = Boolean(streamingBySession[session.id]?.turnActive);
-    const isWaitingApproval = Boolean(pendingInterruptBySession[session.id]);
+    const isPinnedSplit = session.id === splitSessionId;
+    const isWorking =
+      Boolean(streamingBySession[session.id]?.turnActive) || session.agentState === "working";
+    const isWaitingApproval =
+      Boolean(pendingInterruptBySession[session.id]) || session.agentState === "waiting-human";
+    const isError = session.agentState === "error";
+    const unreadMail = session.unreadMailCount ?? 0;
     const ageLabel = formatRelativeCompact(session.updatedAtMs, nowMs);
     const exactTime = formatExactLocalTime(session.updatedAtMs);
 
@@ -216,15 +238,45 @@ export function Sidebar() {
           } ${
             selected
               ? "bg-white/[0.07] font-medium text-[#FAFAFA]"
-              : "text-[#B4B4BE] hover:bg-white/[0.04] hover:text-[#FAFAFA]"
+              : isPinnedSplit
+                ? "bg-white/[0.04] text-[#E4E4E7]"
+                : "text-[#B4B4BE] hover:bg-white/[0.04] hover:text-[#FAFAFA]"
           }`}
         >
-          <span className="truncate">{session.title}</span>
-          <span className="flex shrink-0 items-center transition-opacity group-hover:opacity-0">
+          <span className="flex min-w-0 items-center gap-1.5 truncate">
+            {session.agentName && (
+              <span
+                data-testid={`session-handle-${session.id}`}
+                className="shrink-0 font-mono text-[10.5px] text-[#93c5fd]"
+              >
+                @{session.agentName}
+              </span>
+            )}
+            <span className="truncate">
+              {session.agentName && session.title === `@${session.agentName}` ? "" : session.title}
+            </span>
+            {session.workspaceMode === "worktree" && (
+              <GitBranch
+                aria-label="Isolated worktree"
+                className="h-3 w-3 shrink-0 text-[#71717A]"
+                strokeWidth={1.6}
+              />
+            )}
+          </span>
+          <span className="flex shrink-0 items-center gap-1.5 transition-opacity group-hover:opacity-0">
+            {unreadMail > 0 && (
+              <span
+                data-testid={`session-unread-mail-${session.id}`}
+                title={`${unreadMail} unread mailbox message(s)`}
+                className="inline-flex min-w-[15px] items-center justify-center rounded-full bg-white/[0.09] px-1 font-mono text-[10px] leading-4 text-[#93c5fd]"
+              >
+                {unreadMail}
+              </span>
+            )}
             {isWaitingApproval ? (
               <span
                 data-testid={`session-waiting-${session.id}`}
-                title="Waiting for approval"
+                title="Waiting for human approval"
                 className="inline-flex items-center text-[#fcd34d]"
               >
                 <Terminal className="h-3 w-3 animate-pulse" strokeWidth={1.75} />
@@ -237,6 +289,12 @@ export function Sidebar() {
               >
                 <WorkingDotsIcon />
               </span>
+            ) : isError ? (
+              <span
+                data-testid={`session-error-${session.id}`}
+                title="Last background run failed"
+                className="h-1.5 w-1.5 rounded-full bg-[#fca5a5]"
+              />
             ) : (
               <span
                 data-testid={`session-age-${session.id}`}
@@ -248,17 +306,36 @@ export function Sidebar() {
             )}
           </span>
         </button>
-        <button
-          type="button"
-          aria-label={`Delete ${session.title}`}
-          onClick={(event) => {
-            event.stopPropagation();
-            void deleteSession(session.id);
-          }}
-          className="absolute right-1.5 rounded p-1 text-[#71717A] opacity-0 transition-opacity hover:bg-white/[0.08] hover:text-[#fca5a5] focus:opacity-100 group-hover:opacity-100"
-        >
-          <Trash2 className="h-3 w-3" strokeWidth={1.5} />
-        </button>
+        <div className="absolute right-1 flex items-center gap-0.5 opacity-0 transition-opacity focus-within:opacity-100 group-hover:opacity-100">
+          {!selected && (
+            <button
+              type="button"
+              data-testid={`session-split-${session.id}`}
+              aria-label={`Open ${session.title} in split view`}
+              title={isPinnedSplit ? "Close split view" : "Open in split view"}
+              onClick={(event) => {
+                event.stopPropagation();
+                void setSplitSessionId(isPinnedSplit ? null : session.id);
+              }}
+              className={`rounded p-1 transition-colors hover:bg-white/[0.08] ${
+                isPinnedSplit ? "text-[#93c5fd]" : "text-[#71717A] hover:text-[#FAFAFA]"
+              }`}
+            >
+              <Columns2 className="h-3 w-3" strokeWidth={1.6} />
+            </button>
+          )}
+          <button
+            type="button"
+            aria-label={`Delete ${session.title}`}
+            onClick={(event) => {
+              event.stopPropagation();
+              void deleteSession(session.id);
+            }}
+            className="rounded p-1 text-[#71717A] transition-colors hover:bg-white/[0.08] hover:text-[#fca5a5]"
+          >
+            <Trash2 className="h-3 w-3" strokeWidth={1.5} />
+          </button>
+        </div>
       </li>
     );
   };
@@ -271,23 +348,35 @@ export function Sidebar() {
     >
       {/* Primary actions */}
       <div className="flex flex-col gap-0.5">
-        <button
-          type="button"
-          data-testid="new-session-btn"
-          onClick={() => void startNewConversation()}
-          className="group mb-1 flex h-8 w-full items-center justify-between rounded-lg bg-[#1A1A20] px-2.5 text-[12.5px] font-medium text-[#EAEAEF] transition-colors hover:bg-[#22222A] hover:text-[#FAFAFA]"
-        >
-          <span className="flex items-center gap-2">
-            <Plus
-              className="h-3.5 w-3.5 text-[#A1A1AA] group-hover:text-[#FAFAFA]"
-              strokeWidth={1.75}
-            />
-            <span>New Conversation</span>
-          </span>
-          <span className="rounded bg-white/[0.05] px-1.5 py-0.5 font-mono text-[10px] text-[#71717A]">
-            Ctrl+N
-          </span>
-        </button>
+        <div className="mb-1 flex items-center gap-1">
+          <button
+            type="button"
+            data-testid="new-session-btn"
+            onClick={() => void startNewConversation()}
+            className="group flex h-8 min-w-0 flex-1 items-center justify-between rounded-lg bg-[#1A1A20] px-2.5 text-[12.5px] font-medium text-[#EAEAEF] transition-colors hover:bg-[#22222A] hover:text-[#FAFAFA]"
+          >
+            <span className="flex items-center gap-2 truncate">
+              <Plus
+                className="h-3.5 w-3.5 shrink-0 text-[#A1A1AA] group-hover:text-[#FAFAFA]"
+                strokeWidth={1.75}
+              />
+              <span className="truncate">New Conversation</span>
+            </span>
+            <span className="shrink-0 rounded bg-white/[0.05] px-1.5 py-0.5 font-mono text-[10px] text-[#71717A]">
+              Ctrl+N
+            </span>
+          </button>
+          <button
+            type="button"
+            data-testid="new-agent-session-btn"
+            aria-label="New agent session"
+            title="New Agent Session (role, model & worktree)"
+            onClick={() => setNewAgentModalOpen(true)}
+            className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#1A1A20] text-[#A1A1AA] transition-colors hover:bg-[#22222A] hover:text-[#FAFAFA]"
+          >
+            <Bot className="h-3.5 w-3.5" strokeWidth={1.6} />
+          </button>
+        </div>
 
         <button
           type="button"

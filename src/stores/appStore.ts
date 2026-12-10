@@ -9,6 +9,7 @@ import type {
   CheckpointRecord,
   CodexOAuthConfig,
   CompactionOutcomeView,
+  CreateAgentSessionRequest_Deserialize,
   CreateLocalEndpointInput,
   CreateProjectInput,
   CreateScheduleInput_Deserialize,
@@ -56,6 +57,9 @@ import type {
   ScheduleRecord_Serialize,
   ScheduleRunRecord_Serialize,
   SecretScrubReport,
+  SendSessionMailRequest_Deserialize,
+  SendSessionMailResponse_Serialize,
+  SessionAgentState,
   SessionSummary,
   SessionSummary_Serialize,
   SessionTranscriptView_Serialize,
@@ -77,6 +81,8 @@ import type {
   UpdateScheduleInput_Deserialize,
   UpsertLocalModelOverrideInput_Deserialize,
   WebSearchConfigView_Serialize,
+  WorktreeApplyOutcome,
+  WorktreeStatusView,
 } from "../bindings/tauri";
 import {
   type ActiveStreamState,
@@ -136,6 +142,26 @@ export interface NavHistoryEntry {
   sessionId: string | null;
 }
 
+export interface SessionStateChangedEvent {
+  sessionId: string;
+  projectId: string;
+  agentState: SessionAgentState;
+  unreadMailCount: number;
+}
+
+export interface MailboxUpdatedEvent {
+  projectId: string;
+  toSessionId: string;
+  fromSessionId: string | null;
+  unreadMailCount: number;
+}
+
+export interface SessionInterruptEvent {
+  sessionId: string;
+  projectId: string;
+  request: InterruptRequest_Deserialize;
+}
+
 export interface AppState {
   runtime: RuntimeMode;
   appInfo: AppInfo | null;
@@ -152,6 +178,9 @@ export interface AppState {
   settingsOpen: boolean;
   activeSettingsSection: SettingsSection;
   newProjectModalOpen: boolean;
+  newAgentModalOpen: boolean;
+  splitSessionId: string | null;
+  worktreeStatusBySession: Record<string, WorktreeStatusView | null>;
   loading: boolean;
   error: string | null;
   providerStatuses: ProviderStatusView_Serialize[];
@@ -461,6 +490,22 @@ export interface AppActions {
   ) => Promise<WebSearchConfigView_Serialize>;
   loadSubagentRoleRoutes: () => Promise<SubagentRoleRoutesView>;
   saveSubagentRoleRoutes: (input: SaveSubagentRoleRoutesInput) => Promise<SubagentRoleRoutesView>;
+  setNewAgentModalOpen: (open: boolean) => void;
+  setSplitSessionId: (sessionId: string | null) => Promise<void>;
+  createAgentSession: (
+    input: CreateAgentSessionRequest_Deserialize,
+    selectCreated?: boolean,
+  ) => Promise<SessionSummary_Serialize | null>;
+  sendSessionMail: (
+    input: SendSessionMailRequest_Deserialize,
+  ) => Promise<SendSessionMailResponse_Serialize | null>;
+  refreshWorktreeStatus: (sessionId: string) => Promise<WorktreeStatusView | null>;
+  applySessionWorktree: (sessionId: string) => Promise<WorktreeApplyOutcome | null>;
+  discardSessionWorktree: (sessionId: string) => Promise<SessionSummary_Serialize | null>;
+  pruneOrphanWorktrees: () => Promise<number>;
+  handleSessionStateChanged: (payload: SessionStateChangedEvent) => void;
+  handleMailboxUpdated: (payload: MailboxUpdatedEvent) => void;
+  handleSessionInterruptRequested: (payload: SessionInterruptEvent) => void;
 }
 
 export type AppStore = AppState & AppActions;
@@ -633,6 +678,9 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
       settingsOpen: false,
       activeSettingsSection: "projects",
       newProjectModalOpen: false,
+      newAgentModalOpen: false,
+      splitSessionId: null,
+      worktreeStatusBySession: {},
       loading: false,
       error: null,
       providerStatuses: [],
@@ -1036,10 +1084,13 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
             const { [id]: _i, ...remainingInterrupts } = state.pendingInterruptBySession;
             const { [id]: _te, ...remainingToolEvents } = state.toolEventsBySession;
             const { [id]: _cp, ...remainingCheckpoints } = state.checkpointsBySession;
+            const { [id]: _wt, ...remainingWorktrees } = state.worktreeStatusBySession;
 
             return {
               sessionsByProject: updatedByProject,
               activeSessionId: nextActiveId,
+              splitSessionId: state.splitSessionId === id ? null : state.splitSessionId,
+              worktreeStatusBySession: remainingWorktrees,
               transcriptsBySession: remainingTranscripts,
               streamingBySession: remainingStreams,
               turnMetaBySession: remainingMeta,
@@ -2943,6 +2994,234 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
         const subagentRoleRoutes = await client.saveSubagentRoleRoutes(input);
         set({ subagentRoleRoutes });
         return subagentRoleRoutes;
+      },
+
+      setNewAgentModalOpen(open) {
+        set({ newAgentModalOpen: open });
+      },
+
+      async setSplitSessionId(sessionId) {
+        if (!sessionId || sessionId === get().activeSessionId) {
+          set({ splitSessionId: null });
+          return;
+        }
+        set({ splitSessionId: sessionId });
+        if (!get().transcriptsBySession[sessionId]) {
+          try {
+            const transcript = await client.loadSessionTranscript(sessionId);
+            set((state) => ({
+              transcriptsBySession: {
+                ...state.transcriptsBySession,
+                [sessionId]: transcript,
+              },
+              plansBySession: {
+                ...state.plansBySession,
+                [sessionId]: transcript.plans,
+              },
+              todosBySession: {
+                ...state.todosBySession,
+                [sessionId]: transcript.todos,
+              },
+            }));
+          } catch {
+            // Keep split pane resilient if transcript load fails transiently.
+          }
+        }
+      },
+
+      async createAgentSession(input, selectCreated = true) {
+        set({ error: null });
+        try {
+          const created = await client.createAgentSession(input);
+          const list = await client.listSessions(created.projectId);
+          set((state) => ({
+            sessionsByProject: {
+              ...state.sessionsByProject,
+              [created.projectId]: list,
+            },
+            newAgentModalOpen: false,
+          }));
+          if (created.workspaceMode === "worktree") {
+            void get().refreshWorktreeStatus(created.id);
+          }
+          if (selectCreated) {
+            await get().selectSession(created.id, created.projectId);
+          }
+          return created;
+        } catch (err) {
+          set({ error: formatError(err) });
+          return null;
+        }
+      },
+
+      async sendSessionMail(input) {
+        set({ error: null });
+        try {
+          const response = await client.sendSessionMail(input);
+          const list = await client.listSessions(input.projectId).catch(() => null);
+          if (list) {
+            set((state) => ({
+              sessionsByProject: {
+                ...state.sessionsByProject,
+                [input.projectId]: list,
+              },
+            }));
+          }
+          return response;
+        } catch (err) {
+          set({ error: formatError(err) });
+          return null;
+        }
+      },
+
+      async refreshWorktreeStatus(sessionId) {
+        try {
+          const status = await client.getSessionWorktreeStatus(sessionId);
+          set((state) => ({
+            worktreeStatusBySession: {
+              ...state.worktreeStatusBySession,
+              [sessionId]: status,
+            },
+          }));
+          return status;
+        } catch {
+          set((state) => ({
+            worktreeStatusBySession: {
+              ...state.worktreeStatusBySession,
+              [sessionId]: null,
+            },
+          }));
+          return null;
+        }
+      },
+
+      async applySessionWorktree(sessionId) {
+        set({ error: null });
+        try {
+          const outcome = await client.applySessionWorktree(sessionId);
+          void get().refreshWorktreeStatus(sessionId);
+          return outcome;
+        } catch (err) {
+          set({ error: formatError(err) });
+          return null;
+        }
+      },
+
+      async discardSessionWorktree(sessionId) {
+        set({ error: null });
+        try {
+          const updated = await client.discardSessionWorktree(sessionId);
+          set((state) => {
+            const list = state.sessionsByProject[updated.projectId] ?? [];
+            return {
+              sessionsByProject: {
+                ...state.sessionsByProject,
+                [updated.projectId]: list.map((s) => (s.id === updated.id ? updated : s)),
+              },
+              worktreeStatusBySession: {
+                ...state.worktreeStatusBySession,
+                [sessionId]: null,
+              },
+            };
+          });
+          return updated;
+        } catch (err) {
+          set({ error: formatError(err) });
+          return null;
+        }
+      },
+
+      async pruneOrphanWorktrees() {
+        set({ error: null });
+        const removed = await client.pruneOrphanWorktrees();
+        await get().runDiagnostics(get().activeProjectId);
+        return removed;
+      },
+
+      handleSessionStateChanged(payload) {
+        const { sessionId, projectId, agentState, unreadMailCount } = payload;
+        const list = get().sessionsByProject[projectId] ?? [];
+        const exists = list.some((s) => s.id === sessionId);
+        if (!exists) {
+          void client
+            .listSessions(projectId)
+            .then((fresh) => {
+              set((state) => ({
+                sessionsByProject: {
+                  ...state.sessionsByProject,
+                  [projectId]: fresh,
+                },
+              }));
+            })
+            .catch(() => {});
+          return;
+        }
+
+        set((state) => ({
+          sessionsByProject: {
+            ...state.sessionsByProject,
+            [projectId]: (state.sessionsByProject[projectId] ?? []).map((s) =>
+              s.id === sessionId ? { ...s, agentState, unreadMailCount } : s,
+            ),
+          },
+          pendingInterruptBySession:
+            agentState !== "waiting-human" && state.pendingInterruptBySession[sessionId]
+              ? { ...state.pendingInterruptBySession, [sessionId]: null }
+              : state.pendingInterruptBySession,
+        }));
+
+        if (
+          agentState === "idle" &&
+          (get().activeSessionId === sessionId || get().splitSessionId === sessionId)
+        ) {
+          void client
+            .loadSessionTranscript(sessionId)
+            .then((transcript) => {
+              set((state) => ({
+                transcriptsBySession: {
+                  ...state.transcriptsBySession,
+                  [sessionId]: transcript,
+                },
+                plansBySession: {
+                  ...state.plansBySession,
+                  [sessionId]: transcript.plans,
+                },
+                todosBySession: {
+                  ...state.todosBySession,
+                  [sessionId]: transcript.todos,
+                },
+              }));
+            })
+            .catch(() => {});
+        }
+      },
+
+      handleMailboxUpdated(payload) {
+        const { projectId, toSessionId, unreadMailCount } = payload;
+        set((state) => ({
+          sessionsByProject: {
+            ...state.sessionsByProject,
+            [projectId]: (state.sessionsByProject[projectId] ?? []).map((s) =>
+              s.id === toSessionId ? { ...s, unreadMailCount } : s,
+            ),
+          },
+        }));
+      },
+
+      handleSessionInterruptRequested(payload) {
+        const { sessionId, projectId, request } = payload;
+        set((state) => ({
+          pendingInterruptBySession: {
+            ...state.pendingInterruptBySession,
+            [sessionId]: request,
+          },
+          sessionsByProject: {
+            ...state.sessionsByProject,
+            [projectId]: (state.sessionsByProject[projectId] ?? []).map((s) =>
+              s.id === sessionId ? { ...s, agentState: "waiting-human" } : s,
+            ),
+          },
+        }));
       },
     };
   });
