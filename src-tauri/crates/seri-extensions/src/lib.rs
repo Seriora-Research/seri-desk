@@ -25,7 +25,8 @@ pub use archivist::{
     SKILL_WRITE_TOOL_NAME,
 };
 pub use compactor::{
-    build_compactor_digest, compact_pending_trajectories, compact_session_trajectory,
+    build_compactor_digest, compact_pending_trajectories,
+    compact_pending_trajectories_with_progress, compact_session_trajectory,
     compute_trajectory_metrics, decode_compaction_record, parse_compactor_narrative,
     render_compacted_trajectory_for_evolver, validate_narrative_safety, CompactedTrajectory,
     CompactionBatchReport, CompactionNarrative, DeterministicTrajectoryMetrics, FrictionMoment,
@@ -34,8 +35,9 @@ pub use compactor::{
 pub use error::ExtensionError;
 pub use evolver::{
     apply_evolver_operations, parse_evolver_response, preview_evolve_run, run_evolver_pass,
-    EvolverOperation, EvolverResponse, PolicyEvolvePreview, PolicyEvolveReport,
-    EVOLVER_SYSTEM_PROMPT, MAX_COMPACTIONS_PER_EVOLVE, MIN_SESSIONS_FOR_EVOLVE,
+    run_evolver_pass_with_progress, EvolverOperation, EvolverResponse, PolicyEvolvePreview,
+    PolicyEvolveProgress, PolicyEvolveReport, PolicyEvolveStage, EVOLVER_SYSTEM_PROMPT,
+    MAX_COMPACTIONS_PER_EVOLVE, MIN_SESSIONS_FOR_EVOLVE,
 };
 pub use github::{
     download_github_tarball, extract_github_tarball, parse_github_plugin_source,

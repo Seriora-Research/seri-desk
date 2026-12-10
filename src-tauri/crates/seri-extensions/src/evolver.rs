@@ -8,7 +8,7 @@ use seri_storage::Database;
 use tokio_util::sync::CancellationToken;
 
 use crate::compactor::{
-    compact_pending_trajectories, decode_compaction_record,
+    compact_pending_trajectories_with_progress, decode_compaction_record,
     render_compacted_trajectory_for_evolver, CompactedTrajectory,
 };
 use crate::error::ExtensionError;
@@ -120,6 +120,26 @@ pub struct PolicyEvolvePreview {
     pub estimated_cost_usd: Option<f64>,
     pub can_run: bool,
     pub blocked_reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "kebab-case")]
+pub enum PolicyEvolveStage {
+    Compacting,
+    Filtering,
+    Analyzing,
+    Validating,
+    Done,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct PolicyEvolveProgress {
+    pub stage: PolicyEvolveStage,
+    pub current: u32,
+    pub total: u32,
+    pub percent: u32,
+    pub message: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
@@ -413,14 +433,69 @@ pub async fn run_evolver_pass(
     evolver_summarizer: &dyn SummaryGenerator,
     cancel: CancellationToken,
 ) -> Result<PolicyEvolveReport, ExtensionError> {
-    let compact_report = compact_pending_trajectories(
+    run_evolver_pass_with_progress(
+        db,
+        policy_store,
+        inbox,
+        target_tier,
+        compactor_summarizer,
+        evolver_summarizer,
+        cancel,
+        &|_| {},
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn run_evolver_pass_with_progress(
+    db: &Database,
+    policy_store: &PolicyStore,
+    inbox: &ReviewInbox,
+    target_tier: ModelTier,
+    compactor_summarizer: &dyn SummaryGenerator,
+    evolver_summarizer: &dyn SummaryGenerator,
+    cancel: CancellationToken,
+    on_progress: &(dyn Fn(PolicyEvolveProgress) + Send + Sync),
+) -> Result<PolicyEvolveReport, ExtensionError> {
+    on_progress(PolicyEvolveProgress {
+        stage: PolicyEvolveStage::Compacting,
+        current: 0,
+        total: 0,
+        percent: 5,
+        message: "Checking uncompacted session trajectories...".to_string(),
+    });
+
+    let compact_report = compact_pending_trajectories_with_progress(
         db,
         compactor_summarizer,
         None,
         MAX_COMPACTIONS_PER_EVOLVE,
         cancel.clone(),
+        &|current, total, _session_id| {
+            let pct = (current.saturating_sub(1) * 50)
+                .checked_div(total)
+                .map_or(55, |v| 5 + v.min(50));
+            on_progress(PolicyEvolveProgress {
+                stage: PolicyEvolveStage::Compacting,
+                current: u32::try_from(current).unwrap_or(u32::MAX),
+                total: u32::try_from(total).unwrap_or(u32::MAX),
+                percent: u32::try_from(pct).unwrap_or(55),
+                message: format!("Compacting session {current} of {total}..."),
+            });
+        },
     )
     .await?;
+
+    on_progress(PolicyEvolveProgress {
+        stage: PolicyEvolveStage::Filtering,
+        current: 0,
+        total: 0,
+        percent: 60,
+        message: format!(
+            "Selecting eligible '{}' trajectories...",
+            target_tier.as_str()
+        ),
+    });
 
     let allowed_tiers = eligible_source_tiers_for(target_tier);
     let records =
@@ -451,6 +526,13 @@ pub async fn run_evolver_pass(
 
     let sessions_analyzed = u32::try_from(compactions.len()).unwrap_or(u32::MAX);
     if compactions.len() < MIN_SESSIONS_FOR_EVOLVE {
+        on_progress(PolicyEvolveProgress {
+            stage: PolicyEvolveStage::Done,
+            current: sessions_analyzed,
+            total: sessions_analyzed,
+            percent: 100,
+            message: "Not enough eligible sessions.".to_string(),
+        });
         return Ok(PolicyEvolveReport {
             target_tier,
             sessions_analyzed,
@@ -468,6 +550,16 @@ pub async fn run_evolver_pass(
         });
     }
 
+    on_progress(PolicyEvolveProgress {
+        stage: PolicyEvolveStage::Analyzing,
+        current: sessions_analyzed,
+        total: sessions_analyzed,
+        percent: 72,
+        message: format!(
+            "Analyzing recurring harness patterns across {sessions_analyzed} sessions..."
+        ),
+    });
+
     let current_policy = policy_store.read_active(target_tier)?;
     let user_prompt = build_evolver_user_prompt(target_tier, &current_policy, &compactions);
     let reply = evolver_summarizer
@@ -480,6 +572,14 @@ pub async fn run_evolver_pass(
         )
         .await
         .map_err(|err| ExtensionError::InvalidInput(format!("evolver LLM failed: {err}")))?;
+
+    on_progress(PolicyEvolveProgress {
+        stage: PolicyEvolveStage::Validating,
+        current: sessions_analyzed,
+        total: sessions_analyzed,
+        percent: 90,
+        message: "Validating evidence, rule shape, and safety checks...".to_string(),
+    });
 
     let mut total_usage = compact_report.usage;
     total_usage.input_tokens = total_usage
@@ -510,6 +610,13 @@ pub async fn run_evolver_pass(
         } else {
             parsed.summary.trim().to_string()
         };
+        on_progress(PolicyEvolveProgress {
+            stage: PolicyEvolveStage::Done,
+            current: sessions_analyzed,
+            total: sessions_analyzed,
+            percent: 100,
+            message: "Analysis complete — no new rules met the evidence bar.".to_string(),
+        });
         return Ok(PolicyEvolveReport {
             target_tier,
             sessions_analyzed,
@@ -549,6 +656,14 @@ pub async fn run_evolver_pass(
         proposed_content: next_content,
         base_sha256,
     })?;
+
+    on_progress(PolicyEvolveProgress {
+        stage: PolicyEvolveStage::Done,
+        current: sessions_analyzed,
+        total: sessions_analyzed,
+        percent: 100,
+        message: format!("Staged {accepted} policy update(s) in Pending Review."),
+    });
 
     Ok(PolicyEvolveReport {
         target_tier,
