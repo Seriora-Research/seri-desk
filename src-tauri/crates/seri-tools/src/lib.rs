@@ -10,6 +10,7 @@ pub mod safety;
 pub mod suite;
 pub mod tools;
 pub mod truncate;
+pub mod worktree;
 
 pub use checkpoint::{
     normalize_checkpoint_path, CheckpointStore, CheckpointWarningCallback, DEFAULT_KEEP_SESSIONS,
@@ -58,4 +59,10 @@ pub use tools::{
 pub use truncate::{
     cap_from_bounded_windows, cap_head_tail, cap_tool_result, omission_marker, utf16_len,
     BoundedHeadTailSink, DEFAULT_MAX_TOOL_RESULT_UTF16,
+};
+pub use worktree::{
+    apply_worktree_to_base, create_session_worktree, discard_session_worktree,
+    inspect_worktree_status, prune_orphan_worktrees, resolve_git_toplevel, scan_orphan_worktrees,
+    session_worktree_branch, session_worktree_dir, CreatedWorktree, OrphanWorktreeEntry,
+    WorktreeApplyOutcome, WorktreeFileChange, WorktreeStatusView, WORKTREE_BRANCH_PREFIX,
 };

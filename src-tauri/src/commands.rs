@@ -24,7 +24,7 @@ use seri_storage::models::{
     UpdateProjectInput, UpdateScheduleInput, UpsertLocalModelOverrideInput,
 };
 use seri_storage::secrets::SecretKey;
-use seri_tools::PermissionPolicy;
+use seri_tools::{PermissionPolicy, WorktreeApplyOutcome, WorktreeStatusView};
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager, State};
 use tauri_plugin_opener::OpenerExt;
@@ -37,10 +37,12 @@ use crate::automation::{
     revoke_hooks_dir_impl, run_schedule_now_impl, update_schedule_impl,
 };
 use crate::chat::{
-    attach_session_image_impl, cancel_turn_impl, compact_session_impl, create_agent_session_impl,
-    export_session_markdown_impl, fork_session_impl, generate_session_title_impl,
-    list_checkpoints_impl, list_session_mail_impl, load_session_transcript_impl,
-    preview_restore_checkpoint_with_store, resolve_interrupt_impl, restore_checkpoint_with_store,
+    apply_session_worktree_impl, attach_session_image_impl, cancel_turn_impl,
+    cleanup_session_worktree_best_effort, compact_session_impl, create_agent_session_impl,
+    discard_session_worktree_impl, export_session_markdown_impl, fork_session_impl,
+    generate_session_title_impl, get_session_worktree_status_impl, list_checkpoints_impl,
+    list_session_mail_impl, load_session_transcript_impl, preview_restore_checkpoint_with_store,
+    prune_orphan_worktrees_impl, resolve_interrupt_impl, restore_checkpoint_with_store,
     send_chat_message_impl, send_session_mail_impl, undo_last_checkpoint_with_store,
     undo_to_message_with_store, update_session_agent_config_impl, update_session_title_impl,
     AttachedImageView, CompactionOutcomeView, CreateAgentSessionRequest, GenerateSessionTitleInput,
@@ -178,6 +180,11 @@ pub fn update_project(
 #[tauri::command]
 #[specta::specta]
 pub async fn delete_project(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    if let Ok(project_sessions) = state.db.list_sessions(&id) {
+        for session in project_sessions {
+            cleanup_session_worktree_best_effort(&state, &session.id);
+        }
+    }
     let deleted_sessions = state
         .db
         .delete_project(&id)
@@ -259,10 +266,44 @@ pub fn update_session_agent_config(
 
 #[tauri::command]
 #[specta::specta]
+pub fn get_session_worktree_status(
+    state: State<'_, AppState>,
+    session_id: String,
+) -> Result<WorktreeStatusView, String> {
+    get_session_worktree_status_impl(&state, &session_id)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn apply_session_worktree(
+    state: State<'_, AppState>,
+    session_id: String,
+) -> Result<WorktreeApplyOutcome, String> {
+    apply_session_worktree_impl(&state, &session_id)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn discard_session_worktree(
+    state: State<'_, AppState>,
+    session_id: String,
+) -> Result<SessionSummary, String> {
+    discard_session_worktree_impl(&state, &session_id)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn prune_orphan_worktrees(state: State<'_, AppState>) -> Result<u32, String> {
+    prune_orphan_worktrees_impl(&state)
+}
+
+#[tauri::command]
+#[specta::specta]
 pub async fn delete_session(state: State<'_, AppState>, id: String) -> Result<(), String> {
     state.turns.cancel_session(&id);
     state.interrupts.cancel_session(&id).await;
     state.set_compaction_hold(&id, None);
+    cleanup_session_worktree_best_effort(&state, &id);
     if state
         .db
         .delete_session(&id)

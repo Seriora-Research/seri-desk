@@ -25,7 +25,9 @@ use seri_providers::{
     StreamRequest, TurnExecutionOptions,
 };
 use seri_storage::artifacts::{validate_and_sniff_image, MAX_IMAGE_BYTES};
-use seri_storage::models::{PlanRecord, SessionAgentState, SessionSummary, StoredMessage};
+use seri_storage::models::{
+    PlanRecord, SessionAgentState, SessionSummary, SessionWorkspaceMode, StoredMessage,
+};
 use seri_tools::{
     parse_unified_file_diff, FileDiff, InterruptLifecycleEvent, PostToolHook, PreToolHook,
     ToolSuite,
@@ -60,8 +62,10 @@ pub(crate) use checkpoints::{
 pub(crate) use checkpoints::{preview_restore_checkpoint_impl, undo_last_checkpoint_impl};
 use coordinator::SessionRouteSnapshot;
 pub(crate) use coordinator::{
-    create_agent_session_impl, list_session_mail_impl, send_session_mail_impl,
-    update_session_agent_config_impl,
+    apply_session_worktree_impl, cleanup_session_worktree_best_effort,
+    collect_active_worktree_paths_and_roots, create_agent_session_impl,
+    discard_session_worktree_impl, get_session_worktree_status_impl, list_session_mail_impl,
+    prune_orphan_worktrees_impl, send_session_mail_impl, update_session_agent_config_impl,
 };
 pub use coordinator::{
     CreateAgentSessionRequest, SendSessionMailRequest, SendSessionMailResponse,
@@ -370,7 +374,23 @@ where
         }
     }
 
-    let workspace_roots: Vec<PathBuf> = project.roots.iter().map(PathBuf::from).collect();
+    let workspace_roots: Vec<PathBuf> = match session.workspace_mode {
+        SessionWorkspaceMode::Worktree => {
+            let wt_raw = session.worktree_path.as_deref().ok_or_else(|| {
+                "Session is configured for worktree isolation, but its worktree path is missing."
+                    .to_string()
+            })?;
+            let wt_path = PathBuf::from(wt_raw);
+            if !wt_path.exists() {
+                return Err(format!(
+                    "Session worktree '{}' no longer exists on disk. Discard or recreate the session worktree.",
+                    wt_path.display()
+                ));
+            }
+            vec![wt_path]
+        }
+        SessionWorkspaceMode::Inherit => project.roots.iter().map(PathBuf::from).collect(),
+    };
     let mut effective_extensions = state
         .plugins
         .resolve_effective_extensions(&state.db, &session.project_id, &workspace_roots)
@@ -393,11 +413,21 @@ where
                 .unwrap_or_default();
             format!("# Session Role{handle}\n\n{prompt}")
         });
+    let worktree_notice = (session.workspace_mode == SessionWorkspaceMode::Worktree).then(|| {
+        let branch = session
+            .worktree_branch
+            .as_deref()
+            .unwrap_or("seri/session");
+        format!(
+            "# Isolated Git Worktree\n\nYou are editing an isolated git worktree on branch `{branch}`. File writes do not touch the base working tree until applied; note that OS-level resources such as local ports and databases remain shared with other sessions."
+        )
+    });
     let session_context = [
         agents_md.as_deref().unwrap_or_default().trim(),
         always_rules_tier.trim(),
         skills_tier.trim(),
         role_override_section.as_deref().unwrap_or_default().trim(),
+        worktree_notice.as_deref().unwrap_or_default().trim(),
     ]
     .into_iter()
     .filter(|section| !section.is_empty())
