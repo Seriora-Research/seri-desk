@@ -156,6 +156,15 @@ export function SplitSessionPane({ sessionId }: { sessionId: string }) {
                 onOpenFile={(path) => void openPathInOs(path)}
               />
             )}
+            {!streamState?.turnActive && session.agentState === "working" && (
+              <div
+                data-testid="split-pane-background-working"
+                className="inline-flex items-center gap-2 py-1 text-[12px] text-[#8E8E99]"
+              >
+                <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-[#93c5fd]" />
+                <span>Working on mailbox task…</span>
+              </div>
+            )}
             {pendingInterrupt && (
               <InterruptCard
                 request={pendingInterrupt}

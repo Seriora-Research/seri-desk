@@ -417,6 +417,16 @@ export function ChatView() {
               </>
             )}
 
+            {!streamState?.turnActive && activeSession?.agentState === "working" && (
+              <div
+                data-testid="chat-background-working"
+                className="inline-flex items-center gap-2 py-1 text-[12px] text-[#8E8E99]"
+              >
+                <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-[#93c5fd]" />
+                <span>Working on mailbox task…</span>
+              </div>
+            )}
+
             {sessionTodos.length > 0 && <TodoBlock items={sessionTodos} />}
 
             {sessionSubagents.length > 0 && (
