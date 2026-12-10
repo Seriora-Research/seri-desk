@@ -56,7 +56,8 @@ seri-desk/
 │       ├── phase-05-plan-artifacts-memory-plugins.md
 │       ├── phase-06-automation-hooks-polish.md
 │       ├── phase-07-trajectory-policy.md
-│       └── phase-08-multi-session-mailbox.md
+│       ├── phase-08-multi-session-mailbox.md
+│       └── phase-09-antigravity-acp.md
 ├── src/                                # Frontend React + TypeScript
 │   ├── bindings/                       # Tipos autogenerados desde Rust (no editar a mano)
 │   ├── stores/                         # Store único particionado por slices (sessions, chat, settings, ui)
