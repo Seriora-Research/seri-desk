@@ -220,6 +220,7 @@ export interface DesktopClient {
   listActiveSkills(projectId: string): Promise<SkillSummaryView_Serialize[]>;
   listPlugins(projectId: string | null): Promise<PluginSummary_Serialize[]>;
   installPluginFromFolder(sourceDir: string): Promise<PluginSummary_Serialize>;
+  installPluginFromGithub(source: string): Promise<PluginSummary_Serialize>;
   setPluginEnabled(
     pluginId: string,
     scopeKey: string,
@@ -681,6 +682,7 @@ export function createTauriClient(): DesktopClient {
     listActiveSkills: (projectId) => commands.listActiveSkills(projectId),
     listPlugins: (projectId) => commands.listPlugins(projectId),
     installPluginFromFolder: (sourceDir) => commands.installPluginFromFolder(sourceDir),
+    installPluginFromGithub: (source) => commands.installPluginFromGithub(source),
     setPluginEnabled: (pluginId, scopeKey, enabled) =>
       commands.setPluginEnabled(pluginId, scopeKey, enabled),
     uninstallPlugin: async (pluginId) => {
@@ -2848,6 +2850,40 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
         description: `Installed from ${trimmed}`,
         installPath: trimmed,
         sourceUrl: null,
+        globalEnabled: true,
+        projectEnabled: null,
+        skillCount: 1,
+        ruleCount: 0,
+        agentCount: 0,
+        mcpServerCount: 0,
+        hasHooks: false,
+        requiresTrustReview: false,
+      };
+      pluginsMap.set(id, summary);
+      return { ...summary };
+    },
+    async installPluginFromGithub(source) {
+      const trimmed = source.trim();
+      if (!trimmed) {
+        throw new Error("GitHub plugin source cannot be empty.");
+      }
+      if (seed.onInstallPlugin) {
+        const installed = await seed.onInstallPlugin(trimmed);
+        pluginsMap.set(installed.id, { ...installed });
+        return { ...installed };
+      }
+      const canonical = trimmed.startsWith("https://")
+        ? trimmed.replace(/\.git$/i, "")
+        : `https://github.com/${trimmed.replace(/@.*$/, "").replace(/\.git$/i, "")}`;
+      const slug = canonical.split("/").filter(Boolean).pop() ?? nextId("plugin");
+      const id = slug.toLowerCase().replace(/[^a-z0-9-]/g, "-") || nextId("plugin");
+      const summary: PluginSummary_Serialize = {
+        id,
+        name: slug,
+        version: "1.0.0",
+        description: `Installed from ${canonical}`,
+        installPath: `/plugins/${id}`,
+        sourceUrl: canonical,
         globalEnabled: true,
         projectEnabled: null,
         skillCount: 1,

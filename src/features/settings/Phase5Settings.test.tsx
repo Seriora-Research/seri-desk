@@ -322,6 +322,22 @@ describe("Phase 5 Settings: Pending Review (Memory & Skills) and Plugins & MCP",
       expect(within(modal).queryByTestId("plugin-card-git-helper")).not.toBeInTheDocument();
     });
 
+    // Install a plugin bundle directly from a GitHub repo shorthand.
+    fireEvent.change(within(modal).getByTestId("plugin-install-path"), {
+      target: { value: "Seriora-Research/github-bundle" },
+    });
+    fireEvent.click(within(modal).getByTestId("plugin-install-submit"));
+    await waitFor(() => {
+      expect(within(modal).getByTestId("plugin-card-github-bundle")).toBeInTheDocument();
+      expect(within(modal).getByTestId("plugin-source-github-bundle")).toHaveTextContent(
+        "github.com/Seriora-Research/github-bundle",
+      );
+    });
+    fireEvent.click(within(modal).getByTestId("plugin-uninstall-github-bundle"));
+    await waitFor(() => {
+      expect(within(modal).queryByTestId("plugin-card-github-bundle")).not.toBeInTheDocument();
+    });
+
     // Approve stdio MCP server and refresh its tools.
     expect(within(modal).getByTestId("mcp-server-local-fs")).toHaveTextContent("9a8b7c6d5e4f");
     fireEvent.click(within(modal).getByTestId("mcp-approve-local-fs"));

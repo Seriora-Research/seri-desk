@@ -44,6 +44,27 @@ function truncateSha(sha: string): string {
   return sha.length > 12 ? `${sha.slice(0, 12)}…` : sha;
 }
 
+function isGitHubPluginSource(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (/^https:\/\/(www\.)?github\.com\/[^/\s]+\/[^/\s]+/i.test(trimmed)) {
+    return true;
+  }
+  if (
+    trimmed.startsWith("/") ||
+    trimmed.startsWith(".") ||
+    trimmed.startsWith("~") ||
+    trimmed.includes("\\") ||
+    trimmed.includes(":")
+  ) {
+    return false;
+  }
+  return /^[A-Za-z0-9][A-Za-z0-9_.-]*\/[A-Za-z0-9_.-]+(?:@[A-Za-z0-9._/-]+)?$/.test(trimmed);
+}
+
+function formatPluginSourceLabel(sourceUrl: string): string {
+  return sourceUrl.replace(/^https?:\/\//i, "");
+}
+
 function splitCommandArgs(raw: string): string[] {
   const args: string[] = [];
   let current = "";
@@ -92,6 +113,7 @@ export function PluginsSettings() {
   const approveHooksDir = useAppSelector((s) => s.approveHooksDir);
   const revokeHooksDir = useAppSelector((s) => s.revokeHooksDir);
   const installPluginFromFolder = useAppSelector((s) => s.installPluginFromFolder);
+  const installPluginFromGithub = useAppSelector((s) => s.installPluginFromGithub);
   const setPluginEnabled = useAppSelector((s) => s.setPluginEnabled);
   const uninstallPlugin = useAppSelector((s) => s.uninstallPlugin);
   const approveMcpStdioServer = useAppSelector((s) => s.approveMcpStdioServer);
@@ -219,7 +241,11 @@ export function PluginsSettings() {
     setBusyKey("install");
     setLocalError(null);
     try {
-      await installPluginFromFolder(trimmed);
+      if (isGitHubPluginSource(trimmed)) {
+        await installPluginFromGithub(trimmed);
+      } else {
+        await installPluginFromFolder(trimmed);
+      }
       setInstallPath("");
     } catch (err) {
       setLocalError(formatError(err));
@@ -712,8 +738,8 @@ export function PluginsSettings() {
               <Input
                 value={installPath}
                 data-testid="plugin-install-path"
-                aria-label="Plugin folder path"
-                placeholder="Local plugin folder containing plugin.json..."
+                aria-label="Plugin folder or GitHub repository"
+                placeholder="Local folder or GitHub repo (owner/repo or https://github.com/...)"
                 disabled={busyKey === "install"}
                 onChange={(e) => setInstallPath(e.target.value)}
                 className="h-8 min-w-[200px] flex-1 font-mono text-xs"
@@ -735,7 +761,7 @@ export function PluginsSettings() {
                 data-testid="plugin-install-submit"
                 disabled={busyKey === "install" || installPath.trim().length === 0}
               >
-                <span>Install</span>
+                <span>{busyKey === "install" ? "Installing…" : "Install"}</span>
               </Button>
             </form>
 
@@ -780,6 +806,15 @@ export function PluginsSettings() {
                             <span>· {plugin.agentCount} agents</span>
                             <span>· {plugin.mcpServerCount} mcp</span>
                             {plugin.hasHooks && <span>· hooks</span>}
+                            {plugin.sourceUrl && (
+                              <span
+                                data-testid={`plugin-source-${plugin.id}`}
+                                title={plugin.sourceUrl}
+                                className="truncate font-mono text-[#71717A]"
+                              >
+                                · {formatPluginSourceLabel(plugin.sourceUrl)}
+                              </span>
+                            )}
                           </div>
                         </div>
 

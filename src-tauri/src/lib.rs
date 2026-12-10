@@ -90,6 +90,7 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
         commands::list_active_skills,
         commands::list_plugins,
         commands::install_plugin_from_folder,
+        commands::install_plugin_from_github,
         commands::set_plugin_enabled,
         commands::uninstall_plugin,
         commands::list_mcp_servers,

@@ -3,6 +3,7 @@
 pub mod archivist;
 pub mod error;
 pub(crate) mod frontmatter;
+pub mod github;
 pub mod hooks;
 pub mod injection_scan;
 pub mod mcp;
@@ -21,6 +22,10 @@ pub use archivist::{
     SKILL_WRITE_TOOL_NAME,
 };
 pub use error::ExtensionError;
+pub use github::{
+    download_github_tarball, extract_github_tarball, parse_github_plugin_source,
+    GitHubPluginSource, MAX_GITHUB_TARBALL_BYTES,
+};
 pub use hooks::{
     compute_hooks_manifest, discover_hook_dirs, find_hooks_config_path, load_hooks_config,
     normalize_dir_key, parse_hooks_yaml, validate_hook_script_path, DiscoveredHooksDir,

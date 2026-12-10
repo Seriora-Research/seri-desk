@@ -20,6 +20,7 @@ base64 = "0.22"
 blake3 = "1"
 chrono = "0.4"
 cron = "0.17"
+flate2 = "1.1"
 futures-core = "0.3"
 futures-util = "0.3"
 getrandom = "0.3"
@@ -37,6 +38,7 @@ sha2 = "0.10"
 similar = "2"
 specta = { version = "=2.0.0-rc.28", features = ["derive", "function", "serde_json"] }
 specta-typescript = "0.0.15"
+tar = "0.4"
 tauri = { version = "2", features = ["specta", "tray-icon"] }
 tauri-build = { version = "2", features = [] }
 tauri-plugin-dialog = "2"
@@ -45,6 +47,7 @@ tauri-plugin-notification = "2"
 tauri-plugin-opener = "2"
 tauri-plugin-updater = { version = "2", default-features = false, features = ["rustls-tls"] }
 tauri-specta = { version = "=2.0.0-rc.29", features = ["derive", "typescript"] }
+tempfile = "3"
 thiserror = "2"
 tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "sync", "time"] }
 tokio-util = "0.7"
@@ -97,4 +100,4 @@ uuid.workspace = true
 [dev-dependencies]
 futures-util.workspace = true
 rusqlite.workspace = true
-tempfile = "3"
+tempfile.workspace = true
