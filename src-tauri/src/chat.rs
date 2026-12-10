@@ -46,8 +46,8 @@ use seri_providers::{
 };
 use seri_storage::artifacts::{validate_and_sniff_image, ArtifactStore, MAX_IMAGE_BYTES};
 use seri_storage::models::{
-    CheckpointRecord, LocalPreset, PlanRecord, RestoreOutcome, RestorePlan, SessionSummary,
-    StoredMessage,
+    CheckpointKind, CheckpointRecord, LocalPreset, PlanRecord, RestoreOutcome, RestorePlan,
+    SessionSummary, StoredMessage,
 };
 use seri_storage::redact::redact_text;
 use seri_storage::secrets::{SecretKey, SecretStore};
@@ -1747,6 +1747,101 @@ pub(crate) fn restore_checkpoint_with_store(
     checkpoints
         .restore_checkpoint(session_id, &session.project_id, checkpoint_id, eol_cache)
         .map_err(|err| err.to_string())
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct UndoToMessageOutcome {
+    pub transcript: SessionTranscriptView,
+    pub restored_prompt: String,
+    pub file_restore: Option<RestoreOutcome>,
+}
+
+pub(crate) fn undo_to_message_with_store(
+    db: &Database,
+    checkpoints: &seri_tools::CheckpointStore,
+    eol_cache: &seri_tools::EolCache,
+    session_id: &str,
+    message_seq: u32,
+) -> Result<(String, Option<RestoreOutcome>), String> {
+    let session_id = session_id.trim();
+    if session_id.is_empty() {
+        return Err("Session ID cannot be empty.".to_string());
+    }
+    let session = db
+        .get_session(session_id)
+        .map_err(|err| err.to_string())?
+        .ok_or_else(|| format!("Session '{session_id}' not found."))?;
+
+    let stored = db
+        .load_session_messages(session_id)
+        .map_err(|err| err.to_string())?;
+    let target_seq = i64::from(message_seq);
+    let target = stored
+        .iter()
+        .find(|row| row.seq == target_seq)
+        .ok_or_else(|| format!("Message #{message_seq} not found in session."))?;
+    if target.role != "user" {
+        return Err("Undo to this point is only supported on user messages.".to_string());
+    }
+
+    let target_created_at_ms = target.created_at_ms;
+    let target_view = stored_message_to_view(session_id, target.clone())?;
+    let restored_prompt = target_view
+        .parts
+        .into_iter()
+        .filter_map(|part| match part {
+            MessagePartView::Text { text } if !text.trim().is_empty() => Some(text),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n");
+
+    let session_checkpoints = db
+        .list_checkpoints(session_id)
+        .map_err(|err| err.to_string())?;
+    let earliest_mutation = session_checkpoints
+        .iter()
+        .filter(|cp| {
+            cp.kind == CheckpointKind::Mutation && cp.created_at_ms >= target_created_at_ms
+        })
+        .min_by_key(|cp| (cp.created_at_ms, cp.seq));
+
+    let file_restore = if let Some(cp) = earliest_mutation {
+        Some(
+            checkpoints
+                .restore_checkpoint(session_id, &session.project_id, &cp.id, eol_cache)
+                .map_err(|err| err.to_string())?,
+        )
+    } else {
+        None
+    };
+
+    let archive =
+        ConversationArchive::load_from_db(db, session_id).map_err(|err| err.to_string())?;
+    let kept: Vec<StoredMessage> = stored
+        .into_iter()
+        .filter(|row| row.seq < target_seq)
+        .collect();
+    let (next_window_start, next_recap) = if kept.len() < archive.compact.window_start {
+        (0usize, None)
+    } else {
+        (
+            archive.compact.window_start,
+            archive.compact.recap_json.clone(),
+        )
+    };
+
+    db.save_session_turn_state(
+        session_id,
+        &kept,
+        next_window_start,
+        next_recap.as_ref(),
+        &HashSet::new(),
+    )
+    .map_err(|err| err.to_string())?;
+
+    Ok((restored_prompt, file_restore))
 }
 
 pub(crate) fn undo_last_checkpoint_with_store(
@@ -4825,5 +4920,94 @@ mod tests {
         assert_eq!(ollama_reqs.len(), 1);
         assert_eq!(ollama_reqs[0]["options"], json!({ "num_ctx": 16_384 }));
         assert!(ollama_reqs[0].get("service_tier").is_none());
+    }
+
+    #[test]
+    fn undo_to_message_rewinds_transcript_and_restores_prompt_text() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::init(dir.path().to_path_buf()).unwrap();
+        let session = state
+            .db
+            .create_session(CreateSessionInput {
+                project_id: GENERAL_PROJECT_ID.to_string(),
+                title: Some("Undo rewind test".to_string()),
+            })
+            .unwrap();
+
+        let now = 1_760_000_000_000i64;
+        let messages = vec![
+            StoredMessage {
+                seq: 1,
+                role: "user".to_string(),
+                json: json!({
+                    "role": "user",
+                    "parts": [{ "type": "text", "text": "First prompt" }]
+                }),
+                search_text: "First prompt".to_string(),
+                created_at_ms: now,
+            },
+            StoredMessage {
+                seq: 2,
+                role: "assistant".to_string(),
+                json: json!({
+                    "role": "assistant",
+                    "parts": [{ "type": "text", "text": "First reply" }]
+                }),
+                search_text: "First reply".to_string(),
+                created_at_ms: now + 100,
+            },
+            StoredMessage {
+                seq: 3,
+                role: "user".to_string(),
+                json: json!({
+                    "role": "user",
+                    "parts": [{ "type": "text", "text": "Second prompt to undo" }]
+                }),
+                search_text: "Second prompt to undo".to_string(),
+                created_at_ms: now + 200,
+            },
+            StoredMessage {
+                seq: 4,
+                role: "assistant".to_string(),
+                json: json!({
+                    "role": "assistant",
+                    "parts": [{ "type": "text", "text": "Second reply" }]
+                }),
+                search_text: "Second reply".to_string(),
+                created_at_ms: now + 300,
+            },
+        ];
+        state
+            .db
+            .replace_session_messages(&session.id, &messages, &HashSet::new())
+            .unwrap();
+
+        let (restored_prompt, file_restore) = undo_to_message_with_store(
+            &state.db,
+            &state.checkpoints,
+            &state.eol_cache,
+            &session.id,
+            3,
+        )
+        .unwrap();
+
+        assert_eq!(restored_prompt, "Second prompt to undo");
+        assert!(file_restore.is_none());
+
+        let transcript = load_session_transcript_impl(&state, &session.id).unwrap();
+        assert_eq!(transcript.messages.len(), 2);
+        assert_eq!(transcript.messages[0].seq, 1);
+        assert_eq!(transcript.messages[1].seq, 2);
+
+        // Non-user message must be rejected.
+        let err = undo_to_message_with_store(
+            &state.db,
+            &state.checkpoints,
+            &state.eol_cache,
+            &session.id,
+            2,
+        )
+        .unwrap_err();
+        assert!(err.contains("user messages"));
     }
 }

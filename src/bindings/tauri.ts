@@ -61,6 +61,7 @@ export const commands = {
 	previewRestoreCheckpoint: (sessionId: string, checkpointId: string, options?: InvokeOptions) => __TAURI_INVOKE<RestorePlan>("preview_restore_checkpoint", { sessionId, checkpointId }, options),
 	restoreCheckpoint: (sessionId: string, checkpointId: string, options?: InvokeOptions) => __TAURI_INVOKE<RestoreOutcome>("restore_checkpoint", { sessionId, checkpointId }, options),
 	undoLastCheckpoint: (sessionId: string, options?: InvokeOptions) => __TAURI_INVOKE<RestoreOutcome>("undo_last_checkpoint", { sessionId }, options),
+	undoToMessage: (sessionId: string, messageSeq: number, options?: InvokeOptions) => __TAURI_INVOKE<UndoToMessageOutcome_Serialize>("undo_to_message", { sessionId, messageSeq }, options),
 	openPathInOs: (path: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("open_path_in_os", { path }, options),
 	listSessionPlans: (sessionId: string, options?: InvokeOptions) => __TAURI_INVOKE<PlanRecord_Serialize[]>("list_session_plans", { sessionId }, options),
 	decidePlan: (planId: string, status: PlanStatus, feedback: string | null, options?: InvokeOptions) => __TAURI_INVOKE<PlanRecord_Serialize>("decide_plan", { planId, status, feedback }, options),
@@ -1334,6 +1335,20 @@ export type TurnEvent = TurnEvent_Serialize | TurnEvent_Deserialize;
 export type TurnEvent_Deserialize = { type: "text-delta"; text: string } | { type: "reasoning-delta"; text: string } | { type: "tool-call"; callId: string; name: string; argumentsJson: string } | { type: "tool-result"; callId: string; name: string; outputPreview: string; isError: boolean } | { type: "permission-denied"; callId: string; name: string; kind: DenialKind; reason: string } | { type: "interrupt-requested"; request: InterruptRequest_Deserialize } | { type: "interrupt-resolved"; interruptId: string } | { type: "plan-artifact"; plan: PlanRecord_Deserialize } | { type: "todo-updated"; items: TodoItem[] } | { type: "subagent-event"; subagentId: string; role: string; status: SubagentStatus; summary: string; usage: TokenUsage; cost: CostReport_Deserialize } | { type: "compacted"; windowStart: number; tokensBefore: number; tokensAfter: number } | { type: "compaction-held"; remainingTurns: number } | { type: "message-trimmed"; seq: number; tokensAfter: number } | { type: "usage"; usage: TokenUsage; cost: CostReport_Deserialize; servedProvider: string; latencyMs: number } | { type: "retry"; attempt: number; reason: string } | { type: "warning"; message: string } | { type: "done"; reason: DoneReason; totalUsage: TokenUsage; totalCost: CostReport_Deserialize } | { type: "error"; message: string };
 
 export type TurnEvent_Serialize = { type: "text-delta"; text: string } | { type: "reasoning-delta"; text: string } | { type: "tool-call"; callId: string; name: string; argumentsJson: string } | { type: "tool-result"; callId: string; name: string; outputPreview: string; isError: boolean } | { type: "permission-denied"; callId: string; name: string; kind: DenialKind; reason: string } | { type: "interrupt-requested"; request: InterruptRequest_Serialize } | { type: "interrupt-resolved"; interruptId: string } | { type: "plan-artifact"; plan: PlanRecord_Serialize } | { type: "todo-updated"; items: TodoItem[] } | { type: "subagent-event"; subagentId: string; role: string; status: SubagentStatus; summary: string; usage: TokenUsage; cost: CostReport_Serialize } | { type: "compacted"; windowStart: number; tokensBefore: number; tokensAfter: number } | { type: "compaction-held"; remainingTurns: number } | { type: "message-trimmed"; seq: number; tokensAfter: number } | { type: "usage"; usage: TokenUsage; cost: CostReport_Serialize; servedProvider: string; latencyMs: number } | { type: "retry"; attempt: number; reason: string } | { type: "warning"; message: string } | { type: "done"; reason: DoneReason; totalUsage: TokenUsage; totalCost: CostReport_Serialize } | { type: "error"; message: string };
+
+export type UndoToMessageOutcome = UndoToMessageOutcome_Serialize | UndoToMessageOutcome_Deserialize;
+
+export type UndoToMessageOutcome_Deserialize = {
+	transcript: SessionTranscriptView_Deserialize,
+	restoredPrompt: string,
+	fileRestore?: RestoreOutcome | null,
+};
+
+export type UndoToMessageOutcome_Serialize = {
+	transcript: SessionTranscriptView_Serialize,
+	restoredPrompt: string,
+	fileRestore: RestoreOutcome | null,
+};
 
 export type UpdateCheckResult = UpdateCheckResult_Serialize | UpdateCheckResult_Deserialize;
 

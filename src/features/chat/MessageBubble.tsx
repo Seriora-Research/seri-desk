@@ -7,6 +7,7 @@ import {
   Copy,
   GitFork,
   RotateCcw,
+  Undo2,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type {
@@ -86,12 +87,16 @@ function TurnFooter({
   createdAtMs,
   seq,
   nowMs,
+  disabled,
+  onFork,
 }: {
   meta?: TurnMetadata;
   responseText: string;
   createdAtMs: number;
   seq: number;
   nowMs: number;
+  disabled?: boolean;
+  onFork: (upToSeq: number) => void;
 }) {
   const [copied, setCopied] = useState(false);
   const relativeTime = createdAtMs > 0 ? formatRelativeAgo(createdAtMs, nowMs) : "";
@@ -149,7 +154,7 @@ function TurnFooter({
 
   return (
     <div className="mt-1.5 flex w-full items-center justify-between gap-3">
-      <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-[#52525b]">
+      <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] text-[#52525b]">
         {responseText.length > 0 && (
           <button
             type="button"
@@ -165,11 +170,22 @@ function TurnFooter({
             )}
           </button>
         )}
+        <button
+          type="button"
+          disabled={disabled}
+          data-testid="fork-msg-btn"
+          aria-label="Fork conversation from here"
+          title="Fork conversation from here"
+          onClick={() => onFork(seq)}
+          className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[#63636e] transition-colors hover:bg-white/[0.05] hover:text-[var(--text-primary)] disabled:pointer-events-none disabled:opacity-45"
+        >
+          <GitFork className="h-3.5 w-3.5" strokeWidth={1.5} />
+        </button>
         {relativeTime.length > 0 && (
           <time
             data-testid={`message-time-${seq}`}
             title={exactTime}
-            className="text-[11px] tabular-nums text-[#63636e]"
+            className="ml-0.5 text-[11px] tabular-nums text-[#63636e]"
           >
             {relativeTime}
           </time>
@@ -334,6 +350,7 @@ export interface MessageBubbleProps {
   workDurationMs?: number | null;
   disabled?: boolean;
   onFork: (upToSeq: number) => void;
+  onUndo?: (messageSeq: number) => void;
   onForkAndRerun: (upToSeq: number, model: SelectedModel) => void;
   onOpenFile?: (path: string) => void;
 }
@@ -348,11 +365,41 @@ export function MessageBubble({
   workDurationMs,
   disabled = false,
   onFork,
+  onUndo,
   onForkAndRerun,
   onOpenFile,
 }: MessageBubbleProps) {
   const [rerunOpen, setRerunOpen] = useState(false);
+  const [undoConfirmOpen, setUndoConfirmOpen] = useState(false);
+  const [userCopied, setUserCopied] = useState(false);
+  const undoConfirmRef = useRef<HTMLDivElement>(null);
   const nowMs = useRelativeTimeNow();
+
+  useEffect(() => {
+    if (!undoConfirmOpen) {
+      return;
+    }
+    const handlePointerDown = (event: MouseEvent) => {
+      if (
+        undoConfirmRef.current &&
+        event.target instanceof Node &&
+        !undoConfirmRef.current.contains(event.target)
+      ) {
+        setUndoConfirmOpen(false);
+      }
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setUndoConfirmOpen(false);
+      }
+    };
+    window.addEventListener("mousedown", handlePointerDown);
+    window.addEventListener("keydown", handleKeyDown);
+    return () => {
+      window.removeEventListener("mousedown", handlePointerDown);
+      window.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [undoConfirmOpen]);
 
   const textParts = message.parts.filter(
     (p): p is Extract<MessagePartView_Serialize, { type: "text" }> => p.type === "text",
@@ -415,6 +462,17 @@ export function MessageBubble({
   if (message.role === "user") {
     const userAge = message.createdAtMs > 0 ? formatRelativeAgo(message.createdAtMs, nowMs) : "";
     const userExact = message.createdAtMs > 0 ? formatExactLocalTime(message.createdAtMs) : "";
+    const handleCopyUser = async () => {
+      if (!fullText) return;
+      try {
+        await navigator.clipboard?.writeText(fullText);
+        setUserCopied(true);
+        window.setTimeout(() => setUserCopied(false), 1500);
+      } catch {
+        setUserCopied(false);
+      }
+    };
+    const actionsVisible = rerunOpen || undoConfirmOpen;
     return (
       <div
         data-testid={`message-user-${message.seq}`}
@@ -427,7 +485,9 @@ export function MessageBubble({
 
         <div
           className={`relative flex items-center gap-1 transition-opacity ${
-            rerunOpen ? "opacity-100" : "opacity-0 focus-within:opacity-100 group-hover:opacity-100"
+            actionsVisible
+              ? "opacity-100"
+              : "opacity-0 focus-within:opacity-100 group-hover:opacity-100"
           }`}
         >
           {userAge.length > 0 && (
@@ -439,17 +499,55 @@ export function MessageBubble({
               {userAge}
             </time>
           )}
-          <button
-            type="button"
-            disabled={disabled}
-            data-testid="fork-msg-btn"
-            aria-label="Fork from here"
-            title="Fork from here"
-            onClick={() => onFork(message.seq)}
-            className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[#63636e] transition-colors hover:bg-white/[0.06] hover:text-[var(--text-primary)] disabled:pointer-events-none disabled:opacity-45"
-          >
-            <GitFork className="h-3.5 w-3.5" strokeWidth={1.5} />
-          </button>
+          {fullText.length > 0 && (
+            <button
+              type="button"
+              data-testid="copy-user-msg-btn"
+              aria-label="Copy message"
+              title={userCopied ? "Copied" : "Copy message"}
+              onClick={() => void handleCopyUser()}
+              className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[#63636e] transition-colors hover:bg-white/[0.06] hover:text-[var(--text-primary)]"
+            >
+              {userCopied ? (
+                <Check className="h-3.5 w-3.5 text-[#86efac]" strokeWidth={1.75} />
+              ) : (
+                <Copy className="h-3.5 w-3.5" strokeWidth={1.5} />
+              )}
+            </button>
+          )}
+          {onUndo && (
+            <div ref={undoConfirmRef} className="relative">
+              {undoConfirmOpen && (
+                <button
+                  type="button"
+                  data-testid="undo-msg-confirm-btn"
+                  disabled={disabled}
+                  onClick={() => {
+                    setUndoConfirmOpen(false);
+                    onUndo(message.seq);
+                  }}
+                  className="absolute right-0 bottom-8 z-30 whitespace-nowrap rounded-full bg-[#1C1C22] px-3 py-1 text-[11.5px] font-medium text-[#E4E4E7] shadow-xl ring-1 ring-white/[0.12] transition-colors hover:bg-[#26262E] hover:text-[#FAFAFA]"
+                >
+                  Undo to this point
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={disabled}
+                data-testid="undo-msg-btn"
+                aria-label="Undo to this point"
+                title="Undo to this point"
+                onClick={() => setUndoConfirmOpen((prev) => !prev)}
+                className={`inline-flex h-6 w-6 items-center justify-center rounded-md transition-colors disabled:pointer-events-none disabled:opacity-45 ${
+                  undoConfirmOpen
+                    ? "bg-white/[0.1] text-[#FAFAFA]"
+                    : "text-[#63636e] hover:bg-white/[0.06] hover:text-[var(--text-primary)]"
+                }`}
+              >
+                <Undo2 className="h-3.5 w-3.5" strokeWidth={1.5} />
+              </button>
+            </div>
+          )}
           <button
             type="button"
             disabled={disabled}
@@ -497,6 +595,8 @@ export function MessageBubble({
         createdAtMs={message.createdAtMs}
         seq={message.seq}
         nowMs={nowMs}
+        disabled={disabled}
+        onFork={onFork}
       />
     </div>
   );
