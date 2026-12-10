@@ -1,4 +1,18 @@
-import { ArrowUp, ImagePlus, Square, X } from "lucide-react";
+import {
+  ArrowUp,
+  Eye,
+  FoldVertical,
+  ImagePlus,
+  ListChecks,
+  type LucideIcon,
+  Plus,
+  Shield,
+  Sparkles,
+  Square,
+  Undo2,
+  X,
+  Zap,
+} from "lucide-react";
 import {
   type ClipboardEvent,
   type DragEvent,
@@ -21,7 +35,19 @@ import {
   isStandaloneBuiltinSlash,
   parseSlashInput,
   type SlashCommandDef,
+  type SlashCommandIcon,
 } from "./slashCommands";
+
+const SLASH_COMMAND_ICONS: Record<SlashCommandIcon, LucideIcon> = {
+  plan: ListChecks,
+  ask: Shield,
+  auto: Zap,
+  readonly: Eye,
+  compact: FoldVertical,
+  undo: Undo2,
+  new: Plus,
+  skill: Sparkles,
+};
 
 const COMPOSER_TEXT_CLASSES =
   "w-full text-[14.5px] leading-[1.6] tracking-[-0.006em] whitespace-pre-wrap break-words";
@@ -363,10 +389,11 @@ export function ChatComposer() {
           role="listbox"
           aria-label="Slash commands"
           data-testid="slash-command-menu"
-          className="absolute right-0 bottom-full left-0 z-40 mb-2 max-h-64 overflow-y-auto rounded-xl border border-white/[0.08] bg-[#111114] p-1.5 shadow-2xl"
+          className="absolute right-0 bottom-full left-0 z-40 mb-2 max-h-64 overflow-y-auto rounded-xl border border-white/[0.08] bg-[#16161A] py-1 shadow-2xl"
         >
           {filteredCommands.map((cmd, idx) => {
             const isSelected = idx === activeMenuIdx;
+            const Icon = SLASH_COMMAND_ICONS[cmd.icon];
             return (
               <button
                 key={cmd.command}
@@ -377,27 +404,19 @@ export function ChatComposer() {
                 onMouseDown={(event) => event.preventDefault()}
                 onMouseEnter={() => setSelectedMenuIdx(idx)}
                 onClick={() => acceptMenuCommand(cmd, false)}
-                className={`flex w-full items-center justify-between gap-3 rounded-lg px-2.5 py-2 text-left transition-colors ${
-                  isSelected ? "bg-white/[0.07]" : "hover:bg-white/[0.04]"
+                className={`flex w-full items-center gap-2.5 px-3 py-1.5 text-left transition-colors ${
+                  isSelected ? "bg-white/[0.08]" : "hover:bg-white/[0.04]"
                 }`}
               >
-                <div className="flex min-w-0 items-center gap-2">
-                  <span
-                    aria-hidden="true"
-                    className={`h-1.5 w-1.5 shrink-0 rounded-full ${cmd.dotClass}`}
-                  />
-                  <span className={`shrink-0 text-[12.5px] font-semibold ${cmd.colorClass}`}>
-                    {cmd.command}
-                  </span>
-                  {cmd.argHint && (
-                    <span className="truncate font-mono text-[11px] text-[var(--text-muted)]">
-                      {cmd.argHint}
-                    </span>
-                  )}
-                </div>
-                <span className="truncate text-[11.5px] text-[var(--text-secondary)]">
-                  {cmd.description}
+                <Icon
+                  aria-hidden="true"
+                  className="h-3.5 w-3.5 shrink-0 text-[#8E8E99]"
+                  strokeWidth={1.75}
+                />
+                <span className="shrink-0 text-[13px] font-semibold text-[#FAFAFA]">
+                  {cmd.name}
                 </span>
+                <span className="truncate text-[12.5px] text-[#8E8E99]">{cmd.description}</span>
               </button>
             );
           })}

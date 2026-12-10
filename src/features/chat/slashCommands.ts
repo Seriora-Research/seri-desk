@@ -2,15 +2,24 @@ import type { PermissionMode, SkillSummaryView_Serialize } from "../../bindings/
 
 export type SlashCommandAccent = "indigo" | "sky" | "emerald" | "amber" | "violet";
 
+export type SlashCommandIcon =
+  | "plan"
+  | "ask"
+  | "auto"
+  | "readonly"
+  | "compact"
+  | "undo"
+  | "new"
+  | "skill";
+
 export interface SlashCommandDef {
   name: string;
   command: string;
   description: string;
-  argHint?: string;
   takesArgs: boolean;
   accent: SlashCommandAccent;
   colorClass: string;
-  dotClass: string;
+  icon: SlashCommandIcon;
   kind: "builtin" | "skill";
   permissionMode?: PermissionMode;
 }
@@ -27,78 +36,74 @@ export const BUILTIN_SLASH_COMMANDS: readonly SlashCommandDef[] = [
   {
     name: "plan",
     command: "/plan",
-    description: "Toggle Plan Mode or plan a prompt inline",
-    argHint: "[prompt]",
+    description: "Plan carefully before executing a task.",
     takesArgs: true,
     accent: "indigo",
     colorClass: "text-[#93c5fd]",
-    dotClass: "bg-[#93c5fd]",
+    icon: "plan",
     kind: "builtin",
   },
   {
     name: "ask",
     command: "/ask",
-    description: "Permission mode: Ask before mutating",
-    argHint: "[prompt]",
+    description: "Ask before modifying files or running commands.",
     takesArgs: true,
     accent: "sky",
     colorClass: "text-[#67e8f9]",
-    dotClass: "bg-[#67e8f9]",
+    icon: "ask",
     kind: "builtin",
     permissionMode: "ask",
   },
   {
     name: "auto",
     command: "/auto",
-    description: "Permission mode: Auto-approve safe actions",
-    argHint: "[prompt]",
+    description: "Auto-approve safe project actions.",
     takesArgs: true,
     accent: "emerald",
     colorClass: "text-[#86efac]",
-    dotClass: "bg-[#86efac]",
+    icon: "auto",
     kind: "builtin",
     permissionMode: "auto",
   },
   {
     name: "readonly",
     command: "/readonly",
-    description: "Permission mode: Read-Only",
-    argHint: "[prompt]",
+    description: "Inspect files in read-only mode.",
     takesArgs: true,
     accent: "amber",
     colorClass: "text-[#fcd34d]",
-    dotClass: "bg-[#fcd34d]",
+    icon: "readonly",
     kind: "builtin",
     permissionMode: "read-only",
   },
   {
     name: "compact",
     command: "/compact",
-    description: "Compact conversation context",
+    description: "Compact conversation history to free up context.",
     takesArgs: false,
     accent: "violet",
     colorClass: "text-[#c4b5fd]",
-    dotClass: "bg-[#c4b5fd]",
+    icon: "compact",
     kind: "builtin",
   },
   {
     name: "undo",
     command: "/undo",
-    description: "Undo last checkpoint",
+    description: "Undo the last checkpoint change.",
     takesArgs: false,
     accent: "violet",
     colorClass: "text-[#c4b5fd]",
-    dotClass: "bg-[#c4b5fd]",
+    icon: "undo",
     kind: "builtin",
   },
   {
     name: "new",
     command: "/new",
-    description: "Start a new chat",
+    description: "Start a new chat session.",
     takesArgs: false,
     accent: "violet",
     colorClass: "text-[#c4b5fd]",
-    dotClass: "bg-[#c4b5fd]",
+    icon: "new",
     kind: "builtin",
   },
 ];
@@ -120,12 +125,11 @@ export function buildSlashCommands(
     result.push({
       name: skill.name,
       command: `/${skill.name}`,
-      description: skill.description || "Run workspace skill",
-      argHint: skill.argumentHint ?? undefined,
+      description: skill.description || "Run workspace skill.",
       takesArgs: true,
       accent: "violet",
       colorClass: "text-[#c4b5fd]",
-      dotClass: "bg-[#c4b5fd]",
+      icon: "skill",
       kind: "skill",
     });
   }
