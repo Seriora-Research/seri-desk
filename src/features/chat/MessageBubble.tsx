@@ -760,7 +760,7 @@ export function MessageBubble({
   return (
     <div
       data-testid={`message-assistant-${message.seq}`}
-      className="group flex w-full flex-col items-start gap-2"
+      className="group flex w-full min-w-0 flex-col items-start gap-2"
     >
       {computedToolActivities.length > 0 ? (
         <TurnWorkDisclosure
@@ -834,7 +834,7 @@ export function StreamingAssistantBubble({
   return (
     <div
       data-testid="streaming-assistant-bubble"
-      className="flex w-full flex-col items-start gap-2"
+      className="flex w-full min-w-0 flex-col items-start gap-2"
     >
       {toolEvents.length > 0 ? (
         <TurnWorkDisclosure
