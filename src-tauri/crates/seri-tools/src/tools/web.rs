@@ -1,8 +1,11 @@
+use std::future::Future;
+use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use regex::Regex;
+use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use reqwest::header::CONTENT_TYPE;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
@@ -100,6 +103,49 @@ pub fn build_web_http_client() -> Result<Client, ToolError> {
         .map_err(|err| ToolError::Execution(format!("failed to build HTTP client: {err}")))
 }
 
+struct PinnedDnsResolver {
+    expected_host: String,
+    addrs: Vec<SocketAddr>,
+}
+
+impl Resolve for PinnedDnsResolver {
+    fn resolve(&self, name: Name) -> Resolving {
+        let requested = name.as_str().trim_end_matches('.').to_ascii_lowercase();
+        let expected = self.expected_host.clone();
+        let addrs = self.addrs.clone();
+        Box::pin(async move {
+            if requested != expected || addrs.is_empty() {
+                return Err(Box::new(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    format!("SSRF blocked: unpinned DNS lookup for \"{requested}\""),
+                ))
+                    as Box<dyn std::error::Error + Send + Sync>);
+            }
+            let iter: Addrs = Box::new(addrs.into_iter());
+            Ok(iter)
+        })
+    }
+}
+
+fn build_pinned_fetch_client(host: &str, addrs: &[SocketAddr]) -> Result<Client, ToolError> {
+    let expected_host = host
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(15))
+        .timeout(Duration::from_secs(30))
+        .user_agent("SeriDesktop/0.1 (+https://seriora.ai)")
+        .dns_resolver(Arc::new(PinnedDnsResolver {
+            expected_host,
+            addrs: addrs.to_vec(),
+        }))
+        .build()
+        .map_err(|err| ToolError::Execution(format!("failed to build pinned HTTP client: {err}")))
+}
+
 fn is_blocked_ipv4(v4: Ipv4Addr) -> bool {
     let o = v4.octets();
     v4.is_loopback()
@@ -149,11 +195,16 @@ fn is_ip_allowed(ip: IpAddr, allow_loopback: bool) -> bool {
     !is_blocked_ip(ip)
 }
 
-async fn validate_and_resolve_url(
+async fn validate_and_resolve_url_with<F, Fut>(
     raw_url: &str,
     allow_loopback: bool,
     cancel: &CancellationToken,
-) -> Result<(Url, Vec<SocketAddr>), ToolError> {
+    lookup_fn: &F,
+) -> Result<(Url, Vec<SocketAddr>), ToolError>
+where
+    F: Fn(String, u16) -> Fut,
+    Fut: Future<Output = io::Result<Vec<SocketAddr>>>,
+{
     let parsed = Url::parse(raw_url.trim())
         .map_err(|err| ToolError::InvalidInput(format!("invalid URL \"{raw_url}\": {err}")))?;
 
@@ -178,32 +229,28 @@ async fn validate_and_resolve_url(
         )));
     }
 
-    if let Ok(ip) = host
-        .trim_start_matches('[')
-        .trim_end_matches(']')
-        .parse::<IpAddr>()
-    {
-        if !is_ip_allowed(ip, allow_loopback) {
-            return Err(ToolError::Containment(format!(
-                "SSRF blocked: target IP {ip} is not a public address"
-            )));
-        }
-    }
-
     let port = parsed
         .port_or_known_default()
         .ok_or_else(|| ToolError::InvalidInput("URL has no known port".to_string()))?;
 
     let lookup_host = host.trim_start_matches('[').trim_end_matches(']');
-    let resolved = tokio::select! {
+    if let Ok(ip) = lookup_host.parse::<IpAddr>() {
+        if !is_ip_allowed(ip, allow_loopback) {
+            return Err(ToolError::Containment(format!(
+                "SSRF blocked: target IP {ip} is not a public address"
+            )));
+        }
+        return Ok((parsed, vec![SocketAddr::new(ip, port)]));
+    }
+
+    let addrs = tokio::select! {
         biased;
         () = cancel.cancelled() => return Err(ToolError::Cancelled),
-        res = tokio::net::lookup_host((lookup_host, port)) => {
+        res = lookup_fn(lookup_host.to_string(), port) => {
             res.map_err(|err| ToolError::Execution(format!("DNS resolution failed for \"{host}\": {err}")))?
         }
     };
 
-    let addrs: Vec<SocketAddr> = resolved.collect();
     if addrs.is_empty() {
         return Err(ToolError::Execution(format!(
             "DNS resolution returned no addresses for \"{host}\""
@@ -220,6 +267,12 @@ async fn validate_and_resolve_url(
     }
 
     Ok((parsed, addrs))
+}
+
+async fn system_lookup_host(host: String, port: u16) -> io::Result<Vec<SocketAddr>> {
+    tokio::net::lookup_host((host.as_str(), port))
+        .await
+        .map(Iterator::collect)
 }
 
 fn decode_html_entities(input: &str) -> String {
@@ -300,12 +353,16 @@ pub fn html_to_readable_text(html: &str) -> String {
     lines.join("\n")
 }
 
-async fn web_fetch_inner(
-    client: &Client,
+async fn web_fetch_with_lookup<F, Fut>(
     url: &str,
     allow_loopback: bool,
     cancel: CancellationToken,
-) -> Result<WebFetchOutput, ToolError> {
+    lookup_fn: F,
+) -> Result<WebFetchOutput, ToolError>
+where
+    F: Fn(String, u16) -> Fut,
+    Fut: Future<Output = io::Result<Vec<SocketAddr>>>,
+{
     if cancel.is_cancelled() {
         return Err(ToolError::Cancelled);
     }
@@ -313,20 +370,30 @@ async fn web_fetch_inner(
     let mut current_url = url.to_string();
 
     for hop in 0..=MAX_REDIRECTS {
-        let (parsed, _addrs) =
-            validate_and_resolve_url(&current_url, allow_loopback, &cancel).await?;
+        let (parsed, addrs) =
+            validate_and_resolve_url_with(&current_url, allow_loopback, &cancel, &lookup_fn)
+                .await?;
+        let host = parsed
+            .host_str()
+            .ok_or_else(|| ToolError::InvalidInput("URL must contain a host".to_string()))?;
+        let pinned_client = build_pinned_fetch_client(host, &addrs)?;
 
         let response = tokio::select! {
             biased;
             () = cancel.cancelled() => return Err(ToolError::Cancelled),
-            res = client.get(parsed.clone()).send() => {
+            res = pinned_client.get(parsed.clone()).send() => {
                 res.map_err(|err| ToolError::Execution(format!("HTTP request failed: {err}")))?
             }
         };
 
         if response.url().host_str() != parsed.host_str() {
-            let _ =
-                validate_and_resolve_url(response.url().as_str(), allow_loopback, &cancel).await?;
+            let _ = validate_and_resolve_url_with(
+                response.url().as_str(),
+                allow_loopback,
+                &cancel,
+                &lookup_fn,
+            )
+            .await?;
         }
 
         let status = response.status();
@@ -402,6 +469,15 @@ async fn web_fetch_inner(
     }
 
     Err(ToolError::Execution("redirect loop terminated".to_string()))
+}
+
+async fn web_fetch_inner(
+    _client: &Client,
+    url: &str,
+    allow_loopback: bool,
+    cancel: CancellationToken,
+) -> Result<WebFetchOutput, ToolError> {
+    web_fetch_with_lookup(url, allow_loopback, cancel, system_lookup_host).await
 }
 
 pub async fn web_fetch(
@@ -838,5 +914,73 @@ mod tests {
         assert_eq!(results.len(), 1);
         assert_eq!(results[0].title, "Seriora");
         assert_eq!(results[0].url, "https://seriora.ai");
+    }
+
+    #[tokio::test]
+    async fn web_fetch_pins_validated_dns_and_prevents_rebinding_second_lookup() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let body = "pinned ok";
+        let resp = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            if let Ok((mut stream, _)) = listener.accept().await {
+                let mut buf = [0u8; 4096];
+                let _ = stream.read(&mut buf).await;
+                let _ = stream.write_all(resp.as_bytes()).await;
+                let _ = stream.shutdown().await;
+            }
+        });
+
+        // Hostile rebinding DNS: 1st lookup returns validated address; any 2nd lookup would rebind to IMDS.
+        let lookups = Arc::new(AtomicUsize::new(0));
+        let lookups_clone = Arc::clone(&lookups);
+        let url = format!("http://rebind.seri.invalid:{}/data", addr.port());
+        let out =
+            web_fetch_with_lookup(&url, true, CancellationToken::new(), move |_host, port| {
+                let count = lookups_clone.fetch_add(1, Ordering::SeqCst);
+                async move {
+                    if count == 0 {
+                        Ok(vec![SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port)])
+                    } else {
+                        Ok(vec![SocketAddr::new(
+                            IpAddr::V4(Ipv4Addr::new(169, 254, 169, 254)),
+                            port,
+                        )])
+                    }
+                }
+            })
+            .await
+            .unwrap();
+        server.await.unwrap();
+
+        assert_eq!(out.status, 200);
+        assert_eq!(out.content, "pinned ok");
+        assert_eq!(
+            lookups.load(Ordering::SeqCst),
+            1,
+            "DNS must be resolved strictly once and pinned for connect"
+        );
+
+        // Mixed public + private DNS answer must fail closed before dialing.
+        let mixed_err = web_fetch_with_lookup(
+            "http://mixed.seri.invalid/data",
+            false,
+            CancellationToken::new(),
+            |_host, port| async move {
+                Ok(vec![
+                    SocketAddr::new(IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34)), port),
+                    SocketAddr::new(IpAddr::V4(Ipv4Addr::new(169, 254, 169, 254)), port),
+                ])
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(mixed_err, ToolError::Containment(_)));
     }
 }
