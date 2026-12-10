@@ -1,6 +1,7 @@
 import type {
   AttachedImageView,
   CatalogModel_Serialize,
+  ContextTier,
   CostReport_Serialize,
   CredentialAccountsOverview_Serialize,
   CredentialKind,
@@ -12,6 +13,8 @@ import type {
   ReasoningEffort,
   ReasoningSupport,
   SessionSummary,
+  SpeedMode,
+  SpeedTier,
   SubagentStatus,
   SubscriptionsOverview_Serialize,
   TokenUsage,
@@ -86,6 +89,13 @@ export interface SelectedModel {
   displayName: string;
   contextWindow: number;
   reasoning: ReasoningSupport;
+  contextTiers: ContextTier[];
+  speedTiers: SpeedTier[];
+}
+
+export interface ModelExecutionPrefs {
+  contextWindow?: number | null;
+  speedMode?: SpeedMode;
 }
 
 export interface TurnMetadata {
@@ -158,6 +168,74 @@ export function toSelectedModel(
     displayName: model.displayName,
     contextWindow: model.contextWindow,
     reasoning: model.reasoning,
+    contextTiers: [...(model.contextTiers ?? [])],
+    speedTiers: [...(model.speedTiers ?? [])],
+  };
+}
+
+export function resolveDefaultContextWindow(model: SelectedModel): number {
+  const defaultTier = model.contextTiers.find((tier) => tier.isDefault);
+  return defaultTier ? defaultTier.tokens : model.contextWindow;
+}
+
+export function clampContextWindow(
+  model: SelectedModel | null,
+  preferred: number | null | undefined,
+): number | null {
+  if (!model || model.contextTiers.length <= 1) {
+    return null;
+  }
+  if (preferred !== null && preferred !== undefined) {
+    const match = model.contextTiers.find((tier) => tier.tokens === preferred);
+    if (match) {
+      return match.tokens;
+    }
+  }
+  const defaultTier = model.contextTiers.find((tier) => tier.isDefault);
+  return defaultTier ? defaultTier.tokens : (model.contextTiers[0]?.tokens ?? model.contextWindow);
+}
+
+export function supportsFastMode(model: SelectedModel | null): boolean {
+  return Boolean(model?.speedTiers.some((tier) => tier.mode === "fast"));
+}
+
+export function clampSpeedMode(
+  model: SelectedModel | null,
+  preferred: SpeedMode | null | undefined,
+): SpeedMode {
+  if (preferred === "fast" && supportsFastMode(model)) {
+    return "fast";
+  }
+  return "standard";
+}
+
+export function effectiveContextWindow(
+  model: SelectedModel | null,
+  selectedContextWindow: number | null,
+): number | null {
+  if (!model) {
+    return null;
+  }
+  if (model.contextTiers.length > 1) {
+    const clamped = clampContextWindow(model, selectedContextWindow);
+    if (clamped !== null) {
+      return clamped;
+    }
+  }
+  return model.contextWindow;
+}
+
+export function resolveModelExecutionState(
+  model: SelectedModel | null,
+  prefsByKey: Readonly<Record<string, ModelExecutionPrefs>>,
+): { selectedContextWindow: number | null; selectedSpeedMode: SpeedMode } {
+  if (!model) {
+    return { selectedContextWindow: null, selectedSpeedMode: "standard" };
+  }
+  const saved = prefsByKey[modelKey(model)];
+  return {
+    selectedContextWindow: clampContextWindow(model, saved?.contextWindow),
+    selectedSpeedMode: clampSpeedMode(model, saved?.speedMode),
   };
 }
 
