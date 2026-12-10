@@ -31,7 +31,7 @@ import {
   toSelectedModel,
 } from "./chatModels";
 import { MarkdownContent } from "./MarkdownContent";
-import { ToolActivityCard } from "./ToolActivityCard";
+import { TurnWorkDisclosure } from "./ToolActivityCard";
 
 function ReasoningDisclosure({
   reasoning,
@@ -299,6 +299,10 @@ export interface MessageBubbleProps {
     string,
     Extract<MessagePartView_Serialize, { type: "toolResult" }>
   >;
+  mergedToolActivities?: readonly ToolActivityItem[];
+  mergedText?: string;
+  mergedImages?: readonly { sha256: string; mime: string; url: string }[];
+  workDurationMs?: number | null;
   disabled?: boolean;
   onFork: (upToSeq: number) => void;
   onForkAndRerun: (upToSeq: number, model: SelectedModel) => void;
@@ -309,6 +313,10 @@ export function MessageBubble({
   message,
   turnMeta,
   toolResultsByCallId,
+  mergedToolActivities,
+  mergedText,
+  mergedImages,
+  workDurationMs,
   disabled = false,
   onFork,
   onForkAndRerun,
@@ -333,9 +341,13 @@ export function MessageBubble({
             p.type === "toolResult",
         )
       : [];
-  const fullText = textParts.map((p) => p.text).join("\n\n");
+  const fullText = mergedText ?? textParts.map((p) => p.text).join("\n\n");
+  const resolvedImages = mergedImages ?? imageParts;
 
-  const toolActivities: ToolActivityItem[] = useMemo(() => {
+  const computedToolActivities: ToolActivityItem[] = useMemo(() => {
+    if (mergedToolActivities) {
+      return [...mergedToolActivities];
+    }
     const items: ToolActivityItem[] = toolCallParts.map((call) => {
       const result = toolResultsByCallId?.get(call.id);
       const isDenied =
@@ -368,7 +380,7 @@ export function MessageBubble({
       });
     }
     return items;
-  }, [orphanToolResults, toolCallParts, toolResultsByCallId]);
+  }, [mergedToolActivities, orphanToolResults, toolCallParts, toolResultsByCallId]);
 
   if (message.role === "user") {
     return (
@@ -415,21 +427,25 @@ export function MessageBubble({
     );
   }
 
+  const resolvedDurationMs = workDurationMs ?? turnMeta?.latencyMs ?? null;
+
   return (
     <div
       data-testid={`message-assistant-${message.seq}`}
-      className="group flex w-full flex-col items-start gap-2.5"
+      className="group flex w-full flex-col items-start gap-2"
     >
-      {turnMeta && <ReasoningDisclosure reasoning={turnMeta.reasoning} />}
-      {toolActivities.length > 0 && (
-        <div className="flex w-full flex-col gap-2">
-          {toolActivities.map((item) => (
-            <ToolActivityCard key={item.callId} item={item} onOpenFile={onOpenFile} />
-          ))}
-        </div>
+      {computedToolActivities.length > 0 ? (
+        <TurnWorkDisclosure
+          items={computedToolActivities}
+          reasoning={turnMeta?.reasoning ?? ""}
+          durationMs={resolvedDurationMs}
+          onOpenFile={onOpenFile}
+        />
+      ) : (
+        turnMeta && <ReasoningDisclosure reasoning={turnMeta.reasoning} />
       )}
       {fullText.length > 0 && <MarkdownContent content={fullText} />}
-      <ImageAttachments images={imageParts} />
+      <ImageAttachments images={resolvedImages} />
       <TurnFooter meta={turnMeta} responseText={fullText} />
     </div>
   );
@@ -464,20 +480,38 @@ export function StreamingAssistantBubble({
   toolEvents?: readonly ToolActivityItem[];
   onOpenFile?: (path: string) => void;
 }) {
+  const startedAtRef = useRef<number>(Date.now());
+  const [elapsedMs, setElapsedMs] = useState(0);
+
+  useEffect(() => {
+    if (!stream.turnActive) {
+      return;
+    }
+    startedAtRef.current = Date.now();
+    setElapsedMs(0);
+    const interval = window.setInterval(() => {
+      setElapsedMs(Date.now() - startedAtRef.current);
+    }, 1_000);
+    return () => window.clearInterval(interval);
+  }, [stream.turnActive]);
+
   return (
     <div
       data-testid="streaming-assistant-bubble"
-      className="flex w-full flex-col items-start gap-2.5"
+      className="flex w-full flex-col items-start gap-2"
     >
-      {stream.reasoning.length > 0 && (
-        <ReasoningDisclosure reasoning={stream.reasoning} streaming={stream.turnActive} />
-      )}
-      {toolEvents.length > 0 && (
-        <div className="flex w-full flex-col gap-2">
-          {toolEvents.map((item) => (
-            <ToolActivityCard key={item.callId} item={item} onOpenFile={onOpenFile} />
-          ))}
-        </div>
+      {toolEvents.length > 0 ? (
+        <TurnWorkDisclosure
+          items={toolEvents}
+          reasoning={stream.reasoning}
+          durationMs={elapsedMs}
+          streaming={stream.turnActive}
+          onOpenFile={onOpenFile}
+        />
+      ) : (
+        stream.reasoning.length > 0 && (
+          <ReasoningDisclosure reasoning={stream.reasoning} streaming={stream.turnActive} />
+        )
       )}
       {stream.text.length > 0 ? (
         <MarkdownContent content={stream.text} />

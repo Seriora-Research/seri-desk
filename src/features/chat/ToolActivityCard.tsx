@@ -1,6 +1,4 @@
 import {
-  AlertCircle,
-  Check,
   ChevronDown,
   ChevronRight,
   FileCode2,
@@ -10,17 +8,22 @@ import {
   Globe,
   Loader2,
   Search,
-  ShieldBan,
   Terminal,
   Wrench,
 } from "lucide-react";
 import { useMemo, useState } from "react";
-import { Badge } from "../../components/ui";
 import { DiffViewer } from "../artifacts/DiffViewer";
 import type { ToolActivityItem } from "./chatModels";
 
 export interface ToolActivityCardProps {
   item: ToolActivityItem;
+  defaultExpanded?: boolean;
+  onOpenFile?: (path: string) => void;
+}
+
+export interface ToolActivityGroupProps {
+  items: readonly ToolActivityItem[];
+  streaming?: boolean;
   defaultExpanded?: boolean;
   onOpenFile?: (path: string) => void;
 }
@@ -47,32 +50,219 @@ function toolIcon(name: string) {
   }
 }
 
-function summarizeArgs(name: string, argumentsJson: string): string {
+function parseArgsObject(argumentsJson: string): Record<string, unknown> | null {
   try {
-    const parsed = JSON.parse(argumentsJson) as Record<string, unknown>;
-    if (!parsed || typeof parsed !== "object") return "";
-    if (typeof parsed.path === "string" && parsed.path.trim().length > 0) {
-      return parsed.path.trim();
-    }
-    if (typeof parsed.command === "string" && parsed.command.trim().length > 0) {
-      return parsed.command.trim();
-    }
-    if (typeof parsed.pattern === "string" && parsed.pattern.trim().length > 0) {
-      return parsed.pattern.trim();
-    }
-    if (typeof parsed.url === "string" && parsed.url.trim().length > 0) {
-      return parsed.url.trim();
-    }
-    if (typeof parsed.query === "string" && parsed.query.trim().length > 0) {
-      return parsed.query.trim();
-    }
-    if (name === "shell" && typeof parsed.cmd === "string") {
-      return parsed.cmd.trim();
-    }
+    const parsed = JSON.parse(argumentsJson) as unknown;
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : null;
   } catch {
-    return "";
+    return null;
   }
-  return "";
+}
+
+function pathBasename(rawPath: string): string {
+  const normalized = rawPath.replace(/\\/g, "/").replace(/\/+$/, "");
+  const parts = normalized.split("/").filter(Boolean);
+  return parts[parts.length - 1] ?? rawPath;
+}
+
+function nonEmptyString(value: unknown): string | null {
+  return typeof value === "string" && value.trim().length > 0 ? value.trim() : null;
+}
+
+function positiveInt(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) && value > 0
+    ? Math.floor(value)
+    : null;
+}
+
+function formatToolRowLabel(
+  name: string,
+  argumentsJson: string,
+): { verb: string; target: string; tooltip: string | null } {
+  const args = parseArgsObject(argumentsJson);
+  const path = args ? nonEmptyString(args.path) : null;
+  const pattern = args ? nonEmptyString(args.pattern) : null;
+  const command = args ? (nonEmptyString(args.command) ?? nonEmptyString(args.cmd)) : null;
+  const url = args ? nonEmptyString(args.url) : null;
+  const query = args ? nonEmptyString(args.query) : null;
+
+  switch (name) {
+    case "read_file": {
+      const start = args ? (positiveInt(args.start_line) ?? positiveInt(args.offset)) : null;
+      const end = args ? positiveInt(args.end_line) : null;
+      const limit = args ? positiveInt(args.limit) : null;
+      let range = "";
+      if (start !== null && end !== null) {
+        range = ` #L${start}-${end}`;
+      } else if (start !== null && limit !== null) {
+        range = ` #L${start}-${start + limit - 1}`;
+      } else if (start !== null) {
+        range = ` #L${start}`;
+      }
+      return {
+        verb: "Read",
+        target: path ? `${pathBasename(path)}${range}` : "file",
+        tooltip: path,
+      };
+    }
+    case "glob": {
+      const folder = path ? pathBasename(path) : null;
+      const target = folder && pattern ? `${folder} (${pattern})` : (folder ?? pattern ?? "files");
+      return {
+        verb: "Listed",
+        target,
+        tooltip: path,
+      };
+    }
+    case "grep": {
+      const folder = path ? pathBasename(path) : null;
+      const target =
+        pattern && folder
+          ? `"${pattern}" in ${folder}`
+          : pattern
+            ? `"${pattern}"`
+            : (folder ?? "files");
+      return {
+        verb: "Searched",
+        target,
+        tooltip: path,
+      };
+    }
+    case "edit":
+      return {
+        verb: "Edited",
+        target: path ? pathBasename(path) : "file",
+        tooltip: path,
+      };
+    case "write_file":
+      return {
+        verb: "Wrote",
+        target: path ? pathBasename(path) : "file",
+        tooltip: path,
+      };
+    case "shell":
+      return {
+        verb: "Ran",
+        target: command ?? "command",
+        tooltip: command,
+      };
+    case "web_search":
+      return {
+        verb: "Searched web",
+        target: query ?? "",
+        tooltip: query,
+      };
+    case "web_fetch": {
+      let hostLabel = url ?? "page";
+      if (url) {
+        try {
+          const parsedUrl = new URL(url);
+          hostLabel = `${parsedUrl.hostname}${parsedUrl.pathname === "/" ? "" : parsedUrl.pathname}`;
+        } catch {
+          hostLabel = url;
+        }
+      }
+      return {
+        verb: "Fetched",
+        target: hostLabel,
+        tooltip: url,
+      };
+    }
+    default: {
+      const fallback = path ? pathBasename(path) : (command ?? pattern ?? url ?? query ?? "");
+      return {
+        verb: name,
+        target: fallback,
+        tooltip: path ?? command ?? url ?? query,
+      };
+    }
+  }
+}
+
+export function summarizeToolActivityGroup(
+  items: readonly ToolActivityItem[],
+  streaming = false,
+): string {
+  if (items.length === 0) return "";
+
+  const runningItem = items.find((item) => item.status === "running");
+  let exploredCount = 0;
+  let editedCount = 0;
+  let commandCount = 0;
+  let webCount = 0;
+  let otherCount = 0;
+
+  for (const item of items) {
+    switch (item.name) {
+      case "read_file":
+      case "glob":
+      case "grep":
+        exploredCount += 1;
+        break;
+      case "edit":
+      case "write_file":
+        editedCount += 1;
+        break;
+      case "shell":
+        commandCount += 1;
+        break;
+      case "web_search":
+      case "web_fetch":
+        webCount += 1;
+        break;
+      default:
+        otherCount += 1;
+        break;
+    }
+  }
+
+  const isRunning = streaming && Boolean(runningItem);
+  if (isRunning && runningItem && items.length === 1) {
+    const row = formatToolRowLabel(runningItem.name, runningItem.argumentsJson);
+    switch (runningItem.name) {
+      case "read_file":
+        return `Reading ${row.target}...`;
+      case "glob":
+      case "grep":
+        return "Exploring files...";
+      case "edit":
+      case "write_file":
+        return `Editing ${row.target}...`;
+      case "shell":
+        return "Running command...";
+      case "web_search":
+      case "web_fetch":
+        return "Searching web...";
+      default:
+        return `Running ${runningItem.name}...`;
+    }
+  }
+
+  const phrases: string[] = [];
+  if (exploredCount > 0) {
+    phrases.push(exploredCount === 1 ? "explored 1 file" : `explored ${exploredCount} files`);
+  }
+  if (editedCount > 0) {
+    phrases.push(editedCount === 1 ? "edited 1 file" : `edited ${editedCount} files`);
+  }
+  if (commandCount > 0) {
+    phrases.push(commandCount === 1 ? "ran command" : `ran ${commandCount} commands`);
+  }
+  if (webCount > 0) {
+    phrases.push(webCount === 1 ? "checked web" : `checked web (${webCount})`);
+  }
+  if (otherCount > 0) {
+    phrases.push(otherCount === 1 ? "used 1 tool" : `used ${otherCount} tools`);
+  }
+
+  const joined = phrases.join(", ");
+  if (!joined) {
+    return `${items.length} tool ${items.length === 1 ? "call" : "calls"}`;
+  }
+  const capitalized = joined.charAt(0).toUpperCase() + joined.slice(1);
+  return isRunning ? `${capitalized}...` : capitalized;
 }
 
 function formatPrettyJson(raw: string): string {
@@ -89,99 +279,78 @@ export function ToolActivityCard({ item, defaultExpanded, onOpenFile }: ToolActi
   );
 
   const Icon = toolIcon(item.name);
-  const argHint = useMemo(
-    () => summarizeArgs(item.name, item.argumentsJson),
+  const rowLabel = useMemo(
+    () => formatToolRowLabel(item.name, item.argumentsJson),
     [item.argumentsJson, item.name],
   );
   const prettyArgs = useMemo(() => formatPrettyJson(item.argumentsJson), [item.argumentsJson]);
-
-  const statusIndicator = (() => {
-    switch (item.status) {
-      case "running":
-        return (
-          <span className="inline-flex items-center gap-1 font-mono text-[10px] text-[var(--text-muted)]">
-            <Loader2 className="h-3 w-3 animate-spin" strokeWidth={1.5} />
-            <span>Running</span>
-          </span>
-        );
-      case "denied":
-        return (
-          <Badge
-            data-testid="tool-denied-badge"
-            className="border-[#5a242b] bg-[#241114] text-[#fca5a5]"
-          >
-            <ShieldBan className="h-2.5 w-2.5" strokeWidth={1.75} />
-            <span>Denied</span>
-          </Badge>
-        );
-      case "error":
-        return (
-          <Badge className="border-[#5a242b] bg-[#241114] text-[#fca5a5]">
-            <AlertCircle className="h-2.5 w-2.5" strokeWidth={1.75} />
-            <span>Error</span>
-          </Badge>
-        );
-      case "ok":
-        return (
-          <span className="inline-flex items-center gap-1 font-mono text-[10px] text-[#86efac]">
-            <Check className="h-3 w-3" strokeWidth={1.75} />
-            {item.diff ? (
-              <span>
-                +{item.diff.added} -{item.diff.removed}
-              </span>
-            ) : (
-              <span>Done</span>
-            )}
-          </span>
-        );
-    }
-  })();
-
   const bodyOutput = item.outputContent ?? item.outputPreview;
+  const hasDetails = Boolean(
+    item.diff ||
+      (item.status === "denied" && item.denialReason) ||
+      (!item.diff && item.argumentsJson && item.argumentsJson !== "{}") ||
+      (!item.diff && bodyOutput && item.status !== "denied"),
+  );
 
   return (
-    <div
-      data-testid="tool-activity-card"
-      data-tool-name={item.name}
-      className="w-full overflow-hidden rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)]"
-    >
+    <div data-testid="tool-activity-card" data-tool-name={item.name} className="w-full">
       <button
         type="button"
         data-testid="tool-activity-toggle"
         aria-expanded={expanded}
-        onClick={() => setExpanded((prev) => !prev)}
-        className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left transition-colors hover:bg-[var(--bg-elevated)]"
+        title={rowLabel.tooltip ?? undefined}
+        onClick={() => hasDetails && setExpanded((prev) => !prev)}
+        className="group/tool flex w-full items-center gap-2 rounded-md py-1 text-left text-[12.5px] transition-colors hover:text-[#FAFAFA]"
       >
-        <div className="flex min-w-0 items-center gap-2">
-          {expanded ? (
+        <span className="shrink-0 text-[#71717A]">{rowLabel.verb}</span>
+        <Icon className="h-3.5 w-3.5 shrink-0 text-[#71717A]" strokeWidth={1.5} />
+        {rowLabel.target && (
+          <span className="min-w-0 truncate text-[#D4D4D8] group-hover/tool:text-[#FAFAFA]">
+            {rowLabel.target}
+          </span>
+        )}
+        {item.diff && item.status === "ok" && (
+          <span className="shrink-0 font-mono text-[11px]">
+            <span className="text-[#86efac]">+{item.diff.added}</span>{" "}
+            <span className="text-[#fca5a5]">-{item.diff.removed}</span>
+          </span>
+        )}
+        {item.status === "running" && (
+          <Loader2
+            className="h-3 w-3 shrink-0 animate-spin text-[#71717A]"
+            strokeWidth={1.6}
+            aria-label="Running"
+          />
+        )}
+        {item.status === "denied" && (
+          <span
+            data-testid="tool-denied-badge"
+            className="shrink-0 text-[11px] font-medium text-[#fca5a5]"
+          >
+            Denied
+          </span>
+        )}
+        {item.status === "error" && (
+          <span className="shrink-0 text-[11px] font-medium text-[#fca5a5]">Error</span>
+        )}
+        {hasDetails &&
+          (expanded ? (
             <ChevronDown
-              className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]"
-              strokeWidth={1.5}
+              className="h-3 w-3 shrink-0 text-[#52525B] transition-colors group-hover/tool:text-[#A1A1AA]"
+              strokeWidth={1.75}
             />
           ) : (
             <ChevronRight
-              className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]"
-              strokeWidth={1.5}
+              className="h-3 w-3 shrink-0 text-[#52525B] opacity-70 transition-all group-hover/tool:text-[#A1A1AA] group-hover/tool:opacity-100"
+              strokeWidth={1.75}
             />
-          )}
-          <Icon className="h-3.5 w-3.5 shrink-0 text-[var(--text-secondary)]" strokeWidth={1.5} />
-          <span className="shrink-0 font-mono text-xs font-medium text-[var(--text-primary)]">
-            {item.name}
-          </span>
-          {argHint && (
-            <span className="truncate font-mono text-[11px] text-[var(--text-muted)]">
-              {argHint}
-            </span>
-          )}
-        </div>
-
-        <div className="flex shrink-0 items-center gap-2">{statusIndicator}</div>
+          ))}
       </button>
 
-      {expanded && (
-        <div className="flex flex-col gap-2.5 border-t border-[var(--border-hairline)] px-3 py-2.5">
+      {expanded && hasDetails && (
+        <div className="mt-1 mb-2 ml-2 flex flex-col gap-2 border-l border-white/[0.08] pl-3">
           {item.status === "denied" && item.denialReason && (
-            <div className="rounded-md border border-[#3f2226] bg-[#1a1113] px-2.5 py-1.5 text-xs text-[#fca5a5]">
+            <div className="text-xs text-[#fca5a5]">
               {item.denialKind && (
                 <span className="mr-1.5 font-mono text-[10px] uppercase opacity-75">
                   [{item.denialKind}]
@@ -194,26 +363,196 @@ export function ToolActivityCard({ item, defaultExpanded, onOpenFile }: ToolActi
           {item.diff && <DiffViewer diff={item.diff} onOpenFile={onOpenFile} />}
 
           {!item.diff && item.argumentsJson && item.argumentsJson !== "{}" && (
-            <div>
-              <div className="mb-1 font-mono text-[10px] text-[var(--text-muted)] uppercase">
-                Arguments
-              </div>
-              <pre className="max-h-36 overflow-auto rounded-md border border-[var(--border-hairline)] bg-[var(--bg-primary)] px-2.5 py-2 font-mono text-[11px] leading-relaxed whitespace-pre-wrap break-all text-[var(--text-secondary)]">
-                {prettyArgs}
-              </pre>
-            </div>
+            <pre className="max-h-36 overflow-auto rounded-md bg-white/[0.02] px-2.5 py-1.5 font-mono text-[11px] leading-relaxed whitespace-pre-wrap break-all text-[#A1A1AA]">
+              {prettyArgs}
+            </pre>
           )}
 
           {!item.diff && bodyOutput && item.status !== "denied" && (
+            <pre className="max-h-56 overflow-auto rounded-md bg-white/[0.02] px-2.5 py-1.5 font-mono text-[11px] leading-relaxed whitespace-pre-wrap break-all text-[#A1A1AA]">
+              {bodyOutput}
+            </pre>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function formatWorkDuration(ms: number | null | undefined): string | null {
+  if (ms === null || ms === undefined || !Number.isFinite(ms) || ms <= 0) {
+    return null;
+  }
+  const totalSeconds = Math.max(1, Math.round(ms / 1_000));
+  if (totalSeconds < 60) {
+    return `${totalSeconds}s`;
+  }
+  const minutes = Math.floor(totalSeconds / 60);
+  const seconds = totalSeconds % 60;
+  if (minutes >= 5 || seconds === 0) {
+    return `${minutes}m`;
+  }
+  return `${minutes}m ${seconds}s`;
+}
+
+export interface TurnWorkDisclosureProps {
+  items: readonly ToolActivityItem[];
+  reasoning?: string;
+  durationMs?: number | null;
+  streaming?: boolean;
+  onOpenFile?: (path: string) => void;
+}
+
+export function TurnWorkDisclosure({
+  items,
+  reasoning = "",
+  durationMs,
+  streaming = false,
+  onOpenFile,
+}: TurnWorkDisclosureProps) {
+  const [workExpanded, setWorkExpanded] = useState(false);
+  const [reasoningExpanded, setReasoningExpanded] = useState(false);
+
+  if (items.length === 0) {
+    return null;
+  }
+
+  const durationLabel = formatWorkDuration(durationMs);
+  const headerLabel = streaming
+    ? durationLabel
+      ? `Working for ${durationLabel}`
+      : "Working..."
+    : durationLabel
+      ? `Worked for ${durationLabel}`
+      : "Worked";
+
+  const hasReasoning = reasoning.trim().length > 0;
+  const errorCount = items.filter((item) => item.status === "error").length;
+  const deniedCount = items.filter((item) => item.status === "denied").length;
+
+  return (
+    <div data-testid="turn-work-disclosure" className="w-full">
+      <button
+        type="button"
+        data-testid="turn-work-toggle"
+        aria-expanded={workExpanded}
+        onClick={() => setWorkExpanded((prev) => !prev)}
+        className="inline-flex items-center gap-1.5 py-0.5 text-[12.5px] font-medium text-[#71717A] transition-colors hover:text-[#E4E4E7]"
+      >
+        {streaming && <Loader2 className="h-3 w-3 shrink-0 animate-spin" strokeWidth={1.6} />}
+        <span>{headerLabel}</span>
+        {!workExpanded && deniedCount > 0 && (
+          <span className="text-[11px] font-normal text-[#fca5a5]">· {deniedCount} denied</span>
+        )}
+        {!workExpanded && errorCount > 0 && (
+          <span className="text-[11px] font-normal text-[#fca5a5]">
+            · {errorCount} {errorCount === 1 ? "error" : "errors"}
+          </span>
+        )}
+        {workExpanded ? (
+          <ChevronDown className="h-3 w-3 shrink-0 opacity-70" strokeWidth={1.75} />
+        ) : (
+          <ChevronRight className="h-3 w-3 shrink-0 opacity-70" strokeWidth={1.75} />
+        )}
+      </button>
+
+      {workExpanded && (
+        <div data-testid="turn-work-body" className="mt-1 ml-1.5 flex flex-col gap-1.5 pl-3">
+          {hasReasoning && (
             <div>
-              <div className="mb-1 font-mono text-[10px] text-[var(--text-muted)] uppercase">
-                Output
-              </div>
-              <pre className="max-h-56 overflow-auto rounded-md border border-[var(--border-hairline)] bg-[var(--bg-primary)] px-2.5 py-2 font-mono text-[11px] leading-relaxed whitespace-pre-wrap break-all text-[var(--text-secondary)]">
-                {bodyOutput}
-              </pre>
+              <button
+                type="button"
+                data-testid="reasoning-toggle"
+                aria-expanded={reasoningExpanded}
+                onClick={() => setReasoningExpanded((prev) => !prev)}
+                className="inline-flex items-center gap-1.5 py-0.5 text-[12.5px] font-medium text-[#8E8E99] transition-colors hover:text-[#FAFAFA]"
+              >
+                <span>{streaming ? "Thinking..." : "Reasoning"}</span>
+                {reasoningExpanded ? (
+                  <ChevronDown className="h-3 w-3 shrink-0 opacity-70" strokeWidth={1.75} />
+                ) : (
+                  <ChevronRight className="h-3 w-3 shrink-0 opacity-70" strokeWidth={1.75} />
+                )}
+              </button>
+              {reasoningExpanded && (
+                <div
+                  data-testid="reasoning-content"
+                  className="mt-1 ml-1.5 border-l border-white/[0.08] pl-3 text-[12.5px] leading-relaxed whitespace-pre-wrap text-[var(--text-secondary)]"
+                >
+                  {reasoning}
+                </div>
+              )}
             </div>
           )}
+
+          <ToolActivityGroup
+            items={items}
+            streaming={streaming}
+            defaultExpanded={false}
+            onOpenFile={onOpenFile}
+          />
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function ToolActivityGroup({
+  items,
+  streaming = false,
+  defaultExpanded = false,
+  onOpenFile,
+}: ToolActivityGroupProps) {
+  const [expanded, setExpanded] = useState(defaultExpanded);
+
+  const summary = useMemo(() => summarizeToolActivityGroup(items, streaming), [items, streaming]);
+  const hasRunning = streaming && items.some((item) => item.status === "running");
+  const errorCount = items.filter((item) => item.status === "error").length;
+  const deniedCount = items.filter((item) => item.status === "denied").length;
+
+  if (items.length === 0) {
+    return null;
+  }
+
+  return (
+    <div data-testid="tool-activity-group" className="w-full">
+      <button
+        type="button"
+        data-testid="tool-activity-group-toggle"
+        aria-expanded={expanded}
+        onClick={() => setExpanded((prev) => !prev)}
+        className="inline-flex items-center gap-1.5 py-0.5 text-[12.5px] font-medium text-[#8E8E99] transition-colors hover:text-[#FAFAFA]"
+      >
+        {hasRunning && <Loader2 className="h-3 w-3 shrink-0 animate-spin" strokeWidth={1.6} />}
+        <span>{summary}</span>
+        {deniedCount > 0 && (
+          <span className="text-[11px] font-normal text-[#fca5a5]">· {deniedCount} denied</span>
+        )}
+        {errorCount > 0 && (
+          <span className="text-[11px] font-normal text-[#fca5a5]">
+            · {errorCount} {errorCount === 1 ? "error" : "errors"}
+          </span>
+        )}
+        {expanded ? (
+          <ChevronDown className="h-3 w-3 shrink-0 opacity-70" strokeWidth={1.75} />
+        ) : (
+          <ChevronRight className="h-3 w-3 shrink-0 opacity-70" strokeWidth={1.75} />
+        )}
+      </button>
+
+      {expanded && (
+        <div
+          data-testid="tool-activity-group-list"
+          className="mt-1 ml-1.5 flex flex-col gap-0.5 border-l border-white/[0.06] pl-3"
+        >
+          {items.map((item) => (
+            <ToolActivityCard
+              key={item.callId}
+              item={item}
+              defaultExpanded={false}
+              onOpenFile={onOpenFile}
+            />
+          ))}
         </div>
       )}
     </div>
