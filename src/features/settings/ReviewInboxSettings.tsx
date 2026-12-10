@@ -3,19 +3,79 @@ import {
   AlertTriangle,
   Check,
   Edit3,
+  History,
   RefreshCw,
+  RotateCcw,
   Save,
   Sparkles,
   X,
 } from "lucide-react";
-import { useEffect, useState } from "react";
-import type { ReviewProposalView_Serialize } from "../../bindings/tauri";
+import { useEffect, useMemo, useState } from "react";
+import type {
+  ModelTier,
+  ReviewProposalKind,
+  ReviewProposalView_Serialize,
+} from "../../bindings/tauri";
 import { Badge, Button } from "../../components/ui";
 import { formatError } from "../../lib/ipc";
 import { useAppSelector } from "../../stores/appStore";
 import { DiffViewer } from "../artifacts/DiffViewer";
 
-type ReviewTab = "pending" | "active";
+type ReviewTab = "pending" | "policy" | "active";
+type PendingFilter = "all" | ReviewProposalKind;
+
+const POLICY_TIERS: Array<{ id: ModelTier; label: string }> = [
+  { id: "frontier", label: "Frontier" },
+  { id: "standard", label: "Standard" },
+  { id: "local-small", label: "Local Small" },
+];
+
+function kindBadgeMeta(kind: ReviewProposalKind): { label: string; className: string } {
+  switch (kind) {
+    case "policy":
+      return { label: "Policy", className: "bg-[#102018] text-[#86efac]" };
+    case "memory":
+      return { label: "Memory", className: "bg-[#141e33] text-[#93c5fd]" };
+    case "skill":
+      return { label: "Skill", className: "bg-[#1f1910] text-[#fcd34d]" };
+  }
+}
+
+function formatScopeLabel(kind: ReviewProposalKind, scope: string): string {
+  if (kind === "policy") {
+    const tier = scope.replace(/^policy-/, "");
+    return tier === "local-small"
+      ? "Local Small tier"
+      : `${tier.charAt(0).toUpperCase()}${tier.slice(1)} tier`;
+  }
+  switch (scope) {
+    case "user":
+      return "Personal preferences";
+    case "memory-global":
+      return "Global memory";
+    case "memory-project":
+      return "Project memory";
+    case "skill-project":
+      return "Project skill";
+    case "skill-global":
+      return "Global skill";
+    default:
+      return scope;
+  }
+}
+
+function formatTimestamp(ms: number): string {
+  try {
+    return new Date(ms).toLocaleDateString(undefined, {
+      month: "short",
+      day: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+  } catch {
+    return "";
+  }
+}
 
 function ProposalCard({
   view,
@@ -35,6 +95,9 @@ function ProposalCard({
   const [draftContent, setDraftContent] = useState(proposal.proposedContent);
   const [busy, setBusy] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
+
+  const badge = kindBadgeMeta(proposal.kind);
+  const scopeLabel = formatScopeLabel(proposal.kind, proposal.scope);
 
   const handleApprove = async () => {
     if (busy) return;
@@ -70,16 +133,11 @@ function ProposalCard({
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-1.5">
-            <Badge
-              className={
-                proposal.kind === "memory"
-                  ? "bg-[#141e33] text-[#93c5fd]"
-                  : "bg-[#1f1910] text-[#fcd34d]"
-              }
-            >
-              {proposal.kind === "memory" ? "Memory" : "Skill"}
-            </Badge>
-            <Badge variant="muted">{proposal.scope}</Badge>
+            <Badge className={badge.className}>{badge.label}</Badge>
+            <span className="text-[11px] text-[#8E8E99]">{scopeLabel}</span>
+            {proposal.kind === "policy" && (
+              <span className="text-[10.5px] text-[#71717A]">· Manual approval required</span>
+            )}
             {view.staleOnDisk && (
               <Badge
                 data-testid={`review-stale-${proposal.id}`}
@@ -91,9 +149,6 @@ function ProposalCard({
             )}
           </div>
           <h4 className="mt-1.5 text-[13px] font-medium text-[#FAFAFA]">{proposal.title}</h4>
-          <p className="mt-0.5 truncate font-mono text-[10.5px] text-[#71717A]">
-            {proposal.targetPath}
-          </p>
         </div>
       </div>
 
@@ -124,7 +179,7 @@ function ProposalCard({
             value={draftContent}
             disabled={busy}
             onChange={(e) => setDraftContent(e.target.value)}
-            className="w-full resize-y rounded-lg bg-white/[0.045] px-3 py-2 font-mono text-xs text-[#FAFAFA] focus:bg-white/[0.07] focus:outline-none focus:ring-1 focus:ring-white/[0.16]"
+            className="w-full resize-y rounded-lg bg-white/[0.045] px-3 py-2 font-mono text-xs text-[#FAFAFA] focus:bg-white/[0.07] focus:outline-none focus:ring-1 focus:ring-white/[0.14]"
           />
         </div>
       )}
@@ -164,7 +219,7 @@ function ProposalCard({
           }}
         >
           <Edit3 className="h-3 w-3" strokeWidth={1.5} />
-          <span>{editing ? "Cancel edit" : "Edit & Approve"}</span>
+          <span>{editing ? "Cancel edit" : "Edit"}</span>
         </Button>
 
         <Button
@@ -191,6 +246,8 @@ export function ReviewInboxSettings() {
   const memoryContents = useAppSelector((s) => s.memoryContents);
   const archivistConfig = useAppSelector((s) => s.archivistConfig);
   const activeSkills = useAppSelector((s) => s.activeSkills);
+  const policyTier = useAppSelector((s) => s.policyTier);
+  const policyOverview = useAppSelector((s) => s.policyOverview);
 
   const loadPendingReviews = useAppSelector((s) => s.loadPendingReviews);
   const approveReviewProposal = useAppSelector((s) => s.approveReviewProposal);
@@ -198,21 +255,28 @@ export function ReviewInboxSettings() {
   const loadMemoryAndSkills = useAppSelector((s) => s.loadMemoryAndSkills);
   const saveMemoryContent = useAppSelector((s) => s.saveMemoryContent);
   const updateArchivistConfig = useAppSelector((s) => s.updateArchivistConfig);
+  const loadPolicyOverview = useAppSelector((s) => s.loadPolicyOverview);
+  const savePolicyContent = useAppSelector((s) => s.savePolicyContent);
+  const rollbackPolicyVersion = useAppSelector((s) => s.rollbackPolicyVersion);
+  const openEvolveModal = useAppSelector((s) => s.openEvolveModal);
 
   const [tab, setTab] = useState<ReviewTab>("pending");
+  const [filter, setFilter] = useState<PendingFilter>("all");
   const [userDraft, setUserDraft] = useState("");
   const [globalDraft, setGlobalDraft] = useState("");
   const [projectDraft, setProjectDraft] = useState("");
+  const [policyDraft, setPolicyDraft] = useState("");
   const [savingScope, setSavingScope] = useState<string | null>(null);
-  const [memoryFeedback, setMemoryFeedback] = useState<string | null>(null);
-  const [memoryError, setMemoryError] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState<string | null>(null);
+  const [localError, setLocalError] = useState<string | null>(null);
 
   const activeProject = projects.find((p) => p.id === activeProjectId) ?? projects[0];
 
   useEffect(() => {
     void loadPendingReviews();
     void loadMemoryAndSkills(activeProjectId);
-  }, [activeProjectId, loadMemoryAndSkills, loadPendingReviews]);
+    void loadPolicyOverview(policyTier);
+  }, [activeProjectId, loadMemoryAndSkills, loadPendingReviews, loadPolicyOverview, policyTier]);
 
   useEffect(() => {
     if (!memoryContents) return;
@@ -221,15 +285,75 @@ export function ReviewInboxSettings() {
     setProjectDraft(memoryContents.project ?? "");
   }, [memoryContents]);
 
+  useEffect(() => {
+    if (!policyOverview) return;
+    setPolicyDraft(policyOverview.content);
+  }, [policyOverview]);
+
+  const counts = useMemo(() => {
+    let policy = 0;
+    let memory = 0;
+    let skill = 0;
+    for (const item of pendingReviews) {
+      if (item.proposal.kind === "policy") policy += 1;
+      else if (item.proposal.kind === "memory") memory += 1;
+      else if (item.proposal.kind === "skill") skill += 1;
+    }
+    return { all: pendingReviews.length, policy, memory, skill };
+  }, [pendingReviews]);
+
+  const filteredReviews = useMemo(() => {
+    if (filter === "all") return pendingReviews;
+    return pendingReviews.filter((item) => item.proposal.kind === filter);
+  }, [filter, pendingReviews]);
+
+  useEffect(() => {
+    if (filter !== "all" && counts[filter] === 0) {
+      setFilter("all");
+    }
+  }, [counts, filter]);
+
   const handleSaveMemory = async (scope: "user" | "global" | "project", content: string) => {
     setSavingScope(scope);
-    setMemoryError(null);
-    setMemoryFeedback(null);
+    setLocalError(null);
+    setFeedback(null);
     try {
       await saveMemoryContent(scope, scope === "project" ? activeProjectId : null, content);
-      setMemoryFeedback(`Saved ${scope} memory.`);
+      setFeedback(`Saved ${scope} memory.`);
     } catch (err) {
-      setMemoryError(formatError(err));
+      setLocalError(formatError(err));
+    } finally {
+      setSavingScope(null);
+    }
+  };
+
+  const handleSavePolicy = async () => {
+    setSavingScope("policy");
+    setLocalError(null);
+    setFeedback(null);
+    try {
+      const updated = await savePolicyContent(policyTier, policyDraft, "Manual edit");
+      setFeedback(
+        updated.activeVersion
+          ? `Saved ${policyTier} policy (v${updated.activeVersion}).`
+          : `Saved ${policyTier} policy.`,
+      );
+    } catch (err) {
+      setLocalError(formatError(err));
+    } finally {
+      setSavingScope(null);
+    }
+  };
+
+  const handleRollbackPolicy = async (version: number) => {
+    setSavingScope(`rollback:${version}`);
+    setLocalError(null);
+    setFeedback(null);
+    try {
+      await rollbackPolicyVersion(policyTier, version);
+      setFeedback(`Rolled back ${policyTier} policy to v${version}.`);
+    } catch (err) {
+      setLocalError(formatError(err));
     } finally {
       setSavingScope(null);
     }
@@ -247,9 +371,13 @@ export function ReviewInboxSettings() {
         [field]: !base[field],
       });
     } catch (err) {
-      setMemoryError(formatError(err));
+      setLocalError(formatError(err));
     }
   };
+
+  const draftRuleCount = policyDraft
+    .split("\n")
+    .filter((l) => l.trimStart().startsWith("- ") || l.trimStart().startsWith("* ")).length;
 
   return (
     <section data-testid="review-inbox-settings" className="flex flex-col gap-5">
@@ -267,10 +395,23 @@ export function ReviewInboxSettings() {
             }`}
           >
             <span>Pending</span>
-            <Badge variant={pendingReviews.length > 0 ? "subtle" : "muted"}>
-              {pendingReviews.length}
-            </Badge>
+            <Badge variant={counts.all > 0 ? "subtle" : "muted"}>{counts.all}</Badge>
           </button>
+
+          <button
+            type="button"
+            data-testid="review-tab-policy"
+            aria-pressed={tab === "policy"}
+            onClick={() => setTab("policy")}
+            className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+              tab === "policy"
+                ? "bg-white/[0.1] text-[#FAFAFA]"
+                : "text-[#8E8E99] hover:text-[#FAFAFA]"
+            }`}
+          >
+            <span>Policy</span>
+          </button>
+
           <button
             type="button"
             data-testid="review-tab-active"
@@ -282,90 +423,273 @@ export function ReviewInboxSettings() {
                 : "text-[#8E8E99] hover:text-[#FAFAFA]"
             }`}
           >
-            <span>Active Memory &amp; Skills</span>
+            <span>Memory &amp; Skills</span>
           </button>
         </div>
 
-        <Button
-          variant="ghost"
-          size="sm"
-          disabled={reviewInboxLoading}
-          onClick={() => {
-            void loadPendingReviews();
-            void loadMemoryAndSkills(activeProjectId);
-          }}
-        >
-          <RefreshCw className="h-3.5 w-3.5" strokeWidth={1.5} />
-          <span>Refresh</span>
-        </Button>
+        <div className="flex items-center gap-1.5">
+          <Button
+            variant="secondary"
+            size="sm"
+            data-testid="review-evolve-btn"
+            onClick={openEvolveModal}
+          >
+            <Sparkles className="h-3.5 w-3.5" strokeWidth={1.5} />
+            <span>Evolve</span>
+          </Button>
+          <Button
+            variant="ghost"
+            size="sm"
+            disabled={reviewInboxLoading}
+            onClick={() => {
+              void loadPendingReviews();
+              void loadMemoryAndSkills(activeProjectId);
+              void loadPolicyOverview(policyTier);
+            }}
+          >
+            <RefreshCw className="h-3.5 w-3.5" strokeWidth={1.5} />
+          </Button>
+        </div>
       </div>
 
-      {tab === "pending" ? (
-        pendingReviews.length === 0 ? (
-          <div className="py-6 text-center">
-            <p className="text-xs font-medium text-[#D4D4D8]">
-              No pending memory or skill proposals.
-            </p>
-            <p className="mt-1 text-xs text-[#71717A]">
-              Proposed updates from the Background Archivist will appear here with diffs for review
-              before writing to disk.
-            </p>
+      {localError && (
+        <div
+          role="alert"
+          className="flex items-center gap-2 rounded-lg bg-[#241316] px-3 py-2 text-xs text-[#fca5a5]"
+        >
+          <AlertCircle className="h-3.5 w-3.5 shrink-0" strokeWidth={1.5} />
+          <span>{localError}</span>
+        </div>
+      )}
+
+      {feedback && (
+        <div className="rounded-lg bg-[#102018] px-3 py-2 text-xs text-[#86efac]">{feedback}</div>
+      )}
+
+      {tab === "pending" && (
+        <>
+          {pendingReviews.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(
+                [
+                  { id: "all", label: "All", count: counts.all },
+                  { id: "policy", label: "Policy", count: counts.policy },
+                  { id: "memory", label: "Memory", count: counts.memory },
+                  { id: "skill", label: "Skills", count: counts.skill },
+                ] as const
+              )
+                .filter((pill) => pill.id === "all" || pill.count > 0)
+                .map((pill) => {
+                  const active = filter === pill.id;
+                  return (
+                    <button
+                      key={pill.id}
+                      type="button"
+                      data-testid={`review-filter-${pill.id}`}
+                      aria-pressed={active}
+                      onClick={() => setFilter(pill.id)}
+                      className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-[11.5px] font-medium transition-colors ${
+                        active
+                          ? "bg-white/[0.1] text-[#FAFAFA]"
+                          : "bg-white/[0.025] text-[#8E8E99] hover:text-[#FAFAFA]"
+                      }`}
+                    >
+                      <span>{pill.label}</span>
+                      <span className="font-mono text-[10.5px] text-[#71717A]">{pill.count}</span>
+                    </button>
+                  );
+                })}
+            </div>
+          )}
+
+          {filteredReviews.length === 0 ? (
+            <div className="py-8 text-center">
+              <p className="text-xs font-medium text-[#D4D4D8]">All caught up.</p>
+              <p className="mt-1 text-xs text-[#71717A]">
+                Proposed Policy, Memory, and Skill updates appear here with diffs for your approval.
+              </p>
+            </div>
+          ) : (
+            <div className="divide-y divide-white/[0.06]">
+              {filteredReviews.map((view) => (
+                <ProposalCard
+                  key={view.proposal.id}
+                  view={view}
+                  onApprove={approveReviewProposal}
+                  onReject={rejectReviewProposal}
+                />
+              ))}
+            </div>
+          )}
+        </>
+      )}
+
+      {tab === "policy" && (
+        <div data-testid="policy-panel" className="flex flex-col gap-5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-1 rounded-lg bg-white/[0.03] p-0.5">
+              {POLICY_TIERS.map((item) => {
+                const active = policyTier === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    data-testid={`policy-tier-${item.id}`}
+                    aria-pressed={active}
+                    onClick={() => void loadPolicyOverview(item.id)}
+                    className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+                      active
+                        ? "bg-white/[0.1] text-[#FAFAFA]"
+                        : "text-[#8E8E99] hover:text-[#FAFAFA]"
+                    }`}
+                  >
+                    {item.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            <span className="font-mono text-[11px] text-[#71717A]">
+              {policyDraft.length} / {policyOverview?.capChars ?? 2200} chars · {draftRuleCount} /{" "}
+              {policyOverview?.maxRules ?? 12} rules
+            </span>
           </div>
-        ) : (
-          <div className="divide-y divide-white/[0.06]">
-            {pendingReviews.map((view) => (
-              <ProposalCard
-                key={view.proposal.id}
-                view={view}
-                onApprove={approveReviewProposal}
-                onReject={rejectReviewProposal}
-              />
-            ))}
-          </div>
-        )
-      ) : (
-        <div className="flex flex-col gap-6">
-          {memoryError && (
+
+          <p className="text-[11.5px] text-[#71717A]">
+            Global harness behavior rules for the{" "}
+            <strong className="text-[#D4D4D8]">{policyTier}</strong> model tier. Loaded into the
+            frozen session prompt (provenance lines are stripped from the prompt automatically).
+          </p>
+
+          {policyOverview?.regression?.regressed && (
             <div
-              role="alert"
-              className="flex items-center gap-2 rounded-lg bg-[#241316] px-3 py-2 text-xs text-[#fca5a5]"
+              data-testid="policy-regression-banner"
+              className="flex flex-wrap items-center justify-between gap-3 rounded-lg bg-[#1f1910] px-3.5 py-2.5 text-xs text-[#fcd34d]"
             >
-              <AlertCircle className="h-3.5 w-3.5 shrink-0" strokeWidth={1.5} />
-              <span>{memoryError}</span>
+              <div className="flex min-w-0 flex-1 items-start gap-2">
+                <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" strokeWidth={1.5} />
+                <span>{policyOverview.regression.summary}</span>
+              </div>
+              {policyOverview.regression.previousVersion !== null && (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  data-testid="policy-regression-rollback"
+                  disabled={savingScope !== null}
+                  onClick={() => {
+                    const prev = policyOverview.regression?.previousVersion;
+                    if (prev !== null && prev !== undefined) {
+                      void handleRollbackPolicy(prev);
+                    }
+                  }}
+                >
+                  <RotateCcw className="h-3 w-3" strokeWidth={1.5} />
+                  <span>Rollback to v{policyOverview.regression.previousVersion}</span>
+                </Button>
+              )}
             </div>
           )}
 
-          {memoryFeedback && (
-            <div className="rounded-lg bg-[#102018] px-3 py-2 text-xs text-[#86efac]">
-              {memoryFeedback}
+          <div className="flex flex-col gap-2">
+            <textarea
+              id="policy-editor"
+              data-testid="policy-editor"
+              rows={8}
+              value={policyDraft}
+              onChange={(e) => setPolicyDraft(e.target.value)}
+              placeholder="No harness policy rules for this tier yet. Run /evolve after a few sessions."
+              className="w-full resize-y rounded-lg bg-white/[0.045] px-3 py-2.5 font-mono text-xs text-[#FAFAFA] placeholder:text-[#63636E] focus:bg-white/[0.07] focus:outline-none focus:ring-1 focus:ring-white/[0.12]"
+            />
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-mono text-[10.5px] text-[#71717A]">
+                {policyOverview?.activeVersion
+                  ? `Active: v${policyOverview.activeVersion}`
+                  : "No promoted version"}
+              </span>
+              <Button
+                variant="secondary"
+                size="sm"
+                data-testid="policy-save-btn"
+                disabled={savingScope === "policy"}
+                onClick={() => void handleSavePolicy()}
+              >
+                <Save className="h-3 w-3" strokeWidth={1.5} />
+                <span>Save</span>
+              </Button>
+            </div>
+          </div>
+
+          {policyOverview && policyOverview.versions.length > 0 && (
+            <div className="border-t border-white/[0.06] pt-4">
+              <div className="mb-2 flex items-center gap-1.5 text-xs font-medium text-[#D4D4D8]">
+                <History className="h-3.5 w-3.5 text-[#71717A]" strokeWidth={1.5} />
+                <span>Version History</span>
+              </div>
+              <ul className="divide-y divide-white/[0.06]">
+                {policyOverview.versions.map((ver) => (
+                  <li
+                    key={ver.id}
+                    data-testid={`policy-version-v${ver.version}`}
+                    className="flex flex-wrap items-center justify-between gap-2 py-2 text-xs"
+                  >
+                    <div className="flex min-w-0 items-center gap-2">
+                      <span className="font-mono font-medium text-[#FAFAFA]">v{ver.version}</span>
+                      {ver.active && <Badge className="bg-[#102018] text-[#86efac]">Active</Badge>}
+                      {ver.note && <span className="truncate text-[#A1A1AA]">{ver.note}</span>}
+                    </div>
+                    <div className="flex items-center gap-2.5">
+                      <span className="font-mono text-[10.5px] text-[#71717A]">
+                        {formatTimestamp(ver.promotedAtMs)}
+                      </span>
+                      {!ver.active && (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          data-testid={`policy-rollback-v${ver.version}`}
+                          disabled={savingScope !== null}
+                          onClick={() => void handleRollbackPolicy(ver.version)}
+                        >
+                          <RotateCcw className="h-3 w-3" strokeWidth={1.5} />
+                          <span>Rollback</span>
+                        </Button>
+                      )}
+                    </div>
+                  </li>
+                ))}
+              </ul>
             </div>
           )}
+        </div>
+      )}
 
-          <div className="rounded-xl bg-white/[0.025] p-4">
-            <div className="flex items-center gap-2">
-              <Sparkles className="h-3.5 w-3.5 text-[#8E8E99]" strokeWidth={1.5} />
-              <h4 className="text-[13px] font-semibold tracking-[-0.01em] text-[#FAFAFA]">
-                Background Archivist
-              </h4>
+      {tab === "active" && (
+        <div className="flex flex-col gap-6">
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-white/[0.025] px-4 py-3">
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-2">
+                <Sparkles className="h-3.5 w-3.5 text-[#8E8E99]" strokeWidth={1.5} />
+                <h4 className="text-[13px] font-semibold tracking-[-0.01em] text-[#FAFAFA]">
+                  Background Archivist
+                </h4>
+              </div>
+              <p className="mt-0.5 text-[11px] text-[#71717A]">
+                Extracts durable personal preferences, environment facts, and reusable skills.
+              </p>
             </div>
-            <p className="mt-1 text-[11.5px] text-[#71717A]">
-              Extracts durable preferences, workspace conventions, and recurring skills from long
-              sessions.
-            </p>
 
-            <div className="mt-3 flex flex-wrap items-center gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
               <button
                 type="button"
                 data-testid="archivist-enabled-toggle"
                 aria-pressed={archivistConfig?.enabled ?? true}
                 onClick={() => void handleToggleArchivist("enabled")}
-                className={`inline-flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors ${
+                className={`rounded-md px-2.5 py-1 text-[11.5px] font-medium transition-colors ${
                   (archivistConfig?.enabled ?? true)
                     ? "bg-[#102018] text-[#86efac]"
                     : "bg-white/[0.04] text-[#71717A] hover:text-[#FAFAFA]"
                 }`}
               >
-                <span>Archivist: {(archivistConfig?.enabled ?? true) ? "ON" : "OFF"}</span>
+                Archivist: {(archivistConfig?.enabled ?? true) ? "ON" : "OFF"}
               </button>
 
               <button
@@ -373,15 +697,13 @@ export function ReviewInboxSettings() {
                 data-testid="archivist-approval-toggle"
                 aria-pressed={archivistConfig?.approvalRequired ?? true}
                 onClick={() => void handleToggleArchivist("approvalRequired")}
-                className={`inline-flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors ${
+                className={`rounded-md px-2.5 py-1 text-[11.5px] font-medium transition-colors ${
                   (archivistConfig?.approvalRequired ?? true)
                     ? "bg-[#141e33] text-[#93c5fd]"
                     : "bg-white/[0.04] text-[#71717A] hover:text-[#FAFAFA]"
                 }`}
               >
-                <span>
-                  Require approval: {(archivistConfig?.approvalRequired ?? true) ? "ON" : "OFF"}
-                </span>
+                Require approval: {(archivistConfig?.approvalRequired ?? true) ? "ON" : "OFF"}
               </button>
             </div>
           </div>

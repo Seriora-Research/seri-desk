@@ -10,6 +10,7 @@ export type SlashCommandIcon =
   | "compact"
   | "undo"
   | "new"
+  | "evolve"
   | "skill";
 
 export interface SlashCommandDef {
@@ -104,6 +105,16 @@ export const BUILTIN_SLASH_COMMANDS: readonly SlashCommandDef[] = [
     accent: "violet",
     colorClass: "text-[#c4b5fd]",
     icon: "new",
+    kind: "builtin",
+  },
+  {
+    name: "evolve",
+    command: "/evolve",
+    description: "Evolve global harness policy from past sessions.",
+    takesArgs: false,
+    accent: "emerald",
+    colorClass: "text-[#86efac]",
+    icon: "evolve",
     kind: "builtin",
   },
 ];

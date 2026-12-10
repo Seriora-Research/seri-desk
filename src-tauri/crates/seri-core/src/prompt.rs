@@ -30,6 +30,7 @@ pub struct RuntimePromptContext<'a> {
     pub git_branch: Option<&'a str>,
     pub permission_mode: Option<&'a str>,
     pub memory: Option<&'a str>,
+    pub policy: Option<&'a str>,
     pub overlay: Option<&'a str>,
 }
 
@@ -308,6 +309,9 @@ pub fn build_volatile_tier(ctx: &RuntimePromptContext<'_>) -> String {
     if let Some(mem) = ctx.memory.map(str::trim).filter(|s| !s.is_empty()) {
         parts.push(mem.to_string());
     }
+    if let Some(policy) = ctx.policy.map(str::trim).filter(|s| !s.is_empty()) {
+        parts.push(format!("# Harness policy\n{policy}"));
+    }
     if let Some(ov) = ctx.overlay.map(str::trim).filter(|s| !s.is_empty()) {
         parts.push(ov.to_string());
     }
@@ -457,6 +461,7 @@ mod tests {
                 git_branch: Some("dev"),
                 permission_mode: Some("ask"),
                 memory: None,
+                policy: None,
                 overlay: None,
             }),
         });
@@ -473,6 +478,9 @@ mod tests {
                 git_branch: None,
                 permission_mode: Some("auto"),
                 memory: Some("User prefers Rust."),
+                policy: Some(
+                    "- Do not retry failing edits blind; instead re-read first. (Except: typo.)",
+                ),
                 overlay: None,
             }),
         });
@@ -485,6 +493,7 @@ mod tests {
         assert!(turn1.contains("Windows PowerShell 5.1"));
         assert!(turn2.contains("GPT-5"));
         assert!(turn2.contains("User prefers Rust."));
+        assert!(turn2.contains("# Harness policy"));
         assert!(turn2.contains("Permission mode: auto"));
     }
 }

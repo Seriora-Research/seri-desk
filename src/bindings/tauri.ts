@@ -73,6 +73,11 @@ export const commands = {
 	saveMemoryContent: (scope: string, projectId: string | null, content: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("save_memory_content", { scope, projectId, content }, options),
 	getArchivistConfig: (options?: InvokeOptions) => __TAURI_INVOKE<ArchivistConfig>("get_archivist_config", undefined, options),
 	updateArchivistConfig: (config: ArchivistConfig, options?: InvokeOptions) => __TAURI_INVOKE<ArchivistConfig>("update_archivist_config", { config }, options),
+	getPolicyOverview: (tier: ModelTier, options?: InvokeOptions) => __TAURI_INVOKE<PolicyOverviewView_Serialize>("get_policy_overview", { tier }, options),
+	savePolicyContent: (tier: ModelTier, content: string, note: string | null, options?: InvokeOptions) => __TAURI_INVOKE<PolicyOverviewView_Serialize>("save_policy_content", { tier, content, note }, options),
+	rollbackPolicyVersion: (tier: ModelTier, version: number, options?: InvokeOptions) => __TAURI_INVOKE<PolicyOverviewView_Serialize>("rollback_policy_version", { tier, version }, options),
+	previewPolicyEvolve: (input: RunPolicyEvolveInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<PolicyEvolvePreview_Serialize>("preview_policy_evolve", { input }, options),
+	runPolicyEvolve: (input: RunPolicyEvolveInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<PolicyEvolveReport_Serialize>("run_policy_evolve", { input }, options),
 	listActiveSkills: (projectId: string, options?: InvokeOptions) => __TAURI_INVOKE<SkillSummaryView_Serialize[]>("list_active_skills", { projectId }, options),
 	listPlugins: (projectId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<PluginSummary_Serialize[]>("list_plugins", { projectId }, options),
 	installPluginFromFolder: (sourceDir: string, options?: InvokeOptions) => __TAURI_INVOKE<PluginSummary_Serialize>("install_plugin_from_folder", { sourceDir }, options),
@@ -762,6 +767,8 @@ export type ModelPricing_Serialize = {
 	cacheWritePerMillionUsd: number | null,
 };
 
+export type ModelTier = "local-small" | "standard" | "frontier";
+
 export type PermissionDecisionKind = "allow-once" | "allow-project" | "allow-prefix" | "deny";
 
 export type PermissionMode = "read-only" | "ask" | "auto";
@@ -884,6 +891,134 @@ export type PluginSummary_Serialize = {
 	requiresTrustReview: boolean,
 };
 
+export type PolicyEvolvePreview = PolicyEvolvePreview_Serialize | PolicyEvolvePreview_Deserialize;
+
+export type PolicyEvolvePreview_Deserialize = {
+	targetTier: ModelTier,
+	analyzerTier: ModelTier,
+	weakAnalyzerWarning?: string | null,
+	eligibleCompactedSessions: number,
+	pendingUncompactedSessions: number,
+	distinctProjects: number,
+	estimatedInputTokens: number,
+	estimatedOutputTokens: number,
+	estimatedCostUsd?: number | null,
+	canRun: boolean,
+	blockedReason?: string | null,
+};
+
+export type PolicyEvolvePreview_Serialize = {
+	targetTier: ModelTier,
+	analyzerTier: ModelTier,
+	weakAnalyzerWarning: string | null,
+	eligibleCompactedSessions: number,
+	pendingUncompactedSessions: number,
+	distinctProjects: number,
+	estimatedInputTokens: number,
+	estimatedOutputTokens: number,
+	estimatedCostUsd: number | null,
+	canRun: boolean,
+	blockedReason: string | null,
+};
+
+export type PolicyEvolveReport = PolicyEvolveReport_Serialize | PolicyEvolveReport_Deserialize;
+
+export type PolicyEvolveReport_Deserialize = {
+	targetTier: ModelTier,
+	sessionsAnalyzed: number,
+	newlyCompactedLlm: number,
+	newlyCompactedTrivial: number,
+	operationsAccepted: number,
+	operationsDropped: number,
+	stagedProposalId?: string | null,
+	summary: string,
+	usage: TokenUsage,
+};
+
+export type PolicyEvolveReport_Serialize = {
+	targetTier: ModelTier,
+	sessionsAnalyzed: number,
+	newlyCompactedLlm: number,
+	newlyCompactedTrivial: number,
+	operationsAccepted: number,
+	operationsDropped: number,
+	stagedProposalId: string | null,
+	summary: string,
+	usage: TokenUsage,
+};
+
+export type PolicyOverviewView = PolicyOverviewView_Serialize | PolicyOverviewView_Deserialize;
+
+export type PolicyOverviewView_Deserialize = {
+	tier: ModelTier,
+	content: string,
+	charCount: number,
+	capChars: number,
+	ruleCount: number,
+	maxRules: number,
+	activeVersion?: number | null,
+	versions: PolicyVersionRecord_Deserialize[],
+	regression?: PolicyRegressionStatus_Deserialize | null,
+};
+
+export type PolicyOverviewView_Serialize = {
+	tier: ModelTier,
+	content: string,
+	charCount: number,
+	capChars: number,
+	ruleCount: number,
+	maxRules: number,
+	activeVersion: number | null,
+	versions: PolicyVersionRecord_Serialize[],
+	regression: PolicyRegressionStatus_Serialize | null,
+};
+
+export type PolicyRegressionStatus = PolicyRegressionStatus_Serialize | PolicyRegressionStatus_Deserialize;
+
+export type PolicyRegressionStatus_Deserialize = {
+	regressed: boolean,
+	sessionsBefore: number,
+	sessionsAfter: number,
+	frictionRateBefore: number | null,
+	frictionRateAfter: number | null,
+	previousVersion?: number | null,
+	summary: string,
+};
+
+export type PolicyRegressionStatus_Serialize = {
+	regressed: boolean,
+	sessionsBefore: number,
+	sessionsAfter: number,
+	frictionRateBefore: number | null,
+	frictionRateAfter: number | null,
+	previousVersion: number | null,
+	summary: string,
+};
+
+export type PolicyVersionRecord = PolicyVersionRecord_Serialize | PolicyVersionRecord_Deserialize;
+
+export type PolicyVersionRecord_Deserialize = {
+	id: string,
+	tier: string,
+	version: number,
+	sha256: string,
+	content: string,
+	note?: string | null,
+	active: boolean,
+	promotedAtMs: number,
+};
+
+export type PolicyVersionRecord_Serialize = {
+	id: string,
+	tier: string,
+	version: number,
+	sha256: string,
+	content: string,
+	note: string | null,
+	active: boolean,
+	promotedAtMs: number,
+};
+
 export type Project = {
 	id: string,
 	name: string,
@@ -946,7 +1081,7 @@ export type RestorePlanEntry = {
 	reason: string,
 };
 
-export type ReviewProposalKind = "memory" | "skill";
+export type ReviewProposalKind = "memory" | "skill" | "policy";
 
 export type ReviewProposalRecord = ReviewProposalRecord_Serialize | ReviewProposalRecord_Deserialize;
 
@@ -994,6 +1129,24 @@ export type ReviewProposalView_Serialize = {
 	currentContent: string,
 	diff: FileDiff_Serialize,
 	staleOnDisk: boolean,
+};
+
+export type RunPolicyEvolveInput = RunPolicyEvolveInput_Serialize | RunPolicyEvolveInput_Deserialize;
+
+export type RunPolicyEvolveInput_Deserialize = {
+	targetTier: ModelTier,
+	providerId: string,
+	modelId: string,
+	credentialKind: CredentialKind,
+	credentialId?: string | null,
+};
+
+export type RunPolicyEvolveInput_Serialize = {
+	targetTier: ModelTier,
+	providerId: string,
+	modelId: string,
+	credentialKind: CredentialKind,
+	credentialId: string | null,
 };
 
 export type SaveSubagentRoleRoutesInput = {

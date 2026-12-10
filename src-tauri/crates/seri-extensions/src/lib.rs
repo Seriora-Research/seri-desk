@@ -3,6 +3,7 @@
 pub mod archivist;
 pub mod compactor;
 pub mod error;
+pub mod evolver;
 pub(crate) mod frontmatter;
 pub mod github;
 pub mod hooks;
@@ -10,6 +11,7 @@ pub mod injection_scan;
 pub mod mcp;
 pub mod memory;
 pub mod plugins;
+pub mod policy;
 pub mod review;
 pub mod rules;
 pub mod skills;
@@ -30,6 +32,11 @@ pub use compactor::{
     COMPACTION_SCHEMA_VERSION, COMPACTOR_SYSTEM_PROMPT,
 };
 pub use error::ExtensionError;
+pub use evolver::{
+    apply_evolver_operations, parse_evolver_response, preview_evolve_run, run_evolver_pass,
+    EvolverOperation, EvolverResponse, PolicyEvolvePreview, PolicyEvolveReport,
+    EVOLVER_SYSTEM_PROMPT, MAX_COMPACTIONS_PER_EVOLVE, MIN_SESSIONS_FOR_EVOLVE,
+};
 pub use github::{
     download_github_tarball, extract_github_tarball, parse_github_plugin_source,
     GitHubPluginSource, MAX_GITHUB_TARBALL_BYTES,
@@ -61,6 +68,11 @@ pub use plugins::{
     load_and_validate_manifest, project_scope_key, validate_plugin_id, EffectiveExtensions,
     PluginManager, PluginManifest, PluginProvides, PluginSummary, GLOBAL_SCOPE_KEY,
     PLUGIN_MANIFEST_FILENAME,
+};
+pub use policy::{
+    count_policy_rules, parse_policy_rules, parse_policy_scope_tier, policy_scope_for_tier,
+    render_policy_for_prompt, render_policy_rules, validate_policy_content, PolicyRegressionStatus,
+    PolicyRule, PolicyStore, POLICY_CHAR_CAP, POLICY_MAX_RULES,
 };
 pub use review::{
     approve_proposal, hash_file_on_disk, list_pending_views, normalize_lf, read_file_normalized,

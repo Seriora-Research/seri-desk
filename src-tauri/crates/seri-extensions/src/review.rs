@@ -5,7 +5,8 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 use seri_storage::fs::atomic_write;
 use seri_storage::models::{
-    NewReviewProposalInput, ReviewProposalKind, ReviewProposalRecord, ReviewProposalStatus,
+    NewPolicyVersionInput, NewReviewProposalInput, ReviewProposalKind, ReviewProposalRecord,
+    ReviewProposalStatus,
 };
 use seri_storage::redact::redact_text;
 use seri_storage::Database;
@@ -15,6 +16,7 @@ use sha2::{Digest, Sha256};
 use crate::error::ExtensionError;
 use crate::injection_scan::scan_for_injection;
 use crate::memory::normalize_memory_entry_key;
+use crate::policy::{parse_policy_scope_tier, validate_policy_content};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
@@ -178,8 +180,12 @@ pub fn approve_proposal(
     }
 
     let final_content = normalize_lf(edited_content.unwrap_or(&proposal.proposed_content));
-    scan_for_injection(&final_content)?;
-    let redacted_content = redact_text(&final_content).text;
+    let redacted_content = if proposal.kind == ReviewProposalKind::Policy {
+        validate_policy_content(&final_content)?
+    } else {
+        scan_for_injection(&final_content)?;
+        redact_text(&final_content).text
+    };
 
     let target_path = Path::new(&proposal.target_path);
     let expected = expected_base_sha256
@@ -198,6 +204,17 @@ pub fn approve_proposal(
     }
 
     atomic_write(target_path, redacted_content.as_bytes())?;
+    if proposal.kind == ReviewProposalKind::Policy {
+        if let Some(tier) = parse_policy_scope_tier(&proposal.scope) {
+            let sha = sha256_hex(redacted_content.as_bytes());
+            db.insert_policy_version(NewPolicyVersionInput {
+                tier: tier.as_str().to_string(),
+                sha256: sha,
+                content: redacted_content,
+                note: Some(proposal.title.clone()),
+            })?;
+        }
+    }
     db.resolve_review_proposal(id, ReviewProposalStatus::Approved)?;
     Ok(())
 }
