@@ -425,40 +425,42 @@ export function MessageBubble({
           <ImageAttachments images={imageParts} />
         </div>
 
-        <div className="relative flex items-center gap-1.5">
+        <div
+          className={`relative flex items-center gap-1 transition-opacity ${
+            rerunOpen ? "opacity-100" : "opacity-0 focus-within:opacity-100 group-hover:opacity-100"
+          }`}
+        >
           {userAge.length > 0 && (
             <time
               data-testid={`message-time-${message.seq}`}
               title={userExact}
-              className="text-[11px] tabular-nums text-[#52525b] transition-opacity group-hover:text-[#71717a]"
+              className="mr-1 text-[11px] tabular-nums text-[#63636e]"
             >
               {userAge}
             </time>
           )}
-          <div className="flex items-center gap-1 opacity-0 transition-opacity focus-within:opacity-100 group-hover:opacity-100">
-            <button
-              type="button"
-              disabled={disabled}
-              data-testid="fork-msg-btn"
-              title="Fork from here"
-              onClick={() => onFork(message.seq)}
-              className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] disabled:pointer-events-none disabled:opacity-45"
-            >
-              <GitFork className="h-3 w-3" strokeWidth={1.5} />
-              <span>Fork</span>
-            </button>
-            <button
-              type="button"
-              disabled={disabled}
-              data-testid="rerun-msg-btn"
-              title="Fork and re-run with another model"
-              onClick={() => setRerunOpen((prev) => !prev)}
-              className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] disabled:pointer-events-none disabled:opacity-45"
-            >
-              <RotateCcw className="h-3 w-3" strokeWidth={1.5} />
-              <span>Re-run</span>
-            </button>
-          </div>
+          <button
+            type="button"
+            disabled={disabled}
+            data-testid="fork-msg-btn"
+            aria-label="Fork from here"
+            title="Fork from here"
+            onClick={() => onFork(message.seq)}
+            className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[#63636e] transition-colors hover:bg-white/[0.06] hover:text-[var(--text-primary)] disabled:pointer-events-none disabled:opacity-45"
+          >
+            <GitFork className="h-3.5 w-3.5" strokeWidth={1.5} />
+          </button>
+          <button
+            type="button"
+            disabled={disabled}
+            data-testid="rerun-msg-btn"
+            aria-label="Re-run with another model"
+            title="Re-run with another model"
+            onClick={() => setRerunOpen((prev) => !prev)}
+            className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[#63636e] transition-colors hover:bg-white/[0.06] hover:text-[var(--text-primary)] disabled:pointer-events-none disabled:opacity-45"
+          >
+            <RotateCcw className="h-3.5 w-3.5" strokeWidth={1.5} />
+          </button>
           {rerunOpen && (
             <RerunModelPopover
               onChoose={(model) => onForkAndRerun(message.seq, model)}
