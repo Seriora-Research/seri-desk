@@ -1575,6 +1575,7 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
                     ...existingSessionMeta,
                     [assistantMsg.seq]: {
                       modelId: model.modelId,
+                      modelDisplayName: model.displayName,
                       providerId: model.providerId,
                       credentialKind: model.credentialKind,
                       credentialId: model.credentialId,
