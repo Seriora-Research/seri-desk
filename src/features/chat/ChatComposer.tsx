@@ -22,10 +22,11 @@ import {
   useRef,
   useState,
 } from "react";
-import type { AttachedImageView, PermissionMode } from "../../bindings/tauri";
+import type { AttachedImageView } from "../../bindings/tauri";
 import { useAppSelector } from "../../stores/appStore";
 import { MAX_IMAGE_BYTES } from "./chatModels";
 import { ModelSwitcher } from "./ModelSwitcher";
+import { PermissionSwitcher } from "./PermissionSwitcher";
 import {
   buildSlashCommands,
   filterSlashCommands,
@@ -50,14 +51,9 @@ const COMPOSER_TEXT_CLASSES =
   "w-full text-[14.5px] leading-[1.6] tracking-[-0.006em] whitespace-pre-wrap break-words";
 
 export function ChatComposer() {
-  const activeProjectId = useAppSelector((s) => s.activeProjectId);
   const activeSessionId = useAppSelector((s) => s.activeSessionId);
   const streamingBySession = useAppSelector((s) => s.streamingBySession);
   const selectedModel = useAppSelector((s) => s.selectedModel);
-  const globalPermissionPolicy = useAppSelector((s) => s.globalPermissionPolicy);
-  const projectPermissionPolicyByProject = useAppSelector(
-    (s) => s.projectPermissionPolicyByProject,
-  );
   const planMode = useAppSelector((s) => s.planMode);
   const activeSkills = useAppSelector((s) => s.activeSkills);
 
@@ -70,9 +66,6 @@ export function ChatComposer() {
   const sendMessage = useAppSelector((s) => s.sendMessage);
   const cancelActiveTurn = useAppSelector((s) => s.cancelActiveTurn);
   const attachImage = useAppSelector((s) => s.attachImage);
-
-  const activePermissionMode: PermissionMode =
-    projectPermissionPolicyByProject[activeProjectId]?.mode ?? globalPermissionPolicy.mode;
 
   const [draft, setDraft] = useState("");
   const [attachments, setAttachments] = useState<AttachedImageView[]>([]);
@@ -546,34 +539,10 @@ export function ChatComposer() {
               <X className="h-2.5 w-2.5 opacity-75" strokeWidth={2} />
             </button>
           )}
-
-          {activePermissionMode !== "ask" && (
-            <button
-              type="button"
-              disabled={turnActive}
-              data-testid="active-perm-indicator"
-              aria-label={`Permission mode: ${activePermissionMode === "auto" ? "Auto" : "Read-only"}. Click to reset to Ask.`}
-              title="Click to reset permission mode to Ask"
-              onClick={() => void setActiveProjectPermissionMode("ask")}
-              className={`inline-flex h-6 items-center gap-1.5 rounded-full px-2 text-[11px] font-medium transition-colors disabled:pointer-events-none disabled:opacity-45 ${
-                activePermissionMode === "auto"
-                  ? "bg-[#86efac]/10 text-[#86efac] hover:bg-[#86efac]/15"
-                  : "bg-[#fcd34d]/10 text-[#fcd34d] hover:bg-[#fcd34d]/15"
-              }`}
-            >
-              <span
-                aria-hidden="true"
-                className={`h-1.5 w-1.5 rounded-full ${
-                  activePermissionMode === "auto" ? "bg-[#86efac]" : "bg-[#fcd34d]"
-                }`}
-              />
-              <span>{activePermissionMode === "auto" ? "Auto" : "Read-only"}</span>
-              <X className="h-2.5 w-2.5 opacity-75" strokeWidth={2} />
-            </button>
-          )}
         </div>
 
-        <div className="flex items-center">
+        <div className="flex items-center gap-1.5">
+          <PermissionSwitcher disabled={turnActive} />
           {turnActive ? (
             <button
               type="button"

@@ -711,7 +711,7 @@ describe("Minimalist Chat UI", () => {
     });
 
     expect(screen.queryByTestId("active-plan-indicator")).not.toBeInTheDocument();
-    expect(screen.queryByTestId("active-perm-indicator")).not.toBeInTheDocument();
+    expect(screen.getByTestId("permission-switcher-btn")).toHaveTextContent("Ask");
 
     const input = screen.getByTestId("chat-input") as HTMLTextAreaElement;
 
@@ -760,21 +760,21 @@ describe("Minimalist Chat UI", () => {
     expect(screen.getByTestId("composer-slash-highlight").className).toContain("text-[#86efac]");
     fireEvent.keyDown(activeInput, { key: "Enter" });
     await waitFor(() => {
-      expect(screen.getByTestId("active-perm-indicator")).toHaveTextContent("Auto");
+      expect(screen.getByTestId("permission-switcher-btn")).toHaveTextContent("Auto");
     });
 
     fireEvent.change(activeInput, { target: { value: "/readonly" } });
     expect(screen.getByTestId("composer-slash-highlight").className).toContain("text-[#fcd34d]");
     fireEvent.keyDown(activeInput, { key: "Enter" });
     await waitFor(() => {
-      expect(screen.getByTestId("active-perm-indicator")).toHaveTextContent("Read-only");
+      expect(screen.getByTestId("permission-switcher-btn")).toHaveTextContent("Read-Only");
     });
 
     fireEvent.change(activeInput, { target: { value: "/ask" } });
     expect(screen.getByTestId("composer-slash-highlight").className).toContain("text-[#67e8f9]");
     fireEvent.keyDown(activeInput, { key: "Enter" });
     await waitFor(() => {
-      expect(screen.queryByTestId("active-perm-indicator")).not.toBeInTheDocument();
+      expect(screen.getByTestId("permission-switcher-btn")).toHaveTextContent("Ask");
     });
 
     const activeSessionId = store.getState().activeSessionId;
