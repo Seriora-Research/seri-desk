@@ -44,6 +44,18 @@ import { TurnWorkDisclosure } from "./ToolActivityCard";
 
 function SessionMailDisclosure({ block }: { block: ParsedSessionMailBlock }) {
   const [expanded, setExpanded] = useState(false);
+  const resolvedSender = useAppSelector((s) => {
+    if (block.from.startsWith("@") || block.from === "user") {
+      return block.from;
+    }
+    for (const list of Object.values(s.sessionsByProject)) {
+      const hit = list.find((item) => item.id === block.from);
+      if (hit) {
+        return hit.agentName ? `@${hit.agentName}` : hit.title;
+      }
+    }
+    return block.from;
+  });
 
   return (
     <div data-testid="session-mail-block" className="w-full max-w-2xl">
@@ -52,11 +64,11 @@ function SessionMailDisclosure({ block }: { block: ParsedSessionMailBlock }) {
         data-testid="session-mail-toggle"
         aria-expanded={expanded}
         onClick={() => setExpanded((prev) => !prev)}
-        className="inline-flex items-center gap-1.5 rounded-lg bg-white/[0.04] px-2.5 py-1 text-[11.5px] font-medium text-[#A1A1AA] transition-colors hover:bg-white/[0.07] hover:text-[#FAFAFA]"
+        className="inline-flex max-w-full items-center gap-1.5 rounded-lg bg-white/[0.04] px-2.5 py-1 text-[11.5px] font-medium text-[#A1A1AA] transition-colors hover:bg-white/[0.07] hover:text-[#FAFAFA]"
       >
         <Mail className="h-3 w-3 shrink-0 text-[#93c5fd]" strokeWidth={1.6} />
-        <span>
-          Mail from <span className="font-mono text-[#D4D4D8]">{block.from}</span>
+        <span className="truncate">
+          Mail from <span className="font-mono text-[#D4D4D8]">{resolvedSender}</span>
         </span>
         <span className="text-[#52525B]">·</span>
         <span className="text-[#71717A]">{block.kind}</span>
