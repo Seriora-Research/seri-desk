@@ -26,6 +26,7 @@ function PermissionApprovalCard({
   onResolve: InterruptCardProps["onResolve"];
 }) {
   const [note, setNote] = useState("");
+  const [noteOpen, setNoteOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const lastInterruptIdRef = useRef(request.interruptId);
 
@@ -52,6 +53,7 @@ function PermissionApprovalCard({
     if (lastInterruptIdRef.current !== request.interruptId) {
       lastInterruptIdRef.current = request.interruptId;
       setNote("");
+      setNoteOpen(false);
       setSubmitting(false);
     }
   }, [request.interruptId]);
@@ -74,47 +76,45 @@ function PermissionApprovalCard({
   }, [submitDecision]);
 
   const suggestedPrefix = request.suggestedShellPrefix?.trim() || null;
+  const trimmedDetail = request.detail.trim();
+  const showDetail = trimmedDetail.length > 0 && !request.summary.includes(trimmedDetail);
 
   return (
     <section
       data-testid="interrupt-card"
       aria-label="Permission approval request"
-      className="w-full rounded-xl border border-[#3f3422] bg-[var(--bg-surface)] p-4 shadow-lg"
+      className="w-full rounded-r-lg border-l-2 border-[#FCD34D]/65 bg-white/[0.02] px-3.5 py-2.5"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
-          <ShieldAlert className="h-4 w-4 text-[#fcd34d]" strokeWidth={1.5} />
-          <span className="font-mono text-xs font-medium text-[var(--text-primary)]">
-            {request.toolName}
-          </span>
-          <Badge variant="default">{request.category}</Badge>
+        <div className="flex min-w-0 items-center gap-2">
+          <ShieldAlert className="h-3.5 w-3.5 shrink-0 text-[#fcd34d]" strokeWidth={1.65} />
+          <span className="truncate text-[13px] font-medium text-[#FAFAFA]">{request.summary}</span>
+          <span className="shrink-0 font-mono text-[11px] text-[#71717A]">{request.toolName}</span>
         </div>
-        <span className="font-mono text-[10px] text-[var(--text-muted)]">
-          Enter to allow · Esc to deny
-        </span>
+        <span className="shrink-0 font-mono text-[10.5px] text-[#52525B]">Enter · Esc</span>
       </div>
 
-      <p className="mt-2.5 text-xs font-medium text-[var(--text-primary)]">{request.summary}</p>
-
-      {request.detail.trim().length > 0 && (
-        <pre className="mt-2 max-h-40 overflow-auto rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-primary)] px-3 py-2 font-mono text-[11px] leading-relaxed whitespace-pre-wrap break-all text-[var(--text-secondary)]">
-          {request.detail}
+      {showDetail && (
+        <pre className="mt-2 max-h-32 overflow-auto rounded-md bg-white/[0.03] px-2.5 py-1.5 font-mono text-[11.5px] leading-relaxed whitespace-pre-wrap break-all text-[#A1A1AA]">
+          {trimmedDetail}
         </pre>
       )}
 
-      <div className="mt-3">
-        <Input
-          value={note}
-          data-testid="interrupt-note-input"
-          aria-label="Optional decision note"
-          placeholder="Optional note or guidance..."
-          disabled={submitting}
-          onChange={(e) => setNote(e.target.value)}
-          className="h-7 text-xs"
-        />
-      </div>
+      {noteOpen && (
+        <div className="mt-2">
+          <Input
+            value={note}
+            data-testid="interrupt-note-input"
+            aria-label="Optional decision note"
+            placeholder="Optional note or guidance..."
+            disabled={submitting}
+            onChange={(e) => setNote(e.target.value)}
+            className="h-7 text-xs"
+          />
+        </div>
+      )}
 
-      <div className="mt-3 flex flex-wrap items-center gap-2">
+      <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
         <Button
           variant="primary"
           size="sm"
@@ -145,8 +145,20 @@ function PermissionApprovalCard({
             disabled={submitting}
             onClick={() => void submitDecision("allow-prefix", suggestedPrefix)}
           >
-            Allow prefix &ldquo;{suggestedPrefix}&rdquo;
+            Allow &ldquo;{suggestedPrefix}&rdquo;
           </Button>
+        )}
+
+        {!noteOpen && (
+          <button
+            type="button"
+            data-testid="interrupt-add-note-btn"
+            disabled={submitting}
+            onClick={() => setNoteOpen(true)}
+            className="px-2 py-1 text-[11.5px] text-[#71717A] transition-colors hover:text-[#E4E4E7] disabled:opacity-45"
+          >
+            + Note
+          </button>
         )}
 
         <Button

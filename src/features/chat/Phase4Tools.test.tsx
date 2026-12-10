@@ -11,7 +11,7 @@ import { createAppStore } from "../../stores/appStore";
 import { DiffViewer } from "../artifacts/DiffViewer";
 import { InterruptCard } from "../interrupts/InterruptCard";
 import { FILE_DIFF_PREVIEW_MARKER, type ToolActivityItem } from "./chatModels";
-import { ToolActivityCard } from "./ToolActivityCard";
+import { ToolActivityCard, ToolActivityGroup } from "./ToolActivityCard";
 
 const SAMPLE_MULTI_HUNK_DIFF: FileDiff_Serialize = {
   path: "/workspace/alpha/src/main.rs",
@@ -62,7 +62,9 @@ describe("Phase 4 Tools, Interrupts, DiffViewer, and Checkpoints UI", () => {
     expect(screen.getByTestId("interrupt-card")).toHaveTextContent("write_file");
     expect(screen.getByTestId("interrupt-allow-project")).toBeInTheDocument();
     expect(screen.queryByTestId("interrupt-allow-prefix")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("interrupt-note-input")).not.toBeInTheDocument();
 
+    fireEvent.click(screen.getByTestId("interrupt-add-note-btn"));
     fireEvent.change(screen.getByTestId("interrupt-note-input"), {
       target: { value: "looks safe" },
     });
@@ -162,7 +164,8 @@ describe("Phase 4 Tools, Interrupts, DiffViewer, and Checkpoints UI", () => {
     };
 
     const { rerender } = render(<ToolActivityCard item={editActivity} onOpenFile={onOpenFile} />);
-    expect(screen.getByTestId("tool-activity-card")).toHaveTextContent("edit");
+    expect(screen.getByTestId("tool-activity-card")).toHaveTextContent("Edited");
+    expect(screen.getByTestId("tool-activity-card")).toHaveTextContent("main.rs");
     expect(screen.getAllByTestId("diff-viewer").length).toBeGreaterThanOrEqual(1);
 
     rerender(<ToolActivityCard item={deniedActivity} />);
@@ -170,6 +173,55 @@ describe("Phase 4 Tools, Interrupts, DiffViewer, and Checkpoints UI", () => {
     expect(screen.getByTestId("tool-activity-card")).toHaveTextContent(
       "Blocked catastrophic command",
     );
+
+    const groupItems: ToolActivityItem[] = [
+      {
+        callId: "g-1",
+        name: "glob",
+        argumentsJson: JSON.stringify({ path: "C:\\Projects\\ml-kb", pattern: "**/*" }),
+        status: "ok",
+        outputPreview: "README.md",
+        outputContent: null,
+        diff: null,
+        denialKind: null,
+        denialReason: null,
+      },
+      {
+        callId: "g-2",
+        name: "read_file",
+        argumentsJson: JSON.stringify({
+          path: "C:\\Projects\\ml-kb\\README.md",
+          start_line: 1,
+          end_line: 40,
+        }),
+        status: "ok",
+        outputPreview: "# ML KB",
+        outputContent: "# ML KB",
+        diff: null,
+        denialKind: null,
+        denialReason: null,
+      },
+      {
+        callId: "g-3",
+        name: "shell",
+        argumentsJson: JSON.stringify({ command: "cargo test" }),
+        status: "ok",
+        outputPreview: "ok",
+        outputContent: "ok",
+        diff: null,
+        denialKind: null,
+        denialReason: null,
+      },
+    ];
+    rerender(<ToolActivityGroup items={groupItems} />);
+    const groupToggle = screen.getByTestId("tool-activity-group-toggle");
+    expect(groupToggle).toHaveTextContent("Explored 2 files, ran command");
+    expect(screen.queryByTestId("tool-activity-group-list")).not.toBeInTheDocument();
+
+    fireEvent.click(groupToggle);
+    const groupList = screen.getByTestId("tool-activity-group-list");
+    expect(groupList).toHaveTextContent("README.md #L1-40");
+    expect(groupList).toHaveTextContent("cargo test");
   });
 
   it("streams inline InterruptCard and live ToolActivityCard with DiffViewer inside ChatView", async () => {

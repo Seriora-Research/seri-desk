@@ -31,7 +31,7 @@ import {
   toSelectedModel,
 } from "./chatModels";
 import { MarkdownContent } from "./MarkdownContent";
-import { ToolActivityCard } from "./ToolActivityCard";
+import { ToolActivityGroup } from "./ToolActivityCard";
 
 function ReasoningDisclosure({
   reasoning,
@@ -422,11 +422,7 @@ export function MessageBubble({
     >
       {turnMeta && <ReasoningDisclosure reasoning={turnMeta.reasoning} />}
       {toolActivities.length > 0 && (
-        <div className="flex w-full flex-col gap-2">
-          {toolActivities.map((item) => (
-            <ToolActivityCard key={item.callId} item={item} onOpenFile={onOpenFile} />
-          ))}
-        </div>
+        <ToolActivityGroup items={toolActivities} onOpenFile={onOpenFile} />
       )}
       {fullText.length > 0 && <MarkdownContent content={fullText} />}
       <ImageAttachments images={imageParts} />
@@ -473,11 +469,11 @@ export function StreamingAssistantBubble({
         <ReasoningDisclosure reasoning={stream.reasoning} streaming={stream.turnActive} />
       )}
       {toolEvents.length > 0 && (
-        <div className="flex w-full flex-col gap-2">
-          {toolEvents.map((item) => (
-            <ToolActivityCard key={item.callId} item={item} onOpenFile={onOpenFile} />
-          ))}
-        </div>
+        <ToolActivityGroup
+          items={toolEvents}
+          streaming={stream.turnActive}
+          onOpenFile={onOpenFile}
+        />
       )}
       {stream.text.length > 0 ? (
         <MarkdownContent content={stream.text} />
