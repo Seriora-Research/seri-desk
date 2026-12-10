@@ -1,6 +1,8 @@
 import { Channel } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import {
+  type AddApiKeyAccountResult_Serialize,
+  type ApiKeyAccountView,
   type AppInfo,
   type ArchivistConfig,
   type AttachedImageView,
@@ -13,6 +15,8 @@ import {
   type CreateProjectInput,
   type CreateScheduleInput_Deserialize,
   type CreateSessionInput_Deserialize,
+  type CredentialAccountRecord_Serialize,
+  type CredentialAccountsOverview_Serialize,
   commands,
   type DesktopPreferences_Deserialize,
   type DesktopPreferences_Serialize,
@@ -54,6 +58,7 @@ import {
   type SkillSummaryView_Serialize,
   type StorageGcReport,
   type SubagentRoleRoutesView,
+  type SubscriptionAccountView_Serialize,
   type SubscriptionStatus_Serialize,
   type SubscriptionsOverview_Serialize,
   type TodoItem,
@@ -135,6 +140,33 @@ export interface DesktopClient {
   importExternalCodexAuth(): Promise<SubscriptionStatus_Serialize>;
   disconnectSubscription(providerId: string): Promise<SubscriptionStatus_Serialize>;
   cancelSubscriptionConnect(providerId: string): Promise<void>;
+  listCredentialAccounts(): Promise<CredentialAccountsOverview_Serialize>;
+  addApiKeyAccount(
+    providerId: string,
+    label: string | null,
+    apiKey: string,
+    skipValidation: boolean,
+  ): Promise<AddApiKeyAccountResult_Serialize>;
+  testApiKeyAccount(accountId: string): Promise<KeyValidationResult_Serialize>;
+  renameCredentialAccount(
+    accountId: string,
+    label: string,
+  ): Promise<CredentialAccountRecord_Serialize>;
+  setDefaultCredentialAccount(accountId: string): Promise<CredentialAccountsOverview_Serialize>;
+  deleteCredentialAccount(accountId: string): Promise<CredentialAccountsOverview_Serialize>;
+  completeGrokDeviceFlowAccount(
+    deviceCode: string,
+    intervalSecs: number,
+    expiresInSecs: number,
+    label: string | null,
+    existingAccountId: string | null,
+  ): Promise<SubscriptionAccountView_Serialize>;
+  connectCodexSubscriptionAccount(
+    label: string | null,
+    existingAccountId: string | null,
+  ): Promise<SubscriptionAccountView_Serialize>;
+  importExternalCodexAuthAccount(label: string | null): Promise<SubscriptionAccountView_Serialize>;
+  disconnectSubscriptionAccount(accountId: string): Promise<CredentialAccountsOverview_Serialize>;
   listLocalEndpoints(): Promise<LocalEndpointRecord[]>;
   createLocalEndpoint(input: CreateLocalEndpointInput): Promise<LocalEndpointRecord>;
   updateLocalEndpoint(
@@ -254,6 +286,25 @@ export interface PreviewLocalDiscoverySeed {
   models?: CatalogModel_Serialize[];
 }
 
+export interface PreviewApiKeyAccountSeed {
+  id?: string;
+  providerId: string;
+  label: string;
+  apiKey: string;
+  isDefault?: boolean;
+}
+
+export interface PreviewSubscriptionAccountSeed {
+  id?: string;
+  providerId: "openai" | "xai";
+  label: string;
+  connected?: boolean;
+  isDefault?: boolean;
+  accountId?: string | null;
+  planType?: string | null;
+  expiresAtMs?: number | null;
+}
+
 export interface PreviewSeed {
   appInfo?: AppInfo;
   projects?: Project[];
@@ -263,6 +314,8 @@ export interface PreviewSeed {
   sendChatResponder?: PreviewChatResponder;
   pickFoldersResult?: string[];
   providerKeys?: Record<string, string>;
+  apiKeyAccounts?: PreviewApiKeyAccountSeed[];
+  subscriptionAccounts?: PreviewSubscriptionAccountSeed[];
   grokSubscription?: Partial<SubscriptionStatus_Serialize>;
   codexSubscription?: Partial<SubscriptionStatus_Serialize>;
   grokConfig?: GrokOAuthConfig;
@@ -493,7 +546,13 @@ export function createTauriClient(): DesktopClient {
     sendChatMessage: (input, onEvent) => {
       const channel = new Channel<TurnEvent_Deserialize>();
       channel.onmessage = onEvent;
-      return commands.sendChatMessage(input, channel);
+      return commands.sendChatMessage(
+        {
+          ...input,
+          credentialId: input.credentialId ?? null,
+        },
+        channel,
+      );
     },
     cancelTurn: (sessionId) => commands.cancelTurn(sessionId),
     compactSession: (sessionId, instructions = null) =>
@@ -531,6 +590,32 @@ export function createTauriClient(): DesktopClient {
     cancelSubscriptionConnect: async (providerId) => {
       await commands.cancelSubscriptionConnect(providerId);
     },
+    listCredentialAccounts: () => commands.listCredentialAccounts(),
+    addApiKeyAccount: (providerId, label, apiKey, skipValidation) =>
+      commands.addApiKeyAccount(providerId, label, apiKey, skipValidation),
+    testApiKeyAccount: (accountId) => commands.testApiKeyAccount(accountId),
+    renameCredentialAccount: (accountId, label) =>
+      commands.renameCredentialAccount(accountId, label),
+    setDefaultCredentialAccount: (accountId) => commands.setDefaultCredentialAccount(accountId),
+    deleteCredentialAccount: (accountId) => commands.deleteCredentialAccount(accountId),
+    completeGrokDeviceFlowAccount: (
+      deviceCode,
+      intervalSecs,
+      expiresInSecs,
+      label,
+      existingAccountId,
+    ) =>
+      commands.completeGrokDeviceFlowAccount(
+        deviceCode,
+        intervalSecs,
+        expiresInSecs,
+        label,
+        existingAccountId,
+      ),
+    connectCodexSubscriptionAccount: (label, existingAccountId) =>
+      commands.connectCodexSubscriptionAccount(label, existingAccountId),
+    importExternalCodexAuthAccount: (label) => commands.importExternalCodexAuthAccount(label),
+    disconnectSubscriptionAccount: (accountId) => commands.deleteCredentialAccount(accountId),
     listLocalEndpoints: () => commands.listLocalEndpoints(),
     createLocalEndpoint: (input) => commands.createLocalEndpoint(input),
     updateLocalEndpoint: (id, input) => commands.updateLocalEndpoint(id, input),
@@ -1016,32 +1101,43 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
     };
   };
 
-  const providerKeys = new Map<string, string>();
-  for (const [providerId, key] of Object.entries(seed.providerKeys ?? {})) {
-    if (key.trim().length > 0) {
-      providerKeys.set(providerId, key.trim());
-    }
+  interface PreviewApiKeySlot {
+    id: string;
+    providerId: string;
+    label: string;
+    apiKey: string;
+    isDefault: boolean;
+    createdAtMs: number;
+    updatedAtMs: number;
   }
 
-  let grokStatus: SubscriptionStatus_Serialize = {
-    providerId: "xai",
-    connected: false,
-    accountId: null,
-    planType: null,
-    expiresAtMs: null,
-    borrowedClientWarning: GROK_BORROWED_WARNING,
-    ...seed.grokSubscription,
-  };
+  interface PreviewSubscriptionSlot {
+    id: string;
+    providerId: "openai" | "xai";
+    label: string;
+    connected: boolean;
+    isDefault: boolean;
+    accountId: string | null;
+    planType: string | null;
+    expiresAtMs: number | null;
+    createdAtMs: number;
+    updatedAtMs: number;
+  }
 
-  let codexStatus: SubscriptionStatus_Serialize = {
-    providerId: "openai",
-    connected: false,
-    accountId: null,
-    planType: null,
-    expiresAtMs: null,
-    borrowedClientWarning: CODEX_BORROWED_WARNING,
-    ...seed.codexSubscription,
-  };
+  const providerMetaById = new Map(BUILTIN_PROVIDERS.map((meta) => [meta.id, meta]));
+  const serviceDisplayNameFor = (providerId: string): string =>
+    providerId === "openai"
+      ? "ChatGPT"
+      : providerId === "xai"
+        ? "Grok"
+        : (providerMetaById.get(providerId)?.displayName ?? providerId);
+
+  const borrowedWarningFor = (providerId: string): string | null =>
+    providerId === "xai"
+      ? GROK_BORROWED_WARNING
+      : providerId === "openai"
+        ? CODEX_BORROWED_WARNING
+        : null;
 
   let grokConfig: GrokOAuthConfig = {
     ...DEFAULT_GROK_CONFIG,
@@ -1052,6 +1148,252 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
     ...DEFAULT_CODEX_CONFIG,
     ...seed.codexConfig,
   };
+
+  const apiKeySlots = new Map<string, PreviewApiKeySlot>();
+  const subscriptionSlots = new Map<string, PreviewSubscriptionSlot>();
+  const localEndpointKeys = new Map<string, string>();
+
+  const nextAutoLabel = (kind: "api-key" | "oauth-sub", providerId: string): string => {
+    const base =
+      kind === "oauth-sub"
+        ? serviceDisplayNameFor(providerId)
+        : (providerMetaById.get(providerId)?.displayName ?? providerId);
+    const existingLabels = new Set(
+      kind === "oauth-sub"
+        ? Array.from(subscriptionSlots.values())
+            .filter((slot) => slot.providerId === providerId)
+            .map((slot) => slot.label.toLowerCase())
+        : Array.from(apiKeySlots.values())
+            .filter((slot) => slot.providerId === providerId)
+            .map((slot) => slot.label.toLowerCase()),
+    );
+    let idx = 1;
+    while (existingLabels.has(`${base} #${idx}`.toLowerCase())) {
+      idx += 1;
+    }
+    return `${base} #${idx}`;
+  };
+
+  const ensureDefaultApiKeyForProvider = (providerId: string) => {
+    const siblings = Array.from(apiKeySlots.values())
+      .filter((slot) => slot.providerId === providerId)
+      .sort((a, b) => a.createdAtMs - b.createdAtMs);
+    if (siblings.length === 0) {
+      return;
+    }
+    if (!siblings.some((slot) => slot.isDefault)) {
+      const first = siblings[0];
+      if (first) {
+        first.isDefault = true;
+      }
+    }
+  };
+
+  const ensureDefaultSubscriptionForProvider = (providerId: "openai" | "xai") => {
+    const siblings = Array.from(subscriptionSlots.values())
+      .filter((slot) => slot.providerId === providerId && slot.connected)
+      .sort((a, b) => a.createdAtMs - b.createdAtMs);
+    if (siblings.length === 0) {
+      return;
+    }
+    if (!siblings.some((slot) => slot.isDefault)) {
+      const first = siblings[0];
+      if (first) {
+        first.isDefault = true;
+      }
+    }
+  };
+
+  const hasActiveSubscription = (providerId: string): boolean =>
+    Array.from(subscriptionSlots.values()).some(
+      (slot) => slot.providerId === providerId && slot.connected,
+    );
+
+  const buildApiKeyView = (slot: PreviewApiKeySlot): ApiKeyAccountView => ({
+    id: slot.id,
+    providerId: slot.providerId,
+    providerDisplayName: providerMetaById.get(slot.providerId)?.displayName ?? slot.providerId,
+    label: slot.label,
+    maskedKey: maskPreviewSecret(slot.apiKey),
+    isDefault: slot.isDefault,
+    shadowedBySubscription: hasActiveSubscription(slot.providerId),
+    createdAtMs: slot.createdAtMs,
+  });
+
+  const buildSubscriptionView = (
+    slot: PreviewSubscriptionSlot,
+  ): SubscriptionAccountView_Serialize => ({
+    id: slot.id,
+    providerId: slot.providerId,
+    serviceDisplayName: serviceDisplayNameFor(slot.providerId),
+    label: slot.label,
+    connected: slot.connected,
+    isDefault: slot.isDefault,
+    accountId: slot.accountId,
+    planType: slot.planType,
+    expiresAtMs: slot.expiresAtMs,
+    borrowedClientWarning: borrowedWarningFor(slot.providerId),
+    createdAtMs: slot.createdAtMs,
+  });
+
+  const sortedApiKeyViews = (): ApiKeyAccountView[] =>
+    Array.from(apiKeySlots.values())
+      .sort((a, b) => {
+        if (a.providerId !== b.providerId) return a.providerId.localeCompare(b.providerId);
+        if (a.isDefault !== b.isDefault) return a.isDefault ? -1 : 1;
+        return a.createdAtMs - b.createdAtMs;
+      })
+      .map(buildApiKeyView);
+
+  const sortedSubscriptionViews = (): SubscriptionAccountView_Serialize[] =>
+    Array.from(subscriptionSlots.values())
+      .sort((a, b) => {
+        if (a.providerId !== b.providerId) return a.providerId.localeCompare(b.providerId);
+        if (a.isDefault !== b.isDefault) return a.isDefault ? -1 : 1;
+        return a.createdAtMs - b.createdAtMs;
+      })
+      .map(buildSubscriptionView);
+
+  const buildLegacySubscriptionStatus = (
+    providerId: "openai" | "xai",
+  ): SubscriptionStatus_Serialize => {
+    const active = Array.from(subscriptionSlots.values())
+      .filter((slot) => slot.providerId === providerId && slot.connected)
+      .sort((a, b) => {
+        if (a.isDefault !== b.isDefault) return a.isDefault ? -1 : 1;
+        return a.createdAtMs - b.createdAtMs;
+      })[0];
+    return {
+      providerId,
+      connected: Boolean(active?.connected),
+      accountId: active?.accountId ?? null,
+      planType: active?.planType ?? null,
+      expiresAtMs: active?.expiresAtMs ?? null,
+      borrowedClientWarning: borrowedWarningFor(providerId),
+    };
+  };
+
+  const buildCredentialAccountsOverview = (): CredentialAccountsOverview_Serialize => ({
+    apiKeys: sortedApiKeyViews(),
+    subscriptions: sortedSubscriptionViews(),
+    grokConfig: { ...grokConfig },
+    codexConfig: { ...codexConfig },
+  });
+
+  for (const [providerId, key] of Object.entries(seed.providerKeys ?? {})) {
+    const trimmed = key.trim();
+    if (trimmed.length === 0) continue;
+    if (!providerMetaById.has(providerId)) {
+      localEndpointKeys.set(providerId, trimmed);
+      continue;
+    }
+    const now = nextTimestamp();
+    const id = nextId(`acc-api-${providerId}`);
+    apiKeySlots.set(id, {
+      id,
+      providerId,
+      label: nextAutoLabel("api-key", providerId),
+      apiKey: trimmed,
+      isDefault: true,
+      createdAtMs: now,
+      updatedAtMs: now,
+    });
+  }
+
+  for (const seeded of seed.apiKeyAccounts ?? []) {
+    const trimmed = seeded.apiKey.trim();
+    if (trimmed.length === 0) continue;
+    const now = nextTimestamp();
+    const id = seeded.id ?? nextId(`acc-api-${seeded.providerId}`);
+    const hasSibling = Array.from(apiKeySlots.values()).some(
+      (slot) => slot.providerId === seeded.providerId,
+    );
+    const isDefault = seeded.isDefault ?? !hasSibling;
+    if (isDefault) {
+      for (const slot of apiKeySlots.values()) {
+        if (slot.providerId === seeded.providerId) {
+          slot.isDefault = false;
+        }
+      }
+    }
+    apiKeySlots.set(id, {
+      id,
+      providerId: seeded.providerId,
+      label: seeded.label.trim() || nextAutoLabel("api-key", seeded.providerId),
+      apiKey: trimmed,
+      isDefault,
+      createdAtMs: now,
+      updatedAtMs: now,
+    });
+  }
+  for (const meta of BUILTIN_PROVIDERS) {
+    ensureDefaultApiKeyForProvider(meta.id);
+  }
+
+  if (seed.grokSubscription?.connected) {
+    const now = nextTimestamp();
+    const id = nextId("acc-sub-xai");
+    subscriptionSlots.set(id, {
+      id,
+      providerId: "xai",
+      label: nextAutoLabel("oauth-sub", "xai"),
+      connected: true,
+      isDefault: true,
+      accountId: seed.grokSubscription.accountId ?? null,
+      planType: seed.grokSubscription.planType ?? null,
+      expiresAtMs: seed.grokSubscription.expiresAtMs ?? null,
+      createdAtMs: now,
+      updatedAtMs: now,
+    });
+  }
+
+  if (seed.codexSubscription?.connected) {
+    const now = nextTimestamp();
+    const id = nextId("acc-sub-openai");
+    subscriptionSlots.set(id, {
+      id,
+      providerId: "openai",
+      label: nextAutoLabel("oauth-sub", "openai"),
+      connected: true,
+      isDefault: true,
+      accountId: seed.codexSubscription.accountId ?? null,
+      planType: seed.codexSubscription.planType ?? null,
+      expiresAtMs: seed.codexSubscription.expiresAtMs ?? null,
+      createdAtMs: now,
+      updatedAtMs: now,
+    });
+  }
+
+  for (const seeded of seed.subscriptionAccounts ?? []) {
+    const now = nextTimestamp();
+    const id = seeded.id ?? nextId(`acc-sub-${seeded.providerId}`);
+    const hasSibling = Array.from(subscriptionSlots.values()).some(
+      (slot) => slot.providerId === seeded.providerId && slot.connected,
+    );
+    const connected = seeded.connected ?? true;
+    const isDefault = seeded.isDefault ?? (!hasSibling && connected);
+    if (isDefault) {
+      for (const slot of subscriptionSlots.values()) {
+        if (slot.providerId === seeded.providerId) {
+          slot.isDefault = false;
+        }
+      }
+    }
+    subscriptionSlots.set(id, {
+      id,
+      providerId: seeded.providerId,
+      label: seeded.label.trim() || nextAutoLabel("oauth-sub", seeded.providerId),
+      connected,
+      isDefault,
+      accountId: seeded.accountId ?? null,
+      planType: seeded.planType ?? null,
+      expiresAtMs: seeded.expiresAtMs ?? null,
+      createdAtMs: now,
+      updatedAtMs: now,
+    });
+  }
+  ensureDefaultSubscriptionForProvider("xai");
+  ensureDefaultSubscriptionForProvider("openai");
 
   const localEndpoints = new Map<string, LocalEndpointRecord>();
   for (const endpoint of seed.localEndpoints ?? []) {
@@ -1644,19 +1986,21 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
     },
     async listProviderStatuses() {
       return BUILTIN_PROVIDERS.map((meta) => {
-        const stored = providerKeys.get(meta.id) ?? null;
-        const shadowedBySubscription =
-          (meta.id === "xai" && grokStatus.connected) ||
-          (meta.id === "openai" && codexStatus.connected);
+        const defaultSlot = Array.from(apiKeySlots.values())
+          .filter((slot) => slot.providerId === meta.id)
+          .sort((a, b) => {
+            if (a.isDefault !== b.isDefault) return a.isDefault ? -1 : 1;
+            return a.createdAtMs - b.createdAtMs;
+          })[0];
         return {
           id: meta.id,
           displayName: meta.displayName,
           kind: meta.kind,
           defaultBaseUrl: meta.defaultBaseUrl,
-          configured: stored !== null,
-          maskedKey: stored ? maskPreviewSecret(stored) : null,
+          configured: Boolean(defaultSlot),
+          maskedKey: defaultSlot ? maskPreviewSecret(defaultSlot.apiKey) : null,
           supportsSubscription: meta.supportsSubscription,
-          shadowedBySubscription,
+          shadowedBySubscription: hasActiveSubscription(meta.id),
         };
       });
     },
@@ -1670,14 +2014,55 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
           error: "API key cannot be empty.",
         };
       }
+      if (!providerMetaById.has(providerId)) {
+        localEndpointKeys.set(providerId, trimmed);
+        return { ok: true, checked: !skipValidation, warning: null, error: null };
+      }
       if (!skipValidation && seed.validateProviderKey) {
         const res = await seed.validateProviderKey(providerId, trimmed);
-        if (res.ok) {
-          providerKeys.set(providerId, trimmed);
+        if (!res.ok) {
+          return res;
+        }
+        const existingDefault = Array.from(apiKeySlots.values()).find(
+          (slot) => slot.providerId === providerId && slot.isDefault,
+        );
+        if (existingDefault) {
+          existingDefault.apiKey = trimmed;
+          existingDefault.updatedAtMs = nextTimestamp();
+        } else {
+          const now = nextTimestamp();
+          const id = nextId(`acc-api-${providerId}`);
+          apiKeySlots.set(id, {
+            id,
+            providerId,
+            label: nextAutoLabel("api-key", providerId),
+            apiKey: trimmed,
+            isDefault: true,
+            createdAtMs: now,
+            updatedAtMs: now,
+          });
         }
         return res;
       }
-      providerKeys.set(providerId, trimmed);
+      const existingDefault = Array.from(apiKeySlots.values()).find(
+        (slot) => slot.providerId === providerId && slot.isDefault,
+      );
+      if (existingDefault) {
+        existingDefault.apiKey = trimmed;
+        existingDefault.updatedAtMs = nextTimestamp();
+      } else {
+        const now = nextTimestamp();
+        const id = nextId(`acc-api-${providerId}`);
+        apiKeySlots.set(id, {
+          id,
+          providerId,
+          label: nextAutoLabel("api-key", providerId),
+          apiKey: trimmed,
+          isDefault: true,
+          createdAtMs: now,
+          updatedAtMs: now,
+        });
+      }
       return {
         ok: true,
         checked: !skipValidation,
@@ -1686,12 +2071,19 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
       };
     },
     async deleteProviderApiKey(providerId) {
-      providerKeys.delete(providerId);
+      localEndpointKeys.delete(providerId);
+      const existingDefault = Array.from(apiKeySlots.values()).find(
+        (slot) => slot.providerId === providerId && slot.isDefault,
+      );
+      if (existingDefault) {
+        apiKeySlots.delete(existingDefault.id);
+        ensureDefaultApiKeyForProvider(providerId);
+      }
     },
     async listSubscriptionsOverview() {
       return {
-        grok: { ...grokStatus },
-        codex: { ...codexStatus },
+        grok: buildLegacySubscriptionStatus("xai"),
+        codex: buildLegacySubscriptionStatus("openai"),
         grokConfig: { ...grokConfig },
         codexConfig: { ...codexConfig },
       };
@@ -1747,39 +2139,292 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
         }
       );
     },
-    async completeGrokDeviceFlow(deviceCode) {
+    async completeGrokDeviceFlow(deviceCode, intervalSecs, expiresInSecs) {
+      await this.completeGrokDeviceFlowAccount(
+        deviceCode,
+        intervalSecs,
+        expiresInSecs,
+        null,
+        Array.from(subscriptionSlots.values()).find(
+          (slot) => slot.providerId === "xai" && slot.isDefault,
+        )?.id ?? null,
+      );
+      return buildLegacySubscriptionStatus("xai");
+    },
+    async connectCodexSubscription() {
+      await this.connectCodexSubscriptionAccount(
+        null,
+        Array.from(subscriptionSlots.values()).find(
+          (slot) => slot.providerId === "openai" && slot.isDefault,
+        )?.id ?? null,
+      );
+      return buildLegacySubscriptionStatus("openai");
+    },
+    async importExternalCodexAuth() {
+      await this.importExternalCodexAuthAccount(null);
+      return buildLegacySubscriptionStatus("openai");
+    },
+    async disconnectSubscription(providerId) {
+      if (providerId !== "xai" && providerId !== "openai") {
+        throw new Error(`Provider '${providerId}' does not support consumer subscriptions.`);
+      }
+      const existingDefault = Array.from(subscriptionSlots.values()).find(
+        (slot) => slot.providerId === providerId && slot.isDefault,
+      );
+      if (existingDefault) {
+        subscriptionSlots.delete(existingDefault.id);
+        ensureDefaultSubscriptionForProvider(providerId);
+      }
+      return buildLegacySubscriptionStatus(providerId);
+    },
+    async cancelSubscriptionConnect(providerId) {
+      cancelledProviders.add(providerId);
+    },
+    async listCredentialAccounts() {
+      return buildCredentialAccountsOverview();
+    },
+    async addApiKeyAccount(providerId, label, apiKey, skipValidation) {
+      const normalizedProvider = providerId.trim().toLowerCase();
+      const trimmedKey = apiKey.trim();
+      if (trimmedKey.length === 0) {
+        return {
+          validation: {
+            ok: false,
+            checked: true,
+            warning: null,
+            error: "API key cannot be empty.",
+          },
+          account: null,
+        };
+      }
+      if (!providerMetaById.has(normalizedProvider)) {
+        throw new Error(`Unknown provider '${normalizedProvider}'.`);
+      }
+
+      let validation: KeyValidationResult_Serialize = {
+        ok: true,
+        checked: !skipValidation,
+        warning: null,
+        error: null,
+      };
+      if (!skipValidation && seed.validateProviderKey) {
+        validation = await seed.validateProviderKey(normalizedProvider, trimmedKey);
+        if (!validation.ok) {
+          return { validation, account: null };
+        }
+      }
+
+      const now = nextTimestamp();
+      const id = nextId(`acc-api-${normalizedProvider}`);
+      const hasSibling = Array.from(apiKeySlots.values()).some(
+        (slot) => slot.providerId === normalizedProvider,
+      );
+      const resolvedLabel = label?.trim() || nextAutoLabel("api-key", normalizedProvider);
+      const slot: PreviewApiKeySlot = {
+        id,
+        providerId: normalizedProvider,
+        label: resolvedLabel,
+        apiKey: trimmedKey,
+        isDefault: !hasSibling,
+        createdAtMs: now,
+        updatedAtMs: now,
+      };
+      apiKeySlots.set(id, slot);
+      return {
+        validation,
+        account: buildApiKeyView(slot),
+      };
+    },
+    async testApiKeyAccount(accountId) {
+      const slot = apiKeySlots.get(accountId);
+      if (!slot) {
+        throw new Error(`API key account '${accountId}' not found.`);
+      }
+      if (seed.validateProviderKey) {
+        return seed.validateProviderKey(slot.providerId, slot.apiKey);
+      }
+      return {
+        ok: true,
+        checked: true,
+        warning: null,
+        error: null,
+      };
+    },
+    async renameCredentialAccount(accountId, label) {
+      const trimmed = label.trim();
+      if (trimmed.length === 0) {
+        throw new Error("Account label cannot be empty.");
+      }
+      const apiSlot = apiKeySlots.get(accountId);
+      if (apiSlot) {
+        apiSlot.label = trimmed;
+        apiSlot.updatedAtMs = nextTimestamp();
+        return {
+          id: apiSlot.id,
+          kind: "api-key",
+          providerId: apiSlot.providerId,
+          label: apiSlot.label,
+          secretId: `api-key:${apiSlot.providerId}:${apiSlot.id}`,
+          maskedHint: maskPreviewSecret(apiSlot.apiKey),
+          isDefault: apiSlot.isDefault,
+          createdAtMs: apiSlot.createdAtMs,
+          updatedAtMs: apiSlot.updatedAtMs,
+        };
+      }
+      const subSlot = subscriptionSlots.get(accountId);
+      if (subSlot) {
+        subSlot.label = trimmed;
+        subSlot.updatedAtMs = nextTimestamp();
+        return {
+          id: subSlot.id,
+          kind: "oauth-sub",
+          providerId: subSlot.providerId,
+          label: subSlot.label,
+          secretId: `oauth-sub:${subSlot.providerId}:${subSlot.id}`,
+          maskedHint: null,
+          isDefault: subSlot.isDefault,
+          createdAtMs: subSlot.createdAtMs,
+          updatedAtMs: subSlot.updatedAtMs,
+        };
+      }
+      throw new Error(`Credential account '${accountId}' not found.`);
+    },
+    async setDefaultCredentialAccount(accountId) {
+      const apiSlot = apiKeySlots.get(accountId);
+      if (apiSlot) {
+        for (const slot of apiKeySlots.values()) {
+          if (slot.providerId === apiSlot.providerId) {
+            slot.isDefault = slot.id === accountId;
+            slot.updatedAtMs = nextTimestamp();
+          }
+        }
+        return buildCredentialAccountsOverview();
+      }
+      const subSlot = subscriptionSlots.get(accountId);
+      if (subSlot) {
+        for (const slot of subscriptionSlots.values()) {
+          if (slot.providerId === subSlot.providerId) {
+            slot.isDefault = slot.id === accountId;
+            slot.updatedAtMs = nextTimestamp();
+          }
+        }
+        return buildCredentialAccountsOverview();
+      }
+      throw new Error(`Credential account '${accountId}' not found.`);
+    },
+    async deleteCredentialAccount(accountId) {
+      const apiSlot = apiKeySlots.get(accountId);
+      if (apiSlot) {
+        apiKeySlots.delete(accountId);
+        ensureDefaultApiKeyForProvider(apiSlot.providerId);
+        return buildCredentialAccountsOverview();
+      }
+      const subSlot = subscriptionSlots.get(accountId);
+      if (subSlot) {
+        subscriptionSlots.delete(accountId);
+        ensureDefaultSubscriptionForProvider(subSlot.providerId);
+        return buildCredentialAccountsOverview();
+      }
+      throw new Error(`Credential account '${accountId}' not found.`);
+    },
+    async completeGrokDeviceFlowAccount(
+      deviceCode,
+      _intervalSecs,
+      _expiresInSecs,
+      label,
+      existingAccountId,
+    ) {
       if (cancelledProviders.has("xai")) {
         cancelledProviders.delete("xai");
         throw new Error("Grok subscription sign-in was cancelled");
       }
-      if (seed.completeGrokDeviceFlow) {
-        grokStatus = await seed.completeGrokDeviceFlow(deviceCode);
-        return { ...grokStatus };
+      const result = seed.completeGrokDeviceFlow
+        ? await seed.completeGrokDeviceFlow(deviceCode)
+        : {
+            providerId: "xai",
+            connected: true,
+            accountId: `grok_user_${counter + 1}`,
+            planType: null,
+            expiresAtMs: nextTimestamp() + 3_600_000,
+            borrowedClientWarning: GROK_BORROWED_WARNING,
+          };
+
+      const now = nextTimestamp();
+      const existing = existingAccountId ? subscriptionSlots.get(existingAccountId) : undefined;
+      if (existing) {
+        existing.connected = result.connected;
+        existing.accountId = result.accountId ?? existing.accountId;
+        existing.planType = result.planType ?? existing.planType;
+        existing.expiresAtMs = result.expiresAtMs ?? now + 3_600_000;
+        if (label?.trim()) {
+          existing.label = label.trim();
+        }
+        existing.updatedAtMs = now;
+        return buildSubscriptionView(existing);
       }
-      grokStatus = {
-        ...grokStatus,
-        connected: true,
-        accountId: "grok_user_preview",
-        expiresAtMs: nextTimestamp() + 3_600_000,
+
+      const id = nextId("acc-sub-xai");
+      const hasSibling = hasActiveSubscription("xai");
+      const slot: PreviewSubscriptionSlot = {
+        id,
+        providerId: "xai",
+        label: label?.trim() || nextAutoLabel("oauth-sub", "xai"),
+        connected: result.connected,
+        isDefault: !hasSibling,
+        accountId: result.accountId ?? `grok_user_${counter}`,
+        planType: result.planType ?? null,
+        expiresAtMs: result.expiresAtMs ?? now + 3_600_000,
+        createdAtMs: now,
+        updatedAtMs: now,
       };
-      return { ...grokStatus };
+      subscriptionSlots.set(id, slot);
+      return buildSubscriptionView(slot);
     },
-    async connectCodexSubscription() {
+    async connectCodexSubscriptionAccount(label, existingAccountId) {
       cancelledProviders.delete("openai");
-      if (seed.connectCodexSubscription) {
-        codexStatus = await seed.connectCodexSubscription();
-        return { ...codexStatus };
+      const result = seed.connectCodexSubscription
+        ? await seed.connectCodexSubscription()
+        : {
+            providerId: "openai",
+            connected: true,
+            accountId: `chatgpt_acct_${counter + 1}`,
+            planType: "plus",
+            expiresAtMs: nextTimestamp() + 3_600_000,
+            borrowedClientWarning: CODEX_BORROWED_WARNING,
+          };
+
+      const now = nextTimestamp();
+      const existing = existingAccountId ? subscriptionSlots.get(existingAccountId) : undefined;
+      if (existing) {
+        existing.connected = result.connected;
+        existing.accountId = result.accountId ?? existing.accountId;
+        existing.planType = result.planType ?? existing.planType;
+        existing.expiresAtMs = result.expiresAtMs ?? now + 3_600_000;
+        if (label?.trim()) {
+          existing.label = label.trim();
+        }
+        existing.updatedAtMs = now;
+        return buildSubscriptionView(existing);
       }
-      codexStatus = {
-        ...codexStatus,
-        connected: true,
-        accountId: "chatgpt_acct_preview",
-        planType: "plus",
-        expiresAtMs: nextTimestamp() + 3_600_000,
+
+      const id = nextId("acc-sub-openai");
+      const hasSibling = hasActiveSubscription("openai");
+      const slot: PreviewSubscriptionSlot = {
+        id,
+        providerId: "openai",
+        label: label?.trim() || nextAutoLabel("oauth-sub", "openai"),
+        connected: result.connected,
+        isDefault: !hasSibling,
+        accountId: result.accountId ?? `chatgpt_acct_${counter}`,
+        planType: result.planType ?? "plus",
+        expiresAtMs: result.expiresAtMs ?? now + 3_600_000,
+        createdAtMs: now,
+        updatedAtMs: now,
       };
-      return { ...codexStatus };
+      subscriptionSlots.set(id, slot);
+      return buildSubscriptionView(slot);
     },
-    async importExternalCodexAuth() {
+    async importExternalCodexAuthAccount(label) {
       if (seed.externalCodexAuth === null) {
         throw new Error("No ChatGPT session found in ~/.codex/auth.json.");
       }
@@ -1787,40 +2432,26 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
         accountId: "chatgpt_imported_acct",
         planType: "pro",
       };
-      codexStatus = {
-        ...codexStatus,
+      const now = nextTimestamp();
+      const id = nextId("acc-sub-openai");
+      const hasSibling = hasActiveSubscription("openai");
+      const slot: PreviewSubscriptionSlot = {
+        id,
+        providerId: "openai",
+        label: label?.trim() || nextAutoLabel("oauth-sub", "openai"),
         connected: true,
+        isDefault: !hasSibling,
         accountId: imported.accountId,
         planType: imported.planType ?? null,
-        expiresAtMs: nextTimestamp() + 3_600_000,
+        expiresAtMs: now + 3_600_000,
+        createdAtMs: now,
+        updatedAtMs: now,
       };
-      return { ...codexStatus };
+      subscriptionSlots.set(id, slot);
+      return buildSubscriptionView(slot);
     },
-    async disconnectSubscription(providerId) {
-      if (providerId === "xai") {
-        grokStatus = {
-          ...grokStatus,
-          connected: false,
-          accountId: null,
-          planType: null,
-          expiresAtMs: null,
-        };
-        return { ...grokStatus };
-      }
-      if (providerId === "openai") {
-        codexStatus = {
-          ...codexStatus,
-          connected: false,
-          accountId: null,
-          planType: null,
-          expiresAtMs: null,
-        };
-        return { ...codexStatus };
-      }
-      throw new Error(`Provider '${providerId}' does not support consumer subscriptions.`);
-    },
-    async cancelSubscriptionConnect(providerId) {
-      cancelledProviders.add(providerId);
+    async disconnectSubscriptionAccount(accountId) {
+      return this.deleteCredentialAccount(accountId);
     },
     async listLocalEndpoints() {
       return Array.from(localEndpoints.values()).map((ep) => ({ ...ep }));
@@ -1868,7 +2499,7 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
     },
     async deleteLocalEndpoint(id) {
       localEndpoints.delete(id);
-      providerKeys.delete(id);
+      localEndpointKeys.delete(id);
       for (const key of Array.from(localOverrides.keys())) {
         if (key.startsWith(`${id}::`)) {
           localOverrides.delete(key);
@@ -2452,12 +3083,12 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
           id: "credentials",
           title: "OS Keychain & Credentials",
           status:
-            providerKeys.size > 0 || grokStatus.connected || codexStatus.connected
+            apiKeySlots.size > 0 || hasActiveSubscription("xai") || hasActiveSubscription("openai")
               ? ("ok" as const)
               : ("info" as const),
           summary:
-            providerKeys.size > 0 || grokStatus.connected || codexStatus.connected
-              ? `${providerKeys.size} API key(s) configured.`
+            apiKeySlots.size > 0 || hasActiveSubscription("xai") || hasActiveSubscription("openai")
+              ? `${apiKeySlots.size} API key account(s), ${Array.from(subscriptionSlots.values()).filter((s) => s.connected).length} subscription(s) configured.`
               : "No cloud API keys or subscriptions configured yet.",
           details: [],
           actionHint: null,
