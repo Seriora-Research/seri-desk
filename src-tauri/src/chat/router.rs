@@ -1,0 +1,845 @@
+use std::collections::HashMap;
+use std::future::Future;
+use std::path::{Path, PathBuf};
+use std::pin::Pin;
+use std::sync::{Arc, Mutex as StdMutex};
+use std::time::Duration;
+
+use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
+use base64::Engine;
+use serde_json::Value;
+use seri_core::{
+    ask_plan_questions_tool_definition, ask_user_tool_definition,
+    dispatch_subagents_tool_definition, execute_ask_plan_questions, execute_ask_user,
+    execute_dispatch_subagents, execute_submit_plan, execute_todo_tool, format_todo_tool_output,
+    is_plan_mode_tool, strip_mutating_tool_definitions, submit_plan_tool_definition,
+    todo_tool_definition, AgentRegistry, CoreError, DenialKind, InterruptGate, ModelStreamer,
+    ProviderModelStreamer, ResolvedChildRoute, RoleRouteOverride, RoleRouteTable, StreamFuture,
+    SubagentDispatchContext, SubagentRouteResolver, SummaryGenerator, ToolCallContext,
+    ToolExecutionOutcome, ToolExecutor, TurnConfig, TurnEvent, ASK_PLAN_QUESTIONS_TOOL_NAME,
+    ASK_USER_TOOL_NAME, DISPATCH_SUBAGENTS_TOOL_NAME, SUBMIT_PLAN_TOOL_NAME, TODO_TOOL_NAME,
+};
+use seri_extensions::{
+    is_stdio_approved, mcp_tools_to_definitions, model_invocable_skills,
+    normalize_posix_relative_path, redact_mcp_text, render_skill_invocation, skill_tool_definition,
+    sync_server_trust, McpClient, McpServerSpec, McpToolDescriptor, RuleInjector, SkillEntry,
+    SKILL_TOOL_NAME,
+};
+use seri_providers::{
+    CatalogService, ChatMessage, ContentPart, CredentialKind, OAuthSessionManager, ProviderClient,
+    ProviderError, ProviderRegistry, StreamRequest, ToolDefinition, TurnExecutionOptions,
+};
+use seri_storage::artifacts::ArtifactStore;
+use seri_storage::redact::redact_text;
+use seri_storage::secrets::SecretStore;
+use seri_storage::Database;
+use seri_tools::{cap_tool_result, ToolSuite};
+use tokio_util::sync::CancellationToken;
+
+use crate::credentials::{
+    has_active_api_key_with, has_active_subscription_with, resolve_subscription_account_with,
+};
+use crate::state::AppState;
+
+use super::now_ms;
+use super::routing::{
+    resolve_api_key_target_with, resolve_fresh_subscription_target_with, resolve_local_target_with,
+    resolve_subscription_target_with, ResolvedTurnTarget, OAUTH_REFRESH_SKEW_MS,
+};
+
+const MCP_DISCOVERY_TIMEOUT: Duration = Duration::from_secs(2);
+const MCP_PREVIEW_MAX_CHARS: usize = 240;
+
+pub(super) struct HydratingModelStreamer {
+    inner: ProviderModelStreamer,
+    db: Database,
+    artifacts: ArtifactStore,
+    session_id: String,
+}
+
+impl HydratingModelStreamer {
+    pub(super) fn new(
+        inner: ProviderModelStreamer,
+        db: Database,
+        artifacts: ArtifactStore,
+        session_id: String,
+    ) -> Self {
+        Self {
+            inner,
+            db,
+            artifacts,
+            session_id,
+        }
+    }
+
+    fn hydrate_messages(&self, messages: &mut [ChatMessage]) -> Result<(), ProviderError> {
+        for msg in messages {
+            for part in &mut msg.parts {
+                let sha256 = match part {
+                    ContentPart::Artifact { sha256, .. } => sha256.clone(),
+                    _ => continue,
+                };
+                let (mime, bytes) = self
+                    .artifacts
+                    .read_artifact(&self.db, &self.session_id, &sha256)
+                    .map_err(|err| {
+                        ProviderError::Protocol(format!(
+                            "failed to load image artifact '{sha256}': {err}"
+                        ))
+                    })?;
+                let base64_data = BASE64_STANDARD.encode(&bytes);
+                *part = ContentPart::Image {
+                    media_type: mime,
+                    base64_data,
+                };
+            }
+        }
+        Ok(())
+    }
+}
+
+impl ModelStreamer for HydratingModelStreamer {
+    fn stream<'a>(
+        &'a self,
+        mut request: StreamRequest,
+        cancel: CancellationToken,
+    ) -> StreamFuture<'a> {
+        Box::pin(async move {
+            if request.capabilities.supports_vision {
+                self.hydrate_messages(&mut request.messages)?;
+            }
+            self.inner.stream(request, cancel).await
+        })
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct RegisteredMcpTool {
+    spec: McpServerSpec,
+    original_name: String,
+}
+
+#[derive(Default)]
+pub(super) struct McpToolRegistry {
+    pub(super) definitions: Vec<ToolDefinition>,
+    pub(super) by_qualified_name: HashMap<String, RegisteredMcpTool>,
+}
+
+pub(super) async fn discover_turn_mcp_tools(
+    mcp: &McpClient,
+    db: &Database,
+    specs: &[McpServerSpec],
+    cancel: &CancellationToken,
+) -> McpToolRegistry {
+    if specs.is_empty() || cancel.is_cancelled() {
+        return McpToolRegistry::default();
+    }
+
+    let mut join_set = tokio::task::JoinSet::new();
+    for (idx, spec) in specs.iter().cloned().enumerate() {
+        if spec.transport.is_stdio() {
+            match is_stdio_approved(db, &spec) {
+                Ok(true) => {}
+                Ok(false) => continue,
+                Err(err) => {
+                    eprintln!(
+                        "[seri-mcp] skipping stdio server '{}' (trust check failed): {err}",
+                        spec.name
+                    );
+                    continue;
+                }
+            }
+        }
+
+        match sync_server_trust(db, &spec) {
+            Ok(Some(cached_tools)) => {
+                join_set.spawn(async move { (idx, spec, cached_tools) });
+                continue;
+            }
+            Ok(None) => {}
+            Err(err) => {
+                eprintln!(
+                    "[seri-mcp] skipping server '{}' (trust sync failed): {err}",
+                    spec.name
+                );
+                continue;
+            }
+        }
+
+        let mcp_client = mcp.clone();
+        let db_clone = db.clone();
+        let task_cancel = cancel.clone();
+        join_set.spawn(async move {
+            let tools = tokio::select! {
+                biased;
+                () = task_cancel.cancelled() => Vec::new(),
+                res = tokio::time::timeout(
+                    MCP_DISCOVERY_TIMEOUT,
+                    mcp_client.list_tools(&db_clone, &spec),
+                ) => match res {
+                    Ok(Ok(discovered)) => discovered,
+                    Ok(Err(err)) => {
+                        eprintln!(
+                            "[seri-mcp] tool discovery failed for '{}': {}",
+                            spec.name,
+                            redact_text(&redact_mcp_text(&err.to_string())).text
+                        );
+                        Vec::new()
+                    }
+                    Err(_) => {
+                        eprintln!(
+                            "[seri-mcp] tool discovery timed out after {}ms for '{}'",
+                            MCP_DISCOVERY_TIMEOUT.as_millis(),
+                            spec.name
+                        );
+                        Vec::new()
+                    }
+                }
+            };
+            (idx, spec, tools)
+        });
+    }
+
+    let mut discovered_by_server: Vec<(usize, McpServerSpec, Vec<McpToolDescriptor>)> = Vec::new();
+    while let Some(joined) = join_set.join_next().await {
+        if let Ok(entry) = joined {
+            discovered_by_server.push(entry);
+        }
+    }
+    discovered_by_server.sort_by_key(|(idx, _, _)| *idx);
+
+    let mut registry = McpToolRegistry::default();
+    for (_, spec, tools) in discovered_by_server {
+        let defs = mcp_tools_to_definitions(&tools);
+        for (tool, def) in tools.into_iter().zip(defs) {
+            let qualified = def.name.clone();
+            if registry.by_qualified_name.contains_key(&qualified) {
+                continue;
+            }
+            registry.by_qualified_name.insert(
+                qualified,
+                RegisteredMcpTool {
+                    spec: spec.clone(),
+                    original_name: tool.name,
+                },
+            );
+            registry.definitions.push(def);
+        }
+    }
+    registry
+}
+
+fn make_tool_preview(text: &str) -> String {
+    let single_line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if single_line.chars().count() <= MCP_PREVIEW_MAX_CHARS {
+        single_line
+    } else {
+        let prefix: String = single_line
+            .chars()
+            .take(MCP_PREVIEW_MAX_CHARS.saturating_sub(3))
+            .collect();
+        format!("{prefix}...")
+    }
+}
+
+fn inject_rules_for_file_tool(
+    injector: &StdMutex<RuleInjector>,
+    tool_name: &str,
+    arguments: &Value,
+    workspace_roots: &[PathBuf],
+) -> Option<String> {
+    if !matches!(tool_name, "read_file" | "edit" | "write_file") {
+        return None;
+    }
+    let raw_path = arguments
+        .get("path")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?;
+    let path = Path::new(raw_path);
+    let mut guard = injector.lock().ok()?;
+    if path.is_absolute() {
+        for root in workspace_roots {
+            if let Some(rel) = normalize_posix_relative_path(root, path) {
+                return guard.inject_for_relative_paths(&[rel.as_str()]);
+            }
+        }
+        if let Ok(canon_path) = std::fs::canonicalize(path) {
+            for root in workspace_roots {
+                if let Ok(canon_root) = std::fs::canonicalize(root) {
+                    if let Some(rel) = normalize_posix_relative_path(&canon_root, &canon_path) {
+                        return guard.inject_for_relative_paths(&[rel.as_str()]);
+                    }
+                }
+            }
+        }
+        None
+    } else if let Some(primary) = workspace_roots.first() {
+        guard.inject_for_paths(primary, &[path])
+    } else {
+        guard.inject_for_relative_paths(&[raw_path])
+    }
+}
+
+pub(super) struct AppSubagentRouteResolver {
+    db: Database,
+    artifacts: ArtifactStore,
+    secrets: Arc<dyn SecretStore>,
+    oauth: OAuthSessionManager,
+    provider_client: ProviderClient,
+    session_id: String,
+    cancel: CancellationToken,
+}
+
+impl AppSubagentRouteResolver {
+    pub(super) fn new(state: &AppState, session_id: String, cancel: CancellationToken) -> Self {
+        Self {
+            db: state.db.clone(),
+            artifacts: state.artifacts.clone(),
+            secrets: Arc::clone(&state.secrets),
+            oauth: state.oauth.clone(),
+            provider_client: state.provider_client.clone(),
+            session_id,
+            cancel,
+        }
+    }
+
+    fn choose_credential_kind(
+        &self,
+        provider_id: &str,
+        model_id: &str,
+        parent_request: &StreamRequest,
+    ) -> CredentialKind {
+        if self
+            .db
+            .get_local_endpoint(provider_id)
+            .ok()
+            .flatten()
+            .is_some()
+        {
+            return CredentialKind::Local;
+        }
+
+        let registry = ProviderRegistry::with_builtins();
+        let supports_sub = registry
+            .get(provider_id)
+            .is_some_and(|desc| desc.supports_subscription);
+        let has_subscription_grant =
+            supports_sub && has_active_subscription_with(&self.db, &self.oauth, provider_id);
+        let has_api_key = has_active_api_key_with(&self.db, self.secrets.as_ref(), provider_id);
+
+        let catalog_has_sub_model =
+            CatalogService::load_from_db(&self.db)
+                .ok()
+                .is_some_and(|catalog| {
+                    catalog.models_iter().any(|m| {
+                        m.provider_id == provider_id
+                            && m.model_id == model_id
+                            && m.credential_kind == CredentialKind::Subscription
+                    })
+                });
+
+        if has_subscription_grant && (catalog_has_sub_model || !has_api_key) {
+            return CredentialKind::Subscription;
+        }
+        if has_api_key {
+            return CredentialKind::ApiKey;
+        }
+        if provider_id == parent_request.provider_id {
+            return parent_request.credential_kind;
+        }
+        CredentialKind::ApiKey
+    }
+
+    fn resolve_subscription_sync(
+        &self,
+        provider_id: &str,
+        model_id: &str,
+    ) -> Result<ResolvedTurnTarget, String> {
+        let account = resolve_subscription_account_with(&self.db, &self.oauth, provider_id, None)?;
+        let needs_refresh = self
+            .oauth
+            .load_grant_for_slot(&account.secret_id)
+            .map_err(|err| err.to_string())?
+            .and_then(|g| g.expires_at_ms)
+            .is_some_and(|exp| exp <= now_ms() + OAUTH_REFRESH_SKEW_MS);
+
+        if !needs_refresh {
+            return resolve_fresh_subscription_target_with(
+                &self.db,
+                &self.oauth,
+                &self.session_id,
+                provider_id,
+                model_id,
+                Some(&account.id),
+                &TurnExecutionOptions::default(),
+            );
+        }
+
+        let db = self.db.clone();
+        let oauth = self.oauth.clone();
+        let session_id = self.session_id.clone();
+        let provider_owned = provider_id.to_string();
+        let model_owned = model_id.to_string();
+        let account_id_owned = account.id;
+        let cancel = self.cancel.clone();
+
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread {
+                return tokio::task::block_in_place(|| {
+                    handle.block_on(resolve_subscription_target_with(
+                        &db,
+                        &oauth,
+                        &session_id,
+                        &provider_owned,
+                        &model_owned,
+                        Some(&account_id_owned),
+                        &TurnExecutionOptions::default(),
+                        &cancel,
+                    ))
+                });
+            }
+        }
+
+        std::thread::spawn(move || {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(|err| format!("failed to build refresh runtime: {err}"))?;
+            rt.block_on(resolve_subscription_target_with(
+                &db,
+                &oauth,
+                &session_id,
+                &provider_owned,
+                &model_owned,
+                Some(&account_id_owned),
+                &TurnExecutionOptions::default(),
+                &cancel,
+            ))
+        })
+        .join()
+        .map_err(|_| "subscription refresh thread panicked".to_string())?
+    }
+}
+
+impl SubagentRouteResolver for AppSubagentRouteResolver {
+    fn resolve(
+        &self,
+        _role: &str,
+        requested: &RoleRouteOverride,
+        parent_request: &StreamRequest,
+    ) -> Result<ResolvedChildRoute, CoreError> {
+        let provider_id = requested
+            .provider_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&parent_request.provider_id);
+        let model_id = requested
+            .model_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&parent_request.model_id);
+
+        let credential_kind = self.choose_credential_kind(provider_id, model_id, parent_request);
+        let default_exec = TurnExecutionOptions::default();
+        let target = match credential_kind {
+            CredentialKind::ApiKey => resolve_api_key_target_with(
+                &self.db,
+                self.secrets.as_ref(),
+                &self.session_id,
+                provider_id,
+                model_id,
+                None,
+                &default_exec,
+            ),
+            CredentialKind::Local => resolve_local_target_with(
+                &self.db,
+                self.secrets.as_ref(),
+                provider_id,
+                model_id,
+                &default_exec,
+            ),
+            CredentialKind::Subscription => self.resolve_subscription_sync(provider_id, model_id),
+        }
+        .map_err(CoreError::InvalidState)?;
+
+        let base_request = StreamRequest {
+            provider_id: target.provider_id,
+            model_id: target.model_id,
+            credential_kind: target.credential_kind,
+            base_url: target.base_url,
+            api_key: target.api_key,
+            extra_headers: target.extra_headers,
+            system_prompt: parent_request.system_prompt.clone(),
+            messages: Vec::new(),
+            tools: Vec::new(),
+            max_output_tokens: target.max_output_tokens,
+            temperature: parent_request.temperature,
+            seed: parent_request.seed,
+            reasoning_effort: requested.effort.or(parent_request.reasoning_effort),
+            capabilities: target.capabilities,
+            reasoning_support: target.reasoning_support,
+            openrouter: target.openrouter,
+            service_tier: target.service_tier,
+            ollama_num_ctx: target.ollama_num_ctx,
+            openrouter_sort: target.openrouter_sort,
+            stall: parent_request.stall,
+        };
+
+        let streamer = Arc::new(HydratingModelStreamer::new(
+            ProviderModelStreamer::new(self.provider_client.clone(), target.adapter),
+            self.db.clone(),
+            self.artifacts.clone(),
+            self.session_id.clone(),
+        )) as Arc<dyn ModelStreamer>;
+
+        Ok(ResolvedChildRoute {
+            base_request,
+            streamer,
+            pricing: target.pricing,
+            context_window: target.context_window,
+            max_output_tokens: target.max_output_tokens,
+            inherited: false,
+        })
+    }
+}
+
+pub(super) struct AgentToolRouter {
+    pub(super) base: Arc<ToolSuite>,
+    pub(super) db: Database,
+    pub(super) interrupts: Arc<InterruptGate>,
+    pub(super) emit_event: Arc<dyn Fn(TurnEvent) + Send + Sync>,
+    pub(super) plan_mode: bool,
+    pub(super) skills: Vec<SkillEntry>,
+    pub(super) rule_injector: StdMutex<RuleInjector>,
+    pub(super) mcp: McpClient,
+    pub(super) mcp_tools: McpToolRegistry,
+    pub(super) subagent_registry: Arc<AgentRegistry>,
+    pub(super) subagent_role_routes: RoleRouteTable,
+    pub(super) subagent_route_resolver: Arc<dyn SubagentRouteResolver>,
+    pub(super) subagent_parent_request: StreamRequest,
+    pub(super) subagent_parent_config: TurnConfig,
+    pub(super) subagent_streamer: Arc<dyn ModelStreamer>,
+    pub(super) subagent_summarizer: Arc<dyn SummaryGenerator>,
+}
+
+impl AgentToolRouter {
+    fn append_matching_rules(
+        &self,
+        tool_name: &str,
+        arguments: &Value,
+        workspace_roots: &[PathBuf],
+        outcome: ToolExecutionOutcome,
+    ) -> ToolExecutionOutcome {
+        match outcome {
+            ToolExecutionOutcome::Ok {
+                mut output,
+                output_preview,
+            } => {
+                if let Some(rules_block) = inject_rules_for_file_tool(
+                    &self.rule_injector,
+                    tool_name,
+                    arguments,
+                    workspace_roots,
+                ) {
+                    if !output.is_empty() {
+                        output.push_str("\n\n");
+                    }
+                    output.push_str(&rules_block);
+                }
+                ToolExecutionOutcome::Ok {
+                    output,
+                    output_preview,
+                }
+            }
+            ToolExecutionOutcome::OkWithUsage {
+                mut output,
+                output_preview,
+                rollup,
+            } => {
+                if let Some(rules_block) = inject_rules_for_file_tool(
+                    &self.rule_injector,
+                    tool_name,
+                    arguments,
+                    workspace_roots,
+                ) {
+                    if !output.is_empty() {
+                        output.push_str("\n\n");
+                    }
+                    output.push_str(&rules_block);
+                }
+                ToolExecutionOutcome::OkWithUsage {
+                    output,
+                    output_preview,
+                    rollup,
+                }
+            }
+            other => other,
+        }
+    }
+
+    async fn execute_mcp_tool(
+        &self,
+        qualified_name: &str,
+        arguments: &Value,
+        cancel: CancellationToken,
+    ) -> ToolExecutionOutcome {
+        if self.plan_mode {
+            return ToolExecutionOutcome::Denied {
+                kind: DenialKind::Blocked,
+                reason: format!(
+                    "MCP tool \"{qualified_name}\" is disabled while Plan Mode is active."
+                ),
+                is_destructive: false,
+                withhold_arguments: false,
+            };
+        }
+        let Some(entry) = self.mcp_tools.by_qualified_name.get(qualified_name) else {
+            return ToolExecutionOutcome::Error {
+                message: format!("Unknown MCP tool \"{qualified_name}\"."),
+            };
+        };
+        if cancel.is_cancelled() {
+            return ToolExecutionOutcome::Error {
+                message: format!("MCP tool \"{qualified_name}\" was cancelled."),
+            };
+        }
+
+        let result = tokio::select! {
+            biased;
+            () = cancel.cancelled() => {
+                return ToolExecutionOutcome::Error {
+                    message: format!("MCP tool \"{qualified_name}\" was cancelled."),
+                };
+            }
+            res = self.mcp.call_tool(
+                &self.db,
+                &entry.spec,
+                &entry.original_name,
+                arguments.clone(),
+            ) => res,
+        };
+
+        match result {
+            Ok(call_result) => {
+                let raw_text = if call_result.text.is_empty() {
+                    call_result.content.to_string()
+                } else {
+                    call_result.text
+                };
+                let redacted = redact_text(&redact_mcp_text(&raw_text)).text;
+                let capped = cap_tool_result(&redacted);
+                if call_result.is_error {
+                    ToolExecutionOutcome::Error { message: capped }
+                } else {
+                    let preview = make_tool_preview(&capped);
+                    ToolExecutionOutcome::Ok {
+                        output: capped,
+                        output_preview: preview,
+                    }
+                }
+            }
+            Err(err) => {
+                let redacted = redact_text(&redact_mcp_text(&err.to_string())).text;
+                ToolExecutionOutcome::Error { message: redacted }
+            }
+        }
+    }
+
+    fn execute_skill(&self, arguments: &Value) -> ToolExecutionOutcome {
+        let Some(obj) = arguments.as_object() else {
+            return ToolExecutionOutcome::Error {
+                message: "skill tool arguments must be a JSON object.".to_string(),
+            };
+        };
+        let skill_name = obj
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or("");
+        if skill_name.is_empty() {
+            return ToolExecutionOutcome::Error {
+                message: "skill tool requires a non-empty `name`.".to_string(),
+            };
+        }
+        let arg_str = obj
+            .get("arguments")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+
+        let Some(skill) = model_invocable_skills(&self.skills)
+            .into_iter()
+            .find(|entry| entry.name == skill_name)
+        else {
+            return ToolExecutionOutcome::Error {
+                message: format!("Unknown or non-invocable skill \"{skill_name}\"."),
+            };
+        };
+
+        match render_skill_invocation(skill, arg_str) {
+            Ok(rendered) => ToolExecutionOutcome::Ok {
+                output_preview: format!("Loaded skill \"{}\"", skill.name),
+                output: rendered,
+            },
+            Err(err) => ToolExecutionOutcome::Error {
+                message: err.to_string(),
+            },
+        }
+    }
+}
+
+impl ToolExecutor for AgentToolRouter {
+    fn definitions(&self) -> Vec<ToolDefinition> {
+        let mut defs = self.base.definitions();
+        defs.push(ask_user_tool_definition());
+        defs.push(todo_tool_definition());
+        if let Some(skill_def) = skill_tool_definition(&self.skills) {
+            defs.push(skill_def);
+        }
+        if self.plan_mode {
+            defs.push(ask_plan_questions_tool_definition());
+            defs.push(submit_plan_tool_definition());
+            strip_mutating_tool_definitions(defs, |name| self.is_read_only(name))
+        } else {
+            defs.push(dispatch_subagents_tool_definition(&self.subagent_registry));
+            defs.extend(self.mcp_tools.definitions.iter().cloned());
+            defs
+        }
+    }
+
+    fn is_read_only(&self, name: &str) -> bool {
+        self.base.is_read_only(name)
+            || is_plan_mode_tool(name)
+            || matches!(name, TODO_TOOL_NAME | SKILL_TOOL_NAME)
+    }
+
+    fn execute<'a>(
+        &'a self,
+        name: &'a str,
+        arguments: &'a Value,
+        ctx: ToolCallContext,
+        cancel: CancellationToken,
+    ) -> Pin<Box<dyn Future<Output = ToolExecutionOutcome> + Send + 'a>> {
+        match name {
+            ASK_USER_TOOL_NAME => Box::pin(async move {
+                let emit = Arc::clone(&self.emit_event);
+                let mut on_ev = move |event: TurnEvent| emit(event);
+                execute_ask_user(
+                    &self.interrupts,
+                    &ctx.session_id,
+                    arguments,
+                    &mut on_ev,
+                    cancel,
+                )
+                .await
+            }),
+            ASK_PLAN_QUESTIONS_TOOL_NAME => Box::pin(async move {
+                if !self.plan_mode {
+                    return ToolExecutionOutcome::Error {
+                        message: "ask_plan_questions is only available in Plan Mode.".to_string(),
+                    };
+                }
+                let emit = Arc::clone(&self.emit_event);
+                let mut on_ev = move |event: TurnEvent| emit(event);
+                execute_ask_plan_questions(
+                    &self.interrupts,
+                    &ctx.session_id,
+                    arguments,
+                    &mut on_ev,
+                    cancel,
+                )
+                .await
+            }),
+            SUBMIT_PLAN_TOOL_NAME => Box::pin(async move {
+                if !self.plan_mode {
+                    return ToolExecutionOutcome::Error {
+                        message: "submit_plan is only available in Plan Mode.".to_string(),
+                    };
+                }
+                let emit = Arc::clone(&self.emit_event);
+                let mut on_ev = move |event: TurnEvent| emit(event);
+                execute_submit_plan(
+                    &self.db,
+                    &ctx.session_id,
+                    &ctx.project_id,
+                    arguments,
+                    &mut on_ev,
+                )
+            }),
+            TODO_TOOL_NAME => Box::pin(async move {
+                match execute_todo_tool(arguments) {
+                    Ok(items) => {
+                        let output = format_todo_tool_output(&items);
+                        let preview = format!("Updated checklist ({} items)", items.len());
+                        (self.emit_event)(TurnEvent::TodoUpdated { items });
+                        ToolExecutionOutcome::Ok {
+                            output,
+                            output_preview: preview,
+                        }
+                    }
+                    Err(err) => ToolExecutionOutcome::Error {
+                        message: err.to_string(),
+                    },
+                }
+            }),
+            SKILL_TOOL_NAME => Box::pin(async move { self.execute_skill(arguments) }),
+            DISPATCH_SUBAGENTS_TOOL_NAME => Box::pin(async move {
+                if self.plan_mode {
+                    return ToolExecutionOutcome::Denied {
+                        kind: DenialKind::Blocked,
+                        reason: "Subagent dispatch is disabled in Plan Mode.".to_string(),
+                        is_destructive: false,
+                        withhold_arguments: false,
+                    };
+                }
+                let dispatch_ctx = SubagentDispatchContext {
+                    project_id: ctx.project_id,
+                    session_id: ctx.session_id,
+                    workspace_roots: ctx.workspace_roots,
+                    tool_call_id: ctx.tool_call_id,
+                    parent_request: self.subagent_parent_request.clone(),
+                    parent_config: self.subagent_parent_config.clone(),
+                    parent_streamer: Arc::clone(&self.subagent_streamer),
+                    summarizer: Arc::clone(&self.subagent_summarizer),
+                    parent_tools: Arc::clone(&self.base) as Arc<dyn ToolExecutor>,
+                    registry: Arc::clone(&self.subagent_registry),
+                    role_routes: self.subagent_role_routes.clone(),
+                    route_resolver: Some(Arc::clone(&self.subagent_route_resolver)),
+                    max_child_iterations: None,
+                    on_event: Some(Arc::clone(&self.emit_event)),
+                };
+                match execute_dispatch_subagents(&dispatch_ctx, arguments, cancel).await {
+                    Ok(result) => result.into_tool_outcome(),
+                    Err(err) => ToolExecutionOutcome::Error {
+                        message: err.to_string(),
+                    },
+                }
+            }),
+            other => {
+                if self.mcp_tools.by_qualified_name.contains_key(other) {
+                    return Box::pin(self.execute_mcp_tool(other, arguments, cancel));
+                }
+                if self.plan_mode && !self.base.is_read_only(other) {
+                    return Box::pin(async move {
+                        ToolExecutionOutcome::Denied {
+                            kind: DenialKind::Blocked,
+                            reason: format!(
+                                "Tool \"{other}\" is disabled while Plan Mode is active."
+                            ),
+                            is_destructive: false,
+                            withhold_arguments: false,
+                        }
+                    });
+                }
+                let workspace_roots = ctx.workspace_roots.clone();
+                let fut = self.base.execute(other, arguments, ctx, cancel);
+                Box::pin(async move {
+                    let outcome = fut.await;
+                    self.append_matching_rules(other, arguments, &workspace_roots, outcome)
+                })
+            }
+        }
+    }
+}

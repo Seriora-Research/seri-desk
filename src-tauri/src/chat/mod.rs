@@ -1,0 +1,1212 @@
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex as StdMutex};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
+use base64::Engine;
+use serde::{Deserialize, Serialize};
+use seri_core::{
+    build_stable_tier, build_system_prompt, build_volatile_tier, compact_conversation,
+    current_local_date, detect_git_branch, estimate_window_tokens, load_agents_md,
+    run_turn_with_guard, todo_list_from_messages, AgentRegistry, CompactionHold, CompactionOutcome,
+    ConversationArchive, DoneReason, InterruptResponse, MaxDuration, ModelStreamer,
+    NoopToolExecutor, PromptMode, PromptTiers, ProviderModelStreamer, ProviderSummaryGenerator,
+    RuntimePromptContext, SubagentRouteResolver, SummaryGenerator, SummaryRequest, TodoItem,
+    ToolExecutor, TrajectoryTurnMeta, TurnConfig, TurnContext, TurnEvent, ASK_USER_OVERLAY,
+    DEFAULT_PRESERVE_RECENT_TOKENS, PLAN_MODE_OVERLAY,
+};
+use seri_extensions::{
+    render_always_rules_tier, render_skills_tier, HookRunner, RuleInjector, RULE_MARKER_OPEN,
+};
+use seri_providers::{
+    classify_model_tier, ChatMessage, ContentPart, CredentialKind, MessageRole, ReasoningEffort,
+    SpeedMode, StallConfig, StreamRequest, TurnExecutionOptions,
+};
+use seri_storage::artifacts::{validate_and_sniff_image, MAX_IMAGE_BYTES};
+use seri_storage::models::{PlanRecord, SessionSummary, StoredMessage};
+use seri_tools::{
+    parse_unified_file_diff, FileDiff, InterruptLifecycleEvent, PostToolHook, PreToolHook,
+    ToolSuite,
+};
+use specta_typescript::Number;
+use tokio_util::sync::CancellationToken;
+
+use crate::permissions::{resolve_effective_policy, save_project_policy_override};
+use crate::settings::{load_subagent_role_route_table, resolve_web_search_config};
+use crate::state::{artifact_url, AppState};
+
+mod archivist;
+mod checkpoints;
+mod router;
+mod routing;
+
+#[cfg(test)]
+mod tests;
+
+#[cfg(test)]
+pub(crate) use archivist::maybe_run_archivist_for_turn;
+use archivist::{maybe_spawn_archivist_for_compaction, maybe_spawn_archivist_for_turn};
+pub use checkpoints::UndoToMessageOutcome;
+pub(crate) use checkpoints::{
+    list_checkpoints_impl, preview_restore_checkpoint_with_store, restore_checkpoint_with_store,
+    undo_last_checkpoint_with_store, undo_to_message_with_store,
+};
+#[cfg(test)]
+pub(crate) use checkpoints::{preview_restore_checkpoint_impl, undo_last_checkpoint_impl};
+use router::{
+    discover_turn_mcp_tools, AgentToolRouter, AppSubagentRouteResolver, HydratingModelStreamer,
+    McpToolRegistry,
+};
+pub(crate) use routing::{
+    credential_kind_to_str, parse_credential_kind, parse_reasoning_effort, resolve_turn_target,
+};
+
+pub const FILE_DIFF_PREVIEW_MARKER: &str = "\n\n__SERI_FILE_DIFF__";
+
+const DEFAULT_SESSION_TITLE: &str = "New session";
+const AUTO_TITLE_MAX_CHARS: usize = 60;
+const TITLE_GEN_MAX_OUTPUT_TOKENS: u32 = 48;
+const TITLE_GEN_TIMEOUT: Duration = Duration::from_secs(12);
+const TITLE_GEN_SYSTEM_PROMPT: &str = "Generate a concise 3 to 6 word title summarizing the user's request in the same language as the user's message. Output ONLY the plain title text: no quotes, no markdown, no prefixes like 'Title:', and no trailing period.";
+const MAX_IMAGE_BASE64_LEN: usize = (MAX_IMAGE_BYTES.div_ceil(3) * 4) + 1_024;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionTranscriptView {
+    pub session: SessionSummary,
+    pub messages: Vec<ChatMessageView>,
+    pub plans: Vec<PlanRecord>,
+    pub todos: Vec<TodoItem>,
+    pub compact_window_start: u32,
+    pub estimated_window_tokens: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatMessageView {
+    pub seq: u32,
+    pub role: String,
+    pub parts: Vec<MessagePartView>,
+    #[specta(type = Number)]
+    pub created_at_ms: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum MessagePartView {
+    Text {
+        text: String,
+    },
+    ArtifactImage {
+        sha256: String,
+        mime: String,
+        url: String,
+        bytes: u32,
+    },
+    ToolCall {
+        id: String,
+        name: String,
+        arguments_json: String,
+    },
+    ToolResult {
+        tool_call_id: String,
+        content: String,
+        is_error: bool,
+        diff: Option<FileDiff>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AttachedImageView {
+    pub artifact_id: String,
+    pub sha256: String,
+    pub mime: String,
+    pub bytes: u32,
+    pub url: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct GenerateSessionTitleInput {
+    pub session_id: String,
+    pub provider_id: String,
+    pub model_id: String,
+    pub credential_kind: CredentialKind,
+    #[serde(default)]
+    pub credential_id: Option<String>,
+    #[serde(default)]
+    pub expected_current_title: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SendChatInput {
+    pub session_id: String,
+    pub text: String,
+    pub attachment_shas: Vec<String>,
+    pub provider_id: String,
+    pub model_id: String,
+    pub credential_kind: CredentialKind,
+    #[serde(default)]
+    pub credential_id: Option<String>,
+    pub reasoning_effort: Option<ReasoningEffort>,
+    pub max_duration_secs: Option<u32>,
+    #[serde(default)]
+    pub plan_mode: bool,
+    #[serde(default)]
+    pub context_window: Option<u32>,
+    #[serde(default)]
+    pub speed_mode: Option<SpeedMode>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct CompactionOutcomeView {
+    pub compacted: bool,
+    pub window_start: u32,
+    pub tokens_before: u32,
+    pub tokens_after: u32,
+}
+
+pub(crate) fn load_session_transcript_impl(
+    state: &AppState,
+    session_id: &str,
+) -> Result<SessionTranscriptView, String> {
+    let session = state
+        .db
+        .get_session(session_id)
+        .map_err(|err| err.to_string())?
+        .ok_or_else(|| format!("Session '{session_id}' not found."))?;
+    let stored = state
+        .db
+        .load_session_messages(session_id)
+        .map_err(|err| err.to_string())?;
+    let archive =
+        ConversationArchive::load_from_db(&state.db, session_id).map_err(|err| err.to_string())?;
+    let estimated_window_tokens = estimate_window_tokens(&archive.active_window());
+    let compact_window_start = u32::try_from(archive.compact.window_start).unwrap_or(u32::MAX);
+    let plans = state
+        .db
+        .list_session_plans(session_id)
+        .map_err(|err| err.to_string())?;
+    let todos = todo_list_from_messages(&archive.messages);
+
+    let messages = stored
+        .into_iter()
+        .map(|row| stored_message_to_view(session_id, row))
+        .collect::<Result<Vec<_>, _>>()?;
+
+    Ok(SessionTranscriptView {
+        session,
+        messages,
+        plans,
+        todos,
+        compact_window_start,
+        estimated_window_tokens,
+    })
+}
+
+pub(crate) async fn send_chat_message_impl<F>(
+    state: &AppState,
+    input: SendChatInput,
+    on_event: F,
+) -> Result<SessionTranscriptView, String>
+where
+    F: FnMut(TurnEvent) + Send + 'static,
+{
+    let session_id = input.session_id.trim().to_string();
+    if session_id.is_empty() {
+        return Err("Session ID cannot be empty.".to_string());
+    }
+
+    let trimmed_text = input.text.trim().to_string();
+    if trimmed_text.is_empty() && input.attachment_shas.is_empty() {
+        return Err("Message text or at least one image attachment is required.".to_string());
+    }
+
+    let max_duration = match input.max_duration_secs {
+        Some(secs) => Some(MaxDuration::new(u64::from(secs)).map_err(|err| err.to_string())?),
+        None => None,
+    };
+
+    let Some(turn_guard) = state
+        .turns
+        .acquire(&session_id, CancellationToken::new())
+        .await
+    else {
+        return Err("Turn was cancelled before starting.".to_string());
+    };
+    let cancel = turn_guard.cancel_token();
+
+    let session = state
+        .db
+        .get_session(&session_id)
+        .map_err(|err| err.to_string())?
+        .ok_or_else(|| format!("Session '{session_id}' not found."))?;
+    let project = state
+        .db
+        .get_project(&session.project_id)
+        .map_err(|err| err.to_string())?
+        .ok_or_else(|| format!("Project '{}' not found.", session.project_id))?;
+
+    let execution = TurnExecutionOptions {
+        context_window: input.context_window,
+        speed_mode: input.speed_mode.unwrap_or_default(),
+    };
+    let target = resolve_turn_target(
+        state,
+        &session_id,
+        &input.provider_id,
+        &input.model_id,
+        input.credential_kind,
+        input.credential_id.as_deref(),
+        &execution,
+        &cancel,
+    )
+    .await?;
+
+    let user_parts =
+        build_user_message_parts(state, &session_id, &trimmed_text, &input.attachment_shas)?;
+    let mut archive =
+        ConversationArchive::load_from_db(&state.db, &session_id).map_err(|err| err.to_string())?;
+    let should_auto_title = session.title == DEFAULT_SESSION_TITLE && archive.messages.is_empty();
+
+    archive.push(ChatMessage {
+        role: MessageRole::User,
+        parts: user_parts,
+    });
+
+    state
+        .db
+        .update_session_route(
+            &session_id,
+            &target.provider_id,
+            input.model_id.trim(),
+            credential_kind_to_str(target.credential_kind),
+            input.reasoning_effort.map(ReasoningEffort::as_str),
+        )
+        .map_err(|err| err.to_string())?;
+
+    if should_auto_title {
+        if let Some(auto_title) = derive_session_title(&trimmed_text) {
+            let _ = state.db.update_session_title(&session_id, &auto_title);
+        }
+    }
+
+    let workspace_roots: Vec<PathBuf> = project.roots.iter().map(PathBuf::from).collect();
+    let mut effective_extensions = state
+        .plugins
+        .resolve_effective_extensions(&state.db, &session.project_id, &workspace_roots)
+        .unwrap_or_default();
+    crate::extensions::merge_user_mcp_servers(state, &mut effective_extensions.mcp_servers);
+
+    let agents_md = load_agents_md(&workspace_roots);
+    let always_rules_tier = render_always_rules_tier(&effective_extensions.rules);
+    let skills_tier = render_skills_tier(&effective_extensions.skills);
+    let session_context = [
+        agents_md.as_deref().unwrap_or_default().trim(),
+        always_rules_tier.trim(),
+        skills_tier.trim(),
+    ]
+    .into_iter()
+    .filter(|section| !section.is_empty())
+    .collect::<Vec<_>>()
+    .join("\n\n");
+
+    let effective_policy = resolve_effective_policy(&state.db, &session.project_id)?;
+
+    let memory_tier = state
+        .memories
+        .render_memory_tier(Some(&session.project_id))
+        .ok()
+        .filter(|text| !text.trim().is_empty());
+    let overlay = if input.plan_mode {
+        PLAN_MODE_OVERLAY
+    } else {
+        ASK_USER_OVERLAY
+    };
+    let prompt_mode = if input.plan_mode {
+        PromptMode::ReadOnly
+    } else {
+        PromptMode::Interactive
+    };
+    let local_date = current_local_date();
+    let git_branch = detect_git_branch(&workspace_roots);
+
+    let turn_model_tier = classify_model_tier(
+        &target.provider_id,
+        &target.model_id,
+        target.credential_kind,
+    );
+    let policy_tier = state.policies.read_active_for_prompt(turn_model_tier);
+    let system_prompt = build_system_prompt(&PromptTiers {
+        stable: build_stable_tier(prompt_mode),
+        session_context,
+        volatile: build_volatile_tier(&RuntimePromptContext {
+            model_display_name: &target.model_display_name,
+            platform: std::env::consts::OS,
+            local_date: Some(&local_date),
+            project_name: Some(&project.name),
+            project_kind: Some(project.kind.as_str()),
+            workspace_roots: &workspace_roots,
+            git_branch: git_branch.as_deref(),
+            permission_mode: Some(effective_policy.mode.as_str()),
+            memory: memory_tier.as_deref(),
+            policy: policy_tier.as_deref(),
+            overlay: Some(overlay),
+        }),
+    });
+
+    let base_request = StreamRequest {
+        provider_id: target.provider_id.clone(),
+        model_id: target.model_id.clone(),
+        credential_kind: target.credential_kind,
+        base_url: target.base_url.clone(),
+        api_key: target.api_key.clone(),
+        extra_headers: target.extra_headers.clone(),
+        system_prompt: Some(system_prompt),
+        messages: Vec::new(),
+        tools: Vec::new(),
+        max_output_tokens: target.max_output_tokens,
+        temperature: None,
+        seed: None,
+        reasoning_effort: input.reasoning_effort,
+        capabilities: target.capabilities.clone(),
+        reasoning_support: target.reasoning_support.clone(),
+        openrouter: target.openrouter.clone(),
+        service_tier: target.service_tier.clone(),
+        ollama_num_ctx: target.ollama_num_ctx,
+        openrouter_sort: target.openrouter_sort.clone(),
+        stall: StallConfig::default(),
+    };
+
+    let turn_config = TurnConfig {
+        context_window: target.context_window,
+        max_output_tokens: target.max_output_tokens,
+        max_duration,
+        pricing: target.pricing.clone(),
+        ..TurnConfig::default()
+    };
+
+    let ctx = TurnContext {
+        project_id: session.project_id.clone(),
+        session_id: session_id.clone(),
+        workspace_roots: workspace_roots.clone(),
+        base_request: base_request.clone(),
+        config: turn_config.clone(),
+        compaction_hold: state.get_compaction_hold(&session_id),
+    };
+
+    let trajectory_meta = TrajectoryTurnMeta {
+        session_id: session_id.clone(),
+        project_id: session.project_id.clone(),
+        provider_id: target.provider_id.clone(),
+        model_id: target.model_id.clone(),
+        model_tier: classify_model_tier(
+            &target.provider_id,
+            &target.model_id,
+            target.credential_kind,
+        ),
+        credential_kind: target.credential_kind,
+    };
+    let speed_mode_str = match input.speed_mode.unwrap_or_default() {
+        SpeedMode::Standard => "standard",
+        SpeedMode::Fast => "fast",
+    };
+    let effort_str = input.reasoning_effort.map(ReasoningEffort::as_str);
+    state.trajectories.record_turn_start(
+        &trajectory_meta,
+        input.plan_mode,
+        effort_str,
+        speed_mode_str,
+    );
+
+    let trajectory_recorder = state.trajectories.clone();
+    let trajectory_event_meta = trajectory_meta.clone();
+    let mut inner_on_event = on_event;
+    let shared_on_event = Arc::new(StdMutex::new(move |event: TurnEvent| {
+        trajectory_recorder.record_turn_event(&trajectory_event_meta, &event);
+        inner_on_event(event);
+    }));
+    let pending_diffs: Arc<StdMutex<HashMap<String, FileDiff>>> =
+        Arc::new(StdMutex::new(HashMap::new()));
+
+    let diff_writer = Arc::clone(&pending_diffs);
+    let interrupt_emitter = Arc::clone(&shared_on_event);
+    let policy_db = state.db.clone();
+    let hook_runner = Arc::new(HookRunner::new(
+        state.db.clone(),
+        session.project_id.clone(),
+        workspace_roots.clone(),
+        effective_extensions.hook_dirs.clone(),
+    ));
+    let tool_suite = Arc::new(
+        ToolSuite::new(
+            workspace_roots.clone(),
+            effective_policy,
+            (*state.interrupts).clone(),
+        )
+        .map_err(|err| err.to_string())?
+        .with_eol_cache(Arc::clone(&state.eol_cache))
+        .with_web_search_config(resolve_web_search_config(state))
+        .with_checkpoint_store(Arc::clone(&state.checkpoints))
+        .with_pre_tool_hook(Arc::clone(&hook_runner) as Arc<dyn PreToolHook>)
+        .with_post_tool_hook(hook_runner as Arc<dyn PostToolHook>)
+        .with_on_file_diff(Arc::new(move |call_ctx, diff| {
+            if let Ok(mut map) = diff_writer.lock() {
+                map.insert(call_ctx.tool_call_id.clone(), diff.clone());
+            }
+        }))
+        .with_on_interrupt(Arc::new(move |_call_ctx, event| {
+            let turn_event = match event {
+                InterruptLifecycleEvent::Requested(request) => {
+                    TurnEvent::InterruptRequested { request }
+                }
+                InterruptLifecycleEvent::Resolved { interrupt_id } => {
+                    TurnEvent::InterruptResolved { interrupt_id }
+                }
+            };
+            if let Ok(mut cb) = interrupt_emitter.lock() {
+                cb(turn_event);
+            }
+        }))
+        .with_on_policy_updated(Arc::new(move |call_ctx, updated_policy| {
+            let _ = save_project_policy_override(&policy_db, &call_ctx.project_id, updated_policy);
+        })),
+    );
+
+    let streamer = Arc::new(HydratingModelStreamer::new(
+        ProviderModelStreamer::new(state.provider_client.clone(), target.adapter),
+        state.db.clone(),
+        state.artifacts.clone(),
+        session_id.clone(),
+    ));
+    let summarizer = Arc::new(ProviderSummaryGenerator::new(
+        state.provider_client.clone(),
+        target.adapter,
+        base_request.clone(),
+    ));
+
+    let mut subagent_registry = AgentRegistry::with_builtins();
+    for agent in effective_extensions.agents {
+        let _ = subagent_registry.register(agent);
+    }
+
+    let router_emitter_lock = Arc::clone(&shared_on_event);
+    let router_emit: Arc<dyn Fn(TurnEvent) + Send + Sync> = Arc::new(move |event| {
+        if let Ok(mut cb) = router_emitter_lock.lock() {
+            cb(event);
+        }
+    });
+
+    let mcp_tools = if input.plan_mode {
+        McpToolRegistry::default()
+    } else {
+        discover_turn_mcp_tools(
+            &state.mcp,
+            &state.db,
+            &effective_extensions.mcp_servers,
+            &cancel,
+        )
+        .await
+    };
+
+    let rule_injector = RuleInjector::new(effective_extensions.rules).unwrap_or_else(|err| {
+        eprintln!("[seri-rules] failed compiling glob rules: {err}");
+        RuleInjector::new(Vec::new()).expect("empty rule injector")
+    });
+
+    let subagent_role_routes = load_subagent_role_route_table(state);
+    let subagent_route_resolver = Arc::new(AppSubagentRouteResolver::new(
+        state,
+        session_id.clone(),
+        cancel.clone(),
+    )) as Arc<dyn SubagentRouteResolver>;
+
+    let agent_router = AgentToolRouter {
+        base: tool_suite,
+        db: state.db.clone(),
+        interrupts: Arc::clone(&state.interrupts),
+        emit_event: router_emit,
+        plan_mode: input.plan_mode,
+        skills: effective_extensions.skills,
+        rule_injector: StdMutex::new(rule_injector),
+        mcp: state.mcp.clone(),
+        mcp_tools,
+        subagent_registry: Arc::new(subagent_registry),
+        subagent_role_routes,
+        subagent_route_resolver,
+        subagent_parent_request: base_request,
+        subagent_parent_config: turn_config,
+        subagent_streamer: Arc::clone(&streamer) as Arc<dyn ModelStreamer>,
+        subagent_summarizer: Arc::clone(&summarizer) as Arc<dyn SummaryGenerator>,
+    };
+
+    let diff_reader = Arc::clone(&pending_diffs);
+    let turn_emitter = Arc::clone(&shared_on_event);
+    let last_input_tokens: Arc<StdMutex<Option<u32>>> = Arc::new(StdMutex::new(None));
+    let usage_tracker = Arc::clone(&last_input_tokens);
+    let forward_event = move |mut event: TurnEvent| {
+        if let TurnEvent::Usage { ref usage, .. } = event {
+            if usage.input_tokens > 0 {
+                if let Ok(mut slot) = usage_tracker.lock() {
+                    *slot = Some(u32::try_from(usage.input_tokens).unwrap_or(u32::MAX));
+                }
+            }
+        }
+        if let TurnEvent::ToolResult {
+            call_id,
+            output_preview,
+            ..
+        } = &mut event
+        {
+            if let Ok(mut map) = diff_reader.lock() {
+                if let Some(diff) = map.remove(call_id) {
+                    if let Ok(diff_json) = serde_json::to_string(&diff) {
+                        output_preview.push_str(FILE_DIFF_PREVIEW_MARKER);
+                        output_preview.push_str(&diff_json);
+                    }
+                }
+            }
+        }
+        if let Ok(mut cb) = turn_emitter.lock() {
+            cb(event);
+        }
+    };
+
+    let tool_executor: &dyn ToolExecutor = if target.capabilities.supports_tool_calling {
+        &agent_router
+    } else {
+        &NoopToolExecutor
+    };
+
+    let outcome = run_turn_with_guard(
+        turn_guard,
+        ctx,
+        &mut archive,
+        &state.db,
+        streamer.as_ref(),
+        summarizer.as_ref(),
+        tool_executor,
+        forward_event,
+    )
+    .await
+    .map_err(|err| err.to_string())?;
+
+    state.set_compaction_hold(&session_id, outcome.compaction_hold);
+
+    if !input.plan_mode && !cancel.is_cancelled() && outcome.reason == DoneReason::NoToolCall {
+        let observed_input_tokens = last_input_tokens
+            .lock()
+            .ok()
+            .and_then(|slot| *slot)
+            .or_else(|| Some(estimate_window_tokens(&archive.active_window())));
+        let archivist_config = agent_router.subagent_parent_config;
+        maybe_spawn_archivist_for_turn(
+            state,
+            Arc::clone(&streamer) as Arc<dyn ModelStreamer>,
+            agent_router.subagent_parent_request,
+            archivist_config.pricing.clone(),
+            &session_id,
+            &session.project_id,
+            &workspace_roots,
+            &archive.messages,
+            observed_input_tokens,
+            archivist_config.usable_input_tokens(),
+            archivist_config.compaction_threshold,
+        );
+    }
+
+    load_session_transcript_impl(state, &session_id)
+}
+
+pub(crate) async fn cancel_turn_impl(state: &AppState, session_id: &str) -> bool {
+    let trimmed = session_id.trim();
+    let cancelled_turn = state.turns.cancel_session(trimmed);
+    let cancelled_interrupt = state.interrupts.cancel_session(trimmed).await;
+    cancelled_turn || cancelled_interrupt
+}
+
+pub(crate) async fn resolve_interrupt_impl(
+    state: &AppState,
+    session_id: &str,
+    interrupt_id: &str,
+    response: InterruptResponse,
+) -> Result<(), String> {
+    let session_id = session_id.trim();
+    let interrupt_id = interrupt_id.trim();
+    if session_id.is_empty() {
+        return Err("Session ID cannot be empty.".to_string());
+    }
+    if interrupt_id.is_empty() {
+        return Err("Interrupt ID cannot be empty.".to_string());
+    }
+    state
+        .interrupts
+        .resolve(session_id, interrupt_id, response)
+        .await
+        .map_err(|err| err.to_string())
+}
+
+pub(crate) async fn compact_session_impl(
+    state: &AppState,
+    session_id: &str,
+    instructions: Option<String>,
+) -> Result<CompactionOutcomeView, String> {
+    let session_id = session_id.trim();
+    if session_id.is_empty() {
+        return Err("Session ID cannot be empty.".to_string());
+    }
+
+    let Some(turn_guard) = state
+        .turns
+        .acquire(session_id, CancellationToken::new())
+        .await
+    else {
+        return Err("Compaction was cancelled before starting.".to_string());
+    };
+    let cancel = turn_guard.cancel_token();
+
+    let session = state
+        .db
+        .get_session(session_id)
+        .map_err(|err| err.to_string())?
+        .ok_or_else(|| format!("Session '{session_id}' not found."))?;
+
+    let provider_id = session
+        .model_provider
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| "Session has no active model configured for compaction.".to_string())?;
+    let model_id = session
+        .model_id
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| "Session has no active model configured for compaction.".to_string())?;
+    let credential_kind = session
+        .credential_kind
+        .as_deref()
+        .and_then(parse_credential_kind)
+        .ok_or_else(|| "Session has no active credential route for compaction.".to_string())?;
+    let reasoning_effort = session
+        .reasoning_effort
+        .as_deref()
+        .and_then(parse_reasoning_effort);
+
+    let target = resolve_turn_target(
+        state,
+        session_id,
+        provider_id,
+        model_id,
+        credential_kind,
+        None,
+        &TurnExecutionOptions::default(),
+        &cancel,
+    )
+    .await?;
+
+    let mut archive =
+        ConversationArchive::load_from_db(&state.db, session_id).map_err(|err| err.to_string())?;
+    let pre_compact_messages = archive.messages.clone();
+    let tokens_before = estimate_window_tokens(&archive.active_window());
+
+    let turn_config = TurnConfig {
+        context_window: target.context_window,
+        max_output_tokens: target.max_output_tokens,
+        ..TurnConfig::default()
+    };
+    let usable_input = turn_config.usable_input_tokens();
+
+    let base_request = StreamRequest {
+        provider_id: target.provider_id,
+        model_id: target.model_id,
+        credential_kind: target.credential_kind,
+        base_url: target.base_url,
+        api_key: target.api_key,
+        extra_headers: target.extra_headers,
+        system_prompt: None,
+        messages: Vec::new(),
+        tools: Vec::new(),
+        max_output_tokens: target.max_output_tokens,
+        temperature: None,
+        seed: None,
+        reasoning_effort,
+        capabilities: target.capabilities,
+        reasoning_support: target.reasoning_support,
+        openrouter: target.openrouter,
+        service_tier: target.service_tier,
+        ollama_num_ctx: target.ollama_num_ctx,
+        openrouter_sort: target.openrouter_sort,
+        stall: StallConfig::default(),
+    };
+    let archivist_base_request = base_request.clone();
+    let archivist_pricing = target.pricing;
+    let summarizer =
+        ProviderSummaryGenerator::new(state.provider_client.clone(), target.adapter, base_request);
+
+    let outcome = compact_conversation(
+        &mut archive,
+        &summarizer,
+        usable_input,
+        DEFAULT_PRESERVE_RECENT_TOKENS,
+        instructions.as_deref(),
+        cancel,
+    )
+    .await
+    .map_err(|err| err.to_string())?;
+
+    archive
+        .persist_to_db(&state.db, session_id, &HashSet::new())
+        .map_err(|err| err.to_string())?;
+
+    let view = match outcome {
+        CompactionOutcome::Compacted {
+            window_start,
+            tokens_before,
+            tokens_after,
+            ..
+        } => {
+            let hold = CompactionHold::arm_if_low_yield(
+                tokens_after,
+                usable_input,
+                turn_config.compaction_threshold,
+            );
+            state.set_compaction_hold(session_id, hold);
+            let workspace_roots: Vec<PathBuf> = state
+                .db
+                .get_project(&session.project_id)
+                .ok()
+                .flatten()
+                .map(|p| p.roots.into_iter().map(PathBuf::from).collect())
+                .unwrap_or_default();
+            let archivist_streamer = Arc::new(ProviderModelStreamer::new(
+                state.provider_client.clone(),
+                target.adapter,
+            )) as Arc<dyn ModelStreamer>;
+            maybe_spawn_archivist_for_compaction(
+                state,
+                archivist_streamer,
+                archivist_base_request,
+                archivist_pricing,
+                session_id,
+                &session.project_id,
+                &workspace_roots,
+                pre_compact_messages,
+            );
+            CompactionOutcomeView {
+                compacted: true,
+                window_start: u32::try_from(window_start).unwrap_or(u32::MAX),
+                tokens_before,
+                tokens_after,
+            }
+        }
+        CompactionOutcome::Skipped { .. } => {
+            let tokens_after = estimate_window_tokens(&archive.active_window());
+            CompactionOutcomeView {
+                compacted: false,
+                window_start: u32::try_from(archive.compact.window_start).unwrap_or(u32::MAX),
+                tokens_before,
+                tokens_after,
+            }
+        }
+    };
+
+    Ok(view)
+}
+
+pub(crate) fn fork_session_impl(
+    state: &AppState,
+    session_id: &str,
+    up_to_seq: u32,
+    new_title: Option<String>,
+) -> Result<SessionSummary, String> {
+    let child = state
+        .db
+        .fork_session(session_id, i64::from(up_to_seq), new_title)
+        .map_err(|err| err.to_string())?;
+
+    if let Err(err) = state
+        .artifacts
+        .copy_session_artifacts(&state.db, session_id, &child.id)
+    {
+        let _ = state.db.delete_session(&child.id);
+        let _ = state.artifacts.delete_session_artifacts(&child.id);
+        return Err(err.to_string());
+    }
+
+    state.trajectories.record_user_action(
+        session_id,
+        &child.project_id,
+        "fork",
+        serde_json::json!({
+            "childSessionId": child.id,
+            "upToSeq": up_to_seq,
+        }),
+    );
+
+    Ok(child)
+}
+
+pub(crate) fn update_session_title_impl(
+    state: &AppState,
+    session_id: &str,
+    title: String,
+) -> Result<SessionSummary, String> {
+    state
+        .db
+        .update_session_title(session_id, &title)
+        .map_err(|err| err.to_string())
+}
+
+pub(crate) async fn generate_session_title_impl(
+    state: &AppState,
+    input: GenerateSessionTitleInput,
+) -> Result<SessionSummary, String> {
+    let session_id = input.session_id.trim();
+    if session_id.is_empty() {
+        return Err("Session ID cannot be empty.".to_string());
+    }
+
+    let session = state
+        .db
+        .get_session(session_id)
+        .map_err(|err| err.to_string())?
+        .ok_or_else(|| format!("Session '{session_id}' not found."))?;
+
+    if let Some(expected) = input.expected_current_title.as_deref() {
+        if session.title != expected {
+            return Ok(session);
+        }
+    }
+
+    let archive =
+        ConversationArchive::load_from_db(&state.db, session_id).map_err(|err| err.to_string())?;
+    let first_user = extract_first_role_text(&archive.messages, MessageRole::User, 600);
+    let first_assistant = extract_first_role_text(&archive.messages, MessageRole::Assistant, 400);
+    if first_user.is_empty() && first_assistant.is_empty() {
+        return Ok(session);
+    }
+
+    let cancel = CancellationToken::new();
+    let execution = TurnExecutionOptions::default();
+    let target = resolve_turn_target(
+        state,
+        session_id,
+        &input.provider_id,
+        &input.model_id,
+        input.credential_kind,
+        input.credential_id.as_deref(),
+        &execution,
+        &cancel,
+    )
+    .await?;
+
+    let base_request = StreamRequest {
+        provider_id: target.provider_id.clone(),
+        model_id: target.model_id.clone(),
+        credential_kind: target.credential_kind,
+        base_url: target.base_url.clone(),
+        api_key: target.api_key.clone(),
+        extra_headers: target.extra_headers.clone(),
+        system_prompt: Some(TITLE_GEN_SYSTEM_PROMPT.to_string()),
+        messages: Vec::new(),
+        tools: Vec::new(),
+        max_output_tokens: Some(
+            target
+                .max_output_tokens
+                .map_or(TITLE_GEN_MAX_OUTPUT_TOKENS, |n| {
+                    n.min(TITLE_GEN_MAX_OUTPUT_TOKENS)
+                }),
+        ),
+        temperature: Some(0.2),
+        seed: None,
+        reasoning_effort: None,
+        capabilities: target.capabilities.clone(),
+        reasoning_support: target.reasoning_support.clone(),
+        openrouter: target.openrouter.clone(),
+        service_tier: target.service_tier.clone(),
+        ollama_num_ctx: target.ollama_num_ctx,
+        openrouter_sort: target.openrouter_sort.clone(),
+        stall: StallConfig::default(),
+    };
+
+    let mut prompt_sections = Vec::new();
+    if !first_user.is_empty() {
+        prompt_sections.push(format!("User message:\n{first_user}"));
+    }
+    if !first_assistant.is_empty() {
+        prompt_sections.push(format!("Assistant context:\n{first_assistant}"));
+    }
+    let user_prompt = prompt_sections.join("\n\n");
+
+    let generator =
+        ProviderSummaryGenerator::new(state.provider_client.clone(), target.adapter, base_request);
+    let reply = tokio::time::timeout(
+        TITLE_GEN_TIMEOUT,
+        generator.generate(
+            SummaryRequest {
+                system_prompt: TITLE_GEN_SYSTEM_PROMPT.to_string(),
+                user_prompt,
+            },
+            cancel,
+        ),
+    )
+    .await
+    .map_err(|_| "Title generation timed out.".to_string())?
+    .map_err(|err| err.to_string())?;
+
+    let Some(clean_title) = sanitize_generated_title(&reply.text) else {
+        return Ok(session);
+    };
+
+    let latest = state
+        .db
+        .get_session(session_id)
+        .map_err(|err| err.to_string())?
+        .ok_or_else(|| format!("Session '{session_id}' not found."))?;
+    if let Some(expected) = input.expected_current_title.as_deref() {
+        if latest.title != expected {
+            return Ok(latest);
+        }
+    }
+
+    state
+        .db
+        .update_session_title(session_id, &clean_title)
+        .map_err(|err| err.to_string())
+}
+
+fn extract_first_role_text(
+    messages: &[ChatMessage],
+    role: MessageRole,
+    max_chars: usize,
+) -> String {
+    let Some(msg) = messages.iter().find(|m| m.role == role) else {
+        return String::new();
+    };
+    let joined = msg
+        .parts
+        .iter()
+        .filter_map(|part| match part {
+            ContentPart::Text { text } if !text.trim().is_empty() => Some(text.trim()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    joined.chars().take(max_chars).collect()
+}
+
+fn sanitize_generated_title(raw: &str) -> Option<String> {
+    let first_line = raw.lines().map(str::trim).find(|line| !line.is_empty())?;
+    let mut cleaned = first_line.trim();
+    for prefix in [
+        "Title:", "title:", "Título:", "título:", "Titulo:", "titulo:", "- ", "* ", "• ",
+    ] {
+        if let Some(rest) = cleaned.strip_prefix(prefix) {
+            cleaned = rest.trim();
+        }
+    }
+    cleaned = cleaned.trim_matches(|ch| matches!(ch, '"' | '\'' | '`' | '“' | '”' | '*'));
+    cleaned = cleaned.trim_end_matches(['.', ':', ';']).trim();
+    let normalized = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+    if normalized.chars().count() < 2 {
+        return None;
+    }
+    if normalized.chars().count() <= AUTO_TITLE_MAX_CHARS {
+        return Some(normalized);
+    }
+    let truncated: String = normalized.chars().take(AUTO_TITLE_MAX_CHARS).collect();
+    if let Some(last_space) = truncated.rfind(' ') {
+        if last_space >= 12 {
+            return Some(truncated[..last_space].trim_end().to_string());
+        }
+    }
+    Some(truncated.trim_end().to_string())
+}
+
+pub(crate) fn attach_session_image_impl(
+    state: &AppState,
+    session_id: &str,
+    bytes_base64: String,
+) -> Result<AttachedImageView, String> {
+    let payload = strip_base64_data_url_prefix(bytes_base64.trim());
+    if payload.is_empty() {
+        return Err("Image payload cannot be empty.".to_string());
+    }
+    if payload.len() > MAX_IMAGE_BASE64_LEN {
+        return Err(format!(
+            "Image exceeds maximum allowed size of {} bytes.",
+            MAX_IMAGE_BYTES
+        ));
+    }
+
+    let cleaned: String = payload.chars().filter(|ch| !ch.is_whitespace()).collect();
+    let bytes = BASE64_STANDARD
+        .decode(cleaned)
+        .map_err(|err| format!("Invalid base64 image payload: {err}"))?;
+    let mime = validate_and_sniff_image(&bytes).map_err(|err| err.to_string())?;
+    let record = state
+        .artifacts
+        .store_bytes(&state.db, session_id, mime, &bytes)
+        .map_err(|err| err.to_string())?;
+
+    Ok(AttachedImageView {
+        artifact_id: record.id,
+        url: artifact_url(session_id, &record.sha256),
+        sha256: record.sha256,
+        mime: record.mime,
+        bytes: u32::try_from(record.bytes).unwrap_or(u32::MAX),
+    })
+}
+
+pub(crate) fn export_session_markdown_impl(
+    state: &AppState,
+    session_id: &str,
+) -> Result<String, String> {
+    state
+        .db
+        .export_session_markdown(session_id)
+        .map_err(|err| err.to_string())
+}
+
+fn strip_base64_data_url_prefix(raw: &str) -> &str {
+    if let Some(rest) = raw.strip_prefix("data:") {
+        if let Some((_, b64)) = rest.split_once(";base64,") {
+            return b64.trim();
+        }
+    }
+    raw
+}
+
+fn build_user_message_parts(
+    state: &AppState,
+    session_id: &str,
+    trimmed_text: &str,
+    attachment_shas: &[String],
+) -> Result<Vec<ContentPart>, String> {
+    let mut parts = Vec::new();
+    if !trimmed_text.is_empty() {
+        parts.push(ContentPart::Text {
+            text: trimmed_text.to_string(),
+        });
+    }
+
+    let mut seen = HashSet::new();
+    for raw_sha in attachment_shas {
+        let sha = raw_sha.trim();
+        if sha.is_empty() || !seen.insert(sha.to_string()) {
+            continue;
+        }
+        let record = state
+            .db
+            .get_artifact(session_id, sha)
+            .map_err(|err| err.to_string())?
+            .ok_or_else(|| format!("Attached artifact '{sha}' not found in session."))?;
+        parts.push(ContentPart::Artifact {
+            sha256: record.sha256,
+            mime: record.mime,
+            bytes: u64::try_from(record.bytes).unwrap_or(0),
+        });
+    }
+
+    if parts.is_empty() {
+        return Err("Message text or at least one image attachment is required.".to_string());
+    }
+
+    Ok(parts)
+}
+
+fn stored_message_to_view(session_id: &str, row: StoredMessage) -> Result<ChatMessageView, String> {
+    let msg: ChatMessage = serde_json::from_value(row.json).map_err(|err| {
+        format!(
+            "Failed to deserialize stored message seq {} in session '{session_id}': {err}",
+            row.seq
+        )
+    })?;
+
+    let mut parts = Vec::with_capacity(msg.parts.len());
+    for part in msg.parts {
+        match part {
+            ContentPart::Text { text } => parts.push(MessagePartView::Text { text }),
+            ContentPart::Artifact {
+                sha256,
+                mime,
+                bytes,
+            } => parts.push(MessagePartView::ArtifactImage {
+                url: artifact_url(session_id, &sha256),
+                sha256,
+                mime,
+                bytes: u32::try_from(bytes).unwrap_or(u32::MAX),
+            }),
+            ContentPart::ToolCall {
+                id,
+                name,
+                arguments,
+            } => parts.push(MessagePartView::ToolCall {
+                id,
+                name,
+                arguments_json: serde_json::to_string(&arguments)
+                    .unwrap_or_else(|_| "{}".to_string()),
+            }),
+            ContentPart::ToolResult {
+                tool_call_id,
+                content,
+                is_error,
+            } => {
+                let diff = if is_error {
+                    None
+                } else {
+                    let diff_source = content
+                        .split(&format!("\n\n{RULE_MARKER_OPEN}"))
+                        .next()
+                        .unwrap_or(&content);
+                    parse_unified_file_diff(diff_source)
+                };
+                parts.push(MessagePartView::ToolResult {
+                    tool_call_id,
+                    content,
+                    is_error,
+                    diff,
+                });
+            }
+            ContentPart::Image { media_type, .. } => parts.push(MessagePartView::Text {
+                text: format!("[Image: {media_type}]"),
+            }),
+        }
+    }
+
+    Ok(ChatMessageView {
+        seq: u32::try_from(row.seq).unwrap_or(u32::MAX),
+        role: row.role,
+        parts,
+        created_at_ms: row.created_at_ms,
+    })
+}
+
+fn derive_session_title(text: &str) -> Option<String> {
+    let normalized = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if normalized.is_empty() {
+        return None;
+    }
+    if normalized.chars().count() <= AUTO_TITLE_MAX_CHARS {
+        return Some(normalized);
+    }
+    let truncated: String = normalized
+        .chars()
+        .take(AUTO_TITLE_MAX_CHARS.saturating_sub(3))
+        .collect();
+    Some(format!("{}...", truncated.trim_end()))
+}
+
+fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}

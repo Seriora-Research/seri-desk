@@ -1,0 +1,521 @@
+use rusqlite::{params, Connection};
+
+use crate::error::StorageError;
+use crate::models::GENERAL_PROJECT_ID;
+
+use super::now_ms;
+
+pub(super) const LATEST_SCHEMA_VERSION: i64 = 9;
+
+pub(super) const MIGRATION_V1_SQL: &str = r#"
+CREATE TABLE IF NOT EXISTS projects (
+    id TEXT PRIMARY KEY NOT NULL,
+    name TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('general', 'workspace')),
+    roots_json TEXT NOT NULL DEFAULT '[]',
+    settings_json TEXT NOT NULL DEFAULT '{}',
+    archived INTEGER NOT NULL DEFAULT 0,
+    created_at_ms INTEGER NOT NULL,
+    updated_at_ms INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS sessions (
+    id TEXT PRIMARY KEY NOT NULL,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    parent_session_id TEXT REFERENCES sessions(id) ON DELETE SET NULL,
+    fork_from_seq INTEGER,
+    title TEXT NOT NULL,
+    model_provider TEXT,
+    model_id TEXT,
+    credential_kind TEXT,
+    reasoning_effort TEXT,
+    compact_window_start INTEGER NOT NULL DEFAULT 0,
+    compact_recap_json TEXT,
+    archivist_cursor INTEGER NOT NULL DEFAULT 0,
+    created_at_ms INTEGER NOT NULL,
+    updated_at_ms INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_sessions_project_updated
+    ON sessions(project_id, updated_at_ms DESC, created_at_ms DESC);
+
+CREATE TABLE IF NOT EXISTS messages (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    seq INTEGER NOT NULL,
+    role TEXT NOT NULL,
+    json TEXT NOT NULL,
+    search_text TEXT NOT NULL DEFAULT '',
+    created_at_ms INTEGER NOT NULL,
+    UNIQUE(session_id, seq)
+);
+
+CREATE INDEX IF NOT EXISTS idx_messages_session_seq
+    ON messages(session_id, seq ASC);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
+    search_text,
+    content='messages',
+    content_rowid='id',
+    tokenize='unicode61'
+);
+
+CREATE TRIGGER IF NOT EXISTS messages_ai AFTER INSERT ON messages BEGIN
+    INSERT INTO messages_fts(rowid, search_text) VALUES (new.id, new.search_text);
+END;
+
+CREATE TRIGGER IF NOT EXISTS messages_ad AFTER DELETE ON messages BEGIN
+    INSERT INTO messages_fts(messages_fts, rowid, search_text)
+    VALUES ('delete', old.id, old.search_text);
+END;
+
+CREATE TRIGGER IF NOT EXISTS messages_au AFTER UPDATE OF search_text ON messages BEGIN
+    INSERT INTO messages_fts(messages_fts, rowid, search_text)
+    VALUES ('delete', old.id, old.search_text);
+    INSERT INTO messages_fts(rowid, search_text) VALUES (new.id, new.search_text);
+END;
+
+CREATE TABLE IF NOT EXISTS app_settings (
+    key TEXT PRIMARY KEY NOT NULL,
+    value_json TEXT NOT NULL,
+    updated_at_ms INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS artifacts (
+    id TEXT PRIMARY KEY NOT NULL,
+    session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    sha256 TEXT NOT NULL,
+    mime TEXT NOT NULL,
+    bytes INTEGER NOT NULL,
+    rel_path TEXT NOT NULL,
+    created_at_ms INTEGER NOT NULL,
+    UNIQUE(session_id, sha256)
+);
+
+CREATE INDEX IF NOT EXISTS idx_artifacts_session
+    ON artifacts(session_id);
+"#;
+
+pub(super) const MIGRATION_V2_SQL: &str = r#"
+CREATE TABLE IF NOT EXISTS provider_catalog_cache (
+    source TEXT PRIMARY KEY NOT NULL,
+    etag TEXT,
+    payload_json TEXT NOT NULL,
+    fetched_at_ms INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS local_endpoints (
+    id TEXT PRIMARY KEY NOT NULL,
+    name TEXT NOT NULL,
+    preset TEXT NOT NULL,
+    base_url TEXT NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    created_at_ms INTEGER NOT NULL,
+    updated_at_ms INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS local_model_overrides (
+    endpoint_id TEXT NOT NULL,
+    model_id TEXT NOT NULL,
+    context_window INTEGER,
+    max_output_tokens INTEGER,
+    supports_tool_calling INTEGER,
+    supports_vision INTEGER,
+    reasoning_wire_format TEXT,
+    updated_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (endpoint_id, model_id),
+    FOREIGN KEY (endpoint_id) REFERENCES local_endpoints(id) ON DELETE CASCADE
+);
+"#;
+
+pub(super) const MIGRATION_V3_SQL: &str = r#"
+CREATE TABLE IF NOT EXISTS checkpoints (
+    id TEXT PRIMARY KEY NOT NULL,
+    session_id TEXT NOT NULL,
+    project_id TEXT NOT NULL,
+    seq INTEGER NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('mutation', 'pre-undo', 'barrier')),
+    tool_name TEXT NOT NULL,
+    summary TEXT NOT NULL,
+    created_at_ms INTEGER NOT NULL,
+    FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_checkpoints_session_seq
+    ON checkpoints(session_id, seq);
+
+CREATE INDEX IF NOT EXISTS idx_checkpoints_project_session
+    ON checkpoints(project_id, session_id);
+
+CREATE TABLE IF NOT EXISTS checkpoint_entries (
+    checkpoint_id TEXT NOT NULL,
+    path TEXT NOT NULL,
+    state TEXT NOT NULL CHECK (state IN ('present', 'absent')),
+    blake3_hash TEXT,
+    bytes INTEGER,
+    PRIMARY KEY (checkpoint_id, path),
+    FOREIGN KEY (checkpoint_id) REFERENCES checkpoints(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_checkpoint_entries_hash
+    ON checkpoint_entries(blake3_hash)
+    WHERE blake3_hash IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS write_ledger (
+    session_id TEXT NOT NULL,
+    path TEXT NOT NULL,
+    blake3_hash TEXT NOT NULL,
+    recorded_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (session_id, path, blake3_hash),
+    FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_write_ledger_session_recorded
+    ON write_ledger(session_id, recorded_at_ms);
+"#;
+
+pub(super) const MIGRATION_V4_SQL: &str = r#"
+CREATE TABLE IF NOT EXISTS plans (
+    id TEXT PRIMARY KEY NOT NULL,
+    session_id TEXT NOT NULL,
+    project_id TEXT NOT NULL,
+    title TEXT NOT NULL,
+    markdown TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('pending', 'approved', 'declined', 'superseded')),
+    feedback TEXT,
+    created_at_ms INTEGER NOT NULL,
+    updated_at_ms INTEGER NOT NULL,
+    FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_plans_session_created
+    ON plans(session_id, created_at_ms ASC);
+
+CREATE INDEX IF NOT EXISTS idx_plans_project_session
+    ON plans(project_id, session_id);
+
+CREATE TABLE IF NOT EXISTS review_proposals (
+    id TEXT PRIMARY KEY NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('memory', 'skill')),
+    scope TEXT NOT NULL,
+    project_id TEXT,
+    target_path TEXT NOT NULL,
+    title TEXT NOT NULL,
+    proposed_content TEXT NOT NULL,
+    base_sha256 TEXT,
+    status TEXT NOT NULL CHECK (status IN ('pending', 'approved', 'rejected')),
+    created_at_ms INTEGER NOT NULL,
+    resolved_at_ms INTEGER
+);
+
+CREATE INDEX IF NOT EXISTS idx_review_proposals_status
+    ON review_proposals(status, created_at_ms DESC);
+
+CREATE TABLE IF NOT EXISTS plugins_state (
+    plugin_id TEXT NOT NULL,
+    scope_key TEXT NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    install_path TEXT NOT NULL,
+    source_url TEXT,
+    trusted_digest TEXT,
+    updated_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (plugin_id, scope_key)
+);
+
+CREATE TABLE IF NOT EXISTS mcp_trust (
+    server_key TEXT PRIMARY KEY NOT NULL,
+    server_identity TEXT NOT NULL,
+    transport TEXT NOT NULL,
+    approved_stdio INTEGER NOT NULL DEFAULT 0,
+    tool_fingerprints_json TEXT NOT NULL,
+    catalog_json TEXT,
+    updated_at_ms INTEGER NOT NULL
+);
+"#;
+
+pub(super) const MIGRATION_V5_SQL: &str = r#"
+CREATE TABLE IF NOT EXISTS schedules (
+    id TEXT PRIMARY KEY NOT NULL,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    prompt TEXT NOT NULL,
+    cadence_kind TEXT NOT NULL CHECK (cadence_kind IN ('once', 'interval', 'cron')),
+    cadence_value TEXT NOT NULL,
+    timezone TEXT NOT NULL DEFAULT 'local',
+    allow_web_tools INTEGER NOT NULL DEFAULT 0,
+    retention_days INTEGER NOT NULL DEFAULT 30,
+    max_duration_seconds INTEGER NOT NULL DEFAULT 300,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    phase TEXT NOT NULL DEFAULT 'idle' CHECK (phase IN ('idle', 'claimed', 'firing')),
+    next_run_at_ms INTEGER,
+    last_run_at_ms INTEGER,
+    consecutive_failures INTEGER NOT NULL DEFAULT 0,
+    backoff_until_ms INTEGER,
+    pause_reason TEXT,
+    created_at_ms INTEGER NOT NULL,
+    updated_at_ms INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_schedules_project_created
+    ON schedules(project_id, created_at_ms DESC);
+
+CREATE INDEX IF NOT EXISTS idx_schedules_due
+    ON schedules(enabled, phase, next_run_at_ms);
+
+CREATE TABLE IF NOT EXISTS schedule_runs (
+    id TEXT PRIMARY KEY NOT NULL,
+    schedule_id TEXT NOT NULL REFERENCES schedules(id) ON DELETE CASCADE,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    session_id TEXT,
+    status TEXT NOT NULL CHECK (status IN ('claimed', 'running', 'ok', 'timed-out', 'failed', 'paused')),
+    started_at_ms INTEGER NOT NULL,
+    finished_at_ms INTEGER,
+    summary TEXT,
+    error TEXT,
+    created_at_ms INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_schedule_runs_schedule_started
+    ON schedule_runs(schedule_id, started_at_ms DESC);
+
+CREATE INDEX IF NOT EXISTS idx_schedule_runs_status
+    ON schedule_runs(status);
+
+CREATE TABLE IF NOT EXISTS hooks_trust (
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    dir_path TEXT NOT NULL,
+    sha256_manifest_json TEXT NOT NULL,
+    aggregate_sha256 TEXT NOT NULL,
+    approved_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (project_id, dir_path)
+);
+"#;
+
+pub(super) const MIGRATION_V6_SQL: &str = r#"
+CREATE TABLE IF NOT EXISTS credential_accounts (
+    id TEXT PRIMARY KEY NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('api-key', 'oauth-sub')),
+    provider_id TEXT NOT NULL,
+    label TEXT NOT NULL,
+    secret_id TEXT NOT NULL UNIQUE,
+    masked_hint TEXT,
+    is_default INTEGER NOT NULL DEFAULT 0,
+    created_at_ms INTEGER NOT NULL,
+    updated_at_ms INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_credential_accounts_kind_provider
+    ON credential_accounts(kind, provider_id, is_default DESC, created_at_ms ASC);
+"#;
+
+pub(super) const MIGRATION_V7_SQL: &str = r#"
+CREATE TABLE IF NOT EXISTS trajectory_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    v INTEGER NOT NULL DEFAULT 1,
+    session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    seq INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    actor TEXT NOT NULL DEFAULT 'parent',
+    provider_id TEXT,
+    model_id TEXT,
+    model_tier TEXT,
+    credential_kind TEXT,
+    payload_json TEXT NOT NULL DEFAULT '{}',
+    created_at_ms INTEGER NOT NULL,
+    UNIQUE(session_id, seq)
+);
+
+CREATE INDEX IF NOT EXISTS idx_trajectory_events_session_seq
+    ON trajectory_events(session_id, seq ASC);
+
+CREATE INDEX IF NOT EXISTS idx_trajectory_events_tier_created
+    ON trajectory_events(model_tier, created_at_ms DESC);
+
+CREATE INDEX IF NOT EXISTS idx_trajectory_events_project_created
+    ON trajectory_events(project_id, created_at_ms DESC);
+
+CREATE INDEX IF NOT EXISTS idx_trajectory_events_created
+    ON trajectory_events(created_at_ms ASC);
+"#;
+
+pub(super) const MIGRATION_V8_SQL: &str = r#"
+CREATE TABLE IF NOT EXISTS trajectory_compactions (
+    session_id TEXT PRIMARY KEY NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    schema_version INTEGER NOT NULL DEFAULT 1,
+    last_event_seq INTEGER NOT NULL,
+    primary_model_id TEXT,
+    primary_provider_id TEXT,
+    effective_tier TEXT NOT NULL,
+    tier_mixed INTEGER NOT NULL DEFAULT 0,
+    metrics_json TEXT NOT NULL,
+    narrative_json TEXT NOT NULL,
+    created_at_ms INTEGER NOT NULL,
+    updated_at_ms INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_trajectory_compactions_tier_updated
+    ON trajectory_compactions(effective_tier, updated_at_ms DESC);
+
+CREATE INDEX IF NOT EXISTS idx_trajectory_compactions_project_updated
+    ON trajectory_compactions(project_id, updated_at_ms DESC);
+"#;
+
+pub(super) const MIGRATION_V9_SQL: &str = r#"
+CREATE TABLE review_proposals_v9 (
+    id TEXT PRIMARY KEY NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('memory', 'skill', 'policy')),
+    scope TEXT NOT NULL,
+    project_id TEXT,
+    target_path TEXT NOT NULL,
+    title TEXT NOT NULL,
+    proposed_content TEXT NOT NULL,
+    base_sha256 TEXT,
+    status TEXT NOT NULL CHECK (status IN ('pending', 'approved', 'rejected')),
+    created_at_ms INTEGER NOT NULL,
+    resolved_at_ms INTEGER
+);
+
+INSERT INTO review_proposals_v9 (
+    id, kind, scope, project_id, target_path, title, proposed_content,
+    base_sha256, status, created_at_ms, resolved_at_ms
+)
+SELECT
+    id, kind, scope, project_id, target_path, title, proposed_content,
+    base_sha256, status, created_at_ms, resolved_at_ms
+FROM review_proposals;
+
+DROP TABLE review_proposals;
+ALTER TABLE review_proposals_v9 RENAME TO review_proposals;
+
+CREATE INDEX IF NOT EXISTS idx_review_proposals_status
+    ON review_proposals(status, created_at_ms DESC);
+
+CREATE TABLE IF NOT EXISTS policy_versions (
+    id TEXT PRIMARY KEY NOT NULL,
+    tier TEXT NOT NULL,
+    version INTEGER NOT NULL,
+    sha256 TEXT NOT NULL,
+    content TEXT NOT NULL,
+    note TEXT,
+    active INTEGER NOT NULL DEFAULT 0,
+    promoted_at_ms INTEGER NOT NULL,
+    UNIQUE(tier, version)
+);
+
+CREATE INDEX IF NOT EXISTS idx_policy_versions_tier_version
+    ON policy_versions(tier, version DESC);
+"#;
+
+pub(super) fn verify_fts5_available(conn: &Connection) -> Result<(), StorageError> {
+    let enabled: i64 = conn.query_row(
+        "SELECT sqlite_compileoption_used('ENABLE_FTS5')",
+        [],
+        |row| row.get(0),
+    )?;
+    if enabled == 0 {
+        return Err(StorageError::Migration(
+            "SQLite FTS5 extension is not enabled".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn run_migrations(conn: &mut Connection) -> Result<(), StorageError> {
+    let current_version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    if current_version > LATEST_SCHEMA_VERSION {
+        return Err(StorageError::Migration(format!(
+            "database schema version {current_version} is newer than supported version {LATEST_SCHEMA_VERSION}"
+        )));
+    }
+
+    if current_version < 1 {
+        let tx = conn.transaction()?;
+        tx.execute_batch(MIGRATION_V1_SQL)?;
+        tx.pragma_update(None, "user_version", 1i64)?;
+        tx.commit()?;
+    }
+
+    if current_version < 2 {
+        let tx = conn.transaction()?;
+        tx.execute_batch(MIGRATION_V2_SQL)?;
+        tx.pragma_update(None, "user_version", 2i64)?;
+        tx.commit()?;
+    }
+
+    if current_version < 3 {
+        let tx = conn.transaction()?;
+        tx.execute_batch(MIGRATION_V3_SQL)?;
+        tx.pragma_update(None, "user_version", 3i64)?;
+        tx.commit()?;
+    }
+
+    if current_version < 4 {
+        let tx = conn.transaction()?;
+        tx.execute_batch(MIGRATION_V4_SQL)?;
+        tx.pragma_update(None, "user_version", 4i64)?;
+        tx.commit()?;
+    }
+
+    if current_version < 5 {
+        let tx = conn.transaction()?;
+        tx.execute_batch(MIGRATION_V5_SQL)?;
+        tx.pragma_update(None, "user_version", 5i64)?;
+        tx.commit()?;
+    }
+
+    if current_version < 6 {
+        let tx = conn.transaction()?;
+        tx.execute_batch(MIGRATION_V6_SQL)?;
+        tx.pragma_update(None, "user_version", 6i64)?;
+        tx.commit()?;
+    }
+
+    if current_version < 7 {
+        let tx = conn.transaction()?;
+        tx.execute_batch(MIGRATION_V7_SQL)?;
+        tx.pragma_update(None, "user_version", 7i64)?;
+        tx.commit()?;
+    }
+
+    if current_version < 8 {
+        let tx = conn.transaction()?;
+        tx.execute_batch(MIGRATION_V8_SQL)?;
+        tx.pragma_update(None, "user_version", 8i64)?;
+        tx.commit()?;
+    }
+
+    if current_version < 9 {
+        let tx = conn.transaction()?;
+        tx.execute_batch(MIGRATION_V9_SQL)?;
+        tx.pragma_update(None, "user_version", 9i64)?;
+        tx.commit()?;
+    }
+
+    Ok(())
+}
+
+pub(super) fn verify_foreign_keys(conn: &Connection) -> Result<(), StorageError> {
+    let mut stmt = conn.prepare("PRAGMA foreign_key_check")?;
+    let mut rows = stmt.query([])?;
+    if let Some(row) = rows.next()? {
+        let table: String = row.get(0)?;
+        let rowid: i64 = row.get(1)?;
+        return Err(StorageError::Migration(format!(
+            "foreign key check failed on table '{table}' rowid {rowid}"
+        )));
+    }
+    Ok(())
+}
+
+pub(super) fn ensure_general_project(conn: &Connection) -> Result<(), StorageError> {
+    let now = now_ms();
+    conn.execute(
+        "INSERT OR IGNORE INTO projects
+            (id, name, kind, roots_json, settings_json, archived, created_at_ms, updated_at_ms)
+         VALUES (?1, 'General', 'general', '[]', '{}', 0, ?2, ?2)",
+        params![GENERAL_PROJECT_ID, now],
+    )?;
+    Ok(())
+}

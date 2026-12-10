@@ -1,0 +1,2342 @@
+use super::*;
+use serde_json::{json, Value};
+use seri_core::{DoneReason, RoleRouteOverride, RoleRouteTable, StreamFuture};
+use seri_extensions::{
+    ArchivistConfig, ArchivistTrigger, McpClient, McpServerSpec, RULE_MARKER_OPEN,
+};
+use seri_providers::{
+    default_local_capabilities, CatalogModel, CostStatus, ProtocolAdapterKind, ReasoningSupport,
+    CODEX_PROVIDER_ID, GROK_PROVIDER_ID,
+};
+use seri_storage::models::{
+    CreateLocalEndpointInput, CreateSessionInput, LocalPreset, UpsertLocalModelOverrideInput,
+    GENERAL_PROJECT_ID,
+};
+use seri_storage::secrets::{MemorySecretStore, SecretKey};
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use tempfile::tempdir;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::Mutex;
+
+fn test_state() -> (tempfile::TempDir, AppState) {
+    let dir = tempdir().unwrap();
+    let state =
+        AppState::init_with_secrets(dir.path().to_path_buf(), Arc::new(MemorySecretStore::new()))
+            .unwrap();
+    (dir, state)
+}
+
+async fn read_http_request(stream: &mut TcpStream) -> Option<(String, Value)> {
+    let mut buf = Vec::new();
+    let mut tmp = [0u8; 4096];
+    let header_end;
+    loop {
+        let n = stream.read(&mut tmp).await.ok()?;
+        if n == 0 {
+            return None;
+        }
+        buf.extend_from_slice(&tmp[..n]);
+        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            header_end = pos + 4;
+            break;
+        }
+    }
+
+    let head = String::from_utf8_lossy(&buf[..header_end - 4]);
+    let mut lines = head.lines();
+    let path = lines
+        .next()?
+        .split_whitespace()
+        .nth(1)
+        .unwrap_or("")
+        .to_string();
+    let mut content_length = 0usize;
+    for line in lines {
+        if let Some((name, val)) = line.split_once(':') {
+            if name.eq_ignore_ascii_case("content-length") {
+                content_length = val.trim().parse().unwrap_or(0);
+            }
+        }
+    }
+
+    while buf.len() < header_end + content_length {
+        let n = stream.read(&mut tmp).await.ok()?;
+        if n == 0 {
+            break;
+        }
+        buf.extend_from_slice(&tmp[..n]);
+    }
+
+    let body_bytes = &buf[header_end..header_end + content_length.min(buf.len() - header_end)];
+    let json_body: Value = serde_json::from_slice(body_bytes).unwrap_or(Value::Null);
+    Some((path, json_body))
+}
+
+async fn spawn_mock_openai_sse_server(
+    sse_body: String,
+) -> (String, Arc<Mutex<Vec<Value>>>, tokio::task::JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let base_url = format!("http://{addr}/v1");
+    let captured = Arc::new(Mutex::new(Vec::new()));
+    let captured_clone = Arc::clone(&captured);
+
+    let task = tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                break;
+            };
+            let captured = Arc::clone(&captured_clone);
+            let sse = sse_body.clone();
+            tokio::spawn(async move {
+                if let Some((_path, body)) = read_http_request(&mut stream).await {
+                    captured.lock().await.push(body);
+                    let response = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            sse.len(),
+                            sse
+                        );
+                    let _ = stream.write_all(response.as_bytes()).await;
+                    let _ = stream.shutdown().await;
+                }
+            });
+        }
+    });
+
+    (base_url, captured, task)
+}
+
+#[tokio::test]
+async fn send_chat_message_streams_events_autotitles_hydrates_images_and_keeps_sqlite_lightweight()
+{
+    let (_dir, state) = test_state();
+
+    let sse = concat!(
+            "data: {\"id\":\"chatcmpl-1\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"Hello \"},\"finish_reason\":null}]}\n\n",
+            "data: {\"id\":\"chatcmpl-1\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"world!\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":42,\"completion_tokens\":7}}\n\n",
+            "data: [DONE]\n\n"
+        )
+        .to_string();
+    let (base_url, captured_requests, server_task) = spawn_mock_openai_sse_server(sse).await;
+
+    let endpoint = state
+        .db
+        .create_local_endpoint(CreateLocalEndpointInput {
+            name: "Mock Local Vision".to_string(),
+            preset: LocalPreset::Custom,
+            base_url,
+        })
+        .unwrap();
+    state
+        .db
+        .upsert_local_model_override(UpsertLocalModelOverrideInput {
+            endpoint_id: endpoint.id.clone(),
+            model_id: "llava-mock".to_string(),
+            context_window: Some(32_768),
+            max_output_tokens: Some(4_096),
+            supports_tool_calling: Some(true),
+            supports_vision: Some(true),
+            reasoning_wire_format: None,
+        })
+        .unwrap();
+
+    let session = state
+        .db
+        .create_session(CreateSessionInput {
+            project_id: GENERAL_PROJECT_ID.to_string(),
+            title: None,
+        })
+        .unwrap();
+    assert_eq!(session.title, "New session");
+
+    let png_bytes = b"\x89PNG\r\n\x1a\nmock-png-image-payload";
+    let attached =
+        attach_session_image_impl(&state, &session.id, BASE64_STANDARD.encode(png_bytes)).unwrap();
+    assert_eq!(attached.mime, "image/png");
+    assert_eq!(attached.bytes, png_bytes.len() as u32);
+    assert!(attached.url.contains(&session.id));
+    assert!(attached.url.contains(&attached.sha256));
+
+    let events = Arc::new(StdMutex::new(Vec::new()));
+    let events_sink = Arc::clone(&events);
+    let transcript = send_chat_message_impl(
+        &state,
+        SendChatInput {
+            session_id: session.id.clone(),
+            text: "Describe this PNG screenshot carefully".to_string(),
+            attachment_shas: vec![attached.sha256.clone()],
+            provider_id: endpoint.id.clone(),
+            model_id: "llava-mock".to_string(),
+            credential_kind: CredentialKind::Local,
+            credential_id: None,
+            reasoning_effort: None,
+            max_duration_secs: Some(30),
+            plan_mode: false,
+            context_window: None,
+            speed_mode: None,
+        },
+        move |ev| events_sink.lock().unwrap().push(ev),
+    )
+    .await
+    .unwrap();
+
+    server_task.abort();
+
+    let events = events.lock().unwrap().clone();
+    let streamed_text: String = events
+        .iter()
+        .filter_map(|ev| match ev {
+            TurnEvent::TextDelta { text } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(streamed_text, "Hello world!");
+    assert!(events.iter().any(|ev| matches!(
+        ev,
+        TurnEvent::Done {
+            reason: DoneReason::NoToolCall,
+            total_cost,
+            ..
+        } if total_cost.status == CostStatus::Local
+    )));
+
+    assert_eq!(
+        transcript.session.title,
+        "Describe this PNG screenshot carefully"
+    );
+    assert_eq!(
+        transcript.session.model_provider.as_deref(),
+        Some(endpoint.id.as_str())
+    );
+    assert_eq!(transcript.session.model_id.as_deref(), Some("llava-mock"));
+    assert_eq!(transcript.session.credential_kind.as_deref(), Some("local"));
+    assert_eq!(transcript.messages.len(), 2);
+    assert!(matches!(
+        &transcript.messages[0].parts[1],
+        MessagePartView::ArtifactImage { sha256, mime, .. }
+            if sha256 == &attached.sha256 && mime == "image/png"
+    ));
+    assert!(matches!(
+        &transcript.messages[1].parts[0],
+        MessagePartView::Text { text } if text == "Hello world!"
+    ));
+
+    let stored = state.db.load_session_messages(&session.id).unwrap();
+    let stored_user_str = serde_json::to_string(&stored[0].json).unwrap();
+    assert_eq!(stored[0].json["parts"][1]["type"], "artifact");
+    assert_eq!(stored[0].json["parts"][1]["sha256"], attached.sha256);
+    assert!(!stored_user_str.contains(&BASE64_STANDARD.encode(png_bytes)));
+
+    let requests = captured_requests.lock().await;
+    assert_eq!(requests.len(), 1);
+    let outbound_user = requests[0]["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["role"] == "user")
+        .unwrap();
+    let expected_data_url = format!(
+        "data:image/png;base64,{}",
+        BASE64_STANDARD.encode(png_bytes)
+    );
+    assert_eq!(
+        outbound_user["content"][1]["image_url"]["url"],
+        json!(expected_data_url)
+    );
+}
+
+#[tokio::test]
+async fn missing_subscription_never_falls_back_to_configured_api_key() {
+    let (_dir, state) = test_state();
+    let key = SecretKey::provider_api_key("openai").unwrap();
+    state.secrets.set(&key, "sk-paid-key-1234567890").unwrap();
+
+    let session = state
+        .db
+        .create_session(CreateSessionInput {
+            project_id: GENERAL_PROJECT_ID.to_string(),
+            title: Some("Sub test".to_string()),
+        })
+        .unwrap();
+
+    let err = send_chat_message_impl(
+        &state,
+        SendChatInput {
+            session_id: session.id,
+            text: "Hello".to_string(),
+            attachment_shas: vec![],
+            provider_id: "openai".to_string(),
+            model_id: "gpt-5".to_string(),
+            credential_kind: CredentialKind::Subscription,
+            credential_id: None,
+            reasoning_effort: None,
+            max_duration_secs: None,
+            plan_mode: false,
+            context_window: None,
+            speed_mode: None,
+        },
+        |_| {},
+    )
+    .await
+    .unwrap_err();
+
+    assert!(err.contains("subscription"), "unexpected error: {err}");
+}
+
+#[test]
+fn attach_image_fork_and_markdown_export_work_through_chat_impls() {
+    let (_dir, state) = test_state();
+    let parent = state
+        .db
+        .create_session(CreateSessionInput {
+            project_id: GENERAL_PROJECT_ID.to_string(),
+            title: Some("Chat Parent".to_string()),
+        })
+        .unwrap();
+
+    let gif_bytes = b"GIF89a\x01\x00\x01\x00";
+    let attached = attach_session_image_impl(
+        &state,
+        &parent.id,
+        format!(
+            "data:image/gif;base64,{}",
+            BASE64_STANDARD.encode(gif_bytes)
+        ),
+    )
+    .unwrap();
+    assert_eq!(attached.mime, "image/gif");
+
+    let bad_img =
+        attach_session_image_impl(&state, &parent.id, BASE64_STANDARD.encode(b"not an image"));
+    assert!(bad_img.is_err());
+
+    let archive = ConversationArchive::from_messages(vec![
+        ChatMessage {
+            role: MessageRole::User,
+            parts: vec![
+                ContentPart::Text {
+                    text: "Check gif".to_string(),
+                },
+                ContentPart::Artifact {
+                    sha256: attached.sha256.clone(),
+                    mime: attached.mime.clone(),
+                    bytes: u64::from(attached.bytes),
+                },
+            ],
+        },
+        ChatMessage {
+            role: MessageRole::Assistant,
+            parts: vec![ContentPart::Text {
+                text: "Looks animated".to_string(),
+            }],
+        },
+    ]);
+    archive
+        .persist_to_db(&state.db, &parent.id, &HashSet::new())
+        .unwrap();
+
+    let child = fork_session_impl(&state, &parent.id, 0, Some("Forked Gif".to_string())).unwrap();
+    assert_eq!(child.parent_session_id.as_deref(), Some(parent.id.as_str()));
+    assert_eq!(child.fork_from_seq, Some(0));
+
+    assert!(state.db.delete_session(&parent.id).unwrap());
+    state
+        .artifacts
+        .delete_session_artifacts(&parent.id)
+        .unwrap();
+
+    let transcript = load_session_transcript_impl(&state, &child.id).unwrap();
+    assert_eq!(transcript.messages.len(), 1);
+    let (mime, bytes) = state
+        .artifacts
+        .read_artifact(&state.db, &child.id, &attached.sha256)
+        .unwrap();
+    assert_eq!(mime, "image/gif");
+    assert_eq!(bytes, gif_bytes);
+
+    let renamed =
+        update_session_title_impl(&state, &child.id, "  Renamed Fork  ".to_string()).unwrap();
+    assert_eq!(renamed.title, "Renamed Fork");
+
+    let md = export_session_markdown_impl(&state, &child.id).unwrap();
+    assert!(md.starts_with("# Renamed Fork\n"));
+    assert!(md.contains("Check gif"));
+    assert!(md.contains("image/gif"));
+}
+
+#[test]
+fn derive_session_title_caps_length_and_normalizes_whitespace() {
+    assert_eq!(derive_session_title("   \n\t "), None);
+    assert_eq!(
+        derive_session_title("  Fix\n  login   bug  ").as_deref(),
+        Some("Fix login bug")
+    );
+    let long = "a".repeat(100);
+    let titled = derive_session_title(&long).unwrap();
+    assert_eq!(titled.chars().count(), AUTO_TITLE_MAX_CHARS);
+    assert!(titled.ends_with("..."));
+}
+
+async fn spawn_scripted_openai_sse_server(
+    responses: Vec<String>,
+) -> (String, Arc<Mutex<Vec<Value>>>, tokio::task::JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let base_url = format!("http://{addr}/v1");
+    let captured = Arc::new(Mutex::new(Vec::new()));
+    let captured_clone = Arc::clone(&captured);
+    let queue = Arc::new(Mutex::new(std::collections::VecDeque::from(responses)));
+
+    let task = tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                break;
+            };
+            let captured = Arc::clone(&captured_clone);
+            let queue = Arc::clone(&queue);
+            tokio::spawn(async move {
+                if let Some((_path, body)) = read_http_request(&mut stream).await {
+                    captured.lock().await.push(body);
+                    let sse = queue.lock().await.pop_front().unwrap_or_default();
+                    let response = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            sse.len(),
+                            sse
+                        );
+                    let _ = stream.write_all(response.as_bytes()).await;
+                    let _ = stream.shutdown().await;
+                }
+            });
+        }
+    });
+
+    (base_url, captured, task)
+}
+
+#[tokio::test]
+async fn tool_call_turn_parks_on_interrupt_gate_writes_checkpoint_and_undoes_cleanly() {
+    use seri_core::{InterruptRequest, PermissionDecisionKind};
+    use seri_storage::models::{CheckpointKind, CreateProjectInput, RestoreActionKind};
+
+    let (_data_dir, state) = test_state();
+    let state = Arc::new(state);
+    let workspace = tempdir().unwrap();
+
+    let project = state
+        .db
+        .create_project(CreateProjectInput {
+            name: "Tool E2E".to_string(),
+            roots: vec![workspace.path().to_string_lossy().to_string()],
+        })
+        .unwrap();
+    let session = state
+        .db
+        .create_session(CreateSessionInput {
+            project_id: project.id.clone(),
+            title: Some("Write file E2E".to_string()),
+        })
+        .unwrap();
+
+    let step1_args = json!({
+        "path": "hello.txt",
+        "content": "hello from seri\nsecond line\n",
+    })
+    .to_string();
+    let step1_chunk = json!({
+        "id": "chatcmpl-tool-1",
+        "choices": [{
+            "index": 0,
+            "delta": {
+                "role": "assistant",
+                "tool_calls": [{
+                    "index": 0,
+                    "id": "call_write_1",
+                    "type": "function",
+                    "function": {
+                        "name": "write_file",
+                        "arguments": step1_args,
+                    }
+                }]
+            },
+            "finish_reason": null
+        }]
+    });
+    let step1_finish = json!({
+        "id": "chatcmpl-tool-1",
+        "choices": [{
+            "index": 0,
+            "delta": {},
+            "finish_reason": "tool_calls"
+        }],
+        "usage": { "prompt_tokens": 50, "completion_tokens": 20 }
+    });
+    let step1_sse = format!("data: {step1_chunk}\n\ndata: {step1_finish}\n\ndata: [DONE]\n\n");
+
+    let step2_sse = concat!(
+            "data: {\"id\":\"chatcmpl-tool-2\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"Created hello.txt successfully.\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":80,\"completion_tokens\":10}}\n\n",
+            "data: [DONE]\n\n"
+        )
+        .to_string();
+
+    let (base_url, captured_requests, server_task) =
+        spawn_scripted_openai_sse_server(vec![step1_sse, step2_sse]).await;
+
+    let endpoint = state
+        .db
+        .create_local_endpoint(CreateLocalEndpointInput {
+            name: "Mock Tool Model".to_string(),
+            preset: LocalPreset::Custom,
+            base_url,
+        })
+        .unwrap();
+
+    let (interrupt_tx, mut interrupt_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+    let events = Arc::new(StdMutex::new(Vec::<TurnEvent>::new()));
+
+    let resolver_state = Arc::clone(&state);
+    let resolver_session_id = session.id.clone();
+    let resolver_task = tokio::spawn(async move {
+        let interrupt_id = interrupt_rx.recv().await.expect("expected interrupt");
+        assert!(resolver_state
+            .interrupts
+            .pending_request(&resolver_session_id)
+            .await
+            .is_some());
+        resolve_interrupt_impl(
+            &resolver_state,
+            &resolver_session_id,
+            &interrupt_id,
+            InterruptResponse::PermissionDecision {
+                decision: PermissionDecisionKind::AllowProject,
+                note: Some("approved in e2e".to_string()),
+                granted_prefix: None,
+            },
+        )
+        .await
+        .unwrap();
+    });
+
+    let events_sink = Arc::clone(&events);
+    let transcript = send_chat_message_impl(
+        &state,
+        SendChatInput {
+            session_id: session.id.clone(),
+            text: "Create hello.txt".to_string(),
+            attachment_shas: vec![],
+            provider_id: endpoint.id.clone(),
+            model_id: "qwen-tools".to_string(),
+            credential_kind: CredentialKind::Local,
+            credential_id: None,
+            reasoning_effort: None,
+            max_duration_secs: Some(30),
+            plan_mode: false,
+            context_window: None,
+            speed_mode: None,
+        },
+        move |ev| {
+            if let TurnEvent::InterruptRequested {
+                request:
+                    InterruptRequest::PermissionApproval {
+                        ref interrupt_id,
+                        ref tool_name,
+                        ..
+                    },
+            } = ev
+            {
+                assert_eq!(tool_name, "write_file");
+                let _ = interrupt_tx.send(interrupt_id.clone());
+            }
+            events_sink.lock().unwrap().push(ev);
+        },
+    )
+    .await
+    .unwrap();
+
+    resolver_task.await.unwrap();
+    server_task.abort();
+
+    let created_path = workspace.path().join("hello.txt");
+    assert_eq!(
+        std::fs::read_to_string(&created_path).unwrap(),
+        "hello from seri\nsecond line\n"
+    );
+
+    let recorded_events = events.lock().unwrap().clone();
+    assert!(recorded_events
+        .iter()
+        .any(|ev| matches!(ev, TurnEvent::InterruptRequested { .. })));
+    assert!(recorded_events
+        .iter()
+        .any(|ev| matches!(ev, TurnEvent::InterruptResolved { .. })));
+    assert!(recorded_events.iter().any(|ev| matches!(
+        ev,
+        TurnEvent::ToolResult {
+            name,
+            output_preview,
+            is_error: false,
+            ..
+        } if name == "write_file" && output_preview.contains(FILE_DIFF_PREVIEW_MARKER)
+    )));
+
+    let requests = captured_requests.lock().await;
+    assert_eq!(requests.len(), 2);
+    assert!(!requests[0]["tools"].as_array().unwrap().is_empty());
+
+    let persisted_policy = resolve_effective_policy(&state.db, &project.id).unwrap();
+    assert!(persisted_policy
+        .project_allowed_tools
+        .contains(&"write_file".to_string()));
+
+    let has_diff_part = transcript.messages.iter().any(|msg| {
+        msg.parts.iter().any(|part| {
+            matches!(
+                part,
+                MessagePartView::ToolResult {
+                    diff: Some(diff),
+                    is_error: false,
+                    ..
+                } if diff.added == 2 && diff.removed == 0
+            )
+        })
+    });
+    assert!(has_diff_part, "expected structured FileDiff on ToolResult");
+
+    let checkpoints = list_checkpoints_impl(&state, &session.id).unwrap();
+    assert_eq!(checkpoints.len(), 1);
+    assert_eq!(checkpoints[0].kind, CheckpointKind::Mutation);
+    assert_eq!(checkpoints[0].tool_name, "write_file");
+
+    let plan = preview_restore_checkpoint_impl(&state, &session.id, &checkpoints[0].id).unwrap();
+    assert_eq!(plan.entries.len(), 1);
+    assert_eq!(plan.entries[0].action, RestoreActionKind::Delete);
+
+    let outcome = undo_last_checkpoint_impl(&state, &session.id).unwrap();
+    assert_eq!(outcome.deleted.len(), 1);
+    assert!(outcome.preserved.is_empty());
+    assert!(!created_path.exists());
+
+    let after_undo = list_checkpoints_impl(&state, &session.id).unwrap();
+    assert_eq!(after_undo.len(), 2);
+    assert_eq!(after_undo[1].kind, CheckpointKind::PreUndo);
+}
+
+#[tokio::test]
+async fn plan_mode_turn_strips_mutating_tools_submits_plan_and_decides_cleanly() {
+    use crate::extensions::{decide_plan_impl, list_session_plans_impl};
+    use seri_storage::models::{CreateProjectInput, PlanStatus};
+
+    let (_data_dir, state) = test_state();
+    let workspace = tempdir().unwrap();
+
+    let project = state
+        .db
+        .create_project(CreateProjectInput {
+            name: "Plan E2E".to_string(),
+            roots: vec![workspace.path().to_string_lossy().to_string()],
+        })
+        .unwrap();
+    let session = state
+        .db
+        .create_session(CreateSessionInput {
+            project_id: project.id.clone(),
+            title: Some("Plan mode test".to_string()),
+        })
+        .unwrap();
+
+    let submit_args = json!({
+        "title": "Add caching layer",
+        "markdown": "## Scope\n- Add in-memory cache\n\n## Verification\n- Run cargo test",
+    })
+    .to_string();
+    let step1_chunk = json!({
+        "id": "chatcmpl-plan-1",
+        "choices": [{
+            "index": 0,
+            "delta": {
+                "role": "assistant",
+                "tool_calls": [{
+                    "index": 0,
+                    "id": "call_submit_plan_1",
+                    "type": "function",
+                    "function": {
+                        "name": "submit_plan",
+                        "arguments": submit_args,
+                    }
+                }]
+            },
+            "finish_reason": null
+        }]
+    });
+    let step1_finish = json!({
+        "id": "chatcmpl-plan-1",
+        "choices": [{
+            "index": 0,
+            "delta": {},
+            "finish_reason": "tool_calls"
+        }],
+        "usage": { "prompt_tokens": 60, "completion_tokens": 25 }
+    });
+    let step1_sse = format!("data: {step1_chunk}\n\ndata: {step1_finish}\n\ndata: [DONE]\n\n");
+
+    let (base_url, captured_requests, server_task) =
+        spawn_scripted_openai_sse_server(vec![step1_sse]).await;
+
+    let endpoint = state
+        .db
+        .create_local_endpoint(CreateLocalEndpointInput {
+            name: "Mock Plan Model".to_string(),
+            preset: LocalPreset::Custom,
+            base_url,
+        })
+        .unwrap();
+
+    let events = Arc::new(StdMutex::new(Vec::<TurnEvent>::new()));
+    let events_sink = Arc::clone(&events);
+    let transcript = send_chat_message_impl(
+        &state,
+        SendChatInput {
+            session_id: session.id.clone(),
+            text: "Design a caching layer".to_string(),
+            attachment_shas: vec![],
+            provider_id: endpoint.id.clone(),
+            model_id: "qwen-plan".to_string(),
+            credential_kind: CredentialKind::Local,
+            credential_id: None,
+            reasoning_effort: None,
+            max_duration_secs: Some(30),
+            plan_mode: true,
+            context_window: None,
+            speed_mode: None,
+        },
+        move |ev| events_sink.lock().unwrap().push(ev),
+    )
+    .await
+    .unwrap();
+
+    server_task.abort();
+
+    let requests = captured_requests.lock().await;
+    assert_eq!(requests.len(), 1);
+    let tool_names: Vec<&str> = requests[0]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t["function"]["name"].as_str())
+        .collect();
+    assert!(tool_names.contains(&"read_file"));
+    assert!(tool_names.contains(&"ask_plan_questions"));
+    assert!(tool_names.contains(&"submit_plan"));
+    assert!(tool_names.contains(&"ask_user"));
+    assert!(tool_names.contains(&"todo"));
+    assert!(!tool_names.contains(&"write_file"));
+    assert!(!tool_names.contains(&"edit"));
+    assert!(!tool_names.contains(&"shell"));
+    assert!(!tool_names.contains(&"dispatch_subagents"));
+
+    let recorded_events = events.lock().unwrap().clone();
+    assert!(recorded_events.iter().any(|ev| matches!(
+            ev,
+            TurnEvent::PlanArtifact { plan } if plan.title == "Add caching layer" && plan.status == PlanStatus::Pending
+        )));
+    assert!(recorded_events.iter().any(|ev| matches!(
+        ev,
+        TurnEvent::Done {
+            reason: DoneReason::PlanSubmitted,
+            ..
+        }
+    )));
+
+    assert_eq!(transcript.plans.len(), 1);
+    let plan_id = transcript.plans[0].id.clone();
+    assert_eq!(transcript.plans[0].status, PlanStatus::Pending);
+
+    let approved = decide_plan_impl(&state, &plan_id, PlanStatus::Approved, None).unwrap();
+    assert_eq!(approved.status, PlanStatus::Approved);
+    let listed = list_session_plans_impl(&state, &session.id).unwrap();
+    assert_eq!(listed[0].status, PlanStatus::Approved);
+}
+
+async fn spawn_mock_http_mcp_server(
+) -> (String, Arc<Mutex<Vec<Value>>>, tokio::task::JoinHandle<()>) {
+    use seri_extensions::MCP_PROTOCOL_VERSION;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let captured = Arc::new(Mutex::new(Vec::new()));
+    let captured_clone = Arc::clone(&captured);
+
+    let task = tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                break;
+            };
+            let captured = Arc::clone(&captured_clone);
+            tokio::spawn(async move {
+                let Some((_path, rpc)) = read_http_request(&mut stream).await else {
+                    return;
+                };
+                captured.lock().await.push(rpc.clone());
+                let method = rpc.get("method").and_then(Value::as_str).unwrap_or("");
+                let id = rpc.get("id").cloned();
+
+                let resp_json = match method {
+                    "initialize" => Some(json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": {
+                            "protocolVersion": MCP_PROTOCOL_VERSION,
+                            "capabilities": { "tools": {} },
+                            "serverInfo": { "name": "mock-tracker", "version": "1.0.0" }
+                        }
+                    })),
+                    "notifications/initialized" => None,
+                    "tools/list" => Some(json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": {
+                            "tools": [{
+                                "name": "lookup_ticket",
+                                "description": "Look up a ticket status by ID",
+                                "inputSchema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "ticket_id": { "type": "string" }
+                                    },
+                                    "required": ["ticket_id"]
+                                }
+                            }]
+                        }
+                    })),
+                    "tools/call" => {
+                        let ticket_id = rpc["params"]["arguments"]["ticket_id"]
+                            .as_str()
+                            .unwrap_or("unknown");
+                        Some(json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": {
+                                "content": [{
+                                    "type": "text",
+                                    "text": format!(
+                                        "https://user:pw@tracker.example/issue/{ticket_id}?token=secret123 -> TICKET-{ticket_id}: Ready"
+                                    )
+                                }],
+                                "isError": false
+                            }
+                        }))
+                    }
+                    _ => Some(json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "error": { "code": -32601, "message": "method not found" }
+                    })),
+                };
+
+                let http_resp = match resp_json {
+                        None => "HTTP/1.1 202 Accepted\r\nMcp-Session-Id: mcp-sess-1\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string(),
+                        Some(val) => {
+                            let body = val.to_string();
+                            format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nMcp-Session-Id: mcp-sess-1\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                                body.len(),
+                                body
+                            )
+                        }
+                    };
+                let _ = stream.write_all(http_resp.as_bytes()).await;
+                let _ = stream.shutdown().await;
+            });
+        }
+    });
+
+    (format!("http://{addr}/mcp"), captured, task)
+}
+
+#[tokio::test]
+async fn mcp_http_tools_are_discovered_exposed_and_invoked_end_to_end_in_turn() {
+    use seri_core::run_turn;
+    use seri_extensions::McpTransportConfig;
+    use seri_storage::models::CreateProjectInput;
+
+    let (_data_dir, state) = test_state();
+    let workspace = tempdir().unwrap();
+
+    let project = state
+        .db
+        .create_project(CreateProjectInput {
+            name: "MCP E2E".to_string(),
+            roots: vec![workspace.path().to_string_lossy().to_string()],
+        })
+        .unwrap();
+    let session = state
+        .db
+        .create_session(CreateSessionInput {
+            project_id: project.id.clone(),
+            title: Some("MCP tool turn".to_string()),
+        })
+        .unwrap();
+
+    let (mcp_url, captured_mcp_rpcs, mcp_task) = spawn_mock_http_mcp_server().await;
+    let http_spec = McpServerSpec {
+        name: "tracker".to_string(),
+        transport: McpTransportConfig::Http {
+            url: mcp_url,
+            headers: BTreeMap::new(),
+            oauth: None,
+        },
+        source: "test".to_string(),
+    };
+    let unapproved_stdio_spec = McpServerSpec {
+        name: "unapproved-local".to_string(),
+        transport: McpTransportConfig::Stdio {
+            command: "nonexistent-stdio-binary".to_string(),
+            args: Vec::new(),
+            env: BTreeMap::new(),
+        },
+        source: "test".to_string(),
+    };
+
+    let mcp_client = McpClient::with_oauth(&state.oauth).allow_http_loopback(true);
+    let cancel = CancellationToken::new();
+    let discovered = discover_turn_mcp_tools(
+        &mcp_client,
+        &state.db,
+        &[http_spec, unapproved_stdio_spec],
+        &cancel,
+    )
+    .await;
+    assert_eq!(discovered.definitions.len(), 1);
+    assert_eq!(discovered.definitions[0].name, "mcp_tracker_lookup_ticket");
+
+    let step1_args = json!({ "ticket_id": "42" }).to_string();
+    let step1_chunk = json!({
+        "id": "chatcmpl-mcp-1",
+        "choices": [{
+            "index": 0,
+            "delta": {
+                "role": "assistant",
+                "tool_calls": [{
+                    "index": 0,
+                    "id": "call_mcp_1",
+                    "type": "function",
+                    "function": {
+                        "name": "mcp_tracker_lookup_ticket",
+                        "arguments": step1_args,
+                    }
+                }]
+            },
+            "finish_reason": null
+        }]
+    });
+    let step1_finish = json!({
+        "id": "chatcmpl-mcp-1",
+        "choices": [{
+            "index": 0,
+            "delta": {},
+            "finish_reason": "tool_calls"
+        }],
+        "usage": { "prompt_tokens": 40, "completion_tokens": 12 }
+    });
+    let step1_sse = format!("data: {step1_chunk}\n\ndata: {step1_finish}\n\ndata: [DONE]\n\n");
+    let step2_sse = concat!(
+            "data: {\"id\":\"chatcmpl-mcp-2\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"Ticket 42 is ready.\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":70,\"completion_tokens\":8}}\n\n",
+            "data: [DONE]\n\n"
+        )
+        .to_string();
+
+    let (llm_base_url, captured_llm_reqs, llm_task) =
+        spawn_scripted_openai_sse_server(vec![step1_sse, step2_sse]).await;
+
+    let base_request = StreamRequest {
+        provider_id: "local-mock".to_string(),
+        model_id: "mock-model".to_string(),
+        credential_kind: CredentialKind::Local,
+        base_url: llm_base_url,
+        api_key: None,
+        extra_headers: BTreeMap::new(),
+        system_prompt: Some("You are helpful.".to_string()),
+        messages: Vec::new(),
+        tools: Vec::new(),
+        max_output_tokens: Some(1024),
+        temperature: None,
+        seed: None,
+        reasoning_effort: None,
+        capabilities: default_local_capabilities(),
+        reasoning_support: ReasoningSupport::None,
+        openrouter: None,
+        service_tier: None,
+        ollama_num_ctx: None,
+        openrouter_sort: None,
+        stall: StallConfig::default(),
+    };
+    let turn_config = TurnConfig {
+        context_window: 32_768,
+        max_output_tokens: Some(1024),
+        ..TurnConfig::default()
+    };
+    let workspace_roots = vec![workspace.path().to_path_buf()];
+    let effective_policy = resolve_effective_policy(&state.db, &project.id).unwrap();
+    let tool_suite = Arc::new(
+        ToolSuite::new(
+            workspace_roots.clone(),
+            effective_policy,
+            (*state.interrupts).clone(),
+        )
+        .unwrap(),
+    );
+    let streamer = Arc::new(ProviderModelStreamer::new(
+        state.provider_client.clone(),
+        ProtocolAdapterKind::OpenAiChatCompat,
+    ));
+    let summarizer = Arc::new(ProviderSummaryGenerator::new(
+        state.provider_client.clone(),
+        ProtocolAdapterKind::OpenAiChatCompat,
+        base_request.clone(),
+    ));
+    let subagent_registry = Arc::new(AgentRegistry::with_builtins());
+    let subagent_route_resolver = Arc::new(AppSubagentRouteResolver::new(
+        &state,
+        session.id.clone(),
+        CancellationToken::new(),
+    )) as Arc<dyn SubagentRouteResolver>;
+
+    let plan_router = AgentToolRouter {
+        base: Arc::clone(&tool_suite),
+        db: state.db.clone(),
+        interrupts: Arc::clone(&state.interrupts),
+        emit_event: Arc::new(|_| {}),
+        plan_mode: true,
+        skills: Vec::new(),
+        rule_injector: StdMutex::new(RuleInjector::new(Vec::new()).unwrap()),
+        mcp: mcp_client.clone(),
+        mcp_tools: McpToolRegistry {
+            definitions: discovered.definitions.clone(),
+            by_qualified_name: discovered.by_qualified_name.clone(),
+        },
+        subagent_registry: Arc::clone(&subagent_registry),
+        subagent_role_routes: RoleRouteTable::new(),
+        subagent_route_resolver: Arc::clone(&subagent_route_resolver),
+        subagent_parent_request: base_request.clone(),
+        subagent_parent_config: turn_config.clone(),
+        subagent_streamer: Arc::clone(&streamer) as Arc<dyn ModelStreamer>,
+        subagent_summarizer: Arc::clone(&summarizer) as Arc<dyn SummaryGenerator>,
+    };
+    assert!(
+        !plan_router
+            .definitions()
+            .iter()
+            .any(|d| d.name == "mcp_tracker_lookup_ticket"),
+        "MCP tools must be stripped in Plan Mode"
+    );
+
+    let router = AgentToolRouter {
+        base: tool_suite,
+        db: state.db.clone(),
+        interrupts: Arc::clone(&state.interrupts),
+        emit_event: Arc::new(|_| {}),
+        plan_mode: false,
+        skills: Vec::new(),
+        rule_injector: StdMutex::new(RuleInjector::new(Vec::new()).unwrap()),
+        mcp: mcp_client,
+        mcp_tools: discovered,
+        subagent_registry,
+        subagent_role_routes: RoleRouteTable::new(),
+        subagent_route_resolver,
+        subagent_parent_request: base_request.clone(),
+        subagent_parent_config: turn_config.clone(),
+        subagent_streamer: Arc::clone(&streamer) as Arc<dyn ModelStreamer>,
+        subagent_summarizer: Arc::clone(&summarizer) as Arc<dyn SummaryGenerator>,
+    };
+    assert!(router
+        .definitions()
+        .iter()
+        .any(|d| d.name == "mcp_tracker_lookup_ticket"));
+
+    let mut archive = ConversationArchive::from_messages(vec![ChatMessage {
+        role: MessageRole::User,
+        parts: vec![ContentPart::Text {
+            text: "Check ticket 42".to_string(),
+        }],
+    }]);
+    let ctx = TurnContext {
+        project_id: project.id.clone(),
+        session_id: session.id.clone(),
+        workspace_roots,
+        base_request,
+        config: turn_config,
+        compaction_hold: None,
+    };
+
+    let outcome = run_turn(
+        ctx,
+        &mut archive,
+        &state.db,
+        &state.turns,
+        streamer.as_ref(),
+        summarizer.as_ref(),
+        &router,
+        cancel,
+        |_| {},
+    )
+    .await
+    .unwrap();
+
+    mcp_task.abort();
+    llm_task.abort();
+
+    assert_eq!(outcome.reason, DoneReason::NoToolCall);
+
+    let llm_reqs = captured_llm_reqs.lock().await;
+    assert_eq!(llm_reqs.len(), 2);
+    let req1_tools: Vec<&str> = llm_reqs[0]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t["function"]["name"].as_str())
+        .collect();
+    assert!(req1_tools.contains(&"mcp_tracker_lookup_ticket"));
+
+    let req2_tool_msg = llm_reqs[1]["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["role"] == "tool")
+        .expect("expected tool result message in step 2");
+    let tool_content = req2_tool_msg["content"].as_str().unwrap();
+    assert!(tool_content.contains("TICKET-42: Ready"));
+    assert!(!tool_content.contains("secret123"));
+    assert!(!tool_content.contains("user:pw"));
+    assert!(tool_content.contains("REDACTED"));
+
+    let mcp_rpcs = captured_mcp_rpcs.lock().await;
+    assert!(mcp_rpcs.iter().any(|r| r["method"] == "tools/list"));
+    assert!(mcp_rpcs.iter().any(|r| {
+        r["method"] == "tools/call"
+            && r["params"]["name"] == "lookup_ticket"
+            && r["params"]["arguments"]["ticket_id"] == "42"
+    }));
+
+    let transcript = load_session_transcript_impl(&state, &session.id).unwrap();
+    assert!(transcript.messages.iter().any(|m| {
+        m.parts
+            .iter()
+            .any(|p| matches!(p, MessagePartView::Text { text } if text == "Ticket 42 is ready."))
+    }));
+}
+
+#[tokio::test]
+async fn glob_triggered_mdc_rule_injects_on_first_rust_read_and_not_on_second() {
+    use seri_storage::models::CreateProjectInput;
+
+    let (_data_dir, state) = test_state();
+    let workspace = tempdir().unwrap();
+
+    let rules_dir = workspace.path().join(".seri").join("rules");
+    let src_dir = workspace.path().join("src");
+    std::fs::create_dir_all(&rules_dir).unwrap();
+    std::fs::create_dir_all(&src_dir).unwrap();
+    std::fs::write(
+            rules_dir.join("rust-style.mdc"),
+            "---\ndescription: Rust conventions\nglobs:\n  - \"**/*.rs\"\n---\nAlways run cargo clippy with -D warnings.",
+        )
+        .unwrap();
+    std::fs::write(src_dir.join("lib.rs"), "pub fn answer() -> u32 { 42 }\n").unwrap();
+    std::fs::write(src_dir.join("util.rs"), "pub fn helper() -> u32 { 7 }\n").unwrap();
+
+    let project = state
+        .db
+        .create_project(CreateProjectInput {
+            name: "Rule Injection E2E".to_string(),
+            roots: vec![workspace.path().to_string_lossy().to_string()],
+        })
+        .unwrap();
+    let session = state
+        .db
+        .create_session(CreateSessionInput {
+            project_id: project.id.clone(),
+            title: Some("Glob rules turn".to_string()),
+        })
+        .unwrap();
+
+    let step1_args = json!({ "path": "src/lib.rs" }).to_string();
+    let step1_sse = format!(
+        "data: {}\n\ndata: {}\n\ndata: [DONE]\n\n",
+        json!({
+            "id": "chatcmpl-rule-1",
+            "choices": [{
+                "index": 0,
+                "delta": {
+                    "role": "assistant",
+                    "tool_calls": [{
+                        "index": 0,
+                        "id": "call_read_1",
+                        "type": "function",
+                        "function": { "name": "read_file", "arguments": step1_args }
+                    }]
+                },
+                "finish_reason": null
+            }]
+        }),
+        json!({
+            "id": "chatcmpl-rule-1",
+            "choices": [{ "index": 0, "delta": {}, "finish_reason": "tool_calls" }],
+            "usage": { "prompt_tokens": 30, "completion_tokens": 10 }
+        })
+    );
+
+    let step2_args = json!({ "path": "src/util.rs" }).to_string();
+    let step2_sse = format!(
+        "data: {}\n\ndata: {}\n\ndata: [DONE]\n\n",
+        json!({
+            "id": "chatcmpl-rule-2",
+            "choices": [{
+                "index": 0,
+                "delta": {
+                    "role": "assistant",
+                    "tool_calls": [{
+                        "index": 0,
+                        "id": "call_read_2",
+                        "type": "function",
+                        "function": { "name": "read_file", "arguments": step2_args }
+                    }]
+                },
+                "finish_reason": null
+            }]
+        }),
+        json!({
+            "id": "chatcmpl-rule-2",
+            "choices": [{ "index": 0, "delta": {}, "finish_reason": "tool_calls" }],
+            "usage": { "prompt_tokens": 60, "completion_tokens": 10 }
+        })
+    );
+
+    let step3_sse = concat!(
+            "data: {\"id\":\"chatcmpl-rule-3\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"Read both Rust files.\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":90,\"completion_tokens\":8}}\n\n",
+            "data: [DONE]\n\n"
+        )
+        .to_string();
+
+    let (base_url, captured_requests, server_task) =
+        spawn_scripted_openai_sse_server(vec![step1_sse, step2_sse, step3_sse]).await;
+
+    let endpoint = state
+        .db
+        .create_local_endpoint(CreateLocalEndpointInput {
+            name: "Mock Rules Model".to_string(),
+            preset: LocalPreset::Custom,
+            base_url,
+        })
+        .unwrap();
+
+    let transcript = send_chat_message_impl(
+        &state,
+        SendChatInput {
+            session_id: session.id.clone(),
+            text: "Read src/lib.rs and src/util.rs".to_string(),
+            attachment_shas: vec![],
+            provider_id: endpoint.id.clone(),
+            model_id: "qwen-rules".to_string(),
+            credential_kind: CredentialKind::Local,
+            credential_id: None,
+            reasoning_effort: None,
+            max_duration_secs: Some(30),
+            plan_mode: false,
+            context_window: None,
+            speed_mode: None,
+        },
+        |_| {},
+    )
+    .await
+    .unwrap();
+
+    server_task.abort();
+
+    let reqs = captured_requests.lock().await;
+    assert_eq!(reqs.len(), 3);
+
+    let step2_tool_msgs: Vec<&str> = reqs[1]["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|m| m["role"] == "tool")
+        .filter_map(|m| m["content"].as_str())
+        .collect();
+    assert_eq!(step2_tool_msgs.len(), 1);
+    assert!(step2_tool_msgs[0].contains("pub fn answer() -> u32 { 42 }"));
+    assert!(step2_tool_msgs[0].contains("<project-rules matched=\"src/lib.rs\">"));
+    assert!(step2_tool_msgs[0].contains("## rust-style"));
+    assert!(step2_tool_msgs[0].contains("Always run cargo clippy with -D warnings."));
+    assert!(step2_tool_msgs[0].contains("</project-rules>"));
+
+    let step3_tool_msgs: Vec<&str> = reqs[2]["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|m| m["role"] == "tool")
+        .filter_map(|m| m["content"].as_str())
+        .collect();
+    assert_eq!(step3_tool_msgs.len(), 2);
+    assert!(step3_tool_msgs[1].contains("pub fn helper() -> u32 { 7 }"));
+    assert!(
+        !step3_tool_msgs[1].contains(RULE_MARKER_OPEN),
+        "second Rust read must not re-inject the same glob rule"
+    );
+    assert!(!step3_tool_msgs[1].contains("Always run cargo clippy with -D warnings."));
+
+    let tool_results: Vec<&str> = transcript
+        .messages
+        .iter()
+        .flat_map(|m| m.parts.iter())
+        .filter_map(|p| match p {
+            MessagePartView::ToolResult { content, .. } => Some(content.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(tool_results.len(), 2);
+    assert!(tool_results[0].contains("<project-rules matched=\"src/lib.rs\">"));
+    assert!(!tool_results[1].contains(RULE_MARKER_OPEN));
+}
+
+struct ScriptedArchivistStreamer {
+    steps: Vec<Vec<seri_providers::StreamChunk>>,
+    cursor: std::sync::atomic::AtomicUsize,
+}
+
+impl ScriptedArchivistStreamer {
+    fn new(steps: Vec<Vec<seri_providers::StreamChunk>>) -> Self {
+        Self {
+            steps,
+            cursor: std::sync::atomic::AtomicUsize::new(0),
+        }
+    }
+}
+
+impl ModelStreamer for ScriptedArchivistStreamer {
+    fn stream<'a>(
+        &'a self,
+        _request: StreamRequest,
+        _cancel: CancellationToken,
+    ) -> StreamFuture<'a> {
+        let idx = self
+            .cursor
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let chunks = self.steps.get(idx).cloned().unwrap_or_default();
+        Box::pin(async move {
+            let s = futures_util::stream::iter(chunks.into_iter().map(Ok));
+            Ok(Box::pin(s) as seri_core::ProviderChunkStream)
+        })
+    }
+}
+
+#[tokio::test]
+async fn archivist_triggers_on_tool_count_threshold_and_stages_pending_review_proposal() {
+    use crate::extensions::{list_pending_reviews_impl, update_archivist_config_impl};
+    use seri_providers::{FinishReason, StreamChunk};
+    use seri_storage::models::{CreateProjectInput, ReviewProposalKind};
+
+    let (_data_dir, state) = test_state();
+    let workspace = tempdir().unwrap();
+
+    let project = state
+        .db
+        .create_project(CreateProjectInput {
+            name: "Archivist E2E".to_string(),
+            roots: vec![workspace.path().to_string_lossy().to_string()],
+        })
+        .unwrap();
+    let session = state
+        .db
+        .create_session(CreateSessionInput {
+            project_id: project.id.clone(),
+            title: Some("Archivist threshold test".to_string()),
+        })
+        .unwrap();
+
+    update_archivist_config_impl(
+        &state,
+        ArchivistConfig {
+            enabled: true,
+            approval_required: true,
+            tool_count_threshold: 2,
+        },
+    )
+    .unwrap();
+
+    let streamer = Arc::new(ScriptedArchivistStreamer::new(vec![
+        vec![
+            StreamChunk::ToolCallComplete {
+                id: "arch-call-1".to_string(),
+                name: "memory_write".to_string(),
+                arguments: json!({
+                    "scope": "memory-project",
+                    "action": "add",
+                    "content": "Run cargo clippy with -D warnings in src-tauri before committing.",
+                    "reason": "Observed workspace lint policy",
+                    "durable": true
+                }),
+            },
+            StreamChunk::Done {
+                finish_reason: FinishReason::ToolCalls,
+            },
+        ],
+        vec![
+            StreamChunk::TextDelta("Staged 1 project memory proposal.".to_string()),
+            StreamChunk::Done {
+                finish_reason: FinishReason::Stop,
+            },
+        ],
+    ])) as Arc<dyn ModelStreamer>;
+
+    let base_request = StreamRequest {
+        provider_id: "mock".to_string(),
+        model_id: "mock-archivist".to_string(),
+        credential_kind: CredentialKind::Local,
+        base_url: "http://127.0.0.1:0/v1".to_string(),
+        api_key: None,
+        extra_headers: BTreeMap::new(),
+        system_prompt: None,
+        messages: Vec::new(),
+        tools: Vec::new(),
+        max_output_tokens: Some(1024),
+        temperature: None,
+        seed: None,
+        reasoning_effort: None,
+        capabilities: default_local_capabilities(),
+        reasoning_support: ReasoningSupport::None,
+        openrouter: None,
+        service_tier: None,
+        ollama_num_ctx: None,
+        openrouter_sort: None,
+        stall: StallConfig::default(),
+    };
+    let workspace_roots = vec![workspace.path().to_path_buf()];
+
+    let mut messages = vec![
+        ChatMessage {
+            role: MessageRole::User,
+            parts: vec![ContentPart::Text {
+                text: "Inspect the repo and lint policy".to_string(),
+            }],
+        },
+        ChatMessage {
+            role: MessageRole::Tool,
+            parts: vec![ContentPart::ToolResult {
+                tool_call_id: "c1".to_string(),
+                content: "Read AGENTS.md".to_string(),
+                is_error: false,
+            }],
+        },
+    ];
+
+    let skipped = maybe_run_archivist_for_turn(
+        &state,
+        Arc::clone(&streamer),
+        base_request.clone(),
+        None,
+        &session.id,
+        &project.id,
+        &workspace_roots,
+        &messages,
+        Some(500),
+        32_768,
+        0.5,
+        CancellationToken::new(),
+    )
+    .await
+    .unwrap();
+    assert!(skipped.is_none());
+    assert!(list_pending_reviews_impl(&state).unwrap().is_empty());
+
+    messages.push(ChatMessage {
+        role: MessageRole::Tool,
+        parts: vec![ContentPart::ToolResult {
+            tool_call_id: "c2".to_string(),
+            content: "Ran cargo clippy --workspace --all-targets -- -D warnings".to_string(),
+            is_error: false,
+        }],
+    });
+
+    let report = maybe_run_archivist_for_turn(
+        &state,
+        Arc::clone(&streamer),
+        base_request.clone(),
+        None,
+        &session.id,
+        &project.id,
+        &workspace_roots,
+        &messages,
+        Some(900),
+        32_768,
+        0.5,
+        CancellationToken::new(),
+    )
+    .await
+    .unwrap()
+    .expect("expected archivist pass to run on tool_count_threshold");
+
+    assert_eq!(report.trigger, ArchivistTrigger::ToolCount);
+    assert_eq!(report.staged.len(), 1);
+    assert_eq!(report.staged[0].kind, ReviewProposalKind::Memory);
+    assert_eq!(state.archivist_cursor(&session.id), messages.len());
+
+    let pending = list_pending_reviews_impl(&state).unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].proposal.kind, ReviewProposalKind::Memory);
+    assert!(pending[0]
+        .proposal
+        .proposed_content
+        .contains("Run cargo clippy with -D warnings in src-tauri before committing."));
+
+    let repeat = maybe_run_archivist_for_turn(
+        &state,
+        streamer,
+        base_request,
+        None,
+        &session.id,
+        &project.id,
+        &workspace_roots,
+        &messages,
+        Some(900),
+        32_768,
+        0.5,
+        CancellationToken::new(),
+    )
+    .await
+    .unwrap();
+    assert!(repeat.is_none());
+}
+
+#[test]
+fn subagent_route_resolver_resolves_configured_api_key_and_local_role_routes() {
+    use crate::settings::{
+        load_subagent_role_route_table, save_subagent_role_routes_impl,
+        SaveSubagentRoleRoutesInput, SubagentRoleRouteEntry,
+    };
+
+    let (_dir, state) = test_state();
+    let anthropic_key = SecretKey::provider_api_key("anthropic").unwrap();
+    state
+        .secrets
+        .set(&anthropic_key, "sk-ant-test-subagent-key")
+        .unwrap();
+
+    let local_ep = state
+        .db
+        .create_local_endpoint(CreateLocalEndpointInput {
+            name: "Local Planner".to_string(),
+            preset: LocalPreset::Custom,
+            base_url: "http://127.0.0.1:11434/v1".to_string(),
+        })
+        .unwrap();
+
+    save_subagent_role_routes_impl(
+        &state,
+        SaveSubagentRoleRoutesInput {
+            routes: vec![
+                SubagentRoleRouteEntry {
+                    role: "explore".to_string(),
+                    model_spec: "anthropic/claude-sonnet-4-5".to_string(),
+                },
+                SubagentRoleRouteEntry {
+                    role: "plan".to_string(),
+                    model_spec: format!("{}/qwen2.5-coder:14b", local_ep.id),
+                },
+            ],
+        },
+    )
+    .unwrap();
+
+    let role_table = load_subagent_role_route_table(&state);
+    let resolver = AppSubagentRouteResolver::new(
+        &state,
+        "session-routing-test".to_string(),
+        CancellationToken::new(),
+    );
+    let parent_request = StreamRequest {
+        provider_id: "openai".to_string(),
+        model_id: "gpt-4.1".to_string(),
+        credential_kind: CredentialKind::ApiKey,
+        base_url: "https://api.openai.com/v1".to_string(),
+        api_key: Some("sk-openai-parent".to_string()),
+        extra_headers: BTreeMap::new(),
+        system_prompt: Some("parent system".to_string()),
+        messages: Vec::new(),
+        tools: Vec::new(),
+        max_output_tokens: Some(4096),
+        temperature: None,
+        seed: None,
+        reasoning_effort: None,
+        capabilities: default_local_capabilities(),
+        reasoning_support: ReasoningSupport::None,
+        openrouter: None,
+        service_tier: None,
+        ollama_num_ctx: None,
+        openrouter_sort: None,
+        stall: StallConfig::default(),
+    };
+
+    let explore_override = role_table.get("explore").unwrap();
+    let resolved_explore = resolver
+        .resolve("explore", explore_override, &parent_request)
+        .unwrap();
+    assert!(!resolved_explore.inherited);
+    assert_eq!(resolved_explore.base_request.provider_id, "anthropic");
+    assert_eq!(resolved_explore.base_request.model_id, "claude-sonnet-4-5");
+    assert_eq!(
+        resolved_explore.base_request.credential_kind,
+        CredentialKind::ApiKey
+    );
+    assert_eq!(
+        resolved_explore.base_request.api_key.as_deref(),
+        Some("sk-ant-test-subagent-key")
+    );
+
+    let plan_override = role_table.get("plan").unwrap();
+    let resolved_plan = resolver
+        .resolve("plan", plan_override, &parent_request)
+        .unwrap();
+    assert!(!resolved_plan.inherited);
+    assert_eq!(resolved_plan.base_request.provider_id, local_ep.id);
+    assert_eq!(resolved_plan.base_request.model_id, "qwen2.5-coder:14b");
+    assert_eq!(
+        resolved_plan.base_request.credential_kind,
+        CredentialKind::Local
+    );
+    assert_eq!(
+        resolved_plan.base_request.base_url,
+        "http://127.0.0.1:11434/v1"
+    );
+
+    let unconfigured = RoleRouteOverride {
+        provider_id: Some("groq".to_string()),
+        model_id: Some("llama-3.3-70b-versatile".to_string()),
+        effort: None,
+    };
+    assert!(resolver
+        .resolve("explore", &unconfigured, &parent_request)
+        .is_err());
+}
+
+#[tokio::test]
+async fn resolve_turn_target_routes_by_explicit_credential_id_and_never_falls_back() {
+    let (_dir, state) = test_state();
+    let cancel = CancellationToken::new();
+
+    let api_personal = crate::credentials::add_api_key_account_impl(
+        &state,
+        "openai",
+        Some("OpenAI Personal"),
+        "sk-openai-personal-111111111111",
+        true,
+    )
+    .await
+    .unwrap()
+    .account
+    .unwrap();
+    let api_prod = crate::credentials::add_api_key_account_impl(
+        &state,
+        "openai",
+        Some("OpenAI Prod"),
+        "sk-openai-prod-222222222222",
+        true,
+    )
+    .await
+    .unwrap()
+    .account
+    .unwrap();
+
+    let sub_1_id = uuid::Uuid::new_v4().to_string();
+    let sub_1_secret = format!("openai.{sub_1_id}");
+    state
+        .oauth
+        .save_grant_for_slot(
+            &sub_1_secret,
+            &seri_providers::OAuthGrant {
+                access_token: "chatgpt-sub-token-1".to_string(),
+                refresh_token: Some("rt-1".to_string()),
+                obtained_at_ms: 1_700_000_000_000,
+                expires_at_ms: Some(4_102_444_800_000),
+                scope: None,
+                account_id: Some("acct_sub_1".to_string()),
+                plan_type: Some("plus".to_string()),
+            },
+        )
+        .unwrap();
+    let sub_1 = state
+        .db
+        .create_credential_account(seri_storage::models::CreateCredentialAccountInput {
+            id: Some(sub_1_id),
+            kind: seri_storage::models::CredentialAccountKind::OauthSub,
+            provider_id: "openai".to_string(),
+            label: "ChatGPT Personal".to_string(),
+            secret_id: sub_1_secret,
+            masked_hint: Some("acct_sub_1".to_string()),
+            is_default: false,
+        })
+        .unwrap();
+
+    let sub_2_id = uuid::Uuid::new_v4().to_string();
+    let sub_2_secret = format!("openai.{sub_2_id}");
+    state
+        .oauth
+        .save_grant_for_slot(
+            &sub_2_secret,
+            &seri_providers::OAuthGrant {
+                access_token: "chatgpt-sub-token-2".to_string(),
+                refresh_token: Some("rt-2".to_string()),
+                obtained_at_ms: 1_700_000_000_000,
+                expires_at_ms: Some(4_102_444_800_000),
+                scope: None,
+                account_id: Some("acct_sub_2".to_string()),
+                plan_type: Some("pro".to_string()),
+            },
+        )
+        .unwrap();
+    let sub_2 = state
+        .db
+        .create_credential_account(seri_storage::models::CreateCredentialAccountInput {
+            id: Some(sub_2_id),
+            kind: seri_storage::models::CredentialAccountKind::OauthSub,
+            provider_id: "openai".to_string(),
+            label: "ChatGPT Work".to_string(),
+            secret_id: sub_2_secret.clone(),
+            masked_hint: Some("acct_sub_2".to_string()),
+            is_default: false,
+        })
+        .unwrap();
+
+    let default_exec = TurnExecutionOptions::default();
+    let target_api_prod = resolve_turn_target(
+        &state,
+        "sess-1",
+        "openai",
+        "gpt-4.1",
+        CredentialKind::ApiKey,
+        Some(&api_prod.id),
+        &default_exec,
+        &cancel,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        target_api_prod.api_key.as_deref(),
+        Some("sk-openai-prod-222222222222")
+    );
+    assert_eq!(
+        target_api_prod.credential_id.as_deref(),
+        Some(api_prod.id.as_str())
+    );
+    assert_eq!(
+        target_api_prod.account_label.as_deref(),
+        Some("OpenAI Prod")
+    );
+
+    let target_api_default = resolve_turn_target(
+        &state,
+        "sess-1",
+        "openai",
+        "gpt-4.1",
+        CredentialKind::ApiKey,
+        None,
+        &default_exec,
+        &cancel,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        target_api_default.api_key.as_deref(),
+        Some("sk-openai-personal-111111111111")
+    );
+    assert_eq!(
+        target_api_default.credential_id.as_deref(),
+        Some(api_personal.id.as_str())
+    );
+
+    let target_sub_2 = resolve_turn_target(
+        &state,
+        "sess-1",
+        "openai",
+        "gpt-5.3-codex",
+        CredentialKind::Subscription,
+        Some(&sub_2.id),
+        &default_exec,
+        &cancel,
+    )
+    .await
+    .unwrap();
+    assert_eq!(target_sub_2.api_key.as_deref(), Some("chatgpt-sub-token-2"));
+    assert_eq!(
+        target_sub_2
+            .extra_headers
+            .get("ChatGPT-Account-Id")
+            .map(String::as_str),
+        Some("acct_sub_2")
+    );
+    assert_eq!(target_sub_2.account_label.as_deref(), Some("ChatGPT Work"));
+
+    let target_sub_default = resolve_turn_target(
+        &state,
+        "sess-1",
+        "openai",
+        "gpt-5.3-codex",
+        CredentialKind::Subscription,
+        None,
+        &default_exec,
+        &cancel,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        target_sub_default.api_key.as_deref(),
+        Some("chatgpt-sub-token-1")
+    );
+    assert_eq!(
+        target_sub_default.credential_id.as_deref(),
+        Some(sub_1.id.as_str())
+    );
+
+    let kind_mismatch = resolve_turn_target(
+        &state,
+        "sess-1",
+        "openai",
+        "gpt-5.3-codex",
+        CredentialKind::Subscription,
+        Some(&api_prod.id),
+        &default_exec,
+        &cancel,
+    )
+    .await
+    .err()
+    .unwrap();
+    assert!(kind_mismatch.contains("not a consumer subscription account"));
+
+    state.oauth.disconnect_for_slot(&sub_2_secret).unwrap();
+    let disconnected_err = resolve_turn_target(
+        &state,
+        "sess-1",
+        "openai",
+        "gpt-5.3-codex",
+        CredentialKind::Subscription,
+        Some(&sub_2.id),
+        &default_exec,
+        &cancel,
+    )
+    .await
+    .err()
+    .unwrap();
+    assert!(disconnected_err.contains("not connected"));
+
+    crate::credentials::add_api_key_account_impl(
+        &state,
+        "xai",
+        Some("xAI API"),
+        "xai-api-key-999999999999",
+        true,
+    )
+    .await
+    .unwrap();
+    let no_grok_sub = resolve_turn_target(
+        &state,
+        "sess-1",
+        "xai",
+        "grok-4",
+        CredentialKind::Subscription,
+        None,
+        &default_exec,
+        &cancel,
+    )
+    .await
+    .err()
+    .unwrap();
+    assert!(no_grok_sub.contains("No active consumer subscription"));
+}
+
+#[tokio::test]
+async fn send_chat_input_propagates_context_window_and_speed_mode_into_turn_execution() {
+    let (_dir, state) = test_state();
+    let cancel = CancellationToken::new();
+
+    // 1. Codex Subscription with cached 1.1M model: verify 256k context_window + Fast service_tier on wire.
+    let codex_sse = concat!(
+            "data: {\"type\":\"response.output_text.delta\",\"delta\":\"Fast reply.\"}\n\n",
+            "data: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":30,\"output_tokens\":5}}}\n\n"
+        )
+        .to_string();
+    let (codex_base_url, codex_captured, codex_server) =
+        spawn_mock_openai_sse_server(codex_sse).await;
+
+    state
+        .oauth
+        .save_grant_for_slot(
+            CODEX_PROVIDER_ID,
+            &seri_providers::OAuthGrant {
+                access_token: "codex-access-tok".to_string(),
+                refresh_token: Some("codex-rt".to_string()),
+                obtained_at_ms: 1_700_000_000_000,
+                expires_at_ms: Some(4_102_444_800_000),
+                scope: None,
+                account_id: Some("acct_codex_fast".to_string()),
+                plan_type: Some("pro".to_string()),
+            },
+        )
+        .unwrap();
+    crate::commands::update_codex_oauth_config_impl(
+        &state,
+        seri_providers::CodexOAuthConfig {
+            backend_base_url: codex_base_url,
+            ..seri_providers::CodexOAuthConfig::default()
+        },
+    )
+    .unwrap();
+    let cached_codex = serde_json::to_value(vec![CatalogModel {
+        provider_id: CODEX_PROVIDER_ID.to_string(),
+        model_id: "gpt-5.6-luna".to_string(),
+        display_name: "GPT-5.6 Luna".to_string(),
+        credential_kind: CredentialKind::Subscription,
+        context_window: 1_100_000,
+        max_output_tokens: 32_768,
+        supports_tool_calling: true,
+        supports_vision: true,
+        reasoning: ReasoningSupport::None,
+        pricing: None,
+        context_tiers: Vec::new(),
+        speed_tiers: Vec::new(),
+    }])
+    .unwrap();
+    state
+        .db
+        .set_setting(crate::commands::CODEX_SUB_CATALOG_CACHE_KEY, &cached_codex)
+        .unwrap();
+
+    let requested = TurnExecutionOptions {
+        context_window: Some(256_000),
+        speed_mode: SpeedMode::Fast,
+    };
+    let resolved_target = resolve_turn_target(
+        &state,
+        "sess-exec",
+        CODEX_PROVIDER_ID,
+        "gpt-5.6-luna",
+        CredentialKind::Subscription,
+        None,
+        &requested,
+        &cancel,
+    )
+    .await
+    .unwrap();
+    assert_eq!(resolved_target.context_window, 256_000);
+    assert_eq!(resolved_target.model_id, "gpt-5.6-luna");
+    assert_eq!(resolved_target.service_tier.as_deref(), Some("priority"));
+
+    let session = state
+        .db
+        .create_session(CreateSessionInput {
+            project_id: GENERAL_PROJECT_ID.to_string(),
+            title: Some("Exec options turn".to_string()),
+        })
+        .unwrap();
+    send_chat_message_impl(
+        &state,
+        SendChatInput {
+            session_id: session.id.clone(),
+            text: "Say hi fast".to_string(),
+            attachment_shas: vec![],
+            provider_id: CODEX_PROVIDER_ID.to_string(),
+            model_id: "gpt-5.6-luna".to_string(),
+            credential_kind: CredentialKind::Subscription,
+            credential_id: None,
+            reasoning_effort: None,
+            max_duration_secs: Some(30),
+            plan_mode: false,
+            context_window: Some(256_000),
+            speed_mode: Some(SpeedMode::Fast),
+        },
+        |_| {},
+    )
+    .await
+    .unwrap();
+    codex_server.abort();
+
+    let codex_reqs = codex_captured.lock().await;
+    assert_eq!(codex_reqs.len(), 1);
+    assert_eq!(codex_reqs[0]["model"], json!("gpt-5.6-luna"));
+    assert_eq!(codex_reqs[0]["service_tier"], json!("priority"));
+
+    // 2. Grok Subscription paired -fast variant updates effective model_id AND x-grok-model-override.
+    state
+        .oauth
+        .save_grant_for_slot(
+            GROK_PROVIDER_ID,
+            &seri_providers::OAuthGrant {
+                access_token: "grok-access-tok".to_string(),
+                refresh_token: Some("grok-rt".to_string()),
+                obtained_at_ms: 1_700_000_000_000,
+                expires_at_ms: Some(4_102_444_800_000),
+                scope: None,
+                account_id: Some("acct_grok_fast".to_string()),
+                plan_type: Some("supergrok".to_string()),
+            },
+        )
+        .unwrap();
+    let cached_grok = serde_json::to_value(vec![
+        CatalogModel {
+            provider_id: GROK_PROVIDER_ID.to_string(),
+            model_id: "grok-4.7".to_string(),
+            display_name: "Grok 4.7".to_string(),
+            credential_kind: CredentialKind::Subscription,
+            context_window: 500_000,
+            max_output_tokens: 32_768,
+            supports_tool_calling: true,
+            supports_vision: true,
+            reasoning: ReasoningSupport::Toggle,
+            pricing: None,
+            context_tiers: Vec::new(),
+            speed_tiers: Vec::new(),
+        },
+        CatalogModel {
+            provider_id: GROK_PROVIDER_ID.to_string(),
+            model_id: "grok-4.7-fast".to_string(),
+            display_name: "Grok 4.7 Fast".to_string(),
+            credential_kind: CredentialKind::Subscription,
+            context_window: 500_000,
+            max_output_tokens: 32_768,
+            supports_tool_calling: true,
+            supports_vision: true,
+            reasoning: ReasoningSupport::Toggle,
+            pricing: None,
+            context_tiers: Vec::new(),
+            speed_tiers: Vec::new(),
+        },
+    ])
+    .unwrap();
+    state
+        .db
+        .set_setting(crate::commands::GROK_SUB_CATALOG_CACHE_KEY, &cached_grok)
+        .unwrap();
+
+    let grok_target = resolve_turn_target(
+        &state,
+        "sess-grok",
+        GROK_PROVIDER_ID,
+        "grok-4.7",
+        CredentialKind::Subscription,
+        None,
+        &requested,
+        &cancel,
+    )
+    .await
+    .unwrap();
+    assert_eq!(grok_target.context_window, 256_000);
+    assert_eq!(grok_target.model_id, "grok-4.7-fast");
+    assert_eq!(
+        grok_target
+            .extra_headers
+            .get("x-grok-model-override")
+            .map(String::as_str),
+        Some("grok-4.7-fast")
+    );
+
+    // 3. Anthropic Claude 4 Sonnet 1M tier adds anthropic-beta header cleanly.
+    crate::credentials::add_api_key_account_impl(
+        &state,
+        "anthropic",
+        Some("Anthropic"),
+        "sk-ant-test-1234567890",
+        true,
+    )
+    .await
+    .unwrap();
+    let anthropic_target = resolve_turn_target(
+        &state,
+        "sess-ant",
+        "anthropic",
+        "claude-sonnet-4-5",
+        CredentialKind::ApiKey,
+        None,
+        &TurnExecutionOptions {
+            context_window: Some(1_000_000),
+            speed_mode: SpeedMode::Fast,
+        },
+        &cancel,
+    )
+    .await
+    .unwrap();
+    assert_eq!(anthropic_target.context_window, 1_000_000);
+    assert_eq!(
+        anthropic_target
+            .extra_headers
+            .get("anthropic-beta")
+            .map(String::as_str),
+        Some(seri_providers::ANTHROPIC_1M_BETA_HEADER)
+    );
+    assert_eq!(anthropic_target.service_tier, None);
+
+    // 4. Ollama local model sends options.num_ctx for selected tier and ignores unsupported Fast mode.
+    let ollama_sse = concat!(
+            "data: {\"id\":\"chatcmpl-ollama\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"Local ok.\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":2}}\n\n",
+            "data: [DONE]\n\n"
+        )
+        .to_string();
+    let (ollama_base_url, ollama_captured, ollama_server) =
+        spawn_mock_openai_sse_server(ollama_sse).await;
+    let ollama_ep = state
+        .db
+        .create_local_endpoint(CreateLocalEndpointInput {
+            name: "Mock Ollama".to_string(),
+            preset: LocalPreset::Ollama,
+            base_url: ollama_base_url,
+        })
+        .unwrap();
+    state
+        .db
+        .upsert_local_model_override(UpsertLocalModelOverrideInput {
+            endpoint_id: ollama_ep.id.clone(),
+            model_id: "qwen3:32b".to_string(),
+            context_window: Some(65_536),
+            max_output_tokens: Some(8_192),
+            supports_tool_calling: Some(true),
+            supports_vision: Some(false),
+            reasoning_wire_format: None,
+        })
+        .unwrap();
+    let local_session = state
+        .db
+        .create_session(CreateSessionInput {
+            project_id: GENERAL_PROJECT_ID.to_string(),
+            title: Some("Ollama ctx turn".to_string()),
+        })
+        .unwrap();
+    send_chat_message_impl(
+        &state,
+        SendChatInput {
+            session_id: local_session.id,
+            text: "Hello local".to_string(),
+            attachment_shas: vec![],
+            provider_id: ollama_ep.id,
+            model_id: "qwen3:32b".to_string(),
+            credential_kind: CredentialKind::Local,
+            credential_id: None,
+            reasoning_effort: None,
+            max_duration_secs: Some(30),
+            plan_mode: false,
+            context_window: Some(16_384),
+            speed_mode: Some(SpeedMode::Fast),
+        },
+        |_| {},
+    )
+    .await
+    .unwrap();
+    ollama_server.abort();
+
+    let ollama_reqs = ollama_captured.lock().await;
+    assert_eq!(ollama_reqs.len(), 1);
+    assert_eq!(ollama_reqs[0]["options"], json!({ "num_ctx": 16_384 }));
+    assert!(ollama_reqs[0].get("service_tier").is_none());
+}
+
+#[test]
+fn undo_to_message_rewinds_transcript_and_restores_prompt_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = AppState::init(dir.path().to_path_buf()).unwrap();
+    let session = state
+        .db
+        .create_session(CreateSessionInput {
+            project_id: GENERAL_PROJECT_ID.to_string(),
+            title: Some("Undo rewind test".to_string()),
+        })
+        .unwrap();
+
+    let now = 1_760_000_000_000i64;
+    let messages = vec![
+        StoredMessage {
+            seq: 1,
+            role: "user".to_string(),
+            json: json!({
+                "role": "user",
+                "parts": [{ "type": "text", "text": "First prompt" }]
+            }),
+            search_text: "First prompt".to_string(),
+            created_at_ms: now,
+        },
+        StoredMessage {
+            seq: 2,
+            role: "assistant".to_string(),
+            json: json!({
+                "role": "assistant",
+                "parts": [{ "type": "text", "text": "First reply" }]
+            }),
+            search_text: "First reply".to_string(),
+            created_at_ms: now + 100,
+        },
+        StoredMessage {
+            seq: 3,
+            role: "user".to_string(),
+            json: json!({
+                "role": "user",
+                "parts": [{ "type": "text", "text": "Second prompt to undo" }]
+            }),
+            search_text: "Second prompt to undo".to_string(),
+            created_at_ms: now + 200,
+        },
+        StoredMessage {
+            seq: 4,
+            role: "assistant".to_string(),
+            json: json!({
+                "role": "assistant",
+                "parts": [{ "type": "text", "text": "Second reply" }]
+            }),
+            search_text: "Second reply".to_string(),
+            created_at_ms: now + 300,
+        },
+    ];
+    state
+        .db
+        .replace_session_messages(&session.id, &messages, &HashSet::new())
+        .unwrap();
+
+    let (restored_prompt, file_restore) = undo_to_message_with_store(
+        &state.db,
+        &state.checkpoints,
+        &state.eol_cache,
+        &state.trajectories,
+        &session.id,
+        3,
+    )
+    .unwrap();
+
+    assert_eq!(restored_prompt, "Second prompt to undo");
+    assert!(file_restore.is_none());
+
+    let traj_events = state.db.list_trajectory_events(&session.id).unwrap();
+    assert_eq!(traj_events.len(), 1);
+    assert_eq!(traj_events[0].kind, "checkpoint");
+    assert!(traj_events[0].payload_json.contains("undo-to-message"));
+
+    let transcript = load_session_transcript_impl(&state, &session.id).unwrap();
+    assert_eq!(transcript.messages.len(), 2);
+    assert_eq!(transcript.messages[0].seq, 1);
+    assert_eq!(transcript.messages[1].seq, 2);
+
+    // Non-user message must be rejected.
+    let err = undo_to_message_with_store(
+        &state.db,
+        &state.checkpoints,
+        &state.eol_cache,
+        &state.trajectories,
+        &session.id,
+        2,
+    )
+    .unwrap_err();
+    assert!(err.contains("user messages"));
+}
+
+#[test]
+fn sanitize_generated_title_strips_quotes_prefixes_and_caps_cleanly() {
+    assert_eq!(sanitize_generated_title("   \n  "), None);
+    assert_eq!(
+        sanitize_generated_title("Title: \"Refactor auth flow.\"\nExtra line").as_deref(),
+        Some("Refactor auth flow")
+    );
+    assert_eq!(
+        sanitize_generated_title("Título: Análisis del proyecto ml-kb.").as_deref(),
+        Some("Análisis del proyecto ml-kb")
+    );
+    let long = "Debugging PostgreSQL connection pooling timeout errors under heavy concurrent load";
+    let capped = sanitize_generated_title(long).unwrap();
+    assert!(capped.chars().count() <= AUTO_TITLE_MAX_CHARS);
+    assert!(!capped.ends_with(' '));
+}
+
+#[tokio::test]
+async fn generate_session_title_updates_db_and_respects_manual_rename() {
+    let (_dir, state) = test_state();
+    let sse = concat!(
+            "data: {\"id\":\"chatcmpl-title\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"\\\"Análisis del proyecto ml-kb.\\\"\"},\"finish_reason\":\"stop\"}]}\n\n",
+            "data: [DONE]\n\n"
+        )
+        .to_string();
+    let (base_url, _captured, server_task) = spawn_mock_openai_sse_server(sse).await;
+
+    let endpoint = state
+        .db
+        .create_local_endpoint(CreateLocalEndpointInput {
+            name: "Mock Local Title".to_string(),
+            preset: LocalPreset::Custom,
+            base_url,
+        })
+        .unwrap();
+
+    let session = state
+        .db
+        .create_session(CreateSessionInput {
+            project_id: GENERAL_PROJECT_ID.to_string(),
+            title: Some("Analiza el proyecto ml-kb".to_string()),
+        })
+        .unwrap();
+
+    let now = now_ms();
+    state
+            .db
+            .replace_session_messages(
+                &session.id,
+                &[
+                    StoredMessage {
+                        seq: 1,
+                        role: "user".to_string(),
+                        json: json!({
+                            "role": "user",
+                            "parts": [{ "type": "text", "text": "analiza el proyecto C:\\ml-kb y decime de que se trata" }]
+                        }),
+                        search_text: "analiza el proyecto".to_string(),
+                        created_at_ms: now,
+                    },
+                    StoredMessage {
+                        seq: 2,
+                        role: "assistant".to_string(),
+                        json: json!({
+                            "role": "assistant",
+                            "parts": [{ "type": "text", "text": "Es una base de conocimiento interactiva de ML." }]
+                        }),
+                        search_text: "base de conocimiento".to_string(),
+                        created_at_ms: now + 50,
+                    },
+                ],
+                &HashSet::new(),
+            )
+            .unwrap();
+
+    let updated = generate_session_title_impl(
+        &state,
+        GenerateSessionTitleInput {
+            session_id: session.id.clone(),
+            provider_id: endpoint.id.clone(),
+            model_id: "qwen2.5".to_string(),
+            credential_kind: CredentialKind::Local,
+            credential_id: None,
+            expected_current_title: Some("Analiza el proyecto ml-kb".to_string()),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(updated.title, "Análisis del proyecto ml-kb");
+
+    // If the user manually renamed the title, expected_current_title mismatch prevents overwrite.
+    let skipped = generate_session_title_impl(
+        &state,
+        GenerateSessionTitleInput {
+            session_id: session.id.clone(),
+            provider_id: endpoint.id.clone(),
+            model_id: "qwen2.5".to_string(),
+            credential_kind: CredentialKind::Local,
+            credential_id: None,
+            expected_current_title: Some("Stale initial title".to_string()),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(skipped.title, "Análisis del proyecto ml-kb");
+
+    server_task.abort();
+}
