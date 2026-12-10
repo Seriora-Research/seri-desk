@@ -98,6 +98,7 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
         commands::save_user_mcp_server,
         commands::set_user_mcp_server_enabled,
         commands::delete_user_mcp_server,
+        commands::search_mcp_registry,
         commands::list_schedules,
         commands::create_schedule,
         commands::update_schedule,

@@ -68,9 +68,10 @@ use crate::extensions::{
     install_plugin_from_folder_impl, list_active_skills_impl, list_mcp_servers_impl,
     list_pending_reviews_impl, list_plugins_impl, list_session_plans_impl,
     refresh_mcp_server_tools_impl, reject_review_proposal_impl, save_memory_content_impl,
-    save_user_mcp_server_impl, set_plugin_enabled_impl, set_user_mcp_server_enabled_impl,
-    uninstall_plugin_impl, update_archivist_config_impl, McpServerStatusView, MemoryContentsView,
-    SaveUserMcpServerInput, SkillSummaryView,
+    save_user_mcp_server_impl, search_mcp_registry_impl, set_plugin_enabled_impl,
+    set_user_mcp_server_enabled_impl, uninstall_plugin_impl, update_archivist_config_impl,
+    McpRegistryServerEntry, McpServerStatusView, MemoryContentsView, SaveUserMcpServerInput,
+    SkillSummaryView,
 };
 use crate::permissions::{
     delete_project_policy_override, get_permission_policy_impl,
@@ -979,6 +980,16 @@ pub fn delete_user_mcp_server(
     server_name: String,
 ) -> Result<Vec<McpServerStatusView>, String> {
     delete_user_mcp_server_impl(&state, &project_id, &server_name)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn search_mcp_registry(
+    state: State<'_, AppState>,
+    query: String,
+    limit: Option<u32>,
+) -> Result<Vec<McpRegistryServerEntry>, String> {
+    search_mcp_registry_impl(&state, &query, limit).await
 }
 
 #[tauri::command]

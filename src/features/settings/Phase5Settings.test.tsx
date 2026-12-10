@@ -253,6 +253,28 @@ describe("Phase 5 Settings: Pending Review (Memory & Skills) and Plugins & MCP",
       mcpServersByProject: {
         [GENERAL_PROJECT_ID]: SAMPLE_MCP_SERVERS,
       },
+      mcpRegistryEntries: [
+        {
+          registryName: "io.github.upstash/context7",
+          suggestedName: "context7-docs",
+          title: "Context7 Docs",
+          description: "Up-to-date docs for AI agents",
+          version: "4.9.8",
+          websiteUrl: "https://context7.com",
+          transportKind: "http",
+          url: "https://mcp.context7.com/mcp",
+          command: null,
+          args: [],
+          fields: [
+            {
+              name: "Authorization",
+              description: "API key",
+              isSecret: true,
+              isRequired: false,
+            },
+          ],
+        },
+      ],
       onApproveMcpStdio: approvedStdio,
       onRefreshMcpTools: () => refreshedTools,
     });
@@ -347,6 +369,22 @@ describe("Phase 5 Settings: Pending Review (Memory & Skills) and Plugins & MCP",
     fireEvent.click(within(modal).getByTestId("mcp-delete-context7"));
     await waitFor(() => {
       expect(within(modal).queryByTestId("mcp-server-context7")).not.toBeInTheDocument();
+    });
+
+    // Search Official MCP Registry tab and install a server into Installed MCP list.
+    fireEvent.click(within(modal).getByTestId("plugins-tab-registry"));
+    const regSearch = await within(modal).findByTestId("mcp-registry-search");
+    fireEvent.change(regSearch, { target: { value: "context7" } });
+    fireEvent.submit(regSearch.closest("form") as HTMLFormElement);
+
+    const installBtn = await within(modal).findByTestId("mcp-registry-install-context7-docs");
+    fireEvent.click(installBtn);
+    const authField = await within(modal).findByTestId("mcp-registry-field-Authorization");
+    fireEvent.change(authField, { target: { value: "Bearer reg-token" } });
+    fireEvent.click(within(modal).getByTestId("mcp-registry-confirm-context7-docs"));
+
+    await waitFor(() => {
+      expect(within(modal).getByTestId("mcp-server-context7-docs")).toBeInTheDocument();
     });
   });
 });
