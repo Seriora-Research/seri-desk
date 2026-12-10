@@ -3,7 +3,7 @@ use std::sync::Arc;
 use seri_storage::models::ScheduleRunStatus;
 #[cfg(any(debug_assertions, test))]
 use specta_typescript::Typescript;
-use tauri::Manager;
+use tauri::{Emitter, Manager};
 use tauri_specta::{collect_commands, Builder};
 
 pub mod automation;
@@ -28,6 +28,10 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
         commands::delete_project,
         commands::list_sessions,
         commands::create_session,
+        commands::create_agent_session,
+        commands::send_session_mail,
+        commands::list_session_mail,
+        commands::update_session_agent_config,
         commands::delete_session,
         commands::load_session_transcript,
         commands::send_chat_message,
@@ -181,6 +185,10 @@ pub fn run() {
         .setup(move |app| {
             let data_dir = state::resolve_data_dir(app.handle())?;
             let app_state = state::AppState::init(data_dir).map_err(|err| err.to_string())?;
+            let event_handle = app.handle().clone();
+            app_state.set_ui_event_emitter(Arc::new(move |event_name, payload| {
+                let _ = event_handle.emit(event_name, payload);
+            }));
             let desktop_prefs =
                 desktop::get_desktop_preferences_impl(&app_state).unwrap_or_default();
             let scheduler_cancel = app_state.scheduler_cancel.clone();

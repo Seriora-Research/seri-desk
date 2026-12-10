@@ -11,6 +11,7 @@ use crate::error::StorageError;
 
 mod checkpoints;
 mod extensions;
+mod mailbox;
 mod migrations;
 mod projects;
 mod providers;
@@ -20,6 +21,10 @@ mod trajectories;
 #[cfg(test)]
 mod tests;
 
+pub use mailbox::{
+    validate_agent_name, MAX_AGENT_NAME_CHARS, MAX_MAIL_BODY_CHARS, MAX_MAIL_CONTEXT_REFS,
+    MAX_SYSTEM_PROMPT_OVERRIDE_CHARS,
+};
 pub use projects::{build_fts5_query, render_session_markdown};
 
 pub const DEFAULT_KEEP_CHECKPOINT_SESSIONS: usize = 30;

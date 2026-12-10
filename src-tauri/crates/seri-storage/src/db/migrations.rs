@@ -5,7 +5,7 @@ use crate::models::GENERAL_PROJECT_ID;
 
 use super::now_ms;
 
-pub(super) const LATEST_SCHEMA_VERSION: i64 = 9;
+pub(super) const LATEST_SCHEMA_VERSION: i64 = 10;
 
 pub(super) const MIGRATION_V1_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS projects (
@@ -408,6 +408,45 @@ CREATE INDEX IF NOT EXISTS idx_policy_versions_tier_version
     ON policy_versions(tier, version DESC);
 "#;
 
+pub(super) const MIGRATION_V10_SQL: &str = r#"
+ALTER TABLE sessions ADD COLUMN agent_name TEXT;
+ALTER TABLE sessions ADD COLUMN system_prompt_override TEXT;
+ALTER TABLE sessions ADD COLUMN credential_id TEXT;
+ALTER TABLE sessions ADD COLUMN workspace_mode TEXT NOT NULL DEFAULT 'inherit'
+    CHECK (workspace_mode IN ('inherit', 'worktree'));
+ALTER TABLE sessions ADD COLUMN worktree_path TEXT;
+ALTER TABLE sessions ADD COLUMN worktree_branch TEXT;
+ALTER TABLE sessions ADD COLUMN agent_state TEXT NOT NULL DEFAULT 'idle'
+    CHECK (agent_state IN ('idle', 'working', 'waiting-human', 'error'));
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_sessions_project_agent_name
+    ON sessions(project_id, LOWER(agent_name))
+    WHERE agent_name IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS session_mailbox (
+    id TEXT PRIMARY KEY NOT NULL,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    from_session_id TEXT REFERENCES sessions(id) ON DELETE SET NULL,
+    to_session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL CHECK (kind IN ('task', 'reply', 'note', 'handoff')),
+    hop_depth INTEGER NOT NULL DEFAULT 0,
+    correlation_id TEXT,
+    body TEXT NOT NULL,
+    context_refs_json TEXT NOT NULL DEFAULT '[]',
+    status TEXT NOT NULL DEFAULT 'unread'
+        CHECK (status IN ('unread', 'delivered', 'processed', 'dropped')),
+    created_at_ms INTEGER NOT NULL,
+    delivered_at_ms INTEGER,
+    processed_at_ms INTEGER
+);
+
+CREATE INDEX IF NOT EXISTS idx_mailbox_target_status
+    ON session_mailbox(to_session_id, status, created_at_ms ASC);
+
+CREATE INDEX IF NOT EXISTS idx_mailbox_project_recent
+    ON session_mailbox(project_id, created_at_ms DESC);
+"#;
+
 pub(super) fn verify_fts5_available(conn: &Connection) -> Result<(), StorageError> {
     let enabled: i64 = conn.query_row(
         "SELECT sqlite_compileoption_used('ENABLE_FTS5')",
@@ -490,6 +529,13 @@ pub(super) fn run_migrations(conn: &mut Connection) -> Result<(), StorageError> 
         let tx = conn.transaction()?;
         tx.execute_batch(MIGRATION_V9_SQL)?;
         tx.pragma_update(None, "user_version", 9i64)?;
+        tx.commit()?;
+    }
+
+    if current_version < 10 {
+        let tx = conn.transaction()?;
+        tx.execute_batch(MIGRATION_V10_SQL)?;
+        tx.pragma_update(None, "user_version", 10i64)?;
         tx.commit()?;
     }
 
