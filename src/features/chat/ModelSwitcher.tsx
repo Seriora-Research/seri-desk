@@ -1,6 +1,7 @@
-import { Check, ChevronDown, ChevronRight, RefreshCw, Search, Settings } from "lucide-react";
+import { Check, ChevronDown, ChevronRight, RefreshCw, Search, Settings, Zap } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { CredentialKind } from "../../bindings/tauri";
+import { ProviderLogo } from "../../components/ProviderLogo";
 import { useAppSelector } from "../../stores/appStore";
 import {
   type AvailableModelOption,
@@ -17,6 +18,7 @@ import {
   type RouteKind,
   resolveModelExecutionState,
   type SelectedModel,
+  shouldShowTriggerAccountLabel,
   subscriptionServiceName,
   supportedEffortsFor,
   supportsFastMode,
@@ -26,18 +28,6 @@ import {
 export interface ModelSwitcherProps {
   disabled?: boolean;
   onSelect?: (model: SelectedModel) => void;
-}
-
-function groupDotClassName(kind: RouteKind): string {
-  if (kind === "subscription") return "bg-[#818cf8]";
-  if (kind === "api-key") return "bg-[#34d399]";
-  return "bg-[#a1a1aa]";
-}
-
-function credentialDotClassName(kind: CredentialKind): string {
-  if (kind === "subscription") return "bg-[#818cf8]";
-  if (kind === "apiKey") return "bg-[#34d399]";
-  return "bg-[#a1a1aa]";
 }
 
 function credentialRouteKind(kind: CredentialKind): RouteKind {
@@ -217,11 +207,14 @@ export function ModelSwitcher({ disabled = false, onSelect }: ModelSwitcherProps
         selectedEffort,
         selectedContextWindow,
         selectedSpeedMode,
-        { includeFast: false },
+        { includeContext: false, includeFast: false },
       )
     : null;
   const activeFastOn = Boolean(
     selectedModel && supportsFastMode(selectedModel) && selectedSpeedMode === "fast",
+  );
+  const showTriggerAccountLabel = Boolean(
+    selectedModel && shouldShowTriggerAccountLabel(availableModels, selectedModel),
   );
 
   const flyoutState = flyoutModel ? resolveOptionsForModel(flyoutModel) : null;
@@ -255,9 +248,10 @@ export function ModelSwitcher({ disabled = false, onSelect }: ModelSwitcherProps
       >
         {selectedModel ? (
           <>
-            <span
-              aria-hidden="true"
-              className={`h-1.5 w-1.5 shrink-0 rounded-full ${credentialDotClassName(selectedModel.credentialKind)}`}
+            <ProviderLogo
+              providerId={selectedModel.providerId}
+              credentialKind={selectedModel.credentialKind}
+              className="h-3.5 w-3.5 shrink-0"
             />
             <span className="truncate font-semibold tracking-[-0.01em] text-[#FAFAFA]">
               {selectedModel.displayName}
@@ -273,18 +267,24 @@ export function ModelSwitcher({ disabled = false, onSelect }: ModelSwitcherProps
             {activeFastOn && (
               <span
                 data-testid="model-switcher-fast-indicator"
-                className="inline-flex shrink-0 items-center gap-1 text-[11.5px] font-medium text-[#fcd34d]"
+                className="inline-flex shrink-0 items-center gap-0.5 text-[11.5px] font-medium text-[#4ADE80]"
               >
-                <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-[#fcd34d]" />
+                <Zap
+                  aria-hidden="true"
+                  className="h-3 w-3 shrink-0 fill-[#4ADE80] text-[#4ADE80]"
+                  strokeWidth={1.75}
+                />
                 <span>Fast</span>
               </span>
             )}
-            <span
-              data-testid="model-switcher-active-pill"
-              className="shrink-0 truncate text-[11.5px] font-normal text-[#71717A]"
-            >
-              {formatAccountTriggerLabel(selectedModel)}
-            </span>
+            {showTriggerAccountLabel && (
+              <span
+                data-testid="model-switcher-active-pill"
+                className="shrink-0 truncate text-[11.5px] font-normal text-[#71717A]"
+              >
+                {formatAccountTriggerLabel(selectedModel)}
+              </span>
+            )}
           </>
         ) : (
           <span className="truncate text-[12.5px] text-[#8E8E99]">Select model</span>
@@ -343,16 +343,10 @@ export function ModelSwitcher({ disabled = false, onSelect }: ModelSwitcherProps
                   <div key={group.id} className="mb-2 last:mb-0">
                     <div
                       data-testid="model-group-header"
-                      className="flex items-center justify-between gap-2 px-2.5 py-1 text-[11px] font-medium tracking-[-0.01em] text-[#8E8E99]"
+                      className="flex items-center justify-between gap-2 px-2.5 py-1 text-[11px] font-medium tracking-[-0.01em] text-[#71717A]"
                     >
-                      <div className="flex min-w-0 items-center gap-1.5">
-                        <span
-                          aria-hidden="true"
-                          className={`h-1.5 w-1.5 shrink-0 rounded-full ${groupDotClassName(group.kind)}`}
-                        />
-                        <span className="truncate">{group.label}</span>
-                      </div>
-                      <span className="shrink-0 text-[10.5px] font-normal text-[#71717A]">
+                      <span className="truncate">{group.label}</span>
+                      <span className="shrink-0 text-[10.5px] font-normal text-[#52525B]">
                         {group.kindTag}
                       </span>
                     </div>
@@ -368,8 +362,10 @@ export function ModelSwitcher({ disabled = false, onSelect }: ModelSwitcherProps
                           resolved.selectedEffort,
                           resolved.selectedContextWindow,
                           resolved.selectedSpeedMode,
-                          { includeFast: true },
+                          { includeContext: false, includeFast: false },
                         );
+                        const rowFastOn =
+                          supportsFastMode(model) && resolved.selectedSpeedMode === "fast";
                         const testId = model.credentialId
                           ? `model-option-${model.credentialKind}-${model.providerId}-${model.credentialId}-${model.modelId}`
                           : `model-option-${model.credentialKind}-${model.providerId}-${model.modelId}`;
@@ -393,7 +389,12 @@ export function ModelSwitcher({ disabled = false, onSelect }: ModelSwitcherProps
                                   : "hover:bg-white/[0.04]"
                             }`}
                           >
-                            <div className="flex min-w-0 items-baseline gap-1.5">
+                            <div className="flex min-w-0 items-center gap-2">
+                              <ProviderLogo
+                                providerId={model.providerId}
+                                credentialKind={model.credentialKind}
+                                className="h-3.5 w-3.5 shrink-0"
+                              />
                               <span className="truncate text-[13px] font-semibold tracking-[-0.01em] text-[#FAFAFA]">
                                 {model.displayName}
                               </span>
@@ -401,6 +402,13 @@ export function ModelSwitcher({ disabled = false, onSelect }: ModelSwitcherProps
                                 <span className="shrink-0 text-[12px] text-[#8E8E99]">
                                   {rowSummary}
                                 </span>
+                              )}
+                              {rowFastOn && (
+                                <Zap
+                                  aria-hidden="true"
+                                  className="h-3 w-3 shrink-0 fill-[#4ADE80] text-[#4ADE80]"
+                                  strokeWidth={1.75}
+                                />
                               )}
                             </div>
                             <div className="flex shrink-0 items-center gap-1">
@@ -551,7 +559,18 @@ export function ModelSwitcher({ disabled = false, onSelect }: ModelSwitcherProps
 
                 {flyoutHasFast && (
                   <div className="flex items-center justify-between px-2.5 py-1">
-                    <span className="text-[12.5px] font-medium text-[#FAFAFA]">Fast</span>
+                    <span className="inline-flex items-center gap-1.5 text-[12.5px] font-medium text-[#FAFAFA]">
+                      <Zap
+                        aria-hidden="true"
+                        className={`h-3 w-3 shrink-0 transition-colors ${
+                          flyoutState.selectedSpeedMode === "fast"
+                            ? "fill-[#4ADE80] text-[#4ADE80]"
+                            : "text-[#71717A]"
+                        }`}
+                        strokeWidth={1.75}
+                      />
+                      <span>Fast</span>
+                    </span>
                     <button
                       type="button"
                       role="switch"
@@ -570,7 +589,7 @@ export function ModelSwitcher({ disabled = false, onSelect }: ModelSwitcherProps
                       }
                       className={`relative inline-flex h-[18px] w-[32px] shrink-0 cursor-pointer items-center rounded-full transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-white/40 ${
                         flyoutState.selectedSpeedMode === "fast"
-                          ? "bg-[#FAFAFA]"
+                          ? "bg-[#4ADE80]"
                           : "bg-white/[0.16]"
                       }`}
                     >
