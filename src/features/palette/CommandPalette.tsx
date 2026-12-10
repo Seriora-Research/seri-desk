@@ -1,5 +1,7 @@
 import {
   Activity,
+  Check,
+  ChevronDown,
   Clock,
   Cpu,
   Download,
@@ -7,13 +9,17 @@ import {
   GitPullRequest,
   Globe,
   History,
+  KeyRound,
   type LucideIcon,
+  MessageSquare,
   MessageSquarePlus,
   Plug,
   RotateCcw,
-  Search,
   Settings,
+  Shield,
+  SlidersHorizontal,
   Sparkles,
+  Terminal,
 } from "lucide-react";
 import {
   type KeyboardEvent as ReactKeyboardEvent,
@@ -23,8 +29,13 @@ import {
   useState,
 } from "react";
 import type { MessageSearchHit } from "../../bindings/tauri";
-import { Badge } from "../../components/ui";
-import { useAppSelector } from "../../stores/appStore";
+import { GENERAL_PROJECT_ID } from "../../lib/ipc";
+import {
+  formatExactLocalTime,
+  formatRelativeCompact,
+  useRelativeTimeNow,
+} from "../../lib/relativeTime";
+import { type SearchModalCategory, useAppSelector } from "../../stores/appStore";
 import {
   formatAccountRoutePill,
   formatShortRouteBadge,
@@ -35,14 +46,18 @@ import {
   toSelectedModel,
 } from "../chat/chatModels";
 
-type PaletteGroup = "Actions" | "Projects" | "Models" | "History";
+type PaletteGroup = "Conversations" | "History" | "Projects" | "Actions" | "Models" | "Settings";
 
 interface PaletteItem {
   id: string;
   group: PaletteGroup;
   label: string;
   subtitle?: string;
+  projectLabel?: string;
   badge?: string;
+  timestampMs?: number;
+  isWorking?: boolean;
+  isWaitingApproval?: boolean;
   routePill?: {
     label: string;
     className: string;
@@ -52,7 +67,27 @@ interface PaletteItem {
   onSelect: () => void;
 }
 
-const GROUP_ORDER: readonly PaletteGroup[] = ["Actions", "Projects", "Models", "History"];
+const GROUP_ORDER: readonly PaletteGroup[] = [
+  "Conversations",
+  "History",
+  "Actions",
+  "Projects",
+  "Models",
+  "Settings",
+];
+
+const CATEGORY_OPTIONS: readonly { id: SearchModalCategory; label: string; placeholder: string }[] =
+  [
+    {
+      id: "all",
+      label: "All",
+      placeholder: "Search conversations, projects, commands, or models...",
+    },
+    { id: "conversations", label: "Conversations", placeholder: "Search for conversations..." },
+    { id: "projects", label: "Projects", placeholder: "Search for projects..." },
+    { id: "commands", label: "Commands", placeholder: "Search for commands or models..." },
+    { id: "settings", label: "Settings", placeholder: "Search settings..." },
+  ];
 
 function sanitizeIdSegment(value: string): string {
   return value.replace(/[^a-zA-Z0-9._-]/g, "-");
@@ -62,16 +97,36 @@ function matchesQuery(item: PaletteItem, normalizedQuery: string): boolean {
   if (normalizedQuery.length === 0) {
     return true;
   }
-  const haystack = `${item.label} ${item.subtitle ?? ""} ${item.keywords}`.toLowerCase();
+  const haystack =
+    `${item.label} ${item.subtitle ?? ""} ${item.projectLabel ?? ""} ${item.keywords}`.toLowerCase();
   return normalizedQuery
     .split(/\s+/)
     .filter(Boolean)
     .every((token) => haystack.includes(token));
 }
 
+function groupAllowedInCategory(group: PaletteGroup, category: SearchModalCategory): boolean {
+  switch (category) {
+    case "all":
+      return group !== "Settings";
+    case "conversations":
+      return group === "Conversations" || group === "History";
+    case "projects":
+      return group === "Projects";
+    case "commands":
+      return group === "Actions" || group === "Models";
+    case "settings":
+      return group === "Settings";
+  }
+}
+
 export function CommandPalette() {
   const open = useAppSelector((s) => s.commandPaletteOpen);
+  const category = useAppSelector((s) => s.commandPaletteCategory);
   const projects = useAppSelector((s) => s.projects);
+  const sessionsByProject = useAppSelector((s) => s.sessionsByProject);
+  const streamingBySession = useAppSelector((s) => s.streamingBySession);
+  const pendingInterruptBySession = useAppSelector((s) => s.pendingInterruptBySession);
   const activeProjectId = useAppSelector((s) => s.activeProjectId);
   const activeSessionId = useAppSelector((s) => s.activeSessionId);
   const checkpointsBySession = useAppSelector((s) => s.checkpointsBySession);
@@ -85,6 +140,7 @@ export function CommandPalette() {
   const selectedModel = useAppSelector((s) => s.selectedModel);
 
   const setCommandPaletteOpen = useAppSelector((s) => s.setCommandPaletteOpen);
+  const setCommandPaletteCategory = useAppSelector((s) => s.setCommandPaletteCategory);
   const createSession = useAppSelector((s) => s.createSession);
   const togglePlanMode = useAppSelector((s) => s.togglePlanMode);
   const undoLastCheckpoint = useAppSelector((s) => s.undoLastCheckpoint);
@@ -99,9 +155,12 @@ export function CommandPalette() {
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [historyHits, setHistoryHits] = useState<MessageSearchHit[]>([]);
   const [historyLoading, setHistoryLoading] = useState(false);
+  const [categoryMenuOpen, setCategoryMenuOpen] = useState(false);
 
   const inputRef = useRef<HTMLInputElement>(null);
+  const categoryMenuRef = useRef<HTMLDivElement>(null);
   const searchSeqRef = useRef(0);
+  const nowMs = useRelativeTimeNow();
 
   useEffect(() => {
     if (!open) {
@@ -109,10 +168,30 @@ export function CommandPalette() {
       setSelectedIndex(0);
       setHistoryHits([]);
       setHistoryLoading(false);
+      setCategoryMenuOpen(false);
       return;
     }
     inputRef.current?.focus();
   }, [open]);
+
+  useEffect(() => {
+    if (!categoryMenuOpen) {
+      return;
+    }
+    const handlePointerDown = (event: MouseEvent) => {
+      if (
+        categoryMenuRef.current &&
+        event.target instanceof Node &&
+        !categoryMenuRef.current.contains(event.target)
+      ) {
+        setCategoryMenuOpen(false);
+      }
+    };
+    window.addEventListener("mousedown", handlePointerDown);
+    return () => {
+      window.removeEventListener("mousedown", handlePointerDown);
+    };
+  }, [categoryMenuOpen]);
 
   useEffect(() => {
     if (!open) {
@@ -125,17 +204,23 @@ export function CommandPalette() {
       if (event.key === "Escape") {
         event.preventDefault();
         event.stopPropagation();
-        setCommandPaletteOpen(false);
+        if (categoryMenuOpen) {
+          setCategoryMenuOpen(false);
+        } else {
+          setCommandPaletteOpen(false);
+        }
       }
     };
     window.addEventListener("keydown", handleCaptureKeyDown, true);
     return () => {
       window.removeEventListener("keydown", handleCaptureKeyDown, true);
     };
-  }, [open, setCommandPaletteOpen]);
+  }, [categoryMenuOpen, open, setCommandPaletteOpen]);
 
   useEffect(() => {
-    if (!open) {
+    if (!open || (category !== "all" && category !== "conversations")) {
+      setHistoryHits([]);
+      setHistoryLoading(false);
       return;
     }
     const trimmed = query.trim();
@@ -168,7 +253,7 @@ export function CommandPalette() {
     return () => {
       window.clearTimeout(timer);
     };
-  }, [open, query, searchSessions]);
+  }, [category, open, query, searchSessions]);
 
   const availableModels = useMemo(
     () =>
@@ -189,6 +274,29 @@ export function CommandPalette() {
 
   const flatItems = useMemo(() => {
     const normalized = query.trim().toLowerCase();
+
+    const allSessions = Object.values(sessionsByProject)
+      .flat()
+      .sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+
+    const conversationItems: PaletteItem[] = allSessions.map((session) => {
+      const projectName = projectNamesById.get(session.projectId);
+      const isWorkspace = session.projectId !== GENERAL_PROJECT_ID && Boolean(projectName);
+      return {
+        id: `conversation-${sanitizeIdSegment(session.id)}`,
+        group: "Conversations",
+        label: session.title,
+        projectLabel: isWorkspace ? projectName : undefined,
+        timestampMs: session.updatedAtMs,
+        isWorking: Boolean(streamingBySession[session.id]?.turnActive),
+        isWaitingApproval: Boolean(pendingInterruptBySession[session.id]),
+        keywords: `conversation chat session ${session.title} ${projectName ?? ""}`,
+        icon: MessageSquare,
+        onSelect: () => {
+          void selectSession(session.id, session.projectId);
+        },
+      };
+    });
 
     const actions: PaletteItem[] = [
       {
@@ -299,6 +407,82 @@ export function CommandPalette() {
       },
     ];
 
+    const settingsItems: PaletteItem[] = [
+      {
+        id: "settings-projects",
+        group: "Settings",
+        label: "Projects",
+        subtitle: "Manage workspace folders and archived projects",
+        keywords: "settings projects workspaces folders",
+        icon: Folder,
+        onSelect: () => openSettings("projects"),
+      },
+      {
+        id: "settings-providers",
+        group: "Settings",
+        label: "Providers & Subscriptions",
+        subtitle: "API keys, ChatGPT & Grok OAuth, and local endpoints",
+        keywords: "settings providers api keys subscriptions oauth local",
+        icon: KeyRound,
+        onSelect: () => openSettings("providers"),
+      },
+      {
+        id: "settings-models",
+        group: "Settings",
+        label: "Models",
+        subtitle: "Enable or hide models shown in the chat switcher",
+        keywords: "settings models catalog curation",
+        icon: SlidersHorizontal,
+        onSelect: () => openSettings("models"),
+      },
+      {
+        id: "settings-permissions",
+        group: "Settings",
+        label: "Permissions",
+        subtitle: "Review, Auto, and Turbo execution policies",
+        keywords: "settings permissions security policy",
+        icon: Shield,
+        onSelect: () => openSettings("permissions"),
+      },
+      {
+        id: "settings-plugins",
+        group: "Settings",
+        label: "Plugins & MCP",
+        subtitle: "MCP Registry, manual MCP servers, GitHub plugins, and hooks",
+        keywords: "settings plugins mcp hooks registry",
+        icon: Plug,
+        onSelect: () => openSettings("plugins"),
+      },
+      {
+        id: "settings-automations",
+        group: "Settings",
+        label: "Automations",
+        subtitle: "Scheduled tasks and run history",
+        keywords: "settings automations schedules cron",
+        icon: Clock,
+        onSelect: () => openSettings("automations"),
+      },
+      {
+        id: "settings-review",
+        group: "Settings",
+        label: "Pending Review",
+        subtitle: "Memory & skill proposals awaiting approval",
+        badge: pendingReviewCount > 0 ? String(pendingReviewCount) : undefined,
+        keywords: "settings review memory skills",
+        icon: GitPullRequest,
+        onSelect: () => openSettings("review"),
+      },
+      {
+        id: "settings-diagnostics",
+        group: "Settings",
+        label: "Diagnostics",
+        subtitle: "Health checks, storage GC, and desktop preferences",
+        keywords: "settings diagnostics health updates",
+        icon: Activity,
+        onSelect: () => openSettings("diagnostics"),
+      },
+    ];
+
     const projectItems: PaletteItem[] = projects.map((project) => ({
       id: `project-${sanitizeIdSegment(project.id)}`,
       group: "Projects",
@@ -359,34 +543,54 @@ export function CommandPalette() {
       };
     });
 
-    const historyItems: PaletteItem[] = historyHits.map((hit) => ({
-      id: `history-${sanitizeIdSegment(hit.sessionId)}-${hit.seq}`,
-      group: "History",
-      label: hit.sessionTitle,
-      subtitle: hit.snippet,
-      badge: projectNamesById.get(hit.projectId) ?? hit.projectId,
-      keywords: `${hit.sessionTitle} ${hit.snippet}`,
-      icon: History,
-      onSelect: () => {
-        void selectSession(hit.sessionId, hit.projectId);
-      },
-    }));
+    const historyItems: PaletteItem[] = historyHits.map((hit) => {
+      const projectName = projectNamesById.get(hit.projectId);
+      const isWorkspace = hit.projectId !== GENERAL_PROJECT_ID && Boolean(projectName);
+      return {
+        id: `history-${sanitizeIdSegment(hit.sessionId)}-${hit.seq}`,
+        group: "History",
+        label: hit.sessionTitle,
+        subtitle: hit.snippet,
+        projectLabel: isWorkspace ? projectName : undefined,
+        keywords: `${hit.sessionTitle} ${hit.snippet}`,
+        icon: History,
+        onSelect: () => {
+          void selectSession(hit.sessionId, hit.projectId);
+        },
+      };
+    });
 
-    return [
-      ...actions.filter((item) => matchesQuery(item, normalized)),
-      ...projectItems.filter((item) => matchesQuery(item, normalized)),
-      ...modelItems.filter((item) => matchesQuery(item, normalized)),
-      ...historyItems,
+    const orderedPools: PaletteItem[] = [
+      ...(groupAllowedInCategory("Conversations", category)
+        ? conversationItems.filter((item) => matchesQuery(item, normalized))
+        : []),
+      ...(groupAllowedInCategory("History", category) ? historyItems : []),
+      ...(groupAllowedInCategory("Actions", category)
+        ? actions.filter((item) => matchesQuery(item, normalized))
+        : []),
+      ...(groupAllowedInCategory("Projects", category)
+        ? projectItems.filter((item) => matchesQuery(item, normalized))
+        : []),
+      ...(groupAllowedInCategory("Models", category)
+        ? modelItems.filter((item) => matchesQuery(item, normalized))
+        : []),
+      ...(groupAllowedInCategory("Settings", category)
+        ? settingsItems.filter((item) => matchesQuery(item, normalized))
+        : []),
     ];
+
+    return orderedPools;
   }, [
     activeProjectId,
     activeSessionId,
     availableModels,
+    category,
     checkForUpdates,
     createSession,
     hasUndoableCheckpoint,
     historyHits,
     openSettings,
+    pendingInterruptBySession,
     pendingReviewCount,
     planMode,
     projectNamesById,
@@ -395,7 +599,9 @@ export function CommandPalette() {
     selectProject,
     selectSession,
     selectedModel,
+    sessionsByProject,
     setSelectedModel,
+    streamingBySession,
     togglePlanMode,
     undoLastCheckpoint,
   ]);
@@ -434,76 +640,128 @@ export function CommandPalette() {
     return null;
   }
 
+  const activeCategoryMeta =
+    CATEGORY_OPTIONS.find((opt) => opt.id === category) ?? CATEGORY_OPTIONS[0];
   const grouped = GROUP_ORDER.map((group) => ({
     group,
     items: flatItems.map((item, idx) => ({ item, idx })).filter(({ item }) => item.group === group),
   })).filter((section) => section.items.length > 0);
+  const showGroupHeaders = grouped.length > 1 || category === "all";
 
   return (
-    <div className="fixed inset-0 z-[60] flex items-start justify-center px-4 pt-[12vh]">
+    <div className="fixed inset-0 z-[60] flex items-start justify-center px-4 pt-[11vh]">
       <button
         type="button"
         aria-label="Close command palette"
         tabIndex={-1}
         onClick={() => setCommandPaletteOpen(false)}
-        className="fixed inset-0 cursor-default bg-black/70 backdrop-blur-[2px]"
+        className="fixed inset-0 cursor-default bg-black/65 backdrop-blur-[2px]"
       />
       <div
         role="dialog"
         aria-modal="true"
-        aria-label="Command palette"
+        aria-label="Search and command palette"
         data-testid="command-palette"
-        className="relative z-10 flex w-full max-w-xl flex-col overflow-hidden rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-2xl"
+        className="relative z-10 flex w-full max-w-[600px] flex-col overflow-visible rounded-2xl bg-[#141418] text-[#FAFAFA] shadow-2xl ring-1 ring-white/[0.08]"
       >
-        <div className="flex items-center gap-2.5 border-b border-[var(--border-hairline)] bg-[var(--bg-primary)] px-3.5 py-2.5">
-          <Search className="h-4 w-4 shrink-0 text-[var(--text-muted)]" strokeWidth={1.5} />
+        <div className="flex items-center gap-2.5 border-b border-white/[0.06] px-3 py-2.5">
+          <div ref={categoryMenuRef} className="relative shrink-0">
+            <button
+              type="button"
+              data-testid="search-category-trigger"
+              aria-haspopup="menu"
+              aria-expanded={categoryMenuOpen}
+              onClick={() => setCategoryMenuOpen((prev) => !prev)}
+              className="inline-flex h-7 items-center gap-1.5 rounded-full bg-white/[0.07] px-3 text-[12px] font-medium text-[#EAEAEF] transition-colors hover:bg-white/[0.11]"
+            >
+              <span>{activeCategoryMeta?.label ?? "All"}</span>
+              <ChevronDown className="h-3 w-3 text-[#8E8E99]" strokeWidth={1.75} />
+            </button>
+
+            {categoryMenuOpen && (
+              <div
+                role="menu"
+                data-testid="search-category-menu"
+                className="absolute top-9 left-0 z-30 w-40 rounded-xl bg-[#19191E] p-1 shadow-2xl ring-1 ring-white/[0.08]"
+              >
+                {CATEGORY_OPTIONS.map((opt) => {
+                  const selected = opt.id === category;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      role="menuitem"
+                      data-testid={`search-category-option-${opt.id}`}
+                      onClick={() => {
+                        setCommandPaletteCategory(opt.id);
+                        setSelectedIndex(0);
+                        setCategoryMenuOpen(false);
+                        inputRef.current?.focus();
+                      }}
+                      className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-[12.5px] transition-colors ${
+                        selected
+                          ? "bg-white/[0.08] font-medium text-[#FAFAFA]"
+                          : "text-[#B4B4BE] hover:bg-white/[0.05] hover:text-[#FAFAFA]"
+                      }`}
+                    >
+                      <span>{opt.label}</span>
+                      {selected && (
+                        <Check className="h-3.5 w-3.5 text-[#FAFAFA]" strokeWidth={1.75} />
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
           <input
             ref={inputRef}
             type="text"
             value={query}
             data-testid="command-palette-input"
-            aria-label="Search commands, projects, models, or history"
-            placeholder="Type a command, switch project/model, or search history..."
+            aria-label="Search conversations, projects, commands, or settings"
+            placeholder={activeCategoryMeta?.placeholder ?? "Search..."}
             onChange={(event) => {
               setQuery(event.target.value);
               setSelectedIndex(0);
             }}
             onKeyDown={handleInputKeyDown}
-            className="h-7 min-w-0 flex-1 bg-transparent text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
+            className="h-7 min-w-0 flex-1 bg-transparent text-[13px] text-[#FAFAFA] placeholder:text-[#63636E] focus:outline-none"
           />
-          <kbd className="rounded border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-muted)]">
+
+          <kbd className="rounded bg-white/[0.05] px-1.5 py-0.5 font-mono text-[10px] text-[#71717A]">
             ESC
           </kbd>
         </div>
 
         <div
           role="listbox"
-          aria-label="Command palette results"
-          className="max-h-[380px] overflow-y-auto p-2"
+          aria-label="Search results"
+          className="max-h-[380px] overflow-y-auto p-1.5"
         >
           {grouped.length === 0 ? (
-            <div className="px-3 py-8 text-center text-xs text-[var(--text-muted)]">
-              {historyLoading
-                ? "Searching history..."
-                : "No matching commands, models, or sessions."}
+            <div className="px-3 py-8 text-center text-xs text-[#71717A]">
+              {historyLoading ? "Searching..." : "No matching results."}
             </div>
           ) : (
-            <div className="flex flex-col gap-3">
+            <div className="flex flex-col gap-2">
               {grouped.map(({ group, items }) => (
                 <div key={group} className="flex flex-col gap-0.5">
-                  <div className="flex items-center justify-between px-2 py-1">
-                    <span className="text-[10px] font-medium tracking-wider text-[var(--text-muted)] uppercase">
-                      {group}
-                    </span>
-                    {group === "History" && historyLoading && (
-                      <span className="font-mono text-[10px] text-[var(--text-muted)]">
-                        Searching...
+                  {showGroupHeaders && (
+                    <div className="flex items-center justify-between px-2.5 py-1">
+                      <span className="text-[10.5px] font-medium text-[#71717A]">
+                        {group === "History" ? "Messages" : group}
                       </span>
-                    )}
-                  </div>
+                      {group === "History" && historyLoading && (
+                        <span className="font-mono text-[10px] text-[#71717A]">Searching…</span>
+                      )}
+                    </div>
+                  )}
                   {items.map(({ item, idx }) => {
                     const Icon = item.icon;
                     const isSelected = idx === effectiveIndex;
+                    const showCompactRow = item.group === "Conversations";
                     return (
                       <button
                         key={item.id}
@@ -513,27 +771,34 @@ export function CommandPalette() {
                         aria-selected={isSelected}
                         onMouseEnter={() => setSelectedIndex(idx)}
                         onClick={() => runItem(item)}
-                        className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left transition-colors ${
+                        className={`flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left transition-colors ${
                           isSelected
-                            ? "bg-[var(--bg-elevated)] text-[var(--text-primary)]"
-                            : "text-[var(--text-secondary)] hover:bg-[#141418] hover:text-[var(--text-primary)]"
+                            ? "bg-white/[0.07] text-[#FAFAFA]"
+                            : "text-[#B4B4BE] hover:bg-white/[0.04] hover:text-[#FAFAFA]"
                         }`}
                       >
-                        <Icon
-                          className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]"
-                          strokeWidth={1.5}
-                        />
+                        {!showCompactRow && (
+                          <Icon className="h-3.5 w-3.5 shrink-0 text-[#71717A]" strokeWidth={1.5} />
+                        )}
                         <div className="min-w-0 flex-1">
-                          <div className="truncate text-xs font-medium text-[var(--text-primary)]">
-                            {item.label}
+                          <div className="flex items-center gap-2">
+                            <span className="truncate text-[13px] font-medium text-[#FAFAFA]">
+                              {item.label}
+                            </span>
+                            {item.projectLabel && (
+                              <span className="inline-flex shrink-0 items-center gap-1 text-[11.5px] text-[#71717A]">
+                                <Folder className="h-3 w-3" strokeWidth={1.5} />
+                                <span className="max-w-[140px] truncate">{item.projectLabel}</span>
+                              </span>
+                            )}
                           </div>
                           {item.subtitle && (
-                            <div className="truncate text-[11px] text-[var(--text-muted)]">
+                            <div className="truncate text-[11.5px] text-[#71717A]">
                               {item.subtitle}
                             </div>
                           )}
                         </div>
-                        <div className="flex shrink-0 items-center gap-1.5">
+                        <div className="flex shrink-0 items-center gap-2">
                           {item.routePill && (
                             <span
                               className={`rounded px-1.5 py-0.5 font-mono text-[10px] ${item.routePill.className}`}
@@ -541,7 +806,26 @@ export function CommandPalette() {
                               {item.routePill.label}
                             </span>
                           )}
-                          {item.badge && <Badge variant="muted">{item.badge}</Badge>}
+                          {item.badge && (
+                            <span className="rounded bg-white/[0.06] px-1.5 py-0.5 font-mono text-[10px] text-[#A1A1AA]">
+                              {item.badge}
+                            </span>
+                          )}
+                          {item.isWaitingApproval ? (
+                            <Terminal
+                              className="h-3.5 w-3.5 animate-pulse text-[#fcd34d]"
+                              strokeWidth={1.6}
+                            />
+                          ) : item.isWorking ? (
+                            <span className="h-2 w-2 animate-pulse rounded-full bg-[#A1A1AA]" />
+                          ) : item.timestampMs ? (
+                            <span
+                              title={formatExactLocalTime(item.timestampMs)}
+                              className="text-[11.5px] tabular-nums text-[#71717A]"
+                            >
+                              {formatRelativeCompact(item.timestampMs, nowMs)}
+                            </span>
+                          ) : null}
                         </div>
                       </button>
                     );
@@ -549,17 +833,6 @@ export function CommandPalette() {
                 </div>
               ))}
             </div>
-          )}
-        </div>
-
-        <div className="flex items-center justify-between border-t border-[var(--border-hairline)] bg-[var(--bg-primary)] px-3.5 py-2 text-[10px] text-[var(--text-muted)]">
-          <div className="flex items-center gap-3 font-mono">
-            <span>↑↓ Navigate</span>
-            <span>↵ Select</span>
-            <span>ESC Close</span>
-          </div>
-          {query.trim().length >= 2 && historyLoading && (
-            <span className="font-mono">Searching FTS5 history...</span>
           )}
         </div>
       </div>
