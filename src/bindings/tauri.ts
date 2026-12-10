@@ -100,6 +100,11 @@ export const commands = {
 	runDiagnostics: (projectId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<DiagnosticsReport_Serialize>("run_diagnostics", { projectId }, options),
 	runStorageGc: (options?: InvokeOptions) => __TAURI_INVOKE<StorageGcReport>("run_storage_gc", undefined, options),
 	runSecretScrub: (options?: InvokeOptions) => __TAURI_INVOKE<SecretScrubReport>("run_secret_scrub", undefined, options),
+	getTrajectoryConfig: (options?: InvokeOptions) => __TAURI_INVOKE<TrajectoryConfig>("get_trajectory_config", undefined, options),
+	setTrajectoryConfig: (config: TrajectoryConfig, options?: InvokeOptions) => __TAURI_INVOKE<TrajectoryConfig>("set_trajectory_config", { config }, options),
+	getTrajectoryStats: (options?: InvokeOptions) => __TAURI_INVOKE<TrajectoryStats_Serialize>("get_trajectory_stats", undefined, options),
+	exportTrajectoriesJsonl: (projectId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<string>("export_trajectories_jsonl", { projectId }, options),
+	clearTrajectories: (options?: InvokeOptions) => __TAURI_INVOKE<number>("clear_trajectories", undefined, options),
 	getDesktopPreferences: (options?: InvokeOptions) => __TAURI_INVOKE<DesktopPreferences_Serialize>("get_desktop_preferences", undefined, options),
 	updateDesktopPreferences: (preferences: DesktopPreferences_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<DesktopPreferences_Serialize>("update_desktop_preferences", { preferences }, options),
 	checkForUpdates: (options?: InvokeOptions) => __TAURI_INVOKE<UpdateCheckResult_Serialize>("check_for_updates", undefined, options),
@@ -1349,6 +1354,35 @@ export type TokenUsage = {
 	outputTokens: number,
 	cacheReadTokens: number,
 	cacheWriteTokens: number,
+};
+
+export type TrajectoryConfig = {
+	enabled: boolean,
+	retentionDays: number,
+};
+
+export type TrajectoryStats = TrajectoryStats_Serialize | TrajectoryStats_Deserialize;
+
+export type TrajectoryStats_Deserialize = {
+	eventCount: number,
+	sessionCount: number,
+	oldestEventMs?: number | null,
+	newestEventMs?: number | null,
+	byTier: TrajectoryTierCount[],
+};
+
+export type TrajectoryStats_Serialize = {
+	eventCount: number,
+	sessionCount: number,
+	oldestEventMs: number | null,
+	newestEventMs: number | null,
+	byTier: TrajectoryTierCount[],
+};
+
+export type TrajectoryTierCount = {
+	tier: string,
+	sessions: number,
+	events: number,
 };
 
 export type TurnEvent = TurnEvent_Serialize | TurnEvent_Deserialize;

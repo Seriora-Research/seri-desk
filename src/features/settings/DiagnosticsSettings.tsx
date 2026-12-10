@@ -4,6 +4,7 @@ import {
   AlertTriangle,
   Bell,
   CheckCircle2,
+  Database as DatabaseIcon,
   Download,
   HardDrive,
   Info,
@@ -12,6 +13,7 @@ import {
   RefreshCw,
   ShieldAlert,
   Sparkles,
+  Trash2,
   XCircle,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
@@ -104,12 +106,18 @@ export function DiagnosticsSettings() {
   const diagnosticsLoading = useAppSelector((s) => s.diagnosticsLoading);
   const lastGcReport = useAppSelector((s) => s.lastGcReport);
   const lastScrubReport = useAppSelector((s) => s.lastScrubReport);
+  const trajectoryConfig = useAppSelector((s) => s.trajectoryConfig);
+  const trajectoryStats = useAppSelector((s) => s.trajectoryStats);
   const desktopPreferences = useAppSelector((s) => s.desktopPreferences);
   const updateCheckResult = useAppSelector((s) => s.updateCheckResult);
 
   const runDiagnostics = useAppSelector((s) => s.runDiagnostics);
   const runStorageGc = useAppSelector((s) => s.runStorageGc);
   const runSecretScrub = useAppSelector((s) => s.runSecretScrub);
+  const loadTrajectoryTelemetry = useAppSelector((s) => s.loadTrajectoryTelemetry);
+  const updateTrajectoryConfig = useAppSelector((s) => s.updateTrajectoryConfig);
+  const exportTrajectoriesJsonl = useAppSelector((s) => s.exportTrajectoriesJsonl);
+  const clearTrajectories = useAppSelector((s) => s.clearTrajectories);
   const loadDesktopPreferences = useAppSelector((s) => s.loadDesktopPreferences);
   const updateDesktopPreferences = useAppSelector((s) => s.updateDesktopPreferences);
   const checkForUpdates = useAppSelector((s) => s.checkForUpdates);
@@ -118,15 +126,23 @@ export function DiagnosticsSettings() {
   const [localError, setLocalError] = useState<string | null>(null);
   const [shortcutDraft, setShortcutDraft] = useState("");
   const [shortcutFeedback, setShortcutFeedback] = useState<string | null>(null);
+  const [trajectoryFeedback, setTrajectoryFeedback] = useState<string | null>(null);
   const latestPrefsRef = useRef<DesktopPreferences_Serialize>({
     notificationsEnabled: true,
     trayEnabled: false,
     quickLauncherShortcut: null,
   });
+  const latestTrajectoryRef = useRef({ enabled: true, retentionDays: 30 });
 
   if (desktopPreferences) {
     latestPrefsRef.current = desktopPreferences;
   }
+
+  useEffect(() => {
+    if (trajectoryConfig) {
+      latestTrajectoryRef.current = trajectoryConfig;
+    }
+  }, [trajectoryConfig]);
 
   useEffect(() => {
     setShortcutDraft(desktopPreferences?.quickLauncherShortcut ?? "");
@@ -135,7 +151,8 @@ export function DiagnosticsSettings() {
   useEffect(() => {
     void runDiagnostics(activeProjectId).catch(() => {});
     void loadDesktopPreferences().catch(() => {});
-  }, [activeProjectId, loadDesktopPreferences, runDiagnostics]);
+    void loadTrajectoryTelemetry().catch(() => {});
+  }, [activeProjectId, loadDesktopPreferences, loadTrajectoryTelemetry, runDiagnostics]);
 
   const handleRefresh = async () => {
     setBusyKey("refresh");
@@ -230,8 +247,86 @@ export function DiagnosticsSettings() {
     }
   };
 
+  const handleToggleTrajectory = async () => {
+    const next = {
+      ...latestTrajectoryRef.current,
+      enabled: !latestTrajectoryRef.current.enabled,
+    };
+    latestTrajectoryRef.current = next;
+    setBusyKey("traj:toggle");
+    setLocalError(null);
+    setTrajectoryFeedback(null);
+    try {
+      await updateTrajectoryConfig(next);
+    } catch (err) {
+      setLocalError(formatError(err));
+      void loadTrajectoryTelemetry().catch(() => {});
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleSetRetentionDays = async (days: number) => {
+    const next = {
+      ...latestTrajectoryRef.current,
+      retentionDays: days,
+    };
+    latestTrajectoryRef.current = next;
+    setBusyKey(`traj:ret:${days}`);
+    setLocalError(null);
+    setTrajectoryFeedback(null);
+    try {
+      await updateTrajectoryConfig(next);
+    } catch (err) {
+      setLocalError(formatError(err));
+      void loadTrajectoryTelemetry().catch(() => {});
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleExportTrajectories = async () => {
+    setBusyKey("traj:export");
+    setLocalError(null);
+    setTrajectoryFeedback(null);
+    try {
+      const jsonl = await exportTrajectoriesJsonl(null);
+      const lineCount = jsonl.trim() ? jsonl.trim().split("\n").length : 0;
+      const blob = new Blob([jsonl], { type: "application/x-ndjson" });
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement("a");
+      anchor.href = url;
+      anchor.download = `seri-trajectories-${new Date().toISOString().slice(0, 10)}.jsonl`;
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      URL.revokeObjectURL(url);
+      setTrajectoryFeedback(`Exported ${lineCount} event(s) to JSONL.`);
+    } catch (err) {
+      setLocalError(formatError(err));
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleClearTrajectories = async () => {
+    setBusyKey("traj:clear");
+    setLocalError(null);
+    setTrajectoryFeedback(null);
+    try {
+      const deleted = await clearTrajectories();
+      setTrajectoryFeedback(`Cleared ${deleted} recorded trajectory event(s).`);
+    } catch (err) {
+      setLocalError(formatError(err));
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
   const storage = diagnosticsReport?.storage ?? null;
   const secretScan = diagnosticsReport?.secretScan ?? null;
+  const trajectoryEnabled = trajectoryConfig?.enabled ?? true;
+  const trajectoryRetentionDays = trajectoryConfig?.retentionDays ?? 30;
   const notificationsEnabled = desktopPreferences?.notificationsEnabled ?? true;
   const trayEnabled = desktopPreferences?.trayEnabled ?? false;
 
@@ -433,6 +528,113 @@ export function DiagnosticsSettings() {
             <span>Scrub &amp; VACUUM</span>
           </Button>
         </div>
+      </div>
+
+      <div
+        data-testid="trajectory-telemetry-section"
+        className="flex flex-col gap-3 border-t border-white/[0.06] pt-6"
+      >
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <DatabaseIcon className="h-3.5 w-3.5 text-[#8E8E99]" strokeWidth={1.5} />
+            <h4 className="text-[13px] font-semibold tracking-[-0.01em] text-[#FAFAFA]">
+              Trajectory Telemetry
+            </h4>
+          </div>
+          <span
+            data-testid="trajectory-stats-summary"
+            className="font-mono text-[11px] text-[#71717A]"
+          >
+            {trajectoryStats
+              ? `${trajectoryStats.sessionCount} session(s) · ${trajectoryStats.eventCount} event(s)`
+              : "0 session(s) · 0 event(s)"}
+          </span>
+        </div>
+
+        <p className="text-[11px] text-[#71717A]">
+          Records local, secret-redacted tool/turn metrics (never file bodies) to power offline
+          harness policy evolution.
+        </p>
+
+        <div className="flex flex-wrap items-center justify-between gap-3 py-1">
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              data-testid="trajectory-enabled-toggle"
+              aria-pressed={trajectoryEnabled}
+              disabled={busyKey === "traj:toggle"}
+              onClick={() => void handleToggleTrajectory()}
+              className={`shrink-0 rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                trajectoryEnabled
+                  ? "bg-[#102018] text-[#86efac]"
+                  : "bg-white/[0.04] text-[#71717A] hover:text-[#FAFAFA]"
+              }`}
+            >
+              {trajectoryEnabled ? "Recording ON" : "Recording OFF"}
+            </button>
+
+            <div className="flex items-center gap-1 rounded-md bg-white/[0.03] p-0.5">
+              {[7, 14, 30, 90].map((days) => {
+                const active = trajectoryRetentionDays === days;
+                return (
+                  <button
+                    key={days}
+                    type="button"
+                    data-testid={`trajectory-retention-${days}`}
+                    disabled={busyKey === `traj:ret:${days}`}
+                    onClick={() => void handleSetRetentionDays(days)}
+                    className={`rounded px-2 py-0.5 font-mono text-[11px] transition-colors ${
+                      active
+                        ? "bg-white/[0.1] text-[#FAFAFA]"
+                        : "text-[#71717A] hover:text-[#D4D4D8]"
+                    }`}
+                  >
+                    {days}d
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <Button
+              variant="secondary"
+              size="sm"
+              data-testid="trajectory-export-btn"
+              disabled={busyKey === "traj:export"}
+              onClick={() => void handleExportTrajectories()}
+            >
+              <Download className="h-3.5 w-3.5" strokeWidth={1.5} />
+              <span>Export JSONL</span>
+            </Button>
+            <Button
+              variant="ghost"
+              size="sm"
+              data-testid="trajectory-clear-btn"
+              disabled={busyKey === "traj:clear" || (trajectoryStats?.eventCount ?? 0) === 0}
+              onClick={() => void handleClearTrajectories()}
+            >
+              <Trash2 className="h-3.5 w-3.5" strokeWidth={1.5} />
+              <span>Clear</span>
+            </Button>
+          </div>
+        </div>
+
+        {trajectoryStats && trajectoryStats.byTier.length > 0 && (
+          <div className="flex flex-wrap items-center gap-2">
+            {trajectoryStats.byTier.map((row) => (
+              <Badge key={row.tier} variant="muted" className="font-mono text-[10px]">
+                {row.tier}: {row.sessions}s / {row.events}e
+              </Badge>
+            ))}
+          </div>
+        )}
+
+        {trajectoryFeedback && (
+          <p data-testid="trajectory-feedback" className="text-[11px] text-[#86efac]">
+            {trajectoryFeedback}
+          </p>
+        )}
       </div>
 
       <div

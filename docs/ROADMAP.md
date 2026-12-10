@@ -31,6 +31,9 @@ Fase 5: Plan Artifacts, Memory, Subagents & Plugins
    │
    ▼
 Fase 6: Scheduler, Hooks, Diagnostics & Polish ◄── Milestone 3: Release Desktop v1.0
+   │
+   ▼
+Fase 7: Trajectory Learning & Harness POLICY   ◄── Milestone 4: Evolución offline calibrada por tier
 ```
 
 | Fase | Documento | Objetivo principal | Criterio de Done |
@@ -41,6 +44,7 @@ Fase 6: Scheduler, Hooks, Diagnostics & Polish ◄── Milestone 3: Release De
 | **Fase 4** | [phase-04-permissions-tools-checkpoints.md](phases/phase-04-permissions-tools-checkpoints.md) | Permission Gate configurable (estilo Antigravity), rails duros, Interrupt Gate unificado, tools nativos (`read_file`, `edit`, `write_file`, `glob`, `grep`, shell, `web_fetch`/`web_search`), diffs multi-hunk y Checkpoints BLAKE3 + Write Ledger. | El agente ejecuta tareas de código y uso general pidiendo permisos según política, muestra diffs limpios y permite `/undo` / restore sin tocar archivos ajenos al Write Ledger. |
 | **Fase 5** | [phase-05-plan-artifacts-memory-plugins.md](phases/phase-05-plan-artifacts-memory-plugins.md) | Plan Mode con Artifacts interactivos en chat, Todo List, Subagentes, Memoria + Archivist + Skills (`injectionScan`) en Settings → Review Inbox, Rules, MCP (HTTP OAuth + `stdio`) y Plugins (`plugin.json`). | Flujo Plan Artifact (preguntas → aprobar/declinar → ejecutar), subagentes paralelos/serializados, propuestas de memoria/skills revisables en Settings y plugins/MCP habilitables por proyecto. |
 | **Fase 6** | [phase-06-automation-hooks-polish.md](phases/phase-06-automation-hooks-polish.md) | Scheduler nativo (cron + sleep/wake + read-only), Hooks con trust SHA-256, Diagnostics (`doctor` + scrub), Command Palette (`Cmd+K`), notificaciones OS, tray/quick launcher y auto-updater. | Tareas programadas durables, hooks auditados, panel de salud + scrub funcionando, `Cmd+K`, notificaciones y build de distribución firmado para Windows/macOS/Linux. |
+| **Fase 7** | [phase-07-trajectory-policy.md](phases/phase-07-trajectory-policy.md) | Trajectory Event Recorder en SQLite + export JSONL (`12a`), agregador determinístico + compactor incremental (`12b`), `POLICY.<tier>.md` versionado + `evolver` + `/evolve` + UX minimalista de Pending Review (`12d`). | Trayectorias redactadas con `model_tier` por turno, compactaciones determinísticas cacheadas, evolución aprobable en Pending Review con provenance/rollback y cero auto-promoción silenciosa. |
 
 ---
 

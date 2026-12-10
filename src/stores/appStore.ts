@@ -62,6 +62,8 @@ import type {
   SubscriptionsOverview_Serialize,
   TodoItem,
   TokenUsage,
+  TrajectoryConfig,
+  TrajectoryStats_Serialize,
   UndoToMessageOutcome_Serialize,
   UpdateCheckResult_Serialize,
   UpdateLocalEndpointInput_Deserialize,
@@ -194,6 +196,8 @@ export interface AppState {
   diagnosticsLoading: boolean;
   lastGcReport: StorageGcReport | null;
   lastScrubReport: SecretScrubReport | null;
+  trajectoryConfig: TrajectoryConfig | null;
+  trajectoryStats: TrajectoryStats_Serialize | null;
   desktopPreferences: DesktopPreferences_Serialize | null;
   updateCheckResult: UpdateCheckResult_Serialize | null;
   webSearchConfig: WebSearchConfigView_Serialize | null;
@@ -414,6 +418,10 @@ export interface AppActions {
   runDiagnostics: (projectId?: string | null) => Promise<DiagnosticsReport_Serialize>;
   runStorageGc: () => Promise<StorageGcReport>;
   runSecretScrub: () => Promise<SecretScrubReport>;
+  loadTrajectoryTelemetry: () => Promise<void>;
+  updateTrajectoryConfig: (config: TrajectoryConfig) => Promise<TrajectoryConfig>;
+  exportTrajectoriesJsonl: (projectId?: string | null) => Promise<string>;
+  clearTrajectories: () => Promise<number>;
   loadDesktopPreferences: () => Promise<DesktopPreferences_Serialize>;
   updateDesktopPreferences: (
     preferences: DesktopPreferences_Deserialize,
@@ -647,6 +655,8 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
       diagnosticsLoading: false,
       lastGcReport: null,
       lastScrubReport: null,
+      trajectoryConfig: null,
+      trajectoryStats: null,
       desktopPreferences: null,
       updateCheckResult: null,
       webSearchConfig: null,
@@ -2778,6 +2788,31 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
         set({ lastScrubReport: report });
         await get().runDiagnostics(get().activeProjectId);
         return report;
+      },
+
+      async loadTrajectoryTelemetry() {
+        const [trajectoryConfig, trajectoryStats] = await Promise.all([
+          client.getTrajectoryConfig(),
+          client.getTrajectoryStats(),
+        ]);
+        set({ trajectoryConfig, trajectoryStats });
+      },
+
+      async updateTrajectoryConfig(config) {
+        const updated = await client.setTrajectoryConfig(config);
+        set({ trajectoryConfig: updated });
+        return updated;
+      },
+
+      async exportTrajectoriesJsonl(projectId = null) {
+        return client.exportTrajectoriesJsonl(projectId);
+      },
+
+      async clearTrajectories() {
+        const deleted = await client.clearTrajectories();
+        const trajectoryStats = await client.getTrajectoryStats();
+        set({ trajectoryStats });
+        return deleted;
       },
 
       async loadDesktopPreferences() {
