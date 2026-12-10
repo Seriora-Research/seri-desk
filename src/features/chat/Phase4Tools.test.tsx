@@ -11,7 +11,7 @@ import { createAppStore } from "../../stores/appStore";
 import { DiffViewer } from "../artifacts/DiffViewer";
 import { InterruptCard } from "../interrupts/InterruptCard";
 import { FILE_DIFF_PREVIEW_MARKER, type ToolActivityItem } from "./chatModels";
-import { ToolActivityCard, ToolActivityGroup } from "./ToolActivityCard";
+import { ToolActivityCard, ToolActivityGroup, TurnWorkDisclosure } from "./ToolActivityCard";
 
 const SAMPLE_MULTI_HUNK_DIFF: FileDiff_Serialize = {
   path: "/workspace/alpha/src/main.rs",
@@ -222,6 +222,27 @@ describe("Phase 4 Tools, Interrupts, DiffViewer, and Checkpoints UI", () => {
     const groupList = screen.getByTestId("tool-activity-group-list");
     expect(groupList).toHaveTextContent("README.md #L1-40");
     expect(groupList).toHaveTextContent("cargo test");
+
+    rerender(
+      <TurnWorkDisclosure
+        items={groupItems}
+        reasoning="Checking files first."
+        durationMs={31_000}
+      />,
+    );
+    const workToggle = screen.getByTestId("turn-work-toggle");
+    expect(workToggle).toHaveTextContent("Worked for 31s");
+    expect(screen.queryByTestId("turn-work-body")).not.toBeInTheDocument();
+
+    fireEvent.click(workToggle);
+    expect(screen.getByTestId("turn-work-body")).toBeInTheDocument();
+    expect(screen.getByTestId("tool-activity-group-toggle")).toHaveTextContent(
+      "Explored 2 files, ran command",
+    );
+    expect(screen.queryByTestId("tool-activity-group-list")).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId("tool-activity-group-toggle"));
+    expect(screen.getByTestId("tool-activity-group-list")).toHaveTextContent("README.md #L1-40");
   });
 
   it("streams inline InterruptCard and live ToolActivityCard with DiffViewer inside ChatView", async () => {

@@ -379,6 +379,124 @@ export function ToolActivityCard({ item, defaultExpanded, onOpenFile }: ToolActi
   );
 }
 
+export function formatWorkDuration(ms: number | null | undefined): string | null {
+  if (ms === null || ms === undefined || !Number.isFinite(ms) || ms <= 0) {
+    return null;
+  }
+  const totalSeconds = Math.max(1, Math.round(ms / 1_000));
+  if (totalSeconds < 60) {
+    return `${totalSeconds}s`;
+  }
+  const minutes = Math.floor(totalSeconds / 60);
+  const seconds = totalSeconds % 60;
+  if (minutes >= 5 || seconds === 0) {
+    return `${minutes}m`;
+  }
+  return `${minutes}m ${seconds}s`;
+}
+
+export interface TurnWorkDisclosureProps {
+  items: readonly ToolActivityItem[];
+  reasoning?: string;
+  durationMs?: number | null;
+  streaming?: boolean;
+  onOpenFile?: (path: string) => void;
+}
+
+export function TurnWorkDisclosure({
+  items,
+  reasoning = "",
+  durationMs,
+  streaming = false,
+  onOpenFile,
+}: TurnWorkDisclosureProps) {
+  const [workExpanded, setWorkExpanded] = useState(false);
+  const [reasoningExpanded, setReasoningExpanded] = useState(false);
+
+  if (items.length === 0) {
+    return null;
+  }
+
+  const durationLabel = formatWorkDuration(durationMs);
+  const headerLabel = streaming
+    ? durationLabel
+      ? `Working for ${durationLabel}`
+      : "Working..."
+    : durationLabel
+      ? `Worked for ${durationLabel}`
+      : "Worked";
+
+  const hasReasoning = reasoning.trim().length > 0;
+  const errorCount = items.filter((item) => item.status === "error").length;
+  const deniedCount = items.filter((item) => item.status === "denied").length;
+
+  return (
+    <div data-testid="turn-work-disclosure" className="w-full">
+      <button
+        type="button"
+        data-testid="turn-work-toggle"
+        aria-expanded={workExpanded}
+        onClick={() => setWorkExpanded((prev) => !prev)}
+        className="inline-flex items-center gap-1.5 py-0.5 text-[12.5px] font-medium text-[#71717A] transition-colors hover:text-[#E4E4E7]"
+      >
+        {streaming && <Loader2 className="h-3 w-3 shrink-0 animate-spin" strokeWidth={1.6} />}
+        <span>{headerLabel}</span>
+        {!workExpanded && deniedCount > 0 && (
+          <span className="text-[11px] font-normal text-[#fca5a5]">· {deniedCount} denied</span>
+        )}
+        {!workExpanded && errorCount > 0 && (
+          <span className="text-[11px] font-normal text-[#fca5a5]">
+            · {errorCount} {errorCount === 1 ? "error" : "errors"}
+          </span>
+        )}
+        {workExpanded ? (
+          <ChevronDown className="h-3 w-3 shrink-0 opacity-70" strokeWidth={1.75} />
+        ) : (
+          <ChevronRight className="h-3 w-3 shrink-0 opacity-70" strokeWidth={1.75} />
+        )}
+      </button>
+
+      {workExpanded && (
+        <div data-testid="turn-work-body" className="mt-1 ml-1.5 flex flex-col gap-1.5 pl-3">
+          {hasReasoning && (
+            <div>
+              <button
+                type="button"
+                data-testid="reasoning-toggle"
+                aria-expanded={reasoningExpanded}
+                onClick={() => setReasoningExpanded((prev) => !prev)}
+                className="inline-flex items-center gap-1.5 py-0.5 text-[12.5px] font-medium text-[#8E8E99] transition-colors hover:text-[#FAFAFA]"
+              >
+                <span>{streaming ? "Thinking..." : "Reasoning"}</span>
+                {reasoningExpanded ? (
+                  <ChevronDown className="h-3 w-3 shrink-0 opacity-70" strokeWidth={1.75} />
+                ) : (
+                  <ChevronRight className="h-3 w-3 shrink-0 opacity-70" strokeWidth={1.75} />
+                )}
+              </button>
+              {reasoningExpanded && (
+                <div
+                  data-testid="reasoning-content"
+                  className="mt-1 ml-1.5 border-l border-white/[0.08] pl-3 text-[12.5px] leading-relaxed whitespace-pre-wrap text-[var(--text-secondary)]"
+                >
+                  {reasoning}
+                </div>
+              )}
+            </div>
+          )}
+
+          <ToolActivityGroup
+            items={items}
+            streaming={streaming}
+            defaultExpanded={false}
+            onOpenFile={onOpenFile}
+          />
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function ToolActivityGroup({
   items,
   streaming = false,
