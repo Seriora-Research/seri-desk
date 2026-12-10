@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { App } from "../../App";
 import type {
@@ -501,6 +501,88 @@ describe("Phase 5 Settings: Pending Review (Memory & Skills) and Plugins & MCP",
       expect(within(policyPanel).getByTestId("policy-editor")).toHaveValue(
         "- Do not scan huge files with read_file; instead grep first. (Except: <150 lines.)\n",
       );
+    });
+  });
+
+  it("shows live step-by-step progress bar during EvolveModal execution", async () => {
+    const deferred: {
+      emitProgress?: (event: import("../../bindings/tauri").PolicyEvolveProgress) => void;
+      resolveRun?: (report: import("../../bindings/tauri").PolicyEvolveReport_Serialize) => void;
+    } = {};
+
+    const client = createPreviewClient({
+      providerKeys: { anthropic: "sk-ant-test-key" },
+      onRunPolicyEvolve: (_input, onProgress) =>
+        new Promise((resolve) => {
+          deferred.emitProgress = onProgress;
+          deferred.resolveRun = resolve;
+        }),
+    });
+    const store = createAppStore(client);
+    render(<App store={store} />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("settings-btn")).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByTestId("settings-btn"));
+    const modal = await screen.findByTestId("settings-modal");
+    fireEvent.click(within(modal).getByTestId("settings-nav-review"));
+    fireEvent.click(await within(modal).findByTestId("review-evolve-btn"));
+
+    const evolveModal = await screen.findByTestId("evolve-modal");
+    await waitFor(() => {
+      expect(within(evolveModal).getByTestId("evolve-run-btn")).not.toBeDisabled();
+    });
+
+    fireEvent.click(within(evolveModal).getByTestId("evolve-run-btn"));
+
+    const progressEl = await within(evolveModal).findByTestId("evolve-progress");
+    expect(within(evolveModal).queryByTestId("evolve-run-btn")).not.toBeInTheDocument();
+    expect(within(progressEl).getByRole("progressbar")).toBeInTheDocument();
+
+    act(() => {
+      deferred.emitProgress?.({
+        stage: "analyzing",
+        current: 4,
+        total: 4,
+        percent: 72,
+        message: "Analyzing recurring harness patterns across 4 sessions...",
+      });
+    });
+
+    await waitFor(() => {
+      expect(within(progressEl).getByText("72%")).toBeInTheDocument();
+      expect(within(progressEl).getByTestId("evolve-step-compacting")).toHaveAttribute(
+        "data-state",
+        "done",
+      );
+      expect(within(progressEl).getByTestId("evolve-step-analyzing")).toHaveAttribute(
+        "data-state",
+        "active",
+      );
+      expect(within(progressEl).getByTestId("evolve-step-validating")).toHaveAttribute(
+        "data-state",
+        "pending",
+      );
+    });
+
+    act(() => {
+      deferred.resolveRun?.({
+        targetTier: "frontier",
+        sessionsAnalyzed: 4,
+        newlyCompactedLlm: 1,
+        newlyCompactedTrivial: 0,
+        operationsAccepted: 1,
+        operationsDropped: 0,
+        stagedProposalId: "rev-policy-live",
+        summary: "Staged 1 harness policy rule in Pending Review.",
+        usage: { inputTokens: 1000, outputTokens: 200, cacheReadTokens: 0, cacheWriteTokens: 0 },
+      });
+    });
+
+    await waitFor(() => {
+      expect(within(evolveModal).getByTestId("evolve-result-banner")).toBeInTheDocument();
+      expect(within(evolveModal).queryByTestId("evolve-progress")).not.toBeInTheDocument();
     });
   });
 });

@@ -1,9 +1,20 @@
-import { AlertCircle, AlertTriangle, ArrowRight, CheckCircle2, Sparkles, X } from "lucide-react";
+import {
+  AlertCircle,
+  AlertTriangle,
+  ArrowRight,
+  Check,
+  CheckCircle2,
+  Loader2,
+  Sparkles,
+  X,
+} from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import type {
   ModelTier,
   PolicyEvolvePreview_Serialize,
+  PolicyEvolveProgress,
   PolicyEvolveReport_Serialize,
+  PolicyEvolveStage,
 } from "../../bindings/tauri";
 import { Badge, Button, Modal } from "../../components/ui";
 import { formatError } from "../../lib/ipc";
@@ -19,6 +30,21 @@ const TIER_OPTIONS: Array<{ id: ModelTier; label: string; hint: string }> = [
   { id: "standard", label: "Standard", hint: "Mini, Flash, Haiku, fast/mid-tier models" },
   { id: "local-small", label: "Local Small", hint: "Local models under 70B" },
 ];
+
+const PROGRESS_STEPS: ReadonlyArray<{ id: PolicyEvolveStage; label: string }> = [
+  { id: "compacting", label: "Compact session trajectories" },
+  { id: "filtering", label: "Filter eligible tier traces" },
+  { id: "analyzing", label: "Analyze recurring harness patterns" },
+  { id: "validating", label: "Validate evidence & stage diff" },
+];
+
+const STAGE_ORDER: Record<PolicyEvolveStage, number> = {
+  compacting: 0,
+  filtering: 1,
+  analyzing: 2,
+  validating: 3,
+  done: 4,
+};
 
 function formatUsdEstimate(cost: number | null): string {
   if (cost === null || !Number.isFinite(cost)) return "Included / unknown";
@@ -72,12 +98,14 @@ export function EvolveModal() {
   const [preview, setPreview] = useState<PolicyEvolvePreview_Serialize | null>(null);
   const [previewLoading, setPreviewLoading] = useState(false);
   const [running, setRunning] = useState(false);
+  const [progress, setProgress] = useState<PolicyEvolveProgress | null>(null);
   const [report, setReport] = useState<PolicyEvolveReport_Serialize | null>(null);
   const [localError, setLocalError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!open) return;
     setTargetTier(policyTier);
+    setProgress(null);
     setReport(null);
     setLocalError(null);
     if (recommendedAnalyzer) {
@@ -125,14 +153,26 @@ export function EvolveModal() {
     setRunning(true);
     setLocalError(null);
     setReport(null);
+    setProgress({
+      stage: "compacting",
+      current: 0,
+      total: preview?.pendingUncompactedSessions ?? 0,
+      percent: 5,
+      message: "Preparing session trajectories...",
+    });
     try {
-      const res = await runPolicyEvolve({
-        targetTier,
-        providerId: activeAnalyzer.providerId,
-        modelId: activeAnalyzer.modelId,
-        credentialKind: activeAnalyzer.credentialKind,
-        credentialId: activeAnalyzer.credentialId ?? null,
-      });
+      const res = await runPolicyEvolve(
+        {
+          targetTier,
+          providerId: activeAnalyzer.providerId,
+          modelId: activeAnalyzer.modelId,
+          credentialKind: activeAnalyzer.credentialKind,
+          credentialId: activeAnalyzer.credentialId ?? null,
+        },
+        (evt) => {
+          setProgress(evt);
+        },
+      );
       setReport(res);
     } catch (err) {
       setLocalError(formatError(err));
@@ -180,6 +220,7 @@ export function EvolveModal() {
                 <button
                   key={opt.id}
                   type="button"
+                  disabled={running}
                   data-testid={`evolve-tier-${opt.id}`}
                   onClick={() => setTargetTier(opt.id)}
                   className={`rounded-md px-2.5 py-1.5 text-left transition-colors ${
@@ -332,21 +373,93 @@ export function EvolveModal() {
           </div>
         )}
 
-        <div className="flex items-center justify-end gap-2 pt-1">
-          <Button variant="ghost" size="sm" onClick={closeEvolveModal} disabled={running}>
-            Close
-          </Button>
-          <Button
-            variant="primary"
-            size="sm"
-            data-testid="evolve-run-btn"
-            disabled={running || previewLoading || !activeAnalyzer || !preview?.canRun}
-            onClick={() => void handleRun()}
+        {running && progress ? (
+          <div
+            data-testid="evolve-progress"
+            className="flex flex-col gap-3 rounded-xl bg-white/[0.03] px-4 py-3.5"
           >
-            <Sparkles className="h-3.5 w-3.5" strokeWidth={1.5} />
-            <span>{running ? "Analyzing..." : "Run Evolution"}</span>
-          </Button>
-        </div>
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex min-w-0 items-center gap-2">
+                <Loader2
+                  className="h-3.5 w-3.5 shrink-0 animate-spin text-[#FAFAFA]"
+                  strokeWidth={1.75}
+                />
+                <span className="truncate text-xs font-medium text-[#FAFAFA]">
+                  {progress.message}
+                </span>
+              </div>
+              <span className="shrink-0 font-mono text-[11px] text-[#8E8E99]">
+                {Math.min(100, Math.max(0, progress.percent))}%
+              </span>
+            </div>
+
+            <div
+              role="progressbar"
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={Math.min(100, Math.max(0, progress.percent))}
+              className="h-1 w-full overflow-hidden rounded-full bg-white/[0.08]"
+            >
+              <div
+                className="h-full rounded-full bg-[#FAFAFA] transition-all duration-300 ease-out"
+                style={{ width: `${Math.min(100, Math.max(4, progress.percent))}%` }}
+              />
+            </div>
+
+            <ol className="flex flex-col gap-1.5 pt-0.5">
+              {PROGRESS_STEPS.map((step) => {
+                const currentIdx = STAGE_ORDER[progress.stage];
+                const stepIdx = STAGE_ORDER[step.id];
+                const isDone = currentIdx > stepIdx;
+                const isActive = currentIdx === stepIdx;
+                const counter =
+                  step.id === "compacting" && isActive && progress.total > 0
+                    ? ` (${progress.current}/${progress.total})`
+                    : "";
+                return (
+                  <li
+                    key={step.id}
+                    data-testid={`evolve-step-${step.id}`}
+                    data-state={isDone ? "done" : isActive ? "active" : "pending"}
+                    className={`flex items-center gap-2 text-[11.5px] transition-colors ${
+                      isActive ? "text-[#FAFAFA]" : isDone ? "text-[#8E8E99]" : "text-[#52525B]"
+                    }`}
+                  >
+                    <span className="flex h-3.5 w-3.5 shrink-0 items-center justify-center">
+                      {isDone ? (
+                        <Check className="h-3 w-3 text-[#86efac]" strokeWidth={2} />
+                      ) : isActive ? (
+                        <span className="h-1.5 w-1.5 rounded-full bg-[#FAFAFA]" />
+                      ) : (
+                        <span className="h-1 w-1 rounded-full bg-[#3F3F46]" />
+                      )}
+                    </span>
+                    <span>
+                      {step.label}
+                      {counter}
+                    </span>
+                  </li>
+                );
+              })}
+            </ol>
+          </div>
+        ) : (
+          <div className="flex items-center justify-end gap-2 pt-1">
+            <Button variant="ghost" size="sm" onClick={closeEvolveModal}>
+              Close
+            </Button>
+            <Button
+              variant="primary"
+              size="sm"
+              data-testid="evolve-run-btn"
+              disabled={previewLoading || !activeAnalyzer || !preview?.canRun}
+              onClick={() => void handleRun()}
+            >
+              <Sparkles className="h-3.5 w-3.5" strokeWidth={1.5} />
+              <span>Run Evolution</span>
+            </Button>
+          </div>
+        )}
       </div>
     </Modal>
   );

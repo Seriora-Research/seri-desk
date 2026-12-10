@@ -6,11 +6,12 @@ use serde_json::Value;
 use seri_core::ProviderSummaryGenerator;
 use seri_extensions::{
     approve_stdio_server, count_policy_rules, download_github_tarball, is_stdio_approved,
-    parse_github_plugin_source, preview_evolve_run, redact_mcp_text, run_evolver_pass,
-    sync_server_trust, ArchivistConfig, EffectiveExtensions, McpServerSpec, McpToolDescriptor,
-    McpTransportConfig, MemoryScope, PluginSummary, PolicyEvolvePreview, PolicyEvolveReport,
-    PolicyRegressionStatus, ReviewProposalView, GLOBAL_MEMORY_CAP, POLICY_CHAR_CAP,
-    POLICY_MAX_RULES, PROJECT_MEMORY_CAP, USER_MEMORY_CAP,
+    parse_github_plugin_source, preview_evolve_run, redact_mcp_text,
+    run_evolver_pass_with_progress, sync_server_trust, ArchivistConfig, EffectiveExtensions,
+    McpServerSpec, McpToolDescriptor, McpTransportConfig, MemoryScope, PluginSummary,
+    PolicyEvolvePreview, PolicyEvolveProgress, PolicyEvolveReport, PolicyRegressionStatus,
+    ReviewProposalView, GLOBAL_MEMORY_CAP, POLICY_CHAR_CAP, POLICY_MAX_RULES, PROJECT_MEMORY_CAP,
+    USER_MEMORY_CAP,
 };
 use seri_providers::{
     classify_model_tier, CredentialKind, ModelTier, StallConfig, StreamRequest,
@@ -433,10 +434,14 @@ pub(crate) async fn preview_policy_evolve_impl(
     .map_err(|err| err.to_string())
 }
 
-pub(crate) async fn run_policy_evolve_impl(
+pub(crate) async fn run_policy_evolve_impl<F>(
     state: &AppState,
     input: RunPolicyEvolveInput,
-) -> Result<PolicyEvolveReport, String> {
+    on_progress: F,
+) -> Result<PolicyEvolveReport, String>
+where
+    F: Fn(PolicyEvolveProgress) + Send + Sync,
+{
     let cancel = state.scheduler_cancel.child_token();
     let target = crate::chat::resolve_turn_target(
         state,
@@ -476,7 +481,7 @@ pub(crate) async fn run_policy_evolve_impl(
     let summarizer =
         ProviderSummaryGenerator::new(state.provider_client.clone(), target.adapter, base_request);
     let inbox = state.review_inbox();
-    run_evolver_pass(
+    run_evolver_pass_with_progress(
         &state.db,
         &state.policies,
         &inbox,
@@ -484,6 +489,7 @@ pub(crate) async fn run_policy_evolve_impl(
         &summarizer,
         &summarizer,
         cancel,
+        &on_progress,
     )
     .await
     .map_err(|err| err.to_string())

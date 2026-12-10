@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use seri_core::{InterruptResponse, TrajectoryConfig, TurnEvent};
 use seri_extensions::{
     ArchivistConfig, HooksTrustStatusView, McpToolDescriptor, PluginSummary, PolicyEvolvePreview,
-    PolicyEvolveReport, ReviewProposalView,
+    PolicyEvolveProgress, PolicyEvolveReport, ReviewProposalView,
 };
 use seri_providers::{
     apply_codex_catalog_overlay, apply_discoveries_to_catalog, apply_grok_catalog_overlay,
@@ -988,8 +988,12 @@ pub async fn preview_policy_evolve(
 pub async fn run_policy_evolve(
     state: State<'_, AppState>,
     input: RunPolicyEvolveInput,
+    on_event: Channel<PolicyEvolveProgress>,
 ) -> Result<PolicyEvolveReport, String> {
-    run_policy_evolve_impl(&state, input).await
+    run_policy_evolve_impl(&state, input, move |progress| {
+        let _ = on_event.send(progress);
+    })
+    .await
 }
 
 #[tauri::command]

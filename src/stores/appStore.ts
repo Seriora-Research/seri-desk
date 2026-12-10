@@ -40,6 +40,7 @@ import type {
   PlanStatus,
   PluginSummary_Serialize,
   PolicyEvolvePreview_Serialize,
+  PolicyEvolveProgress,
   PolicyEvolveReport_Serialize,
   PolicyOverviewView_Serialize,
   Project,
@@ -393,6 +394,7 @@ export interface AppActions {
   ) => Promise<PolicyEvolvePreview_Serialize>;
   runPolicyEvolve: (
     input: RunPolicyEvolveInput_Deserialize,
+    onProgress?: (event: PolicyEvolveProgress) => void,
   ) => Promise<PolicyEvolveReport_Serialize>;
   loadPluginsAndMcp: (projectId?: string | null) => Promise<void>;
   installPluginFromFolder: (sourceDir: string) => Promise<PluginSummary_Serialize>;
@@ -2592,9 +2594,9 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
         return client.previewPolicyEvolve(input);
       },
 
-      async runPolicyEvolve(input) {
+      async runPolicyEvolve(input, onProgress) {
         set({ error: null });
-        const report = await client.runPolicyEvolve(input);
+        const report = await client.runPolicyEvolve(input, onProgress);
         await get().loadPendingReviews();
         return report;
       },
