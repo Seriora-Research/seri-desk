@@ -76,6 +76,7 @@ import {
   effortToRequestParam,
   extractFileDiffFromPreview,
   getAvailableCatalogModels,
+  getVisibleCatalogModels,
   MAX_IMAGE_BYTES,
   type ModelExecutionPrefs,
   modelKey,
@@ -99,6 +100,7 @@ import {
 import { createStreamBuffer } from "../lib/streamBuffer";
 
 export type SettingsSection =
+  | "models"
   | "providers"
   | "subscriptions"
   | "local"
@@ -145,6 +147,7 @@ export interface AppState {
   selectedSpeedMode: SpeedMode;
   modelPrefsByKey: Record<string, ModelExecutionPrefs>;
   catalogModels: CatalogModel_Serialize[];
+  modelVisibility: Record<string, boolean>;
   catalogLoading: boolean;
   pendingInterruptBySession: Record<string, InterruptRequest_Deserialize | null>;
   toolEventsBySession: Record<string, ToolActivityItem[]>;
@@ -286,6 +289,7 @@ export interface AppActions {
   setSelectedEffort: (effort: ReasoningEffort) => void;
   setSelectedContextWindow: (tokens: number | null) => void;
   setSelectedSpeedMode: (mode: SpeedMode) => void;
+  setModelVisibility: (updates: Record<string, boolean>) => Promise<void>;
   refreshCatalog: (refreshRemote?: boolean) => Promise<void>;
   loadPermissionPolicy: (projectId?: string | null) => Promise<PermissionPolicy_Serialize | null>;
   savePermissionPolicy: (
@@ -442,14 +446,11 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
         state.credentialAccounts,
         state.localDiscoveries,
       );
+      const visible = getVisibleCatalogModels(available, state.modelVisibility);
       const activeSessions = state.sessionsByProject[state.activeProjectId] ?? [];
       const activeSession =
         activeSessions.find((session) => session.id === state.activeSessionId) ?? null;
-      const nextModel = resolveSelectedModelForSession(
-        available,
-        state.selectedModel,
-        activeSession,
-      );
+      const nextModel = resolveSelectedModelForSession(visible, state.selectedModel, activeSession);
       const executionState = resolveModelExecutionState(
         nextModel,
         state.modelPrefsByKey,
@@ -558,6 +559,7 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
       selectedSpeedMode: "standard",
       modelPrefsByKey: {},
       catalogModels: [],
+      modelVisibility: {},
       catalogLoading: false,
       pendingInterruptBySession: {},
       toolEventsBySession: {},
@@ -622,6 +624,7 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
             subscriptionsOverview,
             credentialAccounts,
             catalogModels,
+            modelVisibility,
             globalPolicy,
             projectPolicy,
             pendingReviews,
@@ -631,6 +634,7 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
             client.listSubscriptionsOverview().catch(() => get().subscriptionsOverview),
             client.listCredentialAccounts().catch(() => get().credentialAccounts),
             client.listCatalogModels(false).catch(() => get().catalogModels),
+            client.getModelVisibility().catch(() => get().modelVisibility),
             client.getPermissionPolicy(null).catch(() => get().globalPermissionPolicy),
             client.getPermissionPolicy(activeProjectId).catch(() => null),
             client.listPendingReviews().catch(() => get().pendingReviews),
@@ -641,6 +645,7 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
             subscriptionsOverview,
             credentialAccounts,
             catalogModels,
+            modelVisibility,
             pendingReviews,
             activeSkills,
             globalPermissionPolicy: globalPolicy,
@@ -1182,8 +1187,9 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
               state.credentialAccounts,
               state.localDiscoveries,
             );
+            const visible = getVisibleCatalogModels(available, state.modelVisibility);
             const resolved = resolveSelectedModelForSession(
-              available,
+              visible,
               state.selectedModel,
               transcript.session,
             );
@@ -1932,21 +1938,43 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
         });
       },
 
+      async setModelVisibility(updates) {
+        const prev = get().modelVisibility;
+        const optimistic = { ...prev, ...updates };
+        set({ modelVisibility: optimistic });
+        reconcileSelectedModel();
+        try {
+          const persisted = await client.updateModelVisibility(updates);
+          set({ modelVisibility: persisted });
+          reconcileSelectedModel();
+        } catch (err) {
+          set({ modelVisibility: prev, error: formatError(err) });
+          reconcileSelectedModel();
+        }
+      },
+
       async refreshCatalog(refreshRemote = false) {
         set({ catalogLoading: true });
         try {
-          const [providerStatuses, subscriptionsOverview, credentialAccounts, catalogModels] =
-            await Promise.all([
-              client.listProviderStatuses(),
-              client.listSubscriptionsOverview(),
-              client.listCredentialAccounts(),
-              client.listCatalogModels(refreshRemote),
-            ]);
+          const [
+            providerStatuses,
+            subscriptionsOverview,
+            credentialAccounts,
+            catalogModels,
+            modelVisibility,
+          ] = await Promise.all([
+            client.listProviderStatuses(),
+            client.listSubscriptionsOverview(),
+            client.listCredentialAccounts(),
+            client.listCatalogModels(refreshRemote),
+            client.getModelVisibility().catch(() => get().modelVisibility),
+          ]);
           set({
             providerStatuses,
             subscriptionsOverview,
             credentialAccounts,
             catalogModels,
+            modelVisibility,
             catalogLoading: false,
           });
           reconcileSelectedModel();
