@@ -1,5 +1,6 @@
 import { AlertCircle, Folder, Globe } from "lucide-react";
 import { useEffect, useMemo, useRef } from "react";
+import { SeriLogo } from "../../components/SeriLogo";
 import { useAppSelector } from "../../stores/appStore";
 import { PlanArtifactCard } from "../artifacts/PlanArtifactCard";
 import { InterruptCard } from "../interrupts/InterruptCard";
@@ -127,19 +128,7 @@ export function ChatView() {
             data-testid="chat-empty-state"
             className="mx-auto flex w-full max-w-3xl flex-col items-center text-center"
           >
-            <svg
-              width="30"
-              height="30"
-              viewBox="0 0 24 24"
-              fill="none"
-              aria-hidden="true"
-              className="mb-4 text-white/20"
-            >
-              <path
-                d="M12 3.2C8.4 3.2 5.7 5.4 5.7 8.4c0 2.7 2.2 4.1 5.6 4.9l1.4.33c2.4.57 3.6 1.25 3.6 2.55 0 1.6-1.6 2.62-4.1 2.62-2.2 0-3.9-.86-4.7-2.2l-2.1 1.45C6.7 20.1 9.1 21.2 12.2 21.2c3.9 0 6.7-2.2 6.7-5.3 0-2.8-2.1-4.2-5.7-5.05l-1.4-.33c-2.2-.52-3.5-1.15-3.5-2.32 0-1.45 1.4-2.4 3.7-2.4 1.9 0 3.3.7 4.1 1.85l2.05-1.42C16.9 4.2 14.8 3.2 12 3.2Z"
-                fill="currentColor"
-              />
-            </svg>
+            <SeriLogo width={96} height={20} className="mb-4 text-white/25" />
 
             <h1 className="text-[22px] font-semibold tracking-[-0.024em] text-[#FAFAFA]">
               {activeSession && activeSession.title !== "New session"
