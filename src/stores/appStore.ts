@@ -206,7 +206,7 @@ export interface AppActions {
   goForwardSession: () => Promise<void>;
   setCheckpointsOpen: (open: boolean) => void;
   toggleCheckpointsOpen: () => void;
-  createSession: (title?: string | null) => Promise<SessionSummary | null>;
+  createSession: (title?: string | null, projectId?: string) => Promise<SessionSummary | null>;
   deleteSession: (id: string) => Promise<boolean>;
   setSearchQuery: (query: string) => Promise<void>;
   setSearchAllProjects: (all: boolean) => Promise<void>;
@@ -644,7 +644,17 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
             client.listProjects(get().includeArchived),
           ]);
           const activeProjectId = resolveFallbackProjectId(projects, get().activeProjectId);
-          const sessions = await client.listSessions(activeProjectId);
+          const sessionEntries = await Promise.all(
+            projects.map(async (project) => {
+              const list = await client.listSessions(project.id).catch(() => []);
+              return [project.id, list] as const;
+            }),
+          );
+          const sessionsByProject: Record<string, SessionSummary[]> = {};
+          for (const [pid, list] of sessionEntries) {
+            sessionsByProject[pid] = list;
+          }
+          const sessions = sessionsByProject[activeProjectId] ?? [];
           const nextSessionId = sessions.some((session) => session.id === get().activeSessionId)
             ? get().activeSessionId
             : (sessions[0]?.id ?? null);
@@ -654,7 +664,7 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
             activeProjectId,
             sessionsByProject: {
               ...state.sessionsByProject,
-              [activeProjectId]: sessions,
+              ...sessionsByProject,
             },
             activeSessionId: nextSessionId,
             navHistory: [{ projectId: activeProjectId, sessionId: nextSessionId }],
@@ -886,14 +896,15 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
         set((state) => ({ checkpointsOpen: !state.checkpointsOpen }));
       },
 
-      async createSession(title) {
-        const projectId = get().activeProjectId;
+      async createSession(title, targetProjectId) {
+        const projectId = targetProjectId ?? get().activeProjectId;
         set({ error: null });
         try {
           const created = await client.createSession({ projectId, title: title ?? null });
           set((state) => {
             const existing = state.sessionsByProject[projectId] ?? [];
             return {
+              activeProjectId: projectId,
               sessionsByProject: {
                 ...state.sessionsByProject,
                 [projectId]: [created, ...existing],
