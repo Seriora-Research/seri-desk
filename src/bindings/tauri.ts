@@ -19,6 +19,7 @@ export const commands = {
 	compactSession: (sessionId: string, instructions: string | null, options?: InvokeOptions) => __TAURI_INVOKE<CompactionOutcomeView>("compact_session", { sessionId, instructions }, options),
 	forkSession: (sessionId: string, upToSeq: number, newTitle: string | null, options?: InvokeOptions) => __TAURI_INVOKE<SessionSummary_Serialize>("fork_session", { sessionId, upToSeq, newTitle }, options),
 	updateSessionTitle: (sessionId: string, title: string, options?: InvokeOptions) => __TAURI_INVOKE<SessionSummary_Serialize>("update_session_title", { sessionId, title }, options),
+	generateSessionTitle: (input: GenerateSessionTitleInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<SessionSummary_Serialize>("generate_session_title", { input }, options),
 	attachSessionImage: (sessionId: string, bytesBase64: string, options?: InvokeOptions) => __TAURI_INVOKE<AttachedImageView>("attach_session_image", { sessionId, bytesBase64 }, options),
 	exportSessionMarkdown: (sessionId: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("export_session_markdown", { sessionId }, options),
 	searchMessages: (projectId: string | null, query: string, limit: number | null, options?: InvokeOptions) => __TAURI_INVOKE<MessageSearchHit[]>("search_messages", { projectId, query, limit }, options),
@@ -464,6 +465,26 @@ export type FileDiff_Serialize = {
 	added: number,
 	removed: number,
 	hunks: DiffHunk_Serialize[],
+};
+
+export type GenerateSessionTitleInput = GenerateSessionTitleInput_Serialize | GenerateSessionTitleInput_Deserialize;
+
+export type GenerateSessionTitleInput_Deserialize = {
+	sessionId: string,
+	providerId: string,
+	modelId: string,
+	credentialKind: CredentialKind,
+	credentialId?: string | null,
+	expectedCurrentTitle?: string | null,
+};
+
+export type GenerateSessionTitleInput_Serialize = {
+	sessionId: string,
+	providerId: string,
+	modelId: string,
+	credentialKind: CredentialKind,
+	credentialId: string | null,
+	expectedCurrentTitle: string | null,
 };
 
 export type GrokOAuthConfig = {

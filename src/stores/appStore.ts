@@ -100,6 +100,7 @@ import {
   GENERAL_PROJECT_ID,
   type RuntimeMode,
 } from "../lib/ipc";
+import { deriveInitialSessionTitle } from "../lib/sessionTitle";
 import { createStreamBuffer } from "../lib/streamBuffer";
 
 export type SettingsSection =
@@ -217,6 +218,7 @@ export interface AppActions {
   goForwardSession: () => Promise<void>;
   setCheckpointsOpen: (open: boolean) => void;
   toggleCheckpointsOpen: () => void;
+  startNewConversation: (projectId?: string) => Promise<void>;
   createSession: (title?: string | null, projectId?: string) => Promise<SessionSummary | null>;
   deleteSession: (id: string) => Promise<boolean>;
   setSearchQuery: (query: string) => Promise<void>;
@@ -298,6 +300,7 @@ export interface AppActions {
     text: string,
     attachmentShas?: string[],
     optimisticAttachments?: AttachedImageView[],
+    pendingFiles?: File[],
   ) => Promise<void>;
   cancelActiveTurn: (sessionId?: string) => Promise<void>;
   compactActiveSession: (instructions?: string | null) => Promise<CompactionOutcomeView | null>;
@@ -915,6 +918,36 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
         set((state) => ({ checkpointsOpen: !state.checkpointsOpen }));
       },
 
+      async startNewConversation(targetProjectId) {
+        const projectId = targetProjectId ?? get().activeProjectId;
+        const switchingProject = projectId !== get().activeProjectId;
+        set({
+          activeProjectId: projectId,
+          activeSessionId: null,
+          checkpointsOpen: false,
+          error: null,
+        });
+        recordNavEntry(projectId, null);
+        if (switchingProject) {
+          try {
+            const [sessions, , activeSkills] = await Promise.all([
+              client.listSessions(projectId),
+              get().loadPermissionPolicy(projectId),
+              client.listActiveSkills(projectId).catch(() => []),
+            ]);
+            set((state) => ({
+              sessionsByProject: {
+                ...state.sessionsByProject,
+                [projectId]: sessions,
+              },
+              activeSkills,
+            }));
+          } catch (err) {
+            set({ error: formatError(err) });
+          }
+        }
+      },
+
       async createSession(title, targetProjectId) {
         const projectId = targetProjectId ?? get().activeProjectId;
         set({ error: null });
@@ -1339,9 +1372,9 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
         }
       },
 
-      async sendMessage(text, attachmentShas = [], optimisticAttachments = []) {
+      async sendMessage(text, attachmentShas = [], optimisticAttachments = [], pendingFiles = []) {
         const trimmed = text.trim();
-        if (trimmed.length === 0 && attachmentShas.length === 0) {
+        if (trimmed.length === 0 && attachmentShas.length === 0 && pendingFiles.length === 0) {
           return;
         }
 
@@ -1355,12 +1388,34 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
         }
 
         let sessionId = get().activeSessionId;
+        let createdLazily = false;
+        const resolvedShas = [...attachmentShas];
+        const resolvedOptimisticAttachments = [...optimisticAttachments];
+
         if (!sessionId) {
-          const created = await get().createSession();
+          const initialTitle = deriveInitialSessionTitle(
+            trimmed,
+            resolvedShas.length + pendingFiles.length,
+          );
+          const created = await get().createSession(initialTitle);
           if (!created) {
             return;
           }
           sessionId = created.id;
+          createdLazily = true;
+        }
+
+        if (pendingFiles.length > 0) {
+          for (const file of pendingFiles) {
+            const attached = await get().attachImage(sessionId, file);
+            if (attached && !resolvedShas.includes(attached.sha256)) {
+              resolvedShas.push(attached.sha256);
+              resolvedOptimisticAttachments.push(attached);
+            }
+          }
+          if (trimmed.length === 0 && resolvedShas.length === 0) {
+            return;
+          }
         }
 
         if (get().streamingBySession[sessionId]?.turnActive) {
@@ -1370,6 +1425,7 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
         const existingTranscript = get().transcriptsBySession[sessionId];
         const prevMaxSeq =
           existingTranscript?.messages[existingTranscript.messages.length - 1]?.seq ?? 0;
+        const isFirstMessageInSession = createdLazily || prevMaxSeq === 0;
 
         set((state) => ({
           error: null,
@@ -1391,7 +1447,7 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
               ...createEmptyStreamState(),
               turnActive: true,
               optimisticUserText: trimmed,
-              optimisticAttachments: [...optimisticAttachments],
+              optimisticAttachments: resolvedOptimisticAttachments,
             },
           },
         }));
@@ -1437,7 +1493,7 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
             {
               sessionId,
               text: trimmed,
-              attachmentShas,
+              attachmentShas: resolvedShas,
               providerId: model.providerId,
               modelId: model.modelId,
               credentialKind: model.credentialKind,
@@ -1803,6 +1859,40 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
           upsertSessionInList(transcript.session);
           void get().loadCheckpoints(sessionId);
           void get().loadPermissionPolicy(transcript.session.projectId);
+
+          if (isFirstMessageInSession && doneReason !== "cancelled") {
+            const expectedTitle = transcript.session.title;
+            void client
+              .generateSessionTitle({
+                sessionId,
+                providerId: model.providerId,
+                modelId: model.modelId,
+                credentialKind: model.credentialKind,
+                credentialId: model.credentialId ?? null,
+                expectedCurrentTitle: expectedTitle,
+              })
+              .then((updated) => {
+                if (updated.title !== expectedTitle) {
+                  upsertSessionInList(updated);
+                  set((state) => {
+                    const existing = state.transcriptsBySession[sessionId];
+                    if (!existing) return {};
+                    return {
+                      transcriptsBySession: {
+                        ...state.transcriptsBySession,
+                        [sessionId]: {
+                          ...existing,
+                          session: updated,
+                        },
+                      },
+                    };
+                  });
+                }
+              })
+              .catch(() => {
+                // Keep the heuristic title derived from the first message.
+              });
+          }
         } catch (err) {
           streamBuffer.flush();
           streamBuffer.dispose();

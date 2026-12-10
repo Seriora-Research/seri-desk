@@ -47,6 +47,23 @@ const SLASH_COMMAND_ICONS: Record<SlashCommandIcon, LucideIcon> = {
   skill: Sparkles,
 };
 
+interface PendingDraftImage {
+  id: string;
+  file: File;
+  previewUrl: string;
+  mime: string;
+  bytes: number;
+}
+
+function revokePendingPreviews(items: readonly PendingDraftImage[]) {
+  if (typeof URL === "undefined" || typeof URL.revokeObjectURL !== "function") return;
+  for (const item of items) {
+    if (item.previewUrl.startsWith("blob:")) {
+      URL.revokeObjectURL(item.previewUrl);
+    }
+  }
+}
+
 const COMPOSER_TEXT_CLASSES =
   "w-full text-[14.5px] leading-[1.6] tracking-[-0.006em] whitespace-pre-wrap break-words";
 
@@ -62,7 +79,7 @@ export function ChatComposer() {
   const setActiveProjectPermissionMode = useAppSelector((s) => s.setActiveProjectPermissionMode);
   const setPlanMode = useAppSelector((s) => s.setPlanMode);
   const togglePlanMode = useAppSelector((s) => s.togglePlanMode);
-  const createSession = useAppSelector((s) => s.createSession);
+  const startNewConversation = useAppSelector((s) => s.startNewConversation);
   const compactActiveSession = useAppSelector((s) => s.compactActiveSession);
   const undoLastCheckpoint = useAppSelector((s) => s.undoLastCheckpoint);
   const sendMessage = useAppSelector((s) => s.sendMessage);
@@ -71,6 +88,7 @@ export function ChatComposer() {
 
   const [draft, setDraft] = useState("");
   const [attachments, setAttachments] = useState<AttachedImageView[]>([]);
+  const [pendingDraftImages, setPendingDraftImages] = useState<PendingDraftImage[]>([]);
   const [attachmentError, setAttachmentError] = useState<string | null>(null);
   const [dragging, setDragging] = useState(false);
   const [menuDismissed, setMenuDismissed] = useState(false);
@@ -127,6 +145,10 @@ export function ChatComposer() {
     if (lastSessionIdRef.current !== activeSessionId) {
       lastSessionIdRef.current = activeSessionId;
       setAttachments([]);
+      setPendingDraftImages((prev) => {
+        revokePendingPreviews(prev);
+        return [];
+      });
       setAttachmentError(null);
     }
   }, [activeSessionId]);
@@ -153,11 +175,31 @@ export function ChatComposer() {
     if (list.length === 0) return;
 
     setAttachmentError(null);
-    let sessionId = activeSessionId;
+    const sessionId = activeSessionId;
+
     if (!sessionId) {
-      const created = await createSession();
-      if (!created) return;
-      sessionId = created.id;
+      const nextItems: PendingDraftImage[] = [];
+      for (const file of list) {
+        if (file.size > MAX_IMAGE_BYTES) {
+          setAttachmentError(`"${file.name}" exceeds the 4 MiB image limit.`);
+          continue;
+        }
+        const previewUrl =
+          typeof URL !== "undefined" && typeof URL.createObjectURL === "function"
+            ? URL.createObjectURL(file)
+            : "";
+        nextItems.push({
+          id: `${file.name}:${file.size}:${file.lastModified}:${Math.random().toString(36).slice(2, 8)}`,
+          file,
+          previewUrl,
+          mime: file.type || "image/png",
+          bytes: file.size,
+        });
+      }
+      if (nextItems.length > 0) {
+        setPendingDraftImages((prev) => [...prev, ...nextItems]);
+      }
+      return;
     }
 
     for (const file of list) {
@@ -178,6 +220,7 @@ export function ChatComposer() {
     cmd: SlashCommandDef,
     args: string,
     currentAttachments: AttachedImageView[],
+    currentPendingFiles: File[],
   ): Promise<boolean> => {
     const shas = currentAttachments.map((a) => a.sha256);
 
@@ -191,8 +234,12 @@ export function ChatComposer() {
       setPlanMode(true);
       resetDraft();
       setAttachments([]);
+      setPendingDraftImages((prev) => {
+        revokePendingPreviews(prev);
+        return [];
+      });
       setAttachmentError(null);
-      await sendMessage(args, shas, currentAttachments);
+      await sendMessage(args, shas, currentAttachments, currentPendingFiles);
       return true;
     }
 
@@ -205,9 +252,13 @@ export function ChatComposer() {
       if (!selectedModel) return true;
       resetDraft();
       setAttachments([]);
+      setPendingDraftImages((prev) => {
+        revokePendingPreviews(prev);
+        return [];
+      });
       setAttachmentError(null);
       await setActiveProjectPermissionMode(cmd.permissionMode);
-      await sendMessage(args, shas, currentAttachments);
+      await sendMessage(args, shas, currentAttachments, currentPendingFiles);
       return true;
     }
 
@@ -227,7 +278,7 @@ export function ChatComposer() {
 
     if (cmd.name === "new") {
       resetDraft();
-      await createSession();
+      await startNewConversation();
       return true;
     }
 
@@ -236,7 +287,12 @@ export function ChatComposer() {
 
   const acceptMenuCommand = (cmd: SlashCommandDef, preferInsert: boolean) => {
     if (!preferInsert && !cmd.takesArgs && cmd.kind === "builtin") {
-      void executeBuiltinSlash(cmd, "", attachments);
+      void executeBuiltinSlash(
+        cmd,
+        "",
+        attachments,
+        pendingDraftImages.map((item) => item.file),
+      );
       return;
     }
     const nextValue = `${cmd.command} `;
@@ -256,15 +312,17 @@ export function ChatComposer() {
   const handleSubmit = async () => {
     if (turnActive) return;
     const trimmed = draft.trim();
-    if (trimmed.length === 0 && attachments.length === 0) return;
+    if (trimmed.length === 0 && attachments.length === 0 && pendingDraftImages.length === 0) return;
 
     const currentAttachments = attachments;
+    const currentPendingFiles = pendingDraftImages.map((item) => item.file);
 
     if (parsedSlash.command?.kind === "builtin") {
       const handled = await executeBuiltinSlash(
         parsedSlash.command,
         parsedSlash.args,
         currentAttachments,
+        currentPendingFiles,
       );
       if (handled) return;
     }
@@ -274,8 +332,12 @@ export function ChatComposer() {
     const shas = currentAttachments.map((a) => a.sha256);
     resetDraft();
     setAttachments([]);
+    setPendingDraftImages((prev) => {
+      revokePendingPreviews(prev);
+      return [];
+    });
     setAttachmentError(null);
-    await sendMessage(trimmed, shas, currentAttachments);
+    await sendMessage(trimmed, shas, currentAttachments, currentPendingFiles);
   };
 
   const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -366,11 +428,12 @@ export function ChatComposer() {
     }
   };
 
+  const totalAttachmentCount = attachments.length + pendingDraftImages.length;
   const hasHighlightedSlash = parsedSlash.command !== null;
   const canSend =
     !turnActive &&
     (isStandaloneBuiltinSlash(parsedSlash) ||
-      (selectedModel !== null && (draft.trim().length > 0 || attachments.length > 0)));
+      (selectedModel !== null && (draft.trim().length > 0 || totalAttachmentCount > 0)));
 
   return (
     <form
@@ -426,7 +489,7 @@ export function ChatComposer() {
         </div>
       )}
 
-      {attachments.length > 0 && (
+      {totalAttachmentCount > 0 && (
         <div
           data-testid="composer-attachments"
           className="flex flex-wrap gap-2 border-b border-[var(--border-hairline)] px-3 pt-2.5 pb-2"
@@ -449,6 +512,41 @@ export function ChatComposer() {
                 aria-label="Remove image attachment"
                 onClick={() =>
                   setAttachments((prev) => prev.filter((item) => item.sha256 !== att.sha256))
+                }
+                className="rounded p-0.5 text-[var(--text-muted)] transition-colors hover:bg-[#222229] hover:text-[var(--text-primary)]"
+              >
+                <X className="h-3 w-3" strokeWidth={1.5} />
+              </button>
+            </div>
+          ))}
+          {pendingDraftImages.map((item) => (
+            <div
+              key={item.id}
+              className="group relative flex items-center gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-1 pr-2"
+            >
+              {item.previewUrl ? (
+                <img
+                  src={item.previewUrl}
+                  alt={`Pending ${item.mime}`}
+                  className="h-9 w-9 rounded object-cover"
+                />
+              ) : (
+                <div className="flex h-9 w-9 items-center justify-center rounded bg-white/[0.06] text-[10px] text-[#71717A]">
+                  IMG
+                </div>
+              )}
+              <span className="font-mono text-[10px] text-[var(--text-secondary)]">
+                {Math.max(1, Math.round(item.bytes / 1024))} KB
+              </span>
+              <button
+                type="button"
+                aria-label="Remove image attachment"
+                onClick={() =>
+                  setPendingDraftImages((prev) => {
+                    const target = prev.find((p) => p.id === item.id);
+                    if (target) revokePendingPreviews([target]);
+                    return prev.filter((p) => p.id !== item.id);
+                  })
                 }
                 className="rounded p-0.5 text-[var(--text-muted)] transition-colors hover:bg-[#222229] hover:text-[var(--text-primary)]"
               >
