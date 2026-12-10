@@ -353,6 +353,7 @@ describe("Settings: Providers, Subscriptions & Local Models", () => {
               pricing: null,
               contextTiers: [],
               speedTiers: [],
+              modelTier: "local-small",
             },
           ],
         },

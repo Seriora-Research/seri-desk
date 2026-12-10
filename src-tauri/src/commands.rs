@@ -1822,6 +1822,7 @@ mod tests {
             pricing: None,
             context_tiers: Vec::new(),
             speed_tiers: Vec::new(),
+            model_tier: seri_providers::ModelTier::default(),
         }];
         save_cached_subscription_models(&state.db, GROK_SUB_CATALOG_CACHE_KEY, &cached_grok);
 

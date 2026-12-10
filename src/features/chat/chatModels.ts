@@ -9,6 +9,7 @@ import type {
   DoneReason,
   FileDiff_Serialize,
   LocalEndpointDiscovery_Serialize,
+  ModelTier,
   ProviderStatusView_Serialize,
   ReasoningEffort,
   ReasoningSupport,
@@ -91,6 +92,7 @@ export interface SelectedModel {
   reasoning: ReasoningSupport;
   contextTiers: ContextTier[];
   speedTiers: SpeedTier[];
+  modelTier?: ModelTier;
 }
 
 export interface ModelExecutionPrefs {
@@ -171,6 +173,7 @@ export function toSelectedModel(
     reasoning: model.reasoning,
     contextTiers: [...(model.contextTiers ?? [])],
     speedTiers: [...(model.speedTiers ?? [])],
+    modelTier: model.modelTier,
   };
 }
 

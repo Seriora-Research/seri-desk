@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::types::{CatalogModel, CredentialKind};
+use crate::types::{CatalogModel, CredentialKind, ModelPricing, ReasoningEffort, ReasoningSupport};
 
 pub const ANTHROPIC_1M_BETA_HEADER: &str = "context-1m-2025-08-07";
 pub const OPENAI_PRIORITY_SERVICE_TIER: &str = "priority";
@@ -106,81 +106,182 @@ fn contains_token_delimited(haystack: &str, needle: &str) -> bool {
     false
 }
 
-pub fn classify_model_tier(
+const FRONTIER_INPUT_PRICE_USD_PER_M: f64 = 2.50;
+const FRONTIER_OUTPUT_PRICE_USD_PER_M: f64 = 10.0;
+
+pub fn normalize_model_slug(model_id: &str) -> String {
+    let trimmed = model_id.trim().trim_start_matches('~');
+    let after_slash = trimmed.rsplit('/').next().unwrap_or(trimmed);
+    let without_tag = after_slash.split(':').next().unwrap_or(after_slash);
+    let without_region = without_tag.split('@').next().unwrap_or(without_tag);
+    without_region.to_ascii_lowercase()
+}
+
+fn has_version_at_least(slug: &str, prefix: &str, min_major: u32) -> bool {
+    let mut start = 0;
+    while let Some(pos) = slug[start..].find(prefix) {
+        let abs = start + pos;
+        let before_ok = abs == 0
+            || !slug[..abs]
+                .chars()
+                .next_back()
+                .is_some_and(|c| c.is_ascii_alphanumeric());
+        let after = abs + prefix.len();
+        if before_ok {
+            let digits_len = slug[after..]
+                .bytes()
+                .take_while(|b| b.is_ascii_digit())
+                .count();
+            if digits_len > 0 {
+                let digits_end = after + digits_len;
+                let boundary_ok = digits_end == slug.len()
+                    || !slug[digits_end..]
+                        .chars()
+                        .next()
+                        .is_some_and(|c| c.is_ascii_alphabetic());
+                if boundary_ok {
+                    if let Ok(major) = slug[after..digits_end].parse::<u32>() {
+                        if major >= min_major {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+        start = after;
+    }
+    false
+}
+
+fn is_small_tier_slug(slug: &str) -> bool {
+    const STANDARD_DISQUALIFIERS: &[&str] = &[
+        "mini", "nano", "flash", "haiku", "lite", "small", "instant", "fast",
+    ];
+    if STANDARD_DISQUALIFIERS
+        .iter()
+        .any(|tok| contains_token_delimited(slug, tok))
+    {
+        return true;
+    }
+
+    const SMALL_PARAM_TOKENS: &[&str] = &[
+        "1b", "2b", "3b", "4b", "7b", "8b", "9b", "12b", "14b", "16b", "24b", "27b", "32b",
+    ];
+    SMALL_PARAM_TOKENS
+        .iter()
+        .any(|tok| contains_token_delimited(slug, tok))
+}
+
+fn is_frontier_family_slug(slug: &str) -> bool {
+    if has_version_at_least(slug, "gpt-", 5)
+        || has_version_at_least(slug, "grok-", 3)
+        || has_version_at_least(slug, "gemini-", 3)
+        || has_version_at_least(slug, "o", 3)
+        || has_version_at_least(slug, "deepseek-r", 1)
+        || has_version_at_least(slug, "deepseek-v", 3)
+        || has_version_at_least(slug, "kimi-k", 2)
+        || has_version_at_least(slug, "glm-", 5)
+    {
+        return true;
+    }
+
+    if slug.contains("qwen") && contains_token_delimited(slug, "max") {
+        return true;
+    }
+
+    const FRONTIER_MARKERS: &[&str] = &[
+        "opus",
+        "sonnet",
+        "fable",
+        "gpt-4.5",
+        "gpt-astra",
+        "codex",
+        "gemini-2.5-pro",
+        "gemini-pro-latest",
+        "gemini-carbon",
+        "glm-4.5",
+    ];
+    FRONTIER_MARKERS.iter().any(|marker| slug.contains(marker))
+}
+
+fn is_frontier_priced(pricing: &ModelPricing) -> bool {
+    (pricing.input_per_million_usd.is_finite()
+        && pricing.input_per_million_usd >= FRONTIER_INPUT_PRICE_USD_PER_M)
+        || (pricing.output_per_million_usd.is_finite()
+            && pricing.output_per_million_usd >= FRONTIER_OUTPUT_PRICE_USD_PER_M)
+}
+
+fn has_multi_level_high_reasoning(reasoning_support: Option<&ReasoningSupport>) -> bool {
+    matches!(
+        reasoning_support,
+        Some(ReasoningSupport::Effort { values })
+            if values.len() >= 3
+                && values
+                    .iter()
+                    .any(|v| matches!(v, ReasoningEffort::High | ReasoningEffort::Max))
+    )
+}
+
+pub fn classify_model_tier_with_metadata(
     _provider_id: &str,
     model_id: &str,
     credential_kind: CredentialKind,
+    pricing: Option<&ModelPricing>,
+    reasoning: bool,
+    reasoning_support: Option<&ReasoningSupport>,
 ) -> ModelTier {
-    let slug = model_id
-        .trim()
-        .rsplit('/')
-        .next()
-        .unwrap_or(model_id)
-        .to_ascii_lowercase();
+    let slug = normalize_model_slug(model_id);
 
     if credential_kind == CredentialKind::Local {
+        let local_slug = model_id
+            .trim()
+            .rsplit('/')
+            .next()
+            .unwrap_or(model_id)
+            .to_ascii_lowercase();
         const LARGE_LOCAL_TOKENS: &[&str] =
             &["70b", "72b", "120b", "123b", "235b", "405b", "671b", "685b"];
         if LARGE_LOCAL_TOKENS
             .iter()
-            .any(|tok| contains_token_delimited(&slug, tok))
-            || slug.contains("deepseek-r1")
-            || slug.contains("deepseek-v3")
-            || slug.contains("deepseek-v4")
+            .any(|tok| contains_token_delimited(&local_slug, tok))
+            || has_version_at_least(&local_slug, "deepseek-r", 1)
+            || has_version_at_least(&local_slug, "deepseek-v", 3)
         {
             return ModelTier::Standard;
         }
         return ModelTier::LocalSmall;
     }
 
-    const STANDARD_DISQUALIFIERS: &[&str] = &[
-        "mini", "nano", "flash", "haiku", "lite", "small", "instant", "fast",
-    ];
-    if STANDARD_DISQUALIFIERS
-        .iter()
-        .any(|tok| contains_token_delimited(&slug, tok))
-    {
+    let has_reasoning =
+        reasoning || reasoning_support.is_some_and(|rs| !matches!(rs, ReasoningSupport::None));
+
+    if let Some(p) = pricing {
+        if has_reasoning && is_frontier_priced(p) {
+            return ModelTier::Frontier;
+        }
+    }
+
+    if is_small_tier_slug(&slug) {
         return ModelTier::Standard;
     }
 
-    const SMALL_PARAM_TOKENS: &[&str] = &[
-        "1b", "2b", "3b", "4b", "7b", "8b", "9b", "12b", "14b", "16b", "24b", "27b", "32b",
-    ];
-    if SMALL_PARAM_TOKENS
-        .iter()
-        .any(|tok| contains_token_delimited(&slug, tok))
-    {
-        return ModelTier::Standard;
+    if pricing.is_none() && has_multi_level_high_reasoning(reasoning_support) {
+        return ModelTier::Frontier;
     }
 
-    const FRONTIER_MARKERS: &[&str] = &[
-        "opus",
-        "sonnet",
-        "gpt-5",
-        "gpt-4.5",
-        "o3",
-        "o4",
-        "codex",
-        "grok-4",
-        "grok-3",
-        "gemini-2.5-pro",
-        "gemini-3",
-        "gemini-4",
-        "deepseek-r1",
-        "deepseek-v3",
-        "deepseek-v4",
-        "qwen3-max",
-        "qwen4-max",
-        "qwen-max",
-        "kimi-k2",
-        "glm-4.5",
-        "glm-5",
-    ];
-    if FRONTIER_MARKERS.iter().any(|marker| slug.contains(marker)) {
+    if is_frontier_family_slug(&slug) {
         return ModelTier::Frontier;
     }
 
     ModelTier::Standard
+}
+
+pub fn classify_model_tier(
+    provider_id: &str,
+    model_id: &str,
+    credential_kind: CredentialKind,
+) -> ModelTier {
+    classify_model_tier_with_metadata(provider_id, model_id, credential_kind, None, false, None)
 }
 
 #[derive(
@@ -440,18 +541,69 @@ fn derive_speed_tiers(
     }
 }
 
+fn pricing_rank(p: &ModelPricing) -> (f64, f64) {
+    let out = if p.output_per_million_usd.is_finite() {
+        p.output_per_million_usd
+    } else {
+        0.0
+    };
+    let inp = if p.input_per_million_usd.is_finite() {
+        p.input_per_million_usd
+    } else {
+        0.0
+    };
+    (out, inp)
+}
+
 pub fn enrich_catalog_models(models: &mut [CatalogModel], ollama_endpoint_ids: &HashSet<String>) {
     let mut route_models: HashMap<(String, CredentialKind), HashSet<String>> = HashMap::new();
+    let mut reference_by_slug: HashMap<String, (ModelPricing, bool)> = HashMap::new();
+
     for model in models.iter() {
         route_models
             .entry((model.provider_id.clone(), model.credential_kind))
             .or_default()
             .insert(model.model_id.clone());
+
+        if model.credential_kind == CredentialKind::Local {
+            continue;
+        }
+        if let Some(ref pricing) = model.pricing {
+            let slug = normalize_model_slug(&model.model_id);
+            let has_reasoning = !matches!(model.reasoning, ReasoningSupport::None);
+            reference_by_slug
+                .entry(slug)
+                .and_modify(|(existing_pricing, existing_reasoning)| {
+                    *existing_reasoning |= has_reasoning;
+                    if pricing_rank(pricing) > pricing_rank(existing_pricing) {
+                        *existing_pricing = pricing.clone();
+                    }
+                })
+                .or_insert_with(|| (pricing.clone(), has_reasoning));
+        }
     }
 
     for model in models.iter_mut() {
         model.context_tiers = derive_context_tiers(model, ollama_endpoint_ids);
         model.speed_tiers = derive_speed_tiers(model, &route_models);
+
+        let ref_meta = if model.pricing.is_none() && model.credential_kind != CredentialKind::Local
+        {
+            reference_by_slug.get(&normalize_model_slug(&model.model_id))
+        } else {
+            None
+        };
+        let effective_pricing = model.pricing.as_ref().or_else(|| ref_meta.map(|(p, _)| p));
+        let effective_reasoning =
+            !matches!(model.reasoning, ReasoningSupport::None) || ref_meta.is_some_and(|(_, r)| *r);
+        model.model_tier = classify_model_tier_with_metadata(
+            &model.provider_id,
+            &model.model_id,
+            model.credential_kind,
+            effective_pricing,
+            effective_reasoning,
+            Some(&model.reasoning),
+        );
     }
 }
 
@@ -551,6 +703,7 @@ mod tests {
             pricing: None,
             context_tiers: Vec::new(),
             speed_tiers: Vec::new(),
+            model_tier: ModelTier::default(),
         }
     }
 
@@ -997,5 +1150,160 @@ mod tests {
         assert_eq!(ModelTier::parse("local-small"), Some(ModelTier::LocalSmall));
         assert_eq!(ModelTier::parse("standard"), Some(ModelTier::Standard));
         assert_eq!(ModelTier::parse("frontier"), Some(ModelTier::Frontier));
+    }
+
+    #[test]
+    fn hybrid_tier_classifier_handles_pricing_subscriptions_and_future_versions() {
+        let frontier_price = ModelPricing {
+            input_per_million_usd: 8.0,
+            output_per_million_usd: 40.0,
+            cache_read_per_million_usd: None,
+            cache_write_per_million_usd: None,
+        };
+        let cheap_price = ModelPricing {
+            input_per_million_usd: 0.25,
+            output_per_million_usd: 1.0,
+            cache_read_per_million_usd: None,
+            cache_write_per_million_usd: None,
+        };
+        let high_effort = ReasoningSupport::Effort {
+            values: vec![
+                ReasoningEffort::Low,
+                ReasoningEffort::Medium,
+                ReasoningEffort::High,
+            ],
+        };
+
+        // Priced reasoning frontier models (including unknown names & priority -fast variants)
+        assert_eq!(
+            classify_model_tier_with_metadata(
+                "openrouter",
+                "openai/gpt-6.2-astra",
+                CredentialKind::ApiKey,
+                Some(&frontier_price),
+                true,
+                Some(&high_effort),
+            ),
+            ModelTier::Frontier
+        );
+        assert_eq!(
+            classify_model_tier_with_metadata(
+                "openrouter",
+                "openai/gpt-6.2-astra-fast",
+                CredentialKind::ApiKey,
+                Some(&frontier_price),
+                true,
+                Some(&high_effort),
+            ),
+            ModelTier::Frontier
+        );
+        assert_eq!(
+            classify_model_tier_with_metadata(
+                "openrouter",
+                "sakana/fugu-ultra-v2",
+                CredentialKind::ApiKey,
+                Some(&ModelPricing {
+                    input_per_million_usd: 5.0,
+                    output_per_million_usd: 30.0,
+                    cache_read_per_million_usd: None,
+                    cache_write_per_million_usd: None,
+                }),
+                true,
+                Some(&ReasoningSupport::Toggle),
+            ),
+            ModelTier::Frontier
+        );
+        // Expensive non-reasoning legacy model stays Standard
+        assert_eq!(
+            classify_model_tier_with_metadata(
+                "openrouter",
+                "openai/gpt-4o-2024-05-13",
+                CredentialKind::ApiKey,
+                Some(&ModelPricing {
+                    input_per_million_usd: 5.0,
+                    output_per_million_usd: 15.0,
+                    cache_read_per_million_usd: None,
+                    cache_write_per_million_usd: None,
+                }),
+                false,
+                Some(&ReasoningSupport::None),
+            ),
+            ModelTier::Standard
+        );
+        // Cheap fast/mini models stay Standard even with reasoning
+        assert_eq!(
+            classify_model_tier_with_metadata(
+                "openrouter",
+                "xai/grok-4-fast",
+                CredentialKind::ApiKey,
+                Some(&cheap_price),
+                true,
+                Some(&high_effort),
+            ),
+            ModelTier::Standard
+        );
+
+        // Future major versions without pricing
+        for id in [
+            "openai/gpt-6.2-astra",
+            "openai/gpt-7",
+            "xai/grok-5",
+            "google/gemini-5-pro",
+            "openai/o5",
+            "anthropic/claude-fable-5.2",
+            "deepseek/deepseek-v5",
+            "moonshotai/kimi-k3",
+            "z-ai/glm-6",
+            "qwen/qwen5-max",
+        ] {
+            assert_eq!(
+                classify_model_tier("openrouter", id, CredentialKind::ApiKey),
+                ModelTier::Frontier,
+                "expected Frontier for {id}"
+            );
+        }
+
+        // Step 1 + Step 2 inside enrich_catalog_models:
+        // - Unpriced subscription model inherits pricing+reasoning from models.dev reference
+        // - Brand-new unpriced preview uses multi-level reasoning capability fallback
+        // - Mini preview stays Standard even with multi-level reasoning
+        let mut ref_model = make_model(
+            "openrouter",
+            "openai/gpt-6.2-astra-fast",
+            CredentialKind::ApiKey,
+            256_000,
+        );
+        ref_model.pricing = Some(frontier_price);
+        ref_model.reasoning = high_effort.clone();
+
+        let sub_crossref = make_model(
+            "openai-codex",
+            "gpt-6.2-astra-fast",
+            CredentialKind::Subscription,
+            256_000,
+        );
+        let mut sub_preview = make_model(
+            "openai-codex",
+            "brand-new-orion-preview",
+            CredentialKind::Subscription,
+            256_000,
+        );
+        sub_preview.reasoning = high_effort.clone();
+
+        let mut sub_preview_mini = make_model(
+            "openai-codex",
+            "brand-new-orion-mini",
+            CredentialKind::Subscription,
+            256_000,
+        );
+        sub_preview_mini.reasoning = high_effort;
+
+        let mut models = vec![ref_model, sub_crossref, sub_preview, sub_preview_mini];
+        enrich_catalog_models(&mut models, &HashSet::new());
+
+        assert_eq!(models[0].model_tier, ModelTier::Frontier);
+        assert_eq!(models[1].model_tier, ModelTier::Frontier);
+        assert_eq!(models[2].model_tier, ModelTier::Frontier);
+        assert_eq!(models[3].model_tier, ModelTier::Standard);
     }
 }

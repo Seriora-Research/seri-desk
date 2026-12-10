@@ -433,6 +433,7 @@ mod tests {
             pricing: None,
             context_tiers: Vec::new(),
             speed_tiers: Vec::new(),
+            model_tier: crate::capabilities::ModelTier::default(),
         }]);
 
         // Local request when endpoint is offline NEVER reroutes to cloud anthropic key.

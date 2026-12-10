@@ -411,6 +411,7 @@ impl LocalRuntimeService {
                 pricing: None,
                 context_tiers: Vec::new(),
                 speed_tiers: Vec::new(),
+                model_tier: crate::capabilities::ModelTier::default(),
             };
 
             if let Some(override_rec) = override_map.get(model_id.as_str()) {
@@ -551,6 +552,7 @@ fn build_openai_catalog_models(
             pricing: None,
             context_tiers: Vec::new(),
             speed_tiers: Vec::new(),
+            model_tier: crate::capabilities::ModelTier::default(),
         };
 
         if let Some(override_rec) = override_map.get(entry.id.as_str()) {
@@ -821,6 +823,7 @@ mod tests {
             pricing: None,
             context_tiers: Vec::new(),
             speed_tiers: Vec::new(),
+            model_tier: crate::capabilities::ModelTier::default(),
         };
 
         let ov = LocalModelOverrideRecord {

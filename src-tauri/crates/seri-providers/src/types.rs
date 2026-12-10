@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use specta_typescript::Number;
 
-use crate::capabilities::{ContextTier, SpeedTier};
+use crate::capabilities::{ContextTier, ModelTier, SpeedTier};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
@@ -111,6 +111,8 @@ pub struct CatalogModel {
     pub context_tiers: Vec<ContextTier>,
     #[serde(default)]
     pub speed_tiers: Vec<SpeedTier>,
+    #[serde(default)]
+    pub model_tier: ModelTier,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, specta::Type)]

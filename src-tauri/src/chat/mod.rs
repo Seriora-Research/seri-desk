@@ -20,8 +20,8 @@ use seri_extensions::{
     render_always_rules_tier, render_skills_tier, HookRunner, RuleInjector, RULE_MARKER_OPEN,
 };
 use seri_providers::{
-    classify_model_tier, ChatMessage, ContentPart, CredentialKind, MessageRole, ReasoningEffort,
-    SpeedMode, StallConfig, StreamRequest, TurnExecutionOptions,
+    ChatMessage, ContentPart, CredentialKind, MessageRole, ReasoningEffort, SpeedMode, StallConfig,
+    StreamRequest, TurnExecutionOptions,
 };
 use seri_storage::artifacts::{validate_and_sniff_image, MAX_IMAGE_BYTES};
 use seri_storage::models::{PlanRecord, SessionSummary, StoredMessage};
@@ -339,11 +339,7 @@ where
     let local_date = current_local_date();
     let git_branch = detect_git_branch(&workspace_roots);
 
-    let turn_model_tier = classify_model_tier(
-        &target.provider_id,
-        &target.model_id,
-        target.credential_kind,
-    );
+    let turn_model_tier = target.model_tier;
     let policy_tier = state.policies.read_active_for_prompt(turn_model_tier);
     let system_prompt = build_system_prompt(&PromptTiers {
         stable: build_stable_tier(prompt_mode),
@@ -408,11 +404,7 @@ where
         project_id: session.project_id.clone(),
         provider_id: target.provider_id.clone(),
         model_id: target.model_id.clone(),
-        model_tier: classify_model_tier(
-            &target.provider_id,
-            &target.model_id,
-            target.credential_kind,
-        ),
+        model_tier: target.model_tier,
         credential_kind: target.credential_kind,
     };
     let speed_mode_str = match input.speed_mode.unwrap_or_default() {

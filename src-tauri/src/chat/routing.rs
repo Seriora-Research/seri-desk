@@ -4,9 +4,9 @@ use seri_core::DEFAULT_CONTEXT_WINDOW;
 use seri_providers::{
     apply_local_model_override, capabilities_for_local_model, codex_request_headers,
     default_local_capabilities, enrich_catalog_models, grok_request_headers, inference_base_url,
-    resolve_execution_options, CatalogModel, CredentialKind, ModelPricing, OAuthSessionManager,
-    OpenRouterOptions, ProtocolAdapterKind, ProviderCapabilities, ProviderRegistry,
-    ReasoningEffort, ReasoningSupport, TurnExecutionOptions, CODEX_PROVIDER_ID,
+    resolve_execution_options, CatalogModel, CredentialKind, ModelPricing, ModelTier,
+    OAuthSessionManager, OpenRouterOptions, ProtocolAdapterKind, ProviderCapabilities,
+    ProviderRegistry, ReasoningEffort, ReasoningSupport, TurnExecutionOptions, CODEX_PROVIDER_ID,
     DEFAULT_LOCAL_CONTEXT_WINDOW, DEFAULT_LOCAL_MAX_OUTPUT_TOKENS, GROK_PROVIDER_ID,
 };
 use seri_storage::models::LocalPreset;
@@ -42,6 +42,7 @@ pub(crate) struct ResolvedTurnTarget {
     pub(crate) max_output_tokens: Option<u32>,
     pub(crate) pricing: Option<ModelPricing>,
     pub(crate) model_display_name: String,
+    pub(crate) model_tier: ModelTier,
     pub(crate) service_tier: Option<String>,
     pub(crate) ollama_num_ctx: Option<u32>,
     pub(crate) openrouter_sort: Option<String>,
@@ -168,6 +169,7 @@ pub(super) fn resolve_api_key_target_with(
         max_output_tokens,
         pricing,
         model_display_name,
+        model_tier: enriched_model.model_tier,
         service_tier: resolved.service_tier,
         ollama_num_ctx: resolved.ollama_num_ctx,
         openrouter_sort: resolved.openrouter_sort,
@@ -247,6 +249,7 @@ fn finalize_subscription_target(
         max_output_tokens,
         pricing: None,
         model_display_name,
+        model_tier: enriched_model.model_tier,
         service_tier: resolved.service_tier,
         ollama_num_ctx: resolved.ollama_num_ctx,
         openrouter_sort: resolved.openrouter_sort,
@@ -382,6 +385,7 @@ pub(super) fn resolve_local_target_with(
         pricing: None,
         context_tiers: Vec::new(),
         speed_tiers: Vec::new(),
+        model_tier: ModelTier::default(),
     };
     if let Some(ov) = override_rec {
         apply_local_model_override(&mut local_model, ov);
@@ -417,6 +421,7 @@ pub(super) fn resolve_local_target_with(
         max_output_tokens: Some(local_model.max_output_tokens),
         pricing: None,
         model_display_name: local_model.display_name,
+        model_tier: local_model.model_tier,
         service_tier: resolved.service_tier,
         ollama_num_ctx: resolved.ollama_num_ctx,
         openrouter_sort: resolved.openrouter_sort,
@@ -493,6 +498,7 @@ fn find_enriched_catalog_model_in_db(
             pricing: None,
             context_tiers: Vec::new(),
             speed_tiers: Vec::new(),
+            model_tier: ModelTier::default(),
         });
         (None, models.len() - 1)
     };

@@ -178,6 +178,7 @@ export type CatalogModel_Deserialize = {
 	pricing?: ModelPricing_Deserialize | null,
 	contextTiers?: ContextTier[],
 	speedTiers?: SpeedTier[],
+	modelTier?: ModelTier,
 };
 
 export type CatalogModel_Serialize = {
@@ -193,6 +194,7 @@ export type CatalogModel_Serialize = {
 	pricing: ModelPricing_Serialize | null,
 	contextTiers: ContextTier[],
 	speedTiers: SpeedTier[],
+	modelTier: ModelTier,
 };
 
 export type CategoryAction = "ask" | "allow" | "deny";

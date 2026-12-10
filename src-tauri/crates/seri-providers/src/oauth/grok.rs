@@ -672,6 +672,7 @@ pub fn parse_grok_models_payload(body: &Value) -> Vec<CatalogModel> {
             pricing: None,
             context_tiers: Vec::new(),
             speed_tiers: Vec::new(),
+            model_tier: crate::capabilities::ModelTier::default(),
         });
     }
     models
