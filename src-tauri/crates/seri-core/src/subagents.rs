@@ -252,8 +252,8 @@ impl AgentRegistry {
 pub fn builtin_explore_agent() -> AgentDefinition {
     AgentDefinition {
         name: BUILTIN_EXPLORE_ROLE.to_string(),
-        description: "Read-only codebase exploration specialist for finding files, tracing symbols, and summarizing architecture.".to_string(),
-        system_prompt: "You are a read-only exploration subagent. Inspect the codebase using read-only tools and return a concise, grounded summary with exact file paths and line numbers. Never attempt file modifications.".to_string(),
+        description: "Read-only exploration specialist for finding files, tracing symbols, and gathering grounded facts across a workspace.".to_string(),
+        system_prompt: "You are a read-only exploration subagent. Inspect files and directories with read-only tools and return a concise, grounded summary with exact file paths and line numbers. Never attempt modifications or ask the user questions.".to_string(),
         allowed_tools: Some(
             READ_ONLY_BUILTIN_TOOLS
                 .iter()
@@ -270,8 +270,8 @@ pub fn builtin_explore_agent() -> AgentDefinition {
 pub fn builtin_plan_agent() -> AgentDefinition {
     AgentDefinition {
         name: BUILTIN_PLAN_ROLE.to_string(),
-        description: "Read-only implementation planning specialist for analyzing tradeoffs and drafting concrete step-by-step plans.".to_string(),
-        system_prompt: "You are a read-only planning subagent. Analyze the relevant code, constraints, and edge cases, then return a clear, actionable implementation plan with affected files and verification steps.".to_string(),
+        description: "Read-only planning specialist for analyzing constraints, trade-offs, and drafting concrete step-by-step plans.".to_string(),
+        system_prompt: "You are a read-only planning subagent. Inspect the relevant files, constraints, and edge cases, then return a clear, actionable plan with concrete steps, risks, and verification checks.".to_string(),
         allowed_tools: Some(
             READ_ONLY_BUILTIN_TOOLS
                 .iter()
@@ -1192,13 +1192,46 @@ fn resolve_child_route(
     }
 }
 
+fn strip_parent_interactive_overlays(parent_system: &str) -> String {
+    let mut kept = Vec::new();
+    for section in parent_system.split("\n\n") {
+        let trimmed = section.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if trimmed.starts_with("# Asking the user")
+            || trimmed.starts_with("# Plan Mode (Read-Only)")
+        {
+            continue;
+        }
+        kept.push(trimmed);
+    }
+    kept.join("\n\n")
+}
+
 fn compose_child_system_prompt(parent_system: Option<&str>, agent: &AgentDefinition) -> String {
+    let tools_note = match agent.allowed_tools.as_deref() {
+        Some(tools) if !tools.is_empty() => {
+            format!("\nAllowed tools for this role: {}.", tools.join(", "))
+        }
+        _ => String::new(),
+    };
+    let readonly_note = if agent.readonly {
+        " You are strictly read-only: do not attempt file writes, edits, or mutating commands."
+    } else {
+        ""
+    };
     let role_block = format!(
-        "# Subagent Role: {}\n{}\n\nYou are running as a child subagent. Do not attempt to dispatch further subagents. Return your final answer concisely as your sole deliverable to the parent agent.",
+        "# Subagent Role: {}\n{}{}\n\nYou are running as an autonomous child subagent. Do not attempt to call `ask_user`, `todo`, or `dispatch_subagents`.{} Return your final answer concisely as your sole deliverable to the parent agent.",
         agent.name,
-        agent.system_prompt.trim()
+        agent.system_prompt.trim(),
+        tools_note,
+        readonly_note
     );
-    match parent_system.map(str::trim).filter(|s| !s.is_empty()) {
+    match parent_system
+        .map(strip_parent_interactive_overlays)
+        .filter(|s| !s.is_empty())
+    {
         Some(parent) => format!("{parent}\n\n{role_block}"),
         None => role_block,
     }
@@ -2294,5 +2327,17 @@ mod tests {
         assert_eq!(calls.load(Ordering::SeqCst), MAX_CHILD_ITERATIONS as usize);
         assert_eq!(result.results[0].tool_calls_made, MAX_CHILD_ITERATIONS);
         assert!(result.results[0].summary.contains("iteration cap"));
+    }
+
+    #[test]
+    fn compose_child_system_prompt_strips_parent_interactive_overlays_and_lists_role_tools() {
+        let parent = "# Runtime context\n- Platform: Windows\n\n# Asking the user\nUse `ask_user` when needed.\n\n# Plan Mode (Read-Only)\nCall `submit_plan`.";
+        let explore = builtin_explore_agent();
+        let composed = compose_child_system_prompt(Some(parent), &explore);
+        assert!(composed.contains("# Runtime context"));
+        assert!(!composed.contains("# Asking the user"));
+        assert!(!composed.contains("# Plan Mode (Read-Only)"));
+        assert!(composed.contains("Allowed tools for this role: read_file, grep, glob."));
+        assert!(composed.contains("strictly read-only"));
     }
 }

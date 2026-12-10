@@ -11,15 +11,16 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use seri_core::{
     ask_plan_questions_tool_definition, ask_user_tool_definition, build_stable_tier,
-    build_system_prompt, build_volatile_tier, compact_conversation,
-    dispatch_subagents_tool_definition, estimate_window_tokens, execute_ask_plan_questions,
-    execute_ask_user, execute_dispatch_subagents, execute_submit_plan, execute_todo_tool,
-    format_todo_tool_output, is_plan_mode_tool, load_agents_md, run_turn_with_guard,
-    strip_mutating_tool_definitions, submit_plan_tool_definition, todo_list_from_messages,
-    todo_tool_definition, AgentRegistry, CompactionHold, CompactionOutcome, ConversationArchive,
-    CoreError, DenialKind, DoneReason, InterruptGate, InterruptResponse, MaxDuration,
-    ModelStreamer, NoopToolExecutor, PromptTiers, ProviderModelStreamer, ProviderSummaryGenerator,
-    ResolvedChildRoute, RoleRouteOverride, RoleRouteTable, StreamFuture, SubagentDispatchContext,
+    build_system_prompt, build_volatile_tier, compact_conversation, current_local_date,
+    detect_git_branch, dispatch_subagents_tool_definition, estimate_window_tokens,
+    execute_ask_plan_questions, execute_ask_user, execute_dispatch_subagents, execute_submit_plan,
+    execute_todo_tool, format_todo_tool_output, is_plan_mode_tool, load_agents_md,
+    run_turn_with_guard, strip_mutating_tool_definitions, submit_plan_tool_definition,
+    todo_list_from_messages, todo_tool_definition, AgentRegistry, CompactionHold,
+    CompactionOutcome, ConversationArchive, CoreError, DenialKind, DoneReason, InterruptGate,
+    InterruptResponse, MaxDuration, ModelStreamer, NoopToolExecutor, PromptMode, PromptTiers,
+    ProviderModelStreamer, ProviderSummaryGenerator, ResolvedChildRoute, RoleRouteOverride,
+    RoleRouteTable, RuntimePromptContext, StreamFuture, SubagentDispatchContext,
     SubagentRouteResolver, SummaryGenerator, SummaryRequest, TodoItem, ToolCallContext,
     ToolExecutionOutcome, ToolExecutor, TurnConfig, TurnContext, TurnEvent,
     ASK_PLAN_QUESTIONS_TOOL_NAME, ASK_USER_OVERLAY, ASK_USER_TOOL_NAME, DEFAULT_CONTEXT_WINDOW,
@@ -1151,6 +1152,8 @@ where
     .collect::<Vec<_>>()
     .join("\n\n");
 
+    let effective_policy = resolve_effective_policy(&state.db, &session.project_id)?;
+
     let memory_tier = state
         .memories
         .render_memory_tier(Some(&session.project_id))
@@ -1161,16 +1164,29 @@ where
     } else {
         ASK_USER_OVERLAY
     };
+    let prompt_mode = if input.plan_mode {
+        PromptMode::ReadOnly
+    } else {
+        PromptMode::Interactive
+    };
+    let local_date = current_local_date();
+    let git_branch = detect_git_branch(&workspace_roots);
 
     let system_prompt = build_system_prompt(&PromptTiers {
-        stable: build_stable_tier(!input.plan_mode),
+        stable: build_stable_tier(prompt_mode),
         session_context,
-        volatile: build_volatile_tier(
-            &target.model_display_name,
-            std::env::consts::OS,
-            memory_tier.as_deref(),
-            Some(overlay),
-        ),
+        volatile: build_volatile_tier(&RuntimePromptContext {
+            model_display_name: &target.model_display_name,
+            platform: std::env::consts::OS,
+            local_date: Some(&local_date),
+            project_name: Some(&project.name),
+            project_kind: Some(project.kind.as_str()),
+            workspace_roots: &workspace_roots,
+            git_branch: git_branch.as_deref(),
+            permission_mode: Some(effective_policy.mode.as_str()),
+            memory: memory_tier.as_deref(),
+            overlay: Some(overlay),
+        }),
     });
 
     let base_request = StreamRequest {
@@ -1203,8 +1219,6 @@ where
         pricing: target.pricing.clone(),
         ..TurnConfig::default()
     };
-
-    let effective_policy = resolve_effective_policy(&state.db, &session.project_id)?;
 
     let ctx = TurnContext {
         project_id: session.project_id.clone(),

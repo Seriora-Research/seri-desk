@@ -49,7 +49,8 @@ pub use plan::{
 };
 pub use prompt::{
     build_session_context_tier, build_stable_tier, build_system_prompt, build_volatile_tier,
-    load_agents_md, PromptTiers,
+    current_local_date, detect_git_branch, load_agents_md, PromptMode, PromptTiers,
+    RuntimePromptContext,
 };
 pub use scheduler::{
     claim_due_schedules, compute_backoff_delay_ms, compute_next_run_at_ms,
