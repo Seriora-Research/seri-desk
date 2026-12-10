@@ -647,4 +647,126 @@ describe("Minimalist Chat UI", () => {
     expect(sentInputs[1]?.credentialKind).toBe("subscription");
     expect(sentInputs[1]?.credentialId).toBe("sub-chatgpt-work");
   });
+
+  it("autocompletes slash commands, renders inline syntax coloring, and runs /plan, permission, and session commands", async () => {
+    const sentInputs: SendChatInput_Deserialize[] = [];
+    const undoCalls: string[] = [];
+    const client = createPreviewClient({
+      ...createConfiguredSeed(),
+      activeSkillsByProject: {
+        [GENERAL_PROJECT_ID]: [
+          {
+            name: "review-pr",
+            description: "Inspect pull request changes",
+            argumentHint: "[pr-number]",
+            disableModelInvocation: false,
+            author: "workspace",
+            path: "/skills/review-pr/SKILL.md",
+          },
+        ],
+      },
+      onUndoLastCheckpoint: (sessionId) => {
+        undoCalls.push(sessionId);
+        return {
+          preUndoCheckpointId: "chk-pre-undo",
+          restored: [],
+          deleted: [],
+          preserved: [],
+        };
+      },
+      sendChatResponder: async (input, onEvent) => {
+        sentInputs.push(input);
+        const reply = `Reply for: ${input.text}`;
+        onEvent({ type: "text-delta", text: reply });
+        onEvent({
+          type: "done",
+          reason: "no-tool-call",
+          totalUsage: { inputTokens: 10, outputTokens: 5, cacheReadTokens: 0, cacheWriteTokens: 0 },
+          totalCost: { amountUsd: null, status: "included", source: "subscription" },
+        });
+        return { assistantText: reply };
+      },
+    });
+
+    const store = createAppStore(client);
+    render(<App store={store} />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("chat-input")).toBeInTheDocument();
+      expect(screen.getByTestId("model-switcher-btn")).toHaveTextContent("Grok 4");
+    });
+
+    expect(screen.queryByTestId("active-plan-indicator")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("active-perm-indicator")).not.toBeInTheDocument();
+
+    const input = screen.getByTestId("chat-input") as HTMLTextAreaElement;
+
+    fireEvent.change(input, { target: { value: "/" } });
+    const menu = screen.getByTestId("slash-command-menu");
+    expect(within(menu).getByTestId("slash-command-item-plan")).toBeInTheDocument();
+    expect(within(menu).getByTestId("slash-command-item-auto")).toBeInTheDocument();
+    expect(within(menu).getByTestId("slash-command-item-readonly")).toBeInTheDocument();
+    expect(within(menu).getByTestId("slash-command-item-review-pr")).toBeInTheDocument();
+
+    fireEvent.keyDown(input, { key: "ArrowDown" });
+    fireEvent.keyDown(input, { key: "ArrowUp" });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(input.value).toBe("/plan ");
+    expect(screen.queryByTestId("slash-command-menu")).not.toBeInTheDocument();
+
+    fireEvent.change(input, { target: { value: "/plan refactor auth" } });
+    const highlight = screen.getByTestId("composer-slash-highlight");
+    expect(highlight).toHaveTextContent("/plan");
+    expect(highlight.className).toContain("text-[#93c5fd]");
+
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() => {
+      expect(sentInputs).toHaveLength(1);
+      expect(screen.getByText("Reply for: refactor auth")).toBeInTheDocument();
+    });
+    expect(sentInputs[0]?.planMode).toBe(true);
+    expect(sentInputs[0]?.text).toBe("refactor auth");
+    expect(screen.getByTestId("active-plan-indicator")).toHaveTextContent("Plan");
+
+    fireEvent.click(screen.getByTestId("active-plan-indicator"));
+    expect(screen.queryByTestId("active-plan-indicator")).not.toBeInTheDocument();
+
+    const activeInput = screen.getByTestId("chat-input") as HTMLTextAreaElement;
+
+    fireEvent.change(activeInput, { target: { value: "/auto" } });
+    expect(screen.getByTestId("composer-slash-highlight").className).toContain("text-[#86efac]");
+    fireEvent.keyDown(activeInput, { key: "Enter" });
+    await waitFor(() => {
+      expect(screen.getByTestId("active-perm-indicator")).toHaveTextContent("Auto");
+    });
+
+    fireEvent.change(activeInput, { target: { value: "/readonly" } });
+    expect(screen.getByTestId("composer-slash-highlight").className).toContain("text-[#fcd34d]");
+    fireEvent.keyDown(activeInput, { key: "Enter" });
+    await waitFor(() => {
+      expect(screen.getByTestId("active-perm-indicator")).toHaveTextContent("Read-only");
+    });
+
+    fireEvent.change(activeInput, { target: { value: "/ask" } });
+    expect(screen.getByTestId("composer-slash-highlight").className).toContain("text-[#67e8f9]");
+    fireEvent.keyDown(activeInput, { key: "Enter" });
+    await waitFor(() => {
+      expect(screen.queryByTestId("active-perm-indicator")).not.toBeInTheDocument();
+    });
+
+    const activeSessionId = store.getState().activeSessionId;
+    expect(activeSessionId).toBeTruthy();
+    fireEvent.change(activeInput, { target: { value: "/undo" } });
+    expect(screen.getByTestId("composer-slash-highlight").className).toContain("text-[#c4b5fd]");
+    fireEvent.keyDown(activeInput, { key: "Enter" });
+    await waitFor(() => {
+      expect(undoCalls).toEqual([activeSessionId]);
+    });
+
+    fireEvent.change(activeInput, { target: { value: "/new" } });
+    fireEvent.keyDown(activeInput, { key: "Enter" });
+    await waitFor(() => {
+      expect(store.getState().activeSessionId).not.toBe(activeSessionId);
+    });
+  });
 });
