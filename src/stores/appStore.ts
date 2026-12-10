@@ -52,6 +52,7 @@ import type {
   SessionSummary_Serialize,
   SessionTranscriptView_Serialize,
   SkillSummaryView_Serialize,
+  SpeedMode,
   StorageGcReport,
   SubagentRoleRoutesView,
   SubscriptionAccountView_Serialize,
@@ -68,16 +69,22 @@ import type {
 } from "../bindings/tauri";
 import {
   type ActiveStreamState,
+  clampContextWindow,
   clampReasoningEffort,
+  clampSpeedMode,
   createEmptyStreamState,
   effortToRequestParam,
   extractFileDiffFromPreview,
   getAvailableCatalogModels,
   MAX_IMAGE_BYTES,
+  type ModelExecutionPrefs,
+  modelKey,
   readFileAsDataUrl,
+  resolveModelExecutionState,
   resolveSelectedModelForSession,
   type SelectedModel,
   type SubagentActivityItem,
+  supportsFastMode,
   type ToolActivityItem,
   type TurnMetadata,
 } from "../features/chat/chatModels";
@@ -134,6 +141,9 @@ export interface AppState {
   compactingBySession: Record<string, boolean>;
   selectedModel: SelectedModel | null;
   selectedEffort: ReasoningEffort;
+  selectedContextWindow: number | null;
+  selectedSpeedMode: SpeedMode;
+  modelPrefsByKey: Record<string, ModelExecutionPrefs>;
   catalogModels: CatalogModel_Serialize[];
   catalogLoading: boolean;
   pendingInterruptBySession: Record<string, InterruptRequest_Deserialize | null>;
@@ -273,6 +283,8 @@ export interface AppActions {
   exportMarkdown: (sessionId: string) => Promise<string | null>;
   setSelectedModel: (model: SelectedModel | null) => void;
   setSelectedEffort: (effort: ReasoningEffort) => void;
+  setSelectedContextWindow: (tokens: number | null) => void;
+  setSelectedSpeedMode: (mode: SpeedMode) => void;
   refreshCatalog: (refreshRemote?: boolean) => Promise<void>;
   loadPermissionPolicy: (projectId?: string | null) => Promise<PermissionPolicy_Serialize | null>;
   savePermissionPolicy: (
@@ -440,7 +452,12 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
       const nextEffort = nextModel
         ? clampReasoningEffort(nextModel.reasoning, state.selectedEffort)
         : state.selectedEffort;
-      set({ selectedModel: nextModel, selectedEffort: nextEffort });
+      const executionState = resolveModelExecutionState(nextModel, state.modelPrefsByKey);
+      set({
+        selectedModel: nextModel,
+        selectedEffort: nextEffort,
+        ...executionState,
+      });
     };
 
     const upsertSessionInList = (session: SessionSummary_Serialize) => {
@@ -536,6 +553,9 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
       compactingBySession: {},
       selectedModel: null,
       selectedEffort: "medium",
+      selectedContextWindow: null,
+      selectedSpeedMode: "standard",
+      modelPrefsByKey: {},
       catalogModels: [],
       catalogLoading: false,
       pendingInterruptBySession: {},
@@ -1170,7 +1190,12 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
             const nextEffort = resolved
               ? clampReasoningEffort(resolved.reasoning, effortFromSession ?? state.selectedEffort)
               : state.selectedEffort;
-            set({ selectedModel: resolved, selectedEffort: nextEffort });
+            const executionState = resolveModelExecutionState(resolved, state.modelPrefsByKey);
+            set({
+              selectedModel: resolved,
+              selectedEffort: nextEffort,
+              ...executionState,
+            });
           }
           return transcript;
         } catch (err) {
@@ -1266,6 +1291,13 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
 
         try {
           const effortParam = effortToRequestParam(model.reasoning, get().selectedEffort);
+          const contextWindowParam =
+            model.contextTiers.length > 1
+              ? clampContextWindow(model, get().selectedContextWindow)
+              : null;
+          const speedModeParam = supportsFastMode(model)
+            ? clampSpeedMode(model, get().selectedSpeedMode)
+            : null;
           const transcript = await client.sendChatMessage(
             {
               sessionId,
@@ -1278,6 +1310,8 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
               reasoningEffort: effortParam,
               maxDurationSecs: null,
               planMode: get().planMode,
+              contextWindow: contextWindowParam,
+              speedMode: speedModeParam,
             },
             (event) => {
               if (event.type === "text-delta") {
@@ -1807,6 +1841,7 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
           selectedEffort: model
             ? clampReasoningEffort(model.reasoning, state.selectedEffort)
             : state.selectedEffort,
+          ...resolveModelExecutionState(model, state.modelPrefsByKey),
         }));
       },
 
@@ -1815,6 +1850,48 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
           const model = state.selectedModel;
           const clamped = model ? clampReasoningEffort(model.reasoning, effort) : effort;
           return { selectedEffort: clamped };
+        });
+      },
+
+      setSelectedContextWindow(tokens) {
+        set((state) => {
+          const model = state.selectedModel;
+          if (!model) {
+            return { selectedContextWindow: null };
+          }
+          const clamped = clampContextWindow(model, tokens);
+          const key = modelKey(model);
+          return {
+            selectedContextWindow: clamped,
+            modelPrefsByKey: {
+              ...state.modelPrefsByKey,
+              [key]: {
+                ...state.modelPrefsByKey[key],
+                contextWindow: clamped,
+              },
+            },
+          };
+        });
+      },
+
+      setSelectedSpeedMode(mode) {
+        set((state) => {
+          const model = state.selectedModel;
+          const clamped = clampSpeedMode(model, mode);
+          if (!model) {
+            return { selectedSpeedMode: clamped };
+          }
+          const key = modelKey(model);
+          return {
+            selectedSpeedMode: clamped,
+            modelPrefsByKey: {
+              ...state.modelPrefsByKey,
+              [key]: {
+                ...state.modelPrefsByKey[key],
+                speedMode: clamped,
+              },
+            },
+          };
         });
       },
 
