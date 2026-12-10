@@ -35,7 +35,7 @@ const DEFAULT_GROK_CONFIG: GrokOAuthConfig = {
   issuer: "https://auth.x.ai",
   clientId: "b1a00492-073a-47ea-816f-4c329264a828",
   proxyBaseUrl: "https://cli-chat-proxy.grok.com/v1",
-  clientVersion: "1.0.6",
+  clientVersion: "1.0.44",
 };
 
 const DEFAULT_CODEX_CONFIG: CodexOAuthConfig = {
