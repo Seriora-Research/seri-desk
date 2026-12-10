@@ -4,24 +4,91 @@ import {
   GitBranch,
   Globe,
   KeyRound,
+  RefreshCw,
   ShieldCheck,
   Trash2,
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import type {
+  ApiKeyAccountView,
   KeyValidationResult_Serialize,
+  ProviderKind,
   ProviderStatusView_Serialize,
 } from "../../bindings/tauri";
 import { Badge, Button, Input } from "../../components/ui";
 import { formatError } from "../../lib/ipc";
 import { useAppSelector } from "../../stores/appStore";
+import { AccountLabelEditor } from "./AccountLabelEditor";
 
-interface ProviderRowFeedback {
+interface RowFeedback {
   tone: "success" | "warning" | "error";
   message: string;
 }
 
-function feedbackFromValidation(result: KeyValidationResult_Serialize): ProviderRowFeedback {
+interface ProviderOptionMeta {
+  id: string;
+  displayName: string;
+  kind: ProviderKind;
+  defaultBaseUrl: string;
+  shadowedBySubscription: boolean;
+}
+
+const FALLBACK_PROVIDERS: readonly ProviderOptionMeta[] = [
+  {
+    id: "anthropic",
+    displayName: "Anthropic",
+    kind: "nativeCloud",
+    defaultBaseUrl: "https://api.anthropic.com/v1",
+    shadowedBySubscription: false,
+  },
+  {
+    id: "openai",
+    displayName: "OpenAI",
+    kind: "nativeCloud",
+    defaultBaseUrl: "https://api.openai.com/v1",
+    shadowedBySubscription: false,
+  },
+  {
+    id: "google",
+    displayName: "Google",
+    kind: "nativeCloud",
+    defaultBaseUrl: "https://generativelanguage.googleapis.com/v1beta",
+    shadowedBySubscription: false,
+  },
+  {
+    id: "xai",
+    displayName: "xAI",
+    kind: "nativeCloud",
+    defaultBaseUrl: "https://api.x.ai/v1",
+    shadowedBySubscription: false,
+  },
+  {
+    id: "groq",
+    displayName: "Groq",
+    kind: "nativeCloud",
+    defaultBaseUrl: "https://api.groq.com/openai/v1",
+    shadowedBySubscription: false,
+  },
+  {
+    id: "openrouter",
+    displayName: "OpenRouter",
+    kind: "aggregator",
+    defaultBaseUrl: "https://openrouter.ai/api/v1",
+    shadowedBySubscription: false,
+  },
+  {
+    id: "vercel",
+    displayName: "Vercel AI Gateway",
+    kind: "aggregator",
+    defaultBaseUrl: "https://ai-gateway.vercel.sh/v1",
+    shadowedBySubscription: false,
+  },
+];
+
+function feedbackFromValidation(
+  result: KeyValidationResult_Serialize,
+  mode: "save" | "test",
+): RowFeedback {
   if (!result.ok) {
     return {
       tone: "error",
@@ -31,7 +98,14 @@ function feedbackFromValidation(result: KeyValidationResult_Serialize): Provider
   if (result.warning) {
     return {
       tone: "warning",
-      message: `Saved with warning: ${result.warning}`,
+      message:
+        mode === "save" ? `Saved with warning: ${result.warning}` : `Warning: ${result.warning}`,
+    };
+  }
+  if (mode === "test") {
+    return {
+      tone: "success",
+      message: "Live key probe succeeded.",
     };
   }
   return {
@@ -42,35 +116,49 @@ function feedbackFromValidation(result: KeyValidationResult_Serialize): Provider
   };
 }
 
-interface ProviderRowProps {
-  provider: ProviderStatusView_Serialize;
+interface ApiKeyAccountCardProps {
+  account: ApiKeyAccountView;
+  providerMeta?: ProviderOptionMeta;
 }
 
-function ProviderRow({ provider }: ProviderRowProps) {
-  const saveProviderApiKey = useAppSelector((s) => s.saveProviderApiKey);
-  const deleteProviderApiKey = useAppSelector((s) => s.deleteProviderApiKey);
+function ApiKeyAccountCard({ account, providerMeta }: ApiKeyAccountCardProps) {
+  const renameCredentialAccount = useAppSelector((s) => s.renameCredentialAccount);
+  const setDefaultCredentialAccount = useAppSelector((s) => s.setDefaultCredentialAccount);
+  const testApiKeyAccount = useAppSelector((s) => s.testApiKeyAccount);
+  const deleteCredentialAccount = useAppSelector((s) => s.deleteCredentialAccount);
 
-  const [apiKeyDraft, setApiKeyDraft] = useState("");
-  const [busyAction, setBusyAction] = useState<"test" | "skip" | "delete" | null>(null);
-  const [feedback, setFeedback] = useState<ProviderRowFeedback | null>(null);
-
+  const [busyAction, setBusyAction] = useState<"default" | "test" | "delete" | null>(null);
+  const [feedback, setFeedback] = useState<RowFeedback | null>(null);
   const busy = busyAction !== null;
 
-  const handleSave = async (skipValidation: boolean) => {
-    const trimmed = apiKeyDraft.trim();
-    if (trimmed.length === 0) {
-      setFeedback({ tone: "error", message: "API key cannot be empty." });
-      return;
-    }
-
-    setBusyAction(skipValidation ? "skip" : "test");
+  const handleRename = async (nextLabel: string) => {
     setFeedback(null);
     try {
-      const result = await saveProviderApiKey(provider.id, trimmed, skipValidation);
-      setFeedback(feedbackFromValidation(result));
-      if (result.ok) {
-        setApiKeyDraft("");
-      }
+      await renameCredentialAccount(account.id, nextLabel);
+      setFeedback({ tone: "success", message: `Renamed to "${nextLabel}".` });
+    } catch (err) {
+      setFeedback({ tone: "error", message: formatError(err) });
+    }
+  };
+
+  const handleSetDefault = async () => {
+    setBusyAction("default");
+    setFeedback(null);
+    try {
+      await setDefaultCredentialAccount(account.id);
+    } catch (err) {
+      setFeedback({ tone: "error", message: formatError(err) });
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleTest = async () => {
+    setBusyAction("test");
+    setFeedback(null);
+    try {
+      const result = await testApiKeyAccount(account.id);
+      setFeedback(feedbackFromValidation(result, "test"));
     } catch (err) {
       setFeedback({ tone: "error", message: formatError(err) });
     } finally {
@@ -82,129 +170,95 @@ function ProviderRow({ provider }: ProviderRowProps) {
     setBusyAction("delete");
     setFeedback(null);
     try {
-      await deleteProviderApiKey(provider.id);
-      setFeedback({ tone: "success", message: "API key removed from Keychain." });
+      await deleteCredentialAccount(account.id);
     } catch (err) {
       setFeedback({ tone: "error", message: formatError(err) });
-    } finally {
       setBusyAction(null);
     }
   };
 
   return (
     <article
-      data-testid={`provider-row-${provider.id}`}
-      className="flex flex-col gap-3 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-primary)] p-4"
+      data-testid={`api-key-account-${account.id}`}
+      className="flex flex-col gap-2.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-primary)] p-3.5"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex min-w-0 items-center gap-2">
-          <KeyRound
-            className="h-3.5 w-3.5 shrink-0 text-[var(--text-secondary)]"
-            strokeWidth={1.5}
-          />
-          <span className="truncate text-sm font-medium text-[var(--text-primary)]">
-            {provider.displayName}
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          <Badge className="border-[#254434] bg-[#102018] text-[#86efac]">API</Badge>
+          <span className="text-xs text-[var(--text-secondary)]">
+            {account.providerDisplayName}
           </span>
-          <Badge variant={provider.kind === "aggregator" ? "subtle" : "default"}>
-            {provider.kind === "aggregator" ? "Aggregator" : "Native"}
-          </Badge>
-          {provider.shadowedBySubscription && (
-            <Badge
-              data-testid={`provider-shadowed-${provider.id}`}
-              className="border-[#26382b] bg-[#111c15] text-[#86efac]"
-            >
-              <ShieldCheck className="h-2.5 w-2.5" strokeWidth={1.75} />
-              <span>Covered by subscription</span>
+          <span aria-hidden="true" className="text-xs text-[var(--text-muted)]">
+            ·
+          </span>
+          <AccountLabelEditor
+            accountId={account.id}
+            label={account.label}
+            disabled={busy}
+            onRename={handleRename}
+          />
+          {providerMeta && (
+            <Badge variant={providerMeta.kind === "aggregator" ? "subtle" : "muted"}>
+              {providerMeta.kind === "aggregator" ? "Aggregator" : "Native"}
             </Badge>
           )}
-        </div>
-
-        <div className="flex items-center gap-2">
-          {provider.configured && provider.maskedKey ? (
-            <span
-              data-testid={`provider-masked-key-${provider.id}`}
-              className="rounded border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2 py-0.5 font-mono text-[11px] text-[var(--text-secondary)]"
+          {account.isDefault && (
+            <Badge
+              data-testid={`default-account-badge-${account.id}`}
+              className="border-[#254434] bg-[#102018] text-[#86efac]"
             >
-              {provider.maskedKey}
-            </span>
-          ) : (
-            <Badge variant="muted">Not configured</Badge>
+              Active
+            </Badge>
           )}
+          <span
+            data-testid={`api-key-masked-${account.id}`}
+            className="rounded border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2 py-0.5 font-mono text-[11px] text-[var(--text-secondary)]"
+          >
+            {account.maskedKey}
+          </span>
         </div>
-      </div>
 
-      <p className="font-mono text-[11px] text-[var(--text-muted)]">{provider.defaultBaseUrl}</p>
-
-      {provider.configured && provider.shadowedBySubscription && (
-        <p className="text-[11px] text-[var(--text-muted)]">
-          API key is stored but unused while the {provider.displayName} subscription is connected.
-          Failed subscription requests never fall back to this key.
-        </p>
-      )}
-
-      <div className="flex flex-wrap items-center gap-2">
-        <div className="min-w-[200px] flex-1">
-          <Input
-            type="password"
-            autoComplete="off"
-            value={apiKeyDraft}
-            onChange={(event) => setApiKeyDraft(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key === "Enter") {
-                event.preventDefault();
-                void handleSave(false);
-              }
-            }}
-            placeholder={
-              provider.configured
-                ? `Replace ${provider.displayName} API key...`
-                : `Enter ${provider.displayName} API key...`
-            }
-            aria-label={`${provider.displayName} API key`}
-            data-testid={`provider-key-input-${provider.id}`}
+        <div className="flex flex-wrap items-center gap-1.5">
+          {!account.isDefault && (
+            <Button
+              variant="secondary"
+              size="sm"
+              disabled={busy}
+              data-testid={`set-default-account-${account.id}`}
+              onClick={() => void handleSetDefault()}
+            >
+              Set active
+            </Button>
+          )}
+          <Button
+            variant="ghost"
+            size="sm"
             disabled={busy}
-          />
-        </div>
-
-        <Button
-          variant="primary"
-          size="sm"
-          data-testid={`provider-key-save-${provider.id}`}
-          disabled={busy || apiKeyDraft.trim().length === 0}
-          onClick={() => void handleSave(false)}
-        >
-          <Check className="h-3 w-3" strokeWidth={1.75} />
-          <span>{busyAction === "test" ? "Testing..." : "Test & Save"}</span>
-        </Button>
-
-        <Button
-          variant="secondary"
-          size="sm"
-          data-testid={`provider-key-save-offline-${provider.id}`}
-          disabled={busy || apiKeyDraft.trim().length === 0}
-          onClick={() => void handleSave(true)}
-        >
-          <span>{busyAction === "skip" ? "Saving..." : "Save without test"}</span>
-        </Button>
-
-        {provider.configured && (
+            data-testid={`test-api-key-${account.id}`}
+            onClick={() => void handleTest()}
+          >
+            <RefreshCw
+              className={`h-3 w-3 ${busyAction === "test" ? "animate-spin" : ""}`}
+              strokeWidth={1.5}
+            />
+            <span>{busyAction === "test" ? "Testing..." : "Test"}</span>
+          </Button>
           <Button
             variant="danger"
             size="sm"
-            data-testid={`provider-key-delete-${provider.id}`}
-            aria-label={`Remove ${provider.displayName} API key`}
             disabled={busy}
+            data-testid={`delete-account-${account.id}`}
             onClick={() => void handleDelete()}
           >
             <Trash2 className="h-3 w-3" strokeWidth={1.5} />
-            <span>{busyAction === "delete" ? "Removing..." : "Remove"}</span>
+            <span>{busyAction === "delete" ? "Deleting..." : "Delete"}</span>
           </Button>
-        )}
+        </div>
       </div>
 
       {feedback && (
         <div
-          data-testid={`provider-feedback-${provider.id}`}
+          data-testid={`api-key-feedback-${account.id}`}
           role={feedback.tone === "error" ? "alert" : "status"}
           className={`flex items-start gap-2 rounded-md border px-2.5 py-2 text-xs ${
             feedback.tone === "error"
@@ -233,7 +287,7 @@ function WebSearchSettingsCard() {
   const [searxngUrl, setSearxngUrl] = useState("");
   const [apiKeyDraft, setApiKeyDraft] = useState("");
   const [busy, setBusy] = useState(false);
-  const [feedback, setFeedback] = useState<ProviderRowFeedback | null>(null);
+  const [feedback, setFeedback] = useState<RowFeedback | null>(null);
 
   useEffect(() => {
     void loadWebSearchConfig().catch(() => {});
@@ -426,7 +480,7 @@ function SubagentRoleRoutesCard() {
   const [exploreSpec, setExploreSpec] = useState("");
   const [planSpec, setPlanSpec] = useState("");
   const [busy, setBusy] = useState(false);
-  const [feedback, setFeedback] = useState<ProviderRowFeedback | null>(null);
+  const [feedback, setFeedback] = useState<RowFeedback | null>(null);
 
   useEffect(() => {
     void loadSubagentRoleRoutes().catch(() => {});
@@ -570,10 +624,17 @@ function SubagentRoleRoutesCard() {
 
 export function ProvidersSettings() {
   const providerStatuses = useAppSelector((s) => s.providerStatuses);
+  const credentialAccounts = useAppSelector((s) => s.credentialAccounts);
   const providersLoading = useAppSelector((s) => s.providersLoading);
   const refreshProviderStatuses = useAppSelector((s) => s.refreshProviderStatuses);
+  const addApiKeyAccount = useAppSelector((s) => s.addApiKeyAccount);
 
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [selectedProviderId, setSelectedProviderId] = useState("anthropic");
+  const [labelDraft, setLabelDraft] = useState("");
+  const [apiKeyDraft, setApiKeyDraft] = useState("");
+  const [busyAction, setBusyAction] = useState<"test" | "skip" | null>(null);
+  const [feedback, setFeedback] = useState<RowFeedback | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -587,13 +648,64 @@ export function ProvidersSettings() {
     };
   }, [refreshProviderStatuses]);
 
+  const providerOptions: ProviderOptionMeta[] = useMemo(() => {
+    if (providerStatuses.length > 0) {
+      return providerStatuses.map((p: ProviderStatusView_Serialize) => ({
+        id: p.id,
+        displayName: p.displayName,
+        kind: p.kind,
+        defaultBaseUrl: p.defaultBaseUrl,
+        shadowedBySubscription: p.shadowedBySubscription,
+      }));
+    }
+    return [...FALLBACK_PROVIDERS];
+  }, [providerStatuses]);
+
+  const providerById = useMemo(
+    () => new Map(providerOptions.map((p) => [p.id, p])),
+    [providerOptions],
+  );
+  const activeProvider = providerById.get(selectedProviderId) ?? providerOptions[0];
+  const apiKeys = credentialAccounts?.apiKeys ?? [];
+  const busy = busyAction !== null;
+
+  const handleAddKey = async (skipValidation: boolean) => {
+    const trimmedKey = apiKeyDraft.trim();
+    if (trimmedKey.length === 0) {
+      setFeedback({ tone: "error", message: "API key cannot be empty." });
+      return;
+    }
+
+    setBusyAction(skipValidation ? "skip" : "test");
+    setFeedback(null);
+    try {
+      const result = await addApiKeyAccount(
+        activeProvider?.id ?? selectedProviderId,
+        labelDraft.trim() || null,
+        trimmedKey,
+        skipValidation,
+      );
+      setFeedback(feedbackFromValidation(result.validation, "save"));
+      if (result.validation.ok) {
+        setApiKeyDraft("");
+        setLabelDraft("");
+      }
+    } catch (err) {
+      setFeedback({ tone: "error", message: formatError(err) });
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
   return (
     <div className="flex flex-col gap-5" data-testid="providers-settings">
       <div>
-        <h3 className="text-sm font-medium text-[var(--text-primary)]">API Keys & Aggregators</h3>
+        <h3 className="text-sm font-medium text-[var(--text-primary)]">
+          API Keys &amp; Aggregators
+        </h3>
         <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
-          Keys are validated with a minimal probe and stored in your OS Keychain, never in plaintext
-          config files.
+          Add one or more API keys per provider or aggregator. Secrets are stored in your OS
+          Keychain, never in plaintext config files.
         </p>
       </div>
 
@@ -606,15 +718,161 @@ export function ProvidersSettings() {
         </div>
       )}
 
-      {providersLoading && providerStatuses.length === 0 ? (
-        <p className="text-xs text-[var(--text-muted)]">Loading providers...</p>
-      ) : (
-        <div className="flex flex-col gap-3">
-          {providerStatuses.map((provider) => (
-            <ProviderRow key={provider.id} provider={provider} />
-          ))}
+      <section
+        data-testid="add-api-key-card"
+        className="flex flex-col gap-3.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-primary)] p-4"
+      >
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <KeyRound className="h-3.5 w-3.5 text-[#86efac]" strokeWidth={1.5} />
+            <h4 className="text-xs font-medium text-[var(--text-primary)]">Add API Key</h4>
+          </div>
+          <Badge className="border-[#254434] bg-[#102018] text-[#86efac]">API Key</Badge>
         </div>
-      )}
+
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <label className="flex flex-col gap-1">
+            <span className="text-[11px] text-[var(--text-secondary)]">Provider</span>
+            <select
+              value={selectedProviderId}
+              data-testid="api-key-provider-select"
+              disabled={busy}
+              onChange={(event) => {
+                setSelectedProviderId(event.target.value);
+                setFeedback(null);
+              }}
+              className="h-8 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2 text-xs text-[var(--text-primary)] focus:border-[#3f3f4a] focus:outline-none disabled:opacity-50"
+            >
+              {providerOptions.map((provider) => (
+                <option key={provider.id} value={provider.id}>
+                  {provider.displayName} ({provider.kind === "aggregator" ? "Aggregator" : "Native"}
+                  )
+                </option>
+              ))}
+            </select>
+          </label>
+
+          <Input
+            label="Account label (optional)"
+            value={labelDraft}
+            onChange={(event) => setLabelDraft(event.target.value)}
+            placeholder="Production, Personal, Client X..."
+            aria-label="API key account label"
+            data-testid="api-key-label-input"
+            disabled={busy}
+          />
+        </div>
+
+        {activeProvider && (
+          <div className="flex flex-wrap items-center gap-2">
+            <Badge variant={activeProvider.kind === "aggregator" ? "subtle" : "default"}>
+              {activeProvider.kind === "aggregator" ? "Aggregator" : "Native"}
+            </Badge>
+            <span
+              data-testid="api-key-provider-base-url"
+              className="font-mono text-[11px] text-[var(--text-muted)]"
+            >
+              {activeProvider.defaultBaseUrl}
+            </span>
+            {activeProvider.shadowedBySubscription && (
+              <Badge
+                data-testid={`provider-shadowed-${activeProvider.id}`}
+                className="border-[#2c3a5e] bg-[#111726] text-[#93c5fd]"
+              >
+                <ShieldCheck className="h-2.5 w-2.5" strokeWidth={1.75} />
+                <span>Subscription also connected</span>
+              </Badge>
+            )}
+          </div>
+        )}
+
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="min-w-[220px] flex-1">
+            <Input
+              type="password"
+              autoComplete="off"
+              value={apiKeyDraft}
+              onChange={(event) => setApiKeyDraft(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Enter") {
+                  event.preventDefault();
+                  void handleAddKey(false);
+                }
+              }}
+              placeholder={`Enter ${activeProvider?.displayName ?? "provider"} API key...`}
+              aria-label="API key secret"
+              data-testid="api-key-secret-input"
+              disabled={busy}
+            />
+          </div>
+
+          <Button
+            variant="primary"
+            size="sm"
+            data-testid="api-key-test-save-btn"
+            disabled={busy || apiKeyDraft.trim().length === 0}
+            onClick={() => void handleAddKey(false)}
+          >
+            <Check className="h-3 w-3" strokeWidth={1.75} />
+            <span>{busyAction === "test" ? "Testing..." : "Test & Save"}</span>
+          </Button>
+
+          <Button
+            variant="secondary"
+            size="sm"
+            data-testid="api-key-save-btn"
+            disabled={busy || apiKeyDraft.trim().length === 0}
+            onClick={() => void handleAddKey(true)}
+          >
+            <span>{busyAction === "skip" ? "Saving..." : "Save without test"}</span>
+          </Button>
+        </div>
+
+        {feedback && (
+          <div
+            data-testid="add-api-key-feedback"
+            role={feedback.tone === "error" ? "alert" : "status"}
+            className={`flex items-start gap-2 rounded-md border px-2.5 py-2 text-xs ${
+              feedback.tone === "error"
+                ? "border-[#3f2226] bg-[#1a1113] text-[#f87171]"
+                : feedback.tone === "warning"
+                  ? "border-[#3f331d] bg-[#1a160f] text-[#fbbf24]"
+                  : "border-[#223629] bg-[#101a14] text-[#86efac]"
+            }`}
+          >
+            {feedback.tone !== "success" && (
+              <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" strokeWidth={1.5} />
+            )}
+            <span className="leading-relaxed">{feedback.message}</span>
+          </div>
+        )}
+      </section>
+
+      <section className="flex flex-col gap-3" data-testid="connected-api-keys-list">
+        <div className="flex items-center justify-between gap-2">
+          <h4 className="text-xs font-medium tracking-wide text-[var(--text-secondary)] uppercase">
+            Connected API Keys ({apiKeys.length})
+          </h4>
+        </div>
+
+        {providersLoading && !credentialAccounts ? (
+          <p className="text-xs text-[var(--text-muted)]">Loading API keys...</p>
+        ) : apiKeys.length === 0 ? (
+          <div className="rounded-lg border border-dashed border-[var(--border-hairline)] bg-[var(--bg-primary)] px-4 py-6 text-center text-xs text-[var(--text-muted)]">
+            No API keys configured yet. Choose a provider above to add one or more keys.
+          </div>
+        ) : (
+          <div className="flex flex-col gap-2.5">
+            {apiKeys.map((account) => (
+              <ApiKeyAccountCard
+                key={account.id}
+                account={account}
+                providerMeta={providerById.get(account.providerId)}
+              />
+            ))}
+          </div>
+        )}
+      </section>
 
       <WebSearchSettingsCard />
       <SubagentRoleRoutesCard />
