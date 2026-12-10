@@ -32,18 +32,23 @@ import type {
   McpToolDescriptor,
   MemoryContentsView_Serialize,
   MessageSearchHit,
+  ModelTier,
   PermissionMode,
   PermissionPolicy_Deserialize,
   PermissionPolicy_Serialize,
   PlanRecord_Serialize,
   PlanStatus,
   PluginSummary_Serialize,
+  PolicyEvolvePreview_Serialize,
+  PolicyEvolveReport_Serialize,
+  PolicyOverviewView_Serialize,
   Project,
   ProviderStatusView_Serialize,
   ReasoningEffort,
   RestoreOutcome,
   RestorePlan,
   ReviewProposalView_Serialize,
+  RunPolicyEvolveInput_Deserialize,
   SaveSubagentRoleRoutesInput,
   SaveUserMcpServerInput_Deserialize,
   SaveWebSearchConfigInput_Deserialize,
@@ -198,6 +203,9 @@ export interface AppState {
   lastScrubReport: SecretScrubReport | null;
   trajectoryConfig: TrajectoryConfig | null;
   trajectoryStats: TrajectoryStats_Serialize | null;
+  policyTier: ModelTier;
+  policyOverview: PolicyOverviewView_Serialize | null;
+  evolveModalOpen: boolean;
   desktopPreferences: DesktopPreferences_Serialize | null;
   updateCheckResult: UpdateCheckResult_Serialize | null;
   webSearchConfig: WebSearchConfigView_Serialize | null;
@@ -368,6 +376,24 @@ export interface AppActions {
   loadMemoryAndSkills: (projectId?: string | null) => Promise<void>;
   saveMemoryContent: (scope: string, projectId: string | null, content: string) => Promise<void>;
   updateArchivistConfig: (config: ArchivistConfig) => Promise<ArchivistConfig>;
+  openEvolveModal: () => void;
+  closeEvolveModal: () => void;
+  loadPolicyOverview: (tier?: ModelTier) => Promise<PolicyOverviewView_Serialize>;
+  savePolicyContent: (
+    tier: ModelTier,
+    content: string,
+    note?: string | null,
+  ) => Promise<PolicyOverviewView_Serialize>;
+  rollbackPolicyVersion: (
+    tier: ModelTier,
+    version: number,
+  ) => Promise<PolicyOverviewView_Serialize>;
+  previewPolicyEvolve: (
+    input: RunPolicyEvolveInput_Deserialize,
+  ) => Promise<PolicyEvolvePreview_Serialize>;
+  runPolicyEvolve: (
+    input: RunPolicyEvolveInput_Deserialize,
+  ) => Promise<PolicyEvolveReport_Serialize>;
   loadPluginsAndMcp: (projectId?: string | null) => Promise<void>;
   installPluginFromFolder: (sourceDir: string) => Promise<PluginSummary_Serialize>;
   installPluginFromGithub: (source: string) => Promise<PluginSummary_Serialize>;
@@ -657,6 +683,9 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
       lastScrubReport: null,
       trajectoryConfig: null,
       trajectoryStats: null,
+      policyTier: "frontier",
+      policyOverview: null,
+      evolveModalOpen: false,
       desktopPreferences: null,
       updateCheckResult: null,
       webSearchConfig: null,
@@ -2528,6 +2557,46 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
         const updated = await client.updateArchivistConfig(config);
         set({ archivistConfig: updated });
         return updated;
+      },
+
+      openEvolveModal() {
+        set({ evolveModalOpen: true });
+      },
+
+      closeEvolveModal() {
+        set({ evolveModalOpen: false });
+      },
+
+      async loadPolicyOverview(tier) {
+        const targetTier = tier ?? get().policyTier;
+        const overview = await client.getPolicyOverview(targetTier);
+        set({ policyTier: targetTier, policyOverview: overview });
+        return overview;
+      },
+
+      async savePolicyContent(tier, content, note = null) {
+        set({ error: null });
+        const overview = await client.savePolicyContent(tier, content, note);
+        set({ policyTier: tier, policyOverview: overview });
+        return overview;
+      },
+
+      async rollbackPolicyVersion(tier, version) {
+        set({ error: null });
+        const overview = await client.rollbackPolicyVersion(tier, version);
+        set({ policyTier: tier, policyOverview: overview });
+        return overview;
+      },
+
+      async previewPolicyEvolve(input) {
+        return client.previewPolicyEvolve(input);
+      },
+
+      async runPolicyEvolve(input) {
+        set({ error: null });
+        const report = await client.runPolicyEvolve(input);
+        await get().loadPendingReviews();
+        return report;
       },
 
       async loadPluginsAndMcp(projectId) {

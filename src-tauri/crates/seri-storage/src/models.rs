@@ -439,6 +439,7 @@ pub struct CreatePlanInput {
 pub enum ReviewProposalKind {
     Memory,
     Skill,
+    Policy,
 }
 
 impl ReviewProposalKind {
@@ -446,6 +447,7 @@ impl ReviewProposalKind {
         match self {
             Self::Memory => "memory",
             Self::Skill => "skill",
+            Self::Policy => "policy",
         }
     }
 
@@ -453,6 +455,7 @@ impl ReviewProposalKind {
         match value {
             "memory" => Some(Self::Memory),
             "skill" => Some(Self::Skill),
+            "policy" => Some(Self::Policy),
             _ => None,
         }
     }
@@ -937,4 +940,26 @@ pub struct UncompactedSessionCandidate {
     pub project_id: String,
     pub latest_event_seq: u32,
     pub latest_event_ms: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct PolicyVersionRecord {
+    pub id: String,
+    pub tier: String,
+    pub version: u32,
+    pub sha256: String,
+    pub content: String,
+    pub note: Option<String>,
+    pub active: bool,
+    #[specta(type = Number)]
+    pub promoted_at_ms: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewPolicyVersionInput {
+    pub tier: String,
+    pub sha256: String,
+    pub content: String,
+    pub note: Option<String>,
 }

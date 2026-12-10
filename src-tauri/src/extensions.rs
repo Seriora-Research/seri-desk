@@ -3,13 +3,20 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use seri_core::ProviderSummaryGenerator;
 use seri_extensions::{
-    approve_stdio_server, download_github_tarball, is_stdio_approved, parse_github_plugin_source,
-    redact_mcp_text, sync_server_trust, ArchivistConfig, EffectiveExtensions, McpServerSpec,
-    McpToolDescriptor, McpTransportConfig, MemoryScope, PluginSummary, ReviewProposalView,
-    GLOBAL_MEMORY_CAP, PROJECT_MEMORY_CAP, USER_MEMORY_CAP,
+    approve_stdio_server, count_policy_rules, download_github_tarball, is_stdio_approved,
+    parse_github_plugin_source, preview_evolve_run, redact_mcp_text, run_evolver_pass,
+    sync_server_trust, ArchivistConfig, EffectiveExtensions, McpServerSpec, McpToolDescriptor,
+    McpTransportConfig, MemoryScope, PluginSummary, PolicyEvolvePreview, PolicyEvolveReport,
+    PolicyRegressionStatus, ReviewProposalView, GLOBAL_MEMORY_CAP, POLICY_CHAR_CAP,
+    POLICY_MAX_RULES, PROJECT_MEMORY_CAP, USER_MEMORY_CAP,
 };
-use seri_storage::models::{PlanRecord, PlanStatus};
+use seri_providers::{
+    classify_model_tier, CredentialKind, ModelTier, StallConfig, StreamRequest,
+    TurnExecutionOptions,
+};
+use seri_storage::models::{PlanRecord, PlanStatus, PolicyVersionRecord};
 use seri_storage::redact::redact_text;
 use seri_storage::secrets::SecretKey;
 use url::Url;
@@ -141,6 +148,31 @@ pub struct McpServerStatusView {
     pub approved_stdio: bool,
     pub tool_count: u32,
     pub tools: Vec<McpToolDescriptor>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct PolicyOverviewView {
+    pub tier: ModelTier,
+    pub content: String,
+    pub char_count: u32,
+    pub cap_chars: u32,
+    pub rule_count: u32,
+    pub max_rules: u32,
+    pub active_version: Option<u32>,
+    pub versions: Vec<PolicyVersionRecord>,
+    pub regression: Option<PolicyRegressionStatus>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct RunPolicyEvolveInput {
+    pub target_tier: ModelTier,
+    pub provider_id: String,
+    pub model_id: String,
+    pub credential_kind: CredentialKind,
+    #[serde(default)]
+    pub credential_id: Option<String>,
 }
 
 pub(crate) fn list_session_plans_impl(
@@ -295,6 +327,161 @@ pub(crate) fn update_archivist_config_impl(
         .set_setting(ARCHIVIST_CONFIG_SETTING_KEY, &value)
         .map_err(|err| err.to_string())?;
     Ok(normalized)
+}
+
+pub(crate) fn get_policy_overview_impl(
+    state: &AppState,
+    tier: ModelTier,
+) -> Result<PolicyOverviewView, String> {
+    let content = state
+        .policies
+        .read_active(tier)
+        .map_err(|err| err.to_string())?;
+    let versions = state
+        .db
+        .list_policy_versions(tier.as_str(), 20)
+        .map_err(|err| err.to_string())?;
+    let active_version = versions.iter().find(|v| v.active).map(|v| v.version);
+    let regression = state
+        .policies
+        .compute_regression_status(&state.db, tier)
+        .map_err(|err| err.to_string())?;
+    let char_count = u32::try_from(content.chars().count()).unwrap_or(u32::MAX);
+    let rule_count = u32::try_from(count_policy_rules(&content)).unwrap_or(u32::MAX);
+
+    Ok(PolicyOverviewView {
+        tier,
+        content,
+        char_count,
+        cap_chars: u32::try_from(POLICY_CHAR_CAP).unwrap_or(u32::MAX),
+        rule_count,
+        max_rules: u32::try_from(POLICY_MAX_RULES).unwrap_or(u32::MAX),
+        active_version,
+        versions,
+        regression,
+    })
+}
+
+pub(crate) fn save_policy_content_impl(
+    state: &AppState,
+    tier: ModelTier,
+    content: &str,
+    note: Option<&str>,
+) -> Result<PolicyOverviewView, String> {
+    state
+        .policies
+        .save_version(&state.db, tier, content, note)
+        .map_err(|err| err.to_string())?;
+    get_policy_overview_impl(state, tier)
+}
+
+pub(crate) fn rollback_policy_version_impl(
+    state: &AppState,
+    tier: ModelTier,
+    version: u32,
+) -> Result<PolicyOverviewView, String> {
+    state
+        .policies
+        .rollback_to_version(&state.db, tier, version)
+        .map_err(|err| err.to_string())?;
+    get_policy_overview_impl(state, tier)
+}
+
+pub(crate) async fn preview_policy_evolve_impl(
+    state: &AppState,
+    input: RunPolicyEvolveInput,
+) -> Result<PolicyEvolvePreview, String> {
+    let analyzer_tier =
+        classify_model_tier(&input.provider_id, &input.model_id, input.credential_kind);
+    let cancel = state.scheduler_cancel.child_token();
+    let (in_rate, out_rate) = match crate::chat::resolve_turn_target(
+        state,
+        "policy-evolve-preview",
+        &input.provider_id,
+        &input.model_id,
+        input.credential_kind,
+        input.credential_id.as_deref(),
+        &TurnExecutionOptions::default(),
+        &cancel,
+    )
+    .await
+    {
+        Ok(target) => target
+            .pricing
+            .map(|p| {
+                (
+                    Some(p.input_per_million_usd),
+                    Some(p.output_per_million_usd),
+                )
+            })
+            .unwrap_or((None, None)),
+        Err(_) => (None, None),
+    };
+
+    preview_evolve_run(
+        &state.db,
+        input.target_tier,
+        analyzer_tier,
+        in_rate,
+        out_rate,
+    )
+    .map_err(|err| err.to_string())
+}
+
+pub(crate) async fn run_policy_evolve_impl(
+    state: &AppState,
+    input: RunPolicyEvolveInput,
+) -> Result<PolicyEvolveReport, String> {
+    let cancel = state.scheduler_cancel.child_token();
+    let target = crate::chat::resolve_turn_target(
+        state,
+        "policy-evolve",
+        &input.provider_id,
+        &input.model_id,
+        input.credential_kind,
+        input.credential_id.as_deref(),
+        &TurnExecutionOptions::default(),
+        &cancel,
+    )
+    .await?;
+
+    let base_request = StreamRequest {
+        provider_id: target.provider_id,
+        model_id: target.model_id,
+        credential_kind: target.credential_kind,
+        base_url: target.base_url,
+        api_key: target.api_key,
+        extra_headers: target.extra_headers,
+        system_prompt: None,
+        messages: Vec::new(),
+        tools: Vec::new(),
+        max_output_tokens: Some(1_600),
+        temperature: Some(0.0),
+        seed: None,
+        reasoning_effort: None,
+        capabilities: target.capabilities,
+        reasoning_support: target.reasoning_support,
+        openrouter: target.openrouter,
+        service_tier: target.service_tier,
+        ollama_num_ctx: target.ollama_num_ctx,
+        openrouter_sort: target.openrouter_sort,
+        stall: StallConfig::default(),
+    };
+
+    let summarizer =
+        ProviderSummaryGenerator::new(state.provider_client.clone(), target.adapter, base_request);
+    let inbox = state.review_inbox();
+    run_evolver_pass(
+        &state.db,
+        &state.policies,
+        &inbox,
+        input.target_tier,
+        &summarizer,
+        &summarizer,
+        cancel,
+    )
+    .await
+    .map_err(|err| err.to_string())
 }
 
 fn resolve_project_extensions(

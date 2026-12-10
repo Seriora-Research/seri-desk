@@ -16,20 +16,20 @@ use crate::models::{
     CreateProjectInput, CreateScheduleInput, CreateSessionInput, CredentialAccountKind,
     CredentialAccountRecord, DbIntegrityReport, HooksTrustRecord, LocalEndpointRecord,
     LocalModelOverrideRecord, LocalPreset, McpTrustRecord, MessageSearchHit, NewCheckpointInput,
-    NewReviewProposalInput, NewScheduleRunInput, NewTrajectoryEventInput, PlanRecord, PlanStatus,
-    PluginStateRecord, Project, ProjectKind, ReviewProposalKind, ReviewProposalRecord,
-    ReviewProposalStatus, ScheduleCadenceKind, SchedulePhase, ScheduleRecord, ScheduleRunRecord,
-    ScheduleRunStatus, ScheduleRuntimeState, ScrubReport, SessionCompactState, SessionSummary,
-    StoredMessage, TrajectoryCompactionRecord, TrajectoryEventRecord, TrajectoryStats,
-    TrajectoryTierCount, UncompactedSessionCandidate, UpdateLocalEndpointInput, UpdateProjectInput,
-    UpdateScheduleInput, UpdateScheduleRunInput, UpsertHooksTrustInput,
-    UpsertLocalModelOverrideInput, UpsertMcpTrustInput, UpsertPluginStateInput,
-    UpsertTrajectoryCompactionInput, GENERAL_PROJECT_ID,
+    NewPolicyVersionInput, NewReviewProposalInput, NewScheduleRunInput, NewTrajectoryEventInput,
+    PlanRecord, PlanStatus, PluginStateRecord, PolicyVersionRecord, Project, ProjectKind,
+    ReviewProposalKind, ReviewProposalRecord, ReviewProposalStatus, ScheduleCadenceKind,
+    SchedulePhase, ScheduleRecord, ScheduleRunRecord, ScheduleRunStatus, ScheduleRuntimeState,
+    ScrubReport, SessionCompactState, SessionSummary, StoredMessage, TrajectoryCompactionRecord,
+    TrajectoryEventRecord, TrajectoryStats, TrajectoryTierCount, UncompactedSessionCandidate,
+    UpdateLocalEndpointInput, UpdateProjectInput, UpdateScheduleInput, UpdateScheduleRunInput,
+    UpsertHooksTrustInput, UpsertLocalModelOverrideInput, UpsertMcpTrustInput,
+    UpsertPluginStateInput, UpsertTrajectoryCompactionInput, GENERAL_PROJECT_ID,
 };
 use crate::redact::{redact_json, redact_text, SecretKind};
 use crate::secrets::SecretId;
 
-const LATEST_SCHEMA_VERSION: i64 = 8;
+const LATEST_SCHEMA_VERSION: i64 = 9;
 pub const DEFAULT_KEEP_CHECKPOINT_SESSIONS: usize = 30;
 const BUSY_TIMEOUT_MS: i64 = 5_000;
 const DEFAULT_SEARCH_LIMIT: u32 = 20;
@@ -390,6 +390,52 @@ CREATE INDEX IF NOT EXISTS idx_trajectory_compactions_tier_updated
 
 CREATE INDEX IF NOT EXISTS idx_trajectory_compactions_project_updated
     ON trajectory_compactions(project_id, updated_at_ms DESC);
+"#;
+
+const MIGRATION_V9_SQL: &str = r#"
+CREATE TABLE review_proposals_v9 (
+    id TEXT PRIMARY KEY NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('memory', 'skill', 'policy')),
+    scope TEXT NOT NULL,
+    project_id TEXT,
+    target_path TEXT NOT NULL,
+    title TEXT NOT NULL,
+    proposed_content TEXT NOT NULL,
+    base_sha256 TEXT,
+    status TEXT NOT NULL CHECK (status IN ('pending', 'approved', 'rejected')),
+    created_at_ms INTEGER NOT NULL,
+    resolved_at_ms INTEGER
+);
+
+INSERT INTO review_proposals_v9 (
+    id, kind, scope, project_id, target_path, title, proposed_content,
+    base_sha256, status, created_at_ms, resolved_at_ms
+)
+SELECT
+    id, kind, scope, project_id, target_path, title, proposed_content,
+    base_sha256, status, created_at_ms, resolved_at_ms
+FROM review_proposals;
+
+DROP TABLE review_proposals;
+ALTER TABLE review_proposals_v9 RENAME TO review_proposals;
+
+CREATE INDEX IF NOT EXISTS idx_review_proposals_status
+    ON review_proposals(status, created_at_ms DESC);
+
+CREATE TABLE IF NOT EXISTS policy_versions (
+    id TEXT PRIMARY KEY NOT NULL,
+    tier TEXT NOT NULL,
+    version INTEGER NOT NULL,
+    sha256 TEXT NOT NULL,
+    content TEXT NOT NULL,
+    note TEXT,
+    active INTEGER NOT NULL DEFAULT 0,
+    promoted_at_ms INTEGER NOT NULL,
+    UNIQUE(tier, version)
+);
+
+CREATE INDEX IF NOT EXISTS idx_policy_versions_tier_version
+    ON policy_versions(tier, version DESC);
 "#;
 
 #[derive(Clone)]
@@ -3878,6 +3924,157 @@ impl Database {
         Ok(out)
     }
 
+    pub fn insert_policy_version(
+        &self,
+        input: NewPolicyVersionInput,
+    ) -> Result<PolicyVersionRecord, StorageError> {
+        let tier = input.tier.trim();
+        if tier.is_empty() {
+            return Err(StorageError::InvalidInput(
+                "policy version requires a non-empty tier".to_string(),
+            ));
+        }
+        let redacted_content = redact_text(&input.content).text;
+        let redacted_note = input
+            .note
+            .as_deref()
+            .map(|n| redact_text(n.trim()).text)
+            .filter(|n| !n.is_empty());
+        let id = Uuid::new_v4().to_string();
+        let now = now_ms();
+
+        let mut conn = self.lock()?;
+        let tx = conn.transaction()?;
+        let next_version: i64 = tx.query_row(
+            "SELECT COALESCE(MAX(version), 0) + 1 FROM policy_versions WHERE tier = ?1",
+            params![tier],
+            |row| row.get(0),
+        )?;
+        tx.execute(
+            "UPDATE policy_versions SET active = 0 WHERE tier = ?1 AND active = 1",
+            params![tier],
+        )?;
+        tx.execute(
+            "INSERT INTO policy_versions (
+                id, tier, version, sha256, content, note, active, promoted_at_ms
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1, ?7)",
+            params![
+                id,
+                tier,
+                next_version,
+                input.sha256,
+                redacted_content,
+                redacted_note,
+                now,
+            ],
+        )?;
+        let record = tx.query_row(
+            "SELECT id, tier, version, sha256, content, note, active, promoted_at_ms
+             FROM policy_versions
+             WHERE id = ?1",
+            params![id],
+            row_to_policy_version,
+        )?;
+        tx.commit()?;
+        Ok(record)
+    }
+
+    pub fn list_policy_versions(
+        &self,
+        tier: &str,
+        limit: u32,
+    ) -> Result<Vec<PolicyVersionRecord>, StorageError> {
+        let conn = self.lock()?;
+        let capped = i64::from(limit.clamp(1, 100));
+        let mut stmt = conn.prepare(
+            "SELECT id, tier, version, sha256, content, note, active, promoted_at_ms
+             FROM policy_versions
+             WHERE tier = ?1
+             ORDER BY version DESC
+             LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![tier.trim(), capped], row_to_policy_version)?;
+        let mut versions = Vec::new();
+        for row in rows {
+            versions.push(row?);
+        }
+        Ok(versions)
+    }
+
+    pub fn get_policy_version(
+        &self,
+        tier: &str,
+        version: u32,
+    ) -> Result<Option<PolicyVersionRecord>, StorageError> {
+        let conn = self.lock()?;
+        conn.query_row(
+            "SELECT id, tier, version, sha256, content, note, active, promoted_at_ms
+             FROM policy_versions
+             WHERE tier = ?1 AND version = ?2",
+            params![tier.trim(), i64::from(version)],
+            row_to_policy_version,
+        )
+        .optional()
+        .map_err(StorageError::from)
+    }
+
+    pub fn get_active_policy_version(
+        &self,
+        tier: &str,
+    ) -> Result<Option<PolicyVersionRecord>, StorageError> {
+        let conn = self.lock()?;
+        conn.query_row(
+            "SELECT id, tier, version, sha256, content, note, active, promoted_at_ms
+             FROM policy_versions
+             WHERE tier = ?1 AND active = 1
+             ORDER BY version DESC
+             LIMIT 1",
+            params![tier.trim()],
+            row_to_policy_version,
+        )
+        .optional()
+        .map_err(StorageError::from)
+    }
+
+    pub fn set_active_policy_version(
+        &self,
+        tier: &str,
+        version: u32,
+    ) -> Result<PolicyVersionRecord, StorageError> {
+        let tier = tier.trim();
+        let mut conn = self.lock()?;
+        let tx = conn.transaction()?;
+        let exists: Option<String> = tx
+            .query_row(
+                "SELECT id FROM policy_versions WHERE tier = ?1 AND version = ?2",
+                params![tier, i64::from(version)],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let Some(id) = exists else {
+            return Err(StorageError::NotFound(format!(
+                "policy version {version} for tier '{tier}'"
+            )));
+        };
+        tx.execute(
+            "UPDATE policy_versions SET active = 0 WHERE tier = ?1 AND active = 1",
+            params![tier],
+        )?;
+        tx.execute(
+            "UPDATE policy_versions SET active = 1, promoted_at_ms = ?1 WHERE id = ?2",
+            params![now_ms(), id],
+        )?;
+        let record = tx.query_row(
+            "SELECT id, tier, version, sha256, content, note, active, promoted_at_ms
+             FROM policy_versions
+             WHERE id = ?1",
+            params![id],
+            row_to_policy_version,
+        )?;
+        tx.commit()?;
+        Ok(record)
+    }
+
     pub fn trajectory_stats(&self) -> Result<TrajectoryStats, StorageError> {
         let conn = self.lock()?;
         let (event_count, session_count, oldest_event_ms, newest_event_ms): (
@@ -3972,6 +4169,21 @@ impl Database {
         }
         Ok(out)
     }
+}
+
+fn row_to_policy_version(row: &Row<'_>) -> rusqlite::Result<PolicyVersionRecord> {
+    let version: i64 = row.get(2)?;
+    let active: i64 = row.get(6)?;
+    Ok(PolicyVersionRecord {
+        id: row.get(0)?,
+        tier: row.get(1)?,
+        version: u32::try_from(version.max(0)).unwrap_or(0),
+        sha256: row.get(3)?,
+        content: row.get(4)?,
+        note: row.get(5)?,
+        active: active != 0,
+        promoted_at_ms: row.get(7)?,
+    })
 }
 
 fn row_to_trajectory_compaction(row: &Row<'_>) -> rusqlite::Result<TrajectoryCompactionRecord> {
@@ -4112,6 +4324,13 @@ fn run_migrations(conn: &mut Connection) -> Result<(), StorageError> {
         let tx = conn.transaction()?;
         tx.execute_batch(MIGRATION_V8_SQL)?;
         tx.pragma_update(None, "user_version", 8i64)?;
+        tx.commit()?;
+    }
+
+    if current_version < 9 {
+        let tx = conn.transaction()?;
+        tx.execute_batch(MIGRATION_V9_SQL)?;
+        tx.pragma_update(None, "user_version", 9i64)?;
         tx.commit()?;
     }
 

@@ -5,6 +5,7 @@ import { ChatView } from "./features/chat/ChatView";
 import { CommandPalette } from "./features/palette/CommandPalette";
 import { NewProjectModal } from "./features/projects/NewProjectModal";
 import { Sidebar } from "./features/projects/Sidebar";
+import { EvolveModal } from "./features/settings/EvolveModal";
 import { SettingsModal } from "./features/settings/SettingsModal";
 import { AppStoreContext, type AppStoreHook, useAppSelector, useAppStore } from "./stores/appStore";
 
@@ -85,6 +86,7 @@ function DesktopShell() {
       </div>
       <NewProjectModal />
       <SettingsModal />
+      <EvolveModal />
       <CommandPalette />
     </div>
   );

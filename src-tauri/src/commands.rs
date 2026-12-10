@@ -4,14 +4,15 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use seri_core::{InterruptResponse, TrajectoryConfig, TurnEvent};
 use seri_extensions::{
-    ArchivistConfig, HooksTrustStatusView, McpToolDescriptor, PluginSummary, ReviewProposalView,
+    ArchivistConfig, HooksTrustStatusView, McpToolDescriptor, PluginSummary, PolicyEvolvePreview,
+    PolicyEvolveReport, ReviewProposalView,
 };
 use seri_providers::{
     apply_codex_catalog_overlay, apply_discoveries_to_catalog, apply_grok_catalog_overlay,
     enrich_catalog_models, fetch_codex_catalog_models_for_slot, fetch_grok_catalog_models_for_slot,
     refresh_models_dev_catalog, start_grok_device_flow as start_grok_device_flow_oidc,
     CatalogModel, CatalogService, CodexOAuthConfig, DeviceFlowChallenge, GrokOAuthConfig,
-    KeyValidationResult, LocalEndpointDiscovery, ProviderKind, SubscriptionStatus,
+    KeyValidationResult, LocalEndpointDiscovery, ModelTier, ProviderKind, SubscriptionStatus,
     CODEX_PROVIDER_ID, GROK_PROVIDER_ID,
 };
 use seri_storage::models::{
@@ -68,13 +69,15 @@ use crate::diagnostics::{
 use crate::extensions::{
     approve_mcp_stdio_server_impl, approve_review_proposal_impl, decide_plan_impl,
     delete_user_mcp_server_impl, get_archivist_config_impl, get_memory_contents_impl,
-    install_plugin_from_folder_impl, install_plugin_from_github_impl, list_active_skills_impl,
-    list_mcp_servers_impl, list_pending_reviews_impl, list_plugins_impl, list_session_plans_impl,
-    refresh_mcp_server_tools_impl, reject_review_proposal_impl, save_memory_content_impl,
-    save_user_mcp_server_impl, search_mcp_registry_impl, set_plugin_enabled_impl,
-    set_user_mcp_server_enabled_impl, uninstall_plugin_impl, update_archivist_config_impl,
-    McpRegistryServerEntry, McpServerStatusView, MemoryContentsView, SaveUserMcpServerInput,
-    SkillSummaryView,
+    get_policy_overview_impl, install_plugin_from_folder_impl, install_plugin_from_github_impl,
+    list_active_skills_impl, list_mcp_servers_impl, list_pending_reviews_impl, list_plugins_impl,
+    list_session_plans_impl, preview_policy_evolve_impl, refresh_mcp_server_tools_impl,
+    reject_review_proposal_impl, rollback_policy_version_impl, run_policy_evolve_impl,
+    save_memory_content_impl, save_policy_content_impl, save_user_mcp_server_impl,
+    search_mcp_registry_impl, set_plugin_enabled_impl, set_user_mcp_server_enabled_impl,
+    uninstall_plugin_impl, update_archivist_config_impl, McpRegistryServerEntry,
+    McpServerStatusView, MemoryContentsView, PolicyOverviewView, RunPolicyEvolveInput,
+    SaveUserMcpServerInput, SkillSummaryView,
 };
 use crate::permissions::{
     delete_project_policy_override, get_permission_policy_impl,
@@ -939,6 +942,54 @@ pub fn update_archivist_config(
     config: ArchivistConfig,
 ) -> Result<ArchivistConfig, String> {
     update_archivist_config_impl(&state, config)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn get_policy_overview(
+    state: State<'_, AppState>,
+    tier: ModelTier,
+) -> Result<PolicyOverviewView, String> {
+    get_policy_overview_impl(&state, tier)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn save_policy_content(
+    state: State<'_, AppState>,
+    tier: ModelTier,
+    content: String,
+    note: Option<String>,
+) -> Result<PolicyOverviewView, String> {
+    save_policy_content_impl(&state, tier, &content, note.as_deref())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn rollback_policy_version(
+    state: State<'_, AppState>,
+    tier: ModelTier,
+    version: u32,
+) -> Result<PolicyOverviewView, String> {
+    rollback_policy_version_impl(&state, tier, version)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn preview_policy_evolve(
+    state: State<'_, AppState>,
+    input: RunPolicyEvolveInput,
+) -> Result<PolicyEvolvePreview, String> {
+    preview_policy_evolve_impl(&state, input).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn run_policy_evolve(
+    state: State<'_, AppState>,
+    input: RunPolicyEvolveInput,
+) -> Result<PolicyEvolveReport, String> {
+    run_policy_evolve_impl(&state, input).await
 }
 
 #[tauri::command]

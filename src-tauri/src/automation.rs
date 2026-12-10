@@ -537,6 +537,7 @@ async fn run_scheduled_turn_inner(
             git_branch: git_branch.as_deref(),
             permission_mode: Some(PermissionMode::ReadOnly.as_str()),
             memory: memory_tier.as_deref(),
+            policy: None,
             overlay: Some(SCHEDULED_RUN_OVERLAY),
         }),
     });

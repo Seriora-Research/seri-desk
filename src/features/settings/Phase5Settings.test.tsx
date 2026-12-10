@@ -405,4 +405,102 @@ describe("Phase 5 Settings: Pending Review (Memory & Skills) and Plugins & MCP",
       expect(within(modal).getByTestId("mcp-server-context7-docs")).toBeInTheDocument();
     });
   });
+
+  it("filters Pending Review by category, runs /evolve into Pending Review, and rolls back Policy versions", async () => {
+    const client = createPreviewClient({
+      providerKeys: { anthropic: "sk-ant-test-key-1234567890" },
+      pendingReviews: SAMPLE_PROPOSALS,
+      policyOverviews: {
+        frontier: {
+          tier: "frontier",
+          content:
+            "- Do not retry failing edits blind; instead re-read the lines first. (Except: typo.)\n",
+          charCount: 86,
+          capChars: 2200,
+          ruleCount: 1,
+          maxRules: 12,
+          activeVersion: 2,
+          versions: [
+            {
+              id: "pv-2",
+              tier: "frontier",
+              version: 2,
+              sha256: "sha2",
+              content:
+                "- Do not retry failing edits blind; instead re-read the lines first. (Except: typo.)\n",
+              note: "Latest",
+              active: true,
+              promotedAtMs: 1_700_000_200_000,
+            },
+            {
+              id: "pv-1",
+              tier: "frontier",
+              version: 1,
+              sha256: "sha1",
+              content:
+                "- Do not scan huge files with read_file; instead grep first. (Except: <150 lines.)\n",
+              note: "Initial",
+              active: false,
+              promotedAtMs: 1_700_000_100_000,
+            },
+          ],
+          regression: {
+            regressed: true,
+            sessionsBefore: 4,
+            sessionsAfter: 4,
+            frictionRateBefore: 0.25,
+            frictionRateAfter: 1.5,
+            previousVersion: 1,
+            summary: "Friction rose from 0.25 to 1.50 incidents/session after v2 (4 sessions).",
+          },
+        },
+      },
+    });
+    const store = createAppStore(client);
+    render(<App store={store} />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("settings-btn")).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByTestId("settings-btn"));
+    const modal = await screen.findByTestId("settings-modal");
+    await waitFor(() => {
+      expect(within(modal).getByTestId("review-filter-memory")).toBeInTheDocument();
+    });
+
+    // Filter to Memory only -> hides Skill proposal.
+    fireEvent.click(within(modal).getByTestId("review-filter-memory"));
+    expect(within(modal).getByTestId("review-proposal-rev-1")).toBeInTheDocument();
+    expect(within(modal).queryByTestId("review-proposal-rev-2")).not.toBeInTheDocument();
+
+    // Open Evolve modal from Review header, run evolution, and confirm Policy proposal lands in Pending Review.
+    fireEvent.click(within(modal).getByTestId("review-evolve-btn"));
+    const evolveModal = await screen.findByTestId("evolve-modal");
+    await waitFor(() => {
+      expect(within(evolveModal).getByTestId("evolve-run-btn")).not.toBeDisabled();
+    });
+    fireEvent.click(within(evolveModal).getByTestId("evolve-run-btn"));
+    await waitFor(() => {
+      expect(within(evolveModal).getByTestId("evolve-result-banner")).toHaveTextContent(
+        "Staged 1 harness policy rule in Pending Review.",
+      );
+    });
+    fireEvent.click(within(evolveModal).getByTestId("evolve-open-review-btn"));
+
+    await waitFor(() => {
+      expect(within(modal).getByTestId("review-filter-policy")).toBeInTheDocument();
+    });
+
+    // Switch to Policy tab, see regression alert, and roll back to v1 in 1 click.
+    fireEvent.click(within(modal).getByTestId("review-tab-policy"));
+    const policyPanel = await within(modal).findByTestId("policy-panel");
+    expect(within(policyPanel).getByTestId("policy-regression-banner")).toBeInTheDocument();
+    fireEvent.click(within(policyPanel).getByTestId("policy-regression-rollback"));
+    await waitFor(() => {
+      expect(within(policyPanel).getByTestId("policy-editor")).toHaveValue(
+        "- Do not scan huge files with read_file; instead grep first. (Except: <150 lines.)\n",
+      );
+    });
+  });
 });

@@ -280,7 +280,7 @@ describe("App desktop shell", () => {
     fireEvent.click(within(modal).getByTestId("settings-nav-review"));
     await waitFor(() => {
       expect(within(modal).getByTestId("review-inbox-settings")).toBeInTheDocument();
-      expect(within(modal).getByText(/No pending memory or skill proposals/i)).toBeInTheDocument();
+      expect(within(modal).getByText(/All caught up\./i)).toBeInTheDocument();
     });
 
     fireEvent.keyDown(window, { key: "Escape" });

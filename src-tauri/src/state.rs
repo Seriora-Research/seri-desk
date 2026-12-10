@@ -4,7 +4,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
 use seri_core::{CompactionHold, InterruptGate, SessionTurnRegistry, TrajectoryRecorder};
-use seri_extensions::{McpClient, MemoryStore, PluginManager, ReviewInbox};
+use seri_extensions::{McpClient, MemoryStore, PluginManager, PolicyStore, ReviewInbox};
 use seri_providers::{GrokOidcEndpoints, LocalRuntimeService, OAuthSessionManager, ProviderClient};
 use seri_storage::artifacts::ArtifactStore;
 use seri_storage::db::Database;
@@ -37,6 +37,7 @@ pub struct AppState {
     pub checkpoints: Arc<CheckpointStore>,
     pub eol_cache: Arc<EolCache>,
     pub memories: MemoryStore,
+    pub policies: PolicyStore,
     pub plugins: PluginManager,
     pub mcp: McpClient,
     pub trajectories: TrajectoryRecorder,
@@ -75,6 +76,7 @@ impl AppState {
             OAuthSessionManager::new(Arc::clone(&secrets), provider_client.http_client().clone());
         let local_runtime = LocalRuntimeService::new().map_err(|err| err.to_string())?;
         let memories = MemoryStore::from_memories_dir(data_dir.join("memories"));
+        let policies = PolicyStore::from_policies_dir(data_dir.join("policies"));
         let plugins = PluginManager::new(data_dir.join("plugins"));
         let mcp = McpClient::with_oauth(&oauth);
         let trajectories = TrajectoryRecorder::new(db.clone());
@@ -91,6 +93,7 @@ impl AppState {
             checkpoints,
             eol_cache,
             memories,
+            policies,
             plugins,
             mcp,
             trajectories,
