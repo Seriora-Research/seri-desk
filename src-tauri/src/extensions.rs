@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -8,10 +9,13 @@ use seri_extensions::{
 };
 use seri_storage::models::{PlanRecord, PlanStatus};
 use seri_storage::redact::redact_text;
+use seri_storage::secrets::SecretKey;
+use url::Url;
 
 use crate::state::AppState;
 
 const ARCHIVIST_CONFIG_SETTING_KEY: &str = "extensions.archivist.config";
+const USER_MCP_SERVERS_SETTING_KEY: &str = "extensions.mcp.user_servers";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
@@ -37,11 +41,74 @@ pub struct SkillSummaryView {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
+pub struct McpKeyValueInput {
+    pub key: String,
+    pub value: String,
+    #[serde(default)]
+    pub is_secret: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveUserMcpServerInput {
+    pub name: String,
+    pub transport_kind: String,
+    #[serde(default)]
+    pub url: Option<String>,
+    #[serde(default)]
+    pub command: Option<String>,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default)]
+    pub headers: Vec<McpKeyValueInput>,
+    #[serde(default)]
+    pub env: Vec<McpKeyValueInput>,
+    #[serde(default)]
+    pub source_label: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct UserMcpSecretRef {
+    key: String,
+    secret_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StoredUserMcpServer {
+    name: String,
+    enabled: bool,
+    transport_kind: String,
+    url: Option<String>,
+    #[serde(default)]
+    headers: BTreeMap<String, String>,
+    #[serde(default)]
+    secret_headers: Vec<UserMcpSecretRef>,
+    command: Option<String>,
+    #[serde(default)]
+    args: Vec<String>,
+    #[serde(default)]
+    env: BTreeMap<String, String>,
+    #[serde(default)]
+    secret_env: Vec<UserMcpSecretRef>,
+    #[serde(default = "default_user_mcp_source")]
+    source_label: String,
+}
+
+fn default_user_mcp_source() -> String {
+    "user".to_string()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
 pub struct McpServerStatusView {
     pub name: String,
     pub transport_kind: String,
     pub display_target: String,
     pub source: String,
+    pub enabled: bool,
+    pub removable: bool,
     pub approved_stdio: bool,
     pub tool_count: u32,
     pub tools: Vec<McpToolDescriptor>,
@@ -314,6 +381,173 @@ fn format_mcp_display_target(transport: &McpTransportConfig) -> String {
     redact_text(&raw).text
 }
 
+fn sanitize_secret_slug(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len().min(48));
+    for ch in raw.chars() {
+        if ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-') {
+            out.push(ch.to_ascii_lowercase());
+        } else {
+            out.push('_');
+        }
+        if out.len() >= 48 {
+            break;
+        }
+    }
+    let trimmed = out.trim_matches(|c| c == '.' || c == '_');
+    if trimmed.is_empty() {
+        "entry".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn load_stored_user_mcp_servers(state: &AppState) -> Result<Vec<StoredUserMcpServer>, String> {
+    let Some(value) = state
+        .db
+        .get_setting(USER_MCP_SERVERS_SETTING_KEY)
+        .map_err(|err| err.to_string())?
+    else {
+        return Ok(Vec::new());
+    };
+    Ok(serde_json::from_value(value).unwrap_or_default())
+}
+
+fn save_stored_user_mcp_servers(
+    state: &AppState,
+    servers: &[StoredUserMcpServer],
+) -> Result<(), String> {
+    let value = serde_json::to_value(servers).map_err(|err| err.to_string())?;
+    state
+        .db
+        .set_setting(USER_MCP_SERVERS_SETTING_KEY, &value)
+        .map_err(|err| err.to_string())
+}
+
+fn delete_user_mcp_secrets(state: &AppState, record: &StoredUserMcpServer) {
+    for secret_ref in record.secret_headers.iter().chain(record.secret_env.iter()) {
+        if let Ok(key) = SecretKey::tool_api_key(&secret_ref.secret_id) {
+            let _ = state.secrets.delete(&key);
+        }
+    }
+}
+
+fn hydrate_user_mcp_spec(state: &AppState, record: &StoredUserMcpServer) -> Option<McpServerSpec> {
+    match record.transport_kind.as_str() {
+        "http" => {
+            let url = record.url.as_deref()?.trim();
+            if url.is_empty() {
+                return None;
+            }
+            let mut headers = record.headers.clone();
+            for secret_ref in &record.secret_headers {
+                if let Ok(key) = SecretKey::tool_api_key(&secret_ref.secret_id) {
+                    if let Ok(Some(val)) = state.secrets.get(&key) {
+                        headers.insert(secret_ref.key.clone(), val);
+                    }
+                }
+            }
+            Some(McpServerSpec {
+                name: record.name.clone(),
+                transport: McpTransportConfig::Http {
+                    url: url.to_string(),
+                    headers,
+                    oauth: None,
+                },
+                source: record.source_label.clone(),
+            })
+        }
+        "stdio" => {
+            let command = record.command.as_deref()?.trim();
+            if command.is_empty() {
+                return None;
+            }
+            let mut env = record.env.clone();
+            for secret_ref in &record.secret_env {
+                if let Ok(key) = SecretKey::tool_api_key(&secret_ref.secret_id) {
+                    if let Ok(Some(val)) = state.secrets.get(&key) {
+                        env.insert(secret_ref.key.clone(), val);
+                    }
+                }
+            }
+            Some(McpServerSpec {
+                name: record.name.clone(),
+                transport: McpTransportConfig::Stdio {
+                    command: command.to_string(),
+                    args: record.args.clone(),
+                    env,
+                },
+                source: record.source_label.clone(),
+            })
+        }
+        _ => None,
+    }
+}
+
+pub(crate) fn merge_user_mcp_servers(state: &AppState, specs: &mut Vec<McpServerSpec>) {
+    let Ok(records) = load_stored_user_mcp_servers(state) else {
+        return;
+    };
+    for record in records {
+        if !record.enabled {
+            continue;
+        }
+        if let Some(spec) = hydrate_user_mcp_spec(state, &record) {
+            if let Some(existing) = specs.iter_mut().find(|item| item.name == spec.name) {
+                *existing = spec;
+            } else {
+                specs.push(spec);
+            }
+        }
+    }
+}
+
+fn validate_user_mcp_name(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("MCP server name cannot be empty.".to_string());
+    }
+    if trimmed.len() > 64 {
+        return Err("MCP server name must be 64 characters or fewer.".to_string());
+    }
+    if !trimmed
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    {
+        return Err(
+            "MCP server name may only contain letters, digits, '-', '_', or '.'.".to_string(),
+        );
+    }
+    Ok(trimmed.to_string())
+}
+
+fn build_mcp_status_view(
+    state: &AppState,
+    spec: McpServerSpec,
+    enabled: bool,
+    removable: bool,
+) -> Result<McpServerStatusView, String> {
+    let approved_stdio = if spec.transport.is_stdio() {
+        is_stdio_approved(&state.db, &spec).map_err(|err| err.to_string())?
+    } else {
+        false
+    };
+    let tools = sync_server_trust(&state.db, &spec)
+        .map_err(|err| err.to_string())?
+        .unwrap_or_default();
+    let tool_count = u32::try_from(tools.len()).unwrap_or(u32::MAX);
+    Ok(McpServerStatusView {
+        name: spec.name,
+        transport_kind: spec.transport.transport_kind().to_string(),
+        display_target: format_mcp_display_target(&spec.transport),
+        source: spec.source,
+        enabled,
+        removable,
+        approved_stdio,
+        tool_count,
+        tools,
+    })
+}
+
 fn find_mcp_spec(
     state: &AppState,
     project_id: &str,
@@ -322,6 +556,13 @@ fn find_mcp_spec(
     let target_name = server_name.trim();
     if target_name.is_empty() {
         return Err("MCP server name cannot be empty.".to_string());
+    }
+    if let Ok(records) = load_stored_user_mcp_servers(state) {
+        if let Some(record) = records.iter().find(|r| r.name == target_name) {
+            if let Some(spec) = hydrate_user_mcp_spec(state, record) {
+                return Ok(spec);
+            }
+        }
     }
     let effective = resolve_project_extensions(state, project_id)?;
     effective
@@ -336,30 +577,189 @@ pub(crate) fn list_mcp_servers_impl(
     project_id: &str,
 ) -> Result<Vec<McpServerStatusView>, String> {
     let effective = resolve_project_extensions(state, project_id)?;
-    let mut views = Vec::with_capacity(effective.mcp_servers.len());
+    let user_records = load_stored_user_mcp_servers(state)?;
+    let user_names: std::collections::HashSet<&str> =
+        user_records.iter().map(|r| r.name.as_str()).collect();
+
+    let mut views = Vec::with_capacity(effective.mcp_servers.len() + user_records.len());
+
+    for record in &user_records {
+        if let Some(spec) = hydrate_user_mcp_spec(state, record) {
+            views.push(build_mcp_status_view(state, spec, record.enabled, true)?);
+        }
+    }
 
     for spec in effective.mcp_servers {
-        let approved_stdio = if spec.transport.is_stdio() {
-            is_stdio_approved(&state.db, &spec).map_err(|err| err.to_string())?
-        } else {
-            false
-        };
-        let tools = sync_server_trust(&state.db, &spec)
-            .map_err(|err| err.to_string())?
-            .unwrap_or_default();
-        let tool_count = u32::try_from(tools.len()).unwrap_or(u32::MAX);
-        views.push(McpServerStatusView {
-            name: spec.name,
-            transport_kind: spec.transport.transport_kind().to_string(),
-            display_target: format_mcp_display_target(&spec.transport),
-            source: spec.source,
-            approved_stdio,
-            tool_count,
-            tools,
-        });
+        if user_names.contains(spec.name.as_str()) {
+            continue;
+        }
+        views.push(build_mcp_status_view(state, spec, true, false)?);
     }
 
     Ok(views)
+}
+
+pub(crate) fn save_user_mcp_server_impl(
+    state: &AppState,
+    input: SaveUserMcpServerInput,
+) -> Result<McpServerStatusView, String> {
+    let name = validate_user_mcp_name(&input.name)?;
+    let transport_kind = input.transport_kind.trim().to_ascii_lowercase();
+
+    let (url, command, args) = match transport_kind.as_str() {
+        "http" => {
+            let raw_url = input
+                .url
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| "MCP HTTP URL cannot be empty.".to_string())?;
+            let parsed = Url::parse(raw_url)
+                .map_err(|err| format!("Invalid MCP HTTP URL '{raw_url}': {err}"))?;
+            if !matches!(parsed.scheme(), "http" | "https") {
+                return Err("MCP HTTP URL must use http:// or https://.".to_string());
+            }
+            (Some(raw_url.to_string()), None, Vec::new())
+        }
+        "stdio" => {
+            let cmd = input
+                .command
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| "MCP stdio command cannot be empty.".to_string())?;
+            let cleaned_args: Vec<String> = input
+                .args
+                .into_iter()
+                .map(|a| a.trim().to_string())
+                .filter(|a| !a.is_empty())
+                .collect();
+            (None, Some(cmd.to_string()), cleaned_args)
+        }
+        other => {
+            return Err(format!(
+                "Invalid MCP transport '{other}'. Expected 'http' or 'stdio'."
+            ));
+        }
+    };
+
+    let mut servers = load_stored_user_mcp_servers(state)?;
+    let existing_enabled = servers
+        .iter()
+        .find(|s| s.name == name)
+        .map(|s| s.enabled)
+        .unwrap_or(true);
+    if let Some(old) = servers.iter().find(|s| s.name == name) {
+        delete_user_mcp_secrets(state, old);
+    }
+
+    let name_slug = sanitize_secret_slug(&name);
+    let mut headers = BTreeMap::new();
+    let mut secret_headers = Vec::new();
+    for (idx, item) in input.headers.into_iter().enumerate() {
+        let key = item.key.trim().to_string();
+        let val = item.value.trim().to_string();
+        if key.is_empty() || val.is_empty() {
+            continue;
+        }
+        if item.is_secret {
+            let secret_id = format!("mcp-h-{name_slug}-{idx}-{}", sanitize_secret_slug(&key));
+            let secret_key = SecretKey::tool_api_key(&secret_id).map_err(|err| err.to_string())?;
+            state
+                .secrets
+                .set(&secret_key, &val)
+                .map_err(|err| err.to_string())?;
+            secret_headers.push(UserMcpSecretRef { key, secret_id });
+        } else {
+            headers.insert(key, val);
+        }
+    }
+
+    let mut env = BTreeMap::new();
+    let mut secret_env = Vec::new();
+    for (idx, item) in input.env.into_iter().enumerate() {
+        let key = item.key.trim().to_string();
+        let val = item.value.trim().to_string();
+        if key.is_empty() || val.is_empty() {
+            continue;
+        }
+        if item.is_secret {
+            let secret_id = format!("mcp-e-{name_slug}-{idx}-{}", sanitize_secret_slug(&key));
+            let secret_key = SecretKey::tool_api_key(&secret_id).map_err(|err| err.to_string())?;
+            state
+                .secrets
+                .set(&secret_key, &val)
+                .map_err(|err| err.to_string())?;
+            secret_env.push(UserMcpSecretRef { key, secret_id });
+        } else {
+            env.insert(key, val);
+        }
+    }
+
+    let source_label = input
+        .source_label
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("user")
+        .to_string();
+
+    let record = StoredUserMcpServer {
+        name: name.clone(),
+        enabled: existing_enabled,
+        transport_kind,
+        url,
+        headers,
+        secret_headers,
+        command,
+        args,
+        env,
+        secret_env,
+        source_label,
+    };
+
+    if let Some(slot) = servers.iter_mut().find(|s| s.name == name) {
+        *slot = record.clone();
+    } else {
+        servers.push(record.clone());
+    }
+    save_stored_user_mcp_servers(state, &servers)?;
+
+    let spec = hydrate_user_mcp_spec(state, &record)
+        .ok_or_else(|| format!("Failed to hydrate MCP server '{name}'."))?;
+    build_mcp_status_view(state, spec, record.enabled, true)
+}
+
+pub(crate) fn set_user_mcp_server_enabled_impl(
+    state: &AppState,
+    project_id: &str,
+    server_name: &str,
+    enabled: bool,
+) -> Result<Vec<McpServerStatusView>, String> {
+    let target = server_name.trim();
+    let mut servers = load_stored_user_mcp_servers(state)?;
+    let Some(record) = servers.iter_mut().find(|s| s.name == target) else {
+        return Err(format!("User MCP server '{target}' not found."));
+    };
+    record.enabled = enabled;
+    save_stored_user_mcp_servers(state, &servers)?;
+    list_mcp_servers_impl(state, project_id)
+}
+
+pub(crate) fn delete_user_mcp_server_impl(
+    state: &AppState,
+    project_id: &str,
+    server_name: &str,
+) -> Result<Vec<McpServerStatusView>, String> {
+    let target = server_name.trim();
+    let mut servers = load_stored_user_mcp_servers(state)?;
+    let Some(pos) = servers.iter().position(|s| s.name == target) else {
+        return Err(format!("User MCP server '{target}' not found."));
+    };
+    let removed = servers.remove(pos);
+    delete_user_mcp_secrets(state, &removed);
+    save_stored_user_mcp_servers(state, &servers)?;
+    list_mcp_servers_impl(state, project_id)
 }
 
 pub(crate) fn approve_mcp_stdio_server_impl(
@@ -667,5 +1067,110 @@ mod tests {
         .unwrap();
         assert_eq!(updated.status, PlanStatus::Superseded);
         assert_eq!(updated.feedback.as_deref(), Some("Add migration notes"));
+    }
+
+    #[test]
+    fn user_mcp_servers_isolate_secrets_in_keychain_toggle_and_delete_cleanly() {
+        let (_dir, state) = test_state();
+
+        let saved = save_user_mcp_server_impl(
+            &state,
+            SaveUserMcpServerInput {
+                name: "context7".to_string(),
+                transport_kind: "http".to_string(),
+                url: Some("https://mcp.context7.com/mcp".to_string()),
+                command: None,
+                args: Vec::new(),
+                headers: vec![
+                    McpKeyValueInput {
+                        key: "Authorization".to_string(),
+                        value: "Bearer super-secret-token-999".to_string(),
+                        is_secret: true,
+                    },
+                    McpKeyValueInput {
+                        key: "X-Client".to_string(),
+                        value: "seri".to_string(),
+                        is_secret: false,
+                    },
+                ],
+                env: Vec::new(),
+                source_label: None,
+            },
+        )
+        .unwrap();
+
+        assert_eq!(saved.name, "context7");
+        assert_eq!(saved.transport_kind, "http");
+        assert!(saved.enabled);
+        assert!(saved.removable);
+
+        // Secret header must NOT appear in SQLite settings JSON.
+        let raw_setting = state
+            .db
+            .get_setting(USER_MCP_SERVERS_SETTING_KEY)
+            .unwrap()
+            .unwrap()
+            .to_string();
+        assert!(!raw_setting.contains("super-secret-token-999"));
+        assert!(raw_setting.contains("X-Client"));
+
+        // Hydrated specs carry the real Keychain secret when enabled.
+        let mut hydrated = Vec::new();
+        merge_user_mcp_servers(&state, &mut hydrated);
+        assert_eq!(hydrated.len(), 1);
+        match &hydrated[0].transport {
+            McpTransportConfig::Http { headers, .. } => {
+                assert_eq!(
+                    headers.get("Authorization").map(String::as_str),
+                    Some("Bearer super-secret-token-999")
+                );
+                assert_eq!(headers.get("X-Client").map(String::as_str), Some("seri"));
+            }
+            _ => panic!("expected http transport"),
+        }
+
+        // Disabling excludes server from active turn specs while keeping it listed in Settings.
+        let after_disable =
+            set_user_mcp_server_enabled_impl(&state, GENERAL_PROJECT_ID, "context7", false)
+                .unwrap();
+        assert_eq!(after_disable.len(), 1);
+        assert!(!after_disable[0].enabled);
+
+        let mut hydrated_disabled = Vec::new();
+        merge_user_mcp_servers(&state, &mut hydrated_disabled);
+        assert!(hydrated_disabled.is_empty());
+
+        // Stdio user server requires explicit approval before running.
+        let stdio = save_user_mcp_server_impl(
+            &state,
+            SaveUserMcpServerInput {
+                name: "local-mcp".to_string(),
+                transport_kind: "stdio".to_string(),
+                url: None,
+                command: Some("npx".to_string()),
+                args: vec!["-y".to_string(), "@upstash/context7-mcp".to_string()],
+                headers: Vec::new(),
+                env: vec![McpKeyValueInput {
+                    key: "CONTEXT7_API_KEY".to_string(),
+                    value: "ctx-key-abc".to_string(),
+                    is_secret: true,
+                }],
+                source_label: Some("registry:io.github.upstash/context7".to_string()),
+            },
+        )
+        .unwrap();
+        assert!(!stdio.approved_stdio);
+        approve_mcp_stdio_server_impl(&state, GENERAL_PROJECT_ID, "local-mcp").unwrap();
+        let listed = list_mcp_servers_impl(&state, GENERAL_PROJECT_ID).unwrap();
+        let approved = listed.iter().find(|s| s.name == "local-mcp").unwrap();
+        assert!(approved.approved_stdio);
+
+        // Deleting cleans up both SQLite record and Keychain secret.
+        let after_delete =
+            delete_user_mcp_server_impl(&state, GENERAL_PROJECT_ID, "context7").unwrap();
+        assert_eq!(after_delete.len(), 1);
+        assert_eq!(after_delete[0].name, "local-mcp");
+        let secret_key = SecretKey::tool_api_key("mcp-h-context7-0-authorization").unwrap();
+        assert!(!state.secrets.has(&secret_key).unwrap());
     }
 }

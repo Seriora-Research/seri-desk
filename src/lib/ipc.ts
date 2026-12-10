@@ -47,6 +47,7 @@ import {
   type RestorePlan,
   type ReviewProposalView_Serialize,
   type SaveSubagentRoleRoutesInput,
+  type SaveUserMcpServerInput_Deserialize,
   type SaveWebSearchConfigInput_Deserialize,
   type ScheduleRecord_Serialize,
   type ScheduleRunRecord_Serialize,
@@ -227,6 +228,13 @@ export interface DesktopClient {
   listMcpServers(projectId: string): Promise<McpServerStatusView[]>;
   approveMcpStdioServer(projectId: string, serverName: string): Promise<void>;
   refreshMcpServerTools(projectId: string, serverName: string): Promise<McpToolDescriptor[]>;
+  saveUserMcpServer(input: SaveUserMcpServerInput_Deserialize): Promise<McpServerStatusView>;
+  setUserMcpServerEnabled(
+    projectId: string,
+    serverName: string,
+    enabled: boolean,
+  ): Promise<McpServerStatusView[]>;
+  deleteUserMcpServer(projectId: string, serverName: string): Promise<McpServerStatusView[]>;
   listSchedules(projectId: string | null): Promise<ScheduleRecord_Serialize[]>;
   createSchedule(input: CreateScheduleInput_Deserialize): Promise<ScheduleRecord_Serialize>;
   updateSchedule(
@@ -681,6 +689,11 @@ export function createTauriClient(): DesktopClient {
     },
     refreshMcpServerTools: (projectId, serverName) =>
       commands.refreshMcpServerTools(projectId, serverName),
+    saveUserMcpServer: (input) => commands.saveUserMcpServer(input),
+    setUserMcpServerEnabled: (projectId, serverName, enabled) =>
+      commands.setUserMcpServerEnabled(projectId, serverName, enabled),
+    deleteUserMcpServer: (projectId, serverName) =>
+      commands.deleteUserMcpServer(projectId, serverName),
     listSchedules: (projectId) => commands.listSchedules(projectId),
     createSchedule: (input) => commands.createSchedule(input),
     updateSchedule: (id, input) => commands.updateSchedule(id, input),
@@ -1032,6 +1045,7 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
     pluginsMap.set(p.id, { ...p });
   }
   const mcpServersByProject = new Map<string, McpServerStatusView[]>();
+  const userMcpServers = new Map<string, McpServerStatusView>();
   for (const [pid, list] of Object.entries(seed.mcpServersByProject ?? {})) {
     mcpServersByProject.set(
       pid,
@@ -2860,13 +2874,25 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
       }
     },
     async listMcpServers(projectId) {
-      return (mcpServersByProject.get(projectId) ?? []).map((s) => ({
+      const userList = Array.from(userMcpServers.values()).map((s) => ({
         ...s,
         tools: s.tools.map((t) => ({ ...t })),
       }));
+      const userNames = new Set(userList.map((s) => s.name));
+      const projectList = (mcpServersByProject.get(projectId) ?? [])
+        .filter((s) => !userNames.has(s.name))
+        .map((s) => ({
+          ...s,
+          tools: s.tools.map((t) => ({ ...t })),
+        }));
+      return [...userList, ...projectList];
     },
     async approveMcpStdioServer(projectId, serverName) {
       await seed.onApproveMcpStdio?.(projectId, serverName);
+      const userEntry = userMcpServers.get(serverName);
+      if (userEntry) {
+        userMcpServers.set(serverName, { ...userEntry, approvedStdio: true });
+      }
       const list = mcpServersByProject.get(projectId) ?? [];
       mcpServersByProject.set(
         projectId,
@@ -2876,6 +2902,14 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
     async refreshMcpServerTools(projectId, serverName) {
       if (seed.onRefreshMcpTools) {
         const tools = await seed.onRefreshMcpTools(projectId, serverName);
+        const userEntry = userMcpServers.get(serverName);
+        if (userEntry) {
+          userMcpServers.set(serverName, {
+            ...userEntry,
+            tools: tools.map((t) => ({ ...t })),
+            toolCount: tools.length,
+          });
+        }
         const list = mcpServersByProject.get(projectId) ?? [];
         mcpServersByProject.set(
           projectId,
@@ -2887,9 +2921,57 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
         );
         return tools.map((t) => ({ ...t }));
       }
+      const userEntry = userMcpServers.get(serverName);
+      if (userEntry) {
+        return userEntry.tools.map((t) => ({ ...t }));
+      }
       const list = mcpServersByProject.get(projectId) ?? [];
       const found = list.find((s) => s.name === serverName);
       return found ? found.tools.map((t) => ({ ...t })) : [];
+    },
+    async saveUserMcpServer(input) {
+      const name = input.name.trim();
+      if (!name) {
+        throw new Error("MCP server name cannot be empty.");
+      }
+      const kind = input.transportKind.trim().toLowerCase();
+      const displayTarget =
+        kind === "http"
+          ? (input.url?.trim() ?? "")
+          : [input.command?.trim() ?? "", ...(input.args ?? [])].filter(Boolean).join(" ");
+      if (!displayTarget) {
+        throw new Error(
+          kind === "http" ? "MCP HTTP URL cannot be empty." : "MCP stdio command cannot be empty.",
+        );
+      }
+      const existing = userMcpServers.get(name);
+      const view: McpServerStatusView = {
+        name,
+        transportKind: kind,
+        displayTarget,
+        source: input.sourceLabel?.trim() || "user",
+        enabled: existing?.enabled ?? true,
+        removable: true,
+        approvedStdio: false,
+        toolCount: existing?.toolCount ?? 0,
+        tools: existing?.tools ?? [],
+      };
+      userMcpServers.set(name, view);
+      return { ...view, tools: view.tools.map((t) => ({ ...t })) };
+    },
+    async setUserMcpServerEnabled(projectId, serverName, enabled) {
+      const existing = userMcpServers.get(serverName.trim());
+      if (!existing) {
+        throw new Error(`User MCP server '${serverName}' not found.`);
+      }
+      userMcpServers.set(existing.name, { ...existing, enabled });
+      return this.listMcpServers(projectId);
+    },
+    async deleteUserMcpServer(projectId, serverName) {
+      if (!userMcpServers.delete(serverName.trim())) {
+        throw new Error(`User MCP server '${serverName}' not found.`);
+      }
+      return this.listMcpServers(projectId);
     },
     async listSchedules(projectId) {
       const pid = projectId?.trim() || null;
