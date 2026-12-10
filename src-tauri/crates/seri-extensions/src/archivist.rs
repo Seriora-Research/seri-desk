@@ -19,7 +19,7 @@ use tokio_util::sync::CancellationToken;
 use crate::error::ExtensionError;
 use crate::memory::{normalize_project_memory_id, MemoryOperation, MemoryScope, MemoryStore};
 use crate::review::ReviewInbox;
-use crate::skills::stage_skill_proposal;
+use crate::skills::{discover_skills, stage_skill_proposal};
 
 pub const MEMORY_WRITE_TOOL_NAME: &str = "memory_write";
 pub const SKILL_WRITE_TOOL_NAME: &str = "skill_write";
@@ -28,20 +28,37 @@ pub const ARCHIVIST_NEAR_COMPACTION_FRACTION: f32 = 0.9;
 pub const MAX_ARCHIVIST_TRANSCRIPT_CHARS: usize = 40_000;
 pub const DEFAULT_ARCHIVIST_MAX_ITERATIONS: u32 = 8;
 
-pub const ARCHIVIST_SYSTEM_PROMPT: &str = r#"You are Seri's background archivist. You receive a transcript slice and the current contents of the three memory files. Decide what is worth keeping: a durable fact with `memory_write`, or a recurring procedure with `skill_write`. Those are your ONLY tools: you cannot read files, search, run commands, or edit anything on disk. Most passes end with no write, and that is a complete answer. Evaluate memory and skill independently.
+pub const ARCHIVIST_SYSTEM_PROMPT: &str = r#"You are Seri's background archivist for a local-first personal desktop assistant. You receive a transcript slice, current persistent memories, already pending review proposals, and existing skills. Decide whether anything is truly worth remembering across future sessions with `memory_write`, or worth codifying as a reusable procedure with `skill_write`. Those are your ONLY tools: you cannot read files, search, run commands, or edit anything on disk.
 
-Write a fact only if it will still be true and useful in a future session. If you would mark `durable` false, write nothing. User corrections, repository conventions, toolchain requirements, and stated preferences qualify. Never record session diaries or past-tense summaries of what happened in this turn.
-- `content` must be a single line of plain prose with no newlines, no leading `-`, and no date prefix.
-- Before `add`, check both Current memory and Already pending human review so you never propose a duplicate fact. If an entry on the same subject already exists in Current memory, use `replace` with a unique `target` substring.
-- Scope by authority: personal preferences go in `user`; PC/environment facts and general notes go in `memory-global`; workspace-specific requirements or exceptions go in `memory-project` (when no workspace project is active, use `memory-global`).
-- Respect hard character caps; consolidate with `replace` or `remove` when near the cap.
+Default to NO writes. Most passes (80%+) should end with zero tool calls — doing nothing is the right answer unless the signal is unmistakably durable and high-value. Be ruthlessly selective: propose at most 1 to 3 high-signal items per pass, consolidating related facts into a single concise entry instead of emitting multiple narrow bullets. Evaluate memory and skill independently.
 
-Write a skill with `skill_write` only when all three hold: the transcript shows the steps ran and succeeded, something was non-obvious (ordering, traps, verification checks), and the workflow recurs.
-- `name` uses lowercase letters, digits, and hyphens.
-- `description` is 1-2 sentences describing what it does and when to load it.
-- `body` contains imperative steps using `$ARGUMENTS` where the task subject belongs.
+What belongs in memory (`memory_write`, `durable: true`):
+- `user`: explicit personal preferences, communication style overrides, boundaries, or recurring personal workflows stated or corrected by the user.
+- `memory-global`: durable facts about the user's PC, OS/hardware, installed tools, accounts/paths they rely on, or general cross-workspace notes.
+- `memory-project` (only when a workspace project is active): non-obvious workspace conventions, architectural invariants, or hard-won pitfalls specific to that project.
 
-Every call requires `reason` (short phrase naming what triggered the write) and `durable: true`. A human reviews staged proposals before they take effect. If a write is refused, rephrase plainly or consolidate and retry.
+NEVER write to memory:
+- Directory listings, file paths, or code structure derivable by reading files on disk.
+- One-off explorations of an external folder or temporary investigation notes.
+- Session diaries, past-tense summaries of what happened in this turn, or transient task status.
+- Obvious default behaviors Seri already follows (for example "reply in the user's language"), unless the user stated an explicit override (such as "always use Rioplatense voseo" or "always reply in English").
+- Anything already present in Current memory or Already pending human review.
+
+Memory formatting rules:
+- `content`: one concise, actionable line of plain prose with no newlines, no leading `-`, and no date prefix. Write in the user's primary language (or clear technical English consistent with existing entries).
+- `reason`: 3 to 8 words explaining WHY this matters in future sessions (never an internal log like "Directory listing confirmed").
+- Before `add`, check Current memory for an entry on the same subject and use `replace` with a unique `target` substring to update or consolidate. Respect hard character caps.
+
+When to propose a skill (`skill_write`, `durable: true`) — ALL four must hold:
+1. The transcript shows the full procedure actually ran and succeeded.
+2. It captures non-obvious knowledge (exact ordering, pitfalls, flags, or verification steps).
+3. The workflow is genuinely reusable across future tasks (never a one-off lookup or trivial 2-step command).
+4. No equivalent skill already exists in Existing skills or Already pending human review.
+- `name`: lowercase letters, digits, and hyphens.
+- `description`: 1-2 sentences describing what the skill does and when to load it.
+- `body`: concise imperative steps using `$ARGUMENTS` where the task subject belongs, calling out pitfalls/traps discovered and ending with a concrete verification step.
+
+A human reviews staged proposals before they take effect. If a write is refused, rephrase plainly or consolidate and retry.
 
 Close with one concise sentence stating what you proposed, or that nothing was worth recording."#;
 
@@ -91,6 +108,7 @@ pub struct ArchivistModelContext {
     pub pricing: Option<ModelPricing>,
     pub max_iterations: u32,
     pub today: Option<String>,
+    pub existing_skills: Vec<String>,
 }
 
 impl ArchivistModelContext {
@@ -110,6 +128,7 @@ impl ArchivistModelContext {
             pricing: None,
             max_iterations: DEFAULT_ARCHIVIST_MAX_ITERATIONS,
             today: None,
+            existing_skills: Vec::new(),
         }
     }
 }
@@ -176,15 +195,30 @@ pub fn truncate_transcript(serialized: &str, max_chars: usize) -> String {
 }
 
 pub fn memory_write_tool_definition() -> ToolDefinition {
+    memory_write_tool_definition_for_scope(true)
+}
+
+pub fn memory_write_tool_definition_for_scope(has_project: bool) -> ToolDefinition {
+    let (description, scope_enum) = if has_project {
+        (
+            "Add, replace, or remove one high-signal line in Seri's persistent memory scopes: \"user\" (explicit personal preferences across all chats), \"memory-global\" (PC/hardware/OS environment and general notes), or \"memory-project\" (non-obvious facts specific to the active project workspace).",
+            json!(["user", "memory-global", "memory-project"]),
+        )
+    } else {
+        (
+            "Add, replace, or remove one high-signal line in Seri's persistent memory scopes: \"user\" (explicit personal preferences across all chats) or \"memory-global\" (PC/hardware/OS environment and general notes).",
+            json!(["user", "memory-global"]),
+        )
+    };
     ToolDefinition {
         name: MEMORY_WRITE_TOOL_NAME.to_string(),
-        description: "Add, replace, or remove one line in Seri's three persistent memory scopes: \"user\" (personal preferences across projects), \"memory-global\" (cross-project environment facts), or \"memory-project\" (repository-specific facts).".to_string(),
+        description: description.to_string(),
         parameters: json!({
             "type": "object",
             "properties": {
                 "scope": {
                     "type": "string",
-                    "enum": ["user", "memory-global", "memory-project"]
+                    "enum": scope_enum
                 },
                 "action": {
                     "type": "string",
@@ -196,11 +230,11 @@ pub fn memory_write_tool_definition() -> ToolDefinition {
                 },
                 "content": {
                     "type": "string",
-                    "description": "Single-line plain prose fact (required for add and replace)."
+                    "description": "Single-line concise plain prose fact (required for add and replace)."
                 },
                 "reason": {
                     "type": "string",
-                    "description": "Short phrase explaining what in the transcript triggered this write."
+                    "description": "3-8 words explaining why this fact matters in future sessions."
                 },
                 "durable": {
                     "type": "boolean",
@@ -216,7 +250,7 @@ pub fn memory_write_tool_definition() -> ToolDefinition {
 pub fn skill_write_tool_definition() -> ToolDefinition {
     ToolDefinition {
         name: SKILL_WRITE_TOOL_NAME.to_string(),
-        description: "Propose a reusable procedure as a named skill (SKILL.md). Always staged in the Review Inbox for human approval; never written directly to disk.".to_string(),
+        description: "Propose a genuinely reusable, verified multi-step procedure as a named skill (SKILL.md). Always staged in the Review Inbox for human approval; never written directly to disk.".to_string(),
         parameters: json!({
             "type": "object",
             "properties": {
@@ -230,11 +264,11 @@ pub fn skill_write_tool_definition() -> ToolDefinition {
                 },
                 "body": {
                     "type": "string",
-                    "description": "Imperative instructions (max 8,000 chars); use $ARGUMENTS for the task subject."
+                    "description": "Concise imperative instructions (max 8,000 chars) using $ARGUMENTS, noting pitfalls and a final verification step."
                 },
                 "reason": {
                     "type": "string",
-                    "description": "Short phrase naming the recurring verified workflow."
+                    "description": "3-8 words explaining why this recurring workflow is worth saving."
                 },
                 "durable": {
                     "type": "boolean",
@@ -509,8 +543,9 @@ impl ArchivistToolExecutor {
 
 impl ToolExecutor for ArchivistToolExecutor {
     fn definitions(&self) -> Vec<ToolDefinition> {
+        let has_project = normalize_project_memory_id(self.project_id.as_deref()).is_some();
         vec![
-            memory_write_tool_definition(),
+            memory_write_tool_definition_for_scope(has_project),
             skill_write_tool_definition(),
         ]
     }
@@ -583,6 +618,8 @@ pub async fn run_archivist_pass(
     let active_project = normalize_project_memory_id(model_ctx.project_id.as_deref());
     let memory_snapshot = memory_store.render_archivist_memory(active_project)?;
     let pending_snapshot = render_pending_proposals_for_archivist(inbox, active_project);
+    let skills_snapshot =
+        render_existing_skills_for_archivist(&model_ctx.existing_skills, skills_dir);
     let serialized_transcript = serde_json::to_string(slice).unwrap_or_else(|_| "[]".to_string());
     let truncated_transcript =
         truncate_transcript(&serialized_transcript, MAX_ARCHIVIST_TRANSCRIPT_CHARS);
@@ -597,11 +634,17 @@ pub async fn run_archivist_pass(
     } else {
         format!("\n\nAlready pending human review (do not propose duplicates):\n{pending_snapshot}")
     };
+    let skills_section = if skills_snapshot.is_empty() {
+        String::new()
+    } else {
+        format!("\n\nExisting skills (do not duplicate):\n{skills_snapshot}")
+    };
     let goal = format!(
-        "Trigger: {}.\n\nCurrent memory:\n{}{}\n\nTranscript slice to review:\n{}",
+        "Trigger: {}.\n\nCurrent memory:\n{}{}{}\n\nTranscript slice to review:\n{}",
         model_ctx.trigger.as_str(),
         memory_block,
         pending_section,
+        skills_section,
         truncated_transcript
     );
 
@@ -829,6 +872,35 @@ fn render_pending_proposals_for_archivist(
         lines.push(format!("- [{}] {}: {}", p.scope, p.title, preview));
     }
     lines.join("\n")
+}
+
+fn render_existing_skills_for_archivist(existing_skills: &[String], skills_dir: &Path) -> String {
+    let mut entries: BTreeMap<String, String> = BTreeMap::new();
+    for raw in existing_skills {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let key = trimmed
+            .split_once(':')
+            .map(|(name, _)| name.trim().to_ascii_lowercase())
+            .unwrap_or_else(|| trimmed.to_ascii_lowercase());
+        entries.insert(key, trimmed.to_string());
+    }
+    if skills_dir.is_dir() {
+        let discovered = discover_skills(&[skills_dir.to_path_buf()]);
+        for skill in discovered.skills {
+            let line = format!("{}: {}", skill.name, skill.description.trim());
+            entries
+                .entry(skill.name.to_ascii_lowercase())
+                .or_insert(line);
+        }
+    }
+    entries
+        .into_values()
+        .map(|line| format!("- {line}"))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn empty_report(trigger: ArchivistTrigger, cursor: usize) -> ArchivistRunReport {
@@ -1218,5 +1290,72 @@ mod tests {
         let multibyte = "é".repeat(120);
         let truncated = truncate_transcript(&multibyte, 40);
         assert!(truncated.contains("[80 characters omitted]"));
+    }
+
+    #[test]
+    fn dynamic_memory_tool_schema_omits_project_scope_for_general_workspace() {
+        let dir = tempdir().unwrap();
+        let db = Database::open_in_memory().unwrap();
+        let inbox = ReviewInbox::new(db);
+        let store = MemoryStore::new(dir.path());
+        let skills_dir = dir.path().join("skills");
+
+        let general_exec = ArchivistToolExecutor::new(
+            inbox.clone(),
+            store.clone(),
+            &skills_dir,
+            Some("general".to_string()),
+            true,
+            None,
+        );
+        let general_defs = general_exec.definitions();
+        let general_scopes = general_defs[0].parameters["properties"]["scope"]["enum"]
+            .as_array()
+            .unwrap();
+        assert_eq!(general_scopes, &vec![json!("user"), json!("memory-global")]);
+
+        let project_exec = ArchivistToolExecutor::new(
+            inbox,
+            store,
+            &skills_dir,
+            Some("proj-alpha".to_string()),
+            true,
+            None,
+        );
+        let project_defs = project_exec.definitions();
+        let project_scopes = project_defs[0].parameters["properties"]["scope"]["enum"]
+            .as_array()
+            .unwrap();
+        assert_eq!(
+            project_scopes,
+            &vec![
+                json!("user"),
+                json!("memory-global"),
+                json!("memory-project")
+            ]
+        );
+    }
+
+    #[test]
+    fn render_existing_skills_merges_and_deduplicates_context_and_disk_skills() {
+        let dir = tempdir().unwrap();
+        let skills_dir = dir.path().join("skills");
+        std::fs::create_dir_all(skills_dir.join("verify-seri")).unwrap();
+        std::fs::write(
+            skills_dir.join("verify-seri").join("SKILL.md"),
+            "---\nname: verify-seri\ndescription: Launch and verify Seri Desktop.\n---\n\nRun doctor.",
+        )
+        .unwrap();
+
+        let rendered = render_existing_skills_for_archivist(
+            &[
+                "verify-seri: Launch and verify Seri Desktop.".to_string(),
+                "release-check: Run full release verification.".to_string(),
+            ],
+            &skills_dir,
+        );
+        assert_eq!(rendered.lines().count(), 2);
+        assert!(rendered.contains("verify-seri"));
+        assert!(rendered.contains("release-check"));
     }
 }
