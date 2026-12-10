@@ -282,6 +282,7 @@ export interface AppActions {
   attachImage: (sessionId: string, file: File) => Promise<AttachedImageView | null>;
   exportMarkdown: (sessionId: string) => Promise<string | null>;
   setSelectedModel: (model: SelectedModel | null) => void;
+  selectModelWithPrefs: (model: SelectedModel, patch: ModelExecutionPrefs) => void;
   setSelectedEffort: (effort: ReasoningEffort) => void;
   setSelectedContextWindow: (tokens: number | null) => void;
   setSelectedSpeedMode: (mode: SpeedMode) => void;
@@ -449,13 +450,13 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
         state.selectedModel,
         activeSession,
       );
-      const nextEffort = nextModel
-        ? clampReasoningEffort(nextModel.reasoning, state.selectedEffort)
-        : state.selectedEffort;
-      const executionState = resolveModelExecutionState(nextModel, state.modelPrefsByKey);
+      const executionState = resolveModelExecutionState(
+        nextModel,
+        state.modelPrefsByKey,
+        state.selectedEffort,
+      );
       set({
         selectedModel: nextModel,
-        selectedEffort: nextEffort,
         ...executionState,
       });
     };
@@ -1187,13 +1188,14 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
               transcript.session,
             );
             const effortFromSession = transcript.session.reasoningEffort as ReasoningEffort | null;
-            const nextEffort = resolved
-              ? clampReasoningEffort(resolved.reasoning, effortFromSession ?? state.selectedEffort)
-              : state.selectedEffort;
-            const executionState = resolveModelExecutionState(resolved, state.modelPrefsByKey);
+            const executionState = resolveModelExecutionState(
+              resolved,
+              state.modelPrefsByKey,
+              state.selectedEffort,
+              effortFromSession,
+            );
             set({
               selectedModel: resolved,
-              selectedEffort: nextEffort,
               ...executionState,
             });
           }
@@ -1838,18 +1840,53 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
       setSelectedModel(model) {
         set((state) => ({
           selectedModel: model,
-          selectedEffort: model
-            ? clampReasoningEffort(model.reasoning, state.selectedEffort)
-            : state.selectedEffort,
-          ...resolveModelExecutionState(model, state.modelPrefsByKey),
+          ...resolveModelExecutionState(model, state.modelPrefsByKey, state.selectedEffort),
         }));
+      },
+
+      selectModelWithPrefs(model, patch) {
+        set((state) => {
+          const key = modelKey(model);
+          const nextPrefs: ModelExecutionPrefs = { ...state.modelPrefsByKey[key] };
+          if (patch.effort !== undefined) {
+            nextPrefs.effort = clampReasoningEffort(model.reasoning, patch.effort);
+          }
+          if (patch.contextWindow !== undefined) {
+            nextPrefs.contextWindow = clampContextWindow(model, patch.contextWindow);
+          }
+          if (patch.speedMode !== undefined) {
+            nextPrefs.speedMode = clampSpeedMode(model, patch.speedMode);
+          }
+          const nextPrefsByKey = {
+            ...state.modelPrefsByKey,
+            [key]: nextPrefs,
+          };
+          return {
+            selectedModel: model,
+            modelPrefsByKey: nextPrefsByKey,
+            ...resolveModelExecutionState(model, nextPrefsByKey, state.selectedEffort),
+          };
+        });
       },
 
       setSelectedEffort(effort) {
         set((state) => {
           const model = state.selectedModel;
           const clamped = model ? clampReasoningEffort(model.reasoning, effort) : effort;
-          return { selectedEffort: clamped };
+          if (!model) {
+            return { selectedEffort: clamped };
+          }
+          const key = modelKey(model);
+          return {
+            selectedEffort: clamped,
+            modelPrefsByKey: {
+              ...state.modelPrefsByKey,
+              [key]: {
+                ...state.modelPrefsByKey[key],
+                effort: clamped,
+              },
+            },
+          };
         });
       },
 
