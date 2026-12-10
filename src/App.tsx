@@ -42,7 +42,7 @@ function DesktopShell() {
   const openSettings = useAppSelector((s) => s.openSettings);
   const togglePlanMode = useAppSelector((s) => s.togglePlanMode);
   const toggleCommandPalette = useAppSelector((s) => s.toggleCommandPalette);
-  const createSession = useAppSelector((s) => s.createSession);
+  const startNewConversation = useAppSelector((s) => s.startNewConversation);
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -66,14 +66,14 @@ function DesktopShell() {
         toggleSidebar();
       } else if (!event.shiftKey && event.key.toLowerCase() === "n") {
         event.preventDefault();
-        void createSession();
+        void startNewConversation();
       }
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => {
       window.removeEventListener("keydown", handleKeyDown);
     };
-  }, [createSession, openSettings, toggleCommandPalette, togglePlanMode, toggleSidebar]);
+  }, [openSettings, startNewConversation, toggleCommandPalette, togglePlanMode, toggleSidebar]);
 
   return (
     <div className="flex h-screen w-screen flex-col overflow-hidden bg-[var(--bg-surface)] text-[var(--text-primary)]">

@@ -36,11 +36,12 @@ use crate::automation::{
 };
 use crate::chat::{
     attach_session_image_impl, cancel_turn_impl, compact_session_impl,
-    export_session_markdown_impl, fork_session_impl, list_checkpoints_impl,
-    load_session_transcript_impl, preview_restore_checkpoint_with_store, resolve_interrupt_impl,
-    restore_checkpoint_with_store, send_chat_message_impl, undo_last_checkpoint_with_store,
-    undo_to_message_with_store, update_session_title_impl, AttachedImageView,
-    CompactionOutcomeView, SendChatInput, SessionTranscriptView, UndoToMessageOutcome,
+    export_session_markdown_impl, fork_session_impl, generate_session_title_impl,
+    list_checkpoints_impl, load_session_transcript_impl, preview_restore_checkpoint_with_store,
+    resolve_interrupt_impl, restore_checkpoint_with_store, send_chat_message_impl,
+    undo_last_checkpoint_with_store, undo_to_message_with_store, update_session_title_impl,
+    AttachedImageView, CompactionOutcomeView, GenerateSessionTitleInput, SendChatInput,
+    SessionTranscriptView, UndoToMessageOutcome,
 };
 use crate::credentials::{
     add_api_key_account_impl, complete_grok_device_flow_account_impl,
@@ -309,6 +310,15 @@ pub fn update_session_title(
     title: String,
 ) -> Result<SessionSummary, String> {
     update_session_title_impl(&state, &session_id, title)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn generate_session_title(
+    state: State<'_, AppState>,
+    input: GenerateSessionTitleInput,
+) -> Result<SessionSummary, String> {
+    generate_session_title_impl(&state, input).await
 }
 
 #[tauri::command]

@@ -141,7 +141,7 @@ export function CommandPalette() {
 
   const setCommandPaletteOpen = useAppSelector((s) => s.setCommandPaletteOpen);
   const setCommandPaletteCategory = useAppSelector((s) => s.setCommandPaletteCategory);
-  const createSession = useAppSelector((s) => s.createSession);
+  const startNewConversation = useAppSelector((s) => s.startNewConversation);
   const togglePlanMode = useAppSelector((s) => s.togglePlanMode);
   const undoLastCheckpoint = useAppSelector((s) => s.undoLastCheckpoint);
   const openSettings = useAppSelector((s) => s.openSettings);
@@ -307,7 +307,7 @@ export function CommandPalette() {
         keywords: "new session chat conversation",
         icon: MessageSquarePlus,
         onSelect: () => {
-          void createSession();
+          void startNewConversation();
         },
       },
       {
@@ -586,7 +586,7 @@ export function CommandPalette() {
     availableModels,
     category,
     checkForUpdates,
-    createSession,
+    startNewConversation,
     hasUndoableCheckpoint,
     historyHits,
     openSettings,
