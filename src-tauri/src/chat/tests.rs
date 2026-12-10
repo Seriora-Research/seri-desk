@@ -2672,3 +2672,90 @@ async fn worktree_session_isolates_workspace_fails_closed_and_cleans_up_complete
         .expect("worktrees diagnostic check");
     assert_eq!(wt_check.status, crate::diagnostics::DiagnosticStatus::Ok);
 }
+
+#[tokio::test]
+async fn send_session_mail_wakes_worker_even_when_invoked_from_non_tokio_thread() {
+    let (_dir, state) = test_state();
+
+    let sse = concat!(
+        "data: {\"id\":\"chatcmpl-sync-wake\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"Summary ready.\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":12,\"completion_tokens\":4}}\n\n",
+        "data: [DONE]\n\n"
+    )
+    .to_string();
+    let (base_url, _captured, server_task) = spawn_mock_openai_sse_server(sse).await;
+
+    let endpoint = state
+        .db
+        .create_local_endpoint(CreateLocalEndpointInput {
+            name: "Local Sync Wake Mock".to_string(),
+            preset: LocalPreset::Custom,
+            base_url,
+        })
+        .unwrap();
+
+    let reviewer = create_agent_session_impl(
+        &state,
+        CreateAgentSessionRequest {
+            project_id: GENERAL_PROJECT_ID.to_string(),
+            agent_name: Some("reviewer".to_string()),
+            title: Some("Reviewer".to_string()),
+            system_prompt_override: Some("Summarize files concisely.".to_string()),
+            parent_session_id: None,
+            model_provider: Some(endpoint.id.clone()),
+            model_id: Some("qwen2.5".to_string()),
+            credential_kind: Some("local".to_string()),
+            credential_id: None,
+            reasoning_effort: None,
+            workspace_mode: SessionWorkspaceMode::Inherit,
+            initial_task: None,
+            wake: false,
+        },
+    )
+    .unwrap();
+
+    // Simulate a blocking/sync Tauri thread outside any Tokio runtime context.
+    let state_for_thread = state.clone();
+    std::thread::spawn(move || {
+        send_session_mail_impl(
+            &state_for_thread,
+            SendSessionMailRequest {
+                project_id: GENERAL_PROJECT_ID.to_string(),
+                from_session_id: None,
+                target: "@reviewer".to_string(),
+                body: "Summarize lessons.md".to_string(),
+                kind: seri_storage::models::MailboxMessageKind::Task,
+                context_refs: Vec::new(),
+                wake: true,
+            },
+        )
+        .unwrap();
+    })
+    .join()
+    .unwrap();
+
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let mail = list_session_mail_impl(&state, &reviewer.id, None, Some(10)).unwrap();
+        if mail
+            .iter()
+            .any(|m| m.status == seri_storage::models::MailboxMessageStatus::Processed)
+        {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for mailbox worker spawned from non-Tokio thread"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+
+    let transcript = load_session_transcript_impl(&state, &reviewer.id).unwrap();
+    assert!(transcript.messages.iter().any(|m| {
+        m.role == "assistant"
+            && m.parts.iter().any(
+                |p| matches!(p, MessagePartView::Text { text } if text.contains("Summary ready.")),
+            )
+    }));
+
+    server_task.abort();
+}

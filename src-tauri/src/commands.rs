@@ -228,7 +228,7 @@ pub fn create_session(
 
 #[tauri::command]
 #[specta::specta]
-pub fn create_agent_session(
+pub async fn create_agent_session(
     state: State<'_, AppState>,
     input: CreateAgentSessionRequest,
 ) -> Result<SessionSummary, String> {
@@ -237,7 +237,7 @@ pub fn create_agent_session(
 
 #[tauri::command]
 #[specta::specta]
-pub fn send_session_mail(
+pub async fn send_session_mail(
     state: State<'_, AppState>,
     input: SendSessionMailRequest,
 ) -> Result<SendSessionMailResponse, String> {
