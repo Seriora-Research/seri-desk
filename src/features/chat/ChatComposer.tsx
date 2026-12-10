@@ -69,6 +69,8 @@ const COMPOSER_TEXT_CLASSES =
   "w-full text-[14.5px] leading-[1.6] tracking-[-0.006em] whitespace-pre-wrap break-words";
 
 export function ChatComposer() {
+  const activeProjectId = useAppSelector((s) => s.activeProjectId);
+  const sessionsByProject = useAppSelector((s) => s.sessionsByProject);
   const activeSessionId = useAppSelector((s) => s.activeSessionId);
   const streamingBySession = useAppSelector((s) => s.streamingBySession);
   const selectedModel = useAppSelector((s) => s.selectedModel);
@@ -85,6 +87,7 @@ export function ChatComposer() {
   const undoLastCheckpoint = useAppSelector((s) => s.undoLastCheckpoint);
   const openEvolveModal = useAppSelector((s) => s.openEvolveModal);
   const sendMessage = useAppSelector((s) => s.sendMessage);
+  const sendSessionMail = useAppSelector((s) => s.sendSessionMail);
   const cancelActiveTurn = useAppSelector((s) => s.cancelActiveTurn);
   const attachImage = useAppSelector((s) => s.attachImage);
 
@@ -92,6 +95,7 @@ export function ChatComposer() {
   const [attachments, setAttachments] = useState<AttachedImageView[]>([]);
   const [pendingDraftImages, setPendingDraftImages] = useState<PendingDraftImage[]>([]);
   const [attachmentError, setAttachmentError] = useState<string | null>(null);
+  const [mailSentNotice, setMailSentNotice] = useState<string | null>(null);
   const [dragging, setDragging] = useState(false);
   const [menuDismissed, setMenuDismissed] = useState(false);
   const [selectedMenuIdx, setSelectedMenuIdx] = useState(0);
@@ -116,6 +120,38 @@ export function ChatComposer() {
     !turnActive && parsedSlash.isTypingCommand && !menuDismissed && filteredCommands.length > 0;
   const activeMenuIdx =
     filteredCommands.length > 0 ? Math.min(selectedMenuIdx, filteredCommands.length - 1) : 0;
+
+  const peerAgents = useMemo(() => {
+    const list = sessionsByProject[activeProjectId] ?? [];
+    return list.filter((s) => s.id !== activeSessionId && Boolean(s.agentName));
+  }, [activeProjectId, activeSessionId, sessionsByProject]);
+
+  const mentionMatch = useMemo(() => {
+    const match = /^@([a-zA-Z0-9_-]*)$/.exec(draft);
+    if (!match) return null;
+    const query = (match[1] ?? "").toLowerCase();
+    return peerAgents.filter((s) => (s.agentName ?? "").toLowerCase().startsWith(query));
+  }, [draft, peerAgents]);
+
+  const mentionMenuOpen =
+    !turnActive &&
+    !slashMenuOpen &&
+    !menuDismissed &&
+    Boolean(mentionMatch && mentionMatch.length > 0);
+  const activeMentionIdx =
+    mentionMatch && mentionMatch.length > 0
+      ? Math.min(selectedMenuIdx, mentionMatch.length - 1)
+      : 0;
+
+  const parsedDirectMail = useMemo(() => {
+    const match = /^@([a-zA-Z0-9_-]+)\s+([\s\S]+)$/.exec(draft.trim());
+    if (!match) return null;
+    const handle = (match[1] ?? "").toLowerCase();
+    const body = (match[2] ?? "").trim();
+    const target = peerAgents.find((s) => s.agentName?.toLowerCase() === handle);
+    if (!target || !body) return null;
+    return { target, handle, body };
+  }, [draft, peerAgents]);
 
   const syncMirrorScroll = (el: HTMLTextAreaElement | null) => {
     if (el && mirrorRef.current) {
@@ -325,6 +361,24 @@ export function ChatComposer() {
     const currentAttachments = attachments;
     const currentPendingFiles = pendingDraftImages.map((item) => item.file);
 
+    if (parsedDirectMail) {
+      resetDraft();
+      const res = await sendSessionMail({
+        projectId: activeProjectId,
+        fromSessionId: activeSessionId,
+        target: `@${parsedDirectMail.handle}`,
+        body: parsedDirectMail.body,
+        kind: "task",
+        contextRefs: [],
+        wake: true,
+      });
+      if (res) {
+        setMailSentNotice(`Sent to @${parsedDirectMail.handle}`);
+        window.setTimeout(() => setMailSentNotice(null), 2200);
+      }
+      return;
+    }
+
     if (parsedSlash.command?.kind === "builtin") {
       const handled = await executeBuiltinSlash(
         parsedSlash.command,
@@ -351,6 +405,42 @@ export function ChatComposer() {
   const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (event.nativeEvent.isComposing) {
       return;
+    }
+
+    if (mentionMenuOpen && mentionMatch) {
+      if (event.key === "ArrowDown") {
+        event.preventDefault();
+        setSelectedMenuIdx((prev) => (prev + 1) % mentionMatch.length);
+        return;
+      }
+      if (event.key === "ArrowUp") {
+        event.preventDefault();
+        setSelectedMenuIdx((prev) => (prev - 1 + mentionMatch.length) % mentionMatch.length);
+        return;
+      }
+      if (event.key === "Escape") {
+        event.preventDefault();
+        setMenuDismissed(true);
+        return;
+      }
+      if (event.key === "Tab" || (event.key === "Enter" && !event.shiftKey)) {
+        const chosen = mentionMatch[activeMentionIdx];
+        if (chosen?.agentName) {
+          event.preventDefault();
+          const nextValue = `@${chosen.agentName} `;
+          setDraft(nextValue);
+          setSelectedMenuIdx(0);
+          window.requestAnimationFrame(() => {
+            const el = textareaRef.current;
+            if (el) {
+              el.focus();
+              el.setSelectionRange(nextValue.length, nextValue.length);
+              resizeTextarea(el);
+            }
+          });
+          return;
+        }
+      }
     }
 
     if (slashMenuOpen) {
@@ -441,6 +531,7 @@ export function ChatComposer() {
   const canSend =
     !turnActive &&
     (isStandaloneBuiltinSlash(parsedSlash) ||
+      Boolean(parsedDirectMail) ||
       (selectedModel !== null && (draft.trim().length > 0 || totalAttachmentCount > 0)));
 
   return (
@@ -458,6 +549,58 @@ export function ChatComposer() {
           : "border-[var(--border-hairline)] focus-within:border-[#3a3a44]"
       }`}
     >
+      {mentionMenuOpen && mentionMatch && (
+        <div
+          role="listbox"
+          aria-label="Mention agent session"
+          data-testid="agent-mention-menu"
+          className="absolute right-0 bottom-full left-0 z-40 mb-2 max-h-52 overflow-y-auto rounded-xl border border-white/[0.08] bg-[#16161A] py-1 shadow-2xl"
+        >
+          {mentionMatch.map((peer, idx) => {
+            const isSelected = idx === activeMentionIdx;
+            return (
+              <button
+                key={peer.id}
+                type="button"
+                role="option"
+                aria-selected={isSelected}
+                onMouseEnter={() => setSelectedMenuIdx(idx)}
+                onClick={() => {
+                  const nextValue = `@${peer.agentName} `;
+                  setDraft(nextValue);
+                  setSelectedMenuIdx(0);
+                  window.requestAnimationFrame(() => {
+                    const el = textareaRef.current;
+                    if (el) {
+                      el.focus();
+                      el.setSelectionRange(nextValue.length, nextValue.length);
+                      resizeTextarea(el);
+                    }
+                  });
+                }}
+                className={`flex w-full items-center justify-between gap-3 px-3 py-1.5 text-left text-[12.5px] transition-colors ${
+                  isSelected
+                    ? "bg-white/[0.08] text-[#FAFAFA]"
+                    : "text-[#D4D4D8] hover:bg-white/[0.05]"
+                }`}
+              >
+                <span className="font-mono text-[#93c5fd]">@{peer.agentName}</span>
+                <span className="truncate text-[11.5px] text-[#71717A]">{peer.title}</span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      {mailSentNotice && (
+        <div
+          data-testid="composer-mail-sent-notice"
+          className="px-3.5 pt-2 font-mono text-[11px] text-[#86efac]"
+        >
+          {mailSentNotice}
+        </div>
+      )}
+
       {slashMenuOpen && (
         <div
           role="listbox"

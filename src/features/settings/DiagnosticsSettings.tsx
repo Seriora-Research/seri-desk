@@ -114,6 +114,7 @@ export function DiagnosticsSettings() {
   const runDiagnostics = useAppSelector((s) => s.runDiagnostics);
   const runStorageGc = useAppSelector((s) => s.runStorageGc);
   const runSecretScrub = useAppSelector((s) => s.runSecretScrub);
+  const pruneOrphanWorktrees = useAppSelector((s) => s.pruneOrphanWorktrees);
   const loadTrajectoryTelemetry = useAppSelector((s) => s.loadTrajectoryTelemetry);
   const updateTrajectoryConfig = useAppSelector((s) => s.updateTrajectoryConfig);
   const exportTrajectoriesJsonl = useAppSelector((s) => s.exportTrajectoriesJsonl);
@@ -171,6 +172,18 @@ export function DiagnosticsSettings() {
     setLocalError(null);
     try {
       await runStorageGc();
+    } catch (err) {
+      setLocalError(formatError(err));
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handlePruneWorktrees = async () => {
+    setBusyKey("prune-wt");
+    setLocalError(null);
+    try {
+      await pruneOrphanWorktrees();
     } catch (err) {
       setLocalError(formatError(err));
     } finally {
@@ -390,11 +403,24 @@ export function DiagnosticsSettings() {
                       </Badge>
                       <span className="text-[13px] font-medium text-[#FAFAFA]">{check.title}</span>
                     </div>
-                    {check.actionHint && (
-                      <span className="font-mono text-[10.5px] text-[#fcd34d]">
-                        {check.actionHint}
-                      </span>
-                    )}
+                    <div className="flex items-center gap-2">
+                      {check.id === "worktrees" && check.status === "warn" && (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          data-testid="diagnostics-prune-worktrees-btn"
+                          disabled={busyKey === "prune-wt"}
+                          onClick={() => void handlePruneWorktrees()}
+                        >
+                          <span>{busyKey === "prune-wt" ? "Pruning..." : "Prune Orphans"}</span>
+                        </Button>
+                      )}
+                      {check.actionHint && (
+                        <span className="font-mono text-[10.5px] text-[#fcd34d]">
+                          {check.actionHint}
+                        </span>
+                      )}
+                    </div>
                   </div>
                   <p className="text-xs text-[#A1A1AA]">{check.summary}</p>
                   {check.details.length > 0 && (
