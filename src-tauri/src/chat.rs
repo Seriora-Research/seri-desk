@@ -1115,10 +1115,11 @@ where
     }
 
     let workspace_roots: Vec<PathBuf> = project.roots.iter().map(PathBuf::from).collect();
-    let effective_extensions = state
+    let mut effective_extensions = state
         .plugins
         .resolve_effective_extensions(&state.db, &session.project_id, &workspace_roots)
         .unwrap_or_default();
+    crate::extensions::merge_user_mcp_servers(state, &mut effective_extensions.mcp_servers);
 
     let agents_md = load_agents_md(&workspace_roots);
     let always_rules_tier = render_always_rules_tier(&effective_extensions.rules);

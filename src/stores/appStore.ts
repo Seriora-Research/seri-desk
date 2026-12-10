@@ -44,6 +44,7 @@ import type {
   RestorePlan,
   ReviewProposalView_Serialize,
   SaveSubagentRoleRoutesInput,
+  SaveUserMcpServerInput_Deserialize,
   SaveWebSearchConfigInput_Deserialize,
   ScheduleRecord_Serialize,
   ScheduleRunRecord_Serialize,
@@ -341,6 +342,16 @@ export interface AppActions {
   uninstallPlugin: (pluginId: string) => Promise<void>;
   approveMcpStdioServer: (projectId: string, serverName: string) => Promise<void>;
   refreshMcpServerTools: (projectId: string, serverName: string) => Promise<McpToolDescriptor[]>;
+  saveUserMcpServer: (
+    projectId: string,
+    input: SaveUserMcpServerInput_Deserialize,
+  ) => Promise<McpServerStatusView>;
+  setUserMcpServerEnabled: (
+    projectId: string,
+    serverName: string,
+    enabled: boolean,
+  ) => Promise<void>;
+  deleteUserMcpServer: (projectId: string, serverName: string) => Promise<void>;
   setCommandPaletteOpen: (open: boolean) => void;
   toggleCommandPalette: () => void;
   searchSessions: (
@@ -2312,6 +2323,25 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
         const tools = await client.refreshMcpServerTools(projectId, serverName);
         await get().loadPluginsAndMcp(projectId);
         return tools;
+      },
+
+      async saveUserMcpServer(projectId, input) {
+        set({ error: null });
+        const saved = await client.saveUserMcpServer(input);
+        await get().loadPluginsAndMcp(projectId);
+        return saved;
+      },
+
+      async setUserMcpServerEnabled(projectId, serverName, enabled) {
+        set({ error: null });
+        const updated = await client.setUserMcpServerEnabled(projectId, serverName, enabled);
+        set({ mcpServers: updated });
+      },
+
+      async deleteUserMcpServer(projectId, serverName) {
+        set({ error: null });
+        const updated = await client.deleteUserMcpServer(projectId, serverName);
+        set({ mcpServers: updated });
       },
 
       setCommandPaletteOpen(open) {
