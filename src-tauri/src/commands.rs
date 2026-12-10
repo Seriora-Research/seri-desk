@@ -64,11 +64,13 @@ use crate::diagnostics::{
 };
 use crate::extensions::{
     approve_mcp_stdio_server_impl, approve_review_proposal_impl, decide_plan_impl,
-    get_archivist_config_impl, get_memory_contents_impl, install_plugin_from_folder_impl,
-    list_active_skills_impl, list_mcp_servers_impl, list_pending_reviews_impl, list_plugins_impl,
-    list_session_plans_impl, refresh_mcp_server_tools_impl, reject_review_proposal_impl,
-    save_memory_content_impl, set_plugin_enabled_impl, uninstall_plugin_impl,
-    update_archivist_config_impl, McpServerStatusView, MemoryContentsView, SkillSummaryView,
+    delete_user_mcp_server_impl, get_archivist_config_impl, get_memory_contents_impl,
+    install_plugin_from_folder_impl, list_active_skills_impl, list_mcp_servers_impl,
+    list_pending_reviews_impl, list_plugins_impl, list_session_plans_impl,
+    refresh_mcp_server_tools_impl, reject_review_proposal_impl, save_memory_content_impl,
+    save_user_mcp_server_impl, set_plugin_enabled_impl, set_user_mcp_server_enabled_impl,
+    uninstall_plugin_impl, update_archivist_config_impl, McpServerStatusView, MemoryContentsView,
+    SaveUserMcpServerInput, SkillSummaryView,
 };
 use crate::permissions::{
     delete_project_policy_override, get_permission_policy_impl,
@@ -947,6 +949,36 @@ pub async fn refresh_mcp_server_tools(
     server_name: String,
 ) -> Result<Vec<McpToolDescriptor>, String> {
     refresh_mcp_server_tools_impl(&state, &project_id, &server_name).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn save_user_mcp_server(
+    state: State<'_, AppState>,
+    input: SaveUserMcpServerInput,
+) -> Result<McpServerStatusView, String> {
+    save_user_mcp_server_impl(&state, input)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn set_user_mcp_server_enabled(
+    state: State<'_, AppState>,
+    project_id: String,
+    server_name: String,
+    enabled: bool,
+) -> Result<Vec<McpServerStatusView>, String> {
+    set_user_mcp_server_enabled_impl(&state, &project_id, &server_name, enabled)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn delete_user_mcp_server(
+    state: State<'_, AppState>,
+    project_id: String,
+    server_name: String,
+) -> Result<Vec<McpServerStatusView>, String> {
+    delete_user_mcp_server_impl(&state, &project_id, &server_name)
 }
 
 #[tauri::command]

@@ -101,6 +101,8 @@ const SAMPLE_MCP_SERVERS: McpServerStatusView[] = [
     transportKind: "stdio",
     displayTarget: "node server.js",
     source: "plugin:bundle-alpha",
+    enabled: true,
+    removable: false,
     approvedStdio: false,
     toolCount: 1,
     tools: [
@@ -311,6 +313,40 @@ describe("Phase 5 Settings: Pending Review (Memory & Skills) and Plugins & MCP",
       expect(within(modal).getByTestId("mcp-tool-fp-search_notes")).toHaveTextContent(
         "112233445566",
       );
+    });
+
+    // Add a manual HTTP MCP server with a secret header, toggle it, and delete it.
+    fireEvent.click(within(modal).getByTestId("mcp-add-toggle"));
+    fireEvent.change(within(modal).getByTestId("mcp-name-input"), {
+      target: { value: "context7" },
+    });
+    fireEvent.change(within(modal).getByTestId("mcp-url-input"), {
+      target: { value: "https://mcp.context7.com/mcp" },
+    });
+    fireEvent.click(within(modal).getByTestId("mcp-add-kv-btn"));
+    fireEvent.change(within(modal).getByTestId("mcp-kv-key-1"), {
+      target: { value: "Authorization" },
+    });
+    fireEvent.change(within(modal).getByTestId("mcp-kv-value-1"), {
+      target: { value: "Bearer secret-ctx" },
+    });
+    fireEvent.click(within(modal).getByTestId("mcp-save-submit"));
+
+    await waitFor(() => {
+      expect(within(modal).getByTestId("mcp-server-context7")).toBeInTheDocument();
+    });
+    const toggle = within(modal).getByTestId("mcp-toggle-context7");
+    expect(toggle).toHaveAttribute("aria-checked", "true");
+    fireEvent.click(toggle);
+    await waitFor(() => {
+      expect(within(modal).getByTestId("mcp-toggle-context7")).toHaveAttribute(
+        "aria-checked",
+        "false",
+      );
+    });
+    fireEvent.click(within(modal).getByTestId("mcp-delete-context7"));
+    await waitFor(() => {
+      expect(within(modal).queryByTestId("mcp-server-context7")).not.toBeInTheDocument();
     });
   });
 });

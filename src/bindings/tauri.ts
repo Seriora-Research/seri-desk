@@ -79,6 +79,9 @@ export const commands = {
 	listMcpServers: (projectId: string, options?: InvokeOptions) => __TAURI_INVOKE<McpServerStatusView[]>("list_mcp_servers", { projectId }, options),
 	approveMcpStdioServer: (projectId: string, serverName: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("approve_mcp_stdio_server", { projectId, serverName }, options),
 	refreshMcpServerTools: (projectId: string, serverName: string, options?: InvokeOptions) => __TAURI_INVOKE<McpToolDescriptor[]>("refresh_mcp_server_tools", { projectId, serverName }, options),
+	saveUserMcpServer: (input: SaveUserMcpServerInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<McpServerStatusView>("save_user_mcp_server", { input }, options),
+	setUserMcpServerEnabled: (projectId: string, serverName: string, enabled: boolean, options?: InvokeOptions) => __TAURI_INVOKE<McpServerStatusView[]>("set_user_mcp_server_enabled", { projectId, serverName, enabled }, options),
+	deleteUserMcpServer: (projectId: string, serverName: string, options?: InvokeOptions) => __TAURI_INVOKE<McpServerStatusView[]>("delete_user_mcp_server", { projectId, serverName }, options),
 	listSchedules: (projectId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<ScheduleRecord_Serialize[]>("list_schedules", { projectId }, options),
 	createSchedule: (input: CreateScheduleInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<ScheduleRecord_Serialize>("create_schedule", { input }, options),
 	updateSchedule: (id: string, input: UpdateScheduleInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<ScheduleRecord_Serialize>("update_schedule", { id, input }, options),
@@ -599,11 +602,27 @@ export type LocalModelOverrideRecord_Serialize = {
 
 export type LocalPreset = "ollama" | "lm-studio" | "llama-cpp" | "custom";
 
+export type McpKeyValueInput = McpKeyValueInput_Serialize | McpKeyValueInput_Deserialize;
+
+export type McpKeyValueInput_Deserialize = {
+	key: string,
+	value: string,
+	isSecret?: boolean,
+};
+
+export type McpKeyValueInput_Serialize = {
+	key: string,
+	value: string,
+	isSecret: boolean,
+};
+
 export type McpServerStatusView = {
 	name: string,
 	transportKind: string,
 	displayTarget: string,
 	source: string,
+	enabled: boolean,
+	removable: boolean,
 	approvedStdio: boolean,
 	toolCount: number,
 	tools: McpToolDescriptor[],
@@ -904,6 +923,30 @@ export type ReviewProposalView_Serialize = {
 
 export type SaveSubagentRoleRoutesInput = {
 	routes: SubagentRoleRouteEntry[],
+};
+
+export type SaveUserMcpServerInput = SaveUserMcpServerInput_Serialize | SaveUserMcpServerInput_Deserialize;
+
+export type SaveUserMcpServerInput_Deserialize = {
+	name: string,
+	transportKind: string,
+	url?: string | null,
+	command?: string | null,
+	args?: string[],
+	headers?: McpKeyValueInput_Deserialize[],
+	env?: McpKeyValueInput_Deserialize[],
+	sourceLabel?: string | null,
+};
+
+export type SaveUserMcpServerInput_Serialize = {
+	name: string,
+	transportKind: string,
+	url: string | null,
+	command: string | null,
+	args: string[],
+	headers: McpKeyValueInput_Serialize[],
+	env: McpKeyValueInput_Serialize[],
+	sourceLabel: string | null,
 };
 
 export type SaveWebSearchConfigInput = SaveWebSearchConfigInput_Serialize | SaveWebSearchConfigInput_Deserialize;
