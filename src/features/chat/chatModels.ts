@@ -1,6 +1,7 @@
 import type {
   AttachedImageView,
   CatalogModel_Serialize,
+  ContextTier,
   CostReport_Serialize,
   CredentialAccountsOverview_Serialize,
   CredentialKind,
@@ -12,6 +13,8 @@ import type {
   ReasoningEffort,
   ReasoningSupport,
   SessionSummary,
+  SpeedMode,
+  SpeedTier,
   SubagentStatus,
   SubscriptionsOverview_Serialize,
   TokenUsage,
@@ -86,6 +89,14 @@ export interface SelectedModel {
   displayName: string;
   contextWindow: number;
   reasoning: ReasoningSupport;
+  contextTiers: ContextTier[];
+  speedTiers: SpeedTier[];
+}
+
+export interface ModelExecutionPrefs {
+  effort?: ReasoningEffort;
+  contextWindow?: number | null;
+  speedMode?: SpeedMode;
 }
 
 export interface TurnMetadata {
@@ -158,7 +169,144 @@ export function toSelectedModel(
     displayName: model.displayName,
     contextWindow: model.contextWindow,
     reasoning: model.reasoning,
+    contextTiers: [...(model.contextTiers ?? [])],
+    speedTiers: [...(model.speedTiers ?? [])],
   };
+}
+
+export function resolveDefaultContextWindow(model: SelectedModel): number {
+  const defaultTier = model.contextTiers.find((tier) => tier.isDefault);
+  return defaultTier ? defaultTier.tokens : model.contextWindow;
+}
+
+export function clampContextWindow(
+  model: SelectedModel | null,
+  preferred: number | null | undefined,
+): number | null {
+  if (!model || model.contextTiers.length <= 1) {
+    return null;
+  }
+  if (preferred !== null && preferred !== undefined) {
+    const match = model.contextTiers.find((tier) => tier.tokens === preferred);
+    if (match) {
+      return match.tokens;
+    }
+  }
+  const defaultTier = model.contextTiers.find((tier) => tier.isDefault);
+  return defaultTier ? defaultTier.tokens : (model.contextTiers[0]?.tokens ?? model.contextWindow);
+}
+
+export function supportsFastMode(model: Pick<SelectedModel, "speedTiers"> | null): boolean {
+  return Boolean(model?.speedTiers.some((tier) => tier.mode === "fast"));
+}
+
+export function clampSpeedMode(
+  model: SelectedModel | null,
+  preferred: SpeedMode | null | undefined,
+): SpeedMode {
+  if (preferred === "fast" && supportsFastMode(model)) {
+    return "fast";
+  }
+  return "standard";
+}
+
+export function effectiveContextWindow(
+  model: SelectedModel | null,
+  selectedContextWindow: number | null,
+): number | null {
+  if (!model) {
+    return null;
+  }
+  if (model.contextTiers.length > 1) {
+    const clamped = clampContextWindow(model, selectedContextWindow);
+    if (clamped !== null) {
+      return clamped;
+    }
+  }
+  return model.contextWindow;
+}
+
+const EFFORT_LABELS: Record<ReasoningEffort, string> = {
+  off: "Off",
+  low: "Low",
+  medium: "Medium",
+  high: "High",
+  max: "Max",
+};
+
+export function formatEffortLabel(reasoning: ReasoningSupport, effort: ReasoningEffort): string {
+  if (reasoning.type === "toggle") {
+    return effort === "off" ? "Off" : "Think";
+  }
+  return EFFORT_LABELS[effort];
+}
+
+export function modelHasConfigurableOptions(
+  model: Pick<SelectedModel, "reasoning" | "contextTiers" | "speedTiers"> | null,
+): boolean {
+  if (!model) {
+    return false;
+  }
+  return (
+    supportedEffortsFor(model.reasoning).length > 0 ||
+    model.contextTiers.length > 1 ||
+    supportsFastMode(model)
+  );
+}
+
+export function resolveModelExecutionState(
+  model: SelectedModel | null,
+  prefsByKey: Readonly<Record<string, ModelExecutionPrefs>>,
+  fallbackEffort: ReasoningEffort = "medium",
+  sessionEffortOverride?: ReasoningEffort | null,
+): {
+  selectedEffort: ReasoningEffort;
+  selectedContextWindow: number | null;
+  selectedSpeedMode: SpeedMode;
+} {
+  if (!model) {
+    return {
+      selectedEffort: fallbackEffort,
+      selectedContextWindow: null,
+      selectedSpeedMode: "standard",
+    };
+  }
+  const saved = prefsByKey[modelKey(model)];
+  const requestedEffort =
+    sessionEffortOverride ??
+    saved?.effort ??
+    (fallbackEffort === "off" ? "medium" : fallbackEffort);
+  return {
+    selectedEffort: clampReasoningEffort(model.reasoning, requestedEffort),
+    selectedContextWindow: clampContextWindow(model, saved?.contextWindow),
+    selectedSpeedMode: clampSpeedMode(model, saved?.speedMode),
+  };
+}
+
+export function formatModelOptionSummary(
+  model: Pick<SelectedModel, "reasoning" | "contextTiers" | "speedTiers">,
+  effort: ReasoningEffort,
+  contextWindow: number | null,
+  speedMode: SpeedMode,
+  options?: { includeFast?: boolean },
+): string | null {
+  const parts: string[] = [];
+  if (supportedEffortsFor(model.reasoning).length > 0) {
+    parts.push(formatEffortLabel(model.reasoning, clampReasoningEffort(model.reasoning, effort)));
+  }
+  if (model.contextTiers.length > 1) {
+    const activeTier =
+      model.contextTiers.find((tier) => tier.tokens === contextWindow) ??
+      model.contextTiers.find((tier) => tier.isDefault) ??
+      model.contextTiers[0];
+    if (activeTier) {
+      parts.push(activeTier.label);
+    }
+  }
+  if (options?.includeFast && supportsFastMode(model) && speedMode === "fast") {
+    parts.push("Fast");
+  }
+  return parts.length > 0 ? parts.join(" · ") : null;
 }
 
 export function modelKey(model: {
