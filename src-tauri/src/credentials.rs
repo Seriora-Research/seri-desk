@@ -677,6 +677,7 @@ pub(crate) fn set_default_credential_account_impl(
         .db
         .set_default_credential_account(account_id)
         .map_err(|err| err.to_string())?;
+    state.catalog_cache.invalidate();
     list_credential_accounts_impl(state)
 }
 
@@ -731,6 +732,7 @@ pub(crate) fn delete_credential_account_impl(
         }
     }
 
+    state.catalog_cache.invalidate();
     list_credential_accounts_impl(state)
 }
 
@@ -833,6 +835,8 @@ fn commit_subscription_slot_record(
                 .map_err(|err| err.to_string())?
         }
     };
+
+    state.catalog_cache.invalidate();
 
     build_subscription_view(&state.oauth, &record)
 }
@@ -1265,6 +1269,7 @@ pub(crate) fn disconnect_subscription_impl(
         }
     }
 
+    state.catalog_cache.invalidate();
     default_subscription_status_for_provider(state, &provider_id)
 }
 

@@ -81,12 +81,12 @@ impl Database {
     }
 
     pub fn get_plan(&self, plan_id: &str) -> Result<Option<PlanRecord>, StorageError> {
-        let conn = self.lock()?;
+        let conn = self.read_lock()?;
         get_plan_tx(&conn, plan_id)
     }
 
     pub fn list_session_plans(&self, session_id: &str) -> Result<Vec<PlanRecord>, StorageError> {
-        let conn = self.lock()?;
+        let conn = self.read_lock()?;
         let mut stmt = conn.prepare(
             "SELECT id, session_id, project_id, title, markdown, status, feedback,
                     created_at_ms, updated_at_ms
@@ -210,7 +210,7 @@ impl Database {
         &self,
         status_filter: Option<ReviewProposalStatus>,
     ) -> Result<Vec<ReviewProposalRecord>, StorageError> {
-        let conn = self.lock()?;
+        let conn = self.read_lock()?;
         let mut proposals = Vec::new();
         match status_filter {
             Some(status) => {
@@ -246,7 +246,7 @@ impl Database {
         &self,
         id: &str,
     ) -> Result<Option<ReviewProposalRecord>, StorageError> {
-        let conn = self.lock()?;
+        let conn = self.read_lock()?;
         get_review_proposal_tx(&conn, id)
     }
 
@@ -281,7 +281,7 @@ impl Database {
         &self,
         plugin_id: Option<&str>,
     ) -> Result<Vec<PluginStateRecord>, StorageError> {
-        let conn = self.lock()?;
+        let conn = self.read_lock()?;
         let mut records = Vec::new();
         match plugin_id {
             Some(id) => {
@@ -404,7 +404,7 @@ impl Database {
     }
 
     pub fn get_mcp_trust(&self, server_key: &str) -> Result<Option<McpTrustRecord>, StorageError> {
-        let conn = self.lock()?;
+        let conn = self.read_lock()?;
         conn.query_row(
             "SELECT server_key, server_identity, transport, approved_stdio,
                     tool_fingerprints_json, catalog_json, updated_at_ms
@@ -418,7 +418,7 @@ impl Database {
     }
 
     pub fn list_mcp_trust(&self) -> Result<Vec<McpTrustRecord>, StorageError> {
-        let conn = self.lock()?;
+        let conn = self.read_lock()?;
         let mut stmt = conn.prepare(
             "SELECT server_key, server_identity, transport, approved_stdio,
                     tool_fingerprints_json, catalog_json, updated_at_ms
@@ -525,7 +525,7 @@ impl Database {
         project_id: &str,
         dir_path: &str,
     ) -> Result<Option<HooksTrustRecord>, StorageError> {
-        let conn = self.lock()?;
+        let conn = self.read_lock()?;
         conn.query_row(
             "SELECT project_id, dir_path, sha256_manifest_json, aggregate_sha256, approved_at_ms
              FROM hooks_trust
@@ -541,7 +541,7 @@ impl Database {
         &self,
         project_id: Option<&str>,
     ) -> Result<Vec<HooksTrustRecord>, StorageError> {
-        let conn = self.lock()?;
+        let conn = self.read_lock()?;
         let mut records = Vec::new();
         match project_id {
             Some(pid) => {
