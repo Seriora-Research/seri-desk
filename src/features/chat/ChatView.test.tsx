@@ -223,7 +223,7 @@ describe("Minimalist Chat UI", () => {
     }
   });
 
-  it("switches models mid-session via ModelSwitcher and adapts EffortSelector to supported tiers", async () => {
+  it("switches models mid-session via unified ModelSwitcher and adapts flyout effort options to supported tiers", async () => {
     const sentInputs: SendChatInput_Deserialize[] = [];
     const client = createPreviewClient({
       ...createConfiguredSeed(),
@@ -244,17 +244,18 @@ describe("Minimalist Chat UI", () => {
       expect(screen.getByTestId("model-switcher-btn")).toHaveTextContent("Grok 4");
     });
 
-    const effortSelector = screen.getByTestId("effort-selector");
-    fireEvent.click(effortSelector);
-    const effortMenu = screen.getByTestId("effort-menu");
-    expect(within(effortMenu).getByTestId("effort-option-low")).toBeInTheDocument();
-    expect(within(effortMenu).getByTestId("effort-option-high")).toBeInTheDocument();
-    expect(within(effortMenu).queryByTestId("effort-option-medium")).not.toBeInTheDocument();
-    expect(within(effortMenu).queryByTestId("effort-option-max")).not.toBeInTheDocument();
-    fireEvent.click(effortSelector);
+    expect(screen.queryByTestId("effort-selector")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("context-selector")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("speed-selector")).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByTestId("model-switcher-btn"));
     const popover = screen.getByTestId("model-switcher-popover");
+    const flyout = within(popover).getByTestId("model-options-flyout");
+    expect(within(flyout).getByTestId("effort-option-low")).toBeInTheDocument();
+    expect(within(flyout).getByTestId("effort-option-high")).toBeInTheDocument();
+    expect(within(flyout).queryByTestId("effort-option-medium")).not.toBeInTheDocument();
+    expect(within(flyout).queryByTestId("effort-option-max")).not.toBeInTheDocument();
+
     const groupHeaders = within(popover).getAllByTestId("model-group-header");
     expect(groupHeaders.map((h) => h.textContent)).toEqual([
       "Grok #1Sub",
@@ -270,12 +271,15 @@ describe("Minimalist Chat UI", () => {
     fireEvent.change(within(popover).getByTestId("model-search-input"), {
       target: { value: "qwen" },
     });
-    fireEvent.click(
-      within(popover).getByTestId("model-option-local-local-ollama-1-qwen2.5-coder:14b"),
+    const qwenOption = within(popover).getByTestId(
+      "model-option-local-local-ollama-1-qwen2.5-coder:14b",
     );
+    fireEvent.mouseEnter(qwenOption);
+    expect(within(popover).queryByTestId("model-options-flyout")).not.toBeInTheDocument();
+    fireEvent.click(qwenOption);
 
     expect(screen.getByTestId("model-switcher-btn")).toHaveTextContent("qwen2.5-coder:14b");
-    expect(screen.queryByTestId("effort-selector")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("model-switcher-option-summary")).not.toBeInTheDocument();
 
     fireEvent.change(screen.getByTestId("chat-input"), { target: { value: "First turn local" } });
     fireEvent.click(screen.getByTestId("chat-send-btn"));
@@ -290,15 +294,19 @@ describe("Minimalist Chat UI", () => {
       store.getState().credentialAccounts?.apiKeys.find((acc) => acc.providerId === "anthropic")
         ?.id ?? "";
     fireEvent.click(screen.getByTestId("model-switcher-btn"));
-    fireEvent.click(
-      within(screen.getByTestId("model-switcher-popover")).getByTestId(
-        `model-option-apiKey-anthropic-${anthropicAccountId}-claude-sonnet-4-5`,
-      ),
-    );
+    const reopenedPopover = screen.getByTestId("model-switcher-popover");
+    expect(within(reopenedPopover).queryByTestId("model-options-flyout")).not.toBeInTheDocument();
 
-    expect(screen.getByTestId("effort-selector")).toBeInTheDocument();
-    fireEvent.click(screen.getByTestId("effort-selector"));
-    fireEvent.click(screen.getByTestId("effort-option-high"));
+    const claudeOption = within(reopenedPopover).getByTestId(
+      `model-option-apiKey-anthropic-${anthropicAccountId}-claude-sonnet-4-5`,
+    );
+    fireEvent.mouseEnter(claudeOption);
+    const claudeFlyout = within(reopenedPopover).getByTestId("model-options-flyout");
+    fireEvent.click(within(claudeFlyout).getByTestId("effort-option-high"));
+
+    expect(screen.queryByTestId("model-switcher-popover")).not.toBeInTheDocument();
+    expect(screen.getByTestId("model-switcher-btn")).toHaveTextContent("Claude Sonnet 4.5");
+    expect(screen.getByTestId("model-switcher-option-summary")).toHaveTextContent("High");
 
     fireEvent.change(screen.getByTestId("chat-input"), { target: { value: "Second turn cloud" } });
     fireEvent.click(screen.getByTestId("chat-send-btn"));
@@ -705,10 +713,19 @@ describe("Minimalist Chat UI", () => {
 
     fireEvent.change(input, { target: { value: "/" } });
     const menu = screen.getByTestId("slash-command-menu");
-    expect(within(menu).getByTestId("slash-command-item-plan")).toBeInTheDocument();
+    const planItem = within(menu).getByTestId("slash-command-item-plan");
+    expect(planItem).toHaveTextContent("plan");
+    expect(planItem).toHaveTextContent("Plan carefully before executing a task.");
+    expect(planItem).not.toHaveTextContent("/plan");
+    expect(planItem).not.toHaveTextContent("[prompt]");
+    expect(within(menu).getByTestId("slash-command-item-ask")).toBeInTheDocument();
     expect(within(menu).getByTestId("slash-command-item-auto")).toBeInTheDocument();
     expect(within(menu).getByTestId("slash-command-item-readonly")).toBeInTheDocument();
+    expect(within(menu).getByTestId("slash-command-item-compact")).toBeInTheDocument();
+    expect(within(menu).getByTestId("slash-command-item-undo")).toBeInTheDocument();
+    expect(within(menu).getByTestId("slash-command-item-new")).toBeInTheDocument();
     expect(within(menu).getByTestId("slash-command-item-review-pr")).toBeInTheDocument();
+    expect(menu).not.toHaveTextContent("[pr-number]");
 
     fireEvent.keyDown(input, { key: "ArrowDown" });
     fireEvent.keyDown(input, { key: "ArrowUp" });
@@ -770,5 +787,276 @@ describe("Minimalist Chat UI", () => {
     await waitFor(() => {
       expect(store.getState().activeSessionId).not.toBe(activeSessionId);
     });
+  });
+
+  it("renders unified model flyout options only when supported, toggles Fast switch, remembers per-model effort/context/speed prefs, syncs header denominator, and excludes /fast from slash commands", async () => {
+    const sentInputs: SendChatInput_Deserialize[] = [];
+    const client = createPreviewClient({
+      grokSubscription: {
+        connected: true,
+        accountId: "grok_acct_1",
+      },
+      codexSubscription: {
+        connected: true,
+        accountId: "codex_acct_1",
+      },
+      providerKeys: {
+        openai: "sk-openai-test-key-1234567890",
+      },
+      sessions: [
+        {
+          id: "sess-tiers",
+          projectId: GENERAL_PROJECT_ID,
+          parentSessionId: null,
+          forkFromSeq: null,
+          title: "Tier check",
+          modelProvider: "xai",
+          modelId: "grok-4.7",
+          credentialKind: "subscription",
+          reasoningEffort: "low",
+          createdAtMs: 1_000,
+          updatedAtMs: 1_000,
+        },
+      ],
+      catalogModels: [
+        {
+          providerId: "xai",
+          modelId: "grok-4.7",
+          displayName: "Grok 4.7",
+          credentialKind: "subscription",
+          contextWindow: 500_000,
+          maxOutputTokens: 32_768,
+          supportsToolCalling: true,
+          supportsVision: true,
+          reasoning: { type: "effort", values: ["low", "high"] },
+          pricing: null,
+          contextTiers: [
+            {
+              id: "256k",
+              label: "256k",
+              tokens: 256_000,
+              isDefault: false,
+              wire: { kind: "client-budget-only" },
+            },
+            {
+              id: "500k",
+              label: "500k",
+              tokens: 500_000,
+              isDefault: true,
+              wire: { kind: "client-budget-only" },
+            },
+          ],
+          speedTiers: [],
+        },
+        {
+          providerId: "openai",
+          modelId: "gpt-5.6-luna",
+          displayName: "GPT-5.6-Luna",
+          credentialKind: "subscription",
+          contextWindow: 1_100_000,
+          maxOutputTokens: 32_768,
+          supportsToolCalling: true,
+          supportsVision: true,
+          reasoning: { type: "effort", values: ["low", "medium", "high"] },
+          pricing: null,
+          contextTiers: [
+            {
+              id: "256k",
+              label: "256k",
+              tokens: 256_000,
+              isDefault: false,
+              wire: { kind: "client-budget-only" },
+            },
+            {
+              id: "1.1m",
+              label: "1.1M",
+              tokens: 1_100_000,
+              isDefault: true,
+              wire: { kind: "client-budget-only" },
+            },
+          ],
+          speedTiers: [
+            {
+              mode: "standard",
+              label: "Standard",
+              wire: { kind: "default" },
+            },
+            {
+              mode: "fast",
+              label: "Fast",
+              wire: { kind: "open-ai-service-tier", tier: "priority" },
+            },
+          ],
+        },
+        {
+          providerId: "openai",
+          modelId: "gpt-4.1-mini",
+          displayName: "GPT-4.1 Mini",
+          credentialKind: "apiKey",
+          contextWindow: 128_000,
+          maxOutputTokens: 16_384,
+          supportsToolCalling: true,
+          supportsVision: true,
+          reasoning: { type: "none" },
+          pricing: null,
+          contextTiers: [],
+          speedTiers: [],
+        },
+      ],
+      sendChatResponder: async (input, onEvent) => {
+        sentInputs.push(input);
+        const reply = `Reply from ${input.modelId}`;
+        onEvent({ type: "text-delta", text: reply });
+        onEvent({
+          type: "done",
+          reason: "no-tool-call",
+          totalUsage: {
+            inputTokens: 20,
+            outputTokens: 10,
+            cacheReadTokens: 0,
+            cacheWriteTokens: 0,
+          },
+          totalCost: { amountUsd: null, status: "included", source: "subscription" },
+        });
+        return { assistantText: reply };
+      },
+    });
+
+    const store = createAppStore(client);
+    render(<App store={store} />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("model-switcher-btn")).toHaveTextContent("Grok 4.7");
+    });
+
+    expect(screen.getByTestId("model-switcher-option-summary")).toHaveTextContent("Low · 500k");
+    expect(screen.queryByTestId("model-switcher-fast-indicator")).not.toBeInTheDocument();
+    expect(screen.getByTestId("context-usage-bar")).toHaveTextContent("/ 500k");
+
+    fireEvent.click(screen.getByTestId("model-switcher-btn"));
+    const grokFlyout = screen.getByTestId("model-options-flyout");
+    expect(within(grokFlyout).getByText("Thinking effort")).toBeInTheDocument();
+    expect(within(grokFlyout).getByText("Context window")).toBeInTheDocument();
+    expect(within(grokFlyout).queryByTestId("speed-selector")).not.toBeInTheDocument();
+
+    fireEvent.click(within(grokFlyout).getByTestId("effort-option-high"));
+    expect(screen.getByTestId("model-switcher-option-summary")).toHaveTextContent("High · 500k");
+
+    fireEvent.click(screen.getByTestId("model-switcher-btn"));
+    fireEvent.click(
+      within(screen.getByTestId("model-options-flyout")).getByTestId("context-option-256k"),
+    );
+
+    expect(screen.getByTestId("model-switcher-option-summary")).toHaveTextContent("High · 256k");
+    expect(screen.getByTestId("context-usage-bar")).toHaveTextContent("/ 256k");
+
+    fireEvent.change(screen.getByTestId("chat-input"), { target: { value: "Grok turn" } });
+    fireEvent.click(screen.getByTestId("chat-send-btn"));
+    await waitFor(() => {
+      expect(sentInputs).toHaveLength(1);
+    });
+    expect(sentInputs[0]?.modelId).toBe("grok-4.7");
+    expect(sentInputs[0]?.reasoningEffort).toBe("high");
+    expect(sentInputs[0]?.contextWindow).toBe(256_000);
+    expect(sentInputs[0]?.speedMode).toBeNull();
+
+    const codexSubId =
+      store.getState().credentialAccounts?.subscriptions.find((acc) => acc.providerId === "openai")
+        ?.id ?? "";
+    fireEvent.click(screen.getByTestId("model-switcher-btn"));
+    const lunaRow = within(screen.getByTestId("model-switcher-popover")).getByTestId(
+      `model-option-subscription-openai-${codexSubId}-gpt-5.6-luna`,
+    );
+    fireEvent.mouseEnter(lunaRow);
+
+    const lunaFlyout = screen.getByTestId("model-options-flyout");
+    expect(within(lunaFlyout).getByText("Thinking effort")).toBeInTheDocument();
+    expect(within(lunaFlyout).getByText("Context window")).toBeInTheDocument();
+    const fastSwitch = within(lunaFlyout).getByTestId("speed-selector");
+    expect(fastSwitch).toHaveAttribute("role", "switch");
+    expect(fastSwitch).toHaveAttribute("aria-checked", "false");
+
+    fireEvent.click(fastSwitch);
+    expect(screen.getByTestId("model-switcher-popover")).toBeInTheDocument();
+    expect(
+      within(screen.getByTestId("model-options-flyout")).getByTestId("speed-selector"),
+    ).toHaveAttribute("aria-checked", "true");
+    expect(screen.getByTestId("model-switcher-btn")).toHaveTextContent("GPT-5.6-Luna");
+    expect(screen.getByTestId("model-switcher-fast-indicator")).toHaveTextContent("Fast");
+    expect(screen.getByTestId("context-usage-bar")).toHaveTextContent("/ 1.1M");
+
+    fireEvent.click(
+      within(screen.getByTestId("model-options-flyout")).getByTestId("effort-option-medium"),
+    );
+    expect(screen.queryByTestId("model-switcher-popover")).not.toBeInTheDocument();
+    expect(screen.getByTestId("model-switcher-option-summary")).toHaveTextContent("Medium · 1.1M");
+
+    fireEvent.change(screen.getByTestId("chat-input"), { target: { value: "Luna fast turn" } });
+    fireEvent.click(screen.getByTestId("chat-send-btn"));
+    await waitFor(() => {
+      expect(sentInputs).toHaveLength(2);
+    });
+    expect(sentInputs[1]?.modelId).toBe("gpt-5.6-luna");
+    expect(sentInputs[1]?.reasoningEffort).toBe("medium");
+    expect(sentInputs[1]?.contextWindow).toBe(1_100_000);
+    expect(sentInputs[1]?.speedMode).toBe("fast");
+
+    const openaiApiId =
+      store.getState().credentialAccounts?.apiKeys.find((acc) => acc.providerId === "openai")?.id ??
+      "";
+    fireEvent.click(screen.getByTestId("model-switcher-btn"));
+    const miniRow = within(screen.getByTestId("model-switcher-popover")).getByTestId(
+      `model-option-apiKey-openai-${openaiApiId}-gpt-4.1-mini`,
+    );
+    fireEvent.mouseEnter(miniRow);
+    expect(screen.queryByTestId("model-options-flyout")).not.toBeInTheDocument();
+    fireEvent.click(miniRow);
+
+    expect(screen.queryByTestId("model-switcher-option-summary")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("model-switcher-fast-indicator")).not.toBeInTheDocument();
+    expect(screen.getByTestId("context-usage-bar")).toHaveTextContent("/ 128k");
+
+    fireEvent.change(screen.getByTestId("chat-input"), { target: { value: "Mini plain turn" } });
+    fireEvent.click(screen.getByTestId("chat-send-btn"));
+    await waitFor(() => {
+      expect(sentInputs).toHaveLength(3);
+    });
+    expect(sentInputs[2]?.modelId).toBe("gpt-4.1-mini");
+    expect(sentInputs[2]?.reasoningEffort).toBeNull();
+    expect(sentInputs[2]?.contextWindow).toBeNull();
+    expect(sentInputs[2]?.speedMode).toBeNull();
+
+    fireEvent.click(screen.getByTestId("model-switcher-btn"));
+    fireEvent.click(
+      within(screen.getByTestId("model-switcher-popover")).getByTestId(
+        `model-option-subscription-openai-${codexSubId}-gpt-5.6-luna`,
+      ),
+    );
+    expect(screen.getByTestId("model-switcher-option-summary")).toHaveTextContent("Medium · 1.1M");
+    expect(screen.getByTestId("model-switcher-fast-indicator")).toHaveTextContent("Fast");
+
+    const grokSubId =
+      store.getState().credentialAccounts?.subscriptions.find((acc) => acc.providerId === "xai")
+        ?.id ?? "";
+    fireEvent.click(screen.getByTestId("model-switcher-btn"));
+    fireEvent.click(
+      within(screen.getByTestId("model-switcher-popover")).getByTestId(
+        `model-option-subscription-xai-${grokSubId}-grok-4.7`,
+      ),
+    );
+    expect(screen.getByTestId("model-switcher-option-summary")).toHaveTextContent("High · 256k");
+    expect(screen.queryByTestId("model-switcher-fast-indicator")).not.toBeInTheDocument();
+    expect(screen.getByTestId("context-usage-bar")).toHaveTextContent("/ 256k");
+
+    const input = screen.getByTestId("chat-input");
+    fireEvent.change(input, { target: { value: "/" } });
+    const slashMenu = screen.getByTestId("slash-command-menu");
+    expect(within(slashMenu).queryByTestId("slash-command-item-fast")).not.toBeInTheDocument();
+    expect(slashMenu).not.toHaveTextContent("/fast");
+    expect(slashMenu).not.toHaveTextContent("[prompt]");
+
+    fireEvent.change(input, { target: { value: "/fast" } });
+    expect(screen.queryByTestId("slash-command-menu")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("composer-slash-highlight")).not.toBeInTheDocument();
   });
 });

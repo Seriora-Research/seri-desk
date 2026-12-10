@@ -550,6 +550,8 @@ export function createTauriClient(): DesktopClient {
         {
           ...input,
           credentialId: input.credentialId ?? null,
+          contextWindow: input.contextWindow ?? null,
+          speedMode: input.speedMode ?? null,
         },
         channel,
       );
@@ -1772,7 +1774,17 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
         };
 
         if (seed.sendChatResponder) {
-          const result = await seed.sendChatResponder(input, forwardEvent, controller.signal);
+          const normalizedInput: SendChatInput_Deserialize = {
+            ...input,
+            credentialId: input.credentialId ?? null,
+            contextWindow: input.contextWindow ?? null,
+            speedMode: input.speedMode ?? null,
+          };
+          const result = await seed.sendChatResponder(
+            normalizedInput,
+            forwardEvent,
+            controller.signal,
+          );
           assistantText = result?.assistantText ?? "";
           cancelled = result?.cancelled ?? controller.signal.aborted;
         } else {
