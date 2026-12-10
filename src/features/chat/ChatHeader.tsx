@@ -202,7 +202,7 @@ export function ChatHeader({ checkpointsOpen = false, onToggleCheckpoints }: Cha
                 data-testid="active-session-title"
                 title="Click to rename session"
                 onClick={startTitleEdit}
-                className="flex min-w-0 items-center gap-1.5 rounded px-1 py-0.5 text-left text-xs font-medium text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-elevated)]"
+                className="flex min-w-0 items-center gap-1.5 rounded px-1 py-0.5 text-left text-xs font-semibold tracking-[-0.014em] text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-elevated)]"
               >
                 {activeSession.parentSessionId && (
                   <GitFork
