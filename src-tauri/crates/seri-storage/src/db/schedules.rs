@@ -17,7 +17,7 @@ impl Database {
         &self,
         project_id: Option<&str>,
     ) -> Result<Vec<ScheduleRecord>, StorageError> {
-        let conn = self.lock()?;
+        let conn = self.read_lock()?;
         let mut records = Vec::new();
         match project_id {
             Some(pid) => {
@@ -54,7 +54,7 @@ impl Database {
     }
 
     pub fn get_schedule(&self, id: &str) -> Result<Option<ScheduleRecord>, StorageError> {
-        let conn = self.lock()?;
+        let conn = self.read_lock()?;
         get_schedule_tx(&conn, id)
     }
 
@@ -456,7 +456,7 @@ impl Database {
         schedule_id: &str,
         limit: Option<u32>,
     ) -> Result<Vec<ScheduleRunRecord>, StorageError> {
-        let conn = self.lock()?;
+        let conn = self.read_lock()?;
         let effective_limit = i64::from(limit.unwrap_or(100).clamp(1, 500));
         let mut stmt = conn.prepare(
             "SELECT id, schedule_id, project_id, session_id, status,
@@ -478,7 +478,7 @@ impl Database {
         &self,
         status: ScheduleRunStatus,
     ) -> Result<Vec<ScheduleRunRecord>, StorageError> {
-        let conn = self.lock()?;
+        let conn = self.read_lock()?;
         let mut stmt = conn.prepare(
             "SELECT id, schedule_id, project_id, session_id, status,
                     started_at_ms, finished_at_ms, summary, error, created_at_ms
@@ -498,7 +498,7 @@ impl Database {
         &self,
         run_id: &str,
     ) -> Result<Option<ScheduleRunRecord>, StorageError> {
-        let conn = self.lock()?;
+        let conn = self.read_lock()?;
         get_schedule_run_tx(&conn, run_id)
     }
 

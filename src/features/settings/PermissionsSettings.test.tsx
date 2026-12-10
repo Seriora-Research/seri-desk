@@ -34,7 +34,7 @@ describe("PermissionsSettings and Composer Permission Mode", () => {
     });
 
     fireEvent.click(screen.getByTestId("settings-btn"));
-    fireEvent.click(screen.getByTestId("settings-nav-permissions"));
+    fireEvent.click(await screen.findByTestId("settings-nav-permissions"));
 
     await waitFor(() => {
       expect(screen.getByTestId("permissions-settings")).toBeInTheDocument();

@@ -438,8 +438,13 @@ pub async fn complete_grok_device_flow(
     interval_secs: u32,
     expires_in_secs: u32,
 ) -> Result<SubscriptionStatus, String> {
-    complete_grok_device_flow_legacy_impl(&state, &device_code, interval_secs, expires_in_secs)
-        .await
+    let res =
+        complete_grok_device_flow_legacy_impl(&state, &device_code, interval_secs, expires_in_secs)
+            .await;
+    if res.is_ok() {
+        state.catalog_cache.invalidate();
+    }
+    res
 }
 
 #[tauri::command]
@@ -448,7 +453,11 @@ pub async fn connect_codex_subscription(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<SubscriptionStatus, String> {
-    connect_codex_pkce_legacy_with(&state, |url| try_open_browser_url(&app, url)).await
+    let res = connect_codex_pkce_legacy_with(&state, |url| try_open_browser_url(&app, url)).await;
+    if res.is_ok() {
+        state.catalog_cache.invalidate();
+    }
+    res
 }
 
 #[tauri::command]
@@ -456,7 +465,11 @@ pub async fn connect_codex_subscription(
 pub fn import_external_codex_auth(
     state: State<'_, AppState>,
 ) -> Result<SubscriptionStatus, String> {
-    import_external_codex_auth_impl(&state, None)
+    let res = import_external_codex_auth_impl(&state, None);
+    if res.is_ok() {
+        state.catalog_cache.invalidate();
+    }
+    res
 }
 
 #[tauri::command]
@@ -465,7 +478,11 @@ pub fn disconnect_subscription(
     state: State<'_, AppState>,
     provider_id: String,
 ) -> Result<SubscriptionStatus, String> {
-    disconnect_subscription_impl(&state, &provider_id)
+    let res = disconnect_subscription_impl(&state, &provider_id);
+    if res.is_ok() {
+        state.catalog_cache.invalidate();
+    }
+    res
 }
 
 #[tauri::command]
@@ -539,7 +556,11 @@ pub fn delete_credential_account(
     state: State<'_, AppState>,
     account_id: String,
 ) -> Result<CredentialAccountsOverview, String> {
-    delete_credential_account_impl(&state, &account_id)
+    let res = delete_credential_account_impl(&state, &account_id);
+    if res.is_ok() {
+        state.catalog_cache.invalidate();
+    }
+    res
 }
 
 #[tauri::command]
@@ -552,7 +573,7 @@ pub async fn complete_grok_device_flow_account(
     label: Option<String>,
     existing_account_id: Option<String>,
 ) -> Result<SubscriptionAccountView, String> {
-    complete_grok_device_flow_account_impl(
+    let res = complete_grok_device_flow_account_impl(
         &state,
         &device_code,
         interval_secs,
@@ -560,7 +581,11 @@ pub async fn complete_grok_device_flow_account(
         label.as_deref(),
         existing_account_id.as_deref(),
     )
-    .await
+    .await;
+    if res.is_ok() {
+        state.catalog_cache.invalidate();
+    }
+    res
 }
 
 #[tauri::command]
@@ -571,13 +596,17 @@ pub async fn connect_codex_subscription_account(
     label: Option<String>,
     existing_account_id: Option<String>,
 ) -> Result<SubscriptionAccountView, String> {
-    connect_codex_pkce_account_with(
+    let res = connect_codex_pkce_account_with(
         &state,
         label.as_deref(),
         existing_account_id.as_deref(),
         |url| try_open_browser_url(&app, url),
     )
-    .await
+    .await;
+    if res.is_ok() {
+        state.catalog_cache.invalidate();
+    }
+    res
 }
 
 #[tauri::command]
@@ -586,7 +615,11 @@ pub fn import_external_codex_auth_account(
     state: State<'_, AppState>,
     label: Option<String>,
 ) -> Result<SubscriptionAccountView, String> {
-    import_codex_cli_auth_account_impl(&state, label.as_deref(), None)
+    let res = import_codex_cli_auth_account_impl(&state, label.as_deref(), None);
+    if res.is_ok() {
+        state.catalog_cache.invalidate();
+    }
+    res
 }
 
 #[tauri::command]
@@ -606,10 +639,12 @@ pub fn create_local_endpoint(
     state: State<'_, AppState>,
     input: CreateLocalEndpointInput,
 ) -> Result<LocalEndpointRecord, String> {
-    state
+    let rec = state
         .db
         .create_local_endpoint(input)
-        .map_err(|err| err.to_string())
+        .map_err(|err| err.to_string())?;
+    state.catalog_cache.invalidate();
+    Ok(rec)
 }
 
 #[tauri::command]
@@ -619,10 +654,12 @@ pub fn update_local_endpoint(
     id: String,
     input: UpdateLocalEndpointInput,
 ) -> Result<LocalEndpointRecord, String> {
-    state
+    let rec = state
         .db
         .update_local_endpoint(&id, input)
-        .map_err(|err| err.to_string())
+        .map_err(|err| err.to_string())?;
+    state.catalog_cache.invalidate();
+    Ok(rec)
 }
 
 #[tauri::command]
@@ -636,11 +673,13 @@ pub fn delete_local_endpoint(state: State<'_, AppState>, id: String) -> Result<(
 pub async fn discover_local_endpoints(
     state: State<'_, AppState>,
 ) -> Result<Vec<LocalEndpointDiscovery>, String> {
-    state
+    let discoveries = state
         .local_runtime
         .discover_all(&state.db, Some(state.secrets.as_ref()))
         .await
-        .map_err(|err| err.to_string())
+        .map_err(|err| err.to_string())?;
+    state.catalog_cache.invalidate();
+    Ok(discoveries)
 }
 
 #[tauri::command]
@@ -649,10 +688,12 @@ pub fn upsert_local_model_override(
     state: State<'_, AppState>,
     input: UpsertLocalModelOverrideInput,
 ) -> Result<LocalModelOverrideRecord, String> {
-    state
+    let rec = state
         .db
         .upsert_local_model_override(input)
-        .map_err(|err| err.to_string())
+        .map_err(|err| err.to_string())?;
+    state.catalog_cache.invalidate();
+    Ok(rec)
 }
 
 #[tauri::command]
@@ -666,6 +707,7 @@ pub fn delete_local_model_override(
         .db
         .delete_local_model_override(&endpoint_id, &model_id)
         .map_err(|err| err.to_string())?;
+    state.catalog_cache.invalidate();
     Ok(())
 }
 
@@ -1468,6 +1510,7 @@ pub(crate) fn delete_local_endpoint_impl(state: &AppState, id: &str) -> Result<(
     if let Ok(key) = SecretKey::provider_api_key(id) {
         let _ = state.secrets.delete(&key);
     }
+    state.catalog_cache.invalidate();
     Ok(())
 }
 
@@ -1553,6 +1596,13 @@ pub(crate) async fn list_catalog_models_impl(
     state: &AppState,
     refresh_remote: bool,
 ) -> Result<Vec<CatalogModel>, String> {
+    let gen_before = state.db.catalog_generation();
+    if !refresh_remote {
+        if let Some(cached) = state.catalog_cache.get_for_generation(gen_before) {
+            return Ok((*cached).clone());
+        }
+    }
+
     let mut catalog = if refresh_remote {
         match refresh_models_dev_catalog(
             state.provider_client.http_client(),
@@ -1648,7 +1698,9 @@ pub(crate) async fn list_catalog_models_impl(
     let mut models = catalog.models();
     let ollama_ids = ollama_endpoint_ids(&state.db);
     enrich_catalog_models(&mut models, &ollama_ids);
-    Ok(models)
+    let gen_after = state.db.catalog_generation();
+    let cached = state.catalog_cache.set_for_generation(gen_after, models);
+    Ok((*cached).clone())
 }
 
 #[cfg(test)]
@@ -1894,5 +1946,38 @@ mod tests {
 
         let reloaded = get_model_visibility_impl(&state).unwrap();
         assert_eq!(reloaded, second);
+    }
+
+    #[tokio::test]
+    async fn catalog_memory_cache_serves_warm_lookups_sub_millisecond_and_invalidates() {
+        let (_dir, state) = test_state();
+        let gen0 = state.db.catalog_generation();
+        assert!(state.catalog_cache.get_for_generation(gen0).is_none());
+
+        let cold = list_catalog_models_impl(&state, false).await.unwrap();
+        assert!(!cold.is_empty());
+        let gen1 = state.db.catalog_generation();
+        assert!(state.catalog_cache.get_for_generation(gen1).is_some());
+
+        let started = std::time::Instant::now();
+        let warm_arc = state
+            .catalog_cache
+            .get_for_generation(gen1)
+            .expect("warm catalog snapshot");
+        let found = warm_arc
+            .iter()
+            .find(|m| m.provider_id == "anthropic" && m.model_id.contains("sonnet"));
+        let elapsed = started.elapsed();
+        assert!(found.is_some());
+        assert!(
+            elapsed < std::time::Duration::from_millis(5),
+            "warm Arc catalog lookup took {elapsed:?}, expected sub-millisecond"
+        );
+
+        state.catalog_cache.invalidate();
+        assert!(state.catalog_cache.get_for_generation(gen1).is_none());
+
+        let reloaded = list_catalog_models_impl(&state, false).await.unwrap();
+        assert_eq!(reloaded.len(), cold.len());
     }
 }

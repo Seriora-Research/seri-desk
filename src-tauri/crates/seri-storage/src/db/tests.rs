@@ -2245,3 +2245,45 @@ fn migration_v8_trajectory_compactions_is_incremental_and_redacts_narrative() {
         .unwrap()
         .is_empty());
 }
+
+#[test]
+fn wal_read_pool_serves_concurrent_reads_while_writer_lock_is_held() {
+    let dir = tempdir().unwrap();
+    let db = Database::open(&dir.path().join("wal-pool.db")).unwrap();
+    assert!(db.has_read_pool());
+
+    let session = db
+        .create_session(CreateSessionInput {
+            project_id: GENERAL_PROJECT_ID.to_string(),
+            title: Some("Concurrent read test".to_string()),
+        })
+        .unwrap();
+    db.replace_session_messages(
+        &session.id,
+        &[sample_message(1, "user", "hello wal", 100)],
+        &HashSet::new(),
+    )
+    .unwrap();
+
+    // Hold the writer mutex across the entire parallel read burst.
+    // If read_lock() contended on the writer mutex, this would deadlock.
+    let _writer_guard = db.lock().unwrap();
+    std::thread::scope(|scope| {
+        let mut handles = Vec::new();
+        for _ in 0..8 {
+            let db_ref = &db;
+            let sid = session.id.as_str();
+            handles.push(scope.spawn(move || {
+                let projects = db_ref.list_projects(false).unwrap();
+                assert!(!projects.is_empty());
+                let sessions = db_ref.list_sessions(GENERAL_PROJECT_ID).unwrap();
+                assert_eq!(sessions.len(), 1);
+                let msgs = db_ref.load_session_messages(sid).unwrap();
+                assert_eq!(msgs.len(), 1);
+            }));
+        }
+        for handle in handles {
+            handle.join().unwrap();
+        }
+    });
+}

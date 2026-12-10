@@ -65,7 +65,7 @@ describe("App desktop shell", () => {
     });
 
     fireEvent.click(screen.getByTestId("new-project-btn"));
-    const modal = screen.getByTestId("new-project-modal");
+    const modal = await screen.findByTestId("new-project-modal");
 
     fireEvent.change(within(modal).getByTestId("project-name-input"), {
       target: { value: "Seri Core" },
@@ -225,7 +225,7 @@ describe("App desktop shell", () => {
     });
 
     fireEvent.click(screen.getByTestId("settings-btn"));
-    const modal = screen.getByTestId("settings-modal");
+    const modal = await screen.findByTestId("settings-modal");
 
     const generalRow = within(modal).getByTestId("project-settings-row-general");
     expect(within(generalRow).getByRole("button", { name: "Archive General" })).toBeDisabled();
@@ -329,7 +329,7 @@ describe("App desktop shell", () => {
     expect(screen.getByTestId("sidebar-icon-rail")).toBeInTheDocument();
 
     fireEvent.keyDown(window, { key: ",", ctrlKey: true });
-    expect(screen.getByTestId("settings-modal")).toBeInTheDocument();
+    expect(await screen.findByTestId("settings-modal")).toBeInTheDocument();
   });
 
   it("renders custom borderless titlebar controls and navigates conversation history back and forward", async () => {

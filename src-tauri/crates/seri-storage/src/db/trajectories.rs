@@ -91,7 +91,7 @@ impl Database {
         &self,
         session_id: &str,
     ) -> Result<Vec<TrajectoryEventRecord>, StorageError> {
-        let conn = self.lock()?;
+        let conn = self.read_lock()?;
         let mut stmt = conn.prepare(
             "SELECT id, v, session_id, project_id, seq, kind, actor,
                     provider_id, model_id, model_tier, credential_kind,
@@ -114,7 +114,7 @@ impl Database {
         project_id: Option<&str>,
         model_tier: Option<&str>,
     ) -> Result<Vec<String>, StorageError> {
-        let conn = self.lock()?;
+        let conn = self.read_lock()?;
         let mut stmt = conn.prepare(
             "SELECT session_id
              FROM trajectory_events
@@ -239,7 +239,7 @@ impl Database {
         &self,
         session_id: &str,
     ) -> Result<Option<TrajectoryCompactionRecord>, StorageError> {
-        let conn = self.lock()?;
+        let conn = self.read_lock()?;
         conn.query_row(
             "SELECT session_id, project_id, schema_version, last_event_seq,
                     primary_model_id, primary_provider_id, effective_tier, tier_mixed,
@@ -258,7 +258,7 @@ impl Database {
         allowed_tiers: Option<&[&str]>,
         limit: u32,
     ) -> Result<Vec<TrajectoryCompactionRecord>, StorageError> {
-        let conn = self.lock()?;
+        let conn = self.read_lock()?;
         let capped = i64::from(limit.clamp(1, 500));
         let mut stmt = conn.prepare(
             "SELECT session_id, project_id, schema_version, last_event_seq,
@@ -287,7 +287,7 @@ impl Database {
         since_ms: Option<i64>,
         limit: u32,
     ) -> Result<Vec<UncompactedSessionCandidate>, StorageError> {
-        let conn = self.lock()?;
+        let conn = self.read_lock()?;
         let capped = i64::from(limit.clamp(1, 500));
         let mut stmt = conn.prepare(
             "SELECT te.session_id,
@@ -378,7 +378,7 @@ impl Database {
         tier: &str,
         limit: u32,
     ) -> Result<Vec<PolicyVersionRecord>, StorageError> {
-        let conn = self.lock()?;
+        let conn = self.read_lock()?;
         let capped = i64::from(limit.clamp(1, 100));
         let mut stmt = conn.prepare(
             "SELECT id, tier, version, sha256, content, note, active, promoted_at_ms
@@ -400,7 +400,7 @@ impl Database {
         tier: &str,
         version: u32,
     ) -> Result<Option<PolicyVersionRecord>, StorageError> {
-        let conn = self.lock()?;
+        let conn = self.read_lock()?;
         conn.query_row(
             "SELECT id, tier, version, sha256, content, note, active, promoted_at_ms
              FROM policy_versions
@@ -416,7 +416,7 @@ impl Database {
         &self,
         tier: &str,
     ) -> Result<Option<PolicyVersionRecord>, StorageError> {
-        let conn = self.lock()?;
+        let conn = self.read_lock()?;
         conn.query_row(
             "SELECT id, tier, version, sha256, content, note, active, promoted_at_ms
              FROM policy_versions
@@ -470,7 +470,7 @@ impl Database {
     }
 
     pub fn trajectory_stats(&self) -> Result<TrajectoryStats, StorageError> {
-        let conn = self.lock()?;
+        let conn = self.read_lock()?;
         let (event_count, session_count, oldest_event_ms, newest_event_ms): (
             i64,
             i64,
@@ -521,7 +521,7 @@ impl Database {
         project_id: Option<&str>,
         since_ms: Option<i64>,
     ) -> Result<String, StorageError> {
-        let conn = self.lock()?;
+        let conn = self.read_lock()?;
         let mut stmt = conn.prepare(
             "SELECT id, v, session_id, project_id, seq, kind, actor,
                     provider_id, model_id, model_tier, credential_kind,

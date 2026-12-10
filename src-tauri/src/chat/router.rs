@@ -26,8 +26,8 @@ use seri_extensions::{
     SKILL_TOOL_NAME,
 };
 use seri_providers::{
-    CatalogService, ChatMessage, ContentPart, CredentialKind, OAuthSessionManager, ProviderClient,
-    ProviderError, ProviderRegistry, StreamRequest, ToolDefinition, TurnExecutionOptions,
+    ChatMessage, ContentPart, CredentialKind, OAuthSessionManager, ProviderClient, ProviderError,
+    ProviderRegistry, StreamRequest, ToolDefinition, TurnExecutionOptions,
 };
 use seri_storage::artifacts::ArtifactStore;
 use seri_storage::redact::redact_text;
@@ -39,11 +39,12 @@ use tokio_util::sync::CancellationToken;
 use crate::credentials::{
     has_active_api_key_with, has_active_subscription_with, resolve_subscription_account_with,
 };
-use crate::state::AppState;
+use crate::state::{AppState, CatalogMemoryCache};
 
 use super::now_ms;
 use super::routing::{
-    resolve_api_key_target_with, resolve_fresh_subscription_target_with, resolve_local_target_with,
+    load_or_populate_enriched_catalog, resolve_api_key_target_with,
+    resolve_fresh_subscription_target_with, resolve_local_target_with,
     resolve_subscription_target_with, ResolvedTurnTarget, OAUTH_REFRESH_SKEW_MS,
 };
 
@@ -283,6 +284,7 @@ fn inject_rules_for_file_tool(
 
 pub(super) struct AppSubagentRouteResolver {
     db: Database,
+    catalog_cache: Arc<CatalogMemoryCache>,
     artifacts: ArtifactStore,
     secrets: Arc<dyn SecretStore>,
     oauth: OAuthSessionManager,
@@ -295,6 +297,7 @@ impl AppSubagentRouteResolver {
     pub(super) fn new(state: &AppState, session_id: String, cancel: CancellationToken) -> Self {
         Self {
             db: state.db.clone(),
+            catalog_cache: Arc::clone(&state.catalog_cache),
             artifacts: state.artifacts.clone(),
             secrets: Arc::clone(&state.secrets),
             oauth: state.oauth.clone(),
@@ -328,16 +331,13 @@ impl AppSubagentRouteResolver {
             supports_sub && has_active_subscription_with(&self.db, &self.oauth, provider_id);
         let has_api_key = has_active_api_key_with(&self.db, self.secrets.as_ref(), provider_id);
 
-        let catalog_has_sub_model =
-            CatalogService::load_from_db(&self.db)
-                .ok()
-                .is_some_and(|catalog| {
-                    catalog.models_iter().any(|m| {
-                        m.provider_id == provider_id
-                            && m.model_id == model_id
-                            && m.credential_kind == CredentialKind::Subscription
-                    })
-                });
+        let snapshot =
+            load_or_populate_enriched_catalog(&self.db, Some(self.catalog_cache.as_ref()));
+        let catalog_has_sub_model = snapshot.iter().any(|m| {
+            m.provider_id == provider_id
+                && m.model_id == model_id
+                && m.credential_kind == CredentialKind::Subscription
+        });
 
         if has_subscription_grant && (catalog_has_sub_model || !has_api_key) {
             return CredentialKind::Subscription;
@@ -367,6 +367,7 @@ impl AppSubagentRouteResolver {
         if !needs_refresh {
             return resolve_fresh_subscription_target_with(
                 &self.db,
+                Some(self.catalog_cache.as_ref()),
                 &self.oauth,
                 &self.session_id,
                 provider_id,
@@ -377,6 +378,7 @@ impl AppSubagentRouteResolver {
         }
 
         let db = self.db.clone();
+        let catalog_cache = Arc::clone(&self.catalog_cache);
         let oauth = self.oauth.clone();
         let session_id = self.session_id.clone();
         let provider_owned = provider_id.to_string();
@@ -389,6 +391,7 @@ impl AppSubagentRouteResolver {
                 return tokio::task::block_in_place(|| {
                     handle.block_on(resolve_subscription_target_with(
                         &db,
+                        Some(catalog_cache.as_ref()),
                         &oauth,
                         &session_id,
                         &provider_owned,
@@ -408,6 +411,7 @@ impl AppSubagentRouteResolver {
                 .map_err(|err| format!("failed to build refresh runtime: {err}"))?;
             rt.block_on(resolve_subscription_target_with(
                 &db,
+                Some(catalog_cache.as_ref()),
                 &oauth,
                 &session_id,
                 &provider_owned,
@@ -447,6 +451,7 @@ impl SubagentRouteResolver for AppSubagentRouteResolver {
         let target = match credential_kind {
             CredentialKind::ApiKey => resolve_api_key_target_with(
                 &self.db,
+                Some(self.catalog_cache.as_ref()),
                 self.secrets.as_ref(),
                 &self.session_id,
                 provider_id,

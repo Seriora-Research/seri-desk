@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, HashSet};
+use std::sync::Arc;
 
 use seri_core::DEFAULT_CONTEXT_WINDOW;
 use seri_providers::{
@@ -19,7 +20,7 @@ use crate::commands::{
     load_grok_oauth_config_from_db,
 };
 use crate::credentials::{resolve_api_key_credential_with, resolve_subscription_account_with};
-use crate::state::AppState;
+use crate::state::{AppState, CatalogMemoryCache};
 
 pub(super) const OAUTH_REFRESH_SKEW_MS: i64 = 60_000;
 
@@ -72,6 +73,7 @@ pub(crate) async fn resolve_turn_target(
     match credential_kind {
         CredentialKind::ApiKey => resolve_api_key_target_with(
             &state.db,
+            Some(state.catalog_cache.as_ref()),
             state.secrets.as_ref(),
             session_id,
             provider_id,
@@ -82,6 +84,7 @@ pub(crate) async fn resolve_turn_target(
         CredentialKind::Subscription => {
             resolve_subscription_target_with(
                 &state.db,
+                Some(state.catalog_cache.as_ref()),
                 &state.oauth,
                 session_id,
                 provider_id,
@@ -107,8 +110,10 @@ pub(crate) async fn resolve_turn_target(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn resolve_api_key_target_with(
     db: &Database,
+    catalog_cache: Option<&CatalogMemoryCache>,
     secrets: &dyn SecretStore,
     session_id: &str,
     provider_id: &str,
@@ -132,8 +137,13 @@ pub(super) fn resolve_api_key_target_with(
     let (api_key, account) =
         resolve_api_key_credential_with(db, secrets, provider_id, credential_id)?;
 
-    let (catalog_model, enriched_model) =
-        find_enriched_catalog_model_in_db(db, provider_id, model_id, CredentialKind::ApiKey);
+    let (catalog_model, enriched_model) = find_enriched_catalog_model_in_db(
+        db,
+        catalog_cache,
+        provider_id,
+        model_id,
+        CredentialKind::ApiKey,
+    );
     let (_base_context, max_output_tokens, pricing, reasoning_support, model_display_name) =
         apply_catalog_metadata(&mut capabilities, catalog_model.as_ref(), model_id);
     let resolved = resolve_execution_options(&enriched_model, execution);
@@ -179,6 +189,7 @@ pub(super) fn resolve_api_key_target_with(
 #[allow(clippy::too_many_arguments)]
 fn finalize_subscription_target(
     db: &Database,
+    catalog_cache: Option<&CatalogMemoryCache>,
     session_id: &str,
     provider_id: &str,
     model_id: &str,
@@ -196,8 +207,13 @@ fn finalize_subscription_target(
         .map_err(|err| err.to_string())?
         .clone();
 
-    let (catalog_model, enriched_model) =
-        find_enriched_catalog_model_in_db(db, provider_id, model_id, CredentialKind::Subscription);
+    let (catalog_model, enriched_model) = find_enriched_catalog_model_in_db(
+        db,
+        catalog_cache,
+        provider_id,
+        model_id,
+        CredentialKind::Subscription,
+    );
     let (_base_context, mut max_output_tokens, _pricing, reasoning_support, model_display_name) =
         apply_catalog_metadata(&mut capabilities, catalog_model.as_ref(), model_id);
     if !capabilities.supports_max_output_tokens {
@@ -256,8 +272,10 @@ fn finalize_subscription_target(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn resolve_fresh_subscription_target_with(
     db: &Database,
+    catalog_cache: Option<&CatalogMemoryCache>,
     oauth: &OAuthSessionManager,
     session_id: &str,
     provider_id: &str,
@@ -277,6 +295,7 @@ pub(super) fn resolve_fresh_subscription_target_with(
         })?;
     finalize_subscription_target(
         db,
+        catalog_cache,
         session_id,
         provider_id,
         model_id,
@@ -290,6 +309,7 @@ pub(super) fn resolve_fresh_subscription_target_with(
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn resolve_subscription_target_with(
     db: &Database,
+    catalog_cache: Option<&CatalogMemoryCache>,
     oauth: &OAuthSessionManager,
     session_id: &str,
     provider_id: &str,
@@ -334,6 +354,7 @@ pub(super) async fn resolve_subscription_target_with(
 
     finalize_subscription_target(
         db,
+        catalog_cache,
         session_id,
         provider_id,
         model_id,
@@ -454,25 +475,45 @@ fn merge_anthropic_beta_into_headers(headers: &mut BTreeMap<String, String>, bet
     }
 }
 
+pub(super) fn load_or_populate_enriched_catalog(
+    db: &Database,
+    catalog_cache: Option<&CatalogMemoryCache>,
+) -> Arc<Vec<CatalogModel>> {
+    let generation = db.catalog_generation();
+    if let Some(cached) = catalog_cache.and_then(|c| c.get_for_generation(generation)) {
+        return cached;
+    }
+
+    let mut models = load_catalog_with_cached_overlays(db)
+        .map(|catalog| catalog.models())
+        .unwrap_or_default();
+    enrich_catalog_models(&mut models, &HashSet::new());
+
+    match catalog_cache {
+        Some(cache) => cache.set_for_generation(db.catalog_generation(), models),
+        None => Arc::new(models),
+    }
+}
+
 fn find_enriched_catalog_model_in_db(
     db: &Database,
+    catalog_cache: Option<&CatalogMemoryCache>,
     provider_id: &str,
     model_id: &str,
     preferred_credential: CredentialKind,
 ) -> (Option<CatalogModel>, CatalogModel) {
-    let mut models = load_catalog_with_cached_overlays(db)
-        .map(|catalog| catalog.models())
-        .unwrap_or_default();
+    let snapshot = load_or_populate_enriched_catalog(db, catalog_cache);
 
-    let exact_idx = models.iter().position(|m| {
+    if let Some(exact) = snapshot.iter().find(|m| {
         m.provider_id == provider_id
             && m.model_id == model_id
             && m.credential_kind == preferred_credential
-    });
+    }) {
+        return (Some(exact.clone()), exact.clone());
+    }
 
-    let (found_in_db, target_idx) = if let Some(idx) = exact_idx {
-        (Some(models[idx].clone()), idx)
-    } else if let Some(fallback) = models
+    let mut models = (*snapshot).clone();
+    let (found_in_db, target_idx) = if let Some(fallback) = models
         .iter()
         .find(|m| m.provider_id == provider_id && m.model_id == model_id)
         .cloned()
