@@ -9,12 +9,32 @@ import {
   Globe,
   Plus,
   Settings,
+  Terminal,
   Trash2,
 } from "lucide-react";
 import { useState } from "react";
 import type { SessionSummary } from "../../bindings/tauri";
 import { GENERAL_PROJECT_ID } from "../../lib/ipc";
+import {
+  formatExactLocalTime,
+  formatRelativeCompact,
+  useRelativeTimeNow,
+} from "../../lib/relativeTime";
 import { useAppSelector } from "../../stores/appStore";
+
+function WorkingDotsIcon() {
+  return (
+    <span
+      aria-hidden="true"
+      className="inline-grid h-3 w-3 shrink-0 grid-cols-2 gap-[2px] text-[#A1A1AA]"
+    >
+      <span className="h-[4px] w-[4px] animate-pulse rounded-full bg-current [animation-delay:0ms]" />
+      <span className="h-[4px] w-[4px] animate-pulse rounded-full bg-current [animation-delay:220ms]" />
+      <span className="h-[4px] w-[4px] animate-pulse rounded-full bg-current [animation-delay:440ms]" />
+      <span className="h-[4px] w-[4px] animate-pulse rounded-full bg-current [animation-delay:660ms]" />
+    </span>
+  );
+}
 
 export function Sidebar() {
   const sidebarOpen = useAppSelector((s) => s.sidebarOpen);
@@ -22,7 +42,10 @@ export function Sidebar() {
   const activeProjectId = useAppSelector((s) => s.activeProjectId);
   const sessionsByProject = useAppSelector((s) => s.sessionsByProject);
   const activeSessionId = useAppSelector((s) => s.activeSessionId);
+  const streamingBySession = useAppSelector((s) => s.streamingBySession);
+  const pendingInterruptBySession = useAppSelector((s) => s.pendingInterruptBySession);
   const pendingReviewCount = useAppSelector((s) => s.pendingReviews.length);
+  const nowMs = useRelativeTimeNow();
 
   const selectProject = useAppSelector((s) => s.selectProject);
   const selectSession = useAppSelector((s) => s.selectSession);
@@ -117,6 +140,9 @@ export function Sidebar() {
 
             {workspaceProjects.map((project) => {
               const isActive = project.id === activeProjectId;
+              const isWorking = (sessionsByProject[project.id] ?? []).some((s) =>
+                Boolean(streamingBySession[s.id]?.turnActive),
+              );
               return (
                 <button
                   key={project.id}
@@ -124,13 +150,16 @@ export function Sidebar() {
                   aria-label={project.name}
                   title={project.name}
                   onClick={() => void selectProject(project.id)}
-                  className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg transition-colors ${
+                  className={`relative inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg transition-colors ${
                     isActive
                       ? "bg-white/[0.08] text-[#FAFAFA]"
                       : "text-[#71717A] hover:bg-white/[0.05] hover:text-[#D4D4D8]"
                   }`}
                 >
                   <Folder className="h-4 w-4" strokeWidth={1.5} />
+                  {isWorking && (
+                    <span className="absolute top-1.5 right-1.5 h-1.5 w-1.5 animate-pulse rounded-full bg-[#A1A1AA]" />
+                  )}
                 </button>
               );
             })}
@@ -170,13 +199,19 @@ export function Sidebar() {
 
   const renderSessionRow = (session: SessionSummary, indented: boolean) => {
     const selected = session.id === activeSessionId;
+    const isWorking = Boolean(streamingBySession[session.id]?.turnActive);
+    const isWaitingApproval = Boolean(pendingInterruptBySession[session.id]);
+    const ageLabel = formatRelativeCompact(session.updatedAtMs, nowMs);
+    const exactTime = formatExactLocalTime(session.updatedAtMs);
+
     return (
       <li key={session.id} className="group relative flex items-center">
         <button
           type="button"
+          aria-label={session.title}
           data-testid={`session-item-${session.id}`}
           onClick={() => void selectSession(session.id, session.projectId)}
-          className={`flex w-full min-w-0 items-center justify-between gap-2 rounded-lg py-1.5 pr-7 text-left text-[12.5px] transition-colors ${
+          className={`flex w-full min-w-0 items-center justify-between gap-2 rounded-lg py-1.5 pr-2.5 text-left text-[12.5px] transition-colors ${
             indented ? "pl-6" : "pl-2.5"
           } ${
             selected
@@ -185,6 +220,33 @@ export function Sidebar() {
           }`}
         >
           <span className="truncate">{session.title}</span>
+          <span className="flex shrink-0 items-center transition-opacity group-hover:opacity-0">
+            {isWaitingApproval ? (
+              <span
+                data-testid={`session-waiting-${session.id}`}
+                title="Waiting for approval"
+                className="inline-flex items-center text-[#fcd34d]"
+              >
+                <Terminal className="h-3 w-3 animate-pulse" strokeWidth={1.75} />
+              </span>
+            ) : isWorking ? (
+              <span
+                data-testid={`session-working-${session.id}`}
+                title="Working..."
+                className="inline-flex items-center"
+              >
+                <WorkingDotsIcon />
+              </span>
+            ) : (
+              <span
+                data-testid={`session-age-${session.id}`}
+                title={exactTime}
+                className="text-[11px] tabular-nums text-[#71717A]"
+              >
+                {ageLabel}
+              </span>
+            )}
+          </span>
         </button>
         <button
           type="button"
