@@ -535,11 +535,13 @@ describe("Minimalist Chat UI", () => {
         expect(screen.getByTestId("active-session-title")).toHaveTextContent("Architecture recap");
       });
 
+      fireEvent.click(screen.getByTestId("session-actions-menu-btn"));
       fireEvent.click(screen.getByTestId("compact-btn"));
       await waitFor(() => {
         expect(screen.getByTestId("compact-status")).toHaveTextContent("→");
       });
 
+      fireEvent.click(screen.getByTestId("session-actions-menu-btn"));
       fireEvent.click(screen.getByTestId("export-md-btn"));
       await waitFor(() => {
         expect(screen.getByTestId("export-md-status")).toHaveTextContent(/Exported|Copied/i);

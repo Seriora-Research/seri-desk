@@ -1,12 +1,11 @@
 import { AlertCircle, Folder, Globe } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import type { ChatMessageView_Serialize, MessagePartView_Serialize } from "../../bindings/tauri";
 import { Badge } from "../../components/ui";
 import { useAppSelector } from "../../stores/appStore";
 import { PlanArtifactCard } from "../artifacts/PlanArtifactCard";
 import { InterruptCard } from "../interrupts/InterruptCard";
 import { ChatComposer } from "./ChatComposer";
-import { ChatHeader } from "./ChatHeader";
 import { CheckpointPanel } from "./CheckpointPanel";
 import type { ToolActivityItem, TurnMetadata } from "./chatModels";
 import { MessageBubble, OptimisticUserBubble, StreamingAssistantBubble } from "./MessageBubble";
@@ -181,6 +180,8 @@ export function ChatView() {
   const subagentsBySession = useAppSelector((s) => s.subagentsBySession);
   const loading = useAppSelector((s) => s.loading);
 
+  const checkpointsOpen = useAppSelector((s) => s.checkpointsOpen);
+  const setCheckpointsOpen = useAppSelector((s) => s.setCheckpointsOpen);
   const openSettings = useAppSelector((s) => s.openSettings);
   const forkFromMessage = useAppSelector((s) => s.forkFromMessage);
   const resolveInterrupt = useAppSelector((s) => s.resolveInterrupt);
@@ -188,8 +189,6 @@ export function ChatView() {
   const approveAndExecutePlan = useAppSelector((s) => s.approveAndExecutePlan);
   const requestPlanChanges = useAppSelector((s) => s.requestPlanChanges);
   const declinePlan = useAppSelector((s) => s.declinePlan);
-
-  const [checkpointsOpen, setCheckpointsOpen] = useState(false);
 
   const activeProject = projects.find((project) => project.id === activeProjectId) ?? projects[0];
   const sessions = sessionsByProject[activeProjectId] ?? [];
@@ -259,7 +258,6 @@ export function ChatView() {
     if (lastSessionIdRef.current !== activeSessionId) {
       lastSessionIdRef.current = activeSessionId;
       stickToBottomRef.current = true;
-      setCheckpointsOpen(false);
     }
     void scrollTriggerKey;
     const el = scrollContainerRef.current;
@@ -269,8 +267,7 @@ export function ChatView() {
 
   if (!activeSession) {
     return (
-      <main className="flex min-w-0 flex-1 flex-col bg-[var(--bg-primary)]">
-        <ChatHeader />
+      <main className="flex min-w-0 flex-1 flex-col overflow-hidden rounded-tl-xl bg-[var(--bg-primary)]">
         <div className="flex flex-1 flex-col items-center justify-center overflow-y-auto px-6 py-10">
           <div className="flex w-full max-w-2xl flex-col gap-6">
             <div className="flex flex-col gap-3">
@@ -344,12 +341,7 @@ export function ChatView() {
       : -1;
 
   return (
-    <main className="flex min-w-0 flex-1 flex-col bg-[var(--bg-primary)]">
-      <ChatHeader
-        checkpointsOpen={checkpointsOpen}
-        onToggleCheckpoints={() => setCheckpointsOpen((prev) => !prev)}
-      />
-
+    <main className="flex min-w-0 flex-1 flex-col overflow-hidden rounded-tl-xl bg-[var(--bg-primary)]">
       <CheckpointPanel
         sessionId={activeSession.id}
         open={checkpointsOpen}

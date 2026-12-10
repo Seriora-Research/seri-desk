@@ -4,7 +4,6 @@ import {
   Folder,
   Globe,
   MessageSquare,
-  PanelLeftClose,
   Plus,
   Search,
   Settings,
@@ -50,10 +49,8 @@ export function Sidebar() {
   const deleteSession = useAppSelector((s) => s.deleteSession);
   const setSearchQuery = useAppSelector((s) => s.setSearchQuery);
   const setSearchAllProjects = useAppSelector((s) => s.setSearchAllProjects);
-  const toggleSidebar = useAppSelector((s) => s.toggleSidebar);
   const openSettings = useAppSelector((s) => s.openSettings);
   const setNewProjectModalOpen = useAppSelector((s) => s.setNewProjectModalOpen);
-  const toggleCommandPalette = useAppSelector((s) => s.toggleCommandPalette);
 
   const [menuOpen, setMenuOpen] = useState(false);
   const [draftQuery, setDraftQuery] = useState(searchQuery);
@@ -113,34 +110,9 @@ export function Sidebar() {
   return (
     <aside
       aria-label="Workspace sidebar"
-      className="flex h-full w-[260px] shrink-0 flex-col border-r border-[var(--border-hairline)] bg-[var(--bg-surface)]"
+      className="flex h-full w-[256px] shrink-0 flex-col bg-[var(--bg-surface)]"
     >
-      <div className="flex h-11 items-center justify-between border-b border-[var(--border-hairline)] px-3">
-        <span className="text-sm font-medium tracking-tight text-[var(--text-primary)]">Seri</span>
-        <div className="flex items-center gap-1">
-          <button
-            type="button"
-            data-testid="command-palette-trigger"
-            aria-label="Open command palette"
-            title="Command Palette (Ctrl+K)"
-            onClick={toggleCommandPalette}
-            className="inline-flex h-6 items-center gap-1 rounded border border-[var(--border-hairline)] bg-[var(--bg-primary)] px-1.5 font-mono text-[10px] text-[var(--text-muted)] transition-colors hover:border-[#32323a] hover:text-[var(--text-primary)]"
-          >
-            <span>Ctrl+K</span>
-          </button>
-          <Button
-            variant="ghost"
-            size="icon"
-            aria-label="Collapse sidebar"
-            title="Collapse sidebar (Ctrl+B)"
-            onClick={toggleSidebar}
-          >
-            <PanelLeftClose className="h-4 w-4" strokeWidth={1.5} />
-          </Button>
-        </div>
-      </div>
-
-      <div className="flex flex-col gap-2.5 border-b border-[var(--border-hairline)] p-3">
+      <div className="flex flex-col gap-2.5 px-3 pt-1.5 pb-2.5">
         <div ref={menuContainerRef} className="relative flex items-center gap-1.5">
           <button
             type="button"
@@ -389,7 +361,7 @@ export function Sidebar() {
         )}
       </div>
 
-      <div className="flex items-center justify-between gap-2 border-t border-[var(--border-hairline)] px-3 py-2.5">
+      <div className="flex items-center justify-between gap-2 px-3 py-2.5">
         <div className="flex min-w-0 items-center gap-1.5">
           <span
             className="truncate font-mono text-[11px] text-[var(--text-muted)]"

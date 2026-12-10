@@ -113,6 +113,11 @@ export type SettingsSection =
   | "plugins"
   | "diagnostics";
 
+export interface NavHistoryEntry {
+  projectId: string;
+  sessionId: string | null;
+}
+
 export interface AppState {
   runtime: RuntimeMode;
   appInfo: AppInfo | null;
@@ -184,6 +189,9 @@ export interface AppState {
   webSearchConfig: WebSearchConfigView_Serialize | null;
   subagentRoleRoutes: SubagentRoleRoutesView | null;
   commandPaletteOpen: boolean;
+  checkpointsOpen: boolean;
+  navHistory: NavHistoryEntry[];
+  navIndex: number;
 }
 
 export interface AppActions {
@@ -194,6 +202,10 @@ export interface AppActions {
   deleteProject: (id: string) => Promise<boolean>;
   setIncludeArchived: (include: boolean) => Promise<void>;
   selectSession: (sessionId: string | null, projectId?: string) => Promise<void>;
+  goBackSession: () => Promise<void>;
+  goForwardSession: () => Promise<void>;
+  setCheckpointsOpen: (open: boolean) => void;
+  toggleCheckpointsOpen: () => void;
   createSession: (title?: string | null) => Promise<SessionSummary | null>;
   deleteSession: (id: string) => Promise<boolean>;
   setSearchQuery: (query: string) => Promise<void>;
@@ -494,6 +506,18 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
       });
     };
 
+    const recordNavEntry = (projectId: string, sessionId: string | null) => {
+      set((state) => {
+        const current = state.navIndex >= 0 ? state.navHistory[state.navIndex] : undefined;
+        if (current && current.projectId === projectId && current.sessionId === sessionId) {
+          return state;
+        }
+        const trimmed = state.navIndex >= 0 ? state.navHistory.slice(0, state.navIndex + 1) : [];
+        const next = [...trimmed, { projectId, sessionId }].slice(-50);
+        return { navHistory: next, navIndex: next.length - 1 };
+      });
+    };
+
     const loadSessionsForProject = async (
       projectId: string,
       preferredSessionId?: string | null,
@@ -608,6 +632,9 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
       webSearchConfig: null,
       subagentRoleRoutes: null,
       commandPaletteOpen: false,
+      checkpointsOpen: false,
+      navHistory: [],
+      navIndex: -1,
 
       async bootstrap() {
         set({ loading: true, error: null });
@@ -630,6 +657,8 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
               [activeProjectId]: sessions,
             },
             activeSessionId: nextSessionId,
+            navHistory: [{ projectId: activeProjectId, sessionId: nextSessionId }],
+            navIndex: 0,
             loading: false,
           }));
 
@@ -689,6 +718,7 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
             client.listActiveSkills(projectId).catch(() => []),
           ]);
           set({ activeSkills });
+          recordNavEntry(projectId, get().activeSessionId);
           const { searchQuery, searchAllProjects } = get();
           if (searchQuery.trim().length > 0 && !searchAllProjects) {
             await runSearch(searchQuery, projectId);
@@ -790,8 +820,10 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
 
       async selectSession(sessionId, projectId) {
         const targetProjectId = projectId ?? get().activeProjectId;
+        set({ checkpointsOpen: false });
         if (targetProjectId !== get().activeProjectId) {
           set({ activeProjectId: targetProjectId, activeSessionId: sessionId, error: null });
+          recordNavEntry(targetProjectId, sessionId);
           try {
             await loadSessionsForProject(targetProjectId, sessionId);
           } catch (err) {
@@ -800,9 +832,58 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
           return;
         }
         set({ activeSessionId: sessionId });
+        recordNavEntry(targetProjectId, sessionId);
         if (sessionId) {
           await Promise.all([get().loadTranscript(sessionId), get().loadCheckpoints(sessionId)]);
         }
+      },
+
+      async goBackSession() {
+        const { navHistory, navIndex } = get();
+        if (navIndex <= 0) {
+          return;
+        }
+        const nextIndex = navIndex - 1;
+        const target = navHistory[nextIndex];
+        if (!target) {
+          return;
+        }
+        set({
+          navIndex: nextIndex,
+          activeProjectId: target.projectId,
+          activeSessionId: target.sessionId,
+          checkpointsOpen: false,
+          error: null,
+        });
+        await loadSessionsForProject(target.projectId, target.sessionId);
+      },
+
+      async goForwardSession() {
+        const { navHistory, navIndex } = get();
+        if (navIndex < 0 || navIndex >= navHistory.length - 1) {
+          return;
+        }
+        const nextIndex = navIndex + 1;
+        const target = navHistory[nextIndex];
+        if (!target) {
+          return;
+        }
+        set({
+          navIndex: nextIndex,
+          activeProjectId: target.projectId,
+          activeSessionId: target.sessionId,
+          checkpointsOpen: false,
+          error: null,
+        });
+        await loadSessionsForProject(target.projectId, target.sessionId);
+      },
+
+      setCheckpointsOpen(open) {
+        set({ checkpointsOpen: open });
+      },
+
+      toggleCheckpointsOpen() {
+        set((state) => ({ checkpointsOpen: !state.checkpointsOpen }));
       },
 
       async createSession(title) {
@@ -818,8 +899,10 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
                 [projectId]: [created, ...existing],
               },
               activeSessionId: created.id,
+              checkpointsOpen: false,
             };
           });
+          recordNavEntry(projectId, created.id);
           await get().loadTranscript(created.id);
           return created;
         } catch (err) {

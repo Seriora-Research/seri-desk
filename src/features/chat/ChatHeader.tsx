@@ -1,23 +1,48 @@
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
+  ArrowLeft,
+  ArrowRight,
   Check,
+  Copy,
   Download,
   GitFork,
   History,
   Minimize2,
-  PanelLeftOpen,
+  Minus,
+  MoreVertical,
+  PanelLeft,
+  Search,
   Settings,
+  Square,
+  X,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { Button } from "../../components/ui";
 import { useAppSelector } from "../../stores/appStore";
 import { effectiveContextWindow, formatTokenCount } from "./chatModels";
 
-export interface ChatHeaderProps {
-  checkpointsOpen?: boolean;
-  onToggleCheckpoints?: () => void;
+function hasTauriWindow(): boolean {
+  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 }
 
-export function ChatHeader({ checkpointsOpen = false, onToggleCheckpoints }: ChatHeaderProps) {
+function SeriMark() {
+  return (
+    <svg
+      width="16"
+      height="16"
+      viewBox="0 0 24 24"
+      fill="none"
+      aria-hidden="true"
+      className="shrink-0 text-[#E4E4E7]"
+    >
+      <path
+        d="M12 3.2C8.4 3.2 5.7 5.4 5.7 8.4c0 2.7 2.2 4.1 5.6 4.9l1.4.33c2.4.57 3.6 1.25 3.6 2.55 0 1.6-1.6 2.62-4.1 2.62-2.2 0-3.9-.86-4.7-2.2l-2.1 1.45C6.7 20.1 9.1 21.2 12.2 21.2c3.9 0 6.7-2.2 6.7-5.3 0-2.8-2.1-4.2-5.7-5.05l-1.4-.33c-2.2-.52-3.5-1.15-3.5-2.32 0-1.45 1.4-2.4 3.7-2.4 1.9 0 3.3.7 4.1 1.85l2.05-1.42C16.9 4.2 14.8 3.2 12 3.2Z"
+        fill="currentColor"
+      />
+    </svg>
+  );
+}
+
+export function ChatHeader() {
   const sidebarOpen = useAppSelector((s) => s.sidebarOpen);
   const projects = useAppSelector((s) => s.projects);
   const activeProjectId = useAppSelector((s) => s.activeProjectId);
@@ -27,10 +52,17 @@ export function ChatHeader({ checkpointsOpen = false, onToggleCheckpoints }: Cha
   const streamingBySession = useAppSelector((s) => s.streamingBySession);
   const compactingBySession = useAppSelector((s) => s.compactingBySession);
   const checkpointsBySession = useAppSelector((s) => s.checkpointsBySession);
+  const checkpointsOpen = useAppSelector((s) => s.checkpointsOpen);
   const selectedModel = useAppSelector((s) => s.selectedModel);
   const selectedContextWindow = useAppSelector((s) => s.selectedContextWindow);
+  const navHistory = useAppSelector((s) => s.navHistory);
+  const navIndex = useAppSelector((s) => s.navIndex);
 
   const toggleSidebar = useAppSelector((s) => s.toggleSidebar);
+  const toggleCommandPalette = useAppSelector((s) => s.toggleCommandPalette);
+  const toggleCheckpointsOpen = useAppSelector((s) => s.toggleCheckpointsOpen);
+  const goBackSession = useAppSelector((s) => s.goBackSession);
+  const goForwardSession = useAppSelector((s) => s.goForwardSession);
   const openSettings = useAppSelector((s) => s.openSettings);
   const renameSession = useAppSelector((s) => s.renameSession);
   const compactActiveSession = useAppSelector((s) => s.compactActiveSession);
@@ -50,7 +82,10 @@ export function ChatHeader({ checkpointsOpen = false, onToggleCheckpoints }: Cha
   const [titleDraft, setTitleDraft] = useState("");
   const [exportStatus, setExportStatus] = useState<string | null>(null);
   const [compactStatus, setCompactStatus] = useState<string | null>(null);
+  const [actionsMenuOpen, setActionsMenuOpen] = useState(false);
+  const [isMaximized, setIsMaximized] = useState(false);
   const titleInputRef = useRef<HTMLInputElement>(null);
+  const actionsMenuRef = useRef<HTMLDivElement>(null);
   const lastSessionIdRef = useRef<string | null>(activeSessionId);
 
   useEffect(() => {
@@ -59,6 +94,7 @@ export function ChatHeader({ checkpointsOpen = false, onToggleCheckpoints }: Cha
       setEditingTitle(false);
       setExportStatus(null);
       setCompactStatus(null);
+      setActionsMenuOpen(false);
     }
   }, [activeSessionId]);
 
@@ -68,6 +104,84 @@ export function ChatHeader({ checkpointsOpen = false, onToggleCheckpoints }: Cha
       titleInputRef.current?.select();
     }
   }, [editingTitle]);
+
+  useEffect(() => {
+    if (!actionsMenuOpen) {
+      return;
+    }
+    const handlePointerDown = (event: MouseEvent) => {
+      if (
+        actionsMenuRef.current &&
+        event.target instanceof Node &&
+        !actionsMenuRef.current.contains(event.target)
+      ) {
+        setActionsMenuOpen(false);
+      }
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setActionsMenuOpen(false);
+      }
+    };
+    window.addEventListener("mousedown", handlePointerDown);
+    window.addEventListener("keydown", handleKeyDown);
+    return () => {
+      window.removeEventListener("mousedown", handlePointerDown);
+      window.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [actionsMenuOpen]);
+
+  useEffect(() => {
+    if (!hasTauriWindow()) {
+      return;
+    }
+    let mounted = true;
+    const syncMaximized = async () => {
+      try {
+        const maximized = await getCurrentWindow().isMaximized();
+        if (mounted) {
+          setIsMaximized(maximized);
+        }
+      } catch {
+        // Ignore in restricted environments.
+      }
+    };
+    void syncMaximized();
+    window.addEventListener("resize", syncMaximized);
+    return () => {
+      mounted = false;
+      window.removeEventListener("resize", syncMaximized);
+    };
+  }, []);
+
+  const handleMinimize = async () => {
+    if (!hasTauriWindow()) return;
+    try {
+      await getCurrentWindow().minimize();
+    } catch {
+      // No-op outside desktop window.
+    }
+  };
+
+  const handleToggleMaximize = async () => {
+    if (!hasTauriWindow()) return;
+    try {
+      const win = getCurrentWindow();
+      await win.toggleMaximize();
+      setIsMaximized(await win.isMaximized());
+    } catch {
+      // No-op outside desktop window.
+    }
+  };
+
+  const handleClose = async () => {
+    if (!hasTauriWindow()) return;
+    try {
+      await getCurrentWindow().close();
+    } catch {
+      // No-op outside desktop window.
+    }
+  };
 
   const startTitleEdit = () => {
     if (!activeSession) return;
@@ -88,6 +202,7 @@ export function ChatHeader({ checkpointsOpen = false, onToggleCheckpoints }: Cha
   };
 
   const handleCompact = async () => {
+    setActionsMenuOpen(false);
     const outcome = await compactActiveSession();
     if (!outcome) return;
     setCompactStatus(
@@ -99,6 +214,7 @@ export function ChatHeader({ checkpointsOpen = false, onToggleCheckpoints }: Cha
   };
 
   const handleForkLatest = async () => {
+    setActionsMenuOpen(false);
     if (!activeSession) return;
     const messages = transcript?.messages ?? [];
     const lastSeq = messages[messages.length - 1]?.seq ?? 0;
@@ -106,6 +222,7 @@ export function ChatHeader({ checkpointsOpen = false, onToggleCheckpoints }: Cha
   };
 
   const handleExportMarkdown = async () => {
+    setActionsMenuOpen(false);
     if (!activeSession) return;
     const md = await exportMarkdown(activeSession.id);
     if (md === null) return;
@@ -151,33 +268,83 @@ export function ChatHeader({ checkpointsOpen = false, onToggleCheckpoints }: Cha
   const usagePercent = Math.round(usageRatio * 100);
   const messageCount = transcript?.messages.length ?? 0;
   const checkpointCount = activeSession ? (checkpointsBySession[activeSession.id]?.length ?? 0) : 0;
+  const canGoBack = navIndex > 0;
+  const canGoForward = navIndex >= 0 && navIndex < navHistory.length - 1;
 
   return (
-    <header className="flex h-11 shrink-0 items-center justify-between gap-3 border-b border-[var(--border-hairline)] px-4">
-      <div className="flex min-w-0 items-center gap-2">
-        {!sidebarOpen && (
-          <Button
-            variant="ghost"
-            size="icon"
-            data-testid="reopen-sidebar-btn"
-            aria-label="Open sidebar"
-            title="Open sidebar (Ctrl+B)"
-            onClick={toggleSidebar}
-          >
-            <PanelLeftOpen className="h-4 w-4" strokeWidth={1.5} />
-          </Button>
-        )}
+    <header
+      data-testid="app-titlebar"
+      className="flex h-10 shrink-0 select-none items-center justify-between bg-[var(--bg-surface)] px-2"
+    >
+      {/* Left chrome cluster: Seri mark + sidebar toggle + history arrows + search */}
+      <div className="flex shrink-0 items-center gap-0.5 pl-1">
+        <div
+          className="mr-1.5 flex h-7 items-center gap-1.5 px-1"
+          title="Seri Desktop"
+          data-tauri-drag-region
+        >
+          <SeriMark />
+        </div>
 
+        <button
+          type="button"
+          data-testid={sidebarOpen ? "collapse-sidebar-btn" : "reopen-sidebar-btn"}
+          aria-label={sidebarOpen ? "Collapse sidebar" : "Open sidebar"}
+          title={sidebarOpen ? "Collapse sidebar (Ctrl+B)" : "Open sidebar (Ctrl+B)"}
+          onClick={toggleSidebar}
+          className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[#8E8E99] transition-colors hover:bg-white/[0.06] hover:text-[#FAFAFA]"
+        >
+          <PanelLeft className="h-[15px] w-[15px]" strokeWidth={1.6} />
+        </button>
+
+        <button
+          type="button"
+          data-testid="nav-back-btn"
+          aria-label="Previous conversation"
+          title="Back"
+          disabled={!canGoBack}
+          onClick={() => void goBackSession()}
+          className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[#8E8E99] transition-colors hover:bg-white/[0.06] hover:text-[#FAFAFA] disabled:opacity-30 disabled:hover:bg-transparent disabled:hover:text-[#8E8E99]"
+        >
+          <ArrowLeft className="h-[15px] w-[15px]" strokeWidth={1.6} />
+        </button>
+
+        <button
+          type="button"
+          data-testid="nav-forward-btn"
+          aria-label="Next conversation"
+          title="Forward"
+          disabled={!canGoForward}
+          onClick={() => void goForwardSession()}
+          className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[#8E8E99] transition-colors hover:bg-white/[0.06] hover:text-[#FAFAFA] disabled:opacity-30 disabled:hover:bg-transparent disabled:hover:text-[#8E8E99]"
+        >
+          <ArrowRight className="h-[15px] w-[15px]" strokeWidth={1.6} />
+        </button>
+
+        <button
+          type="button"
+          data-testid="command-palette-trigger"
+          aria-label="Open command palette"
+          title="Search (Ctrl+K)"
+          onClick={toggleCommandPalette}
+          className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[#8E8E99] transition-colors hover:bg-white/[0.06] hover:text-[#FAFAFA]"
+        >
+          <Search className="h-[15px] w-[15px]" strokeWidth={1.6} />
+        </button>
+      </div>
+
+      {/* Center breadcrumb + draggable window handle */}
+      <div className="flex min-w-0 flex-1 items-center gap-1.5 pl-4">
         <span
           data-testid={activeSession ? "workspace-project-name" : undefined}
-          className="shrink-0 truncate text-xs font-medium text-[var(--text-secondary)]"
+          className="shrink-0 truncate text-[12px] font-medium text-[#71717A]"
         >
           {activeProject?.name ?? "General"}
         </span>
 
         {activeSession && (
           <>
-            <span className="shrink-0 text-xs text-[var(--text-muted)]">/</span>
+            <span className="shrink-0 text-[12px] text-[#3F3F46]">/</span>
             {editingTitle ? (
               <input
                 ref={titleInputRef}
@@ -195,19 +362,19 @@ export function ChatHeader({ checkpointsOpen = false, onToggleCheckpoints }: Cha
                     setEditingTitle(false);
                   }
                 }}
-                className="h-6 w-52 max-w-full rounded border border-[#3f3f4a] bg-[var(--bg-elevated)] px-2 text-xs text-[var(--text-primary)] focus:outline-none"
+                className="h-6 w-56 max-w-full rounded bg-white/[0.06] px-2 text-[12px] text-[#FAFAFA] focus:outline-none focus:ring-1 focus:ring-white/20"
               />
             ) : (
               <button
                 type="button"
                 data-testid="active-session-title"
-                title="Click to rename session"
+                title="Click to rename conversation"
                 onClick={startTitleEdit}
-                className="flex min-w-0 items-center gap-1.5 rounded px-1 py-0.5 text-left text-xs font-semibold tracking-[-0.014em] text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-elevated)]"
+                className="flex min-w-0 items-center gap-1.5 rounded px-1.5 py-0.5 text-left text-[12px] font-medium text-[#D4D4D8] transition-colors hover:bg-white/[0.05] hover:text-[#FAFAFA]"
               >
                 {activeSession.parentSessionId && (
                   <GitFork
-                    className="h-3 w-3 shrink-0 text-[var(--text-muted)]"
+                    className="h-3 w-3 shrink-0 text-[#71717A]"
                     strokeWidth={1.5}
                     aria-label="Forked session"
                   />
@@ -217,115 +384,175 @@ export function ChatHeader({ checkpointsOpen = false, onToggleCheckpoints }: Cha
             )}
           </>
         )}
+
+        <div data-tauri-drag-region className="h-full min-w-6 flex-1" />
       </div>
 
-      {activeSession ? (
-        <div className="flex shrink-0 items-center gap-1.5">
-          <div
-            data-testid="context-usage-bar"
-            title={`Estimated context window: ${estimatedTokens.toLocaleString()} / ${contextWindow.toLocaleString()} tokens (${usagePercent}%)`}
-            className="hidden items-center gap-2 pr-1 sm:flex"
-          >
-            <span className="font-mono text-[10px] text-[var(--text-muted)]">
-              {formatTokenCount(estimatedTokens)} / {formatTokenCount(contextWindow)}
-            </span>
-            <div className="h-1 w-14 overflow-hidden rounded-full bg-[var(--border-hairline)]">
-              <div
-                className={`h-full transition-all ${
-                  usagePercent >= 80 ? "bg-[#f59e0b]" : "bg-[var(--text-secondary)]"
-                }`}
-                style={{ width: `${usagePercent}%` }}
-              />
-            </div>
-          </div>
-
-          {compactStatus && (
-            <span
-              data-testid="compact-status"
-              className="font-mono text-[10px] text-[var(--text-secondary)]"
-            >
-              {compactStatus}
-            </span>
-          )}
-
-          {onToggleCheckpoints && (
-            <Button
-              variant={checkpointsOpen ? "secondary" : "ghost"}
-              size="sm"
-              data-testid="header-checkpoints-btn"
-              title="Inspect checkpoints and undo file changes"
-              onClick={onToggleCheckpoints}
-              className="h-7 px-2 text-[11px]"
-            >
-              <History className="h-3 w-3" strokeWidth={1.5} />
-              <span>Checkpoints</span>
-              {checkpointCount > 0 && (
-                <span className="font-mono text-[10px] text-[var(--text-muted)]">
-                  {checkpointCount}
-                </span>
-              )}
-            </Button>
-          )}
-
-          <Button
-            variant="ghost"
-            size="sm"
-            data-testid="compact-btn"
-            disabled={isStreaming || isCompacting || messageCount === 0}
-            title="Compact older messages into a recap"
-            onClick={() => void handleCompact()}
-            className="h-7 px-2 text-[11px]"
-          >
-            <Minimize2 className="h-3 w-3" strokeWidth={1.5} />
-            <span>{isCompacting ? "Compacting..." : "Compact"}</span>
-          </Button>
-
-          <Button
-            variant="ghost"
-            size="sm"
-            data-testid="header-fork-btn"
-            disabled={isStreaming || messageCount === 0}
-            title="Fork this session"
-            onClick={() => void handleForkLatest()}
-            className="h-7 px-2 text-[11px]"
-          >
-            <GitFork className="h-3 w-3" strokeWidth={1.5} />
-            <span>Fork</span>
-          </Button>
-
-          <Button
-            variant="ghost"
-            size="sm"
-            data-testid="export-md-btn"
-            disabled={messageCount === 0}
-            title="Export conversation as Markdown"
-            onClick={() => void handleExportMarkdown()}
-            className="h-7 px-2 text-[11px]"
-          >
-            {exportStatus ? (
-              <>
-                <Check className="h-3 w-3 text-[#86efac]" strokeWidth={1.75} />
-                <span data-testid="export-md-status">{exportStatus}</span>
-              </>
-            ) : (
-              <>
-                <Download className="h-3 w-3" strokeWidth={1.5} />
-                <span>Export</span>
-              </>
+      {/* Right cluster: session controls + native window buttons */}
+      <div className="flex shrink-0 items-center gap-0.5">
+        {activeSession ? (
+          <>
+            {compactStatus && (
+              <span
+                data-testid="compact-status"
+                className="mr-1 font-mono text-[10.5px] text-[#A1A1AA]"
+              >
+                {compactStatus}
+              </span>
             )}
-          </Button>
-        </div>
-      ) : (
-        <Button
-          variant="ghost"
-          size="sm"
-          onClick={() => openSettings("projects")}
-          className="text-[var(--text-secondary)]"
+            {exportStatus && (
+              <span
+                data-testid="export-md-status"
+                className="mr-1 inline-flex items-center gap-1 font-mono text-[10.5px] text-[#86efac]"
+              >
+                <Check className="h-3 w-3" strokeWidth={1.75} />
+                <span>{exportStatus}</span>
+              </span>
+            )}
+
+            <div
+              data-testid="context-usage-bar"
+              title={`Estimated context window: ${estimatedTokens.toLocaleString()} / ${contextWindow.toLocaleString()} tokens (${usagePercent}%)`}
+              className="mr-1 hidden items-center gap-1.5 md:flex"
+            >
+              <span className="font-mono text-[10px] text-[#71717A]">
+                {formatTokenCount(estimatedTokens)} / {formatTokenCount(contextWindow)}
+              </span>
+              <div className="h-1 w-10 overflow-hidden rounded-full bg-white/[0.08]">
+                <div
+                  className={`h-full transition-all ${
+                    usagePercent >= 80 ? "bg-[#f59e0b]" : "bg-[#71717A]"
+                  }`}
+                  style={{ width: `${usagePercent}%` }}
+                />
+              </div>
+            </div>
+
+            <button
+              type="button"
+              data-testid="header-checkpoints-btn"
+              aria-label="Checkpoints"
+              title="Inspect checkpoints and undo file changes"
+              onClick={toggleCheckpointsOpen}
+              className={`relative inline-flex h-7 items-center gap-1 rounded-md px-1.5 text-[11px] transition-colors ${
+                checkpointsOpen
+                  ? "bg-white/[0.1] text-[#FAFAFA]"
+                  : "text-[#8E8E99] hover:bg-white/[0.06] hover:text-[#FAFAFA]"
+              }`}
+            >
+              <History className="h-3.5 w-3.5" strokeWidth={1.6} />
+              {checkpointCount > 0 && (
+                <span className="font-mono text-[10px] text-[#A1A1AA]">{checkpointCount}</span>
+              )}
+            </button>
+
+            <div ref={actionsMenuRef} className="relative">
+              <button
+                type="button"
+                data-testid="session-actions-menu-btn"
+                aria-label="Conversation actions"
+                aria-expanded={actionsMenuOpen}
+                aria-haspopup="menu"
+                title="Conversation actions"
+                onClick={() => setActionsMenuOpen((prev) => !prev)}
+                className={`inline-flex h-7 w-7 items-center justify-center rounded-md transition-colors ${
+                  actionsMenuOpen
+                    ? "bg-white/[0.1] text-[#FAFAFA]"
+                    : "text-[#8E8E99] hover:bg-white/[0.06] hover:text-[#FAFAFA]"
+                }`}
+              >
+                <MoreVertical className="h-3.5 w-3.5" strokeWidth={1.6} />
+              </button>
+
+              {actionsMenuOpen && (
+                <div
+                  role="menu"
+                  className="absolute top-8 right-0 z-40 w-44 rounded-lg bg-[#18181d] p-1 shadow-2xl ring-1 ring-white/[0.08]"
+                >
+                  <button
+                    type="button"
+                    role="menuitem"
+                    data-testid="compact-btn"
+                    disabled={isStreaming || isCompacting || messageCount === 0}
+                    onClick={() => void handleCompact()}
+                    className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-[12px] text-[#D4D4D8] transition-colors hover:bg-white/[0.06] hover:text-[#FAFAFA] disabled:opacity-40"
+                  >
+                    <Minimize2 className="h-3.5 w-3.5 text-[#8E8E99]" strokeWidth={1.5} />
+                    <span>{isCompacting ? "Compacting…" : "Compact"}</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    data-testid="header-fork-btn"
+                    disabled={isStreaming || messageCount === 0}
+                    onClick={() => void handleForkLatest()}
+                    className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-[12px] text-[#D4D4D8] transition-colors hover:bg-white/[0.06] hover:text-[#FAFAFA] disabled:opacity-40"
+                  >
+                    <GitFork className="h-3.5 w-3.5 text-[#8E8E99]" strokeWidth={1.5} />
+                    <span>Fork conversation</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    data-testid="export-md-btn"
+                    disabled={messageCount === 0}
+                    onClick={() => void handleExportMarkdown()}
+                    className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-[12px] text-[#D4D4D8] transition-colors hover:bg-white/[0.06] hover:text-[#FAFAFA] disabled:opacity-40"
+                  >
+                    <Download className="h-3.5 w-3.5 text-[#8E8E99]" strokeWidth={1.5} />
+                    <span>Export Markdown</span>
+                  </button>
+                </div>
+              )}
+            </div>
+          </>
+        ) : (
+          <button
+            type="button"
+            onClick={() => openSettings("projects")}
+            title="Manage projects in Settings"
+            className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[#8E8E99] transition-colors hover:bg-white/[0.06] hover:text-[#FAFAFA]"
+          >
+            <Settings className="h-3.5 w-3.5" strokeWidth={1.6} />
+          </button>
+        )}
+
+        <div className="mx-1 h-3.5 w-px bg-white/[0.08]" aria-hidden="true" />
+
+        <button
+          type="button"
+          data-testid="window-minimize-btn"
+          aria-label="Minimize window"
+          onClick={() => void handleMinimize()}
+          className="inline-flex h-7 w-8 items-center justify-center rounded-md text-[#8E8E99] transition-colors hover:bg-white/[0.06] hover:text-[#FAFAFA]"
         >
-          <Settings className="h-3.5 w-3.5" strokeWidth={1.5} />
-          <span>Manage in Settings</span>
-        </Button>
-      )}
+          <Minus className="h-3.5 w-3.5" strokeWidth={1.6} />
+        </button>
+
+        <button
+          type="button"
+          data-testid="window-maximize-btn"
+          aria-label={isMaximized ? "Restore window" : "Maximize window"}
+          onClick={() => void handleToggleMaximize()}
+          className="inline-flex h-7 w-8 items-center justify-center rounded-md text-[#8E8E99] transition-colors hover:bg-white/[0.06] hover:text-[#FAFAFA]"
+        >
+          {isMaximized ? (
+            <Copy className="h-3 w-3" strokeWidth={1.6} />
+          ) : (
+            <Square className="h-3 w-3" strokeWidth={1.6} />
+          )}
+        </button>
+
+        <button
+          type="button"
+          data-testid="window-close-btn"
+          aria-label="Close window"
+          onClick={() => void handleClose()}
+          className="inline-flex h-7 w-8 items-center justify-center rounded-md text-[#8E8E99] transition-colors hover:bg-[#dc2626]/85 hover:text-[#FAFAFA]"
+        >
+          <X className="h-3.5 w-3.5" strokeWidth={1.6} />
+        </button>
+      </div>
     </header>
   );
 }
