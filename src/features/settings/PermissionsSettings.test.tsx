@@ -45,6 +45,9 @@ describe("PermissionsSettings and Composer Permission Mode", () => {
       expect(screen.getByTestId("perm-mode-auto")).toHaveAttribute("aria-pressed", "true");
     });
 
+    expect(screen.queryByTestId("perm-cat-project-write-allow")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByTestId("perm-advanced-toggle"));
+
     fireEvent.click(screen.getByTestId("perm-cat-project-write-allow"));
     fireEvent.click(screen.getByTestId("perm-cat-shell-deny"));
     await waitFor(() => {
@@ -97,33 +100,41 @@ describe("PermissionsSettings and Composer Permission Mode", () => {
     });
   });
 
-  it("switches the active project permission mode via /auto, /readonly, and /ask slash commands", async () => {
+  it("switches the active project permission mode via PermissionSwitcher dropdown and slash commands", async () => {
     const client = createPreviewClient(createProjectSeed());
     const store = createAppStore(client);
 
     render(<App store={store} />);
     await waitFor(() => {
-      expect(screen.getByTestId("chat-input")).toBeInTheDocument();
+      expect(screen.getByTestId("permission-switcher-btn")).toHaveTextContent("Ask");
     });
-    expect(screen.queryByTestId("active-perm-indicator")).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId("permission-switcher-btn"));
+    expect(screen.getByTestId("permission-switcher-popover")).toBeInTheDocument();
+    expect(screen.getByTestId("perm-from-settings-ask")).toHaveTextContent("From settings");
+
+    fireEvent.click(screen.getByTestId("perm-switcher-option-auto"));
+    await waitFor(() => {
+      expect(screen.getByTestId("permission-switcher-btn")).toHaveTextContent("Auto");
+    });
 
     const input = screen.getByTestId("chat-input");
-    fireEvent.change(input, { target: { value: "/auto" } });
-    fireEvent.keyDown(input, { key: "Enter" });
-    await waitFor(() => {
-      expect(screen.getByTestId("active-perm-indicator")).toHaveTextContent("Auto");
-    });
-
     fireEvent.change(input, { target: { value: "/readonly" } });
     fireEvent.keyDown(input, { key: "Enter" });
     await waitFor(() => {
-      expect(screen.getByTestId("active-perm-indicator")).toHaveTextContent("Read-only");
+      expect(screen.getByTestId("permission-switcher-btn")).toHaveTextContent("Read-Only");
     });
 
     fireEvent.change(input, { target: { value: "/ask" } });
     fireEvent.keyDown(input, { key: "Enter" });
     await waitFor(() => {
-      expect(screen.queryByTestId("active-perm-indicator")).not.toBeInTheDocument();
+      expect(screen.getByTestId("permission-switcher-btn")).toHaveTextContent("Ask");
+    });
+
+    fireEvent.click(screen.getByTestId("permission-switcher-btn"));
+    fireEvent.click(screen.getByTestId("perm-switcher-settings-btn"));
+    await waitFor(() => {
+      expect(screen.getByTestId("permissions-settings")).toBeInTheDocument();
     });
   });
 });
