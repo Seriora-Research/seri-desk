@@ -10,7 +10,7 @@ import {
 import { useEffect, useRef, useState } from "react";
 import { Button } from "../../components/ui";
 import { useAppSelector } from "../../stores/appStore";
-import { formatTokenCount } from "./chatModels";
+import { effectiveContextWindow, formatTokenCount } from "./chatModels";
 
 export interface ChatHeaderProps {
   checkpointsOpen?: boolean;
@@ -28,6 +28,7 @@ export function ChatHeader({ checkpointsOpen = false, onToggleCheckpoints }: Cha
   const compactingBySession = useAppSelector((s) => s.compactingBySession);
   const checkpointsBySession = useAppSelector((s) => s.checkpointsBySession);
   const selectedModel = useAppSelector((s) => s.selectedModel);
+  const selectedContextWindow = useAppSelector((s) => s.selectedContextWindow);
 
   const toggleSidebar = useAppSelector((s) => s.toggleSidebar);
   const openSettings = useAppSelector((s) => s.openSettings);
@@ -145,7 +146,7 @@ export function ChatHeader({ checkpointsOpen = false, onToggleCheckpoints }: Cha
   };
 
   const estimatedTokens = transcript?.estimatedWindowTokens ?? 0;
-  const contextWindow = selectedModel?.contextWindow ?? 128_000;
+  const contextWindow = effectiveContextWindow(selectedModel, selectedContextWindow) ?? 128_000;
   const usageRatio = contextWindow > 0 ? Math.min(1, estimatedTokens / contextWindow) : 0;
   const usagePercent = Math.round(usageRatio * 100);
   const messageCount = transcript?.messages.length ?? 0;
