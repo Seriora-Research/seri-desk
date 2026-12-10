@@ -1,6 +1,7 @@
 //! Plugins, MCP clients, skills, rules, memory, and hooks for Seri.
 
 pub mod archivist;
+pub mod compactor;
 pub mod error;
 pub(crate) mod frontmatter;
 pub mod github;
@@ -20,6 +21,13 @@ pub use archivist::{
     ARCHIVIST_NEAR_COMPACTION_FRACTION, ARCHIVIST_SYSTEM_PROMPT, DEFAULT_ARCHIVIST_MAX_ITERATIONS,
     DEFAULT_ARCHIVIST_TOOL_THRESHOLD, MAX_ARCHIVIST_TRANSCRIPT_CHARS, MEMORY_WRITE_TOOL_NAME,
     SKILL_WRITE_TOOL_NAME,
+};
+pub use compactor::{
+    build_compactor_digest, compact_pending_trajectories, compact_session_trajectory,
+    compute_trajectory_metrics, decode_compaction_record, parse_compactor_narrative,
+    render_compacted_trajectory_for_evolver, validate_narrative_safety, CompactedTrajectory,
+    CompactionBatchReport, CompactionNarrative, DeterministicTrajectoryMetrics, FrictionMoment,
+    COMPACTION_SCHEMA_VERSION, COMPACTOR_SYSTEM_PROMPT,
 };
 pub use error::ExtensionError;
 pub use github::{
