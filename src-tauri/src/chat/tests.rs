@@ -1903,6 +1903,7 @@ async fn send_chat_input_propagates_context_window_and_speed_mode_into_turn_exec
         pricing: None,
         context_tiers: Vec::new(),
         speed_tiers: Vec::new(),
+        model_tier: seri_providers::ModelTier::default(),
     }])
     .unwrap();
     state
@@ -1994,6 +1995,7 @@ async fn send_chat_input_propagates_context_window_and_speed_mode_into_turn_exec
             pricing: None,
             context_tiers: Vec::new(),
             speed_tiers: Vec::new(),
+            model_tier: seri_providers::ModelTier::default(),
         },
         CatalogModel {
             provider_id: GROK_PROVIDER_ID.to_string(),
@@ -2008,6 +2010,7 @@ async fn send_chat_input_propagates_context_window_and_speed_mode_into_turn_exec
             pricing: None,
             context_tiers: Vec::new(),
             speed_tiers: Vec::new(),
+            model_tier: seri_providers::ModelTier::default(),
         },
     ])
     .unwrap();

@@ -340,6 +340,7 @@ fn parse_models_dev_entry(provider_id: &str, raw: &Value) -> Option<CatalogModel
         pricing,
         context_tiers: Vec::new(),
         speed_tiers: Vec::new(),
+        model_tier: crate::capabilities::ModelTier::default(),
     })
 }
 
@@ -612,6 +613,7 @@ mod tests {
                 pricing: None,
                 context_tiers: Vec::new(),
                 speed_tiers: Vec::new(),
+                model_tier: crate::capabilities::ModelTier::default(),
             }],
         );
         let grok_sub = reloaded
@@ -635,6 +637,7 @@ mod tests {
                 pricing: None,
                 context_tiers: Vec::new(),
                 speed_tiers: Vec::new(),
+                model_tier: crate::capabilities::ModelTier::default(),
             }],
         );
         assert!(reloaded
@@ -657,6 +660,7 @@ mod tests {
             pricing: None,
             context_tiers: Vec::new(),
             speed_tiers: Vec::new(),
+            model_tier: crate::capabilities::ModelTier::default(),
         }]);
         let local = reloaded
             .find_model("local-ollama", "qwen2.5-coder:32b", CredentialKind::Local)

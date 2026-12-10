@@ -7,7 +7,10 @@ use seri_extensions::{
     run_archivist_pass, should_trigger_archivist, ArchivistConfig, ArchivistModelContext,
     ArchivistRunReport, ArchivistTrigger, ExtensionError, MemoryStore, ReviewInbox,
 };
-use seri_providers::{classify_model_tier, ChatMessage, ContentPart, ModelPricing, StreamRequest};
+use seri_providers::{
+    classify_model_tier_with_metadata, ChatMessage, ContentPart, ModelPricing, ReasoningSupport,
+    StreamRequest,
+};
 use tokio_util::sync::CancellationToken;
 
 use crate::extensions::get_archivist_config_impl;
@@ -124,10 +127,16 @@ impl ArchivistJob {
         )
         .await?;
         let project_id = self.model_ctx.project_id.as_deref().unwrap_or("general");
-        let tier = classify_model_tier(
+        let tier = classify_model_tier_with_metadata(
             &self.model_ctx.base_request.provider_id,
             &self.model_ctx.base_request.model_id,
             self.model_ctx.base_request.credential_kind,
+            self.model_ctx.pricing.as_ref(),
+            !matches!(
+                self.model_ctx.base_request.reasoning_support,
+                ReasoningSupport::None
+            ),
+            Some(&self.model_ctx.base_request.reasoning_support),
         );
         self.trajectories.record_archivist(
             &self.model_ctx.session_id,

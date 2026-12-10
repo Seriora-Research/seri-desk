@@ -836,6 +836,7 @@ const BUILTIN_PREVIEW_CATALOG_MODELS: readonly CatalogModel_Serialize[] = [
     pricing: null,
     contextTiers: [],
     speedTiers: [],
+    modelTier: "frontier",
   },
   {
     providerId: "openai",
@@ -850,6 +851,7 @@ const BUILTIN_PREVIEW_CATALOG_MODELS: readonly CatalogModel_Serialize[] = [
     pricing: null,
     contextTiers: [],
     speedTiers: [],
+    modelTier: "frontier",
   },
   {
     providerId: "anthropic",
@@ -869,6 +871,7 @@ const BUILTIN_PREVIEW_CATALOG_MODELS: readonly CatalogModel_Serialize[] = [
     },
     contextTiers: [],
     speedTiers: [],
+    modelTier: "frontier",
   },
   {
     providerId: "openai",
@@ -888,6 +891,7 @@ const BUILTIN_PREVIEW_CATALOG_MODELS: readonly CatalogModel_Serialize[] = [
     },
     contextTiers: [],
     speedTiers: [],
+    modelTier: "standard",
   },
   {
     providerId: "google",
@@ -907,6 +911,7 @@ const BUILTIN_PREVIEW_CATALOG_MODELS: readonly CatalogModel_Serialize[] = [
     },
     contextTiers: [],
     speedTiers: [],
+    modelTier: "frontier",
   },
   {
     providerId: "xai",
@@ -926,6 +931,7 @@ const BUILTIN_PREVIEW_CATALOG_MODELS: readonly CatalogModel_Serialize[] = [
     },
     contextTiers: [],
     speedTiers: [],
+    modelTier: "frontier",
   },
   {
     providerId: "groq",
@@ -945,6 +951,7 @@ const BUILTIN_PREVIEW_CATALOG_MODELS: readonly CatalogModel_Serialize[] = [
     },
     contextTiers: [],
     speedTiers: [],
+    modelTier: "standard",
   },
   {
     providerId: "openrouter",
@@ -964,6 +971,7 @@ const BUILTIN_PREVIEW_CATALOG_MODELS: readonly CatalogModel_Serialize[] = [
     },
     contextTiers: [],
     speedTiers: [],
+    modelTier: "frontier",
   },
   {
     providerId: "vercel",
@@ -983,6 +991,7 @@ const BUILTIN_PREVIEW_CATALOG_MODELS: readonly CatalogModel_Serialize[] = [
     },
     contextTiers: [],
     speedTiers: [],
+    modelTier: "standard",
   },
 ];
 
