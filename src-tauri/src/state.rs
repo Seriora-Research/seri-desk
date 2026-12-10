@@ -1,15 +1,20 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, RwLock};
 
-use seri_core::{CompactionHold, InterruptGate, SessionTurnRegistry, TrajectoryRecorder};
+use serde::Serialize;
+use seri_core::{
+    CompactionHold, InterruptGate, InterruptRequest, SessionCoordinator, SessionTurnRegistry,
+    TrajectoryRecorder,
+};
 use seri_extensions::{McpClient, MemoryStore, PluginManager, PolicyStore, ReviewInbox};
 use seri_providers::{
     CatalogModel, GrokOidcEndpoints, LocalRuntimeService, OAuthSessionManager, ProviderClient,
 };
 use seri_storage::artifacts::ArtifactStore;
 use seri_storage::db::Database;
+use seri_storage::models::SessionAgentState;
 use seri_storage::secrets::{MemorySecretStore, OsKeychainStore, SecretStore};
 use seri_storage::StorageError;
 use seri_tools::{CheckpointStore, EolCache};
@@ -19,6 +24,37 @@ use tokio_util::sync::CancellationToken;
 
 pub const SERI_DATA_DIR_ENV: &str = "SERI_DATA_DIR";
 pub const SERI_TEST_MEMORY_SECRETS_ENV: &str = "SERI_TEST_MEMORY_SECRETS";
+pub const SESSION_STATE_CHANGED_EVENT: &str = "session-state-changed";
+pub const MAILBOX_UPDATED_EVENT: &str = "mailbox-updated";
+pub const SESSION_INTERRUPT_REQUESTED_EVENT: &str = "session-interrupt-requested";
+
+pub type UiEventEmitter = Arc<dyn Fn(&str, serde_json::Value) + Send + Sync>;
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionStateChangedPayload {
+    pub session_id: String,
+    pub project_id: String,
+    pub agent_state: SessionAgentState,
+    pub unread_mail_count: u32,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MailboxUpdatedPayload {
+    pub project_id: String,
+    pub to_session_id: String,
+    pub from_session_id: Option<String>,
+    pub unread_mail_count: u32,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionInterruptPayload {
+    pub session_id: String,
+    pub project_id: String,
+    pub request: InterruptRequest,
+}
 
 #[derive(Debug, Default, Clone, Copy)]
 pub struct ArchivistSessionState {
@@ -60,6 +96,7 @@ impl CatalogMemoryCache {
     }
 }
 
+#[derive(Clone)]
 pub struct AppState {
     pub db: Database,
     pub artifacts: ArtifactStore,
@@ -78,12 +115,15 @@ pub struct AppState {
     pub mcp: McpClient,
     pub trajectories: TrajectoryRecorder,
     pub catalog_cache: Arc<CatalogMemoryCache>,
-    pub compaction_holds: Mutex<HashMap<String, CompactionHold>>,
+    pub coordinator: Arc<SessionCoordinator>,
+    pub active_mailbox_workers: Arc<Mutex<HashSet<String>>>,
+    pub ui_events: Arc<RwLock<Option<UiEventEmitter>>>,
+    pub compaction_holds: Arc<Mutex<HashMap<String, CompactionHold>>>,
     pub archivist_sessions: Arc<Mutex<HashMap<String, ArchivistSessionState>>>,
-    pub oauth_cancels: Mutex<HashMap<String, CancellationToken>>,
-    pub grok_pending_endpoints: Mutex<HashMap<String, GrokOidcEndpoints>>,
+    pub oauth_cancels: Arc<Mutex<HashMap<String, CancellationToken>>>,
+    pub grok_pending_endpoints: Arc<Mutex<HashMap<String, GrokOidcEndpoints>>>,
     pub scheduler_cancel: CancellationToken,
-    pub quitting: AtomicBool,
+    pub quitting: Arc<AtomicBool>,
 }
 
 impl AppState {
@@ -135,13 +175,85 @@ impl AppState {
             mcp,
             trajectories,
             catalog_cache: Arc::new(CatalogMemoryCache::default()),
-            compaction_holds: Mutex::new(HashMap::new()),
+            coordinator: Arc::new(SessionCoordinator::default()),
+            active_mailbox_workers: Arc::new(Mutex::new(HashSet::new())),
+            ui_events: Arc::new(RwLock::new(None)),
+            compaction_holds: Arc::new(Mutex::new(HashMap::new())),
             archivist_sessions: Arc::new(Mutex::new(HashMap::new())),
-            oauth_cancels: Mutex::new(HashMap::new()),
-            grok_pending_endpoints: Mutex::new(HashMap::new()),
+            oauth_cancels: Arc::new(Mutex::new(HashMap::new())),
+            grok_pending_endpoints: Arc::new(Mutex::new(HashMap::new())),
             scheduler_cancel: CancellationToken::new(),
-            quitting: AtomicBool::new(false),
+            quitting: Arc::new(AtomicBool::new(false)),
         })
+    }
+
+    pub fn set_ui_event_emitter(&self, emitter: UiEventEmitter) {
+        if let Ok(mut guard) = self.ui_events.write() {
+            *guard = Some(emitter);
+        }
+    }
+
+    pub fn emit_ui_event<T: Serialize>(&self, event_name: &str, payload: &T) {
+        let emitter = self
+            .ui_events
+            .read()
+            .ok()
+            .and_then(|guard| guard.as_ref().cloned());
+        if let Some(emit) = emitter {
+            if let Ok(value) = serde_json::to_value(payload) {
+                emit(event_name, value);
+            }
+        }
+    }
+
+    pub fn set_session_agent_state(
+        &self,
+        session_id: &str,
+        project_id: &str,
+        agent_state: SessionAgentState,
+    ) {
+        let _ = self.db.update_session_agent_state(session_id, agent_state);
+        let unread_mail_count = self.db.count_unread_mail(session_id).unwrap_or(0);
+        self.emit_ui_event(
+            SESSION_STATE_CHANGED_EVENT,
+            &SessionStateChangedPayload {
+                session_id: session_id.to_string(),
+                project_id: project_id.to_string(),
+                agent_state,
+                unread_mail_count,
+            },
+        );
+    }
+
+    pub fn emit_mailbox_updated(
+        &self,
+        project_id: &str,
+        to_session_id: &str,
+        from_session_id: Option<String>,
+    ) {
+        let unread_mail_count = self.db.count_unread_mail(to_session_id).unwrap_or(0);
+        self.emit_ui_event(
+            MAILBOX_UPDATED_EVENT,
+            &MailboxUpdatedPayload {
+                project_id: project_id.to_string(),
+                to_session_id: to_session_id.to_string(),
+                from_session_id,
+                unread_mail_count,
+            },
+        );
+    }
+
+    pub fn try_start_mailbox_worker(&self, session_id: &str) -> bool {
+        self.active_mailbox_workers
+            .lock()
+            .map(|mut set| set.insert(session_id.trim().to_string()))
+            .unwrap_or(false)
+    }
+
+    pub fn finish_mailbox_worker(&self, session_id: &str) {
+        if let Ok(mut set) = self.active_mailbox_workers.lock() {
+            set.remove(session_id.trim());
+        }
     }
 
     pub fn review_inbox(&self) -> ReviewInbox {

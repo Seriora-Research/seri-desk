@@ -1,5 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::atomic::AtomicU32;
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -24,7 +25,7 @@ use seri_providers::{
     StreamRequest, TurnExecutionOptions,
 };
 use seri_storage::artifacts::{validate_and_sniff_image, MAX_IMAGE_BYTES};
-use seri_storage::models::{PlanRecord, SessionSummary, StoredMessage};
+use seri_storage::models::{PlanRecord, SessionAgentState, SessionSummary, StoredMessage};
 use seri_tools::{
     parse_unified_file_diff, FileDiff, InterruptLifecycleEvent, PostToolHook, PreToolHook,
     ToolSuite,
@@ -34,10 +35,13 @@ use tokio_util::sync::CancellationToken;
 
 use crate::permissions::{resolve_effective_policy, save_project_policy_override};
 use crate::settings::{load_subagent_role_route_table, resolve_web_search_config};
-use crate::state::{artifact_url, AppState};
+use crate::state::{
+    artifact_url, AppState, SessionInterruptPayload, SESSION_INTERRUPT_REQUESTED_EVENT,
+};
 
 mod archivist;
 mod checkpoints;
+mod coordinator;
 mod router;
 mod routing;
 
@@ -54,6 +58,15 @@ pub(crate) use checkpoints::{
 };
 #[cfg(test)]
 pub(crate) use checkpoints::{preview_restore_checkpoint_impl, undo_last_checkpoint_impl};
+use coordinator::SessionRouteSnapshot;
+pub(crate) use coordinator::{
+    create_agent_session_impl, list_session_mail_impl, send_session_mail_impl,
+    update_session_agent_config_impl,
+};
+pub use coordinator::{
+    CreateAgentSessionRequest, SendSessionMailRequest, SendSessionMailResponse,
+    UpdateSessionAgentConfigRequest,
+};
 use router::{
     discover_turn_mcp_tools, AgentToolRouter, AppSubagentRouteResolver, HydratingModelStreamer,
     McpToolRegistry,
@@ -212,9 +225,58 @@ pub(crate) fn load_session_transcript_impl(
     })
 }
 
+#[derive(Debug, Clone, Default)]
+pub(super) struct TurnOriginMeta {
+    pub hop_depth: u32,
+    pub correlation_id: Option<String>,
+    pub is_background_mailbox: bool,
+}
+
+struct SessionStateGuard {
+    state: AppState,
+    session_id: String,
+    project_id: String,
+    final_state: SessionAgentState,
+}
+
+impl SessionStateGuard {
+    fn enter(state: &AppState, session_id: &str, project_id: &str) -> Self {
+        state.set_session_agent_state(session_id, project_id, SessionAgentState::Working);
+        Self {
+            state: state.clone(),
+            session_id: session_id.to_string(),
+            project_id: project_id.to_string(),
+            final_state: SessionAgentState::Error,
+        }
+    }
+
+    fn set_final(&mut self, next: SessionAgentState) {
+        self.final_state = next;
+    }
+}
+
+impl Drop for SessionStateGuard {
+    fn drop(&mut self) {
+        self.state
+            .set_session_agent_state(&self.session_id, &self.project_id, self.final_state);
+    }
+}
+
 pub(crate) async fn send_chat_message_impl<F>(
     state: &AppState,
     input: SendChatInput,
+    on_event: F,
+) -> Result<SessionTranscriptView, String>
+where
+    F: FnMut(TurnEvent) + Send + 'static,
+{
+    execute_session_turn_impl(state, input, TurnOriginMeta::default(), on_event).await
+}
+
+pub(super) async fn execute_session_turn_impl<F>(
+    state: &AppState,
+    input: SendChatInput,
+    origin: TurnOriginMeta,
     on_event: F,
 ) -> Result<SessionTranscriptView, String>
 where
@@ -255,6 +317,13 @@ where
         .map_err(|err| err.to_string())?
         .ok_or_else(|| format!("Project '{}' not found.", session.project_id))?;
 
+    let mut state_guard = SessionStateGuard::enter(state, &session_id, &session.project_id);
+
+    let effective_credential_id = input
+        .credential_id
+        .clone()
+        .or_else(|| session.credential_id.clone());
+
     let execution = TurnExecutionOptions {
         context_window: input.context_window,
         speed_mode: input.speed_mode.unwrap_or_default(),
@@ -265,7 +334,7 @@ where
         &input.provider_id,
         &input.model_id,
         input.credential_kind,
-        input.credential_id.as_deref(),
+        effective_credential_id.as_deref(),
         &execution,
         &cancel,
     )
@@ -275,7 +344,9 @@ where
         build_user_message_parts(state, &session_id, &trimmed_text, &input.attachment_shas)?;
     let mut archive =
         ConversationArchive::load_from_db(&state.db, &session_id).map_err(|err| err.to_string())?;
-    let should_auto_title = session.title == DEFAULT_SESSION_TITLE && archive.messages.is_empty();
+    let should_auto_title = session.agent_name.is_none()
+        && session.title == DEFAULT_SESSION_TITLE
+        && archive.messages.is_empty();
 
     archive.push(ChatMessage {
         role: MessageRole::User,
@@ -309,10 +380,24 @@ where
     let agents_md = load_agents_md(&workspace_roots);
     let always_rules_tier = render_always_rules_tier(&effective_extensions.rules);
     let skills_tier = render_skills_tier(&effective_extensions.skills);
+    let role_override_section = session
+        .system_prompt_override
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|prompt| {
+            let handle = session
+                .agent_name
+                .as_deref()
+                .map(|n| format!(" (@{n})"))
+                .unwrap_or_default();
+            format!("# Session Role{handle}\n\n{prompt}")
+        });
     let session_context = [
         agents_md.as_deref().unwrap_or_default().trim(),
         always_rules_tier.trim(),
         skills_tier.trim(),
+        role_override_section.as_deref().unwrap_or_default().trim(),
     ]
     .into_iter()
     .filter(|section| !section.is_empty())
@@ -421,8 +506,39 @@ where
 
     let trajectory_recorder = state.trajectories.clone();
     let trajectory_event_meta = trajectory_meta.clone();
+    let state_for_events = state.clone();
+    let session_id_for_events = session_id.clone();
+    let project_id_for_events = session.project_id.clone();
+    let is_bg_for_events = origin.is_background_mailbox;
     let mut inner_on_event = on_event;
     let shared_on_event = Arc::new(StdMutex::new(move |event: TurnEvent| {
+        match &event {
+            TurnEvent::InterruptRequested { request } => {
+                state_for_events.set_session_agent_state(
+                    &session_id_for_events,
+                    &project_id_for_events,
+                    SessionAgentState::WaitingHuman,
+                );
+                if is_bg_for_events {
+                    state_for_events.emit_ui_event(
+                        SESSION_INTERRUPT_REQUESTED_EVENT,
+                        &SessionInterruptPayload {
+                            session_id: session_id_for_events.clone(),
+                            project_id: project_id_for_events.clone(),
+                            request: request.clone(),
+                        },
+                    );
+                }
+            }
+            TurnEvent::InterruptResolved { .. } => {
+                state_for_events.set_session_agent_state(
+                    &session_id_for_events,
+                    &project_id_for_events,
+                    SessionAgentState::Working,
+                );
+            }
+            _ => {}
+        }
         trajectory_recorder.record_turn_event(&trajectory_event_meta, &event);
         inner_on_event(event);
     }));
@@ -521,7 +637,16 @@ where
         cancel.clone(),
     )) as Arc<dyn SubagentRouteResolver>;
 
+    let parent_route = SessionRouteSnapshot {
+        provider_id: target.provider_id.clone(),
+        model_id: input.model_id.trim().to_string(),
+        credential_kind: target.credential_kind,
+        credential_id: effective_credential_id,
+        reasoning_effort: input.reasoning_effort,
+    };
+
     let agent_router = AgentToolRouter {
+        app_state: state.clone(),
         base: tool_suite,
         db: state.db.clone(),
         interrupts: Arc::clone(&state.interrupts),
@@ -538,6 +663,10 @@ where
         subagent_parent_config: turn_config,
         subagent_streamer: Arc::clone(&streamer) as Arc<dyn ModelStreamer>,
         subagent_summarizer: Arc::clone(&summarizer) as Arc<dyn SummaryGenerator>,
+        parent_route,
+        current_hop_depth: origin.hop_depth,
+        correlation_id: origin.correlation_id,
+        spawns_this_turn: Arc::new(AtomicU32::new(0)),
     };
 
     let diff_reader = Arc::clone(&pending_diffs);
@@ -592,6 +721,8 @@ where
     .map_err(|err| err.to_string())?;
 
     state.set_compaction_hold(&session_id, outcome.compaction_hold);
+    state_guard.set_final(SessionAgentState::Idle);
+    drop(state_guard);
 
     if !input.plan_mode && !cancel.is_cancelled() && outcome.reason == DoneReason::NoToolCall {
         let observed_input_tokens = last_input_tokens

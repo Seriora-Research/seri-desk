@@ -11,6 +11,7 @@ import {
   type CheckpointRecord,
   type CodexOAuthConfig,
   type CompactionOutcomeView,
+  type CreateAgentSessionRequest_Deserialize,
   type CreateLocalEndpointInput,
   type CreateProjectInput,
   type CreateScheduleInput_Deserialize,
@@ -31,6 +32,7 @@ import {
   type LocalEndpointRecord,
   type LocalHealthStatus,
   type LocalModelOverrideRecord_Serialize,
+  type MailboxMessageStatus,
   type McpRegistryServerEntry,
   type McpServerStatusView,
   type McpToolDescriptor,
@@ -61,6 +63,9 @@ import {
   type ScheduleRunRecord_Serialize,
   type SecretScrubReport,
   type SendChatInput_Deserialize,
+  type SendSessionMailRequest_Deserialize,
+  type SendSessionMailResponse_Serialize,
+  type SessionMailRecord_Serialize,
   type SessionSummary,
   type SessionSummary_Serialize,
   type SessionTranscriptView_Serialize,
@@ -79,6 +84,7 @@ import {
   type UpdateLocalEndpointInput_Deserialize,
   type UpdateProjectInput_Deserialize,
   type UpdateScheduleInput_Deserialize,
+  type UpdateSessionAgentConfigRequest_Deserialize,
   type UpsertLocalModelOverrideInput_Deserialize,
   type WebSearchConfigView_Serialize,
 } from "../bindings/tauri";
@@ -110,6 +116,20 @@ export interface DesktopClient {
   deleteProject(id: string): Promise<void>;
   listSessions(projectId: string): Promise<SessionSummary[]>;
   createSession(input: CreateSessionInput_Deserialize): Promise<SessionSummary>;
+  createAgentSession(
+    input: CreateAgentSessionRequest_Deserialize,
+  ): Promise<SessionSummary_Serialize>;
+  sendSessionMail(
+    input: SendSessionMailRequest_Deserialize,
+  ): Promise<SendSessionMailResponse_Serialize>;
+  listSessionMail(
+    sessionId: string,
+    status?: MailboxMessageStatus | null,
+    limit?: number | null,
+  ): Promise<SessionMailRecord_Serialize[]>;
+  updateSessionAgentConfig(
+    input: UpdateSessionAgentConfigRequest_Deserialize,
+  ): Promise<SessionSummary_Serialize>;
   deleteSession(id: string): Promise<void>;
   loadSessionTranscript(sessionId: string): Promise<SessionTranscriptView_Serialize>;
   sendChatMessage(
@@ -599,6 +619,11 @@ export function createTauriClient(): DesktopClient {
     },
     listSessions: (projectId) => commands.listSessions(projectId),
     createSession: (input) => commands.createSession(input),
+    createAgentSession: (input) => commands.createAgentSession(input),
+    sendSessionMail: (input) => commands.sendSessionMail(input),
+    listSessionMail: (sessionId, status = null, limit = null) =>
+      commands.listSessionMail(sessionId, status, limit),
+    updateSessionAgentConfig: (input) => commands.updateSessionAgentConfig(input),
     deleteSession: async (id) => {
       await commands.deleteSession(id);
     },
@@ -1016,7 +1041,15 @@ function normalizeSessionSummary(session: SessionSummary): SessionSummary_Serial
     modelProvider: session.modelProvider ?? null,
     modelId: session.modelId ?? null,
     credentialKind: session.credentialKind ?? null,
+    credentialId: session.credentialId ?? null,
     reasoningEffort: session.reasoningEffort ?? null,
+    agentName: session.agentName ?? null,
+    systemPromptOverride: session.systemPromptOverride ?? null,
+    workspaceMode: session.workspaceMode ?? "inherit",
+    worktreePath: session.worktreePath ?? null,
+    worktreeBranch: session.worktreeBranch ?? null,
+    agentState: session.agentState ?? "idle",
+    unreadMailCount: session.unreadMailCount ?? 0,
     createdAtMs: session.createdAtMs,
     updatedAtMs: session.updatedAtMs,
   };
@@ -1789,12 +1822,98 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
         modelProvider: null,
         modelId: null,
         credentialKind: null,
+        credentialId: null,
         reasoningEffort: null,
+        agentName: null,
+        systemPromptOverride: null,
+        workspaceMode: "inherit",
+        worktreePath: null,
+        worktreeBranch: null,
+        agentState: "idle",
+        unreadMailCount: 0,
         createdAtMs: now,
         updatedAtMs: now,
       };
       sessions.set(session.id, session);
       return { ...session };
+    },
+    async createAgentSession(input) {
+      if (!projects.has(input.projectId)) {
+        throw new Error(`Project '${input.projectId}' not found.`);
+      }
+      const handle = input.agentName?.trim().replace(/^@/, "").toLowerCase() || null;
+      const title = input.title?.trim() || (handle ? `@${handle}` : DEFAULT_SESSION_TITLE);
+      const now = nextTimestamp();
+      const session: SessionSummary_Serialize = {
+        id: nextId("sess"),
+        projectId: input.projectId,
+        parentSessionId: input.parentSessionId ?? null,
+        forkFromSeq: null,
+        title,
+        modelProvider: input.modelProvider ?? null,
+        modelId: input.modelId ?? null,
+        credentialKind: input.credentialKind ?? null,
+        credentialId: input.credentialId ?? null,
+        reasoningEffort: input.reasoningEffort ?? null,
+        agentName: handle,
+        systemPromptOverride: input.systemPromptOverride?.trim() || null,
+        workspaceMode: input.workspaceMode ?? "inherit",
+        worktreePath: null,
+        worktreeBranch: null,
+        agentState: "idle",
+        unreadMailCount: 0,
+        createdAtMs: now,
+        updatedAtMs: now,
+      };
+      sessions.set(session.id, session);
+      return { ...session };
+    },
+    async sendSessionMail(input) {
+      const handle = input.target.trim().replace(/^@/, "").toLowerCase();
+      const target = Array.from(sessions.values()).find(
+        (s) =>
+          s.projectId === input.projectId &&
+          (s.id === input.target.trim() || s.agentName?.toLowerCase() === handle),
+      );
+      if (!target) {
+        throw new Error(`Target session '${input.target}' not found.`);
+      }
+      const now = nextTimestamp();
+      const mail: SessionMailRecord_Serialize = {
+        id: nextId("mail"),
+        projectId: input.projectId,
+        fromSessionId: input.fromSessionId ?? null,
+        fromAgentName: input.fromSessionId
+          ? (sessions.get(input.fromSessionId)?.agentName ?? null)
+          : null,
+        toSessionId: target.id,
+        kind: input.kind ?? "task",
+        hopDepth: 0,
+        correlationId: nextId("corr"),
+        body: input.body.trim(),
+        contextRefs: input.contextRefs ?? [],
+        status: "unread",
+        createdAtMs: now,
+        deliveredAtMs: null,
+        processedAtMs: null,
+      };
+      target.unreadMailCount += 1;
+      target.updatedAtMs = now;
+      return { mail, woken: Boolean(input.wake ?? true), pauseNotice: null };
+    },
+    async listSessionMail() {
+      return [];
+    },
+    async updateSessionAgentConfig(input) {
+      const existing = sessions.get(input.sessionId);
+      if (!existing) {
+        throw new Error(`Session '${input.sessionId}' not found.`);
+      }
+      existing.agentName = input.agentName?.trim().replace(/^@/, "").toLowerCase() || null;
+      existing.systemPromptOverride = input.systemPromptOverride?.trim() || null;
+      existing.credentialId = input.credentialId?.trim() || null;
+      existing.updatedAtMs = nextTimestamp();
+      return { ...existing };
     },
     async deleteSession(id) {
       activeTurnControllers.get(id)?.abort();

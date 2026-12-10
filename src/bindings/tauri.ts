@@ -12,6 +12,10 @@ export const commands = {
 	deleteProject: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_project", { id }, options),
 	listSessions: (projectId: string, options?: InvokeOptions) => __TAURI_INVOKE<SessionSummary_Serialize[]>("list_sessions", { projectId }, options),
 	createSession: (input: CreateSessionInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<SessionSummary_Serialize>("create_session", { input }, options),
+	createAgentSession: (input: CreateAgentSessionRequest_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<SessionSummary_Serialize>("create_agent_session", { input }, options),
+	sendSessionMail: (input: SendSessionMailRequest_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<SendSessionMailResponse_Serialize>("send_session_mail", { input }, options),
+	listSessionMail: (sessionId: string, status: MailboxMessageStatus | null, limit: number | null, options?: InvokeOptions) => __TAURI_INVOKE<SessionMailRecord_Serialize[]>("list_session_mail", { sessionId, status, limit }, options),
+	updateSessionAgentConfig: (input: UpdateSessionAgentConfigRequest_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<SessionSummary_Serialize>("update_session_agent_config", { input }, options),
 	deleteSession: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_session", { id }, options),
 	loadSessionTranscript: (sessionId: string, options?: InvokeOptions) => __TAURI_INVOKE<SessionTranscriptView_Serialize>("load_session_transcript", { sessionId }, options),
 	sendChatMessage: (input: SendChatInput_Deserialize, onEvent: Channel<TurnEvent_Deserialize>, options?: InvokeOptions) => __TAURI_INVOKE<SessionTranscriptView_Serialize>("send_chat_message", { input, onEvent }, options),
@@ -268,6 +272,40 @@ export type CostReport_Serialize = {
 
 /**  Ordered weakest-to-strongest so multi-turn aggregation downgrades via `min`. */
 export type CostStatus = "unknown" | "estimated" | "actual" | "included" | "local";
+
+export type CreateAgentSessionRequest = CreateAgentSessionRequest_Serialize | CreateAgentSessionRequest_Deserialize;
+
+export type CreateAgentSessionRequest_Deserialize = {
+	projectId: string,
+	agentName?: string | null,
+	title?: string | null,
+	systemPromptOverride?: string | null,
+	parentSessionId?: string | null,
+	modelProvider?: string | null,
+	modelId?: string | null,
+	credentialKind?: string | null,
+	credentialId?: string | null,
+	reasoningEffort?: string | null,
+	workspaceMode?: SessionWorkspaceMode,
+	initialTask?: string | null,
+	wake?: boolean,
+};
+
+export type CreateAgentSessionRequest_Serialize = {
+	projectId: string,
+	agentName: string | null,
+	title: string | null,
+	systemPromptOverride: string | null,
+	parentSessionId: string | null,
+	modelProvider: string | null,
+	modelId: string | null,
+	credentialKind: string | null,
+	credentialId: string | null,
+	reasoningEffort: string | null,
+	workspaceMode: SessionWorkspaceMode,
+	initialTask: string | null,
+	wake: boolean,
+};
 
 export type CreateLocalEndpointInput = {
 	name: string,
@@ -637,6 +675,16 @@ export type LocalModelOverrideRecord_Serialize = {
 };
 
 export type LocalPreset = "ollama" | "lm-studio" | "llama-cpp" | "custom";
+
+export type MailboxContextRef = {
+	kind: string,
+	label: string,
+	target: string,
+};
+
+export type MailboxMessageKind = "task" | "reply" | "note" | "handoff";
+
+export type MailboxMessageStatus = "unread" | "delivered" | "processed" | "dropped";
 
 export type McpKeyValueInput = McpKeyValueInput_Serialize | McpKeyValueInput_Deserialize;
 
@@ -1333,6 +1381,80 @@ export type SendChatInput_Serialize = {
 	speedMode: SpeedMode | null,
 };
 
+export type SendSessionMailRequest = SendSessionMailRequest_Serialize | SendSessionMailRequest_Deserialize;
+
+export type SendSessionMailRequest_Deserialize = {
+	projectId: string,
+	fromSessionId?: string | null,
+	target: string,
+	body: string,
+	kind?: MailboxMessageKind,
+	contextRefs?: MailboxContextRef[],
+	wake?: boolean,
+};
+
+export type SendSessionMailRequest_Serialize = {
+	projectId: string,
+	fromSessionId: string | null,
+	target: string,
+	body: string,
+	kind: MailboxMessageKind,
+	contextRefs: MailboxContextRef[],
+	wake: boolean,
+};
+
+export type SendSessionMailResponse = SendSessionMailResponse_Serialize | SendSessionMailResponse_Deserialize;
+
+export type SendSessionMailResponse_Deserialize = {
+	mail: SessionMailRecord_Deserialize,
+	woken: boolean,
+	pauseNotice?: string | null,
+};
+
+export type SendSessionMailResponse_Serialize = {
+	mail: SessionMailRecord_Serialize,
+	woken: boolean,
+	pauseNotice: string | null,
+};
+
+export type SessionAgentState = "idle" | "working" | "waiting-human" | "error";
+
+export type SessionMailRecord = SessionMailRecord_Serialize | SessionMailRecord_Deserialize;
+
+export type SessionMailRecord_Deserialize = {
+	id: string,
+	projectId: string,
+	fromSessionId?: string | null,
+	fromAgentName?: string | null,
+	toSessionId: string,
+	kind: MailboxMessageKind,
+	hopDepth: number,
+	correlationId?: string | null,
+	body: string,
+	contextRefs: MailboxContextRef[],
+	status: MailboxMessageStatus,
+	createdAtMs: number,
+	deliveredAtMs?: number | null,
+	processedAtMs?: number | null,
+};
+
+export type SessionMailRecord_Serialize = {
+	id: string,
+	projectId: string,
+	fromSessionId: string | null,
+	fromAgentName: string | null,
+	toSessionId: string,
+	kind: MailboxMessageKind,
+	hopDepth: number,
+	correlationId: string | null,
+	body: string,
+	contextRefs: MailboxContextRef[],
+	status: MailboxMessageStatus,
+	createdAtMs: number,
+	deliveredAtMs: number | null,
+	processedAtMs: number | null,
+};
+
 export type SessionSummary = SessionSummary_Serialize | SessionSummary_Deserialize;
 
 export type SessionSummary_Deserialize = {
@@ -1345,6 +1467,14 @@ export type SessionSummary_Deserialize = {
 	modelId?: string | null,
 	credentialKind?: string | null,
 	reasoningEffort?: string | null,
+	agentName?: string | null,
+	systemPromptOverride?: string | null,
+	credentialId?: string | null,
+	workspaceMode?: SessionWorkspaceMode,
+	worktreePath?: string | null,
+	worktreeBranch?: string | null,
+	agentState?: SessionAgentState,
+	unreadMailCount?: number,
 	createdAtMs: number,
 	updatedAtMs: number,
 };
@@ -1359,6 +1489,14 @@ export type SessionSummary_Serialize = {
 	modelId: string | null,
 	credentialKind: string | null,
 	reasoningEffort: string | null,
+	agentName: string | null,
+	systemPromptOverride: string | null,
+	credentialId: string | null,
+	workspaceMode: SessionWorkspaceMode,
+	worktreePath: string | null,
+	worktreeBranch: string | null,
+	agentState: SessionAgentState,
+	unreadMailCount: number,
 	createdAtMs: number,
 	updatedAtMs: number,
 };
@@ -1382,6 +1520,8 @@ export type SessionTranscriptView_Serialize = {
 	compactWindowStart: number,
 	estimatedWindowTokens: number,
 };
+
+export type SessionWorkspaceMode = "inherit" | "worktree";
 
 export type SkillSummaryView = SkillSummaryView_Serialize | SkillSummaryView_Deserialize;
 
@@ -1640,6 +1780,22 @@ export type UpdateScheduleInput_Serialize = {
 	maxDurationSeconds: number | null,
 	enabled: boolean | null,
 	nextRunAtMs: number | null,
+};
+
+export type UpdateSessionAgentConfigRequest = UpdateSessionAgentConfigRequest_Serialize | UpdateSessionAgentConfigRequest_Deserialize;
+
+export type UpdateSessionAgentConfigRequest_Deserialize = {
+	sessionId: string,
+	agentName?: string | null,
+	systemPromptOverride?: string | null,
+	credentialId?: string | null,
+};
+
+export type UpdateSessionAgentConfigRequest_Serialize = {
+	sessionId: string,
+	agentName: string | null,
+	systemPromptOverride: string | null,
+	credentialId: string | null,
 };
 
 export type UpdateStatusKind = "unconfigured" | "up-to-date" | "available" | "error";
