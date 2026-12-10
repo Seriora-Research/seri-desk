@@ -300,7 +300,7 @@ export function ToolActivityCard({ item, defaultExpanded, onOpenFile }: ToolActi
         aria-expanded={expanded}
         title={rowLabel.tooltip ?? undefined}
         onClick={() => hasDetails && setExpanded((prev) => !prev)}
-        className="group/tool flex w-full items-center gap-2 rounded-md py-1 text-left text-[12.5px] transition-colors hover:text-[#FAFAFA]"
+        className={`group/tool flex w-full items-center gap-2 rounded-md py-1 text-left text-[12.5px] transition-colors hover:text-[#FAFAFA] ${hasDetails ? "" : "cursor-default"}`}
       >
         <span className="shrink-0 text-[#71717A]">{rowLabel.verb}</span>
         <Icon className="h-3.5 w-3.5 shrink-0 text-[#71717A]" strokeWidth={1.5} />
