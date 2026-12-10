@@ -335,6 +335,7 @@ export interface AppActions {
   updateArchivistConfig: (config: ArchivistConfig) => Promise<ArchivistConfig>;
   loadPluginsAndMcp: (projectId?: string | null) => Promise<void>;
   installPluginFromFolder: (sourceDir: string) => Promise<PluginSummary_Serialize>;
+  installPluginFromGithub: (source: string) => Promise<PluginSummary_Serialize>;
   setPluginEnabled: (
     pluginId: string,
     scopeKey: string,
@@ -2297,6 +2298,13 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
       async installPluginFromFolder(sourceDir) {
         set({ error: null });
         const installed = await client.installPluginFromFolder(sourceDir);
+        await get().loadPluginsAndMcp(get().activeProjectId);
+        return installed;
+      },
+
+      async installPluginFromGithub(source) {
+        set({ error: null });
+        const installed = await client.installPluginFromGithub(source);
         await get().loadPluginsAndMcp(get().activeProjectId);
         return installed;
       },

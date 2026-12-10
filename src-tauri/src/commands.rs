@@ -65,8 +65,8 @@ use crate::diagnostics::{
 use crate::extensions::{
     approve_mcp_stdio_server_impl, approve_review_proposal_impl, decide_plan_impl,
     delete_user_mcp_server_impl, get_archivist_config_impl, get_memory_contents_impl,
-    install_plugin_from_folder_impl, list_active_skills_impl, list_mcp_servers_impl,
-    list_pending_reviews_impl, list_plugins_impl, list_session_plans_impl,
+    install_plugin_from_folder_impl, install_plugin_from_github_impl, list_active_skills_impl,
+    list_mcp_servers_impl, list_pending_reviews_impl, list_plugins_impl, list_session_plans_impl,
     refresh_mcp_server_tools_impl, reject_review_proposal_impl, save_memory_content_impl,
     save_user_mcp_server_impl, search_mcp_registry_impl, set_plugin_enabled_impl,
     set_user_mcp_server_enabled_impl, uninstall_plugin_impl, update_archivist_config_impl,
@@ -904,6 +904,15 @@ pub fn install_plugin_from_folder(
     source_dir: String,
 ) -> Result<PluginSummary, String> {
     install_plugin_from_folder_impl(&state, &source_dir)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn install_plugin_from_github(
+    state: State<'_, AppState>,
+    source: String,
+) -> Result<PluginSummary, String> {
+    install_plugin_from_github_impl(&state, &source).await
 }
 
 #[tauri::command]
