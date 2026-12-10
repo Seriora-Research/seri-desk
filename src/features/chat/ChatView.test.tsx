@@ -771,4 +771,246 @@ describe("Minimalist Chat UI", () => {
       expect(store.getState().activeSessionId).not.toBe(activeSessionId);
     });
   });
+
+  it("renders ContextSelector and SpeedSelector only when supported, syncs header denominator, remembers per-model prefs, and excludes /fast from slash commands", async () => {
+    const sentInputs: SendChatInput_Deserialize[] = [];
+    const client = createPreviewClient({
+      grokSubscription: {
+        connected: true,
+        accountId: "grok_acct_1",
+      },
+      codexSubscription: {
+        connected: true,
+        accountId: "codex_acct_1",
+      },
+      providerKeys: {
+        openai: "sk-openai-test-key-1234567890",
+      },
+      sessions: [
+        {
+          id: "sess-tiers",
+          projectId: GENERAL_PROJECT_ID,
+          parentSessionId: null,
+          forkFromSeq: null,
+          title: "Tier check",
+          modelProvider: "xai",
+          modelId: "grok-4.7",
+          credentialKind: "subscription",
+          reasoningEffort: "low",
+          createdAtMs: 1_000,
+          updatedAtMs: 1_000,
+        },
+      ],
+      catalogModels: [
+        {
+          providerId: "xai",
+          modelId: "grok-4.7",
+          displayName: "Grok 4.7",
+          credentialKind: "subscription",
+          contextWindow: 500_000,
+          maxOutputTokens: 32_768,
+          supportsToolCalling: true,
+          supportsVision: true,
+          reasoning: { type: "effort", values: ["low", "high"] },
+          pricing: null,
+          contextTiers: [
+            {
+              id: "256k",
+              label: "256k",
+              tokens: 256_000,
+              isDefault: false,
+              wire: { kind: "client-budget-only" },
+            },
+            {
+              id: "500k",
+              label: "500k",
+              tokens: 500_000,
+              isDefault: true,
+              wire: { kind: "client-budget-only" },
+            },
+          ],
+          speedTiers: [],
+        },
+        {
+          providerId: "openai",
+          modelId: "gpt-5.6-luna",
+          displayName: "GPT-5.6-Luna",
+          credentialKind: "subscription",
+          contextWindow: 1_100_000,
+          maxOutputTokens: 32_768,
+          supportsToolCalling: true,
+          supportsVision: true,
+          reasoning: { type: "effort", values: ["low", "medium", "high"] },
+          pricing: null,
+          contextTiers: [
+            {
+              id: "256k",
+              label: "256k",
+              tokens: 256_000,
+              isDefault: false,
+              wire: { kind: "client-budget-only" },
+            },
+            {
+              id: "1.1m",
+              label: "1.1M",
+              tokens: 1_100_000,
+              isDefault: true,
+              wire: { kind: "client-budget-only" },
+            },
+          ],
+          speedTiers: [
+            {
+              mode: "standard",
+              label: "Standard",
+              wire: { kind: "default" },
+            },
+            {
+              mode: "fast",
+              label: "Fast",
+              wire: { kind: "open-ai-service-tier", tier: "priority" },
+            },
+          ],
+        },
+        {
+          providerId: "openai",
+          modelId: "gpt-4.1-mini",
+          displayName: "GPT-4.1 Mini",
+          credentialKind: "apiKey",
+          contextWindow: 128_000,
+          maxOutputTokens: 16_384,
+          supportsToolCalling: true,
+          supportsVision: true,
+          reasoning: { type: "none" },
+          pricing: null,
+          contextTiers: [],
+          speedTiers: [],
+        },
+      ],
+      sendChatResponder: async (input, onEvent) => {
+        sentInputs.push(input);
+        const reply = `Reply from ${input.modelId}`;
+        onEvent({ type: "text-delta", text: reply });
+        onEvent({
+          type: "done",
+          reason: "no-tool-call",
+          totalUsage: {
+            inputTokens: 20,
+            outputTokens: 10,
+            cacheReadTokens: 0,
+            cacheWriteTokens: 0,
+          },
+          totalCost: { amountUsd: null, status: "included", source: "subscription" },
+        });
+        return { assistantText: reply };
+      },
+    });
+
+    const store = createAppStore(client);
+    render(<App store={store} />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("model-switcher-btn")).toHaveTextContent("Grok 4.7");
+    });
+
+    expect(screen.getByTestId("context-selector")).toHaveTextContent("500k");
+    expect(screen.queryByTestId("speed-selector")).not.toBeInTheDocument();
+    expect(screen.getByTestId("context-usage-bar")).toHaveTextContent("/ 500k");
+
+    fireEvent.click(screen.getByTestId("context-selector"));
+    fireEvent.click(within(screen.getByTestId("context-menu")).getByTestId("context-option-256k"));
+
+    expect(screen.getByTestId("context-selector")).toHaveTextContent("256k");
+    expect(screen.getByTestId("context-usage-bar")).toHaveTextContent("/ 256k");
+
+    fireEvent.change(screen.getByTestId("chat-input"), { target: { value: "Grok turn" } });
+    fireEvent.click(screen.getByTestId("chat-send-btn"));
+    await waitFor(() => {
+      expect(sentInputs).toHaveLength(1);
+    });
+    expect(sentInputs[0]?.modelId).toBe("grok-4.7");
+    expect(sentInputs[0]?.contextWindow).toBe(256_000);
+    expect(sentInputs[0]?.speedMode).toBeNull();
+
+    const codexSubId =
+      store.getState().credentialAccounts?.subscriptions.find((acc) => acc.providerId === "openai")
+        ?.id ?? "";
+    fireEvent.click(screen.getByTestId("model-switcher-btn"));
+    fireEvent.click(
+      within(screen.getByTestId("model-switcher-popover")).getByTestId(
+        `model-option-subscription-openai-${codexSubId}-gpt-5.6-luna`,
+      ),
+    );
+
+    expect(screen.getByTestId("context-selector")).toHaveTextContent("1.1M");
+    expect(screen.getByTestId("context-usage-bar")).toHaveTextContent("/ 1.1M");
+    const speedBtn = screen.getByTestId("speed-selector");
+    expect(speedBtn).toHaveAttribute("aria-pressed", "false");
+
+    fireEvent.click(speedBtn);
+    expect(screen.getByTestId("speed-selector")).toHaveAttribute("aria-pressed", "true");
+
+    fireEvent.change(screen.getByTestId("chat-input"), { target: { value: "Luna fast turn" } });
+    fireEvent.click(screen.getByTestId("chat-send-btn"));
+    await waitFor(() => {
+      expect(sentInputs).toHaveLength(2);
+    });
+    expect(sentInputs[1]?.modelId).toBe("gpt-5.6-luna");
+    expect(sentInputs[1]?.contextWindow).toBe(1_100_000);
+    expect(sentInputs[1]?.speedMode).toBe("fast");
+
+    const openaiApiId =
+      store.getState().credentialAccounts?.apiKeys.find((acc) => acc.providerId === "openai")?.id ??
+      "";
+    fireEvent.click(screen.getByTestId("model-switcher-btn"));
+    fireEvent.click(
+      within(screen.getByTestId("model-switcher-popover")).getByTestId(
+        `model-option-apiKey-openai-${openaiApiId}-gpt-4.1-mini`,
+      ),
+    );
+
+    expect(screen.queryByTestId("context-selector")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("speed-selector")).not.toBeInTheDocument();
+    expect(screen.getByTestId("context-usage-bar")).toHaveTextContent("/ 128k");
+
+    fireEvent.change(screen.getByTestId("chat-input"), { target: { value: "Mini plain turn" } });
+    fireEvent.click(screen.getByTestId("chat-send-btn"));
+    await waitFor(() => {
+      expect(sentInputs).toHaveLength(3);
+    });
+    expect(sentInputs[2]?.modelId).toBe("gpt-4.1-mini");
+    expect(sentInputs[2]?.contextWindow).toBeNull();
+    expect(sentInputs[2]?.speedMode).toBeNull();
+
+    fireEvent.click(screen.getByTestId("model-switcher-btn"));
+    fireEvent.click(
+      within(screen.getByTestId("model-switcher-popover")).getByTestId(
+        `model-option-subscription-openai-${codexSubId}-gpt-5.6-luna`,
+      ),
+    );
+    expect(screen.getByTestId("speed-selector")).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByTestId("context-selector")).toHaveTextContent("1.1M");
+
+    const grokSubId =
+      store.getState().credentialAccounts?.subscriptions.find((acc) => acc.providerId === "xai")
+        ?.id ?? "";
+    fireEvent.click(screen.getByTestId("model-switcher-btn"));
+    fireEvent.click(
+      within(screen.getByTestId("model-switcher-popover")).getByTestId(
+        `model-option-subscription-xai-${grokSubId}-grok-4.7`,
+      ),
+    );
+    expect(screen.getByTestId("context-selector")).toHaveTextContent("256k");
+    expect(screen.getByTestId("context-usage-bar")).toHaveTextContent("/ 256k");
+    expect(screen.queryByTestId("speed-selector")).not.toBeInTheDocument();
+
+    const input = screen.getByTestId("chat-input");
+    fireEvent.change(input, { target: { value: "/" } });
+    const slashMenu = screen.getByTestId("slash-command-menu");
+    expect(within(slashMenu).queryByTestId("slash-command-item-fast")).not.toBeInTheDocument();
+    expect(slashMenu).not.toHaveTextContent("/fast");
+
+    fireEvent.change(input, { target: { value: "/fast" } });
+    expect(screen.queryByTestId("slash-command-menu")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("composer-slash-highlight")).not.toBeInTheDocument();
+  });
 });
