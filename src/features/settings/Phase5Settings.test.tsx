@@ -206,6 +206,8 @@ describe("Phase 5 Settings: Pending Review (Memory & Skills) and Plugins & MCP",
         "- [2026-04-01] Prefers concise summaries.",
       );
     });
+    expect(within(modal).getByTestId("memory-editor-global")).toBeInTheDocument();
+    expect(within(modal).queryByTestId("memory-editor-project")).not.toBeInTheDocument();
     expect(within(modal).getByText("verify-seri")).toBeInTheDocument();
 
     fireEvent.change(within(modal).getByTestId("memory-editor-user"), {
