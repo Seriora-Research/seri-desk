@@ -87,6 +87,8 @@ import {
   type UpdateSessionAgentConfigRequest_Deserialize,
   type UpsertLocalModelOverrideInput_Deserialize,
   type WebSearchConfigView_Serialize,
+  type WorktreeApplyOutcome,
+  type WorktreeStatusView,
 } from "../bindings/tauri";
 
 export const GENERAL_PROJECT_ID = "general";
@@ -130,6 +132,10 @@ export interface DesktopClient {
   updateSessionAgentConfig(
     input: UpdateSessionAgentConfigRequest_Deserialize,
   ): Promise<SessionSummary_Serialize>;
+  getSessionWorktreeStatus(sessionId: string): Promise<WorktreeStatusView>;
+  applySessionWorktree(sessionId: string): Promise<WorktreeApplyOutcome>;
+  discardSessionWorktree(sessionId: string): Promise<SessionSummary_Serialize>;
+  pruneOrphanWorktrees(): Promise<number>;
   deleteSession(id: string): Promise<void>;
   loadSessionTranscript(sessionId: string): Promise<SessionTranscriptView_Serialize>;
   sendChatMessage(
@@ -624,6 +630,10 @@ export function createTauriClient(): DesktopClient {
     listSessionMail: (sessionId, status = null, limit = null) =>
       commands.listSessionMail(sessionId, status, limit),
     updateSessionAgentConfig: (input) => commands.updateSessionAgentConfig(input),
+    getSessionWorktreeStatus: (sessionId) => commands.getSessionWorktreeStatus(sessionId),
+    applySessionWorktree: (sessionId) => commands.applySessionWorktree(sessionId),
+    discardSessionWorktree: (sessionId) => commands.discardSessionWorktree(sessionId),
+    pruneOrphanWorktrees: () => commands.pruneOrphanWorktrees(),
     deleteSession: async (id) => {
       await commands.deleteSession(id);
     },
@@ -1844,8 +1854,10 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
       const handle = input.agentName?.trim().replace(/^@/, "").toLowerCase() || null;
       const title = input.title?.trim() || (handle ? `@${handle}` : DEFAULT_SESSION_TITLE);
       const now = nextTimestamp();
+      const id = nextId("sess");
+      const isWorktree = (input.workspaceMode ?? "inherit") === "worktree";
       const session: SessionSummary_Serialize = {
-        id: nextId("sess"),
+        id,
         projectId: input.projectId,
         parentSessionId: input.parentSessionId ?? null,
         forkFromSeq: null,
@@ -1858,8 +1870,8 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
         agentName: handle,
         systemPromptOverride: input.systemPromptOverride?.trim() || null,
         workspaceMode: input.workspaceMode ?? "inherit",
-        worktreePath: null,
-        worktreeBranch: null,
+        worktreePath: isWorktree ? `/tmp/seri-worktrees/${input.projectId}/${id}` : null,
+        worktreeBranch: isWorktree ? `seri/session-${id.slice(-8)}` : null,
         agentState: "idle",
         unreadMailCount: 0,
         createdAtMs: now,
@@ -1914,6 +1926,48 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
       existing.credentialId = input.credentialId?.trim() || null;
       existing.updatedAtMs = nextTimestamp();
       return { ...existing };
+    },
+    async getSessionWorktreeStatus(sessionId) {
+      const existing = sessions.get(sessionId);
+      if (!existing?.worktreePath) {
+        throw new Error("Session does not have an active git worktree.");
+      }
+      return {
+        branch: existing.worktreeBranch ?? "seri/session-preview",
+        worktreePath: existing.worktreePath,
+        repoRoot: "/workspace",
+        exists: true,
+        changedFiles: [{ status: "M", path: "src/index.ts" }],
+        insertions: 12,
+        deletions: 3,
+        aheadCommits: 1,
+      };
+    },
+    async applySessionWorktree(sessionId) {
+      const existing = sessions.get(sessionId);
+      if (!existing?.worktreeBranch) {
+        throw new Error("Session does not have an active git worktree.");
+      }
+      return {
+        applied: true,
+        branch: existing.worktreeBranch,
+        summary: `Merged 1 commit(s) from ${existing.worktreeBranch} cleanly.`,
+        conflictFiles: [],
+      };
+    },
+    async discardSessionWorktree(sessionId) {
+      const existing = sessions.get(sessionId);
+      if (!existing) {
+        throw new Error(`Session '${sessionId}' not found.`);
+      }
+      existing.workspaceMode = "inherit";
+      existing.worktreePath = null;
+      existing.worktreeBranch = null;
+      existing.updatedAtMs = nextTimestamp();
+      return { ...existing };
+    },
+    async pruneOrphanWorktrees() {
+      return 0;
     },
     async deleteSession(id) {
       activeTurnControllers.get(id)?.abort();

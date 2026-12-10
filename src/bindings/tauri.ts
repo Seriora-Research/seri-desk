@@ -16,6 +16,10 @@ export const commands = {
 	sendSessionMail: (input: SendSessionMailRequest_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<SendSessionMailResponse_Serialize>("send_session_mail", { input }, options),
 	listSessionMail: (sessionId: string, status: MailboxMessageStatus | null, limit: number | null, options?: InvokeOptions) => __TAURI_INVOKE<SessionMailRecord_Serialize[]>("list_session_mail", { sessionId, status, limit }, options),
 	updateSessionAgentConfig: (input: UpdateSessionAgentConfigRequest_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<SessionSummary_Serialize>("update_session_agent_config", { input }, options),
+	getSessionWorktreeStatus: (sessionId: string, options?: InvokeOptions) => __TAURI_INVOKE<WorktreeStatusView>("get_session_worktree_status", { sessionId }, options),
+	applySessionWorktree: (sessionId: string, options?: InvokeOptions) => __TAURI_INVOKE<WorktreeApplyOutcome>("apply_session_worktree", { sessionId }, options),
+	discardSessionWorktree: (sessionId: string, options?: InvokeOptions) => __TAURI_INVOKE<SessionSummary_Serialize>("discard_session_worktree", { sessionId }, options),
+	pruneOrphanWorktrees: (options?: InvokeOptions) => __TAURI_INVOKE<number>("prune_orphan_worktrees", undefined, options),
 	deleteSession: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_session", { id }, options),
 	loadSessionTranscript: (sessionId: string, options?: InvokeOptions) => __TAURI_INVOKE<SessionTranscriptView_Serialize>("load_session_transcript", { sessionId }, options),
 	sendChatMessage: (input: SendChatInput_Deserialize, onEvent: Channel<TurnEvent_Deserialize>, options?: InvokeOptions) => __TAURI_INVOKE<SessionTranscriptView_Serialize>("send_chat_message", { input, onEvent }, options),
@@ -1836,4 +1840,27 @@ export type WebSearchConfigView_Serialize = {
 	searxngUrl: string | null,
 	hasTavilyKey: boolean,
 	hasBraveKey: boolean,
+};
+
+export type WorktreeApplyOutcome = {
+	applied: boolean,
+	branch: string,
+	summary: string,
+	conflictFiles: string[],
+};
+
+export type WorktreeFileChange = {
+	status: string,
+	path: string,
+};
+
+export type WorktreeStatusView = {
+	branch: string,
+	worktreePath: string,
+	repoRoot: string,
+	exists: boolean,
+	changedFiles: WorktreeFileChange[],
+	insertions: number,
+	deletions: number,
+	aheadCommits: number,
 };

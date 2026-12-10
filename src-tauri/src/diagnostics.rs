@@ -11,8 +11,10 @@ use seri_storage::fs::atomic_write;
 use seri_storage::models::{CredentialAccountKind, TrajectoryStats};
 use seri_storage::redact::{redact_text, SecretKind};
 use seri_storage::secrets::SecretKey;
+use seri_tools::scan_orphan_worktrees;
 use specta_typescript::Number;
 
+use crate::chat::collect_active_worktree_paths_and_roots;
 use crate::credentials::{
     provider_display_name, subscription_service_display_name, sync_legacy_credentials,
 };
@@ -857,6 +859,40 @@ fn check_residual_secrets(
     Ok((check, summary))
 }
 
+fn check_orphan_worktrees(state: &AppState) -> DiagnosticCheck {
+    let (active_paths, _) = collect_active_worktree_paths_and_roots(state);
+    let orphans = scan_orphan_worktrees(&state.data_dir, &active_paths);
+    if orphans.is_empty() {
+        DiagnosticCheck {
+            id: "worktrees".to_string(),
+            title: "Session Git Worktrees".to_string(),
+            status: DiagnosticStatus::Ok,
+            summary: format!(
+                "{} active session worktree(s), 0 orphaned directories.",
+                active_paths.len()
+            ),
+            details: Vec::new(),
+            action_hint: None,
+        }
+    } else {
+        let details = orphans
+            .iter()
+            .map(|o| format!("{}/{}: {}", o.project_id, o.session_id, o.path))
+            .collect();
+        DiagnosticCheck {
+            id: "worktrees".to_string(),
+            title: "Session Git Worktrees".to_string(),
+            status: DiagnosticStatus::Warn,
+            summary: format!(
+                "Detected {} orphaned worktree director(y/ies) on disk.",
+                orphans.len()
+            ),
+            details,
+            action_hint: Some("Prune orphan worktrees".to_string()),
+        }
+    }
+}
+
 pub async fn run_diagnostics_impl(
     state: &AppState,
     project_id: Option<&str>,
@@ -866,6 +902,7 @@ pub async fn run_diagnostics_impl(
     let credentials_check = check_credentials(state, checked_at_ms);
     let local_check = check_local_endpoints(state).await;
     let extensions_check = check_extensions_trust(state, project_id);
+    let worktrees_check = check_orphan_worktrees(state);
     let storage = compute_storage_footprint(state);
     let storage_check = check_storage_footprint(&storage);
     let (secret_check, secret_scan) = check_residual_secrets(state, project_id)?;
@@ -877,6 +914,7 @@ pub async fn run_diagnostics_impl(
             credentials_check,
             local_check,
             extensions_check,
+            worktrees_check,
             storage_check,
             secret_check,
         ],
@@ -1008,7 +1046,11 @@ mod tests {
         let report = run_diagnostics_impl(&state, Some(GENERAL_PROJECT_ID))
             .await
             .unwrap();
-        assert_eq!(report.checks.len(), 6);
+        assert_eq!(report.checks.len(), 7);
+        assert!(report
+            .checks
+            .iter()
+            .any(|c| c.id == "worktrees" && c.status == DiagnosticStatus::Ok));
 
         let sqlite = report
             .checks
