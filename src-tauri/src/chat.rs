@@ -36,16 +36,18 @@ use seri_extensions::{
 };
 use seri_providers::{
     apply_local_model_override, capabilities_for_local_model, codex_request_headers,
-    default_local_capabilities, grok_request_headers, inference_base_url, CatalogModel,
-    CatalogService, ChatMessage, ContentPart, CredentialKind, MessageRole, ModelPricing,
-    OAuthSessionManager, OpenRouterOptions, ProtocolAdapterKind, ProviderCapabilities,
-    ProviderClient, ProviderError, ProviderRegistry, ReasoningEffort, ReasoningSupport,
-    StallConfig, StreamRequest, ToolDefinition, CODEX_PROVIDER_ID, DEFAULT_LOCAL_CONTEXT_WINDOW,
+    default_local_capabilities, enrich_catalog_models, grok_request_headers, inference_base_url,
+    resolve_execution_options, CatalogModel, CatalogService, ChatMessage, ContentPart,
+    CredentialKind, MessageRole, ModelPricing, OAuthSessionManager, OpenRouterOptions,
+    ProtocolAdapterKind, ProviderCapabilities, ProviderClient, ProviderError, ProviderRegistry,
+    ReasoningEffort, ReasoningSupport, SpeedMode, StallConfig, StreamRequest, ToolDefinition,
+    TurnExecutionOptions, CODEX_PROVIDER_ID, DEFAULT_LOCAL_CONTEXT_WINDOW,
     DEFAULT_LOCAL_MAX_OUTPUT_TOKENS, GROK_PROVIDER_ID,
 };
 use seri_storage::artifacts::{validate_and_sniff_image, ArtifactStore, MAX_IMAGE_BYTES};
 use seri_storage::models::{
-    CheckpointRecord, PlanRecord, RestoreOutcome, RestorePlan, SessionSummary, StoredMessage,
+    CheckpointRecord, LocalPreset, PlanRecord, RestoreOutcome, RestorePlan, SessionSummary,
+    StoredMessage,
 };
 use seri_storage::redact::redact_text;
 use seri_storage::secrets::{SecretKey, SecretStore};
@@ -57,7 +59,10 @@ use seri_tools::{
 use specta_typescript::Number;
 use tokio_util::sync::CancellationToken;
 
-use crate::commands::{load_codex_oauth_config_from_db, load_grok_oauth_config_from_db};
+use crate::commands::{
+    load_catalog_with_cached_overlays, load_codex_oauth_config_from_db,
+    load_grok_oauth_config_from_db,
+};
 use crate::credentials::{
     has_active_api_key_with, has_active_subscription_with, resolve_api_key_credential_with,
     resolve_subscription_account_with,
@@ -151,6 +156,10 @@ pub struct SendChatInput {
     pub max_duration_secs: Option<u32>,
     #[serde(default)]
     pub plan_mode: bool,
+    #[serde(default)]
+    pub context_window: Option<u32>,
+    #[serde(default)]
+    pub speed_mode: Option<SpeedMode>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
@@ -181,6 +190,9 @@ pub(crate) struct ResolvedTurnTarget {
     pub(crate) max_output_tokens: Option<u32>,
     pub(crate) pricing: Option<ModelPricing>,
     pub(crate) model_display_name: String,
+    pub(crate) service_tier: Option<String>,
+    pub(crate) ollama_num_ctx: Option<u32>,
+    pub(crate) openrouter_sort: Option<String>,
 }
 
 struct HydratingModelStreamer {
@@ -505,6 +517,7 @@ impl AppSubagentRouteResolver {
                 provider_id,
                 model_id,
                 Some(&account.id),
+                &TurnExecutionOptions::default(),
             );
         }
 
@@ -526,6 +539,7 @@ impl AppSubagentRouteResolver {
                         &provider_owned,
                         &model_owned,
                         Some(&account_id_owned),
+                        &TurnExecutionOptions::default(),
                         &cancel,
                     ))
                 });
@@ -544,6 +558,7 @@ impl AppSubagentRouteResolver {
                 &provider_owned,
                 &model_owned,
                 Some(&account_id_owned),
+                &TurnExecutionOptions::default(),
                 &cancel,
             ))
         })
@@ -573,6 +588,7 @@ impl SubagentRouteResolver for AppSubagentRouteResolver {
             .unwrap_or(&parent_request.model_id);
 
         let credential_kind = self.choose_credential_kind(provider_id, model_id, parent_request);
+        let default_exec = TurnExecutionOptions::default();
         let target = match credential_kind {
             CredentialKind::ApiKey => resolve_api_key_target_with(
                 &self.db,
@@ -581,10 +597,15 @@ impl SubagentRouteResolver for AppSubagentRouteResolver {
                 provider_id,
                 model_id,
                 None,
+                &default_exec,
             ),
-            CredentialKind::Local => {
-                resolve_local_target_with(&self.db, self.secrets.as_ref(), provider_id, model_id)
-            }
+            CredentialKind::Local => resolve_local_target_with(
+                &self.db,
+                self.secrets.as_ref(),
+                provider_id,
+                model_id,
+                &default_exec,
+            ),
             CredentialKind::Subscription => self.resolve_subscription_sync(provider_id, model_id),
         }
         .map_err(CoreError::InvalidState)?;
@@ -606,9 +627,9 @@ impl SubagentRouteResolver for AppSubagentRouteResolver {
             capabilities: target.capabilities,
             reasoning_support: target.reasoning_support,
             openrouter: target.openrouter,
-            service_tier: None,
-            ollama_num_ctx: None,
-            openrouter_sort: None,
+            service_tier: target.service_tier,
+            ollama_num_ctx: target.ollama_num_ctx,
+            openrouter_sort: target.openrouter_sort,
             stall: parent_request.stall,
         };
 
@@ -1049,6 +1070,10 @@ where
         .map_err(|err| err.to_string())?
         .ok_or_else(|| format!("Project '{}' not found.", session.project_id))?;
 
+    let execution = TurnExecutionOptions {
+        context_window: input.context_window,
+        speed_mode: input.speed_mode.unwrap_or_default(),
+    };
     let target = resolve_turn_target(
         state,
         &session_id,
@@ -1056,6 +1081,7 @@ where
         &input.model_id,
         input.credential_kind,
         input.credential_id.as_deref(),
+        &execution,
         &cancel,
     )
     .await?;
@@ -1076,7 +1102,7 @@ where
         .update_session_route(
             &session_id,
             &target.provider_id,
-            &target.model_id,
+            input.model_id.trim(),
             credential_kind_to_str(target.credential_kind),
             input.reasoning_effort.map(ReasoningEffort::as_str),
         )
@@ -1146,9 +1172,9 @@ where
         capabilities: target.capabilities.clone(),
         reasoning_support: target.reasoning_support.clone(),
         openrouter: target.openrouter.clone(),
-        service_tier: None,
-        ollama_num_ctx: None,
-        openrouter_sort: None,
+        service_tier: target.service_tier.clone(),
+        ollama_num_ctx: target.ollama_num_ctx,
+        openrouter_sort: target.openrouter_sort.clone(),
         stall: StallConfig::default(),
     };
 
@@ -1810,6 +1836,7 @@ pub(crate) async fn compact_session_impl(
         model_id,
         credential_kind,
         None,
+        &TurnExecutionOptions::default(),
         &cancel,
     )
     .await?;
@@ -1843,9 +1870,9 @@ pub(crate) async fn compact_session_impl(
         capabilities: target.capabilities,
         reasoning_support: target.reasoning_support,
         openrouter: target.openrouter,
-        service_tier: None,
-        ollama_num_ctx: None,
-        openrouter_sort: None,
+        service_tier: target.service_tier,
+        ollama_num_ctx: target.ollama_num_ctx,
+        openrouter_sort: target.openrouter_sort,
         stall: StallConfig::default(),
     };
     let archivist_base_request = base_request.clone();
@@ -2116,6 +2143,7 @@ fn stored_message_to_view(session_id: &str, row: StoredMessage) -> Result<ChatMe
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn resolve_turn_target(
     state: &AppState,
     session_id: &str,
@@ -2123,6 +2151,7 @@ pub(crate) async fn resolve_turn_target(
     model_id: &str,
     credential_kind: CredentialKind,
     credential_id: Option<&str>,
+    execution: &TurnExecutionOptions,
     cancel: &CancellationToken,
 ) -> Result<ResolvedTurnTarget, String> {
     let provider_id = provider_id.trim();
@@ -2143,6 +2172,7 @@ pub(crate) async fn resolve_turn_target(
             provider_id,
             model_id,
             credential_id,
+            execution,
         ),
         CredentialKind::Subscription => {
             resolve_subscription_target_with(
@@ -2152,6 +2182,7 @@ pub(crate) async fn resolve_turn_target(
                 provider_id,
                 model_id,
                 credential_id,
+                execution,
                 cancel,
             )
             .await
@@ -2160,7 +2191,13 @@ pub(crate) async fn resolve_turn_target(
             if credential_id.is_some() {
                 return Err("Local endpoints do not support credential accounts.".to_string());
             }
-            resolve_local_target_with(&state.db, state.secrets.as_ref(), provider_id, model_id)
+            resolve_local_target_with(
+                &state.db,
+                state.secrets.as_ref(),
+                provider_id,
+                model_id,
+                execution,
+            )
         }
     }
 }
@@ -2172,6 +2209,7 @@ fn resolve_api_key_target_with(
     provider_id: &str,
     model_id: &str,
     credential_id: Option<&str>,
+    execution: &TurnExecutionOptions,
 ) -> Result<ResolvedTurnTarget, String> {
     let registry = ProviderRegistry::with_builtins();
     let adapter = registry
@@ -2189,9 +2227,16 @@ fn resolve_api_key_target_with(
     let (api_key, account) =
         resolve_api_key_credential_with(db, secrets, provider_id, credential_id)?;
 
-    let catalog_model = find_catalog_model_in_db(db, provider_id, model_id, CredentialKind::ApiKey);
-    let (context_window, max_output_tokens, pricing, reasoning_support, model_display_name) =
+    let (catalog_model, enriched_model) =
+        find_enriched_catalog_model_in_db(db, provider_id, model_id, CredentialKind::ApiKey);
+    let (_base_context, max_output_tokens, pricing, reasoning_support, model_display_name) =
         apply_catalog_metadata(&mut capabilities, catalog_model.as_ref(), model_id);
+    let resolved = resolve_execution_options(&enriched_model, execution);
+
+    let mut extra_headers = BTreeMap::new();
+    if let Some(beta) = resolved.anthropic_beta.as_deref() {
+        merge_anthropic_beta_into_headers(&mut extra_headers, beta);
+    }
 
     let openrouter = if provider_id == "openrouter" {
         Some(OpenRouterOptions {
@@ -2204,24 +2249,28 @@ fn resolve_api_key_target_with(
 
     Ok(ResolvedTurnTarget {
         provider_id: provider_id.to_string(),
-        model_id: model_id.to_string(),
+        model_id: resolved.effective_model_id,
         credential_kind: CredentialKind::ApiKey,
         credential_id: Some(account.id),
         account_label: Some(account.label),
         adapter,
         base_url,
         api_key: Some(api_key),
-        extra_headers: BTreeMap::new(),
+        extra_headers,
         capabilities,
         reasoning_support,
         openrouter,
-        context_window,
+        context_window: resolved.effective_context_window,
         max_output_tokens,
         pricing,
         model_display_name,
+        service_tier: resolved.service_tier,
+        ollama_num_ctx: resolved.ollama_num_ctx,
+        openrouter_sort: resolved.openrouter_sort,
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn finalize_subscription_target(
     db: &Database,
     session_id: &str,
@@ -2230,6 +2279,7 @@ fn finalize_subscription_target(
     credential_id: String,
     account_label: String,
     grant: seri_providers::OAuthGrant,
+    execution: &TurnExecutionOptions,
 ) -> Result<ResolvedTurnTarget, String> {
     let registry = ProviderRegistry::with_builtins();
     let adapter = registry
@@ -2240,10 +2290,24 @@ fn finalize_subscription_target(
         .map_err(|err| err.to_string())?
         .clone();
 
-    let (base_url, extra_headers) = match provider_id {
+    let (catalog_model, enriched_model) =
+        find_enriched_catalog_model_in_db(db, provider_id, model_id, CredentialKind::Subscription);
+    let (_base_context, mut max_output_tokens, _pricing, reasoning_support, model_display_name) =
+        apply_catalog_metadata(&mut capabilities, catalog_model.as_ref(), model_id);
+    if !capabilities.supports_max_output_tokens {
+        max_output_tokens = None;
+    }
+    let resolved = resolve_execution_options(&enriched_model, execution);
+
+    let (base_url, mut extra_headers) = match provider_id {
         GROK_PROVIDER_ID => {
             let config = load_grok_oauth_config_from_db(db)?;
-            let headers = grok_request_headers(&grant, &config, model_id, Some(session_id));
+            let headers = grok_request_headers(
+                &grant,
+                &config,
+                &resolved.effective_model_id,
+                Some(session_id),
+            );
             (config.proxy_base_url, headers)
         }
         CODEX_PROVIDER_ID => {
@@ -2258,17 +2322,13 @@ fn finalize_subscription_target(
         }
     };
 
-    let catalog_model =
-        find_catalog_model_in_db(db, provider_id, model_id, CredentialKind::Subscription);
-    let (context_window, mut max_output_tokens, _pricing, reasoning_support, model_display_name) =
-        apply_catalog_metadata(&mut capabilities, catalog_model.as_ref(), model_id);
-    if !capabilities.supports_max_output_tokens {
-        max_output_tokens = None;
+    if let Some(beta) = resolved.anthropic_beta.as_deref() {
+        merge_anthropic_beta_into_headers(&mut extra_headers, beta);
     }
 
     Ok(ResolvedTurnTarget {
         provider_id: provider_id.to_string(),
-        model_id: model_id.to_string(),
+        model_id: resolved.effective_model_id,
         credential_kind: CredentialKind::Subscription,
         credential_id: Some(credential_id),
         account_label: Some(account_label),
@@ -2279,10 +2339,13 @@ fn finalize_subscription_target(
         capabilities,
         reasoning_support,
         openrouter: None,
-        context_window,
+        context_window: resolved.effective_context_window,
         max_output_tokens,
         pricing: None,
         model_display_name,
+        service_tier: resolved.service_tier,
+        ollama_num_ctx: resolved.ollama_num_ctx,
+        openrouter_sort: resolved.openrouter_sort,
     })
 }
 
@@ -2293,6 +2356,7 @@ fn resolve_fresh_subscription_target_with(
     provider_id: &str,
     model_id: &str,
     credential_id: Option<&str>,
+    execution: &TurnExecutionOptions,
 ) -> Result<ResolvedTurnTarget, String> {
     let account = resolve_subscription_account_with(db, oauth, provider_id, credential_id)?;
     let grant = oauth
@@ -2312,9 +2376,11 @@ fn resolve_fresh_subscription_target_with(
         account.id,
         account.label,
         grant,
+        execution,
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn resolve_subscription_target_with(
     db: &Database,
     oauth: &OAuthSessionManager,
@@ -2322,6 +2388,7 @@ async fn resolve_subscription_target_with(
     provider_id: &str,
     model_id: &str,
     credential_id: Option<&str>,
+    execution: &TurnExecutionOptions,
     cancel: &CancellationToken,
 ) -> Result<ResolvedTurnTarget, String> {
     let account = resolve_subscription_account_with(db, oauth, provider_id, credential_id)?;
@@ -2366,6 +2433,7 @@ async fn resolve_subscription_target_with(
         account.id,
         account.label,
         grant,
+        execution,
     )
 }
 
@@ -2374,6 +2442,7 @@ fn resolve_local_target_with(
     secrets: &dyn SecretStore,
     provider_id: &str,
     model_id: &str,
+    execution: &TurnExecutionOptions,
 ) -> Result<ResolvedTurnTarget, String> {
     let endpoint = db
         .get_local_endpoint(provider_id)
@@ -2414,12 +2483,22 @@ fn resolve_local_target_with(
         apply_local_model_override(&mut local_model, ov);
     }
 
+    let ollama_ids = if endpoint.preset == LocalPreset::Ollama {
+        HashSet::from([endpoint.id.clone()])
+    } else {
+        HashSet::new()
+    };
+    let mut models = vec![local_model];
+    enrich_catalog_models(&mut models, &ollama_ids);
+    let local_model = models.pop().expect("local model vec has one entry");
+
     let capabilities =
         capabilities_for_local_model(default_local_capabilities(), &local_model, override_rec);
+    let resolved = resolve_execution_options(&local_model, execution);
 
     Ok(ResolvedTurnTarget {
         provider_id: endpoint.id,
-        model_id: model_id.to_string(),
+        model_id: resolved.effective_model_id,
         credential_kind: CredentialKind::Local,
         credential_id: None,
         account_label: None,
@@ -2430,32 +2509,93 @@ fn resolve_local_target_with(
         capabilities,
         reasoning_support: local_model.reasoning,
         openrouter: None,
-        context_window: local_model.context_window,
+        context_window: resolved.effective_context_window,
         max_output_tokens: Some(local_model.max_output_tokens),
         pricing: None,
         model_display_name: local_model.display_name,
+        service_tier: resolved.service_tier,
+        ollama_num_ctx: resolved.ollama_num_ctx,
+        openrouter_sort: resolved.openrouter_sort,
     })
 }
 
-fn find_catalog_model_in_db(
+fn merge_anthropic_beta_into_headers(headers: &mut BTreeMap<String, String>, beta: &str) {
+    let mut flags: Vec<String> = Vec::new();
+    let existing_keys: Vec<String> = headers
+        .keys()
+        .filter(|k| k.eq_ignore_ascii_case("anthropic-beta"))
+        .cloned()
+        .collect();
+    for key in existing_keys {
+        if let Some(value) = headers.remove(&key) {
+            for flag in value.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                if !flags.iter().any(|existing| existing == flag) {
+                    flags.push(flag.to_string());
+                }
+            }
+        }
+    }
+    for flag in beta.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+        if !flags.iter().any(|existing| existing == flag) {
+            flags.push(flag.to_string());
+        }
+    }
+    if !flags.is_empty() {
+        headers.insert("anthropic-beta".to_string(), flags.join(","));
+    }
+}
+
+fn find_enriched_catalog_model_in_db(
     db: &Database,
     provider_id: &str,
     model_id: &str,
     preferred_credential: CredentialKind,
-) -> Option<CatalogModel> {
-    let catalog = CatalogService::load_from_db(db).ok()?;
-    let mut fallback = None;
-    for model in catalog.models_iter() {
-        if model.provider_id == provider_id && model.model_id == model_id {
-            if model.credential_kind == preferred_credential {
-                return Some(model.clone());
-            }
-            if fallback.is_none() {
-                fallback = Some(model.clone());
-            }
+) -> (Option<CatalogModel>, CatalogModel) {
+    let mut models = load_catalog_with_cached_overlays(db)
+        .map(|catalog| catalog.models())
+        .unwrap_or_default();
+
+    let exact_idx = models.iter().position(|m| {
+        m.provider_id == provider_id
+            && m.model_id == model_id
+            && m.credential_kind == preferred_credential
+    });
+
+    let (found_in_db, target_idx) = if let Some(idx) = exact_idx {
+        (Some(models[idx].clone()), idx)
+    } else if let Some(fallback) = models
+        .iter()
+        .find(|m| m.provider_id == provider_id && m.model_id == model_id)
+        .cloned()
+    {
+        let mut adapted = fallback.clone();
+        adapted.credential_kind = preferred_credential;
+        if preferred_credential == CredentialKind::Subscription {
+            adapted.pricing = None;
         }
-    }
-    fallback
+        models.push(adapted);
+        (Some(fallback), models.len() - 1)
+    } else {
+        models.push(CatalogModel {
+            provider_id: provider_id.to_string(),
+            model_id: model_id.to_string(),
+            display_name: model_id.to_string(),
+            credential_kind: preferred_credential,
+            context_window: DEFAULT_CONTEXT_WINDOW,
+            max_output_tokens: 0,
+            supports_tool_calling: true,
+            supports_vision: false,
+            reasoning: ReasoningSupport::None,
+            pricing: None,
+            context_tiers: Vec::new(),
+            speed_tiers: Vec::new(),
+        });
+        (None, models.len() - 1)
+    };
+
+    enrich_catalog_models(&mut models, &HashSet::new());
+    let enriched = models.swap_remove(target_idx);
+    (found_in_db, enriched)
 }
 
 fn apply_catalog_metadata(
@@ -2722,6 +2862,8 @@ mod tests {
                 reasoning_effort: None,
                 max_duration_secs: Some(30),
                 plan_mode: false,
+                context_window: None,
+                speed_mode: None,
             },
             move |ev| events_sink.lock().unwrap().push(ev),
         )
@@ -2820,6 +2962,8 @@ mod tests {
                 reasoning_effort: None,
                 max_duration_secs: None,
                 plan_mode: false,
+                context_window: None,
+                speed_mode: None,
             },
             |_| {},
         )
@@ -3077,6 +3221,8 @@ mod tests {
                 reasoning_effort: None,
                 max_duration_secs: Some(30),
                 plan_mode: false,
+                context_window: None,
+                speed_mode: None,
             },
             move |ev| {
                 if let TurnEvent::InterruptRequested {
@@ -3251,6 +3397,8 @@ mod tests {
                 reasoning_effort: None,
                 max_duration_secs: Some(30),
                 plan_mode: true,
+                context_window: None,
+                speed_mode: None,
             },
             move |ev| events_sink.lock().unwrap().push(ev),
         )
@@ -3785,6 +3933,8 @@ mod tests {
                 reasoning_effort: None,
                 max_duration_secs: Some(30),
                 plan_mode: false,
+                context_window: None,
+                speed_mode: None,
             },
             |_| {},
         )
@@ -4247,6 +4397,7 @@ mod tests {
             })
             .unwrap();
 
+        let default_exec = TurnExecutionOptions::default();
         let target_api_prod = resolve_turn_target(
             &state,
             "sess-1",
@@ -4254,6 +4405,7 @@ mod tests {
             "gpt-4.1",
             CredentialKind::ApiKey,
             Some(&api_prod.id),
+            &default_exec,
             &cancel,
         )
         .await
@@ -4278,6 +4430,7 @@ mod tests {
             "gpt-4.1",
             CredentialKind::ApiKey,
             None,
+            &default_exec,
             &cancel,
         )
         .await
@@ -4298,6 +4451,7 @@ mod tests {
             "gpt-5.3-codex",
             CredentialKind::Subscription,
             Some(&sub_2.id),
+            &default_exec,
             &cancel,
         )
         .await
@@ -4319,6 +4473,7 @@ mod tests {
             "gpt-5.3-codex",
             CredentialKind::Subscription,
             None,
+            &default_exec,
             &cancel,
         )
         .await
@@ -4339,6 +4494,7 @@ mod tests {
             "gpt-5.3-codex",
             CredentialKind::Subscription,
             Some(&api_prod.id),
+            &default_exec,
             &cancel,
         )
         .await
@@ -4354,6 +4510,7 @@ mod tests {
             "gpt-5.3-codex",
             CredentialKind::Subscription,
             Some(&sub_2.id),
+            &default_exec,
             &cancel,
         )
         .await
@@ -4377,11 +4534,295 @@ mod tests {
             "grok-4",
             CredentialKind::Subscription,
             None,
+            &default_exec,
             &cancel,
         )
         .await
         .err()
         .unwrap();
         assert!(no_grok_sub.contains("No active consumer subscription"));
+    }
+
+    #[tokio::test]
+    async fn send_chat_input_propagates_context_window_and_speed_mode_into_turn_execution() {
+        let (_dir, state) = test_state();
+        let cancel = CancellationToken::new();
+
+        // 1. Codex Subscription with cached 1.1M model: verify 256k context_window + Fast service_tier on wire.
+        let codex_sse = concat!(
+            "data: {\"type\":\"response.output_text.delta\",\"delta\":\"Fast reply.\"}\n\n",
+            "data: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":30,\"output_tokens\":5}}}\n\n"
+        )
+        .to_string();
+        let (codex_base_url, codex_captured, codex_server) =
+            spawn_mock_openai_sse_server(codex_sse).await;
+
+        state
+            .oauth
+            .save_grant_for_slot(
+                CODEX_PROVIDER_ID,
+                &seri_providers::OAuthGrant {
+                    access_token: "codex-access-tok".to_string(),
+                    refresh_token: Some("codex-rt".to_string()),
+                    obtained_at_ms: 1_700_000_000_000,
+                    expires_at_ms: Some(4_102_444_800_000),
+                    scope: None,
+                    account_id: Some("acct_codex_fast".to_string()),
+                    plan_type: Some("pro".to_string()),
+                },
+            )
+            .unwrap();
+        crate::commands::update_codex_oauth_config_impl(
+            &state,
+            seri_providers::CodexOAuthConfig {
+                backend_base_url: codex_base_url,
+                ..seri_providers::CodexOAuthConfig::default()
+            },
+        )
+        .unwrap();
+        let cached_codex = serde_json::to_value(vec![CatalogModel {
+            provider_id: CODEX_PROVIDER_ID.to_string(),
+            model_id: "gpt-5.6-luna".to_string(),
+            display_name: "GPT-5.6 Luna".to_string(),
+            credential_kind: CredentialKind::Subscription,
+            context_window: 1_100_000,
+            max_output_tokens: 32_768,
+            supports_tool_calling: true,
+            supports_vision: true,
+            reasoning: ReasoningSupport::None,
+            pricing: None,
+            context_tiers: Vec::new(),
+            speed_tiers: Vec::new(),
+        }])
+        .unwrap();
+        state
+            .db
+            .set_setting(crate::commands::CODEX_SUB_CATALOG_CACHE_KEY, &cached_codex)
+            .unwrap();
+
+        let requested = TurnExecutionOptions {
+            context_window: Some(256_000),
+            speed_mode: SpeedMode::Fast,
+        };
+        let resolved_target = resolve_turn_target(
+            &state,
+            "sess-exec",
+            CODEX_PROVIDER_ID,
+            "gpt-5.6-luna",
+            CredentialKind::Subscription,
+            None,
+            &requested,
+            &cancel,
+        )
+        .await
+        .unwrap();
+        assert_eq!(resolved_target.context_window, 256_000);
+        assert_eq!(resolved_target.model_id, "gpt-5.6-luna");
+        assert_eq!(resolved_target.service_tier.as_deref(), Some("priority"));
+
+        let session = state
+            .db
+            .create_session(CreateSessionInput {
+                project_id: GENERAL_PROJECT_ID.to_string(),
+                title: Some("Exec options turn".to_string()),
+            })
+            .unwrap();
+        send_chat_message_impl(
+            &state,
+            SendChatInput {
+                session_id: session.id.clone(),
+                text: "Say hi fast".to_string(),
+                attachment_shas: vec![],
+                provider_id: CODEX_PROVIDER_ID.to_string(),
+                model_id: "gpt-5.6-luna".to_string(),
+                credential_kind: CredentialKind::Subscription,
+                credential_id: None,
+                reasoning_effort: None,
+                max_duration_secs: Some(30),
+                plan_mode: false,
+                context_window: Some(256_000),
+                speed_mode: Some(SpeedMode::Fast),
+            },
+            |_| {},
+        )
+        .await
+        .unwrap();
+        codex_server.abort();
+
+        let codex_reqs = codex_captured.lock().await;
+        assert_eq!(codex_reqs.len(), 1);
+        assert_eq!(codex_reqs[0]["model"], json!("gpt-5.6-luna"));
+        assert_eq!(codex_reqs[0]["service_tier"], json!("priority"));
+
+        // 2. Grok Subscription paired -fast variant updates effective model_id AND x-grok-model-override.
+        state
+            .oauth
+            .save_grant_for_slot(
+                GROK_PROVIDER_ID,
+                &seri_providers::OAuthGrant {
+                    access_token: "grok-access-tok".to_string(),
+                    refresh_token: Some("grok-rt".to_string()),
+                    obtained_at_ms: 1_700_000_000_000,
+                    expires_at_ms: Some(4_102_444_800_000),
+                    scope: None,
+                    account_id: Some("acct_grok_fast".to_string()),
+                    plan_type: Some("supergrok".to_string()),
+                },
+            )
+            .unwrap();
+        let cached_grok = serde_json::to_value(vec![
+            CatalogModel {
+                provider_id: GROK_PROVIDER_ID.to_string(),
+                model_id: "grok-4.7".to_string(),
+                display_name: "Grok 4.7".to_string(),
+                credential_kind: CredentialKind::Subscription,
+                context_window: 500_000,
+                max_output_tokens: 32_768,
+                supports_tool_calling: true,
+                supports_vision: true,
+                reasoning: ReasoningSupport::Toggle,
+                pricing: None,
+                context_tiers: Vec::new(),
+                speed_tiers: Vec::new(),
+            },
+            CatalogModel {
+                provider_id: GROK_PROVIDER_ID.to_string(),
+                model_id: "grok-4.7-fast".to_string(),
+                display_name: "Grok 4.7 Fast".to_string(),
+                credential_kind: CredentialKind::Subscription,
+                context_window: 500_000,
+                max_output_tokens: 32_768,
+                supports_tool_calling: true,
+                supports_vision: true,
+                reasoning: ReasoningSupport::Toggle,
+                pricing: None,
+                context_tiers: Vec::new(),
+                speed_tiers: Vec::new(),
+            },
+        ])
+        .unwrap();
+        state
+            .db
+            .set_setting(crate::commands::GROK_SUB_CATALOG_CACHE_KEY, &cached_grok)
+            .unwrap();
+
+        let grok_target = resolve_turn_target(
+            &state,
+            "sess-grok",
+            GROK_PROVIDER_ID,
+            "grok-4.7",
+            CredentialKind::Subscription,
+            None,
+            &requested,
+            &cancel,
+        )
+        .await
+        .unwrap();
+        assert_eq!(grok_target.context_window, 256_000);
+        assert_eq!(grok_target.model_id, "grok-4.7-fast");
+        assert_eq!(
+            grok_target
+                .extra_headers
+                .get("x-grok-model-override")
+                .map(String::as_str),
+            Some("grok-4.7-fast")
+        );
+
+        // 3. Anthropic Claude 4 Sonnet 1M tier adds anthropic-beta header cleanly.
+        crate::credentials::add_api_key_account_impl(
+            &state,
+            "anthropic",
+            Some("Anthropic"),
+            "sk-ant-test-1234567890",
+            true,
+        )
+        .await
+        .unwrap();
+        let anthropic_target = resolve_turn_target(
+            &state,
+            "sess-ant",
+            "anthropic",
+            "claude-sonnet-4-5",
+            CredentialKind::ApiKey,
+            None,
+            &TurnExecutionOptions {
+                context_window: Some(1_000_000),
+                speed_mode: SpeedMode::Fast,
+            },
+            &cancel,
+        )
+        .await
+        .unwrap();
+        assert_eq!(anthropic_target.context_window, 1_000_000);
+        assert_eq!(
+            anthropic_target
+                .extra_headers
+                .get("anthropic-beta")
+                .map(String::as_str),
+            Some(seri_providers::ANTHROPIC_1M_BETA_HEADER)
+        );
+        assert_eq!(anthropic_target.service_tier, None);
+
+        // 4. Ollama local model sends options.num_ctx for selected tier and ignores unsupported Fast mode.
+        let ollama_sse = concat!(
+            "data: {\"id\":\"chatcmpl-ollama\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"Local ok.\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":2}}\n\n",
+            "data: [DONE]\n\n"
+        )
+        .to_string();
+        let (ollama_base_url, ollama_captured, ollama_server) =
+            spawn_mock_openai_sse_server(ollama_sse).await;
+        let ollama_ep = state
+            .db
+            .create_local_endpoint(CreateLocalEndpointInput {
+                name: "Mock Ollama".to_string(),
+                preset: LocalPreset::Ollama,
+                base_url: ollama_base_url,
+            })
+            .unwrap();
+        state
+            .db
+            .upsert_local_model_override(UpsertLocalModelOverrideInput {
+                endpoint_id: ollama_ep.id.clone(),
+                model_id: "qwen3:32b".to_string(),
+                context_window: Some(65_536),
+                max_output_tokens: Some(8_192),
+                supports_tool_calling: Some(true),
+                supports_vision: Some(false),
+                reasoning_wire_format: None,
+            })
+            .unwrap();
+        let local_session = state
+            .db
+            .create_session(CreateSessionInput {
+                project_id: GENERAL_PROJECT_ID.to_string(),
+                title: Some("Ollama ctx turn".to_string()),
+            })
+            .unwrap();
+        send_chat_message_impl(
+            &state,
+            SendChatInput {
+                session_id: local_session.id,
+                text: "Hello local".to_string(),
+                attachment_shas: vec![],
+                provider_id: ollama_ep.id,
+                model_id: "qwen3:32b".to_string(),
+                credential_kind: CredentialKind::Local,
+                credential_id: None,
+                reasoning_effort: None,
+                max_duration_secs: Some(30),
+                plan_mode: false,
+                context_window: Some(16_384),
+                speed_mode: Some(SpeedMode::Fast),
+            },
+            |_| {},
+        )
+        .await
+        .unwrap();
+        ollama_server.abort();
+
+        let ollama_reqs = ollama_captured.lock().await;
+        assert_eq!(ollama_reqs.len(), 1);
+        assert_eq!(ollama_reqs[0]["options"], json!({ "num_ctx": 16_384 }));
+        assert!(ollama_reqs[0].get("service_tier").is_none());
     }
 }

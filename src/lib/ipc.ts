@@ -755,6 +755,8 @@ const BUILTIN_PREVIEW_CATALOG_MODELS: readonly CatalogModel_Serialize[] = [
     supportsVision: true,
     reasoning: { type: "effort", values: ["low", "high"] },
     pricing: null,
+    contextTiers: [],
+    speedTiers: [],
   },
   {
     providerId: "openai",
@@ -767,6 +769,8 @@ const BUILTIN_PREVIEW_CATALOG_MODELS: readonly CatalogModel_Serialize[] = [
     supportsVision: true,
     reasoning: { type: "effort", values: ["low", "medium", "high", "max"] },
     pricing: null,
+    contextTiers: [],
+    speedTiers: [],
   },
   {
     providerId: "anthropic",
@@ -784,6 +788,8 @@ const BUILTIN_PREVIEW_CATALOG_MODELS: readonly CatalogModel_Serialize[] = [
       cacheReadPerMillionUsd: 0.3,
       cacheWritePerMillionUsd: 3.75,
     },
+    contextTiers: [],
+    speedTiers: [],
   },
   {
     providerId: "openai",
@@ -801,6 +807,8 @@ const BUILTIN_PREVIEW_CATALOG_MODELS: readonly CatalogModel_Serialize[] = [
       cacheReadPerMillionUsd: 0.5,
       cacheWritePerMillionUsd: null,
     },
+    contextTiers: [],
+    speedTiers: [],
   },
   {
     providerId: "google",
@@ -818,6 +826,8 @@ const BUILTIN_PREVIEW_CATALOG_MODELS: readonly CatalogModel_Serialize[] = [
       cacheReadPerMillionUsd: 0.31,
       cacheWritePerMillionUsd: null,
     },
+    contextTiers: [],
+    speedTiers: [],
   },
   {
     providerId: "xai",
@@ -835,6 +845,8 @@ const BUILTIN_PREVIEW_CATALOG_MODELS: readonly CatalogModel_Serialize[] = [
       cacheReadPerMillionUsd: null,
       cacheWritePerMillionUsd: null,
     },
+    contextTiers: [],
+    speedTiers: [],
   },
   {
     providerId: "groq",
@@ -852,6 +864,8 @@ const BUILTIN_PREVIEW_CATALOG_MODELS: readonly CatalogModel_Serialize[] = [
       cacheReadPerMillionUsd: null,
       cacheWritePerMillionUsd: null,
     },
+    contextTiers: [],
+    speedTiers: [],
   },
   {
     providerId: "openrouter",
@@ -869,6 +883,8 @@ const BUILTIN_PREVIEW_CATALOG_MODELS: readonly CatalogModel_Serialize[] = [
       cacheReadPerMillionUsd: null,
       cacheWritePerMillionUsd: null,
     },
+    contextTiers: [],
+    speedTiers: [],
   },
   {
     providerId: "vercel",
@@ -886,6 +902,8 @@ const BUILTIN_PREVIEW_CATALOG_MODELS: readonly CatalogModel_Serialize[] = [
       cacheReadPerMillionUsd: null,
       cacheWritePerMillionUsd: null,
     },
+    contextTiers: [],
+    speedTiers: [],
   },
 ];
 
