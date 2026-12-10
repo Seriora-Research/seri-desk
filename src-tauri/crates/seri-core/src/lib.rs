@@ -1,5 +1,6 @@
 //! Agent loop, compaction, interrupt gate, subagents, plan mode, and scheduler for Seri.
 
+pub mod acp;
 pub mod compaction;
 pub mod coordinator;
 pub mod error;
@@ -14,6 +15,14 @@ pub mod subagents;
 pub mod todo;
 pub mod trajectory;
 
+pub use acp::{
+    AcpAgentInfo, AcpAuthMethod, AcpClient, AcpClientInfo, AcpConfigOption, AcpConfigOptionValue,
+    AcpError, AcpInboundEvent, AcpInitializeResult, AcpModeInfo, AcpModelInfo, AcpPermissionOption,
+    AcpPermissionOutcome, AcpPermissionRequest, AcpPermissionResponder, AcpPlanEntry,
+    AcpProcessTreeGuard, AcpPromptBlock, AcpPromptResult, AcpSessionNewParams, AcpSessionNewResult,
+    AcpSessionUpdate, AcpSpawnSpec, StderrRingBuffer, ACP_PROTOCOL_VERSION,
+    DEFAULT_ACP_REQUEST_TIMEOUT, SERI_ACP_CLIENT_NAME,
+};
 pub use compaction::{
     compact_conversation, elide_oversized_strings, extract_file_lists, find_safe_eviction_boundary,
     pin_latest_user_task, CompactionHold, CompactionOutcome, CompactionSummary,
