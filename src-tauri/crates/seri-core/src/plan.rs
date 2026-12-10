@@ -27,13 +27,14 @@ pub const MAX_PLAN_QUESTIONS: usize = 3;
 pub const PLAN_MODE_OVERLAY: &str = "\
 # Plan Mode (Read-Only)
 You are currently in Plan Mode. File mutations and shell execution are disabled.
-Inspect the repository with read-only tools first. If requirements are genuinely ambiguous, call `ask_plan_questions` with 1 to 3 concise questions (2 to 6 distinct options each).
-When ready, call `submit_plan` with a clear title and an actionable Markdown plan covering scope, architecture, files to change, risks, and verification steps. Calling `submit_plan` ends the planning turn so the user can review and approve the plan before implementation begins.";
+Inspect the relevant files, workspace, or web context with read-only tools first — never ask questions you can answer by inspecting what is already available.
+If key preferences, scope, or trade-offs remain genuinely ambiguous, call `ask_plan_questions` with 1 to 3 concise questions (2 to 6 distinct options each, putting your recommended option first).
+When ready, call `submit_plan` with a clear title and an actionable Markdown plan covering goal, findings/constraints, concrete steps, risks, and verification. Calling `submit_plan` ends the planning turn so the user can review and approve before execution begins.";
 
 pub const ASK_USER_OVERLAY: &str = "\
 # Asking the user
-Use `ask_user` when a concrete product or architectural decision cannot be inferred from the codebase.
-Offer 2 to 6 distinct, concise choices. Always inspect the returned JSON `outcome` (`picked`, `other`, `cancelled`, or `invalid`) before proceeding.";
+Investigate first using your tools before asking. Use `ask_user` only when a concrete preference, trade-off, or high-impact decision cannot be inferred from local state or prior context.
+Offer 2 to 6 distinct, concise choices (putting your recommended default first when appropriate). Always inspect the returned JSON `outcome` (`picked`, `other`, `cancelled`, or `invalid`) before proceeding.";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
