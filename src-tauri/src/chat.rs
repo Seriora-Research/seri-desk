@@ -1558,6 +1558,17 @@ fn build_archivist_job(
         trigger,
     );
     model_ctx.pricing = pricing;
+    if let Ok(extensions) =
+        state
+            .plugins
+            .resolve_effective_extensions(&state.db, project_id, workspace_roots)
+    {
+        model_ctx.existing_skills = extensions
+            .skills
+            .into_iter()
+            .map(|skill| format!("{}: {}", skill.name, skill.description.trim()))
+            .collect();
+    }
     ArchivistJob {
         streamer,
         model_ctx,
