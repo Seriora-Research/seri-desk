@@ -1,8 +1,28 @@
 import { ArrowUp, GitBranch, Maximize2, X } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useAppSelector } from "../../stores/appStore";
 import { InterruptCard } from "../interrupts/InterruptCard";
 import { MessageBubble, StreamingAssistantBubble } from "./MessageBubble";
+import { buildMergedTranscriptItems } from "./transcriptItems";
+
+const SPLIT_WIDTH_STORAGE_KEY = "seri.splitPaneWidthPx";
+const DEFAULT_SPLIT_WIDTH_PX = 440;
+const MIN_SPLIT_WIDTH_PX = 300;
+const MAX_SPLIT_VIEWPORT_RATIO = 0.65;
+
+function loadStoredSplitWidth(): number {
+  if (typeof window === "undefined") return DEFAULT_SPLIT_WIDTH_PX;
+  try {
+    const raw = window.localStorage.getItem(SPLIT_WIDTH_STORAGE_KEY);
+    const parsed = raw ? Number.parseInt(raw, 10) : Number.NaN;
+    if (Number.isFinite(parsed) && parsed >= MIN_SPLIT_WIDTH_PX) {
+      return Math.min(parsed, Math.round(window.innerWidth * MAX_SPLIT_VIEWPORT_RATIO));
+    }
+  } catch {
+    // Ignore storage unavailability.
+  }
+  return DEFAULT_SPLIT_WIDTH_PX;
+}
 
 export function SplitSessionPane({ sessionId }: { sessionId: string }) {
   const session = useAppSelector((s) => {
@@ -14,6 +34,7 @@ export function SplitSessionPane({ sessionId }: { sessionId: string }) {
   });
   const transcript = useAppSelector((s) => s.transcriptsBySession[sessionId]);
   const streamState = useAppSelector((s) => s.streamingBySession[sessionId]);
+  const sessionTurnMeta = useAppSelector((s) => s.turnMetaBySession[sessionId]);
   const liveToolEvents = useAppSelector((s) => s.toolEventsBySession[sessionId]);
   const pendingInterrupt = useAppSelector((s) => s.pendingInterruptBySession[sessionId] ?? null);
   const activeSessionId = useAppSelector((s) => s.activeSessionId);
@@ -27,19 +48,57 @@ export function SplitSessionPane({ sessionId }: { sessionId: string }) {
 
   const [quickDraft, setQuickDraft] = useState("");
   const [sending, setSending] = useState(false);
+  const [paneWidthPx, setPaneWidthPx] = useState<number>(loadStoredSplitWidth);
+  const [resizing, setResizing] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const latestWidthRef = useRef(paneWidthPx);
+  latestWidthRef.current = paneWidthPx;
 
   const messages = transcript?.messages ?? [];
-  const lastMsgCount = messages.length;
+  const { transcriptItems } = useMemo(
+    () => buildMergedTranscriptItems(messages, sessionTurnMeta ?? {}),
+    [messages, sessionTurnMeta],
+  );
+  const lastItemCount = transcriptItems.length;
   const streamLen = streamState?.text.length ?? 0;
 
   useEffect(() => {
     const el = scrollRef.current;
     if (!el) return;
-    void lastMsgCount;
+    void lastItemCount;
     void streamLen;
     el.scrollTop = el.scrollHeight;
-  }, [lastMsgCount, streamLen]);
+  }, [lastItemCount, streamLen]);
+
+  useEffect(() => {
+    if (!resizing) return;
+    const handlePointerMove = (event: PointerEvent) => {
+      const maxPx = Math.max(
+        MIN_SPLIT_WIDTH_PX,
+        Math.round(window.innerWidth * MAX_SPLIT_VIEWPORT_RATIO),
+      );
+      const next = Math.min(maxPx, Math.max(MIN_SPLIT_WIDTH_PX, window.innerWidth - event.clientX));
+      setPaneWidthPx(next);
+    };
+    const handlePointerUp = () => {
+      setResizing(false);
+      try {
+        window.localStorage.setItem(SPLIT_WIDTH_STORAGE_KEY, String(latestWidthRef.current));
+      } catch {
+        // Ignore storage errors.
+      }
+    };
+    document.body.style.cursor = "col-resize";
+    document.body.style.userSelect = "none";
+    window.addEventListener("pointermove", handlePointerMove);
+    window.addEventListener("pointerup", handlePointerUp);
+    return () => {
+      document.body.style.cursor = "";
+      document.body.style.userSelect = "";
+      window.removeEventListener("pointermove", handlePointerMove);
+      window.removeEventListener("pointerup", handlePointerUp);
+    };
+  }, [resizing]);
 
   if (!session) {
     return null;
@@ -73,8 +132,40 @@ export function SplitSessionPane({ sessionId }: { sessionId: string }) {
     <section
       aria-label={`Split session ${session.title}`}
       data-testid="split-session-pane"
-      className="flex h-full w-[42%] min-w-[320px] max-w-[540px] shrink-0 flex-col overflow-hidden bg-[#0c0c0f]"
+      style={{ width: `${paneWidthPx}px` }}
+      className="relative flex h-full min-w-[300px] max-w-[65vw] shrink-0 flex-col overflow-hidden bg-[#0c0c0f]"
     >
+      <button
+        type="button"
+        aria-label="Resize split view"
+        data-testid="split-pane-resize-handle"
+        onPointerDown={(event) => {
+          event.preventDefault();
+          setResizing(true);
+        }}
+        onKeyDown={(event) => {
+          const maxPx = Math.max(
+            MIN_SPLIT_WIDTH_PX,
+            Math.round(window.innerWidth * MAX_SPLIT_VIEWPORT_RATIO),
+          );
+          if (event.key === "ArrowLeft") {
+            event.preventDefault();
+            setPaneWidthPx((prev) => Math.min(maxPx, prev + 24));
+          } else if (event.key === "ArrowRight") {
+            event.preventDefault();
+            setPaneWidthPx((prev) => Math.max(MIN_SPLIT_WIDTH_PX, prev - 24));
+          }
+        }}
+        className="group absolute top-0 bottom-0 left-0 z-20 w-1.5 cursor-col-resize bg-transparent p-0 focus:outline-none"
+      >
+        <span
+          aria-hidden="true"
+          className={`block h-full w-px transition-colors duration-150 ${
+            resizing ? "bg-white/25" : "bg-transparent group-hover:bg-white/[0.14]"
+          }`}
+        />
+      </button>
+
       <div className="flex h-9 shrink-0 items-center justify-between gap-2 bg-[#111115] px-3">
         <div className="flex min-w-0 items-center gap-2">
           {session.agentName && (
@@ -129,18 +220,17 @@ export function SplitSessionPane({ sessionId }: { sessionId: string }) {
       </div>
 
       <div ref={scrollRef} className="flex-1 overflow-x-hidden overflow-y-auto px-4 py-4">
-        {messages.length === 0 && !streamState?.turnActive && !pendingInterrupt ? (
+        {transcriptItems.length === 0 && !streamState?.turnActive && !pendingInterrupt ? (
           <p className="py-8 text-center text-[12px] text-[#52525B]">
             No messages yet. Send a mailbox task below to wake this session.
           </p>
         ) : (
-          <div className="flex min-w-0 flex-col gap-4">
-            {messages
-              .filter((m) => m.role !== "tool")
-              .map((msg) => (
+          <div className="flex min-w-0 flex-col gap-5">
+            {transcriptItems.map((item) =>
+              item.kind === "user" ? (
                 <MessageBubble
-                  key={`${sessionId}-${msg.seq}`}
-                  message={msg}
+                  key={`${sessionId}-${item.key}`}
+                  message={item.message}
                   disabled={Boolean(streamState?.turnActive)}
                   onFork={(upToSeq) => void forkFromMessage(sessionId, upToSeq, null)}
                   onForkAndRerun={(upToSeq, model) =>
@@ -148,7 +238,24 @@ export function SplitSessionPane({ sessionId }: { sessionId: string }) {
                   }
                   onOpenFile={(path) => void openPathInOs(path)}
                 />
-              ))}
+              ) : (
+                <MessageBubble
+                  key={`${sessionId}-${item.key}`}
+                  message={item.primaryMessage}
+                  turnMeta={item.turnMeta}
+                  mergedToolActivities={item.mergedToolActivities}
+                  mergedText={item.mergedText}
+                  mergedImages={item.mergedImages}
+                  workDurationMs={item.workDurationMs}
+                  disabled={Boolean(streamState?.turnActive)}
+                  onFork={(upToSeq) => void forkFromMessage(sessionId, upToSeq, null)}
+                  onForkAndRerun={(upToSeq, model) =>
+                    void forkFromMessage(sessionId, upToSeq, model)
+                  }
+                  onOpenFile={(path) => void openPathInOs(path)}
+                />
+              ),
+            )}
             {streamState?.turnActive && (
               <StreamingAssistantBubble
                 stream={streamState}
