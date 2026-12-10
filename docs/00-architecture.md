@@ -54,7 +54,9 @@ seri-desk/
 │       ├── phase-03-agent-loop-chat-ui.md
 │       ├── phase-04-permissions-tools-checkpoints.md
 │       ├── phase-05-plan-artifacts-memory-plugins.md
-│       └── phase-06-automation-hooks-polish.md
+│       ├── phase-06-automation-hooks-polish.md
+│       ├── phase-07-trajectory-policy.md
+│       └── phase-08-multi-session-mailbox.md
 ├── src/                                # Frontend React + TypeScript
 │   ├── bindings/                       # Tipos autogenerados desde Rust (no editar a mano)
 │   ├── stores/                         # Store único particionado por slices (sessions, chat, settings, ui)
@@ -93,7 +95,9 @@ En `seri-agent` se acumularon duplicaciones críticas que acá quedan prohibidas
 | 3 implementaciones de UI parking | `seri-core::interrupt::InterruptGate` único para permisos, `ask_user` y `plan_questions`/`plan_review`. |
 | 2 sistemas de staging (`memory` y `skills`) | `seri-extensions::review::ReviewInbox` único en SQLite con diff y verificación TOCTOU. |
 | 2 reducers en paralelo (`cli.ts` vs React) | Backend emite eventos tipados; Frontend tiene **un solo store** con flush en `rAF`. |
-| Abrir/cerrar SQLite por cada operación | Un único `Database` pool en estado administrado de Tauri (`tauri::State`). |
+| Abrir/cerrar SQLite por cada operación | Un único `Database` pool en estado administrado de Tauri (`tauri::State`) con 1 writer + lectores WAL concurrentes. |
+| Re-parsear `models.dev` en cada turno | `CatalogMemoryCache` (`Arc<Vec<CatalogModel>>`) en `AppState` invalidado solo al refrescar catálogo/overlays. |
+| Polling de archivos/DB entre sesiones | `seri-core::coordinator::SessionCoordinator` único con `session_mailbox` en SQLite + `tokio::sync::Notify`. |
 
 ---
 
@@ -130,3 +134,15 @@ Estética oscura minimalista inspirada en **Vercel, Grok y Antigravity**:
   * **Canvas principal:** chat limpio con Markdown nítido, tarjetas colapsables de tools y **Plan Artifacts interactivos** embebidos directamente en el hilo.
   * **Settings Modal centralizado:** toda configuración avanzada — Providers, Suscripciones, Modelos Locales, Permission Gate, Proyectos, **Review Inbox (Memory & Skills pendientes)**, Plugins/MCP y Diagnostics — vive en un modal ordenado por secciones con badge de notificación cuando hay propuestas para aprobar.
   * **Tipografía y ritmo:** sans-serif geométrica limpia para UI/prosa + monospace legible para código, diffs, rutas y métricas de tokens/latencia.
+
+---
+
+## 7. Invariantes de Performance y Escalabilidad (Rust + WebView2)
+
+Toda feature nueva a partir de Fase 8 debe respetar estos límites sin degradar la rapidez nativa:
+
+1. **Cero I/O o JSON pesado en hot paths de turno:** nunca re-parsear archivos/cachés grandes (como `models.dev`) ni correr `git`/FS scans bloqueantes dentro del runtime async; usar cachés `Arc` en `AppState` y `tokio::task::spawn_blocking` para trabajo bloqueante.
+2. **Lecturas SQLite sin contención:** 1 writer serializado + pool acotado de lectores `SQLITE_OPEN_READ_ONLY` bajo WAL con `temp_store = MEMORY`, `mmap_size = 64 MiB` y `cache_size = -16 MiB`.
+3. **Cero polling en segundo plano:** toda coordinación entre sesiones, mailbox o notificaciones usa wakeups reactivos (`tokio::sync::Notify` / Tauri events); sesiones dormidas consumen `0%` CPU y `0 B` de buffer de mensajes en RAM.
+4. **Concurrencia acotada:** semáforo global de turnos simultáneos (`MAX_CONCURRENT_AGENT_TURNS`) y límites duros de rebotes/spawns para proteger CPU, memoria y rate limits.
+5. **Render reactivo aislado + lazy loading en UI:** modales pesados (`SettingsModal`, `EvolveModal`, `CommandPalette`) y highlighters se cargan con `React.lazy`; los streams de sesiones en background jamás provocan re-renders del chat activo ni del composer.

@@ -34,6 +34,9 @@ Fase 6: Scheduler, Hooks, Diagnostics & Polish ◄── Milestone 3: Release De
    │
    ▼
 Fase 7: Trajectory Learning & Harness POLICY   ◄── Milestone 4: Evolución offline calibrada por tier
+   │
+   ▼
+Fase 8: Multi-Session Mailbox, Worktrees & Perf ◄── Milestone 5: Multi-agente aislado + velocidad nativa
 ```
 
 | Fase | Documento | Objetivo principal | Criterio de Done |
@@ -45,6 +48,7 @@ Fase 7: Trajectory Learning & Harness POLICY   ◄── Milestone 4: Evolución
 | **Fase 5** | [phase-05-plan-artifacts-memory-plugins.md](phases/phase-05-plan-artifacts-memory-plugins.md) | Plan Mode con Artifacts interactivos en chat, Todo List, Subagentes, Memoria + Archivist + Skills (`injectionScan`) en Settings → Review Inbox, Rules, MCP (HTTP OAuth + `stdio`) y Plugins (`plugin.json`). | Flujo Plan Artifact (preguntas → aprobar/declinar → ejecutar), subagentes paralelos/serializados, propuestas de memoria/skills revisables en Settings y plugins/MCP habilitables por proyecto. |
 | **Fase 6** | [phase-06-automation-hooks-polish.md](phases/phase-06-automation-hooks-polish.md) | Scheduler nativo (cron + sleep/wake + read-only), Hooks con trust SHA-256, Diagnostics (`doctor` + scrub), Command Palette (`Cmd+K`), notificaciones OS, tray/quick launcher y auto-updater. | Tareas programadas durables, hooks auditados, panel de salud + scrub funcionando, `Cmd+K`, notificaciones y build de distribución firmado para Windows/macOS/Linux. |
 | **Fase 7** | [phase-07-trajectory-policy.md](phases/phase-07-trajectory-policy.md) | Trajectory Event Recorder en SQLite + export JSONL (`12a`), agregador determinístico + compactor incremental (`12b`), `POLICY.<tier>.md` versionado + `evolver` + `/evolve` + UX minimalista de Pending Review (`12d`). | Trayectorias redactadas con `model_tier` por turno, compactaciones determinísticas cacheadas, evolución aprobable en Pending Review con provenance/rollback y cero auto-promoción silenciosa. |
+| **Fase 8** | [phase-08-multi-session-mailbox.md](phases/phase-08-multi-session-mailbox.md) | Hardening de performance (caché de catálogo en `Arc`, pool read-only SQLite WAL, code-splitting UI), sesiones persistentes multi-sub con `session_mailbox` reactivo, 4 tools inter-sesión, aislamiento fail-closed por `git worktree` y Split View minimalista. | Resolución de turno `< 1 ms`, bundle inicial `< 450 kB`, sesiones heterogéneas comunicándose por mailbox sin polling (con tope de hops y permisos humanos intactos) y worktrees sin ghost locks. |
 
 ---
 
