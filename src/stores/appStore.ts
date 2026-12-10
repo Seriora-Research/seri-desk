@@ -62,6 +62,7 @@ import type {
   SubscriptionsOverview_Serialize,
   TodoItem,
   TokenUsage,
+  UndoToMessageOutcome_Serialize,
   UpdateCheckResult_Serialize,
   UpdateLocalEndpointInput_Deserialize,
   UpdateProjectInput_Deserialize,
@@ -114,6 +115,12 @@ export type SettingsSection =
   | "diagnostics";
 
 export type SearchModalCategory = "all" | "conversations" | "projects" | "commands" | "settings";
+
+export interface ComposerDraftRequest {
+  sessionId: string;
+  text: string;
+  nonce: number;
+}
 
 export interface NavHistoryEntry {
   projectId: string;
@@ -193,6 +200,7 @@ export interface AppState {
   commandPaletteOpen: boolean;
   commandPaletteCategory: SearchModalCategory;
   checkpointsOpen: boolean;
+  composerDraftRequest: ComposerDraftRequest | null;
   navHistory: NavHistoryEntry[];
   navIndex: number;
 }
@@ -326,6 +334,11 @@ export interface AppActions {
   previewRestore: (sessionId: string, checkpointId: string) => Promise<RestorePlan>;
   restoreCheckpoint: (sessionId: string, checkpointId: string) => Promise<RestoreOutcome>;
   undoLastCheckpoint: (sessionId: string) => Promise<RestoreOutcome>;
+  undoToMessage: (
+    sessionId: string,
+    messageSeq: number,
+  ) => Promise<UndoToMessageOutcome_Serialize | null>;
+  clearComposerDraftRequest: () => void;
   openPathInOs: (path: string) => Promise<void>;
   setPlanMode: (enabled: boolean) => void;
   togglePlanMode: () => void;
@@ -638,6 +651,7 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
       commandPaletteOpen: false,
       commandPaletteCategory: "all",
       checkpointsOpen: false,
+      composerDraftRequest: null,
       navHistory: [],
       navIndex: -1,
 
@@ -2241,6 +2255,42 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
         const outcome = await client.undoLastCheckpoint(sessionId);
         await get().loadCheckpoints(sessionId);
         return outcome;
+      },
+
+      async undoToMessage(sessionId, messageSeq) {
+        set({ error: null });
+        try {
+          const outcome = await client.undoToMessage(sessionId, messageSeq);
+          set((state) => ({
+            transcriptsBySession: {
+              ...state.transcriptsBySession,
+              [sessionId]: outcome.transcript,
+            },
+            plansBySession: {
+              ...state.plansBySession,
+              [sessionId]: outcome.transcript.plans ?? [],
+            },
+            todosBySession: {
+              ...state.todosBySession,
+              [sessionId]: outcome.transcript.todos ?? [],
+            },
+            composerDraftRequest: {
+              sessionId,
+              text: outcome.restoredPrompt,
+              nonce: Date.now(),
+            },
+          }));
+          upsertSessionInList(outcome.transcript.session);
+          await get().loadCheckpoints(sessionId);
+          return outcome;
+        } catch (err) {
+          set({ error: formatError(err) });
+          return null;
+        }
+      },
+
+      clearComposerDraftRequest() {
+        set({ composerDraftRequest: null });
       },
 
       async openPathInOs(path) {

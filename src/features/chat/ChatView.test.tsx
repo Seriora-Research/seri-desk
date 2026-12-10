@@ -395,15 +395,18 @@ describe("Minimalist Chat UI", () => {
       expect(screen.getByTestId("message-user-3")).toBeInTheDocument();
     });
 
-    const firstUserMsg = screen.getByTestId("message-user-1");
-    fireEvent.click(within(firstUserMsg).getByTestId("fork-msg-btn"));
+    // Fork icon lives beneath the assistant message.
+    const firstAssistantMsg = screen.getByTestId("message-assistant-2");
+    fireEvent.click(within(firstAssistantMsg).getByTestId("fork-msg-btn"));
 
     await waitFor(() => {
       expect(screen.getByTestId("active-session-title")).toHaveTextContent("Design review (fork)");
     });
     expect(screen.getByTestId("message-user-1")).toBeInTheDocument();
+    expect(screen.getByTestId("message-assistant-2")).toBeInTheDocument();
     expect(screen.queryByTestId("message-user-3")).not.toBeInTheDocument();
 
+    // Undo to this point rewinds conversation to before user message and populates composer.
     const forkedUserMsg = screen.getByTestId("message-user-1");
     fireEvent.click(within(forkedUserMsg).getByTestId("rerun-msg-btn"));
     const rerunMenu = screen.getByTestId("rerun-model-popover");
@@ -415,6 +418,14 @@ describe("Minimalist Chat UI", () => {
     expect(sentInputs).toHaveLength(1);
     expect(sentInputs[0]?.modelId).toBe("claude-sonnet-4-5");
     expect(sentInputs[0]?.text).toBe("Compare SQLite WAL and journal modes");
+
+    const rerunUserMsg = screen.getByTestId("message-user-1");
+    fireEvent.click(within(rerunUserMsg).getByTestId("undo-msg-btn"));
+    fireEvent.click(within(rerunUserMsg).getByTestId("undo-msg-confirm-btn"));
+    await waitFor(() => {
+      expect(screen.queryByTestId("message-user-1")).not.toBeInTheDocument();
+      expect(screen.getByTestId("chat-input")).toHaveValue("Compare SQLite WAL and journal modes");
+    });
   });
 
   it("cancels an active streaming turn when Stop is clicked", async () => {
