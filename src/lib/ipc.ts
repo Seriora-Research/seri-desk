@@ -37,17 +37,22 @@ import {
   type MemoryContentsView_Serialize,
   type MessagePartView_Serialize,
   type MessageSearchHit,
+  type ModelTier,
   type PermissionPolicy_Deserialize,
   type PermissionPolicy_Serialize,
   type PlanRecord_Serialize,
   type PlanStatus,
   type PluginSummary_Serialize,
+  type PolicyEvolvePreview_Serialize,
+  type PolicyEvolveReport_Serialize,
+  type PolicyOverviewView_Serialize,
   type Project,
   type ProviderKind,
   type ProviderStatusView_Serialize,
   type RestoreOutcome,
   type RestorePlan,
   type ReviewProposalView_Serialize,
+  type RunPolicyEvolveInput_Deserialize,
   type SaveSubagentRoleRoutesInput,
   type SaveUserMcpServerInput_Deserialize,
   type SaveWebSearchConfigInput_Deserialize,
@@ -225,6 +230,17 @@ export interface DesktopClient {
   saveMemoryContent(scope: string, projectId: string | null, content: string): Promise<void>;
   getArchivistConfig(): Promise<ArchivistConfig>;
   updateArchivistConfig(config: ArchivistConfig): Promise<ArchivistConfig>;
+  getPolicyOverview(tier: ModelTier): Promise<PolicyOverviewView_Serialize>;
+  savePolicyContent(
+    tier: ModelTier,
+    content: string,
+    note?: string | null,
+  ): Promise<PolicyOverviewView_Serialize>;
+  rollbackPolicyVersion(tier: ModelTier, version: number): Promise<PolicyOverviewView_Serialize>;
+  previewPolicyEvolve(
+    input: RunPolicyEvolveInput_Deserialize,
+  ): Promise<PolicyEvolvePreview_Serialize>;
+  runPolicyEvolve(input: RunPolicyEvolveInput_Deserialize): Promise<PolicyEvolveReport_Serialize>;
   listActiveSkills(projectId: string): Promise<SkillSummaryView_Serialize[]>;
   listPlugins(projectId: string | null): Promise<PluginSummary_Serialize[]>;
   installPluginFromFolder(sourceDir: string): Promise<PluginSummary_Serialize>;
@@ -417,6 +433,11 @@ export interface PreviewSeed {
   trajectoryConfig?: TrajectoryConfig;
   trajectoryStats?: TrajectoryStats_Serialize;
   trajectoryJsonl?: string;
+  policyOverviews?: Partial<Record<ModelTier, PolicyOverviewView_Serialize>>;
+  policyEvolvePreview?: PolicyEvolvePreview_Serialize;
+  onRunPolicyEvolve?: (
+    input: RunPolicyEvolveInput_Deserialize,
+  ) => PolicyEvolveReport_Serialize | Promise<PolicyEvolveReport_Serialize>;
   desktopPreferences?: DesktopPreferences_Serialize;
   updateCheckResult?: UpdateCheckResult_Serialize;
   webSearchConfig?: WebSearchConfigView_Serialize;
@@ -700,6 +721,12 @@ export function createTauriClient(): DesktopClient {
     },
     getArchivistConfig: () => commands.getArchivistConfig(),
     updateArchivistConfig: (config) => commands.updateArchivistConfig(config),
+    getPolicyOverview: (tier) => commands.getPolicyOverview(tier),
+    savePolicyContent: (tier, content, note = null) =>
+      commands.savePolicyContent(tier, content, note ?? null),
+    rollbackPolicyVersion: (tier, version) => commands.rollbackPolicyVersion(tier, version),
+    previewPolicyEvolve: (input) => commands.previewPolicyEvolve(input),
+    runPolicyEvolve: (input) => commands.runPolicyEvolve(input),
     listActiveSkills: (projectId) => commands.listActiveSkills(projectId),
     listPlugins: (projectId) => commands.listPlugins(projectId),
     installPluginFromFolder: (sourceDir) => commands.installPluginFromFolder(sourceDir),
@@ -1114,6 +1141,26 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
         newestEventMs: null,
         byTier: [],
       };
+  const policyByTier = new Map<ModelTier, PolicyOverviewView_Serialize>();
+  for (const tier of ["frontier", "standard", "local-small"] as const) {
+    const seeded = seed.policyOverviews?.[tier];
+    policyByTier.set(
+      tier,
+      seeded
+        ? { ...seeded, versions: seeded.versions.map((v) => ({ ...v })) }
+        : {
+            tier,
+            content: "",
+            charCount: 0,
+            capChars: 2200,
+            ruleCount: 0,
+            maxRules: 12,
+            activeVersion: null,
+            versions: [],
+            regression: null,
+          },
+    );
+  }
   let desktopPreferences: DesktopPreferences_Serialize = seed.desktopPreferences
     ? { ...seed.desktopPreferences }
     : {
@@ -2924,6 +2971,161 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
         toolCountThreshold: Math.max(1, Math.min(200, config.toolCountThreshold)),
       };
       return { ...archivistConfig };
+    },
+    async getPolicyOverview(tier) {
+      const current = policyByTier.get(tier) ?? {
+        tier,
+        content: "",
+        charCount: 0,
+        capChars: 2200,
+        ruleCount: 0,
+        maxRules: 12,
+        activeVersion: null,
+        versions: [],
+        regression: null,
+      };
+      return { ...current, versions: current.versions.map((v) => ({ ...v })) };
+    },
+    async savePolicyContent(tier, content, note = null) {
+      const current = policyByTier.get(tier) ?? {
+        tier,
+        content: "",
+        charCount: 0,
+        capChars: 2200,
+        ruleCount: 0,
+        maxRules: 12,
+        activeVersion: null,
+        versions: [],
+        regression: null,
+      };
+      const nextVer = (current.versions[0]?.version ?? 0) + 1;
+      const ruleCount = content
+        .split("\n")
+        .filter((l) => l.trimStart().startsWith("- ") || l.trimStart().startsWith("* ")).length;
+      const versionRecord = {
+        id: `pv-${tier}-${nextVer}`,
+        tier,
+        version: nextVer,
+        sha256: `sha-${nextVer}`,
+        content,
+        note: note ?? null,
+        active: true,
+        promotedAtMs: Date.now(),
+      };
+      const updated: PolicyOverviewView_Serialize = {
+        ...current,
+        content,
+        charCount: content.length,
+        ruleCount,
+        activeVersion: nextVer,
+        versions: [versionRecord, ...current.versions.map((v) => ({ ...v, active: false }))],
+      };
+      policyByTier.set(tier, updated);
+      return { ...updated, versions: updated.versions.map((v) => ({ ...v })) };
+    },
+    async rollbackPolicyVersion(tier, version) {
+      const current = policyByTier.get(tier);
+      if (!current) {
+        throw new Error(`Policy tier '${tier}' not found.`);
+      }
+      const target = current.versions.find((v) => v.version === version);
+      if (!target) {
+        throw new Error(`Policy version v${version} not found.`);
+      }
+      const ruleCount = target.content
+        .split("\n")
+        .filter((l) => l.trimStart().startsWith("- ") || l.trimStart().startsWith("* ")).length;
+      const updated: PolicyOverviewView_Serialize = {
+        ...current,
+        content: target.content,
+        charCount: target.content.length,
+        ruleCount,
+        activeVersion: version,
+        versions: current.versions.map((v) => ({ ...v, active: v.version === version })),
+      };
+      policyByTier.set(tier, updated);
+      return { ...updated, versions: updated.versions.map((v) => ({ ...v })) };
+    },
+    async previewPolicyEvolve(input) {
+      if (seed.policyEvolvePreview) {
+        return { ...seed.policyEvolvePreview, targetTier: input.targetTier };
+      }
+      const lower = input.modelId.toLowerCase();
+      const analyzerTier: ModelTier =
+        input.credentialKind === "local"
+          ? "local-small"
+          : /mini|flash|haiku|lite|fast/.test(lower)
+            ? "standard"
+            : "frontier";
+      return {
+        targetTier: input.targetTier,
+        analyzerTier,
+        weakAnalyzerWarning:
+          analyzerTier !== "frontier"
+            ? `Selected analyzer is in the '${analyzerTier}' tier. Frontier models produce much cleaner harness policies.`
+            : null,
+        eligibleCompactedSessions: 3,
+        pendingUncompactedSessions: 1,
+        distinctProjects: 2,
+        estimatedInputTokens: 4200,
+        estimatedOutputTokens: 1150,
+        estimatedCostUsd: 0.04,
+        canRun: true,
+        blockedReason: null,
+      };
+    },
+    async runPolicyEvolve(input) {
+      if (seed.onRunPolicyEvolve) {
+        return seed.onRunPolicyEvolve(input);
+      }
+      const id = `rev-policy-${Date.now()}`;
+      pendingReviews.unshift({
+        proposal: {
+          id,
+          kind: "policy",
+          scope: `policy-${input.targetTier}`,
+          projectId: null,
+          targetPath: `/data/policies/${input.targetTier}/POLICY.md`,
+          title: `Update ${input.targetTier} policy: avoid blind edit retries`,
+          proposedContent:
+            "- Do not retry a failing edit blind; instead re-read the surrounding lines first. (Except: trivial typo.)\n  evidence: [s1, s2]\n  signal: 3 edit near-miss loops\n",
+          baseSha256: null,
+          status: "pending",
+          createdAtMs: Date.now(),
+          resolvedAtMs: null,
+        },
+        currentContent: "",
+        diff: {
+          path: `/data/policies/${input.targetTier}/POLICY.md`,
+          added: 3,
+          removed: 0,
+          hunks: [
+            {
+              header: "@@ -0,0 +1,3 @@",
+              lines: [
+                {
+                  kind: "add",
+                  oldLine: null,
+                  newLine: 1,
+                  text: "- Do not retry a failing edit blind; instead re-read the surrounding lines first. (Except: trivial typo.)",
+                },
+              ],
+            },
+          ],
+        },
+        staleOnDisk: false,
+      });
+      return {
+        targetTier: input.targetTier,
+        sessionsAnalyzed: 4,
+        newlyCompactedLlm: 1,
+        newlyCompactedTrivial: 0,
+        operationsAccepted: 1,
+        operationsDropped: 0,
+        stagedProposalId: id,
+        summary: "Staged 1 harness policy rule in Pending Review.",
+        usage: { inputTokens: 1200, outputTokens: 250, cacheReadTokens: 0, cacheWriteTokens: 0 },
+      };
     },
     async listActiveSkills(projectId) {
       return (activeSkillsByProject.get(projectId) ?? []).map((s) => ({ ...s }));

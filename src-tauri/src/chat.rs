@@ -1172,6 +1172,12 @@ where
     let local_date = current_local_date();
     let git_branch = detect_git_branch(&workspace_roots);
 
+    let turn_model_tier = classify_model_tier(
+        &target.provider_id,
+        &target.model_id,
+        target.credential_kind,
+    );
+    let policy_tier = state.policies.read_active_for_prompt(turn_model_tier);
     let system_prompt = build_system_prompt(&PromptTiers {
         stable: build_stable_tier(prompt_mode),
         session_context,
@@ -1185,6 +1191,7 @@ where
             git_branch: git_branch.as_deref(),
             permission_mode: Some(effective_policy.mode.as_str()),
             memory: memory_tier.as_deref(),
+            policy: policy_tier.as_deref(),
             overlay: Some(overlay),
         }),
     });
