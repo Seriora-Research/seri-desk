@@ -26,9 +26,12 @@ import type { MessageSearchHit } from "../../bindings/tauri";
 import { Badge } from "../../components/ui";
 import { useAppSelector } from "../../stores/appStore";
 import {
+  formatAccountRoutePill,
   formatShortRouteBadge,
   getAvailableCatalogModels,
   modelKey,
+  routePillClassName,
+  subscriptionServiceName,
   toSelectedModel,
 } from "../chat/chatModels";
 
@@ -40,6 +43,10 @@ interface PaletteItem {
   label: string;
   subtitle?: string;
   badge?: string;
+  routePill?: {
+    label: string;
+    className: string;
+  };
   keywords: string;
   icon: LucideIcon;
   onSelect: () => void;
@@ -73,6 +80,8 @@ export function CommandPalette() {
   const catalogModels = useAppSelector((s) => s.catalogModels);
   const providerStatuses = useAppSelector((s) => s.providerStatuses);
   const subscriptionsOverview = useAppSelector((s) => s.subscriptionsOverview);
+  const credentialAccounts = useAppSelector((s) => s.credentialAccounts);
+  const localDiscoveries = useAppSelector((s) => s.localDiscoveries);
   const selectedModel = useAppSelector((s) => s.selectedModel);
 
   const setCommandPaletteOpen = useAppSelector((s) => s.setCommandPaletteOpen);
@@ -162,8 +171,15 @@ export function CommandPalette() {
   }, [open, query, searchSessions]);
 
   const availableModels = useMemo(
-    () => getAvailableCatalogModels(catalogModels, providerStatuses, subscriptionsOverview),
-    [catalogModels, providerStatuses, subscriptionsOverview],
+    () =>
+      getAvailableCatalogModels(
+        catalogModels,
+        providerStatuses,
+        subscriptionsOverview,
+        credentialAccounts,
+        localDiscoveries,
+      ),
+    [catalogModels, providerStatuses, subscriptionsOverview, credentialAccounts, localDiscoveries],
   );
 
   const projectNamesById = useMemo(() => new Map(projects.map((p) => [p.id, p.name])), [projects]);
@@ -299,20 +315,43 @@ export function CommandPalette() {
       },
     }));
 
-    const seenModelIds = new Set<string>();
+    const baseCounts = new Map<string, number>();
+    for (const model of availableModels) {
+      const base = `model-${sanitizeIdSegment(model.providerId)}-${sanitizeIdSegment(model.modelId)}`;
+      baseCounts.set(base, (baseCounts.get(base) ?? 0) + 1);
+    }
     const activeKey = selectedModel ? modelKey(selectedModel) : null;
     const modelItems: PaletteItem[] = availableModels.map((model) => {
       const base = `model-${sanitizeIdSegment(model.providerId)}-${sanitizeIdSegment(model.modelId)}`;
-      const id = seenModelIds.has(base) ? `${base}-${model.credentialKind}` : base;
-      seenModelIds.add(id);
-      const route = formatShortRouteBadge(model.providerId, model.credentialKind);
+      const isDuplicate = (baseCounts.get(base) ?? 0) > 1;
+      const id = isDuplicate
+        ? `${base}-${model.credentialKind}-${sanitizeIdSegment(model.credentialId ?? "default")}`
+        : base;
+      const pillLabel = formatAccountRoutePill(model);
+      const route = formatShortRouteBadge(
+        model.providerId,
+        model.credentialKind,
+        model.accountLabel,
+      );
+      const serviceName =
+        model.credentialKind === "subscription" ? subscriptionServiceName(model.providerId) : "";
+      const kindKeywords =
+        model.routeKind === "subscription"
+          ? "sub subscription oauth"
+          : model.routeKind === "api-key"
+            ? "api api-key key byok"
+            : "local offline";
       return {
         id,
         group: "Models",
         label: model.displayName,
         subtitle: `${route} · ${model.modelId}`,
         badge: activeKey === modelKey(model) ? "Active" : undefined,
-        keywords: `model switch ${model.displayName} ${model.modelId} ${model.providerId} ${route}`,
+        routePill: {
+          label: pillLabel,
+          className: routePillClassName(model.credentialKind),
+        },
+        keywords: `model switch ${model.displayName} ${model.modelId} ${model.providerId} ${serviceName} ${model.accountLabel ?? ""} ${pillLabel} ${route} ${kindKeywords}`,
         icon: Cpu,
         onSelect: () => {
           setSelectedModel(toSelectedModel(model));
@@ -494,7 +533,16 @@ export function CommandPalette() {
                             </div>
                           )}
                         </div>
-                        {item.badge && <Badge variant="muted">{item.badge}</Badge>}
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          {item.routePill && (
+                            <span
+                              className={`rounded px-1.5 py-0.5 font-mono text-[10px] ${item.routePill.className}`}
+                            >
+                              {item.routePill.label}
+                            </span>
+                          )}
+                          {item.badge && <Badge variant="muted">{item.badge}</Badge>}
+                        </div>
                       </button>
                     );
                   })}

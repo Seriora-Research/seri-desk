@@ -1,6 +1,7 @@
 import { createContext, useContext } from "react";
 import { create, type StoreApi, type UseBoundStore, useStore } from "zustand";
 import type {
+  AddApiKeyAccountResult_Serialize,
   AppInfo,
   ArchivistConfig,
   AttachedImageView,
@@ -11,6 +12,8 @@ import type {
   CreateLocalEndpointInput,
   CreateProjectInput,
   CreateScheduleInput_Deserialize,
+  CredentialAccountRecord_Serialize,
+  CredentialAccountsOverview_Serialize,
   DesktopPreferences_Deserialize,
   DesktopPreferences_Serialize,
   DeviceFlowChallenge,
@@ -51,6 +54,7 @@ import type {
   SkillSummaryView_Serialize,
   StorageGcReport,
   SubagentRoleRoutesView,
+  SubscriptionAccountView_Serialize,
   SubscriptionStatus_Serialize,
   SubscriptionsOverview_Serialize,
   TodoItem,
@@ -120,6 +124,8 @@ export interface AppState {
   providersLoading: boolean;
   subscriptionsOverview: SubscriptionsOverview_Serialize | null;
   subscriptionsLoading: boolean;
+  credentialAccounts: CredentialAccountsOverview_Serialize | null;
+  credentialAccountsLoading: boolean;
   localDiscoveries: LocalEndpointDiscovery_Serialize[];
   localLoading: boolean;
   transcriptsBySession: Record<string, SessionTranscriptView_Serialize>;
@@ -204,6 +210,37 @@ export interface AppActions {
   importExternalCodexAuth: () => Promise<SubscriptionStatus_Serialize>;
   disconnectSubscription: (providerId: string) => Promise<SubscriptionStatus_Serialize>;
   cancelSubscriptionConnect: (providerId: string) => Promise<void>;
+  refreshCredentialAccounts: () => Promise<CredentialAccountsOverview_Serialize>;
+  addApiKeyAccount: (
+    providerId: string,
+    label: string | null,
+    apiKey: string,
+    skipValidation: boolean,
+  ) => Promise<AddApiKeyAccountResult_Serialize>;
+  testApiKeyAccount: (accountId: string) => Promise<KeyValidationResult_Serialize>;
+  renameCredentialAccount: (
+    accountId: string,
+    label: string,
+  ) => Promise<CredentialAccountRecord_Serialize>;
+  setDefaultCredentialAccount: (accountId: string) => Promise<CredentialAccountsOverview_Serialize>;
+  deleteCredentialAccount: (accountId: string) => Promise<CredentialAccountsOverview_Serialize>;
+  completeGrokDeviceFlowAccount: (
+    deviceCode: string,
+    intervalSecs: number,
+    expiresInSecs: number,
+    label: string | null,
+    existingAccountId?: string | null,
+  ) => Promise<SubscriptionAccountView_Serialize>;
+  connectCodexSubscriptionAccount: (
+    label: string | null,
+    existingAccountId?: string | null,
+  ) => Promise<SubscriptionAccountView_Serialize>;
+  importExternalCodexAuthAccount: (
+    label: string | null,
+  ) => Promise<SubscriptionAccountView_Serialize>;
+  disconnectSubscriptionAccount: (
+    accountId: string,
+  ) => Promise<CredentialAccountsOverview_Serialize>;
   discoverLocalEndpoints: () => Promise<void>;
   createLocalEndpoint: (
     input: CreateLocalEndpointInput,
@@ -389,6 +426,8 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
         state.catalogModels,
         state.providerStatuses,
         state.subscriptionsOverview,
+        state.credentialAccounts,
+        state.localDiscoveries,
       );
       const activeSessions = state.sessionsByProject[state.activeProjectId] ?? [];
       const activeSession =
@@ -455,12 +494,14 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
     };
 
     const syncSubscriptionsAndProviders = async () => {
-      const [overview, providerStatuses] = await Promise.all([
+      const [credentialAccounts, overview, providerStatuses] = await Promise.all([
+        client.listCredentialAccounts(),
         client.listSubscriptionsOverview(),
         client.listProviderStatuses(),
       ]);
-      set({ subscriptionsOverview: overview, providerStatuses });
+      set({ credentialAccounts, subscriptionsOverview: overview, providerStatuses });
       await syncCatalogAndSelection(false);
+      return credentialAccounts;
     };
 
     return {
@@ -485,6 +526,8 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
       providersLoading: false,
       subscriptionsOverview: null,
       subscriptionsLoading: false,
+      credentialAccounts: null,
+      credentialAccountsLoading: false,
       localDiscoveries: [],
       localLoading: false,
       transcriptsBySession: {},
@@ -556,6 +599,7 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
           const [
             providerStatuses,
             subscriptionsOverview,
+            credentialAccounts,
             catalogModels,
             globalPolicy,
             projectPolicy,
@@ -563,6 +607,7 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
           ] = await Promise.all([
             client.listProviderStatuses().catch(() => get().providerStatuses),
             client.listSubscriptionsOverview().catch(() => get().subscriptionsOverview),
+            client.listCredentialAccounts().catch(() => get().credentialAccounts),
             client.listCatalogModels(false).catch(() => get().catalogModels),
             client.getPermissionPolicy(null).catch(() => get().globalPermissionPolicy),
             client.getPermissionPolicy(activeProjectId).catch(() => null),
@@ -571,6 +616,7 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
           set((state) => ({
             providerStatuses,
             subscriptionsOverview,
+            credentialAccounts,
             catalogModels,
             pendingReviews,
             globalPermissionPolicy: globalPolicy,
@@ -833,12 +879,20 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
       },
 
       async refreshProviderStatuses() {
-        set({ providersLoading: true });
+        set({ providersLoading: true, credentialAccountsLoading: true });
         try {
-          const providerStatuses = await client.listProviderStatuses();
-          set({ providerStatuses, providersLoading: false });
+          const [providerStatuses, credentialAccounts] = await Promise.all([
+            client.listProviderStatuses(),
+            client.listCredentialAccounts(),
+          ]);
+          set({
+            providerStatuses,
+            credentialAccounts,
+            providersLoading: false,
+            credentialAccountsLoading: false,
+          });
         } catch (err) {
-          set({ providersLoading: false });
+          set({ providersLoading: false, credentialAccountsLoading: false });
           throw err;
         }
       },
@@ -846,27 +900,31 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
       async saveProviderApiKey(providerId, apiKey, skipValidation) {
         const result = await client.saveProviderApiKey(providerId, apiKey, skipValidation);
         if (result.ok) {
-          const providerStatuses = await client.listProviderStatuses();
-          set({ providerStatuses });
-          await syncCatalogAndSelection(false);
+          await syncSubscriptionsAndProviders();
         }
         return result;
       },
 
       async deleteProviderApiKey(providerId) {
         await client.deleteProviderApiKey(providerId);
-        const providerStatuses = await client.listProviderStatuses();
-        set({ providerStatuses });
-        await syncCatalogAndSelection(false);
+        await syncSubscriptionsAndProviders();
       },
 
       async refreshSubscriptionsOverview() {
-        set({ subscriptionsLoading: true });
+        set({ subscriptionsLoading: true, credentialAccountsLoading: true });
         try {
-          const subscriptionsOverview = await client.listSubscriptionsOverview();
-          set({ subscriptionsOverview, subscriptionsLoading: false });
+          const [subscriptionsOverview, credentialAccounts] = await Promise.all([
+            client.listSubscriptionsOverview(),
+            client.listCredentialAccounts(),
+          ]);
+          set({
+            subscriptionsOverview,
+            credentialAccounts,
+            subscriptionsLoading: false,
+            credentialAccountsLoading: false,
+          });
         } catch (err) {
-          set({ subscriptionsLoading: false });
+          set({ subscriptionsLoading: false, credentialAccountsLoading: false });
           throw err;
         }
       },
@@ -877,6 +935,9 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
           subscriptionsOverview: state.subscriptionsOverview
             ? { ...state.subscriptionsOverview, grokConfig: updated }
             : state.subscriptionsOverview,
+          credentialAccounts: state.credentialAccounts
+            ? { ...state.credentialAccounts, grokConfig: updated }
+            : state.credentialAccounts,
         }));
         return updated;
       },
@@ -887,6 +948,9 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
           subscriptionsOverview: state.subscriptionsOverview
             ? { ...state.subscriptionsOverview, codexConfig: updated }
             : state.subscriptionsOverview,
+          credentialAccounts: state.credentialAccounts
+            ? { ...state.credentialAccounts, codexConfig: updated }
+            : state.credentialAccounts,
         }));
         return updated;
       },
@@ -921,6 +985,94 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
 
       async cancelSubscriptionConnect(providerId) {
         await client.cancelSubscriptionConnect(providerId);
+      },
+
+      async refreshCredentialAccounts() {
+        set({ credentialAccountsLoading: true });
+        try {
+          const [credentialAccounts, providerStatuses, subscriptionsOverview] = await Promise.all([
+            client.listCredentialAccounts(),
+            client.listProviderStatuses(),
+            client.listSubscriptionsOverview(),
+          ]);
+          set({
+            credentialAccounts,
+            providerStatuses,
+            subscriptionsOverview,
+            credentialAccountsLoading: false,
+          });
+          reconcileSelectedModel();
+          return credentialAccounts;
+        } catch (err) {
+          set({ credentialAccountsLoading: false });
+          throw err;
+        }
+      },
+
+      async addApiKeyAccount(providerId, label, apiKey, skipValidation) {
+        const result = await client.addApiKeyAccount(providerId, label, apiKey, skipValidation);
+        if (result.validation.ok) {
+          await syncSubscriptionsAndProviders();
+        }
+        return result;
+      },
+
+      async testApiKeyAccount(accountId) {
+        return client.testApiKeyAccount(accountId);
+      },
+
+      async renameCredentialAccount(accountId, label) {
+        const updated = await client.renameCredentialAccount(accountId, label);
+        await syncSubscriptionsAndProviders();
+        return updated;
+      },
+
+      async setDefaultCredentialAccount(accountId) {
+        await client.setDefaultCredentialAccount(accountId);
+        return syncSubscriptionsAndProviders();
+      },
+
+      async deleteCredentialAccount(accountId) {
+        await client.deleteCredentialAccount(accountId);
+        return syncSubscriptionsAndProviders();
+      },
+
+      async completeGrokDeviceFlowAccount(
+        deviceCode,
+        intervalSecs,
+        expiresInSecs,
+        label,
+        existingAccountId = null,
+      ) {
+        const account = await client.completeGrokDeviceFlowAccount(
+          deviceCode,
+          intervalSecs,
+          expiresInSecs,
+          label,
+          existingAccountId ?? null,
+        );
+        await syncSubscriptionsAndProviders();
+        return account;
+      },
+
+      async connectCodexSubscriptionAccount(label, existingAccountId = null) {
+        const account = await client.connectCodexSubscriptionAccount(
+          label,
+          existingAccountId ?? null,
+        );
+        await syncSubscriptionsAndProviders();
+        return account;
+      },
+
+      async importExternalCodexAuthAccount(label) {
+        const account = await client.importExternalCodexAuthAccount(label);
+        await syncSubscriptionsAndProviders();
+        return account;
+      },
+
+      async disconnectSubscriptionAccount(accountId) {
+        await client.disconnectSubscriptionAccount(accountId);
+        return syncSubscriptionsAndProviders();
       },
 
       async discoverLocalEndpoints() {
@@ -1001,6 +1153,8 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
               state.catalogModels,
               state.providerStatuses,
               state.subscriptionsOverview,
+              state.credentialAccounts,
+              state.localDiscoveries,
             );
             const resolved = resolveSelectedModelForSession(
               available,
@@ -1115,6 +1269,7 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
               providerId: model.providerId,
               modelId: model.modelId,
               credentialKind: model.credentialKind,
+              credentialId: model.credentialId ?? null,
               reasoningEffort: effortParam,
               maxDurationSecs: null,
               planMode: get().planMode,
@@ -1422,6 +1577,8 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
                       modelId: model.modelId,
                       providerId: model.providerId,
                       credentialKind: model.credentialKind,
+                      credentialId: model.credentialId,
+                      accountLabel: model.accountLabel,
                       servedProvider,
                       usage: lastUsage,
                       cost: lastCost,
@@ -1658,14 +1815,17 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
       async refreshCatalog(refreshRemote = false) {
         set({ catalogLoading: true });
         try {
-          const [providerStatuses, subscriptionsOverview, catalogModels] = await Promise.all([
-            client.listProviderStatuses(),
-            client.listSubscriptionsOverview(),
-            client.listCatalogModels(refreshRemote),
-          ]);
+          const [providerStatuses, subscriptionsOverview, credentialAccounts, catalogModels] =
+            await Promise.all([
+              client.listProviderStatuses(),
+              client.listSubscriptionsOverview(),
+              client.listCredentialAccounts(),
+              client.listCatalogModels(refreshRemote),
+            ]);
           set({
             providerStatuses,
             subscriptionsOverview,
+            credentialAccounts,
             catalogModels,
             catalogLoading: false,
           });

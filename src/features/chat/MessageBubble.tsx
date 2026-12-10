@@ -17,12 +17,14 @@ import type {
 import { useAppSelector } from "../../stores/appStore";
 import {
   type ActiveStreamState,
+  formatAccountRoutePill,
   formatCostReport,
   formatLatency,
   formatShortRouteBadge,
   formatTokenCount,
   getAvailableCatalogModels,
   modelKey,
+  routePillClassName,
   type SelectedModel,
   type ToolActivityItem,
   type TurnMetadata,
@@ -79,11 +81,14 @@ function TurnFooter({ meta, responseText }: { meta?: TurnMetadata; responseText:
   const items: { id: string; text: string }[] = [];
   if (meta) {
     items.push({ id: "model", text: meta.modelId });
+    const baseRoute = formatShortRouteBadge(
+      meta.providerId,
+      meta.credentialKind,
+      meta.accountLabel,
+    );
     const route = meta.servedProvider
-      ? `${formatShortRouteBadge(meta.providerId, meta.credentialKind)}${
-          meta.servedProvider !== meta.providerId ? ` (${meta.servedProvider})` : ""
-        }`
-      : formatShortRouteBadge(meta.providerId, meta.credentialKind);
+      ? `${baseRoute}${meta.servedProvider !== meta.providerId ? ` (${meta.servedProvider})` : ""}`
+      : baseRoute;
     items.push({ id: "route", text: route });
     if (meta.usage) {
       items.push({
@@ -197,11 +202,20 @@ function RerunModelPopover({
   const catalogModels = useAppSelector((s) => s.catalogModels);
   const providerStatuses = useAppSelector((s) => s.providerStatuses);
   const subscriptionsOverview = useAppSelector((s) => s.subscriptionsOverview);
+  const credentialAccounts = useAppSelector((s) => s.credentialAccounts);
+  const localDiscoveries = useAppSelector((s) => s.localDiscoveries);
   const ref = useRef<HTMLDivElement>(null);
 
   const available = useMemo(
-    () => getAvailableCatalogModels(catalogModels, providerStatuses, subscriptionsOverview),
-    [catalogModels, providerStatuses, subscriptionsOverview],
+    () =>
+      getAvailableCatalogModels(
+        catalogModels,
+        providerStatuses,
+        subscriptionsOverview,
+        credentialAccounts,
+        localDiscoveries,
+      ),
+    [catalogModels, providerStatuses, subscriptionsOverview, credentialAccounts, localDiscoveries],
   );
 
   useEffect(() => {
@@ -251,8 +265,10 @@ function RerunModelPopover({
               <span className="truncate font-medium text-[var(--text-primary)]">
                 {model.displayName}
               </span>
-              <span className="shrink-0 font-mono text-[10px] text-[var(--text-muted)]">
-                {formatShortRouteBadge(model.providerId, model.credentialKind)}
+              <span
+                className={`shrink-0 rounded px-1.5 py-0.5 font-mono text-[10px] ${routePillClassName(model.credentialKind)}`}
+              >
+                {formatAccountRoutePill(model)}
               </span>
             </button>
           ))

@@ -215,4 +215,72 @@ describe("CommandPalette (Ctrl+K)", () => {
       expect(screen.getByTestId("active-session-title")).toHaveTextContent("Hooks digest design");
     });
   });
+
+  it("differentiates multiple subscription and API key accounts in CommandPalette and preserves credentialId", async () => {
+    const client = createPreviewClient({
+      subscriptionAccounts: [
+        {
+          id: "sub-work",
+          providerId: "openai",
+          label: "Work",
+          isDefault: true,
+        },
+        {
+          id: "sub-personal",
+          providerId: "openai",
+          label: "Personal",
+          isDefault: false,
+        },
+      ],
+      apiKeyAccounts: [
+        {
+          id: "api-prod",
+          providerId: "openai",
+          label: "Prod",
+          apiKey: "sk-openai-prod-1234567890",
+          isDefault: true,
+        },
+      ],
+    });
+
+    const store = createAppStore(client);
+    render(<App store={store} />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("model-switcher-active-pill")).toHaveTextContent("Sub · Work");
+    });
+
+    fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+    const palette = await screen.findByTestId("command-palette");
+    fireEvent.change(within(palette).getByTestId("command-palette-input"), {
+      target: { value: "Personal" },
+    });
+
+    const personalItem = within(palette).getByTestId(
+      "command-palette-item-model-openai-gpt-5.3-codex-subscription-sub-personal",
+    );
+    expect(personalItem).toHaveTextContent("Sub · Personal");
+    fireEvent.click(personalItem);
+
+    await waitFor(() => {
+      expect(store.getState().selectedModel?.credentialKind).toBe("subscription");
+      expect(store.getState().selectedModel?.credentialId).toBe("sub-personal");
+      expect(screen.getByTestId("model-switcher-active-pill")).toHaveTextContent("Sub · Personal");
+    });
+
+    fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+    const palette2 = await screen.findByTestId("command-palette");
+    fireEvent.change(within(palette2).getByTestId("command-palette-input"), {
+      target: { value: "API Prod" },
+    });
+    const prodItem = within(palette2).getByTestId("command-palette-item-model-openai-gpt-4.1");
+    expect(prodItem).toHaveTextContent("API · Prod");
+    fireEvent.click(prodItem);
+
+    await waitFor(() => {
+      expect(store.getState().selectedModel?.credentialKind).toBe("apiKey");
+      expect(store.getState().selectedModel?.credentialId).toBe("api-prod");
+      expect(screen.getByTestId("model-switcher-active-pill")).toHaveTextContent("API · Prod");
+    });
+  });
 });
