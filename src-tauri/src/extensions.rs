@@ -4,9 +4,10 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use seri_extensions::{
-    approve_stdio_server, is_stdio_approved, redact_mcp_text, sync_server_trust, ArchivistConfig,
-    EffectiveExtensions, McpServerSpec, McpToolDescriptor, McpTransportConfig, MemoryScope,
-    PluginSummary, ReviewProposalView, GLOBAL_MEMORY_CAP, PROJECT_MEMORY_CAP, USER_MEMORY_CAP,
+    approve_stdio_server, download_github_tarball, is_stdio_approved, parse_github_plugin_source,
+    redact_mcp_text, sync_server_trust, ArchivistConfig, EffectiveExtensions, McpServerSpec,
+    McpToolDescriptor, McpTransportConfig, MemoryScope, PluginSummary, ReviewProposalView,
+    GLOBAL_MEMORY_CAP, PROJECT_MEMORY_CAP, USER_MEMORY_CAP,
 };
 use seri_storage::models::{PlanRecord, PlanStatus};
 use seri_storage::redact::redact_text;
@@ -354,6 +355,22 @@ pub(crate) fn install_plugin_from_folder_impl(
     state
         .plugins
         .install_from_folder(&state.db, Path::new(trimmed))
+        .map_err(|err| err.to_string())
+}
+
+pub(crate) async fn install_plugin_from_github_impl(
+    state: &AppState,
+    source: &str,
+) -> Result<PluginSummary, String> {
+    let parsed = parse_github_plugin_source(source).map_err(|err| err.to_string())?;
+    let tarball = download_github_tarball(state.provider_client.http_client(), &parsed)
+        .await
+        .map_err(|err| err.to_string())?;
+    let plugins = state.plugins.clone();
+    let db = state.db.clone();
+    tokio::task::spawn_blocking(move || plugins.install_from_github_tarball(&db, &parsed, &tarball))
+        .await
+        .map_err(|err| format!("Failed to extract GitHub plugin archive: {err}"))?
         .map_err(|err| err.to_string())
 }
 

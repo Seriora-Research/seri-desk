@@ -74,6 +74,7 @@ export const commands = {
 	listActiveSkills: (projectId: string, options?: InvokeOptions) => __TAURI_INVOKE<SkillSummaryView_Serialize[]>("list_active_skills", { projectId }, options),
 	listPlugins: (projectId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<PluginSummary_Serialize[]>("list_plugins", { projectId }, options),
 	installPluginFromFolder: (sourceDir: string, options?: InvokeOptions) => __TAURI_INVOKE<PluginSummary_Serialize>("install_plugin_from_folder", { sourceDir }, options),
+	installPluginFromGithub: (source: string, options?: InvokeOptions) => __TAURI_INVOKE<PluginSummary_Serialize>("install_plugin_from_github", { source }, options),
 	setPluginEnabled: (pluginId: string, scopeKey: string, enabled: boolean, options?: InvokeOptions) => __TAURI_INVOKE<PluginSummary_Serialize>("set_plugin_enabled", { pluginId, scopeKey, enabled }, options),
 	uninstallPlugin: (pluginId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("uninstall_plugin", { pluginId }, options),
 	listMcpServers: (projectId: string, options?: InvokeOptions) => __TAURI_INVOKE<McpServerStatusView[]>("list_mcp_servers", { projectId }, options),

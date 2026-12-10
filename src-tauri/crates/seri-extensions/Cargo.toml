@@ -6,6 +6,7 @@ license.workspace = true
 authors.workspace = true
 
 [dependencies]
+flate2.workspace = true
 futures-util.workspace = true
 globset.workspace = true
 regex.workspace = true
@@ -20,10 +21,11 @@ seri-tools = { path = "../seri-tools" }
 sha2.workspace = true
 specta.workspace = true
 specta-typescript.workspace = true
+tar.workspace = true
+tempfile.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
 url.workspace = true
 
 [dev-dependencies]
-tempfile = "3"
