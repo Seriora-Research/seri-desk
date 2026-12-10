@@ -547,6 +547,9 @@ async fn run_scheduled_turn_inner(
         capabilities: target.capabilities.clone(),
         reasoning_support: target.reasoning_support.clone(),
         openrouter: target.openrouter.clone(),
+        service_tier: None,
+        ollama_num_ctx: None,
+        openrouter_sort: None,
         stall: StallConfig::default(),
     };
 

@@ -106,6 +106,15 @@ pub(crate) fn build_body(req: &StreamRequest) -> Value {
         }
     }
 
+    if let Some(service_tier) = req
+        .service_tier
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        body.insert("service_tier".to_string(), json!(service_tier));
+    }
+
     Value::Object(body)
 }
 
