@@ -441,23 +441,41 @@ fn is_safe_uri_segment(segment: &str) -> bool {
         && !segment.bytes().any(|b| b.is_ascii_whitespace())
 }
 
+fn is_active_artifact_mime(mime: &str) -> bool {
+    let lower = mime.trim().to_ascii_lowercase();
+    lower.contains("svg")
+        || lower.contains("html")
+        || lower.contains("javascript")
+        || lower.contains("ecmascript")
+        || lower.contains("xml")
+}
+
 pub fn handle_artifact_request(state: &AppState, uri: &str) -> Response<Vec<u8>> {
     let Some((session_id, sha256)) = parse_artifact_uri(uri) else {
         return text_response(StatusCode::BAD_REQUEST, "invalid artifact URI");
     };
 
     match state.artifacts.read_artifact(&state.db, session_id, sha256) {
-        Ok((mime, bytes)) => Response::builder()
-            .status(StatusCode::OK)
-            .header(header::CONTENT_TYPE, mime)
-            .header(header::CACHE_CONTROL, "public, max-age=31536000, immutable")
-            .body(bytes)
-            .unwrap_or_else(|_| {
+        Ok((mime, bytes)) => {
+            let mut builder = Response::builder()
+                .status(StatusCode::OK)
+                .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+                .header("content-security-policy", "sandbox")
+                .header(header::CACHE_CONTROL, "public, max-age=31536000, immutable");
+            if is_active_artifact_mime(&mime) {
+                builder = builder
+                    .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
+                    .header(header::CONTENT_DISPOSITION, "attachment");
+            } else {
+                builder = builder.header(header::CONTENT_TYPE, mime);
+            }
+            builder.body(bytes).unwrap_or_else(|_| {
                 text_response(
                     StatusCode::INTERNAL_SERVER_ERROR,
                     "failed to build artifact response",
                 )
-            }),
+            })
+        }
         Err(StorageError::InvalidArtifactPath(_)) => {
             text_response(StatusCode::BAD_REQUEST, "invalid artifact path")
         }
@@ -561,7 +579,45 @@ mod tests {
             unix_resp.headers().get(header::CONTENT_TYPE).unwrap(),
             "image/png"
         );
+        assert_eq!(
+            unix_resp
+                .headers()
+                .get(header::X_CONTENT_TYPE_OPTIONS)
+                .unwrap(),
+            "nosniff"
+        );
+        assert_eq!(
+            unix_resp.headers().get("content-security-policy").unwrap(),
+            "sandbox"
+        );
         assert_eq!(unix_resp.body(), payload);
+
+        let svg_record = state
+            .artifacts
+            .store_bytes(
+                &state.db,
+                &session.id,
+                "image/svg+xml",
+                b"<svg onload=alert(1)/>",
+            )
+            .unwrap();
+        let svg_resp = handle_artifact_request(
+            &state,
+            &format!("seri-artifact://{}/{}", session.id, svg_record.sha256),
+        );
+        assert_eq!(svg_resp.status(), StatusCode::OK);
+        assert_eq!(
+            svg_resp.headers().get(header::CONTENT_TYPE).unwrap(),
+            "text/plain; charset=utf-8"
+        );
+        assert_eq!(
+            svg_resp.headers().get(header::CONTENT_DISPOSITION).unwrap(),
+            "attachment"
+        );
+        assert_eq!(
+            svg_resp.headers().get("content-security-policy").unwrap(),
+            "sandbox"
+        );
 
         let win_resp = handle_artifact_request(
             &state,
@@ -608,5 +664,44 @@ mod tests {
         let sha = "e".repeat(64);
         let url = artifact_url("session-42", &sha);
         assert_eq!(parse_artifact_uri(&url), Some(("session-42", sha.as_str())));
+    }
+
+    #[test]
+    fn validate_open_path_in_os_enforces_workspace_boundary_and_blocks_executables() {
+        let data_dir = tempdir().unwrap();
+        let project_dir = tempdir().unwrap();
+        let outside_dir = tempdir().unwrap();
+
+        let state = AppState::init_with_secrets(
+            data_dir.path().to_path_buf(),
+            Arc::new(MemorySecretStore::new()),
+        )
+        .unwrap();
+        state
+            .db
+            .create_project(seri_storage::models::CreateProjectInput {
+                name: "Allowed".to_string(),
+                roots: vec![project_dir.path().to_string_lossy().to_string()],
+            })
+            .unwrap();
+
+        let good = project_dir.path().join("readme.md");
+        let bad_ext = project_dir.path().join("run.ps1");
+        let outside = outside_dir.path().join("note.txt");
+        std::fs::write(&good, "# hi").unwrap();
+        std::fs::write(&bad_ext, "Write-Host hi").unwrap();
+        std::fs::write(&outside, "secret").unwrap();
+
+        assert!(crate::commands::validate_open_path_in_os(&state, &good.to_string_lossy()).is_ok());
+        assert!(
+            crate::commands::validate_open_path_in_os(&state, &bad_ext.to_string_lossy())
+                .unwrap_err()
+                .contains("executable")
+        );
+        assert!(
+            crate::commands::validate_open_path_in_os(&state, &outside.to_string_lossy())
+                .unwrap_err()
+                .contains("outside authorized")
+        );
     }
 }
