@@ -18,8 +18,8 @@ use seri_core::{
 use seri_extensions::{format_reflex_steps_canonical, reflex_target_path, sha256_hex, ReviewInbox};
 use seri_providers::{CredentialKind, StallConfig, StreamRequest, TurnExecutionOptions};
 use seri_storage::models::{
-    NewReviewProposalInput, ReflexRecord, ReflexRunRecord, ReflexRunStatus, ReflexStep,
-    ReflexStepResult, ReflexStepStatus, ReviewProposalKind, SaveReflexInput,
+    CreateSessionInput, NewReviewProposalInput, ReflexRecord, ReflexRunRecord, ReflexRunStatus,
+    ReflexStep, ReflexStepResult, ReflexStepStatus, ReviewProposalKind, SaveReflexInput,
 };
 use seri_storage::redact::redact_text;
 use seri_tools::ToolSuite;
@@ -396,6 +396,44 @@ pub(crate) async fn run_reflex_impl(
     .await
 }
 
+fn resolve_reflex_execution_session_id(
+    state: &AppState,
+    reflex: &ReflexRecord,
+) -> Result<String, String> {
+    if let Some(source_id) = reflex
+        .source_session_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if state
+            .db
+            .get_session(source_id)
+            .map_err(|err| err.to_string())?
+            .is_some()
+        {
+            return Ok(source_id.to_string());
+        }
+    }
+    if let Some(existing) = state
+        .db
+        .list_sessions(&reflex.project_id)
+        .map_err(|err| err.to_string())?
+        .into_iter()
+        .next()
+    {
+        return Ok(existing.id);
+    }
+    let created = state
+        .db
+        .create_session(CreateSessionInput {
+            project_id: reflex.project_id.clone(),
+            title: Some(format!("Reflex · {}", reflex.name)),
+        })
+        .map_err(|err| err.to_string())?;
+    Ok(created.id)
+}
+
 pub(crate) async fn execute_reflex_with_deps<F>(
     state: &AppState,
     reflex: &ReflexRecord,
@@ -427,6 +465,8 @@ where
             .entry(k.clone())
             .or_insert_with(|| v.clone());
     }
+
+    let execution_session_id = resolve_reflex_execution_session_id(state, reflex)?;
 
     let run = state
         .db
@@ -500,7 +540,7 @@ where
 
         let ctx = ToolCallContext {
             project_id: reflex.project_id.clone(),
-            session_id: format!("reflex-run-{}", run.id),
+            session_id: execution_session_id.clone(),
             workspace_roots: workspace_roots.clone(),
             tool_call_id: format!("{}-{}", run.id, step.id),
         };
@@ -541,6 +581,8 @@ where
         }
 
         let primary_failure = failure_reason.unwrap_or_else(|| assertion_report.summary.clone());
+        let mut step_heal_tokens: u32 = 0;
+        let mut step_heal_note: Option<String> = None;
 
         // Attempt Surgical Self-Healing on this single failed step when permitted and configured.
         if reflex.allow_self_heal && !cancel.is_cancelled() {
@@ -564,10 +606,11 @@ where
 
                 match step_healer.heal(heal_req, cancel.clone()).await {
                     Ok(proposal) => {
+                        step_heal_tokens = proposal.tokens_used;
                         total_tokens = total_tokens.saturating_add(proposal.tokens_used);
                         let retry_ctx = ToolCallContext {
                             project_id: reflex.project_id.clone(),
-                            session_id: format!("reflex-run-{}", run.id),
+                            session_id: execution_session_id.clone(),
                             workspace_roots: workspace_roots.clone(),
                             tool_call_id: format!("{}-{}-healed", run.id, step.id),
                         };
@@ -629,21 +672,24 @@ where
                             continue;
                         } else {
                             let heal_err = retry_failure.unwrap_or(retry_assert.summary);
+                            let note = format!(
+                                "{} (repaired step still failed: {heal_err})",
+                                proposal.reason
+                            );
+                            step_heal_note = Some(note.clone());
                             on_event(ReflexRunEvent::HealingFinished {
                                 run_id: run.id.clone(),
                                 reflex_id: reflex.id.clone(),
                                 step_index,
                                 step_id: step.id.clone(),
                                 succeeded: false,
-                                heal_reason: format!(
-                                    "{} (repaired step still failed: {heal_err})",
-                                    proposal.reason
-                                ),
+                                heal_reason: note,
                                 tokens_used: proposal.tokens_used,
                             });
                         }
                     }
                     Err(heal_err) => {
+                        step_heal_note = Some(heal_err.clone());
                         on_event(ReflexRunEvent::HealingFinished {
                             run_id: run.id.clone(),
                             reflex_id: reflex.id.clone(),
@@ -664,9 +710,9 @@ where
             tool_name: step.tool_name.clone(),
             status: ReflexStepStatus::Failed,
             duration_ms: step_started.elapsed().as_millis() as u64,
-            tokens_used: 0,
+            tokens_used: step_heal_tokens,
             healed: false,
-            heal_reason: None,
+            heal_reason: step_heal_note,
             repaired_arguments_json: None,
             assertion_summary: assertion_report.summary,
             output_preview: truncate_preview(
@@ -982,5 +1028,92 @@ mod tests {
         assert_eq!(zero_token_run.total_tokens, 0);
         assert_eq!(zero_token_run.healed_steps, 0);
         assert_eq!(zero_token_run.patch_proposal_id, None);
+    }
+
+    #[tokio::test]
+    async fn reflex_write_file_succeeds_with_real_checkpoint_store_and_creates_undo_snapshot() {
+        use seri_storage::models::CreateProjectInput;
+        use seri_tools::{CategoryAction, PermissionMode, PermissionPolicy};
+
+        let data_dir = tempdir().unwrap();
+        let workspace = tempdir().unwrap();
+        let readme = workspace.path().join("README.md");
+        std::fs::write(&readme, "# Old\n").unwrap();
+
+        let state = AppState::init_with_secrets(
+            data_dir.path().to_path_buf(),
+            Arc::new(MemorySecretStore::new()),
+        )
+        .unwrap();
+        let project = state
+            .db
+            .create_project(CreateProjectInput {
+                name: "ReflexWriteProj".to_string(),
+                roots: vec![workspace.path().to_string_lossy().into_owned()],
+            })
+            .unwrap();
+
+        let reflex = state
+            .db
+            .save_reflex(SaveReflexInput {
+                id: None,
+                project_id: project.id.clone(),
+                name: "Update README".to_string(),
+                description: "Rewrites README deterministically".to_string(),
+                source_session_id: None,
+                params: Vec::new(),
+                steps: vec![ReflexStep {
+                    id: "step-1".to_string(),
+                    label: "Write README.md".to_string(),
+                    tool_name: "write_file".to_string(),
+                    arguments_json: serde_json::json!({
+                        "path": "README.md",
+                        "content": "# Updated by Reflex\n"
+                    })
+                    .to_string(),
+                    assertions: Vec::new(),
+                    continue_on_error: false,
+                }],
+                allow_self_heal: false,
+            })
+            .unwrap();
+
+        let policy = PermissionPolicy {
+            mode: PermissionMode::Auto,
+            project_write: CategoryAction::Allow,
+            ..Default::default()
+        };
+        let suite = Arc::new(
+            ToolSuite::new(
+                vec![workspace.path().to_path_buf()],
+                policy,
+                (*state.interrupts).clone(),
+            )
+            .unwrap()
+            .with_checkpoint_store(Arc::clone(&state.checkpoints)),
+        );
+
+        let run = execute_reflex_with_deps(
+            &state,
+            &reflex,
+            vec![workspace.path().to_path_buf()],
+            BTreeMap::new(),
+            suite,
+            None,
+            |_| {},
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(run.status, ReflexRunStatus::Succeeded);
+        assert_eq!(run.total_tokens, 0);
+        assert_eq!(
+            std::fs::read_to_string(&readme).unwrap(),
+            "# Updated by Reflex\n"
+        );
+        let sessions = state.db.list_sessions(&project.id).unwrap();
+        assert!(!sessions.is_empty());
+        let checkpoints = state.db.list_checkpoints(&sessions[0].id).unwrap();
+        assert!(!checkpoints.is_empty());
     }
 }
