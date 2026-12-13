@@ -3,15 +3,17 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use seri_core::ProviderSummaryGenerator;
+use seri_core::{load_agents_md, ProviderModelStreamer, ProviderSummaryGenerator};
 use seri_extensions::{
     approve_mcp_server, count_policy_rules, download_github_tarball, is_server_approved,
     parse_github_plugin_source, preview_evolve_run, redact_mcp_text,
-    requires_explicit_server_approval, run_evolver_pass_with_progress, sync_server_trust,
-    ArchivistConfig, EffectiveExtensions, McpServerSpec, McpToolDescriptor, McpTransportConfig,
-    MemoryScope, PluginSummary, PolicyEvolvePreview, PolicyEvolveProgress, PolicyEvolveReport,
-    PolicyRegressionStatus, ReviewProposalView, GLOBAL_MEMORY_CAP, POLICY_CHAR_CAP,
-    POLICY_MAX_RULES, PROJECT_MEMORY_CAP, USER_MEMORY_CAP,
+    requires_explicit_server_approval, run_evolver_pass_with_progress,
+    run_memory_consolidation_pass, sync_server_trust, ArchivistApprovalMode, ArchivistConfig,
+    ArchivistDirectMemoryWrite, ArchivistModelContext, ArchivistTrigger, EffectiveExtensions,
+    McpServerSpec, McpToolDescriptor, McpTransportConfig, MemoryScope, PluginSummary,
+    PolicyEvolvePreview, PolicyEvolveProgress, PolicyEvolveReport, PolicyRegressionStatus,
+    ReviewProposalView, GLOBAL_MEMORY_CAP, POLICY_CHAR_CAP, POLICY_MAX_RULES, PROJECT_MEMORY_CAP,
+    USER_MEMORY_CAP,
 };
 use seri_providers::{
     classify_model_tier, CredentialKind, ModelTier, StallConfig, StreamRequest,
@@ -20,11 +22,15 @@ use seri_providers::{
 use seri_storage::models::{PlanRecord, PlanStatus, PolicyVersionRecord};
 use seri_storage::redact::redact_text;
 use seri_storage::secrets::SecretKey;
+use specta_typescript::Number;
+use std::time::{SystemTime, UNIX_EPOCH};
 use url::Url;
 
-use crate::state::AppState;
+use crate::state::{AppState, MemoryUpdatedPayload, MEMORY_UPDATED_EVENT};
 
 const ARCHIVIST_CONFIG_SETTING_KEY: &str = "extensions.archivist.config";
+const MEMORY_AUTO_WRITES_SETTING_KEY: &str = "extensions.archivist.auto_writes";
+const MAX_MEMORY_AUTO_WRITE_HISTORY: usize = 25;
 const USER_MCP_SERVERS_SETTING_KEY: &str = "extensions.mcp.user_servers";
 const OFFICIAL_MCP_REGISTRY_URL: &str = "https://registry.modelcontextprotocol.io/v0/servers";
 const MCP_REGISTRY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
@@ -302,6 +308,42 @@ pub(crate) fn save_memory_content_impl(
     Ok(())
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct MemoryAutoWriteRecord {
+    pub id: String,
+    pub scope_key: String,
+    pub project_id: Option<String>,
+    pub scope_label: String,
+    pub action: String,
+    pub reason: String,
+    pub previous_content: String,
+    pub new_content: String,
+    #[serde(default)]
+    pub added_line: Option<String>,
+    pub curator_model: String,
+    #[specta(type = Number)]
+    pub created_at_ms: i64,
+    #[serde(default)]
+    pub reverted: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct MemoryConsolidateOutcome {
+    pub summary: String,
+    pub direct_writes: u32,
+    pub staged_proposals: u32,
+    pub curator_model: String,
+}
+
+fn now_epoch_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+        .unwrap_or(0)
+}
+
 pub(crate) fn get_archivist_config_impl(state: &AppState) -> Result<ArchivistConfig, String> {
     let Some(value) = state
         .db
@@ -310,24 +352,302 @@ pub(crate) fn get_archivist_config_impl(state: &AppState) -> Result<ArchivistCon
     else {
         return Ok(ArchivistConfig::default());
     };
-    Ok(serde_json::from_value(value).unwrap_or_default())
+    let has_approval_mode = value.get("approvalMode").is_some();
+    let mut cfg: ArchivistConfig = serde_json::from_value(value).unwrap_or_default();
+    if !has_approval_mode && !cfg.approval_required {
+        cfg.approval_mode = ArchivistApprovalMode::AutoAll;
+    }
+    Ok(cfg.normalize())
 }
 
 pub(crate) fn update_archivist_config_impl(
     state: &AppState,
-    config: ArchivistConfig,
+    mut config: ArchivistConfig,
 ) -> Result<ArchivistConfig, String> {
-    let normalized = ArchivistConfig {
-        enabled: config.enabled,
-        approval_required: config.approval_required,
-        tool_count_threshold: config.tool_count_threshold.clamp(1, 200),
-    };
+    if let Some(ref route) = config.curator_model {
+        if crate::arena::is_acp_provider_id(&route.provider_id) {
+            return Err(
+                "Google Antigravity (ACP) runtimes cannot be used as the background Archivist curator model. Choose an HTTP or local model instead."
+                    .to_string(),
+            );
+        }
+    }
+    // Keep legacy toggle callers (`approval_required` flipped while `approval_mode` stayed `ReviewAll`)
+    // consistent as well as explicit `approval_mode` updates.
+    if config.approval_mode == ArchivistApprovalMode::ReviewAll && !config.approval_required {
+        config.approval_mode = ArchivistApprovalMode::AutoAll;
+    }
+    let normalized = config.normalize();
     let value = serde_json::to_value(&normalized).map_err(|err| err.to_string())?;
     state
         .db
         .set_setting(ARCHIVIST_CONFIG_SETTING_KEY, &value)
         .map_err(|err| err.to_string())?;
     Ok(normalized)
+}
+
+pub(crate) fn list_memory_auto_writes_impl(
+    state: &AppState,
+) -> Result<Vec<MemoryAutoWriteRecord>, String> {
+    let Some(value) = state
+        .db
+        .get_setting(MEMORY_AUTO_WRITES_SETTING_KEY)
+        .map_err(|err| err.to_string())?
+    else {
+        return Ok(Vec::new());
+    };
+    Ok(serde_json::from_value(value).unwrap_or_default())
+}
+
+pub(crate) fn record_memory_auto_writes_impl(
+    state: &AppState,
+    curator_model: &str,
+    writes: &[ArchivistDirectMemoryWrite],
+) -> Result<Vec<MemoryAutoWriteRecord>, String> {
+    if writes.is_empty() {
+        return list_memory_auto_writes_impl(state);
+    }
+    let mut history = list_memory_auto_writes_impl(state).unwrap_or_default();
+    let base_ts = now_epoch_ms();
+    for (idx, w) in writes.iter().enumerate() {
+        history.insert(
+            0,
+            MemoryAutoWriteRecord {
+                id: format!("mem-auto-{}-{idx}", uuid::Uuid::new_v4().simple()),
+                scope_key: w.scope_key.clone(),
+                project_id: w.project_id.clone(),
+                scope_label: w.scope_label.clone(),
+                action: w.action.clone(),
+                reason: w.reason.clone(),
+                previous_content: w.previous_content.clone(),
+                new_content: w.new_content.clone(),
+                added_line: w.added_line.clone(),
+                curator_model: curator_model.to_string(),
+                created_at_ms: base_ts + idx as i64,
+                reverted: false,
+            },
+        );
+    }
+    history.truncate(MAX_MEMORY_AUTO_WRITE_HISTORY);
+    let value = serde_json::to_value(&history).map_err(|err| err.to_string())?;
+    state
+        .db
+        .set_setting(MEMORY_AUTO_WRITES_SETTING_KEY, &value)
+        .map_err(|err| err.to_string())?;
+    Ok(history)
+}
+
+pub(crate) fn undo_memory_auto_write_impl(
+    state: &AppState,
+    id: &str,
+) -> Result<Vec<MemoryAutoWriteRecord>, String> {
+    let target_id = id.trim();
+    if target_id.is_empty() {
+        return Err("Auto-write ID cannot be empty.".to_string());
+    }
+    let mut history = list_memory_auto_writes_impl(state)?;
+    let Some(entry) = history.iter_mut().find(|item| item.id == target_id) else {
+        return Err(format!("Memory auto-write '{target_id}' not found."));
+    };
+    if entry.reverted {
+        return Ok(history);
+    }
+
+    let scope = parse_memory_scope(&entry.scope_key, entry.project_id.as_deref())?;
+    let current = state
+        .memories
+        .read_scope(&scope)
+        .map_err(|err| err.to_string())?
+        .content;
+
+    let restored = if current == entry.new_content {
+        entry.previous_content.clone()
+    } else if entry.action == "add" {
+        if let Some(ref added) = entry.added_line {
+            let mut removed_once = false;
+            let remaining: Vec<&str> = current
+                .lines()
+                .filter(|line| {
+                    if !removed_once && *line == added.as_str() {
+                        removed_once = true;
+                        false
+                    } else {
+                        true
+                    }
+                })
+                .collect();
+            if !removed_once {
+                return Err(format!(
+                    "{} was edited after this auto-write and the added entry is no longer present.",
+                    entry.scope_label
+                ));
+            }
+            remaining.join("\n")
+        } else {
+            return Err(format!(
+                "{} changed on disk since this auto-write. Edit it manually in Memory & Skills.",
+                entry.scope_label
+            ));
+        }
+    } else {
+        return Err(format!(
+            "{} changed on disk since this auto-write. Edit it manually in Memory & Skills to avoid losing newer edits.",
+            entry.scope_label
+        ));
+    };
+
+    let event_project_id = entry.project_id.clone();
+    let event_curator_model = entry.curator_model.clone();
+    let event_scope_label = entry.scope_label.clone();
+
+    state
+        .memories
+        .write_scope_direct(&scope, &restored)
+        .map_err(|err| err.to_string())?;
+    entry.reverted = true;
+
+    let value = serde_json::to_value(&history).map_err(|err| err.to_string())?;
+    state
+        .db
+        .set_setting(MEMORY_AUTO_WRITES_SETTING_KEY, &value)
+        .map_err(|err| err.to_string())?;
+    state.emit_ui_event(
+        MEMORY_UPDATED_EVENT,
+        &MemoryUpdatedPayload {
+            project_id: event_project_id,
+            auto_saved_count: 0,
+            staged_count: 0,
+            curator_model: event_curator_model,
+            summary: Some(format!("Reverted memory change in {event_scope_label}")),
+        },
+    );
+    Ok(history)
+}
+
+pub(crate) async fn consolidate_memory_impl(
+    state: &AppState,
+    project_id: Option<&str>,
+) -> Result<MemoryConsolidateOutcome, String> {
+    let config = get_archivist_config_impl(state)?;
+    let Some(curator) = config.curator_model.clone() else {
+        return Err(
+            "Select a Curator Model under Background Archivist first to consolidate and prune memory."
+                .to_string(),
+        );
+    };
+    let cancel = state.scheduler_cancel.child_token();
+    let target = crate::chat::resolve_turn_target(
+        state,
+        "memory-consolidate",
+        &curator.provider_id,
+        &curator.model_id,
+        curator.credential_kind,
+        curator.credential_id.as_deref(),
+        &TurnExecutionOptions::default(),
+        &cancel,
+    )
+    .await?;
+
+    let base_request = StreamRequest {
+        provider_id: target.provider_id.clone(),
+        model_id: target.model_id.clone(),
+        credential_kind: target.credential_kind,
+        base_url: target.base_url.clone(),
+        api_key: target.api_key.clone(),
+        extra_headers: target.extra_headers.clone(),
+        system_prompt: None,
+        messages: Vec::new(),
+        tools: Vec::new(),
+        max_output_tokens: Some(target.max_output_tokens.map_or(2_048, |n| n.min(4_096))),
+        temperature: Some(0.1),
+        seed: None,
+        reasoning_effort: None,
+        capabilities: target.capabilities.clone(),
+        reasoning_support: target.reasoning_support.clone(),
+        openrouter: target.openrouter.clone(),
+        service_tier: target.service_tier.clone(),
+        ollama_num_ctx: target.ollama_num_ctx,
+        openrouter_sort: target.openrouter_sort.clone(),
+        stall: StallConfig::default(),
+    };
+    let streamer = ProviderModelStreamer::new(state.provider_client.clone(), target.adapter);
+
+    let normalized_project = project_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned);
+    let workspace_roots: Vec<PathBuf> = normalized_project
+        .as_deref()
+        .and_then(|pid| state.db.get_project(pid).ok().flatten())
+        .map(|proj| proj.roots.into_iter().map(PathBuf::from).collect())
+        .unwrap_or_default();
+    let workspace_context =
+        load_agents_md(&workspace_roots).map(|txt| crate::arena::truncate_chars(&txt, 3_000));
+
+    let mut model_ctx = ArchivistModelContext::new(
+        base_request,
+        "memory-consolidate",
+        normalized_project.clone(),
+        config,
+        ArchivistTrigger::ManualConsolidate,
+    );
+    model_ctx.curator_tier = target.model_tier;
+    model_ctx.pricing = target.pricing.clone();
+
+    let skills_dir = workspace_roots
+        .first()
+        .map(|root| root.join(".seri").join("skills"))
+        .unwrap_or_else(|| state.data_dir.join("skills"));
+
+    let report = run_memory_consolidation_pass(
+        &streamer,
+        &model_ctx,
+        workspace_context.as_deref(),
+        &state.review_inbox(),
+        &state.memories,
+        &skills_dir,
+        cancel,
+    )
+    .await
+    .map_err(|err| err.to_string())?;
+
+    let curator_label = if curator.label.trim().is_empty() {
+        target.model_display_name.clone()
+    } else {
+        curator.label
+    };
+    if !report.direct_memory_writes.is_empty() {
+        let _ = record_memory_auto_writes_impl(state, &curator_label, &report.direct_memory_writes);
+    }
+    let direct_writes = u32::try_from(report.direct_memory_writes.len()).unwrap_or(u32::MAX);
+    let staged_proposals = u32::try_from(report.staged.len()).unwrap_or(u32::MAX);
+    let summary = report.summary.unwrap_or_else(|| {
+        if direct_writes > 0 || staged_proposals > 0 {
+            format!("Consolidated memory ({direct_writes} auto-saved, {staged_proposals} staged).")
+        } else {
+            "Memory is already clean and non-redundant.".to_string()
+        }
+    });
+
+    if direct_writes > 0 || staged_proposals > 0 {
+        state.emit_ui_event(
+            MEMORY_UPDATED_EVENT,
+            &MemoryUpdatedPayload {
+                project_id: normalized_project,
+                auto_saved_count: direct_writes,
+                staged_count: staged_proposals,
+                curator_model: curator_label.clone(),
+                summary: Some(summary.clone()),
+            },
+        );
+    }
+
+    Ok(MemoryConsolidateOutcome {
+        summary,
+        direct_writes,
+        staged_proposals,
+        curator_model: curator_label,
+    })
 }
 
 pub(crate) fn get_policy_overview_impl(
@@ -1474,6 +1794,7 @@ mod tests {
                 enabled: false,
                 approval_required: false,
                 tool_count_threshold: 15,
+                ..Default::default()
             },
         )
         .unwrap();
@@ -1814,5 +2135,98 @@ mod tests {
         assert_eq!(parsed[1].args, vec!["-y", "@example/fs-mcp"]);
         assert_eq!(parsed[1].fields[0].name, "FS_TOKEN");
         assert!(parsed[1].fields[0].is_required);
+    }
+
+    #[test]
+    fn archivist_config_roundtrips_smart_auto_curator_and_rejects_acp() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::init_with_secrets(
+            dir.path().to_path_buf(),
+            std::sync::Arc::new(seri_storage::secrets::MemorySecretStore::new()),
+        )
+        .unwrap();
+
+        let acp_cfg = ArchivistConfig {
+            curator_model: Some(seri_extensions::ArchivistModelRoute {
+                label: "Gemini 4 Neon".to_string(),
+                provider_id: "antigravity-acp".to_string(),
+                model_id: "gemini-4-neon".to_string(),
+                credential_kind: CredentialKind::Subscription,
+                credential_id: None,
+            }),
+            ..Default::default()
+        };
+        assert!(update_archivist_config_impl(&state, acp_cfg).is_err());
+
+        let valid_cfg = ArchivistConfig {
+            enabled: true,
+            approval_required: false,
+            approval_mode: ArchivistApprovalMode::SmartAuto,
+            tool_count_threshold: 12,
+            curator_model: Some(seri_extensions::ArchivistModelRoute {
+                label: "GPT-5.6-Luna".to_string(),
+                provider_id: "openai".to_string(),
+                model_id: "gpt-5.6-luna".to_string(),
+                credential_kind: CredentialKind::ApiKey,
+                credential_id: Some("acct-1".to_string()),
+            }),
+            skip_on_local_small: true,
+        };
+        let saved = update_archivist_config_impl(&state, valid_cfg.clone()).unwrap();
+        assert_eq!(saved.approval_mode, ArchivistApprovalMode::SmartAuto);
+        assert!(!saved.approval_required);
+        let reloaded = get_archivist_config_impl(&state).unwrap();
+        assert_eq!(reloaded, saved);
+    }
+
+    #[test]
+    fn memory_auto_write_undo_restores_exact_state_or_removes_added_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::init_with_secrets(
+            dir.path().to_path_buf(),
+            std::sync::Arc::new(seri_storage::secrets::MemorySecretStore::new()),
+        )
+        .unwrap();
+        let scope = MemoryScope::Project {
+            project_id: "proj-1".to_string(),
+        };
+        let initial = "- [2026-04-01] Existing project invariant.";
+        state.memories.write_scope_direct(&scope, initial).unwrap();
+
+        let added_line = "- [2026-04-10] Use pnpm typecheck before PR.";
+        let after_auto = format!("{initial}\n{added_line}");
+        state
+            .memories
+            .write_scope_direct(&scope, &after_auto)
+            .unwrap();
+
+        let writes = vec![ArchivistDirectMemoryWrite {
+            scope_key: "memory-project".to_string(),
+            project_id: Some("proj-1".to_string()),
+            scope_label: "proj-1/MEMORY.md".to_string(),
+            path: state.memories.path_for(&scope).unwrap(),
+            action: "add".to_string(),
+            reason: "verified check command".to_string(),
+            previous_content: initial.to_string(),
+            new_content: after_auto.clone(),
+            added_line: Some(added_line.to_string()),
+        }];
+        let recorded = record_memory_auto_writes_impl(&state, "GPT-5.6-Luna", &writes).unwrap();
+        assert_eq!(recorded.len(), 1);
+        let write_id = recorded[0].id.clone();
+
+        // Simulate user adding another line AFTER the auto-write: surgical Undo must keep user's line!
+        let user_line = "- [2026-04-11] User manual note.";
+        state
+            .memories
+            .write_scope_direct(&scope, &format!("{after_auto}\n{user_line}"))
+            .unwrap();
+
+        let updated = undo_memory_auto_write_impl(&state, &write_id).unwrap();
+        assert!(updated[0].reverted);
+        let final_content = state.memories.read_scope(&scope).unwrap().content;
+        assert!(final_content.contains(initial));
+        assert!(final_content.contains(user_line));
+        assert!(!final_content.contains(added_line));
     }
 }

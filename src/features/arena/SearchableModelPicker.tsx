@@ -8,6 +8,10 @@ export interface SearchableModelPickerProps {
   value: string;
   onChange: (nextKey: string) => void;
   prefixLabel?: string;
+  allowAutoOption?: {
+    label: string;
+    subtitle?: string;
+  };
   ariaLabel: string;
   testId?: string;
 }
@@ -17,6 +21,7 @@ export function SearchableModelPicker({
   value,
   onChange,
   prefixLabel,
+  allowAutoOption,
   ariaLabel,
   testId,
 }: SearchableModelPickerProps) {
@@ -25,9 +30,13 @@ export function SearchableModelPicker({
   const containerRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
 
+  const isAutoSelected = Boolean(allowAutoOption) && value === "";
   const selected = useMemo(
-    () => models.find((m) => catalogModelKey(m) === value) ?? models[0] ?? null,
-    [models, value],
+    () =>
+      isAutoSelected
+        ? null
+        : (models.find((m) => catalogModelKey(m) === value) ?? models[0] ?? null),
+    [isAutoSelected, models, value],
   );
 
   const filtered = useMemo(() => {
@@ -81,9 +90,13 @@ export function SearchableModelPicker({
             <span className="shrink-0 font-mono text-[10.5px] text-[#63636E]">{prefixLabel}</span>
           )}
           <span className="truncate text-[12.5px] font-medium text-[#EAEAEF]">
-            {selected ? selected.displayName || selected.modelId : "Select model"}
+            {isAutoSelected
+              ? allowAutoOption?.label
+              : selected
+                ? selected.displayName || selected.modelId
+                : "Select model"}
           </span>
-          {selected && (
+          {!isAutoSelected && selected && (
             <span className="hidden truncate rounded-md bg-white/[0.05] px-1.5 py-0.5 font-mono text-[10px] text-[#8E8E99] sm:inline">
               {formatProviderBadge(selected)}
             </span>
@@ -125,6 +138,37 @@ export function SearchableModelPicker({
           </div>
 
           <div className="max-h-56 overflow-y-auto pr-0.5">
+            {allowAutoOption &&
+              (!query.trim() ||
+                allowAutoOption.label.toLowerCase().includes(query.trim().toLowerCase())) && (
+                <button
+                  type="button"
+                  data-testid={testId ? `${testId}-auto-option` : undefined}
+                  onClick={() => {
+                    onChange("");
+                    setOpen(false);
+                  }}
+                  className={`mb-1 flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left transition-colors duration-100 ${
+                    isAutoSelected
+                      ? "bg-white/[0.09] text-[#FAFAFA]"
+                      : "text-[#D4D4D8] hover:bg-white/[0.05] hover:text-[#FAFAFA]"
+                  }`}
+                >
+                  <div className="min-w-0">
+                    <div className="truncate text-[12.5px] font-medium">
+                      {allowAutoOption.label}
+                    </div>
+                    {allowAutoOption.subtitle && (
+                      <div className="truncate text-[10.5px] text-[#71717A]">
+                        {allowAutoOption.subtitle}
+                      </div>
+                    )}
+                  </div>
+                  {isAutoSelected && (
+                    <Check className="h-3.5 w-3.5 shrink-0 text-[#FAFAFA]" strokeWidth={1.9} />
+                  )}
+                </button>
+              )}
             {filtered.length === 0 ? (
               <div className="px-2.5 py-4 text-center text-[11.5px] text-[#71717A]">
                 No models match "{query}"

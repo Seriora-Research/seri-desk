@@ -586,4 +586,85 @@ describe("Phase 5 Settings: Pending Review (Memory & Skills) and Plugins & MCP",
       expect(within(evolveModal).queryByTestId("evolve-progress")).not.toBeInTheDocument();
     });
   });
+
+  it("configures Smart auto write policy, dedicated curator model, 1-click memory Undo, and Consolidate & prune", async () => {
+    const consolidateSpy = vi.fn().mockResolvedValue({
+      summary: "Removed 1 duplicate entry.",
+      directWrites: 1,
+      stagedProposals: 0,
+      curatorModel: "GPT-4.1",
+    });
+
+    const client = createPreviewClient({
+      providerKeys: { openai: "sk-test" },
+      memoryContents: {
+        user: "- [2026-04-01] Prefers concise summaries.\n- [2026-04-10] Auto-saved preference.",
+        global: "- [2026-04-01] Uses Rust workspace.",
+      },
+      memoryAutoWrites: [
+        {
+          id: "auto-1",
+          scopeKey: "user",
+          projectId: null,
+          scopeLabel: "USER.md",
+          action: "add",
+          reason: "Detected explicit formatting preference",
+          previousContent: "- [2026-04-01] Prefers concise summaries.",
+          newContent:
+            "- [2026-04-01] Prefers concise summaries.\n- [2026-04-10] Auto-saved preference.",
+          addedLine: "- [2026-04-10] Auto-saved preference.",
+          curatorModel: "GPT-4.1",
+          createdAtMs: 1_700_000_000_000,
+          reverted: false,
+        },
+      ],
+      onConsolidateMemory: consolidateSpy,
+    });
+
+    const store = createAppStore(client);
+    render(<App store={store} />);
+
+    fireEvent.click(await screen.findByTestId("settings-btn"));
+    const modal = await screen.findByTestId("settings-modal");
+    fireEvent.click(within(modal).getByTestId("settings-nav-review"));
+    fireEvent.click(await within(modal).findByTestId("review-tab-active"));
+
+    // Switch Write Policy to Smart auto
+    const smartBtn = await within(modal).findByTestId("archivist-mode-smart-auto");
+    fireEvent.click(smartBtn);
+    await waitFor(() => {
+      expect(within(modal).getByTestId("archivist-mode-smart-auto")).toHaveAttribute(
+        "aria-pressed",
+        "true",
+      );
+    });
+
+    // Consolidate is disabled until a dedicated Curator Model is chosen
+    expect(within(modal).getByTestId("memory-consolidate-btn")).toBeDisabled();
+
+    // Pick GPT-4.1 as dedicated Curator Model
+    fireEvent.click(within(modal).getByTestId("archivist-curator-picker"));
+    const popover = await within(modal).findByTestId("archivist-curator-picker-popover");
+    fireEvent.click(within(popover).getByText("GPT-4.1"));
+
+    await waitFor(() => {
+      expect(within(modal).getByTestId("memory-consolidate-btn")).not.toBeDisabled();
+    });
+
+    // Run Consolidate & prune
+    fireEvent.click(within(modal).getByTestId("memory-consolidate-btn"));
+    await waitFor(() => {
+      expect(consolidateSpy).toHaveBeenCalledTimes(1);
+      expect(within(modal).getByText(/Removed 1 duplicate entry\./)).toBeInTheDocument();
+    });
+
+    // 1-click Undo restores previous USER.md content
+    fireEvent.click(within(modal).getByTestId("memory-auto-undo-auto-1"));
+    await waitFor(() => {
+      expect(within(modal).getByTestId("memory-editor-user")).toHaveValue(
+        "- [2026-04-01] Prefers concise summaries.",
+      );
+      expect(within(modal).getByText("Reverted")).toBeInTheDocument();
+    });
+  });
 });
