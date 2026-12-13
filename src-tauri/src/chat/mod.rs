@@ -206,8 +206,17 @@ pub(crate) fn load_session_transcript_impl(
         .db
         .load_session_messages(session_id)
         .map_err(|err| err.to_string())?;
-    let archive =
-        ConversationArchive::load_from_db(&state.db, session_id).map_err(|err| err.to_string())?;
+    let compact_state = state
+        .db
+        .load_session_compact_state(session_id)
+        .map_err(|err| err.to_string())?;
+    let archive = ConversationArchive::from_stored_rows(
+        session_id,
+        &stored,
+        compact_state.window_start,
+        compact_state.recap_json,
+    )
+    .map_err(|err| err.to_string())?;
     let estimated_window_tokens = estimate_window_tokens(&archive.active_window());
     let compact_window_start = u32::try_from(archive.compact.window_start).unwrap_or(u32::MAX);
     let plans = state
@@ -605,6 +614,7 @@ where
             (*state.interrupts).clone(),
         )
         .map_err(|err| err.to_string())?
+        .with_http_client(state.web_http_client.clone())
         .with_eol_cache(Arc::clone(&state.eol_cache))
         .with_lsp_manager(Arc::clone(&state.lsp))
         .with_browser_manager(Arc::clone(&state.browser))

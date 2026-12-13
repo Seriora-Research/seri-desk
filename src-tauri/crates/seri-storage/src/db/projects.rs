@@ -721,13 +721,16 @@ impl Database {
                 "compact_window_start {compact_window_start} exceeds SQLite integer range"
             ))
         })?;
-        let prepared = prepare_message_rows(messages, withheld_tool_call_ids)?;
         let redacted_recap = serialize_redacted_recap(compact_recap)?;
 
         let mut conn = self.lock()?;
         let tx = conn.transaction()?;
 
-        replace_session_messages_tx(&tx, session_id, &prepared)?;
+        let existing = load_existing_messages_tx(&tx, session_id)?;
+        let prepared =
+            prepare_message_rows_with_existing(messages, withheld_tool_call_ids, &existing)?;
+
+        replace_session_messages_with_existing_tx(&tx, session_id, &existing, &prepared)?;
         tx.execute(
             "UPDATE sessions
              SET compact_window_start = ?1, compact_recap_json = ?2, updated_at_ms = ?3
@@ -1338,7 +1341,15 @@ fn prepare_message_rows(
     messages: &[StoredMessage],
     withheld_tool_call_ids: &HashSet<String>,
 ) -> Result<Vec<PreparedMessageRow>, StorageError> {
-    let mut prepared = Vec::with_capacity(messages.len());
+    prepare_message_rows_with_existing(messages, withheld_tool_call_ids, &[])
+}
+
+fn prepare_message_rows_with_existing(
+    messages: &[StoredMessage],
+    withheld_tool_call_ids: &HashSet<String>,
+    existing: &[ExistingMessageRow],
+) -> Result<Vec<PreparedMessageRow>, StorageError> {
+    let mut ordered: Vec<&StoredMessage> = Vec::with_capacity(messages.len());
     let mut seen_seqs = HashSet::with_capacity(messages.len());
 
     for msg in messages {
@@ -1354,6 +1365,36 @@ fn prepare_message_rows(
                 msg.seq
             )));
         }
+        ordered.push(msg);
+    }
+    ordered.sort_by_key(|msg| msg.seq);
+
+    let mut prepared = Vec::with_capacity(ordered.len());
+    let mut matching_prefix = withheld_tool_call_ids.is_empty();
+
+    for (idx, msg) in ordered.iter().enumerate() {
+        if matching_prefix {
+            if let Some(old) = existing.get(idx) {
+                if old.seq == msg.seq
+                    && old.role == msg.role
+                    && old.created_at_ms == msg.created_at_ms
+                    && old.search_text == msg.search_text
+                {
+                    let raw_json_str = serde_json::to_string(&msg.json)?;
+                    if raw_json_str == old.json_str {
+                        prepared.push(PreparedMessageRow {
+                            seq: old.seq,
+                            role: old.role.clone(),
+                            json_str: raw_json_str,
+                            search_text: old.search_text.clone(),
+                            created_at_ms: old.created_at_ms,
+                        });
+                        continue;
+                    }
+                }
+            }
+            matching_prefix = false;
+        }
 
         let (redacted_json, _) = redact_json(&msg.json, withheld_tool_call_ids);
         let json_str = serde_json::to_string(&redacted_json)?;
@@ -1366,15 +1407,13 @@ fn prepare_message_rows(
             created_at_ms: msg.created_at_ms,
         });
     }
-    prepared.sort_by_key(|row| row.seq);
     Ok(prepared)
 }
 
-fn replace_session_messages_tx(
+fn load_existing_messages_tx(
     tx: &rusqlite::Transaction<'_>,
     session_id: &str,
-    prepared: &[PreparedMessageRow],
-) -> Result<bool, StorageError> {
+) -> Result<Vec<ExistingMessageRow>, StorageError> {
     let exists: Option<i64> = tx
         .query_row(
             "SELECT 1 FROM sessions WHERE id = ?1",
@@ -1386,30 +1425,44 @@ fn replace_session_messages_tx(
         return Err(StorageError::NotFound(format!("session '{session_id}'")));
     }
 
-    let existing: Vec<ExistingMessageRow> = {
-        let mut stmt = tx.prepare(
-            "SELECT id, seq, role, json, search_text, created_at_ms
-             FROM messages
-             WHERE session_id = ?1
-             ORDER BY seq ASC",
-        )?;
-        let rows = stmt.query_map(params![session_id], |row| {
-            Ok(ExistingMessageRow {
-                id: row.get(0)?,
-                seq: row.get(1)?,
-                role: row.get(2)?,
-                json_str: row.get(3)?,
-                search_text: row.get(4)?,
-                created_at_ms: row.get(5)?,
-            })
-        })?;
-        let mut out = Vec::new();
-        for row in rows {
-            out.push(row?);
-        }
-        out
-    };
+    let mut stmt = tx.prepare(
+        "SELECT id, seq, role, json, search_text, created_at_ms
+         FROM messages
+         WHERE session_id = ?1
+         ORDER BY seq ASC",
+    )?;
+    let rows = stmt.query_map(params![session_id], |row| {
+        Ok(ExistingMessageRow {
+            id: row.get(0)?,
+            seq: row.get(1)?,
+            role: row.get(2)?,
+            json_str: row.get(3)?,
+            search_text: row.get(4)?,
+            created_at_ms: row.get(5)?,
+        })
+    })?;
+    let mut out = Vec::new();
+    for row in rows {
+        out.push(row?);
+    }
+    Ok(out)
+}
 
+fn replace_session_messages_tx(
+    tx: &rusqlite::Transaction<'_>,
+    session_id: &str,
+    prepared: &[PreparedMessageRow],
+) -> Result<bool, StorageError> {
+    let existing = load_existing_messages_tx(tx, session_id)?;
+    replace_session_messages_with_existing_tx(tx, session_id, &existing, prepared)
+}
+
+fn replace_session_messages_with_existing_tx(
+    tx: &rusqlite::Transaction<'_>,
+    session_id: &str,
+    existing: &[ExistingMessageRow],
+    prepared: &[PreparedMessageRow],
+) -> Result<bool, StorageError> {
     let mut prefix_len = 0;
     let min_len = existing.len().min(prepared.len());
     while prefix_len < min_len

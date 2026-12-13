@@ -572,6 +572,7 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
 
   const isPolicySeqCurrent = (pid: string | null, seq: number): boolean =>
     pid ? (projectPolicySeq.get(pid) ?? 0) === seq : globalPolicySeq === seq;
+  const foregroundCompletedAt = new Map<string, number>();
 
   return create<AppStore>()((set, get) => {
     const runSearch = async (query: string, projectId: string | null) => {
@@ -995,7 +996,40 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
         set({ activeSessionId: sessionId });
         recordNavEntry(targetProjectId, sessionId);
         if (sessionId) {
-          await Promise.all([get().loadTranscript(sessionId), get().loadCheckpoints(sessionId)]);
+          const state = get();
+          const cached = state.transcriptsBySession[sessionId];
+          const summary = (state.sessionsByProject[targetProjectId] ?? []).find(
+            (s) => s.id === sessionId,
+          );
+          const transcriptFresh =
+            cached !== undefined &&
+            summary !== undefined &&
+            cached.session.updatedAtMs === summary.updatedAtMs &&
+            summary.agentState !== "working" &&
+            !state.streamingBySession[sessionId]?.turnActive;
+
+          const tasks: Promise<unknown>[] = [get().loadCheckpoints(sessionId)];
+          if (!transcriptFresh) {
+            tasks.unshift(get().loadTranscript(sessionId));
+          } else if (cached) {
+            const available = getAvailableCatalogModels(
+              state.catalogModels,
+              state.providerStatuses,
+              state.subscriptionsOverview,
+              state.credentialAccounts,
+              state.localDiscoveries,
+            );
+            const visible = getVisibleCatalogModels(available, state.modelVisibility);
+            const resolved = resolveSelectedModelForSession(
+              visible,
+              state.selectedModel,
+              cached.session,
+            );
+            if (resolved) {
+              set({ selectedModel: resolved });
+            }
+          }
+          await Promise.all(tasks);
         }
       },
 
@@ -2052,6 +2086,7 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
 
           streamBuffer.flush();
           streamBuffer.dispose();
+          foregroundCompletedAt.set(sessionId, Date.now());
 
           const assistantMsg = [...transcript.messages]
             .reverse()
@@ -2159,6 +2194,7 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
         } catch (err) {
           streamBuffer.flush();
           streamBuffer.dispose();
+          foregroundCompletedAt.set(sessionId, Date.now());
           const message = formatError(err);
           set((state) => {
             const currentStream = state.streamingBySession[sessionId] ?? createEmptyStreamState();
@@ -3342,8 +3378,13 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
               : state.pendingInterruptBySession,
         }));
 
+        const recentlyCompletedForeground =
+          Date.now() - (foregroundCompletedAt.get(sessionId) ?? 0) < 2_000;
+        const turnActiveLocally = Boolean(get().streamingBySession[sessionId]?.turnActive);
         if (
           agentState === "idle" &&
+          !turnActiveLocally &&
+          !recentlyCompletedForeground &&
           (get().activeSessionId === sessionId || get().splitSessionId === sessionId)
         ) {
           void client
