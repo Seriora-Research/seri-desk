@@ -103,6 +103,16 @@ impl ExecutionModeRegistry {
             supports_verification: true,
             max_lanes: 3,
         });
+        reg.register(ExecutionModeSpec {
+            id: "persistent".to_string(),
+            slash_command: "/persistent".to_string(),
+            title: "Persistent Goal".to_string(),
+            description: "Iterate autonomously across verified cycles until Done Criteria are met (up to 24h).".to_string(),
+            default_isolation: IsolationLevel::OverlayCow,
+            supports_multi_model: false,
+            supports_verification: true,
+            max_lanes: 1,
+        });
         reg
     }
 
@@ -134,9 +144,14 @@ mod tests {
     fn registry_includes_arena_and_accepts_future_modes_cleanly() {
         let mut reg = ExecutionModeRegistry::with_builtins();
         assert!(reg.get("arena").is_some());
+        assert!(reg.get("persistent").is_some());
         assert_eq!(
             reg.find_by_slash("/arena").map(|m| m.id.as_str()),
             Some("arena")
+        );
+        assert_eq!(
+            reg.find_by_slash("/persistent").map(|m| m.id.as_str()),
+            Some("persistent")
         );
 
         reg.register(ExecutionModeSpec {
@@ -148,16 +163,6 @@ mod tests {
             supports_multi_model: true,
             supports_verification: true,
             max_lanes: 6,
-        });
-        reg.register(ExecutionModeSpec {
-            id: "persistent".to_string(),
-            slash_command: "/persistent".to_string(),
-            title: "Persistent Goal".to_string(),
-            description: "Iterate deeply until objective verification succeeds.".to_string(),
-            default_isolation: IsolationLevel::SharedReadOnly,
-            supports_multi_model: false,
-            supports_verification: true,
-            max_lanes: 1,
         });
 
         assert_eq!(reg.list().len(), 3);

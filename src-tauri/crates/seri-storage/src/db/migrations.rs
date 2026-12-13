@@ -5,7 +5,7 @@ use crate::models::GENERAL_PROJECT_ID;
 
 use super::now_ms;
 
-pub(super) const LATEST_SCHEMA_VERSION: i64 = 12;
+pub(super) const LATEST_SCHEMA_VERSION: i64 = 13;
 
 pub(super) const MIGRATION_V1_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS projects (
@@ -522,6 +522,70 @@ CREATE INDEX IF NOT EXISTS idx_reflex_runs_reflex_recent
     ON reflex_runs(reflex_id, started_at_ms DESC);
 "#;
 
+pub(super) const MIGRATION_V13_SQL: &str = r#"
+CREATE TABLE IF NOT EXISTS persistent_runs (
+    id TEXT PRIMARY KEY NOT NULL,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    goal TEXT NOT NULL,
+    done_criteria_json TEXT NOT NULL DEFAULT '[]',
+    status TEXT NOT NULL CHECK (status IN (
+        'planning', 'working', 'verifying', 'auditing', 'resting',
+        'waiting-human', 'paused', 'completed', 'budget-reached',
+        'failed', 'cancelled'
+    )),
+    isolation TEXT NOT NULL DEFAULT 'overlay-cow',
+    model_provider TEXT NOT NULL,
+    model_id TEXT NOT NULL,
+    credential_kind TEXT NOT NULL,
+    credential_id TEXT,
+    verify_command TEXT,
+    deadline_secs INTEGER NOT NULL DEFAULT 3600,
+    max_cycles INTEGER NOT NULL DEFAULT 12,
+    token_budget INTEGER,
+    cost_budget_usd REAL,
+    current_cycle INTEGER NOT NULL DEFAULT 0,
+    total_input_tokens INTEGER NOT NULL DEFAULT 0,
+    total_output_tokens INTEGER NOT NULL DEFAULT 0,
+    total_cost_usd REAL,
+    stagnation_count INTEGER NOT NULL DEFAULT 0,
+    working_ledger_json TEXT NOT NULL DEFAULT '{}',
+    pending_steer_note TEXT,
+    applied INTEGER NOT NULL DEFAULT 0,
+    started_at_ms INTEGER NOT NULL,
+    elapsed_active_ms INTEGER NOT NULL DEFAULT 0,
+    finished_at_ms INTEGER,
+    error TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_persistent_runs_session_recent
+    ON persistent_runs(session_id, started_at_ms DESC);
+
+CREATE INDEX IF NOT EXISTS idx_persistent_runs_project_recent
+    ON persistent_runs(project_id, started_at_ms DESC);
+
+CREATE TABLE IF NOT EXISTS persistent_cycles (
+    id TEXT PRIMARY KEY NOT NULL,
+    run_id TEXT NOT NULL REFERENCES persistent_runs(id) ON DELETE CASCADE,
+    cycle_index INTEGER NOT NULL,
+    phase_summary TEXT NOT NULL DEFAULT '',
+    verify_passed INTEGER,
+    verify_exit_code INTEGER,
+    lsp_errors INTEGER,
+    files_touched INTEGER NOT NULL DEFAULT 0,
+    added_lines INTEGER NOT NULL DEFAULT 0,
+    removed_lines INTEGER NOT NULL DEFAULT 0,
+    audit_verdict TEXT CHECK (audit_verdict IS NULL OR audit_verdict IN ('done', 'continue', 'pivot', 'ask-human')),
+    audit_reason TEXT,
+    tokens_used INTEGER NOT NULL DEFAULT 0,
+    duration_ms INTEGER NOT NULL DEFAULT 0,
+    created_at_ms INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_persistent_cycles_run_order
+    ON persistent_cycles(run_id, cycle_index ASC);
+"#;
+
 pub(super) fn verify_fts5_available(conn: &Connection) -> Result<(), StorageError> {
     let enabled: i64 = conn.query_row(
         "SELECT sqlite_compileoption_used('ENABLE_FTS5')",
@@ -637,6 +701,14 @@ pub(super) fn run_migrations(conn: &mut Connection) -> Result<bool, StorageError
         let tx = conn.transaction()?;
         tx.execute_batch(MIGRATION_V12_SQL)?;
         tx.pragma_update(None, "user_version", 12i64)?;
+        tx.commit()?;
+        migrated = true;
+    }
+
+    if current_version < 13 {
+        let tx = conn.transaction()?;
+        tx.execute_batch(MIGRATION_V13_SQL)?;
+        tx.pragma_update(None, "user_version", 13i64)?;
         tx.commit()?;
         migrated = true;
     }

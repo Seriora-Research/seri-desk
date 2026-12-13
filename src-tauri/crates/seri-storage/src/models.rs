@@ -1357,3 +1357,239 @@ pub struct ReflexRunRecord {
     #[specta(type = Option<Number>)]
     pub finished_at_ms: Option<i64>,
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "kebab-case")]
+pub enum PersistentRunStatus {
+    Planning,
+    Working,
+    Verifying,
+    Auditing,
+    Resting,
+    WaitingHuman,
+    Paused,
+    Completed,
+    BudgetReached,
+    Failed,
+    Cancelled,
+}
+
+impl PersistentRunStatus {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Planning => "planning",
+            Self::Working => "working",
+            Self::Verifying => "verifying",
+            Self::Auditing => "auditing",
+            Self::Resting => "resting",
+            Self::WaitingHuman => "waiting-human",
+            Self::Paused => "paused",
+            Self::Completed => "completed",
+            Self::BudgetReached => "budget-reached",
+            Self::Failed => "failed",
+            Self::Cancelled => "cancelled",
+        }
+    }
+
+    pub fn from_db_str(value: &str) -> Option<Self> {
+        match value {
+            "planning" => Some(Self::Planning),
+            "working" => Some(Self::Working),
+            "verifying" => Some(Self::Verifying),
+            "auditing" => Some(Self::Auditing),
+            "resting" => Some(Self::Resting),
+            "waiting-human" => Some(Self::WaitingHuman),
+            "paused" => Some(Self::Paused),
+            "completed" => Some(Self::Completed),
+            "budget-reached" => Some(Self::BudgetReached),
+            "failed" => Some(Self::Failed),
+            "cancelled" => Some(Self::Cancelled),
+            _ => None,
+        }
+    }
+
+    pub const fn is_active(self) -> bool {
+        matches!(
+            self,
+            Self::Planning | Self::Working | Self::Verifying | Self::Auditing | Self::Resting
+        )
+    }
+
+    pub const fn is_terminal(self) -> bool {
+        matches!(
+            self,
+            Self::Completed | Self::BudgetReached | Self::Failed | Self::Cancelled
+        )
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "kebab-case")]
+pub enum PersistentAuditVerdict {
+    Done,
+    Continue,
+    Pivot,
+    AskHuman,
+}
+
+impl PersistentAuditVerdict {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Done => "done",
+            Self::Continue => "continue",
+            Self::Pivot => "pivot",
+            Self::AskHuman => "ask-human",
+        }
+    }
+
+    pub fn from_db_str(value: &str) -> Option<Self> {
+        match value {
+            "done" => Some(Self::Done),
+            "continue" => Some(Self::Continue),
+            "pivot" => Some(Self::Pivot),
+            "ask-human" => Some(Self::AskHuman),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct PersistentHypothesisRecord {
+    pub cycle: u32,
+    pub approach: String,
+    pub outcome: String,
+    pub evidence: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkingLedger {
+    #[serde(default)]
+    pub goal: String,
+    #[serde(default)]
+    pub done_criteria: Vec<String>,
+    #[serde(default)]
+    pub verified_facts: Vec<String>,
+    #[serde(default)]
+    pub hypotheses_tried: Vec<PersistentHypothesisRecord>,
+    #[serde(default)]
+    pub last_verify_summary: Option<String>,
+    #[serde(default)]
+    pub next_plan: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct PersistentCycleRecord {
+    pub id: String,
+    pub run_id: String,
+    pub cycle_index: u32,
+    pub phase_summary: String,
+    pub verify_passed: Option<bool>,
+    pub verify_exit_code: Option<i32>,
+    pub lsp_errors: Option<u32>,
+    pub files_touched: u32,
+    pub added_lines: u32,
+    pub removed_lines: u32,
+    pub audit_verdict: Option<PersistentAuditVerdict>,
+    pub audit_reason: Option<String>,
+    #[specta(type = Number)]
+    pub tokens_used: u64,
+    #[specta(type = Number)]
+    pub duration_ms: u64,
+    #[specta(type = Number)]
+    pub created_at_ms: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct PersistentRunRecord {
+    pub id: String,
+    pub project_id: String,
+    pub session_id: String,
+    pub goal: String,
+    pub done_criteria: Vec<String>,
+    pub status: PersistentRunStatus,
+    pub isolation: String,
+    pub model_provider: String,
+    pub model_id: String,
+    pub credential_kind: String,
+    pub credential_id: Option<String>,
+    pub verify_command: Option<String>,
+    #[specta(type = Number)]
+    pub deadline_secs: u64,
+    pub max_cycles: u32,
+    #[specta(type = Option<Number>)]
+    pub token_budget: Option<u64>,
+    pub cost_budget_usd: Option<f64>,
+    pub current_cycle: u32,
+    #[specta(type = Number)]
+    pub total_input_tokens: u64,
+    #[specta(type = Number)]
+    pub total_output_tokens: u64,
+    pub total_cost_usd: Option<f64>,
+    pub stagnation_count: u32,
+    pub working_ledger: WorkingLedger,
+    pub pending_steer_note: Option<String>,
+    pub applied: bool,
+    #[specta(type = Number)]
+    pub started_at_ms: i64,
+    #[specta(type = Number)]
+    pub elapsed_active_ms: u64,
+    #[specta(type = Option<Number>)]
+    pub finished_at_ms: Option<i64>,
+    pub error: Option<String>,
+    pub cycles: Vec<PersistentCycleRecord>,
+}
+
+#[derive(Debug, Clone)]
+pub struct CreatePersistentRunInput {
+    pub project_id: String,
+    pub session_id: String,
+    pub goal: String,
+    pub done_criteria: Vec<String>,
+    pub isolation: String,
+    pub model_provider: String,
+    pub model_id: String,
+    pub credential_kind: String,
+    pub credential_id: Option<String>,
+    pub verify_command: Option<String>,
+    pub deadline_secs: u64,
+    pub max_cycles: u32,
+    pub token_budget: Option<u64>,
+    pub cost_budget_usd: Option<f64>,
+    pub working_ledger: WorkingLedger,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct UpdatePersistentRunPatch {
+    pub status: Option<PersistentRunStatus>,
+    pub current_cycle: Option<u32>,
+    pub total_input_tokens: Option<u64>,
+    pub total_output_tokens: Option<u64>,
+    pub total_cost_usd: Option<Option<f64>>,
+    pub stagnation_count: Option<u32>,
+    pub working_ledger: Option<WorkingLedger>,
+    pub applied: Option<bool>,
+    pub elapsed_active_ms: Option<u64>,
+    pub finished_at_ms: Option<Option<i64>>,
+    pub error: Option<Option<String>>,
+}
+
+#[derive(Debug, Clone)]
+pub struct RecordPersistentCycleInput {
+    pub run_id: String,
+    pub cycle_index: u32,
+    pub phase_summary: String,
+    pub verify_passed: Option<bool>,
+    pub verify_exit_code: Option<i32>,
+    pub lsp_errors: Option<u32>,
+    pub files_touched: u32,
+    pub added_lines: u32,
+    pub removed_lines: u32,
+    pub audit_verdict: Option<PersistentAuditVerdict>,
+    pub audit_reason: Option<String>,
+    pub tokens_used: u64,
+    pub duration_ms: u64,
+}
