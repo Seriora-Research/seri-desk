@@ -7,6 +7,7 @@ use tauri::{Emitter, Manager};
 use tauri_specta::{collect_commands, Builder};
 
 pub mod acp;
+pub mod arena;
 pub mod automation;
 pub mod chat;
 pub mod commands;
@@ -160,8 +161,17 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             commands::run_reflex,
             commands::cancel_reflex_run,
             commands::list_reflex_runs,
+            commands::list_execution_modes,
+            commands::run_arena,
+            commands::get_arena_run,
+            commands::cancel_arena_run,
+            commands::discard_arena_run,
+            commands::apply_arena_lane,
+            commands::graft_arena_lanes,
+            commands::apply_arena_graft,
         ])
         .typ::<crate::reflex::ReflexRunEvent>()
+        .typ::<seri_core::ModeProgressEvent>()
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]

@@ -463,7 +463,7 @@ where
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) async fn run_ephemeral_loop<F>(
+pub async fn run_ephemeral_loop<F>(
     ctx: TurnContext,
     archive: &mut ConversationArchive,
     streamer: &dyn ModelStreamer,

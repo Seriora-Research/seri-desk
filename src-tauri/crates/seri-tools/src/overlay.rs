@@ -222,6 +222,7 @@ pub struct VerifySlotOutcome {
     pub command: String,
     pub exit_code: i32,
     pub passed: bool,
+    #[specta(type = specta_typescript::Number)]
     pub duration_ms: u64,
     pub output_preview: String,
 }
@@ -352,7 +353,7 @@ fn format_cmd_with_env(command: &str, envs: &[(String, String)]) -> String {
     }
 }
 
-fn sync_workspace_into_slot(src_root: &Path, dst_root: &Path) -> Result<(), ToolError> {
+pub fn sync_workspace_into_slot(src_root: &Path, dst_root: &Path) -> Result<(), ToolError> {
     const LINK_OR_SKIP_HEAVY_DIRS: &[&str] = &["node_modules", ".venv", "venv"];
     const SKIP_DIRS: &[&str] = &[
         ".git",
@@ -396,6 +397,110 @@ fn sync_workspace_into_slot(src_root: &Path, dst_root: &Path) -> Result<(), Tool
     }
 
     copy_recursive(src_root, dst_root)
+}
+
+/// Scans an isolated shadow directory against `base_root` and records every created, modified, or
+/// deleted file into `overlay` (mapped back to `base_root` paths) without mutating `base_root`.
+pub fn capture_directory_changes_into_overlay(
+    base_root: &Path,
+    shadow_root: &Path,
+    overlay: &WorkspaceOverlay,
+) -> Result<(), ToolError> {
+    const SKIP_DIRS: &[&str] = &[
+        ".git",
+        "target",
+        "dist",
+        "build",
+        ".next",
+        ".seri-verify-tmp",
+        "node_modules",
+        ".venv",
+        "venv",
+    ];
+
+    fn scan_shadow(
+        base_root: &Path,
+        shadow_root: &Path,
+        cur_shadow: &Path,
+        overlay: &WorkspaceOverlay,
+    ) -> Result<(), ToolError> {
+        let entries =
+            fs::read_dir(cur_shadow).map_err(|err| ToolError::Execution(err.to_string()))?;
+        for entry in entries {
+            let entry = entry.map_err(|err| ToolError::Execution(err.to_string()))?;
+            let name = entry.file_name();
+            let name_str = name.to_string_lossy();
+            let ft = entry
+                .file_type()
+                .map_err(|err| ToolError::Execution(err.to_string()))?;
+            if ft.is_symlink() {
+                continue;
+            }
+            let shadow_path = entry.path();
+            if ft.is_dir() {
+                if SKIP_DIRS.iter().any(|d| *d == name_str) {
+                    continue;
+                }
+                scan_shadow(base_root, shadow_root, &shadow_path, overlay)?;
+            } else if ft.is_file() {
+                let Ok(rel) = shadow_path.strip_prefix(shadow_root) else {
+                    continue;
+                };
+                let base_path = base_root.join(rel);
+                let Ok(shadow_bytes) = fs::read(&shadow_path) else {
+                    continue;
+                };
+                let changed = match fs::read(&base_path) {
+                    Ok(base_bytes) => base_bytes != shadow_bytes,
+                    Err(_) => true,
+                };
+                if changed {
+                    overlay.write_bytes(&base_path, shadow_bytes);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn scan_deletions(
+        base_root: &Path,
+        shadow_root: &Path,
+        cur_base: &Path,
+        overlay: &WorkspaceOverlay,
+    ) -> Result<(), ToolError> {
+        let entries =
+            fs::read_dir(cur_base).map_err(|err| ToolError::Execution(err.to_string()))?;
+        for entry in entries {
+            let entry = entry.map_err(|err| ToolError::Execution(err.to_string()))?;
+            let name = entry.file_name();
+            let name_str = name.to_string_lossy();
+            let ft = entry
+                .file_type()
+                .map_err(|err| ToolError::Execution(err.to_string()))?;
+            if ft.is_symlink() {
+                continue;
+            }
+            let base_path = entry.path();
+            if ft.is_dir() {
+                if SKIP_DIRS.iter().any(|d| *d == name_str) {
+                    continue;
+                }
+                scan_deletions(base_root, shadow_root, &base_path, overlay)?;
+            } else if ft.is_file() {
+                let Ok(rel) = base_path.strip_prefix(base_root) else {
+                    continue;
+                };
+                if !shadow_root.join(rel).exists() {
+                    overlay.delete_path(&base_path);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    scan_shadow(base_root, shadow_root, shadow_root, overlay)?;
+    scan_deletions(base_root, shadow_root, base_root, overlay)?;
+    Ok(())
 }
 
 fn link_directory_best_effort(src: &Path, dst: &Path) -> Result<(), std::io::Error> {

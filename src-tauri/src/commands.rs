@@ -1745,6 +1745,70 @@ pub async fn list_reflex_runs(
     crate::reflex::list_reflex_runs_impl(&state, &reflex_id, limit)
 }
 
+#[tauri::command]
+#[specta::specta]
+pub async fn list_execution_modes() -> Result<Vec<seri_core::ExecutionModeSpec>, String> {
+    Ok(crate::arena::list_execution_modes_impl())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn run_arena(
+    state: State<'_, AppState>,
+    input: crate::arena::RunArenaInput,
+) -> Result<crate::arena::ArenaRunView, String> {
+    crate::arena::run_arena_impl(&state, input).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn get_arena_run(
+    state: State<'_, AppState>,
+    run_id: String,
+) -> Result<Option<crate::arena::ArenaRunView>, String> {
+    Ok(crate::arena::get_arena_run_impl(&state, &run_id))
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn cancel_arena_run(state: State<'_, AppState>, run_id: String) -> Result<bool, String> {
+    Ok(crate::arena::cancel_arena_run_impl(&state, &run_id))
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn discard_arena_run(state: State<'_, AppState>, run_id: String) -> Result<bool, String> {
+    Ok(crate::arena::discard_arena_run_impl(&state, &run_id))
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn apply_arena_lane(
+    state: State<'_, AppState>,
+    run_id: String,
+    lane_id: String,
+) -> Result<crate::arena::ApplyArenaOutcome, String> {
+    crate::arena::apply_arena_lane_impl(&state, &run_id, &lane_id)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn graft_arena_lanes(
+    state: State<'_, AppState>,
+    input: crate::arena::GraftArenaInput,
+) -> Result<crate::arena::ArenaRunView, String> {
+    crate::arena::graft_arena_lanes_impl(&state, input).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn apply_arena_graft(
+    state: State<'_, AppState>,
+    run_id: String,
+) -> Result<crate::arena::ApplyArenaOutcome, String> {
+    crate::arena::apply_arena_graft_impl(&state, &run_id)
+}
+
 fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
