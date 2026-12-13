@@ -74,7 +74,7 @@ pub fn validate_todo_items(items: &[TodoItem]) -> Result<Vec<TodoItem>, CoreErro
 pub fn todo_tool_definition() -> ToolDefinition {
     ToolDefinition {
         name: TODO_TOOL_NAME.to_string(),
-        description: "Replace the session checklist for multi-step work. Pass the full ordered list of items and keep each item's id stable across updates.".to_string(),
+        description: "Show the user a live step-by-step checklist for multi-step work (3+ distinct steps). Call it alongside your first tool call with the active step marked 'in_progress' and remaining steps 'pending', update as you move between steps, and mark all steps 'done' when complete. Skip for simple questions or 1-2 step tasks. Pass the full ordered list and keep each item's id stable across updates.".to_string(),
         parameters: json!({
             "type": "object",
             "properties": {
