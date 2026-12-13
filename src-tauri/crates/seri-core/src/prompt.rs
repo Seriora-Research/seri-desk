@@ -176,7 +176,7 @@ pub fn build_stable_tier(mode: PromptMode) -> String {
 - `glob` / `grep` — locate files by pattern or search file contents with regex.
 - `shell` — run OS commands for system diagnostics, optimization, automation, builds, tests, or utilities that file tools cannot perform.
 - `web_search` / `web_fetch` — search the web and read public web pages for current facts, documentation, or troubleshooting.
-- `todo` — track multi-step work with a replace-all checklist (keep item ids stable across calls).
+- `todo` — show a live step-by-step checklist for multi-step work (3+ distinct steps); call alongside your first step, update as you advance, keep item ids stable, and skip for simple 1-2 step tasks.
 - `dispatch_subagents` — run independent sub-tasks in parallel when work is genuinely parallelizable.
 - `skill` & MCP tools — load matching skills or call configured external service tools when relevant.",
         PromptMode::ReadOnly => "\

@@ -18,6 +18,7 @@ import {
 } from "./chatModels";
 import { StreamingAssistantBubble } from "./MessageBubble";
 import { SubagentActivityBar } from "./SubagentCard";
+import { TodoBlock } from "./TodoBlock";
 import { ToolActivityCard, ToolActivityGroup, TurnWorkDisclosure } from "./ToolActivityCard";
 
 const SAMPLE_MULTI_HUNK_DIFF: FileDiff_Serialize = {
@@ -371,6 +372,32 @@ describe("Phase 4 Tools, Interrupts, DiffViewer, and Checkpoints UI", () => {
     expect(screen.getByTestId("subagents-completed-list")).toHaveTextContent(
       "Security & Feature Auditor",
     );
+
+    rerender(
+      <TodoBlock
+        items={[
+          { id: "1", content: "Inspect wiring", status: "done" },
+          { id: "2", content: "Implement fix", status: "in_progress" },
+          { id: "3", content: "Verify tests", status: "pending" },
+        ]}
+      />,
+    );
+    expect(screen.getByTestId("todo-block")).toHaveTextContent("Implement fix");
+    expect(screen.queryByTestId("todo-block-toggle")).not.toBeInTheDocument();
+
+    rerender(
+      <TodoBlock
+        items={[
+          { id: "1", content: "Inspect wiring", status: "done" },
+          { id: "2", content: "Implement fix", status: "done" },
+          { id: "3", content: "Verify tests", status: "done" },
+        ]}
+      />,
+    );
+    expect(screen.getByTestId("todo-block-toggle")).toHaveTextContent("Completed 3 steps");
+    expect(screen.getByTestId("todo-block")).not.toHaveTextContent("Verify tests");
+    fireEvent.click(screen.getByTestId("todo-block-toggle"));
+    expect(screen.getByTestId("todo-block")).toHaveTextContent("Verify tests");
   });
 
   it("streams inline InterruptCard and live ToolActivityCard with DiffViewer inside ChatView", async () => {
