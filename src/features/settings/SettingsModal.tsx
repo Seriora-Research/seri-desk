@@ -5,6 +5,7 @@ import {
   Cpu,
   FolderKanban,
   GitPullRequest,
+  Globe,
   KeyRound,
   Layers,
   type LucideIcon,
@@ -16,6 +17,7 @@ import {
 import { Badge, Button, Modal } from "../../components/ui";
 import { type SettingsSection, useAppSelector } from "../../stores/appStore";
 import { AutomationsSettings } from "./AutomationsSettings";
+import { BrowserSettings } from "./BrowserSettings";
 import { DiagnosticsSettings } from "./DiagnosticsSettings";
 import { LocalModelsSettings } from "./LocalModelsSettings";
 import { LspSettings } from "./LspSettings";
@@ -65,6 +67,11 @@ const SETTINGS_SECTIONS: readonly SettingsSectionSpec[] = [
     icon: Code2,
   },
   {
+    id: "browser",
+    label: "Browser",
+    icon: Globe,
+  },
+  {
     id: "projects",
     label: "Projects",
     icon: FolderKanban,
@@ -105,6 +112,8 @@ function renderSettingsSection(activeSection: SettingsSection) {
       return <PermissionsSettings />;
     case "lsp":
       return <LspSettings />;
+    case "browser":
+      return <BrowserSettings />;
     case "projects":
       return <ProjectsSettings />;
     case "automations":

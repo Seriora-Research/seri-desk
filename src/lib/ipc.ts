@@ -8,6 +8,8 @@ import {
   type AppInfo,
   type ArchivistConfig,
   type AttachedImageView,
+  type BrowserConfig_Deserialize,
+  type BrowserRuntimeStatus_Serialize,
   type CatalogModel_Serialize,
   type ChatMessageView_Serialize,
   type CheckpointRecord,
@@ -339,6 +341,9 @@ export interface DesktopClient {
   setAcpBinaryPath(path: string | null): Promise<AcpRuntimeStatus>;
   getLspStatus(): Promise<LspStatusOverview_Serialize>;
   updateLspConfig(config: LspConfig_Deserialize): Promise<LspStatusOverview_Serialize>;
+  getBrowserRuntimeStatus(): Promise<BrowserRuntimeStatus_Serialize>;
+  updateBrowserConfig(config: BrowserConfig_Deserialize): Promise<BrowserRuntimeStatus_Serialize>;
+  closeSessionBrowser(sessionId: string): Promise<BrowserRuntimeStatus_Serialize>;
 }
 
 export interface PreviewMessageSeed {
@@ -407,6 +412,7 @@ export interface PreviewSeed {
   acpStatus?: Partial<AcpRuntimeStatus>;
   acpModels?: CatalogModel_Serialize[];
   lspStatus?: Partial<LspStatusOverview_Serialize>;
+  browserStatus?: Partial<BrowserRuntimeStatus_Serialize>;
   externalCodexAuth?: { accountId: string; planType?: string | null } | null;
   localEndpoints?: LocalEndpointRecord[];
   localDiscoveries?: Record<string, PreviewLocalDiscoverySeed>;
@@ -841,6 +847,9 @@ export function createTauriClient(): DesktopClient {
     setAcpBinaryPath: (path) => commands.setAcpBinaryPath(path),
     getLspStatus: () => commands.getLspStatus(),
     updateLspConfig: (config) => commands.updateLspConfig(config),
+    getBrowserRuntimeStatus: () => commands.getBrowserRuntimeStatus(),
+    updateBrowserConfig: (config) => commands.updateBrowserConfig(config),
+    closeSessionBrowser: (sessionId) => commands.closeSessionBrowser(sessionId),
   };
 }
 
@@ -1814,6 +1823,20 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
       },
     ],
     ...(seed.lspStatus ?? {}),
+  };
+
+  let browserStatus: BrowserRuntimeStatus_Serialize = {
+    enabled: true,
+    headless: true,
+    allowLocalhost: true,
+    binaryFound: true,
+    browserKind: "edge",
+    binaryPath: "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
+    customBinaryPath: null,
+    activeSessions: [],
+    installHint:
+      "Install Microsoft Edge, Google Chrome, or Brave, or configure a custom Chromium binary path in Settings → Browser.",
+    ...(seed.browserStatus ?? {}),
   };
 
   return {
@@ -4228,6 +4251,43 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
       return {
         ...lspStatus,
         servers: lspStatus.servers.map((s) => ({ ...s })),
+      };
+    },
+    async getBrowserRuntimeStatus() {
+      return {
+        ...browserStatus,
+        activeSessions: browserStatus.activeSessions.map((s) => ({ ...s })),
+      };
+    },
+    async updateBrowserConfig(config) {
+      const trimmed = config.customBinaryPath?.trim() || null;
+      browserStatus = {
+        ...browserStatus,
+        enabled: config.enabled,
+        headless: config.headless,
+        allowLocalhost: config.allowLocalhost,
+        customBinaryPath: trimmed,
+        binaryFound: Boolean(trimmed || seed.browserStatus?.binaryFound !== false),
+        binaryPath:
+          trimmed ??
+          seed.browserStatus?.binaryPath ??
+          "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
+        browserKind: trimmed ? "custom" : (seed.browserStatus?.browserKind ?? "edge"),
+        activeSessions: config.enabled ? browserStatus.activeSessions : [],
+      };
+      return {
+        ...browserStatus,
+        activeSessions: browserStatus.activeSessions.map((s) => ({ ...s })),
+      };
+    },
+    async closeSessionBrowser(sessionId) {
+      browserStatus = {
+        ...browserStatus,
+        activeSessions: browserStatus.activeSessions.filter((s) => s.sessionId !== sessionId),
+      };
+      return {
+        ...browserStatus,
+        activeSessions: browserStatus.activeSessions.map((s) => ({ ...s })),
       };
     },
   };

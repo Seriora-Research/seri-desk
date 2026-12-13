@@ -8,6 +8,7 @@ import {
   Download,
   GitBranch,
   GitFork,
+  Globe,
   History,
   Minimize2,
   Minus,
@@ -35,6 +36,7 @@ export function ChatHeader() {
   const activeSessionId = useAppSelector((s) => s.activeSessionId);
   const splitSessionId = useAppSelector((s) => s.splitSessionId);
   const worktreeStatusBySession = useAppSelector((s) => s.worktreeStatusBySession);
+  const activeBrowserUrlBySession = useAppSelector((s) => s.activeBrowserUrlBySession);
   const transcriptsBySession = useAppSelector((s) => s.transcriptsBySession);
   const streamingBySession = useAppSelector((s) => s.streamingBySession);
   const compactingBySession = useAppSelector((s) => s.compactingBySession);
@@ -59,10 +61,14 @@ export function ChatHeader() {
   const refreshWorktreeStatus = useAppSelector((s) => s.refreshWorktreeStatus);
   const applySessionWorktree = useAppSelector((s) => s.applySessionWorktree);
   const discardSessionWorktree = useAppSelector((s) => s.discardSessionWorktree);
+  const closeSessionBrowser = useAppSelector((s) => s.closeSessionBrowser);
 
   const activeProject = projects.find((project) => project.id === activeProjectId) ?? projects[0];
   const sessions = sessionsByProject[activeProjectId] ?? [];
   const activeSession = sessions.find((session) => session.id === activeSessionId) ?? null;
+  const activeBrowserUrl = activeSession
+    ? (activeBrowserUrlBySession[activeSession.id] ?? null)
+    : null;
   const transcript = activeSession ? transcriptsBySession[activeSession.id] : undefined;
   const isStreaming = activeSession
     ? Boolean(streamingBySession[activeSession.id]?.turnActive)
@@ -465,6 +471,27 @@ export function ChatHeader() {
       <div className="flex shrink-0 items-center gap-0.5">
         {activeSession ? (
           <>
+            {activeBrowserUrl !== null && (
+              <div
+                data-testid="browser-active-pill"
+                title={`Active browser session: ${activeBrowserUrl}`}
+                className="mr-1.5 flex items-center gap-1.5 rounded-md bg-white/[0.045] px-2 py-0.5 text-[11px]"
+              >
+                <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#86efac]" />
+                <Globe className="h-3 w-3 shrink-0 text-[#A1A1AA]" strokeWidth={1.6} />
+                <span className="text-[11px] font-medium text-[#D4D4D8]">Browser</span>
+                <button
+                  type="button"
+                  data-testid="browser-close-btn"
+                  aria-label="Close session browser"
+                  title="Close browser and remove ephemeral profile"
+                  onClick={() => void closeSessionBrowser(activeSession.id)}
+                  className="ml-0.5 cursor-pointer rounded p-0.5 text-[#71717A] transition-colors hover:bg-white/[0.08] hover:text-[#FAFAFA]"
+                >
+                  <X className="h-3 w-3" strokeWidth={1.75} />
+                </button>
+              </div>
+            )}
             {activeWorktreeId && (
               <div
                 data-testid="worktree-header-bar"

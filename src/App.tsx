@@ -7,6 +7,7 @@ import { Sidebar } from "./features/projects/Sidebar";
 import {
   AppStoreContext,
   type AppStoreHook,
+  type BrowserStateChangedEvent,
   type MailboxUpdatedEvent,
   type SessionInterruptEvent,
   type SessionStateChangedEvent,
@@ -156,6 +157,9 @@ export function App({ store = useAppStore }: AppProps) {
       }),
       listen<SessionInterruptEvent>("session-interrupt-requested", (event) => {
         store.getState().handleSessionInterruptRequested(event.payload);
+      }),
+      listen<BrowserStateChangedEvent>("browser-state-changed", (event) => {
+        store.getState().handleBrowserStateChanged(event.payload);
       }),
     ])
       .then((fns) => {

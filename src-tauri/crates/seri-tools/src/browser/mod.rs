@@ -285,4 +285,126 @@ mod tests {
         assert!(methods.contains(&"Input.dispatchMouseEvent".to_string()));
         assert!(methods.contains(&"Page.captureScreenshot".to_string()));
     }
+
+    /// Manual/local end-of-phase verification against a real installed Chromium browser
+    /// (Edge/Chrome/Brave/Chromium) in an isolated ephemeral profile.
+    #[tokio::test]
+    #[ignore]
+    async fn real_local_chromium_cdp_e2e_open_snapshot_click_screenshot_ssrf_and_cleanup() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let Some((kind, bin)) = detect_chromium_browser(None) else {
+            panic!("No local Chromium browser installed for live CDP verification");
+        };
+        eprintln!(
+            "[live-cdp] using {} at {}",
+            kind.display_name(),
+            bin.display()
+        );
+
+        let html = concat!(
+            "<!doctype html><html><head><title>Seri Live CDP Page</title></head>",
+            "<body><h1>Seri CDP Live Test</h1>",
+            "<button id=\"action\" onclick=\"document.getElementById('status').textContent='Clicked OK'\">Run Action</button>",
+            "<p id=\"status\">Idle</p></body></html>"
+        );
+        let http_response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            html.len(),
+            html
+        );
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            for _ in 0..8 {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                let resp = http_response.clone();
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 2048];
+                    let _ = sock.read(&mut buf).await;
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                    let _ = sock.shutdown().await;
+                });
+            }
+        });
+
+        let manager = BrowserManager::default();
+        let cancel = CancellationToken::new();
+        let session_id = "live-cdp-verify";
+
+        // 1. Fail-closed SSRF / scheme checks
+        assert!(manager
+            .open_url(
+                session_id,
+                "http://169.254.169.254/latest/meta-data/",
+                &cancel
+            )
+            .await
+            .is_err());
+        assert!(manager
+            .open_url(session_id, "file:///etc/passwd", &cancel)
+            .await
+            .is_err());
+        assert_eq!(manager.active_session_count().await, 0);
+
+        // 2. Open real local HTTP page in headless ephemeral profile
+        let url = format!("http://127.0.0.1:{port}/");
+        let page = manager.open_url(session_id, &url, &cancel).await.unwrap();
+        assert_eq!(page.title, "Seri Live CDP Page");
+        assert_eq!(manager.active_session_count().await, 1);
+
+        // 3. AXTree snapshot finds the button with [e1]
+        let snap1 = manager.snapshot(session_id).await.unwrap();
+        eprintln!("[live-cdp] snapshot 1:\n{}", snap1.tree_text);
+        assert!(snap1.tree_text.contains("Seri CDP Live Test"));
+        assert!(snap1.tree_text.contains("[e1] button \"Run Action\""));
+
+        // 4. Click [e1] and verify DOM mutated to "Clicked OK"
+        manager.click_ref(session_id, "e1").await.unwrap();
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        let snap2 = manager.snapshot(session_id).await.unwrap();
+        assert!(
+            snap2.tree_text.contains("Clicked OK"),
+            "expected Clicked OK after button click, got:\n{}",
+            snap2.tree_text
+        );
+
+        // 5. Capture real PNG screenshot
+        let shot = manager.screenshot(session_id).await.unwrap();
+        assert!(
+            shot.png_bytes.len() > 500,
+            "PNG too small: {}",
+            shot.png_bytes.len()
+        );
+        assert_eq!(
+            &shot.png_bytes[..8],
+            &[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]
+        );
+        eprintln!(
+            "[live-cdp] captured real PNG screenshot ({} bytes)",
+            shot.png_bytes.len()
+        );
+
+        // 6. Close session & verify zero remaining ephemeral temp dirs for this session
+        assert!(manager.close_session(session_id).await);
+        assert_eq!(manager.active_session_count().await, 0);
+        let leftovers: Vec<_> = std::fs::read_dir(std::env::temp_dir())
+            .unwrap()
+            .flatten()
+            .filter(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .starts_with("seri-browser-live-cdp-verify-")
+            })
+            .collect();
+        assert!(
+            leftovers.is_empty(),
+            "leftover ephemeral profiles: {leftovers:?}"
+        );
+
+        server.abort();
+    }
 }
