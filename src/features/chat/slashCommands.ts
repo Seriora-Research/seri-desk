@@ -11,6 +11,7 @@ export type SlashCommandIcon =
   | "undo"
   | "new"
   | "evolve"
+  | "reflex"
   | "skill";
 
 export interface SlashCommandDef {
@@ -115,6 +116,16 @@ export const BUILTIN_SLASH_COMMANDS: readonly SlashCommandDef[] = [
     accent: "emerald",
     colorClass: "text-[#86efac]",
     icon: "evolve",
+    kind: "builtin",
+  },
+  {
+    name: "reflex",
+    command: "/reflex",
+    description: "Open or compile deterministic 0-token Reflex procedures.",
+    takesArgs: false,
+    accent: "emerald",
+    colorClass: "text-[#86efac]",
+    icon: "reflex",
     kind: "builtin",
   },
 ];
