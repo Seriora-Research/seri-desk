@@ -668,23 +668,13 @@ fn find_agy_in_path() -> Option<PathBuf> {
 
     #[cfg(windows)]
     {
-        if let Some(local_app_data) = std::env::var_os("LOCALAPPDATA") {
-            let p = PathBuf::from(local_app_data)
-                .join("Programs")
-                .join("Antigravity")
-                .join("bin")
-                .join("agy.exe");
-            if p.is_file() {
-                return Some(p);
-            }
-        }
-        if let Some(user_profile) = std::env::var_os("USERPROFILE") {
-            let p = PathBuf::from(user_profile)
-                .join(".antigravity")
-                .join("bin")
-                .join("agy.exe");
-            if p.is_file() {
-                return Some(p);
+        let local_app_data = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+        let user_profile = std::env::var_os("USERPROFILE").map(PathBuf::from);
+        for candidate in
+            windows_agy_fallback_candidates(local_app_data.as_deref(), user_profile.as_deref())
+        {
+            if candidate.is_file() {
+                return Some(candidate);
             }
         }
     }
@@ -693,6 +683,7 @@ fn find_agy_in_path() -> Option<PathBuf> {
     {
         if let Some(home) = std::env::var_os("HOME") {
             for rel in [
+                ".agy/bin/agy",
                 ".antigravity/bin/agy",
                 ".local/bin/agy",
                 "/opt/homebrew/bin/agy",
@@ -711,6 +702,29 @@ fn find_agy_in_path() -> Option<PathBuf> {
     }
 
     None
+}
+
+#[cfg(any(windows, test))]
+fn windows_agy_fallback_candidates(
+    local_app_data: Option<&Path>,
+    user_profile: Option<&Path>,
+) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    if let Some(local) = local_app_data {
+        out.push(local.join("agy").join("bin").join("agy.exe"));
+        out.push(
+            local
+                .join("Programs")
+                .join("Antigravity")
+                .join("bin")
+                .join("agy.exe"),
+        );
+    }
+    if let Some(profile) = user_profile {
+        out.push(profile.join(".agy").join("bin").join("agy.exe"));
+        out.push(profile.join(".antigravity").join("bin").join("agy.exe"));
+    }
+    out
 }
 
 async fn probe_binary_version(path: &Path) -> Option<String> {
@@ -745,4 +759,28 @@ fn now_ms_u64() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn windows_fallback_includes_official_localappdata_agy_bin_first() {
+        let local = PathBuf::from(r"C:\Users\tester\AppData\Local");
+        let profile = PathBuf::from(r"C:\Users\tester");
+        let candidates = windows_agy_fallback_candidates(Some(&local), Some(&profile));
+
+        assert_eq!(
+            candidates.first(),
+            Some(&local.join("agy").join("bin").join("agy.exe"))
+        );
+        assert!(candidates.contains(
+            &local
+                .join("Programs")
+                .join("Antigravity")
+                .join("bin")
+                .join("agy.exe")
+        ));
+    }
 }
