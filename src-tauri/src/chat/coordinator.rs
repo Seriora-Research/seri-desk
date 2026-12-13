@@ -1004,6 +1004,9 @@ async fn run_mailbox_worker(state: AppState, session_id: String) {
             speed_mode: None,
         };
 
+        let bg_state = state.clone();
+        let bg_session_id = session_id.clone();
+        let bg_project_id = session.project_id.clone();
         let result = execute_session_turn_impl(
             &state,
             send_input,
@@ -1012,7 +1015,9 @@ async fn run_mailbox_worker(state: AppState, session_id: String) {
                 correlation_id,
                 is_background_mailbox: true,
             },
-            |_event| {},
+            move |event| {
+                bg_state.emit_background_turn_event(&bg_session_id, &bg_project_id, event);
+            },
         )
         .await;
 

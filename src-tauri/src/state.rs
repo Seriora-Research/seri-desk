@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, RwLock};
 use serde::Serialize;
 use seri_core::{
     CompactionHold, InterruptGate, InterruptRequest, SessionCoordinator, SessionTurnRegistry,
-    TrajectoryRecorder,
+    TrajectoryRecorder, TurnEvent,
 };
 use seri_extensions::{McpClient, MemoryStore, PluginManager, PolicyStore, ReviewInbox};
 use seri_providers::{
@@ -32,6 +32,7 @@ pub const SESSION_STATE_CHANGED_EVENT: &str = "session-state-changed";
 pub const MAILBOX_UPDATED_EVENT: &str = "mailbox-updated";
 pub const SESSION_INTERRUPT_REQUESTED_EVENT: &str = "session-interrupt-requested";
 pub const BROWSER_STATE_CHANGED_EVENT: &str = "browser-state-changed";
+pub const BACKGROUND_TURN_EVENT: &str = "background-turn-event";
 
 pub type UiEventEmitter = Arc<dyn Fn(&str, serde_json::Value) + Send + Sync>;
 
@@ -42,6 +43,15 @@ pub struct SessionStateChangedPayload {
     pub project_id: String,
     pub agent_state: SessionAgentState,
     pub unread_mail_count: u32,
+    pub updated_at_ms: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackgroundTurnEventPayload {
+    pub session_id: String,
+    pub project_id: String,
+    pub event: TurnEvent,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -252,6 +262,18 @@ impl AppState {
     ) {
         let _ = self.db.update_session_agent_state(session_id, agent_state);
         let unread_mail_count = self.db.count_unread_mail(session_id).unwrap_or(0);
+        let updated_at_ms = self
+            .db
+            .get_session(session_id)
+            .ok()
+            .flatten()
+            .map(|session| session.updated_at_ms)
+            .unwrap_or_else(|| {
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_millis() as i64)
+                    .unwrap_or(0)
+            });
         self.emit_ui_event(
             SESSION_STATE_CHANGED_EVENT,
             &SessionStateChangedPayload {
@@ -259,6 +281,18 @@ impl AppState {
                 project_id: project_id.to_string(),
                 agent_state,
                 unread_mail_count,
+                updated_at_ms,
+            },
+        );
+    }
+
+    pub fn emit_background_turn_event(&self, session_id: &str, project_id: &str, event: TurnEvent) {
+        self.emit_ui_event(
+            BACKGROUND_TURN_EVENT,
+            &BackgroundTurnEventPayload {
+                session_id: session_id.to_string(),
+                project_id: project_id.to_string(),
+                event,
             },
         );
     }
