@@ -7,7 +7,8 @@ import type {
   PluginSummary_Serialize,
   ReviewProposalView_Serialize,
 } from "../../bindings/tauri";
-import { createPreviewClient, GENERAL_PROJECT_ID } from "../../lib/ipc";
+import { GENERAL_PROJECT_ID } from "../../lib/ipc";
+import { createPreviewClient } from "../../lib/previewClient";
 import { createAppStore } from "../../stores/appStore";
 
 const SAMPLE_PROPOSALS: ReviewProposalView_Serialize[] = [

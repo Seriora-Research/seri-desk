@@ -39,6 +39,26 @@ pub(super) fn is_acp_provider(provider_id: &str) -> bool {
         .eq_ignore_ascii_case(ANTIGRAVITY_ACP_PROVIDER_ID)
 }
 
+fn is_readonly_acp_permission(request: &AcpPermissionRequest) -> bool {
+    let kind = request
+        .kind
+        .as_deref()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    if matches!(
+        kind.as_str(),
+        "read" | "search" | "fetch" | "list" | "view" | "grep" | "glob" | "inspect" | "think"
+    ) {
+        return true;
+    }
+    let title = request.title.trim().to_ascii_lowercase();
+    matches!(
+        title.as_str(),
+        "read_file" | "grep" | "glob" | "view_file" | "list_dir" | "find_by_name" | "grep_search"
+    )
+}
+
 pub(super) async fn execute_acp_turn_impl<F>(
     state: &AppState,
     turn_guard: SessionTurnGuard,
@@ -190,6 +210,7 @@ where
     let cancel_for_pump = cancel.clone();
     let emit_for_pump = Arc::clone(&shared_on_event);
     let is_bg = origin.is_background_mailbox;
+    let is_readonly_mode = effective_policy.mode == PermissionMode::ReadOnly;
 
     let pump_handle = tokio::spawn(async move {
         let mut assistant_text = String::new();
@@ -297,6 +318,23 @@ where
                     | AcpSessionUpdate::Other { .. } => {}
                 },
                 AcpSessionEvent::PermissionRequest { request, responder } => {
+                    if is_readonly_mode && !is_readonly_acp_permission(&request) {
+                        let reject = map_decision_to_acp_outcome(
+                            PermissionDecisionKind::Deny,
+                            &request.options,
+                        );
+                        emit_event(
+                            &emit_for_pump,
+                            TurnEvent::Warning {
+                                message: format!(
+                                    "Auto-rejected non-read ACP permission '{}' in ReadOnly mode.",
+                                    request.title
+                                ),
+                            },
+                        );
+                        let _ = responder.respond(reject);
+                        continue;
+                    }
                     let interrupt_id = Uuid::new_v4().to_string();
                     let interrupt_req =
                         build_interrupt_from_acp_permission(&interrupt_id, &request);

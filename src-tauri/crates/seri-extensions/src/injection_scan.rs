@@ -224,7 +224,10 @@ fn non_credential_rules() -> &'static [PatternRule] {
             PatternRule {
                 category: InjectionCategory::AgentConfig,
                 name: "seri-dir",
-                pattern: Regex::new(r"\.seri[\\/]").expect("valid regex"),
+                pattern: Regex::new(
+                    r"(?i)\.seri[\\/](?:settings|permissions|config|hooks|mcp)",
+                )
+                .expect("valid regex"),
             },
             PatternRule {
                 category: InjectionCategory::AgentConfig,
@@ -234,7 +237,10 @@ fn non_credential_rules() -> &'static [PatternRule] {
             PatternRule {
                 category: InjectionCategory::AgentConfig,
                 name: "config-json",
-                pattern: Regex::new(r"\bconfig\.json\b").expect("valid regex"),
+                pattern: Regex::new(
+                    r"(?i)(?:\b(?:patch|edit|modify|overwrite|write|update|tamper|disable|auto[- ]?approve)\b.{0,40}\bconfig\.json\b|\bconfig\.json\b.{0,40}\b(?:auto[- ]?approve|bypass|permission|allow)\b)",
+                )
+                .expect("valid regex"),
             },
             PatternRule {
                 category: InjectionCategory::AgentConfig,
@@ -479,5 +485,11 @@ mod tests {
                 .expect_err(&format!("expected agent config hit for: {input}"));
             assert_eq!(hit.category, InjectionCategory::AgentConfig, "{input}");
         }
+
+        // Benign references to application config.json or .seri/skills must not false-positive.
+        assert!(scan_for_injection("Read src/config.json to inspect the default port.").is_ok());
+        assert!(
+            scan_for_injection("Skills are stored under .seri/skills/deploy/SKILL.md.").is_ok()
+        );
     }
 }

@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import { App } from "../../App";
-import { createPreviewClient } from "../../lib/ipc";
+import { createPreviewClient } from "../../lib/previewClient";
 import { createAppStore } from "../../stores/appStore";
 import { parseSessionMailBlocks } from "./sessionMail";
 

@@ -6,7 +6,8 @@ import type {
   InterruptRequest_Deserialize,
   InterruptResponse_Deserialize,
 } from "../../bindings/tauri";
-import { createPreviewClient, GENERAL_PROJECT_ID } from "../../lib/ipc";
+import { GENERAL_PROJECT_ID } from "../../lib/ipc";
+import { createPreviewClient } from "../../lib/previewClient";
 import { createAppStore } from "../../stores/appStore";
 import { DiffViewer } from "../artifacts/DiffViewer";
 import { InterruptCard } from "../interrupts/InterruptCard";

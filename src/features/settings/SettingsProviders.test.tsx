@@ -2,7 +2,7 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import { describe, expect, it } from "vitest";
 import { App } from "../../App";
 import type { SubscriptionStatus_Serialize } from "../../bindings/tauri";
-import { createPreviewClient, type PreviewSeed } from "../../lib/ipc";
+import { createPreviewClient, type PreviewSeed } from "../../lib/previewClient";
 import { createAppStore } from "../../stores/appStore";
 
 async function openSettingsSection(

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { MessageSearchHit, Project, SessionSummary } from "../bindings/tauri";
-import { createPreviewClient, type DesktopClient, GENERAL_PROJECT_ID } from "../lib/ipc";
+import { type DesktopClient, GENERAL_PROJECT_ID } from "../lib/ipc";
+import { createPreviewClient } from "../lib/previewClient";
 import { createAppStore } from "./appStore";
 
 function makeSession(overrides: Partial<SessionSummary> & { id: string; projectId: string }) {

@@ -479,14 +479,20 @@ fn redact_value(
             (Value::Array(next), counts)
         }
         Value::Object(map) => {
-            if is_image_node(map) || is_artifact_node(map) {
-                return (Value::Object(map.clone()), BTreeMap::new());
-            }
-
+            let skip_binary_fields = is_image_node(map) || is_artifact_node(map);
             let withhold_call = is_withheld_tool_call(map, withheld_ids);
             let mut counts = BTreeMap::new();
             let mut next = Map::with_capacity(map.len());
             for (key, entry) in map {
+                if skip_binary_fields
+                    && matches!(
+                        key.as_str(),
+                        "data" | "base64" | "base64_data" | "base64Data" | "sha256" | "url"
+                    )
+                {
+                    next.insert(key.clone(), entry.clone());
+                    continue;
+                }
                 let child_mode = if mode == LeafMode::Withhold
                     || (withhold_call && (key == "input" || key == "args" || key == "arguments"))
                 {
@@ -799,15 +805,19 @@ mod tests {
             redacted["content"][3]["input"]["command"],
             "echo [redacted:github-pat:1111]"
         );
-        assert_eq!(redacted["content"][4], payload["content"][4]);
-        assert_eq!(redacted["content"][5], payload["content"][5]);
+        assert_eq!(
+            redacted["content"][4]["path"],
+            "artifacts/s1/[redacted:github-pat:2222].png"
+        );
+        assert_eq!(redacted["content"][5]["sha256"], "deadbeef");
+        assert_eq!(redacted["content"][5]["note"], "[redacted:xai-key:3333]");
         assert_eq!(redacted["content"][6], payload["content"][6]);
 
         assert_eq!(
             counts,
             BTreeMap::from([
-                (SecretKind::GithubPat, 1),
-                (SecretKind::XaiKey, 1),
+                (SecretKind::GithubPat, 2),
+                (SecretKind::XaiKey, 2),
                 (SecretKind::Withheld, 5),
             ])
         );
@@ -879,5 +889,19 @@ mod tests {
         );
         assert_eq!(redacted["parts"][1], payload["parts"][1]);
         assert_eq!(counts, BTreeMap::from([(SecretKind::Withheld, 2)]));
+    }
+
+    #[test]
+    fn redacts_sibling_fields_inside_image_and_artifact_nodes_while_preserving_binary_payloads() {
+        let input = json!({
+            "type": "image",
+            "mediaType": "image/png",
+            "base64_data": "ghp_1234567890abcdefghijWXYZ",
+            "caption": "Token leaked: ghp_1234567890abcdefghijWXYZ"
+        });
+        let (out, counts) = redact_json(&input, &HashSet::new());
+        assert_eq!(out["base64_data"], "ghp_1234567890abcdefghijWXYZ");
+        assert_eq!(out["caption"], "Token leaked: [redacted:github-pat:WXYZ]");
+        assert_eq!(counts.get(&SecretKind::GithubPat), Some(&1));
     }
 }
