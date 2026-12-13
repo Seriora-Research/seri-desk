@@ -4,7 +4,8 @@ use reqwest::{Client, RequestBuilder};
 use serde_json::{json, Map, Value};
 
 use crate::adapters::{
-    apply_extra_headers, join_endpoint, merge_json_object, parse_tool_arguments, SseDecoder,
+    apply_extra_headers, join_endpoint, merge_json_object, parse_tool_arguments,
+    split_system_prompt_for_cache, SseDecoder,
 };
 use crate::error::ProviderError;
 use crate::reasoning::build_reasoning_payload;
@@ -98,13 +99,45 @@ pub(crate) fn build_body(req: &StreamRequest) -> Value {
         );
     }
 
+    let use_cache_control = req.capabilities.supports_prompt_cache_pinning;
+
     if !system_blocks.is_empty() {
-        body.insert("system".to_string(), json!(system_blocks.join("\n\n")));
+        if use_cache_control {
+            let mut blocks: Vec<Value> = Vec::new();
+            for (idx, block) in system_blocks.iter().enumerate() {
+                if idx == 0 {
+                    let (stable, volatile) = split_system_prompt_for_cache(block);
+                    blocks.push(json!({
+                        "type": "text",
+                        "text": stable,
+                        "cache_control": { "type": "ephemeral" },
+                    }));
+                    if let Some(vol) = volatile {
+                        blocks.push(json!({
+                            "type": "text",
+                            "text": vol,
+                        }));
+                    }
+                } else {
+                    blocks.push(json!({
+                        "type": "text",
+                        "text": block,
+                    }));
+                }
+            }
+            body.insert("system".to_string(), Value::Array(blocks));
+        } else {
+            body.insert("system".to_string(), json!(system_blocks.join("\n\n")));
+        }
+    }
+
+    if use_cache_control && messages.len() >= 2 {
+        attach_last_user_cache_breakpoint(&mut messages);
     }
     body.insert("messages".to_string(), Value::Array(messages));
 
     if req.capabilities.supports_tool_calling && !req.tools.is_empty() {
-        let tools: Vec<Value> = req
+        let mut tools: Vec<Value> = req
             .tools
             .iter()
             .map(|tool| {
@@ -115,6 +148,11 @@ pub(crate) fn build_body(req: &StreamRequest) -> Value {
                 })
             })
             .collect();
+        if use_cache_control {
+            if let Some(last_tool) = tools.last_mut().and_then(Value::as_object_mut) {
+                last_tool.insert("cache_control".to_string(), json!({ "type": "ephemeral" }));
+            }
+        }
         body.insert("tools".to_string(), Value::Array(tools));
     }
 
@@ -451,6 +489,24 @@ impl SseDecoder for AnthropicDecoder {
     }
 }
 
+fn attach_last_user_cache_breakpoint(messages: &mut [Value]) {
+    for msg in messages.iter_mut().rev() {
+        let is_user = msg
+            .get("role")
+            .and_then(Value::as_str)
+            .is_some_and(|r| r == "user");
+        if !is_user {
+            continue;
+        }
+        if let Some(blocks) = msg.get_mut("content").and_then(Value::as_array_mut) {
+            if let Some(last_block) = blocks.last_mut().and_then(Value::as_object_mut) {
+                last_block.insert("cache_control".to_string(), json!({ "type": "ephemeral" }));
+                return;
+            }
+        }
+    }
+}
+
 fn map_stop_reason(raw: &str) -> FinishReason {
     match raw {
         "end_turn" | "stop_sequence" => FinishReason::Stop,
@@ -458,5 +514,97 @@ fn map_stop_reason(raw: &str) -> FinishReason {
         "max_tokens" => FinishReason::Length,
         "refusal" => FinishReason::Refusal,
         other => FinishReason::Other(other.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::registry::ProviderRegistry;
+    use crate::stall::StallConfig;
+    use crate::stream::ToolDefinition;
+    use crate::types::{CredentialKind, ReasoningSupport};
+
+    #[test]
+    fn anthropic_emits_ephemeral_cache_breakpoints_on_stable_system_last_tool_and_last_user() {
+        let caps = ProviderRegistry::with_builtins()
+            .capabilities_for("anthropic", CredentialKind::ApiKey)
+            .unwrap()
+            .clone();
+        assert!(caps.supports_prompt_cache_pinning);
+
+        let req = StreamRequest {
+            provider_id: "anthropic".to_string(),
+            model_id: "claude-sonnet-4-6".to_string(),
+            credential_kind: CredentialKind::ApiKey,
+            base_url: "https://api.anthropic.com/v1".to_string(),
+            api_key: Some("sk-ant-test".to_string()),
+            extra_headers: BTreeMap::new(),
+            system_prompt: Some(
+                "You are Seri.\n\n# Environment\nDate: 2026-12-13\nBranch: dev".to_string(),
+            ),
+            messages: vec![
+                ChatMessage {
+                    role: MessageRole::User,
+                    parts: vec![ContentPart::Text {
+                        text: "First".to_string(),
+                    }],
+                },
+                ChatMessage {
+                    role: MessageRole::Assistant,
+                    parts: vec![ContentPart::Text {
+                        text: "Reply".to_string(),
+                    }],
+                },
+                ChatMessage {
+                    role: MessageRole::User,
+                    parts: vec![ContentPart::Text {
+                        text: "Follow up".to_string(),
+                    }],
+                },
+            ],
+            tools: vec![
+                ToolDefinition {
+                    name: "read_file".to_string(),
+                    description: "Read".to_string(),
+                    parameters: json!({ "type": "object" }),
+                },
+                ToolDefinition {
+                    name: "edit".to_string(),
+                    description: "Edit".to_string(),
+                    parameters: json!({ "type": "object" }),
+                },
+            ],
+            max_output_tokens: Some(1024),
+            temperature: None,
+            seed: None,
+            reasoning_effort: None,
+            capabilities: caps,
+            reasoning_support: ReasoningSupport::None,
+            openrouter: None,
+            service_tier: None,
+            ollama_num_ctx: None,
+            openrouter_sort: None,
+            stall: StallConfig::default(),
+        };
+
+        let body = build_body(&req);
+        let system = body["system"].as_array().expect("system blocks array");
+        assert_eq!(system.len(), 2);
+        assert_eq!(system[0]["text"], "You are Seri.");
+        assert_eq!(system[0]["cache_control"]["type"], "ephemeral");
+        assert!(system[1].get("cache_control").is_none());
+        assert!(system[1]["text"]
+            .as_str()
+            .unwrap()
+            .contains("# Environment"));
+
+        let tools = body["tools"].as_array().expect("tools array");
+        assert!(tools[0].get("cache_control").is_none());
+        assert_eq!(tools[1]["cache_control"]["type"], "ephemeral");
+
+        let msgs = body["messages"].as_array().expect("messages array");
+        assert!(msgs[0]["content"][0].get("cache_control").is_none());
+        assert_eq!(msgs[2]["content"][0]["cache_control"]["type"], "ephemeral");
     }
 }
