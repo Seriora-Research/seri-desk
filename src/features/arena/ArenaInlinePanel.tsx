@@ -3,6 +3,7 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  Circle,
   GitMerge,
   SlidersHorizontal,
   Sparkles,
@@ -14,7 +15,7 @@ import {
   X,
   XCircle,
 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { ModeLaneState } from "../../bindings/tauri";
 import { Button } from "../../components/ui";
 import { useAppSelector } from "../../stores/appStore";
@@ -37,7 +38,7 @@ function LaneStatusGlyph({ status }: { status: ModeLaneState }) {
   if (status === "running" || status === "verifying") {
     return (
       <SubagentDotsSpinner
-        className={`h-3.5 w-3.5 ${status === "verifying" ? "text-[#D4D4D8]" : "text-[#FAFAFA]"}`}
+        className={`h-3.5 w-3.5 shrink-0 ${status === "verifying" ? "text-[#D4D4D8]" : "text-[#FAFAFA]"}`}
       />
     );
   }
@@ -47,7 +48,20 @@ function LaneStatusGlyph({ status }: { status: ModeLaneState }) {
   if (status === "failed") {
     return <XCircle className="h-3.5 w-3.5 shrink-0 text-[#fca5a5]" strokeWidth={1.8} />;
   }
-  return <span className="h-2 w-2 shrink-0 rounded-full bg-[#52525B]" />;
+  return <Circle className="h-3.5 w-3.5 shrink-0 text-[#52525B]" strokeWidth={1.5} />;
+}
+
+function StepPhaseGlyph({ state }: { state: "pending" | "active" | "done" | "error" }) {
+  if (state === "active") {
+    return <SubagentDotsSpinner className="h-3.5 w-3.5 shrink-0 text-[#FAFAFA]" />;
+  }
+  if (state === "done") {
+    return <Check className="h-3.5 w-3.5 shrink-0 text-[#4ade80]" strokeWidth={2} />;
+  }
+  if (state === "error") {
+    return <XCircle className="h-3.5 w-3.5 shrink-0 text-[#fca5a5]" strokeWidth={1.8} />;
+  }
+  return <Circle className="h-3.5 w-3.5 shrink-0 text-[#3F3F46]" strokeWidth={1.5} />;
 }
 
 export interface ArenaInlinePanelProps {
@@ -117,6 +131,10 @@ export function ArenaInlinePanel({ sessionId }: ArenaInlinePanelProps) {
   const [graftInstructions, setGraftInstructions] = useState("");
   const [graftElapsedSec, setGraftElapsedSec] = useState(0);
 
+  const customGraftRef = useRef<HTMLDivElement>(null);
+  const graftDiffRef = useRef<HTMLDivElement>(null);
+  const laneInspectorRef = useRef<HTMLDivElement>(null);
+
   const isGraftPhaseActive =
     arenaGrafting || (isRunning && (liveProgress?.phase === "grafting" || Boolean(graftStatus)));
 
@@ -143,13 +161,36 @@ export function ArenaInlinePanel({ sessionId }: ArenaInlinePanelProps) {
     });
   }, [selectableModels, selectedModel, modelByKey]);
 
-  // If no combined graft preview exists once the race completes, select lane-1 automatically so diffs are immediately visible.
+  // Smoothly scroll expanded controls into view so the chat never hides them below the fold.
   useEffect(() => {
-    if (!run) return;
-    if (!run.graftPreview && !selectedLaneId) {
-      setSelectedLaneId(run.lanes[0]?.laneId ?? null);
-    }
-  }, [run, selectedLaneId]);
+    if (!customGraftOpen) return;
+    const raf = window.requestAnimationFrame(() => {
+      if (typeof customGraftRef.current?.scrollIntoView === "function") {
+        customGraftRef.current.scrollIntoView({ behavior: "smooth", block: "end" });
+      }
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [customGraftOpen]);
+
+  useEffect(() => {
+    if (!graftDiffOpen) return;
+    const raf = window.requestAnimationFrame(() => {
+      if (typeof graftDiffRef.current?.scrollIntoView === "function") {
+        graftDiffRef.current.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      }
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [graftDiffOpen]);
+
+  useEffect(() => {
+    if (!selectedLaneId) return;
+    const raf = window.requestAnimationFrame(() => {
+      if (typeof laneInspectorRef.current?.scrollIntoView === "function") {
+        laneInspectorRef.current.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      }
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [selectedLaneId]);
 
   if ((!isRunning && !run) || (dismissed && !isRunning)) {
     return null;
@@ -164,7 +205,7 @@ export function ArenaInlinePanel({ sessionId }: ArenaInlinePanelProps) {
           l.error ??
           (l.status === "succeeded"
             ? l.filesTouched > 0
-              ? `Ready · ${l.filesTouched} file${l.filesTouched === 1 ? "" : "s"} modified`
+              ? `${l.filesTouched} file${l.filesTouched === 1 ? "" : "s"} modified`
               : "Completed"
             : l.status === "cancelled"
               ? "Cancelled"
@@ -180,22 +221,48 @@ export function ArenaInlinePanel({ sessionId }: ArenaInlinePanelProps) {
       }))
     : (liveProgress?.lanes ?? []);
 
-  const selectedLane = run?.lanes.find((l) => l.laneId === selectedLaneId) ?? null;
   const hasAnyDiffs = Boolean(run?.lanes.some((l) => l.diffs.length > 0));
-  const isolationLabel =
-    (run?.isolation ?? liveProgress?.isolation) === "overlay-cow" ? "Overlay CoW" : "Read-Only";
+  const isolation = run?.isolation ?? liveProgress?.isolation ?? "overlay-cow";
+  const isolationLabel = isolation === "overlay-cow" ? "Overlay CoW" : "Read-Only";
 
-  const phaseLabel = (() => {
-    if (!isRunning) {
-      return run?.consensusSummary ?? "Arena completed";
+  const finishedCount = displayLanes.filter(
+    (l) => l.status === "succeeded" || l.status === "failed" || l.status === "cancelled",
+  ).length;
+  const allLanesDone = displayLanes.length > 0 && finishedCount === displayLanes.length;
+
+  const raceStepState: "pending" | "active" | "done" | "error" = (() => {
+    if (!allLanesDone && isRunning) return "active";
+    if (displayLanes.length > 0 && displayLanes.every((l) => l.status === "failed")) {
+      return "error";
     }
-    if (liveProgress?.phase === "grafting" || graftStatus) {
-      return graftStatus ?? "Combining best parts…";
+    return allLanesDone || !isRunning ? "done" : "pending";
+  })();
+
+  const hasVerifyStep = Boolean(
+    run?.verifyCommand ||
+      liveProgress?.phase === "verifying" ||
+      displayLanes.some((l) => l.verifyPassed !== null && l.verifyPassed !== undefined),
+  );
+  const verifyStepState: "pending" | "active" | "done" | "error" = (() => {
+    if (isRunning && liveProgress?.phase === "verifying") return "active";
+    const verifiedLanes = displayLanes.filter(
+      (l) => l.verifyPassed !== null && l.verifyPassed !== undefined,
+    );
+    if (verifiedLanes.length > 0) {
+      return verifiedLanes.some((l) => l.verifyPassed) ? "done" : "error";
     }
-    if (liveProgress?.phase === "verifying") {
-      return "Verifying solutions…";
-    }
-    return `Racing ${displayLanes.length} models…`;
+    return "pending";
+  })();
+
+  const showCombineStep =
+    isolation !== "shared-read-only" &&
+    (isRunning || Boolean(run?.graftPreview) || Boolean(run?.autoGraftNote) || hasAnyDiffs);
+
+  const combineStepState: "pending" | "active" | "done" | "error" = (() => {
+    if (isGraftPhaseActive) return "active";
+    if (run?.graftPreview) return "done";
+    if (run?.autoGraftNote) return "error";
+    return "pending";
   })();
 
   const handleSynthesizeGraft = async () => {
@@ -204,33 +271,34 @@ export function ArenaInlinePanel({ sessionId }: ArenaInlinePanelProps) {
     await graftArenaLanes(modelToContenderSpec(judgeModel), graftInstructions, sessionId);
   };
 
+  let stepCounter = 0;
+  const nextStepNum = () => {
+    stepCounter += 1;
+    return String(stepCounter).padStart(2, "0");
+  };
+  const raceNum = nextStepNum();
+  const verifyNum = hasVerifyStep ? nextStepNum() : null;
+  const combineNum = showCombineStep ? nextStepNum() : null;
+
   return (
     <section
       data-testid="arena-inline-panel"
       aria-label="Arena Execution Panel"
-      className="flex flex-col gap-3.5 rounded-2xl bg-[#101014] p-4 text-[#FAFAFA] ring-1 ring-white/[0.07] transition-all duration-200"
+      className="overflow-hidden rounded-2xl bg-[#101014] text-[#FAFAFA] ring-1 ring-white/[0.07] transition-all duration-200"
     >
-      {/* Header strip */}
-      <div className="flex flex-wrap items-center justify-between gap-2.5">
-        <div className="flex min-w-0 items-center gap-2.5">
-          <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-xl bg-white/[0.05]">
-            {isRunning ? (
-              <SubagentDotsSpinner className="h-3.5 w-3.5 text-[#FAFAFA]" />
-            ) : (
-              <Swords className="h-3.5 w-3.5 text-[#E4E4E7]" strokeWidth={1.7} />
-            )}
-          </div>
-          <div className="min-w-0">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="text-[13px] font-medium text-[#FAFAFA]">{phaseLabel}</span>
-              <span className="rounded-full bg-white/[0.05] px-2 py-0.5 font-mono text-[10px] text-[#8E8E99]">
-                {isolationLabel}
-              </span>
-              {isGraftPhaseActive && graftElapsedSec > 0 && (
-                <span className="font-mono text-[10.5px] text-[#71717A]">{graftElapsedSec}s</span>
-              )}
-            </div>
-          </div>
+      {/* Compact top bar */}
+      <div className="flex flex-wrap items-center justify-between gap-2.5 px-4 py-3">
+        <div className="flex min-w-0 items-center gap-2">
+          <Swords className="h-3.5 w-3.5 shrink-0 text-[#A1A1AA]" strokeWidth={1.7} />
+          <span className="text-[12.5px] font-medium text-[#FAFAFA]">Arena</span>
+          <span className="rounded-full bg-white/[0.05] px-2 py-0.5 font-mono text-[10px] text-[#8E8E99]">
+            {isolationLabel}
+          </span>
+          {!isRunning && run?.consensusSummary && (
+            <span className="hidden truncate text-[11.5px] text-[#71717A] sm:inline">
+              · {run.consensusSummary}
+            </span>
+          )}
         </div>
 
         <div className="flex items-center gap-1.5">
@@ -282,24 +350,22 @@ export function ArenaInlinePanel({ sessionId }: ArenaInlinePanelProps) {
         </div>
       </div>
 
-      {/* Inline error / auto-graft note */}
-      {(appError || run?.autoGraftNote) && (
+      {/* Inline error banner */}
+      {appError && (
         <div
           role="alert"
           data-testid="arena-inline-error"
-          className="flex items-start justify-between gap-2.5 rounded-xl bg-[#241316] px-3.5 py-2 text-[12px] text-[#fca5a5]"
+          className="mx-4 mb-3 flex items-start justify-between gap-2.5 rounded-xl bg-[#241316] px-3.5 py-2 text-[12px] text-[#fca5a5]"
         >
-          <span className="leading-relaxed">{appError ?? run?.autoGraftNote}</span>
-          {appError && (
-            <button
-              type="button"
-              aria-label="Dismiss error"
-              onClick={clearError}
-              className="shrink-0 cursor-pointer rounded p-0.5 text-[#fca5a5]/70 transition-colors hover:text-[#fecaca]"
-            >
-              <X className="h-3.5 w-3.5" strokeWidth={1.6} />
-            </button>
-          )}
+          <span className="leading-relaxed">{appError}</span>
+          <button
+            type="button"
+            aria-label="Dismiss error"
+            onClick={clearError}
+            className="shrink-0 cursor-pointer rounded p-0.5 text-[#fca5a5]/70 transition-colors hover:text-[#fecaca]"
+          >
+            <X className="h-3.5 w-3.5" strokeWidth={1.6} />
+          </button>
         </div>
       )}
 
@@ -307,7 +373,7 @@ export function ArenaInlinePanel({ sessionId }: ArenaInlinePanelProps) {
       {appliedNotice && (
         <div
           data-testid="arena-applied-banner"
-          className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-[#4ade80]/10 px-3.5 py-2 text-[12px] text-[#bbf7d0]"
+          className="mx-4 mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl bg-[#4ade80]/10 px-3.5 py-2 text-[12px] text-[#bbf7d0]"
         >
           <div className="flex items-center gap-2">
             <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[#4ade80]" strokeWidth={1.8} />
@@ -324,337 +390,436 @@ export function ArenaInlinePanel({ sessionId }: ArenaInlinePanelProps) {
         </div>
       )}
 
-      {/* Recommended Combined Patch Hero Card (Auto-Graft or Manual Graft) */}
-      {!isRunning && run?.graftPreview && (
-        <div
-          data-testid="arena-graft-preview"
-          className="space-y-3 rounded-xl bg-white/[0.045] p-3.5 ring-1 ring-white/[0.08]"
-        >
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex min-w-0 flex-wrap items-center gap-2">
-              <GitMerge className="h-3.5 w-3.5 shrink-0 text-[#EAEAEF]" strokeWidth={1.7} />
-              <span className="text-[12.5px] font-medium text-[#FAFAFA]">Combined Patch</span>
-              <span className="rounded-md bg-white/[0.06] px-1.5 py-0.5 font-mono text-[10px] text-[#A1A1AA]">
-                {run.graftPreview.judgeLabel}
+      {/* Unified step-by-step progression */}
+      <ol className="divide-y divide-white/[0.045] border-t border-white/[0.045]">
+        {/* STEP 1: Race contenders */}
+        <li data-testid="arena-scorecard-view" className="px-4 py-3">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5">
+              <span className="w-5 font-mono text-[10.5px] text-[#52525B]">{raceNum}</span>
+              <StepPhaseGlyph state={raceStepState} />
+              <span className="text-[12.5px] font-medium text-[#FAFAFA]">
+                {raceStepState === "active"
+                  ? `Racing ${displayLanes.length} models in parallel…`
+                  : `Raced ${displayLanes.length} models`}
               </span>
-              <span className="rounded-md bg-white/[0.05] px-1.5 py-0.5 font-mono text-[10px] text-[#A1A1AA]">
-                {run.graftPreview.filesTouched}f{" "}
-                <span className="text-[#4ade80]">+{run.graftPreview.addedLines}</span>{" "}
-                <span className="text-[#f87171]">-{run.graftPreview.removedLines}</span>
-              </span>
-              {run.graftPreview.verifyOutcome && (
+            </div>
+            <span className="font-mono text-[10.5px] text-[#71717A]">
+              {finishedCount}/{displayLanes.length}
+            </span>
+          </div>
+
+          {/* Contender sub-rows inside Step 1 */}
+          <div className="mt-2.5 ml-7 divide-y divide-white/[0.04] overflow-hidden rounded-xl bg-white/[0.025]">
+            {displayLanes.map((lane) => {
+              const isSelected = lane.laneId === selectedLaneId;
+              const isApplied = run?.appliedLaneId === lane.laneId;
+              const fullLane = run?.lanes.find((l) => l.laneId === lane.laneId) ?? null;
+
+              return (
+                <div key={lane.laneId}>
+                  <button
+                    type="button"
+                    data-testid={`arena-lane-card-${lane.laneId}`}
+                    onClick={() => {
+                      if (!fullLane) return;
+                      setSelectedLaneId((prev) => (prev === lane.laneId ? null : lane.laneId));
+                      setTraceOpen(false);
+                    }}
+                    className={`flex w-full items-center gap-2.5 px-3 py-2 text-left transition-colors duration-150 ${
+                      fullLane ? "cursor-pointer" : "cursor-default"
+                    } ${isSelected ? "bg-white/[0.06]" : "hover:bg-white/[0.035]"}`}
+                  >
+                    <LaneStatusGlyph status={lane.status} />
+
+                    <span className="min-w-0 truncate text-[12px] font-medium text-[#EAEAEF]">
+                      {lane.label}
+                    </span>
+
+                    <span
+                      title={lane.error ?? lane.currentActivity}
+                      className={`hidden min-w-0 flex-1 truncate text-[11.5px] sm:inline ${
+                        lane.error ? "font-mono text-[#fca5a5]" : "text-[#71717A]"
+                      }`}
+                    >
+                      {lane.error ?? lane.currentActivity}
+                    </span>
+
+                    <div className="ml-auto flex shrink-0 items-center gap-1.5 font-mono text-[10px]">
+                      {isApplied && (
+                        <span className="rounded-full bg-[#4ade80]/15 px-1.5 py-0.5 text-[#4ade80]">
+                          Applied
+                        </span>
+                      )}
+                      {lane.verifyPassed !== null && lane.verifyPassed !== undefined && (
+                        <span
+                          className={`rounded-md px-1.5 py-0.5 ${
+                            lane.verifyPassed
+                              ? "bg-[#4ade80]/15 text-[#4ade80]"
+                              : "bg-[#f87171]/15 text-[#fca5a5]"
+                          }`}
+                        >
+                          {lane.verifyPassed ? "verify ok" : "verify fail"}
+                        </span>
+                      )}
+                      <span className="rounded-md bg-white/[0.045] px-1.5 py-0.5 text-[#A1A1AA]">
+                        {lane.filesTouched}f{" "}
+                        <span className="text-[#4ade80]">+{lane.addedLines}</span>{" "}
+                        <span className="text-[#f87171]">-{lane.removedLines}</span>
+                      </span>
+                      <span className="text-[#71717A]">{formatDurationMs(lane.elapsedMs)}</span>
+                      <span className="hidden text-[#71717A] md:inline">
+                        {formatTokens(lane.inputTokens, lane.outputTokens)}
+                      </span>
+                      {fullLane &&
+                        (isSelected ? (
+                          <ChevronDown className="h-3.5 w-3.5 text-[#63636E]" strokeWidth={1.6} />
+                        ) : (
+                          <ChevronRight className="h-3.5 w-3.5 text-[#63636E]" strokeWidth={1.6} />
+                        ))}
+                    </div>
+                  </button>
+
+                  {/* Inline expandable contender inspector right under the clicked row */}
+                  {isSelected && fullLane && (
+                    <div
+                      ref={laneInspectorRef}
+                      data-testid="arena-lane-inspector"
+                      className="space-y-3 bg-black/20 px-3.5 py-3"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-mono text-[10.5px] text-[#71717A]">
+                          {fullLane.modelId} ·{" "}
+                          {formatTokens(fullLane.inputTokens, fullLane.outputTokens)}
+                        </span>
+                        {fullLane.diffs.length > 0 && (
+                          <Button
+                            data-testid="arena-apply-winner-btn"
+                            variant={run?.graftPreview ? "secondary" : "primary"}
+                            size="sm"
+                            disabled={arenaApplying || run?.appliedLaneId === fullLane.laneId}
+                            onClick={() => void applyArenaLane(fullLane.laneId, sessionId)}
+                          >
+                            <Check className="mr-1.5 h-3.5 w-3.5" strokeWidth={1.9} />
+                            {run?.appliedLaneId === fullLane.laneId
+                              ? "Applied"
+                              : `Apply ${fullLane.label}`}
+                          </Button>
+                        )}
+                      </div>
+
+                      {fullLane.error && (
+                        <div className="rounded-lg bg-[#241316] px-3 py-2 font-mono text-[11.5px] text-[#fca5a5]">
+                          {fullLane.error}
+                        </div>
+                      )}
+
+                      {fullLane.finalText && (
+                        <div className="whitespace-pre-wrap text-[12px] leading-relaxed text-[#D4D4D8]">
+                          {fullLane.finalText}
+                        </div>
+                      )}
+
+                      {fullLane.verifyOutcome && (
+                        <div className="rounded-xl bg-[#0B0B0E] p-3 font-mono text-[11px]">
+                          <div className="mb-1.5 flex items-center gap-2 text-[#A1A1AA]">
+                            <Terminal className="h-3.5 w-3.5" strokeWidth={1.6} />
+                            <span>{fullLane.verifyOutcome.command}</span>
+                            <span
+                              className={
+                                fullLane.verifyOutcome.passed ? "text-[#4ade80]" : "text-[#fca5a5]"
+                              }
+                            >
+                              exit {fullLane.verifyOutcome.exitCode} (
+                              {formatDurationMs(fullLane.verifyOutcome.durationMs)})
+                            </span>
+                          </div>
+                          <pre className="max-h-36 overflow-auto whitespace-pre-wrap text-[#8E8E99]">
+                            {fullLane.verifyOutcome.outputPreview || "(no output)"}
+                          </pre>
+                        </div>
+                      )}
+
+                      {fullLane.diffs.length > 0 && (
+                        <div className="space-y-2">
+                          {fullLane.diffs.map((diff) => (
+                            <DiffViewer key={`${fullLane.laneId}-${diff.path}`} diff={diff} />
+                          ))}
+                        </div>
+                      )}
+
+                      {fullLane.activityLog.length > 0 && (
+                        <div>
+                          <button
+                            type="button"
+                            onClick={() => setTraceOpen((prev) => !prev)}
+                            className="inline-flex cursor-pointer items-center gap-1.5 text-[11px] text-[#71717A] transition-colors hover:text-[#D4D4D8]"
+                          >
+                            {traceOpen ? (
+                              <ChevronDown className="h-3 w-3" strokeWidth={1.6} />
+                            ) : (
+                              <ChevronRight className="h-3 w-3" strokeWidth={1.6} />
+                            )}
+                            <span>Activity trace ({fullLane.activityLog.length} steps)</span>
+                          </button>
+                          {traceOpen && (
+                            <ul className="mt-2 space-y-1 pl-4 font-mono text-[11px] text-[#8E8E99]">
+                              {fullLane.activityLog
+                                .reduce<Array<{ key: string; step: string }>>((acc, step) => {
+                                  const count = acc.filter((item) => item.step === step).length;
+                                  acc.push({ key: `${fullLane.laneId}-${step}-${count}`, step });
+                                  return acc;
+                                }, [])
+                                .map(({ key, step }) => (
+                                  <li key={key} className="list-disc">
+                                    {step}
+                                  </li>
+                                ))}
+                            </ul>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </li>
+
+        {/* STEP 2 (optional): Verify solutions */}
+        {verifyNum && (
+          <li className="px-4 py-3">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2.5">
+                <span className="w-5 font-mono text-[10.5px] text-[#52525B]">{verifyNum}</span>
+                <StepPhaseGlyph state={verifyStepState} />
                 <span
-                  className={`rounded-md px-1.5 py-0.5 font-mono text-[10px] ${
-                    run.graftPreview.verifyOutcome.passed
-                      ? "bg-[#4ade80]/15 text-[#4ade80]"
-                      : "bg-[#f87171]/15 text-[#fca5a5]"
+                  className={`text-[12.5px] font-medium ${
+                    verifyStepState === "pending" ? "text-[#71717A]" : "text-[#FAFAFA]"
                   }`}
                 >
-                  {run.graftPreview.verifyOutcome.passed
-                    ? "verify ok"
-                    : `verify exit ${run.graftPreview.verifyOutcome.exitCode}`}
+                  {verifyStepState === "active"
+                    ? "Running verification command…"
+                    : verifyStepState === "pending"
+                      ? "Verify solutions"
+                      : "Verification complete"}
                 </span>
-              )}
-            </div>
-
-            <div className="flex items-center gap-2">
-              <Button
-                data-testid="arena-apply-graft-btn"
-                variant="primary"
-                size="sm"
-                disabled={arenaApplying || run.graftPreview.applied}
-                onClick={() => void applyArenaGraft(sessionId)}
-              >
-                <Check className="mr-1.5 h-3.5 w-3.5" strokeWidth={1.9} />
-                {run.graftPreview.applied ? "Applied" : "Apply Combined"}
-              </Button>
-            </div>
-          </div>
-
-          <p className="text-[12px] leading-relaxed text-[#D4D4D8]">{run.graftPreview.rationale}</p>
-
-          {run.graftPreview.diffs.length > 0 && (
-            <div className="space-y-2">
-              <button
-                type="button"
-                data-testid="arena-toggle-graft-diff"
-                onClick={() => setGraftDiffOpen((prev) => !prev)}
-                className="inline-flex cursor-pointer items-center gap-1.5 text-[11.5px] text-[#8E8E99] transition-colors hover:text-[#FAFAFA]"
-              >
-                {graftDiffOpen ? (
-                  <ChevronDown className="h-3.5 w-3.5" strokeWidth={1.6} />
-                ) : (
-                  <ChevronRight className="h-3.5 w-3.5" strokeWidth={1.6} />
-                )}
-                <span>
-                  {graftDiffOpen ? "Hide combined diff" : "Inspect combined diff"} (
-                  {run.graftPreview.diffs.length} file
-                  {run.graftPreview.diffs.length === 1 ? "" : "s"})
-                </span>
-              </button>
-              {graftDiffOpen && (
-                <div className="space-y-2">
-                  {run.graftPreview.diffs.map((diff) => (
-                    <DiffViewer key={`inline-graft-${diff.path}`} diff={diff} />
-                  ))}
-                </div>
-              )}
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* Contender Cards */}
-      <div
-        data-testid="arena-scorecard-view"
-        className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3"
-      >
-        {displayLanes.map((lane) => {
-          const isSelected = lane.laneId === selectedLaneId;
-          const isApplied = run?.appliedLaneId === lane.laneId;
-          return (
-            <button
-              key={lane.laneId}
-              type="button"
-              data-testid={`arena-lane-card-${lane.laneId}`}
-              onClick={() => {
-                setSelectedLaneId((prev) => (prev === lane.laneId ? null : lane.laneId));
-                setTraceOpen(false);
-              }}
-              className={`flex cursor-pointer flex-col gap-2 rounded-xl p-3 text-left transition-all duration-150 ${
-                isSelected
-                  ? "bg-white/[0.08] ring-1 ring-white/[0.14]"
-                  : "bg-white/[0.03] hover:bg-white/[0.055]"
-              }`}
-            >
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex min-w-0 items-center gap-2">
-                  <LaneStatusGlyph status={lane.status} />
-                  <span className="truncate text-[12px] font-medium text-[#FAFAFA]">
-                    {lane.label}
-                  </span>
-                </div>
-                {isApplied && (
-                  <span className="shrink-0 rounded-full bg-[#4ade80]/15 px-2 py-0.5 font-mono text-[9.5px] text-[#4ade80]">
-                    Applied
+                {run?.verifyCommand && (
+                  <span className="rounded-md bg-white/[0.045] px-1.5 py-0.5 font-mono text-[10.5px] text-[#8E8E99]">
+                    {run.verifyCommand}
                   </span>
                 )}
               </div>
-
-              <p
-                title={lane.error ?? lane.currentActivity}
-                className={`line-clamp-2 text-[11.5px] leading-snug ${
-                  lane.error ? "font-mono text-[#fca5a5]" : "text-[#8E8E99]"
-                }`}
-              >
-                {lane.error ?? lane.currentActivity}
-              </p>
-
-              <div className="flex flex-wrap items-center gap-1.5 font-mono text-[10px]">
-                {lane.verifyPassed !== null && lane.verifyPassed !== undefined && (
-                  <span
-                    className={`rounded-md px-1.5 py-0.5 ${
-                      lane.verifyPassed
-                        ? "bg-[#4ade80]/15 text-[#4ade80]"
-                        : "bg-[#f87171]/15 text-[#fca5a5]"
-                    }`}
-                  >
-                    {lane.verifyPassed ? "verify ok" : "verify fail"}
-                  </span>
-                )}
-                <span className="rounded-md bg-white/[0.045] px-1.5 py-0.5 text-[#A1A1AA]">
-                  {lane.filesTouched}f <span className="text-[#4ade80]">+{lane.addedLines}</span>{" "}
-                  <span className="text-[#f87171]">-{lane.removedLines}</span>
-                </span>
-                <span className="text-[#71717A]">{formatDurationMs(lane.elapsedMs)}</span>
-                <span className="text-[#71717A]">
-                  {formatTokens(lane.inputTokens, lane.outputTokens)}
-                </span>
-              </div>
-            </button>
-          );
-        })}
-      </div>
-
-      {/* Selected Contender Inspector (expandable on click) */}
-      {!isRunning && selectedLane && (
-        <div
-          data-testid="arena-lane-inspector"
-          className="space-y-3 rounded-xl bg-white/[0.025] p-3.5"
-        >
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <LaneStatusGlyph status={selectedLane.status} />
-              <span className="text-[12.5px] font-medium text-[#FAFAFA]">{selectedLane.label}</span>
-              <span className="font-mono text-[10.5px] text-[#63636E]">{selectedLane.modelId}</span>
             </div>
+          </li>
+        )}
 
-            {selectedLane.diffs.length > 0 && (
-              <Button
-                data-testid="arena-apply-winner-btn"
-                variant={run?.graftPreview ? "secondary" : "primary"}
-                size="sm"
-                disabled={arenaApplying || run?.appliedLaneId === selectedLane.laneId}
-                onClick={() => void applyArenaLane(selectedLane.laneId, sessionId)}
-              >
-                <Check className="mr-1.5 h-3.5 w-3.5" strokeWidth={1.9} />
-                {run?.appliedLaneId === selectedLane.laneId
-                  ? "Applied"
-                  : `Apply ${selectedLane.label}`}
-              </Button>
-            )}
-          </div>
-
-          {selectedLane.error && (
-            <div className="rounded-lg bg-[#241316] px-3 py-2 font-mono text-[11.5px] text-[#fca5a5]">
-              {selectedLane.error}
-            </div>
-          )}
-
-          {selectedLane.finalText && (
-            <div className="whitespace-pre-wrap text-[12px] leading-relaxed text-[#D4D4D8]">
-              {selectedLane.finalText}
-            </div>
-          )}
-
-          {selectedLane.verifyOutcome && (
-            <div className="rounded-xl bg-[#0B0B0E] p-3 font-mono text-[11px]">
-              <div className="mb-1.5 flex items-center gap-2 text-[#A1A1AA]">
-                <Terminal className="h-3.5 w-3.5" strokeWidth={1.6} />
-                <span>{selectedLane.verifyOutcome.command}</span>
-                <span
-                  className={
-                    selectedLane.verifyOutcome.passed ? "text-[#4ade80]" : "text-[#fca5a5]"
-                  }
-                >
-                  exit {selectedLane.verifyOutcome.exitCode} (
-                  {formatDurationMs(selectedLane.verifyOutcome.durationMs)})
-                </span>
-              </div>
-              <pre className="max-h-36 overflow-auto whitespace-pre-wrap text-[#8E8E99]">
-                {selectedLane.verifyOutcome.outputPreview || "(no output)"}
-              </pre>
-            </div>
-          )}
-
-          {selectedLane.diffs.length > 0 && (
-            <div className="space-y-2">
-              {selectedLane.diffs.map((diff) => (
-                <DiffViewer key={`${selectedLane.laneId}-${diff.path}`} diff={diff} />
-              ))}
-            </div>
-          )}
-
-          {selectedLane.activityLog.length > 0 && (
-            <div>
-              <button
-                type="button"
-                onClick={() => setTraceOpen((prev) => !prev)}
-                className="inline-flex cursor-pointer items-center gap-1.5 text-[11px] text-[#71717A] transition-colors hover:text-[#D4D4D8]"
-              >
-                {traceOpen ? (
-                  <ChevronDown className="h-3 w-3" strokeWidth={1.6} />
-                ) : (
-                  <ChevronRight className="h-3 w-3" strokeWidth={1.6} />
-                )}
-                <span>Activity trace ({selectedLane.activityLog.length} steps)</span>
-              </button>
-              {traceOpen && (
-                <ul className="mt-2 space-y-1 pl-4 font-mono text-[11px] text-[#8E8E99]">
-                  {selectedLane.activityLog
-                    .reduce<Array<{ key: string; step: string }>>((acc, step) => {
-                      const count = acc.filter((item) => item.step === step).length;
-                      acc.push({ key: `${selectedLane.laneId}-${step}-${count}`, step });
-                      return acc;
-                    }, [])
-                    .map(({ key, step }) => (
-                      <li key={key} className="list-disc">
-                        {step}
-                      </li>
-                    ))}
-                </ul>
-              )}
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* Subtle Custom Combine / Re-synthesize Control */}
-      {!isRunning && run && hasAnyDiffs && (
-        <div className="pt-0.5">
-          <button
-            type="button"
-            data-testid="arena-open-graft-btn"
-            onClick={() => setCustomGraftOpen((prev) => !prev)}
-            className="inline-flex cursor-pointer items-center gap-1.5 text-[11.5px] text-[#8E8E99] transition-colors hover:text-[#FAFAFA]"
+        {/* STEP 3: Combine best parts (Auto-Graft & Custom Re-combine) */}
+        {combineNum && (
+          <li
+            data-testid={!isRunning && run?.graftPreview ? "arena-graft-preview" : undefined}
+            className="px-4 py-3"
           >
-            <GitMerge className="h-3 w-3" strokeWidth={1.6} />
-            <span>
-              {customGraftOpen
-                ? "Hide custom combination"
-                : run.graftPreview
-                  ? "Re-combine with custom instructions…"
-                  : "Combine best parts with a Judge…"}
-            </span>
-          </button>
-
-          {customGraftOpen && (
-            <div
-              data-testid="arena-graft-panel"
-              className="mt-2.5 space-y-2.5 rounded-xl bg-white/[0.03] p-3.5 ring-1 ring-white/[0.07]"
-            >
-              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                <SearchableModelPicker
-                  models={selectableModels}
-                  value={judgeModelKey}
-                  onChange={setJudgeModelKey}
-                  prefixLabel="Judge"
-                  ariaLabel="Graft judge model"
-                  testId="arena-graft-judge-select"
-                />
-                <input
-                  type="text"
-                  data-testid="arena-graft-instructions"
-                  value={graftInstructions}
-                  onChange={(e) => setGraftInstructions(e.target.value)}
-                  placeholder="Optional: e.g. keep #1 architecture + #2 validation"
-                  className="rounded-xl bg-white/[0.04] px-3 py-2 text-[12px] text-[#FAFAFA] placeholder:text-[#63636E] transition-colors focus:bg-white/[0.06] focus:outline-none focus:ring-1 focus:ring-white/[0.12]"
-                />
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex min-w-0 items-center gap-2.5">
+                <span className="w-5 shrink-0 font-mono text-[10.5px] text-[#52525B]">
+                  {combineNum}
+                </span>
+                <StepPhaseGlyph state={combineStepState} />
+                <span
+                  className={`truncate text-[12.5px] font-medium ${
+                    combineStepState === "pending" ? "text-[#71717A]" : "text-[#FAFAFA]"
+                  }`}
+                >
+                  {isGraftPhaseActive
+                    ? (graftStatus ?? "Combining best parts…")
+                    : run?.graftPreview
+                      ? "Combined patch ready"
+                      : "Combine best parts"}
+                </span>
+                {run?.graftPreview && (
+                  <span className="rounded-md bg-white/[0.05] px-1.5 py-0.5 font-mono text-[10px] text-[#A1A1AA]">
+                    {run.graftPreview.judgeLabel}
+                  </span>
+                )}
+                {isGraftPhaseActive && graftElapsedSec > 0 && (
+                  <span className="font-mono text-[10.5px] text-[#71717A]">{graftElapsedSec}s</span>
+                )}
               </div>
 
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <Button
-                  data-testid="arena-synthesize-graft-btn"
-                  variant="primary"
-                  size="sm"
-                  disabled={arenaGrafting || !judgeModelKey}
-                  onClick={() => void handleSynthesizeGraft()}
-                >
-                  <Sparkles className="mr-1.5 h-3.5 w-3.5" strokeWidth={1.7} />
-                  {arenaGrafting ? "Synthesizing…" : "Synthesize Combined Patch"}
-                </Button>
-
-                {arenaGrafting && (
-                  <div
-                    data-testid="arena-graft-progress"
-                    className="flex min-w-0 items-center gap-2 text-[11.5px] text-[#A1A1AA]"
-                  >
-                    <SubagentDotsSpinner className="h-3.5 w-3.5 shrink-0 text-[#FAFAFA]" />
-                    <span className="truncate">
-                      {graftStatus ?? "Synthesizing combined patch…"}
+              {!isRunning && run?.graftPreview && (
+                <div className="flex items-center gap-2">
+                  <span className="rounded-md bg-white/[0.045] px-1.5 py-0.5 font-mono text-[10px] text-[#A1A1AA]">
+                    {run.graftPreview.filesTouched}f{" "}
+                    <span className="text-[#4ade80]">+{run.graftPreview.addedLines}</span>{" "}
+                    <span className="text-[#f87171]">-{run.graftPreview.removedLines}</span>
+                  </span>
+                  {run.graftPreview.verifyOutcome && (
+                    <span
+                      className={`rounded-md px-1.5 py-0.5 font-mono text-[10px] ${
+                        run.graftPreview.verifyOutcome.passed
+                          ? "bg-[#4ade80]/15 text-[#4ade80]"
+                          : "bg-[#f87171]/15 text-[#fca5a5]"
+                      }`}
+                    >
+                      {run.graftPreview.verifyOutcome.passed
+                        ? "verify ok"
+                        : `verify exit ${run.graftPreview.verifyOutcome.exitCode}`}
                     </span>
-                    {graftElapsedSec > 0 && (
-                      <span className="shrink-0 font-mono text-[10.5px] text-[#71717A]">
-                        {graftElapsedSec}s
+                  )}
+                  <Button
+                    data-testid="arena-apply-graft-btn"
+                    variant="primary"
+                    size="sm"
+                    disabled={arenaApplying || run.graftPreview.applied}
+                    onClick={() => void applyArenaGraft(sessionId)}
+                  >
+                    <Check className="mr-1.5 h-3.5 w-3.5" strokeWidth={1.9} />
+                    {run.graftPreview.applied ? "Applied" : "Apply Combined"}
+                  </Button>
+                </div>
+              )}
+
+              {combineStepState === "pending" && isRunning && (
+                <span className="font-mono text-[10.5px] text-[#52525B]">waiting…</span>
+              )}
+            </div>
+
+            {run?.autoGraftNote && !run.graftPreview && (
+              <div className="mt-2 ml-7 rounded-xl bg-[#241316] px-3 py-2 text-[11.5px] text-[#fca5a5]">
+                {run.autoGraftNote}
+              </div>
+            )}
+
+            {/* Combined patch rationale + diff preview */}
+            {!isRunning && run?.graftPreview && (
+              <div className="mt-2.5 ml-7 space-y-2.5">
+                <p className="text-[12px] leading-relaxed text-[#D4D4D8]">
+                  {run.graftPreview.rationale}
+                </p>
+
+                {run.graftPreview.diffs.length > 0 && (
+                  <div ref={graftDiffRef} className="space-y-2">
+                    <button
+                      type="button"
+                      data-testid="arena-toggle-graft-diff"
+                      onClick={() => setGraftDiffOpen((prev) => !prev)}
+                      className="inline-flex cursor-pointer items-center gap-1.5 text-[11.5px] text-[#8E8E99] transition-colors hover:text-[#FAFAFA]"
+                    >
+                      {graftDiffOpen ? (
+                        <ChevronDown className="h-3.5 w-3.5" strokeWidth={1.6} />
+                      ) : (
+                        <ChevronRight className="h-3.5 w-3.5" strokeWidth={1.6} />
+                      )}
+                      <span>
+                        {graftDiffOpen ? "Hide combined diff" : "Inspect combined diff"} (
+                        {run.graftPreview.diffs.length} file
+                        {run.graftPreview.diffs.length === 1 ? "" : "s"})
                       </span>
+                    </button>
+                    {graftDiffOpen && (
+                      <div className="space-y-2">
+                        {run.graftPreview.diffs.map((diff) => (
+                          <DiffViewer key={`inline-graft-${diff.path}`} diff={diff} />
+                        ))}
+                      </div>
                     )}
                   </div>
                 )}
               </div>
-            </div>
-          )}
-        </div>
-      )}
+            )}
+
+            {/* Smooth collapsible custom re-combine controls */}
+            {!isRunning && run && hasAnyDiffs && (
+              <div ref={customGraftRef} className="mt-2.5 ml-7">
+                <button
+                  type="button"
+                  data-testid="arena-open-graft-btn"
+                  aria-expanded={customGraftOpen}
+                  onClick={() => setCustomGraftOpen((prev) => !prev)}
+                  className="inline-flex cursor-pointer items-center gap-1.5 text-[11.5px] text-[#8E8E99] transition-colors hover:text-[#FAFAFA]"
+                >
+                  <GitMerge className="h-3 w-3" strokeWidth={1.6} />
+                  <span>
+                    {customGraftOpen
+                      ? "Hide custom combination"
+                      : run.graftPreview
+                        ? "Re-combine with custom instructions…"
+                        : "Combine best parts with a Judge…"}
+                  </span>
+                </button>
+
+                <div
+                  className={`grid transition-[grid-template-rows,opacity] duration-200 ease-out ${
+                    customGraftOpen
+                      ? "mt-2.5 grid-rows-[1fr] opacity-100"
+                      : "grid-rows-[0fr] opacity-0"
+                  }`}
+                >
+                  <div className={customGraftOpen ? "overflow-visible" : "overflow-hidden"}>
+                    {customGraftOpen && (
+                      <div
+                        data-testid="arena-graft-panel"
+                        className="space-y-2.5 rounded-xl bg-white/[0.03] p-3.5 ring-1 ring-white/[0.07]"
+                      >
+                        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                          <SearchableModelPicker
+                            models={selectableModels}
+                            value={judgeModelKey}
+                            onChange={setJudgeModelKey}
+                            prefixLabel="Judge"
+                            ariaLabel="Graft judge model"
+                            testId="arena-graft-judge-select"
+                          />
+                          <input
+                            type="text"
+                            data-testid="arena-graft-instructions"
+                            value={graftInstructions}
+                            onChange={(e) => setGraftInstructions(e.target.value)}
+                            placeholder="Optional: e.g. keep #1 architecture + #2 validation"
+                            className="rounded-xl bg-white/[0.04] px-3 py-2 text-[12px] text-[#FAFAFA] placeholder:text-[#63636E] transition-colors focus:bg-white/[0.06] focus:outline-none focus:ring-1 focus:ring-white/[0.12]"
+                          />
+                        </div>
+
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <Button
+                            data-testid="arena-synthesize-graft-btn"
+                            variant="primary"
+                            size="sm"
+                            disabled={arenaGrafting || !judgeModelKey}
+                            onClick={() => void handleSynthesizeGraft()}
+                          >
+                            <Sparkles className="mr-1.5 h-3.5 w-3.5" strokeWidth={1.7} />
+                            {arenaGrafting ? "Synthesizing…" : "Synthesize Combined Patch"}
+                          </Button>
+
+                          {arenaGrafting && (
+                            <div
+                              data-testid="arena-graft-progress"
+                              className="flex min-w-0 items-center gap-2 text-[11.5px] text-[#A1A1AA]"
+                            >
+                              <SubagentDotsSpinner className="h-3.5 w-3.5 shrink-0 text-[#FAFAFA]" />
+                              <span className="truncate">
+                                {graftStatus ?? "Synthesizing combined patch…"}
+                              </span>
+                              {graftElapsedSec > 0 && (
+                                <span className="shrink-0 font-mono text-[10.5px] text-[#71717A]">
+                                  {graftElapsedSec}s
+                                </span>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
+          </li>
+        )}
+      </ol>
     </section>
   );
 }
