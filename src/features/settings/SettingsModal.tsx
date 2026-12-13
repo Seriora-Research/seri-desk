@@ -1,6 +1,7 @@
 import {
   Activity,
   Clock,
+  Code2,
   Cpu,
   FolderKanban,
   GitPullRequest,
@@ -17,6 +18,7 @@ import { type SettingsSection, useAppSelector } from "../../stores/appStore";
 import { AutomationsSettings } from "./AutomationsSettings";
 import { DiagnosticsSettings } from "./DiagnosticsSettings";
 import { LocalModelsSettings } from "./LocalModelsSettings";
+import { LspSettings } from "./LspSettings";
 import { ModelsSettings } from "./ModelsSettings";
 import { PermissionsSettings } from "./PermissionsSettings";
 import { PluginsSettings } from "./PluginsSettings";
@@ -58,6 +60,11 @@ const SETTINGS_SECTIONS: readonly SettingsSectionSpec[] = [
     icon: Shield,
   },
   {
+    id: "lsp",
+    label: "Code Intelligence",
+    icon: Code2,
+  },
+  {
     id: "projects",
     label: "Projects",
     icon: FolderKanban,
@@ -96,6 +103,8 @@ function renderSettingsSection(activeSection: SettingsSection) {
       return <LocalModelsSettings />;
     case "permissions":
       return <PermissionsSettings />;
+    case "lsp":
+      return <LspSettings />;
     case "projects":
       return <ProjectsSettings />;
     case "automations":

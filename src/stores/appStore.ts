@@ -30,6 +30,8 @@ import type {
   LocalEndpointDiscovery_Serialize,
   LocalEndpointRecord,
   LocalModelOverrideRecord_Serialize,
+  LspConfig_Deserialize,
+  LspStatusOverview_Serialize,
   McpRegistryServerEntry,
   McpServerStatusView,
   McpToolDescriptor,
@@ -125,6 +127,7 @@ export type SettingsSection =
   | "subscriptions"
   | "local"
   | "permissions"
+  | "lsp"
   | "projects"
   | "automations"
   | "review"
@@ -191,6 +194,8 @@ export interface AppState {
   subscriptionsLoading: boolean;
   acpStatus: AcpRuntimeStatus | null;
   acpLoading: boolean;
+  lspStatus: LspStatusOverview_Serialize | null;
+  lspLoading: boolean;
   credentialAccounts: CredentialAccountsOverview_Serialize | null;
   credentialAccountsLoading: boolean;
   localDiscoveries: LocalEndpointDiscovery_Serialize[];
@@ -288,6 +293,8 @@ export interface AppActions {
   refreshAcpModels: () => Promise<CatalogModel_Serialize[]>;
   startAcpLogin: () => Promise<AcpLoginOutcome>;
   setAcpBinaryPath: (path: string | null) => Promise<AcpRuntimeStatus>;
+  refreshLspStatus: () => Promise<LspStatusOverview_Serialize | null>;
+  updateLspConfig: (config: LspConfig_Deserialize) => Promise<LspStatusOverview_Serialize>;
   updateGrokOauthConfig: (config: GrokOAuthConfig) => Promise<GrokOAuthConfig>;
   updateCodexOauthConfig: (config: CodexOAuthConfig) => Promise<CodexOAuthConfig>;
   startGrokDeviceFlow: () => Promise<DeviceFlowChallenge>;
@@ -697,6 +704,8 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
       subscriptionsLoading: false,
       acpStatus: null,
       acpLoading: false,
+      lspStatus: null,
+      lspLoading: false,
       credentialAccounts: null,
       credentialAccountsLoading: false,
       localDiscoveries: [],
@@ -1269,6 +1278,30 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
           return acpStatus;
         } catch (err) {
           set({ acpLoading: false });
+          throw err;
+        }
+      },
+
+      async refreshLspStatus() {
+        set({ lspLoading: true });
+        try {
+          const lspStatus = await client.getLspStatus();
+          set({ lspStatus, lspLoading: false });
+          return lspStatus;
+        } catch (err) {
+          set({ lspLoading: false });
+          throw err;
+        }
+      },
+
+      async updateLspConfig(config) {
+        set({ lspLoading: true });
+        try {
+          const lspStatus = await client.updateLspConfig(config);
+          set({ lspStatus, lspLoading: false });
+          return lspStatus;
+        } catch (err) {
+          set({ lspLoading: false });
           throw err;
         }
       },
