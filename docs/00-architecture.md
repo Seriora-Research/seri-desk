@@ -59,7 +59,11 @@ seri-desk/
 │       ├── phase-08-multi-session-mailbox.md
 │       ├── phase-09-antigravity-acp.md
 │       ├── phase-10-native-lsp.md
-│       └── phase-11-native-browser-cdp.md
+│       ├── phase-11-native-browser-cdp.md
+│       ├── phase-12-seri-reflex.md
+│       ├── phase-13-execution-modes-arena.md
+│       ├── phase-14-persistent-mode.md
+│       └── phase-15-swarm-mode.md
 ├── src/                                # Frontend React + TypeScript
 │   ├── bindings/                       # Tipos autogenerados desde Rust (no editar a mano)
 │   ├── stores/                         # Store único particionado por slices (sessions, chat, settings, ui)
