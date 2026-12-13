@@ -294,10 +294,10 @@ export function ArenaInlinePanel({ sessionId }: ArenaInlinePanelProps) {
               type="button"
               data-testid="arena-inline-stop-btn"
               onClick={() => void cancelArenaRun(sessionId)}
-              className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-2 py-1 text-[#A1A1AA] transition-colors hover:bg-white/[0.05] hover:text-[#FAFAFA]"
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-white/[0.045] px-2.5 py-1 text-[11.5px] font-medium text-[#D4D4D8] transition-colors duration-150 hover:bg-[#f87171]/12 hover:text-[#FAFAFA]"
             >
-              <Square className="h-3 w-3" strokeWidth={1.7} />
-              Stop
+              <Square className="h-3 w-3 fill-[#f87171]/25 text-[#f87171]" strokeWidth={1.8} />
+              <span>Stop</span>
             </button>
           ) : (
             <>
