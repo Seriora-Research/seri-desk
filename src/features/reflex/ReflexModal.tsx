@@ -716,152 +716,273 @@ export function ReflexModal() {
                     </div>
                   )}
 
-                  {activeRunForSelected && (
-                    <section
-                      data-testid="reflex-live-run"
-                      aria-label="Live Reflex execution"
-                      className="rounded-2xl bg-white/[0.035] p-4"
-                    >
-                      <div className="flex items-center justify-between gap-2 pb-3">
-                        <span className="text-[12.5px] font-medium text-[#FAFAFA]">
-                          {activeRunForSelected.running
-                            ? "Running deterministically…"
-                            : activeRunForSelected.completedRun?.status === "healed"
-                              ? "Completed with Surgical Self-Healing"
-                              : activeRunForSelected.completedRun?.status === "failed"
-                                ? "Run failed"
-                                : "Verified run complete"}
+                  {/* Unified Steps list — updates in-place during and after a run (zero duplication) */}
+                  <section
+                    data-testid={activeRunForSelected ? "reflex-live-run" : "reflex-steps-list"}
+                    aria-label={activeRunForSelected ? "Live Reflex execution" : "Reflex steps"}
+                    className="space-y-2.5"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <span className="text-[11.5px] font-medium text-[#8E8E99]">
+                          Steps · {selectedReflex.steps.length}
                         </span>
-                        {activeRunForSelected.completedRun && (
-                          <div className="flex items-center gap-2 font-mono text-[11px] text-[#71717A]">
-                            <span className="text-[#4ade80]">
-                              {activeRunForSelected.completedRun.totalTokens} tok
-                            </span>
-                            <span>·</span>
-                            <span>
-                              {formatDurationMs(activeRunForSelected.completedRun.totalDurationMs)}
-                            </span>
-                          </div>
+                        {activeRunForSelected && (
+                          <span
+                            className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${
+                              activeRunForSelected.running
+                                ? "bg-white/[0.06] text-[#EAEAEF]"
+                                : activeRunForSelected.completedRun?.status === "healed"
+                                  ? "bg-[#fcd34d]/15 text-[#fcd34d]"
+                                  : activeRunForSelected.completedRun?.status === "failed"
+                                    ? "bg-[#f87171]/15 text-[#fca5a5]"
+                                    : "bg-[#4ade80]/15 text-[#4ade80]"
+                            }`}
+                          >
+                            {activeRunForSelected.running
+                              ? "Running deterministically…"
+                              : activeRunForSelected.completedRun?.status === "healed"
+                                ? "Completed with Surgical Self-Healing"
+                                : activeRunForSelected.completedRun?.status === "failed"
+                                  ? "Run failed"
+                                  : "Verified run complete"}
+                          </span>
                         )}
                       </div>
 
-                      <ul className="divide-y divide-white/[0.04]">
-                        {activeRunForSelected.steps.map((step) => {
-                          const open = expandedStepId === step.stepId;
-                          const hasEvidence = Boolean(
-                            step.outputPreview || step.error || step.healReason,
-                          );
-                          return (
-                            <li key={step.stepId} className="py-1.5 first:pt-0 last:pb-0">
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  hasEvidence &&
-                                  setExpandedStepId((prev) =>
-                                    prev === step.stepId ? null : step.stepId,
-                                  )
-                                }
-                                className="flex w-full cursor-pointer items-start gap-2.5 text-left text-[12.5px]"
-                              >
-                                <StepStatusGlyph status={step.status} />
-                                <span
-                                  className={`min-w-0 flex-1 truncate ${
-                                    step.status === "running" || step.status === "healing"
-                                      ? "text-[#FAFAFA]"
-                                      : step.status === "failed"
-                                        ? "text-[#fca5a5]"
-                                        : "text-[#D4D4D8]"
-                                  }`}
-                                >
-                                  {step.label}
-                                </span>
-                                <span className="shrink-0 font-mono text-[10.5px] text-[#63636E]">
-                                  {step.status === "healing"
-                                    ? "self-healing…"
-                                    : step.status === "passed" || step.status === "healed"
-                                      ? `${step.tokensUsed} tok · ${formatDurationMs(step.durationMs)}`
-                                      : step.status}
-                                </span>
-                                {hasEvidence &&
-                                  (open ? (
-                                    <ChevronDown className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#52525B]" />
-                                  ) : (
-                                    <ChevronRight className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#52525B]" />
-                                  ))}
-                              </button>
-
-                              {open && hasEvidence && (
-                                <div className="mt-2 ml-6 flex flex-col gap-1.5 rounded-xl bg-black/25 p-3 text-[11px]">
-                                  {step.assertionSummary && (
-                                    <div className="text-[#4ade80]/90">{step.assertionSummary}</div>
-                                  )}
-                                  {step.healReason && (
-                                    <div className="text-[#fcd34d]">
-                                      Self-healed: {step.healReason}
-                                    </div>
-                                  )}
-                                  {step.error && <div className="text-[#fca5a5]">{step.error}</div>}
-                                  {step.outputPreview && (
-                                    <pre className="max-h-32 overflow-auto font-mono text-[10.5px] whitespace-pre-wrap break-words text-[#8E8E99]">
-                                      {step.outputPreview}
-                                    </pre>
-                                  )}
-                                </div>
-                              )}
-                            </li>
-                          );
-                        })}
-                      </ul>
-
-                      {activeRunForSelected.completedRun?.patchProposalId && (
-                        <div className="mt-3 flex items-center justify-between gap-3 rounded-xl bg-white/[0.05] px-3.5 py-2.5 text-[12px] text-[#E4E4E7]">
-                          <span>
-                            Self-healing staged a verified patch for this Reflex in Pending Review.
-                          </span>
-                          <Button
-                            variant="primary"
-                            size="sm"
-                            onClick={() => {
-                              closeReflexes();
-                              openSettings("review");
-                            }}
+                      {activeRunForSelected?.completedRun && (
+                        <div className="flex items-center gap-2 font-mono text-[11px] text-[#71717A]">
+                          <span
+                            className={
+                              activeRunForSelected.completedRun.totalTokens === 0
+                                ? "text-[#4ade80]"
+                                : "text-[#A1A1AA]"
+                            }
                           >
-                            <GitPullRequest className="h-3.5 w-3.5" strokeWidth={1.7} />
-                            <span>Review patch</span>
-                          </Button>
+                            {activeRunForSelected.completedRun.totalTokens} tok
+                          </span>
+                          <span>·</span>
+                          <span>
+                            {formatDurationMs(activeRunForSelected.completedRun.totalDurationMs)}
+                          </span>
                         </div>
                       )}
-                    </section>
-                  )}
+                    </div>
 
-                  {/* Clean procedure steps */}
-                  <div className="space-y-2">
-                    <span className="block text-[11.5px] font-medium text-[#8E8E99]">
-                      Steps · {selectedReflex.steps.length}
-                    </span>
+                    {activeRunForSelected?.completedRun?.patchProposalId && (
+                      <div className="flex items-center justify-between gap-3 rounded-xl bg-white/[0.05] px-3.5 py-2.5 text-[12px] text-[#E4E4E7]">
+                        <span>
+                          Self-healing staged a verified patch for this Reflex in Pending Review.
+                        </span>
+                        <Button
+                          variant="primary"
+                          size="sm"
+                          onClick={() => {
+                            closeReflexes();
+                            openSettings("review");
+                          }}
+                        >
+                          <GitPullRequest className="h-3.5 w-3.5" strokeWidth={1.7} />
+                          <span>Review patch</span>
+                        </Button>
+                      </div>
+                    )}
+
                     <ol className="divide-y divide-white/[0.04] overflow-hidden rounded-2xl bg-white/[0.025]">
                       {selectedReflex.steps.map((step, idx) => {
                         const { Icon, title, detail } = describeReflexStep(step);
+                        const liveStep = activeRunForSelected
+                          ? (activeRunForSelected.steps.find((s) => s.stepId === step.id) ??
+                            activeRunForSelected.steps[idx] ??
+                            null)
+                          : null;
+                        const runEndedWithoutStep = Boolean(
+                          activeRunForSelected && !activeRunForSelected.running && !liveStep,
+                        );
+                        const open = expandedStepId === step.id;
+                        const hasEvidence = Boolean(
+                          liveStep &&
+                            (liveStep.outputPreview ||
+                              liveStep.error ||
+                              liveStep.healReason ||
+                              liveStep.assertionSummary),
+                        );
+                        const statusLabel = (() => {
+                          if (!liveStep) return runEndedWithoutStep ? "skipped" : null;
+                          if (liveStep.status === "healing") return "self-healing…";
+                          if (liveStep.status === "running") return "running…";
+                          if (liveStep.status === "passed" || liveStep.status === "healed") {
+                            return `${liveStep.tokensUsed} tok · ${formatDurationMs(liveStep.durationMs)}`;
+                          }
+                          if (liveStep.status === "failed") {
+                            return liveStep.tokensUsed > 0
+                              ? `${liveStep.tokensUsed} tok · failed`
+                              : "failed";
+                          }
+                          return liveStep.status;
+                        })();
+
                         return (
-                          <li key={step.id} className="flex items-center gap-3 px-3.5 py-2">
-                            <span className="w-5 shrink-0 font-mono text-[10.5px] text-[#52525B]">
-                              {String(idx + 1).padStart(2, "0")}
-                            </span>
-                            <Icon
-                              className="h-3.5 w-3.5 shrink-0 text-[#8E8E99]"
-                              strokeWidth={1.6}
-                            />
-                            <span className="truncate text-[12.5px] text-[#E4E4E7]">{title}</span>
-                            {detail && (
-                              <span className="ml-auto truncate font-mono text-[11px] text-[#63636E]">
-                                {detail}
+                          <li
+                            key={step.id}
+                            data-testid={`reflex-step-row-${step.id}`}
+                            className="transition-colors duration-100 hover:bg-white/[0.025]"
+                          >
+                            <button
+                              type="button"
+                              onClick={() =>
+                                (hasEvidence || !activeRunForSelected) &&
+                                setExpandedStepId((prev) => (prev === step.id ? null : step.id))
+                              }
+                              className="flex w-full cursor-pointer items-center gap-3 px-3.5 py-2.5 text-left"
+                            >
+                              <span className="w-5 shrink-0 font-mono text-[10.5px] text-[#52525B]">
+                                {String(idx + 1).padStart(2, "0")}
                               </span>
+
+                              {liveStep ? (
+                                <StepStatusGlyph status={liveStep.status} />
+                              ) : runEndedWithoutStep ? (
+                                <Circle
+                                  className="h-3.5 w-3.5 shrink-0 text-[#3F3F46]"
+                                  strokeWidth={1.5}
+                                />
+                              ) : (
+                                <Icon
+                                  className="h-3.5 w-3.5 shrink-0 text-[#8E8E99]"
+                                  strokeWidth={1.6}
+                                />
+                              )}
+
+                              <span
+                                className={`min-w-0 truncate text-[12.5px] ${
+                                  liveStep?.status === "running" || liveStep?.status === "healing"
+                                    ? "font-medium text-[#FAFAFA]"
+                                    : liveStep?.status === "failed"
+                                      ? "font-medium text-[#fca5a5]"
+                                      : runEndedWithoutStep
+                                        ? "text-[#52525B]"
+                                        : "text-[#E4E4E7]"
+                                }`}
+                              >
+                                {title}
+                              </span>
+
+                              {detail && !activeRunForSelected && (
+                                <span className="ml-auto hidden truncate font-mono text-[11px] text-[#63636E] sm:inline">
+                                  {detail}
+                                </span>
+                              )}
+
+                              {statusLabel && (
+                                <span
+                                  className={`ml-auto shrink-0 font-mono text-[10.5px] ${
+                                    liveStep?.status === "failed"
+                                      ? "text-[#fca5a5]"
+                                      : liveStep?.status === "healing" ||
+                                          liveStep?.status === "healed"
+                                        ? "text-[#fcd34d]"
+                                        : "text-[#63636E]"
+                                  }`}
+                                >
+                                  {statusLabel}
+                                </span>
+                              )}
+
+                              {hasEvidence &&
+                                (open ? (
+                                  <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[#52525B]" />
+                                ) : (
+                                  <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[#52525B]" />
+                                ))}
+                            </button>
+
+                            {/* Always surface failure reason inline so the user immediately sees why it failed */}
+                            {liveStep?.status === "failed" && liveStep.error && !open && (
+                              <div
+                                data-testid={`reflex-step-error-${step.id}`}
+                                className="mx-3.5 mb-2.5 ml-11 rounded-xl bg-[#241316] px-3 py-2 text-[11.5px] leading-relaxed text-[#fca5a5]"
+                              >
+                                {liveStep.error}
+                                {liveStep.healReason && (
+                                  <div className="mt-1 text-[11px] text-[#fcd34d]/90">
+                                    Self-heal: {liveStep.healReason}
+                                  </div>
+                                )}
+                              </div>
+                            )}
+
+                            {open && liveStep && hasEvidence && (
+                              <div className="mx-3.5 mb-2.5 ml-11 flex flex-col gap-1.5 rounded-xl bg-black/25 p-3 text-[11px]">
+                                {liveStep.assertionSummary && (
+                                  <div
+                                    className={
+                                      liveStep.status === "failed"
+                                        ? "text-[#fca5a5]"
+                                        : "text-[#4ade80]/90"
+                                    }
+                                  >
+                                    {liveStep.assertionSummary}
+                                  </div>
+                                )}
+                                {liveStep.healReason && (
+                                  <div className="text-[#fcd34d]">
+                                    Self-heal: {liveStep.healReason}
+                                  </div>
+                                )}
+                                {liveStep.error && (
+                                  <div
+                                    data-testid={`reflex-step-error-${step.id}`}
+                                    className="text-[#fca5a5]"
+                                  >
+                                    {liveStep.error}
+                                  </div>
+                                )}
+                                {liveStep.outputPreview && (
+                                  <pre className="max-h-36 overflow-auto font-mono text-[10.5px] whitespace-pre-wrap break-words text-[#8E8E99]">
+                                    {liveStep.outputPreview}
+                                  </pre>
+                                )}
+                              </div>
+                            )}
+
+                            {open && !activeRunForSelected && (
+                              <div className="mx-3.5 mb-2.5 ml-11 space-y-1.5 rounded-xl bg-black/20 p-3 text-[11px]">
+                                {(() => {
+                                  const parsedArgs = parseStepArgs(step.argumentsJson);
+                                  return parsedArgs ? (
+                                    <div className="grid grid-cols-1 gap-1 sm:grid-cols-2">
+                                      {Object.entries(parsedArgs)
+                                        .filter(
+                                          ([, v]) => v !== "" && v !== null && v !== undefined,
+                                        )
+                                        .map(([k, v]) => (
+                                          <div
+                                            key={k}
+                                            className="flex min-w-0 items-baseline gap-2"
+                                          >
+                                            <span className="shrink-0 font-mono text-[10.5px] text-[#63636E]">
+                                              {k}:
+                                            </span>
+                                            <span className="truncate font-mono text-[11px] text-[#A1A1AA]">
+                                              {typeof v === "string" ? v : JSON.stringify(v)}
+                                            </span>
+                                          </div>
+                                        ))}
+                                    </div>
+                                  ) : (
+                                    <div className="font-mono text-[#71717A]">
+                                      {step.argumentsJson}
+                                    </div>
+                                  );
+                                })()}
+                              </div>
                             )}
                           </li>
                         );
                       })}
                     </ol>
-                  </div>
+                  </section>
 
                   {runs.length > 0 && (
                     <div className="space-y-2">
