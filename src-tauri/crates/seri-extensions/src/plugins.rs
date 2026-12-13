@@ -303,8 +303,8 @@ impl PluginManager {
         let grouped = group_plugin_states(all_states);
         let proj_key = project_scope_key(project_id);
 
-        let mut global_tier: Vec<(String, PathBuf)> = Vec::new();
-        let mut project_tier: Vec<(String, PathBuf)> = Vec::new();
+        let mut global_tier: Vec<(String, PathBuf, Option<String>)> = Vec::new();
+        let mut project_tier: Vec<(String, PathBuf, Option<String>)> = Vec::new();
 
         for (plugin_id, states) in grouped {
             let global_row = states.iter().find(|r| r.scope_key == GLOBAL_SCOPE_KEY);
@@ -314,17 +314,18 @@ impl PluginManager {
                 continue;
             };
             let install_dir = PathBuf::from(&anchor.install_path);
+            let trusted_digest = anchor.trusted_digest.clone();
 
             match project_row {
                 Some(row) if row.enabled => {
-                    project_tier.push((plugin_id, install_dir));
+                    project_tier.push((plugin_id, install_dir, trusted_digest));
                 }
                 Some(_) => {
                     // Explicitly disabled for this project; overrides global enablement.
                 }
                 None => {
                     if global_row.is_some_and(|r| r.enabled) {
-                        global_tier.push((plugin_id, install_dir));
+                        global_tier.push((plugin_id, install_dir, trusted_digest));
                     }
                 }
             }
@@ -332,16 +333,58 @@ impl PluginManager {
 
         let mut acc = ExtensionAccumulator::default();
 
-        for (plugin_id, install_dir) in global_tier {
+        for (plugin_id, install_dir, trusted_digest) in global_tier {
+            if !verify_plugin_digest(
+                &plugin_id,
+                &install_dir,
+                trusted_digest.as_deref(),
+                &mut acc.warnings,
+            ) {
+                continue;
+            }
             acc.merge_plugin(&plugin_id, &install_dir, env_lookup);
         }
-        for (plugin_id, install_dir) in project_tier {
+        for (plugin_id, install_dir, trusted_digest) in project_tier {
+            if !verify_plugin_digest(
+                &plugin_id,
+                &install_dir,
+                trusted_digest.as_deref(),
+                &mut acc.warnings,
+            ) {
+                continue;
+            }
             acc.merge_plugin(&plugin_id, &install_dir, env_lookup);
         }
 
         acc.merge_workspace_roots(workspace_roots, discover_cursor_rules, env_lookup);
 
         Ok(acc.into_effective())
+    }
+}
+
+fn verify_plugin_digest(
+    plugin_id: &str,
+    install_dir: &Path,
+    expected_digest: Option<&str>,
+    warnings: &mut Vec<String>,
+) -> bool {
+    let Some(expected) = expected_digest.map(str::trim).filter(|s| !s.is_empty()) else {
+        return true;
+    };
+    match compute_directory_digest(install_dir) {
+        Ok(actual) if actual == expected => true,
+        Ok(_) => {
+            warnings.push(format!(
+                "Skipped plugin '{plugin_id}': on-disk files do not match trusted install digest."
+            ));
+            false
+        }
+        Err(err) => {
+            warnings.push(format!(
+                "Skipped plugin '{plugin_id}': failed verifying directory digest ({err})."
+            ));
+            false
+        }
     }
 }
 
@@ -639,32 +682,42 @@ fn inspect_installed_plugin(
 ) -> BundleInspection {
     let files = collect_relative_files(install_dir);
 
-    let skill_count = match_bundle_files(
+    let skill_files = match_bundle_files(
         install_dir,
         &files,
         &manifest.provides.skills,
         BundleAssetKind::Skill,
     )
-    .map(|v| v.len() as u32)
-    .unwrap_or(0);
+    .unwrap_or_default();
+    let skill_count = skill_files.len() as u32;
 
-    let rule_count = match_bundle_files(
+    let rule_files = match_bundle_files(
         install_dir,
         &files,
         &manifest.provides.rules,
         BundleAssetKind::Rule,
     )
-    .map(|v| v.len() as u32)
-    .unwrap_or(0);
+    .unwrap_or_default();
+    let rule_count = rule_files.len() as u32;
 
-    let agent_count = match_bundle_files(
+    let agent_files = match_bundle_files(
         install_dir,
         &files,
         &manifest.provides.agents,
         BundleAssetKind::Agent,
     )
-    .map(|v| v.len() as u32)
-    .unwrap_or(0);
+    .unwrap_or_default();
+    let agent_count = agent_files.len() as u32;
+
+    let has_injection_hit = skill_files
+        .iter()
+        .chain(rule_files.iter())
+        .chain(agent_files.iter())
+        .any(|path| {
+            fs::read_to_string(path)
+                .ok()
+                .is_some_and(|content| crate::injection_scan::scan_for_injection(&content).is_err())
+        });
 
     let mut mcp_server_count = 0u32;
     let mut has_stdio_mcp = false;
@@ -687,7 +740,7 @@ fn inspect_installed_plugin(
     }
 
     let has_hooks = manifest.provides.hooks.is_some();
-    let requires_trust_review = has_hooks || has_stdio_mcp;
+    let requires_trust_review = has_hooks || has_stdio_mcp || has_injection_hit;
 
     BundleInspection {
         skill_count,

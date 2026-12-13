@@ -206,13 +206,13 @@ pub struct LspStatusOverview {
 }
 
 pub fn path_to_file_uri(path: &Path) -> Result<String, ToolError> {
-    let abs = if path.is_absolute() {
-        strip_windows_verbatim_prefix(path)
-    } else {
-        std::env::current_dir()
-            .map(|cwd| strip_windows_verbatim_prefix(&cwd.join(path)))
-            .map_err(|err| ToolError::Execution(format!("failed resolving absolute path: {err}")))?
-    };
+    if !path.is_absolute() {
+        return Err(ToolError::InvalidInput(format!(
+            "LSP path '{}' must be absolute",
+            path.display()
+        )));
+    }
+    let abs = strip_windows_verbatim_prefix(path);
     Url::from_file_path(&abs)
         .map(|u| u.to_string())
         .map_err(|()| {
@@ -260,6 +260,13 @@ fn strip_windows_verbatim_prefix(path: &Path) -> PathBuf {
     path.to_path_buf()
 }
 
+fn escape_lsp_xml_attr(raw: &str) -> String {
+    raw.replace('&', "&amp;")
+        .replace('"', "&quot;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
 pub fn format_diagnostics_block(
     display_path: &str,
     server_name: &str,
@@ -278,7 +285,9 @@ pub fn format_diagnostics_block(
     let shown = important.len().min(cap);
     let mut lines = Vec::with_capacity(shown + 3);
     lines.push(format!(
-        "<lsp_diagnostics file=\"{display_path}\" server=\"{server_name}\">"
+        "<lsp_diagnostics file=\"{}\" server=\"{}\">",
+        escape_lsp_xml_attr(display_path),
+        escape_lsp_xml_attr(server_name),
     ));
     for diag in important.iter().take(shown) {
         let code_part = diag
@@ -293,7 +302,8 @@ pub fn format_diagnostics_block(
             .map(str::trim)
             .filter(|l| !l.is_empty())
             .collect::<Vec<_>>()
-            .join(" ");
+            .join(" ")
+            .replace("</lsp_diagnostics>", "<\\/lsp_diagnostics>");
         lines.push(format!(
             "- [{}] line {}:{}{}: {}",
             diag.severity.as_label(),

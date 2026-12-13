@@ -6,7 +6,8 @@ import type {
   HooksTrustStatusView_Serialize,
   ScheduleRecord_Serialize,
 } from "../../bindings/tauri";
-import { createPreviewClient, GENERAL_PROJECT_ID } from "../../lib/ipc";
+import { GENERAL_PROJECT_ID } from "../../lib/ipc";
+import { createPreviewClient } from "../../lib/previewClient";
 import { createAppStore } from "../../stores/appStore";
 
 const SAMPLE_SCHEDULE: ScheduleRecord_Serialize = {

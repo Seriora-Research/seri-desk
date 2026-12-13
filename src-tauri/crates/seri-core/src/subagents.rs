@@ -1103,11 +1103,11 @@ async fn run_single_subagent(
                     },
                 ),
                 DoneReason::MaxIterations => (
-                    SubagentStatus::Succeeded,
+                    SubagentStatus::Failed,
                     if trimmed.is_empty() {
                         "stopped at the iteration cap without a summary".to_string()
                     } else {
-                        trimmed.to_string()
+                        format!("{trimmed} [stopped at the iteration cap]")
                     },
                 ),
                 DoneReason::NoToolCall | DoneReason::PlanSubmitted => (
@@ -1231,6 +1231,9 @@ fn strip_parent_interactive_overlays(parent_system: &str) -> String {
         }
         if trimmed.starts_with("# Asking the user")
             || trimmed.starts_with("# Plan Mode (Read-Only)")
+            || trimmed.starts_with("# Planning & Checklists")
+            || trimmed.starts_with("# Multi-session")
+            || trimmed.starts_with("# Subagent")
         {
             continue;
         }
@@ -1251,8 +1254,13 @@ fn compose_child_system_prompt(parent_system: Option<&str>, agent: &AgentDefinit
     } else {
         ""
     };
+    let forbidden_list = FORBIDDEN_CHILD_TOOLS
+        .iter()
+        .map(|name| format!("`{name}`"))
+        .collect::<Vec<_>>()
+        .join(", ");
     let role_block = format!(
-        "# Subagent Role: {}\n{}{}\n\nYou are running as an autonomous child subagent. Do not attempt to call `ask_user`, `todo`, or `dispatch_subagents`.{} Return your final answer concisely as your sole deliverable to the parent agent.",
+        "# Subagent Role: {}\n{}{}\n\nYou are running as an autonomous child subagent. Do not attempt to call any of these unavailable parent-only tools: {forbidden_list}.{} Return your final answer concisely as your sole deliverable to the parent agent.",
         agent.name,
         agent.system_prompt.trim(),
         tools_note,
@@ -2300,7 +2308,7 @@ mod tests {
                     Ok(StreamChunk::ToolCallComplete {
                         id: format!("loop-call-{n}"),
                         name: "read_file".to_string(),
-                        arguments: json!({ "path": "Cargo.toml" }),
+                        arguments: json!({ "path": format!("Cargo-{n}.toml") }),
                     }),
                     Ok(StreamChunk::Usage {
                         usage: TokenUsage {
@@ -2356,6 +2364,7 @@ mod tests {
 
         assert_eq!(calls.load(Ordering::SeqCst), MAX_CHILD_ITERATIONS as usize);
         assert_eq!(result.results[0].tool_calls_made, MAX_CHILD_ITERATIONS);
+        assert_eq!(result.results[0].status, SubagentStatus::Failed);
         assert!(result.results[0].summary.contains("iteration cap"));
     }
 
@@ -2370,6 +2379,12 @@ mod tests {
         assert!(composed.contains(
             "Allowed tools for this role: read_file, grep, glob, lsp_diagnostics, lsp_definition, lsp_references, lsp_hover."
         ));
+        for forbidden in FORBIDDEN_CHILD_TOOLS {
+            assert!(
+                composed.contains(forbidden),
+                "expected forbidden tool '{forbidden}' to be listed"
+            );
+        }
         assert!(composed.contains("strictly read-only"));
     }
 }

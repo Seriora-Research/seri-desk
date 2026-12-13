@@ -17,6 +17,7 @@ use crate::extensions::get_archivist_config_impl;
 use crate::state::{AppState, ArchivistSessionState};
 
 struct ArchivistSessionGuard {
+    db: seri_storage::Database,
     sessions: Arc<StdMutex<HashMap<String, ArchivistSessionState>>>,
     session_id: String,
     cursor: usize,
@@ -25,19 +26,23 @@ struct ArchivistSessionGuard {
 
 impl ArchivistSessionGuard {
     fn begin(
+        db: seri_storage::Database,
         sessions: Arc<StdMutex<HashMap<String, ArchivistSessionState>>>,
         session_id: String,
     ) -> Option<Self> {
+        let persisted_cursor = db.get_archivist_cursor(&session_id).unwrap_or(0);
         let cursor = {
             let mut map = sessions.lock().ok()?;
             let entry = map.entry(session_id.clone()).or_default();
             if entry.in_flight {
                 return None;
             }
+            entry.cursor = entry.cursor.max(persisted_cursor);
             entry.in_flight = true;
             entry.cursor
         };
         Some(Self {
+            db,
             sessions,
             session_id,
             cursor,
@@ -50,11 +55,15 @@ impl ArchivistSessionGuard {
     }
 
     fn finish(mut self, next_cursor: usize) {
-        if let Ok(mut map) = self.sessions.lock() {
+        let resolved = if let Ok(mut map) = self.sessions.lock() {
             let entry = map.entry(self.session_id.clone()).or_default();
             entry.cursor = entry.cursor.max(next_cursor);
             entry.in_flight = false;
-        }
+            entry.cursor
+        } else {
+            next_cursor
+        };
+        let _ = self.db.set_archivist_cursor(&self.session_id, resolved);
         self.finished = true;
     }
 }
@@ -91,6 +100,7 @@ fn resolve_archivist_skills_dir(state: &AppState, workspace_roots: &[PathBuf]) -
 }
 
 struct ArchivistJob {
+    db: seri_storage::Database,
     streamer: Arc<dyn ModelStreamer>,
     model_ctx: ArchivistModelContext,
     messages: Vec<ChatMessage>,
@@ -109,6 +119,7 @@ impl ArchivistJob {
             return Ok(None);
         }
         let Some(guard) = ArchivistSessionGuard::begin(
+            self.db.clone(),
             Arc::clone(&self.sessions),
             self.model_ctx.session_id.clone(),
         ) else {
@@ -188,6 +199,7 @@ fn build_archivist_job(
             .collect();
     }
     ArchivistJob {
+        db: state.db.clone(),
         streamer,
         model_ctx,
         messages,
