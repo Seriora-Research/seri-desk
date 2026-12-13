@@ -17,6 +17,7 @@ import {
   type ToolActivityItem,
 } from "./chatModels";
 import { StreamingAssistantBubble } from "./MessageBubble";
+import { SubagentActivityBar } from "./SubagentCard";
 import { ToolActivityCard, ToolActivityGroup, TurnWorkDisclosure } from "./ToolActivityCard";
 
 const SAMPLE_MULTI_HUNK_DIFF: FileDiff_Serialize = {
@@ -242,13 +243,134 @@ describe("Phase 4 Tools, Interrupts, DiffViewer, and Checkpoints UI", () => {
 
     fireEvent.click(workToggle);
     expect(screen.getByTestId("turn-work-body")).toBeInTheDocument();
-    expect(screen.getByTestId("tool-activity-group-toggle")).toHaveTextContent(
-      "Explored 2 files, ran command",
-    );
-    expect(screen.queryByTestId("tool-activity-group-list")).not.toBeInTheDocument();
-
-    fireEvent.click(screen.getByTestId("tool-activity-group-toggle"));
+    // Flattened minimalist disclosure: tool rows appear directly without an extra middle chevron.
+    expect(screen.queryByTestId("tool-activity-group-toggle")).not.toBeInTheDocument();
     expect(screen.getByTestId("tool-activity-group-list")).toHaveTextContent("README.md #L1-40");
+    expect(screen.getByTestId("tool-activity-group-list")).toHaveTextContent("cargo test");
+  });
+
+  it("hides redundant raw JSON args by default and renders AGY-style SubagentActivityBar", () => {
+    const browserOpenItem: ToolActivityItem = {
+      callId: "b-open-1",
+      name: "browser_open",
+      argumentsJson: JSON.stringify({ url: "https://github.com/lzvxck" }),
+      status: "ok",
+      outputPreview: "Opened: https://github.com/lzvxck",
+      outputContent: "Opened: https://github.com/lzvxck",
+      diff: null,
+      denialKind: null,
+      denialReason: null,
+    };
+    const spawnItem: ToolActivityItem = {
+      callId: "spawn-1",
+      name: "create_agent_session",
+      argumentsJson: JSON.stringify({
+        agent_name: "seri-agent-readme",
+        title: "Review README",
+      }),
+      status: "running",
+      outputPreview: null,
+      outputContent: null,
+      diff: null,
+      denialKind: null,
+      denialReason: null,
+    };
+
+    const { rerender } = render(<ToolActivityCard item={browserOpenItem} />);
+    expect(screen.getByTestId("tool-activity-card")).toHaveTextContent("Opened");
+    expect(screen.getByTestId("tool-activity-card")).toHaveTextContent("github.com/lzvxck");
+    fireEvent.click(screen.getByTestId("tool-activity-toggle"));
+    expect(screen.getByTestId("tool-activity-card")).toHaveTextContent(
+      "Opened: https://github.com/lzvxck",
+    );
+    expect(screen.getByTestId("tool-activity-card")).not.toHaveTextContent('"url"');
+    fireEvent.click(screen.getByTestId("tool-raw-input-toggle"));
+    expect(screen.getByTestId("tool-activity-card")).toHaveTextContent('"url"');
+
+    rerender(<TurnWorkDisclosure items={[spawnItem]} durationMs={4_000} streaming={true} />);
+    expect(screen.getByTestId("turn-work-toggle")).toHaveTextContent(
+      /Working for 4s\s*· Spawned @seri-agent-readme/,
+    );
+
+    const onOpen = vi.fn();
+    const onSplit = vi.fn();
+    rerender(
+      <SubagentActivityBar
+        subagents={[
+          {
+            subagentId: "sub-1",
+            role: "Security & Feature Auditor",
+            status: "started",
+            summary: "Audit MCP gates",
+            usage: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 },
+            cost: { amountUsd: null, status: "unknown", source: "none" },
+          },
+        ]}
+        childSessions={[
+          {
+            id: "sess-child-1",
+            projectId: GENERAL_PROJECT_ID,
+            title: "Revisión README de seri-agent",
+            createdAtMs: 1,
+            updatedAtMs: 2,
+            modelProvider: null,
+            modelId: null,
+            credentialKind: null,
+            credentialId: null,
+            reasoningEffort: null,
+            agentName: "seri-agent-readme",
+            systemPromptOverride: null,
+            parentSessionId: "sess-parent",
+            workspaceMode: "inherit",
+            worktreePath: null,
+            worktreeBranch: null,
+            agentState: "working",
+            unreadMailCount: 0,
+          },
+        ]}
+        onOpenSession={onOpen}
+        onSplitSession={onSplit}
+      />,
+    );
+
+    expect(screen.getByTestId("subagents-running-trigger")).toHaveTextContent(
+      "2 subagents running",
+    );
+    fireEvent.click(screen.getByTestId("subagents-running-trigger"));
+    const popover = screen.getByTestId("subagents-popover");
+    expect(popover).toHaveTextContent("Security & Feature Auditor");
+    expect(popover).toHaveTextContent("@seri-agent-readme");
+    fireEvent.click(screen.getByTestId("subagent-split-sess-child-1"));
+    expect(onSplit).toHaveBeenCalledWith("sess-child-1");
+
+    rerender(
+      <SubagentActivityBar
+        subagents={[
+          {
+            subagentId: "sub-1",
+            role: "Security & Feature Auditor",
+            status: "succeeded",
+            summary: "All checks passed.",
+            usage: {
+              inputTokens: 1200,
+              outputTokens: 300,
+              cacheReadTokens: 0,
+              cacheWriteTokens: 0,
+            },
+            cost: { amountUsd: 0.01, status: "estimated", source: "catalog" },
+          },
+        ]}
+        childSessions={[]}
+      />,
+    );
+    expect(screen.getByTestId("subagents-completed-toggle")).toHaveTextContent(
+      "Started 1 subagent",
+    );
+    expect(screen.queryByTestId("subagents-completed-list")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByTestId("subagents-completed-toggle"));
+    expect(screen.getByTestId("subagents-completed-list")).toHaveTextContent(
+      "Security & Feature Auditor",
+    );
   });
 
   it("streams inline InterruptCard and live ToolActivityCard with DiffViewer inside ChatView", async () => {
