@@ -34,6 +34,9 @@ import {
   type LocalEndpointRecord,
   type LocalHealthStatus,
   type LocalModelOverrideRecord_Serialize,
+  type LspConfig_Deserialize,
+  type LspLanguage,
+  type LspStatusOverview_Serialize,
   type MailboxMessageStatus,
   type McpRegistryServerEntry,
   type McpServerStatusView,
@@ -334,6 +337,8 @@ export interface DesktopClient {
   refreshAcpModels(): Promise<CatalogModel_Serialize[]>;
   startAcpLogin(): Promise<AcpLoginOutcome>;
   setAcpBinaryPath(path: string | null): Promise<AcpRuntimeStatus>;
+  getLspStatus(): Promise<LspStatusOverview_Serialize>;
+  updateLspConfig(config: LspConfig_Deserialize): Promise<LspStatusOverview_Serialize>;
 }
 
 export interface PreviewMessageSeed {
@@ -401,6 +406,7 @@ export interface PreviewSeed {
   codexConfig?: CodexOAuthConfig;
   acpStatus?: Partial<AcpRuntimeStatus>;
   acpModels?: CatalogModel_Serialize[];
+  lspStatus?: Partial<LspStatusOverview_Serialize>;
   externalCodexAuth?: { accountId: string; planType?: string | null } | null;
   localEndpoints?: LocalEndpointRecord[];
   localDiscoveries?: Record<string, PreviewLocalDiscoverySeed>;
@@ -833,6 +839,8 @@ export function createTauriClient(): DesktopClient {
     refreshAcpModels: () => commands.refreshAcpModels(),
     startAcpLogin: () => commands.startAcpLogin(),
     setAcpBinaryPath: (path) => commands.setAcpBinaryPath(path),
+    getLspStatus: () => commands.getLspStatus(),
+    updateLspConfig: (config) => commands.updateLspConfig(config),
   };
 }
 
@@ -1747,6 +1755,65 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
     installHint:
       "Install Google Antigravity CLI (agy) from https://antigravity.google/docs/cli/acp/ and sign in with `agy acp --login`, or set a custom binary path in Settings.",
     ...(seed.acpStatus ?? {}),
+  };
+
+  let lspStatus: LspStatusOverview_Serialize = {
+    enabled: true,
+    autoDiagnostics: true,
+    activeServerCount: 0,
+    servers: [
+      {
+        language: "rust",
+        displayName: "Rust",
+        binaryFound: true,
+        binaryPath: "/usr/bin/rust-analyzer",
+        customBinaryPath: null,
+        version: "rust-analyzer 1.85.0",
+        activeInstances: 0,
+        installHint: "Install with `rustup component add rust-analyzer`.",
+      },
+      {
+        language: "typescript",
+        displayName: "TypeScript / JavaScript",
+        binaryFound: true,
+        binaryPath: "/usr/bin/typescript-language-server",
+        customBinaryPath: null,
+        version: "typescript-language-server 4.3.3",
+        activeInstances: 0,
+        installHint: "Install with `npm install -g typescript-language-server typescript`.",
+      },
+      {
+        language: "python",
+        displayName: "Python",
+        binaryFound: false,
+        binaryPath: null,
+        customBinaryPath: null,
+        version: null,
+        activeInstances: 0,
+        installHint: "Install with `pip install basedpyright` or `npm install -g pyright`.",
+      },
+      {
+        language: "go",
+        displayName: "Go",
+        binaryFound: false,
+        binaryPath: null,
+        customBinaryPath: null,
+        version: null,
+        activeInstances: 0,
+        installHint: "Install with `go install golang.org/x/tools/gopls@latest`.",
+      },
+      {
+        language: "cpp",
+        displayName: "C / C++",
+        binaryFound: false,
+        binaryPath: null,
+        customBinaryPath: null,
+        version: null,
+        activeInstances: 0,
+        installHint: "Install `clangd` via LLVM or your OS package manager.",
+      },
+    ],
+    ...(seed.lspStatus ?? {}),
   };
 
   return {
@@ -4129,6 +4196,39 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
         lastError: null,
       };
       return { ...acpStatus, authMethods: [...acpStatus.authMethods] };
+    },
+    async getLspStatus() {
+      return {
+        ...lspStatus,
+        servers: lspStatus.servers.map((s) => ({ ...s })),
+      };
+    },
+    async updateLspConfig(config) {
+      const overrides = config.binaryOverrides ?? {};
+      const nextServers = lspStatus.servers.map((server) => {
+        const raw = overrides[server.language as LspLanguage];
+        const trimmed = typeof raw === "string" && raw.trim().length > 0 ? raw.trim() : null;
+        return {
+          ...server,
+          customBinaryPath: trimmed,
+          binaryFound: Boolean(trimmed || server.binaryPath),
+          binaryPath: trimmed ?? server.binaryPath,
+          activeInstances: config.enabled ? server.activeInstances : 0,
+        };
+      });
+      lspStatus = {
+        ...lspStatus,
+        enabled: config.enabled,
+        autoDiagnostics: config.autoDiagnostics,
+        activeServerCount: config.enabled
+          ? nextServers.reduce((acc, s) => acc + s.activeInstances, 0)
+          : 0,
+        servers: nextServers,
+      };
+      return {
+        ...lspStatus,
+        servers: lspStatus.servers.map((s) => ({ ...s })),
+      };
     },
   };
 }
