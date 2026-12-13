@@ -7,6 +7,7 @@ import type {
   AppInfo,
   ApplyArenaOutcome_Serialize,
   ApplyPersistentOutcome_Serialize,
+  ApplySwarmOutcome_Serialize,
   ArchivistConfig,
   ArenaContenderSpec_Deserialize,
   ArenaDefaultsConfig_Deserialize,
@@ -94,6 +95,9 @@ import type {
   SubscriptionAccountView_Serialize,
   SubscriptionStatus_Serialize,
   SubscriptionsOverview_Serialize,
+  SwarmDefaultsConfig_Deserialize,
+  SwarmDefaultsConfig_Serialize,
+  SwarmRunView_Serialize,
   TodoItem,
   TokenUsage,
   TrajectoryConfig,
@@ -353,6 +357,13 @@ export interface AppState {
   persistentLiveBySession: Record<string, ModeProgressEvent_Deserialize>;
   persistentApplying: boolean;
   persistentAppliedNoticeBySession: Record<string, { files: string[] } | null>;
+  swarmOpen: boolean;
+  swarmInitialPrompt: string;
+  swarmDefaults: SwarmDefaultsConfig_Serialize | null;
+  swarmRunsBySession: Record<string, SwarmRunView_Serialize>;
+  swarmLiveBySession: Record<string, ModeProgressEvent_Deserialize>;
+  swarmApplying: boolean;
+  swarmAppliedNoticeBySession: Record<string, { files: string[] } | null>;
 }
 
 export interface AppActions {
@@ -712,6 +723,37 @@ export interface AppActions {
   cancelPersistentRun: (sessionId?: string) => Promise<PersistentRunView_Serialize | null>;
   applyPersistentRun: (sessionId?: string) => Promise<ApplyPersistentOutcome_Serialize | null>;
   discardPersistentRun: (sessionId?: string) => Promise<void>;
+  openSwarm: (initialPrompt?: string) => void;
+  closeSwarm: () => void;
+  loadSwarmDefaults: (projectId?: string | null) => Promise<SwarmDefaultsConfig_Serialize | null>;
+  saveSwarmDefaults: (
+    config: SwarmDefaultsConfig_Deserialize,
+    projectId?: string | null,
+  ) => Promise<SwarmDefaultsConfig_Serialize | null>;
+  loadSwarmRunForSession: (sessionId: string) => Promise<SwarmRunView_Serialize | null>;
+  launchQuickSwarm: (prompt: string) => Promise<SwarmRunView_Serialize | null>;
+  runSwarm: (input: {
+    prompt: string;
+    isolation: IsolationLevel;
+    coordinator: ArenaContenderSpec_Deserialize;
+    workerModel?: ArenaContenderSpec_Deserialize | null;
+    maxWorkers?: number | null;
+    verifyCommand?: string | null;
+    saveAsDefaults?: boolean;
+    targetSessionId?: string;
+  }) => Promise<SwarmRunView_Serialize | null>;
+  cancelSwarmRun: (sessionId?: string) => Promise<SwarmRunView_Serialize | null>;
+  cancelSwarmWorker: (
+    workerId: string,
+    sessionId?: string,
+  ) => Promise<SwarmRunView_Serialize | null>;
+  sendSwarmMessage: (
+    targetHandle: string,
+    body: string,
+    sessionId?: string,
+  ) => Promise<SwarmRunView_Serialize | null>;
+  applySwarmRun: (sessionId?: string) => Promise<ApplySwarmOutcome_Serialize | null>;
+  discardSwarmRun: (sessionId?: string) => Promise<void>;
   handleModeProgressEvent: (event: ModeProgressEvent_Deserialize) => void;
 }
 
@@ -1292,6 +1334,13 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
       persistentLiveBySession: {},
       persistentApplying: false,
       persistentAppliedNoticeBySession: {},
+      swarmOpen: false,
+      swarmInitialPrompt: "",
+      swarmDefaults: null,
+      swarmRunsBySession: {},
+      swarmLiveBySession: {},
+      swarmApplying: false,
+      swarmAppliedNoticeBySession: {},
 
       async bootstrap() {
         set({ loading: true, error: null });
@@ -1516,6 +1565,7 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
           const tasks: Promise<unknown>[] = [
             get().loadCheckpoints(sessionId),
             get().loadPersistentRunForSession(sessionId),
+            get().loadSwarmRunForSession(sessionId),
           ];
           if (!transcriptFresh) {
             tasks.unshift(get().loadTranscript(sessionId));
@@ -4905,7 +4955,356 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
         }
       },
 
+      openSwarm(initialPrompt = "") {
+        set({ swarmOpen: true, swarmInitialPrompt: initialPrompt, error: null });
+        void get().loadSwarmDefaults();
+      },
+
+      closeSwarm() {
+        set({ swarmOpen: false });
+      },
+
+      async loadSwarmDefaults(projectId) {
+        const pid = projectId !== undefined ? projectId : get().activeProjectId;
+        try {
+          const defaults = await client.getSwarmDefaults(pid ?? null);
+          set({ swarmDefaults: defaults });
+          return defaults;
+        } catch {
+          return get().swarmDefaults;
+        }
+      },
+
+      async saveSwarmDefaults(config, projectId) {
+        const pid = projectId !== undefined ? projectId : get().activeProjectId;
+        try {
+          const saved = await client.saveSwarmDefaults(pid ?? null, config);
+          set({ swarmDefaults: saved });
+          return saved;
+        } catch (err) {
+          set({ error: formatError(err) });
+          return null;
+        }
+      },
+
+      async loadSwarmRunForSession(sessionId) {
+        try {
+          const run = await client.getSwarmRunBySession(sessionId);
+          set((state) => {
+            if (!run) {
+              if (!(sessionId in state.swarmRunsBySession)) return {};
+              const next = { ...state.swarmRunsBySession };
+              delete next[sessionId];
+              return { swarmRunsBySession: next };
+            }
+            return {
+              swarmRunsBySession: {
+                ...state.swarmRunsBySession,
+                [sessionId]: run,
+              },
+            };
+          });
+          return run;
+        } catch {
+          return get().swarmRunsBySession[sessionId] ?? null;
+        }
+      },
+
+      async launchQuickSwarm(prompt) {
+        const trimmed = prompt.trim();
+        if (!trimmed) {
+          get().openSwarm("");
+          return null;
+        }
+        const state = get();
+        const projectId = state.activeProjectId || GENERAL_PROJECT_ID;
+        const defaults = (await get().loadSwarmDefaults(projectId)) ?? state.swarmDefaults;
+        const activeProject = state.projects.find((p) => p.id === projectId);
+        const hasWorkspace = Boolean(activeProject && activeProject.roots.length > 0);
+
+        let coordinator: ArenaContenderSpec_Deserialize | null = defaults?.coordinator
+          ? {
+              label: defaults.coordinator.label,
+              providerId: defaults.coordinator.providerId,
+              modelId: defaults.coordinator.modelId,
+              credentialKind: defaults.coordinator.credentialKind,
+              credentialId: defaults.coordinator.credentialId ?? null,
+              reasoningEffort: defaults.coordinator.reasoningEffort ?? null,
+            }
+          : null;
+
+        if (!coordinator) {
+          const available = getAvailableCatalogModels(
+            state.catalogModels,
+            state.providerStatuses,
+            state.subscriptionsOverview,
+            state.credentialAccounts,
+            state.localDiscoveries,
+          );
+          const visible = getVisibleCatalogModels(available, state.modelVisibility);
+          const pool = visible.length > 0 ? visible : available;
+          const chosen =
+            (state.selectedModel &&
+              pool.find(
+                (m) =>
+                  m.providerId === state.selectedModel?.providerId &&
+                  m.modelId === state.selectedModel?.modelId &&
+                  m.credentialKind === state.selectedModel?.credentialKind &&
+                  (m.credentialId ?? null) === (state.selectedModel?.credentialId ?? null),
+              )) ??
+            pool[0];
+          if (!chosen) {
+            get().openSwarm(trimmed);
+            set({ error: "Configure a model in Settings before launching Swarm mode." });
+            return null;
+          }
+          coordinator = {
+            label: chosen.accountLabel
+              ? `${chosen.displayName} · ${chosen.accountLabel}`
+              : chosen.displayName,
+            providerId: chosen.providerId,
+            modelId: chosen.modelId,
+            credentialKind: chosen.credentialKind,
+            credentialId: chosen.credentialId ?? null,
+            reasoningEffort: null,
+          };
+        }
+
+        const shortTitle = `Swarm · ${trimmed.length > 44 ? `${trimmed.slice(0, 44).trim()}…` : trimmed}`;
+        const dedicated = await get().createSession(shortTitle, projectId);
+        if (!dedicated) return null;
+
+        return get().runSwarm({
+          prompt: trimmed,
+          isolation: hasWorkspace ? (defaults?.isolation ?? "overlay-cow") : "shared-read-only",
+          coordinator,
+          workerModel: defaults?.workerModel
+            ? {
+                label: defaults.workerModel.label,
+                providerId: defaults.workerModel.providerId,
+                modelId: defaults.workerModel.modelId,
+                credentialKind: defaults.workerModel.credentialKind,
+                credentialId: defaults.workerModel.credentialId ?? null,
+                reasoningEffort: defaults.workerModel.reasoningEffort ?? null,
+              }
+            : null,
+          maxWorkers: defaults?.maxWorkers ?? 3,
+          verifyCommand: defaults?.defaultVerifyCommand ?? null,
+          saveAsDefaults: false,
+          targetSessionId: dedicated.id,
+        });
+      },
+
+      async runSwarm(input) {
+        const projectId = get().activeProjectId || GENERAL_PROJECT_ID;
+        let sessionId = input.targetSessionId ?? get().activeSessionId;
+        if (!sessionId) {
+          const shortTitle = `Swarm · ${input.prompt.length > 44 ? `${input.prompt.slice(0, 44).trim()}…` : input.prompt}`;
+          const created = await get().createSession(shortTitle, projectId);
+          sessionId = created?.id ?? null;
+        }
+        if (!sessionId) {
+          set({ error: "Unable to create a Swarm session." });
+          return null;
+        }
+        if (input.saveAsDefaults) {
+          void get().saveSwarmDefaults(
+            {
+              coordinator: input.coordinator,
+              workerModel: input.workerModel ?? null,
+              useRoleRoutes: false,
+              maxWorkers: input.maxWorkers ?? 3,
+              isolation: input.isolation,
+              defaultVerifyCommand: input.verifyCommand ?? null,
+            },
+            projectId,
+          );
+        }
+        set({ swarmOpen: false, error: null });
+        try {
+          const run = await client.runSwarm({
+            projectId,
+            sessionId,
+            prompt: input.prompt,
+            isolation: input.isolation,
+            coordinator: input.coordinator,
+            workerModel: input.workerModel ?? null,
+            maxWorkers: input.maxWorkers ?? null,
+            verifyCommand: input.verifyCommand ?? null,
+          });
+          const refreshedSessions = await client.listSessions(projectId).catch(() => null);
+          set((state) => ({
+            swarmRunsBySession: {
+              ...state.swarmRunsBySession,
+              [sessionId]: run,
+            },
+            swarmAppliedNoticeBySession: {
+              ...state.swarmAppliedNoticeBySession,
+              [sessionId]: null,
+            },
+            ...(refreshedSessions
+              ? {
+                  sessionsByProject: {
+                    ...state.sessionsByProject,
+                    [projectId]: refreshedSessions,
+                  },
+                }
+              : {}),
+          }));
+          await get().loadTranscript(sessionId);
+          return run;
+        } catch (err) {
+          set({ error: formatError(err) });
+          return null;
+        }
+      },
+
+      async cancelSwarmRun(sessionId) {
+        const targetSid = sessionId ?? get().activeSessionId;
+        const run = targetSid ? get().swarmRunsBySession[targetSid] : null;
+        if (!run) return null;
+        try {
+          const updated = await client.cancelSwarmRun(run.runId);
+          set((state) => ({
+            swarmRunsBySession: {
+              ...state.swarmRunsBySession,
+              [updated.sessionId]: updated,
+            },
+          }));
+          return updated;
+        } catch (err) {
+          set({ error: formatError(err) });
+          return null;
+        }
+      },
+
+      async cancelSwarmWorker(workerId, sessionId) {
+        const targetSid = sessionId ?? get().activeSessionId;
+        const run = targetSid ? get().swarmRunsBySession[targetSid] : null;
+        if (!run) return null;
+        try {
+          const updated = await client.cancelSwarmWorker(run.runId, workerId);
+          set((state) => ({
+            swarmRunsBySession: {
+              ...state.swarmRunsBySession,
+              [updated.sessionId]: updated,
+            },
+          }));
+          return updated;
+        } catch (err) {
+          set({ error: formatError(err) });
+          return null;
+        }
+      },
+
+      async sendSwarmMessage(targetHandle, body, sessionId) {
+        const targetSid = sessionId ?? get().activeSessionId;
+        const run = targetSid ? get().swarmRunsBySession[targetSid] : null;
+        if (!run) return null;
+        try {
+          const updated = await client.sendSwarmMessage(run.runId, targetHandle, body);
+          set((state) => ({
+            swarmRunsBySession: {
+              ...state.swarmRunsBySession,
+              [updated.sessionId]: updated,
+            },
+          }));
+          return updated;
+        } catch (err) {
+          set({ error: formatError(err) });
+          return null;
+        }
+      },
+
+      async applySwarmRun(sessionId) {
+        const targetSid = sessionId ?? get().activeSessionId;
+        const run = targetSid ? get().swarmRunsBySession[targetSid] : null;
+        if (!run) return null;
+        set({ swarmApplying: true, error: null });
+        try {
+          const outcome = await client.applySwarmRun(run.runId);
+          set((state) => ({
+            swarmApplying: false,
+            swarmRunsBySession: {
+              ...state.swarmRunsBySession,
+              [outcome.run.sessionId]: outcome.run,
+            },
+            swarmAppliedNoticeBySession: {
+              ...state.swarmAppliedNoticeBySession,
+              [outcome.run.sessionId]: { files: outcome.appliedFiles },
+            },
+          }));
+          await Promise.all([
+            get().loadTranscript(outcome.run.sessionId),
+            get().loadCheckpoints(outcome.run.sessionId),
+          ]);
+          return outcome;
+        } catch (err) {
+          set({ swarmApplying: false, error: formatError(err) });
+          return null;
+        }
+      },
+
+      async discardSwarmRun(sessionId) {
+        const targetSid = sessionId ?? get().activeSessionId;
+        const run = targetSid ? get().swarmRunsBySession[targetSid] : null;
+        if (run) {
+          await client.discardSwarmRun(run.runId).catch(() => false);
+        }
+        if (targetSid) {
+          set((state) => {
+            const nextRuns = { ...state.swarmRunsBySession };
+            const nextLive = { ...state.swarmLiveBySession };
+            const nextApplied = { ...state.swarmAppliedNoticeBySession };
+            delete nextRuns[targetSid];
+            delete nextLive[targetSid];
+            delete nextApplied[targetSid];
+            return {
+              swarmRunsBySession: nextRuns,
+              swarmLiveBySession: nextLive,
+              swarmAppliedNoticeBySession: nextApplied,
+            };
+          });
+          await get().loadTranscript(targetSid);
+        }
+      },
+
       handleModeProgressEvent(event) {
+        if (event.modeId === "swarm") {
+          const state = get();
+          const matchedRun = Object.values(state.swarmRunsBySession).find(
+            (r) => r.runId === event.runId,
+          );
+          const targetSid = matchedRun?.sessionId ?? state.activeSessionId;
+          if (!targetSid) return;
+          set((prev) => ({
+            swarmLiveBySession: {
+              ...prev.swarmLiveBySession,
+              [targetSid]: event,
+            },
+          }));
+          void get().loadSwarmRunForSession(targetSid);
+          if (event.phase === "running" || event.phase === "ready") {
+            const pid = matchedRun?.projectId ?? state.activeProjectId;
+            if (pid) {
+              void client
+                .listSessions(pid)
+                .then((list) => {
+                  set((prev) => ({
+                    sessionsByProject: {
+                      ...prev.sessionsByProject,
+                      [pid]: list,
+                    },
+                  }));
+                })
+                .catch(() => {});
+            }
+          }
+          if (event.phase === "ready" || event.phase === "failed" || event.phase === "cancelled") {
+            void get().loadTranscript(targetSid);
+          }
+          return;
+        }
         if (event.modeId === "persistent") {
           const state = get();
           const matchedRun = Object.values(state.persistentRunsBySession).find(

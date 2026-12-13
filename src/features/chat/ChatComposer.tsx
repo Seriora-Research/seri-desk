@@ -6,6 +6,7 @@ import {
   Infinity as InfinityIcon,
   ListChecks,
   type LucideIcon,
+  Network,
   Plus,
   Shield,
   Sparkles,
@@ -50,6 +51,7 @@ const SLASH_COMMAND_ICONS: Record<SlashCommandIcon, LucideIcon> = {
   reflex: Zap,
   arena: Swords,
   persistent: InfinityIcon,
+  swarm: Network,
   skill: Sparkles,
 };
 
@@ -99,6 +101,19 @@ export function ChatComposer() {
   const openPersistent = useAppSelector((s) => s.openPersistent);
   const launchQuickPersistent = useAppSelector((s) => s.launchQuickPersistent);
   const steerPersistentRun = useAppSelector((s) => s.steerPersistentRun);
+  const openSwarm = useAppSelector((s) => s.openSwarm);
+  const launchQuickSwarm = useAppSelector((s) => s.launchQuickSwarm);
+  const sendSwarmMessage = useAppSelector((s) => s.sendSwarmMessage);
+  const activeSwarmRun = useAppSelector((s) =>
+    s.activeSessionId ? (s.swarmRunsBySession[s.activeSessionId] ?? null) : null,
+  );
+  const activeSwarmRunning = Boolean(
+    activeSwarmRun &&
+      (activeSwarmRun.status === "planning" ||
+        activeSwarmRun.status === "running" ||
+        activeSwarmRun.status === "integrating" ||
+        activeSwarmRun.status === "verifying"),
+  );
   const activePersistentRun = useAppSelector((s) =>
     s.activeSessionId ? (s.persistentRunsBySession[s.activeSessionId] ?? null) : null,
   );
@@ -372,6 +387,16 @@ export function ChatComposer() {
       return true;
     }
 
+    if (cmd.name === "swarm") {
+      resetDraft();
+      if (args.trim().length > 0) {
+        void launchQuickSwarm(args.trim());
+      } else {
+        openSwarm("");
+      }
+      return true;
+    }
+
     return false;
   };
 
@@ -406,6 +431,21 @@ export function ChatComposer() {
 
     const currentAttachments = attachments;
     const currentPendingFiles = pendingDraftImages.map((item) => item.file);
+
+    if (activeSwarmRunning && activeSessionId && trimmed.length > 0 && !parsedSlash.command) {
+      resetDraft();
+      const mention = /^@([a-zA-Z0-9_-]+)\s+([\s\S]+)$/.exec(trimmed);
+      const targetHandle = mention?.[1] ? mention[1] : "all";
+      const body = mention?.[2] ? mention[2].trim() : trimmed;
+      const sent = await sendSwarmMessage(targetHandle, body, activeSessionId);
+      if (sent) {
+        setMailSentNotice(
+          targetHandle === "all" ? "Sent update to Swarm" : `Sent to @${targetHandle}`,
+        );
+        window.setTimeout(() => setMailSentNotice(null), 2400);
+      }
+      return;
+    }
 
     if (parsedDirectMail) {
       resetDraft();
@@ -797,11 +837,13 @@ export function ChatComposer() {
             placeholder={
               activePersistentRunning
                 ? "Steer next Persistent cycle without interrupting current work…"
-                : selectedModel
-                  ? planMode
-                    ? `Plan with ${selectedModel.displayName}... (type / for commands)`
-                    : `Ask ${selectedModel.displayName}... (type / for commands)`
-                  : "Configure a model in Settings to start chatting..."
+                : activeSwarmRunning
+                  ? "Guide Swarm or @worker mid-run…"
+                  : selectedModel
+                    ? planMode
+                      ? `Plan with ${selectedModel.displayName}... (type / for commands)`
+                      : `Ask ${selectedModel.displayName}... (type / for commands)`
+                    : "Configure a model in Settings to start chatting..."
             }
             onChange={(event) => {
               setDraft(event.target.value);
