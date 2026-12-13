@@ -232,11 +232,16 @@ impl AcpRuntimeManager {
     }
 
     pub fn load_cached_models(db: &Database) -> Vec<CatalogModel> {
-        db.get_setting(ACP_MODELS_CACHE_KEY)
+        let mut models = db
+            .get_setting(ACP_MODELS_CACHE_KEY)
             .ok()
             .flatten()
             .and_then(|v| serde_json::from_value::<Vec<CatalogModel>>(v).ok())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        for model in &mut models {
+            model.reasoning = ReasoningSupport::None;
+        }
+        models
     }
 
     pub fn save_cached_models(db: &Database, models: &[CatalogModel]) {
@@ -625,7 +630,7 @@ pub fn acp_model_to_catalog_model(model: AcpModelInfo) -> CatalogModel {
         max_output_tokens: 65_536,
         supports_tool_calling: true,
         supports_vision: true,
-        reasoning: ReasoningSupport::Toggle,
+        reasoning: ReasoningSupport::None,
         pricing: None,
         context_tiers: Vec::new(),
         speed_tiers: Vec::new(),
@@ -782,5 +787,15 @@ mod tests {
                 .join("bin")
                 .join("agy.exe")
         ));
+    }
+
+    #[test]
+    fn acp_catalog_model_disables_separate_reasoning_toggle() {
+        let catalog = acp_model_to_catalog_model(AcpModelInfo {
+            id: "gemini-4-neon-high".to_string(),
+            name: "Gemini 4 Neon (High)".to_string(),
+            description: None,
+        });
+        assert_eq!(catalog.reasoning, ReasoningSupport::None);
     }
 }

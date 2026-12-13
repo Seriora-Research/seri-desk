@@ -7,7 +7,7 @@ import {
   SlidersHorizontal,
   Zap,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { CredentialKind } from "../../bindings/tauri";
 import { ProviderLogo } from "../../components/ProviderLogo";
 import { useAppSelector } from "../../stores/appStore";
@@ -36,6 +36,64 @@ export interface ModelSwitcherProps {
   onSelect?: (model: SelectedModel) => void;
 }
 
+const POPOVER_WIDTH = 316;
+const FLYOUT_WIDTH = 196;
+const POPOVER_GAP = 8;
+const VIEWPORT_TOP_SAFE = 48;
+const VIEWPORT_EDGE_SAFE = 12;
+const POPOVER_MAX_HEIGHT = 380;
+
+export interface PopoverLayout {
+  placement: "up" | "down";
+  left: number;
+  top?: number;
+  bottom?: number;
+  maxHeight: number;
+  flyoutSide: "right" | "left";
+}
+
+export function computePopoverLayout(
+  rect: Pick<DOMRect, "left" | "top" | "bottom" | "width" | "height">,
+  viewportWidth: number,
+  viewportHeight: number,
+): PopoverLayout | null {
+  if (rect.width === 0 && rect.height === 0) {
+    return null;
+  }
+  const spaceAbove = Math.max(0, rect.top - VIEWPORT_TOP_SAFE - POPOVER_GAP);
+  const spaceBelow = Math.max(0, viewportHeight - rect.bottom - VIEWPORT_EDGE_SAFE - POPOVER_GAP);
+  const placement: "up" | "down" = spaceAbove >= 260 || spaceAbove >= spaceBelow ? "up" : "down";
+  const availableHeight = placement === "up" ? spaceAbove : spaceBelow;
+  const maxHeight = Math.min(POPOVER_MAX_HEIGHT, Math.max(80, Math.floor(availableHeight)));
+  const effectiveWidth = Math.min(
+    POPOVER_WIDTH,
+    Math.max(220, viewportWidth - VIEWPORT_EDGE_SAFE * 2),
+  );
+  const left = Math.max(
+    VIEWPORT_EDGE_SAFE,
+    Math.min(rect.left, viewportWidth - effectiveWidth - VIEWPORT_EDGE_SAFE),
+  );
+  const flyoutSide: "right" | "left" =
+    left + effectiveWidth + FLYOUT_WIDTH + 18 <= viewportWidth ? "right" : "left";
+
+  if (placement === "up") {
+    return {
+      placement,
+      left,
+      bottom: Math.max(VIEWPORT_EDGE_SAFE, viewportHeight - rect.top + POPOVER_GAP),
+      maxHeight,
+      flyoutSide,
+    };
+  }
+  return {
+    placement,
+    left,
+    top: Math.max(VIEWPORT_TOP_SAFE, rect.bottom + POPOVER_GAP),
+    maxHeight,
+    flyoutSide,
+  };
+}
+
 function credentialRouteKind(kind: CredentialKind): RouteKind {
   if (kind === "subscription") return "subscription";
   if (kind === "apiKey") return "api-key";
@@ -62,9 +120,41 @@ export function ModelSwitcher({ disabled = false, onSelect }: ModelSwitcherProps
 
   const [open, setOpen] = useState(false);
   const [inspectedKey, setInspectedKey] = useState<string | null>(null);
+  const [popoverLayout, setPopoverLayout] = useState<PopoverLayout | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
 
   const activeKey = selectedModel ? modelKey(selectedModel) : null;
+
+  useLayoutEffect(() => {
+    if (!open) {
+      setPopoverLayout(null);
+      return;
+    }
+    const updateLayout = () => {
+      const el = triggerRef.current ?? containerRef.current;
+      if (!el) return;
+      const rect = el.getBoundingClientRect();
+      setPopoverLayout(computePopoverLayout(rect, window.innerWidth, window.innerHeight));
+    };
+    updateLayout();
+    const handleScroll = (event: Event) => {
+      if (
+        containerRef.current &&
+        event.target instanceof Node &&
+        containerRef.current.contains(event.target)
+      ) {
+        return;
+      }
+      updateLayout();
+    };
+    window.addEventListener("resize", updateLayout);
+    window.addEventListener("scroll", handleScroll, true);
+    return () => {
+      window.removeEventListener("resize", updateLayout);
+      window.removeEventListener("scroll", handleScroll, true);
+    };
+  }, [open]);
 
   useEffect(() => {
     if (!open) {
@@ -201,6 +291,7 @@ export function ModelSwitcher({ disabled = false, onSelect }: ModelSwitcherProps
   return (
     <div ref={containerRef} className="relative">
       <button
+        ref={triggerRef}
         type="button"
         disabled={disabled}
         data-testid="model-switcher-btn"
@@ -263,9 +354,23 @@ export function ModelSwitcher({ disabled = false, onSelect }: ModelSwitcherProps
           role="dialog"
           aria-label="Select model and route"
           data-testid="model-switcher-popover"
-          className="absolute bottom-full left-0 z-40 mb-2"
+          data-placement={popoverLayout?.placement ?? "up"}
+          style={
+            popoverLayout
+              ? {
+                  position: "fixed",
+                  left: popoverLayout.left,
+                  top: popoverLayout.top,
+                  bottom: popoverLayout.bottom,
+                }
+              : undefined
+          }
+          className={popoverLayout ? "z-50" : "absolute bottom-full left-0 z-40 mb-2"}
         >
-          <div className="flex max-h-[min(65vh,380px)] w-[290px] flex-col overflow-hidden rounded-xl border border-white/[0.08] bg-[#141418] shadow-2xl">
+          <div
+            style={popoverLayout ? { maxHeight: popoverLayout.maxHeight } : undefined}
+            className="flex max-h-[min(65vh,380px)] w-[316px] max-w-[calc(100vw-24px)] flex-col overflow-hidden rounded-xl border border-white/[0.08] bg-[#141418] shadow-2xl"
+          >
             <div className="min-h-0 flex-1 overflow-y-auto p-1.5">
               {availableModels.length === 0 ? (
                 <div className="flex flex-col items-start gap-2.5 p-3">
@@ -427,10 +532,15 @@ export function ModelSwitcher({ disabled = false, onSelect }: ModelSwitcherProps
           </div>
 
           {flyoutModel && flyoutState && (
-            <div className="absolute bottom-0 left-full z-50 pl-1.5">
+            <div
+              className={`absolute z-50 ${
+                popoverLayout?.placement === "down" ? "top-0" : "bottom-0"
+              } ${popoverLayout?.flyoutSide === "left" ? "right-full pr-1.5" : "left-full pl-1.5"}`}
+            >
               <section
                 data-testid="model-options-flyout"
                 aria-label={`${flyoutModel.displayName} options`}
+                style={popoverLayout ? { maxHeight: popoverLayout.maxHeight } : undefined}
                 className="max-h-[min(70vh,420px)] w-[196px] overflow-y-auto rounded-xl border border-white/[0.08] bg-[#141418] p-1.5 shadow-2xl"
               >
                 {flyoutHasEffort && (
