@@ -12,6 +12,7 @@ import {
   Wrench,
 } from "lucide-react";
 import { useMemo, useState } from "react";
+import { ArtifactPreviewModal } from "../../components/ArtifactPreviewModal";
 import { DiffViewer } from "../artifacts/DiffViewer";
 import type { ToolActivityItem } from "./chatModels";
 
@@ -504,26 +505,27 @@ export function ToolActivityCard({ item, defaultExpanded, onOpenFile }: ToolActi
               <button
                 type="button"
                 data-testid="browser-screenshot-thumbnail"
-                onClick={() => setScreenshotZoomed((prev) => !prev)}
+                onClick={() => setScreenshotZoomed(true)}
                 className="group relative w-fit cursor-pointer overflow-hidden rounded-md bg-white/[0.03] transition-opacity hover:opacity-95"
-                title={
-                  screenshotZoomed ? "Click to shrink screenshot" : "Click to enlarge screenshot"
-                }
+                title="Click to inspect full screenshot"
               >
                 <img
                   src={screenshotPayload.artifactUri}
                   alt={screenshotPayload.title || screenshotPayload.url || "Browser screenshot"}
-                  className={
-                    screenshotZoomed
-                      ? "max-h-[420px] max-w-full rounded-md object-contain"
-                      : "max-h-36 max-w-[260px] rounded-md object-cover"
-                  }
+                  className="max-h-40 max-w-[280px] rounded-md object-cover"
                 />
               </button>
               {screenshotPayload.url && (
                 <span className="truncate font-mono text-[10.5px] text-[#71717A]">
                   {screenshotPayload.url}
                 </span>
+              )}
+              {screenshotZoomed && (
+                <ArtifactPreviewModal
+                  url={screenshotPayload.artifactUri}
+                  title={screenshotPayload.title || screenshotPayload.url || "Browser screenshot"}
+                  onClose={() => setScreenshotZoomed(false)}
+                />
               )}
             </div>
           )}

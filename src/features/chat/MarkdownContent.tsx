@@ -1,7 +1,8 @@
-import { Check, Copy } from "lucide-react";
-import { isValidElement, type ReactNode, useState } from "react";
-import ReactMarkdown, { type Components } from "react-markdown";
+import { Check, Copy, Image as ImageIcon } from "lucide-react";
+import { isValidElement, type ReactNode, useMemo, useState } from "react";
+import ReactMarkdown, { type Components, defaultUrlTransform } from "react-markdown";
 import remarkGfm from "remark-gfm";
+import { ArtifactPreviewModal, isSeriArtifactUrl } from "../../components/ArtifactPreviewModal";
 
 const KEYWORD_SET = new Set([
   "async",
@@ -321,12 +322,87 @@ export interface MarkdownContentProps {
   content: string;
 }
 
+function transformMarkdownUrl(url: string): string {
+  if (isSeriArtifactUrl(url)) {
+    return url.trim();
+  }
+  return defaultUrlTransform(url);
+}
+
 export function MarkdownContent({ content }: MarkdownContentProps) {
+  const [previewArtifact, setPreviewArtifact] = useState<{ url: string; title?: string } | null>(
+    null,
+  );
+
+  const components = useMemo<Components>(
+    () => ({
+      ...MARKDOWN_COMPONENTS,
+      a({ href, children }) {
+        if (href && isSeriArtifactUrl(href)) {
+          const title = typeof children === "string" ? children : undefined;
+          return (
+            <button
+              type="button"
+              data-testid="markdown-artifact-link"
+              onClick={() => setPreviewArtifact({ url: href, title })}
+              className="inline-flex cursor-pointer items-center gap-1 rounded px-1 py-0.5 text-left text-[var(--text-primary)] underline decoration-[#52525b] underline-offset-4 transition-colors hover:bg-white/[0.06] hover:decoration-[var(--text-primary)]"
+            >
+              <ImageIcon className="h-3.5 w-3.5 shrink-0 text-[#A1A1AA]" strokeWidth={1.6} />
+              <span>{children}</span>
+            </button>
+          );
+        }
+        return (
+          <a
+            href={href}
+            target="_blank"
+            rel="noreferrer noopener"
+            className="text-[var(--text-primary)] underline decoration-[#52525b] underline-offset-4 transition-colors hover:decoration-[var(--text-primary)]"
+          >
+            {children}
+          </a>
+        );
+      },
+      img({ src, alt }) {
+        if (!src) {
+          return null;
+        }
+        return (
+          <button
+            type="button"
+            data-testid="markdown-image-preview"
+            onClick={() => setPreviewArtifact({ url: src, title: alt || undefined })}
+            className="my-2 block max-w-full cursor-pointer overflow-hidden rounded-lg bg-[#0d0d10] transition-opacity hover:opacity-95"
+            title="Click to enlarge"
+          >
+            <img
+              src={src}
+              alt={alt || "Image"}
+              className="max-h-72 max-w-full rounded-lg object-contain"
+            />
+          </button>
+        );
+      },
+    }),
+    [],
+  );
+
   return (
     <div className="w-full min-w-0 max-w-full break-words text-[14.5px] leading-[1.68] tracking-[-0.006em] text-[#e4e4e7]">
-      <ReactMarkdown remarkPlugins={[remarkGfm]} components={MARKDOWN_COMPONENTS}>
+      <ReactMarkdown
+        remarkPlugins={[remarkGfm]}
+        urlTransform={transformMarkdownUrl}
+        components={components}
+      >
         {content}
       </ReactMarkdown>
+      {previewArtifact && (
+        <ArtifactPreviewModal
+          url={previewArtifact.url}
+          title={previewArtifact.title}
+          onClose={() => setPreviewArtifact(null)}
+        />
+      )}
     </div>
   );
 }
