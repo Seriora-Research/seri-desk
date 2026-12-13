@@ -72,7 +72,9 @@ export function ChatComposer() {
   const activeProjectId = useAppSelector((s) => s.activeProjectId);
   const sessionsByProject = useAppSelector((s) => s.sessionsByProject);
   const activeSessionId = useAppSelector((s) => s.activeSessionId);
-  const streamingBySession = useAppSelector((s) => s.streamingBySession);
+  const turnActive = useAppSelector((s) =>
+    s.activeSessionId ? Boolean(s.streamingBySession[s.activeSessionId]?.turnActive) : false,
+  );
   const selectedModel = useAppSelector((s) => s.selectedModel);
   const planMode = useAppSelector((s) => s.planMode);
   const activeSkills = useAppSelector((s) => s.activeSkills);
@@ -104,10 +106,6 @@ export function ChatComposer() {
   const mirrorRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const lastSessionIdRef = useRef<string | null>(activeSessionId);
-
-  const turnActive = activeSessionId
-    ? Boolean(streamingBySession[activeSessionId]?.turnActive)
-    : false;
 
   const slashCommands = useMemo(() => buildSlashCommands(activeSkills), [activeSkills]);
   const parsedSlash = useMemo(() => parseSlashInput(draft, slashCommands), [draft, slashCommands]);

@@ -32,15 +32,27 @@ export function ChatHeader() {
   const sidebarOpen = useAppSelector((s) => s.sidebarOpen);
   const projects = useAppSelector((s) => s.projects);
   const activeProjectId = useAppSelector((s) => s.activeProjectId);
-  const sessionsByProject = useAppSelector((s) => s.sessionsByProject);
+  const sessions = useAppSelector((s) => s.sessionsByProject[s.activeProjectId]);
   const activeSessionId = useAppSelector((s) => s.activeSessionId);
   const splitSessionId = useAppSelector((s) => s.splitSessionId);
-  const worktreeStatusBySession = useAppSelector((s) => s.worktreeStatusBySession);
-  const activeBrowserUrlBySession = useAppSelector((s) => s.activeBrowserUrlBySession);
-  const transcriptsBySession = useAppSelector((s) => s.transcriptsBySession);
-  const streamingBySession = useAppSelector((s) => s.streamingBySession);
-  const compactingBySession = useAppSelector((s) => s.compactingBySession);
-  const checkpointsBySession = useAppSelector((s) => s.checkpointsBySession);
+  const activeWorktreeStatus = useAppSelector((s) =>
+    s.activeSessionId ? (s.worktreeStatusBySession[s.activeSessionId] ?? null) : null,
+  );
+  const activeBrowserUrl = useAppSelector((s) =>
+    s.activeSessionId ? (s.activeBrowserUrlBySession[s.activeSessionId] ?? null) : null,
+  );
+  const transcript = useAppSelector((s) =>
+    s.activeSessionId ? s.transcriptsBySession[s.activeSessionId] : undefined,
+  );
+  const isStreaming = useAppSelector((s) =>
+    s.activeSessionId ? Boolean(s.streamingBySession[s.activeSessionId]?.turnActive) : false,
+  );
+  const isCompacting = useAppSelector((s) =>
+    s.activeSessionId ? Boolean(s.compactingBySession[s.activeSessionId]) : false,
+  );
+  const checkpointCount = useAppSelector((s) =>
+    s.activeSessionId ? (s.checkpointsBySession[s.activeSessionId]?.length ?? 0) : 0,
+  );
   const checkpointsOpen = useAppSelector((s) => s.checkpointsOpen);
   const selectedModel = useAppSelector((s) => s.selectedModel);
   const selectedContextWindow = useAppSelector((s) => s.selectedContextWindow);
@@ -64,16 +76,8 @@ export function ChatHeader() {
   const closeSessionBrowser = useAppSelector((s) => s.closeSessionBrowser);
 
   const activeProject = projects.find((project) => project.id === activeProjectId) ?? projects[0];
-  const sessions = sessionsByProject[activeProjectId] ?? [];
-  const activeSession = sessions.find((session) => session.id === activeSessionId) ?? null;
-  const activeBrowserUrl = activeSession
-    ? (activeBrowserUrlBySession[activeSession.id] ?? null)
-    : null;
-  const transcript = activeSession ? transcriptsBySession[activeSession.id] : undefined;
-  const isStreaming = activeSession
-    ? Boolean(streamingBySession[activeSession.id]?.turnActive)
-    : false;
-  const isCompacting = activeSession ? Boolean(compactingBySession[activeSession.id]) : false;
+  const projectSessions = sessions ?? [];
+  const activeSession = projectSessions.find((session) => session.id === activeSessionId) ?? null;
 
   const [editingTitle, setEditingTitle] = useState(false);
   const [titleDraft, setTitleDraft] = useState("");
@@ -100,9 +104,6 @@ export function ChatHeader() {
   }, [activeSessionId]);
 
   const activeWorktreeId = activeSession?.workspaceMode === "worktree" ? activeSession.id : null;
-  const activeWorktreeStatus = activeWorktreeId
-    ? (worktreeStatusBySession[activeWorktreeId] ?? null)
-    : null;
   const messageCount = transcript?.messages.length ?? 0;
 
   useEffect(() => {
@@ -333,13 +334,12 @@ export function ChatHeader() {
     }
   };
 
-  const splitCandidate = sessions.find((s) => s.id !== activeSessionId) ?? null;
+  const splitCandidate = projectSessions.find((s) => s.id !== activeSessionId) ?? null;
 
   const estimatedTokens = transcript?.estimatedWindowTokens ?? 0;
   const contextWindow = effectiveContextWindow(selectedModel, selectedContextWindow) ?? 128_000;
   const usageRatio = contextWindow > 0 ? Math.min(1, estimatedTokens / contextWindow) : 0;
   const usagePercent = Math.round(usageRatio * 100);
-  const checkpointCount = activeSession ? (checkpointsBySession[activeSession.id]?.length ?? 0) : 0;
   const canGoBack = navIndex > 0;
   const canGoForward = navIndex >= 0 && navIndex < navHistory.length - 1;
 
