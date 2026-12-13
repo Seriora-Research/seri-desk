@@ -162,6 +162,8 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             commands::cancel_reflex_run,
             commands::list_reflex_runs,
             commands::list_execution_modes,
+            commands::get_arena_defaults,
+            commands::save_arena_defaults,
             commands::run_arena,
             commands::get_arena_run,
             commands::cancel_arena_run,

@@ -7,6 +7,8 @@ import {
   type AppInfo,
   type ApplyArenaOutcome_Serialize,
   type ArchivistConfig,
+  type ArenaDefaultsConfig_Deserialize,
+  type ArenaDefaultsConfig_Serialize,
   type ArenaRunView_Serialize,
   type AttachedImageView,
   type BrowserConfig_Deserialize,
@@ -355,6 +357,11 @@ export interface DesktopClient {
   cancelReflexRun(runId: string): Promise<boolean>;
   listReflexRuns(reflexId: string, limit?: number | null): Promise<ReflexRunRecord_Serialize[]>;
   listExecutionModes(): Promise<ExecutionModeSpec[]>;
+  getArenaDefaults(projectId?: string | null): Promise<ArenaDefaultsConfig_Serialize>;
+  saveArenaDefaults(
+    projectId: string | null,
+    config: ArenaDefaultsConfig_Deserialize,
+  ): Promise<ArenaDefaultsConfig_Serialize>;
   runArena(input: RunArenaInput_Deserialize): Promise<ArenaRunView_Serialize>;
   getArenaRun(runId: string): Promise<ArenaRunView_Serialize | null>;
   cancelArenaRun(runId: string): Promise<boolean>;
@@ -617,6 +624,8 @@ export function createTauriClient(): DesktopClient {
     cancelReflexRun: (runId) => commands.cancelReflexRun(runId),
     listReflexRuns: (reflexId, limit) => commands.listReflexRuns(reflexId, limit ?? null),
     listExecutionModes: () => commands.listExecutionModes(),
+    getArenaDefaults: (projectId) => commands.getArenaDefaults(projectId ?? null),
+    saveArenaDefaults: (projectId, config) => commands.saveArenaDefaults(projectId, config),
     runArena: (input) => commands.runArena(input),
     getArenaRun: (runId) => commands.getArenaRun(runId),
     cancelArenaRun: (runId) => commands.cancelArenaRun(runId),
