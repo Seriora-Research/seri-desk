@@ -49,7 +49,7 @@ impl ProviderRegistry {
                         supports_tool_calling: true,
                         reasoning_wire_format: ReasoningWireFormat::AnthropicThinking,
                         needs_refusal_recovery: false,
-                        supports_prompt_cache_pinning: false,
+                        supports_prompt_cache_pinning: true,
                     },
                     subscription_capabilities: None,
                 },
@@ -75,7 +75,7 @@ impl ProviderRegistry {
                         supports_tool_calling: true,
                         reasoning_wire_format: ReasoningWireFormat::OpenAiReasoningEffort,
                         needs_refusal_recovery: true,
-                        supports_prompt_cache_pinning: false,
+                        supports_prompt_cache_pinning: true,
                     },
                     subscription_capabilities: Some(ProviderCapabilities {
                         requires_streaming: true,
