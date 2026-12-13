@@ -222,6 +222,7 @@ pub struct VerifySlotOutcome {
     pub command: String,
     pub exit_code: i32,
     pub passed: bool,
+    #[specta(type = specta_typescript::Number)]
     pub duration_ms: u64,
     pub output_preview: String,
 }
