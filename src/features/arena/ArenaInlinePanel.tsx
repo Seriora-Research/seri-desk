@@ -622,33 +622,23 @@ export function ArenaInlinePanel({ sessionId }: ArenaInlinePanelProps) {
               </div>
 
               {!isRunning && run?.graftPreview && (
-                <div className="flex items-center gap-2.5">
-                  <span className="font-mono text-[11px] text-[#71717A]">
+                <div className="flex items-center gap-2 font-mono text-[10.5px] text-[#63636E]">
+                  <span>
                     {run.graftPreview.filesTouched}f{" "}
                     <span className="text-[#4ade80]">+{run.graftPreview.addedLines}</span>{" "}
                     <span className="text-[#f87171]">-{run.graftPreview.removedLines}</span>
                   </span>
                   {run.graftPreview.verifyOutcome && (
                     <span
-                      className={`font-mono text-[11px] ${
+                      className={
                         run.graftPreview.verifyOutcome.passed ? "text-[#4ade80]" : "text-[#fca5a5]"
-                      }`}
+                      }
                     >
                       {run.graftPreview.verifyOutcome.passed
                         ? "verify ok"
                         : `verify exit ${run.graftPreview.verifyOutcome.exitCode}`}
                     </span>
                   )}
-                  <Button
-                    data-testid="arena-apply-graft-btn"
-                    variant="primary"
-                    size="sm"
-                    disabled={arenaApplying || run.graftPreview.applied}
-                    onClick={() => void applyArenaGraft(sessionId)}
-                  >
-                    <Check className="mr-1.5 h-3.5 w-3.5" strokeWidth={1.9} />
-                    {run.graftPreview.applied ? "Applied" : "Apply Combined"}
-                  </Button>
                 </div>
               )}
 
@@ -664,18 +654,43 @@ export function ArenaInlinePanel({ sessionId }: ArenaInlinePanelProps) {
             )}
 
             {!isRunning && run?.graftPreview && (
-              <div className="ml-[7px] space-y-2 border-l border-white/[0.06] pl-4">
+              <div className="ml-[7px] space-y-3 border-l border-white/[0.06] pl-4">
                 <p className="text-[12.5px] leading-relaxed text-[#A1A1AA]">
                   {run.graftPreview.rationale}
                 </p>
 
-                {run.graftPreview.diffs.length > 0 && (
-                  <div ref={graftDiffRef} className="space-y-2">
+                {/* Calm unified action bar right below the rationale */}
+                <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                  <button
+                    type="button"
+                    data-testid="arena-apply-graft-btn"
+                    disabled={arenaApplying || run.graftPreview.applied}
+                    onClick={() => void applyArenaGraft(sessionId)}
+                    className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1.5 text-[12px] font-medium transition-colors duration-150 focus:outline-none ${
+                      run.graftPreview.applied
+                        ? "bg-[#4ade80]/12 text-[#86efac]"
+                        : "bg-white/[0.1] text-[#FAFAFA] hover:bg-white/[0.16] active:bg-white/[0.2]"
+                    } disabled:cursor-default disabled:opacity-60`}
+                  >
+                    <Check
+                      className={`h-3.5 w-3.5 ${run.graftPreview.applied ? "text-[#4ade80]" : "text-[#E4E4E7]"}`}
+                      strokeWidth={1.9}
+                    />
+                    <span>
+                      {arenaApplying
+                        ? "Applying…"
+                        : run.graftPreview.applied
+                          ? "Applied"
+                          : "Apply Combined"}
+                    </span>
+                  </button>
+
+                  {run.graftPreview.diffs.length > 0 && (
                     <button
                       type="button"
                       data-testid="arena-toggle-graft-diff"
                       onClick={() => setGraftDiffOpen((prev) => !prev)}
-                      className="inline-flex cursor-pointer items-center gap-1.5 text-[11.5px] text-[#71717A] transition-colors hover:text-[#FAFAFA]"
+                      className="inline-flex cursor-pointer items-center gap-1 rounded-lg px-2.5 py-1.5 text-[12px] text-[#8E8E99] transition-colors duration-150 hover:bg-white/[0.05] hover:text-[#FAFAFA] focus:outline-none"
                     >
                       {graftDiffOpen ? (
                         <ChevronDown className="h-3.5 w-3.5" strokeWidth={1.6} />
@@ -683,18 +698,31 @@ export function ArenaInlinePanel({ sessionId }: ArenaInlinePanelProps) {
                         <ChevronRight className="h-3.5 w-3.5" strokeWidth={1.6} />
                       )}
                       <span>
-                        {graftDiffOpen ? "Hide combined diff" : "Inspect combined diff"} (
-                        {run.graftPreview.diffs.length} file
-                        {run.graftPreview.diffs.length === 1 ? "" : "s"})
+                        {graftDiffOpen ? "Hide diff" : "Inspect diff"} (
+                        {run.graftPreview.diffs.length})
                       </span>
                     </button>
-                    {graftDiffOpen && (
-                      <div className="space-y-2">
-                        {run.graftPreview.diffs.map((diff) => (
-                          <DiffViewer key={`inline-graft-${diff.path}`} diff={diff} />
-                        ))}
-                      </div>
-                    )}
+                  )}
+
+                  {hasAnyDiffs && (
+                    <button
+                      type="button"
+                      data-testid="arena-open-graft-btn"
+                      aria-expanded={customGraftOpen}
+                      onClick={() => setCustomGraftOpen((prev) => !prev)}
+                      className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[12px] text-[#71717A] transition-colors duration-150 hover:bg-white/[0.05] hover:text-[#E4E4E7] focus:outline-none"
+                    >
+                      <GitMerge className="h-3 w-3" strokeWidth={1.6} />
+                      <span>{customGraftOpen ? "Close re-combine" : "Re-combine"}</span>
+                    </button>
+                  )}
+                </div>
+
+                {graftDiffOpen && run.graftPreview.diffs.length > 0 && (
+                  <div ref={graftDiffRef} className="space-y-2 pt-0.5">
+                    {run.graftPreview.diffs.map((diff) => (
+                      <DiffViewer key={`inline-graft-${diff.path}`} diff={diff} />
+                    ))}
                   </div>
                 )}
               </div>
@@ -703,27 +731,25 @@ export function ArenaInlinePanel({ sessionId }: ArenaInlinePanelProps) {
             {/* Smooth collapsible custom re-combine */}
             {!isRunning && run && hasAnyDiffs && (
               <div ref={customGraftRef} className="ml-6">
-                <button
-                  type="button"
-                  data-testid="arena-open-graft-btn"
-                  aria-expanded={customGraftOpen}
-                  onClick={() => setCustomGraftOpen((prev) => !prev)}
-                  className="inline-flex cursor-pointer items-center gap-1.5 text-[11.5px] text-[#71717A] transition-colors hover:text-[#FAFAFA]"
-                >
-                  <GitMerge className="h-3 w-3" strokeWidth={1.6} />
-                  <span>
-                    {customGraftOpen
-                      ? "Hide custom combination"
-                      : run.graftPreview
-                        ? "Re-combine with custom instructions…"
-                        : "Combine best parts with a Judge…"}
-                  </span>
-                </button>
+                {!run.graftPreview && (
+                  <button
+                    type="button"
+                    data-testid="arena-open-graft-btn"
+                    aria-expanded={customGraftOpen}
+                    onClick={() => setCustomGraftOpen((prev) => !prev)}
+                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-2 py-1 text-[12px] text-[#8E8E99] transition-colors hover:bg-white/[0.05] hover:text-[#FAFAFA] focus:outline-none"
+                  >
+                    <GitMerge className="h-3 w-3" strokeWidth={1.6} />
+                    <span>
+                      {customGraftOpen ? "Hide custom combination" : "Combine best parts…"}
+                    </span>
+                  </button>
+                )}
 
                 <div
                   className={`grid transition-[grid-template-rows,opacity] duration-200 ease-out ${
                     customGraftOpen
-                      ? "mt-2.5 grid-rows-[1fr] opacity-100"
+                      ? "mt-2 grid-rows-[1fr] opacity-100"
                       : "grid-rows-[0fr] opacity-0"
                   }`}
                 >
@@ -753,16 +779,18 @@ export function ArenaInlinePanel({ sessionId }: ArenaInlinePanelProps) {
                         </div>
 
                         <div className="flex flex-wrap items-center justify-between gap-2">
-                          <Button
+                          <button
+                            type="button"
                             data-testid="arena-synthesize-graft-btn"
-                            variant="primary"
-                            size="sm"
                             disabled={arenaGrafting || !judgeModelKey}
                             onClick={() => void handleSynthesizeGraft()}
+                            className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-white/[0.1] px-3 py-1.5 text-[12px] font-medium text-[#FAFAFA] transition-colors duration-150 hover:bg-white/[0.16] focus:outline-none disabled:cursor-default disabled:opacity-45"
                           >
-                            <Sparkles className="mr-1.5 h-3.5 w-3.5" strokeWidth={1.7} />
-                            {arenaGrafting ? "Synthesizing…" : "Synthesize Combined Patch"}
-                          </Button>
+                            <Sparkles className="h-3.5 w-3.5 text-[#D4D4D8]" strokeWidth={1.7} />
+                            <span>
+                              {arenaGrafting ? "Synthesizing…" : "Synthesize Combined Patch"}
+                            </span>
+                          </button>
 
                           {arenaGrafting && (
                             <div
