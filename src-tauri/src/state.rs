@@ -116,6 +116,7 @@ pub struct AppState {
     pub secrets: Arc<dyn SecretStore>,
     pub data_dir: PathBuf,
     pub provider_client: ProviderClient,
+    pub web_http_client: seri_tools::tools::web::WebHttpClient,
     pub oauth: OAuthSessionManager,
     pub local_runtime: LocalRuntimeService,
     pub turns: SessionTurnRegistry,
@@ -165,13 +166,15 @@ impl AppState {
         let interrupts = Arc::new(InterruptGate::new());
         let eol_cache = Arc::new(EolCache::new());
         let provider_client = ProviderClient::new().map_err(|err| err.to_string())?;
+        let web_http_client =
+            seri_tools::tools::web::build_web_http_client().map_err(|err| err.to_string())?;
         let oauth =
             OAuthSessionManager::new(Arc::clone(&secrets), provider_client.http_client().clone());
         let local_runtime = LocalRuntimeService::new().map_err(|err| err.to_string())?;
         let memories = MemoryStore::from_memories_dir(data_dir.join("memories"));
         let policies = PolicyStore::from_policies_dir(data_dir.join("policies"));
         let plugins = PluginManager::new(data_dir.join("plugins"));
-        let mcp = McpClient::with_oauth(&oauth);
+        let mcp = McpClient::with_oauth(&oauth).allow_http_loopback(true);
         let acp = AcpRuntimeManager::new();
         let lsp_config = db
             .get_setting(LSP_CONFIG_SETTING_KEY)
@@ -194,6 +197,7 @@ impl AppState {
             secrets,
             data_dir,
             provider_client,
+            web_http_client,
             oauth,
             local_runtime,
             turns: SessionTurnRegistry::new(),

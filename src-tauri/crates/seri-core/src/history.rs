@@ -164,9 +164,23 @@ impl ConversationArchive {
     pub fn load_from_db(db: &Database, session_id: &str) -> Result<Self, CoreError> {
         let stored = db.load_session_messages(session_id)?;
         let compact_state = db.load_session_compact_state(session_id)?;
+        Self::from_stored_rows(
+            session_id,
+            &stored,
+            compact_state.window_start,
+            compact_state.recap_json,
+        )
+    }
+
+    pub fn from_stored_rows(
+        session_id: &str,
+        stored: &[StoredMessage],
+        compact_window_start: usize,
+        compact_recap_json: Option<Value>,
+    ) -> Result<Self, CoreError> {
         let mut messages = Vec::with_capacity(stored.len());
         for row in stored {
-            let msg: ChatMessage = serde_json::from_value(row.json).map_err(|err| {
+            let msg: ChatMessage = serde_json::from_value(row.json.clone()).map_err(|err| {
                 CoreError::InvalidState(format!(
                     "failed to deserialize message seq {} in session '{}': {err}",
                     row.seq, session_id
@@ -175,8 +189,8 @@ impl ConversationArchive {
             messages.push(msg);
         }
         let compact = CompactCursor {
-            window_start: compact_state.window_start,
-            recap_json: compact_state.recap_json,
+            window_start: compact_window_start.min(messages.len()),
+            recap_json: compact_recap_json,
         };
         Self::new(messages, compact)
     }

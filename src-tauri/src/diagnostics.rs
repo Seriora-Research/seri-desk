@@ -1103,10 +1103,12 @@ pub async fn run_diagnostics_impl(
     let checked_at_ms = now_ms();
     let sqlite_check = check_sqlite_integrity(state);
     let credentials_check = check_credentials(state, checked_at_ms);
-    let local_check = check_local_endpoints(state).await;
-    let acp_check = check_acp_runtime(state).await;
-    let lsp_check = check_lsp_servers(state).await;
-    let browser_check = check_browser_cdp(state).await;
+    let (local_check, acp_check, lsp_check, browser_check) = tokio::join!(
+        check_local_endpoints(state),
+        check_acp_runtime(state),
+        check_lsp_servers(state),
+        check_browser_cdp(state),
+    );
     let extensions_check = check_extensions_trust(state, project_id);
     let worktrees_check = check_orphan_worktrees(state);
     let storage = compute_storage_footprint(state);

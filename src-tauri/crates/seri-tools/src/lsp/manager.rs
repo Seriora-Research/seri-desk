@@ -124,39 +124,39 @@ impl LspManager {
             counts
         };
 
-        let mut servers = Vec::with_capacity(LspLanguage::ALL.len());
-        let mut total_active = 0u32;
-
-        for lang in LspLanguage::ALL {
+        let probes = LspLanguage::ALL.iter().copied().map(|lang| {
             let custom = cfg
                 .binary_overrides
                 .get(&lang)
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty());
-            let mut resolved = resolve_binary_for_language(lang, custom.as_deref());
-            let version = match &resolved {
-                Some(path) => match probe_lsp_version(path).await {
-                    VersionProbe::Valid(ver) => ver,
-                    VersionProbe::MissingShim => {
-                        resolved = None;
-                        None
-                    }
-                },
-                None => None,
-            };
             let active_instances = active_by_lang.get(&lang).copied().unwrap_or(0);
-            total_active = total_active.saturating_add(active_instances);
-            servers.push(LspServerStatusView {
-                language: lang,
-                display_name: lang.display_name().to_string(),
-                binary_found: resolved.is_some(),
-                binary_path: resolved.map(|p| p.to_string_lossy().to_string()),
-                custom_binary_path: custom,
-                version,
-                active_instances,
-                install_hint: lang.install_hint().to_string(),
-            });
-        }
+            async move {
+                let mut resolved = resolve_binary_for_language(lang, custom.as_deref());
+                let version = match &resolved {
+                    Some(path) => match probe_lsp_version(path).await {
+                        VersionProbe::Valid(ver) => ver,
+                        VersionProbe::MissingShim => {
+                            resolved = None;
+                            None
+                        }
+                    },
+                    None => None,
+                };
+                LspServerStatusView {
+                    language: lang,
+                    display_name: lang.display_name().to_string(),
+                    binary_found: resolved.is_some(),
+                    binary_path: resolved.map(|p| p.to_string_lossy().to_string()),
+                    custom_binary_path: custom,
+                    version,
+                    active_instances,
+                    install_hint: lang.install_hint().to_string(),
+                }
+            }
+        });
+        let servers: Vec<LspServerStatusView> = futures_util::future::join_all(probes).await;
+        let total_active: u32 = servers.iter().map(|s| s.active_instances).sum();
 
         LspStatusOverview {
             enabled: cfg.enabled,
