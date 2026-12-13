@@ -5,6 +5,7 @@ pub mod diff;
 pub mod eol;
 pub mod error;
 pub mod gate;
+pub mod lsp;
 pub mod policy;
 pub mod safety;
 pub mod suite;
@@ -25,6 +26,12 @@ pub use error::ToolError;
 pub use gate::{
     evaluate_tool_call, GateContext, GateVerdict, OutsideConsent, PreToolUseDecision,
     PreToolUseHook,
+};
+pub use lsp::{
+    file_uri_to_path, format_diagnostics_block, normalize_uri_key, path_to_file_uri,
+    read_lsp_frame, resolve_binary_for_language, LspClient, LspConfig, LspDiagnostic, LspLanguage,
+    LspLocation, LspManager, LspServerStatusView, LspSeverity, LspStatusOverview,
+    DEFAULT_LSP_REQUEST_TIMEOUT, DEFAULT_POST_EDIT_DIAGNOSTIC_WAIT_MS, MAX_DIAGNOSTICS_PER_FILE,
 };
 pub use policy::{
     can_grant_project_tool, is_shell_tool, match_shell_prefix, parse_deny_rule,
