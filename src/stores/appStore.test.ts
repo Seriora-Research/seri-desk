@@ -257,4 +257,33 @@ describe("appStore", () => {
     store.getState().closeSettings();
     expect(store.getState().settingsOpen).toBe(false);
   });
+
+  it("skips redundant loadSessionTranscript IPC when switching back to a cached unchanged session", async () => {
+    const baseClient = createPreviewClient();
+    let transcriptLoads = 0;
+    const countedClient: DesktopClient = {
+      ...baseClient,
+      loadSessionTranscript: async (sessionId) => {
+        transcriptLoads += 1;
+        return baseClient.loadSessionTranscript(sessionId);
+      },
+    };
+    const store = createAppStore(countedClient);
+    await store.getState().bootstrap();
+
+    const s1 = await store.getState().createSession("Session One");
+    const s2 = await store.getState().createSession("Session Two");
+    if (!s1 || !s2) {
+      throw new Error("Expected sessions to be created");
+    }
+
+    await store.getState().selectSession(s1.id, GENERAL_PROJECT_ID);
+    const loadsAfterFirstSelect = transcriptLoads;
+
+    await store.getState().selectSession(s2.id, GENERAL_PROJECT_ID);
+    await store.getState().selectSession(s1.id, GENERAL_PROJECT_ID);
+
+    // Both s1 and s2 are already cached with matching updatedAtMs, so switching back and forth makes 0 extra IPC calls.
+    expect(transcriptLoads).toBe(loadsAfterFirstSelect);
+  });
 });

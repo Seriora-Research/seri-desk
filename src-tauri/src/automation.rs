@@ -604,6 +604,7 @@ async fn run_scheduled_turn_inner(
     ) {
         Ok(suite) => {
             let suite = suite
+                .with_http_client(state.web_http_client.clone())
                 .with_eol_cache(Arc::clone(&state.eol_cache))
                 .with_pre_tool_hook(Arc::clone(&hook_runner) as Arc<dyn PreToolHook>)
                 .with_post_tool_hook(hook_runner as Arc<dyn PostToolHook>);

@@ -467,19 +467,21 @@ pub(super) fn verify_fts5_available(conn: &Connection) -> Result<(), StorageErro
     Ok(())
 }
 
-pub(super) fn run_migrations(conn: &mut Connection) -> Result<(), StorageError> {
+pub(super) fn run_migrations(conn: &mut Connection) -> Result<bool, StorageError> {
     let current_version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
     if current_version > LATEST_SCHEMA_VERSION {
         return Err(StorageError::Migration(format!(
             "database schema version {current_version} is newer than supported version {LATEST_SCHEMA_VERSION}"
         )));
     }
+    let mut migrated = false;
 
     if current_version < 1 {
         let tx = conn.transaction()?;
         tx.execute_batch(MIGRATION_V1_SQL)?;
         tx.pragma_update(None, "user_version", 1i64)?;
         tx.commit()?;
+        migrated = true;
     }
 
     if current_version < 2 {
@@ -487,6 +489,7 @@ pub(super) fn run_migrations(conn: &mut Connection) -> Result<(), StorageError> 
         tx.execute_batch(MIGRATION_V2_SQL)?;
         tx.pragma_update(None, "user_version", 2i64)?;
         tx.commit()?;
+        migrated = true;
     }
 
     if current_version < 3 {
@@ -494,6 +497,7 @@ pub(super) fn run_migrations(conn: &mut Connection) -> Result<(), StorageError> 
         tx.execute_batch(MIGRATION_V3_SQL)?;
         tx.pragma_update(None, "user_version", 3i64)?;
         tx.commit()?;
+        migrated = true;
     }
 
     if current_version < 4 {
@@ -501,6 +505,7 @@ pub(super) fn run_migrations(conn: &mut Connection) -> Result<(), StorageError> 
         tx.execute_batch(MIGRATION_V4_SQL)?;
         tx.pragma_update(None, "user_version", 4i64)?;
         tx.commit()?;
+        migrated = true;
     }
 
     if current_version < 5 {
@@ -508,6 +513,7 @@ pub(super) fn run_migrations(conn: &mut Connection) -> Result<(), StorageError> 
         tx.execute_batch(MIGRATION_V5_SQL)?;
         tx.pragma_update(None, "user_version", 5i64)?;
         tx.commit()?;
+        migrated = true;
     }
 
     if current_version < 6 {
@@ -515,6 +521,7 @@ pub(super) fn run_migrations(conn: &mut Connection) -> Result<(), StorageError> 
         tx.execute_batch(MIGRATION_V6_SQL)?;
         tx.pragma_update(None, "user_version", 6i64)?;
         tx.commit()?;
+        migrated = true;
     }
 
     if current_version < 7 {
@@ -522,6 +529,7 @@ pub(super) fn run_migrations(conn: &mut Connection) -> Result<(), StorageError> 
         tx.execute_batch(MIGRATION_V7_SQL)?;
         tx.pragma_update(None, "user_version", 7i64)?;
         tx.commit()?;
+        migrated = true;
     }
 
     if current_version < 8 {
@@ -529,6 +537,7 @@ pub(super) fn run_migrations(conn: &mut Connection) -> Result<(), StorageError> 
         tx.execute_batch(MIGRATION_V8_SQL)?;
         tx.pragma_update(None, "user_version", 8i64)?;
         tx.commit()?;
+        migrated = true;
     }
 
     if current_version < 9 {
@@ -536,6 +545,7 @@ pub(super) fn run_migrations(conn: &mut Connection) -> Result<(), StorageError> 
         tx.execute_batch(MIGRATION_V9_SQL)?;
         tx.pragma_update(None, "user_version", 9i64)?;
         tx.commit()?;
+        migrated = true;
     }
 
     if current_version < 10 {
@@ -543,6 +553,7 @@ pub(super) fn run_migrations(conn: &mut Connection) -> Result<(), StorageError> 
         tx.execute_batch(MIGRATION_V10_SQL)?;
         tx.pragma_update(None, "user_version", 10i64)?;
         tx.commit()?;
+        migrated = true;
     }
 
     if current_version < 11 {
@@ -550,9 +561,10 @@ pub(super) fn run_migrations(conn: &mut Connection) -> Result<(), StorageError> 
         tx.execute_batch(MIGRATION_V11_SQL)?;
         tx.pragma_update(None, "user_version", 11i64)?;
         tx.commit()?;
+        migrated = true;
     }
 
-    Ok(())
+    Ok(migrated)
 }
 
 pub(super) fn verify_foreign_keys(conn: &Connection) -> Result<(), StorageError> {

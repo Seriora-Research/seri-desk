@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::fmt;
-use std::sync::RwLock;
+use std::sync::{Arc, RwLock};
 
 use crate::error::StorageError;
 
@@ -259,6 +259,7 @@ fn chunked_delete<B: RawKeychainBackend>(backend: &B, base_key: &str) -> Result<
 #[derive(Debug, Clone)]
 pub struct OsKeychainStore {
     service: String,
+    cache: Arc<RwLock<HashMap<String, Option<String>>>>,
 }
 
 impl Default for OsKeychainStore {
@@ -271,12 +272,14 @@ impl OsKeychainStore {
     pub fn new() -> Self {
         Self {
             service: DEFAULT_KEYCHAIN_SERVICE.to_string(),
+            cache: Arc::new(RwLock::new(HashMap::new())),
         }
     }
 
     pub fn with_service(service: impl Into<String>) -> Self {
         Self {
             service: service.into(),
+            cache: Arc::new(RwLock::new(HashMap::new())),
         }
     }
 
@@ -288,25 +291,43 @@ impl OsKeychainStore {
 
 impl RawKeychainBackend for OsKeychainStore {
     fn get_raw(&self, account: &str) -> Result<Option<String>, StorageError> {
+        if let Ok(guard) = self.cache.read() {
+            if let Some(cached) = guard.get(account) {
+                return Ok(cached.clone());
+            }
+        }
         let entry = self.entry_for_account(account)?;
-        match entry.get_password() {
+        let result = match entry.get_password() {
             Ok(secret) => Ok(Some(secret)),
             Err(keyring::Error::NoEntry) => Ok(None),
             Err(err) => Err(StorageError::Keychain(err.to_string())),
+        }?;
+        if let Ok(mut guard) = self.cache.write() {
+            guard.insert(account.to_string(), result.clone());
         }
+        Ok(result)
     }
 
     fn set_raw(&self, account: &str, value: &str) -> Result<(), StorageError> {
         let entry = self.entry_for_account(account)?;
         entry
             .set_password(value)
-            .map_err(|err| StorageError::Keychain(err.to_string()))
+            .map_err(|err| StorageError::Keychain(err.to_string()))?;
+        if let Ok(mut guard) = self.cache.write() {
+            guard.insert(account.to_string(), Some(value.to_string()));
+        }
+        Ok(())
     }
 
     fn delete_raw(&self, account: &str) -> Result<(), StorageError> {
         let entry = self.entry_for_account(account)?;
         match entry.delete_credential() {
-            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+            Ok(()) | Err(keyring::Error::NoEntry) => {
+                if let Ok(mut guard) = self.cache.write() {
+                    guard.insert(account.to_string(), None);
+                }
+                Ok(())
+            }
             Err(err) => Err(StorageError::Keychain(err.to_string())),
         }
     }
