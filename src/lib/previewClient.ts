@@ -3,6 +3,7 @@ import type {
   ApiKeyAccountView,
   AppInfo,
   ArchivistConfig,
+  ArenaRunView_Serialize,
   AttachedImageView,
   BrowserRuntimeStatus_Serialize,
   CatalogModel_Serialize,
@@ -14,6 +15,7 @@ import type {
   DesktopPreferences_Serialize,
   DeviceFlowChallenge,
   DiagnosticsReport_Serialize,
+  ExecutionModeSpec,
   GenerateSessionTitleInput_Deserialize,
   GrokOAuthConfig,
   HooksTrustStatusView_Serialize,
@@ -1307,6 +1309,7 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
 
   const previewReflexes: ReflexRecord_Serialize[] = [];
   const previewReflexRuns: Record<string, ReflexRunRecord_Serialize[]> = {};
+  const previewArenaRuns = new Map<string, ArenaRunView_Serialize>();
 
   let browserStatus: BrowserRuntimeStatus_Serialize = {
     enabled: true,
@@ -3913,6 +3916,237 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
     async listReflexRuns(reflexId, limit) {
       const list = previewReflexRuns[reflexId] ?? [];
       return list.slice(0, limit ?? 20);
+    },
+    async listExecutionModes(): Promise<ExecutionModeSpec[]> {
+      return [
+        {
+          id: "arena",
+          slashCommand: "/arena",
+          title: "Multi-Model Arena",
+          description:
+            "Race 2–3 models in isolated overlays, verify objectively, and apply or graft the best parts.",
+          defaultIsolation: "overlay-cow",
+          supportsMultiModel: true,
+          supportsVerification: true,
+          maxLanes: 3,
+        },
+      ];
+    },
+    async runArena(input) {
+      const runId = nextId("arena");
+      const verifyCmd = input.verifyCommand?.trim() || null;
+      const lanes = input.contenders.map((contender, idx) => {
+        const isFirst = idx === 0;
+        const diffPath = isFirst ? "src/parser.ts" : "src/parser.ts";
+        const diffs =
+          input.isolation === "shared-read-only"
+            ? []
+            : [
+                {
+                  path: diffPath,
+                  added: isFirst ? 6 : 4,
+                  removed: 2,
+                  truncated: false,
+                  hunks: [
+                    {
+                      header: "@@ -1,3 +1,5 @@",
+                      oldStart: 1,
+                      oldCount: 3,
+                      newStart: 1,
+                      newCount: isFirst ? 7 : 5,
+                      lines: [
+                        {
+                          kind: "context" as const,
+                          oldLine: 1,
+                          newLine: 1,
+                          text: "export function parse(input: string) {",
+                        },
+                        {
+                          kind: "del" as const,
+                          oldLine: 2,
+                          newLine: null,
+                          text: "  return input.trim();",
+                        },
+                        {
+                          kind: "add" as const,
+                          oldLine: null,
+                          newLine: 2,
+                          text: isFirst
+                            ? "  return normalizeFast(input.trim());"
+                            : "  if (!input) throw new Error('empty');",
+                        },
+                        {
+                          kind: "add" as const,
+                          oldLine: null,
+                          newLine: 3,
+                          text: isFirst
+                            ? "  // Fast-path tokenizer"
+                            : "  return validateAndParse(input.trim());",
+                        },
+                        { kind: "context" as const, oldLine: 3, newLine: 4, text: "}" },
+                      ],
+                    },
+                  ],
+                },
+              ];
+        return {
+          laneId: `lane-${idx + 1}`,
+          label: contender.label || contender.modelId,
+          providerId: contender.providerId,
+          modelId: contender.modelId,
+          status: "succeeded" as const,
+          finalText: isFirst
+            ? `Optimized implementation by ${contender.modelId} for: ${input.prompt}`
+            : `Defensive implementation with validation by ${contender.modelId} for: ${input.prompt}`,
+          activityLog: [
+            "read_file(src/parser.ts)",
+            ...(input.isolation === "shared-read-only" ? [] : ["edit(src/parser.ts)"]),
+            ...(verifyCmd ? [`Verify passed (exit 0 in ${isFirst ? 180 : 210}ms)`] : []),
+          ],
+          diffs,
+          filesTouched: diffs.length,
+          addedLines: diffs.reduce((acc, d) => acc + d.added, 0),
+          removedLines: diffs.reduce((acc, d) => acc + d.removed, 0),
+          verifyOutcome: verifyCmd
+            ? {
+                command: verifyCmd,
+                exitCode: 0,
+                passed: true,
+                durationMs: isFirst ? 180 : 210,
+                outputPreview: `ok · ${verifyCmd} passed for ${contender.modelId}`,
+              }
+            : null,
+          elapsedMs: isFirst ? 820 : 960,
+          inputTokens: 1200 + idx * 140,
+          outputTokens: 320 + idx * 60,
+          costUsd: contender.credentialKind === "apiKey" ? 0.0042 + idx * 0.001 : null,
+          error: null,
+        };
+      });
+      const view: ArenaRunView_Serialize = {
+        runId,
+        modeId: "arena",
+        projectId: input.projectId,
+        sessionId: input.sessionId,
+        prompt: input.prompt,
+        isolation: input.isolation,
+        verifyCommand: verifyCmd,
+        lanes,
+        consensusSummary: `${lanes.length}/${lanes.length} contenders finished${verifyCmd ? ` · ${lanes.length}/${lanes.length} passed verify` : ""}`,
+        appliedLaneId: null,
+        graftPreview: null,
+      };
+      previewArenaRuns.set(runId, view);
+      return view;
+    },
+    async getArenaRun(runId) {
+      return previewArenaRuns.get(runId) ?? null;
+    },
+    async cancelArenaRun() {
+      return false;
+    },
+    async discardArenaRun(runId) {
+      return previewArenaRuns.delete(runId);
+    },
+    async applyArenaLane(runId, laneId) {
+      const existing = previewArenaRuns.get(runId);
+      if (!existing) throw new Error(`Arena run '${runId}' not found.`);
+      const lane = existing.lanes.find((l) => l.laneId === laneId);
+      if (!lane) throw new Error(`Arena lane '${laneId}' not found.`);
+      const updated: ArenaRunView_Serialize = {
+        ...existing,
+        appliedLaneId: laneId,
+        graftPreview: existing.graftPreview ? { ...existing.graftPreview, applied: false } : null,
+      };
+      previewArenaRuns.set(runId, updated);
+      return { run: updated, appliedFiles: lane.diffs.map((d) => d.path) };
+    },
+    async graftArenaLanes(input) {
+      const existing = previewArenaRuns.get(input.runId);
+      if (!existing) throw new Error(`Arena run '${input.runId}' not found.`);
+      const graftDiffs = [
+        {
+          path: "src/parser.ts",
+          added: 7,
+          removed: 2,
+          truncated: false,
+          hunks: [
+            {
+              header: "@@ -1,3 +1,6 @@",
+              oldStart: 1,
+              oldCount: 3,
+              newStart: 1,
+              newCount: 8,
+              lines: [
+                {
+                  kind: "context" as const,
+                  oldLine: 1,
+                  newLine: 1,
+                  text: "export function parse(input: string) {",
+                },
+                {
+                  kind: "del" as const,
+                  oldLine: 2,
+                  newLine: null,
+                  text: "  return input.trim();",
+                },
+                {
+                  kind: "add" as const,
+                  oldLine: null,
+                  newLine: 2,
+                  text: "  if (!input) throw new Error('empty');",
+                },
+                {
+                  kind: "add" as const,
+                  oldLine: null,
+                  newLine: 3,
+                  text: "  return normalizeFast(input.trim());",
+                },
+                { kind: "context" as const, oldLine: 3, newLine: 4, text: "}" },
+              ],
+            },
+          ],
+        },
+      ];
+      const updated: ArenaRunView_Serialize = {
+        ...existing,
+        graftPreview: {
+          judgeLabel: input.judge.label || input.judge.modelId,
+          rationale: `Combined fast-path normalization with strict empty-input validation.${input.instructions ? ` (${input.instructions})` : ""}`,
+          diffs: graftDiffs,
+          filesTouched: 1,
+          addedLines: 7,
+          removedLines: 2,
+          verifyOutcome: existing.verifyCommand
+            ? {
+                command: existing.verifyCommand,
+                exitCode: 0,
+                passed: true,
+                durationMs: 195,
+                outputPreview: `ok · ${existing.verifyCommand} passed on grafted patch`,
+              }
+            : null,
+          applied: false,
+        },
+      };
+      previewArenaRuns.set(input.runId, updated);
+      return updated;
+    },
+    async applyArenaGraft(runId) {
+      const existing = previewArenaRuns.get(runId);
+      if (!existing?.graftPreview) {
+        throw new Error("No Semantic Graft preview available to apply.");
+      }
+      const updated: ArenaRunView_Serialize = {
+        ...existing,
+        appliedLaneId: "graft",
+        graftPreview: { ...existing.graftPreview, applied: true },
+      };
+      previewArenaRuns.set(runId, updated);
+      return {
+        run: updated,
+        appliedFiles: existing.graftPreview.diffs.map((d) => d.path),
+      };
     },
   };
 }
