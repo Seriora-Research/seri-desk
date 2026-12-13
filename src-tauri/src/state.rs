@@ -153,6 +153,9 @@ pub struct AppState {
     pub reflex_cancels: Arc<Mutex<HashMap<String, CancellationToken>>>,
     pub arena_cancels: Arc<Mutex<HashMap<String, CancellationToken>>>,
     pub arena_runs: Arc<Mutex<HashMap<String, crate::arena::StoredArenaRun>>>,
+    pub persistent_cancels: Arc<Mutex<HashMap<String, crate::persistent::PersistentRunControl>>>,
+    pub persistent_overlays:
+        Arc<Mutex<HashMap<String, crate::persistent::StoredPersistentOverlay>>>,
     pub grok_pending_endpoints: Arc<Mutex<HashMap<String, GrokOidcEndpoints>>>,
     pub scheduler_cancel: CancellationToken,
     pub quitting: Arc<AtomicBool>,
@@ -173,6 +176,7 @@ impl AppState {
         secrets: Arc<dyn SecretStore>,
     ) -> Result<Self, String> {
         let db = Database::open(&data_dir.join("seri.db")).map_err(|err| err.to_string())?;
+        let _ = db.mark_interrupted_persistent_runs_paused();
         let artifacts = ArtifactStore::new(data_dir.join("artifacts"));
         let checkpoints = Arc::new(CheckpointStore::new(
             db.clone(),
@@ -237,6 +241,8 @@ impl AppState {
             reflex_cancels: Arc::new(Mutex::new(HashMap::new())),
             arena_cancels: Arc::new(Mutex::new(HashMap::new())),
             arena_runs: Arc::new(Mutex::new(HashMap::new())),
+            persistent_cancels: Arc::new(Mutex::new(HashMap::new())),
+            persistent_overlays: Arc::new(Mutex::new(HashMap::new())),
             grok_pending_endpoints: Arc::new(Mutex::new(HashMap::new())),
             scheduler_cancel: CancellationToken::new(),
             quitting: Arc::new(AtomicBool::new(false)),
