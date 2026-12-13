@@ -1923,6 +1923,89 @@ pub async fn get_persistent_run_by_session(
     crate::persistent::get_persistent_run_by_session_impl(&state, &session_id)
 }
 
+#[tauri::command]
+#[specta::specta]
+pub async fn get_swarm_defaults(
+    state: State<'_, AppState>,
+    project_id: Option<String>,
+) -> Result<crate::swarm::SwarmDefaultsConfig, String> {
+    crate::swarm::get_swarm_defaults_impl(&state, project_id.as_deref())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn save_swarm_defaults(
+    state: State<'_, AppState>,
+    project_id: Option<String>,
+    config: crate::swarm::SwarmDefaultsConfig,
+) -> Result<crate::swarm::SwarmDefaultsConfig, String> {
+    crate::swarm::save_swarm_defaults_impl(&state, project_id.as_deref(), config)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn run_swarm(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    input: crate::swarm::RunSwarmInput,
+) -> Result<crate::swarm::SwarmRunView, String> {
+    crate::swarm::run_swarm_impl(&state, Some(app), input).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn cancel_swarm_run(
+    state: State<'_, AppState>,
+    run_id: String,
+) -> Result<crate::swarm::SwarmRunView, String> {
+    crate::swarm::cancel_swarm_run_impl(&state, &run_id)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn cancel_swarm_worker(
+    state: State<'_, AppState>,
+    run_id: String,
+    worker_id: String,
+) -> Result<crate::swarm::SwarmRunView, String> {
+    crate::swarm::cancel_swarm_worker_impl(&state, &run_id, &worker_id)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn send_swarm_message(
+    state: State<'_, AppState>,
+    run_id: String,
+    target_handle: String,
+    body: String,
+) -> Result<crate::swarm::SwarmRunView, String> {
+    crate::swarm::send_swarm_message_impl(&state, &run_id, &target_handle, &body)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn apply_swarm_run(
+    state: State<'_, AppState>,
+    run_id: String,
+) -> Result<crate::swarm::ApplySwarmOutcome, String> {
+    crate::swarm::apply_swarm_run_impl(&state, &run_id)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn discard_swarm_run(state: State<'_, AppState>, run_id: String) -> Result<bool, String> {
+    crate::swarm::discard_swarm_run_impl(&state, &run_id)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn get_swarm_run_by_session(
+    state: State<'_, AppState>,
+    session_id: String,
+) -> Result<Option<crate::swarm::SwarmRunView>, String> {
+    crate::swarm::get_swarm_run_by_session_impl(&state, &session_id)
+}
+
 fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
