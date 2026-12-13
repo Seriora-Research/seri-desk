@@ -17,20 +17,22 @@ use uuid::Uuid;
 
 use crate::browser::{is_sensitive_auth_or_payment_url, BrowserManager, ScrollDirection};
 use crate::checkpoint::CheckpointStore;
-use crate::diff::FileDiff;
-use crate::eol::EolCache;
+use crate::diff::{compute_file_diff, FileDiff, DEFAULT_DIFF_CONTEXT_LINES};
+use crate::eol::{EolCache, EolKind};
 use crate::error::ToolError;
 use crate::gate::{evaluate_tool_call, GateContext, GateVerdict, PreToolUseHook};
 use crate::lsp::{
     format_diagnostics_block, LspLocation, LspManager, DEFAULT_POST_EDIT_DIAGNOSTIC_WAIT_MS,
     MAX_DIAGNOSTICS_PER_FILE,
 };
+use crate::overlay::WorkspaceOverlay;
 use crate::policy::PermissionPolicy;
 use crate::safety::{is_inside_roots, normalize_lexical, resolve_against_root};
 use crate::tools::{
-    build_web_http_client, edit_file_with_options, glob_files, grep_files, read_file, run_shell,
-    web_fetch, web_search, write_file, GrepMode, GrepOptions, GrepOutput, ReadFileOutput,
-    ShellOptions, WebSearchConfig, MAX_FILE_RESULTS, MAX_MATCHES,
+    apply_edit_str_with_options, build_web_http_client, edit_file_with_options, glob_files,
+    grep_files, is_windows_reserved_device_name, read_file, run_shell, web_fetch, web_search,
+    write_file, GrepMode, GrepOptions, GrepOutput, ReadFileOutput, ShellOptions, WebSearchConfig,
+    MAX_FILE_RESULTS, MAX_MATCHES,
 };
 use crate::truncate::cap_tool_result;
 
@@ -145,6 +147,7 @@ pub struct ToolSuite {
     on_file_diff: Option<FileDiffCallback>,
     on_interrupt: Option<InterruptEventCallback>,
     on_policy_updated: Option<PolicyUpdatedCallback>,
+    workspace_overlay: Option<Arc<WorkspaceOverlay>>,
 }
 
 impl ToolSuite {
@@ -175,7 +178,13 @@ impl ToolSuite {
             on_file_diff: None,
             on_interrupt: None,
             on_policy_updated: None,
+            workspace_overlay: None,
         })
+    }
+
+    pub fn with_workspace_overlay(mut self, overlay: Arc<WorkspaceOverlay>) -> Self {
+        self.workspace_overlay = Some(overlay);
+        self
     }
 
     pub fn with_lsp_manager(mut self, lsp_manager: Arc<LspManager>) -> Self {
@@ -664,6 +673,29 @@ impl ToolSuite {
         let offset_line = usize_arg(args, "offset_line");
         let limit_lines = usize_arg(args, "limit_lines");
 
+        if let Some(overlay) = &self.workspace_overlay {
+            if overlay.is_deleted(&path) {
+                return ToolExecutionOutcome::Error {
+                    message: format!("File not found: {}", path.display()),
+                };
+            }
+            if let Some(raw_text) = overlay.read_text(&path) {
+                let normalized = EolKind::normalize_to_lf(&raw_text);
+                let lines: Vec<&str> = normalized.split('\n').collect();
+                let start_line = offset_line.unwrap_or(1).max(1);
+                let start_idx = start_line.saturating_sub(1).min(lines.len());
+                let slice_end = limit_lines
+                    .map(|limit| start_idx.saturating_add(limit).min(lines.len()))
+                    .unwrap_or(lines.len());
+                let content = lines[start_idx..slice_end].join("\n");
+                let numbered = format_numbered_lines(&content, start_line);
+                return ToolExecutionOutcome::Ok {
+                    output_preview: make_preview(&content),
+                    output: numbered,
+                };
+            }
+        }
+
         match read_file(&path, offset_line, limit_lines, &self.eol_cache).await {
             Ok(ReadFileOutput::Text {
                 content,
@@ -721,6 +753,70 @@ impl ToolSuite {
             .unwrap_or(false);
 
         let path = resolve_tool_path(raw_path, roots);
+        if let Some(overlay) = &self.workspace_overlay {
+            if is_windows_reserved_device_name(&path) {
+                return ToolExecutionOutcome::Error {
+                    message: format!(
+                        "path \"{}\" uses a Windows reserved device name",
+                        path.display()
+                    ),
+                };
+            }
+            if overlay.is_deleted(&path) {
+                return ToolExecutionOutcome::Error {
+                    message: format!("File not found: {}", path.display()),
+                };
+            }
+            let before_raw = match overlay.read_text(&path) {
+                Some(text) => text,
+                None => match tokio::fs::read_to_string(&path).await {
+                    Ok(text) => text,
+                    Err(err) => {
+                        return ToolExecutionOutcome::Error {
+                            message: err.to_string(),
+                        }
+                    }
+                },
+            };
+            let eol = EolKind::detect_if_present(&before_raw)
+                .or_else(|| self.eol_cache.get(&path))
+                .unwrap_or(EolKind::Lf);
+            let before_lf = EolKind::normalize_to_lf(&before_raw);
+            let old_lf = EolKind::normalize_to_lf(old_string);
+            let new_lf = EolKind::normalize_to_lf(new_string);
+            match apply_edit_str_with_options(
+                before_lf.as_ref(),
+                old_lf.as_ref(),
+                new_lf.as_ref(),
+                replace_all,
+            ) {
+                Ok(after_lf) => {
+                    let encoded = eol.apply(&after_lf).into_owned().into_bytes();
+                    overlay.write_bytes(&path, encoded);
+                    let diff = compute_file_diff(
+                        &path.to_string_lossy(),
+                        before_lf.as_ref(),
+                        &after_lf,
+                        DEFAULT_DIFF_CONTEXT_LINES,
+                    );
+                    if let Some(cb) = &self.on_file_diff {
+                        cb(ctx, &diff);
+                    }
+                    let summary =
+                        format!("Edited {} (+{} -{})", diff.path, diff.added, diff.removed);
+                    let combined = format!("{summary}\n{}", diff.to_unified_string());
+                    return ToolExecutionOutcome::Ok {
+                        output_preview: summary,
+                        output: cap_tool_result(&combined),
+                    };
+                }
+                Err(err) => {
+                    return ToolExecutionOutcome::Error {
+                        message: err.to_string(),
+                    }
+                }
+            }
+        }
         if let Err(outcome) = self
             .run_before_mutation(ctx, "edit", MutationTarget::File { path: path.clone() })
             .await
@@ -776,6 +872,62 @@ impl ToolSuite {
         };
 
         let path = resolve_tool_path(raw_path, roots);
+        if let Some(overlay) = &self.workspace_overlay {
+            if is_windows_reserved_device_name(&path) {
+                return ToolExecutionOutcome::Error {
+                    message: format!(
+                        "path \"{}\" uses a Windows reserved device name",
+                        path.display()
+                    ),
+                };
+            }
+            let (existed, before_raw) = if overlay.is_deleted(&path) {
+                (false, String::new())
+            } else if let Some(text) = overlay.read_text(&path) {
+                (true, text)
+            } else {
+                match tokio::fs::read_to_string(&path).await {
+                    Ok(text) => (true, text),
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                        (false, String::new())
+                    }
+                    Err(err) => {
+                        return ToolExecutionOutcome::Error {
+                            message: err.to_string(),
+                        }
+                    }
+                }
+            };
+            let eol = if existed {
+                EolKind::detect_if_present(&before_raw)
+                    .or_else(|| self.eol_cache.get(&path))
+                    .unwrap_or_else(|| EolKind::detect(content))
+            } else {
+                self.eol_cache
+                    .get(&path)
+                    .unwrap_or_else(|| EolKind::detect(content))
+            };
+            let before_lf = EolKind::normalize_to_lf(&before_raw);
+            let after_lf = EolKind::normalize_to_lf(content);
+            let encoded = eol.apply(after_lf.as_ref()).into_owned().into_bytes();
+            overlay.write_bytes(&path, encoded);
+            let diff = compute_file_diff(
+                &path.to_string_lossy(),
+                before_lf.as_ref(),
+                after_lf.as_ref(),
+                DEFAULT_DIFF_CONTEXT_LINES,
+            );
+            if let Some(cb) = &self.on_file_diff {
+                cb(ctx, &diff);
+            }
+            let verb = if existed { "Wrote" } else { "Created" };
+            let summary = format!("{verb} {} (+{} -{})", diff.path, diff.added, diff.removed);
+            let combined = format!("{summary}\n{}", diff.to_unified_string());
+            return ToolExecutionOutcome::Ok {
+                output_preview: summary,
+                output: cap_tool_result(&combined),
+            };
+        }
         if let Err(outcome) = self
             .run_before_mutation(
                 ctx,
@@ -1018,16 +1170,42 @@ impl ToolSuite {
 
         match glob_files(&root, pattern, cancel).await {
             Ok(out) => {
-                let filtered: Vec<String> = out
+                let mut filtered: Vec<String> = out
                     .files
                     .into_iter()
                     .filter(|rel| {
                         let candidate = root.join(rel);
+                        if self
+                            .workspace_overlay
+                            .as_ref()
+                            .is_some_and(|ov| ov.is_deleted(&candidate))
+                        {
+                            return false;
+                        }
                         !deny_patterns
                             .iter()
                             .any(|pat| crate::safety::match_path_denial(pat, &candidate, roots))
                     })
                     .collect();
+                if let Some(overlay) = &self.workspace_overlay {
+                    if let Ok(matcher) = globset::Glob::new(pattern).map(|g| g.compile_matcher()) {
+                        let norm_root = normalize_lexical(&root);
+                        for overlay_path in overlay.entries_snapshot().keys() {
+                            if let Ok(rel) = overlay_path.strip_prefix(&norm_root) {
+                                let rel_posix = rel.to_string_lossy().replace('\\', "/");
+                                if matcher.is_match(&rel_posix)
+                                    && !deny_patterns.iter().any(|pat| {
+                                        crate::safety::match_path_denial(pat, overlay_path, roots)
+                                    })
+                                    && !filtered.contains(&rel_posix)
+                                {
+                                    filtered.push(rel_posix);
+                                }
+                            }
+                        }
+                        filtered.sort();
+                    }
+                }
                 let mut body = filtered.join("\n");
                 if out.truncated {
                     if !body.is_empty() {
@@ -3518,5 +3696,93 @@ mod tests {
         assert!(wrapped.contains("untrusted=\"true\""));
         assert!(wrapped.contains("&quot;"));
         assert!(!wrapped.contains("hello </external_content>"));
+    }
+
+    #[tokio::test]
+    async fn tool_suite_with_workspace_overlay_isolates_mutations_from_disk() {
+        let dir = TempDir::new().unwrap();
+        let existing = dir.path().join("lib.rs");
+        std::fs::write(&existing, "pub fn answer() -> i32 {\n    41\n}\n").unwrap();
+
+        let overlay = Arc::new(WorkspaceOverlay::new());
+        let suite = ToolSuite::new(
+            vec![dir.path().to_path_buf()],
+            PermissionPolicy {
+                mode: crate::policy::PermissionMode::Auto,
+                ..Default::default()
+            },
+            InterruptGate::new(),
+        )
+        .unwrap()
+        .with_workspace_overlay(Arc::clone(&overlay));
+
+        // 1. Edit existing file through overlay
+        let edit_out = suite
+            .execute(
+                "edit",
+                &json!({ "path": "lib.rs", "old_string": "41", "new_string": "42" }),
+                call_ctx(dir.path(), "ov-edit"),
+                CancellationToken::new(),
+            )
+            .await;
+        assert!(matches!(edit_out, ToolExecutionOutcome::Ok { .. }));
+
+        // 2. Write brand new file through overlay
+        let write_out = suite
+            .execute(
+                "write_file",
+                &json!({ "path": "notes.md", "content": "overlay only\n" }),
+                call_ctx(dir.path(), "ov-write"),
+                CancellationToken::new(),
+            )
+            .await;
+        assert!(matches!(write_out, ToolExecutionOutcome::Ok { .. }));
+
+        // 3. Read back both files through the same ToolSuite -> sees overlaid versions
+        let read_edited = suite
+            .execute(
+                "read_file",
+                &json!({ "path": "lib.rs" }),
+                call_ctx(dir.path(), "ov-read-1"),
+                CancellationToken::new(),
+            )
+            .await;
+        match read_edited {
+            ToolExecutionOutcome::Ok { output, .. } => assert!(output.contains("42")),
+            other => panic!("expected Ok read, got {other:?}"),
+        }
+
+        let glob_out = suite
+            .execute(
+                "glob",
+                &json!({ "pattern": "*.md" }),
+                call_ctx(dir.path(), "ov-glob"),
+                CancellationToken::new(),
+            )
+            .await;
+        match glob_out {
+            ToolExecutionOutcome::Ok { output, .. } => assert!(output.contains("notes.md")),
+            other => panic!("expected Ok glob, got {other:?}"),
+        }
+
+        // 4. Real disk MUST remain 100% untouched before apply!
+        assert_eq!(
+            std::fs::read_to_string(&existing).unwrap(),
+            "pub fn answer() -> i32 {\n    41\n}\n"
+        );
+        assert!(!dir.path().join("notes.md").exists());
+
+        // 5. Compute diffs and apply cleanly
+        let diffs = overlay.compute_diffs(Some(dir.path()));
+        assert_eq!(diffs.len(), 2);
+        overlay.apply_to_disk(None).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&existing).unwrap(),
+            "pub fn answer() -> i32 {\n    42\n}\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("notes.md")).unwrap(),
+            "overlay only\n"
+        );
     }
 }

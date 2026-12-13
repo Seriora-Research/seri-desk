@@ -8,6 +8,7 @@ pub mod events;
 pub mod history;
 pub mod interrupt;
 pub mod loop_engine;
+pub mod modes;
 pub mod plan;
 pub mod prompt;
 pub mod reflex;
@@ -57,6 +58,10 @@ pub use loop_engine::{
     TurnContext, TurnOutcome, DEFAULT_COMPACTION_THRESHOLD, DEFAULT_CONTEXT_WINDOW,
     DEFAULT_MAX_CONSECUTIVE_DENIALS, DEFAULT_MAX_ITERATIONS, MAX_DURATION_MAX_SECS,
     MAX_DURATION_MIN_SECS,
+};
+pub use modes::{
+    ExecutionModeRegistry, ExecutionModeSpec, IsolationLevel, ModeLaneState, ModeLaneStatus,
+    ModeProgressEvent,
 };
 pub use plan::{
     ask_plan_questions_tool_definition, ask_user_tool_definition, execute_ask_plan_questions,
