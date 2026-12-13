@@ -25,7 +25,8 @@ use seri_storage::models::{
 };
 use seri_storage::secrets::SecretKey;
 use seri_tools::{
-    LspConfig, LspStatusOverview, PermissionPolicy, WorktreeApplyOutcome, WorktreeStatusView,
+    BrowserConfig, BrowserRuntimeStatus, LspConfig, LspStatusOverview, PermissionPolicy,
+    WorktreeApplyOutcome, WorktreeStatusView,
 };
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager, State};
@@ -95,7 +96,10 @@ use crate::settings::{
     save_web_search_config_impl, SaveSubagentRoleRoutesInput, SaveWebSearchConfigInput,
     SubagentRoleRoutesView, WebSearchConfigView,
 };
-use crate::state::{AppState, LSP_CONFIG_SETTING_KEY};
+use crate::state::{
+    AppState, BrowserStateChangedPayload, BROWSER_CONFIG_SETTING_KEY, BROWSER_STATE_CHANGED_EVENT,
+    LSP_CONFIG_SETTING_KEY,
+};
 
 const GROK_OAUTH_CONFIG_SETTING_KEY: &str = "oauth.xai.config";
 const CODEX_OAUTH_CONFIG_SETTING_KEY: &str = "oauth.openai.config";
@@ -306,6 +310,7 @@ pub async fn delete_session(state: State<'_, AppState>, id: String) -> Result<()
     state.turns.cancel_session(&id);
     state.interrupts.cancel_session(&id).await;
     state.set_compaction_hold(&id, None);
+    state.browser.close_session(&id).await;
     cleanup_session_worktree_best_effort(&state, &id);
     if state
         .db
@@ -1550,6 +1555,80 @@ pub async fn update_lsp_config(
     config: LspConfig,
 ) -> Result<LspStatusOverview, String> {
     update_lsp_config_impl(&state, config).await
+}
+
+pub(crate) async fn update_browser_config_impl(
+    state: &AppState,
+    config: BrowserConfig,
+) -> Result<BrowserRuntimeStatus, String> {
+    let custom_binary_path = match config.custom_binary_path {
+        Some(raw) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                None
+            } else if trimmed.chars().any(char::is_control) {
+                return Err(
+                    "Invalid browser binary path: control characters are not allowed.".to_string(),
+                );
+            } else {
+                Some(trimmed.to_string())
+            }
+        }
+        None => None,
+    };
+    let normalized = BrowserConfig {
+        enabled: config.enabled,
+        headless: config.headless,
+        allow_localhost: config.allow_localhost,
+        custom_binary_path,
+    };
+    let value = serde_json::to_value(&normalized).map_err(|err| err.to_string())?;
+    state
+        .db
+        .set_setting(BROWSER_CONFIG_SETTING_KEY, &value)
+        .map_err(|err| err.to_string())?;
+    state.browser.set_config(normalized).await;
+    Ok(state.browser.status().await)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn get_browser_runtime_status(
+    state: State<'_, AppState>,
+) -> Result<BrowserRuntimeStatus, String> {
+    Ok(state.browser.status().await)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn update_browser_config(
+    state: State<'_, AppState>,
+    config: BrowserConfig,
+) -> Result<BrowserRuntimeStatus, String> {
+    update_browser_config_impl(&state, config).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn close_session_browser(
+    state: State<'_, AppState>,
+    session_id: String,
+) -> Result<BrowserRuntimeStatus, String> {
+    let trimmed = session_id.trim();
+    if !trimmed.is_empty() {
+        let closed = state.browser.close_session(trimmed).await;
+        if closed {
+            state.emit_ui_event(
+                BROWSER_STATE_CHANGED_EVENT,
+                &BrowserStateChangedPayload {
+                    session_id: trimmed.to_string(),
+                    active: false,
+                    current_url: None,
+                },
+            );
+        }
+    }
+    Ok(state.browser.status().await)
 }
 
 fn now_ms() -> i64 {

@@ -15,6 +15,7 @@ use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
+use crate::browser::{is_sensitive_auth_or_payment_url, BrowserManager, ScrollDirection};
 use crate::checkpoint::CheckpointStore;
 use crate::diff::FileDiff;
 use crate::eol::EolCache;
@@ -119,6 +120,10 @@ pub type FileDiffCallback = Arc<dyn Fn(&ToolCallContext, &FileDiff) + Send + Syn
 pub type InterruptEventCallback =
     Arc<dyn Fn(&ToolCallContext, InterruptLifecycleEvent) + Send + Sync>;
 pub type PolicyUpdatedCallback = Arc<dyn Fn(&ToolCallContext, &PermissionPolicy) + Send + Sync>;
+pub type BrowserScreenshotSaver =
+    Arc<dyn Fn(&ToolCallContext, &[u8]) -> Result<String, ToolError> + Send + Sync>;
+pub type BrowserTextSanitizer = Arc<dyn Fn(&str) -> (String, Option<String>) + Send + Sync>;
+pub type BrowserStateCallback = Arc<dyn Fn(&ToolCallContext, bool, Option<&str>) + Send + Sync>;
 
 pub struct ToolSuite {
     gate_context: Arc<Mutex<GateContext>>,
@@ -127,6 +132,10 @@ pub struct ToolSuite {
     http_client: Client,
     web_search_config: Arc<RwLock<WebSearchConfig>>,
     lsp_manager: Option<Arc<LspManager>>,
+    browser_manager: Option<Arc<BrowserManager>>,
+    browser_screenshot_saver: Option<BrowserScreenshotSaver>,
+    browser_text_sanitizer: Option<BrowserTextSanitizer>,
+    on_browser_changed: Option<BrowserStateCallback>,
     pre_tool_use: Option<Arc<dyn PreToolUseHook>>,
     pre_tool_hook: Option<Arc<dyn PreToolHook>>,
     post_tool_hook: Option<Arc<dyn PostToolHook>>,
@@ -151,6 +160,10 @@ impl ToolSuite {
             http_client,
             web_search_config: Arc::new(RwLock::new(WebSearchConfig::default())),
             lsp_manager: None,
+            browser_manager: None,
+            browser_screenshot_saver: None,
+            browser_text_sanitizer: None,
+            on_browser_changed: None,
             pre_tool_use: None,
             pre_tool_hook: None,
             post_tool_hook: None,
@@ -164,6 +177,26 @@ impl ToolSuite {
 
     pub fn with_lsp_manager(mut self, lsp_manager: Arc<LspManager>) -> Self {
         self.lsp_manager = Some(lsp_manager);
+        self
+    }
+
+    pub fn with_browser_manager(mut self, browser_manager: Arc<BrowserManager>) -> Self {
+        self.browser_manager = Some(browser_manager);
+        self
+    }
+
+    pub fn with_browser_screenshot_saver(mut self, saver: BrowserScreenshotSaver) -> Self {
+        self.browser_screenshot_saver = Some(saver);
+        self
+    }
+
+    pub fn with_browser_text_sanitizer(mut self, sanitizer: BrowserTextSanitizer) -> Self {
+        self.browser_text_sanitizer = Some(sanitizer);
+        self
+    }
+
+    pub fn with_on_browser_changed(mut self, callback: BrowserStateCallback) -> Self {
+        self.on_browser_changed = Some(callback);
         self
     }
 
@@ -478,6 +511,13 @@ impl ToolSuite {
             }
             "web_fetch" => self.exec_web_fetch(arguments, cancel.clone()).await,
             "web_search" => self.exec_web_search(arguments, cancel.clone()).await,
+            "browser_open" => self.exec_browser_open(arguments, &ctx, &cancel).await,
+            "browser_snapshot" => self.exec_browser_snapshot(&ctx).await,
+            "browser_click" => self.exec_browser_click(arguments, &ctx, &cancel).await,
+            "browser_type" => self.exec_browser_type(arguments, &ctx, &cancel).await,
+            "browser_scroll" => self.exec_browser_scroll(arguments, &ctx).await,
+            "browser_screenshot" => self.exec_browser_screenshot(&ctx).await,
+            "browser_close" => self.exec_browser_close(&ctx).await,
             _ => ToolExecutionOutcome::Error {
                 message: format!("Unknown tool \"{name}\": no matching tool definition."),
             },
@@ -1174,6 +1214,402 @@ impl ToolSuite {
             },
         }
     }
+
+    async fn confirm_sensitive_browser_action(
+        &self,
+        tool_name: &str,
+        current_url: &str,
+        detail: String,
+        ctx: &ToolCallContext,
+        cancel: &CancellationToken,
+    ) -> Result<(), ToolExecutionOutcome> {
+        if !is_sensitive_auth_or_payment_url(current_url) {
+            return Ok(());
+        }
+        let interrupt_id = Uuid::new_v4().to_string();
+        let request = InterruptRequest::PermissionApproval {
+            interrupt_id: interrupt_id.clone(),
+            call_id: ctx.tool_call_id.clone(),
+            tool_name: tool_name.to_string(),
+            category: "web-fetch".to_string(),
+            summary: format!(
+                "Sensitive login/payment page detected ({current_url}) — confirm {tool_name}?"
+            ),
+            detail,
+            allow_project_grant: false,
+            suggested_shell_prefix: None,
+        };
+        if let Some(cb) = &self.on_interrupt {
+            cb(ctx, InterruptLifecycleEvent::Requested(request.clone()));
+        }
+        let response = self
+            .interrupt_gate
+            .request(&ctx.session_id, request, cancel)
+            .await;
+        if let Some(cb) = &self.on_interrupt {
+            cb(
+                ctx,
+                InterruptLifecycleEvent::Resolved {
+                    interrupt_id: interrupt_id.clone(),
+                },
+            );
+        }
+        match response {
+            Ok(InterruptResponse::PermissionDecision {
+                decision: PermissionDecisionKind::AllowOnce,
+                ..
+            }) => Ok(()),
+            Ok(InterruptResponse::PermissionDecision {
+                decision: PermissionDecisionKind::Deny,
+                note,
+                ..
+            }) => Err(ToolExecutionOutcome::Denied {
+                kind: DenialKind::Declined,
+                reason: note
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(|n| format!("User denied \"{tool_name}\" on sensitive page: {n}"))
+                    .unwrap_or_else(|| {
+                        format!("User denied \"{tool_name}\" on sensitive login/payment page.")
+                    }),
+                is_destructive: false,
+                withhold_arguments: true,
+            }),
+            Err(CoreError::Cancelled) => Err(ToolExecutionOutcome::Error {
+                message: "Browser action cancelled while awaiting sensitive-page confirmation."
+                    .to_string(),
+            }),
+            _ => Err(ToolExecutionOutcome::Denied {
+                kind: DenialKind::Blocked,
+                reason: "Sensitive login/payment page requires explicit one-time confirmation."
+                    .to_string(),
+                is_destructive: false,
+                withhold_arguments: true,
+            }),
+        }
+    }
+
+    async fn exec_browser_open(
+        &self,
+        args: &Value,
+        ctx: &ToolCallContext,
+        cancel: &CancellationToken,
+    ) -> ToolExecutionOutcome {
+        let Some(browser) = &self.browser_manager else {
+            return ToolExecutionOutcome::Error {
+                message: "Native Browser is not configured for this session.".to_string(),
+            };
+        };
+        let Some(url) = str_arg(args, "url") else {
+            return invalid_arg("browser_open requires a non-empty \"url\" string");
+        };
+
+        match browser.open_url(&ctx.session_id, url, cancel).await {
+            Ok(page) => {
+                if let Some(cb) = &self.on_browser_changed {
+                    cb(ctx, true, Some(&page.url));
+                }
+                let redacted_title = seri_storage::redact::redact_text(&page.title).text;
+                let body = format!(
+                    "Opened: {}\nTitle: {}\nUse browser_snapshot to inspect interactive [eN] elements.",
+                    page.url, redacted_title
+                );
+                ToolExecutionOutcome::Ok {
+                    output_preview: format!(
+                        "{} ({})",
+                        if redacted_title.is_empty() {
+                            "Opened page"
+                        } else {
+                            &redacted_title
+                        },
+                        page.url
+                    ),
+                    output: cap_tool_result(&body),
+                }
+            }
+            Err(ToolError::Containment(reason)) => ToolExecutionOutcome::Denied {
+                kind: DenialKind::Containment,
+                reason,
+                is_destructive: false,
+                withhold_arguments: true,
+            },
+            Err(err) => ToolExecutionOutcome::Error {
+                message: err.to_string(),
+            },
+        }
+    }
+
+    async fn exec_browser_snapshot(&self, ctx: &ToolCallContext) -> ToolExecutionOutcome {
+        let Some(browser) = &self.browser_manager else {
+            return ToolExecutionOutcome::Error {
+                message: "Native Browser is not configured for this session.".to_string(),
+            };
+        };
+
+        match browser.snapshot(&ctx.session_id).await {
+            Ok(snap) => {
+                let (sanitized, injection_warning) = match &self.browser_text_sanitizer {
+                    Some(f) => f(&snap.tree_text),
+                    None => (
+                        seri_storage::redact::redact_text(&snap.tree_text).text,
+                        None,
+                    ),
+                };
+                let redacted_title = seri_storage::redact::redact_text(&snap.title).text;
+                let mut sections = Vec::new();
+                if let Some(warn) = injection_warning {
+                    sections.push(format!("[security notice: {warn}]"));
+                }
+                sections.push(format!(
+                    "<browser_page_content origin=\"{}\" title=\"{}\" interactive_refs=\"{}\" untrusted=\"true\">\n{}\n</browser_page_content>",
+                    snap.url,
+                    redacted_title.replace('"', "'"),
+                    snap.element_count,
+                    sanitized
+                ));
+                let body = sections.join("\n");
+                ToolExecutionOutcome::Ok {
+                    output_preview: format!(
+                        "{} interactive element(s) ({})",
+                        snap.element_count, snap.url
+                    ),
+                    output: cap_tool_result(&body),
+                }
+            }
+            Err(err) => ToolExecutionOutcome::Error {
+                message: err.to_string(),
+            },
+        }
+    }
+
+    async fn exec_browser_click(
+        &self,
+        args: &Value,
+        ctx: &ToolCallContext,
+        cancel: &CancellationToken,
+    ) -> ToolExecutionOutcome {
+        let Some(browser) = &self.browser_manager else {
+            return ToolExecutionOutcome::Error {
+                message: "Native Browser is not configured for this session.".to_string(),
+            };
+        };
+        let Some(element_ref) = str_arg(args, "ref").or_else(|| str_arg(args, "element_ref"))
+        else {
+            return invalid_arg("browser_click requires a non-empty \"ref\" string (e.g. \"e1\")");
+        };
+
+        if let Some(current_url) = browser.current_url_for_session(&ctx.session_id).await {
+            if let Err(outcome) = self
+                .confirm_sensitive_browser_action(
+                    "browser_click",
+                    &current_url,
+                    format!("Click [{element_ref}] on {current_url}"),
+                    ctx,
+                    cancel,
+                )
+                .await
+            {
+                return outcome;
+            }
+        }
+
+        match browser.click_ref(&ctx.session_id, element_ref).await {
+            Ok(page) => {
+                if let Some(cb) = &self.on_browser_changed {
+                    cb(ctx, true, Some(&page.url));
+                }
+                let redacted_title = seri_storage::redact::redact_text(&page.title).text;
+                ToolExecutionOutcome::Ok {
+                    output_preview: format!("Clicked {element_ref} ({})", page.url),
+                    output: format!(
+                        "Clicked {element_ref}.\nCurrent URL: {}\nTitle: {}",
+                        page.url, redacted_title
+                    ),
+                }
+            }
+            Err(err) => ToolExecutionOutcome::Error {
+                message: err.to_string(),
+            },
+        }
+    }
+
+    async fn exec_browser_type(
+        &self,
+        args: &Value,
+        ctx: &ToolCallContext,
+        cancel: &CancellationToken,
+    ) -> ToolExecutionOutcome {
+        let Some(browser) = &self.browser_manager else {
+            return ToolExecutionOutcome::Error {
+                message: "Native Browser is not configured for this session.".to_string(),
+            };
+        };
+        let Some(element_ref) = str_arg(args, "ref").or_else(|| str_arg(args, "element_ref"))
+        else {
+            return invalid_arg("browser_type requires a non-empty \"ref\" string (e.g. \"e1\")");
+        };
+        let Some(text) = args.get("text").and_then(Value::as_str) else {
+            return invalid_arg("browser_type requires a \"text\" string");
+        };
+        let submit = args.get("submit").and_then(Value::as_bool).unwrap_or(false);
+
+        if let Some(current_url) = browser.current_url_for_session(&ctx.session_id).await {
+            if let Err(outcome) = self
+                .confirm_sensitive_browser_action(
+                    "browser_type",
+                    &current_url,
+                    format!(
+                        "Type {} char(s) into [{element_ref}] on {current_url} (submit={submit})",
+                        text.chars().count()
+                    ),
+                    ctx,
+                    cancel,
+                )
+                .await
+            {
+                return outcome;
+            }
+        }
+
+        match browser
+            .type_ref(&ctx.session_id, element_ref, text, submit)
+            .await
+        {
+            Ok(page) => {
+                if let Some(cb) = &self.on_browser_changed {
+                    cb(ctx, true, Some(&page.url));
+                }
+                let redacted_title = seri_storage::redact::redact_text(&page.title).text;
+                ToolExecutionOutcome::Ok {
+                    output_preview: format!("Typed into {element_ref} ({})", page.url),
+                    output: format!(
+                        "Typed {} char(s) into {element_ref} (submit={submit}).\nCurrent URL: {}\nTitle: {}",
+                        text.chars().count(),
+                        page.url,
+                        redacted_title
+                    ),
+                }
+            }
+            Err(err) => ToolExecutionOutcome::Error {
+                message: err.to_string(),
+            },
+        }
+    }
+
+    async fn exec_browser_scroll(
+        &self,
+        args: &Value,
+        ctx: &ToolCallContext,
+    ) -> ToolExecutionOutcome {
+        let Some(browser) = &self.browser_manager else {
+            return ToolExecutionOutcome::Error {
+                message: "Native Browser is not configured for this session.".to_string(),
+            };
+        };
+        let direction = match args.get("direction").and_then(Value::as_str) {
+            None | Some("down") => ScrollDirection::Down,
+            Some("up") => ScrollDirection::Up,
+            Some(other) => {
+                return invalid_arg(&format!(
+                    "invalid browser_scroll direction \"{other}\": expected \"up\" or \"down\""
+                ));
+            }
+        };
+        let pixels = args
+            .get("pixels")
+            .and_then(Value::as_u64)
+            .and_then(|v| u32::try_from(v).ok())
+            .unwrap_or(600);
+
+        match browser.scroll(&ctx.session_id, direction, pixels).await {
+            Ok(res) => ToolExecutionOutcome::Ok {
+                output_preview: format!(
+                    "Scrolled {} to y={}/{}",
+                    match direction {
+                        ScrollDirection::Down => "down",
+                        ScrollDirection::Up => "up",
+                    },
+                    res.scroll_y,
+                    res.scroll_height
+                ),
+                output: format!(
+                    "scroll_y: {}\nscroll_height: {}\nviewport_height: {}",
+                    res.scroll_y, res.scroll_height, res.viewport_height
+                ),
+            },
+            Err(err) => ToolExecutionOutcome::Error {
+                message: err.to_string(),
+            },
+        }
+    }
+
+    async fn exec_browser_screenshot(&self, ctx: &ToolCallContext) -> ToolExecutionOutcome {
+        let Some(browser) = &self.browser_manager else {
+            return ToolExecutionOutcome::Error {
+                message: "Native Browser is not configured for this session.".to_string(),
+            };
+        };
+
+        match browser.screenshot(&ctx.session_id).await {
+            Ok(shot) => {
+                let artifact_uri = if let Some(saver) = &self.browser_screenshot_saver {
+                    match saver(ctx, &shot.png_bytes) {
+                        Ok(uri) => Some(uri),
+                        Err(err) => {
+                            return ToolExecutionOutcome::Error {
+                                message: format!("Failed saving screenshot artifact: {err}"),
+                            };
+                        }
+                    }
+                } else {
+                    None
+                };
+
+                let redacted_title = seri_storage::redact::redact_text(&shot.title).text;
+                let payload = json!({
+                    "kind": "browser_screenshot",
+                    "url": shot.url,
+                    "title": redacted_title,
+                    "mime": shot.mime,
+                    "bytes": shot.png_bytes.len(),
+                    "artifactUri": artifact_uri,
+                });
+                ToolExecutionOutcome::Ok {
+                    output_preview: format!(
+                        "Captured PNG screenshot ({} bytes, {})",
+                        shot.png_bytes.len(),
+                        shot.url
+                    ),
+                    output: payload.to_string(),
+                }
+            }
+            Err(err) => ToolExecutionOutcome::Error {
+                message: err.to_string(),
+            },
+        }
+    }
+
+    async fn exec_browser_close(&self, ctx: &ToolCallContext) -> ToolExecutionOutcome {
+        let Some(browser) = &self.browser_manager else {
+            return ToolExecutionOutcome::Error {
+                message: "Native Browser is not configured for this session.".to_string(),
+            };
+        };
+        let closed = browser.close_session(&ctx.session_id).await;
+        if let Some(cb) = &self.on_browser_changed {
+            cb(ctx, false, None);
+        }
+        let msg = if closed {
+            "Closed browser session and removed ephemeral profile."
+        } else {
+            "No active browser session was open."
+        };
+        ToolExecutionOutcome::Ok {
+            output_preview: msg.to_string(),
+            output: msg.to_string(),
+        }
+    }
 }
 
 impl ToolExecutor for ToolSuite {
@@ -1191,6 +1627,9 @@ impl ToolExecutor for ToolSuite {
                 | "lsp_definition"
                 | "lsp_references"
                 | "lsp_hover"
+                | "browser_snapshot"
+                | "browser_scroll"
+                | "browser_screenshot"
         )
     }
 
@@ -1384,6 +1823,90 @@ pub fn builtin_tool_definitions() -> Vec<ToolDefinition> {
                 "additionalProperties": false
             }),
         },
+        ToolDefinition {
+            name: "browser_open".to_string(),
+            description: "Open or navigate the session's isolated Chromium browser (CDP) to an http:// or https:// URL. Never bypasses CAPTCHAs, anti-bot walls, or payment screens."
+                .to_string(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "url": { "type": "string", "description": "Target http:// or https:// URL to open." }
+                },
+                "required": ["url"],
+                "additionalProperties": false
+            }),
+        },
+        ToolDefinition {
+            name: "browser_snapshot".to_string(),
+            description: "Capture a compact Accessibility Tree (AXTree) of the active browser page with short interactive element refs ([e1], [e2], ...) for browser_click and browser_type."
+                .to_string(),
+            parameters: json!({
+                "type": "object",
+                "properties": {},
+                "additionalProperties": false
+            }),
+        },
+        ToolDefinition {
+            name: "browser_click".to_string(),
+            description: "Click an interactive element reference (e.g. \"e1\") from the most recent browser_snapshot."
+                .to_string(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "ref": { "type": "string", "description": "Element reference from browser_snapshot, such as \"e1\"." }
+                },
+                "required": ["ref"],
+                "additionalProperties": false
+            }),
+        },
+        ToolDefinition {
+            name: "browser_type".to_string(),
+            description: "Focus an interactive element reference from browser_snapshot and type text into it, optionally pressing Enter."
+                .to_string(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "ref": { "type": "string", "description": "Element reference from browser_snapshot, such as \"e1\"." },
+                    "text": { "type": "string", "description": "Text to type into the element." },
+                    "submit": { "type": "boolean", "description": "Whether to press Enter after typing (default false)." }
+                },
+                "required": ["ref", "text"],
+                "additionalProperties": false
+            }),
+        },
+        ToolDefinition {
+            name: "browser_scroll".to_string(),
+            description: "Scroll the active browser viewport up or down by a bounded pixel offset."
+                .to_string(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "direction": { "type": "string", "enum": ["down", "up"], "description": "Scroll direction (default \"down\")." },
+                    "pixels": { "type": "integer", "minimum": 50, "maximum": 4000, "description": "Scroll distance in pixels (default 600)." }
+                },
+                "additionalProperties": false
+            }),
+        },
+        ToolDefinition {
+            name: "browser_screenshot".to_string(),
+            description: "Capture a PNG screenshot of the active browser viewport and persist it as a session artifact."
+                .to_string(),
+            parameters: json!({
+                "type": "object",
+                "properties": {},
+                "additionalProperties": false
+            }),
+        },
+        ToolDefinition {
+            name: "browser_close".to_string(),
+            description: "Close the session's browser instance and delete its temporary isolated profile directory."
+                .to_string(),
+            parameters: json!({
+                "type": "object",
+                "properties": {},
+                "additionalProperties": false
+            }),
+        },
     ]
 }
 
@@ -1402,6 +1925,13 @@ fn is_builtin_tool_name(name: &str) -> bool {
             | "shell"
             | "web_fetch"
             | "web_search"
+            | "browser_open"
+            | "browser_snapshot"
+            | "browser_click"
+            | "browser_type"
+            | "browser_scroll"
+            | "browser_screenshot"
+            | "browser_close"
     )
 }
 
@@ -1631,6 +2161,13 @@ mod tests {
                 "shell",
                 "web_fetch",
                 "web_search",
+                "browser_open",
+                "browser_snapshot",
+                "browser_click",
+                "browser_type",
+                "browser_scroll",
+                "browser_screenshot",
+                "browser_close",
             ]
         );
 
@@ -1641,11 +2178,18 @@ mod tests {
         assert!(suite.is_read_only("lsp_definition"));
         assert!(suite.is_read_only("lsp_references"));
         assert!(suite.is_read_only("lsp_hover"));
+        assert!(suite.is_read_only("browser_snapshot"));
+        assert!(suite.is_read_only("browser_scroll"));
+        assert!(suite.is_read_only("browser_screenshot"));
         assert!(!suite.is_read_only("edit"));
         assert!(!suite.is_read_only("write_file"));
         assert!(!suite.is_read_only("shell"));
         assert!(!suite.is_read_only("web_fetch"));
         assert!(!suite.is_read_only("web_search"));
+        assert!(!suite.is_read_only("browser_open"));
+        assert!(!suite.is_read_only("browser_click"));
+        assert!(!suite.is_read_only("browser_type"));
+        assert!(!suite.is_read_only("browser_close"));
     }
 
     #[tokio::test]
@@ -2281,6 +2825,274 @@ mod tests {
         ));
 
         manager.shutdown_all().await;
+        let _ = tokio::time::timeout(Duration::from_secs(2), server_task).await;
+    }
+
+    #[tokio::test]
+    async fn browser_tools_enforce_containment_untrusted_wrapping_artifacts_and_sensitive_gate() {
+        use crate::browser::CdpClient;
+        use base64::Engine as _;
+        use futures_util::{SinkExt, StreamExt};
+        use tokio::net::TcpListener;
+        use tokio_tungstenite::tungstenite::Message;
+
+        let dir = TempDir::new().unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let ws_url = format!("ws://{addr}/devtools/page/1");
+        let sample_png_b64 = base64::engine::general_purpose::STANDARD
+            .encode([0x89u8, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]);
+
+        let server_task = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+            let (mut write, mut read) = ws.split();
+            let mut current_url = "about:blank".to_string();
+
+            while let Some(Ok(Message::Text(text))) = read.next().await {
+                let req: Value = serde_json::from_str(&text).unwrap();
+                let id = req.get("id").and_then(Value::as_u64).unwrap();
+                let method = req.get("method").and_then(Value::as_str).unwrap_or("");
+                let result = match method {
+                    "Page.navigate" => {
+                        current_url = req
+                            .pointer("/params/url")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string();
+                        write
+                            .send(Message::Text(
+                                json!({ "id": id, "result": { "frameId": "f1" } })
+                                    .to_string()
+                                    .into(),
+                            ))
+                            .await
+                            .unwrap();
+                        write
+                            .send(Message::Text(
+                                json!({ "method": "Page.loadEventFired", "params": {} })
+                                    .to_string()
+                                    .into(),
+                            ))
+                            .await
+                            .unwrap();
+                        continue;
+                    }
+                    "Runtime.evaluate" => {
+                        json!({ "result": { "value": { "url": current_url, "title": "Local App", "scrollY": 300, "scrollHeight": 1200, "viewportHeight": 800 } } })
+                    }
+                    "Accessibility.getFullAXTree" => json!({
+                        "nodes": [{
+                            "nodeId": "1",
+                            "ignored": false,
+                            "role": { "value": "button" },
+                            "name": { "value": "Continue" },
+                            "backendDOMNodeId": 42,
+                            "childIds": []
+                        }]
+                    }),
+                    "DOM.getBoxModel" => {
+                        json!({ "model": { "content": [0.0, 0.0, 40.0, 0.0, 40.0, 20.0, 0.0, 20.0] } })
+                    }
+                    "Page.captureScreenshot" => json!({ "data": sample_png_b64 }),
+                    "Browser.close" => {
+                        let _ = write
+                            .send(Message::Text(
+                                json!({ "id": id, "result": {} }).to_string().into(),
+                            ))
+                            .await;
+                        break;
+                    }
+                    _ => json!({}),
+                };
+                write
+                    .send(Message::Text(
+                        json!({ "id": id, "result": result }).to_string().into(),
+                    ))
+                    .await
+                    .unwrap();
+            }
+        });
+
+        let client = CdpClient::connect(&ws_url, Duration::from_secs(5))
+            .await
+            .unwrap();
+        let manager = Arc::new(BrowserManager::default());
+        manager
+            .register_session_for_test("sess-1", client, None)
+            .await;
+
+        let gate = InterruptGate::new();
+        let policy = PermissionPolicy {
+            mode: crate::policy::PermissionMode::Auto,
+            ..PermissionPolicy::default()
+        };
+        let suite = Arc::new(
+            ToolSuite::new(vec![dir.path().to_path_buf()], policy, gate.clone())
+                .unwrap()
+                .with_browser_manager(Arc::clone(&manager))
+                .with_browser_screenshot_saver(Arc::new(|ctx, _bytes| {
+                    Ok(format!("seri-artifact://{}/abc123", ctx.session_id))
+                })),
+        );
+
+        // 1. Fail-closed containment blocks IMDS & file:// even in Auto mode.
+        let imds = suite
+            .execute(
+                "browser_open",
+                &json!({ "url": "http://169.254.169.254/latest/meta-data/" }),
+                call_ctx(dir.path(), "b-imds"),
+                CancellationToken::new(),
+            )
+            .await;
+        assert!(matches!(
+            imds,
+            ToolExecutionOutcome::Denied {
+                kind: DenialKind::Containment,
+                withhold_arguments: true,
+                ..
+            }
+        ));
+
+        let file_url = suite
+            .execute(
+                "browser_open",
+                &json!({ "url": "file:///etc/passwd" }),
+                call_ctx(dir.path(), "b-file"),
+                CancellationToken::new(),
+            )
+            .await;
+        assert!(matches!(
+            file_url,
+            ToolExecutionOutcome::Denied {
+                kind: DenialKind::Containment,
+                withhold_arguments: true,
+                ..
+            }
+        ));
+
+        // 2. Localhost open -> snapshot wrapped in untrusted tags -> screenshot saved as seri-artifact://
+        let opened = suite
+            .execute(
+                "browser_open",
+                &json!({ "url": "http://127.0.0.1:4173/dashboard" }),
+                call_ctx(dir.path(), "b-open"),
+                CancellationToken::new(),
+            )
+            .await;
+        assert!(matches!(opened, ToolExecutionOutcome::Ok { .. }));
+
+        let snap = suite
+            .execute(
+                "browser_snapshot",
+                &json!({}),
+                call_ctx(dir.path(), "b-snap"),
+                CancellationToken::new(),
+            )
+            .await;
+        match snap {
+            ToolExecutionOutcome::Ok { output, .. } => {
+                assert!(output.contains("untrusted=\"true\""), "output: {output}");
+                assert!(
+                    output.contains("[e1] button \"Continue\""),
+                    "output: {output}"
+                );
+            }
+            other => panic!("expected Ok snapshot, got {other:?}"),
+        }
+
+        let shot = suite
+            .execute(
+                "browser_screenshot",
+                &json!({}),
+                call_ctx(dir.path(), "b-shot"),
+                CancellationToken::new(),
+            )
+            .await;
+        match shot {
+            ToolExecutionOutcome::Ok { output, .. } => {
+                assert!(
+                    output.contains("seri-artifact://sess-1/abc123"),
+                    "output: {output}"
+                );
+            }
+            other => panic!("expected Ok screenshot, got {other:?}"),
+        }
+
+        // 3. Sensitive login/payment URL forces explicit human confirmation for browser_click even in Auto mode!
+        let _ = suite
+            .execute(
+                "browser_open",
+                &json!({ "url": "http://127.0.0.1:4173/checkout" }),
+                call_ctx(dir.path(), "b-checkout"),
+                CancellationToken::new(),
+            )
+            .await;
+        let _ = suite
+            .execute(
+                "browser_snapshot",
+                &json!({}),
+                call_ctx(dir.path(), "b-snap2"),
+                CancellationToken::new(),
+            )
+            .await;
+
+        let suite_click = Arc::clone(&suite);
+        let root_click = dir.path().to_path_buf();
+        let click_task = tokio::spawn(async move {
+            suite_click
+                .execute(
+                    "browser_click",
+                    &json!({ "ref": "e1" }),
+                    call_ctx(&root_click, "b-click-sensitive"),
+                    CancellationToken::new(),
+                )
+                .await
+        });
+
+        let pending = loop {
+            if let Some(req) = gate.pending_request("sess-1").await {
+                break req;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        };
+        assert!(matches!(
+            pending,
+            InterruptRequest::PermissionApproval {
+                allow_project_grant: false,
+                ..
+            }
+        ));
+        gate.resolve(
+            "sess-1",
+            pending.interrupt_id(),
+            InterruptResponse::PermissionDecision {
+                decision: PermissionDecisionKind::Deny,
+                note: Some("user handles checkout".to_string()),
+                granted_prefix: None,
+            },
+        )
+        .await
+        .unwrap();
+
+        let click_outcome = click_task.await.unwrap();
+        assert!(matches!(
+            click_outcome,
+            ToolExecutionOutcome::Denied {
+                kind: DenialKind::Declined,
+                ..
+            }
+        ));
+
+        let closed = suite
+            .execute(
+                "browser_close",
+                &json!({}),
+                call_ctx(dir.path(), "b-close"),
+                CancellationToken::new(),
+            )
+            .await;
+        assert!(matches!(closed, ToolExecutionOutcome::Ok { .. }));
         let _ = tokio::time::timeout(Duration::from_secs(2), server_task).await;
     }
 }

@@ -131,6 +131,9 @@ export const commands = {
 	setAcpBinaryPath: (path: string | null, options?: InvokeOptions) => __TAURI_INVOKE<AcpRuntimeStatus_Serialize>("set_acp_binary_path", { path }, options),
 	getLspStatus: (options?: InvokeOptions) => __TAURI_INVOKE<LspStatusOverview_Serialize>("get_lsp_status", undefined, options),
 	updateLspConfig: (config: LspConfig_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<LspStatusOverview_Serialize>("update_lsp_config", { config }, options),
+	getBrowserRuntimeStatus: (options?: InvokeOptions) => __TAURI_INVOKE<BrowserRuntimeStatus_Serialize>("get_browser_runtime_status", undefined, options),
+	updateBrowserConfig: (config: BrowserConfig_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<BrowserRuntimeStatus_Serialize>("update_browser_config", { config }, options),
+	closeSessionBrowser: (sessionId: string, options?: InvokeOptions) => __TAURI_INVOKE<BrowserRuntimeStatus_Serialize>("close_session_browser", { sessionId }, options),
 };
 
 /* Types */
@@ -194,6 +197,14 @@ export type AcpRuntimeStatus_Serialize = {
 	installHint: string,
 };
 
+export type ActiveBrowserSessionView = {
+	sessionId: string,
+	currentUrl: string,
+	title: string,
+	headless: boolean,
+	startedAtMs: number,
+};
+
 export type AddApiKeyAccountResult = AddApiKeyAccountResult_Serialize | AddApiKeyAccountResult_Deserialize;
 
 export type AddApiKeyAccountResult_Deserialize = {
@@ -235,6 +246,50 @@ export type AttachedImageView = {
 	mime: string,
 	bytes: number,
 	url: string,
+};
+
+export type BrowserConfig = BrowserConfig_Serialize | BrowserConfig_Deserialize;
+
+export type BrowserConfig_Deserialize = {
+	enabled: boolean,
+	headless: boolean,
+	allowLocalhost: boolean,
+	customBinaryPath?: string | null,
+};
+
+export type BrowserConfig_Serialize = {
+	enabled: boolean,
+	headless: boolean,
+	allowLocalhost: boolean,
+	customBinaryPath: string | null,
+};
+
+export type BrowserKind = "edge" | "chrome" | "brave" | "chromium" | "custom";
+
+export type BrowserRuntimeStatus = BrowserRuntimeStatus_Serialize | BrowserRuntimeStatus_Deserialize;
+
+export type BrowserRuntimeStatus_Deserialize = {
+	enabled: boolean,
+	headless: boolean,
+	allowLocalhost: boolean,
+	binaryFound: boolean,
+	browserKind?: BrowserKind | null,
+	binaryPath?: string | null,
+	customBinaryPath?: string | null,
+	activeSessions: ActiveBrowserSessionView[],
+	installHint: string,
+};
+
+export type BrowserRuntimeStatus_Serialize = {
+	enabled: boolean,
+	headless: boolean,
+	allowLocalhost: boolean,
+	binaryFound: boolean,
+	browserKind: BrowserKind | null,
+	binaryPath: string | null,
+	customBinaryPath: string | null,
+	activeSessions: ActiveBrowserSessionView[],
+	installHint: string,
 };
 
 export type CatalogModel = CatalogModel_Serialize | CatalogModel_Deserialize;
