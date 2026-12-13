@@ -1,5 +1,6 @@
 //! Permission gate, safety rails, workspace tools, and BLAKE3 checkpoints for Seri.
 
+pub mod browser;
 pub mod checkpoint;
 pub mod diff;
 pub mod eol;
@@ -13,6 +14,13 @@ pub mod tools;
 pub mod truncate;
 pub mod worktree;
 
+pub use browser::{
+    build_ax_snapshot, detect_chromium_browser, install_hint_for_platform, is_localhost_url,
+    is_sensitive_auth_or_payment_url, validate_browser_url, ActiveBrowserSessionView,
+    BrowserConfig, BrowserKind, BrowserManager, BrowserPageSummary, BrowserRuntimeStatus,
+    BrowserScreenshot, BrowserScrollResult, BrowserSnapshot, CdpClient, ScrollDirection,
+    DEFAULT_AX_SNAPSHOT_MAX_CHARS, DEFAULT_CDP_REQUEST_TIMEOUT, MAX_CONCURRENT_BROWSER_SESSIONS,
+};
 pub use checkpoint::{
     normalize_checkpoint_path, CheckpointStore, CheckpointWarningCallback, DEFAULT_KEEP_SESSIONS,
     MAX_SHELL_SNAPSHOT_FILES, MAX_SHELL_SNAPSHOT_FILE_BYTES,
