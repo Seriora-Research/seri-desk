@@ -13,6 +13,7 @@ import type {
   CheckpointRecord,
   CodexOAuthConfig,
   CompactionOutcomeView,
+  CompiledReflexDraft_Serialize,
   CreateAgentSessionRequest_Deserialize,
   CreateLocalEndpointInput,
   CreateProjectInput,
@@ -53,10 +54,15 @@ import type {
   Project,
   ProviderStatusView_Serialize,
   ReasoningEffort,
+  ReflexRecord_Serialize,
+  ReflexRunEvent_Deserialize,
+  ReflexRunRecord_Serialize,
+  ReflexStepResult_Serialize,
   RestoreOutcome,
   RestorePlan,
   ReviewProposalView_Serialize,
   RunPolicyEvolveInput_Deserialize,
+  SaveReflexInput_Deserialize,
   SaveSubagentRoleRoutesInput,
   SaveUserMcpServerInput_Deserialize,
   SaveWebSearchConfigInput_Deserialize,
@@ -184,6 +190,30 @@ export interface BrowserStateChangedEvent {
   currentUrl: string | null;
 }
 
+export interface LiveReflexStepProgress {
+  stepId: string;
+  label: string;
+  toolName: string;
+  status: "pending" | "running" | "passed" | "healing" | "healed" | "failed" | "skipped";
+  durationMs: number;
+  tokensUsed: number;
+  healed: boolean;
+  healReason: string | null;
+  assertionSummary: string;
+  outputPreview: string;
+  error: string | null;
+}
+
+export interface LiveReflexRunState {
+  runId: string | null;
+  reflexId: string;
+  reflexName: string;
+  running: boolean;
+  totalSteps: number;
+  steps: LiveReflexStepProgress[];
+  completedRun: ReflexRunRecord_Serialize | null;
+}
+
 export interface AppState {
   runtime: RuntimeMode;
   appInfo: AppInfo | null;
@@ -275,6 +305,12 @@ export interface AppState {
   composerDraftRequest: ComposerDraftRequest | null;
   navHistory: NavHistoryEntry[];
   navIndex: number;
+  reflexes: ReflexRecord_Serialize[];
+  reflexesLoading: boolean;
+  reflexesOpen: boolean;
+  reflexCompileDraft: CompiledReflexDraft_Serialize | null;
+  reflexRunsById: Record<string, ReflexRunRecord_Serialize[]>;
+  liveReflexRun: LiveReflexRunState | null;
 }
 
 export interface AppActions {
@@ -548,6 +584,22 @@ export interface AppActions {
   handleBackgroundTurnEvent: (payload: BackgroundTurnEvent) => void;
   handleMailboxUpdated: (payload: MailboxUpdatedEvent) => void;
   handleSessionInterruptRequested: (payload: SessionInterruptEvent) => void;
+  openReflexes: () => void;
+  closeReflexes: () => void;
+  loadReflexes: (projectId?: string | null) => Promise<void>;
+  compileSessionToReflex: (
+    sessionId?: string | null,
+  ) => Promise<CompiledReflexDraft_Serialize | null>;
+  dismissReflexCompileDraft: () => void;
+  saveReflex: (input: SaveReflexInput_Deserialize) => Promise<ReflexRecord_Serialize | null>;
+  deleteReflex: (id: string) => Promise<boolean>;
+  runReflex: (
+    reflexId: string,
+    paramValues?: Record<string, string>,
+  ) => Promise<ReflexRunRecord_Serialize | null>;
+  cancelReflexRun: (runId: string) => Promise<boolean>;
+  loadReflexRuns: (reflexId: string, limit?: number) => Promise<void>;
+  handleReflexRunEvent: (event: ReflexRunEvent_Deserialize) => void;
 }
 
 export type AppStore = AppState & AppActions;
@@ -1096,6 +1148,12 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
       composerDraftRequest: null,
       navHistory: [],
       navIndex: -1,
+      reflexes: [],
+      reflexesLoading: false,
+      reflexesOpen: false,
+      reflexCompileDraft: null,
+      reflexRunsById: {},
+      liveReflexRun: null,
 
       async bootstrap() {
         set({ loading: true, error: null });
@@ -3621,6 +3679,344 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
             ),
           },
         }));
+      },
+
+      openReflexes() {
+        set({ reflexesOpen: true });
+        void get().loadReflexes(get().activeProjectId);
+      },
+
+      closeReflexes() {
+        set({ reflexesOpen: false, reflexCompileDraft: null });
+      },
+
+      async loadReflexes(projectId) {
+        const targetProject = projectId === undefined ? get().activeProjectId : projectId;
+        set({ reflexesLoading: true });
+        try {
+          const list = await client.listReflexes(targetProject);
+          set({ reflexes: list, reflexesLoading: false });
+        } catch (err) {
+          set({ reflexesLoading: false, error: formatError(err) });
+        }
+      },
+
+      async compileSessionToReflex(sessionId) {
+        const targetId = sessionId ?? get().activeSessionId;
+        if (!targetId) {
+          set({ error: "Open a conversation with executed steps to compile a Reflex." });
+          return null;
+        }
+        set({ error: null });
+        try {
+          const draft = await client.compileReflexFromSession(targetId);
+          set({ reflexCompileDraft: draft, reflexesOpen: true });
+          void get().loadReflexes(draft.projectId);
+          return draft;
+        } catch (err) {
+          set({ error: formatError(err) });
+          return null;
+        }
+      },
+
+      dismissReflexCompileDraft() {
+        set({ reflexCompileDraft: null });
+      },
+
+      async saveReflex(input) {
+        set({ error: null });
+        try {
+          const saved = await client.saveReflex(input);
+          set((state) => {
+            const filtered = state.reflexes.filter((r) => r.id !== saved.id);
+            return {
+              reflexes: [saved, ...filtered],
+              reflexCompileDraft: null,
+            };
+          });
+          return saved;
+        } catch (err) {
+          set({ error: formatError(err) });
+          return null;
+        }
+      },
+
+      async deleteReflex(id) {
+        set({ error: null });
+        try {
+          const removed = await client.deleteReflex(id);
+          if (removed) {
+            set((state) => {
+              const nextRuns = { ...state.reflexRunsById };
+              delete nextRuns[id];
+              return {
+                reflexes: state.reflexes.filter((r) => r.id !== id),
+                reflexRunsById: nextRuns,
+                liveReflexRun: state.liveReflexRun?.reflexId === id ? null : state.liveReflexRun,
+              };
+            });
+          }
+          return removed;
+        } catch (err) {
+          set({ error: formatError(err) });
+          return false;
+        }
+      },
+
+      async runReflex(reflexId, paramValues = {}) {
+        const reflex = get().reflexes.find((r) => r.id === reflexId);
+        const model = get().selectedModel;
+        const initialSteps: LiveReflexStepProgress[] = (reflex?.steps ?? []).map((step) => ({
+          stepId: step.id,
+          label: step.label,
+          toolName: step.toolName,
+          status: "pending",
+          durationMs: 0,
+          tokensUsed: 0,
+          healed: false,
+          healReason: null,
+          assertionSummary: "",
+          outputPreview: "",
+          error: null,
+        }));
+        set({
+          error: null,
+          liveReflexRun: {
+            runId: null,
+            reflexId,
+            reflexName: reflex?.name ?? "Reflex",
+            running: true,
+            totalSteps: initialSteps.length,
+            steps: initialSteps,
+            completedRun: null,
+          },
+        });
+        try {
+          const run = await client.runReflex({
+            reflexId,
+            paramValues,
+            healRoute: model
+              ? {
+                  providerId: model.providerId,
+                  modelId: model.modelId,
+                  credentialKind: model.credentialKind,
+                  credentialId: model.credentialId ?? null,
+                }
+              : null,
+          });
+          const mappedSteps: LiveReflexStepProgress[] = run.stepResults.map(
+            (res: ReflexStepResult_Serialize) => ({
+              stepId: res.stepId,
+              label: res.label,
+              toolName: res.toolName,
+              status: res.status,
+              durationMs: res.durationMs,
+              tokensUsed: res.tokensUsed,
+              healed: res.healed,
+              healReason: res.healReason ?? null,
+              assertionSummary: res.assertionSummary,
+              outputPreview: res.outputPreview,
+              error: res.error ?? null,
+            }),
+          );
+          set((state) => ({
+            liveReflexRun: {
+              runId: run.id,
+              reflexId: run.reflexId,
+              reflexName: reflex?.name ?? state.liveReflexRun?.reflexName ?? "Reflex",
+              running: false,
+              totalSteps: mappedSteps.length,
+              steps: mappedSteps,
+              completedRun: run,
+            },
+            reflexRunsById: {
+              ...state.reflexRunsById,
+              [reflexId]: [
+                run,
+                ...(state.reflexRunsById[reflexId] ?? []).filter((r) => r.id !== run.id),
+              ],
+            },
+          }));
+          void get().loadReflexes(get().activeProjectId);
+          if (run.patchProposalId) {
+            void get().loadPendingReviews();
+          }
+          return run;
+        } catch (err) {
+          const msg = formatError(err);
+          set((state) => ({
+            error: msg,
+            liveReflexRun: state.liveReflexRun ? { ...state.liveReflexRun, running: false } : null,
+          }));
+          return null;
+        }
+      },
+
+      async cancelReflexRun(runId) {
+        try {
+          return await client.cancelReflexRun(runId);
+        } catch {
+          return false;
+        }
+      },
+
+      async loadReflexRuns(reflexId, limit = 20) {
+        try {
+          const runs = await client.listReflexRuns(reflexId, limit);
+          set((state) => ({
+            reflexRunsById: {
+              ...state.reflexRunsById,
+              [reflexId]: runs,
+            },
+          }));
+        } catch {
+          // Non-fatal history refresh.
+        }
+      },
+
+      handleReflexRunEvent(event) {
+        set((state) => {
+          const prev = state.liveReflexRun;
+          if (event.type === "run-started") {
+            const reflex = state.reflexes.find((r) => r.id === event.reflexId);
+            const steps: LiveReflexStepProgress[] = (reflex?.steps ?? []).map((step) => ({
+              stepId: step.id,
+              label: step.label,
+              toolName: step.toolName,
+              status: "pending",
+              durationMs: 0,
+              tokensUsed: 0,
+              healed: false,
+              healReason: null,
+              assertionSummary: "",
+              outputPreview: "",
+              error: null,
+            }));
+            return {
+              liveReflexRun: {
+                runId: event.runId,
+                reflexId: event.reflexId,
+                reflexName: event.reflexName,
+                running: true,
+                totalSteps: event.totalSteps,
+                steps,
+                completedRun: null,
+              },
+            };
+          }
+          if (!prev) {
+            return {};
+          }
+          if (event.type !== "run-completed" && prev.runId && prev.runId !== event.runId) {
+            return {};
+          }
+          if (event.type === "step-started") {
+            const nextSteps = [...prev.steps];
+            const idx = event.stepIndex;
+            const entry: LiveReflexStepProgress = nextSteps[idx]
+              ? { ...nextSteps[idx], status: "running" }
+              : {
+                  stepId: event.stepId,
+                  label: event.label,
+                  toolName: event.toolName,
+                  status: "running",
+                  durationMs: 0,
+                  tokensUsed: 0,
+                  healed: false,
+                  healReason: null,
+                  assertionSummary: "",
+                  outputPreview: "",
+                  error: null,
+                };
+            nextSteps[idx] = entry;
+            return { liveReflexRun: { ...prev, runId: event.runId, steps: nextSteps } };
+          }
+          if (event.type === "healing-started") {
+            const nextSteps = [...prev.steps];
+            const idx = event.stepIndex;
+            if (nextSteps[idx]) {
+              nextSteps[idx] = {
+                ...nextSteps[idx],
+                status: "healing",
+                error: event.failureReason,
+              };
+            }
+            return { liveReflexRun: { ...prev, runId: event.runId, steps: nextSteps } };
+          }
+          if (event.type === "healing-finished") {
+            const nextSteps = [...prev.steps];
+            const idx = event.stepIndex;
+            if (nextSteps[idx]) {
+              nextSteps[idx] = {
+                ...nextSteps[idx],
+                status: event.succeeded ? "healed" : "failed",
+                healed: event.succeeded,
+                healReason: event.healReason,
+                tokensUsed: event.tokensUsed,
+              };
+            }
+            return { liveReflexRun: { ...prev, runId: event.runId, steps: nextSteps } };
+          }
+          if (event.type === "step-finished") {
+            const nextSteps = [...prev.steps];
+            const res = event.result;
+            nextSteps[event.stepIndex] = {
+              stepId: res.stepId,
+              label: res.label,
+              toolName: res.toolName,
+              status: res.status,
+              durationMs: res.durationMs,
+              tokensUsed: res.tokensUsed,
+              healed: res.healed,
+              healReason: res.healReason ?? null,
+              assertionSummary: res.assertionSummary,
+              outputPreview: res.outputPreview,
+              error: res.error ?? null,
+            };
+            return { liveReflexRun: { ...prev, runId: event.runId, steps: nextSteps } };
+          }
+          if (event.type === "run-completed") {
+            const run = event.run;
+            const mapped: LiveReflexStepProgress[] = run.stepResults.map((res) => ({
+              stepId: res.stepId,
+              label: res.label,
+              toolName: res.toolName,
+              status: res.status,
+              durationMs: res.durationMs,
+              tokensUsed: res.tokensUsed,
+              healed: res.healed,
+              healReason: res.healReason ?? null,
+              assertionSummary: res.assertionSummary,
+              outputPreview: res.outputPreview,
+              error: res.error ?? null,
+            }));
+            return {
+              liveReflexRun: {
+                runId: run.id,
+                reflexId: run.reflexId,
+                reflexName: prev.reflexName,
+                running: false,
+                totalSteps: mapped.length,
+                steps: mapped,
+                completedRun: {
+                  ...run,
+                  patchProposalId: run.patchProposalId ?? null,
+                  finishedAtMs: run.finishedAtMs ?? null,
+                  paramValues: Object.fromEntries(
+                    Object.entries(run.paramValues).map(([k, v]) => [k, v ?? ""]),
+                  ),
+                  stepResults: run.stepResults.map((r) => ({
+                    ...r,
+                    healReason: r.healReason ?? null,
+                    repairedArgumentsJson: r.repairedArgumentsJson ?? null,
+                    error: r.error ?? null,
+                  })),
+                },
+              },
+            };
+          }
+          return {};
+        });
       },
     };
   });

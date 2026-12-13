@@ -14,6 +14,7 @@ import {
   Settings,
   Terminal,
   Trash2,
+  Zap,
 } from "lucide-react";
 import { useMemo, useState } from "react";
 import type { SessionSummary } from "../../bindings/tauri";
@@ -77,6 +78,7 @@ export function Sidebar() {
   const startNewConversation = useAppSelector((s) => s.startNewConversation);
   const deleteSession = useAppSelector((s) => s.deleteSession);
   const openSettings = useAppSelector((s) => s.openSettings);
+  const openReflexes = useAppSelector((s) => s.openReflexes);
   const setNewProjectModalOpen = useAppSelector((s) => s.setNewProjectModalOpen);
   const setNewAgentModalOpen = useAppSelector((s) => s.setNewAgentModalOpen);
 
@@ -137,6 +139,17 @@ export function Sidebar() {
           className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-[#8E8E99] transition-colors hover:bg-white/[0.06] hover:text-[#FAFAFA]"
         >
           <Bot className="h-4 w-4" strokeWidth={1.5} />
+        </button>
+
+        <button
+          type="button"
+          data-testid={!sidebarOpen ? "sidebar-reflexes-btn" : undefined}
+          aria-label="Reflexes"
+          title="Reflexes (0-token procedures)"
+          onClick={openReflexes}
+          className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-[#8E8E99] transition-colors hover:bg-white/[0.06] hover:text-[#FAFAFA]"
+        >
+          <Zap className="h-4 w-4" strokeWidth={1.5} />
         </button>
 
         <button
@@ -427,6 +440,16 @@ export function Sidebar() {
               <Bot className="h-3.5 w-3.5" strokeWidth={1.6} />
             </button>
           </div>
+
+          <button
+            type="button"
+            data-testid={sidebarOpen ? "sidebar-reflexes-btn" : undefined}
+            onClick={openReflexes}
+            className="flex h-7 w-full items-center gap-2 rounded-lg px-2.5 text-[12.5px] font-medium text-[#B4B4BE] transition-colors hover:bg-white/[0.04] hover:text-[#FAFAFA]"
+          >
+            <Zap className="h-3.5 w-3.5 text-[#86efac]" strokeWidth={1.5} />
+            <span>Reflexes</span>
+          </button>
 
           <button
             type="button"

@@ -1,6 +1,7 @@
 import { listen } from "@tauri-apps/api/event";
 import { AlertCircle, X } from "lucide-react";
 import { lazy, Suspense, useEffect } from "react";
+import type { ReflexRunEvent_Deserialize } from "./bindings/tauri";
 import { ChatHeader } from "./features/chat/ChatHeader";
 import { ChatView } from "./features/chat/ChatView";
 import { Sidebar } from "./features/projects/Sidebar";
@@ -35,6 +36,9 @@ const EvolveModal = lazy(() =>
 );
 const SettingsModal = lazy(() =>
   import("./features/settings/SettingsModal").then((m) => ({ default: m.SettingsModal })),
+);
+const ReflexModal = lazy(() =>
+  import("./features/reflex/ReflexModal").then((m) => ({ default: m.ReflexModal })),
 );
 
 function ErrorBanner() {
@@ -76,6 +80,7 @@ function DesktopShell() {
   const newAgentModalOpen = useAppSelector((s) => s.newAgentModalOpen);
   const splitSessionId = useAppSelector((s) => s.splitSessionId);
   const settingsOpen = useAppSelector((s) => s.settingsOpen);
+  const reflexesOpen = useAppSelector((s) => s.reflexesOpen);
   const evolveModalOpen = useAppSelector((s) => s.evolveModalOpen);
   const commandPaletteOpen = useAppSelector((s) => s.commandPaletteOpen);
 
@@ -127,6 +132,7 @@ function DesktopShell() {
         {newProjectModalOpen && <NewProjectModal />}
         {newAgentModalOpen && <NewAgentSessionModal />}
         {settingsOpen && <SettingsModal />}
+        {reflexesOpen && <ReflexModal />}
         {evolveModalOpen && <EvolveModal />}
         {commandPaletteOpen && <CommandPalette />}
       </Suspense>
@@ -164,6 +170,9 @@ export function App({ store = useAppStore }: AppProps) {
       }),
       listen<BrowserStateChangedEvent>("browser-state-changed", (event) => {
         store.getState().handleBrowserStateChanged(event.payload);
+      }),
+      listen<ReflexRunEvent_Deserialize>("reflex-run-event", (event) => {
+        store.getState().handleReflexRunEvent(event.payload);
       }),
     ])
       .then((fns) => {
