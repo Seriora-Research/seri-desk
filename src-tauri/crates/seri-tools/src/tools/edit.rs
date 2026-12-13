@@ -305,10 +305,36 @@ pub fn apply_edit_str(
     old_string: &str,
     new_string: &str,
 ) -> Result<String, ToolError> {
+    apply_edit_str_with_options(content, old_string, new_string, false)
+}
+
+pub fn apply_edit_str_with_options(
+    content: &str,
+    old_string: &str,
+    new_string: &str,
+    replace_all: bool,
+) -> Result<String, ToolError> {
     if old_string.is_empty() {
         return Err(ToolError::InvalidInput(
             "old_string must not be empty".to_string(),
         ));
+    }
+    if old_string == new_string {
+        return Err(ToolError::InvalidInput(
+            "old_string and new_string are identical; no edit performed".to_string(),
+        ));
+    }
+
+    if replace_all {
+        if !content.contains(old_string) {
+            let base = "Could not find the specified text to replace with replace_all=true";
+            let msg = match describe_near_miss(content, old_string) {
+                Some(near_miss) => format!("{base}\n{near_miss}"),
+                None => base.to_string(),
+            };
+            return Err(ToolError::Execution(msg));
+        }
+        return Ok(content.replace(old_string, new_string));
     }
 
     let span = if let Some(s) = try_exact_match(content, old_string)? {
@@ -341,6 +367,16 @@ pub async fn edit_file(
     new_string: &str,
     eol_cache: &EolCache,
 ) -> Result<EditFileOutput, ToolError> {
+    edit_file_with_options(path, old_string, new_string, false, eol_cache).await
+}
+
+pub async fn edit_file_with_options(
+    path: &Path,
+    old_string: &str,
+    new_string: &str,
+    replace_all: bool,
+    eol_cache: &EolCache,
+) -> Result<EditFileOutput, ToolError> {
     reject_reserved_device_name(path)?;
 
     let raw = fs::read_to_string(path).await?;
@@ -352,7 +388,12 @@ pub async fn edit_file(
     let old_lf = EolKind::normalize_to_lf(old_string);
     let new_lf = EolKind::normalize_to_lf(new_string);
 
-    let after_lf = apply_edit_str(before_lf.as_ref(), old_lf.as_ref(), new_lf.as_ref())?;
+    let after_lf = apply_edit_str_with_options(
+        before_lf.as_ref(),
+        old_lf.as_ref(),
+        new_lf.as_ref(),
+        replace_all,
+    )?;
     let diff = compute_file_diff(
         &path.to_string_lossy(),
         before_lf.as_ref(),
@@ -389,6 +430,13 @@ mod tests {
     fn exact_line_trimmed_and_whitespace_normalized_matching_work_including_utf8() {
         let exact = apply_edit_str("alpha\nbeta\ngamma\n", "beta", "BETA").unwrap();
         assert_eq!(exact, "alpha\nBETA\ngamma\n");
+
+        let identical_err = apply_edit_str("alpha\n", "alpha", "alpha").unwrap_err();
+        assert!(identical_err.to_string().contains("identical"));
+
+        let replaced_all =
+            apply_edit_str_with_options("foo bar foo baz foo", "foo", "qux", true).unwrap();
+        assert_eq!(replaced_all, "qux bar qux baz qux");
 
         let trimmed = apply_edit_str(
             "fn main() {\n    let x = 1;\n    let y = 2;\n}\n",
