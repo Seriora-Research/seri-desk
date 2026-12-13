@@ -183,7 +183,8 @@ enum ToolKind {
 fn classify_tool(tool_name: &str) -> ToolKind {
     let lower = tool_name.trim().to_ascii_lowercase();
     match lower.as_str() {
-        "read_file" | "glob" | "grep" => ToolKind::FsRead,
+        "read_file" | "glob" | "grep" | "lsp_diagnostics" | "lsp_definition" | "lsp_references"
+        | "lsp_hover" => ToolKind::FsRead,
         "write_file" | "edit" => ToolKind::FsWrite,
         "web_fetch" => ToolKind::WebFetch,
         "web_search" => ToolKind::WebSearch,

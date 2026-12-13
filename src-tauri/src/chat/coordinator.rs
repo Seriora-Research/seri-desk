@@ -276,6 +276,14 @@ pub(crate) fn discard_session_worktree_impl(
     let Some(ref wt_path) = session.worktree_path else {
         return Ok(session);
     };
+    let wt_path_buf = PathBuf::from(wt_path);
+    if let Ok(handle) = tokio::runtime::Handle::try_current() {
+        let lsp = Arc::clone(&state.lsp);
+        let root_to_close = wt_path_buf.clone();
+        handle.spawn(async move {
+            lsp.shutdown_for_root(&root_to_close).await;
+        });
+    }
     let primary_root = state
         .db
         .get_project(&session.project_id)
@@ -285,7 +293,7 @@ pub(crate) fn discard_session_worktree_impl(
         .map(PathBuf::from);
     discard_session_worktree(
         primary_root.as_deref(),
-        &PathBuf::from(wt_path),
+        &wt_path_buf,
         session.worktree_branch.as_deref(),
     )
     .map_err(|err| err.to_string())?;

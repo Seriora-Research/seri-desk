@@ -2,6 +2,7 @@ use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::{Arc, RwLock};
+use std::time::Duration;
 
 use reqwest::Client;
 use serde_json::{json, Value};
@@ -19,6 +20,10 @@ use crate::diff::FileDiff;
 use crate::eol::EolCache;
 use crate::error::ToolError;
 use crate::gate::{evaluate_tool_call, GateContext, GateVerdict, PreToolUseHook};
+use crate::lsp::{
+    format_diagnostics_block, LspLocation, LspManager, DEFAULT_POST_EDIT_DIAGNOSTIC_WAIT_MS,
+    MAX_DIAGNOSTICS_PER_FILE,
+};
 use crate::policy::PermissionPolicy;
 use crate::safety::{is_inside_roots, normalize_lexical, resolve_against_root};
 use crate::tools::{
@@ -29,6 +34,9 @@ use crate::tools::{
 use crate::truncate::cap_tool_result;
 
 const PREVIEW_MAX_CHARS: usize = 240;
+const MAX_LSP_REFERENCES: usize = 50;
+const LSP_TOOL_DIAGNOSTICS_WAIT: Duration =
+    Duration::from_millis(DEFAULT_POST_EDIT_DIAGNOSTIC_WAIT_MS * 2);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MutationTarget {
@@ -118,6 +126,7 @@ pub struct ToolSuite {
     eol_cache: Arc<EolCache>,
     http_client: Client,
     web_search_config: Arc<RwLock<WebSearchConfig>>,
+    lsp_manager: Option<Arc<LspManager>>,
     pre_tool_use: Option<Arc<dyn PreToolUseHook>>,
     pre_tool_hook: Option<Arc<dyn PreToolHook>>,
     post_tool_hook: Option<Arc<dyn PostToolHook>>,
@@ -141,6 +150,7 @@ impl ToolSuite {
             eol_cache: Arc::new(EolCache::new()),
             http_client,
             web_search_config: Arc::new(RwLock::new(WebSearchConfig::default())),
+            lsp_manager: None,
             pre_tool_use: None,
             pre_tool_hook: None,
             post_tool_hook: None,
@@ -150,6 +160,11 @@ impl ToolSuite {
             on_interrupt: None,
             on_policy_updated: None,
         })
+    }
+
+    pub fn with_lsp_manager(mut self, lsp_manager: Arc<LspManager>) -> Self {
+        self.lsp_manager = Some(lsp_manager);
+        self
     }
 
     pub fn with_eol_cache(mut self, eol_cache: Arc<EolCache>) -> Self {
@@ -449,10 +464,14 @@ impl ToolSuite {
 
         let outcome = match name {
             "read_file" => self.exec_read_file(arguments, &roots).await,
-            "edit" => self.exec_edit(arguments, &roots, &ctx).await,
-            "write_file" => self.exec_write_file(arguments, &roots, &ctx).await,
+            "edit" => self.exec_edit(arguments, &roots, &ctx, &cancel).await,
+            "write_file" => self.exec_write_file(arguments, &roots, &ctx, &cancel).await,
             "glob" => self.exec_glob(arguments, &roots, cancel.clone()).await,
             "grep" => self.exec_grep(arguments, &roots, cancel.clone()).await,
+            "lsp_diagnostics" => self.exec_lsp_diagnostics(arguments, &roots, &cancel).await,
+            "lsp_definition" => self.exec_lsp_definition(arguments, &roots).await,
+            "lsp_references" => self.exec_lsp_references(arguments, &roots).await,
+            "lsp_hover" => self.exec_lsp_hover(arguments, &roots).await,
             "shell" => {
                 self.exec_shell(arguments, &roots, &ctx, cancel.clone())
                     .await
@@ -571,6 +590,7 @@ impl ToolSuite {
         args: &Value,
         roots: &[PathBuf],
         ctx: &ToolCallContext,
+        cancel: &CancellationToken,
     ) -> ToolExecutionOutcome {
         let Some(raw_path) = str_arg(args, "path") else {
             return invalid_arg("edit requires a non-empty \"path\" string");
@@ -601,8 +621,15 @@ impl ToolSuite {
                     "Edited {} (+{} -{})",
                     out.diff.path, out.diff.added, out.diff.removed
                 );
-                let output =
-                    cap_tool_result(&format!("{summary}\n{}", out.diff.to_unified_string()));
+                let mut combined = format!("{summary}\n{}", out.diff.to_unified_string());
+                if let Some(diag_block) = self
+                    .collect_post_edit_diagnostics(roots, &path, cancel)
+                    .await
+                {
+                    combined.push_str("\n\n");
+                    combined.push_str(&diag_block);
+                }
+                let output = cap_tool_result(&combined);
                 ToolExecutionOutcome::Ok {
                     output_preview: summary,
                     output,
@@ -619,6 +646,7 @@ impl ToolSuite {
         args: &Value,
         roots: &[PathBuf],
         ctx: &ToolCallContext,
+        cancel: &CancellationToken,
     ) -> ToolExecutionOutcome {
         let Some(raw_path) = str_arg(args, "path") else {
             return invalid_arg("write_file requires a non-empty \"path\" string");
@@ -651,13 +679,181 @@ impl ToolSuite {
                     "{verb} {} (+{} -{})",
                     out.diff.path, out.diff.added, out.diff.removed
                 );
-                let output =
-                    cap_tool_result(&format!("{summary}\n{}", out.diff.to_unified_string()));
+                let mut combined = format!("{summary}\n{}", out.diff.to_unified_string());
+                if let Some(diag_block) = self
+                    .collect_post_edit_diagnostics(roots, &path, cancel)
+                    .await
+                {
+                    combined.push_str("\n\n");
+                    combined.push_str(&diag_block);
+                }
+                let output = cap_tool_result(&combined);
                 ToolExecutionOutcome::Ok {
                     output_preview: summary,
                     output,
                 }
             }
+            Err(err) => ToolExecutionOutcome::Error {
+                message: err.to_string(),
+            },
+        }
+    }
+
+    async fn collect_post_edit_diagnostics(
+        &self,
+        roots: &[PathBuf],
+        path: &Path,
+        cancel: &CancellationToken,
+    ) -> Option<String> {
+        let lsp = self.lsp_manager.as_ref()?;
+        let root = workspace_root_for_path(path, roots)?;
+        let (server_name, diags) = lsp.post_edit_diagnostics(&root, path, None, cancel).await?;
+        let display = format_display_path(path, roots);
+        format_diagnostics_block(&display, &server_name, &diags, MAX_DIAGNOSTICS_PER_FILE)
+    }
+
+    async fn exec_lsp_diagnostics(
+        &self,
+        args: &Value,
+        roots: &[PathBuf],
+        cancel: &CancellationToken,
+    ) -> ToolExecutionOutcome {
+        let Some(lsp) = &self.lsp_manager else {
+            return ToolExecutionOutcome::Error {
+                message: "LSP Code Intelligence is not configured for this session.".to_string(),
+            };
+        };
+        let Some(raw_path) = str_arg(args, "path") else {
+            return invalid_arg("lsp_diagnostics requires a non-empty \"path\" string");
+        };
+        let path = resolve_tool_path(raw_path, roots);
+        let Some(root) = workspace_root_for_path(&path, roots) else {
+            return invalid_arg("lsp_diagnostics requires a workspace root");
+        };
+
+        match lsp
+            .diagnostics_for_file(&root, &path, LSP_TOOL_DIAGNOSTICS_WAIT, cancel)
+            .await
+        {
+            Ok((server_name, diags)) => {
+                let display = format_display_path(&path, roots);
+                let body = format_diagnostics_block(
+                    &display,
+                    &server_name,
+                    &diags,
+                    MAX_DIAGNOSTICS_PER_FILE,
+                )
+                .unwrap_or_else(|| format!("No diagnostics for {display} ({server_name})."));
+                let preview = if diags.is_empty() {
+                    format!("0 diagnostics ({server_name})")
+                } else {
+                    format!("{} diagnostic(s) ({server_name})", diags.len())
+                };
+                ToolExecutionOutcome::Ok {
+                    output_preview: preview,
+                    output: cap_tool_result(&body),
+                }
+            }
+            Err(err) => ToolExecutionOutcome::Error {
+                message: err.to_string(),
+            },
+        }
+    }
+
+    async fn exec_lsp_definition(&self, args: &Value, roots: &[PathBuf]) -> ToolExecutionOutcome {
+        let Some(lsp) = &self.lsp_manager else {
+            return ToolExecutionOutcome::Error {
+                message: "LSP Code Intelligence is not configured for this session.".to_string(),
+            };
+        };
+        let Some((path, root, line, character)) =
+            parse_lsp_position_args("lsp_definition", args, roots)
+        else {
+            return invalid_arg(
+                "lsp_definition requires \"path\" (non-empty string) and 1-based integer \"line\" and \"character\"",
+            );
+        };
+
+        match lsp.definition(&root, &path, line, character).await {
+            Ok((server_name, locs)) => {
+                let filtered = filter_locations_in_roots(locs, roots);
+                let body = format_lsp_locations(&filtered, roots, &server_name, "definition", None);
+                ToolExecutionOutcome::Ok {
+                    output_preview: format!("{} definition(s) ({server_name})", filtered.len()),
+                    output: cap_tool_result(&body),
+                }
+            }
+            Err(err) => ToolExecutionOutcome::Error {
+                message: err.to_string(),
+            },
+        }
+    }
+
+    async fn exec_lsp_references(&self, args: &Value, roots: &[PathBuf]) -> ToolExecutionOutcome {
+        let Some(lsp) = &self.lsp_manager else {
+            return ToolExecutionOutcome::Error {
+                message: "LSP Code Intelligence is not configured for this session.".to_string(),
+            };
+        };
+        let Some((path, root, line, character)) =
+            parse_lsp_position_args("lsp_references", args, roots)
+        else {
+            return invalid_arg(
+                "lsp_references requires \"path\" (non-empty string) and 1-based integer \"line\" and \"character\"",
+            );
+        };
+        let include_declaration = args
+            .get("include_declaration")
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
+
+        match lsp
+            .references(&root, &path, line, character, include_declaration)
+            .await
+        {
+            Ok((server_name, locs)) => {
+                let filtered = filter_locations_in_roots(locs, roots);
+                let total = filtered.len();
+                let body = format_lsp_locations(
+                    &filtered,
+                    roots,
+                    &server_name,
+                    "reference",
+                    Some(MAX_LSP_REFERENCES),
+                );
+                ToolExecutionOutcome::Ok {
+                    output_preview: format!("{total} reference(s) ({server_name})"),
+                    output: cap_tool_result(&body),
+                }
+            }
+            Err(err) => ToolExecutionOutcome::Error {
+                message: err.to_string(),
+            },
+        }
+    }
+
+    async fn exec_lsp_hover(&self, args: &Value, roots: &[PathBuf]) -> ToolExecutionOutcome {
+        let Some(lsp) = &self.lsp_manager else {
+            return ToolExecutionOutcome::Error {
+                message: "LSP Code Intelligence is not configured for this session.".to_string(),
+            };
+        };
+        let Some((path, root, line, character)) = parse_lsp_position_args("lsp_hover", args, roots)
+        else {
+            return invalid_arg(
+                "lsp_hover requires \"path\" (non-empty string) and 1-based integer \"line\" and \"character\"",
+            );
+        };
+
+        match lsp.hover(&root, &path, line, character).await {
+            Ok((server_name, Some(info))) => ToolExecutionOutcome::Ok {
+                output_preview: make_preview(&info),
+                output: cap_tool_result(&format!("[{server_name}]\n{info}")),
+            },
+            Ok((server_name, None)) => ToolExecutionOutcome::Ok {
+                output_preview: format!("No hover info ({server_name})"),
+                output: format!("No hover information at {line}:{character} ({server_name})."),
+            },
             Err(err) => ToolExecutionOutcome::Error {
                 message: err.to_string(),
             },
@@ -986,7 +1182,16 @@ impl ToolExecutor for ToolSuite {
     }
 
     fn is_read_only(&self, name: &str) -> bool {
-        matches!(name, "read_file" | "glob" | "grep")
+        matches!(
+            name,
+            "read_file"
+                | "glob"
+                | "grep"
+                | "lsp_diagnostics"
+                | "lsp_definition"
+                | "lsp_references"
+                | "lsp_hover"
+        )
     }
 
     fn execute<'a>(
@@ -1079,6 +1284,65 @@ pub fn builtin_tool_definitions() -> Vec<ToolDefinition> {
             }),
         },
         ToolDefinition {
+            name: "lsp_diagnostics".to_string(),
+            description: "Query compiler/type diagnostics (errors and warnings) for a source file using the local LSP server."
+                .to_string(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string", "description": "Source file path relative to workspace root or absolute." }
+                },
+                "required": ["path"],
+                "additionalProperties": false
+            }),
+        },
+        ToolDefinition {
+            name: "lsp_definition".to_string(),
+            description: "Resolve the definition location(s) of the symbol at a 1-based line and character position using the local LSP server."
+                .to_string(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string", "description": "Source file path." },
+                    "line": { "type": "integer", "minimum": 1, "description": "1-based line number." },
+                    "character": { "type": "integer", "minimum": 1, "description": "1-based column/character offset." }
+                },
+                "required": ["path", "line", "character"],
+                "additionalProperties": false
+            }),
+        },
+        ToolDefinition {
+            name: "lsp_references".to_string(),
+            description: "Find workspace references to the symbol at a 1-based line and character position using the local LSP server (capped at 50 results)."
+                .to_string(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string", "description": "Source file path." },
+                    "line": { "type": "integer", "minimum": 1, "description": "1-based line number." },
+                    "character": { "type": "integer", "minimum": 1, "description": "1-based column/character offset." },
+                    "include_declaration": { "type": "boolean", "description": "Include the symbol declaration itself (default true)." }
+                },
+                "required": ["path", "line", "character"],
+                "additionalProperties": false
+            }),
+        },
+        ToolDefinition {
+            name: "lsp_hover".to_string(),
+            description: "Retrieve type signature and documentation for the symbol at a 1-based line and character position using the local LSP server."
+                .to_string(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string", "description": "Source file path." },
+                    "line": { "type": "integer", "minimum": 1, "description": "1-based line number." },
+                    "character": { "type": "integer", "minimum": 1, "description": "1-based column/character offset." }
+                },
+                "required": ["path", "line", "character"],
+                "additionalProperties": false
+            }),
+        },
+        ToolDefinition {
             name: "shell".to_string(),
             description: "Execute a shell command for system diagnostics, OS utilities, automation, builds, tests, or tasks dedicated file tools cannot perform. Bounded output, timeout (default 120s, max 600s), and full process-tree termination on cancel."
                 .to_string(),
@@ -1131,10 +1395,100 @@ fn is_builtin_tool_name(name: &str) -> bool {
             | "write_file"
             | "glob"
             | "grep"
+            | "lsp_diagnostics"
+            | "lsp_definition"
+            | "lsp_references"
+            | "lsp_hover"
             | "shell"
             | "web_fetch"
             | "web_search"
     )
+}
+
+fn u32_pos_arg(args: &Value, key: &str) -> Option<u32> {
+    args.as_object()
+        .and_then(|obj| obj.get(key))
+        .and_then(Value::as_u64)
+        .filter(|&v| v >= 1)
+        .and_then(|v| u32::try_from(v).ok())
+}
+
+fn workspace_root_for_path(path: &Path, roots: &[PathBuf]) -> Option<PathBuf> {
+    if let Some(matched) = roots
+        .iter()
+        .find(|root| is_inside_roots(path, std::slice::from_ref(*root)))
+    {
+        return Some(matched.clone());
+    }
+    roots
+        .first()
+        .cloned()
+        .or_else(|| path.parent().map(Path::to_path_buf))
+}
+
+fn format_display_path(path: &Path, roots: &[PathBuf]) -> String {
+    let canonical_target = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    for root in roots {
+        let canonical_root = std::fs::canonicalize(root).unwrap_or_else(|_| root.clone());
+        if let Ok(rel) = canonical_target.strip_prefix(&canonical_root) {
+            return rel.to_string_lossy().replace('\\', "/");
+        }
+        if let Ok(rel) = path.strip_prefix(root) {
+            return rel.to_string_lossy().replace('\\', "/");
+        }
+    }
+    path.to_string_lossy().replace('\\', "/")
+}
+
+fn parse_lsp_position_args(
+    _tool_name: &str,
+    args: &Value,
+    roots: &[PathBuf],
+) -> Option<(PathBuf, PathBuf, u32, u32)> {
+    let raw_path = str_arg(args, "path")?;
+    let line = u32_pos_arg(args, "line")?;
+    let character = u32_pos_arg(args, "character")?;
+    let path = resolve_tool_path(raw_path, roots);
+    let root = workspace_root_for_path(&path, roots)?;
+    Some((path, root, line, character))
+}
+
+fn filter_locations_in_roots(locs: Vec<LspLocation>, roots: &[PathBuf]) -> Vec<LspLocation> {
+    if roots.is_empty() {
+        return locs;
+    }
+    locs.into_iter()
+        .filter(|loc| is_inside_roots(Path::new(&loc.path), roots))
+        .collect()
+}
+
+fn format_lsp_locations(
+    locs: &[LspLocation],
+    roots: &[PathBuf],
+    server_name: &str,
+    kind: &str,
+    cap: Option<usize>,
+) -> String {
+    if locs.is_empty() {
+        return format!("No {kind}s found ({server_name}).");
+    }
+    let limit = cap.unwrap_or(locs.len());
+    let mut lines: Vec<String> = locs
+        .iter()
+        .take(limit)
+        .map(|loc| {
+            format!(
+                "{}:{}:{}",
+                format_display_path(Path::new(&loc.path), roots),
+                loc.line,
+                loc.character
+            )
+        })
+        .collect();
+    if locs.len() > limit {
+        lines.push(format!("[truncated at {limit} of {} {kind}s]", locs.len()));
+    }
+    lines.join("\n")
 }
 
 fn str_arg<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
@@ -1251,7 +1605,7 @@ mod tests {
     }
 
     #[test]
-    fn exposes_all_eight_tool_schemas_and_marks_read_only_subset() {
+    fn exposes_all_builtin_tool_schemas_and_marks_read_only_subset() {
         let dir = TempDir::new().unwrap();
         let suite = ToolSuite::new(
             vec![dir.path().to_path_buf()],
@@ -1270,6 +1624,10 @@ mod tests {
                 "write_file",
                 "glob",
                 "grep",
+                "lsp_diagnostics",
+                "lsp_definition",
+                "lsp_references",
+                "lsp_hover",
                 "shell",
                 "web_fetch",
                 "web_search",
@@ -1279,6 +1637,10 @@ mod tests {
         assert!(suite.is_read_only("read_file"));
         assert!(suite.is_read_only("glob"));
         assert!(suite.is_read_only("grep"));
+        assert!(suite.is_read_only("lsp_diagnostics"));
+        assert!(suite.is_read_only("lsp_definition"));
+        assert!(suite.is_read_only("lsp_references"));
+        assert!(suite.is_read_only("lsp_hover"));
         assert!(!suite.is_read_only("edit"));
         assert!(!suite.is_read_only("write_file"));
         assert!(!suite.is_read_only("shell"));
@@ -1525,8 +1887,10 @@ mod tests {
         let target = dir.path().join("keep.txt");
         std::fs::write(&target, "original\n").unwrap();
 
-        let mut policy = PermissionPolicy::default();
-        policy.mode = crate::policy::PermissionMode::Auto;
+        let policy = PermissionPolicy {
+            mode: crate::policy::PermissionMode::Auto,
+            ..PermissionPolicy::default()
+        };
         let hook = Arc::new(CountingMutationHook {
             calls: AtomicUsize::new(0),
             fail: true,
@@ -1657,5 +2021,266 @@ mod tests {
             other => panic!("expected Ok outcome, got {other:?}"),
         }
         assert_eq!(post_hook.calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn lsp_tools_and_post_edit_diagnostics_respect_fs_boundary_and_filter_outside_roots() {
+        use crate::lsp::{path_to_file_uri, read_lsp_frame, LspClient, LspLanguage};
+        use tokio::io::{AsyncWriteExt, BufReader};
+
+        let dir = TempDir::new().unwrap();
+        let outside_dir = TempDir::new().unwrap();
+        let src_dir = dir.path().join("src");
+        std::fs::create_dir_all(&src_dir).unwrap();
+        let lib_rs = src_dir.join("lib.rs");
+        std::fs::write(&lib_rs, "pub fn add(a: i32, b: i32) -> i32 { a + b }\n").unwrap();
+        let outside_rs = outside_dir.path().join("secret.rs");
+        std::fs::write(&outside_rs, "pub fn secret() {}\n").unwrap();
+
+        let lib_uri = path_to_file_uri(&lib_rs).unwrap();
+        let outside_uri = path_to_file_uri(&outside_rs).unwrap();
+
+        let (client_read, mut server_write) = tokio::io::duplex(64 * 1024);
+        let (server_read, client_write) = tokio::io::duplex(64 * 1024);
+        let client = LspClient::from_io(
+            client_read,
+            client_write,
+            dir.path().to_path_buf(),
+            LspLanguage::Rust,
+            "rust-analyzer-mock",
+        );
+
+        let lib_uri_srv = lib_uri.clone();
+        let outside_uri_srv = outside_uri.clone();
+        let server_task = tokio::spawn(async move {
+            let mut reader = BufReader::new(server_read);
+            async fn send<W: AsyncWriteExt + Unpin>(w: &mut W, payload: &Value) {
+                let body = serde_json::to_string(payload).unwrap();
+                let header = format!("Content-Length: {}\r\n\r\n", body.len());
+                w.write_all(header.as_bytes()).await.unwrap();
+                w.write_all(body.as_bytes()).await.unwrap();
+                w.flush().await.unwrap();
+            }
+
+            while let Ok(Some(msg)) = read_lsp_frame(&mut reader).await {
+                let method = msg.get("method").and_then(Value::as_str).unwrap_or("");
+                let id = msg.get("id").cloned();
+                match method {
+                    "initialize" => {
+                        send(
+                            &mut server_write,
+                            &json!({ "jsonrpc": "2.0", "id": id, "result": { "capabilities": {} } }),
+                        )
+                        .await;
+                    }
+                    "textDocument/didOpen" | "textDocument/didChange" => {
+                        let text = msg
+                            .pointer("/params/textDocument/text")
+                            .or_else(|| msg.pointer("/params/contentChanges/0/text"))
+                            .and_then(Value::as_str)
+                            .unwrap_or("");
+                        let diags = if text.contains("broken") {
+                            json!([{
+                                "range": { "start": { "line": 0, "character": 38 }, "end": { "line": 0, "character": 44 } },
+                                "severity": 1,
+                                "message": "cannot find value `broken` in this scope"
+                            }])
+                        } else {
+                            json!([])
+                        };
+                        send(
+                            &mut server_write,
+                            &json!({
+                                "jsonrpc": "2.0",
+                                "method": "textDocument/publishDiagnostics",
+                                "params": { "uri": lib_uri_srv, "diagnostics": diags }
+                            }),
+                        )
+                        .await;
+                    }
+                    "textDocument/definition" => {
+                        send(
+                            &mut server_write,
+                            &json!({
+                                "jsonrpc": "2.0",
+                                "id": id,
+                                "result": [{
+                                    "uri": lib_uri_srv,
+                                    "range": { "start": { "line": 0, "character": 7 }, "end": { "line": 0, "character": 10 } }
+                                }]
+                            }),
+                        )
+                        .await;
+                    }
+                    "textDocument/references" => {
+                        send(
+                            &mut server_write,
+                            &json!({
+                                "jsonrpc": "2.0",
+                                "id": id,
+                                "result": [
+                                    {
+                                        "uri": lib_uri_srv,
+                                        "range": { "start": { "line": 0, "character": 7 }, "end": { "line": 0, "character": 10 } }
+                                    },
+                                    {
+                                        "uri": outside_uri_srv,
+                                        "range": { "start": { "line": 0, "character": 7 }, "end": { "line": 0, "character": 13 } }
+                                    }
+                                ]
+                            }),
+                        )
+                        .await;
+                    }
+                    "textDocument/hover" => {
+                        send(
+                            &mut server_write,
+                            &json!({
+                                "jsonrpc": "2.0",
+                                "id": id,
+                                "result": { "contents": { "kind": "markdown", "value": "```rust\npub fn add(a: i32, b: i32) -> i32\n```" } }
+                            }),
+                        )
+                        .await;
+                    }
+                    "shutdown" => {
+                        send(
+                            &mut server_write,
+                            &json!({ "jsonrpc": "2.0", "id": id, "result": null }),
+                        )
+                        .await;
+                    }
+                    "exit" => break,
+                    _ => {}
+                }
+            }
+        });
+
+        client.initialize(Duration::from_secs(5)).await.unwrap();
+        let manager = Arc::new(LspManager::default());
+        manager
+            .register_client_for_test(dir.path(), LspLanguage::Rust, client)
+            .await;
+
+        let policy = PermissionPolicy {
+            mode: crate::policy::PermissionMode::Auto,
+            ..PermissionPolicy::default()
+        };
+        let suite = ToolSuite::new(vec![dir.path().to_path_buf()], policy, InterruptGate::new())
+            .unwrap()
+            .with_lsp_manager(Arc::clone(&manager));
+
+        // 1. Edit introduces `broken` -> post-edit <lsp_diagnostics> attached automatically.
+        let edit_out = suite
+            .execute(
+                "edit",
+                &json!({ "path": "src/lib.rs", "old_string": "a + b", "new_string": "broken" }),
+                call_ctx(dir.path(), "call-lsp-edit"),
+                CancellationToken::new(),
+            )
+            .await;
+        match edit_out {
+            ToolExecutionOutcome::Ok { output, .. } => {
+                assert!(output.contains("<lsp_diagnostics"), "output: {output}");
+                assert!(
+                    output.contains("cannot find value `broken`"),
+                    "output: {output}"
+                );
+            }
+            other => panic!("expected Ok edit with diagnostics, got {other:?}"),
+        }
+
+        // 2. lsp_diagnostics returns the error directly.
+        let diag_out = suite
+            .execute(
+                "lsp_diagnostics",
+                &json!({ "path": "src/lib.rs" }),
+                call_ctx(dir.path(), "call-lsp-diag"),
+                CancellationToken::new(),
+            )
+            .await;
+        match diag_out {
+            ToolExecutionOutcome::Ok { output, .. } => {
+                assert!(
+                    output.contains("cannot find value `broken`"),
+                    "output: {output}"
+                );
+            }
+            other => panic!("expected Ok lsp_diagnostics, got {other:?}"),
+        }
+
+        // 3. lsp_references filters out locations outside workspace_roots.
+        let refs_out = suite
+            .execute(
+                "lsp_references",
+                &json!({ "path": "src/lib.rs", "line": 1, "character": 8 }),
+                call_ctx(dir.path(), "call-lsp-refs"),
+                CancellationToken::new(),
+            )
+            .await;
+        match refs_out {
+            ToolExecutionOutcome::Ok { output, .. } => {
+                assert!(output.contains("src/lib.rs:1:8"), "output: {output}");
+                assert!(
+                    !output.contains("secret.rs"),
+                    "leaked outside root: {output}"
+                );
+            }
+            other => panic!("expected Ok lsp_references, got {other:?}"),
+        }
+
+        // 4. lsp_definition and lsp_hover work cleanly.
+        let def_out = suite
+            .execute(
+                "lsp_definition",
+                &json!({ "path": "src/lib.rs", "line": 1, "character": 8 }),
+                call_ctx(dir.path(), "call-lsp-def"),
+                CancellationToken::new(),
+            )
+            .await;
+        assert!(
+            matches!(def_out, ToolExecutionOutcome::Ok { ref output, .. } if output.contains("src/lib.rs:1:8"))
+        );
+
+        let hover_out = suite
+            .execute(
+                "lsp_hover",
+                &json!({ "path": "src/lib.rs", "line": 1, "character": 8 }),
+                call_ctx(dir.path(), "call-lsp-hover"),
+                CancellationToken::new(),
+            )
+            .await;
+        assert!(
+            matches!(hover_out, ToolExecutionOutcome::Ok { ref output, .. } if output.contains("pub fn add"))
+        );
+
+        // 5. fs_boundary enforces OutsideProjectRead policy for lsp_diagnostics on paths outside workspace.
+        let ro_policy = PermissionPolicy {
+            mode: crate::policy::PermissionMode::ReadOnly,
+            outside_project_read: crate::policy::CategoryAction::Deny,
+            ..PermissionPolicy::default()
+        };
+        let ro_suite = ToolSuite::new(
+            vec![dir.path().to_path_buf()],
+            ro_policy,
+            InterruptGate::new(),
+        )
+        .unwrap()
+        .with_lsp_manager(Arc::clone(&manager));
+        let blocked_outside = ro_suite
+            .execute(
+                "lsp_diagnostics",
+                &json!({ "path": outside_rs.to_string_lossy().to_string() }),
+                call_ctx(dir.path(), "call-lsp-outside"),
+                CancellationToken::new(),
+            )
+            .await;
+        assert!(matches!(
+            blocked_outside,
+            ToolExecutionOutcome::Denied { .. }
+        ));
+
+        manager.shutdown_all().await;
+        let _ = tokio::time::timeout(Duration::from_secs(2), server_task).await;
     }
 }
