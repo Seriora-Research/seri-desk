@@ -12,6 +12,7 @@ export type SlashCommandIcon =
   | "new"
   | "evolve"
   | "reflex"
+  | "arena"
   | "skill";
 
 export interface SlashCommandDef {
@@ -126,6 +127,16 @@ export const BUILTIN_SLASH_COMMANDS: readonly SlashCommandDef[] = [
     accent: "emerald",
     colorClass: "text-[#86efac]",
     icon: "reflex",
+    kind: "builtin",
+  },
+  {
+    name: "arena",
+    command: "/arena",
+    description: "Race 2–3 models in isolated overlays, verify, and apply or graft.",
+    takesArgs: true,
+    accent: "indigo",
+    colorClass: "text-[#93c5fd]",
+    icon: "arena",
     kind: "builtin",
   },
 ];

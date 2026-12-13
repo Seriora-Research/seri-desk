@@ -5,7 +5,9 @@ import {
   type AcpRuntimeStatus,
   type AddApiKeyAccountResult_Serialize,
   type AppInfo,
+  type ApplyArenaOutcome_Serialize,
   type ArchivistConfig,
+  type ArenaRunView_Serialize,
   type AttachedImageView,
   type BrowserConfig_Deserialize,
   type BrowserRuntimeStatus_Serialize,
@@ -26,7 +28,9 @@ import {
   type DesktopPreferences_Serialize,
   type DeviceFlowChallenge,
   type DiagnosticsReport_Serialize,
+  type ExecutionModeSpec,
   type GenerateSessionTitleInput_Deserialize,
+  type GraftArenaInput_Deserialize,
   type GrokOAuthConfig,
   type HooksTrustStatusView_Serialize,
   type InterruptResponse_Deserialize,
@@ -59,6 +63,7 @@ import {
   type RestoreOutcome,
   type RestorePlan,
   type ReviewProposalView_Serialize,
+  type RunArenaInput_Deserialize,
   type RunPolicyEvolveInput_Deserialize,
   type RunReflexInput_Deserialize,
   type SaveReflexInput_Deserialize,
@@ -349,6 +354,14 @@ export interface DesktopClient {
   runReflex(input: RunReflexInput_Deserialize): Promise<ReflexRunRecord_Serialize>;
   cancelReflexRun(runId: string): Promise<boolean>;
   listReflexRuns(reflexId: string, limit?: number | null): Promise<ReflexRunRecord_Serialize[]>;
+  listExecutionModes(): Promise<ExecutionModeSpec[]>;
+  runArena(input: RunArenaInput_Deserialize): Promise<ArenaRunView_Serialize>;
+  getArenaRun(runId: string): Promise<ArenaRunView_Serialize | null>;
+  cancelArenaRun(runId: string): Promise<boolean>;
+  discardArenaRun(runId: string): Promise<boolean>;
+  applyArenaLane(runId: string, laneId: string): Promise<ApplyArenaOutcome_Serialize>;
+  graftArenaLanes(input: GraftArenaInput_Deserialize): Promise<ArenaRunView_Serialize>;
+  applyArenaGraft(runId: string): Promise<ApplyArenaOutcome_Serialize>;
 }
 
 export function isTauriRuntime(): boolean {
@@ -603,6 +616,14 @@ export function createTauriClient(): DesktopClient {
     runReflex: (input) => commands.runReflex(input),
     cancelReflexRun: (runId) => commands.cancelReflexRun(runId),
     listReflexRuns: (reflexId, limit) => commands.listReflexRuns(reflexId, limit ?? null),
+    listExecutionModes: () => commands.listExecutionModes(),
+    runArena: (input) => commands.runArena(input),
+    getArenaRun: (runId) => commands.getArenaRun(runId),
+    cancelArenaRun: (runId) => commands.cancelArenaRun(runId),
+    discardArenaRun: (runId) => commands.discardArenaRun(runId),
+    applyArenaLane: (runId, laneId) => commands.applyArenaLane(runId, laneId),
+    graftArenaLanes: (input) => commands.graftArenaLanes(input),
+    applyArenaGraft: (runId) => commands.applyArenaGraft(runId),
   };
 }
 
