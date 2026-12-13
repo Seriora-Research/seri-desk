@@ -10,6 +10,7 @@ pub mod interrupt;
 pub mod loop_engine;
 pub mod plan;
 pub mod prompt;
+pub mod reflex;
 pub mod scheduler;
 pub mod subagents;
 pub mod todo;
@@ -71,6 +72,10 @@ pub use prompt::{
     build_session_context_tier, build_stable_tier, build_system_prompt, build_volatile_tier,
     current_local_date, detect_git_branch, load_agents_md, PromptMode, PromptTiers,
     RuntimePromptContext,
+};
+pub use reflex::{
+    compile_reflex_from_messages, evaluate_assertions, is_replayable_reflex_tool,
+    render_step_arguments, AssertionReport, CompiledReflexDraft,
 };
 pub use scheduler::{
     claim_due_schedules, compute_backoff_delay_ms, compute_next_run_at_ms,

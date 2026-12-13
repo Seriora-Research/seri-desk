@@ -5,7 +5,7 @@ use crate::models::GENERAL_PROJECT_ID;
 
 use super::now_ms;
 
-pub(super) const LATEST_SCHEMA_VERSION: i64 = 11;
+pub(super) const LATEST_SCHEMA_VERSION: i64 = 12;
 
 pub(super) const MIGRATION_V1_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS projects (
@@ -453,6 +453,75 @@ ALTER TABLE sessions ADD COLUMN acp_agent_id TEXT;
 ALTER TABLE sessions ADD COLUMN acp_session_id TEXT;
 "#;
 
+pub(super) const MIGRATION_V12_SQL: &str = r#"
+CREATE TABLE review_proposals_v12 (
+    id TEXT PRIMARY KEY NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('memory', 'skill', 'policy', 'reflex-patch')),
+    scope TEXT NOT NULL,
+    project_id TEXT,
+    target_path TEXT NOT NULL,
+    title TEXT NOT NULL,
+    proposed_content TEXT NOT NULL,
+    base_sha256 TEXT,
+    status TEXT NOT NULL CHECK (status IN ('pending', 'approved', 'rejected')),
+    created_at_ms INTEGER NOT NULL,
+    resolved_at_ms INTEGER
+);
+
+INSERT INTO review_proposals_v12 (
+    id, kind, scope, project_id, target_path, title, proposed_content,
+    base_sha256, status, created_at_ms, resolved_at_ms
+)
+SELECT
+    id, kind, scope, project_id, target_path, title, proposed_content,
+    base_sha256, status, created_at_ms, resolved_at_ms
+FROM review_proposals;
+
+DROP TABLE review_proposals;
+ALTER TABLE review_proposals_v12 RENAME TO review_proposals;
+
+CREATE INDEX IF NOT EXISTS idx_review_proposals_status
+    ON review_proposals(status, created_at_ms DESC);
+
+CREATE TABLE IF NOT EXISTS reflexes (
+    id TEXT PRIMARY KEY NOT NULL,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    source_session_id TEXT REFERENCES sessions(id) ON DELETE SET NULL,
+    params_json TEXT NOT NULL DEFAULT '[]',
+    steps_json TEXT NOT NULL DEFAULT '[]',
+    allow_self_heal INTEGER NOT NULL DEFAULT 1,
+    version INTEGER NOT NULL DEFAULT 1,
+    run_count INTEGER NOT NULL DEFAULT 0,
+    last_run_at_ms INTEGER,
+    last_status TEXT CHECK (last_status IS NULL OR last_status IN ('running', 'succeeded', 'healed', 'failed', 'cancelled')),
+    created_at_ms INTEGER NOT NULL,
+    updated_at_ms INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_reflexes_project_updated
+    ON reflexes(project_id, updated_at_ms DESC);
+
+CREATE TABLE IF NOT EXISTS reflex_runs (
+    id TEXT PRIMARY KEY NOT NULL,
+    reflex_id TEXT NOT NULL REFERENCES reflexes(id) ON DELETE CASCADE,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    status TEXT NOT NULL CHECK (status IN ('running', 'succeeded', 'healed', 'failed', 'cancelled')),
+    param_values_json TEXT NOT NULL DEFAULT '{}',
+    step_results_json TEXT NOT NULL DEFAULT '[]',
+    total_duration_ms INTEGER NOT NULL DEFAULT 0,
+    total_tokens INTEGER NOT NULL DEFAULT 0,
+    healed_steps INTEGER NOT NULL DEFAULT 0,
+    patch_proposal_id TEXT,
+    started_at_ms INTEGER NOT NULL,
+    finished_at_ms INTEGER
+);
+
+CREATE INDEX IF NOT EXISTS idx_reflex_runs_reflex_recent
+    ON reflex_runs(reflex_id, started_at_ms DESC);
+"#;
+
 pub(super) fn verify_fts5_available(conn: &Connection) -> Result<(), StorageError> {
     let enabled: i64 = conn.query_row(
         "SELECT sqlite_compileoption_used('ENABLE_FTS5')",
@@ -560,6 +629,14 @@ pub(super) fn run_migrations(conn: &mut Connection) -> Result<bool, StorageError
         let tx = conn.transaction()?;
         tx.execute_batch(MIGRATION_V11_SQL)?;
         tx.pragma_update(None, "user_version", 11i64)?;
+        tx.commit()?;
+        migrated = true;
+    }
+
+    if current_version < 12 {
+        let tx = conn.transaction()?;
+        tx.execute_batch(MIGRATION_V12_SQL)?;
+        tx.pragma_update(None, "user_version", 12i64)?;
         tx.commit()?;
         migrated = true;
     }

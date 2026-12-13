@@ -672,11 +672,12 @@ pub struct CreatePlanInput {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, specta::Type)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "kebab-case")]
 pub enum ReviewProposalKind {
     Memory,
     Skill,
     Policy,
+    ReflexPatch,
 }
 
 impl ReviewProposalKind {
@@ -685,6 +686,7 @@ impl ReviewProposalKind {
             Self::Memory => "memory",
             Self::Skill => "skill",
             Self::Policy => "policy",
+            Self::ReflexPatch => "reflex-patch",
         }
     }
 
@@ -693,6 +695,7 @@ impl ReviewProposalKind {
             "memory" => Some(Self::Memory),
             "skill" => Some(Self::Skill),
             "policy" => Some(Self::Policy),
+            "reflex-patch" => Some(Self::ReflexPatch),
             _ => None,
         }
     }
@@ -1199,4 +1202,158 @@ pub struct NewPolicyVersionInput {
     pub sha256: String,
     pub content: String,
     pub note: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "kebab-case")]
+pub enum ReflexRunStatus {
+    Running,
+    Succeeded,
+    Healed,
+    Failed,
+    Cancelled,
+}
+
+impl ReflexRunStatus {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Running => "running",
+            Self::Succeeded => "succeeded",
+            Self::Healed => "healed",
+            Self::Failed => "failed",
+            Self::Cancelled => "cancelled",
+        }
+    }
+
+    pub fn from_db_str(value: &str) -> Option<Self> {
+        match value {
+            "running" => Some(Self::Running),
+            "succeeded" => Some(Self::Succeeded),
+            "healed" => Some(Self::Healed),
+            "failed" => Some(Self::Failed),
+            "cancelled" => Some(Self::Cancelled),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ReflexParam {
+    pub name: String,
+    pub label: String,
+    pub default_value: String,
+    pub required: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "kebab-case")]
+pub enum ReflexAssertionKind {
+    ExitCodeZero,
+    NonEmptyOutput,
+    OutputContains,
+    OutputNotContains,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ReflexAssertion {
+    pub kind: ReflexAssertionKind,
+    pub value: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ReflexStep {
+    pub id: String,
+    pub label: String,
+    pub tool_name: String,
+    pub arguments_json: String,
+    pub assertions: Vec<ReflexAssertion>,
+    pub continue_on_error: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ReflexRecord {
+    pub id: String,
+    pub project_id: String,
+    pub name: String,
+    pub description: String,
+    pub source_session_id: Option<String>,
+    pub params: Vec<ReflexParam>,
+    pub steps: Vec<ReflexStep>,
+    pub allow_self_heal: bool,
+    pub version: u32,
+    pub run_count: u32,
+    #[specta(type = Option<Number>)]
+    pub last_run_at_ms: Option<i64>,
+    pub last_status: Option<ReflexRunStatus>,
+    #[specta(type = Number)]
+    pub created_at_ms: i64,
+    #[specta(type = Number)]
+    pub updated_at_ms: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveReflexInput {
+    pub id: Option<String>,
+    pub project_id: String,
+    pub name: String,
+    pub description: String,
+    pub source_session_id: Option<String>,
+    pub params: Vec<ReflexParam>,
+    pub steps: Vec<ReflexStep>,
+    pub allow_self_heal: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "kebab-case")]
+pub enum ReflexStepStatus {
+    Pending,
+    Running,
+    Passed,
+    Healing,
+    Healed,
+    Failed,
+    Skipped,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ReflexStepResult {
+    pub step_id: String,
+    pub label: String,
+    pub tool_name: String,
+    pub status: ReflexStepStatus,
+    #[specta(type = Number)]
+    pub duration_ms: u64,
+    pub tokens_used: u32,
+    pub healed: bool,
+    pub heal_reason: Option<String>,
+    pub repaired_arguments_json: Option<String>,
+    pub assertion_summary: String,
+    pub output_preview: String,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ReflexRunRecord {
+    pub id: String,
+    pub reflex_id: String,
+    pub project_id: String,
+    pub status: ReflexRunStatus,
+    pub param_values: BTreeMap<String, String>,
+    pub step_results: Vec<ReflexStepResult>,
+    #[specta(type = Number)]
+    pub total_duration_ms: u64,
+    pub total_tokens: u32,
+    pub healed_steps: u32,
+    pub patch_proposal_id: Option<String>,
+    #[specta(type = Number)]
+    pub started_at_ms: i64,
+    #[specta(type = Option<Number>)]
+    pub finished_at_ms: Option<i64>,
 }
