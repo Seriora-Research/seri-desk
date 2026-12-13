@@ -6,20 +6,23 @@ use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use seri_core::swarm::{
     compute_execution_waves, normalize_worker_handle, parse_swarm_plan, SwarmPlan, SwarmWorkerPlan,
     SWARM_DEFAULT_MAX_WORKERS, SWARM_MAX_WORKERS, SWARM_MIN_WORKERS, SWARM_PLANNER_SYSTEM_PROMPT,
 };
 use seri_core::{
-    build_stable_tier, build_system_prompt, build_volatile_tier, current_local_date,
-    detect_git_branch, load_agents_md, run_ephemeral_loop, AcpPromptBlock, AcpSessionNewParams,
-    AcpSessionUpdate, ConversationArchive, IsolationLevel, ModeLaneState, ModeLaneStatus,
-    ModeProgressEvent, PromptMode, PromptTiers, ProviderModelStreamer, ProviderSummaryGenerator,
-    RuntimePromptContext, SummaryGenerator, SummaryRequest, TurnConfig, TurnContext, TurnEvent,
-    DEFAULT_ACP_REQUEST_TIMEOUT,
+    build_stable_tier, build_system_prompt, build_volatile_tier, coordinator_tool_definitions,
+    current_local_date, detect_git_branch, load_agents_md, parse_send_session_message_args,
+    run_ephemeral_loop, AcpPromptBlock, AcpSessionNewParams, AcpSessionUpdate, ConversationArchive,
+    IsolationLevel, ModeLaneState, ModeLaneStatus, ModeProgressEvent, PromptMode, PromptTiers,
+    ProviderModelStreamer, ProviderSummaryGenerator, RuntimePromptContext, SummaryGenerator,
+    SummaryRequest, ToolCallContext, ToolExecutionOutcome, ToolExecutor, TurnConfig, TurnContext,
+    TurnEvent, DEFAULT_ACP_REQUEST_TIMEOUT, SEND_SESSION_MESSAGE_TOOL_NAME,
 };
 use seri_providers::{
-    ChatMessage, ContentPart, MessageRole, StallConfig, StreamRequest, TurnExecutionOptions,
+    ChatMessage, ContentPart, MessageRole, StallConfig, StreamRequest, ToolDefinition,
+    TurnExecutionOptions,
 };
 use seri_storage::models::{
     CreateAgentSessionInput, CreateSwarmRunInput, CreateSwarmWorkerInput, MailboxMessageKind,
@@ -1026,8 +1029,19 @@ async fn execute_swarm_pipeline_inner(
                     worker_summaries_by_handle.insert(worker.handle.clone(), summary_clean.clone());
                     worker_overlays.push((worker.handle.clone(), worker.id.clone(), overlay));
 
-                    // Post progress handoff into Phase 8 session_mailbox for downstream dependents + coordinator!
-                    let short_note = truncate_chars(&summary_clean, 240);
+                    // Post fallback handoff into Phase 8 session_mailbox for any downstream dependent
+                    // (or coordinator) that this worker did not already message directly via send_session_message.
+                    let already_sent_to: std::collections::HashSet<String> = state
+                        .db
+                        .list_session_mail_by_correlation(run_id, 100)
+                        .unwrap_or_default()
+                        .into_iter()
+                        .filter(|m| {
+                            m.from_session_id.as_deref() == Some(worker.session_id.as_str())
+                        })
+                        .map(|m| m.to_session_id)
+                        .collect();
+                    let short_note = truncate_chars(&summary_clean, 480);
                     let dependents: Vec<&SwarmWorkerRecord> = workers
                         .iter()
                         .filter(|other| {
@@ -1038,18 +1052,23 @@ async fn execute_swarm_pipeline_inner(
                         })
                         .collect();
                     if dependents.is_empty() {
-                        let _ = state.db.insert_session_mail(NewSessionMailInput {
-                            project_id: record.project_id.clone(),
-                            from_session_id: Some(worker.session_id.clone()),
-                            to_session_id: record.session_id.clone(),
-                            kind: MailboxMessageKind::Handoff,
-                            hop_depth: 1,
-                            correlation_id: Some(run_id.to_string()),
-                            body: short_note,
-                            context_refs: Vec::new(),
-                        });
+                        if !already_sent_to.contains(&record.session_id) {
+                            let _ = state.db.insert_session_mail(NewSessionMailInput {
+                                project_id: record.project_id.clone(),
+                                from_session_id: Some(worker.session_id.clone()),
+                                to_session_id: record.session_id.clone(),
+                                kind: MailboxMessageKind::Handoff,
+                                hop_depth: 1,
+                                correlation_id: Some(run_id.to_string()),
+                                body: short_note,
+                                context_refs: Vec::new(),
+                            });
+                        }
                     } else {
                         for dep in dependents {
+                            if already_sent_to.contains(&dep.session_id) {
+                                continue;
+                            }
                             let _ = state.db.insert_session_mail(NewSessionMailInput {
                                 project_id: record.project_id.clone(),
                                 from_session_id: Some(worker.session_id.clone()),
@@ -1409,20 +1428,37 @@ fn build_worker_inbox_context(
     let mut lines = Vec::new();
     for dep in &worker.depends_on {
         if let Some(summary) = upstream_summaries.get(dep) {
-            lines.push(format!("- From @{dep}: {}", truncate_chars(summary, 600)));
+            lines.push(format!("- From @{dep}: {}", truncate_chars(summary, 4_000)));
         }
     }
-    if let Ok(mails) = state.db.list_session_mail(&worker.session_id, None, 10) {
+    if let Ok(mails) = state.db.list_session_mail(&worker.session_id, None, 20) {
         for m in mails {
             let from = m
                 .from_agent_name
                 .as_deref()
                 .map(|n| format!("@{n}"))
                 .unwrap_or_else(|| "Coordinator".to_string());
-            lines.push(format!(
-                "- Mailbox ({from}): {}",
-                truncate_chars(&m.body, 400)
-            ));
+            let mut entry = format!(
+                "- Mailbox ({from}, {}): {}",
+                m.kind.as_str(),
+                truncate_chars(&m.body, 2_500)
+            );
+            if !m.context_refs.is_empty() {
+                let refs = m
+                    .context_refs
+                    .iter()
+                    .map(|r| {
+                        if r.label.is_empty() {
+                            r.target.clone()
+                        } else {
+                            format!("{}: {}", r.label, r.target)
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                entry.push_str(&format!(" [refs: {refs}]"));
+            }
+            lines.push(entry);
         }
     }
     if lines.is_empty() {
@@ -1432,6 +1468,211 @@ fn build_worker_inbox_context(
             "\n\n## Upstream Contracts & Swarm Mailbox\n{}",
             lines.join("\n")
         )
+    }
+}
+
+struct SwarmWorkerToolExecutor {
+    suite: ToolSuite,
+    isolation: IsolationLevel,
+    state: AppState,
+    run_id: String,
+    project_id: String,
+    parent_session_id: String,
+    worker_session_id: String,
+    worker_handle: String,
+    sibling_sessions: BTreeMap<String, String>,
+}
+
+impl SwarmWorkerToolExecutor {
+    fn new(
+        suite: ToolSuite,
+        isolation: IsolationLevel,
+        state: AppState,
+        run_id: String,
+        project_id: String,
+        worker: &SwarmWorkerRecord,
+    ) -> Self {
+        let mut parent_session_id = worker.session_id.clone();
+        let mut sibling_sessions = BTreeMap::new();
+        if let Ok(Some(run)) = state.db.get_swarm_run(&run_id) {
+            parent_session_id = run.session_id;
+            for w in run.workers {
+                sibling_sessions.insert(w.handle.to_ascii_lowercase(), w.session_id);
+            }
+        }
+        Self {
+            suite,
+            isolation,
+            state,
+            run_id,
+            project_id,
+            parent_session_id,
+            worker_session_id: worker.session_id.clone(),
+            worker_handle: worker.handle.clone(),
+            sibling_sessions,
+        }
+    }
+
+    fn sibling_target_list(&self) -> String {
+        let mut targets: Vec<String> = self
+            .sibling_sessions
+            .keys()
+            .filter(|h| !h.eq_ignore_ascii_case(&self.worker_handle))
+            .map(|h| format!("@{h}"))
+            .collect();
+        targets.push("@coordinator".to_string());
+        targets.push("@all".to_string());
+        targets.join(", ")
+    }
+
+    fn execute_send_session_message(&self, arguments: &Value) -> ToolExecutionOutcome {
+        let parsed = match parse_send_session_message_args(arguments) {
+            Ok(args) => args,
+            Err(message) => return ToolExecutionOutcome::Error { message },
+        };
+        let normalized = parsed
+            .target
+            .trim()
+            .trim_start_matches('@')
+            .to_ascii_lowercase();
+
+        let recipients: Vec<(String, String)> = match normalized.as_str() {
+            "all" | "*" | "broadcast" | "team" | "swarm" => {
+                let peers: Vec<(String, String)> = self
+                    .sibling_sessions
+                    .iter()
+                    .filter(|(h, _)| !h.eq_ignore_ascii_case(&self.worker_handle))
+                    .map(|(h, sid)| (format!("@{h}"), sid.clone()))
+                    .collect();
+                if peers.is_empty() {
+                    vec![("@coordinator".to_string(), self.parent_session_id.clone())]
+                } else {
+                    peers
+                }
+            }
+            "coordinator" | "parent" | "lead" | "orchestrator" | "user" => {
+                vec![("@coordinator".to_string(), self.parent_session_id.clone())]
+            }
+            _ => {
+                if let Some(sid) = self.sibling_sessions.get(&normalized) {
+                    vec![(format!("@{normalized}"), sid.clone())]
+                } else if parsed.target.trim() == self.parent_session_id {
+                    vec![("@coordinator".to_string(), self.parent_session_id.clone())]
+                } else if let Some((handle, sid)) = self
+                    .sibling_sessions
+                    .iter()
+                    .find(|(_, sid)| sid.as_str() == parsed.target.trim())
+                {
+                    vec![(format!("@{handle}"), sid.clone())]
+                } else if let Ok(sessions) = self.state.db.list_sessions(&self.project_id) {
+                    if let Some(session) = sessions.into_iter().find(|s| {
+                        s.agent_name
+                            .as_deref()
+                            .is_some_and(|n| n.eq_ignore_ascii_case(&normalized))
+                    }) {
+                        vec![(format!("@{normalized}"), session.id)]
+                    } else {
+                        return ToolExecutionOutcome::Error {
+                            message: format!(
+                                "Unknown send_session_message target '{}'. Available Swarm targets: {}.",
+                                parsed.target,
+                                self.sibling_target_list()
+                            ),
+                        };
+                    }
+                } else {
+                    return ToolExecutionOutcome::Error {
+                        message: format!(
+                            "Unknown send_session_message target '{}'. Available Swarm targets: {}.",
+                            parsed.target,
+                            self.sibling_target_list()
+                        ),
+                    };
+                }
+            }
+        };
+
+        let mut delivered_labels = Vec::with_capacity(recipients.len());
+        for (label, to_session_id) in recipients {
+            if let Err(err) = self.state.db.insert_session_mail(NewSessionMailInput {
+                project_id: self.project_id.clone(),
+                from_session_id: Some(self.worker_session_id.clone()),
+                to_session_id: to_session_id.clone(),
+                kind: parsed.kind,
+                hop_depth: 1,
+                correlation_id: Some(self.run_id.clone()),
+                body: parsed.body.clone(),
+                context_refs: parsed.context_refs.clone(),
+            }) {
+                return ToolExecutionOutcome::Error {
+                    message: format!("Failed to deliver session message to {label}: {err}"),
+                };
+            }
+            if parsed.wake {
+                self.state.coordinator.notify_session(&to_session_id);
+            }
+            delivered_labels.push(label);
+        }
+
+        let target_summary = delivered_labels.join(", ");
+        if let Ok(Some(fresh)) = self.state.db.get_swarm_run(&self.run_id) {
+            emit_swarm_progress(
+                &self.state,
+                &fresh,
+                "running",
+                &format!(
+                    "@{} → {} ({})",
+                    self.worker_handle,
+                    target_summary,
+                    parsed.kind.as_str()
+                ),
+            );
+        }
+
+        let output = format!(
+            "Delivered {} message to {} in Swarm run {}.",
+            parsed.kind.as_str(),
+            target_summary,
+            self.run_id
+        );
+        ToolExecutionOutcome::Ok {
+            output_preview: output.clone(),
+            output,
+        }
+    }
+}
+
+impl ToolExecutor for SwarmWorkerToolExecutor {
+    fn definitions(&self) -> Vec<ToolDefinition> {
+        let mut defs = arena_tool_definitions(self.isolation);
+        if let Some(send_def) = coordinator_tool_definitions()
+            .into_iter()
+            .find(|def| def.name == SEND_SESSION_MESSAGE_TOOL_NAME)
+        {
+            defs.push(send_def);
+        }
+        defs
+    }
+
+    fn is_read_only(&self, name: &str) -> bool {
+        if name == SEND_SESSION_MESSAGE_TOOL_NAME {
+            return false;
+        }
+        self.suite.is_read_only(name)
+    }
+
+    fn execute<'a>(
+        &'a self,
+        name: &'a str,
+        arguments: &'a Value,
+        ctx: ToolCallContext,
+        cancel: CancellationToken,
+    ) -> Pin<Box<dyn Future<Output = ToolExecutionOutcome> + Send + 'a>> {
+        if name == SEND_SESSION_MESSAGE_TOOL_NAME {
+            let outcome = self.execute_send_session_message(arguments);
+            return Box::pin(async move { outcome });
+        }
+        self.suite.execute(name, arguments, ctx, cancel)
     }
 }
 
@@ -1531,6 +1772,25 @@ async fn run_http_swarm_worker(
     )
     .await?;
 
+    let policy = arena_permission_policy(isolation);
+    let mut suite = ToolSuite::new(
+        workspace_roots.to_vec(),
+        policy,
+        (*state.interrupts).clone(),
+    )
+    .map_err(|err| err.to_string())?;
+    if isolation != IsolationLevel::SharedReadOnly {
+        suite = suite.with_workspace_overlay(Arc::clone(&overlay));
+    }
+    let executor = SwarmWorkerToolExecutor::new(
+        suite,
+        isolation,
+        state.clone(),
+        run_id.to_string(),
+        project_id.to_string(),
+        worker,
+    );
+
     let owned_note = if worker.owned_paths.is_empty() {
         "Keep edits tightly scoped to your assigned role.".to_string()
     } else {
@@ -1539,10 +1799,12 @@ async fn run_http_swarm_worker(
             worker.owned_paths.join(", ")
         )
     };
+    let sibling_targets = executor.sibling_target_list();
     let overlay_block = format!(
         "\n\n## Swarm Worker (@{handle} · {role})\n\
          You are a cooperative Swarm worker operating inside an isolated Copy-on-Write workspace overlay.\n\
          - {owned_note}\n\
+         - Use `send_session_message` to share contracts, findings, or handoffs with sibling workers ({sibling_targets}).\n\
          - Finish with a concise handoff summary describing exported interfaces, file paths, and key decisions for sibling workers.{inbox_context}",
         handle = worker.handle,
         role = worker.role,
@@ -1553,7 +1815,7 @@ async fn run_http_swarm_worker(
         isolation,
         &overlay_block,
     );
-    let tools = arena_tool_definitions(isolation);
+    let tools = executor.definitions();
     let base_request = StreamRequest {
         provider_id: target.provider_id.clone(),
         model_id: target.model_id.clone(),
@@ -1583,16 +1845,6 @@ async fn run_http_swarm_worker(
         target.adapter,
         base_request.clone(),
     );
-    let policy = arena_permission_policy(isolation);
-    let mut suite = ToolSuite::new(
-        workspace_roots.to_vec(),
-        policy,
-        (*state.interrupts).clone(),
-    )
-    .map_err(|err| err.to_string())?;
-    if isolation != IsolationLevel::SharedReadOnly {
-        suite = suite.with_workspace_overlay(Arc::clone(&overlay));
-    }
 
     let mut archive = ConversationArchive::default();
     archive.messages.push(ChatMessage {
@@ -1628,7 +1880,7 @@ async fn run_http_swarm_worker(
         &mut archive,
         &streamer,
         &summarizer,
-        &suite,
+        &executor,
         cancel,
         move |event| match event {
             TurnEvent::TextDelta { text } => {
@@ -1765,7 +2017,7 @@ async fn run_acp_swarm_worker(
             .await;
 
         let prompt_text = format!(
-            "Swarm Worker @{handle} ({role})\nOwned paths: {owned}\n\nBrief:\n{brief}{inbox_context}\n\nWork inside {cwd} and end with a concise handoff summary.",
+            "Swarm Worker @{handle} ({role})\nOwned paths: {owned}\n\nBrief:\n{brief}{inbox_context}\n\nWork inside {cwd}. Do not attempt to invoke `send_session_message` directly in this ACP runtime — place your full handoff findings in your final response so the Swarm coordinator relays them automatically to downstream workers.",
             handle = worker.handle,
             role = worker.role,
             owned = worker.owned_paths.join(", "),
@@ -2144,7 +2396,7 @@ fn format_swarm_report_markdown(view: &SwarmRunView) -> String {
                 w.role,
                 w.status.as_str(),
                 diff_str,
-                truncate_chars(&note, 110)
+                truncate_chars(&note, 200)
             ));
         }
     }
@@ -2497,5 +2749,162 @@ mod tests {
             std::fs::read_to_string(ws_dir.path().join("shared.ts")).unwrap(),
             "// merged backend + ui\n"
         );
+    }
+
+    #[tokio::test]
+    async fn swarm_worker_tool_executor_delivers_send_session_message_to_mailbox() {
+        let (_data, ws_dir, state, project_id, session_id) = setup_swarm_env();
+        let run = state
+            .db
+            .insert_swarm_run(CreateSwarmRunInput {
+                project_id: project_id.clone(),
+                session_id: session_id.clone(),
+                prompt: "Audit repo and update README".to_string(),
+                isolation: "overlay-cow".to_string(),
+                coordinator_model_json: "{}".to_string(),
+                verify_command: None,
+            })
+            .unwrap();
+        let spec = sample_spec();
+        let auditor_plan = SwarmWorkerPlan {
+            handle: "config-auditor".to_string(),
+            role: "config auditor".to_string(),
+            brief: "Audit configs".to_string(),
+            owned_paths: vec!["package.json".to_string()],
+            depends_on: Vec::new(),
+        };
+        let editor_plan = SwarmWorkerPlan {
+            handle: "readme-editor".to_string(),
+            role: "readme editor".to_string(),
+            brief: "Update README".to_string(),
+            owned_paths: vec!["README.md".to_string()],
+            depends_on: vec!["config-auditor".to_string()],
+        };
+        let auditor_sess =
+            create_swarm_worker_session(&state, &project_id, &session_id, &auditor_plan, &spec)
+                .unwrap();
+        let editor_sess =
+            create_swarm_worker_session(&state, &project_id, &session_id, &editor_plan, &spec)
+                .unwrap();
+        let auditor = state
+            .db
+            .insert_swarm_worker(CreateSwarmWorkerInput {
+                run_id: run.id.clone(),
+                handle: auditor_plan.handle,
+                role: auditor_plan.role,
+                brief: auditor_plan.brief,
+                owned_paths: auditor_plan.owned_paths,
+                depends_on: auditor_plan.depends_on,
+                session_id: auditor_sess.id,
+                provider_id: spec.provider_id.clone(),
+                model_id: spec.model_id.clone(),
+                model_label: spec.label.clone(),
+            })
+            .unwrap();
+        let editor = state
+            .db
+            .insert_swarm_worker(CreateSwarmWorkerInput {
+                run_id: run.id.clone(),
+                handle: editor_plan.handle,
+                role: editor_plan.role,
+                brief: editor_plan.brief,
+                owned_paths: editor_plan.owned_paths,
+                depends_on: editor_plan.depends_on,
+                session_id: editor_sess.id,
+                provider_id: spec.provider_id,
+                model_id: spec.model_id,
+                model_label: spec.label,
+            })
+            .unwrap();
+
+        let suite = ToolSuite::new(
+            vec![ws_dir.path().to_path_buf()],
+            arena_permission_policy(IsolationLevel::OverlayCow),
+            (*state.interrupts).clone(),
+        )
+        .unwrap();
+        let executor = SwarmWorkerToolExecutor::new(
+            suite,
+            IsolationLevel::OverlayCow,
+            state.clone(),
+            run.id.clone(),
+            project_id.clone(),
+            &auditor,
+        );
+
+        assert!(executor
+            .definitions()
+            .iter()
+            .any(|def| def.name == SEND_SESSION_MESSAGE_TOOL_NAME));
+        assert!(!executor.is_read_only(SEND_SESSION_MESSAGE_TOOL_NAME));
+
+        let ctx = ToolCallContext {
+            project_id: project_id.clone(),
+            session_id: auditor.session_id.clone(),
+            workspace_roots: vec![ws_dir.path().to_path_buf()],
+            tool_call_id: "call-mail-1".to_string(),
+        };
+        let args = serde_json::json!({
+            "target": "@readme-editor",
+            "kind": "handoff",
+            "body": "pnpm@12.21.0 and Node 22+ required.",
+            "context_refs": [{ "kind": "file", "label": "pkg", "target": "package.json" }]
+        });
+        let outcome = executor
+            .execute(
+                SEND_SESSION_MESSAGE_TOOL_NAME,
+                &args,
+                ctx.clone(),
+                CancellationToken::new(),
+            )
+            .await;
+        assert!(matches!(outcome, ToolExecutionOutcome::Ok { .. }));
+
+        // Also test broadcast to @all and unknown target error feedback
+        let all_args = serde_json::json!({
+            "target": "all",
+            "kind": "note",
+            "body": "Audit complete."
+        });
+        let all_outcome = executor
+            .execute(
+                SEND_SESSION_MESSAGE_TOOL_NAME,
+                &all_args,
+                ctx.clone(),
+                CancellationToken::new(),
+            )
+            .await;
+        assert!(matches!(all_outcome, ToolExecutionOutcome::Ok { .. }));
+
+        let bad_args = serde_json::json!({
+            "target": "@nonexistent",
+            "body": "hello"
+        });
+        let bad_outcome = executor
+            .execute(
+                SEND_SESSION_MESSAGE_TOOL_NAME,
+                &bad_args,
+                ctx,
+                CancellationToken::new(),
+            )
+            .await;
+        match bad_outcome {
+            ToolExecutionOutcome::Error { message } => {
+                assert!(message.contains("@readme-editor"));
+                assert!(message.contains("@coordinator"));
+            }
+            other => panic!("expected error for unknown target, got {other:?}"),
+        }
+
+        // Verify downstream worker receives full mail in inbox context and SwarmRunView shows board_messages
+        let inbox = build_worker_inbox_context(&state, &editor, &HashMap::new());
+        assert!(inbox.contains("pnpm@12.21.0 and Node 22+ required."));
+        assert!(inbox.contains("package.json"));
+
+        let record = state.db.get_swarm_run(&run.id).unwrap().unwrap();
+        let view = build_swarm_view(&state, record);
+        assert_eq!(view.board_messages.len(), 2);
+        assert_eq!(view.board_messages[0].from_handle, "config-auditor");
+        assert_eq!(view.board_messages[0].to_handle, "readme-editor");
     }
 }
