@@ -1707,6 +1707,7 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
             [sessionId]: {
               ...createEmptyStreamState(),
               turnActive: true,
+              startedAtMs: Date.now(),
               optimisticUserText: trimmed,
               optimisticAttachments: resolvedOptimisticAttachments,
             },
@@ -2109,6 +2110,7 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
                 [sessionId]: {
                   ...currentStream,
                   turnActive: false,
+                  startedAtMs: null,
                   text: "",
                   reasoning: "",
                   optimisticUserText: null,
@@ -2175,6 +2177,7 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
                 [sessionId]: {
                   ...currentStream,
                   turnActive: false,
+                  startedAtMs: null,
                   errorMessage: message,
                   optimisticUserText: null,
                   optimisticAttachments: [],
