@@ -556,6 +556,33 @@ impl Database {
         tx.commit()?;
         Ok(updated)
     }
+
+    pub fn list_session_mail_by_correlation(
+        &self,
+        correlation_id: &str,
+        limit: usize,
+    ) -> Result<Vec<SessionMailRecord>, StorageError> {
+        let trimmed = correlation_id.trim();
+        if trimmed.is_empty() {
+            return Ok(Vec::new());
+        }
+        let cap = limit.clamp(1, 200) as i64;
+        let conn = self.read_lock()?;
+        let mut stmt = conn.prepare(
+            "SELECT m.id, m.project_id, m.from_session_id, s.agent_name, m.to_session_id,
+                    m.kind, m.hop_depth, m.correlation_id, m.body, m.context_refs_json,
+                    m.status, m.created_at_ms, m.delivered_at_ms, m.processed_at_ms
+             FROM session_mailbox m
+             LEFT JOIN sessions s ON s.id = m.from_session_id
+             WHERE m.correlation_id = ?1
+             ORDER BY m.created_at_ms ASC
+             LIMIT ?2",
+        )?;
+        let rows = stmt
+            .query_map(params![trimmed, cap], map_session_mail_row)?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
 }
 
 fn map_session_mail_row(row: &Row<'_>) -> rusqlite::Result<SessionMailRecord> {

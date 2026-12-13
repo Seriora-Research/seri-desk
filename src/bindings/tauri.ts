@@ -161,6 +161,15 @@ export const commands = {
 	applyPersistentRun: (runId: string, options?: InvokeOptions) => __TAURI_INVOKE<ApplyPersistentOutcome_Serialize>("apply_persistent_run", { runId }, options),
 	discardPersistentRun: (runId: string, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("discard_persistent_run", { runId }, options),
 	getPersistentRunBySession: (sessionId: string, options?: InvokeOptions) => __TAURI_INVOKE<PersistentRunView_Serialize | null>("get_persistent_run_by_session", { sessionId }, options),
+	getSwarmDefaults: (projectId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<SwarmDefaultsConfig_Serialize>("get_swarm_defaults", { projectId }, options),
+	saveSwarmDefaults: (projectId: string | null, config: SwarmDefaultsConfig_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<SwarmDefaultsConfig_Serialize>("save_swarm_defaults", { projectId, config }, options),
+	runSwarm: (input: RunSwarmInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<SwarmRunView_Serialize>("run_swarm", { input }, options),
+	cancelSwarmRun: (runId: string, options?: InvokeOptions) => __TAURI_INVOKE<SwarmRunView_Serialize>("cancel_swarm_run", { runId }, options),
+	cancelSwarmWorker: (runId: string, workerId: string, options?: InvokeOptions) => __TAURI_INVOKE<SwarmRunView_Serialize>("cancel_swarm_worker", { runId, workerId }, options),
+	sendSwarmMessage: (runId: string, targetHandle: string, body: string, options?: InvokeOptions) => __TAURI_INVOKE<SwarmRunView_Serialize>("send_swarm_message", { runId, targetHandle, body }, options),
+	applySwarmRun: (runId: string, options?: InvokeOptions) => __TAURI_INVOKE<ApplySwarmOutcome_Serialize>("apply_swarm_run", { runId }, options),
+	discardSwarmRun: (runId: string, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("discard_swarm_run", { runId }, options),
+	getSwarmRunBySession: (sessionId: string, options?: InvokeOptions) => __TAURI_INVOKE<SwarmRunView_Serialize | null>("get_swarm_run_by_session", { sessionId }, options),
 };
 
 /* Types */
@@ -282,6 +291,18 @@ export type ApplyPersistentOutcome_Deserialize = {
 
 export type ApplyPersistentOutcome_Serialize = {
 	run: PersistentRunView_Serialize,
+	appliedFiles: string[],
+};
+
+export type ApplySwarmOutcome = ApplySwarmOutcome_Serialize | ApplySwarmOutcome_Deserialize;
+
+export type ApplySwarmOutcome_Deserialize = {
+	run: SwarmRunView_Deserialize,
+	appliedFiles: string[],
+};
+
+export type ApplySwarmOutcome_Serialize = {
+	run: SwarmRunView_Serialize,
 	appliedFiles: string[],
 };
 
@@ -2058,6 +2079,30 @@ export type RunReflexInput_Serialize = {
 	healRoute: ReflexHealRoute_Serialize | null,
 };
 
+export type RunSwarmInput = RunSwarmInput_Serialize | RunSwarmInput_Deserialize;
+
+export type RunSwarmInput_Deserialize = {
+	projectId: string,
+	sessionId: string,
+	prompt: string,
+	isolation: IsolationLevel,
+	coordinator: ArenaContenderSpec_Deserialize,
+	workerModel?: ArenaContenderSpec_Deserialize | null,
+	maxWorkers?: number | null,
+	verifyCommand?: string | null,
+};
+
+export type RunSwarmInput_Serialize = {
+	projectId: string,
+	sessionId: string,
+	prompt: string,
+	isolation: IsolationLevel,
+	coordinator: ArenaContenderSpec_Serialize,
+	workerModel: ArenaContenderSpec_Serialize | null,
+	maxWorkers: number | null,
+	verifyCommand: string | null,
+};
+
 export type SaveReflexInput = SaveReflexInput_Serialize | SaveReflexInput_Deserialize;
 
 export type SaveReflexInput_Deserialize = {
@@ -2560,6 +2605,141 @@ export type SubscriptionsOverview_Serialize = {
 	grokConfig: GrokOAuthConfig,
 	codexConfig: CodexOAuthConfig,
 };
+
+export type SwarmBoardMessageView = {
+	id: string,
+	fromHandle: string,
+	toHandle: string,
+	kind: MailboxMessageKind,
+	body: string,
+	createdAtMs: number,
+};
+
+export type SwarmDefaultsConfig = SwarmDefaultsConfig_Serialize | SwarmDefaultsConfig_Deserialize;
+
+export type SwarmDefaultsConfig_Deserialize = {
+	coordinator?: ArenaContenderSpec_Deserialize | null,
+	workerModel?: ArenaContenderSpec_Deserialize | null,
+	useRoleRoutes?: boolean,
+	maxWorkers?: number,
+	isolation?: IsolationLevel,
+	defaultVerifyCommand?: string | null,
+};
+
+export type SwarmDefaultsConfig_Serialize = {
+	coordinator: ArenaContenderSpec_Serialize | null,
+	workerModel: ArenaContenderSpec_Serialize | null,
+	useRoleRoutes: boolean,
+	maxWorkers: number,
+	isolation: IsolationLevel,
+	defaultVerifyCommand: string | null,
+};
+
+export type SwarmRunStatus = "planning" | "running" | "integrating" | "verifying" | "ready" | "applied" | "discarded" | "failed" | "cancelled";
+
+export type SwarmRunView = SwarmRunView_Serialize | SwarmRunView_Deserialize;
+
+export type SwarmRunView_Deserialize = {
+	runId: string,
+	projectId: string,
+	sessionId: string,
+	prompt: string,
+	status: SwarmRunStatus,
+	isolation: IsolationLevel,
+	verifyCommand?: string | null,
+	planSummary: string,
+	ownershipWarnings: string[],
+	workers: SwarmWorkerRecord_Deserialize[],
+	boardMessages: SwarmBoardMessageView[],
+	integrationSummary?: string | null,
+	verifyOutcome?: VerifySlotOutcome | null,
+	mergedDiffs: FileDiff_Deserialize[],
+	filesTouched: number,
+	addedLines: number,
+	removedLines: number,
+	conflictFiles: string[],
+	applied: boolean,
+	canApply: boolean,
+	createdAtMs: number,
+	finishedAtMs?: number | null,
+};
+
+export type SwarmRunView_Serialize = {
+	runId: string,
+	projectId: string,
+	sessionId: string,
+	prompt: string,
+	status: SwarmRunStatus,
+	isolation: IsolationLevel,
+	verifyCommand: string | null,
+	planSummary: string,
+	ownershipWarnings: string[],
+	workers: SwarmWorkerRecord_Serialize[],
+	boardMessages: SwarmBoardMessageView[],
+	integrationSummary: string | null,
+	verifyOutcome: VerifySlotOutcome | null,
+	mergedDiffs: FileDiff_Serialize[],
+	filesTouched: number,
+	addedLines: number,
+	removedLines: number,
+	conflictFiles: string[],
+	applied: boolean,
+	canApply: boolean,
+	createdAtMs: number,
+	finishedAtMs: number | null,
+};
+
+export type SwarmWorkerRecord = SwarmWorkerRecord_Serialize | SwarmWorkerRecord_Deserialize;
+
+export type SwarmWorkerRecord_Deserialize = {
+	id: string,
+	runId: string,
+	sessionId: string,
+	handle: string,
+	role: string,
+	brief: string,
+	ownedPaths: string[],
+	dependsOn: string[],
+	providerId: string,
+	modelId: string,
+	modelLabel: string,
+	status: SwarmWorkerStatus,
+	filesTouched: number,
+	addedLines: number,
+	removedLines: number,
+	elapsedMs: number,
+	inputTokens: number,
+	outputTokens: number,
+	costUsd?: number | null,
+	summary?: string | null,
+	error?: string | null,
+};
+
+export type SwarmWorkerRecord_Serialize = {
+	id: string,
+	runId: string,
+	sessionId: string,
+	handle: string,
+	role: string,
+	brief: string,
+	ownedPaths: string[],
+	dependsOn: string[],
+	providerId: string,
+	modelId: string,
+	modelLabel: string,
+	status: SwarmWorkerStatus,
+	filesTouched: number,
+	addedLines: number,
+	removedLines: number,
+	elapsedMs: number,
+	inputTokens: number,
+	outputTokens: number,
+	costUsd: number | null,
+	summary: string | null,
+	error: string | null,
+};
+
+export type SwarmWorkerStatus = "queued" | "running" | "succeeded" | "failed" | "cancelled";
 
 export type TodoItem = {
 	id: string,
