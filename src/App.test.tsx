@@ -2,7 +2,8 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { describe, expect, it } from "vitest";
 import { App } from "./App";
 import type { Project, SessionSummary } from "./bindings/tauri";
-import { createPreviewClient, type DesktopClient, GENERAL_PROJECT_ID } from "./lib/ipc";
+import { type DesktopClient, GENERAL_PROJECT_ID } from "./lib/ipc";
+import { createPreviewClient } from "./lib/previewClient";
 import { createAppStore } from "./stores/appStore";
 
 function makeSession(

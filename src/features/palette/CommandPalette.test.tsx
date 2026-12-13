@@ -2,7 +2,8 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import { describe, expect, it, vi } from "vitest";
 import { App } from "../../App";
 import type { Project, SessionSummary } from "../../bindings/tauri";
-import { createPreviewClient, GENERAL_PROJECT_ID } from "../../lib/ipc";
+import { GENERAL_PROJECT_ID } from "../../lib/ipc";
+import { createPreviewClient } from "../../lib/previewClient";
 import { createAppStore } from "../../stores/appStore";
 
 function makeSession(
@@ -333,6 +334,6 @@ describe("CommandPalette (Ctrl+K)", () => {
     fireEvent.click(within(palette).getByTestId("command-palette-item-settings-plugins"));
 
     const modal = await screen.findByTestId("settings-modal");
-    expect(within(modal).getByTestId("plugins-settings")).toBeInTheDocument();
+    expect(await within(modal).findByTestId("plugins-settings")).toBeInTheDocument();
   });
 });

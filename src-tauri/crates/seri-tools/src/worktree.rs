@@ -206,15 +206,21 @@ pub fn inspect_worktree_status(
         });
     }
 
-    let porcelain = run_git(worktree_path, &["status", "--porcelain=v1"])?;
+    let porcelain = run_git(worktree_path, &["status", "--porcelain=v1", "-z", "-uall"])?;
     let mut changed_files = Vec::new();
     let mut untracked_insertions = 0u32;
-    for line in porcelain.lines() {
-        if line.len() < 4 {
+    let mut entries = porcelain.split('\0').peekable();
+    while let Some(entry) = entries.next() {
+        if entry.len() < 4 {
             continue;
         }
-        let status = line[..2].trim().to_string();
-        let rel_path = line[3..].trim().trim_matches('"').to_string();
+        let xy = &entry[..2];
+        let status = xy.trim().to_string();
+        let rel_path = entry[3..].to_string();
+        // In `-z` porcelain output, renames (`R`) and copies (`C`) are followed by the original path entry.
+        if xy.starts_with('R') || xy.starts_with('C') || xy.ends_with('R') || xy.ends_with('C') {
+            let _ = entries.next();
+        }
         if status == "??" {
             let full = worktree_path.join(&rel_path);
             if let Ok(text) = fs::read_to_string(&full) {
