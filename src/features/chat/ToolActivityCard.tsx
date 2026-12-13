@@ -1,4 +1,5 @@
 import {
+  Bot,
   ChevronDown,
   ChevronRight,
   FileCode2,
@@ -6,9 +7,12 @@ import {
   FileText,
   FolderSearch,
   Globe,
+  ListChecks,
   Loader2,
+  Mail,
   Search,
   Terminal,
+  Users,
   Wrench,
 } from "lucide-react";
 import { useMemo, useState } from "react";
@@ -58,6 +62,15 @@ function toolIcon(name: string) {
     case "browser_screenshot":
     case "browser_close":
       return Globe;
+    case "dispatch_subagents":
+    case "list_project_sessions":
+      return Users;
+    case "create_agent_session":
+      return Bot;
+    case "send_session_mail":
+      return Mail;
+    case "todo":
+      return ListChecks;
     default:
       return Wrench;
   }
@@ -271,6 +284,50 @@ function formatToolRowLabel(
         target: "",
         tooltip: null,
       };
+    case "dispatch_subagents": {
+      const tasks = args && Array.isArray(args.tasks) ? args.tasks : [];
+      const count = tasks.length;
+      return {
+        verb: "Started",
+        target: count > 0 ? `${count} ${count === 1 ? "subagent" : "subagents"}` : "subagents",
+        tooltip: null,
+      };
+    }
+    case "create_agent_session": {
+      const agentName = args ? nonEmptyString(args.agent_name) : null;
+      const title = args ? nonEmptyString(args.title) : null;
+      return {
+        verb: "Spawned",
+        target: agentName ? `@${agentName}` : (title ?? "agent session"),
+        tooltip: title ?? agentName,
+      };
+    }
+    case "send_session_mail": {
+      const target = args ? nonEmptyString(args.target) : null;
+      return {
+        verb: "Messaged",
+        target: target ?? "session",
+        tooltip: target,
+      };
+    }
+    case "list_project_sessions":
+      return {
+        verb: "Listed",
+        target: "project sessions",
+        tooltip: null,
+      };
+    case "todo": {
+      const items = args && Array.isArray(args.items) ? args.items : [];
+      const done = items.filter(
+        (item) =>
+          item && typeof item === "object" && (item as { status?: string }).status === "done",
+      ).length;
+      return {
+        verb: "Updated",
+        target: items.length > 0 ? `steps (${done}/${items.length})` : "steps",
+        tooltip: null,
+      };
+    }
     default: {
       const fallback = path ? pathBasename(path) : (command ?? pattern ?? url ?? query ?? "");
       return {
@@ -400,10 +457,38 @@ function parseBrowserScreenshotPayload(
   return null;
 }
 
+const TOOLS_WITH_SELF_EXPLANATORY_ROW = new Set([
+  "read_file",
+  "edit",
+  "write_file",
+  "glob",
+  "grep",
+  "shell",
+  "web_search",
+  "web_fetch",
+  "browser_open",
+  "browser_snapshot",
+  "browser_click",
+  "browser_type",
+  "browser_scroll",
+  "browser_screenshot",
+  "browser_close",
+  "lsp_diagnostics",
+  "lsp_definition",
+  "lsp_references",
+  "lsp_hover",
+  "create_agent_session",
+  "send_session_mail",
+  "list_project_sessions",
+  "dispatch_subagents",
+  "todo",
+]);
+
 export function ToolActivityCard({ item, defaultExpanded, onOpenFile }: ToolActivityCardProps) {
   const [expanded, setExpanded] = useState(
     defaultExpanded ?? Boolean(item.diff || item.status === "denied"),
   );
+  const [showRawInput, setShowRawInput] = useState(false);
   const [screenshotZoomed, setScreenshotZoomed] = useState(false);
 
   const Icon = toolIcon(item.name);
@@ -411,7 +496,12 @@ export function ToolActivityCard({ item, defaultExpanded, onOpenFile }: ToolActi
     () => formatToolRowLabel(item.name, item.argumentsJson),
     [item.argumentsJson, item.name],
   );
-  const prettyArgs = useMemo(() => formatPrettyJson(item.argumentsJson), [item.argumentsJson]);
+  const hasRawArgs = Boolean(item.argumentsJson && item.argumentsJson !== "{}");
+  const hideArgsByDefault = TOOLS_WITH_SELF_EXPLANATORY_ROW.has(item.name);
+  const prettyArgs = useMemo(
+    () => (showRawInput || !hideArgsByDefault ? formatPrettyJson(item.argumentsJson) : ""),
+    [hideArgsByDefault, item.argumentsJson, showRawInput],
+  );
   const bodyOutput = item.outputContent ?? item.outputPreview;
   const screenshotPayload = useMemo(
     () => parseBrowserScreenshotPayload(item.name, bodyOutput),
@@ -420,8 +510,8 @@ export function ToolActivityCard({ item, defaultExpanded, onOpenFile }: ToolActi
   const hasDetails = Boolean(
     item.diff ||
       (item.status === "denied" && item.denialReason) ||
-      (!item.diff && item.argumentsJson && item.argumentsJson !== "{}") ||
-      (!item.diff && bodyOutput && item.status !== "denied"),
+      (!item.diff && bodyOutput && item.status !== "denied") ||
+      (!item.diff && hasRawArgs && !hideArgsByDefault),
   );
 
   return (
@@ -480,7 +570,7 @@ export function ToolActivityCard({ item, defaultExpanded, onOpenFile }: ToolActi
       </button>
 
       {expanded && hasDetails && (
-        <div className="mt-1 mb-2 ml-2 flex flex-col gap-2 border-l border-white/[0.08] pl-3">
+        <div className="mt-1 mb-2 ml-2 flex flex-col gap-1.5 border-l border-white/[0.06] pl-3">
           {item.status === "denied" && item.denialReason && (
             <div className="text-xs text-[#fca5a5]">
               {item.denialKind && (
@@ -493,12 +583,6 @@ export function ToolActivityCard({ item, defaultExpanded, onOpenFile }: ToolActi
           )}
 
           {item.diff && <DiffViewer diff={item.diff} onOpenFile={onOpenFile} />}
-
-          {!item.diff && item.argumentsJson && item.argumentsJson !== "{}" && (
-            <pre className="max-h-36 overflow-auto rounded-md bg-white/[0.02] px-2.5 py-1.5 font-mono text-[11px] leading-relaxed whitespace-pre-wrap break-all text-[#A1A1AA]">
-              {prettyArgs}
-            </pre>
-          )}
 
           {!item.diff && screenshotPayload && item.status !== "denied" && (
             <div className="flex flex-col gap-1.5">
@@ -531,9 +615,33 @@ export function ToolActivityCard({ item, defaultExpanded, onOpenFile }: ToolActi
           )}
 
           {!item.diff && !screenshotPayload && bodyOutput && item.status !== "denied" && (
-            <pre className="max-h-56 overflow-auto rounded-md bg-white/[0.02] px-2.5 py-1.5 font-mono text-[11px] leading-relaxed whitespace-pre-wrap break-all text-[#A1A1AA]">
+            <pre className="max-h-40 overflow-auto py-0.5 font-mono text-[11px] leading-relaxed whitespace-pre-wrap break-words text-[#8E8E99]">
               {bodyOutput}
             </pre>
+          )}
+
+          {!item.diff && hasRawArgs && !hideArgsByDefault && (
+            <pre className="max-h-32 overflow-auto py-0.5 font-mono text-[11px] leading-relaxed whitespace-pre-wrap break-words text-[#71717A]">
+              {prettyArgs}
+            </pre>
+          )}
+
+          {!item.diff && hasRawArgs && hideArgsByDefault && (
+            <div className="flex flex-col gap-1">
+              <button
+                type="button"
+                data-testid="tool-raw-input-toggle"
+                onClick={() => setShowRawInput((prev) => !prev)}
+                className="w-fit text-[10.5px] text-[#52525B] transition-colors hover:text-[#A1A1AA]"
+              >
+                {showRawInput ? "Hide input" : "Show input"}
+              </button>
+              {showRawInput && (
+                <pre className="max-h-32 overflow-auto py-0.5 font-mono text-[10.5px] leading-relaxed whitespace-pre-wrap break-words text-[#71717A]">
+                  {prettyArgs}
+                </pre>
+              )}
+            </div>
           )}
         </div>
       )}
@@ -591,6 +699,12 @@ export function TurnWorkDisclosure({
   const hasReasoning = reasoning.trim().length > 0;
   const errorCount = items.filter((item) => item.status === "error").length;
   const deniedCount = items.filter((item) => item.status === "denied").length;
+  const activeRunningTool = streaming
+    ? [...items].reverse().find((item) => item.status === "running")
+    : undefined;
+  const activeRunningLabel = activeRunningTool
+    ? formatToolRowLabel(activeRunningTool.name, activeRunningTool.argumentsJson)
+    : null;
 
   return (
     <div data-testid="turn-work-disclosure" className="w-full">
@@ -599,15 +713,23 @@ export function TurnWorkDisclosure({
         data-testid="turn-work-toggle"
         aria-expanded={workExpanded}
         onClick={() => setWorkExpanded((prev) => !prev)}
-        className="inline-flex items-center gap-1.5 py-0.5 text-[12.5px] font-medium text-[#71717A] transition-colors hover:text-[#E4E4E7]"
+        className="inline-flex max-w-full items-center gap-1.5 py-0.5 text-[12.5px] font-medium text-[#71717A] transition-colors hover:text-[#E4E4E7]"
       >
         {streaming && <Loader2 className="h-3 w-3 shrink-0 animate-spin" strokeWidth={1.6} />}
-        <span>{headerLabel}</span>
+        <span className="shrink-0">{headerLabel}</span>
+        {!workExpanded && activeRunningLabel && (
+          <span className="min-w-0 truncate text-[12px] font-normal text-[#52525B]">
+            · {activeRunningLabel.verb}
+            {activeRunningLabel.target ? ` ${activeRunningLabel.target}` : ""}
+          </span>
+        )}
         {!workExpanded && deniedCount > 0 && (
-          <span className="text-[11px] font-normal text-[#fca5a5]">· {deniedCount} denied</span>
+          <span className="shrink-0 text-[11px] font-normal text-[#fca5a5]">
+            · {deniedCount} denied
+          </span>
         )}
         {!workExpanded && errorCount > 0 && (
-          <span className="text-[11px] font-normal text-[#fca5a5]">
+          <span className="shrink-0 text-[11px] font-normal text-[#fca5a5]">
             · {errorCount} {errorCount === 1 ? "error" : "errors"}
           </span>
         )}
@@ -619,7 +741,10 @@ export function TurnWorkDisclosure({
       </button>
 
       {workExpanded && (
-        <div data-testid="turn-work-body" className="mt-1 ml-1.5 flex flex-col gap-1.5 pl-3">
+        <div
+          data-testid="turn-work-body"
+          className="mt-1 ml-1.5 flex flex-col gap-1 border-l border-white/[0.06] pl-3"
+        >
           {hasReasoning && (
             <div>
               <button
@@ -627,7 +752,7 @@ export function TurnWorkDisclosure({
                 data-testid="reasoning-toggle"
                 aria-expanded={reasoningExpanded}
                 onClick={() => setReasoningExpanded((prev) => !prev)}
-                className="inline-flex items-center gap-1.5 py-0.5 text-[12.5px] font-medium text-[#8E8E99] transition-colors hover:text-[#FAFAFA]"
+                className="inline-flex items-center gap-1.5 py-0.5 text-[12px] font-medium text-[#8E8E99] transition-colors hover:text-[#FAFAFA]"
               >
                 <span>{streaming ? "Thinking..." : "Reasoning"}</span>
                 {reasoningExpanded ? (
@@ -639,7 +764,7 @@ export function TurnWorkDisclosure({
               {reasoningExpanded && (
                 <div
                   data-testid="reasoning-content"
-                  className="mt-1 ml-1.5 border-l border-white/[0.08] pl-3 text-[12.5px] leading-relaxed whitespace-pre-wrap text-[var(--text-secondary)]"
+                  className="mt-1 ml-1.5 border-l border-white/[0.06] pl-3 text-[12px] leading-relaxed whitespace-pre-wrap text-[var(--text-secondary)]"
                 >
                   {reasoning}
                 </div>
@@ -647,12 +772,16 @@ export function TurnWorkDisclosure({
             </div>
           )}
 
-          <ToolActivityGroup
-            items={items}
-            streaming={streaming}
-            defaultExpanded={false}
-            onOpenFile={onOpenFile}
-          />
+          <div data-testid="tool-activity-group-list" className="flex flex-col gap-0.5">
+            {items.map((item) => (
+              <ToolActivityCard
+                key={item.callId}
+                item={item}
+                defaultExpanded={false}
+                onOpenFile={onOpenFile}
+              />
+            ))}
+          </div>
         </div>
       )}
     </div>

@@ -260,7 +260,12 @@ describe("PlanArtifactCard, Question InterruptCards, and Plan Mode ChatView flow
       expect(screen.getByTestId("plan-artifact-card")).toBeInTheDocument();
     });
     expect(screen.getByTestId("todo-block")).toHaveTextContent("Inspect existing modules");
-    expect(screen.getByTestId("subagent-card")).toHaveTextContent(
+    expect(screen.getByTestId("subagents-completed-toggle")).toHaveTextContent(
+      "Started 1 subagent",
+    );
+    fireEvent.click(screen.getByTestId("subagents-completed-toggle"));
+    fireEvent.click(within(screen.getByTestId("subagents-completed-list")).getByRole("button"));
+    expect(screen.getByTestId("subagents-completed-list")).toHaveTextContent(
       "Located 4 files in src-tauri/src",
     );
     expect(sentInputs[0]?.planMode).toBe(true);
