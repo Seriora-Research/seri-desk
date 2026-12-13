@@ -2,19 +2,20 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex as StdMutex};
 
-use seri_core::{ModelStreamer, TrajectoryRecorder};
+use seri_core::{ModelStreamer, ProviderModelStreamer, TrajectoryRecorder};
 use seri_extensions::{
     run_archivist_pass, should_trigger_archivist, ArchivistConfig, ArchivistModelContext,
     ArchivistRunReport, ArchivistTrigger, ExtensionError, MemoryStore, ReviewInbox,
 };
 use seri_providers::{
-    classify_model_tier_with_metadata, ChatMessage, ContentPart, ModelPricing, ReasoningSupport,
-    StreamRequest,
+    classify_model_tier_with_metadata, ChatMessage, ContentPart, ModelPricing, ModelTier,
+    ReasoningSupport, StallConfig, StreamRequest, TurnExecutionOptions,
 };
 use tokio_util::sync::CancellationToken;
 
-use crate::extensions::get_archivist_config_impl;
-use crate::state::{AppState, ArchivistSessionState};
+use crate::chat::routing::resolve_turn_target;
+use crate::extensions::{get_archivist_config_impl, record_memory_auto_writes_impl};
+use crate::state::{AppState, ArchivistSessionState, MemoryUpdatedPayload, MEMORY_UPDATED_EVENT};
 
 struct ArchivistSessionGuard {
     db: seri_storage::Database,
@@ -99,9 +100,125 @@ fn resolve_archivist_skills_dir(state: &AppState, workspace_roots: &[PathBuf]) -
         .unwrap_or_else(|| state.data_dir.join("skills"))
 }
 
-struct ArchivistJob {
-    db: seri_storage::Database,
+fn classify_request_tier(request: &StreamRequest, pricing: Option<&ModelPricing>) -> ModelTier {
+    classify_model_tier_with_metadata(
+        &request.provider_id,
+        &request.model_id,
+        request.credential_kind,
+        pricing,
+        !matches!(request.reasoning_support, ReasoningSupport::None),
+        Some(&request.reasoning_support),
+    )
+}
+
+pub(super) struct InheritedArchivistTarget {
+    pub streamer: Arc<dyn ModelStreamer>,
+    pub base_request: StreamRequest,
+    pub pricing: Option<ModelPricing>,
+}
+
+struct ResolvedArchivistTarget {
     streamer: Arc<dyn ModelStreamer>,
+    base_request: StreamRequest,
+    pricing: Option<ModelPricing>,
+    tier: ModelTier,
+    curator_label: String,
+}
+
+async fn resolve_archivist_execution_target(
+    state: &AppState,
+    config: &ArchivistConfig,
+    session_id: &str,
+    inherited: Option<InheritedArchivistTarget>,
+    cancel: &CancellationToken,
+) -> Option<ResolvedArchivistTarget> {
+    if let Some(ref curator) = config.curator_model {
+        if crate::arena::is_acp_provider_id(&curator.provider_id) {
+            return None;
+        }
+        match resolve_turn_target(
+            state,
+            &format!("archivist-{session_id}"),
+            &curator.provider_id,
+            &curator.model_id,
+            curator.credential_kind,
+            curator.credential_id.as_deref(),
+            &TurnExecutionOptions::default(),
+            cancel,
+        )
+        .await
+        {
+            Ok(target) => {
+                let base_request = StreamRequest {
+                    provider_id: target.provider_id.clone(),
+                    model_id: target.model_id.clone(),
+                    credential_kind: target.credential_kind,
+                    base_url: target.base_url.clone(),
+                    api_key: target.api_key.clone(),
+                    extra_headers: target.extra_headers.clone(),
+                    system_prompt: None,
+                    messages: Vec::new(),
+                    tools: Vec::new(),
+                    max_output_tokens: Some(
+                        target.max_output_tokens.map_or(2_048, |n| n.min(4_096)),
+                    ),
+                    temperature: Some(0.1),
+                    seed: None,
+                    reasoning_effort: None,
+                    capabilities: target.capabilities.clone(),
+                    reasoning_support: target.reasoning_support.clone(),
+                    openrouter: target.openrouter.clone(),
+                    service_tier: target.service_tier.clone(),
+                    ollama_num_ctx: target.ollama_num_ctx,
+                    openrouter_sort: target.openrouter_sort.clone(),
+                    stall: StallConfig::default(),
+                };
+                let streamer: Arc<dyn ModelStreamer> = Arc::new(ProviderModelStreamer::new(
+                    state.provider_client.clone(),
+                    target.adapter,
+                ));
+                let curator_label = if curator.label.trim().is_empty() {
+                    target.model_display_name
+                } else {
+                    curator.label.clone()
+                };
+                return Some(ResolvedArchivistTarget {
+                    streamer,
+                    base_request,
+                    pricing: target.pricing,
+                    tier: target.model_tier,
+                    curator_label,
+                });
+            }
+            Err(err) => {
+                eprintln!(
+                    "[seri-archivist] failed to resolve dedicated curator model '{}' for session '{session_id}': {err}",
+                    curator.model_id
+                );
+                return None;
+            }
+        }
+    }
+
+    let inh = inherited?;
+    let tier = classify_request_tier(&inh.base_request, inh.pricing.as_ref());
+    if tier == ModelTier::LocalSmall && config.skip_on_local_small {
+        return None;
+    }
+    let curator_label = inh.base_request.model_id.clone();
+    Some(ResolvedArchivistTarget {
+        streamer: inh.streamer,
+        base_request: inh.base_request,
+        pricing: inh.pricing,
+        tier,
+        curator_label,
+    })
+}
+
+struct ArchivistJob {
+    state: AppState,
+    streamer: Arc<dyn ModelStreamer>,
+    curator_label: String,
     model_ctx: ArchivistModelContext,
     messages: Vec<ChatMessage>,
     inbox: ReviewInbox,
@@ -119,7 +236,7 @@ impl ArchivistJob {
             return Ok(None);
         }
         let Some(guard) = ArchivistSessionGuard::begin(
-            self.db.clone(),
+            self.state.db.clone(),
             Arc::clone(&self.sessions),
             self.model_ctx.session_id.clone(),
         ) else {
@@ -138,28 +255,37 @@ impl ArchivistJob {
         )
         .await?;
         let project_id = self.model_ctx.project_id.as_deref().unwrap_or("general");
-        let tier = classify_model_tier_with_metadata(
-            &self.model_ctx.base_request.provider_id,
-            &self.model_ctx.base_request.model_id,
-            self.model_ctx.base_request.credential_kind,
-            self.model_ctx.pricing.as_ref(),
-            !matches!(
-                self.model_ctx.base_request.reasoning_support,
-                ReasoningSupport::None
-            ),
-            Some(&self.model_ctx.base_request.reasoning_support),
-        );
         self.trajectories.record_archivist(
             &self.model_ctx.session_id,
             project_id,
             &self.model_ctx.base_request.provider_id,
             &self.model_ctx.base_request.model_id,
-            tier,
+            self.model_ctx.curator_tier,
             self.model_ctx.base_request.credential_kind,
             &report.usage,
             &report.cost,
             report.staged.len() + report.applied_direct.len(),
         );
+        if !report.direct_memory_writes.is_empty() {
+            let _ = record_memory_auto_writes_impl(
+                &self.state,
+                &self.curator_label,
+                &report.direct_memory_writes,
+            );
+        }
+        if !report.direct_memory_writes.is_empty() || !report.staged.is_empty() {
+            self.state.emit_ui_event(
+                MEMORY_UPDATED_EVENT,
+                &MemoryUpdatedPayload {
+                    project_id: self.model_ctx.project_id.clone(),
+                    auto_saved_count: u32::try_from(report.direct_memory_writes.len())
+                        .unwrap_or(u32::MAX),
+                    staged_count: u32::try_from(report.staged.len()).unwrap_or(u32::MAX),
+                    curator_model: self.curator_label.clone(),
+                    summary: report.summary.clone(),
+                },
+            );
+        }
         guard.finish(report.next_cursor);
         Ok(Some(report))
     }
@@ -168,9 +294,7 @@ impl ArchivistJob {
 #[allow(clippy::too_many_arguments)]
 fn build_archivist_job(
     state: &AppState,
-    streamer: Arc<dyn ModelStreamer>,
-    base_request: StreamRequest,
-    pricing: Option<ModelPricing>,
+    resolved: ResolvedArchivistTarget,
     session_id: &str,
     project_id: &str,
     workspace_roots: &[PathBuf],
@@ -180,13 +304,14 @@ fn build_archivist_job(
     cancel: CancellationToken,
 ) -> ArchivistJob {
     let mut model_ctx = ArchivistModelContext::new(
-        base_request,
+        resolved.base_request,
         session_id,
         Some(project_id.to_string()),
         config,
         trigger,
     );
-    model_ctx.pricing = pricing;
+    model_ctx.curator_tier = resolved.tier;
+    model_ctx.pricing = resolved.pricing;
     if let Ok(extensions) =
         state
             .plugins
@@ -199,8 +324,9 @@ fn build_archivist_job(
             .collect();
     }
     ArchivistJob {
-        db: state.db.clone(),
-        streamer,
+        state: state.clone(),
+        streamer: resolved.streamer,
+        curator_label: resolved.curator_label,
         model_ctx,
         messages,
         inbox: state.review_inbox(),
@@ -212,13 +338,38 @@ fn build_archivist_job(
     }
 }
 
-fn spawn_archivist_job(job: ArchivistJob) {
-    let session_id_for_log = job.model_ctx.session_id.clone();
+#[allow(clippy::too_many_arguments)]
+fn spawn_resolved_archivist(
+    state: AppState,
+    config: ArchivistConfig,
+    inherited: Option<InheritedArchivistTarget>,
+    session_id: String,
+    project_id: String,
+    workspace_roots: Vec<PathBuf>,
+    messages: Vec<ChatMessage>,
+    trigger: ArchivistTrigger,
+) {
+    let cancel = state.scheduler_cancel.child_token();
     tokio::spawn(async move {
+        let Some(resolved) =
+            resolve_archivist_execution_target(&state, &config, &session_id, inherited, &cancel)
+                .await
+        else {
+            return;
+        };
+        let job = build_archivist_job(
+            &state,
+            resolved,
+            &session_id,
+            &project_id,
+            &workspace_roots,
+            messages,
+            trigger,
+            config,
+            cancel,
+        );
         if let Err(err) = job.run().await {
-            eprintln!(
-                "[seri-archivist] background pass failed for session '{session_id_for_log}': {err}"
-            );
+            eprintln!("[seri-archivist] background pass failed for session '{session_id}': {err}");
         }
     });
 }
@@ -251,20 +402,20 @@ pub(super) fn maybe_spawn_archivist_for_turn(
     ) else {
         return;
     };
-    let job = build_archivist_job(
-        state,
-        streamer,
-        base_request,
-        pricing,
-        session_id,
-        project_id,
-        workspace_roots,
+    spawn_resolved_archivist(
+        state.clone(),
+        config,
+        Some(InheritedArchivistTarget {
+            streamer,
+            base_request,
+            pricing,
+        }),
+        session_id.to_string(),
+        project_id.to_string(),
+        workspace_roots.to_vec(),
         messages.to_vec(),
         trigger,
-        config,
-        state.scheduler_cancel.child_token(),
     );
-    spawn_archivist_job(job);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -284,20 +435,57 @@ pub(super) fn maybe_spawn_archivist_for_compaction(
     if !config.enabled || messages.is_empty() {
         return;
     }
-    let job = build_archivist_job(
-        state,
-        streamer,
-        base_request,
-        pricing,
-        session_id,
-        project_id,
-        workspace_roots,
+    spawn_resolved_archivist(
+        state.clone(),
+        config,
+        Some(InheritedArchivistTarget {
+            streamer,
+            base_request,
+            pricing,
+        }),
+        session_id.to_string(),
+        project_id.to_string(),
+        workspace_roots.to_vec(),
         messages,
         ArchivistTrigger::NearCompaction,
-        config,
-        state.scheduler_cancel.child_token(),
     );
-    spawn_archivist_job(job);
+}
+
+/// Triggers the background Archivist for non-HTTP or multi-turn autonomous sessions
+/// (Google Antigravity ACP turns, `/persistent` completions, and `/swarm` completions).
+/// Requires a configured dedicated `curator_model` so we never silently fall back to
+/// an unauthorized provider or API key.
+pub(crate) fn maybe_spawn_archivist_for_session_completion(
+    state: &AppState,
+    session_id: &str,
+    project_id: &str,
+    workspace_roots: &[PathBuf],
+    messages: Vec<ChatMessage>,
+    enforce_tool_threshold: bool,
+) {
+    let Ok(config) = get_archivist_config_impl(state) else {
+        return;
+    };
+    if !config.enabled || messages.is_empty() || config.curator_model.is_none() {
+        return;
+    }
+    if enforce_tool_threshold {
+        let cursor = state.archivist_cursor(session_id);
+        let tool_calls_since_run = count_tool_calls_since(&messages, cursor);
+        if should_trigger_archivist(&config, tool_calls_since_run, None, 0, 1.0).is_none() {
+            return;
+        }
+    }
+    spawn_resolved_archivist(
+        state.clone(),
+        config,
+        None,
+        session_id.to_string(),
+        project_id.to_string(),
+        workspace_roots.to_vec(),
+        messages,
+        ArchivistTrigger::SessionComplete,
+    );
 }
 
 #[cfg(test)]
@@ -328,11 +516,24 @@ pub(crate) async fn maybe_run_archivist_for_turn(
     ) else {
         return Ok(None);
     };
+    let Some(resolved) = resolve_archivist_execution_target(
+        state,
+        &config,
+        session_id,
+        Some(InheritedArchivistTarget {
+            streamer,
+            base_request,
+            pricing,
+        }),
+        &cancel,
+    )
+    .await
+    else {
+        return Ok(None);
+    };
     let job = build_archivist_job(
         state,
-        streamer,
-        base_request,
-        pricing,
+        resolved,
         session_id,
         project_id,
         workspace_roots,

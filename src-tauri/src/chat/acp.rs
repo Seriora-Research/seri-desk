@@ -452,6 +452,17 @@ where
             state_guard.set_final(SessionAgentState::Idle);
             drop(state_guard);
             drop(turn_guard);
+            if !input.plan_mode && !cancel.is_cancelled() && reason == DoneReason::NoToolCall {
+                let roots: Vec<PathBuf> = project.roots.iter().map(PathBuf::from).collect();
+                super::maybe_spawn_archivist_for_session_completion(
+                    state,
+                    &session_id,
+                    &session.project_id,
+                    &roots,
+                    archive.messages.clone(),
+                    true,
+                );
+            }
             load_session_transcript_impl(state, &session_id)
         }
         Err(AcpError::Cancelled) => {

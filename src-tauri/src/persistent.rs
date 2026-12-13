@@ -1349,6 +1349,45 @@ async fn execute_persistent_loop_inner(
             PersistentRunStatus::Completed | PersistentRunStatus::WaitingHuman
         ) {
             persist_final_report_and_notify(state, app, &record, Some(&audit_decision.reason));
+            if next_status == PersistentRunStatus::Completed {
+                let archivist_messages = vec![
+                    ChatMessage {
+                        role: MessageRole::User,
+                        parts: vec![ContentPart::Text {
+                            text: format!("Persistent goal: {}", record.goal),
+                        }],
+                    },
+                    ChatMessage {
+                        role: MessageRole::Assistant,
+                        parts: vec![ContentPart::Text {
+                            text: format!(
+                                "Completed after {} cycle(s).\nReason: {}\nSummary: {}\nKey discoveries:\n{}",
+                                record.current_cycle,
+                                audit_decision.reason,
+                                phase_summary,
+                                record
+                                    .working_ledger
+                                    .hypotheses_tried
+                                    .iter()
+                                    .map(|h| format!(
+                                        "- [Cycle {}] {}: {} ({})",
+                                        h.cycle, h.approach, h.outcome, h.evidence
+                                    ))
+                                    .collect::<Vec<_>>()
+                                    .join("\n")
+                            ),
+                        }],
+                    },
+                ];
+                crate::chat::maybe_spawn_archivist_for_session_completion(
+                    state,
+                    &record.session_id,
+                    &record.project_id,
+                    &stored.workspace_roots,
+                    archivist_messages,
+                    false,
+                );
+            }
             return Ok(build_run_view(state, record));
         }
 

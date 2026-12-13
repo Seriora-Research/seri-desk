@@ -35,6 +35,7 @@ pub const BROWSER_STATE_CHANGED_EVENT: &str = "browser-state-changed";
 pub const BACKGROUND_TURN_EVENT: &str = "background-turn-event";
 pub const REFLEX_RUN_EVENT: &str = "reflex-run-event";
 pub const MODE_PROGRESS_EVENT: &str = "mode-progress-event";
+pub const MEMORY_UPDATED_EVENT: &str = "memory-updated";
 
 pub type UiEventEmitter = Arc<dyn Fn(&str, serde_json::Value) + Send + Sync>;
 
@@ -79,6 +80,16 @@ pub struct BrowserStateChangedPayload {
     pub session_id: String,
     pub active: bool,
     pub current_url: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MemoryUpdatedPayload {
+    pub project_id: Option<String>,
+    pub auto_saved_count: u32,
+    pub staged_count: u32,
+    pub curator_model: String,
+    pub summary: Option<String>,
 }
 
 #[derive(Debug, Default, Clone, Copy)]

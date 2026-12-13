@@ -79,8 +79,11 @@ export const commands = {
 	rejectReviewProposal: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("reject_review_proposal", { id }, options),
 	getMemoryContents: (projectId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<MemoryContentsView_Serialize>("get_memory_contents", { projectId }, options),
 	saveMemoryContent: (scope: string, projectId: string | null, content: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("save_memory_content", { scope, projectId, content }, options),
-	getArchivistConfig: (options?: InvokeOptions) => __TAURI_INVOKE<ArchivistConfig>("get_archivist_config", undefined, options),
-	updateArchivistConfig: (config: ArchivistConfig, options?: InvokeOptions) => __TAURI_INVOKE<ArchivistConfig>("update_archivist_config", { config }, options),
+	getArchivistConfig: (options?: InvokeOptions) => __TAURI_INVOKE<ArchivistConfig_Serialize>("get_archivist_config", undefined, options),
+	updateArchivistConfig: (config: ArchivistConfig_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<ArchivistConfig_Serialize>("update_archivist_config", { config }, options),
+	listMemoryAutoWrites: (options?: InvokeOptions) => __TAURI_INVOKE<MemoryAutoWriteRecord_Serialize[]>("list_memory_auto_writes", undefined, options),
+	undoMemoryAutoWrite: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<MemoryAutoWriteRecord_Serialize[]>("undo_memory_auto_write", { id }, options),
+	consolidateMemory: (projectId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<MemoryConsolidateOutcome>("consolidate_memory", { projectId }, options),
 	getPolicyOverview: (tier: ModelTier, options?: InvokeOptions) => __TAURI_INVOKE<PolicyOverviewView_Serialize>("get_policy_overview", { tier }, options),
 	savePolicyContent: (tier: ModelTier, content: string, note: string | null, options?: InvokeOptions) => __TAURI_INVOKE<PolicyOverviewView_Serialize>("save_policy_content", { tier, content, note }, options),
 	rollbackPolicyVersion: (tier: ModelTier, version: number, options?: InvokeOptions) => __TAURI_INVOKE<PolicyOverviewView_Serialize>("rollback_policy_version", { tier, version }, options),
@@ -306,10 +309,44 @@ export type ApplySwarmOutcome_Serialize = {
 	appliedFiles: string[],
 };
 
-export type ArchivistConfig = {
+export type ArchivistApprovalMode = "review-all" | "smart-auto" | "auto-all";
+
+export type ArchivistConfig = ArchivistConfig_Serialize | ArchivistConfig_Deserialize;
+
+export type ArchivistConfig_Deserialize = {
+	enabled: boolean,
+	approvalRequired?: boolean,
+	approvalMode?: ArchivistApprovalMode,
+	toolCountThreshold?: number,
+	curatorModel?: ArchivistModelRoute_Deserialize | null,
+	skipOnLocalSmall?: boolean,
+};
+
+export type ArchivistConfig_Serialize = {
 	enabled: boolean,
 	approvalRequired: boolean,
+	approvalMode: ArchivistApprovalMode,
 	toolCountThreshold: number,
+	curatorModel: ArchivistModelRoute_Serialize | null,
+	skipOnLocalSmall: boolean,
+};
+
+export type ArchivistModelRoute = ArchivistModelRoute_Serialize | ArchivistModelRoute_Deserialize;
+
+export type ArchivistModelRoute_Deserialize = {
+	label: string,
+	providerId: string,
+	modelId: string,
+	credentialKind: CredentialKind,
+	credentialId?: string | null,
+};
+
+export type ArchivistModelRoute_Serialize = {
+	label: string,
+	providerId: string,
+	modelId: string,
+	credentialKind: CredentialKind,
+	credentialId: string | null,
 };
 
 export type ArenaContenderSpec = ArenaContenderSpec_Serialize | ArenaContenderSpec_Deserialize;
@@ -1208,6 +1245,45 @@ export type McpToolDescriptor = {
 	description: string,
 	inputSchema: unknown,
 	fingerprint: string,
+};
+
+export type MemoryAutoWriteRecord = MemoryAutoWriteRecord_Serialize | MemoryAutoWriteRecord_Deserialize;
+
+export type MemoryAutoWriteRecord_Deserialize = {
+	id: string,
+	scopeKey: string,
+	projectId?: string | null,
+	scopeLabel: string,
+	action: string,
+	reason: string,
+	previousContent: string,
+	newContent: string,
+	addedLine?: string | null,
+	curatorModel: string,
+	createdAtMs: number,
+	reverted?: boolean,
+};
+
+export type MemoryAutoWriteRecord_Serialize = {
+	id: string,
+	scopeKey: string,
+	projectId: string | null,
+	scopeLabel: string,
+	action: string,
+	reason: string,
+	previousContent: string,
+	newContent: string,
+	addedLine: string | null,
+	curatorModel: string,
+	createdAtMs: number,
+	reverted: boolean,
+};
+
+export type MemoryConsolidateOutcome = {
+	summary: string,
+	directWrites: number,
+	stagedProposals: number,
+	curatorModel: string,
 };
 
 export type MemoryContentsView = MemoryContentsView_Serialize | MemoryContentsView_Deserialize;

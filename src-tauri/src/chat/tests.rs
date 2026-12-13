@@ -1439,6 +1439,7 @@ async fn archivist_triggers_on_tool_count_threshold_and_stages_pending_review_pr
             enabled: true,
             approval_required: true,
             tool_count_threshold: 2,
+            ..Default::default()
         },
     )
     .unwrap();
@@ -1536,6 +1537,39 @@ async fn archivist_triggers_on_tool_count_threshold_and_stages_pending_review_pr
             is_error: false,
         }],
     });
+
+    // Guardrail: by default (`skip_on_local_small = true`), a LocalSmall chat model without
+    // a dedicated curator model is skipped so weak local models never pollute memory.
+    let skipped_local_small = maybe_run_archivist_for_turn(
+        &state,
+        Arc::clone(&streamer),
+        base_request.clone(),
+        None,
+        &session.id,
+        &project.id,
+        &workspace_roots,
+        &messages,
+        Some(900),
+        32_768,
+        0.5,
+        CancellationToken::new(),
+    )
+    .await
+    .unwrap();
+    assert!(skipped_local_small.is_none());
+
+    // Opting out of the LocalSmall guardrail (or using a Strong model) runs the pass normally.
+    update_archivist_config_impl(
+        &state,
+        ArchivistConfig {
+            enabled: true,
+            approval_required: true,
+            tool_count_threshold: 2,
+            skip_on_local_small: false,
+            ..Default::default()
+        },
+    )
+    .unwrap();
 
     let report = maybe_run_archivist_for_turn(
         &state,

@@ -11,6 +11,7 @@ import {
   type BackgroundTurnEvent,
   type BrowserStateChangedEvent,
   type MailboxUpdatedEvent,
+  type MemoryUpdatedEvent,
   type SessionInterruptEvent,
   type SessionStateChangedEvent,
   useAppSelector,
@@ -191,6 +192,9 @@ export function App({ store = useAppStore }: AppProps) {
       }),
       listen<ModeProgressEvent_Deserialize>("mode-progress-event", (event) => {
         store.getState().handleModeProgressEvent(event.payload);
+      }),
+      listen<MemoryUpdatedEvent>("memory-updated", (event) => {
+        store.getState().handleMemoryUpdated(event.payload);
       }),
     ])
       .then((fns) => {
