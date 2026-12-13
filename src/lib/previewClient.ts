@@ -9,6 +9,7 @@ import type {
   ChatMessageView_Serialize,
   CheckpointRecord,
   CodexOAuthConfig,
+  CompiledReflexDraft_Serialize,
   CredentialAccountsOverview_Serialize,
   DesktopPreferences_Serialize,
   DeviceFlowChallenge,
@@ -40,6 +41,8 @@ import type {
   PolicyOverviewView_Serialize,
   Project,
   ProviderKind,
+  ReflexRecord_Serialize,
+  ReflexRunRecord_Serialize,
   RestoreOutcome,
   RestorePlan,
   ReviewProposalView_Serialize,
@@ -1301,6 +1304,9 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
     ],
     ...(seed.lspStatus ?? {}),
   };
+
+  const previewReflexes: ReflexRecord_Serialize[] = [];
+  const previewReflexRuns: Record<string, ReflexRunRecord_Serialize[]> = {};
 
   let browserStatus: BrowserRuntimeStatus_Serialize = {
     enabled: true,
@@ -3766,6 +3772,147 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
         ...browserStatus,
         activeSessions: browserStatus.activeSessions.map((s) => ({ ...s })),
       };
+    },
+    async compileReflexFromSession(sessionId) {
+      const session = sessions.get(sessionId);
+      if (!session) {
+        throw new Error(`Session '${sessionId}' not found.`);
+      }
+      const sessionMsgs = messages.filter((m) => m.sessionId === sessionId);
+      const steps: CompiledReflexDraft_Serialize["steps"] = [];
+      let idx = 0;
+      for (const msg of sessionMsgs) {
+        for (const part of msg.parts ?? []) {
+          if (part.type === "toolCall") {
+            idx += 1;
+            steps.push({
+              id: `step-${idx}`,
+              label: `Run ${part.name}`,
+              toolName: part.name,
+              argumentsJson: part.argumentsJson,
+              assertions: part.name === "shell" ? [{ kind: "exit-code-zero", value: null }] : [],
+              continueOnError: false,
+            });
+          }
+        }
+      }
+      if (steps.length === 0) {
+        steps.push({
+          id: "step-1",
+          label: "Run workspace verification",
+          toolName: "shell",
+          argumentsJson: JSON.stringify({ command: "git status --short" }),
+          assertions: [{ kind: "exit-code-zero", value: null }],
+          continueOnError: false,
+        });
+      }
+      return {
+        projectId: session.projectId,
+        sourceSessionId: session.id,
+        name: session.title || "Compiled Reflex",
+        description: `Compiled deterministic workflow with ${steps.length} step(s).`,
+        params: [],
+        steps,
+        skippedSteps: 0,
+        allowSelfHeal: true,
+      };
+    },
+    async listReflexes(projectId) {
+      const list = projectId
+        ? previewReflexes.filter((r) => r.projectId === projectId)
+        : previewReflexes;
+      return list.map((r) => ({ ...r, params: [...r.params], steps: [...r.steps] }));
+    },
+    async saveReflex(input) {
+      const now = Date.now();
+      const normalizedSteps = input.steps.map((s) => ({
+        ...s,
+        assertions: s.assertions.map((a) => ({ kind: a.kind, value: a.value ?? null })),
+      }));
+      if (input.id) {
+        const existing = previewReflexes.find((r) => r.id === input.id);
+        if (!existing) throw new Error(`Reflex '${input.id}' not found.`);
+        existing.name = input.name;
+        existing.description = input.description;
+        existing.params = [...input.params];
+        existing.steps = normalizedSteps;
+        existing.allowSelfHeal = input.allowSelfHeal;
+        existing.version += 1;
+        existing.updatedAtMs = now;
+        return { ...existing };
+      }
+      const created: ReflexRecord_Serialize = {
+        id: nextId("reflex"),
+        projectId: input.projectId,
+        name: input.name,
+        description: input.description,
+        sourceSessionId: input.sourceSessionId ?? null,
+        params: [...input.params],
+        steps: normalizedSteps,
+        allowSelfHeal: input.allowSelfHeal,
+        version: 1,
+        runCount: 0,
+        lastRunAtMs: null,
+        lastStatus: null,
+        createdAtMs: now,
+        updatedAtMs: now,
+      };
+      previewReflexes.unshift(created);
+      return { ...created };
+    },
+    async deleteReflex(id) {
+      const before = previewReflexes.length;
+      const idx = previewReflexes.findIndex((r) => r.id === id);
+      if (idx >= 0) {
+        previewReflexes.splice(idx, 1);
+      }
+      delete previewReflexRuns[id];
+      return previewReflexes.length < before;
+    },
+    async runReflex(input) {
+      const reflex = previewReflexes.find((r) => r.id === input.reflexId);
+      if (!reflex) throw new Error(`Reflex '${input.reflexId}' not found.`);
+      const now = Date.now();
+      const stepResults = reflex.steps.map((step) => ({
+        stepId: step.id,
+        label: step.label,
+        toolName: step.toolName,
+        status: "passed" as const,
+        durationMs: 18,
+        tokensUsed: 0,
+        healed: false,
+        healReason: null,
+        repairedArgumentsJson: null,
+        assertionSummary: "Verified (exit=0)",
+        outputPreview: "ok",
+        error: null,
+      }));
+      const run: ReflexRunRecord_Serialize = {
+        id: nextId("reflex-run"),
+        reflexId: reflex.id,
+        projectId: reflex.projectId,
+        status: "succeeded",
+        paramValues: input.paramValues,
+        stepResults,
+        totalDurationMs: stepResults.length * 18,
+        totalTokens: 0,
+        healedSteps: 0,
+        patchProposalId: null,
+        startedAtMs: now,
+        finishedAtMs: now + stepResults.length * 18,
+      };
+      reflex.runCount += 1;
+      reflex.lastRunAtMs = now;
+      reflex.lastStatus = "succeeded";
+      previewReflexRuns[reflex.id] = [run, ...(previewReflexRuns[reflex.id] ?? [])];
+      return run;
+    },
+    async cancelReflexRun() {
+      return false;
+    },
+    async listReflexRuns(reflexId, limit) {
+      const list = previewReflexRuns[reflexId] ?? [];
+      return list.slice(0, limit ?? 20);
     },
   };
 }

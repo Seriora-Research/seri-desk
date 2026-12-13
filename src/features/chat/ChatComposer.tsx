@@ -45,6 +45,7 @@ const SLASH_COMMAND_ICONS: Record<SlashCommandIcon, LucideIcon> = {
   undo: Undo2,
   new: Plus,
   evolve: Sparkles,
+  reflex: Zap,
   skill: Sparkles,
 };
 
@@ -88,6 +89,7 @@ export function ChatComposer() {
   const compactActiveSession = useAppSelector((s) => s.compactActiveSession);
   const undoLastCheckpoint = useAppSelector((s) => s.undoLastCheckpoint);
   const openEvolveModal = useAppSelector((s) => s.openEvolveModal);
+  const openReflexes = useAppSelector((s) => s.openReflexes);
   const sendMessage = useAppSelector((s) => s.sendMessage);
   const sendSessionMail = useAppSelector((s) => s.sendSessionMail);
   const cancelActiveTurn = useAppSelector((s) => s.cancelActiveTurn);
@@ -321,6 +323,12 @@ export function ChatComposer() {
     if (cmd.name === "evolve") {
       resetDraft();
       openEvolveModal();
+      return true;
+    }
+
+    if (cmd.name === "reflex") {
+      resetDraft();
+      openReflexes();
       return true;
     }
 

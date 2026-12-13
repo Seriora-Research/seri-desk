@@ -18,6 +18,7 @@ import {
   Settings,
   Square,
   X,
+  Zap,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { SeriLogo } from "../../components/SeriLogo";
@@ -74,6 +75,7 @@ export function ChatHeader() {
   const applySessionWorktree = useAppSelector((s) => s.applySessionWorktree);
   const discardSessionWorktree = useAppSelector((s) => s.discardSessionWorktree);
   const closeSessionBrowser = useAppSelector((s) => s.closeSessionBrowser);
+  const compileSessionToReflex = useAppSelector((s) => s.compileSessionToReflex);
 
   const activeProject = projects.find((project) => project.id === activeProjectId) ?? projects[0];
   const projectSessions = sessions ?? [];
@@ -644,6 +646,23 @@ export function ChatHeader() {
                   role="menu"
                   className="absolute top-8 right-0 z-40 w-44 rounded-lg bg-[#18181d] p-1 shadow-2xl ring-1 ring-white/[0.08]"
                 >
+                  <button
+                    type="button"
+                    role="menuitem"
+                    data-testid="compile-reflex-btn"
+                    disabled={isStreaming || messageCount === 0}
+                    onClick={() => {
+                      setActionsMenuOpen(false);
+                      if (activeSession) {
+                        void compileSessionToReflex(activeSession.id);
+                      }
+                    }}
+                    className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-[12px] text-[#D4D4D8] transition-colors hover:bg-white/[0.06] hover:text-[#FAFAFA] disabled:opacity-40"
+                  >
+                    <Zap className="h-3.5 w-3.5 text-[#86efac]" strokeWidth={1.5} />
+                    <span>Compile to Reflex</span>
+                  </button>
+
                   <button
                     type="button"
                     role="menuitem"

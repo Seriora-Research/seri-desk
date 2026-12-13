@@ -13,6 +13,7 @@ import {
   type CheckpointRecord,
   type CodexOAuthConfig,
   type CompactionOutcomeView,
+  type CompiledReflexDraft_Serialize,
   type CreateAgentSessionRequest_Deserialize,
   type CreateLocalEndpointInput,
   type CreateProjectInput,
@@ -53,10 +54,14 @@ import {
   type PolicyOverviewView_Serialize,
   type Project,
   type ProviderStatusView_Serialize,
+  type ReflexRecord_Serialize,
+  type ReflexRunRecord_Serialize,
   type RestoreOutcome,
   type RestorePlan,
   type ReviewProposalView_Serialize,
   type RunPolicyEvolveInput_Deserialize,
+  type RunReflexInput_Deserialize,
+  type SaveReflexInput_Deserialize,
   type SaveSubagentRoleRoutesInput,
   type SaveUserMcpServerInput_Deserialize,
   type SaveWebSearchConfigInput_Deserialize,
@@ -337,6 +342,13 @@ export interface DesktopClient {
   getBrowserRuntimeStatus(): Promise<BrowserRuntimeStatus_Serialize>;
   updateBrowserConfig(config: BrowserConfig_Deserialize): Promise<BrowserRuntimeStatus_Serialize>;
   closeSessionBrowser(sessionId: string): Promise<BrowserRuntimeStatus_Serialize>;
+  compileReflexFromSession(sessionId: string): Promise<CompiledReflexDraft_Serialize>;
+  listReflexes(projectId?: string | null): Promise<ReflexRecord_Serialize[]>;
+  saveReflex(input: SaveReflexInput_Deserialize): Promise<ReflexRecord_Serialize>;
+  deleteReflex(id: string): Promise<boolean>;
+  runReflex(input: RunReflexInput_Deserialize): Promise<ReflexRunRecord_Serialize>;
+  cancelReflexRun(runId: string): Promise<boolean>;
+  listReflexRuns(reflexId: string, limit?: number | null): Promise<ReflexRunRecord_Serialize[]>;
 }
 
 export function isTauriRuntime(): boolean {
@@ -584,6 +596,13 @@ export function createTauriClient(): DesktopClient {
     getBrowserRuntimeStatus: () => commands.getBrowserRuntimeStatus(),
     updateBrowserConfig: (config) => commands.updateBrowserConfig(config),
     closeSessionBrowser: (sessionId) => commands.closeSessionBrowser(sessionId),
+    compileReflexFromSession: (sessionId) => commands.compileReflexFromSession(sessionId),
+    listReflexes: (projectId) => commands.listReflexes(projectId ?? null),
+    saveReflex: (input) => commands.saveReflex(input),
+    deleteReflex: (id) => commands.deleteReflex(id),
+    runReflex: (input) => commands.runReflex(input),
+    cancelReflexRun: (runId) => commands.cancelReflexRun(runId),
+    listReflexRuns: (reflexId, limit) => commands.listReflexRuns(reflexId, limit ?? null),
   };
 }
 
