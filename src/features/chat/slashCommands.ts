@@ -13,6 +13,7 @@ export type SlashCommandIcon =
   | "evolve"
   | "reflex"
   | "arena"
+  | "persistent"
   | "skill";
 
 export interface SlashCommandDef {
@@ -137,6 +138,16 @@ export const BUILTIN_SLASH_COMMANDS: readonly SlashCommandDef[] = [
     accent: "indigo",
     colorClass: "text-[#93c5fd]",
     icon: "arena",
+    kind: "builtin",
+  },
+  {
+    name: "persistent",
+    command: "/persistent",
+    description: "Run an autonomous multi-cycle goal inline with verification and self-audit.",
+    takesArgs: true,
+    accent: "violet",
+    colorClass: "text-[#c4b5fd]",
+    icon: "persistent",
     kind: "builtin",
   },
 ];

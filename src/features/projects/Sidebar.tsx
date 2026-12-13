@@ -10,6 +10,7 @@ import {
   FolderPlus,
   GitBranch,
   Globe,
+  Infinity as InfinityIcon,
   Plus,
   Settings,
   Swords,
@@ -49,6 +50,24 @@ export function Sidebar() {
   const activeSessionId = useAppSelector((s) => s.activeSessionId);
   const splitSessionId = useAppSelector((s) => s.splitSessionId);
   const arenaRunningSessionId = useAppSelector((s) => s.arenaRunningSessionId);
+  const persistentActiveKey = useAppSelector((s) =>
+    Object.entries(s.persistentRunsBySession)
+      .filter(
+        ([, run]) =>
+          run.status === "planning" ||
+          run.status === "working" ||
+          run.status === "verifying" ||
+          run.status === "auditing" ||
+          run.status === "resting",
+      )
+      .map(([id]) => id)
+      .sort()
+      .join(","),
+  );
+  const persistentActiveIds = useMemo(
+    () => new Set(persistentActiveKey ? persistentActiveKey.split(",") : []),
+    [persistentActiveKey],
+  );
   const activeStreamingKey = useAppSelector((s) =>
     Object.entries(s.streamingBySession)
       .filter(([, value]) => value.turnActive)
@@ -269,8 +288,10 @@ export function Sidebar() {
     const isWorking =
       activeStreamingIds.has(session.id) ||
       session.agentState === "working" ||
-      arenaRunningSessionId === session.id;
+      arenaRunningSessionId === session.id ||
+      persistentActiveIds.has(session.id);
     const isArenaSession = session.title.startsWith("Arena · ");
+    const isPersistentSession = session.title.startsWith("Persistent · ");
     const isWaitingApproval =
       pendingInterruptIds.has(session.id) || session.agentState === "waiting-human";
     const isError = session.agentState === "error";
@@ -299,6 +320,13 @@ export function Sidebar() {
             {isArenaSession && (
               <Swords
                 aria-label="Arena session"
+                className="h-3 w-3 shrink-0 text-[#8E8E99]"
+                strokeWidth={1.65}
+              />
+            )}
+            {isPersistentSession && (
+              <InfinityIcon
+                aria-label="Persistent session"
                 className="h-3 w-3 shrink-0 text-[#8E8E99]"
                 strokeWidth={1.65}
               />
