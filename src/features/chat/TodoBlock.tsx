@@ -1,59 +1,86 @@
-import { CheckCircle2, Circle, CircleDot, ListTodo } from "lucide-react";
+import { Check, ChevronDown, ChevronRight, Circle } from "lucide-react";
+import { useEffect, useState } from "react";
 import type { TodoItem } from "../../bindings/tauri";
+import { SubagentDotsSpinner } from "./SubagentCard";
 
 export interface TodoBlockProps {
   items: readonly TodoItem[];
 }
 
 export function TodoBlock({ items }: TodoBlockProps) {
+  const doneCount = items.filter((item) => item.status === "done").length;
+  const allDone = items.length > 0 && doneCount === items.length;
+  const [collapsed, setCollapsed] = useState(allDone);
+
+  useEffect(() => {
+    setCollapsed(allDone);
+  }, [allDone]);
+
   if (items.length === 0) {
     return null;
   }
 
-  const doneCount = items.filter((item) => item.status === "done").length;
+  if (allDone && collapsed) {
+    return (
+      <section data-testid="todo-block" aria-label="Session task checklist" className="w-full">
+        <button
+          type="button"
+          data-testid="todo-block-toggle"
+          aria-expanded={false}
+          onClick={() => setCollapsed(false)}
+          className="inline-flex items-center gap-1.5 py-0.5 text-[12px] font-medium text-[#71717A] transition-colors hover:text-[#E4E4E7]"
+        >
+          <Check className="h-3.5 w-3.5 shrink-0 text-[#4ade80]/80" strokeWidth={1.8} />
+          <span>
+            Completed {items.length} {items.length === 1 ? "step" : "steps"}
+          </span>
+          <ChevronRight className="h-3 w-3 shrink-0 opacity-70" strokeWidth={1.75} />
+        </button>
+      </section>
+    );
+  }
 
   return (
     <section
       data-testid="todo-block"
       aria-label="Session task checklist"
-      className="w-full rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-4 py-3"
+      className="group/todo relative w-full rounded-xl border border-white/[0.07] bg-[#111115] px-4 py-3"
     >
-      <div className="flex items-center justify-between gap-2 pb-2">
-        <div className="flex items-center gap-2">
-          <ListTodo className="h-3.5 w-3.5 text-[var(--text-secondary)]" strokeWidth={1.5} />
-          <span className="text-xs font-medium text-[var(--text-primary)]">Checklist</span>
-        </div>
-        <span className="font-mono text-[11px] text-[var(--text-muted)]">
-          {doneCount}/{items.length}
-        </span>
-      </div>
+      {allDone && (
+        <button
+          type="button"
+          data-testid="todo-block-toggle"
+          aria-expanded={true}
+          onClick={() => setCollapsed(true)}
+          className="mb-2 inline-flex items-center gap-1.5 text-[11.5px] font-medium text-[#71717A] transition-colors hover:text-[#E4E4E7]"
+        >
+          <span>
+            Completed {items.length} {items.length === 1 ? "step" : "steps"}
+          </span>
+          <ChevronDown className="h-3 w-3 shrink-0 opacity-70" strokeWidth={1.75} />
+        </button>
+      )}
 
-      <ul className="flex flex-col gap-1.5">
+      <ul className="flex flex-col gap-2">
         {items.map((item) => (
-          <li key={item.id} className="flex items-start gap-2 text-xs">
+          <li key={item.id} className="flex items-start gap-2.5 text-[13px] leading-[1.4]">
             {item.status === "done" ? (
-              <CheckCircle2
-                className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#4ade80]"
-                strokeWidth={1.75}
+              <Check
+                className="mt-[3px] h-3.5 w-3.5 shrink-0 text-[#4ade80]/80"
+                strokeWidth={1.8}
               />
             ) : item.status === "in_progress" ? (
-              <CircleDot
-                className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#93c5fd]"
-                strokeWidth={1.75}
-              />
+              <SubagentDotsSpinner className="mt-[3px] h-3.5 w-3.5 text-[#D4D4D8]" />
             ) : (
-              <Circle
-                className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]"
-                strokeWidth={1.5}
-              />
+              <Circle className="mt-[3px] h-3.5 w-3.5 shrink-0 text-[#52525B]" strokeWidth={1.5} />
             )}
             <span
               className={
                 item.status === "done"
-                  ? "text-[var(--text-muted)] line-through"
+                  ? "text-[#71717A]"
                   : item.status === "in_progress"
-                    ? "font-medium text-[var(--text-primary)]"
-                    : "text-[var(--text-secondary)]"
+                    ? "text-[#FAFAFA]"
+                    : "text-[#A1A1AA]"
               }
             >
               {item.content}
