@@ -19,6 +19,7 @@ import type {
   GrokOAuthConfig,
   SubscriptionAccountView_Serialize,
 } from "../../bindings/tauri";
+import { ProviderLogo } from "../../components/ProviderLogo";
 import { Badge, Button, Input } from "../../components/ui";
 import { formatError } from "../../lib/ipc";
 import { useAppSelector } from "../../stores/appStore";
@@ -99,6 +100,12 @@ export function SubscriptionsSettings() {
   const disconnectSubscriptionAccount = useAppSelector((s) => s.disconnectSubscriptionAccount);
   const updateGrokOauthConfig = useAppSelector((s) => s.updateGrokOauthConfig);
   const updateCodexOauthConfig = useAppSelector((s) => s.updateCodexOauthConfig);
+  const acpStatus = useAppSelector((s) => s.acpStatus);
+  const acpLoading = useAppSelector((s) => s.acpLoading);
+  const refreshAcpStatus = useAppSelector((s) => s.refreshAcpStatus);
+  const refreshAcpModels = useAppSelector((s) => s.refreshAcpModels);
+  const startAcpLogin = useAppSelector((s) => s.startAcpLogin);
+  const setAcpBinaryPath = useAppSelector((s) => s.setAcpBinaryPath);
 
   const mountedRef = useRef(true);
   useEffect(() => {
@@ -127,6 +134,10 @@ export function SubscriptionsSettings() {
     credentialAccounts?.codexConfig ?? overview?.codexConfig ?? DEFAULT_CODEX_CONFIG,
   );
   const [savingConfig, setSavingConfig] = useState(false);
+  const [acpPathOpen, setAcpPathOpen] = useState(false);
+  const [acpPathDraft, setAcpPathDraft] = useState(acpStatus?.customBinaryPath ?? "");
+  const [acpBusy, setAcpBusy] = useState<"login" | "refresh" | "path" | null>(null);
+  const [acpFeedback, setAcpFeedback] = useState<CardFeedback | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -135,10 +146,17 @@ export function SubscriptionsSettings() {
         setLoadError(formatError(err));
       }
     });
+    refreshAcpStatus().catch(() => {
+      // Non-fatal: card renders actionable status/error state.
+    });
     return () => {
       active = false;
     };
-  }, [refreshSubscriptionsOverview]);
+  }, [refreshSubscriptionsOverview, refreshAcpStatus]);
+
+  useEffect(() => {
+    setAcpPathDraft(acpStatus?.customBinaryPath ?? "");
+  }, [acpStatus?.customBinaryPath]);
 
   const effectiveGrokConfig =
     credentialAccounts?.grokConfig ?? overview?.grokConfig ?? DEFAULT_GROK_CONFIG;
@@ -821,6 +839,215 @@ export function SubscriptionsSettings() {
             })}
           </div>
         )}
+      </section>
+
+      <section
+        className="flex flex-col gap-3 border-t border-white/[0.06] pt-6"
+        data-testid="antigravity-acp-section"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
+            <ProviderLogo
+              providerId="antigravity-acp"
+              credentialKind="subscription"
+              className="h-4 w-4 shrink-0"
+            />
+            <h4 className="text-[13px] font-semibold tracking-[-0.01em] text-[#FAFAFA]">
+              Google Antigravity
+            </h4>
+            <Badge className="bg-[#141e33] text-[#93c5fd]">ACP</Badge>
+            {acpStatus?.binaryFound ? (
+              acpStatus.authenticated ? (
+                <Badge data-testid="acp-status-badge" className="bg-[#102018] text-[#86efac]">
+                  Connected
+                </Badge>
+              ) : (
+                <Badge data-testid="acp-status-badge" className="bg-[#1f1910] text-[#fcd34d]">
+                  Sign in required
+                </Badge>
+              )
+            ) : (
+              <Badge data-testid="acp-status-badge" className="bg-white/[0.04] text-[#71717A]">
+                {acpLoading && !acpStatus ? "Checking..." : "CLI not found"}
+              </Badge>
+            )}
+            {acpStatus?.version && <Badge variant="subtle">{acpStatus.version}</Badge>}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            <Button
+              variant="secondary"
+              size="sm"
+              disabled={acpBusy !== null || !acpStatus?.binaryFound}
+              data-testid="acp-login-btn"
+              onClick={() => {
+                setAcpBusy("login");
+                setAcpFeedback(null);
+                startAcpLogin()
+                  .then((outcome) => {
+                    if (!mountedRef.current) return;
+                    setAcpFeedback({
+                      tone: outcome.authenticated ? "success" : "error",
+                      message: outcome.message,
+                    });
+                  })
+                  .catch((err) => {
+                    if (!mountedRef.current) return;
+                    setAcpFeedback({ tone: "error", message: formatError(err) });
+                  })
+                  .finally(() => {
+                    if (mountedRef.current) setAcpBusy(null);
+                  });
+              }}
+            >
+              {acpBusy === "login" ? (
+                <Loader2 className="h-3 w-3 animate-spin" strokeWidth={1.6} />
+              ) : (
+                <Sparkles className="h-3 w-3" strokeWidth={1.6} />
+              )}
+              <span>
+                {acpBusy === "login"
+                  ? "Connecting..."
+                  : acpStatus?.authenticated
+                    ? "Reconnect"
+                    : "Sign in"}
+              </span>
+            </Button>
+
+            <Button
+              variant="ghost"
+              size="sm"
+              disabled={acpBusy !== null || !acpStatus?.binaryFound}
+              data-testid="acp-refresh-models-btn"
+              onClick={() => {
+                setAcpBusy("refresh");
+                setAcpFeedback(null);
+                refreshAcpModels()
+                  .then((models) => {
+                    if (!mountedRef.current) return;
+                    setAcpFeedback({
+                      tone: "success",
+                      message: `Loaded ${models.length} model(s) from Google Antigravity (ACP).`,
+                    });
+                  })
+                  .catch((err) => {
+                    if (!mountedRef.current) return;
+                    setAcpFeedback({ tone: "error", message: formatError(err) });
+                  })
+                  .finally(() => {
+                    if (mountedRef.current) setAcpBusy(null);
+                  });
+              }}
+            >
+              <RefreshCw
+                className={`h-3 w-3 ${acpBusy === "refresh" ? "animate-spin" : ""}`}
+                strokeWidth={1.5}
+              />
+              <span>Refresh models</span>
+            </Button>
+          </div>
+        </div>
+
+        <p className="text-xs text-[#A1A1AA]">
+          Uses the official <code className="font-mono text-[#D4D4D8]">agy acp</code> runtime with
+          your Google AI Ultra / Antigravity limits. Seri never extracts or stores Google OAuth
+          tokens.
+        </p>
+
+        {acpStatus?.binaryFound ? (
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-[#71717A]">
+            {acpStatus.binaryPath && (
+              <span className="truncate font-mono" title={acpStatus.binaryPath}>
+                {acpStatus.binaryPath}
+              </span>
+            )}
+            <span>
+              Runtime: {acpStatus.running ? "running" : "idle (lazy)"} ·{" "}
+              {acpStatus.cachedModelCount} cached model
+              {acpStatus.cachedModelCount === 1 ? "" : "s"}
+            </span>
+          </div>
+        ) : (
+          acpStatus && (
+            <p className="text-[11.5px] text-[#A1A1AA]" data-testid="acp-install-hint">
+              {acpStatus.installHint}
+            </p>
+          )
+        )}
+
+        {acpStatus?.lastError && !acpFeedback && (
+          <p className="text-[11.5px] text-[#fca5a5]" data-testid="acp-last-error">
+            {acpStatus.lastError}
+          </p>
+        )}
+
+        {acpFeedback && (
+          <p
+            data-testid="acp-feedback"
+            className={`text-[11.5px] ${
+              acpFeedback.tone === "success" ? "text-[#86efac]" : "text-[#fca5a5]"
+            }`}
+          >
+            {acpFeedback.message}
+          </p>
+        )}
+
+        <div className="flex flex-col gap-2">
+          <button
+            type="button"
+            data-testid="acp-binary-path-toggle"
+            onClick={() => setAcpPathOpen((prev) => !prev)}
+            className="inline-flex w-fit items-center gap-1 text-[11.5px] text-[#71717A] transition-colors hover:text-[#D4D4D8]"
+          >
+            {acpPathOpen ? (
+              <ChevronDown className="h-3 w-3" strokeWidth={1.6} />
+            ) : (
+              <ChevronRight className="h-3 w-3" strokeWidth={1.6} />
+            )}
+            <span>Custom `agy` binary path</span>
+          </button>
+
+          {acpPathOpen && (
+            <div className="flex flex-wrap items-center gap-2">
+              <Input
+                value={acpPathDraft}
+                onChange={(event) => setAcpPathDraft(event.target.value)}
+                placeholder="Path to agy binary (leave blank to auto-detect from PATH)"
+                data-testid="acp-binary-path-input"
+                className="min-w-[260px] flex-1 font-mono text-xs"
+              />
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled={acpBusy !== null}
+                data-testid="acp-binary-path-save"
+                onClick={() => {
+                  setAcpBusy("path");
+                  setAcpFeedback(null);
+                  setAcpBinaryPath(acpPathDraft.trim() || null)
+                    .then((updated) => {
+                      if (!mountedRef.current) return;
+                      setAcpFeedback({
+                        tone: "success",
+                        message: updated.customBinaryPath
+                          ? `Saved custom binary path (${updated.version ?? "detected"}).`
+                          : "Cleared custom path; using PATH auto-detection.",
+                      });
+                    })
+                    .catch((err) => {
+                      if (!mountedRef.current) return;
+                      setAcpFeedback({ tone: "error", message: formatError(err) });
+                    })
+                    .finally(() => {
+                      if (mountedRef.current) setAcpBusy(null);
+                    });
+                }}
+              >
+                {acpBusy === "path" ? "Saving..." : "Save path"}
+              </Button>
+            </div>
+          )}
+        </div>
       </section>
     </div>
   );

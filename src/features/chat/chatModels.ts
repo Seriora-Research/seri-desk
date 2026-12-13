@@ -496,12 +496,21 @@ export function effortToRequestParam(
   return clampReasoningEffort(reasoning, effort);
 }
 
+export const ANTIGRAVITY_ACP_PROVIDER_ID = "antigravity-acp";
+
+export function isAntigravityAcpModel(model: { providerId: string }): boolean {
+  return model.providerId === ANTIGRAVITY_ACP_PROVIDER_ID;
+}
+
 export function isModelRouteAvailable(
   model: CatalogModel_Serialize,
   providerStatuses: readonly ProviderStatusView_Serialize[],
   subscriptionsOverview: SubscriptionsOverview_Serialize | null,
 ): boolean {
   if (model.credentialKind === "local") {
+    return true;
+  }
+  if (model.providerId === ANTIGRAVITY_ACP_PROVIDER_ID) {
     return true;
   }
   const provider = providerStatuses.find((p) => p.id === model.providerId);
@@ -546,6 +555,7 @@ function shortProviderDisplayName(
 export function subscriptionServiceName(providerId: string): string {
   if (providerId === "xai") return "Grok";
   if (providerId === "openai") return "ChatGPT";
+  if (providerId === ANTIGRAVITY_ACP_PROVIDER_ID) return "Google Antigravity";
   return shortProviderDisplayName(providerId);
 }
 
@@ -568,6 +578,17 @@ export function getAvailableCatalogModels(
   };
 
   if (credentialAccounts) {
+    for (const model of catalogModels) {
+      if (model.providerId !== ANTIGRAVITY_ACP_PROVIDER_ID) continue;
+      pushUnique({
+        ...model,
+        credentialKind: "subscription",
+        credentialId: null,
+        accountLabel: "Google Antigravity",
+        routeKind: "subscription",
+      });
+    }
+
     const connectedSubs = credentialAccounts.subscriptions.filter((acc) => acc.connected);
     for (const acc of connectedSubs) {
       for (const model of catalogModels) {
@@ -656,12 +677,13 @@ export function groupAvailableModels(
 
   for (const model of models) {
     if (model.routeKind === "subscription") {
+      const isAcp = model.providerId === ANTIGRAVITY_ACP_PROVIDER_ID;
       const label = model.accountLabel ?? subscriptionServiceName(model.providerId);
       appendToGroup(
         `sub::${model.providerId}::${model.credentialId ?? "default"}`,
         "subscription",
         label,
-        "Sub",
+        isAcp ? "ACP" : "Sub",
         model,
       );
     } else if (model.routeKind === "local") {
@@ -769,6 +791,9 @@ export function formatAccountRoutePill(model: {
   credentialKind: CredentialKind;
   accountLabel?: string | null;
 }): string {
+  if (model.providerId === ANTIGRAVITY_ACP_PROVIDER_ID) {
+    return "Antigravity · ACP";
+  }
   if (model.credentialKind === "subscription") {
     return model.accountLabel
       ? `Sub · ${model.accountLabel}`

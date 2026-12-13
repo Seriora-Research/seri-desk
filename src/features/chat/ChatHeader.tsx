@@ -445,6 +445,16 @@ export function ChatHeader() {
                 <span className="truncate">{activeSession.title}</span>
               </button>
             )}
+            {(activeSession.runtimeKind === "acp" ||
+              selectedModel?.providerId === "antigravity-acp") && (
+              <span
+                data-testid="session-acp-badge"
+                title="Powered by Google Antigravity official ACP runtime"
+                className="shrink-0 rounded bg-[#141e33] px-1.5 py-0.5 font-mono text-[9.5px] font-medium text-[#93c5fd]"
+              >
+                ACP
+              </span>
+            )}
           </>
         )}
 

@@ -7,6 +7,7 @@ export type ProviderLogoKind =
   | "xai"
   | "anthropic"
   | "google"
+  | "antigravity-acp"
   | "openrouter"
   | "vercel"
   | "groq"
@@ -25,6 +26,7 @@ export function resolveProviderLogoKind(
     case "xai":
     case "anthropic":
     case "google":
+    case "antigravity-acp":
     case "openrouter":
     case "vercel":
     case "groq":
@@ -138,6 +140,38 @@ export function ProviderLogo({
             >
               <stop stopColor="#FABC12" />
               <stop offset="0.46" stopColor="#FABC12" stopOpacity="0" />
+            </linearGradient>
+          </defs>
+        </svg>
+      );
+    }
+
+    case "antigravity-acp": {
+      const agGrad = `${uid}-ag`;
+      return (
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          aria-hidden="true"
+          data-provider-logo="antigravity-acp"
+          className={className}
+        >
+          <path
+            d="M12 2.75 4.25 19.75c-.35.75.42 1.48 1.15 1.08l4.75-2.6c1.15-.63 2.55-.63 3.7 0l4.75 2.6c.73.4 1.5-.33 1.15-1.08L12 2.75Z"
+            fill={`url(#${agGrad})`}
+          />
+          <defs>
+            <linearGradient
+              gradientUnits="userSpaceOnUse"
+              id={agGrad}
+              x1="4.5"
+              y1="4"
+              x2="19.5"
+              y2="20"
+            >
+              <stop stopColor="#4285F4" />
+              <stop offset="0.52" stopColor="#8B5CF6" />
+              <stop offset="1" stopColor="#34A853" />
             </linearGradient>
           </defs>
         </svg>
