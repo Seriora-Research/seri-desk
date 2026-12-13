@@ -8,7 +8,9 @@ use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
 use tokio::sync::{mpsc, oneshot, Notify};
 use tokio_tungstenite::tungstenite::Message;
+use tokio_util::sync::CancellationToken;
 
+use crate::browser::safety::validate_intercepted_browser_request;
 use crate::browser::types::{BrowserPageSummary, BrowserScrollResult, ScrollDirection};
 use crate::error::ToolError;
 
@@ -18,8 +20,10 @@ const PAGE_LOAD_WAIT_TIMEOUT: Duration = Duration::from_secs(12);
 struct CdpClientInner {
     next_id: AtomicU64,
     alive: AtomicBool,
+    allow_localhost: AtomicBool,
     write_tx: mpsc::UnboundedSender<String>,
     pending: Mutex<HashMap<u64, oneshot::Sender<Result<Value, String>>>>,
+    last_blocked_reason: Mutex<Option<String>>,
     load_gen: AtomicU64,
     load_notify: Notify,
 }
@@ -47,8 +51,10 @@ impl CdpClient {
         let inner = Arc::new(CdpClientInner {
             next_id: AtomicU64::new(1),
             alive: AtomicBool::new(true),
+            allow_localhost: AtomicBool::new(false),
             write_tx,
             pending: Mutex::new(HashMap::new()),
+            last_blocked_reason: Mutex::new(None),
             load_gen: AtomicU64::new(0),
             load_notify: Notify::new(),
         });
@@ -148,7 +154,22 @@ impl CdpClient {
         }
     }
 
-    pub async fn enable_domains(&self) -> Result<(), ToolError> {
+    pub fn set_allow_localhost(&self, allow_localhost: bool) {
+        self.inner
+            .allow_localhost
+            .store(allow_localhost, Ordering::SeqCst);
+    }
+
+    pub fn take_last_blocked_reason(&self) -> Option<String> {
+        self.inner
+            .last_blocked_reason
+            .lock()
+            .ok()
+            .and_then(|mut slot| slot.take())
+    }
+
+    pub async fn enable_domains(&self, allow_localhost: bool) -> Result<(), ToolError> {
+        self.set_allow_localhost(allow_localhost);
         for method in [
             "Page.enable",
             "DOM.enable",
@@ -159,10 +180,20 @@ impl CdpClient {
                 .call(method, json!({}), DEFAULT_CDP_REQUEST_TIMEOUT)
                 .await?;
         }
+        let _ = self
+            .call(
+                "Fetch.enable",
+                json!({
+                    "patterns": [{ "urlPattern": "*", "requestStage": "Request" }]
+                }),
+                DEFAULT_CDP_REQUEST_TIMEOUT,
+            )
+            .await?;
         Ok(())
     }
 
     pub async fn navigate(&self, url: &str) -> Result<BrowserPageSummary, ToolError> {
+        let _ = self.take_last_blocked_reason();
         let gen_before = self.inner.load_gen.load(Ordering::SeqCst);
         let notified = self.inner.load_notify.notified();
         tokio::pin!(notified);
@@ -181,6 +212,9 @@ impl CdpClient {
             .and_then(Value::as_str)
             .filter(|s| !s.trim().is_empty())
         {
+            if let Some(blocked) = self.take_last_blocked_reason() {
+                return Err(ToolError::Containment(blocked));
+            }
             return Err(ToolError::Execution(format!(
                 "Browser navigation error: {err_text}"
             )));
@@ -189,6 +223,10 @@ impl CdpClient {
         // Wait for Page.loadEventFired (bounded timeout so SPA / instant pages still resolve cleanly).
         if self.inner.load_gen.load(Ordering::SeqCst) == gen_before {
             let _ = tokio::time::timeout(PAGE_LOAD_WAIT_TIMEOUT, notified).await;
+        }
+
+        if let Some(blocked) = self.take_last_blocked_reason() {
+            return Err(ToolError::Containment(blocked));
         }
 
         self.page_meta().await
@@ -441,6 +479,66 @@ fn handle_cdp_message(inner: &Arc<CdpClientInner>, msg: Value) {
         if method == "Page.loadEventFired" {
             inner.load_gen.fetch_add(1, Ordering::SeqCst);
             inner.load_notify.notify_waiters();
+        } else if method == "Fetch.requestPaused" {
+            let Some(request_id) = msg
+                .pointer("/params/requestId")
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned)
+            else {
+                return;
+            };
+            let req_url = msg
+                .pointer("/params/request/url")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let resource_type = msg
+                .pointer("/params/resourceType")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let client = CdpClient {
+                inner: Arc::clone(inner),
+            };
+            tokio::spawn(async move {
+                let allow_localhost = client.inner.allow_localhost.load(Ordering::SeqCst);
+                let cancel = CancellationToken::new();
+                match validate_intercepted_browser_request(
+                    &req_url,
+                    &resource_type,
+                    allow_localhost,
+                    &cancel,
+                )
+                .await
+                {
+                    Ok(()) => {
+                        let _ = client
+                            .call(
+                                "Fetch.continueRequest",
+                                json!({ "requestId": request_id }),
+                                Duration::from_secs(5),
+                            )
+                            .await;
+                    }
+                    Err(err) => {
+                        if resource_type.eq_ignore_ascii_case("Document") {
+                            if let Ok(mut slot) = client.inner.last_blocked_reason.lock() {
+                                *slot = Some(err.to_string());
+                            }
+                        }
+                        let _ = client
+                            .call(
+                                "Fetch.failRequest",
+                                json!({
+                                    "requestId": request_id,
+                                    "errorReason": "BlockedByClient",
+                                }),
+                                Duration::from_secs(5),
+                            )
+                            .await;
+                    }
+                }
+            });
         }
     }
 }

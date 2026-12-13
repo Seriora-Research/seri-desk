@@ -256,10 +256,17 @@ impl BrowserManager {
     }
 
     pub async fn current_url_for_session(&self, session_id: &str) -> Option<String> {
-        let map = self.inner.sessions.lock().await;
-        map.get(session_id)
-            .filter(|s| s.client.is_alive())
-            .map(|s| s.current_url())
+        let session = {
+            let map = self.inner.sessions.lock().await;
+            map.get(session_id).filter(|s| s.client.is_alive()).cloned()
+        }?;
+        if let Ok(meta) = session.client.page_meta().await {
+            if !meta.url.trim().is_empty() {
+                session.set_meta(&meta);
+                return Some(meta.url);
+            }
+        }
+        Some(session.current_url())
     }
 
     pub async fn open_url(
@@ -277,8 +284,12 @@ impl BrowserManager {
 
         let validated = validate_browser_url(raw_url, cfg.allow_localhost, cancel).await?;
         let session = self.get_or_launch_session(session_id, cancel).await?;
+        session.client.set_allow_localhost(cfg.allow_localhost);
         session.touch();
         let meta = session.client.navigate(validated.as_str()).await?;
+        if !meta.url.trim().is_empty() && !meta.url.eq_ignore_ascii_case("about:blank") {
+            validate_browser_url(&meta.url, cfg.allow_localhost, cancel).await?;
+        }
         session.set_meta(&meta);
         if let Ok(mut refs) = session.last_refs.lock() {
             refs.clear();
@@ -549,7 +560,7 @@ impl BrowserManager {
             }
         };
 
-        if let Err(err) = client.enable_domains().await {
+        if let Err(err) = client.enable_domains(cfg.allow_localhost).await {
             client.close_browser().await;
             proc_handle.terminate();
             return Err(err);

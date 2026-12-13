@@ -156,7 +156,11 @@ mod tests {
                 recorded_clone.lock().unwrap().push(method.to_string());
 
                 let result = match method {
-                    "Page.enable" | "DOM.enable" | "Accessibility.enable" | "Runtime.enable" => {
+                    "Page.enable"
+                    | "DOM.enable"
+                    | "Accessibility.enable"
+                    | "Runtime.enable"
+                    | "Fetch.enable" => {
                         json!({})
                     }
                     "Page.navigate" => {
@@ -227,7 +231,7 @@ mod tests {
         let client = CdpClient::connect(&ws_url, Duration::from_secs(5))
             .await
             .unwrap();
-        client.enable_domains().await.unwrap();
+        client.enable_domains(true).await.unwrap();
 
         let temp_profile =
             std::env::temp_dir().join(format!("seri-browser-test-{}", uuid::Uuid::new_v4()));
@@ -406,5 +410,177 @@ mod tests {
         );
 
         server.abort();
+    }
+
+    #[tokio::test]
+    async fn cdp_fetch_interception_blocks_ssrf_redirects_and_detects_spa_sensitive_urls() {
+        use crate::browser::safety::validate_intercepted_browser_request;
+        use crate::ToolError;
+
+        let cancel = CancellationToken::new();
+        // Intercepted request validation rules
+        assert!(validate_intercepted_browser_request(
+            "http://169.254.169.254/latest/meta-data/",
+            "Document",
+            false,
+            &cancel
+        )
+        .await
+        .is_err());
+        assert!(validate_intercepted_browser_request(
+            "http://127.0.0.1:8080/admin",
+            "Fetch",
+            false,
+            &cancel
+        )
+        .await
+        .is_err());
+        assert!(validate_intercepted_browser_request(
+            "file:///etc/passwd",
+            "Document",
+            true,
+            &cancel
+        )
+        .await
+        .is_err());
+        assert!(validate_intercepted_browser_request(
+            "data:text/html,<script>alert(1)</script>",
+            "Document",
+            true,
+            &cancel
+        )
+        .await
+        .is_err());
+        assert!(validate_intercepted_browser_request(
+            "data:image/png;base64,iVBORw0KGgo=",
+            "Image",
+            false,
+            &cancel
+        )
+        .await
+        .is_ok());
+
+        // SPA hash & OAuth query sensitive detection
+        assert!(is_sensitive_auth_or_payment_url(
+            "https://app.example.com/#/login"
+        ));
+        assert!(is_sensitive_auth_or_payment_url(
+            "https://shop.example.com/#/checkout"
+        ));
+        assert!(is_sensitive_auth_or_payment_url(
+            "https://sso.example.com/start?redirect_uri=https://app.example.com"
+        ));
+
+        // Live CDP Fetch.requestPaused interception against mock WebSocket server
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let ws_url = format!("ws://{addr}/devtools/page/fetch-test");
+        let fetch_actions: Arc<Mutex<Vec<(String, String)>>> = Arc::new(Mutex::new(Vec::new()));
+        let actions_clone = Arc::clone(&fetch_actions);
+
+        let server_task = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+            let (mut write, mut read) = ws.split();
+
+            while let Some(Ok(Message::Text(text))) = read.next().await {
+                let req: Value = serde_json::from_str(&text).unwrap();
+                let id = req.get("id").and_then(Value::as_u64).unwrap();
+                let method = req.get("method").and_then(Value::as_str).unwrap_or("");
+                match method {
+                    "Page.enable"
+                    | "DOM.enable"
+                    | "Accessibility.enable"
+                    | "Runtime.enable"
+                    | "Fetch.enable" => {
+                        write
+                            .send(Message::Text(
+                                json!({ "id": id, "result": {} }).to_string().into(),
+                            ))
+                            .await
+                            .unwrap();
+                    }
+                    "Page.navigate" => {
+                        // Simulate redirect to IMDS intercepted by Fetch.requestPaused!
+                        write
+                            .send(Message::Text(
+                                json!({
+                                    "method": "Fetch.requestPaused",
+                                    "params": {
+                                        "requestId": "req-imds",
+                                        "request": { "url": "http://169.254.169.254/latest/meta-data/" },
+                                        "resourceType": "Document"
+                                    }
+                                })
+                                .to_string()
+                                .into(),
+                            ))
+                            .await
+                            .unwrap();
+                        write
+                            .send(Message::Text(
+                                json!({
+                                    "id": id,
+                                    "result": { "frameId": "f1", "errorText": "net::ERR_BLOCKED_BY_CLIENT" }
+                                })
+                                .to_string()
+                                .into(),
+                            ))
+                            .await
+                            .unwrap();
+                    }
+                    "Fetch.failRequest" | "Fetch.continueRequest" => {
+                        let req_id = req
+                            .pointer("/params/requestId")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string();
+                        actions_clone
+                            .lock()
+                            .unwrap()
+                            .push((method.to_string(), req_id));
+                        write
+                            .send(Message::Text(
+                                json!({ "id": id, "result": {} }).to_string().into(),
+                            ))
+                            .await
+                            .unwrap();
+                    }
+                    _ => {
+                        write
+                            .send(Message::Text(
+                                json!({ "id": id, "result": {} }).to_string().into(),
+                            ))
+                            .await
+                            .unwrap();
+                    }
+                }
+            }
+        });
+
+        let client = CdpClient::connect(&ws_url, Duration::from_secs(5))
+            .await
+            .unwrap();
+        client.enable_domains(false).await.unwrap();
+
+        let nav_err = client
+            .navigate("https://redirecting.example.com/")
+            .await
+            .unwrap_err();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+
+        assert!(
+            matches!(nav_err, ToolError::Containment(_))
+                || nav_err.to_string().contains("ERR_BLOCKED_BY_CLIENT"),
+            "expected Containment or ERR_BLOCKED_BY_CLIENT, got {nav_err:?}"
+        );
+        let actions = fetch_actions.lock().unwrap().clone();
+        assert!(
+            actions
+                .iter()
+                .any(|(m, id)| m == "Fetch.failRequest" && id == "req-imds"),
+            "expected Fetch.failRequest for IMDS redirect, got {actions:?}"
+        );
+        server_task.abort();
     }
 }
