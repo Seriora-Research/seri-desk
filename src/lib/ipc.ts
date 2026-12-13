@@ -7,6 +7,7 @@ import {
   type AppInfo,
   type ApplyArenaOutcome_Serialize,
   type ApplyPersistentOutcome_Serialize,
+  type ApplySwarmOutcome_Serialize,
   type ArchivistConfig,
   type ArenaDefaultsConfig_Deserialize,
   type ArenaDefaultsConfig_Serialize,
@@ -72,6 +73,7 @@ import {
   type RunArenaInput_Deserialize,
   type RunPolicyEvolveInput_Deserialize,
   type RunReflexInput_Deserialize,
+  type RunSwarmInput_Deserialize,
   type SaveReflexInput_Deserialize,
   type SaveSubagentRoleRoutesInput,
   type SaveUserMcpServerInput_Deserialize,
@@ -93,6 +95,9 @@ import {
   type SubscriptionAccountView_Serialize,
   type SubscriptionStatus_Serialize,
   type SubscriptionsOverview_Serialize,
+  type SwarmDefaultsConfig_Deserialize,
+  type SwarmDefaultsConfig_Serialize,
+  type SwarmRunView_Serialize,
   type TrajectoryConfig,
   type TrajectoryStats_Serialize,
   type TurnEvent_Deserialize,
@@ -392,6 +397,22 @@ export interface DesktopClient {
   applyPersistentRun(runId: string): Promise<ApplyPersistentOutcome_Serialize>;
   discardPersistentRun(runId: string): Promise<boolean>;
   getPersistentRunBySession(sessionId: string): Promise<PersistentRunView_Serialize | null>;
+  getSwarmDefaults(projectId?: string | null): Promise<SwarmDefaultsConfig_Serialize>;
+  saveSwarmDefaults(
+    projectId: string | null,
+    config: SwarmDefaultsConfig_Deserialize,
+  ): Promise<SwarmDefaultsConfig_Serialize>;
+  runSwarm(input: RunSwarmInput_Deserialize): Promise<SwarmRunView_Serialize>;
+  cancelSwarmRun(runId: string): Promise<SwarmRunView_Serialize>;
+  cancelSwarmWorker(runId: string, workerId: string): Promise<SwarmRunView_Serialize>;
+  sendSwarmMessage(
+    runId: string,
+    targetHandle: string,
+    body: string,
+  ): Promise<SwarmRunView_Serialize>;
+  applySwarmRun(runId: string): Promise<ApplySwarmOutcome_Serialize>;
+  discardSwarmRun(runId: string): Promise<boolean>;
+  getSwarmRunBySession(sessionId: string): Promise<SwarmRunView_Serialize | null>;
 }
 
 export function isTauriRuntime(): boolean {
@@ -668,6 +689,16 @@ export function createTauriClient(): DesktopClient {
     applyPersistentRun: (runId) => commands.applyPersistentRun(runId),
     discardPersistentRun: (runId) => commands.discardPersistentRun(runId),
     getPersistentRunBySession: (sessionId) => commands.getPersistentRunBySession(sessionId),
+    getSwarmDefaults: (projectId) => commands.getSwarmDefaults(projectId ?? null),
+    saveSwarmDefaults: (projectId, config) => commands.saveSwarmDefaults(projectId, config),
+    runSwarm: (input) => commands.runSwarm(input),
+    cancelSwarmRun: (runId) => commands.cancelSwarmRun(runId),
+    cancelSwarmWorker: (runId, workerId) => commands.cancelSwarmWorker(runId, workerId),
+    sendSwarmMessage: (runId, targetHandle, body) =>
+      commands.sendSwarmMessage(runId, targetHandle, body),
+    applySwarmRun: (runId) => commands.applySwarmRun(runId),
+    discardSwarmRun: (runId) => commands.discardSwarmRun(runId),
+    getSwarmRunBySession: (sessionId) => commands.getSwarmRunBySession(sessionId),
   };
 }
 

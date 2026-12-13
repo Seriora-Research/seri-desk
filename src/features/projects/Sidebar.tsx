@@ -11,6 +11,7 @@ import {
   GitBranch,
   Globe,
   Infinity as InfinityIcon,
+  Network,
   Plus,
   Settings,
   Swords,
@@ -68,6 +69,23 @@ export function Sidebar() {
     () => new Set(persistentActiveKey ? persistentActiveKey.split(",") : []),
     [persistentActiveKey],
   );
+  const swarmActiveKey = useAppSelector((s) =>
+    Object.entries(s.swarmRunsBySession)
+      .filter(
+        ([, run]) =>
+          run.status === "planning" ||
+          run.status === "running" ||
+          run.status === "integrating" ||
+          run.status === "verifying",
+      )
+      .map(([id]) => id)
+      .sort()
+      .join(","),
+  );
+  const swarmActiveIds = useMemo(
+    () => new Set(swarmActiveKey ? swarmActiveKey.split(",") : []),
+    [swarmActiveKey],
+  );
   const activeStreamingKey = useAppSelector((s) =>
     Object.entries(s.streamingBySession)
       .filter(([, value]) => value.turnActive)
@@ -107,6 +125,7 @@ export function Sidebar() {
   const [projectsSectionOpen, setProjectsSectionOpen] = useState(true);
   const [conversationsSectionOpen, setConversationsSectionOpen] = useState(true);
   const [collapsedProjects, setCollapsedProjects] = useState<Record<string, boolean>>({});
+  const [expandedSwarms, setExpandedSwarms] = useState<Record<string, boolean>>({});
 
   const workspaceProjects = projects.filter((project) => project.kind === "workspace");
   const generalSessions = sessionsByProject[GENERAL_PROJECT_ID] ?? [];
@@ -289,9 +308,11 @@ export function Sidebar() {
       activeStreamingIds.has(session.id) ||
       session.agentState === "working" ||
       arenaRunningSessionId === session.id ||
-      persistentActiveIds.has(session.id);
+      persistentActiveIds.has(session.id) ||
+      swarmActiveIds.has(session.id);
     const isArenaSession = session.title.startsWith("Arena · ");
     const isPersistentSession = session.title.startsWith("Persistent · ");
+    const isSwarmSession = session.title.startsWith("Swarm · ");
     const isWaitingApproval =
       pendingInterruptIds.has(session.id) || session.agentState === "waiting-human";
     const isError = session.agentState === "error";
@@ -327,6 +348,13 @@ export function Sidebar() {
             {isPersistentSession && (
               <InfinityIcon
                 aria-label="Persistent session"
+                className="h-3 w-3 shrink-0 text-[#8E8E99]"
+                strokeWidth={1.65}
+              />
+            )}
+            {isSwarmSession && (
+              <Network
+                aria-label="Swarm session"
                 className="h-3 w-3 shrink-0 text-[#8E8E99]"
                 strokeWidth={1.65}
               />
@@ -440,6 +468,64 @@ export function Sidebar() {
         </div>
       </li>
     );
+  };
+
+  const renderSessionTree = (sessions: SessionSummary[], indented: boolean) => {
+    const swarmParentIds = new Set(
+      sessions.filter((s) => s.title.startsWith("Swarm · ")).map((s) => s.id),
+    );
+    const childrenBySwarm = new Map<string, SessionSummary[]>();
+    const topLevel: SessionSummary[] = [];
+    for (const session of sessions) {
+      if (session.parentSessionId && swarmParentIds.has(session.parentSessionId)) {
+        const list = childrenBySwarm.get(session.parentSessionId) ?? [];
+        list.push(session);
+        childrenBySwarm.set(session.parentSessionId, list);
+      } else {
+        topLevel.push(session);
+      }
+    }
+
+    return topLevel.map((session) => {
+      const children = childrenBySwarm.get(session.id) ?? [];
+      if (children.length === 0) {
+        return renderSessionRow(session, indented);
+      }
+      const isExpanded = Boolean(expandedSwarms[session.id]);
+      return (
+        <div key={session.id} className="flex flex-col">
+          {renderSessionRow(session, indented)}
+          <div className={indented ? "pl-7" : "pl-4"}>
+            <button
+              type="button"
+              data-testid={`swarm-workers-toggle-${session.id}`}
+              aria-expanded={isExpanded}
+              onClick={() =>
+                setExpandedSwarms((prev) => ({ ...prev, [session.id]: !prev[session.id] }))
+              }
+              className="mt-0.5 flex cursor-pointer items-center gap-1 rounded px-1.5 py-0.5 text-[10.5px] text-[#52525B] transition-colors hover:text-[#A1A1AA]"
+            >
+              {isExpanded ? (
+                <ChevronDown className="h-2.5 w-2.5" strokeWidth={1.8} />
+              ) : (
+                <ChevronRight className="h-2.5 w-2.5" strokeWidth={1.8} />
+              )}
+              <span>
+                {children.length} worker{children.length === 1 ? "" : "s"}
+              </span>
+            </button>
+            {isExpanded && (
+              <ul
+                data-testid={`swarm-workers-list-${session.id}`}
+                className="mt-0.5 ml-1.5 flex flex-col gap-0.5 border-l border-white/[0.06] pl-2"
+              >
+                {children.map((child) => renderSessionRow(child, false))}
+              </ul>
+            )}
+          </div>
+        </div>
+      );
+    });
   };
 
   return (
@@ -629,7 +715,7 @@ export function Sidebar() {
                             data-testid={`project-sessions-${project.id}`}
                             className="flex flex-col gap-0.5"
                           >
-                            {projectSessions.map((session) => renderSessionRow(session, true))}
+                            {renderSessionTree(projectSessions, true)}
                           </ul>
                         )}
                       </div>
@@ -690,7 +776,7 @@ export function Sidebar() {
                   </p>
                 ) : (
                   <ul className="flex flex-col gap-0.5">
-                    {generalSessions.map((session) => renderSessionRow(session, false))}
+                    {renderSessionTree(generalSessions, false)}
                   </ul>
                 )}
               </div>

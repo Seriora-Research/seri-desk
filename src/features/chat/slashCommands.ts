@@ -14,6 +14,7 @@ export type SlashCommandIcon =
   | "reflex"
   | "arena"
   | "persistent"
+  | "swarm"
   | "skill";
 
 export interface SlashCommandDef {
@@ -148,6 +149,16 @@ export const BUILTIN_SLASH_COMMANDS: readonly SlashCommandDef[] = [
     accent: "violet",
     colorClass: "text-[#c4b5fd]",
     icon: "persistent",
+    kind: "builtin",
+  },
+  {
+    name: "swarm",
+    command: "/swarm",
+    description: "Split a complex task across coordinated parallel workers sharing a mailbox.",
+    takesArgs: true,
+    accent: "sky",
+    colorClass: "text-[#67e8f9]",
+    icon: "swarm",
     kind: "builtin",
   },
 ];
