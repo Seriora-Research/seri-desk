@@ -957,6 +957,77 @@ async fn check_acp_runtime(state: &AppState) -> DiagnosticCheck {
     }
 }
 
+async fn check_lsp_servers(state: &AppState) -> DiagnosticCheck {
+    let status = state.lsp.status().await;
+    let detected: Vec<_> = status.servers.iter().filter(|s| s.binary_found).collect();
+
+    let mut details = Vec::new();
+    for server in &status.servers {
+        if server.binary_found {
+            let ver = server
+                .version
+                .as_deref()
+                .map(|v| format!(" ({v})"))
+                .unwrap_or_default();
+            let active = if server.active_instances > 0 {
+                format!(" · {} running", server.active_instances)
+            } else {
+                String::new()
+            };
+            details.push(format!("{}: detected{ver}{active}", server.display_name));
+        } else {
+            details.push(format!(
+                "{}: not installed ({})",
+                server.display_name, server.install_hint
+            ));
+        }
+    }
+
+    if !status.enabled {
+        return DiagnosticCheck {
+            id: "lsp-servers".to_string(),
+            title: "Code Intelligence (LSP)".to_string(),
+            status: DiagnosticStatus::Info,
+            summary: format!(
+                "Disabled in Settings ({}/{} server(s) detected, {} active).",
+                detected.len(),
+                status.servers.len(),
+                status.active_server_count
+            ),
+            details,
+            action_hint: Some("Enable LSP in Settings → Code Intelligence".to_string()),
+        };
+    }
+
+    let check_status = if detected.is_empty() {
+        DiagnosticStatus::Info
+    } else {
+        DiagnosticStatus::Ok
+    };
+    let summary = if detected.is_empty() {
+        "No local LSP servers detected (0 subprocesses running).".to_string()
+    } else {
+        format!(
+            "{}/{} language server(s) detected · {} active process(es) (lazy).",
+            detected.len(),
+            status.servers.len(),
+            status.active_server_count
+        )
+    };
+
+    DiagnosticCheck {
+        id: "lsp-servers".to_string(),
+        title: "Code Intelligence (LSP)".to_string(),
+        status: check_status,
+        summary,
+        details,
+        action_hint: detected.is_empty().then(|| {
+            "Install rust-analyzer, typescript-language-server, pyright, gopls, or clangd"
+                .to_string()
+        }),
+    }
+}
+
 pub async fn run_diagnostics_impl(
     state: &AppState,
     project_id: Option<&str>,
@@ -966,6 +1037,7 @@ pub async fn run_diagnostics_impl(
     let credentials_check = check_credentials(state, checked_at_ms);
     let local_check = check_local_endpoints(state).await;
     let acp_check = check_acp_runtime(state).await;
+    let lsp_check = check_lsp_servers(state).await;
     let extensions_check = check_extensions_trust(state, project_id);
     let worktrees_check = check_orphan_worktrees(state);
     let storage = compute_storage_footprint(state);
@@ -979,6 +1051,7 @@ pub async fn run_diagnostics_impl(
             credentials_check,
             local_check,
             acp_check,
+            lsp_check,
             extensions_check,
             worktrees_check,
             storage_check,
@@ -1112,8 +1185,9 @@ mod tests {
         let report = run_diagnostics_impl(&state, Some(GENERAL_PROJECT_ID))
             .await
             .unwrap();
-        assert_eq!(report.checks.len(), 8);
+        assert_eq!(report.checks.len(), 9);
         assert!(report.checks.iter().any(|c| c.id == "acp-runtime"));
+        assert!(report.checks.iter().any(|c| c.id == "lsp-servers"));
         assert!(report
             .checks
             .iter()
@@ -1387,5 +1461,60 @@ mod tests {
                 "diagnostics leaked secret {secret}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn lsp_config_persists_across_app_state_restart_with_zero_spawned_servers() {
+        let (dir, state) = test_state();
+        let initial = state.lsp.status().await;
+        assert!(initial.enabled);
+        assert!(initial.auto_diagnostics);
+        assert_eq!(initial.active_server_count, 0);
+        assert_eq!(initial.servers.len(), 5);
+
+        let mut overrides = BTreeMap::new();
+        overrides.insert(
+            seri_tools::LspLanguage::Rust,
+            "  /custom/bin/rust-analyzer  ".to_string(),
+        );
+        let updated = crate::commands::update_lsp_config_impl(
+            &state,
+            seri_tools::LspConfig {
+                enabled: false,
+                auto_diagnostics: false,
+                binary_overrides: overrides,
+            },
+        )
+        .await
+        .unwrap();
+        assert!(!updated.enabled);
+        assert!(!updated.auto_diagnostics);
+        assert_eq!(updated.active_server_count, 0);
+        let rust_server = updated
+            .servers
+            .iter()
+            .find(|s| s.language == seri_tools::LspLanguage::Rust)
+            .unwrap();
+        assert_eq!(
+            rust_server.custom_binary_path.as_deref(),
+            Some("/custom/bin/rust-analyzer")
+        );
+
+        let reloaded = AppState::init_with_secrets(
+            dir.path().to_path_buf(),
+            Arc::new(MemorySecretStore::new()),
+        )
+        .unwrap();
+        let reloaded_cfg = reloaded.lsp.config();
+        assert!(!reloaded_cfg.enabled);
+        assert!(!reloaded_cfg.auto_diagnostics);
+        assert_eq!(
+            reloaded_cfg
+                .binary_overrides
+                .get(&seri_tools::LspLanguage::Rust)
+                .map(String::as_str),
+            Some("/custom/bin/rust-analyzer")
+        );
+        assert_eq!(reloaded.lsp.active_server_count().await, 0);
     }
 }
