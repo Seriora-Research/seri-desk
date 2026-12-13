@@ -1687,6 +1687,64 @@ pub async fn close_session_browser(
     Ok(state.browser.status().await)
 }
 
+#[tauri::command]
+#[specta::specta]
+pub async fn compile_reflex_from_session(
+    state: State<'_, AppState>,
+    session_id: String,
+) -> Result<seri_core::CompiledReflexDraft, String> {
+    crate::reflex::compile_reflex_from_session_impl(&state, &session_id)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn list_reflexes(
+    state: State<'_, AppState>,
+    project_id: Option<String>,
+) -> Result<Vec<seri_storage::models::ReflexRecord>, String> {
+    crate::reflex::list_reflexes_impl(&state, project_id.as_deref())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn save_reflex(
+    state: State<'_, AppState>,
+    input: seri_storage::models::SaveReflexInput,
+) -> Result<seri_storage::models::ReflexRecord, String> {
+    crate::reflex::save_reflex_impl(&state, input)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn delete_reflex(state: State<'_, AppState>, id: String) -> Result<bool, String> {
+    crate::reflex::delete_reflex_impl(&state, &id)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn run_reflex(
+    state: State<'_, AppState>,
+    input: crate::reflex::RunReflexInput,
+) -> Result<seri_storage::models::ReflexRunRecord, String> {
+    crate::reflex::run_reflex_impl(&state, input).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn cancel_reflex_run(state: State<'_, AppState>, run_id: String) -> Result<bool, String> {
+    Ok(crate::reflex::cancel_reflex_run_impl(&state, &run_id))
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn list_reflex_runs(
+    state: State<'_, AppState>,
+    reflex_id: String,
+    limit: Option<u32>,
+) -> Result<Vec<seri_storage::models::ReflexRunRecord>, String> {
+    crate::reflex::list_reflex_runs_impl(&state, &reflex_id, limit)
+}
+
 fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)

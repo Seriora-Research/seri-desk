@@ -33,6 +33,7 @@ pub const MAILBOX_UPDATED_EVENT: &str = "mailbox-updated";
 pub const SESSION_INTERRUPT_REQUESTED_EVENT: &str = "session-interrupt-requested";
 pub const BROWSER_STATE_CHANGED_EVENT: &str = "browser-state-changed";
 pub const BACKGROUND_TURN_EVENT: &str = "background-turn-event";
+pub const REFLEX_RUN_EVENT: &str = "reflex-run-event";
 
 pub type UiEventEmitter = Arc<dyn Fn(&str, serde_json::Value) + Send + Sync>;
 
@@ -148,6 +149,7 @@ pub struct AppState {
     pub compaction_holds: Arc<Mutex<HashMap<String, CompactionHold>>>,
     pub archivist_sessions: Arc<Mutex<HashMap<String, ArchivistSessionState>>>,
     pub oauth_cancels: Arc<Mutex<HashMap<String, CancellationToken>>>,
+    pub reflex_cancels: Arc<Mutex<HashMap<String, CancellationToken>>>,
     pub grok_pending_endpoints: Arc<Mutex<HashMap<String, GrokOidcEndpoints>>>,
     pub scheduler_cancel: CancellationToken,
     pub quitting: Arc<AtomicBool>,
@@ -229,6 +231,7 @@ impl AppState {
             compaction_holds: Arc::new(Mutex::new(HashMap::new())),
             archivist_sessions: Arc::new(Mutex::new(HashMap::new())),
             oauth_cancels: Arc::new(Mutex::new(HashMap::new())),
+            reflex_cancels: Arc::new(Mutex::new(HashMap::new())),
             grok_pending_endpoints: Arc::new(Mutex::new(HashMap::new())),
             scheduler_cancel: CancellationToken::new(),
             quitting: Arc::new(AtomicBool::new(false)),
