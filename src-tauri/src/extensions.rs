@@ -5,13 +5,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use seri_core::ProviderSummaryGenerator;
 use seri_extensions::{
-    approve_stdio_server, count_policy_rules, download_github_tarball, is_stdio_approved,
+    approve_mcp_server, count_policy_rules, download_github_tarball, is_server_approved,
     parse_github_plugin_source, preview_evolve_run, redact_mcp_text,
-    run_evolver_pass_with_progress, sync_server_trust, ArchivistConfig, EffectiveExtensions,
-    McpServerSpec, McpToolDescriptor, McpTransportConfig, MemoryScope, PluginSummary,
-    PolicyEvolvePreview, PolicyEvolveProgress, PolicyEvolveReport, PolicyRegressionStatus,
-    ReviewProposalView, GLOBAL_MEMORY_CAP, POLICY_CHAR_CAP, POLICY_MAX_RULES, PROJECT_MEMORY_CAP,
-    USER_MEMORY_CAP,
+    requires_explicit_server_approval, run_evolver_pass_with_progress, sync_server_trust,
+    ArchivistConfig, EffectiveExtensions, McpServerSpec, McpToolDescriptor, McpTransportConfig,
+    MemoryScope, PluginSummary, PolicyEvolvePreview, PolicyEvolveProgress, PolicyEvolveReport,
+    PolicyRegressionStatus, ReviewProposalView, GLOBAL_MEMORY_CAP, POLICY_CHAR_CAP,
+    POLICY_MAX_RULES, PROJECT_MEMORY_CAP, USER_MEMORY_CAP,
 };
 use seri_providers::{
     classify_model_tier, CredentialKind, ModelTier, StallConfig, StreamRequest,
@@ -772,10 +772,10 @@ fn build_mcp_status_view(
     enabled: bool,
     removable: bool,
 ) -> Result<McpServerStatusView, String> {
-    let approved_stdio = if spec.transport.is_stdio() {
-        is_stdio_approved(&state.db, &spec).map_err(|err| err.to_string())?
+    let approved_stdio = if requires_explicit_server_approval(&spec) {
+        is_server_approved(&state.db, &spec).map_err(|err| err.to_string())?
     } else {
-        false
+        true
     };
     let tools = sync_server_trust(&state.db, &spec)
         .map_err(|err| err.to_string())?
@@ -1309,7 +1309,7 @@ pub(crate) fn approve_mcp_stdio_server_impl(
     server_name: &str,
 ) -> Result<(), String> {
     let spec = find_mcp_spec(state, project_id, server_name)?;
-    approve_stdio_server(&state.db, &spec).map_err(|err| err.to_string())?;
+    approve_mcp_server(&state.db, &spec).map_err(|err| err.to_string())?;
     Ok(())
 }
 

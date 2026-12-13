@@ -341,7 +341,7 @@ fn decode_all(text: &str) -> String {
 pub fn is_mcp_tool_name(tool_name: &str) -> bool {
     let lower = tool_name.trim().to_ascii_lowercase();
     lower == "mcp"
-        || lower.starts_with("mcp__")
+        || lower.starts_with("mcp_")
         || lower.starts_with("mcp:")
         || lower.starts_with("mcp/")
 }

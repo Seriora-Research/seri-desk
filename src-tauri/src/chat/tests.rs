@@ -1024,6 +1024,7 @@ async fn mcp_http_tools_are_discovered_exposed_and_invoked_end_to_end_in_turn() 
             definitions: discovered.definitions.clone(),
             by_qualified_name: discovered.by_qualified_name.clone(),
         },
+        mcp_allowed_by_policy: true,
         subagent_registry: Arc::clone(&subagent_registry),
         subagent_role_routes: RoleRouteTable::new(),
         subagent_route_resolver: Arc::clone(&subagent_route_resolver),
@@ -1073,6 +1074,7 @@ async fn mcp_http_tools_are_discovered_exposed_and_invoked_end_to_end_in_turn() 
         rule_injector: StdMutex::new(RuleInjector::new(Vec::new()).unwrap()),
         mcp: mcp_client,
         mcp_tools: discovered,
+        mcp_allowed_by_policy: true,
         subagent_registry,
         subagent_role_routes: RoleRouteTable::new(),
         subagent_route_resolver,
@@ -1105,6 +1107,40 @@ async fn mcp_http_tools_are_discovered_exposed_and_invoked_end_to_end_in_turn() 
         compaction_hold: None,
     };
 
+    let interrupts_for_reply = Arc::clone(&state.interrupts);
+    let session_for_reply = session.id.clone();
+    let approval_task = tokio::spawn(async move {
+        for _ in 0..100 {
+            if let Some(seri_core::InterruptRequest::PermissionApproval {
+                interrupt_id,
+                tool_name,
+                category,
+                ..
+            }) = interrupts_for_reply
+                .pending_request(&session_for_reply)
+                .await
+            {
+                assert_eq!(tool_name, "mcp_tracker_lookup_ticket");
+                assert_eq!(category, "mcp");
+                interrupts_for_reply
+                    .resolve(
+                        &session_for_reply,
+                        &interrupt_id,
+                        seri_core::InterruptResponse::PermissionDecision {
+                            decision: seri_core::PermissionDecisionKind::AllowOnce,
+                            note: None,
+                            granted_prefix: None,
+                        },
+                    )
+                    .await
+                    .unwrap();
+                return true;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        false
+    });
+
     let outcome = run_turn(
         ctx,
         &mut archive,
@@ -1118,6 +1154,10 @@ async fn mcp_http_tools_are_discovered_exposed_and_invoked_end_to_end_in_turn() 
     )
     .await
     .unwrap();
+    assert!(
+        approval_task.await.unwrap(),
+        "MCP tool invocation in Ask mode must request human approval via InterruptGate"
+    );
 
     mcp_task.abort();
     llm_task.abort();
@@ -1141,6 +1181,9 @@ async fn mcp_http_tools_are_discovered_exposed_and_invoked_end_to_end_in_turn() 
         .find(|m| m["role"] == "tool")
         .expect("expected tool result message in step 2");
     let tool_content = req2_tool_msg["content"].as_str().unwrap();
+    assert!(tool_content.starts_with(
+        "<mcp_tool_output server=\"tracker\" tool=\"lookup_ticket\" untrusted=\"true\">"
+    ));
     assert!(tool_content.contains("TICKET-42: Ready"));
     assert!(!tool_content.contains("secret123"));
     assert!(!tool_content.contains("user:pw"));
