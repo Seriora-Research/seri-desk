@@ -65,6 +65,8 @@ import type {
   SubagentRoleRoutesView,
   SubscriptionAccountView_Serialize,
   SubscriptionStatus_Serialize,
+  SwarmDefaultsConfig_Serialize,
+  SwarmRunView_Serialize,
   TodoItem,
   TrajectoryConfig,
   TrajectoryStats_Serialize,
@@ -1333,6 +1335,16 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
     enableNativeGpt63: true,
   };
   const previewProjectPersistentDefaults = new Map<string, PersistentDefaultsConfig_Serialize>();
+  const previewSwarmRuns = new Map<string, SwarmRunView_Serialize>();
+  let previewGlobalSwarmDefaults: SwarmDefaultsConfig_Serialize = {
+    coordinator: null,
+    workerModel: null,
+    useRoleRoutes: false,
+    maxWorkers: 3,
+    isolation: "overlay-cow",
+    defaultVerifyCommand: null,
+  };
+  const previewProjectSwarmDefaults = new Map<string, SwarmDefaultsConfig_Serialize>();
 
   const appendPreviewArenaMessage = (
     sessionId: string,
@@ -3987,6 +3999,17 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
           supportsVerification: true,
           maxLanes: 1,
         },
+        {
+          id: "swarm",
+          slashCommand: "/swarm",
+          title: "Agent Swarm",
+          description:
+            "Decompose a complex task into 2–5 coordinated parallel workers sharing progress over the mailbox.",
+          defaultIsolation: "overlay-cow",
+          supportsMultiModel: true,
+          supportsVerification: true,
+          maxLanes: 5,
+        },
       ];
     },
     async getArenaDefaults(projectId) {
@@ -4605,6 +4628,297 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
       for (const run of previewPersistentRuns.values()) {
         if (run.sessionId === sessionId) {
           if (!latest || run.startedAtMs >= latest.startedAtMs) {
+            latest = run;
+          }
+        }
+      }
+      return latest ? { ...latest } : null;
+    },
+    async getSwarmDefaults(projectId) {
+      if (projectId && previewProjectSwarmDefaults.has(projectId)) {
+        const stored = previewProjectSwarmDefaults.get(projectId);
+        if (stored) return { ...stored };
+      }
+      return { ...previewGlobalSwarmDefaults };
+    },
+    async saveSwarmDefaults(projectId, config) {
+      const normalized: SwarmDefaultsConfig_Serialize = {
+        coordinator: config.coordinator
+          ? {
+              label: config.coordinator.label,
+              providerId: config.coordinator.providerId,
+              modelId: config.coordinator.modelId,
+              credentialKind: config.coordinator.credentialKind,
+              credentialId: config.coordinator.credentialId ?? null,
+              reasoningEffort: config.coordinator.reasoningEffort ?? null,
+            }
+          : null,
+        workerModel: config.workerModel
+          ? {
+              label: config.workerModel.label,
+              providerId: config.workerModel.providerId,
+              modelId: config.workerModel.modelId,
+              credentialKind: config.workerModel.credentialKind,
+              credentialId: config.workerModel.credentialId ?? null,
+              reasoningEffort: config.workerModel.reasoningEffort ?? null,
+            }
+          : null,
+        useRoleRoutes: config.useRoleRoutes ?? false,
+        maxWorkers: Math.max(2, Math.min(5, config.maxWorkers ?? 3)),
+        isolation: config.isolation ?? "overlay-cow",
+        defaultVerifyCommand: config.defaultVerifyCommand?.trim() || null,
+      };
+      previewGlobalSwarmDefaults = normalized;
+      if (projectId?.trim()) {
+        previewProjectSwarmDefaults.set(projectId.trim(), normalized);
+      }
+      return { ...normalized };
+    },
+    async runSwarm(input) {
+      const runId = nextId("swarm");
+      const now = nextTimestamp();
+      appendPreviewArenaMessage(input.sessionId, "user", input.prompt);
+      const isReadOnly = input.isolation === "shared-read-only";
+      const workerSpec = input.workerModel ?? input.coordinator;
+      const workerDefs = [
+        {
+          handle: "backend",
+          role: "backend",
+          brief: "Implement core API and storage bindings",
+          ownedPaths: ["src-tauri/src/**"],
+          dependsOn: [],
+          summary: "Exported SwarmRunView and IPC endpoints.",
+        },
+        {
+          handle: "ui",
+          role: "frontend",
+          brief: "Build minimalist inline panel and sidebar nesting",
+          ownedPaths: ["src/features/**"],
+          dependsOn: [],
+          summary: "Built SwarmInlinePanel and collapsible worker group.",
+        },
+        {
+          handle: "tests",
+          role: "qa",
+          brief: "Add integration tests covering mailbox handoffs and apply",
+          ownedPaths: ["src/features/**/*.test.tsx"],
+          dependsOn: ["backend", "ui"],
+          summary: "Added full integration coverage for DAG waves and apply.",
+        },
+      ].slice(0, Math.max(2, Math.min(5, input.maxWorkers ?? 3)));
+
+      const workers = workerDefs.map((w, idx) => {
+        const childId = nextId("sess");
+        const childSession: SessionSummary_Serialize = {
+          id: childId,
+          projectId: input.projectId,
+          title: `@${w.handle} · ${w.role}`,
+          parentSessionId: input.sessionId,
+          forkFromSeq: null,
+          modelProvider: workerSpec.providerId,
+          modelId: workerSpec.modelId,
+          credentialKind: workerSpec.credentialKind,
+          credentialId: workerSpec.credentialId ?? null,
+          reasoningEffort: null,
+          agentName: w.handle,
+          systemPromptOverride: w.brief,
+          workspaceMode: "inherit",
+          worktreePath: null,
+          worktreeBranch: null,
+          agentState: "idle",
+          unreadMailCount: 0,
+          runtimeKind: "native",
+          acpAgentId: null,
+          acpSessionId: null,
+          createdAtMs: now + idx,
+          updatedAtMs: now + idx + 1000,
+        };
+        sessions.set(childId, childSession);
+        appendPreviewArenaMessage(childId, "user", w.brief);
+        appendPreviewArenaMessage(childId, "assistant", w.summary);
+        return {
+          id: nextId("swk"),
+          runId,
+          sessionId: childId,
+          handle: w.handle,
+          role: w.role,
+          brief: w.brief,
+          ownedPaths: w.ownedPaths,
+          dependsOn: w.dependsOn,
+          providerId: workerSpec.providerId,
+          modelId: workerSpec.modelId,
+          modelLabel: workerSpec.label || workerSpec.modelId,
+          status: "succeeded" as const,
+          filesTouched: isReadOnly ? 0 : 1,
+          addedLines: isReadOnly ? 0 : 28 + idx * 10,
+          removedLines: isReadOnly ? 0 : 4,
+          elapsedMs: 1400 + idx * 300,
+          inputTokens: 1200,
+          outputTokens: 450,
+          costUsd: 0.008,
+          summary: w.summary,
+          error: null,
+        };
+      });
+
+      const mergedDiffs = isReadOnly
+        ? []
+        : [
+            {
+              path: "src/features/swarm/SwarmInlinePanel.tsx",
+              added: 42,
+              removed: 6,
+              truncated: false,
+              hunks: [
+                {
+                  header: "@@ -1,2 +1,4 @@",
+                  oldStart: 1,
+                  oldCount: 2,
+                  newStart: 1,
+                  newCount: 4,
+                  lines: [
+                    {
+                      kind: "context" as const,
+                      oldLine: 1,
+                      newLine: 1,
+                      text: "export function SwarmPanel() {",
+                    },
+                    {
+                      kind: "add" as const,
+                      oldLine: null,
+                      newLine: 2,
+                      text: "  return <section>Swarm ready</section>;",
+                    },
+                    { kind: "context" as const, oldLine: 2, newLine: 3, text: "}" },
+                  ],
+                },
+              ],
+            },
+          ];
+
+      const view: SwarmRunView_Serialize = {
+        runId,
+        projectId: input.projectId,
+        sessionId: input.sessionId,
+        prompt: input.prompt,
+        status: "ready",
+        isolation: input.isolation,
+        verifyCommand: input.verifyCommand ?? null,
+        planSummary: `Split into ${workers.length} coordinated workstreams across disjoint paths.`,
+        ownershipWarnings: [],
+        workers,
+        boardMessages: [
+          {
+            id: nextId("mail"),
+            fromHandle: "backend",
+            toHandle: workers.length >= 3 ? "tests" : "coordinator",
+            kind: "handoff",
+            body: "Exported SwarmRunView & IPC endpoints for downstream consumers.",
+            createdAtMs: now + 900,
+          },
+          {
+            id: nextId("mail"),
+            fromHandle: "ui",
+            toHandle: workers.length >= 3 ? "tests" : "coordinator",
+            kind: "handoff",
+            body: "Wired SwarmInlinePanel with Split View and Sidebar worker nesting.",
+            createdAtMs: now + 1100,
+          },
+        ],
+        integrationSummary: `Integrated ${mergedDiffs.length} file(s) across ${workers.length} workers with zero conflicts.`,
+        verifyOutcome: input.verifyCommand
+          ? {
+              command: input.verifyCommand,
+              exitCode: 0,
+              passed: true,
+              durationMs: 320,
+              outputPreview: `ok · ${input.verifyCommand} passed`,
+            }
+          : null,
+        mergedDiffs,
+        filesTouched: mergedDiffs.length,
+        addedLines: isReadOnly ? 0 : 42,
+        removedLines: isReadOnly ? 0 : 6,
+        conflictFiles: [],
+        applied: false,
+        canApply: !isReadOnly && mergedDiffs.length > 0,
+        createdAtMs: now,
+        finishedAtMs: now + 2400,
+      };
+      previewSwarmRuns.set(runId, view);
+      appendPreviewArenaMessage(
+        input.sessionId,
+        "assistant",
+        `### Swarm Integration Report\n\n- **Plan:** ${view.planSummary}\n- **Outcome:** ${view.integrationSummary}\n`,
+      );
+      return { ...view };
+    },
+    async cancelSwarmRun(runId) {
+      const existing = previewSwarmRuns.get(runId);
+      if (!existing) throw new Error(`Swarm run '${runId}' not found.`);
+      const updated: SwarmRunView_Serialize = { ...existing, status: "cancelled", canApply: false };
+      previewSwarmRuns.set(runId, updated);
+      return { ...updated };
+    },
+    async cancelSwarmWorker(runId, workerId) {
+      const existing = previewSwarmRuns.get(runId);
+      if (!existing) throw new Error(`Swarm run '${runId}' not found.`);
+      const updated: SwarmRunView_Serialize = {
+        ...existing,
+        workers: existing.workers.map((w) =>
+          w.id === workerId ? { ...w, status: "cancelled" as const } : w,
+        ),
+      };
+      previewSwarmRuns.set(runId, updated);
+      return { ...updated };
+    },
+    async sendSwarmMessage(runId, targetHandle, body) {
+      const existing = previewSwarmRuns.get(runId);
+      if (!existing) throw new Error(`Swarm run '${runId}' not found.`);
+      const cleanTarget = targetHandle.trim().replace(/^@/, "") || "all";
+      const updated: SwarmRunView_Serialize = {
+        ...existing,
+        boardMessages: [
+          ...existing.boardMessages,
+          {
+            id: nextId("mail"),
+            fromHandle: "coordinator",
+            toHandle: cleanTarget,
+            kind: "note",
+            body: body.trim(),
+            createdAtMs: nextTimestamp(),
+          },
+        ],
+      };
+      previewSwarmRuns.set(runId, updated);
+      return { ...updated };
+    },
+    async applySwarmRun(runId) {
+      const existing = previewSwarmRuns.get(runId);
+      if (!existing) throw new Error(`Swarm run '${runId}' not found.`);
+      const files = existing.mergedDiffs.map((d) => d.path);
+      const updated: SwarmRunView_Serialize = {
+        ...existing,
+        status: "applied",
+        applied: true,
+        canApply: false,
+      };
+      previewSwarmRuns.set(runId, updated);
+      appendPreviewArenaMessage(
+        existing.sessionId,
+        "assistant",
+        `**Swarm Changes Applied**\n\nUpdated ${files.length} file(s): ${files.map((f) => `\`${f}\``).join(", ")}\n\nUse \`/undo\` anytime to revert.`,
+      );
+      return { run: { ...updated }, appliedFiles: files };
+    },
+    async discardSwarmRun(runId) {
+      return previewSwarmRuns.delete(runId);
+    },
+    async getSwarmRunBySession(sessionId) {
+      let latest: SwarmRunView_Serialize | null = null;
+      for (const run of previewSwarmRuns.values()) {
+        if (run.sessionId === sessionId) {
+          if (!latest || run.createdAtMs >= latest.createdAtMs) {
             latest = run;
           }
         }
