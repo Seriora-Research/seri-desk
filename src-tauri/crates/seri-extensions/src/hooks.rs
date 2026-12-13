@@ -1224,7 +1224,7 @@ mod tests {
             .await;
         match before_trust {
             ToolExecutionOutcome::Ok { output, .. } => {
-                assert_eq!(output, "alpha\n");
+                assert_eq!(output, "1| alpha\n");
                 assert!(!output.contains("[hook notice]"));
             }
             other => panic!("expected Ok outcome, got {other:?}"),
@@ -1287,7 +1287,7 @@ mod tests {
             .await;
         match after_tamper {
             ToolExecutionOutcome::Ok { output, .. } => {
-                assert_eq!(output, "alpha\n");
+                assert_eq!(output, "1| alpha\n");
                 assert!(!output.contains("[hook notice]"));
             }
             other => panic!("expected Ok outcome, got {other:?}"),

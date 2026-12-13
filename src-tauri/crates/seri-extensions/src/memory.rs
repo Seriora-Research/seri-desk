@@ -15,7 +15,7 @@ pub const USER_MEMORY_CAP: usize = 1_375;
 pub const GLOBAL_MEMORY_CAP: usize = 2_200;
 pub const PROJECT_MEMORY_CAP: usize = 2_200;
 
-const MEMORY_TIER_INTRO: &str = "Your own notes from earlier sessions, loaded once at session start and frozen for this session: a\nwrite made now takes effect in the next session, not this one. You cannot edit these directly.";
+const MEMORY_TIER_INTRO: &str = "Your own notes from earlier sessions, loaded from approved memory files into your runtime context. You cannot edit these directly.";
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, specta::Type)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
