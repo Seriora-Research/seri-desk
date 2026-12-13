@@ -239,7 +239,7 @@ async function waitForAppReady(cdpPort, timeoutMs = 20000) {
     try {
       const ready = await evalJs(
         cdpPort,
-        `Boolean(window.__TAURI_INTERNALS__ && document.querySelector('[data-testid="project-selector"]'))`,
+        `Boolean(window.__TAURI_INTERNALS__ && document.querySelector('[data-testid="workspace-project-name"], [data-testid="settings-btn"], [data-testid="project-selector"]'))`,
       );
       if (ready) return;
     } catch {}
@@ -329,7 +329,7 @@ async function cmdDoctor(flags) {
       url: location.href,
       hasTauriInternals: typeof window.__TAURI_INTERNALS__ !== "undefined",
       previewBadgePresent: Boolean(Array.from(document.querySelectorAll('span')).find((el) => el.textContent?.trim() === 'Preview')),
-      projectSelectorText: document.querySelector('[data-testid="project-selector"]')?.textContent?.trim() ?? null,
+      projectSelectorText: document.querySelector('[data-testid="workspace-project-name"], [data-testid="project-selector"]')?.textContent?.trim() ?? null,
     }))()`,
   );
 

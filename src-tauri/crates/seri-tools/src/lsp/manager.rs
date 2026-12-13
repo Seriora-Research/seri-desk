@@ -133,9 +133,15 @@ impl LspManager {
                 .get(&lang)
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty());
-            let resolved = resolve_binary_for_language(lang, custom.as_deref());
+            let mut resolved = resolve_binary_for_language(lang, custom.as_deref());
             let version = match &resolved {
-                Some(path) => probe_lsp_version(path).await,
+                Some(path) => match probe_lsp_version(path).await {
+                    VersionProbe::Valid(ver) => ver,
+                    VersionProbe::MissingShim => {
+                        resolved = None;
+                        None
+                    }
+                },
                 None => None,
             };
             let active_instances = active_by_lang.get(&lang).copied().unwrap_or(0);
@@ -478,7 +484,12 @@ fn find_executable_in_path(name: &str) -> Option<PathBuf> {
     None
 }
 
-async fn probe_lsp_version(path: &Path) -> Option<String> {
+enum VersionProbe {
+    Valid(Option<String>),
+    MissingShim,
+}
+
+async fn probe_lsp_version(path: &Path) -> VersionProbe {
     let mut cmd = tokio::process::Command::new(path);
     cmd.arg("--version")
         .stdin(Stdio::null())
@@ -490,19 +501,28 @@ async fn probe_lsp_version(path: &Path) -> Option<String> {
         cmd.creation_flags(0x0800_0000);
     }
 
-    let output = tokio::time::timeout(LSP_VERSION_PROBE_TIMEOUT, cmd.output())
-        .await
-        .ok()?
-        .ok()?;
+    let Ok(Ok(output)) = tokio::time::timeout(LSP_VERSION_PROBE_TIMEOUT, cmd.output()).await else {
+        return VersionProbe::Valid(None);
+    };
+    if !output.status.success() {
+        let stderr_lower = String::from_utf8_lossy(&output.stderr).to_ascii_lowercase();
+        if stderr_lower.contains("unknown binary")
+            || stderr_lower.contains("is not installed")
+            || stderr_lower.contains("rustup component")
+        {
+            return VersionProbe::MissingShim;
+        }
+        return VersionProbe::Valid(None);
+    }
     let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
     if !stdout.is_empty() {
-        return stdout.lines().next().map(|l| l.trim().to_string());
+        return VersionProbe::Valid(stdout.lines().next().map(|l| l.trim().to_string()));
     }
     let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
     if !stderr.is_empty() {
-        return stderr.lines().next().map(|l| l.trim().to_string());
+        return VersionProbe::Valid(stderr.lines().next().map(|l| l.trim().to_string()));
     }
-    None
+    VersionProbe::Valid(None)
 }
 
 fn now_ms_u64() -> u64 {

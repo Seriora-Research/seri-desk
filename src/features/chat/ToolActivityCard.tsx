@@ -40,6 +40,11 @@ function toolIcon(name: string) {
       return FolderSearch;
     case "grep":
       return Search;
+    case "lsp_diagnostics":
+    case "lsp_definition":
+    case "lsp_references":
+    case "lsp_hover":
+      return FileCode2;
     case "shell":
       return Terminal;
     case "web_fetch":
@@ -142,6 +147,36 @@ function formatToolRowLabel(
         target: path ? pathBasename(path) : "file",
         tooltip: path,
       };
+    case "lsp_diagnostics":
+      return {
+        verb: "Checked diagnostics",
+        target: path ? pathBasename(path) : "file",
+        tooltip: path,
+      };
+    case "lsp_definition": {
+      const line = args ? positiveInt(args.line) : null;
+      return {
+        verb: "Found definition",
+        target: path ? `${pathBasename(path)}${line ? `:${line}` : ""}` : "symbol",
+        tooltip: path,
+      };
+    }
+    case "lsp_references": {
+      const line = args ? positiveInt(args.line) : null;
+      return {
+        verb: "Found references",
+        target: path ? `${pathBasename(path)}${line ? `:${line}` : ""}` : "symbol",
+        tooltip: path,
+      };
+    }
+    case "lsp_hover": {
+      const line = args ? positiveInt(args.line) : null;
+      return {
+        verb: "Inspected type",
+        target: path ? `${pathBasename(path)}${line ? `:${line}` : ""}` : "symbol",
+        tooltip: path,
+      };
+    }
     case "shell":
       return {
         verb: "Ran",
