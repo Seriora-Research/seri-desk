@@ -7,6 +7,7 @@ pub mod eol;
 pub mod error;
 pub mod gate;
 pub mod lsp;
+pub mod overlay;
 pub mod policy;
 pub mod safety;
 pub mod suite;
@@ -41,6 +42,7 @@ pub use lsp::{
     LspLocation, LspManager, LspServerStatusView, LspSeverity, LspStatusOverview,
     DEFAULT_LSP_REQUEST_TIMEOUT, DEFAULT_POST_EDIT_DIAGNOSTIC_WAIT_MS, MAX_DIAGNOSTICS_PER_FILE,
 };
+pub use overlay::{VerifySlot, VerifySlotOutcome, WorkspaceOverlay};
 pub use policy::{
     can_grant_project_tool, is_shell_tool, match_shell_prefix, parse_deny_rule,
     suggest_shell_prefix, CategoryAction, ParsedDenyRule, PermissionCategory, PermissionMode,
