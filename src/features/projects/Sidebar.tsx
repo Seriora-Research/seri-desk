@@ -470,7 +470,7 @@ export function Sidebar() {
             onClick={() => openArena()}
             className="flex h-7 w-full items-center gap-2 rounded-lg px-2.5 text-[12.5px] font-medium text-[#B4B4BE] transition-colors hover:bg-white/[0.04] hover:text-[#FAFAFA]"
           >
-            <Swords className="h-3.5 w-3.5 text-[#93c5fd]" strokeWidth={1.5} />
+            <Swords className="h-3.5 w-3.5 text-[#8E8E99]" strokeWidth={1.5} />
             <span>Arena</span>
           </button>
 

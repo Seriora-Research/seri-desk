@@ -322,6 +322,7 @@ export interface AppState {
   executionModes: ExecutionModeSpec[];
   arenaRunning: boolean;
   arenaGrafting: boolean;
+  arenaGraftStatus: string | null;
   arenaApplying: boolean;
   arenaLiveProgress: ModeProgressEvent_Deserialize | null;
   arenaRun: ArenaRunView_Serialize | null;
@@ -1192,6 +1193,7 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
       executionModes: [],
       arenaRunning: false,
       arenaGrafting: false,
+      arenaGraftStatus: null,
       arenaApplying: false,
       arenaLiveProgress: null,
       arenaRun: null,
@@ -4157,6 +4159,7 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
         set({
           arenaRunning: false,
           arenaGrafting: false,
+          arenaGraftStatus: null,
           arenaApplying: false,
           arenaLiveProgress: null,
           arenaRun: null,
@@ -4189,17 +4192,21 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
       async graftArenaLanes(judge, instructions) {
         const run = get().arenaRun;
         if (!run) return null;
-        set({ arenaGrafting: true, error: null });
+        set({
+          arenaGrafting: true,
+          arenaGraftStatus: `Preparing diffs for ${judge.label || judge.modelId}…`,
+          error: null,
+        });
         try {
           const updated = await client.graftArenaLanes({
             runId: run.runId,
             judge,
             instructions: instructions?.trim() ? instructions.trim() : null,
           });
-          set({ arenaGrafting: false, arenaRun: updated });
+          set({ arenaGrafting: false, arenaGraftStatus: null, arenaRun: updated });
           return updated;
         } catch (err) {
-          set({ arenaGrafting: false, error: formatError(err) });
+          set({ arenaGrafting: false, arenaGraftStatus: null, error: formatError(err) });
           return null;
         }
       },
@@ -4227,6 +4234,10 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
 
       handleModeProgressEvent(event) {
         if (event.modeId !== "arena") return;
+        if (event.phase === "grafting") {
+          set({ arenaGraftStatus: event.summary ?? "Synthesizing combined patch…" });
+          return;
+        }
         set({
           arenaLiveProgress: event,
           arenaRunning: event.phase !== "completed",

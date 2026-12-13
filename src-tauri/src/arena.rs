@@ -1060,6 +1060,47 @@ pub async fn graft_arena_lanes_impl(
     graft_arena_lanes_with_judge(state, input, &judge).await
 }
 
+fn emit_graft_progress(state: &AppState, run: &ArenaRunView, status: &str) {
+    let lanes: Vec<ModeLaneStatus> = run
+        .lanes
+        .iter()
+        .map(|l| ModeLaneStatus {
+            lane_id: l.lane_id.clone(),
+            label: l.label.clone(),
+            provider_id: l.provider_id.clone(),
+            model_id: l.model_id.clone(),
+            status: l.status,
+            current_activity: if l.status == ModeLaneState::Succeeded {
+                "Completed".to_string()
+            } else {
+                l.error.clone().unwrap_or_else(|| "Done".to_string())
+            },
+            files_touched: l.files_touched,
+            added_lines: l.added_lines,
+            removed_lines: l.removed_lines,
+            verify_passed: l.verify_outcome.as_ref().map(|v| v.passed),
+            lsp_errors: None,
+            elapsed_ms: l.elapsed_ms,
+            input_tokens: l.input_tokens,
+            output_tokens: l.output_tokens,
+            cost_usd: l.cost_usd,
+            preview_text: truncate_chars(&l.final_text, 160),
+            error: l.error.clone(),
+        })
+        .collect();
+    state.emit_ui_event(
+        MODE_PROGRESS_EVENT,
+        &ModeProgressEvent {
+            mode_id: "arena".to_string(),
+            run_id: run.run_id.clone(),
+            phase: "grafting".to_string(),
+            isolation: run.isolation,
+            lanes,
+            summary: Some(status.to_string()),
+        },
+    );
+}
+
 async fn graft_arena_lanes_with_judge(
     state: &AppState,
     input: GraftArenaInput,
@@ -1081,9 +1122,40 @@ async fn graft_arena_lanes_with_judge(
         .ok_or_else(|| "Semantic Graft requires a project with a workspace directory.".to_string())?
         .clone();
 
+    let judge_display = if input.judge.label.trim().is_empty() {
+        input.judge.model_id.clone()
+    } else {
+        input.judge.label.clone()
+    };
+
+    emit_graft_progress(
+        state,
+        &view_snapshot,
+        &format!(
+            "Comparing diffs across {} contenders…",
+            view_snapshot.lanes.len()
+        ),
+    );
+
     let prompt = build_graft_judge_prompt(&view_snapshot, input.instructions.as_deref());
     let cancel = CancellationToken::new();
+
+    emit_graft_progress(
+        state,
+        &view_snapshot,
+        &format!("{judge_display} is synthesizing the combined patch…"),
+    );
+
     let proposal = judge.synthesize(prompt, cancel.clone()).await?;
+
+    emit_graft_progress(
+        state,
+        &view_snapshot,
+        &format!(
+            "Validating {} synthesized file(s) and building diff preview…",
+            proposal.files.len()
+        ),
+    );
 
     let graft_overlay = Arc::new(WorkspaceOverlay::new());
     for (rel_path, content) in &proposal.files {
@@ -1095,6 +1167,11 @@ async fn graft_arena_lanes_with_judge(
     let (files_touched, added_lines, removed_lines) = summarize_diffs(&diffs);
 
     let verify_outcome = if let Some(cmd) = view_snapshot.verify_command.as_deref() {
+        emit_graft_progress(
+            state,
+            &view_snapshot,
+            &format!("Verifying combined patch ({cmd})…"),
+        );
         let slot = VerifySlot::new(state.data_dir.join("arena-verify-slots"));
         match slot
             .verify_overlay(
@@ -1120,11 +1197,7 @@ async fn graft_arena_lanes_with_judge(
     };
 
     let preview = ArenaGraftPreview {
-        judge_label: if input.judge.label.trim().is_empty() {
-            input.judge.model_id.clone()
-        } else {
-            input.judge.label.clone()
-        },
+        judge_label: judge_display,
         rationale: proposal.rationale,
         diffs,
         files_touched,
@@ -1146,6 +1219,8 @@ async fn graft_arena_lanes_with_judge(
         stored.view.graft_preview = Some(preview);
         stored.view.clone()
     };
+
+    emit_graft_progress(state, &updated, "Combined patch preview ready");
 
     Ok(updated)
 }
