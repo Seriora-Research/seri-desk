@@ -330,6 +330,7 @@ export interface AppState {
   arenaDefaults: ArenaDefaultsConfig_Serialize | null;
   arenaRunning: boolean;
   arenaRunningSessionId: string | null;
+  arenaCancellingSessionId: string | null;
   arenaGrafting: boolean;
   arenaGraftStatus: string | null;
   arenaGraftStatusBySession: Record<string, string | null>;
@@ -1223,6 +1224,7 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
       arenaDefaults: null,
       arenaRunning: false,
       arenaRunningSessionId: null,
+      arenaCancellingSessionId: null,
       arenaGrafting: false,
       arenaGraftStatus: null,
       arenaGraftStatusBySession: {},
@@ -4245,6 +4247,7 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
         set((state) => ({
           arenaRunning: true,
           arenaRunningSessionId: sessionId,
+          arenaCancellingSessionId: null,
           arenaRun: null,
           arenaAppliedNotice: null,
           arenaGraftStatus: null,
@@ -4283,6 +4286,8 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
             arenaRunning: false,
             arenaRunningSessionId:
               state.arenaRunningSessionId === sessionId ? null : state.arenaRunningSessionId,
+            arenaCancellingSessionId:
+              state.arenaCancellingSessionId === sessionId ? null : state.arenaCancellingSessionId,
             arenaGraftStatus: null,
             arenaGraftStatusBySession: {
               ...state.arenaGraftStatusBySession,
@@ -4301,6 +4306,8 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
             arenaRunning: false,
             arenaRunningSessionId:
               state.arenaRunningSessionId === sessionId ? null : state.arenaRunningSessionId,
+            arenaCancellingSessionId:
+              state.arenaCancellingSessionId === sessionId ? null : state.arenaCancellingSessionId,
             arenaGraftStatus: null,
             arenaGraftStatusBySession: {
               ...state.arenaGraftStatusBySession,
@@ -4320,15 +4327,17 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
           get().arenaLiveProgress?.runId ||
           get().arenaRun?.runId;
         if (!runId) return false;
+        // Keep arenaRunningSessionId active until runArena resolves so the empty chat state never flashes.
+        if (targetSid) {
+          set({ arenaCancellingSessionId: targetSid });
+        }
         try {
-          const ok = await client.cancelArenaRun(runId);
-          set((state) => ({
-            arenaRunning: false,
-            arenaRunningSessionId:
-              state.arenaRunningSessionId === targetSid ? null : state.arenaRunningSessionId,
-          }));
-          return ok;
+          return await client.cancelArenaRun(runId);
         } catch {
+          set((state) => ({
+            arenaCancellingSessionId:
+              state.arenaCancellingSessionId === targetSid ? null : state.arenaCancellingSessionId,
+          }));
           return false;
         }
       },
