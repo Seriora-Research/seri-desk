@@ -330,16 +330,16 @@ export function SwarmModal() {
         </div>
 
         {/* Footer */}
-        <div className="flex items-center justify-between gap-3 px-5 py-4">
-          <span className="text-[11px] text-[#52525B]">
+        <div className="flex items-center justify-between gap-4 px-5 py-4">
+          <span className="min-w-0 flex-1 text-[11px] text-[#52525B]">
             Workers nest cleanly under the Swarm chat in the sidebar.
           </span>
-          <div className="flex items-center gap-2">
+          <div className="flex shrink-0 items-center gap-2">
             <button
               type="button"
               data-testid="swarm-save-defaults-btn"
               onClick={() => void handleSaveDefaults()}
-              className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1.5 text-[12px] font-medium text-[#A1A1AA] transition-colors hover:bg-white/[0.06] hover:text-[#FAFAFA]"
+              className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-lg px-3 py-1.5 text-[12px] font-medium text-[#A1A1AA] transition-colors hover:bg-white/[0.06] hover:text-[#FAFAFA]"
             >
               {savedNotice && <Check className="h-3.5 w-3.5 text-[#4ade80]" />}
               <span>{savedNotice ? "Saved" : "Save Defaults"}</span>
@@ -349,7 +349,7 @@ export function SwarmModal() {
               data-testid="swarm-launch-btn"
               disabled={!prompt.trim() || !coordModel}
               onClick={() => void handleLaunch()}
-              className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-white/[0.12] px-3.5 py-1.5 text-[12px] font-medium text-[#FAFAFA] transition-colors hover:bg-white/[0.18] disabled:cursor-not-allowed disabled:opacity-40"
+              className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-lg bg-white/[0.12] px-3.5 py-1.5 text-[12px] font-medium text-[#FAFAFA] transition-colors hover:bg-white/[0.18] disabled:cursor-not-allowed disabled:opacity-40"
             >
               <Play className="h-3 w-3 fill-current" strokeWidth={1.6} />
               <span>Launch Swarm</span>
