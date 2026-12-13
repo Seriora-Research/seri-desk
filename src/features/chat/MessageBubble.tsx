@@ -11,7 +11,7 @@ import {
   Send,
   Undo2,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import type {
   AttachedImageView,
   ChatMessageView_Serialize,
@@ -537,7 +537,7 @@ export interface MessageBubbleProps {
   onOpenFile?: (path: string) => void;
 }
 
-export function MessageBubble({
+export const MessageBubble = memo(function MessageBubble({
   message,
   turnMeta,
   toolResultsByCallId,
@@ -583,24 +583,34 @@ export function MessageBubble({
     };
   }, [undoConfirmOpen]);
 
-  const textParts = message.parts.filter(
-    (p): p is Extract<MessagePartView_Serialize, { type: "text" }> => p.type === "text",
+  const { textParts, imageParts, toolCallParts, orphanToolResults } = useMemo(() => {
+    const texts: Extract<MessagePartView_Serialize, { type: "text" }>[] = [];
+    const images: Extract<MessagePartView_Serialize, { type: "artifactImage" }>[] = [];
+    const calls: Extract<MessagePartView_Serialize, { type: "toolCall" }>[] = [];
+    const orphans: Extract<MessagePartView_Serialize, { type: "toolResult" }>[] = [];
+    for (const part of message.parts) {
+      if (part.type === "text") {
+        texts.push(part);
+      } else if (part.type === "artifactImage") {
+        images.push(part);
+      } else if (part.type === "toolCall") {
+        calls.push(part);
+      } else if (part.type === "toolResult" && message.role === "tool") {
+        orphans.push(part);
+      }
+    }
+    return {
+      textParts: texts,
+      imageParts: images,
+      toolCallParts: calls,
+      orphanToolResults: orphans,
+    };
+  }, [message.parts, message.role]);
+
+  const fullText = useMemo(
+    () => mergedText ?? textParts.map((p) => p.text).join("\n\n"),
+    [mergedText, textParts],
   );
-  const imageParts = message.parts.filter(
-    (p): p is Extract<MessagePartView_Serialize, { type: "artifactImage" }> =>
-      p.type === "artifactImage",
-  );
-  const toolCallParts = message.parts.filter(
-    (p): p is Extract<MessagePartView_Serialize, { type: "toolCall" }> => p.type === "toolCall",
-  );
-  const orphanToolResults =
-    message.role === "tool"
-      ? message.parts.filter(
-          (p): p is Extract<MessagePartView_Serialize, { type: "toolResult" }> =>
-            p.type === "toolResult",
-        )
-      : [];
-  const fullText = mergedText ?? textParts.map((p) => p.text).join("\n\n");
   const resolvedImages = mergedImages ?? imageParts;
 
   const computedToolActivities: ToolActivityItem[] = useMemo(() => {
@@ -807,7 +817,7 @@ export function MessageBubble({
       />
     </div>
   );
-}
+});
 
 export function OptimisticUserBubble({
   text,
@@ -829,7 +839,46 @@ export function OptimisticUserBubble({
   );
 }
 
-export function StreamingAssistantBubble({
+const LiveTurnWorkDisclosure = memo(function LiveTurnWorkDisclosure({
+  items,
+  reasoning,
+  startedAtMs,
+  turnActive,
+  onOpenFile,
+}: {
+  items: readonly ToolActivityItem[];
+  reasoning: string;
+  startedAtMs: number;
+  turnActive: boolean;
+  onOpenFile?: (path: string) => void;
+}) {
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
+
+  useEffect(() => {
+    if (!turnActive) {
+      return;
+    }
+    setNowMs(Date.now());
+    const interval = window.setInterval(() => {
+      setNowMs(Date.now());
+    }, 1_000);
+    return () => window.clearInterval(interval);
+  }, [turnActive]);
+
+  const elapsedMs = Math.max(0, nowMs - startedAtMs);
+
+  return (
+    <TurnWorkDisclosure
+      items={items}
+      reasoning={reasoning}
+      durationMs={elapsedMs}
+      streaming={turnActive}
+      onOpenFile={onOpenFile}
+    />
+  );
+});
+
+export const StreamingAssistantBubble = memo(function StreamingAssistantBubble({
   stream,
   toolEvents = [],
   onOpenFile,
@@ -840,20 +889,6 @@ export function StreamingAssistantBubble({
 }) {
   const fallbackStartedAtRef = useRef<number>(stream.startedAtMs ?? Date.now());
   const startedAtMs = stream.startedAtMs ?? fallbackStartedAtRef.current;
-  const [nowMs, setNowMs] = useState<number>(() => Date.now());
-
-  useEffect(() => {
-    if (!stream.turnActive) {
-      return;
-    }
-    setNowMs(Date.now());
-    const interval = window.setInterval(() => {
-      setNowMs(Date.now());
-    }, 1_000);
-    return () => window.clearInterval(interval);
-  }, [stream.turnActive]);
-
-  const elapsedMs = Math.max(0, nowMs - startedAtMs);
 
   return (
     <div
@@ -861,11 +896,11 @@ export function StreamingAssistantBubble({
       className="flex w-full min-w-0 flex-col items-start gap-2"
     >
       {toolEvents.length > 0 ? (
-        <TurnWorkDisclosure
+        <LiveTurnWorkDisclosure
           items={toolEvents}
           reasoning={stream.reasoning}
-          durationMs={elapsedMs}
-          streaming={stream.turnActive}
+          startedAtMs={startedAtMs}
+          turnActive={stream.turnActive}
           onOpenFile={onOpenFile}
         />
       ) : (
@@ -899,4 +934,4 @@ export function StreamingAssistantBubble({
       )}
     </div>
   );
-}
+});

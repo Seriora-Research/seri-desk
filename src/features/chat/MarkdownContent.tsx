@@ -1,8 +1,10 @@
 import { Check, Copy, Image as ImageIcon } from "lucide-react";
-import { isValidElement, type ReactNode, useMemo, useState } from "react";
+import { isValidElement, memo, type ReactNode, useMemo, useState } from "react";
 import ReactMarkdown, { type Components, defaultUrlTransform } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { ArtifactPreviewModal, isSeriArtifactUrl } from "../../components/ArtifactPreviewModal";
+
+const REMARK_PLUGINS = [remarkGfm];
 
 const KEYWORD_SET = new Set([
   "async",
@@ -145,7 +147,7 @@ function buildCodeLines(code: string, language: string) {
   });
 }
 
-function CodeBlock({ language, code }: { language: string; code: string }) {
+const CodeBlock = memo(function CodeBlock({ language, code }: { language: string; code: string }) {
   const [copied, setCopied] = useState(false);
 
   const handleCopy = async () => {
@@ -158,7 +160,7 @@ function CodeBlock({ language, code }: { language: string; code: string }) {
     }
   };
 
-  const lines = buildCodeLines(code, language);
+  const lines = useMemo(() => buildCodeLines(code, language), [code, language]);
 
   return (
     <div className="my-3 w-full max-w-full overflow-hidden rounded-lg border border-[var(--border-hairline)] bg-[#0d0d10]">
@@ -201,7 +203,7 @@ function CodeBlock({ language, code }: { language: string; code: string }) {
       </pre>
     </div>
   );
-}
+});
 
 function extractText(node: ReactNode): string {
   if (typeof node === "string" || typeof node === "number") {
@@ -329,7 +331,78 @@ function transformMarkdownUrl(url: string): string {
   return defaultUrlTransform(url);
 }
 
-export function MarkdownContent({ content }: MarkdownContentProps) {
+const REFERENCE_LINK_DEF_RE = /^\s{0,3}\[[^\]]+\]:\s+/m;
+
+export interface MarkdownBlockEntry {
+  key: string;
+  text: string;
+}
+
+export function splitMarkdownBlocks(content: string): string[] {
+  if (!content || REFERENCE_LINK_DEF_RE.test(content)) {
+    return [content];
+  }
+  const lines = content.split("\n");
+  const blocks: string[] = [];
+  let current: string[] = [];
+  let fenceMarker: string | null = null;
+
+  for (const line of lines) {
+    const trimmed = line.trimStart();
+    if (fenceMarker === null) {
+      if (trimmed.startsWith("```")) {
+        fenceMarker = "```";
+      } else if (trimmed.startsWith("~~~")) {
+        fenceMarker = "~~~";
+      }
+    } else if (trimmed.startsWith(fenceMarker)) {
+      fenceMarker = null;
+    }
+
+    if (fenceMarker === null && line.trim() === "") {
+      if (current.length > 0) {
+        blocks.push(current.join("\n"));
+        current = [];
+      }
+      continue;
+    }
+    current.push(line);
+  }
+  if (current.length > 0) {
+    blocks.push(current.join("\n"));
+  }
+  return blocks.length > 0 ? blocks : [content];
+}
+
+function splitMarkdownBlockEntries(content: string): MarkdownBlockEntry[] {
+  const blocks = splitMarkdownBlocks(content);
+  let offset = 0;
+  return blocks.map((text) => {
+    const start = offset;
+    offset += text.length + 2;
+    return { key: `blk-${start}`, text };
+  });
+}
+
+const MarkdownBlock = memo(function MarkdownBlock({
+  block,
+  components,
+}: {
+  block: string;
+  components: Components;
+}) {
+  return (
+    <ReactMarkdown
+      remarkPlugins={REMARK_PLUGINS}
+      urlTransform={transformMarkdownUrl}
+      components={components}
+    >
+      {block}
+    </ReactMarkdown>
+  );
+});
+
+export const MarkdownContent = memo(function MarkdownContent({ content }: MarkdownContentProps) {
   const [previewArtifact, setPreviewArtifact] = useState<{ url: string; title?: string } | null>(
     null,
   );
@@ -387,15 +460,13 @@ export function MarkdownContent({ content }: MarkdownContentProps) {
     [],
   );
 
+  const blocks = useMemo(() => splitMarkdownBlockEntries(content), [content]);
+
   return (
     <div className="w-full min-w-0 max-w-full break-words text-[14.5px] leading-[1.68] tracking-[-0.006em] text-[#e4e4e7]">
-      <ReactMarkdown
-        remarkPlugins={[remarkGfm]}
-        urlTransform={transformMarkdownUrl}
-        components={components}
-      >
-        {content}
-      </ReactMarkdown>
+      {blocks.map((entry) => (
+        <MarkdownBlock key={entry.key} block={entry.text} components={components} />
+      ))}
       {previewArtifact && (
         <ArtifactPreviewModal
           url={previewArtifact.url}
@@ -405,4 +476,4 @@ export function MarkdownContent({ content }: MarkdownContentProps) {
       )}
     </div>
   );
-}
+});
