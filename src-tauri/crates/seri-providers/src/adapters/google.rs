@@ -1,4 +1,4 @@
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 
 use reqwest::{Client, RequestBuilder};
 use serde_json::{json, Map, Value};
@@ -46,11 +46,13 @@ pub(crate) fn build_body(req: &StreamRequest) -> Value {
     }
 
     let mut contents = Vec::new();
+    let mut tool_call_names: HashMap<String, String> = HashMap::new();
     for msg in &req.messages {
         encode_message(
             msg,
             req.capabilities.supports_vision,
             &mut system_parts,
+            &mut tool_call_names,
             &mut contents,
         );
     }
@@ -117,6 +119,7 @@ fn encode_message(
     msg: &ChatMessage,
     supports_vision: bool,
     system_parts: &mut Vec<Value>,
+    tool_call_names: &mut HashMap<String, String>,
     out: &mut Vec<Value>,
 ) {
     match msg.role {
@@ -160,8 +163,11 @@ fn encode_message(
                         parts.push(json!({ "text": text }));
                     }
                     ContentPart::ToolCall {
-                        name, arguments, ..
+                        id,
+                        name,
+                        arguments,
                     } => {
+                        tool_call_names.insert(id.clone(), name.clone());
                         parts.push(json!({
                             "functionCall": {
                                 "name": name,
@@ -185,9 +191,13 @@ fn encode_message(
                     is_error,
                 } = part
                 {
+                    let func_name = tool_call_names
+                        .get(tool_call_id)
+                        .map(String::as_str)
+                        .unwrap_or(tool_call_id.as_str());
                     parts.push(json!({
                         "functionResponse": {
-                            "name": tool_call_id,
+                            "name": func_name,
                             "response": {
                                 "content": content,
                                 "isError": is_error,
@@ -371,5 +381,72 @@ fn map_finish_reason(raw: &str, saw_tool_calls: bool) -> FinishReason {
             FinishReason::Refusal
         }
         other => FinishReason::Other(other.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::registry::ProviderRegistry;
+    use crate::stall::StallConfig;
+    use crate::types::{CredentialKind, ReasoningSupport};
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn gemini_function_response_uses_tool_name_instead_of_tool_call_id() {
+        let req = StreamRequest {
+            provider_id: "google".to_string(),
+            model_id: "gemini-2.5-pro".to_string(),
+            credential_kind: CredentialKind::ApiKey,
+            base_url: "https://generativelanguage.googleapis.com/v1beta".to_string(),
+            api_key: Some("test-key".to_string()),
+            extra_headers: BTreeMap::new(),
+            system_prompt: None,
+            messages: vec![
+                ChatMessage {
+                    role: MessageRole::User,
+                    parts: vec![ContentPart::Text {
+                        text: "Read Cargo.toml".to_string(),
+                    }],
+                },
+                ChatMessage {
+                    role: MessageRole::Assistant,
+                    parts: vec![ContentPart::ToolCall {
+                        id: "gemini-call-0".to_string(),
+                        name: "read_file".to_string(),
+                        arguments: json!({ "path": "Cargo.toml" }),
+                    }],
+                },
+                ChatMessage {
+                    role: MessageRole::Tool,
+                    parts: vec![ContentPart::ToolResult {
+                        tool_call_id: "gemini-call-0".to_string(),
+                        content: "[package]\nname = \"demo\"".to_string(),
+                        is_error: false,
+                    }],
+                },
+            ],
+            tools: Vec::new(),
+            max_output_tokens: Some(1024),
+            temperature: None,
+            seed: None,
+            reasoning_effort: None,
+            capabilities: ProviderRegistry::with_builtins()
+                .capabilities_for("google", CredentialKind::ApiKey)
+                .unwrap()
+                .clone(),
+            reasoning_support: ReasoningSupport::None,
+            openrouter: None,
+            service_tier: None,
+            ollama_num_ctx: None,
+            openrouter_sort: None,
+            stall: StallConfig::default(),
+        };
+
+        let body = build_body(&req);
+        let response_name = body
+            .pointer("/contents/2/parts/0/functionResponse/name")
+            .and_then(Value::as_str);
+        assert_eq!(response_name, Some("read_file"));
     }
 }
