@@ -249,6 +249,60 @@ pub(crate) fn parse_tool_arguments(raw: &str) -> Value {
     serde_json::from_str(trimmed).unwrap_or_else(|_| Value::String(raw.to_string()))
 }
 
+const VOLATILE_ENV_MARKER: &str = "\n\n# Environment\n";
+
+/// Splits a tiered system prompt into `(stable_prefix, optional_volatile_suffix)` at the
+/// `# Environment` boundary so cache breakpoints pin only the immutable prefix.
+pub(crate) fn split_system_prompt_for_cache(system: &str) -> (&str, Option<&str>) {
+    if let Some(idx) = system.find(VOLATILE_ENV_MARKER) {
+        let stable = system[..idx].trim_end();
+        let volatile = system[idx + 2..].trim();
+        if !stable.is_empty() && !volatile.is_empty() {
+            return (stable, Some(volatile));
+        }
+    }
+    (system, None)
+}
+
+/// Derives a deterministic `prompt_cache_key` for OpenAI prompt caching that remains stable
+/// across turns even when volatile environment metadata changes.
+pub(crate) fn derive_openai_prompt_cache_key(req: &StreamRequest) -> String {
+    use sha2::{Digest, Sha256};
+
+    if let Some(sid) = req
+        .openrouter
+        .as_ref()
+        .and_then(|o| o.session_id.as_deref())
+        .or_else(|| {
+            req.extra_headers
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case("session_id"))
+                .map(|(_, v)| v.as_str())
+        })
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return format!("seri-{sid}");
+    }
+
+    let mut hasher = Sha256::new();
+    hasher.update(req.provider_id.as_bytes());
+    hasher.update(b"\0");
+    hasher.update(req.model_id.as_bytes());
+    hasher.update(b"\0");
+    if let Some(system) = req.system_prompt.as_deref() {
+        let (stable, _) = split_system_prompt_for_cache(system);
+        hasher.update(stable.as_bytes());
+    }
+    let digest = hasher.finalize();
+    let mut hex = String::with_capacity(24);
+    for byte in &digest[..12] {
+        use std::fmt::Write as _;
+        let _ = write!(&mut hex, "{byte:02x}");
+    }
+    format!("seri-{hex}")
+}
+
 pub(crate) trait SseDecoder: Send + 'static {
     fn decode_event(
         &mut self,
