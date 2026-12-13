@@ -10,7 +10,12 @@ import { createPreviewClient, GENERAL_PROJECT_ID } from "../../lib/ipc";
 import { createAppStore } from "../../stores/appStore";
 import { DiffViewer } from "../artifacts/DiffViewer";
 import { InterruptCard } from "../interrupts/InterruptCard";
-import { FILE_DIFF_PREVIEW_MARKER, type ToolActivityItem } from "./chatModels";
+import {
+  createEmptyStreamState,
+  FILE_DIFF_PREVIEW_MARKER,
+  type ToolActivityItem,
+} from "./chatModels";
+import { StreamingAssistantBubble } from "./MessageBubble";
 import { ToolActivityCard, ToolActivityGroup, TurnWorkDisclosure } from "./ToolActivityCard";
 
 const SAMPLE_MULTI_HUNK_DIFF: FileDiff_Serialize = {
@@ -424,5 +429,35 @@ describe("Phase 4 Tools, Interrupts, DiffViewer, and Checkpoints UI", () => {
     await waitFor(() => {
       expect(within(panel).getAllByTestId("checkpoint-item")).toHaveLength(3);
     });
+  });
+
+  it("preserves live working elapsed timer from stream.startedAtMs across conversation switches", () => {
+    const startedAtMs = Date.now() - 25_000;
+    const stream = {
+      ...createEmptyStreamState(),
+      turnActive: true,
+      startedAtMs,
+    };
+    const tools: ToolActivityItem[] = [
+      {
+        callId: "call-timer-1",
+        name: "browser_open",
+        argumentsJson: '{"url":"https://example.com"}',
+        status: "running",
+        outputPreview: null,
+        outputContent: null,
+        diff: null,
+        denialKind: null,
+        denialReason: null,
+      },
+    ];
+
+    const first = render(<StreamingAssistantBubble stream={stream} toolEvents={tools} />);
+    expect(screen.getByTestId("turn-work-toggle")).toHaveTextContent("Working for 25s");
+
+    // Simulate switching away to another conversation and switching back (unmount + remount).
+    first.unmount();
+    render(<StreamingAssistantBubble stream={stream} toolEvents={tools} />);
+    expect(screen.getByTestId("turn-work-toggle")).toHaveTextContent("Working for 25s");
   });
 });

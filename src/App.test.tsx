@@ -427,6 +427,7 @@ describe("App desktop shell", () => {
           ...state.streamingBySession,
           "sess-live": {
             turnActive: true,
+            startedAtMs: Date.now(),
             text: "Working...",
             reasoning: "",
             warnings: [],
