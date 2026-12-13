@@ -48,6 +48,12 @@ struct PreparedMessageRow {
 struct PendingScrub {
     message_updates: Vec<(i64, String, String)>,
     recap_updates: Vec<(String, String)>,
+    mailbox_updates: Vec<(String, String)>,
+    plan_updates: Vec<(String, String, String, Option<String>)>,
+    proposal_updates: Vec<(String, String, String)>,
+    schedule_updates: Vec<(String, String)>,
+    schedule_run_updates: Vec<(String, Option<String>, Option<String>)>,
+    trajectory_updates: Vec<(i64, String)>,
     report: ScrubReport,
 }
 
@@ -846,6 +852,32 @@ impl Database {
         Ok(affected > 0)
     }
 
+    pub fn get_archivist_cursor(&self, session_id: &str) -> Result<usize, StorageError> {
+        let conn = self.read_lock()?;
+        let cursor: Option<i64> = conn
+            .query_row(
+                "SELECT archivist_cursor FROM sessions WHERE id = ?1",
+                params![session_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(usize::try_from(cursor.unwrap_or(0).max(0)).unwrap_or(0))
+    }
+
+    pub fn set_archivist_cursor(
+        &self,
+        session_id: &str,
+        cursor: usize,
+    ) -> Result<(), StorageError> {
+        let cursor_i64 = i64::try_from(cursor).unwrap_or(i64::MAX);
+        let conn = self.lock()?;
+        conn.execute(
+            "UPDATE sessions SET archivist_cursor = MAX(archivist_cursor, ?1) WHERE id = ?2",
+            params![cursor_i64, session_id],
+        )?;
+        Ok(())
+    }
+
     pub fn scan_secrets(&self) -> Result<ScrubReport, StorageError> {
         let conn = self.read_lock()?;
         Ok(collect_pending_scrub(&conn)?.report)
@@ -899,7 +931,16 @@ impl Database {
         let mut conn = self.lock()?;
         let pending = collect_pending_scrub(&conn)?;
 
-        if !pending.message_updates.is_empty() || !pending.recap_updates.is_empty() {
+        let has_updates = !pending.message_updates.is_empty()
+            || !pending.recap_updates.is_empty()
+            || !pending.mailbox_updates.is_empty()
+            || !pending.plan_updates.is_empty()
+            || !pending.proposal_updates.is_empty()
+            || !pending.schedule_updates.is_empty()
+            || !pending.schedule_run_updates.is_empty()
+            || !pending.trajectory_updates.is_empty();
+
+        if has_updates {
             let tx = conn.transaction()?;
 
             if !pending.message_updates.is_empty() {
@@ -915,6 +956,54 @@ impl Database {
                     tx.prepare("UPDATE sessions SET compact_recap_json = ?1 WHERE id = ?2")?;
                 for (session_id, recap_json) in &pending.recap_updates {
                     stmt.execute(params![recap_json, session_id])?;
+                }
+            }
+
+            if !pending.mailbox_updates.is_empty() {
+                let mut stmt = tx.prepare("UPDATE session_mailbox SET body = ?1 WHERE id = ?2")?;
+                for (id, body) in &pending.mailbox_updates {
+                    stmt.execute(params![body, id])?;
+                }
+            }
+
+            if !pending.plan_updates.is_empty() {
+                let mut stmt = tx.prepare(
+                    "UPDATE plans SET title = ?1, markdown = ?2, feedback = ?3 WHERE id = ?4",
+                )?;
+                for (id, title, markdown, feedback) in &pending.plan_updates {
+                    stmt.execute(params![title, markdown, feedback, id])?;
+                }
+            }
+
+            if !pending.proposal_updates.is_empty() {
+                let mut stmt = tx.prepare(
+                    "UPDATE review_proposals SET title = ?1, proposed_content = ?2 WHERE id = ?3",
+                )?;
+                for (id, title, content) in &pending.proposal_updates {
+                    stmt.execute(params![title, content, id])?;
+                }
+            }
+
+            if !pending.schedule_updates.is_empty() {
+                let mut stmt = tx.prepare("UPDATE schedules SET prompt = ?1 WHERE id = ?2")?;
+                for (id, prompt) in &pending.schedule_updates {
+                    stmt.execute(params![prompt, id])?;
+                }
+            }
+
+            if !pending.schedule_run_updates.is_empty() {
+                let mut stmt =
+                    tx.prepare("UPDATE schedule_runs SET summary = ?1, error = ?2 WHERE id = ?3")?;
+                for (id, summary, error) in &pending.schedule_run_updates {
+                    stmt.execute(params![summary, error, id])?;
+                }
+            }
+
+            if !pending.trajectory_updates.is_empty() {
+                let mut stmt =
+                    tx.prepare("UPDATE trajectory_events SET payload_json = ?1 WHERE id = ?2")?;
+                for (id, payload_json) in &pending.trajectory_updates {
+                    stmt.execute(params![payload_json, id])?;
                 }
             }
 
@@ -1575,6 +1664,12 @@ fn redact_serialized_json(
 fn collect_pending_scrub(conn: &Connection) -> Result<PendingScrub, StorageError> {
     let mut message_updates = Vec::new();
     let mut recap_updates = Vec::new();
+    let mut mailbox_updates = Vec::new();
+    let mut plan_updates = Vec::new();
+    let mut proposal_updates = Vec::new();
+    let mut schedule_updates = Vec::new();
+    let mut schedule_run_updates = Vec::new();
+    let mut trajectory_updates = Vec::new();
     let mut report = ScrubReport::default();
 
     {
@@ -1620,9 +1715,144 @@ fn collect_pending_scrub(conn: &Connection) -> Result<PendingScrub, StorageError
         }
     }
 
+    if let Ok(mut stmt) = conn.prepare("SELECT id, body FROM session_mailbox") {
+        let rows = stmt.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        for row in rows {
+            let (id, body) = row?;
+            let outcome = redact_text(&body);
+            if !outcome.counts.is_empty() {
+                report.messages_scrubbed += 1;
+                merge_findings(&mut report.findings_by_kind, outcome.counts);
+                mailbox_updates.push((id, outcome.text));
+            }
+        }
+    }
+
+    if let Ok(mut stmt) = conn.prepare("SELECT id, title, markdown, feedback FROM plans") {
+        let rows = stmt.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, Option<String>>(3)?,
+            ))
+        })?;
+        for row in rows {
+            let (id, title, markdown, feedback) = row?;
+            let t = redact_text(&title);
+            let m = redact_text(&markdown);
+            let (fb_text, fb_counts) = match feedback {
+                Some(raw) => {
+                    let out = redact_text(&raw);
+                    (Some(out.text), out.counts)
+                }
+                None => (None, BTreeMap::new()),
+            };
+            if !t.counts.is_empty() || !m.counts.is_empty() || !fb_counts.is_empty() {
+                report.messages_scrubbed += 1;
+                merge_findings(&mut report.findings_by_kind, t.counts);
+                merge_findings(&mut report.findings_by_kind, m.counts);
+                merge_findings(&mut report.findings_by_kind, fb_counts);
+                plan_updates.push((id, t.text, m.text, fb_text));
+            }
+        }
+    }
+
+    if let Ok(mut stmt) = conn.prepare("SELECT id, title, proposed_content FROM review_proposals") {
+        let rows = stmt.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        })?;
+        for row in rows {
+            let (id, title, content) = row?;
+            let t = redact_text(&title);
+            let c = redact_text(&content);
+            if !t.counts.is_empty() || !c.counts.is_empty() {
+                report.messages_scrubbed += 1;
+                merge_findings(&mut report.findings_by_kind, t.counts);
+                merge_findings(&mut report.findings_by_kind, c.counts);
+                proposal_updates.push((id, t.text, c.text));
+            }
+        }
+    }
+
+    if let Ok(mut stmt) = conn.prepare("SELECT id, prompt FROM schedules") {
+        let rows = stmt.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        for row in rows {
+            let (id, prompt) = row?;
+            let out = redact_text(&prompt);
+            if !out.counts.is_empty() {
+                report.messages_scrubbed += 1;
+                merge_findings(&mut report.findings_by_kind, out.counts);
+                schedule_updates.push((id, out.text));
+            }
+        }
+    }
+
+    if let Ok(mut stmt) = conn.prepare("SELECT id, summary, error FROM schedule_runs") {
+        let rows = stmt.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, Option<String>>(1)?,
+                row.get::<_, Option<String>>(2)?,
+            ))
+        })?;
+        for row in rows {
+            let (id, summary, error) = row?;
+            let (s_text, s_counts) = match summary {
+                Some(raw) => {
+                    let out = redact_text(&raw);
+                    (Some(out.text), out.counts)
+                }
+                None => (None, BTreeMap::new()),
+            };
+            let (e_text, e_counts) = match error {
+                Some(raw) => {
+                    let out = redact_text(&raw);
+                    (Some(out.text), out.counts)
+                }
+                None => (None, BTreeMap::new()),
+            };
+            if !s_counts.is_empty() || !e_counts.is_empty() {
+                report.messages_scrubbed += 1;
+                merge_findings(&mut report.findings_by_kind, s_counts);
+                merge_findings(&mut report.findings_by_kind, e_counts);
+                schedule_run_updates.push((id, s_text, e_text));
+            }
+        }
+    }
+
+    if let Ok(mut stmt) = conn.prepare("SELECT id, payload_json FROM trajectory_events") {
+        let rows = stmt.query_map([], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+        })?;
+        for row in rows {
+            let (id, payload_raw) = row?;
+            let (redacted_payload, counts) = redact_serialized_json(&payload_raw)?;
+            if !counts.is_empty() {
+                report.messages_scrubbed += 1;
+                merge_findings(&mut report.findings_by_kind, counts);
+                trajectory_updates.push((id, redacted_payload));
+            }
+        }
+    }
+
     Ok(PendingScrub {
         message_updates,
         recap_updates,
+        mailbox_updates,
+        plan_updates,
+        proposal_updates,
+        schedule_updates,
+        schedule_run_updates,
+        trajectory_updates,
         report,
     })
 }

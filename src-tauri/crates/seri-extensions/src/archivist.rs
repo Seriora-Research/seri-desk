@@ -594,6 +594,37 @@ struct PlannedToolCall {
     arguments: Value,
 }
 
+const MAX_ARCHIVIST_TOOL_OUTPUT_CHARS: usize = 2_000;
+
+fn elide_large_tool_outputs(msg: &ChatMessage) -> ChatMessage {
+    let parts = msg
+        .parts
+        .iter()
+        .map(|part| match part {
+            ContentPart::ToolResult {
+                tool_call_id,
+                content,
+                is_error,
+            } if content.chars().count() > MAX_ARCHIVIST_TOOL_OUTPUT_CHARS => {
+                let total = content.chars().count();
+                let head: String = content.chars().take(1_000).collect();
+                let tail: String = content.chars().skip(total.saturating_sub(500)).collect();
+                let omitted = total.saturating_sub(1_500);
+                ContentPart::ToolResult {
+                    tool_call_id: tool_call_id.clone(),
+                    content: format!("{head}\n... [elided {omitted} chars] ...\n{tail}"),
+                    is_error: *is_error,
+                }
+            }
+            other => other.clone(),
+        })
+        .collect();
+    ChatMessage {
+        role: msg.role,
+        parts,
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub async fn run_archivist_pass(
     streamer: &dyn ModelStreamer,
@@ -620,7 +651,9 @@ pub async fn run_archivist_pass(
     let pending_snapshot = render_pending_proposals_for_archivist(inbox, active_project);
     let skills_snapshot =
         render_existing_skills_for_archivist(&model_ctx.existing_skills, skills_dir);
-    let serialized_transcript = serde_json::to_string(slice).unwrap_or_else(|_| "[]".to_string());
+    let compact_slice: Vec<ChatMessage> = slice.iter().map(elide_large_tool_outputs).collect();
+    let serialized_transcript =
+        serde_json::to_string(&compact_slice).unwrap_or_else(|_| "[]".to_string());
     let truncated_transcript =
         truncate_transcript(&serialized_transcript, MAX_ARCHIVIST_TRANSCRIPT_CHARS);
 

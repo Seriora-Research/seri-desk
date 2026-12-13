@@ -929,18 +929,66 @@ fn resolve_script_invocation(
         .map(str::to_ascii_lowercase);
     let (program, args) = match ext.as_deref() {
         Some("js" | "mjs" | "cjs") => ("node".to_string(), vec![script_arg]),
-        Some("py") => ("python3".to_string(), vec![script_arg]),
+        Some("py") => resolve_python_invocation(script_arg),
         Some("sh") => ("sh".to_string(), vec![script_arg]),
-        Some("ps1") => (
-            "pwsh".to_string(),
-            vec!["-NoProfile".to_string(), "-File".to_string(), script_arg],
-        ),
+        Some("ps1") => resolve_powershell_invocation(script_arg),
         #[cfg(windows)]
         Some("cmd" | "bat") => ("cmd".to_string(), vec!["/C".to_string(), script_arg]),
         _ => (script_arg, Vec::new()),
     };
 
     Ok((clean_dir, program, args))
+}
+
+fn find_program_in_path(candidates: &[&str]) -> Option<String> {
+    let path_var = std::env::var_os("PATH")?;
+    for candidate in candidates {
+        for dir in std::env::split_paths(&path_var) {
+            let full = dir.join(candidate);
+            if full.is_file() {
+                return Some((*candidate).to_string());
+            }
+            #[cfg(windows)]
+            if !candidate.to_ascii_lowercase().ends_with(".exe") {
+                let with_exe = dir.join(format!("{candidate}.exe"));
+                if with_exe.is_file() {
+                    return Some(format!("{candidate}.exe"));
+                }
+            }
+        }
+    }
+    None
+}
+
+fn resolve_powershell_invocation(script_arg: String) -> (String, Vec<String>) {
+    #[cfg(windows)]
+    let program = find_program_in_path(&["pwsh", "powershell"])
+        .unwrap_or_else(|| "powershell.exe".to_string());
+    #[cfg(not(windows))]
+    let program = "pwsh".to_string();
+    (
+        program,
+        vec!["-NoProfile".to_string(), "-File".to_string(), script_arg],
+    )
+}
+
+fn resolve_python_invocation(script_arg: String) -> (String, Vec<String>) {
+    #[cfg(windows)]
+    {
+        if let Some(found) = find_program_in_path(&["python3", "python", "py"]) {
+            if found.eq_ignore_ascii_case("py.exe") || found.eq_ignore_ascii_case("py") {
+                return (found, vec!["-3".to_string(), script_arg]);
+            }
+            return (found, vec![script_arg]);
+        }
+        ("python".to_string(), vec![script_arg])
+    }
+    #[cfg(not(windows))]
+    {
+        let program =
+            find_program_in_path(&["python3", "python"]).unwrap_or_else(|| "python3".to_string());
+        (program, vec![script_arg])
+    }
 }
 
 async fn execute_hook_script(

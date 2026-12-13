@@ -14,20 +14,44 @@ import {
   Sparkles,
   X,
 } from "lucide-react";
+import { lazy, Suspense } from "react";
 import { Badge, Button, Modal } from "../../components/ui";
 import { type SettingsSection, useAppSelector } from "../../stores/appStore";
-import { AutomationsSettings } from "./AutomationsSettings";
-import { BrowserSettings } from "./BrowserSettings";
-import { DiagnosticsSettings } from "./DiagnosticsSettings";
-import { LocalModelsSettings } from "./LocalModelsSettings";
-import { LspSettings } from "./LspSettings";
-import { ModelsSettings } from "./ModelsSettings";
-import { PermissionsSettings } from "./PermissionsSettings";
-import { PluginsSettings } from "./PluginsSettings";
-import { ProjectsSettings } from "./ProjectsSettings";
-import { ProvidersSettings } from "./ProvidersSettings";
-import { ReviewInboxSettings } from "./ReviewInboxSettings";
-import { SubscriptionsSettings } from "./SubscriptionsSettings";
+
+const AutomationsSettings = lazy(() =>
+  import("./AutomationsSettings").then((m) => ({ default: m.AutomationsSettings })),
+);
+const BrowserSettings = lazy(() =>
+  import("./BrowserSettings").then((m) => ({ default: m.BrowserSettings })),
+);
+const DiagnosticsSettings = lazy(() =>
+  import("./DiagnosticsSettings").then((m) => ({ default: m.DiagnosticsSettings })),
+);
+const LocalModelsSettings = lazy(() =>
+  import("./LocalModelsSettings").then((m) => ({ default: m.LocalModelsSettings })),
+);
+const LspSettings = lazy(() => import("./LspSettings").then((m) => ({ default: m.LspSettings })));
+const ModelsSettings = lazy(() =>
+  import("./ModelsSettings").then((m) => ({ default: m.ModelsSettings })),
+);
+const PermissionsSettings = lazy(() =>
+  import("./PermissionsSettings").then((m) => ({ default: m.PermissionsSettings })),
+);
+const PluginsSettings = lazy(() =>
+  import("./PluginsSettings").then((m) => ({ default: m.PluginsSettings })),
+);
+const ProjectsSettings = lazy(() =>
+  import("./ProjectsSettings").then((m) => ({ default: m.ProjectsSettings })),
+);
+const ProvidersSettings = lazy(() =>
+  import("./ProvidersSettings").then((m) => ({ default: m.ProvidersSettings })),
+);
+const ReviewInboxSettings = lazy(() =>
+  import("./ReviewInboxSettings").then((m) => ({ default: m.ReviewInboxSettings })),
+);
+const SubscriptionsSettings = lazy(() =>
+  import("./SubscriptionsSettings").then((m) => ({ default: m.SubscriptionsSettings })),
+);
 
 interface SettingsSectionSpec {
   id: SettingsSection;
@@ -200,7 +224,13 @@ export function SettingsModal() {
           </div>
 
           <div className="flex-1 overflow-y-auto px-6 pt-1 pb-6">
-            {renderSettingsSection(activeSection)}
+            <Suspense
+              fallback={
+                <div className="py-8 text-center text-xs text-[#71717A]">Loading section...</div>
+              }
+            >
+              {renderSettingsSection(activeSection)}
+            </Suspense>
           </div>
         </div>
       </div>

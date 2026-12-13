@@ -2,7 +2,8 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { describe, expect, it, vi } from "vitest";
 import { App } from "../../App";
 import type { SendChatInput_Deserialize } from "../../bindings/tauri";
-import { createPreviewClient, GENERAL_PROJECT_ID } from "../../lib/ipc";
+import { GENERAL_PROJECT_ID } from "../../lib/ipc";
+import { createPreviewClient } from "../../lib/previewClient";
 import { createStreamBuffer } from "../../lib/streamBuffer";
 import { createAppStore } from "../../stores/appStore";
 
