@@ -38,7 +38,7 @@ function LaneStatusGlyph({ status }: { status: ModeLaneState }) {
   if (status === "running" || status === "verifying") {
     return (
       <SubagentDotsSpinner
-        className={`h-3.5 w-3.5 shrink-0 ${status === "verifying" ? "text-[#D4D4D8]" : "text-[#FAFAFA]"}`}
+        className={`h-3 w-3 shrink-0 ${status === "verifying" ? "text-[#A1A1AA]" : "text-[#FAFAFA]"}`}
       />
     );
   }
@@ -48,7 +48,7 @@ function LaneStatusGlyph({ status }: { status: ModeLaneState }) {
   if (status === "failed") {
     return <XCircle className="h-3.5 w-3.5 shrink-0 text-[#fca5a5]" strokeWidth={1.8} />;
   }
-  return <Circle className="h-3.5 w-3.5 shrink-0 text-[#52525B]" strokeWidth={1.5} />;
+  return <Circle className="h-3 w-3 shrink-0 text-[#3F3F46]" strokeWidth={1.5} />;
 }
 
 function StepPhaseGlyph({ state }: { state: "pending" | "active" | "done" | "error" }) {
@@ -161,7 +161,6 @@ export function ArenaInlinePanel({ sessionId }: ArenaInlinePanelProps) {
     });
   }, [selectableModels, selectedModel, modelByKey]);
 
-  // Smoothly scroll expanded controls into view so the chat never hides them below the fold.
   useEffect(() => {
     if (!customGraftOpen) return;
     const raf = window.requestAnimationFrame(() => {
@@ -205,8 +204,8 @@ export function ArenaInlinePanel({ sessionId }: ArenaInlinePanelProps) {
           l.error ??
           (l.status === "succeeded"
             ? l.filesTouched > 0
-              ? `${l.filesTouched} file${l.filesTouched === 1 ? "" : "s"} modified`
-              : "Completed"
+              ? `${l.filesTouched} file${l.filesTouched === 1 ? "" : "s"}`
+              : "Done"
             : l.status === "cancelled"
               ? "Cancelled"
               : "Failed"),
@@ -271,43 +270,31 @@ export function ArenaInlinePanel({ sessionId }: ArenaInlinePanelProps) {
     await graftArenaLanes(modelToContenderSpec(judgeModel), graftInstructions, sessionId);
   };
 
-  let stepCounter = 0;
-  const nextStepNum = () => {
-    stepCounter += 1;
-    return String(stepCounter).padStart(2, "0");
-  };
-  const raceNum = nextStepNum();
-  const verifyNum = hasVerifyStep ? nextStepNum() : null;
-  const combineNum = showCombineStep ? nextStepNum() : null;
-
   return (
     <section
       data-testid="arena-inline-panel"
       aria-label="Arena Execution Panel"
-      className="overflow-hidden rounded-2xl bg-[#101014] text-[#FAFAFA] ring-1 ring-white/[0.07] transition-all duration-200"
+      className="flex flex-col gap-3.5 py-1 text-[#FAFAFA]"
     >
-      {/* Compact top bar */}
-      <div className="flex flex-wrap items-center justify-between gap-2.5 px-4 py-3">
-        <div className="flex min-w-0 items-center gap-2">
-          <Swords className="h-3.5 w-3.5 shrink-0 text-[#A1A1AA]" strokeWidth={1.7} />
-          <span className="text-[12.5px] font-medium text-[#FAFAFA]">Arena</span>
-          <span className="rounded-full bg-white/[0.05] px-2 py-0.5 font-mono text-[10px] text-[#8E8E99]">
-            {isolationLabel}
-          </span>
+      {/* Quiet borderless header */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex min-w-0 items-center gap-2 text-[12px] text-[#71717A]">
+          <Swords className="h-3.5 w-3.5 shrink-0 text-[#8E8E99]" strokeWidth={1.6} />
+          <span className="font-medium text-[#D4D4D8]">Arena</span>
+          <span>·</span>
+          <span>{isolationLabel}</span>
           {!isRunning && run?.consensusSummary && (
-            <span className="hidden truncate text-[11.5px] text-[#71717A] sm:inline">
-              · {run.consensusSummary}
-            </span>
+            <span className="hidden truncate sm:inline">· {run.consensusSummary}</span>
           )}
         </div>
 
-        <div className="flex items-center gap-1.5">
+        <div className="flex items-center gap-2 text-[11.5px]">
           {isRunning ? (
             <button
               type="button"
               data-testid="arena-inline-stop-btn"
               onClick={() => void cancelArenaRun(sessionId)}
-              className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-white/[0.05] px-2.5 py-1 text-[11.5px] font-medium text-[#D4D4D8] transition-colors hover:bg-white/[0.09] hover:text-[#FAFAFA]"
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-2 py-1 text-[#A1A1AA] transition-colors hover:bg-white/[0.05] hover:text-[#FAFAFA]"
             >
               <Square className="h-3 w-3" strokeWidth={1.7} />
               Stop
@@ -318,7 +305,7 @@ export function ArenaInlinePanel({ sessionId }: ArenaInlinePanelProps) {
                 type="button"
                 data-testid="arena-inline-configure-btn"
                 onClick={() => openArena("")}
-                className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-2 py-1 text-[11.5px] text-[#8E8E99] transition-colors hover:bg-white/[0.05] hover:text-[#FAFAFA]"
+                className="inline-flex cursor-pointer items-center gap-1 rounded-lg px-1.5 py-1 text-[#71717A] transition-colors hover:bg-white/[0.04] hover:text-[#E4E4E7]"
               >
                 <SlidersHorizontal className="h-3 w-3" strokeWidth={1.6} />
                 Defaults
@@ -329,7 +316,7 @@ export function ArenaInlinePanel({ sessionId }: ArenaInlinePanelProps) {
                   data-testid="arena-inline-discard-btn"
                   disabled={arenaApplying || arenaGrafting}
                   onClick={() => void discardArenaRun(sessionId)}
-                  className="inline-flex cursor-pointer items-center gap-1 rounded-lg px-2 py-1 text-[11.5px] text-[#8E8E99] transition-colors hover:bg-white/[0.05] hover:text-[#fca5a5] disabled:opacity-40"
+                  className="inline-flex cursor-pointer items-center gap-1 rounded-lg px-1.5 py-1 text-[#71717A] transition-colors hover:bg-white/[0.04] hover:text-[#fca5a5] disabled:opacity-40"
                 >
                   <Trash2 className="h-3 w-3" strokeWidth={1.6} />
                   Discard
@@ -340,7 +327,7 @@ export function ArenaInlinePanel({ sessionId }: ArenaInlinePanelProps) {
                   type="button"
                   aria-label="Hide Arena panel"
                   onClick={() => dismissInlineArenaPanel(sessionId)}
-                  className="cursor-pointer rounded-lg p-1 text-[#71717A] transition-colors hover:bg-white/[0.06] hover:text-[#FAFAFA]"
+                  className="cursor-pointer rounded-lg p-1 text-[#63636E] transition-colors hover:bg-white/[0.05] hover:text-[#FAFAFA]"
                 >
                   <X className="h-3.5 w-3.5" strokeWidth={1.6} />
                 </button>
@@ -350,12 +337,12 @@ export function ArenaInlinePanel({ sessionId }: ArenaInlinePanelProps) {
         </div>
       </div>
 
-      {/* Inline error banner */}
+      {/* Inline error */}
       {appError && (
         <div
           role="alert"
           data-testid="arena-inline-error"
-          className="mx-4 mb-3 flex items-start justify-between gap-2.5 rounded-xl bg-[#241316] px-3.5 py-2 text-[12px] text-[#fca5a5]"
+          className="flex items-start justify-between gap-2.5 rounded-xl bg-[#241316] px-3.5 py-2 text-[12px] text-[#fca5a5]"
         >
           <span className="leading-relaxed">{appError}</span>
           <button
@@ -369,11 +356,11 @@ export function ArenaInlinePanel({ sessionId }: ArenaInlinePanelProps) {
         </div>
       )}
 
-      {/* Applied confirmation pill */}
+      {/* Applied confirmation */}
       {appliedNotice && (
         <div
           data-testid="arena-applied-banner"
-          className="mx-4 mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl bg-[#4ade80]/10 px-3.5 py-2 text-[12px] text-[#bbf7d0]"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-[#4ade80]/10 px-3.5 py-2 text-[12px] text-[#bbf7d0]"
         >
           <div className="flex items-center gap-2">
             <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[#4ade80]" strokeWidth={1.8} />
@@ -383,38 +370,39 @@ export function ArenaInlinePanel({ sessionId }: ArenaInlinePanelProps) {
               <span className="font-mono">{appliedNotice.files.join(", ")}</span>)
             </span>
           </div>
-          <span className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-white/[0.08] px-2 py-0.5 font-mono text-[10.5px] text-[#FAFAFA]">
+          <span className="inline-flex shrink-0 items-center gap-1 font-mono text-[10.5px] text-[#bbf7d0]/80">
             <Undo2 className="h-3 w-3" strokeWidth={1.6} />
             /undo ready
           </span>
         </div>
       )}
 
-      {/* Unified step-by-step progression */}
-      <ol className="divide-y divide-white/[0.045] border-t border-white/[0.045]">
+      {/* Borderless step-by-step progression directly on the canvas */}
+      <ol className="flex flex-col gap-3">
         {/* STEP 1: Race contenders */}
-        <li data-testid="arena-scorecard-view" className="px-4 py-3">
+        <li data-testid="arena-scorecard-view" className="flex flex-col gap-1.5">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2.5">
-              <span className="w-5 font-mono text-[10.5px] text-[#52525B]">{raceNum}</span>
               <StepPhaseGlyph state={raceStepState} />
-              <span className="text-[12.5px] font-medium text-[#FAFAFA]">
+              <span className="text-[13px] font-medium text-[#EAEAEF]">
                 {raceStepState === "active"
-                  ? `Racing ${displayLanes.length} models in parallel…`
+                  ? `Racing ${displayLanes.length} models…`
                   : `Raced ${displayLanes.length} models`}
               </span>
             </div>
-            <span className="font-mono text-[10.5px] text-[#71717A]">
+            <span className="font-mono text-[11px] text-[#52525B]">
               {finishedCount}/{displayLanes.length}
             </span>
           </div>
 
-          {/* Contender sub-rows inside Step 1 */}
-          <div className="mt-2.5 ml-7 divide-y divide-white/[0.04] overflow-hidden rounded-xl bg-white/[0.025]">
+          <div className="ml-[7px] flex flex-col gap-0.5 border-l border-white/[0.06] pl-4">
             {displayLanes.map((lane) => {
               const isSelected = lane.laneId === selectedLaneId;
               const isApplied = run?.appliedLaneId === lane.laneId;
               const fullLane = run?.lanes.find((l) => l.laneId === lane.laneId) ?? null;
+              const hasDiffCounts =
+                lane.filesTouched > 0 || lane.addedLines > 0 || lane.removedLines > 0;
+              const totalTok = lane.inputTokens + lane.outputTokens;
 
               return (
                 <div key={lane.laneId}>
@@ -426,71 +414,66 @@ export function ArenaInlinePanel({ sessionId }: ArenaInlinePanelProps) {
                       setSelectedLaneId((prev) => (prev === lane.laneId ? null : lane.laneId));
                       setTraceOpen(false);
                     }}
-                    className={`flex w-full items-center gap-2.5 px-3 py-2 text-left transition-colors duration-150 ${
+                    className={`flex w-full items-center gap-2.5 rounded-lg px-2 py-1.5 text-left transition-colors duration-150 ${
                       fullLane ? "cursor-pointer" : "cursor-default"
-                    } ${isSelected ? "bg-white/[0.06]" : "hover:bg-white/[0.035]"}`}
+                    } ${isSelected ? "bg-white/[0.055]" : "hover:bg-white/[0.03]"}`}
                   >
                     <LaneStatusGlyph status={lane.status} />
 
-                    <span className="min-w-0 truncate text-[12px] font-medium text-[#EAEAEF]">
+                    <span className="min-w-0 truncate text-[12.5px] font-medium text-[#D4D4D8]">
                       {lane.label}
                     </span>
 
                     <span
                       title={lane.error ?? lane.currentActivity}
-                      className={`hidden min-w-0 flex-1 truncate text-[11.5px] sm:inline ${
-                        lane.error ? "font-mono text-[#fca5a5]" : "text-[#71717A]"
+                      className={`hidden min-w-0 flex-1 truncate text-[12px] sm:inline ${
+                        lane.error ? "font-mono text-[#fca5a5]" : "text-[#63636E]"
                       }`}
                     >
                       {lane.error ?? lane.currentActivity}
                     </span>
 
-                    <div className="ml-auto flex shrink-0 items-center gap-1.5 font-mono text-[10px]">
-                      {isApplied && (
-                        <span className="rounded-full bg-[#4ade80]/15 px-1.5 py-0.5 text-[#4ade80]">
-                          Applied
-                        </span>
-                      )}
+                    <div className="ml-auto flex shrink-0 items-center gap-2 font-mono text-[10.5px] text-[#63636E]">
+                      {isApplied && <span className="text-[#4ade80]">applied</span>}
                       {lane.verifyPassed !== null && lane.verifyPassed !== undefined && (
-                        <span
-                          className={`rounded-md px-1.5 py-0.5 ${
-                            lane.verifyPassed
-                              ? "bg-[#4ade80]/15 text-[#4ade80]"
-                              : "bg-[#f87171]/15 text-[#fca5a5]"
-                          }`}
-                        >
+                        <span className={lane.verifyPassed ? "text-[#4ade80]" : "text-[#fca5a5]"}>
                           {lane.verifyPassed ? "verify ok" : "verify fail"}
                         </span>
                       )}
-                      <span className="rounded-md bg-white/[0.045] px-1.5 py-0.5 text-[#A1A1AA]">
-                        {lane.filesTouched}f{" "}
-                        <span className="text-[#4ade80]">+{lane.addedLines}</span>{" "}
-                        <span className="text-[#f87171]">-{lane.removedLines}</span>
-                      </span>
-                      <span className="text-[#71717A]">{formatDurationMs(lane.elapsedMs)}</span>
-                      <span className="hidden text-[#71717A] md:inline">
-                        {formatTokens(lane.inputTokens, lane.outputTokens)}
-                      </span>
+                      {hasDiffCounts && (
+                        <span>
+                          {lane.filesTouched}f{" "}
+                          <span className="text-[#4ade80]">+{lane.addedLines}</span>{" "}
+                          <span className="text-[#f87171]">-{lane.removedLines}</span>
+                        </span>
+                      )}
+                      {lane.elapsedMs > 0 && <span>{formatDurationMs(lane.elapsedMs)}</span>}
+                      {totalTok > 0 && (
+                        <span className="hidden md:inline">
+                          {formatTokens(lane.inputTokens, lane.outputTokens)}
+                        </span>
+                      )}
                       {fullLane &&
                         (isSelected ? (
-                          <ChevronDown className="h-3.5 w-3.5 text-[#63636E]" strokeWidth={1.6} />
+                          <ChevronDown className="h-3.5 w-3.5 text-[#52525B]" strokeWidth={1.6} />
                         ) : (
-                          <ChevronRight className="h-3.5 w-3.5 text-[#63636E]" strokeWidth={1.6} />
+                          <ChevronRight className="h-3.5 w-3.5 text-[#52525B]" strokeWidth={1.6} />
                         ))}
                     </div>
                   </button>
 
-                  {/* Inline expandable contender inspector right under the clicked row */}
                   {isSelected && fullLane && (
                     <div
                       ref={laneInspectorRef}
                       data-testid="arena-lane-inspector"
-                      className="space-y-3 bg-black/20 px-3.5 py-3"
+                      className="mt-1 mb-2 ml-6 space-y-3 rounded-xl bg-white/[0.025] p-3.5"
                     >
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <span className="font-mono text-[10.5px] text-[#71717A]">
-                          {fullLane.modelId} ·{" "}
-                          {formatTokens(fullLane.inputTokens, fullLane.outputTokens)}
+                          {fullLane.modelId}
+                          {totalTok > 0
+                            ? ` · ${formatTokens(fullLane.inputTokens, fullLane.outputTokens)}`
+                            : ""}
                         </span>
                         {fullLane.diffs.length > 0 && (
                           <Button
@@ -588,48 +571,38 @@ export function ArenaInlinePanel({ sessionId }: ArenaInlinePanelProps) {
         </li>
 
         {/* STEP 2 (optional): Verify solutions */}
-        {verifyNum && (
-          <li className="px-4 py-3">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2.5">
-                <span className="w-5 font-mono text-[10.5px] text-[#52525B]">{verifyNum}</span>
-                <StepPhaseGlyph state={verifyStepState} />
-                <span
-                  className={`text-[12.5px] font-medium ${
-                    verifyStepState === "pending" ? "text-[#71717A]" : "text-[#FAFAFA]"
-                  }`}
-                >
-                  {verifyStepState === "active"
-                    ? "Running verification command…"
-                    : verifyStepState === "pending"
-                      ? "Verify solutions"
-                      : "Verification complete"}
-                </span>
-                {run?.verifyCommand && (
-                  <span className="rounded-md bg-white/[0.045] px-1.5 py-0.5 font-mono text-[10.5px] text-[#8E8E99]">
-                    {run.verifyCommand}
-                  </span>
-                )}
-              </div>
-            </div>
+        {hasVerifyStep && (
+          <li className="flex items-center gap-2.5">
+            <StepPhaseGlyph state={verifyStepState} />
+            <span
+              className={`text-[13px] font-medium ${
+                verifyStepState === "pending" ? "text-[#63636E]" : "text-[#EAEAEF]"
+              }`}
+            >
+              {verifyStepState === "active"
+                ? "Verifying solutions…"
+                : verifyStepState === "pending"
+                  ? "Verify solutions"
+                  : "Verified solutions"}
+            </span>
+            {run?.verifyCommand && (
+              <span className="font-mono text-[11px] text-[#63636E]">{run.verifyCommand}</span>
+            )}
           </li>
         )}
 
-        {/* STEP 3: Combine best parts (Auto-Graft & Custom Re-combine) */}
-        {combineNum && (
+        {/* STEP 3: Combine best parts */}
+        {showCombineStep && (
           <li
             data-testid={!isRunning && run?.graftPreview ? "arena-graft-preview" : undefined}
-            className="px-4 py-3"
+            className="flex flex-col gap-2"
           >
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex min-w-0 items-center gap-2.5">
-                <span className="w-5 shrink-0 font-mono text-[10.5px] text-[#52525B]">
-                  {combineNum}
-                </span>
                 <StepPhaseGlyph state={combineStepState} />
                 <span
-                  className={`truncate text-[12.5px] font-medium ${
-                    combineStepState === "pending" ? "text-[#71717A]" : "text-[#FAFAFA]"
+                  className={`truncate text-[13px] font-medium ${
+                    combineStepState === "pending" ? "text-[#63636E]" : "text-[#EAEAEF]"
                   }`}
                 >
                   {isGraftPhaseActive
@@ -639,28 +612,26 @@ export function ArenaInlinePanel({ sessionId }: ArenaInlinePanelProps) {
                       : "Combine best parts"}
                 </span>
                 {run?.graftPreview && (
-                  <span className="rounded-md bg-white/[0.05] px-1.5 py-0.5 font-mono text-[10px] text-[#A1A1AA]">
-                    {run.graftPreview.judgeLabel}
+                  <span className="font-mono text-[11px] text-[#63636E]">
+                    · {run.graftPreview.judgeLabel}
                   </span>
                 )}
                 {isGraftPhaseActive && graftElapsedSec > 0 && (
-                  <span className="font-mono text-[10.5px] text-[#71717A]">{graftElapsedSec}s</span>
+                  <span className="font-mono text-[11px] text-[#63636E]">{graftElapsedSec}s</span>
                 )}
               </div>
 
               {!isRunning && run?.graftPreview && (
-                <div className="flex items-center gap-2">
-                  <span className="rounded-md bg-white/[0.045] px-1.5 py-0.5 font-mono text-[10px] text-[#A1A1AA]">
+                <div className="flex items-center gap-2.5">
+                  <span className="font-mono text-[11px] text-[#71717A]">
                     {run.graftPreview.filesTouched}f{" "}
                     <span className="text-[#4ade80]">+{run.graftPreview.addedLines}</span>{" "}
                     <span className="text-[#f87171]">-{run.graftPreview.removedLines}</span>
                   </span>
                   {run.graftPreview.verifyOutcome && (
                     <span
-                      className={`rounded-md px-1.5 py-0.5 font-mono text-[10px] ${
-                        run.graftPreview.verifyOutcome.passed
-                          ? "bg-[#4ade80]/15 text-[#4ade80]"
-                          : "bg-[#f87171]/15 text-[#fca5a5]"
+                      className={`font-mono text-[11px] ${
+                        run.graftPreview.verifyOutcome.passed ? "text-[#4ade80]" : "text-[#fca5a5]"
                       }`}
                     >
                       {run.graftPreview.verifyOutcome.passed
@@ -682,20 +653,19 @@ export function ArenaInlinePanel({ sessionId }: ArenaInlinePanelProps) {
               )}
 
               {combineStepState === "pending" && isRunning && (
-                <span className="font-mono text-[10.5px] text-[#52525B]">waiting…</span>
+                <span className="font-mono text-[11px] text-[#52525B]">waiting…</span>
               )}
             </div>
 
             {run?.autoGraftNote && !run.graftPreview && (
-              <div className="mt-2 ml-7 rounded-xl bg-[#241316] px-3 py-2 text-[11.5px] text-[#fca5a5]">
+              <div className="ml-6 rounded-xl bg-[#241316] px-3 py-2 text-[11.5px] text-[#fca5a5]">
                 {run.autoGraftNote}
               </div>
             )}
 
-            {/* Combined patch rationale + diff preview */}
             {!isRunning && run?.graftPreview && (
-              <div className="mt-2.5 ml-7 space-y-2.5">
-                <p className="text-[12px] leading-relaxed text-[#D4D4D8]">
+              <div className="ml-[7px] space-y-2 border-l border-white/[0.06] pl-4">
+                <p className="text-[12.5px] leading-relaxed text-[#A1A1AA]">
                   {run.graftPreview.rationale}
                 </p>
 
@@ -705,7 +675,7 @@ export function ArenaInlinePanel({ sessionId }: ArenaInlinePanelProps) {
                       type="button"
                       data-testid="arena-toggle-graft-diff"
                       onClick={() => setGraftDiffOpen((prev) => !prev)}
-                      className="inline-flex cursor-pointer items-center gap-1.5 text-[11.5px] text-[#8E8E99] transition-colors hover:text-[#FAFAFA]"
+                      className="inline-flex cursor-pointer items-center gap-1.5 text-[11.5px] text-[#71717A] transition-colors hover:text-[#FAFAFA]"
                     >
                       {graftDiffOpen ? (
                         <ChevronDown className="h-3.5 w-3.5" strokeWidth={1.6} />
@@ -730,15 +700,15 @@ export function ArenaInlinePanel({ sessionId }: ArenaInlinePanelProps) {
               </div>
             )}
 
-            {/* Smooth collapsible custom re-combine controls */}
+            {/* Smooth collapsible custom re-combine */}
             {!isRunning && run && hasAnyDiffs && (
-              <div ref={customGraftRef} className="mt-2.5 ml-7">
+              <div ref={customGraftRef} className="ml-6">
                 <button
                   type="button"
                   data-testid="arena-open-graft-btn"
                   aria-expanded={customGraftOpen}
                   onClick={() => setCustomGraftOpen((prev) => !prev)}
-                  className="inline-flex cursor-pointer items-center gap-1.5 text-[11.5px] text-[#8E8E99] transition-colors hover:text-[#FAFAFA]"
+                  className="inline-flex cursor-pointer items-center gap-1.5 text-[11.5px] text-[#71717A] transition-colors hover:text-[#FAFAFA]"
                 >
                   <GitMerge className="h-3 w-3" strokeWidth={1.6} />
                   <span>
@@ -761,7 +731,7 @@ export function ArenaInlinePanel({ sessionId }: ArenaInlinePanelProps) {
                     {customGraftOpen && (
                       <div
                         data-testid="arena-graft-panel"
-                        className="space-y-2.5 rounded-xl bg-white/[0.03] p-3.5 ring-1 ring-white/[0.07]"
+                        className="space-y-2.5 rounded-xl bg-white/[0.03] p-3.5"
                       >
                         <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                           <SearchableModelPicker
@@ -778,7 +748,7 @@ export function ArenaInlinePanel({ sessionId }: ArenaInlinePanelProps) {
                             value={graftInstructions}
                             onChange={(e) => setGraftInstructions(e.target.value)}
                             placeholder="Optional: e.g. keep #1 architecture + #2 validation"
-                            className="rounded-xl bg-white/[0.04] px-3 py-2 text-[12px] text-[#FAFAFA] placeholder:text-[#63636E] transition-colors focus:bg-white/[0.06] focus:outline-none focus:ring-1 focus:ring-white/[0.12]"
+                            className="rounded-xl bg-white/[0.04] px-3 py-2 text-[12px] text-[#FAFAFA] placeholder:text-[#63636E] transition-colors focus:bg-white/[0.06] focus:outline-none"
                           />
                         </div>
 
