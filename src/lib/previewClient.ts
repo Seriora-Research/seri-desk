@@ -3,6 +3,7 @@ import type {
   ApiKeyAccountView,
   AppInfo,
   ArchivistConfig,
+  ArenaDefaultsConfig_Serialize,
   ArenaRunView_Serialize,
   AttachedImageView,
   BrowserRuntimeStatus_Serialize,
@@ -1310,6 +1311,36 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
   const previewReflexes: ReflexRecord_Serialize[] = [];
   const previewReflexRuns: Record<string, ReflexRunRecord_Serialize[]> = {};
   const previewArenaRuns = new Map<string, ArenaRunView_Serialize>();
+  let previewGlobalArenaDefaults: ArenaDefaultsConfig_Serialize = {
+    contenders: [],
+    judge: null,
+    autoGraft: true,
+    defaultVerifyCommand: null,
+  };
+  const previewProjectArenaDefaults = new Map<string, ArenaDefaultsConfig_Serialize>();
+
+  const appendPreviewArenaMessage = (
+    sessionId: string,
+    role: "user" | "assistant",
+    text: string,
+  ) => {
+    const session = sessions.get(sessionId);
+    const trimmed = text.trim();
+    if (!session || trimmed.length === 0) return;
+    const existingSeqs = messages.filter((m) => m.sessionId === sessionId).map((m) => m.seq);
+    const nextSeq = (existingSeqs.length > 0 ? Math.max(...existingSeqs) : 0) + 1;
+    const now = nextTimestamp();
+    messages.push({
+      sessionId,
+      projectId: session.projectId,
+      seq: nextSeq,
+      role,
+      text: trimmed,
+      parts: [{ type: "text", text: trimmed }],
+      createdAtMs: now,
+    });
+    session.updatedAtMs = now;
+  };
 
   let browserStatus: BrowserRuntimeStatus_Serialize = {
     enabled: true,
@@ -3932,12 +3963,52 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
         },
       ];
     },
+    async getArenaDefaults(projectId) {
+      if (projectId && previewProjectArenaDefaults.has(projectId)) {
+        const stored = previewProjectArenaDefaults.get(projectId);
+        if (stored) return { ...stored, contenders: [...stored.contenders] };
+      }
+      return {
+        ...previewGlobalArenaDefaults,
+        contenders: [...previewGlobalArenaDefaults.contenders],
+      };
+    },
+    async saveArenaDefaults(projectId, config) {
+      const normalized: ArenaDefaultsConfig_Serialize = {
+        contenders: (config.contenders ?? []).slice(0, 3).map((c) => ({
+          label: c.label,
+          providerId: c.providerId,
+          modelId: c.modelId,
+          credentialKind: c.credentialKind,
+          credentialId: c.credentialId ?? null,
+          reasoningEffort: c.reasoningEffort ?? null,
+        })),
+        judge: config.judge
+          ? {
+              label: config.judge.label,
+              providerId: config.judge.providerId,
+              modelId: config.judge.modelId,
+              credentialKind: config.judge.credentialKind,
+              credentialId: config.judge.credentialId ?? null,
+              reasoningEffort: config.judge.reasoningEffort ?? null,
+            }
+          : null,
+        autoGraft: config.autoGraft ?? true,
+        defaultVerifyCommand: config.defaultVerifyCommand?.trim() || null,
+      };
+      previewGlobalArenaDefaults = normalized;
+      if (projectId?.trim()) {
+        previewProjectArenaDefaults.set(projectId.trim(), normalized);
+      }
+      return { ...normalized, contenders: [...normalized.contenders] };
+    },
     async runArena(input) {
       const runId = nextId("arena");
       const verifyCmd = input.verifyCommand?.trim() || null;
+      appendPreviewArenaMessage(input.sessionId, "user", input.prompt);
       const lanes = input.contenders.map((contender, idx) => {
         const isFirst = idx === 0;
-        const diffPath = isFirst ? "src/parser.ts" : "src/parser.ts";
+        const diffPath = "src/parser.ts";
         const diffs =
           input.isolation === "shared-read-only"
             ? []
@@ -4023,6 +4094,72 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
           error: null,
         };
       });
+      const autoGraftPreview =
+        input.autoGraft && input.isolation !== "shared-read-only" && lanes.length >= 2
+          ? {
+              judgeLabel:
+                input.judge?.label || input.judge?.modelId || lanes[0]?.label || "Semantic Graft",
+              rationale:
+                "Combined fast-path normalization from #1 with strict empty-input validation from #2.",
+              diffs: [
+                {
+                  path: "src/parser.ts",
+                  added: 7,
+                  removed: 2,
+                  truncated: false,
+                  hunks: [
+                    {
+                      header: "@@ -1,3 +1,6 @@",
+                      oldStart: 1,
+                      oldCount: 3,
+                      newStart: 1,
+                      newCount: 8,
+                      lines: [
+                        {
+                          kind: "context" as const,
+                          oldLine: 1,
+                          newLine: 1,
+                          text: "export function parse(input: string) {",
+                        },
+                        {
+                          kind: "del" as const,
+                          oldLine: 2,
+                          newLine: null,
+                          text: "  return input.trim();",
+                        },
+                        {
+                          kind: "add" as const,
+                          oldLine: null,
+                          newLine: 2,
+                          text: "  if (!input) throw new Error('empty');",
+                        },
+                        {
+                          kind: "add" as const,
+                          oldLine: null,
+                          newLine: 3,
+                          text: "  return normalizeFast(input.trim());",
+                        },
+                        { kind: "context" as const, oldLine: 3, newLine: 4, text: "}" },
+                      ],
+                    },
+                  ],
+                },
+              ],
+              filesTouched: 1,
+              addedLines: 7,
+              removedLines: 2,
+              verifyOutcome: verifyCmd
+                ? {
+                    command: verifyCmd,
+                    exitCode: 0,
+                    passed: true,
+                    durationMs: 195,
+                    outputPreview: `ok · ${verifyCmd} passed on grafted patch`,
+                  }
+                : null,
+              applied: false,
+            }
+          : null;
       const view: ArenaRunView_Serialize = {
         runId,
         modeId: "arena",
@@ -4034,9 +4171,26 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
         lanes,
         consensusSummary: `${lanes.length}/${lanes.length} contenders finished${verifyCmd ? ` · ${lanes.length}/${lanes.length} passed verify` : ""}`,
         appliedLaneId: null,
-        graftPreview: null,
+        graftPreview: autoGraftPreview,
+        autoGraftNote: null,
       };
       previewArenaRuns.set(runId, view);
+      const modelNames = lanes.map((l) => l.label).join(", ");
+      const decisionRecord = [
+        "### Arena Decision Record",
+        "",
+        `- **Models:** ${modelNames}`,
+        `- **Summary:** ${view.consensusSummary ?? "Arena completed"}`,
+        ...(autoGraftPreview
+          ? [
+              "",
+              `#### Combined Patch Ready (${autoGraftPreview.judgeLabel})`,
+              "",
+              autoGraftPreview.rationale,
+            ]
+          : []),
+      ].join("\n");
+      appendPreviewArenaMessage(input.sessionId, "assistant", decisionRecord);
       return view;
     },
     async getArenaRun(runId) {
@@ -4046,7 +4200,16 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
       return false;
     },
     async discardArenaRun(runId) {
-      return previewArenaRuns.delete(runId);
+      const existing = previewArenaRuns.get(runId);
+      const deleted = previewArenaRuns.delete(runId);
+      if (existing && !existing.appliedLaneId) {
+        appendPreviewArenaMessage(
+          existing.sessionId,
+          "assistant",
+          "**Arena Discarded** — Isolated changes were dropped; no workspace files were modified.",
+        );
+      }
+      return deleted;
     },
     async applyArenaLane(runId, laneId) {
       const existing = previewArenaRuns.get(runId);
@@ -4059,7 +4222,13 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
         graftPreview: existing.graftPreview ? { ...existing.graftPreview, applied: false } : null,
       };
       previewArenaRuns.set(runId, updated);
-      return { run: updated, appliedFiles: lane.diffs.map((d) => d.path) };
+      const files = lane.diffs.map((d) => d.path);
+      appendPreviewArenaMessage(
+        existing.sessionId,
+        "assistant",
+        `**Arena Applied — ${lane.label}**\n\nUpdated ${files.length} file(s): ${files.map((f) => `\`${f}\``).join(", ")}\n\nUse \`/undo\` anytime to revert.`,
+      );
+      return { run: updated, appliedFiles: files };
     },
     async graftArenaLanes(input) {
       const existing = previewArenaRuns.get(input.runId);
@@ -4143,9 +4312,15 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
         graftPreview: { ...existing.graftPreview, applied: true },
       };
       previewArenaRuns.set(runId, updated);
+      const files = existing.graftPreview.diffs.map((d) => d.path);
+      appendPreviewArenaMessage(
+        existing.sessionId,
+        "assistant",
+        `**Arena Applied — Combined Patch (${existing.graftPreview.judgeLabel})**\n\nUpdated ${files.length} file(s): ${files.map((f) => `\`${f}\``).join(", ")}\n\nUse \`/undo\` anytime to revert.`,
+      );
       return {
         run: updated,
-        appliedFiles: existing.graftPreview.diffs.map((d) => d.path),
+        appliedFiles: files,
       };
     },
   };

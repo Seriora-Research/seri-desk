@@ -2,6 +2,7 @@ import { AlertCircle, Folder, Globe } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef } from "react";
 import { SeriLogo } from "../../components/SeriLogo";
 import { useAppSelector } from "../../stores/appStore";
+import { ArenaInlinePanel } from "../arena/ArenaInlinePanel";
 import { PlanArtifactCard } from "../artifacts/PlanArtifactCard";
 import { InterruptCard } from "../interrupts/InterruptCard";
 import { ChatComposer } from "./ChatComposer";
@@ -46,6 +47,13 @@ export function ChatView() {
   const sessionSubagents = useAppSelector((s) =>
     s.activeSessionId ? (s.subagentsBySession[s.activeSessionId] ?? EMPTY_ARRAY) : EMPTY_ARRAY,
   );
+  const hasInlineArena = useAppSelector((s) => {
+    if (!s.activeSessionId) return false;
+    const isRunning = s.arenaRunningSessionId === s.activeSessionId;
+    const hasRun = Boolean(s.arenaRunsBySession[s.activeSessionId]);
+    const dismissed = Boolean(s.arenaPanelDismissedBySession[s.activeSessionId]);
+    return isRunning || (hasRun && !dismissed);
+  });
   const loading = useAppSelector((s) => s.loading);
 
   const checkpointsOpen = useAppSelector((s) => s.checkpointsOpen);
@@ -138,7 +146,7 @@ export function ChatView() {
     stickToBottomRef.current = distanceFromBottom < 80;
   }, []);
 
-  const scrollTriggerKey = `${activeSessionId ?? ""}:${visibleMessages.length}:${streamState?.text.length ?? 0}:${streamState?.reasoning.length ?? 0}:${streamState?.turnActive ? 1 : 0}:${liveToolEvents.length}:${pendingInterrupt?.interruptId ?? ""}:${sessionPlans.length}:${sessionTodos.length}:${sessionSubagents.length}`;
+  const scrollTriggerKey = `${activeSessionId ?? ""}:${visibleMessages.length}:${streamState?.text.length ?? 0}:${streamState?.reasoning.length ?? 0}:${streamState?.turnActive ? 1 : 0}:${liveToolEvents.length}:${pendingInterrupt?.interruptId ?? ""}:${sessionPlans.length}:${sessionTodos.length}:${sessionSubagents.length}:${hasInlineArena ? 1 : 0}`;
   useEffect(() => {
     if (lastSessionIdRef.current !== activeSessionId) {
       lastSessionIdRef.current = activeSessionId;
@@ -162,6 +170,7 @@ export function ChatView() {
       sessionTodos.length === 0 &&
       sessionSubagents.length === 0 &&
       childAgentSessions.length === 0 &&
+      !hasInlineArena &&
       !streamState?.errorMessage);
 
   const firstActiveWindowIdx =
@@ -332,6 +341,8 @@ export function ChatView() {
                 }
               />
             )}
+
+            {activeSession && hasInlineArena && <ArenaInlinePanel sessionId={activeSession.id} />}
 
             {!streamState?.turnActive && streamState?.errorMessage && (
               <div

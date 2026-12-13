@@ -132,7 +132,7 @@ export const BUILTIN_SLASH_COMMANDS: readonly SlashCommandDef[] = [
   {
     name: "arena",
     command: "/arena",
-    description: "Race 2–3 models in isolated overlays, verify, and apply or graft.",
+    description: "Race saved models inline in a dedicated Arena chat (or /arena to configure).",
     takesArgs: true,
     accent: "indigo",
     colorClass: "text-[#93c5fd]",

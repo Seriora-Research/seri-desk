@@ -1753,6 +1753,25 @@ pub async fn list_execution_modes() -> Result<Vec<seri_core::ExecutionModeSpec>,
 
 #[tauri::command]
 #[specta::specta]
+pub async fn get_arena_defaults(
+    state: State<'_, AppState>,
+    project_id: Option<String>,
+) -> Result<crate::arena::ArenaDefaultsConfig, String> {
+    crate::arena::get_arena_defaults_impl(&state, project_id.as_deref())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn save_arena_defaults(
+    state: State<'_, AppState>,
+    project_id: Option<String>,
+    config: crate::arena::ArenaDefaultsConfig,
+) -> Result<crate::arena::ArenaDefaultsConfig, String> {
+    crate::arena::save_arena_defaults_impl(&state, project_id.as_deref(), config)
+}
+
+#[tauri::command]
+#[specta::specta]
 pub async fn run_arena(
     state: State<'_, AppState>,
     input: crate::arena::RunArenaInput,

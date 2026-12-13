@@ -93,6 +93,7 @@ export function ChatComposer() {
   const openEvolveModal = useAppSelector((s) => s.openEvolveModal);
   const openReflexes = useAppSelector((s) => s.openReflexes);
   const openArena = useAppSelector((s) => s.openArena);
+  const launchQuickArena = useAppSelector((s) => s.launchQuickArena);
   const sendMessage = useAppSelector((s) => s.sendMessage);
   const sendSessionMail = useAppSelector((s) => s.sendSessionMail);
   const cancelActiveTurn = useAppSelector((s) => s.cancelActiveTurn);
@@ -337,7 +338,11 @@ export function ChatComposer() {
 
     if (cmd.name === "arena") {
       resetDraft();
-      openArena(args);
+      if (args.trim().length > 0) {
+        void launchQuickArena(args.trim());
+      } else {
+        openArena("");
+      }
       return true;
     }
 

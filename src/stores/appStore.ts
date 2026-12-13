@@ -8,6 +8,8 @@ import type {
   ApplyArenaOutcome_Serialize,
   ArchivistConfig,
   ArenaContenderSpec_Deserialize,
+  ArenaDefaultsConfig_Deserialize,
+  ArenaDefaultsConfig_Serialize,
   ArenaRunView_Serialize,
   AttachedImageView,
   BrowserConfig_Deserialize,
@@ -103,6 +105,11 @@ import type {
   WorktreeApplyOutcome,
   WorktreeStatusView,
 } from "../bindings/tauri";
+import {
+  buildArenaSessionTitle,
+  modelToContenderSpec,
+  resolveDefaultArenaLineup,
+} from "../features/arena/arenaModels";
 import {
   type ActiveStreamState,
   clampContextWindow,
@@ -320,13 +327,20 @@ export interface AppState {
   arenaOpen: boolean;
   arenaInitialPrompt: string;
   executionModes: ExecutionModeSpec[];
+  arenaDefaults: ArenaDefaultsConfig_Serialize | null;
   arenaRunning: boolean;
+  arenaRunningSessionId: string | null;
   arenaGrafting: boolean;
   arenaGraftStatus: string | null;
+  arenaGraftStatusBySession: Record<string, string | null>;
   arenaApplying: boolean;
   arenaLiveProgress: ModeProgressEvent_Deserialize | null;
+  arenaLiveProgressBySession: Record<string, ModeProgressEvent_Deserialize>;
   arenaRun: ArenaRunView_Serialize | null;
+  arenaRunsBySession: Record<string, ArenaRunView_Serialize>;
   arenaAppliedNotice: { label: string; files: string[] } | null;
+  arenaAppliedNoticeBySession: Record<string, { label: string; files: string[] } | null>;
+  arenaPanelDismissedBySession: Record<string, boolean>;
 }
 
 export interface AppActions {
@@ -619,20 +633,35 @@ export interface AppActions {
   openArena: (initialPrompt?: string) => void;
   closeArena: () => void;
   loadExecutionModes: () => Promise<void>;
+  loadArenaDefaults: (projectId?: string | null) => Promise<ArenaDefaultsConfig_Serialize | null>;
+  saveArenaDefaults: (
+    config: ArenaDefaultsConfig_Deserialize,
+    projectId?: string | null,
+  ) => Promise<ArenaDefaultsConfig_Serialize | null>;
+  launchQuickArena: (prompt: string) => Promise<ArenaRunView_Serialize | null>;
   runArena: (input: {
     prompt: string;
     isolation: IsolationLevel;
     contenders: ArenaContenderSpec_Deserialize[];
     verifyCommand?: string | null;
+    autoGraft?: boolean;
+    judge?: ArenaContenderSpec_Deserialize | null;
+    saveAsDefaults?: boolean;
+    targetSessionId?: string;
   }) => Promise<ArenaRunView_Serialize | null>;
-  cancelArenaRun: () => Promise<boolean>;
-  discardArenaRun: () => Promise<void>;
-  applyArenaLane: (laneId: string) => Promise<ApplyArenaOutcome_Serialize | null>;
+  cancelArenaRun: (sessionId?: string) => Promise<boolean>;
+  discardArenaRun: (sessionId?: string) => Promise<void>;
+  dismissInlineArenaPanel: (sessionId: string) => void;
+  applyArenaLane: (
+    laneId: string,
+    sessionId?: string,
+  ) => Promise<ApplyArenaOutcome_Serialize | null>;
   graftArenaLanes: (
     judge: ArenaContenderSpec_Deserialize,
     instructions?: string | null,
+    sessionId?: string,
   ) => Promise<ArenaRunView_Serialize | null>;
-  applyArenaGraft: () => Promise<ApplyArenaOutcome_Serialize | null>;
+  applyArenaGraft: (sessionId?: string) => Promise<ApplyArenaOutcome_Serialize | null>;
   handleModeProgressEvent: (event: ModeProgressEvent_Deserialize) => void;
 }
 
@@ -1191,13 +1220,20 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
       arenaOpen: false,
       arenaInitialPrompt: "",
       executionModes: [],
+      arenaDefaults: null,
       arenaRunning: false,
+      arenaRunningSessionId: null,
       arenaGrafting: false,
       arenaGraftStatus: null,
+      arenaGraftStatusBySession: {},
       arenaApplying: false,
       arenaLiveProgress: null,
+      arenaLiveProgressBySession: {},
       arenaRun: null,
+      arenaRunsBySession: {},
       arenaAppliedNotice: null,
+      arenaAppliedNoticeBySession: {},
+      arenaPanelDismissedBySession: {},
 
       async bootstrap() {
         set({ loading: true, error: null });
@@ -4072,6 +4108,7 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
         if (get().executionModes.length === 0) {
           void get().loadExecutionModes();
         }
+        void get().loadArenaDefaults(get().activeProjectId);
       },
 
       closeArena() {
@@ -4087,41 +4124,150 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
         }
       },
 
+      async loadArenaDefaults(projectId) {
+        const pid = projectId !== undefined ? projectId : get().activeProjectId;
+        try {
+          const defaults = await client.getArenaDefaults(pid);
+          set({ arenaDefaults: defaults });
+          return defaults;
+        } catch {
+          return null;
+        }
+      },
+
+      async saveArenaDefaults(config, projectId) {
+        const pid = projectId !== undefined ? projectId : get().activeProjectId;
+        try {
+          const saved = await client.saveArenaDefaults(pid ?? null, config);
+          set({ arenaDefaults: saved });
+          return saved;
+        } catch (err) {
+          set({ error: formatError(err) });
+          return null;
+        }
+      },
+
+      async launchQuickArena(prompt) {
+        const trimmed = prompt.trim();
+        if (!trimmed) {
+          get().openArena("");
+          return null;
+        }
+        const state = get();
+        const available = getAvailableCatalogModels(
+          state.catalogModels,
+          state.providerStatuses,
+          state.subscriptionsOverview,
+          state.credentialAccounts,
+          state.localDiscoveries,
+        );
+        const visible = getVisibleCatalogModels(available, state.modelVisibility);
+        const selectable = visible.length > 0 ? visible : available;
+        if (selectable.length === 0) {
+          get().openArena(trimmed);
+          return null;
+        }
+        const defaults =
+          state.arenaDefaults ?? (await get().loadArenaDefaults(state.activeProjectId));
+        const lineup = resolveDefaultArenaLineup(selectable, state.selectedModel, defaults);
+        if (!lineup || lineup.contenders.length < 2) {
+          get().openArena(trimmed);
+          return null;
+        }
+        const activeProject = state.projects.find((p) => p.id === state.activeProjectId) ?? null;
+        const isolation: IsolationLevel =
+          (activeProject?.roots.length ?? 0) > 0 ? "overlay-cow" : "shared-read-only";
+        return get().runArena({
+          prompt: trimmed,
+          isolation,
+          contenders: lineup.contenders.map(modelToContenderSpec),
+          verifyCommand: isolation === "overlay-cow" ? lineup.verifyCommand : null,
+          autoGraft: isolation === "overlay-cow" ? lineup.autoGraft : false,
+          judge: modelToContenderSpec(lineup.judge),
+          saveAsDefaults: false,
+        });
+      },
+
       async runArena(input) {
         const projectId = get().activeProjectId;
-        const sessionId = get().activeSessionId ?? `arena-session-${projectId}`;
-        set({
+        let sessionId = input.targetSessionId ?? null;
+        if (!sessionId) {
+          const title = buildArenaSessionTitle(input.prompt);
+          const created = await get().createSession(title, projectId);
+          if (!created) {
+            return null;
+          }
+          sessionId = created.id;
+          set({ arenaOpen: false });
+        } else {
+          set({ arenaOpen: false });
+        }
+
+        if (input.saveAsDefaults) {
+          void get().saveArenaDefaults(
+            {
+              contenders: input.contenders,
+              judge: input.judge ?? input.contenders[0] ?? null,
+              autoGraft: input.autoGraft ?? true,
+              defaultVerifyCommand: input.verifyCommand ?? null,
+            },
+            projectId,
+          );
+        }
+
+        const initialProgress: ModeProgressEvent_Deserialize = {
+          modeId: "arena",
+          runId: "",
+          phase: "racing",
+          isolation: input.isolation,
+          lanes: input.contenders.map((c, idx) => ({
+            laneId: `lane-${idx + 1}`,
+            label: c.label || c.modelId,
+            providerId: c.providerId,
+            modelId: c.modelId,
+            status: "pending",
+            currentActivity: "Starting…",
+            filesTouched: 0,
+            addedLines: 0,
+            removedLines: 0,
+            verifyPassed: null,
+            lspErrors: null,
+            elapsedMs: 0,
+            inputTokens: 0,
+            outputTokens: 0,
+            costUsd: null,
+            previewText: "",
+            error: null,
+          })),
+          summary: null,
+        };
+
+        set((state) => ({
           arenaRunning: true,
+          arenaRunningSessionId: sessionId,
           arenaRun: null,
           arenaAppliedNotice: null,
+          arenaGraftStatus: null,
           error: null,
-          arenaLiveProgress: {
-            modeId: "arena",
-            runId: "",
-            phase: "racing",
-            isolation: input.isolation,
-            lanes: input.contenders.map((c, idx) => ({
-              laneId: `lane-${idx + 1}`,
-              label: c.label || c.modelId,
-              providerId: c.providerId,
-              modelId: c.modelId,
-              status: "pending",
-              currentActivity: "Starting...",
-              filesTouched: 0,
-              addedLines: 0,
-              removedLines: 0,
-              verifyPassed: null,
-              lspErrors: null,
-              elapsedMs: 0,
-              inputTokens: 0,
-              outputTokens: 0,
-              costUsd: null,
-              previewText: "",
-              error: null,
-            })),
-            summary: null,
+          arenaLiveProgress: initialProgress,
+          arenaLiveProgressBySession: {
+            ...state.arenaLiveProgressBySession,
+            [sessionId]: initialProgress,
           },
-        });
+          arenaGraftStatusBySession: {
+            ...state.arenaGraftStatusBySession,
+            [sessionId]: null,
+          },
+          arenaAppliedNoticeBySession: {
+            ...state.arenaAppliedNoticeBySession,
+            [sessionId]: null,
+          },
+          arenaPanelDismissedBySession: {
+            ...state.arenaPanelDismissedBySession,
+            [sessionId]: false,
+          },
+        }));
+
         try {
           const run = await client.runArena({
             projectId,
@@ -4130,58 +4276,147 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
             isolation: input.isolation,
             contenders: input.contenders,
             verifyCommand: input.verifyCommand ?? null,
+            autoGraft: input.autoGraft ?? false,
+            judge: input.judge ?? null,
           });
-          set({ arenaRunning: false, arenaRun: run });
+          set((state) => ({
+            arenaRunning: false,
+            arenaRunningSessionId:
+              state.arenaRunningSessionId === sessionId ? null : state.arenaRunningSessionId,
+            arenaGraftStatus: null,
+            arenaGraftStatusBySession: {
+              ...state.arenaGraftStatusBySession,
+              [sessionId]: null,
+            },
+            arenaRun: run,
+            arenaRunsBySession: {
+              ...state.arenaRunsBySession,
+              [sessionId]: run,
+            },
+          }));
+          await get().loadTranscript(sessionId);
           return run;
         } catch (err) {
-          set({ arenaRunning: false, error: formatError(err) });
+          set((state) => ({
+            arenaRunning: false,
+            arenaRunningSessionId:
+              state.arenaRunningSessionId === sessionId ? null : state.arenaRunningSessionId,
+            arenaGraftStatus: null,
+            arenaGraftStatusBySession: {
+              ...state.arenaGraftStatusBySession,
+              [sessionId]: null,
+            },
+            error: formatError(err),
+          }));
           return null;
         }
       },
 
-      async cancelArenaRun() {
-        const runId = get().arenaLiveProgress?.runId || get().arenaRun?.runId;
+      async cancelArenaRun(sessionId) {
+        const targetSid = sessionId ?? get().arenaRunningSessionId ?? get().activeSessionId;
+        const runId =
+          (targetSid ? get().arenaLiveProgressBySession[targetSid]?.runId : undefined) ||
+          (targetSid ? get().arenaRunsBySession[targetSid]?.runId : undefined) ||
+          get().arenaLiveProgress?.runId ||
+          get().arenaRun?.runId;
         if (!runId) return false;
         try {
           const ok = await client.cancelArenaRun(runId);
-          set({ arenaRunning: false });
+          set((state) => ({
+            arenaRunning: false,
+            arenaRunningSessionId:
+              state.arenaRunningSessionId === targetSid ? null : state.arenaRunningSessionId,
+          }));
           return ok;
         } catch {
           return false;
         }
       },
 
-      async discardArenaRun() {
-        const runId = get().arenaRun?.runId || get().arenaLiveProgress?.runId;
+      async discardArenaRun(sessionId) {
+        const targetSid = sessionId ?? get().activeSessionId;
+        const targetRun =
+          (targetSid ? get().arenaRunsBySession[targetSid] : undefined) ?? get().arenaRun;
+        const runId =
+          targetRun?.runId ||
+          (targetSid ? get().arenaLiveProgressBySession[targetSid]?.runId : undefined) ||
+          get().arenaLiveProgress?.runId;
         if (runId) {
           await client.discardArenaRun(runId).catch(() => false);
         }
-        set({
-          arenaRunning: false,
-          arenaGrafting: false,
-          arenaGraftStatus: null,
-          arenaApplying: false,
-          arenaLiveProgress: null,
-          arenaRun: null,
-          arenaAppliedNotice: null,
+        set((state) => {
+          const nextRuns = { ...state.arenaRunsBySession };
+          const nextLive = { ...state.arenaLiveProgressBySession };
+          const nextGraft = { ...state.arenaGraftStatusBySession };
+          const nextApplied = { ...state.arenaAppliedNoticeBySession };
+          if (targetSid) {
+            delete nextRuns[targetSid];
+            delete nextLive[targetSid];
+            delete nextGraft[targetSid];
+            delete nextApplied[targetSid];
+          }
+          return {
+            arenaRunning:
+              targetSid && state.arenaRunningSessionId !== targetSid ? state.arenaRunning : false,
+            arenaRunningSessionId:
+              targetSid && state.arenaRunningSessionId === targetSid
+                ? null
+                : state.arenaRunningSessionId,
+            arenaGrafting: false,
+            arenaGraftStatus: null,
+            arenaApplying: false,
+            arenaLiveProgress: null,
+            arenaRun: null,
+            arenaAppliedNotice: null,
+            arenaRunsBySession: nextRuns,
+            arenaLiveProgressBySession: nextLive,
+            arenaGraftStatusBySession: nextGraft,
+            arenaAppliedNoticeBySession: nextApplied,
+          };
         });
+        if (targetSid) {
+          await get().loadTranscript(targetSid);
+        }
       },
 
-      async applyArenaLane(laneId) {
-        const run = get().arenaRun;
+      dismissInlineArenaPanel(sessionId) {
+        set((state) => ({
+          arenaPanelDismissedBySession: {
+            ...state.arenaPanelDismissedBySession,
+            [sessionId]: true,
+          },
+        }));
+      },
+
+      async applyArenaLane(laneId, sessionId) {
+        const targetSid = sessionId ?? get().activeSessionId;
+        const run = (targetSid ? get().arenaRunsBySession[targetSid] : undefined) ?? get().arenaRun;
         if (!run) return null;
         set({ arenaApplying: true, error: null });
         try {
           const outcome = await client.applyArenaLane(run.runId, laneId);
           const lane = outcome.run.lanes.find((l) => l.laneId === laneId);
-          set({
+          const notice = {
+            label: lane?.label ?? laneId,
+            files: outcome.appliedFiles,
+          };
+          set((state) => ({
             arenaApplying: false,
             arenaRun: outcome.run,
-            arenaAppliedNotice: {
-              label: lane?.label ?? laneId,
-              files: outcome.appliedFiles,
+            arenaAppliedNotice: notice,
+            arenaRunsBySession: {
+              ...state.arenaRunsBySession,
+              [run.sessionId]: outcome.run,
             },
-          });
+            arenaAppliedNoticeBySession: {
+              ...state.arenaAppliedNoticeBySession,
+              [run.sessionId]: notice,
+            },
+          }));
+          await Promise.all([
+            get().loadTranscript(run.sessionId),
+            get().loadCheckpoints(run.sessionId),
+          ]);
           return outcome;
         } catch (err) {
           set({ arenaApplying: false, error: formatError(err) });
@@ -4189,42 +4424,82 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
         }
       },
 
-      async graftArenaLanes(judge, instructions) {
-        const run = get().arenaRun;
+      async graftArenaLanes(judge, instructions, sessionId) {
+        const targetSid = sessionId ?? get().activeSessionId;
+        const run = (targetSid ? get().arenaRunsBySession[targetSid] : undefined) ?? get().arenaRun;
         if (!run) return null;
-        set({
+        const statusMsg = `Preparing diffs for ${judge.label || judge.modelId}…`;
+        set((state) => ({
           arenaGrafting: true,
-          arenaGraftStatus: `Preparing diffs for ${judge.label || judge.modelId}…`,
+          arenaGraftStatus: statusMsg,
+          arenaGraftStatusBySession: {
+            ...state.arenaGraftStatusBySession,
+            [run.sessionId]: statusMsg,
+          },
           error: null,
-        });
+        }));
         try {
           const updated = await client.graftArenaLanes({
             runId: run.runId,
             judge,
             instructions: instructions?.trim() ? instructions.trim() : null,
           });
-          set({ arenaGrafting: false, arenaGraftStatus: null, arenaRun: updated });
+          set((state) => ({
+            arenaGrafting: false,
+            arenaGraftStatus: null,
+            arenaRun: updated,
+            arenaRunsBySession: {
+              ...state.arenaRunsBySession,
+              [run.sessionId]: updated,
+            },
+            arenaGraftStatusBySession: {
+              ...state.arenaGraftStatusBySession,
+              [run.sessionId]: null,
+            },
+          }));
           return updated;
         } catch (err) {
-          set({ arenaGrafting: false, arenaGraftStatus: null, error: formatError(err) });
+          set((state) => ({
+            arenaGrafting: false,
+            arenaGraftStatus: null,
+            arenaGraftStatusBySession: {
+              ...state.arenaGraftStatusBySession,
+              [run.sessionId]: null,
+            },
+            error: formatError(err),
+          }));
           return null;
         }
       },
 
-      async applyArenaGraft() {
-        const run = get().arenaRun;
+      async applyArenaGraft(sessionId) {
+        const targetSid = sessionId ?? get().activeSessionId;
+        const run = (targetSid ? get().arenaRunsBySession[targetSid] : undefined) ?? get().arenaRun;
         if (!run) return null;
         set({ arenaApplying: true, error: null });
         try {
           const outcome = await client.applyArenaGraft(run.runId);
-          set({
+          const notice = {
+            label: `Semantic Graft (${outcome.run.graftPreview?.judgeLabel ?? "Judge"})`,
+            files: outcome.appliedFiles,
+          };
+          set((state) => ({
             arenaApplying: false,
             arenaRun: outcome.run,
-            arenaAppliedNotice: {
-              label: `Semantic Graft (${outcome.run.graftPreview?.judgeLabel ?? "Judge"})`,
-              files: outcome.appliedFiles,
+            arenaAppliedNotice: notice,
+            arenaRunsBySession: {
+              ...state.arenaRunsBySession,
+              [run.sessionId]: outcome.run,
             },
-          });
+            arenaAppliedNoticeBySession: {
+              ...state.arenaAppliedNoticeBySession,
+              [run.sessionId]: notice,
+            },
+          }));
+          await Promise.all([
+            get().loadTranscript(run.sessionId),
+            get().loadCheckpoints(run.sessionId),
+          ]);
           return outcome;
         } catch (err) {
           set({ arenaApplying: false, error: formatError(err) });
@@ -4234,14 +4509,45 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
 
       handleModeProgressEvent(event) {
         if (event.modeId !== "arena") return;
+        const state = get();
+        const targetSid =
+          state.arenaRunningSessionId ??
+          Object.values(state.arenaRunsBySession).find((r) => r.runId === event.runId)?.sessionId ??
+          state.activeSessionId;
+
         if (event.phase === "grafting") {
-          set({ arenaGraftStatus: event.summary ?? "Synthesizing combined patch…" });
+          const statusMsg = event.summary ?? "Combining best parts…";
+          set((prev) => ({
+            arenaGraftStatus: statusMsg,
+            arenaLiveProgress: { ...event, phase: "grafting" },
+            ...(targetSid
+              ? {
+                  arenaGraftStatusBySession: {
+                    ...prev.arenaGraftStatusBySession,
+                    [targetSid]: statusMsg,
+                  },
+                  arenaLiveProgressBySession: {
+                    ...prev.arenaLiveProgressBySession,
+                    [targetSid]: { ...event, phase: "grafting" },
+                  },
+                }
+              : {}),
+          }));
           return;
         }
-        set({
+
+        set((prev) => ({
           arenaLiveProgress: event,
           arenaRunning: event.phase !== "completed",
-        });
+          ...(targetSid
+            ? {
+                arenaLiveProgressBySession: {
+                  ...prev.arenaLiveProgressBySession,
+                  [targetSid]: event,
+                },
+              }
+            : {}),
+        }));
       },
     };
   });

@@ -48,6 +48,7 @@ export function Sidebar() {
   const sessionsByProject = useAppSelector((s) => s.sessionsByProject);
   const activeSessionId = useAppSelector((s) => s.activeSessionId);
   const splitSessionId = useAppSelector((s) => s.splitSessionId);
+  const arenaRunningSessionId = useAppSelector((s) => s.arenaRunningSessionId);
   const activeStreamingKey = useAppSelector((s) =>
     Object.entries(s.streamingBySession)
       .filter(([, value]) => value.turnActive)
@@ -265,7 +266,11 @@ export function Sidebar() {
   const renderSessionRow = (session: SessionSummary, indented: boolean) => {
     const selected = session.id === activeSessionId;
     const isPinnedSplit = session.id === splitSessionId;
-    const isWorking = activeStreamingIds.has(session.id) || session.agentState === "working";
+    const isWorking =
+      activeStreamingIds.has(session.id) ||
+      session.agentState === "working" ||
+      arenaRunningSessionId === session.id;
+    const isArenaSession = session.title.startsWith("Arena · ");
     const isWaitingApproval =
       pendingInterruptIds.has(session.id) || session.agentState === "waiting-human";
     const isError = session.agentState === "error";
@@ -291,6 +296,13 @@ export function Sidebar() {
           }`}
         >
           <span className="flex min-w-0 items-center gap-1.5 truncate">
+            {isArenaSession && (
+              <Swords
+                aria-label="Arena session"
+                className="h-3 w-3 shrink-0 text-[#8E8E99]"
+                strokeWidth={1.65}
+              />
+            )}
             {session.agentName && (
               <span
                 data-testid={`session-handle-${session.id}`}
