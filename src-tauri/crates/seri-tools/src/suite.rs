@@ -1369,6 +1369,19 @@ impl ToolSuite {
             return invalid_arg("browser_open requires a non-empty \"url\" string");
         };
 
+        if let Err(denied) = self
+            .confirm_sensitive_browser_action(
+                "browser_open",
+                url,
+                format!("Open sensitive URL: {url}"),
+                ctx,
+                cancel,
+            )
+            .await
+        {
+            return denied;
+        }
+
         match browser.open_url(&ctx.session_id, url, cancel).await {
             Ok(page) => {
                 if let Some(cb) = &self.on_browser_changed {
@@ -1425,12 +1438,25 @@ impl ToolSuite {
                 if let Some(warn) = injection_warning {
                     sections.push(format!("[security notice: {warn}]"));
                 }
+                let safe_origin = snap
+                    .url
+                    .replace('&', "&amp;")
+                    .replace('"', "&quot;")
+                    .replace('<', "&lt;")
+                    .replace('>', "&gt;");
+                let safe_title = redacted_title
+                    .replace('&', "&amp;")
+                    .replace('"', "&quot;")
+                    .replace('<', "&lt;")
+                    .replace('>', "&gt;");
+                let safe_body =
+                    sanitized.replace("</browser_page_content>", "<\\/browser_page_content>");
                 sections.push(format!(
                     "<browser_page_content origin=\"{}\" title=\"{}\" interactive_refs=\"{}\" untrusted=\"true\">\n{}\n</browser_page_content>",
-                    snap.url,
-                    redacted_title.replace('"', "'"),
+                    safe_origin,
+                    safe_title,
                     snap.element_count,
-                    sanitized
+                    safe_body
                 ));
                 let body = sections.join("\n");
                 ToolExecutionOutcome::Ok {
@@ -3083,15 +3109,40 @@ mod tests {
             other => panic!("expected Ok screenshot, got {other:?}"),
         }
 
-        // 3. Sensitive login/payment URL forces explicit human confirmation for browser_click even in Auto mode!
-        let _ = suite
-            .execute(
-                "browser_open",
-                &json!({ "url": "http://127.0.0.1:4173/checkout" }),
-                call_ctx(dir.path(), "b-checkout"),
-                CancellationToken::new(),
-            )
-            .await;
+        // 3. Sensitive login/payment URL forces explicit human confirmation for browser_open AND browser_click even in Auto mode!
+        let suite_open = Arc::clone(&suite);
+        let root_open = dir.path().to_path_buf();
+        let open_task = tokio::spawn(async move {
+            suite_open
+                .execute(
+                    "browser_open",
+                    &json!({ "url": "http://127.0.0.1:4173/checkout" }),
+                    call_ctx(&root_open, "b-checkout"),
+                    CancellationToken::new(),
+                )
+                .await
+        });
+        let pending_open = loop {
+            if let Some(req) = gate.pending_request("sess-1").await {
+                break req;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        };
+        gate.resolve(
+            "sess-1",
+            pending_open.interrupt_id(),
+            InterruptResponse::PermissionDecision {
+                decision: PermissionDecisionKind::AllowOnce,
+                note: None,
+                granted_prefix: None,
+            },
+        )
+        .await
+        .unwrap();
+        assert!(matches!(
+            open_task.await.unwrap(),
+            ToolExecutionOutcome::Ok { .. }
+        ));
         let _ = suite
             .execute(
                 "browser_snapshot",
