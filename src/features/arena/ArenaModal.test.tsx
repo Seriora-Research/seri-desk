@@ -7,6 +7,10 @@ import { createAppStore } from "../../stores/appStore";
 describe("Phase 13 Multi-Model Arena UI", () => {
   it("opens Arena, races models in Overlay CoW with verify, applies winner, and synthesizes/applies Semantic Graft", async () => {
     const client = createPreviewClient({
+      providerKeys: {
+        openai: "sk-test-openai",
+        anthropic: "sk-test-anthropic",
+      },
       projects: [
         {
           id: "proj-arena",
@@ -34,6 +38,21 @@ describe("Phase 13 Multi-Model Arena UI", () => {
     fireEvent.click(screen.getByTestId("sidebar-arena-btn"));
     expect(await screen.findByTestId("arena-modal")).toBeInTheDocument();
     expect(screen.getByTestId("arena-launcher")).toBeInTheDocument();
+
+    // Open searchable contender dropdown and filter models
+    const contenderBtn = await screen.findByTestId("arena-contender-select-0");
+    fireEvent.click(contenderBtn);
+    const popover = await screen.findByTestId("arena-contender-select-0-popover");
+    const searchInput = popover.querySelector("input");
+    expect(searchInput).not.toBeNull();
+    if (searchInput) {
+      fireEvent.change(searchInput, { target: { value: "gpt" } });
+    }
+    const firstMatch = popover.querySelectorAll("button")[1] ?? popover.querySelector("button");
+    expect(firstMatch).not.toBeNull();
+    if (firstMatch) {
+      fireEvent.click(firstMatch);
+    }
 
     // Fill prompt and optional verify command, then launch race
     fireEvent.change(screen.getByTestId("arena-prompt-input"), {

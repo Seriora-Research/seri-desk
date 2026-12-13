@@ -1,10 +1,12 @@
 import {
   Check,
   CheckCircle2,
+  ChevronDown,
   GitMerge,
   Layers,
   Play,
   Plus,
+  Search,
   ShieldCheck,
   Sparkles,
   Square,
@@ -15,17 +17,21 @@ import {
   X,
   XCircle,
 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type {
   ArenaContenderSpec_Deserialize,
-  CatalogModel_Serialize,
   CredentialKind,
   IsolationLevel,
   ModeLaneState,
 } from "../../bindings/tauri";
-import { Button, Input, Modal } from "../../components/ui";
+import { Button, Modal } from "../../components/ui";
 import { useAppSelector } from "../../stores/appStore";
 import { DiffViewer } from "../artifacts/DiffViewer";
+import {
+  type AvailableModelOption,
+  getAvailableCatalogModels,
+  getVisibleCatalogModels,
+} from "../chat/chatModels";
 import { SubagentDotsSpinner } from "../chat/SubagentCard";
 
 interface ContenderSlot {
@@ -37,22 +43,33 @@ interface ModelRef {
   providerId: string;
   modelId: string;
   credentialKind: CredentialKind;
+  credentialId?: string | null;
+  accountLabel?: string | null;
   displayName?: string;
 }
 
 function catalogModelKey(m: ModelRef): string {
-  return `${m.credentialKind}::${m.providerId}::${m.modelId}`;
+  return `${m.credentialKind}::${m.credentialId ?? "default"}::${m.providerId}::${m.modelId}`;
 }
 
 function modelToContenderSpec(m: ModelRef): ArenaContenderSpec_Deserialize {
   return {
-    label: m.displayName || m.modelId,
+    label: m.accountLabel
+      ? `${m.displayName || m.modelId} (${m.accountLabel})`
+      : m.displayName || m.modelId,
     providerId: m.providerId,
     modelId: m.modelId,
     credentialKind: m.credentialKind,
-    credentialId: null,
+    credentialId: m.credentialId ?? null,
     reasoningEffort: null,
   };
+}
+
+function formatProviderBadge(m: AvailableModelOption): string {
+  if (m.accountLabel) {
+    return `${m.providerId} · ${m.accountLabel}`;
+  }
+  return m.providerId;
 }
 
 function formatDurationMs(ms: number): string {
@@ -84,6 +101,172 @@ function LaneStatusGlyph({ status }: { status: ModeLaneState }) {
   return <span className="h-2 w-2 shrink-0 rounded-full bg-[#52525B]" />;
 }
 
+interface SearchableModelPickerProps {
+  models: AvailableModelOption[];
+  value: string;
+  onChange: (nextKey: string) => void;
+  prefixLabel?: string;
+  ariaLabel: string;
+  testId?: string;
+}
+
+function SearchableModelPicker({
+  models,
+  value,
+  onChange,
+  prefixLabel,
+  ariaLabel,
+  testId,
+}: SearchableModelPickerProps) {
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState("");
+  const containerRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  const selected = useMemo(
+    () => models.find((m) => catalogModelKey(m) === value) ?? models[0] ?? null,
+    [models, value],
+  );
+
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return models;
+    return models.filter((m) => {
+      const hay =
+        `${m.displayName} ${m.modelId} ${m.providerId} ${m.accountLabel ?? ""}`.toLowerCase();
+      return hay.includes(q);
+    });
+  }, [models, query]);
+
+  useEffect(() => {
+    if (!open) {
+      setQuery("");
+      return;
+    }
+    const raf = window.requestAnimationFrame(() => inputRef.current?.focus());
+    const onPointerDown = (e: MouseEvent) => {
+      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
+        setOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.stopPropagation();
+        setOpen(false);
+      }
+    };
+    window.addEventListener("mousedown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => {
+      window.cancelAnimationFrame(raf);
+      window.removeEventListener("mousedown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown, true);
+    };
+  }, [open]);
+
+  return (
+    <div ref={containerRef} className="relative min-w-0 flex-1">
+      <button
+        type="button"
+        aria-label={ariaLabel}
+        aria-expanded={open}
+        data-testid={testId}
+        onClick={() => setOpen((prev) => !prev)}
+        className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-xl bg-white/[0.04] px-3 py-2 text-left transition-colors duration-150 hover:bg-white/[0.07]"
+      >
+        <div className="flex min-w-0 items-center gap-2">
+          {prefixLabel && (
+            <span className="shrink-0 font-mono text-[10.5px] text-[#63636E]">{prefixLabel}</span>
+          )}
+          <span className="truncate text-[12.5px] font-medium text-[#EAEAEF]">
+            {selected ? selected.displayName || selected.modelId : "Select model"}
+          </span>
+          {selected && (
+            <span className="hidden truncate rounded-md bg-white/[0.05] px-1.5 py-0.5 font-mono text-[10px] text-[#8E8E99] sm:inline">
+              {formatProviderBadge(selected)}
+            </span>
+          )}
+        </div>
+        <ChevronDown
+          className={`h-3.5 w-3.5 shrink-0 text-[#71717A] transition-transform duration-150 ${
+            open ? "rotate-180 text-[#D4D4D8]" : ""
+          }`}
+          strokeWidth={1.6}
+        />
+      </button>
+
+      {open && (
+        <div
+          data-testid={testId ? `${testId}-popover` : undefined}
+          className="absolute left-0 z-50 mt-1.5 w-full min-w-[260px] overflow-hidden rounded-xl bg-[#18181E] p-1.5 shadow-[0_18px_48px_rgba(0,0,0,0.6)] ring-1 ring-white/[0.08]"
+        >
+          <div className="mb-1.5 flex items-center gap-2 rounded-lg bg-white/[0.045] px-2.5 py-1.5">
+            <Search className="h-3.5 w-3.5 shrink-0 text-[#71717A]" strokeWidth={1.6} />
+            <input
+              ref={inputRef}
+              type="text"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Search models…"
+              className="min-w-0 flex-1 bg-transparent text-[12px] text-[#FAFAFA] placeholder:text-[#63636E] focus:outline-none"
+            />
+            {query && (
+              <button
+                type="button"
+                aria-label="Clear search"
+                onClick={() => setQuery("")}
+                className="cursor-pointer rounded p-0.5 text-[#71717A] transition-colors hover:text-[#FAFAFA]"
+              >
+                <X className="h-3 w-3" strokeWidth={1.7} />
+              </button>
+            )}
+          </div>
+
+          <div className="max-h-56 overflow-y-auto pr-0.5">
+            {filtered.length === 0 ? (
+              <div className="px-2.5 py-4 text-center text-[11.5px] text-[#71717A]">
+                No models match "{query}"
+              </div>
+            ) : (
+              filtered.map((m) => {
+                const key = catalogModelKey(m);
+                const isSelected = key === value;
+                return (
+                  <button
+                    key={key}
+                    type="button"
+                    onClick={() => {
+                      onChange(key);
+                      setOpen(false);
+                    }}
+                    className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left transition-colors duration-100 ${
+                      isSelected
+                        ? "bg-white/[0.09] text-[#FAFAFA]"
+                        : "text-[#D4D4D8] hover:bg-white/[0.05] hover:text-[#FAFAFA]"
+                    }`}
+                  >
+                    <div className="min-w-0">
+                      <div className="truncate text-[12.5px] font-medium">
+                        {m.displayName || m.modelId}
+                      </div>
+                      <div className="truncate font-mono text-[10px] text-[#71717A]">
+                        {formatProviderBadge(m)}
+                      </div>
+                    </div>
+                    {isSelected && (
+                      <Check className="h-3.5 w-3.5 shrink-0 text-[#93c5fd]" strokeWidth={1.9} />
+                    )}
+                  </button>
+                );
+              })
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function ArenaModal() {
   const arenaOpen = useAppSelector((s) => s.arenaOpen);
   const arenaInitialPrompt = useAppSelector((s) => s.arenaInitialPrompt);
@@ -94,6 +277,11 @@ export function ArenaModal() {
   const arenaRun = useAppSelector((s) => s.arenaRun);
   const arenaAppliedNotice = useAppSelector((s) => s.arenaAppliedNotice);
   const catalogModels = useAppSelector((s) => s.catalogModels);
+  const providerStatuses = useAppSelector((s) => s.providerStatuses);
+  const subscriptionsOverview = useAppSelector((s) => s.subscriptionsOverview);
+  const credentialAccounts = useAppSelector((s) => s.credentialAccounts);
+  const localDiscoveries = useAppSelector((s) => s.localDiscoveries);
+  const modelVisibility = useAppSelector((s) => s.modelVisibility);
   const selectedModel = useAppSelector((s) => s.selectedModel);
   const projects = useAppSelector((s) => s.projects);
   const activeProjectId = useAppSelector((s) => s.activeProjectId);
@@ -112,13 +300,32 @@ export function ArenaModal() {
   );
   const hasWorkspaceRoots = (activeProject?.roots.length ?? 0) > 0;
 
+  const selectableModels = useMemo(() => {
+    const available = getAvailableCatalogModels(
+      catalogModels,
+      providerStatuses,
+      subscriptionsOverview,
+      credentialAccounts,
+      localDiscoveries,
+    );
+    const visible = getVisibleCatalogModels(available, modelVisibility);
+    return visible.length > 0 ? visible : available;
+  }, [
+    catalogModels,
+    providerStatuses,
+    subscriptionsOverview,
+    credentialAccounts,
+    localDiscoveries,
+    modelVisibility,
+  ]);
+
   const modelByKey = useMemo(() => {
-    const map = new Map<string, CatalogModel_Serialize>();
-    for (const model of catalogModels) {
+    const map = new Map<string, AvailableModelOption>();
+    for (const model of selectableModels) {
       map.set(catalogModelKey(model), model);
     }
     return map;
-  }, [catalogModels]);
+  }, [selectableModels]);
 
   const [prompt, setPrompt] = useState(arenaInitialPrompt);
   const [isolation, setIsolation] = useState<IsolationLevel>(
@@ -143,15 +350,16 @@ export function ArenaModal() {
     }
   }, [hasWorkspaceRoots, isolation]);
 
-  // Seed default 2 contender slots from catalog models.
+  // Seed default 2 contender slots from configured selectable models.
   useEffect(() => {
-    const firstModel = catalogModels[0];
+    const firstModel = selectableModels[0];
     if (!firstModel) return;
     setSlots((prev) => {
-      if (prev.length >= 2) return prev;
-      const primary: ModelRef = selectedModel ?? firstModel;
+      if (prev.length >= 2 && prev.every((s) => modelByKey.has(s.modelKey))) return prev;
+      const selectedKey = selectedModel ? catalogModelKey(selectedModel) : null;
+      const primary = (selectedKey && modelByKey.get(selectedKey)) || firstModel;
       const primaryKey = catalogModelKey(primary);
-      const second = catalogModels.find((m) => catalogModelKey(m) !== primaryKey) ?? firstModel;
+      const second = selectableModels.find((m) => catalogModelKey(m) !== primaryKey) ?? firstModel;
       return [
         { key: "slot-1", modelKey: primaryKey },
         { key: "slot-2", modelKey: catalogModelKey(second) },
@@ -159,10 +367,11 @@ export function ArenaModal() {
     });
     setJudgeModelKey((prev) => {
       if (prev && modelByKey.has(prev)) return prev;
-      const primary: ModelRef = selectedModel ?? firstModel;
+      const selectedKey = selectedModel ? catalogModelKey(selectedModel) : null;
+      const primary = (selectedKey && modelByKey.get(selectedKey)) || firstModel;
       return catalogModelKey(primary);
     });
-  }, [catalogModels, selectedModel, modelByKey]);
+  }, [selectableModels, selectedModel, modelByKey]);
 
   useEffect(() => {
     if (arenaRun && !arenaRun.lanes.some((l) => l.laneId === selectedLaneId)) {
@@ -177,10 +386,10 @@ export function ArenaModal() {
     slots.every((s) => modelByKey.has(s.modelKey));
 
   const handleAddSlot = () => {
-    const firstModel = catalogModels[0];
+    const firstModel = selectableModels[0];
     if (slots.length >= 3 || !firstModel) return;
     const used = new Set(slots.map((s) => s.modelKey));
-    const next = catalogModels.find((m) => !used.has(catalogModelKey(m))) ?? firstModel;
+    const next = selectableModels.find((m) => !used.has(catalogModelKey(m))) ?? firstModel;
     setSlots((prev) => [...prev, { key: `slot-${Date.now()}`, modelKey: catalogModelKey(next) }]);
   };
 
@@ -193,7 +402,7 @@ export function ArenaModal() {
     if (!canLaunch) return;
     const contenders = slots
       .map((s) => modelByKey.get(s.modelKey))
-      .filter((m): m is CatalogModel_Serialize => Boolean(m))
+      .filter((m): m is AvailableModelOption => Boolean(m))
       .map(modelToContenderSpec);
     if (contenders.length < 2) return;
     setGraftOpen(false);
@@ -207,7 +416,7 @@ export function ArenaModal() {
   };
 
   const handleSynthesizeGraft = async () => {
-    const judgeModel = modelByKey.get(judgeModelKey) ?? selectedModel ?? catalogModels[0];
+    const judgeModel = modelByKey.get(judgeModelKey) ?? selectableModels[0];
     if (!judgeModel) return;
     await graftArenaLanes(modelToContenderSpec(judgeModel), graftInstructions);
   };
@@ -221,22 +430,24 @@ export function ArenaModal() {
       open={arenaOpen}
       onClose={closeArena}
       ariaLabel="Multi-Model Arena"
-      className="max-w-4xl"
+      className="max-w-4xl border-0 bg-transparent p-0 shadow-none"
     >
       <div
         data-testid="arena-modal"
-        className="flex max-h-[84vh] flex-col overflow-hidden rounded-xl border border-white/[0.08] bg-[#111114] text-[#FAFAFA]"
+        className="flex max-h-[85vh] flex-col overflow-hidden rounded-2xl bg-[#101014] text-[#FAFAFA] shadow-[0_24px_80px_rgba(0,0,0,0.72)] ring-1 ring-white/[0.06]"
       >
-        {/* Header */}
-        <div className="flex items-center justify-between border-b border-white/[0.06] px-5 py-3.5">
-          <div className="flex items-center gap-2.5">
-            <Swords className="h-4 w-4 text-[#93c5fd]" strokeWidth={1.75} />
+        {/* Soft minimalist header */}
+        <div className="flex items-center justify-between px-6 pt-5 pb-3.5">
+          <div className="flex items-center gap-3">
+            <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-white/[0.05]">
+              <Swords className="h-4 w-4 text-[#93c5fd]" strokeWidth={1.7} />
+            </div>
             <div>
               <div className="flex items-center gap-2">
-                <h2 className="text-[14px] font-semibold tracking-[-0.01em] text-[#FAFAFA]">
-                  Multi-Model Arena
+                <h2 className="text-[14.5px] font-semibold tracking-[-0.015em] text-[#FAFAFA]">
+                  Arena
                 </h2>
-                <span className="rounded-md bg-white/[0.06] px-1.5 py-0.5 font-mono text-[10px] text-[#A1A1AA]">
+                <span className="rounded-full bg-white/[0.05] px-2 py-0.5 font-mono text-[10px] text-[#A1A1AA]">
                   {isolation === "overlay-cow" ? "Overlay CoW" : "Read-Only"}
                 </span>
               </div>
@@ -251,21 +462,21 @@ export function ArenaModal() {
             type="button"
             aria-label="Close Arena"
             onClick={closeArena}
-            className="rounded-lg p-1.5 text-[#71717A] transition-colors hover:bg-white/[0.06] hover:text-[#FAFAFA]"
+            className="cursor-pointer rounded-xl p-1.5 text-[#71717A] transition-colors duration-150 hover:bg-white/[0.06] hover:text-[#FAFAFA]"
           >
             <X className="h-4 w-4" strokeWidth={1.6} />
           </button>
         </div>
 
         {/* Body */}
-        <div className="flex-1 overflow-y-auto px-5 py-4">
+        <div className="flex-1 overflow-y-auto px-6 py-2">
           {!showResultsView ? (
-            <div data-testid="arena-launcher" className="space-y-4">
+            <div data-testid="arena-launcher" className="space-y-5 pb-3">
               {/* Prompt */}
-              <div className="space-y-1.5">
+              <div className="space-y-2">
                 <label
                   htmlFor="arena-prompt-input"
-                  className="block text-[11.5px] font-medium text-[#A1A1AA]"
+                  className="block text-[11.5px] font-medium text-[#8E8E99]"
                 >
                   Task Prompt
                 </label>
@@ -275,75 +486,61 @@ export function ArenaModal() {
                   rows={3}
                   value={prompt}
                   onChange={(e) => setPrompt(e.target.value)}
-                  placeholder="Describe the feature, refactor, bug fix, or analysis to race across models..."
-                  className="w-full resize-none rounded-lg border border-white/[0.08] bg-[#16161B] px-3 py-2 text-[13px] text-[#FAFAFA] placeholder:text-[#52525B] focus:border-white/[0.2] focus:outline-none"
+                  placeholder="Describe the feature, refactor, bug fix, or analysis to race across models…"
+                  className="w-full resize-none rounded-xl bg-white/[0.035] px-3.5 py-2.5 text-[13px] leading-relaxed text-[#FAFAFA] placeholder:text-[#52525B] transition-colors duration-150 focus:bg-white/[0.055] focus:outline-none focus:ring-1 focus:ring-white/[0.12]"
                 />
               </div>
 
               {/* Contenders */}
-              <div className="space-y-2">
+              <div className="space-y-2.5">
                 <div className="flex items-center justify-between">
-                  <span className="text-[11.5px] font-medium text-[#A1A1AA]">
-                    Contenders ({slots.length}/3)
+                  <span className="text-[11.5px] font-medium text-[#8E8E99]">
+                    Contenders · {slots.length}/3
                   </span>
-                  {slots.length < 3 && catalogModels.length > 0 && (
+                  {slots.length < 3 && selectableModels.length > 0 && (
                     <button
                       type="button"
                       data-testid="arena-add-contender-btn"
                       onClick={handleAddSlot}
-                      className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-medium text-[#93c5fd] transition-colors hover:bg-white/[0.05]"
+                      className="inline-flex cursor-pointer items-center gap-1 rounded-lg px-2 py-1 text-[11.5px] font-medium text-[#93c5fd] transition-colors duration-150 hover:bg-white/[0.05]"
                     >
-                      <Plus className="h-3 w-3" strokeWidth={1.7} />
+                      <Plus className="h-3 w-3" strokeWidth={1.8} />
                       Add 3rd model
                     </button>
                   )}
                 </div>
 
-                {catalogModels.length === 0 ? (
-                  <div className="rounded-lg border border-white/[0.06] bg-white/[0.02] px-3 py-2.5 text-[12px] text-[#71717A]">
-                    Configure at least one provider or subscription in Settings to race models.
+                {selectableModels.length === 0 ? (
+                  <div className="rounded-xl bg-white/[0.03] px-4 py-3 text-[12px] text-[#71717A]">
+                    Configure at least one provider, subscription, or local endpoint in Settings to
+                    race models.
                   </div>
                 ) : (
                   <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                     {slots.map((slot, idx) => (
-                      <div
-                        key={slot.key}
-                        className="flex items-center gap-2 rounded-lg border border-white/[0.08] bg-[#16161B] px-2.5 py-2"
-                      >
-                        <span className="shrink-0 font-mono text-[10.5px] text-[#71717A]">
-                          #{idx + 1}
-                        </span>
-                        <select
-                          aria-label={`Contender ${idx + 1}`}
-                          data-testid={`arena-contender-select-${idx}`}
+                      <div key={slot.key} className="flex items-center gap-1.5">
+                        <SearchableModelPicker
+                          models={selectableModels}
                           value={slot.modelKey}
-                          onChange={(e) => {
-                            const val = e.target.value;
+                          onChange={(val) => {
                             setSlots((prev) =>
                               prev.map((item) =>
                                 item.key === slot.key ? { ...item, modelKey: val } : item,
                               ),
                             );
                           }}
-                          className="min-w-0 flex-1 bg-transparent text-[12.5px] text-[#EAEAEF] focus:outline-none"
-                        >
-                          {catalogModels.map((m) => {
-                            const key = catalogModelKey(m);
-                            return (
-                              <option key={key} value={key} className="bg-[#16161B] text-[#FAFAFA]">
-                                {m.displayName || m.modelId} ({m.providerId})
-                              </option>
-                            );
-                          })}
-                        </select>
+                          prefixLabel={`#${idx + 1}`}
+                          ariaLabel={`Contender ${idx + 1}`}
+                          testId={`arena-contender-select-${idx}`}
+                        />
                         {slots.length > 2 && (
                           <button
                             type="button"
                             aria-label={`Remove contender ${idx + 1}`}
                             onClick={() => handleRemoveSlot(slot.key)}
-                            className="rounded p-1 text-[#71717A] transition-colors hover:bg-white/[0.06] hover:text-[#fca5a5]"
+                            className="cursor-pointer rounded-xl p-2 text-[#63636E] transition-colors duration-150 hover:bg-white/[0.05] hover:text-[#fca5a5]"
                           >
-                            <Trash2 className="h-3 w-3" strokeWidth={1.6} />
+                            <Trash2 className="h-3.5 w-3.5" strokeWidth={1.6} />
                           </button>
                         )}
                       </div>
@@ -353,22 +550,20 @@ export function ArenaModal() {
               </div>
 
               {/* Adaptive Isolation & Verification */}
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <div className="space-y-1.5">
-                  <span className="block text-[11.5px] font-medium text-[#A1A1AA]">
-                    Adaptive Isolation
-                  </span>
-                  <div className="flex gap-1.5">
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <div className="space-y-2">
+                  <span className="block text-[11.5px] font-medium text-[#8E8E99]">Isolation</span>
+                  <div className="inline-flex w-full rounded-xl bg-white/[0.035] p-1">
                     <button
                       type="button"
                       data-testid="arena-isolation-cow"
                       disabled={!hasWorkspaceRoots}
                       onClick={() => setIsolation("overlay-cow")}
-                      className={`flex flex-1 items-center justify-center gap-1.5 rounded-lg border px-2.5 py-2 text-[12px] font-medium transition-colors ${
+                      className={`flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 text-[12px] font-medium transition-all duration-150 ${
                         isolation === "overlay-cow"
-                          ? "border-[#93c5fd]/40 bg-[#93c5fd]/10 text-[#FAFAFA]"
-                          : "border-white/[0.08] bg-[#16161B] text-[#8E8E99] hover:text-[#FAFAFA]"
-                      } disabled:cursor-not-allowed disabled:opacity-40`}
+                          ? "bg-white/[0.1] text-[#FAFAFA] shadow-sm"
+                          : "text-[#8E8E99] hover:text-[#FAFAFA]"
+                      } disabled:cursor-not-allowed disabled:opacity-35`}
                     >
                       <Layers className="h-3.5 w-3.5" strokeWidth={1.6} />
                       <span>Overlay CoW</span>
@@ -377,17 +572,17 @@ export function ArenaModal() {
                       type="button"
                       data-testid="arena-isolation-readonly"
                       onClick={() => setIsolation("shared-read-only")}
-                      className={`flex flex-1 items-center justify-center gap-1.5 rounded-lg border px-2.5 py-2 text-[12px] font-medium transition-colors ${
+                      className={`flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 text-[12px] font-medium transition-all duration-150 ${
                         isolation === "shared-read-only"
-                          ? "border-[#93c5fd]/40 bg-[#93c5fd]/10 text-[#FAFAFA]"
-                          : "border-white/[0.08] bg-[#16161B] text-[#8E8E99] hover:text-[#FAFAFA]"
+                          ? "bg-white/[0.1] text-[#FAFAFA] shadow-sm"
+                          : "text-[#8E8E99] hover:text-[#FAFAFA]"
                       }`}
                     >
                       <ShieldCheck className="h-3.5 w-3.5" strokeWidth={1.6} />
                       <span>Read-Only</span>
                     </button>
                   </div>
-                  <p className="text-[11px] text-[#71717A]">
+                  <p className="text-[11px] leading-relaxed text-[#63636E]">
                     {isolation === "overlay-cow"
                       ? "Copy-on-Write overlay per model (<5ms). Real files stay untouched until Apply or Graft."
                       : "Zero-copy read-only analysis across models. Ideal for reviews and design decisions."}
@@ -395,22 +590,23 @@ export function ArenaModal() {
                 </div>
 
                 {isolation === "overlay-cow" && (
-                  <div className="space-y-1.5">
+                  <div className="space-y-2">
                     <label
                       htmlFor="arena-verify-cmd"
-                      className="block text-[11.5px] font-medium text-[#A1A1AA]"
+                      className="block text-[11.5px] font-medium text-[#8E8E99]"
                     >
-                      Objective Verify Command (optional)
+                      Verify Command <span className="text-[#52525B]">(optional)</span>
                     </label>
-                    <Input
+                    <input
                       id="arena-verify-cmd"
                       data-testid="arena-verify-cmd"
+                      type="text"
                       value={verifyCommand}
                       onChange={(e) => setVerifyCommand(e.target.value)}
-                      placeholder="e.g. cargo test  or  pnpm test"
-                      className="font-mono text-[12px]"
+                      placeholder="cargo test  or  pnpm test"
+                      className="w-full rounded-xl bg-white/[0.035] px-3.5 py-2 font-mono text-[12px] text-[#FAFAFA] placeholder:text-[#52525B] transition-colors duration-150 focus:bg-white/[0.055] focus:outline-none focus:ring-1 focus:ring-white/[0.12]"
                     />
-                    <p className="text-[11px] text-[#71717A]">
+                    <p className="text-[11px] leading-relaxed text-[#63636E]">
                       Runs in a warm shadow slot (inherits Cargo target &amp; links node_modules).
                     </p>
                   </div>
@@ -418,12 +614,12 @@ export function ArenaModal() {
               </div>
             </div>
           ) : (
-            <div data-testid="arena-scorecard-view" className="space-y-4">
+            <div data-testid="arena-scorecard-view" className="space-y-4 pb-3">
               {/* Applied confirmation banner */}
               {arenaAppliedNotice && (
                 <div
                   data-testid="arena-applied-banner"
-                  className="flex items-center justify-between gap-3 rounded-lg border border-[#4ade80]/25 bg-[#4ade80]/10 px-3.5 py-2.5 text-[12px] text-[#bbf7d0]"
+                  className="flex items-center justify-between gap-3 rounded-xl bg-[#4ade80]/10 px-4 py-2.5 text-[12px] text-[#bbf7d0]"
                 >
                   <div className="flex items-center gap-2">
                     <CheckCircle2 className="h-4 w-4 shrink-0 text-[#4ade80]" strokeWidth={1.75} />
@@ -434,7 +630,7 @@ export function ArenaModal() {
                       <span className="font-mono">{arenaAppliedNotice.files.join(", ")}</span>)
                     </span>
                   </div>
-                  <span className="inline-flex shrink-0 items-center gap-1 rounded bg-white/[0.08] px-2 py-0.5 font-mono text-[10.5px] text-[#FAFAFA]">
+                  <span className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-white/[0.08] px-2 py-0.5 font-mono text-[10.5px] text-[#FAFAFA]">
                     <Undo2 className="h-3 w-3" strokeWidth={1.6} />
                     /undo ready
                   </span>
@@ -442,8 +638,8 @@ export function ArenaModal() {
               )}
 
               {/* Status Strip */}
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-white/[0.06] bg-white/[0.02] px-3.5 py-2 text-[12px]">
-                <div className="flex items-center gap-2 text-[#D4D4D8]">
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-white/[0.03] px-4 py-2.5 text-[12px]">
+                <div className="flex items-center gap-2 text-[#EAEAEF]">
                   {arenaRunning ? (
                     <>
                       <SubagentDotsSpinner className="h-3.5 w-3.5 text-[#93c5fd]" />
@@ -460,7 +656,7 @@ export function ArenaModal() {
                     </>
                   )}
                 </div>
-                <span className="truncate font-mono text-[11px] text-[#71717A]">
+                <span className="max-w-[60%] truncate text-[11.5px] text-[#71717A]">
                   {arenaRun?.prompt ?? prompt}
                 </span>
               </div>
@@ -485,6 +681,7 @@ export function ArenaModal() {
                       inputTokens: l.inputTokens,
                       outputTokens: l.outputTokens,
                       costUsd: l.costUsd,
+                      error: l.error,
                     }))
                   : (arenaLiveProgress?.lanes ?? [])
                 ).map((lane) => {
@@ -496,10 +693,10 @@ export function ArenaModal() {
                       type="button"
                       data-testid={`arena-lane-card-${lane.laneId}`}
                       onClick={() => setSelectedLaneId(lane.laneId)}
-                      className={`flex flex-col gap-2 rounded-xl border p-3 text-left transition-colors ${
+                      className={`flex cursor-pointer flex-col gap-2.5 rounded-xl p-3.5 text-left transition-all duration-150 ${
                         isSelected
-                          ? "border-white/[0.22] bg-white/[0.06]"
-                          : "border-white/[0.06] bg-[#151519] hover:border-white/[0.12] hover:bg-white/[0.03]"
+                          ? "bg-white/[0.08] ring-1 ring-white/[0.14]"
+                          : "bg-white/[0.03] hover:bg-white/[0.055]"
                       }`}
                     >
                       <div className="flex items-center justify-between gap-2">
@@ -510,21 +707,26 @@ export function ArenaModal() {
                           </span>
                         </div>
                         {isApplied && (
-                          <span className="shrink-0 rounded bg-[#4ade80]/15 px-1.5 py-0.5 font-mono text-[10px] text-[#4ade80]">
+                          <span className="shrink-0 rounded-full bg-[#4ade80]/15 px-2 py-0.5 font-mono text-[10px] text-[#4ade80]">
                             Applied
                           </span>
                         )}
                       </div>
 
-                      <p className="truncate font-mono text-[11px] text-[#8E8E99]">
-                        {lane.currentActivity}
+                      <p
+                        title={lane.error ?? lane.currentActivity}
+                        className={`line-clamp-2 font-mono text-[11px] leading-snug ${
+                          lane.error ? "text-[#fca5a5]" : "text-[#8E8E99]"
+                        }`}
+                      >
+                        {lane.error ?? lane.currentActivity}
                       </p>
 
                       {/* Objective metrics */}
                       <div className="flex flex-wrap items-center gap-1.5 font-mono text-[10.5px]">
                         {lane.verifyPassed !== null && lane.verifyPassed !== undefined && (
                           <span
-                            className={`rounded px-1.5 py-0.5 ${
+                            className={`rounded-md px-1.5 py-0.5 ${
                               lane.verifyPassed
                                 ? "bg-[#4ade80]/15 text-[#4ade80]"
                                 : "bg-[#f87171]/15 text-[#fca5a5]"
@@ -533,7 +735,7 @@ export function ArenaModal() {
                             {lane.verifyPassed ? "verify ok" : "verify fail"}
                           </span>
                         )}
-                        <span className="rounded bg-white/[0.05] px-1.5 py-0.5 text-[#D4D4D8]">
+                        <span className="rounded-md bg-white/[0.05] px-1.5 py-0.5 text-[#D4D4D8]">
                           {lane.filesTouched}f{" "}
                           <span className="text-[#4ade80]">+{lane.addedLines}</span>{" "}
                           <span className="text-[#f87171]">-{lane.removedLines}</span>
@@ -555,7 +757,7 @@ export function ArenaModal() {
               {arenaRun && graftOpen && (
                 <div
                   data-testid="arena-graft-panel"
-                  className="space-y-3 rounded-xl border border-[#93c5fd]/25 bg-[#14161D] p-3.5"
+                  className="space-y-3 rounded-2xl bg-[#161923] p-4 ring-1 ring-[#93c5fd]/15"
                 >
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-2">
@@ -567,35 +769,28 @@ export function ArenaModal() {
                     <button
                       type="button"
                       onClick={() => setGraftOpen(false)}
-                      className="text-[11px] text-[#71717A] hover:text-[#FAFAFA]"
+                      className="cursor-pointer text-[11px] text-[#71717A] transition-colors hover:text-[#FAFAFA]"
                     >
                       Hide
                     </button>
                   </div>
 
                   <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                    <select
-                      aria-label="Semantic Graft judge model"
-                      data-testid="arena-graft-judge-select"
+                    <SearchableModelPicker
+                      models={selectableModels}
                       value={judgeModelKey}
-                      onChange={(e) => setJudgeModelKey(e.target.value)}
-                      className="rounded-lg border border-white/[0.08] bg-[#111114] px-2.5 py-1.5 text-[12px] text-[#EAEAEF] focus:outline-none"
-                    >
-                      {catalogModels.map((m) => {
-                        const key = catalogModelKey(m);
-                        return (
-                          <option key={key} value={key} className="bg-[#111114]">
-                            Judge: {m.displayName || m.modelId}
-                          </option>
-                        );
-                      })}
-                    </select>
-                    <Input
+                      onChange={setJudgeModelKey}
+                      prefixLabel="Judge"
+                      ariaLabel="Semantic Graft judge model"
+                      testId="arena-graft-judge-select"
+                    />
+                    <input
                       data-testid="arena-graft-instructions"
+                      type="text"
                       value={graftInstructions}
                       onChange={(e) => setGraftInstructions(e.target.value)}
                       placeholder="Optional: e.g. keep #1 architecture + #2 validation"
-                      className="text-[12px]"
+                      className="w-full rounded-xl bg-white/[0.04] px-3 py-2 text-[12px] text-[#FAFAFA] placeholder:text-[#52525B] transition-colors duration-150 focus:bg-white/[0.06] focus:outline-none"
                     />
                   </div>
 
@@ -624,7 +819,7 @@ export function ArenaModal() {
 
                   {arenaRun.graftPreview && (
                     <div data-testid="arena-graft-preview" className="space-y-2.5 pt-1">
-                      <p className="rounded-lg bg-white/[0.03] px-3 py-2 text-[12px] text-[#D4D4D8]">
+                      <p className="rounded-xl bg-white/[0.04] px-3.5 py-2.5 text-[12px] text-[#D4D4D8]">
                         <strong className="text-[#93c5fd]">
                           {arenaRun.graftPreview.judgeLabel}:
                         </strong>{" "}
@@ -660,7 +855,7 @@ export function ArenaModal() {
               {selectedLane && (
                 <div
                   data-testid="arena-lane-inspector"
-                  className="space-y-3 rounded-xl border border-white/[0.07] bg-[#141418] p-4"
+                  className="space-y-3.5 rounded-2xl bg-white/[0.025] p-4"
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>
@@ -689,19 +884,19 @@ export function ArenaModal() {
                   </div>
 
                   {selectedLane.error && (
-                    <div className="rounded-lg border border-[#f87171]/30 bg-[#f87171]/10 px-3 py-2 text-[12px] text-[#fca5a5]">
+                    <div className="rounded-xl bg-[#f87171]/10 px-3.5 py-2.5 text-[12px] text-[#fca5a5]">
                       {selectedLane.error}
                     </div>
                   )}
 
                   {selectedLane.finalText && (
-                    <div className="whitespace-pre-wrap rounded-lg bg-white/[0.025] px-3 py-2.5 text-[12.5px] leading-relaxed text-[#E4E4E7]">
+                    <div className="whitespace-pre-wrap rounded-xl bg-white/[0.03] px-3.5 py-2.5 text-[12.5px] leading-relaxed text-[#E4E4E7]">
                       {selectedLane.finalText}
                     </div>
                   )}
 
                   {selectedLane.activityLog.length > 0 && (
-                    <div className="space-y-1">
+                    <div className="space-y-1.5">
                       <span className="text-[11px] font-medium text-[#71717A]">
                         Execution Trace ({selectedLane.activityLog.length})
                       </span>
@@ -718,7 +913,7 @@ export function ArenaModal() {
                           .map(({ key, entry }) => (
                             <span
                               key={key}
-                              className="rounded bg-white/[0.04] px-2 py-0.5 font-mono text-[10.5px] text-[#A1A1AA]"
+                              className="rounded-md bg-white/[0.045] px-2 py-0.5 font-mono text-[10.5px] text-[#A1A1AA]"
                             >
                               {entry}
                             </span>
@@ -728,14 +923,14 @@ export function ArenaModal() {
                   )}
 
                   {selectedLane.verifyOutcome && (
-                    <div className="space-y-1">
+                    <div className="space-y-1.5">
                       <div className="flex items-center gap-2 text-[11.5px]">
                         <Terminal className="h-3.5 w-3.5 text-[#8E8E99]" strokeWidth={1.6} />
                         <span className="font-mono text-[#D4D4D8]">
                           {selectedLane.verifyOutcome.command}
                         </span>
                         <span
-                          className={`rounded px-1.5 py-0.5 font-mono text-[10px] ${
+                          className={`rounded-md px-1.5 py-0.5 font-mono text-[10px] ${
                             selectedLane.verifyOutcome.passed
                               ? "bg-[#4ade80]/15 text-[#4ade80]"
                               : "bg-[#f87171]/15 text-[#fca5a5]"
@@ -746,7 +941,7 @@ export function ArenaModal() {
                         </span>
                       </div>
                       {selectedLane.verifyOutcome.outputPreview && (
-                        <pre className="max-h-36 overflow-auto rounded-lg bg-[#0D0D10] p-2.5 font-mono text-[11px] text-[#A1A1AA]">
+                        <pre className="max-h-36 overflow-auto rounded-xl bg-[#0B0B0E] p-3 font-mono text-[11px] text-[#A1A1AA]">
                           {selectedLane.verifyOutcome.outputPreview}
                         </pre>
                       )}
@@ -770,11 +965,11 @@ export function ArenaModal() {
           )}
         </div>
 
-        {/* Footer */}
-        <div className="flex items-center justify-between border-t border-white/[0.06] bg-[#0F0F12] px-5 py-3">
+        {/* Soft footer */}
+        <div className="flex items-center justify-between bg-white/[0.02] px-6 py-3.5">
           {!showResultsView ? (
             <>
-              <span className="text-[11.5px] text-[#71717A]">
+              <span className="text-[11.5px] text-[#63636E]">
                 Zero mutation on disk until you explicitly click Apply or Graft.
               </span>
               <div className="flex items-center gap-2">
