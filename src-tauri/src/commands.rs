@@ -970,9 +970,15 @@ pub async fn undo_to_message(
     })
 }
 
-#[tauri::command]
-#[specta::specta]
-pub fn open_path_in_os(app: AppHandle, path: String) -> Result<(), String> {
+const BLOCKED_OS_OPEN_EXTENSIONS: &[&str] = &[
+    "exe", "bat", "cmd", "ps1", "psm1", "psd1", "vbs", "vbe", "js", "jse", "wsf", "wsh", "msi",
+    "msp", "com", "scr", "pif", "cpl", "hta", "lnk", "sh", "bash", "zsh", "command", "app",
+];
+
+pub(crate) fn validate_open_path_in_os(
+    state: &AppState,
+    path: &str,
+) -> Result<std::path::PathBuf, String> {
     let trimmed = path.trim();
     if trimmed.is_empty() || trimmed.contains('\0') {
         return Err("Path cannot be empty.".to_string());
@@ -983,6 +989,56 @@ pub fn open_path_in_os(app: AppHandle, path: String) -> Result<(), String> {
     if !canonical.exists() {
         return Err(format!("Path '{}' does not exist.", canonical.display()));
     }
+
+    if let Some(ext) = canonical
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+    {
+        if BLOCKED_OS_OPEN_EXTENSIONS.contains(&ext.as_str()) {
+            return Err(format!(
+                "Refusing to open executable file type '.{ext}' via OS opener."
+            ));
+        }
+    }
+
+    let mut allowed_roots: Vec<std::path::PathBuf> = Vec::new();
+    if let Ok(canon_data) = std::fs::canonicalize(&state.data_dir) {
+        allowed_roots.push(canon_data);
+    } else {
+        allowed_roots.push(state.data_dir.clone());
+    }
+    if let Ok(projects) = state.db.list_projects(true) {
+        for project in projects {
+            for root in project.roots {
+                let pb = std::path::PathBuf::from(&root);
+                if let Ok(canon) = std::fs::canonicalize(&pb) {
+                    allowed_roots.push(canon);
+                } else {
+                    allowed_roots.push(pb);
+                }
+            }
+        }
+    }
+
+    if !seri_tools::safety::is_inside_roots(&canonical, &allowed_roots) {
+        return Err(format!(
+            "Refusing to open path '{}' outside authorized project workspaces or Seri data directory.",
+            canonical.display()
+        ));
+    }
+
+    Ok(canonical)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn open_path_in_os(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    path: String,
+) -> Result<(), String> {
+    let canonical = validate_open_path_in_os(&state, &path)?;
     let disabled = std::env::var("SERI_DISABLE_BROWSER_OPEN")
         .map(|v| {
             let t = v.trim();

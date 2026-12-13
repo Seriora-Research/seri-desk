@@ -980,6 +980,20 @@ impl ToolSuite {
         }
     }
 
+    async fn active_deny_patterns(&self, tool_name: &str) -> Vec<String> {
+        let raw_rules = self.gate_context.lock().await.policy.deny_rules.clone();
+        raw_rules
+            .iter()
+            .filter_map(|raw| crate::policy::parse_deny_rule(raw).ok())
+            .filter(|rule| {
+                rule.tool == "*"
+                    || rule.tool.eq_ignore_ascii_case(tool_name)
+                    || rule.tool.eq_ignore_ascii_case("read_file")
+            })
+            .map(|rule| rule.pattern)
+            .collect()
+    }
+
     async fn exec_glob(
         &self,
         args: &Value,
@@ -1000,10 +1014,21 @@ impl ToolSuite {
                 None => return invalid_arg("glob requires a workspace root or \"path\" argument"),
             },
         };
+        let deny_patterns = self.active_deny_patterns("glob").await;
 
         match glob_files(&root, pattern, cancel).await {
             Ok(out) => {
-                let mut body = out.files.join("\n");
+                let filtered: Vec<String> = out
+                    .files
+                    .into_iter()
+                    .filter(|rel| {
+                        let candidate = root.join(rel);
+                        !deny_patterns
+                            .iter()
+                            .any(|pat| crate::safety::match_path_denial(pat, &candidate, roots))
+                    })
+                    .collect();
+                let mut body = filtered.join("\n");
                 if out.truncated {
                     if !body.is_empty() {
                         body.push('\n');
@@ -1013,7 +1038,7 @@ impl ToolSuite {
                 if body.is_empty() {
                     body = "(no matching files)".to_string();
                 }
-                let preview = format!("Found {} file(s)", out.files.len());
+                let preview = format!("Found {} file(s)", filtered.len());
                 ToolExecutionOutcome::Ok {
                     output_preview: preview,
                     output: cap_tool_result(&body),
@@ -1056,9 +1081,20 @@ impl ToolSuite {
             }
         };
 
+        let deny_patterns = self.active_deny_patterns("grep").await;
+        let is_denied = |rel: &str| -> bool {
+            if deny_patterns.is_empty() {
+                return false;
+            }
+            let candidate = root.join(rel);
+            deny_patterns
+                .iter()
+                .any(|pat| crate::safety::match_path_denial(pat, &candidate, roots))
+        };
+
         let options = GrepOptions {
             pattern: pattern.to_string(),
-            root,
+            root: root.clone(),
             glob_filter: str_arg(args, "glob").map(str::to_string),
             case_insensitive: args
                 .get("case_insensitive")
@@ -1070,7 +1106,9 @@ impl ToolSuite {
 
         match grep_files(options, cancel).await {
             Ok(GrepOutput::FilesWithMatches { files, truncated }) => {
-                let mut body = files.join("\n");
+                let filtered: Vec<String> =
+                    files.into_iter().filter(|rel| !is_denied(rel)).collect();
+                let mut body = filtered.join("\n");
                 if truncated {
                     if !body.is_empty() {
                         body.push('\n');
@@ -1081,12 +1119,16 @@ impl ToolSuite {
                     body = "(no matches)".to_string();
                 }
                 ToolExecutionOutcome::Ok {
-                    output_preview: format!("Matched {} file(s)", files.len()),
+                    output_preview: format!("Matched {} file(s)", filtered.len()),
                     output: cap_tool_result(&body),
                 }
             }
             Ok(GrepOutput::Count { counts, truncated }) => {
-                let mut lines: Vec<String> = counts
+                let filtered: Vec<(String, usize)> = counts
+                    .into_iter()
+                    .filter(|(rel, _)| !is_denied(rel))
+                    .collect();
+                let mut lines: Vec<String> = filtered
                     .iter()
                     .map(|(path, count)| format!("{path}: {count}"))
                     .collect();
@@ -1099,12 +1141,16 @@ impl ToolSuite {
                     lines.join("\n")
                 };
                 ToolExecutionOutcome::Ok {
-                    output_preview: format!("Matched {} file(s)", counts.len()),
+                    output_preview: format!("Matched {} file(s)", filtered.len()),
                     output: cap_tool_result(&body),
                 }
             }
             Ok(GrepOutput::Content { matches, truncated }) => {
-                let mut lines: Vec<String> = matches
+                let filtered: Vec<_> = matches
+                    .into_iter()
+                    .filter(|m| !is_denied(&m.path))
+                    .collect();
+                let mut lines: Vec<String> = filtered
                     .iter()
                     .map(|m| {
                         let sep = if m.is_context { '-' } else { ':' };
@@ -1119,7 +1165,7 @@ impl ToolSuite {
                 } else {
                     lines.join("\n")
                 };
-                let primary_count = matches.iter().filter(|m| !m.is_context).count();
+                let primary_count = filtered.iter().filter(|m| !m.is_context).count();
                 ToolExecutionOutcome::Ok {
                     output_preview: format!("Found {primary_count} match(es)"),
                     output: cap_tool_result(&body),
@@ -1236,9 +1282,14 @@ impl ToolSuite {
         };
         match web_fetch(&self.http_client, url, cancel).await {
             Ok(out) => {
-                let formatted = cap_tool_result(&format!(
+                let inner = format!(
                     "URL: {}\nStatus: {}\nContent-Type: {}\n\n{}",
                     out.final_url, out.status, out.content_type, out.content
+                );
+                let formatted = cap_tool_result(&wrap_untrusted_external_content(
+                    "web_fetch",
+                    Some(&out.final_url),
+                    &seri_storage::redact::redact_text(&inner).text,
                 ));
                 ToolExecutionOutcome::Ok {
                     output_preview: format!("HTTP {} ({})", out.status, out.final_url),
@@ -1296,9 +1347,14 @@ impl ToolSuite {
                         .collect::<Vec<_>>()
                         .join("\n\n")
                 };
+                let wrapped = wrap_untrusted_external_content(
+                    "web_search",
+                    None,
+                    &seri_storage::redact::redact_text(&body).text,
+                );
                 ToolExecutionOutcome::Ok {
                     output_preview: format!("Returned {} search result(s)", results.len()),
-                    output: cap_tool_result(&body),
+                    output: cap_tool_result(&wrapped),
                 }
             }
             Err(err) => ToolExecutionOutcome::Error {
@@ -2226,6 +2282,30 @@ fn format_numbered_lines(content: &str, start_line: usize) -> String {
         out.push('\n');
     }
     out
+}
+
+fn escape_xml_attr(value: &str) -> String {
+    value
+        .replace('&', "&amp;")
+        .replace('"', "&quot;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
+fn wrap_untrusted_external_content(source: &str, url: Option<&str>, body: &str) -> String {
+    let safe_source = escape_xml_attr(source);
+    let safe_body = body.replace("</external_content>", "<\\/external_content>");
+    match url {
+        Some(raw_url) => {
+            let safe_url = escape_xml_attr(raw_url);
+            format!(
+                "<external_content source=\"{safe_source}\" url=\"{safe_url}\" untrusted=\"true\">\n{safe_body}\n</external_content>"
+            )
+        }
+        None => format!(
+            "<external_content source=\"{safe_source}\" untrusted=\"true\">\n{safe_body}\n</external_content>"
+        ),
+    }
 }
 
 fn general_workspace_fallback_dir() -> Option<PathBuf> {
@@ -3382,5 +3462,61 @@ mod tests {
             std::fs::read_to_string(dir.path().join("sample.rs")).unwrap(),
             "fn baz() {}\nfn bar() { baz(); }\n"
         );
+    }
+
+    #[tokio::test]
+    async fn glob_and_grep_filter_deny_rules_and_external_content_escapes_closing_tags() {
+        let dir = TempDir::new().unwrap();
+        std::fs::write(dir.path().join("visible.txt"), "TOKEN_MATCH=1\n").unwrap();
+        std::fs::write(dir.path().join("secret.env"), "TOKEN_MATCH=2\n").unwrap();
+
+        let policy = PermissionPolicy {
+            deny_rules: vec!["*(*.env)".to_string()],
+            ..Default::default()
+        };
+        let suite =
+            ToolSuite::new(vec![dir.path().to_path_buf()], policy, InterruptGate::new()).unwrap();
+
+        let glob_out = suite
+            .execute(
+                "glob",
+                &json!({ "pattern": "*" }),
+                call_ctx(dir.path(), "g1"),
+                CancellationToken::new(),
+            )
+            .await;
+        match glob_out {
+            ToolExecutionOutcome::Ok { output, .. } => {
+                assert!(output.contains("visible.txt"));
+                assert!(!output.contains("secret.env"));
+            }
+            other => panic!("expected Ok glob, got {other:?}"),
+        }
+
+        let grep_out = suite
+            .execute(
+                "grep",
+                &json!({ "pattern": "TOKEN_MATCH", "mode": "content" }),
+                call_ctx(dir.path(), "g2"),
+                CancellationToken::new(),
+            )
+            .await;
+        match grep_out {
+            ToolExecutionOutcome::Ok { output, .. } => {
+                assert!(output.contains("visible.txt"));
+                assert!(!output.contains("secret.env"));
+            }
+            other => panic!("expected Ok grep, got {other:?}"),
+        }
+
+        let wrapped = wrap_untrusted_external_content(
+            "web_fetch",
+            Some("https://example.com/?a=\"b\""),
+            "hello </external_content> world",
+        );
+        assert!(wrapped.starts_with("<external_content source=\"web_fetch\""));
+        assert!(wrapped.contains("untrusted=\"true\""));
+        assert!(wrapped.contains("&quot;"));
+        assert!(!wrapped.contains("hello </external_content>"));
     }
 }

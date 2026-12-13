@@ -198,12 +198,29 @@ fn is_blocked_ipv6(v6: Ipv6Addr) -> bool {
         }
     }
     let seg = v6.segments();
+    let is_nat64_well_known = seg[0] == 0x0064
+        && seg[1] == 0xff9b
+        && seg[2] == 0
+        && seg[3] == 0
+        && seg[4] == 0
+        && seg[5] == 0;
+    let is_nat64_local = seg[0] == 0x0064 && seg[1] == 0xff9b && seg[2] == 0x0001;
+    let is_teredo = seg[0] == 0x2001 && seg[1] == 0x0000;
+    let is_6to4 = seg[0] == 0x2002;
+    let is_discard_only = seg[0] == 0x0100 && seg[1] == 0 && seg[2] == 0 && seg[3] == 0;
+    let is_documentation = seg[0] == 0x2001 && seg[1] == 0x0db8;
     v6.is_loopback()
         || v6.is_unspecified()
         || v6.is_multicast()
         || (seg[0] & 0xfe00) == 0xfc00
         || (seg[0] & 0xffc0) == 0xfe80
         || (seg[0] & 0xffc0) == 0xfec0
+        || is_nat64_well_known
+        || is_nat64_local
+        || is_teredo
+        || is_6to4
+        || is_discard_only
+        || is_documentation
 }
 
 pub fn is_blocked_ip(ip: IpAddr) -> bool {
@@ -757,8 +774,8 @@ pub async fn web_search(
                 .endpoint_override
                 .clone()
                 .unwrap_or_else(|| format!("{}/search", base_url.trim_end_matches('/')));
-            let mut url = Url::parse(&endpoint)
-                .map_err(|err| ToolError::InvalidInput(format!("invalid SearXNG URL: {err}")))?;
+            let (mut url, pinned_client) =
+                build_ssrf_pinned_client(&endpoint, true, Duration::from_secs(30), &cancel).await?;
             url.query_pairs_mut()
                 .append_pair("q", trimmed)
                 .append_pair("format", "json");
@@ -766,7 +783,7 @@ pub async fn web_search(
             let resp = tokio::select! {
                 biased;
                 () = cancel.cancelled() => return Err(ToolError::Cancelled),
-                res = client.get(url).send() => {
+                res = pinned_client.get(url).send() => {
                     res.map_err(|err| ToolError::Execution(format!("SearXNG search failed: {err}")))?
                 }
             };
@@ -1007,5 +1024,41 @@ mod tests {
         .await
         .unwrap_err();
         assert!(matches!(mixed_err, ToolError::Containment(_)));
+    }
+
+    #[tokio::test]
+    async fn blocks_ipv6_transition_ranges_and_imds_searxng_endpoints() {
+        for addr in [
+            "64:ff9b::a9fe:a9fe",
+            "64:ff9b:1::1",
+            "2001::1",
+            "2002:a9fe:a9fe::1",
+            "100::1",
+            "2001:db8::1",
+        ] {
+            let ip: IpAddr = addr.parse().unwrap();
+            assert!(is_blocked_ip(ip), "expected transition IPv6 {addr} blocked");
+        }
+
+        let public_v6: IpAddr = "2606:2800:220:1:248:1893:25c8:1946".parse().unwrap();
+        assert!(!is_blocked_ip(public_v6));
+
+        let client = build_web_http_client().unwrap();
+        let bad_searx = WebSearchConfig {
+            provider: WebSearchProvider::Searxng {
+                base_url: "http://169.254.169.254/latest".to_string(),
+            },
+            endpoint_override: None,
+        };
+        let err = web_search(
+            &client,
+            &bad_searx,
+            "test",
+            Some(3),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(err, ToolError::Containment(_)));
     }
 }
