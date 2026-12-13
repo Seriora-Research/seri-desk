@@ -288,13 +288,76 @@ impl ToolSuite {
         ctx: &ToolCallContext,
         cancel: &CancellationToken,
     ) -> Result<Vec<PathBuf>, ToolExecutionOutcome> {
+        self.check_permission_with_key(name, name, arguments, ctx, cancel)
+            .await
+    }
+
+    pub async fn run_pre_tool_hook(
+        &self,
+        ctx: &ToolCallContext,
+        name: &str,
+        arguments: &Value,
+        cancel: &CancellationToken,
+    ) -> Option<ToolExecutionOutcome> {
+        let hook = self.pre_tool_hook.as_ref()?;
+        if let PreToolHookDecision::Veto { reason, .. } =
+            hook.pre_tool(ctx, name, arguments, cancel).await
+        {
+            return Some(ToolExecutionOutcome::Denied {
+                kind: DenialKind::Hook,
+                reason,
+                is_destructive: false,
+                withhold_arguments: false,
+            });
+        }
+        None
+    }
+
+    pub async fn run_post_tool_hook(
+        &self,
+        name: &str,
+        arguments: &Value,
+        ctx: &ToolCallContext,
+        cancel: &CancellationToken,
+        outcome: ToolExecutionOutcome,
+    ) -> ToolExecutionOutcome {
+        self.apply_post_tool_hook(name, arguments, ctx, cancel, outcome)
+            .await
+    }
+
+    pub async fn authorize_external_tool(
+        &self,
+        display_name: &str,
+        grant_key: &str,
+        arguments: &Value,
+        ctx: &ToolCallContext,
+        cancel: &CancellationToken,
+    ) -> Result<(), ToolExecutionOutcome> {
+        self.check_permission_with_key(display_name, grant_key, arguments, ctx, cancel)
+            .await
+            .map(|_| ())
+    }
+
+    async fn check_permission_with_key(
+        &self,
+        display_name: &str,
+        grant_key: &str,
+        arguments: &Value,
+        ctx: &ToolCallContext,
+        cancel: &CancellationToken,
+    ) -> Result<Vec<PathBuf>, ToolExecutionOutcome> {
         let mut gate_ctx = self.gate_context.lock().await;
         if !ctx.workspace_roots.is_empty() {
             gate_ctx.workspace_roots = ctx.workspace_roots.clone();
         }
         let active_roots = gate_ctx.workspace_roots.clone();
 
-        match evaluate_tool_call(&gate_ctx, name, arguments, self.pre_tool_use.as_deref()) {
+        match evaluate_tool_call(
+            &gate_ctx,
+            grant_key,
+            arguments,
+            self.pre_tool_use.as_deref(),
+        ) {
             GateVerdict::Allow => Ok(active_roots),
             GateVerdict::Deny {
                 kind,
@@ -319,10 +382,10 @@ impl ToolSuite {
                 let request = InterruptRequest::PermissionApproval {
                     interrupt_id: interrupt_id.clone(),
                     call_id: ctx.tool_call_id.clone(),
-                    tool_name: name.to_string(),
+                    tool_name: display_name.to_string(),
                     category: category.as_str().to_string(),
                     summary,
-                    detail: format_approval_detail(name, arguments),
+                    detail: format_approval_detail(display_name, arguments),
                     allow_project_grant,
                     suggested_shell_prefix: suggested_shell_prefix.clone(),
                 };
@@ -359,13 +422,14 @@ impl ToolSuite {
                         granted_prefix,
                     }) => match decision {
                         PermissionDecisionKind::Deny => {
-                            let stop_turn = gate_ctx.record_human_denial(name, arguments, category);
+                            let stop_turn =
+                                gate_ctx.record_human_denial(grant_key, arguments, category);
                             let reason =
                                 match note.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
                                     Some(user_note) => {
-                                        format!("User denied \"{name}\": {user_note}")
+                                        format!("User denied \"{display_name}\": {user_note}")
                                     }
-                                    None => format!("User denied \"{name}\"."),
+                                    None => format!("User denied \"{display_name}\"."),
                                 };
                             Err(ToolExecutionOutcome::Denied {
                                 kind: DenialKind::Declined,
@@ -384,7 +448,7 @@ impl ToolSuite {
                                 .as_deref()
                                 .or(suggested_shell_prefix.as_deref());
                             if let Err(err) = gate_ctx.record_human_approval(
-                                name,
+                                grant_key,
                                 category,
                                 decision,
                                 effective_prefix,

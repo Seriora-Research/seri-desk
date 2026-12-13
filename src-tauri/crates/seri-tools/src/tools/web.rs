@@ -128,6 +128,14 @@ impl Resolve for PinnedDnsResolver {
 }
 
 fn build_pinned_fetch_client(host: &str, addrs: &[SocketAddr]) -> Result<Client, ToolError> {
+    build_pinned_client_with_timeout(host, addrs, Duration::from_secs(30))
+}
+
+fn build_pinned_client_with_timeout(
+    host: &str,
+    addrs: &[SocketAddr],
+    timeout: Duration,
+) -> Result<Client, ToolError> {
     let expected_host = host
         .trim_start_matches('[')
         .trim_end_matches(']')
@@ -136,7 +144,7 @@ fn build_pinned_fetch_client(host: &str, addrs: &[SocketAddr]) -> Result<Client,
     Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(Duration::from_secs(15))
-        .timeout(Duration::from_secs(30))
+        .timeout(timeout)
         .user_agent("SeriDesktop/0.1 (+https://seriora.ai)")
         .dns_resolver(Arc::new(PinnedDnsResolver {
             expected_host,
@@ -144,6 +152,23 @@ fn build_pinned_fetch_client(host: &str, addrs: &[SocketAddr]) -> Result<Client,
         }))
         .build()
         .map_err(|err| ToolError::Execution(format!("failed to build pinned HTTP client: {err}")))
+}
+
+/// Validates a URL against SSRF/IMDS/private-IP rails, resolves DNS once, and returns a
+/// redirect-disabled `reqwest::Client` pinned to the validated socket addresses.
+pub async fn build_ssrf_pinned_client(
+    raw_url: &str,
+    allow_loopback: bool,
+    timeout: Duration,
+    cancel: &CancellationToken,
+) -> Result<(Url, Client), ToolError> {
+    let (parsed, addrs) =
+        validate_and_resolve_url_with(raw_url, allow_loopback, cancel, &system_lookup_host).await?;
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| ToolError::InvalidInput("URL must contain a host".to_string()))?;
+    let client = build_pinned_client_with_timeout(host, &addrs, timeout)?;
+    Ok((parsed, client))
 }
 
 fn is_blocked_ipv4(v4: Ipv4Addr) -> bool {

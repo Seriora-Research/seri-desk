@@ -596,6 +596,8 @@ where
     let browser_db = state.db.clone();
     let browser_artifacts = state.artifacts.clone();
     let browser_state_emitter = state.clone();
+    let mcp_allowed_by_policy = effective_policy.mode != seri_tools::PermissionMode::ReadOnly
+        && effective_policy.mcp != seri_tools::CategoryAction::Deny;
     let tool_suite = Arc::new(
         ToolSuite::new(
             workspace_roots.clone(),
@@ -687,7 +689,7 @@ where
         }
     });
 
-    let mcp_tools = if input.plan_mode {
+    let mcp_tools = if input.plan_mode || !mcp_allowed_by_policy {
         McpToolRegistry::default()
     } else {
         discover_turn_mcp_tools(
@@ -730,6 +732,7 @@ where
         rule_injector: StdMutex::new(rule_injector),
         mcp: state.mcp.clone(),
         mcp_tools,
+        mcp_allowed_by_policy,
         subagent_registry: Arc::new(subagent_registry),
         subagent_role_routes,
         subagent_route_resolver,
