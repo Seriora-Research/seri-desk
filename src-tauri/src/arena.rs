@@ -1521,13 +1521,13 @@ pub fn apply_arena_graft_impl(state: &AppState, run_id: &str) -> Result<ApplyAre
     })
 }
 
-fn is_acp_provider_id(provider_id: &str) -> bool {
+pub(crate) fn is_acp_provider_id(provider_id: &str) -> bool {
     provider_id
         .trim()
         .eq_ignore_ascii_case(ANTIGRAVITY_ACP_PROVIDER_ID)
 }
 
-fn is_readonly_acp_request(request: &AcpPermissionRequest) -> bool {
+pub(crate) fn is_readonly_acp_request(request: &AcpPermissionRequest) -> bool {
     let kind = request
         .kind
         .as_deref()
@@ -1547,7 +1547,7 @@ fn is_readonly_acp_request(request: &AcpPermissionRequest) -> bool {
     )
 }
 
-fn select_acp_permission_outcome(
+pub(crate) fn select_acp_permission_outcome(
     allow: bool,
     options: &[AcpPermissionOption],
 ) -> AcpPermissionOutcome {
@@ -1590,7 +1590,7 @@ fn select_acp_permission_outcome(
     }
 }
 
-async fn run_acp_single_prompt(
+pub(crate) async fn run_acp_single_prompt(
     state: &AppState,
     model_id: &str,
     prompt_text: &str,
@@ -2108,7 +2108,7 @@ fn contender_display_label(spec: &ArenaContenderSpec, idx: usize) -> String {
     }
 }
 
-fn arena_permission_policy(isolation: IsolationLevel) -> PermissionPolicy {
+pub(crate) fn arena_permission_policy(isolation: IsolationLevel) -> PermissionPolicy {
     match isolation {
         IsolationLevel::SharedReadOnly => PermissionPolicy {
             mode: PermissionMode::ReadOnly,
@@ -2137,7 +2137,7 @@ fn arena_permission_policy(isolation: IsolationLevel) -> PermissionPolicy {
     }
 }
 
-fn arena_tool_definitions(isolation: IsolationLevel) -> Vec<ToolDefinition> {
+pub(crate) fn arena_tool_definitions(isolation: IsolationLevel) -> Vec<ToolDefinition> {
     let allowed: &[&str] = match isolation {
         IsolationLevel::SharedReadOnly => &["read_file", "glob", "grep", "web_fetch", "web_search"],
         IsolationLevel::OverlayCow | IsolationLevel::GitWorktree => &[
@@ -2225,7 +2225,7 @@ fn failed_lane_result(
     }
 }
 
-fn summarize_diffs(diffs: &[FileDiff]) -> (u32, u32, u32) {
+pub(crate) fn summarize_diffs(diffs: &[FileDiff]) -> (u32, u32, u32) {
     let files = u32::try_from(diffs.len()).unwrap_or(u32::MAX);
     let added = diffs
         .iter()
@@ -2245,7 +2245,7 @@ fn push_activity(log: &mut Vec<String>, entry: String) {
     log.push(entry);
 }
 
-fn is_safe_isolated_acp_request(request: &AcpPermissionRequest) -> bool {
+pub(crate) fn is_safe_isolated_acp_request(request: &AcpPermissionRequest) -> bool {
     let kind = request
         .kind
         .as_deref()
@@ -2285,7 +2285,11 @@ fn clean_file_basename(raw: &str) -> String {
         .to_string()
 }
 
-fn format_acp_activity(title: &str, kind: Option<&str>, raw_input: Option<&Value>) -> String {
+pub(crate) fn format_acp_activity(
+    title: &str,
+    kind: Option<&str>,
+    raw_input: Option<&Value>,
+) -> String {
     if let Some(summary) = raw_input
         .and_then(|v| v.get("toolSummary"))
         .and_then(Value::as_str)
@@ -2325,7 +2329,7 @@ fn format_acp_activity(title: &str, kind: Option<&str>, raw_input: Option<&Value
     }
 }
 
-fn post_tool_status_phrase(name: &str) -> String {
+pub(crate) fn post_tool_status_phrase(name: &str) -> String {
     match name {
         "read_file" | "glob" | "grep" => "Analyzing codebase…".to_string(),
         "edit" | "write_file" => "Refining changes…".to_string(),
@@ -2334,7 +2338,7 @@ fn post_tool_status_phrase(name: &str) -> String {
     }
 }
 
-fn format_tool_activity(name: &str, arguments_json: &str) -> String {
+pub(crate) fn format_tool_activity(name: &str, arguments_json: &str) -> String {
     let parsed = serde_json::from_str::<Value>(arguments_json).ok();
     let path = parsed
         .as_ref()
@@ -2371,7 +2375,7 @@ fn format_tool_activity(name: &str, arguments_json: &str) -> String {
     }
 }
 
-fn truncate_chars(text: &str, max: usize) -> String {
+pub(crate) fn truncate_chars(text: &str, max: usize) -> String {
     let mut chars = text.chars();
     let prefix: String = chars.by_ref().take(max).collect();
     if chars.next().is_some() {
@@ -2381,7 +2385,7 @@ fn truncate_chars(text: &str, max: usize) -> String {
     }
 }
 
-fn extract_last_assistant_text(archive: &ConversationArchive) -> String {
+pub(crate) fn extract_last_assistant_text(archive: &ConversationArchive) -> String {
     for msg in archive.messages.iter().rev() {
         if msg.role == MessageRole::Assistant {
             let text: String = msg
@@ -2510,7 +2514,7 @@ fn build_graft_judge_prompt(
     out
 }
 
-fn extract_outermost_json_object(raw: &str) -> Option<&str> {
+pub(crate) fn extract_outermost_json_object(raw: &str) -> Option<&str> {
     let trimmed = raw.trim();
     if let Some(fenced) = trimmed
         .strip_prefix("```json")
@@ -2603,7 +2607,7 @@ fn parse_graft_response(raw: &str) -> Result<GraftProposal, String> {
     })
 }
 
-fn resolve_safe_relative_path(
+pub(crate) fn resolve_safe_relative_path(
     primary_root: &Path,
     rel_path: &str,
     workspace_roots: &[PathBuf],
@@ -2630,7 +2634,7 @@ fn resolve_safe_relative_path(
     Ok(resolved)
 }
 
-fn ensure_overlay_contained(
+pub(crate) fn ensure_overlay_contained(
     overlay: &WorkspaceOverlay,
     workspace_roots: &[PathBuf],
 ) -> Result<(), String> {
@@ -2648,7 +2652,7 @@ fn ensure_overlay_contained(
     Ok(())
 }
 
-fn format_rel_display(path: &Path, display_root: Option<&Path>) -> String {
+pub(crate) fn format_rel_display(path: &Path, display_root: Option<&Path>) -> String {
     if let Some(root) = display_root {
         if let Ok(rel) = path.strip_prefix(root) {
             return rel.to_string_lossy().replace('\\', "/");
@@ -2657,7 +2661,12 @@ fn format_rel_display(path: &Path, display_root: Option<&Path>) -> String {
     path.to_string_lossy().replace('\\', "/")
 }
 
-fn append_arena_session_message(state: &AppState, session_id: &str, role: MessageRole, text: &str) {
+pub(crate) fn append_arena_session_message(
+    state: &AppState,
+    session_id: &str,
+    role: MessageRole,
+    text: &str,
+) {
     let trimmed = text.trim();
     if session_id.trim().is_empty() || trimmed.is_empty() {
         return;

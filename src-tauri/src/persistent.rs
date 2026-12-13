@@ -1,0 +1,2728 @@
+use std::future::Future;
+use std::path::PathBuf;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex as StdMutex};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use serde::{Deserialize, Serialize};
+use seri_core::persistent::{
+    apply_audit_to_ledger, build_persistent_cycle_overlay, check_persistent_budget,
+    evaluate_stagnation, format_duration_compact, parse_self_audit_response, CycleProgressMetrics,
+    PersistentAuditDecision, PersistentClockSnapshot, DEFAULT_PERSISTENT_DEADLINE_SECS,
+    DEFAULT_PERSISTENT_MAX_CYCLES, MAX_PERSISTENT_CYCLES, MAX_PERSISTENT_DEADLINE_SECS,
+    MIN_PERSISTENT_DEADLINE_SECS, PERSISTENT_SELF_AUDIT_SYSTEM_PROMPT,
+};
+use seri_core::{
+    build_stable_tier, build_system_prompt, build_volatile_tier, current_local_date,
+    detect_git_branch, load_agents_md, run_ephemeral_loop, AcpPromptBlock, AcpSessionNewParams,
+    AcpSessionUpdate, ConversationArchive, IsolationLevel, ModeLaneState, ModeLaneStatus,
+    ModeProgressEvent, PromptMode, PromptTiers, ProviderModelStreamer, ProviderSummaryGenerator,
+    RuntimePromptContext, SummaryGenerator, SummaryRequest, TurnConfig, TurnContext, TurnEvent,
+    DEFAULT_ACP_REQUEST_TIMEOUT,
+};
+use seri_providers::{
+    is_native_persistent_model, ChatMessage, ContentPart, CredentialKind, MessageRole, StallConfig,
+    StreamRequest, TurnExecutionOptions,
+};
+use seri_storage::models::{
+    CreatePersistentRunInput, PersistentAuditVerdict, PersistentCycleRecord, PersistentRunRecord,
+    PersistentRunStatus, RecordPersistentCycleInput, UpdatePersistentRunPatch, WorkingLedger,
+};
+use seri_tools::{
+    capture_directory_changes_into_overlay, sync_workspace_into_slot, FileDiff, LspSeverity,
+    ToolSuite, VerifySlot, VerifySlotOutcome, WorkspaceOverlay,
+};
+use specta_typescript::Number;
+use tauri::AppHandle;
+use tokio_util::sync::CancellationToken;
+
+use crate::acp::{format_acp_error, AcpSessionEvent};
+use crate::arena::{
+    append_arena_session_message, arena_permission_policy, arena_tool_definitions,
+    ensure_overlay_contained, extract_last_assistant_text, format_acp_activity, format_rel_display,
+    format_tool_activity, is_acp_provider_id, is_readonly_acp_request,
+    is_safe_isolated_acp_request, post_tool_status_phrase, run_acp_single_prompt,
+    select_acp_permission_outcome, summarize_diffs, truncate_chars, ArenaContenderSpec,
+};
+use crate::chat::resolve_turn_target;
+use crate::desktop::notify_if_unfocused;
+use crate::state::{AppState, MODE_PROGRESS_EVENT};
+
+pub const PERSISTENT_DEFAULTS_SETTING_KEY: &str = "persistent.defaults";
+const PERSISTENT_CYCLE_MAX_ITERATIONS: u32 = 24;
+const PERSISTENT_DEFAULT_VERIFY_TIMEOUT_SECS: u64 = 120;
+const PERSISTENT_ACP_CYCLE_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+const PERSISTENT_INTER_CYCLE_REST_MS: u64 = 150;
+const PERSISTENT_LSP_DIAGNOSTIC_WAIT_MS: u64 = 600;
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_deadline_secs() -> u64 {
+    DEFAULT_PERSISTENT_DEADLINE_SECS
+}
+
+fn default_max_cycles() -> u32 {
+    DEFAULT_PERSISTENT_MAX_CYCLES
+}
+
+fn default_isolation() -> IsolationLevel {
+    IsolationLevel::OverlayCow
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct PersistentDefaultsConfig {
+    #[serde(default)]
+    pub model: Option<ArenaContenderSpec>,
+    #[serde(default = "default_deadline_secs")]
+    #[specta(type = Number)]
+    pub deadline_secs: u64,
+    #[serde(default = "default_max_cycles")]
+    pub max_cycles: u32,
+    #[serde(default)]
+    #[specta(type = Option<Number>)]
+    pub token_budget: Option<u64>,
+    #[serde(default)]
+    pub cost_budget_usd: Option<f64>,
+    #[serde(default = "default_isolation")]
+    pub isolation: IsolationLevel,
+    #[serde(default)]
+    pub default_verify_command: Option<String>,
+    #[serde(default = "default_true")]
+    pub enable_self_audit: bool,
+    #[serde(default = "default_true")]
+    pub enable_native_gpt63: bool,
+}
+
+impl Default for PersistentDefaultsConfig {
+    fn default() -> Self {
+        Self {
+            model: None,
+            deadline_secs: DEFAULT_PERSISTENT_DEADLINE_SECS,
+            max_cycles: DEFAULT_PERSISTENT_MAX_CYCLES,
+            token_budget: None,
+            cost_budget_usd: None,
+            isolation: IsolationLevel::OverlayCow,
+            default_verify_command: None,
+            enable_self_audit: true,
+            enable_native_gpt63: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct StartPersistentRunInput {
+    pub project_id: String,
+    pub session_id: String,
+    pub goal: String,
+    #[serde(default)]
+    pub done_criteria: Vec<String>,
+    pub isolation: IsolationLevel,
+    pub model: ArenaContenderSpec,
+    pub verify_command: Option<String>,
+    #[specta(type = Option<Number>)]
+    pub deadline_secs: Option<u64>,
+    pub max_cycles: Option<u32>,
+    #[specta(type = Option<Number>)]
+    pub token_budget: Option<u64>,
+    pub cost_budget_usd: Option<f64>,
+    pub enable_self_audit: Option<bool>,
+    pub enable_native_gpt63: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct PersistentRunView {
+    pub run_id: String,
+    pub project_id: String,
+    pub session_id: String,
+    pub goal: String,
+    pub done_criteria: Vec<String>,
+    pub status: PersistentRunStatus,
+    pub isolation: IsolationLevel,
+    pub model_provider: String,
+    pub model_id: String,
+    pub model_label: String,
+    pub credential_kind: CredentialKind,
+    pub credential_id: Option<String>,
+    pub verify_command: Option<String>,
+    #[specta(type = Number)]
+    pub deadline_secs: u64,
+    pub max_cycles: u32,
+    #[specta(type = Option<Number>)]
+    pub token_budget: Option<u64>,
+    pub cost_budget_usd: Option<f64>,
+    pub current_cycle: u32,
+    #[specta(type = Number)]
+    pub total_input_tokens: u64,
+    #[specta(type = Number)]
+    pub total_output_tokens: u64,
+    pub total_cost_usd: Option<f64>,
+    pub stagnation_count: u32,
+    pub working_ledger: WorkingLedger,
+    pub pending_steer_note: Option<String>,
+    pub applied: bool,
+    pub native_gpt63_active: bool,
+    #[specta(type = Number)]
+    pub started_at_ms: i64,
+    #[specta(type = Number)]
+    pub elapsed_active_ms: u64,
+    #[specta(type = Option<Number>)]
+    pub finished_at_ms: Option<i64>,
+    pub error: Option<String>,
+    pub cycles: Vec<PersistentCycleRecord>,
+    pub diffs: Vec<FileDiff>,
+    pub files_touched: u32,
+    pub added_lines: u32,
+    pub removed_lines: u32,
+    pub can_resume: bool,
+    pub can_apply: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ApplyPersistentOutcome {
+    pub run: PersistentRunView,
+    pub applied_files: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct PersistentRunControl {
+    pub cancel: CancellationToken,
+    pub pause_requested: Arc<AtomicBool>,
+}
+
+#[derive(Debug, Clone)]
+pub struct StoredPersistentOverlay {
+    pub workspace_roots: Vec<PathBuf>,
+    pub overlay: Arc<WorkspaceOverlay>,
+    pub model_spec: ArenaContenderSpec,
+    pub enable_self_audit: bool,
+    pub enable_native_gpt63: bool,
+}
+
+#[derive(Debug, Clone)]
+struct CycleTurnOutput {
+    final_text: String,
+    input_tokens: u64,
+    output_tokens: u64,
+    cost_usd: Option<f64>,
+}
+
+type CycleFuture<'a> = Pin<Box<dyn Future<Output = Result<CycleTurnOutput, String>> + Send + 'a>>;
+type AuditFuture<'a> =
+    Pin<Box<dyn Future<Output = Result<PersistentAuditDecision, String>> + Send + 'a>>;
+
+trait PersistentCycleRunner: Send + Sync {
+    #[allow(clippy::too_many_arguments)]
+    fn run_cycle<'a>(
+        &'a self,
+        state: &'a AppState,
+        run: &'a PersistentRunRecord,
+        cycle_index: u32,
+        cycle_overlay_prompt: String,
+        spec: &'a ArenaContenderSpec,
+        isolation: IsolationLevel,
+        workspace_roots: &'a [PathBuf],
+        overlay: Arc<WorkspaceOverlay>,
+        cancel: CancellationToken,
+    ) -> CycleFuture<'a>;
+}
+
+trait PersistentSelfAuditor: Send + Sync {
+    fn audit<'a>(
+        &'a self,
+        state: &'a AppState,
+        run_id: &'a str,
+        spec: &'a ArenaContenderSpec,
+        audit_prompt: String,
+        cancel: CancellationToken,
+    ) -> AuditFuture<'a>;
+}
+
+struct ProviderPersistentCycleRunner;
+
+impl PersistentCycleRunner for ProviderPersistentCycleRunner {
+    fn run_cycle<'a>(
+        &'a self,
+        state: &'a AppState,
+        run: &'a PersistentRunRecord,
+        cycle_index: u32,
+        cycle_overlay_prompt: String,
+        spec: &'a ArenaContenderSpec,
+        isolation: IsolationLevel,
+        workspace_roots: &'a [PathBuf],
+        overlay: Arc<WorkspaceOverlay>,
+        cancel: CancellationToken,
+    ) -> CycleFuture<'a> {
+        Box::pin(async move {
+            if is_acp_provider_id(&spec.provider_id) {
+                return run_acp_persistent_cycle(
+                    state,
+                    run,
+                    cycle_index,
+                    &cycle_overlay_prompt,
+                    spec,
+                    isolation,
+                    workspace_roots,
+                    overlay,
+                    cancel,
+                )
+                .await;
+            }
+            run_http_persistent_cycle(
+                state,
+                run,
+                cycle_index,
+                &cycle_overlay_prompt,
+                spec,
+                isolation,
+                workspace_roots,
+                overlay,
+                cancel,
+            )
+            .await
+        })
+    }
+}
+
+struct ProviderPersistentSelfAuditor;
+
+impl PersistentSelfAuditor for ProviderPersistentSelfAuditor {
+    fn audit<'a>(
+        &'a self,
+        state: &'a AppState,
+        run_id: &'a str,
+        spec: &'a ArenaContenderSpec,
+        audit_prompt: String,
+        cancel: CancellationToken,
+    ) -> AuditFuture<'a> {
+        Box::pin(async move {
+            if is_acp_provider_id(&spec.provider_id) {
+                let raw = run_acp_single_prompt(
+                    state,
+                    &spec.model_id,
+                    &format!(
+                        "{PERSISTENT_SELF_AUDIT_SYSTEM_PROMPT}\n\nIMPORTANT: Do NOT call any tools and do NOT read or write files. Output ONLY the strict JSON object.\n\n{audit_prompt}"
+                    ),
+                    cancel,
+                )
+                .await?;
+                return parse_self_audit_response(&raw);
+            }
+
+            let execution = TurnExecutionOptions::default();
+            let target = resolve_turn_target(
+                state,
+                &format!("persistent-audit-{run_id}"),
+                &spec.provider_id,
+                &spec.model_id,
+                spec.credential_kind,
+                spec.credential_id.as_deref(),
+                &execution,
+                &cancel,
+            )
+            .await?;
+
+            let base_request = StreamRequest {
+                provider_id: target.provider_id.clone(),
+                model_id: target.model_id.clone(),
+                credential_kind: target.credential_kind,
+                base_url: target.base_url.clone(),
+                api_key: target.api_key.clone(),
+                extra_headers: target.extra_headers.clone(),
+                system_prompt: None,
+                messages: Vec::new(),
+                tools: Vec::new(),
+                max_output_tokens: Some(1_024),
+                temperature: Some(0.1),
+                seed: None,
+                reasoning_effort: None,
+                capabilities: target.capabilities.clone(),
+                reasoning_support: target.reasoning_support.clone(),
+                openrouter: target.openrouter.clone(),
+                service_tier: target.service_tier.clone(),
+                ollama_num_ctx: target.ollama_num_ctx,
+                openrouter_sort: target.openrouter_sort.clone(),
+                stall: StallConfig::default(),
+            };
+            let summarizer = ProviderSummaryGenerator::new(
+                state.provider_client.clone(),
+                target.adapter,
+                base_request,
+            );
+            let reply = summarizer
+                .generate(
+                    SummaryRequest {
+                        system_prompt: PERSISTENT_SELF_AUDIT_SYSTEM_PROMPT.to_string(),
+                        user_prompt: audit_prompt,
+                    },
+                    cancel,
+                )
+                .await
+                .map_err(|err| err.to_string())?;
+            parse_self_audit_response(&reply.text)
+        })
+    }
+}
+
+fn persistent_defaults_setting_key(project_id: Option<&str>) -> String {
+    match project_id.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(pid) => format!("{PERSISTENT_DEFAULTS_SETTING_KEY}.{pid}"),
+        None => PERSISTENT_DEFAULTS_SETTING_KEY.to_string(),
+    }
+}
+
+pub fn get_persistent_defaults_impl(
+    state: &AppState,
+    project_id: Option<&str>,
+) -> Result<PersistentDefaultsConfig, String> {
+    if let Some(pid) = project_id.map(str::trim).filter(|s| !s.is_empty()) {
+        let key = persistent_defaults_setting_key(Some(pid));
+        if let Some(value) = state.db.get_setting(&key).map_err(|e| e.to_string())? {
+            if let Ok(cfg) = serde_json::from_value::<PersistentDefaultsConfig>(value) {
+                return Ok(normalize_defaults(cfg));
+            }
+        }
+    }
+    if let Some(value) = state
+        .db
+        .get_setting(PERSISTENT_DEFAULTS_SETTING_KEY)
+        .map_err(|e| e.to_string())?
+    {
+        if let Ok(cfg) = serde_json::from_value::<PersistentDefaultsConfig>(value) {
+            return Ok(normalize_defaults(cfg));
+        }
+    }
+    Ok(PersistentDefaultsConfig::default())
+}
+
+pub fn save_persistent_defaults_impl(
+    state: &AppState,
+    project_id: Option<&str>,
+    config: PersistentDefaultsConfig,
+) -> Result<PersistentDefaultsConfig, String> {
+    let normalized = normalize_defaults(config);
+    let value = serde_json::to_value(&normalized).map_err(|e| e.to_string())?;
+    let key = persistent_defaults_setting_key(project_id);
+    state
+        .db
+        .set_setting(&key, &value)
+        .map_err(|e| e.to_string())?;
+    if project_id.is_some() {
+        let _ = state
+            .db
+            .set_setting(PERSISTENT_DEFAULTS_SETTING_KEY, &value);
+    }
+    Ok(normalized)
+}
+
+fn normalize_defaults(mut cfg: PersistentDefaultsConfig) -> PersistentDefaultsConfig {
+    cfg.deadline_secs = cfg
+        .deadline_secs
+        .clamp(MIN_PERSISTENT_DEADLINE_SECS, MAX_PERSISTENT_DEADLINE_SECS);
+    cfg.max_cycles = cfg.max_cycles.clamp(1, MAX_PERSISTENT_CYCLES);
+    cfg.token_budget = cfg.token_budget.filter(|v| *v > 0);
+    cfg.cost_budget_usd = cfg.cost_budget_usd.filter(|v| v.is_finite() && *v > 0.0);
+    cfg.default_verify_command = cfg
+        .default_verify_command
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    cfg
+}
+
+pub fn get_persistent_run_by_session_impl(
+    state: &AppState,
+    session_id: &str,
+) -> Result<Option<PersistentRunView>, String> {
+    let Some(record) = state
+        .db
+        .get_latest_persistent_run_for_session(session_id)
+        .map_err(|e| e.to_string())?
+    else {
+        return Ok(None);
+    };
+    Ok(Some(build_run_view(state, record)))
+}
+
+pub async fn start_persistent_run_impl(
+    state: &AppState,
+    app: Option<AppHandle>,
+    input: StartPersistentRunInput,
+) -> Result<PersistentRunView, String> {
+    let goal = input.goal.trim().to_string();
+    if goal.is_empty() {
+        return Err("Persistent goal cannot be empty.".to_string());
+    }
+    if input.model.provider_id.trim().is_empty() || input.model.model_id.trim().is_empty() {
+        return Err("Persistent mode requires a valid providerId and modelId.".to_string());
+    }
+
+    let project = state
+        .db
+        .get_project(&input.project_id)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| format!("Project '{}' not found.", input.project_id))?;
+    let workspace_roots: Vec<PathBuf> = project.roots.iter().map(PathBuf::from).collect();
+    let effective_isolation = if workspace_roots.is_empty() {
+        IsolationLevel::SharedReadOnly
+    } else {
+        input.isolation
+    };
+
+    let defaults = get_persistent_defaults_impl(state, Some(&input.project_id))?;
+    let deadline_secs = input
+        .deadline_secs
+        .unwrap_or(defaults.deadline_secs)
+        .clamp(MIN_PERSISTENT_DEADLINE_SECS, MAX_PERSISTENT_DEADLINE_SECS);
+    let max_cycles = input
+        .max_cycles
+        .unwrap_or(defaults.max_cycles)
+        .clamp(1, MAX_PERSISTENT_CYCLES);
+    let token_budget = input
+        .token_budget
+        .or(defaults.token_budget)
+        .filter(|v| *v > 0);
+    let cost_budget_usd = input
+        .cost_budget_usd
+        .or(defaults.cost_budget_usd)
+        .filter(|v| v.is_finite() && *v > 0.0);
+    let verify_command = input
+        .verify_command
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .or(defaults.default_verify_command);
+    let enable_self_audit = input
+        .enable_self_audit
+        .unwrap_or(defaults.enable_self_audit);
+    let enable_native_gpt63 = input
+        .enable_native_gpt63
+        .unwrap_or(defaults.enable_native_gpt63);
+
+    let done_criteria: Vec<String> = input
+        .done_criteria
+        .into_iter()
+        .map(|c| c.trim().to_string())
+        .filter(|c| !c.is_empty())
+        .collect();
+
+    let working_ledger = WorkingLedger {
+        goal: goal.clone(),
+        done_criteria: done_criteria.clone(),
+        ..Default::default()
+    };
+
+    let record = state
+        .db
+        .insert_persistent_run(CreatePersistentRunInput {
+            project_id: input.project_id.clone(),
+            session_id: input.session_id.clone(),
+            goal: goal.clone(),
+            done_criteria,
+            isolation: isolation_to_str(effective_isolation).to_string(),
+            model_provider: input.model.provider_id.clone(),
+            model_id: input.model.model_id.clone(),
+            credential_kind: credential_kind_to_str(input.model.credential_kind).to_string(),
+            credential_id: input.model.credential_id.clone(),
+            verify_command,
+            deadline_secs,
+            max_cycles,
+            token_budget,
+            cost_budget_usd,
+            working_ledger,
+        })
+        .map_err(|e| e.to_string())?;
+    let run_id = record.id.clone();
+
+    append_arena_session_message(state, &input.session_id, MessageRole::User, &goal);
+
+    let overlay = Arc::new(WorkspaceOverlay::new());
+    register_persistent_overlay(
+        state,
+        &run_id,
+        StoredPersistentOverlay {
+            workspace_roots,
+            overlay,
+            model_spec: input.model.clone(),
+            enable_self_audit,
+            enable_native_gpt63,
+        },
+    );
+    let control = register_persistent_control(state, &run_id);
+
+    emit_persistent_progress(
+        state,
+        &record,
+        "working",
+        "Starting Cycle 1…",
+        None,
+        0,
+        0,
+        0,
+        None,
+    );
+
+    let view = build_run_view(state, record);
+    let state_bg = state.clone();
+    let run_id_bg = run_id;
+    tokio::spawn(async move {
+        let runner = ProviderPersistentCycleRunner;
+        let auditor = ProviderPersistentSelfAuditor;
+        let _ = execute_persistent_loop(
+            &state_bg,
+            app.as_ref(),
+            &run_id_bg,
+            control,
+            &runner,
+            &auditor,
+            PERSISTENT_INTER_CYCLE_REST_MS,
+        )
+        .await;
+    });
+
+    Ok(view)
+}
+
+pub async fn resume_persistent_run_impl(
+    state: &AppState,
+    app: Option<AppHandle>,
+    run_id: &str,
+    steer_note: Option<String>,
+) -> Result<PersistentRunView, String> {
+    let record = state
+        .db
+        .get_persistent_run(run_id)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| format!("Persistent run '{run_id}' not found."))?;
+    if record.status.is_active() {
+        return Ok(build_run_view(state, record));
+    }
+    if let Some(note) = steer_note
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        state
+            .db
+            .set_persistent_steer_note(run_id, Some(note))
+            .map_err(|e| e.to_string())?;
+    }
+
+    ensure_overlay_registered_from_record(state, &record)?;
+    let updated = state
+        .db
+        .update_persistent_run(
+            run_id,
+            UpdatePersistentRunPatch {
+                status: Some(PersistentRunStatus::Working),
+                error: Some(None),
+                finished_at_ms: Some(None),
+                ..Default::default()
+            },
+        )
+        .map_err(|e| e.to_string())?;
+
+    let control = register_persistent_control(state, run_id);
+    emit_persistent_progress(
+        state,
+        &updated,
+        "working",
+        &format!("Resuming at Cycle {}…", updated.current_cycle + 1),
+        None,
+        0,
+        0,
+        0,
+        None,
+    );
+
+    let view = build_run_view(state, updated);
+    let state_bg = state.clone();
+    let run_id_bg = run_id.to_string();
+    tokio::spawn(async move {
+        let runner = ProviderPersistentCycleRunner;
+        let auditor = ProviderPersistentSelfAuditor;
+        let _ = execute_persistent_loop(
+            &state_bg,
+            app.as_ref(),
+            &run_id_bg,
+            control,
+            &runner,
+            &auditor,
+            PERSISTENT_INTER_CYCLE_REST_MS,
+        )
+        .await;
+    });
+
+    Ok(view)
+}
+
+pub fn pause_persistent_run_impl(
+    state: &AppState,
+    run_id: &str,
+) -> Result<PersistentRunView, String> {
+    let signaled = if let Ok(guard) = state.persistent_cancels.lock() {
+        if let Some(ctrl) = guard.get(run_id) {
+            ctrl.pause_requested.store(true, Ordering::SeqCst);
+            ctrl.cancel.cancel();
+            true
+        } else {
+            false
+        }
+    } else {
+        false
+    };
+
+    let record = state
+        .db
+        .get_persistent_run(run_id)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| format!("Persistent run '{run_id}' not found."))?;
+    let updated = if !signaled && record.status.is_active() {
+        state
+            .db
+            .update_persistent_run(
+                run_id,
+                UpdatePersistentRunPatch {
+                    status: Some(PersistentRunStatus::Paused),
+                    ..Default::default()
+                },
+            )
+            .map_err(|e| e.to_string())?
+    } else {
+        record
+    };
+    emit_persistent_progress(
+        state,
+        &updated,
+        "paused",
+        &format!(
+            "Paused at Cycle {}/{}",
+            updated.current_cycle, updated.max_cycles
+        ),
+        None,
+        0,
+        0,
+        0,
+        None,
+    );
+    Ok(build_run_view(state, updated))
+}
+
+pub fn steer_persistent_run_impl(
+    state: &AppState,
+    run_id: &str,
+    message: &str,
+) -> Result<PersistentRunView, String> {
+    let trimmed = message.trim();
+    if trimmed.is_empty() {
+        return Err("Steering message cannot be empty.".to_string());
+    }
+    let updated = state
+        .db
+        .set_persistent_steer_note(run_id, Some(trimmed))
+        .map_err(|e| e.to_string())?;
+    emit_persistent_progress(
+        state,
+        &updated,
+        updated.status.as_str(),
+        &format!(
+            "Queued steering note for Cycle {}",
+            updated.current_cycle + 1
+        ),
+        None,
+        0,
+        0,
+        0,
+        None,
+    );
+    Ok(build_run_view(state, updated))
+}
+
+pub fn cancel_persistent_run_impl(
+    state: &AppState,
+    run_id: &str,
+) -> Result<PersistentRunView, String> {
+    let signaled = if let Ok(guard) = state.persistent_cancels.lock() {
+        if let Some(ctrl) = guard.get(run_id) {
+            ctrl.pause_requested.store(false, Ordering::SeqCst);
+            ctrl.cancel.cancel();
+            true
+        } else {
+            false
+        }
+    } else {
+        false
+    };
+
+    let record = state
+        .db
+        .get_persistent_run(run_id)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| format!("Persistent run '{run_id}' not found."))?;
+    let updated = if !signaled && !record.status.is_terminal() {
+        state
+            .db
+            .update_persistent_run(
+                run_id,
+                UpdatePersistentRunPatch {
+                    status: Some(PersistentRunStatus::Cancelled),
+                    finished_at_ms: Some(Some(now_ms())),
+                    ..Default::default()
+                },
+            )
+            .map_err(|e| e.to_string())?
+    } else {
+        record
+    };
+    emit_persistent_progress(
+        state,
+        &updated,
+        "cancelled",
+        "Cancelled",
+        None,
+        0,
+        0,
+        0,
+        None,
+    );
+    Ok(build_run_view(state, updated))
+}
+
+pub fn apply_persistent_run_impl(
+    state: &AppState,
+    run_id: &str,
+) -> Result<ApplyPersistentOutcome, String> {
+    let record = state
+        .db
+        .get_persistent_run(run_id)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| format!("Persistent run '{run_id}' not found."))?;
+    if record.status.is_active() {
+        return Err("Pause or finish the Persistent run before applying changes.".to_string());
+    }
+    let (overlay, roots) = {
+        let guard = state
+            .persistent_overlays
+            .lock()
+            .map_err(|_| "Persistent overlays lock poisoned.".to_string())?;
+        let stored = guard.get(run_id).ok_or_else(|| {
+            "No staged overlay edits are available in memory for this run.".to_string()
+        })?;
+        (Arc::clone(&stored.overlay), stored.workspace_roots.clone())
+    };
+    if overlay.is_empty() {
+        return Err("This Persistent run has no staged file edits to apply.".to_string());
+    }
+
+    ensure_overlay_contained(&overlay, &roots)?;
+    let applied_paths = overlay
+        .apply_to_disk(Some((
+            state.checkpoints.as_ref(),
+            &record.project_id,
+            &record.session_id,
+        )))
+        .map_err(|err| err.to_string())?;
+
+    let display_root = roots.first().map(PathBuf::as_path);
+    let applied_files: Vec<String> = applied_paths
+        .iter()
+        .map(|p| format_rel_display(p, display_root))
+        .collect();
+
+    let updated = state
+        .db
+        .update_persistent_run(
+            run_id,
+            UpdatePersistentRunPatch {
+                applied: Some(true),
+                ..Default::default()
+            },
+        )
+        .map_err(|e| e.to_string())?;
+
+    let files_list = applied_files
+        .iter()
+        .map(|f| format!("`{f}`"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let msg = format!(
+        "**Persistent Changes Applied**\n\nUpdated {} file(s): {files_list}\n\nUse `/undo` anytime to revert.",
+        applied_files.len()
+    );
+    append_arena_session_message(state, &updated.session_id, MessageRole::Assistant, &msg);
+
+    let view = build_run_view(state, updated);
+    Ok(ApplyPersistentOutcome {
+        run: view,
+        applied_files,
+    })
+}
+
+pub fn discard_persistent_run_impl(state: &AppState, run_id: &str) -> Result<bool, String> {
+    if let Ok(guard) = state.persistent_cancels.lock() {
+        if let Some(ctrl) = guard.get(run_id) {
+            ctrl.pause_requested.store(false, Ordering::SeqCst);
+            ctrl.cancel.cancel();
+        }
+    }
+    let removed_overlay = state
+        .persistent_overlays
+        .lock()
+        .ok()
+        .and_then(|mut g| g.remove(run_id))
+        .is_some();
+    if let Ok(Some(rec)) = state.db.get_persistent_run(run_id) {
+        if !rec.status.is_terminal() {
+            let _ = state.db.update_persistent_run(
+                run_id,
+                UpdatePersistentRunPatch {
+                    status: Some(PersistentRunStatus::Cancelled),
+                    finished_at_ms: Some(Some(now_ms())),
+                    ..Default::default()
+                },
+            );
+        }
+    }
+    Ok(removed_overlay)
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn execute_persistent_loop(
+    state: &AppState,
+    app: Option<&AppHandle>,
+    run_id: &str,
+    control: PersistentRunControl,
+    runner: &dyn PersistentCycleRunner,
+    auditor: &dyn PersistentSelfAuditor,
+    rest_ms: u64,
+) -> Result<PersistentRunView, String> {
+    let result =
+        execute_persistent_loop_inner(state, app, run_id, &control, runner, auditor, rest_ms).await;
+
+    if let Ok(mut guard) = state.persistent_cancels.lock() {
+        guard.remove(run_id);
+    }
+
+    result
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn execute_persistent_loop_inner(
+    state: &AppState,
+    app: Option<&AppHandle>,
+    run_id: &str,
+    control: &PersistentRunControl,
+    runner: &dyn PersistentCycleRunner,
+    auditor: &dyn PersistentSelfAuditor,
+    rest_ms: u64,
+) -> Result<PersistentRunView, String> {
+    let mut prev_files_touched: u32 = 0;
+    let mut prev_added_lines: u32 = 0;
+    let mut prev_removed_lines: u32 = 0;
+    let mut prev_verify_passed: Option<bool> = None;
+    let mut prev_lsp_errors: Option<u32> = None;
+
+    loop {
+        let mut record = state
+            .db
+            .get_persistent_run(run_id)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| format!("Persistent run '{run_id}' disappeared."))?;
+
+        if control.cancel.is_cancelled() {
+            return finalize_pause_or_cancel(state, &record, control).await;
+        }
+
+        let stored = get_stored_overlay(state, &record)?;
+        let isolation = str_to_isolation(&record.isolation);
+        let elapsed_secs = record.elapsed_active_ms / 1_000;
+        let total_tokens = record
+            .total_input_tokens
+            .saturating_add(record.total_output_tokens);
+
+        let clock = PersistentClockSnapshot {
+            cycle: record.current_cycle,
+            max_cycles: record.max_cycles,
+            elapsed_secs,
+            deadline_secs: record.deadline_secs,
+            tokens_used: total_tokens,
+            token_budget: record.token_budget,
+            cost_usd: record.total_cost_usd,
+            cost_budget_usd: record.cost_budget_usd,
+            consecutive_no_progress: record.stagnation_count,
+        };
+
+        if let Some(stop_reason) = check_persistent_budget(&clock) {
+            let reason_text = stop_reason.message();
+            record = state
+                .db
+                .update_persistent_run(
+                    run_id,
+                    UpdatePersistentRunPatch {
+                        status: Some(PersistentRunStatus::BudgetReached),
+                        finished_at_ms: Some(Some(now_ms())),
+                        error: Some(Some(reason_text.clone())),
+                        ..Default::default()
+                    },
+                )
+                .map_err(|e| e.to_string())?;
+            persist_final_report_and_notify(state, app, &record, Some(&reason_text));
+            let (f, a, r) = overlay_stats(&stored.overlay, &stored.workspace_roots);
+            emit_persistent_progress(
+                state,
+                &record,
+                "budget-reached",
+                &reason_text,
+                None,
+                f,
+                a,
+                r,
+                Some(reason_text.clone()),
+            );
+            return Ok(build_run_view(state, record));
+        }
+
+        let next_cycle = record.current_cycle.saturating_add(1);
+        let steer_note = state
+            .db
+            .take_persistent_steer_note(run_id)
+            .map_err(|e| e.to_string())?;
+        let force_pivot = record.stagnation_count >= 2;
+
+        let cycle_overlay_prompt = build_persistent_cycle_overlay(
+            &clock,
+            &record.working_ledger,
+            force_pivot,
+            steer_note.as_deref(),
+            isolation != IsolationLevel::SharedReadOnly,
+        );
+
+        record = state
+            .db
+            .update_persistent_run(
+                run_id,
+                UpdatePersistentRunPatch {
+                    status: Some(PersistentRunStatus::Working),
+                    current_cycle: Some(next_cycle),
+                    ..Default::default()
+                },
+            )
+            .map_err(|e| e.to_string())?;
+
+        let (f0, a0, r0) = overlay_stats(&stored.overlay, &stored.workspace_roots);
+        emit_persistent_progress(
+            state,
+            &record,
+            "working",
+            &format!("Cycle {next_cycle}/{} — working…", record.max_cycles),
+            None,
+            f0,
+            a0,
+            r0,
+            None,
+        );
+
+        let cycle_started = Instant::now();
+        let turn_outcome = runner
+            .run_cycle(
+                state,
+                &record,
+                next_cycle,
+                cycle_overlay_prompt,
+                &stored.model_spec,
+                isolation,
+                &stored.workspace_roots,
+                Arc::clone(&stored.overlay),
+                control.cancel.clone(),
+            )
+            .await;
+
+        if control.cancel.is_cancelled() {
+            let elapsed_active_ms = record
+                .elapsed_active_ms
+                .saturating_add(cycle_started.elapsed().as_millis() as u64);
+            let latest = state
+                .db
+                .update_persistent_run(
+                    run_id,
+                    UpdatePersistentRunPatch {
+                        elapsed_active_ms: Some(elapsed_active_ms),
+                        ..Default::default()
+                    },
+                )
+                .unwrap_or(record);
+            return finalize_pause_or_cancel(state, &latest, control).await;
+        }
+
+        let turn_output = match turn_outcome {
+            Ok(out) => out,
+            Err(err) => {
+                let elapsed_active_ms = record
+                    .elapsed_active_ms
+                    .saturating_add(cycle_started.elapsed().as_millis() as u64);
+                let updated = state
+                    .db
+                    .update_persistent_run(
+                        run_id,
+                        UpdatePersistentRunPatch {
+                            status: Some(PersistentRunStatus::Failed),
+                            elapsed_active_ms: Some(elapsed_active_ms),
+                            finished_at_ms: Some(Some(now_ms())),
+                            error: Some(Some(err.clone())),
+                            ..Default::default()
+                        },
+                    )
+                    .map_err(|e| e.to_string())?;
+                persist_final_report_and_notify(state, app, &updated, Some(&err));
+                let (f, a, r) = overlay_stats(&stored.overlay, &stored.workspace_roots);
+                emit_persistent_progress(
+                    state,
+                    &updated,
+                    "failed",
+                    &truncate_chars(&err, 120),
+                    None,
+                    f,
+                    a,
+                    r,
+                    Some(err),
+                );
+                return Ok(build_run_view(state, updated));
+            }
+        };
+
+        let diffs = stored
+            .overlay
+            .compute_diffs(stored.workspace_roots.first().map(PathBuf::as_path));
+        let (files_touched, added_lines, removed_lines) = summarize_diffs(&diffs);
+
+        // Verification phase (0 tokens): VerifySlot + LSP diagnostics
+        record = state
+            .db
+            .update_persistent_run(
+                run_id,
+                UpdatePersistentRunPatch {
+                    status: Some(PersistentRunStatus::Verifying),
+                    ..Default::default()
+                },
+            )
+            .map_err(|e| e.to_string())?;
+        emit_persistent_progress(
+            state,
+            &record,
+            "verifying",
+            &format!("Cycle {next_cycle} — verifying…"),
+            None,
+            files_touched,
+            added_lines,
+            removed_lines,
+            None,
+        );
+
+        let verify_outcome = run_cycle_verify(
+            state,
+            record.verify_command.as_deref(),
+            &stored.workspace_roots,
+            &stored.overlay,
+            control.cancel.clone(),
+        )
+        .await;
+        let lsp_errors = count_lsp_errors_for_overlay(
+            state,
+            &stored.workspace_roots,
+            &stored.overlay,
+            &control.cancel,
+        )
+        .await;
+
+        let verify_summary = format_verify_summary(verify_outcome.as_ref(), lsp_errors);
+
+        let files_changed_delta = files_touched != prev_files_touched
+            || added_lines != prev_added_lines
+            || removed_lines != prev_removed_lines;
+        let next_verify_passed = verify_outcome.as_ref().map(|v| v.passed);
+        let (next_stagnation_count, should_pivot) = evaluate_stagnation(
+            record.stagnation_count,
+            &CycleProgressMetrics {
+                prev_verify_passed,
+                next_verify_passed,
+                prev_lsp_errors,
+                next_lsp_errors: Some(lsp_errors),
+                files_changed_delta,
+            },
+        );
+        prev_files_touched = files_touched;
+        prev_added_lines = added_lines;
+        prev_removed_lines = removed_lines;
+        prev_verify_passed = next_verify_passed;
+        prev_lsp_errors = Some(lsp_errors);
+
+        // Self-Audit Critic phase
+        record = state
+            .db
+            .update_persistent_run(
+                run_id,
+                UpdatePersistentRunPatch {
+                    status: Some(PersistentRunStatus::Auditing),
+                    ..Default::default()
+                },
+            )
+            .map_err(|e| e.to_string())?;
+        emit_persistent_progress(
+            state,
+            &record,
+            "auditing",
+            &format!("Cycle {next_cycle} — auditing progress…"),
+            next_verify_passed,
+            files_touched,
+            added_lines,
+            removed_lines,
+            None,
+        );
+
+        let mut audit_decision = if stored.enable_self_audit {
+            let audit_prompt = build_self_audit_prompt(
+                &record.goal,
+                &record.done_criteria,
+                next_cycle,
+                &turn_output.final_text,
+                verify_summary.as_deref(),
+                files_touched,
+                added_lines,
+                removed_lines,
+                &record.working_ledger,
+            );
+            match auditor
+                .audit(
+                    state,
+                    run_id,
+                    &stored.model_spec,
+                    audit_prompt,
+                    control.cancel.clone(),
+                )
+                .await
+            {
+                Ok(decision) => decision,
+                Err(_) => fallback_audit_decision(
+                    &turn_output.final_text,
+                    verify_outcome.as_ref(),
+                    lsp_errors,
+                ),
+            }
+        } else {
+            fallback_audit_decision(&turn_output.final_text, verify_outcome.as_ref(), lsp_errors)
+        };
+
+        // Guardrail: never allow optimistic self-audit to declare `Done` if objective verification failed.
+        if audit_decision.verdict == PersistentAuditVerdict::Done
+            && (verify_outcome.as_ref().is_some_and(|v| !v.passed) || lsp_errors > 0)
+        {
+            audit_decision.verdict = PersistentAuditVerdict::Continue;
+            audit_decision.reason = format!(
+                "Objective verification did not pass yet ({}). Continuing.",
+                verify_summary.as_deref().unwrap_or("verify failed")
+            );
+        }
+
+        if audit_decision.verdict != PersistentAuditVerdict::Done {
+            if next_stagnation_count >= 4 {
+                audit_decision.verdict = PersistentAuditVerdict::AskHuman;
+                audit_decision.reason =
+                    "Repeated stagnation across cycles without measurable progress; requesting user guidance."
+                        .to_string();
+            } else if should_pivot {
+                audit_decision.verdict = PersistentAuditVerdict::Pivot;
+                if audit_decision.reason.is_empty() {
+                    audit_decision.reason =
+                        "No measurable progress in the last 2 cycles; pivoting strategy."
+                            .to_string();
+                }
+            }
+        }
+
+        let mut ledger = record.working_ledger.clone();
+        apply_audit_to_ledger(
+            &mut ledger,
+            next_cycle,
+            &audit_decision,
+            verify_summary.clone(),
+        );
+
+        let cycle_tokens = turn_output
+            .input_tokens
+            .saturating_add(turn_output.output_tokens);
+        let cycle_duration_ms = cycle_started.elapsed().as_millis() as u64;
+        let phase_summary = if !audit_decision.approach_summary.trim().is_empty() {
+            audit_decision.approach_summary.trim().to_string()
+        } else if !turn_output.final_text.trim().is_empty() {
+            truncate_chars(turn_output.final_text.trim(), 200)
+        } else {
+            format!("Completed cycle {next_cycle}")
+        };
+
+        let _ = state
+            .db
+            .record_persistent_cycle(RecordPersistentCycleInput {
+                run_id: run_id.to_string(),
+                cycle_index: next_cycle,
+                phase_summary: phase_summary.clone(),
+                verify_passed: next_verify_passed,
+                verify_exit_code: verify_outcome.as_ref().map(|v| v.exit_code),
+                lsp_errors: Some(lsp_errors),
+                files_touched,
+                added_lines,
+                removed_lines,
+                audit_verdict: Some(audit_decision.verdict),
+                audit_reason: Some(audit_decision.reason.clone()),
+                tokens_used: cycle_tokens,
+                duration_ms: cycle_duration_ms,
+            });
+
+        let total_input = record
+            .total_input_tokens
+            .saturating_add(turn_output.input_tokens);
+        let total_output = record
+            .total_output_tokens
+            .saturating_add(turn_output.output_tokens);
+        let total_cost = match (record.total_cost_usd, turn_output.cost_usd) {
+            (Some(a), Some(b)) => Some(a + b),
+            (Some(a), None) => Some(a),
+            (None, Some(b)) => Some(b),
+            (None, None) => None,
+        };
+        let elapsed_active_ms = record.elapsed_active_ms.saturating_add(cycle_duration_ms);
+
+        let next_status = match audit_decision.verdict {
+            PersistentAuditVerdict::Done => PersistentRunStatus::Completed,
+            PersistentAuditVerdict::AskHuman => PersistentRunStatus::WaitingHuman,
+            PersistentAuditVerdict::Continue | PersistentAuditVerdict::Pivot => {
+                PersistentRunStatus::Resting
+            }
+        };
+        let finished_at = if matches!(
+            next_status,
+            PersistentRunStatus::Completed | PersistentRunStatus::WaitingHuman
+        ) {
+            Some(Some(now_ms()))
+        } else {
+            None
+        };
+
+        record = state
+            .db
+            .update_persistent_run(
+                run_id,
+                UpdatePersistentRunPatch {
+                    status: Some(next_status),
+                    current_cycle: Some(next_cycle),
+                    total_input_tokens: Some(total_input),
+                    total_output_tokens: Some(total_output),
+                    total_cost_usd: Some(total_cost),
+                    stagnation_count: Some(next_stagnation_count),
+                    working_ledger: Some(ledger),
+                    elapsed_active_ms: Some(elapsed_active_ms),
+                    finished_at_ms: finished_at,
+                    ..Default::default()
+                },
+            )
+            .map_err(|e| e.to_string())?;
+
+        emit_persistent_progress(
+            state,
+            &record,
+            next_status.as_str(),
+            &phase_summary,
+            next_verify_passed,
+            files_touched,
+            added_lines,
+            removed_lines,
+            None,
+        );
+
+        if matches!(
+            next_status,
+            PersistentRunStatus::Completed | PersistentRunStatus::WaitingHuman
+        ) {
+            persist_final_report_and_notify(state, app, &record, Some(&audit_decision.reason));
+            return Ok(build_run_view(state, record));
+        }
+
+        if rest_ms > 0 {
+            tokio::select! {
+                _ = control.cancel.cancelled() => {
+                    return finalize_pause_or_cancel(state, &record, control).await;
+                }
+                _ = tokio::time::sleep(Duration::from_millis(rest_ms)) => {}
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_self_audit_prompt(
+    goal: &str,
+    done_criteria: &[String],
+    cycle_index: u32,
+    cycle_output: &str,
+    verify_summary: Option<&str>,
+    files_touched: u32,
+    added_lines: u32,
+    removed_lines: u32,
+    ledger: &WorkingLedger,
+) -> String {
+    let mut out = format!("Goal:\n{goal}\n");
+    if !done_criteria.is_empty() {
+        out.push_str("\nDone Criteria:\n");
+        for item in done_criteria {
+            out.push_str(&format!("- {item}\n"));
+        }
+    }
+    out.push_str(&format!(
+        "\nCompleted Cycle: {cycle_index}\nDiff stats: {files_touched} file(s), +{added_lines} -{removed_lines}\n"
+    ));
+    if let Some(vs) = verify_summary {
+        out.push_str(&format!("Verification evidence: {vs}\n"));
+    } else {
+        out.push_str("Verification evidence: no verify command configured.\n");
+    }
+    if !ledger.hypotheses_tried.is_empty() {
+        out.push_str("\nPrior hypotheses:\n");
+        for hyp in ledger.hypotheses_tried.iter().rev().take(6).rev() {
+            out.push_str(&format!(
+                "- [Cycle {}] {} -> {} ({})\n",
+                hyp.cycle, hyp.approach, hyp.outcome, hyp.evidence
+            ));
+        }
+    }
+    out.push_str(&format!(
+        "\nCycle {cycle_index} model summary:\n{}\n",
+        truncate_chars(cycle_output.trim(), 2_400)
+    ));
+    out
+}
+
+async fn finalize_pause_or_cancel(
+    state: &AppState,
+    record: &PersistentRunRecord,
+    control: &PersistentRunControl,
+) -> Result<PersistentRunView, String> {
+    let pause = control.pause_requested.load(Ordering::SeqCst);
+    let next_status = if pause {
+        PersistentRunStatus::Paused
+    } else {
+        PersistentRunStatus::Cancelled
+    };
+    let updated = state
+        .db
+        .update_persistent_run(
+            &record.id,
+            UpdatePersistentRunPatch {
+                status: Some(next_status),
+                finished_at_ms: if pause { None } else { Some(Some(now_ms())) },
+                ..Default::default()
+            },
+        )
+        .map_err(|e| e.to_string())?;
+    if !pause {
+        persist_final_report_and_notify(state, None, &updated, Some("Stopped by user."));
+    }
+    emit_persistent_progress(
+        state,
+        &updated,
+        next_status.as_str(),
+        if pause { "Paused" } else { "Stopped by user" },
+        None,
+        0,
+        0,
+        0,
+        None,
+    );
+    Ok(build_run_view(state, updated))
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_http_persistent_cycle(
+    state: &AppState,
+    run: &PersistentRunRecord,
+    cycle_index: u32,
+    cycle_overlay_prompt: &str,
+    spec: &ArenaContenderSpec,
+    isolation: IsolationLevel,
+    workspace_roots: &[PathBuf],
+    overlay: Arc<WorkspaceOverlay>,
+    cancel: CancellationToken,
+) -> Result<CycleTurnOutput, String> {
+    let execution = TurnExecutionOptions::default();
+    let target = resolve_turn_target(
+        state,
+        &format!("{}:cycle-{cycle_index}", run.session_id),
+        &spec.provider_id,
+        &spec.model_id,
+        spec.credential_kind,
+        spec.credential_id.as_deref(),
+        &execution,
+        &cancel,
+    )
+    .await?;
+
+    let system_prompt = build_persistent_system_prompt(
+        &target.model_display_name,
+        workspace_roots,
+        isolation,
+        cycle_overlay_prompt,
+    );
+    let tools = arena_tool_definitions(isolation);
+    let base_request = StreamRequest {
+        provider_id: target.provider_id.clone(),
+        model_id: target.model_id.clone(),
+        credential_kind: target.credential_kind,
+        base_url: target.base_url.clone(),
+        api_key: target.api_key.clone(),
+        extra_headers: target.extra_headers.clone(),
+        system_prompt: Some(system_prompt),
+        messages: Vec::new(),
+        tools,
+        max_output_tokens: target.max_output_tokens,
+        temperature: None,
+        seed: None,
+        reasoning_effort: spec.reasoning_effort,
+        capabilities: target.capabilities.clone(),
+        reasoning_support: target.reasoning_support.clone(),
+        openrouter: target.openrouter.clone(),
+        service_tier: target.service_tier.clone(),
+        ollama_num_ctx: target.ollama_num_ctx,
+        openrouter_sort: target.openrouter_sort.clone(),
+        stall: StallConfig::default(),
+    };
+
+    let streamer = ProviderModelStreamer::new(state.provider_client.clone(), target.adapter);
+    let summarizer = ProviderSummaryGenerator::new(
+        state.provider_client.clone(),
+        target.adapter,
+        base_request.clone(),
+    );
+    let policy = arena_permission_policy(isolation);
+    let mut suite = ToolSuite::new(
+        workspace_roots.to_vec(),
+        policy,
+        (*state.interrupts).clone(),
+    )
+    .map_err(|err| err.to_string())?;
+    if isolation != IsolationLevel::SharedReadOnly {
+        suite = suite.with_workspace_overlay(Arc::clone(&overlay));
+    }
+
+    let mut archive = ConversationArchive::default();
+    archive.messages.push(ChatMessage {
+        role: MessageRole::User,
+        parts: vec![ContentPart::Text {
+            text: format!(
+                "Goal: {}\n\nExecute Cycle {cycle_index}/{}. Advance concretely toward the goal using your workspace tools and finish with a crisp summary of changes and findings.",
+                run.goal, run.max_cycles
+            ),
+        }],
+    });
+
+    let ctx = TurnContext {
+        project_id: run.project_id.clone(),
+        session_id: format!("{}:cycle-{cycle_index}", run.session_id),
+        workspace_roots: workspace_roots.to_vec(),
+        base_request,
+        config: TurnConfig {
+            max_iterations: PERSISTENT_CYCLE_MAX_ITERATIONS,
+            context_window: target.context_window,
+            max_output_tokens: target.max_output_tokens,
+            pricing: target.pricing,
+            ..Default::default()
+        },
+        compaction_hold: None,
+    };
+
+    let final_text = Arc::new(StdMutex::new(String::new()));
+    let final_text_ev = Arc::clone(&final_text);
+    let state_ev = state.clone();
+    let run_ev = run.clone();
+    let overlay_ev = Arc::clone(&overlay);
+    let roots_ev = workspace_roots.to_vec();
+
+    let turn = run_ephemeral_loop(
+        ctx,
+        &mut archive,
+        &streamer,
+        &summarizer,
+        &suite,
+        cancel,
+        move |event| match event {
+            TurnEvent::TextDelta { text } => {
+                if let Ok(mut buf) = final_text_ev.lock() {
+                    buf.push_str(&text);
+                }
+            }
+            TurnEvent::ToolCall {
+                name,
+                arguments_json,
+                ..
+            } => {
+                let activity = format_tool_activity(&name, &arguments_json);
+                let (f, a, r) = overlay_stats(&overlay_ev, &roots_ev);
+                emit_persistent_progress(
+                    &state_ev,
+                    &run_ev,
+                    "working",
+                    &format!("Cycle {cycle_index} · {activity}"),
+                    None,
+                    f,
+                    a,
+                    r,
+                    None,
+                );
+            }
+            TurnEvent::ToolResult { name, .. } => {
+                let activity = post_tool_status_phrase(&name);
+                let (f, a, r) = overlay_stats(&overlay_ev, &roots_ev);
+                emit_persistent_progress(
+                    &state_ev,
+                    &run_ev,
+                    "working",
+                    &format!("Cycle {cycle_index} · {activity}"),
+                    None,
+                    f,
+                    a,
+                    r,
+                    None,
+                );
+            }
+            _ => {}
+        },
+    )
+    .await
+    .map_err(|err| err.to_string())?;
+
+    let captured = final_text
+        .lock()
+        .map(|g| g.trim().to_string())
+        .unwrap_or_default();
+    let text = if captured.is_empty() {
+        extract_last_assistant_text(&archive)
+    } else {
+        captured
+    };
+
+    Ok(CycleTurnOutput {
+        final_text: text,
+        input_tokens: turn.total_usage.input_tokens,
+        output_tokens: turn.total_usage.output_tokens,
+        cost_usd: turn.total_cost.amount_usd,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_acp_persistent_cycle(
+    state: &AppState,
+    run: &PersistentRunRecord,
+    cycle_index: u32,
+    cycle_overlay_prompt: &str,
+    spec: &ArenaContenderSpec,
+    isolation: IsolationLevel,
+    workspace_roots: &[PathBuf],
+    overlay: Arc<WorkspaceOverlay>,
+    cancel: CancellationToken,
+) -> Result<CycleTurnOutput, String> {
+    let primary_root = workspace_roots.first().cloned();
+    let mut shadow_dir: Option<PathBuf> = None;
+
+    let effective_cwd = match (isolation, primary_root.as_deref()) {
+        (IsolationLevel::OverlayCow | IsolationLevel::GitWorktree, Some(root)) => {
+            let dir = state
+                .data_dir
+                .join("persistent-acp-shadows")
+                .join(format!("{}-c{cycle_index}", run.id));
+            std::fs::create_dir_all(&dir)
+                .map_err(|err| format!("Failed to create ACP shadow dir: {err}"))?;
+            sync_workspace_into_slot(root, &dir)
+                .map_err(|err| format!("Failed to sync ACP shadow workspace: {err}"))?;
+            for (abs_path, bytes) in overlay.entries_snapshot() {
+                if let Ok(rel) = abs_path.strip_prefix(root) {
+                    let target = dir.join(rel);
+                    if let Some(parent) = target.parent() {
+                        let _ = std::fs::create_dir_all(parent);
+                    }
+                    let _ = std::fs::write(target, bytes);
+                }
+            }
+            shadow_dir = Some(dir.clone());
+            dir
+        }
+        (_, Some(root)) => root.to_path_buf(),
+        (_, None) => state.data_dir.clone(),
+    };
+
+    let outcome = async {
+        let client = state.acp.ensure_connected(&state.db).await?;
+        let created = client
+            .session_new(
+                AcpSessionNewParams {
+                    cwd: effective_cwd.to_string_lossy().into_owned(),
+                    mcp_servers: Vec::new(),
+                },
+                DEFAULT_ACP_REQUEST_TIMEOUT,
+            )
+            .await
+            .map_err(|err| format_acp_error("session/new", &err, &client.stderr_tail()))?;
+        state.acp.mark_session_known(&created.session_id);
+
+        if !spec.model_id.trim().is_empty()
+            && client
+                .session_set_config_option(
+                    &created.session_id,
+                    "model",
+                    spec.model_id.trim(),
+                    DEFAULT_ACP_REQUEST_TIMEOUT,
+                )
+                .await
+                .is_err()
+        {
+            let _ = client
+                .session_set_model(
+                    &created.session_id,
+                    spec.model_id.trim(),
+                    DEFAULT_ACP_REQUEST_TIMEOUT,
+                )
+                .await;
+        }
+
+        let desired_mode = match isolation {
+            IsolationLevel::SharedReadOnly => "default",
+            IsolationLevel::OverlayCow | IsolationLevel::GitWorktree => "auto",
+        };
+        let _ = client
+            .session_set_mode(
+                &created.session_id,
+                desired_mode,
+                DEFAULT_ACP_REQUEST_TIMEOUT,
+            )
+            .await;
+
+        let prompt_text = format!(
+            "Goal: {}\n\n{cycle_overlay_prompt}\n\nExecute Cycle {cycle_index}/{} inside {}. Summarize your concrete progress and verification findings.",
+            run.goal,
+            run.max_cycles,
+            effective_cwd.display()
+        );
+
+        let (_reg, mut rx) = state.acp.register_turn_listener(&created.session_id);
+        let state_ev = state.clone();
+        let run_ev = run.clone();
+        let is_readonly = isolation == IsolationLevel::SharedReadOnly;
+
+        let pump = tokio::spawn(async move {
+            let mut text = String::new();
+            while let Some(ev) = rx.recv().await {
+                match ev {
+                    AcpSessionEvent::SessionUpdate(AcpSessionUpdate::AgentMessageChunk {
+                        text: chunk,
+                    }) => text.push_str(&chunk),
+                    AcpSessionEvent::SessionUpdate(AcpSessionUpdate::ToolCall {
+                        title,
+                        kind,
+                        raw_input,
+                        ..
+                    }) => {
+                        let activity =
+                            format_acp_activity(&title, kind.as_deref(), raw_input.as_ref());
+                        emit_persistent_progress(
+                            &state_ev,
+                            &run_ev,
+                            "working",
+                            &format!("Cycle {cycle_index} · {activity}"),
+                            None,
+                            0,
+                            0,
+                            0,
+                            None,
+                        );
+                    }
+                    AcpSessionEvent::PermissionRequest { request, responder } => {
+                        let allow = if is_readonly {
+                            is_readonly_acp_request(&request)
+                        } else {
+                            is_safe_isolated_acp_request(&request)
+                        };
+                        let outcome = select_acp_permission_outcome(allow, &request.options);
+                        let _ = responder.respond(outcome);
+                    }
+                    AcpSessionEvent::TransportClosed { .. } => break,
+                    _ => {}
+                }
+            }
+            text
+        });
+
+        let prompt_res = client
+            .session_prompt(
+                &created.session_id,
+                vec![AcpPromptBlock::Text { text: prompt_text }],
+                cancel,
+                PERSISTENT_ACP_CYCLE_TIMEOUT,
+            )
+            .await
+            .map_err(|err| format_acp_error("session/prompt", &err, &client.stderr_tail()))?;
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        drop(_reg);
+        let assistant_text = pump.await.unwrap_or_default();
+        Ok(CycleTurnOutput {
+            final_text: assistant_text.trim().to_string(),
+            input_tokens: prompt_res.input_tokens,
+            output_tokens: prompt_res.output_tokens,
+            cost_usd: None,
+        })
+    }
+    .await;
+
+    if let (Some(root), Some(dir)) = (primary_root.as_deref(), shadow_dir.as_deref()) {
+        let _ = capture_directory_changes_into_overlay(root, dir, &overlay);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    outcome
+}
+
+async fn run_cycle_verify(
+    state: &AppState,
+    verify_command: Option<&str>,
+    workspace_roots: &[PathBuf],
+    overlay: &Arc<WorkspaceOverlay>,
+    cancel: CancellationToken,
+) -> Option<VerifySlotOutcome> {
+    let cmd = verify_command.map(str::trim).filter(|s| !s.is_empty())?;
+    let root = workspace_roots.first()?;
+    let slot = VerifySlot::new(state.data_dir.join("persistent-verify-slots"));
+    match slot
+        .verify_overlay(
+            root,
+            overlay,
+            cmd,
+            PERSISTENT_DEFAULT_VERIFY_TIMEOUT_SECS,
+            cancel,
+        )
+        .await
+    {
+        Ok(out) => Some(out),
+        Err(err) => Some(VerifySlotOutcome {
+            command: cmd.to_string(),
+            exit_code: -1,
+            passed: false,
+            duration_ms: 0,
+            output_preview: err.to_string(),
+        }),
+    }
+}
+
+async fn count_lsp_errors_for_overlay(
+    state: &AppState,
+    workspace_roots: &[PathBuf],
+    overlay: &Arc<WorkspaceOverlay>,
+    cancel: &CancellationToken,
+) -> u32 {
+    if !state.lsp.config().enabled {
+        return 0;
+    }
+    let Some(root) = workspace_roots.first() else {
+        return 0;
+    };
+    let mut errors = 0u32;
+    for path in overlay.touched_paths().into_iter().take(6) {
+        if let Some((_server, diags)) = state
+            .lsp
+            .post_edit_diagnostics(
+                root,
+                &path,
+                Some(Duration::from_millis(PERSISTENT_LSP_DIAGNOSTIC_WAIT_MS)),
+                cancel,
+            )
+            .await
+        {
+            for diag in diags {
+                if diag.severity == LspSeverity::Error {
+                    errors = errors.saturating_add(1);
+                }
+            }
+        }
+    }
+    errors
+}
+
+fn format_verify_summary(verify: Option<&VerifySlotOutcome>, lsp_errors: u32) -> Option<String> {
+    let mut parts = Vec::new();
+    if let Some(v) = verify {
+        parts.push(format!(
+            "verify `{}` {} (exit {}) — {}",
+            v.command,
+            if v.passed { "passed" } else { "failed" },
+            v.exit_code,
+            truncate_chars(&v.output_preview, 320)
+        ));
+    }
+    if lsp_errors > 0 {
+        parts.push(format!("LSP errors: {lsp_errors}"));
+    }
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts.join(" | "))
+    }
+}
+
+fn fallback_audit_decision(
+    final_text: &str,
+    verify: Option<&VerifySlotOutcome>,
+    lsp_errors: u32,
+) -> PersistentAuditDecision {
+    let verify_ok = verify.map(|v| v.passed).unwrap_or(true) && lsp_errors == 0;
+    PersistentAuditDecision {
+        verdict: if verify_ok {
+            PersistentAuditVerdict::Done
+        } else {
+            PersistentAuditVerdict::Continue
+        },
+        reason: if verify_ok {
+            "Cycle finished with no failing checks.".to_string()
+        } else {
+            "Verification checks have remaining failures.".to_string()
+        },
+        approach_summary: truncate_chars(final_text.trim(), 160),
+        verified_facts: Vec::new(),
+        next_plan: None,
+    }
+}
+
+fn build_persistent_system_prompt(
+    model_display_name: &str,
+    workspace_roots: &[PathBuf],
+    isolation: IsolationLevel,
+    cycle_overlay: &str,
+) -> String {
+    let agents_md = load_agents_md(workspace_roots);
+    let git_branch = detect_git_branch(workspace_roots);
+    let local_date = current_local_date();
+    let mode = match isolation {
+        IsolationLevel::SharedReadOnly => PromptMode::ReadOnly,
+        IsolationLevel::OverlayCow | IsolationLevel::GitWorktree => PromptMode::Interactive,
+    };
+    let ctx = RuntimePromptContext {
+        model_display_name,
+        platform: std::env::consts::OS,
+        local_date: Some(local_date.as_str()),
+        project_name: None,
+        project_kind: None,
+        workspace_roots,
+        git_branch: git_branch.as_deref(),
+        permission_mode: Some(match isolation {
+            IsolationLevel::SharedReadOnly => "read-only",
+            IsolationLevel::OverlayCow | IsolationLevel::GitWorktree => "auto",
+        }),
+        memory: agents_md.as_deref(),
+        policy: None,
+        overlay: Some(cycle_overlay),
+    };
+    let stable = build_stable_tier(mode);
+    let volatile = build_volatile_tier(&ctx);
+    build_system_prompt(&PromptTiers {
+        stable,
+        volatile,
+        session_context: String::new(),
+    })
+}
+
+fn persist_final_report_and_notify(
+    state: &AppState,
+    app: Option<&AppHandle>,
+    record: &PersistentRunRecord,
+    reason: Option<&str>,
+) {
+    let md = format_persistent_report_markdown(state, record, reason);
+    append_arena_session_message(state, &record.session_id, MessageRole::Assistant, &md);
+
+    if let Some(handle) = app {
+        let title = match record.status {
+            PersistentRunStatus::Completed => "Seri Persistent completed",
+            PersistentRunStatus::WaitingHuman => "Seri Persistent needs your input",
+            PersistentRunStatus::BudgetReached => "Seri Persistent reached budget",
+            PersistentRunStatus::Failed => "Seri Persistent failed",
+            _ => "Seri Persistent updated",
+        };
+        let body = format!(
+            "{} ({}/{} cycles)",
+            truncate_chars(&record.goal, 90),
+            record.current_cycle,
+            record.max_cycles
+        );
+        notify_if_unfocused(handle, state, title, &body);
+    }
+}
+
+fn model_label_for(state: &AppState, record: &PersistentRunRecord) -> String {
+    state
+        .persistent_overlays
+        .lock()
+        .ok()
+        .and_then(|g| g.get(&record.id).map(|s| s.model_spec.label.clone()))
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| record.model_id.clone())
+}
+
+fn format_persistent_report_markdown(
+    state: &AppState,
+    record: &PersistentRunRecord,
+    reason: Option<&str>,
+) -> String {
+    let status_label = match record.status {
+        PersistentRunStatus::Completed => "Completed",
+        PersistentRunStatus::WaitingHuman => "Waiting for guidance",
+        PersistentRunStatus::BudgetReached => "Budget reached",
+        PersistentRunStatus::Cancelled => "Cancelled",
+        PersistentRunStatus::Failed => "Failed",
+        PersistentRunStatus::Paused => "Paused",
+        _ => record.status.as_str(),
+    };
+    let elapsed_label = format_duration_compact(record.elapsed_active_ms / 1_000);
+    let deadline_label = format_duration_compact(record.deadline_secs);
+    let total_tokens = record
+        .total_input_tokens
+        .saturating_add(record.total_output_tokens);
+    let label = model_label_for(state, record);
+
+    let mut md = format!(
+        "### Persistent Goal Report\n\n- **Status:** {status_label}\n- **Model:** {label}\n- **Progress:** {}/{} cycles · {} / {} · {} tokens\n",
+        record.current_cycle, record.max_cycles, elapsed_label, deadline_label, total_tokens
+    );
+    if let Some(note) = reason.map(str::trim).filter(|s| !s.is_empty()) {
+        md.push_str(&format!("- **Outcome:** {note}\n"));
+    }
+    if let Some(verify_summary) = record
+        .working_ledger
+        .last_verify_summary
+        .as_deref()
+        .filter(|s| !s.is_empty())
+    {
+        md.push_str(&format!("- **Last Verification:** {verify_summary}\n"));
+    }
+
+    if !record.cycles.is_empty() {
+        md.push_str("\n| Cycle | Summary | Diff | Verify | Verdict |\n");
+        md.push_str("| --- | --- | --- | --- | --- |\n");
+        for cyc in &record.cycles {
+            let verify_str = match cyc.verify_passed {
+                Some(true) => "Passed",
+                Some(false) => "Failed",
+                None => "—",
+            };
+            let diff_str = if cyc.files_touched > 0 {
+                format!(
+                    "{}f (+{} -{})",
+                    cyc.files_touched, cyc.added_lines, cyc.removed_lines
+                )
+            } else {
+                "—".to_string()
+            };
+            let summary = cyc.phase_summary.replace('|', "\\|").replace('\n', " ");
+            let verdict = cyc.audit_verdict.map(|v| v.as_str()).unwrap_or("—");
+            md.push_str(&format!(
+                "| {} | {} | {} | {} | {} |\n",
+                cyc.cycle_index,
+                truncate_chars(&summary, 110),
+                diff_str,
+                verify_str,
+                verdict
+            ));
+        }
+    }
+
+    if !record.working_ledger.verified_facts.is_empty() {
+        md.push_str("\n**Verified Findings**\n");
+        for fact in record.working_ledger.verified_facts.iter().take(8) {
+            md.push_str(&format!("- {fact}\n"));
+        }
+    }
+    md
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_persistent_progress(
+    state: &AppState,
+    record: &PersistentRunRecord,
+    phase: &str,
+    activity: &str,
+    verify_passed: Option<bool>,
+    files_touched: u32,
+    added_lines: u32,
+    removed_lines: u32,
+    error: Option<String>,
+) {
+    let lane_status = match record.status {
+        PersistentRunStatus::Completed => ModeLaneState::Succeeded,
+        PersistentRunStatus::Failed => ModeLaneState::Failed,
+        PersistentRunStatus::Cancelled => ModeLaneState::Cancelled,
+        PersistentRunStatus::Verifying | PersistentRunStatus::Auditing => ModeLaneState::Verifying,
+        _ => ModeLaneState::Running,
+    };
+    let isolation = str_to_isolation(&record.isolation);
+    let label = model_label_for(state, record);
+    state.emit_ui_event(
+        MODE_PROGRESS_EVENT,
+        &ModeProgressEvent {
+            mode_id: "persistent".to_string(),
+            run_id: record.id.clone(),
+            phase: phase.to_string(),
+            isolation,
+            lanes: vec![ModeLaneStatus {
+                lane_id: format!("cycle-{}", record.current_cycle.max(1)),
+                label,
+                provider_id: record.model_provider.clone(),
+                model_id: record.model_id.clone(),
+                status: lane_status,
+                current_activity: activity.to_string(),
+                files_touched,
+                added_lines,
+                removed_lines,
+                verify_passed,
+                lsp_errors: None,
+                elapsed_ms: record.elapsed_active_ms,
+                input_tokens: record.total_input_tokens,
+                output_tokens: record.total_output_tokens,
+                cost_usd: record.total_cost_usd,
+                preview_text: format!(
+                    "Cycle {}/{} · {}",
+                    record.current_cycle,
+                    record.max_cycles,
+                    format_duration_compact(record.deadline_secs)
+                ),
+                error,
+            }],
+            summary: Some(activity.to_string()),
+        },
+    );
+}
+
+fn build_run_view(state: &AppState, record: PersistentRunRecord) -> PersistentRunView {
+    let (diffs, files_touched, added_lines, removed_lines, model_label, enable_native) = state
+        .persistent_overlays
+        .lock()
+        .ok()
+        .and_then(|g| {
+            g.get(&record.id).map(|stored| {
+                let d = stored
+                    .overlay
+                    .compute_diffs(stored.workspace_roots.first().map(PathBuf::as_path));
+                let (f, a, r) = summarize_diffs(&d);
+                let label = if stored.model_spec.label.trim().is_empty() {
+                    record.model_id.clone()
+                } else {
+                    stored.model_spec.label.clone()
+                };
+                (d, f, a, r, label, stored.enable_native_gpt63)
+            })
+        })
+        .unwrap_or_else(|| (Vec::new(), 0, 0, 0, record.model_id.clone(), false));
+
+    let isolation = str_to_isolation(&record.isolation);
+    let credential_kind = str_to_credential_kind(&record.credential_kind);
+    let native_gpt63_active = enable_native
+        && is_native_persistent_model(&record.model_provider, &record.model_id, credential_kind);
+    let can_resume = matches!(
+        record.status,
+        PersistentRunStatus::Paused
+            | PersistentRunStatus::WaitingHuman
+            | PersistentRunStatus::BudgetReached
+            | PersistentRunStatus::Failed
+    );
+    let can_apply = !record.status.is_active()
+        && !record.applied
+        && isolation != IsolationLevel::SharedReadOnly
+        && !diffs.is_empty();
+
+    PersistentRunView {
+        run_id: record.id,
+        project_id: record.project_id,
+        session_id: record.session_id,
+        goal: record.goal,
+        done_criteria: record.done_criteria,
+        status: record.status,
+        isolation,
+        model_provider: record.model_provider,
+        model_id: record.model_id,
+        model_label,
+        credential_kind,
+        credential_id: record.credential_id,
+        verify_command: record.verify_command,
+        deadline_secs: record.deadline_secs,
+        max_cycles: record.max_cycles,
+        token_budget: record.token_budget,
+        cost_budget_usd: record.cost_budget_usd,
+        current_cycle: record.current_cycle,
+        total_input_tokens: record.total_input_tokens,
+        total_output_tokens: record.total_output_tokens,
+        total_cost_usd: record.total_cost_usd,
+        stagnation_count: record.stagnation_count,
+        working_ledger: record.working_ledger,
+        pending_steer_note: record.pending_steer_note,
+        applied: record.applied,
+        native_gpt63_active,
+        started_at_ms: record.started_at_ms,
+        elapsed_active_ms: record.elapsed_active_ms,
+        finished_at_ms: record.finished_at_ms,
+        error: record.error,
+        cycles: record.cycles,
+        diffs,
+        files_touched,
+        added_lines,
+        removed_lines,
+        can_resume,
+        can_apply,
+    }
+}
+
+fn register_persistent_control(state: &AppState, run_id: &str) -> PersistentRunControl {
+    let ctrl = PersistentRunControl {
+        cancel: CancellationToken::new(),
+        pause_requested: Arc::new(AtomicBool::new(false)),
+    };
+    if let Ok(mut guard) = state.persistent_cancels.lock() {
+        if let Some(prev) = guard.insert(run_id.to_string(), ctrl.clone()) {
+            prev.cancel.cancel();
+        }
+    }
+    ctrl
+}
+
+fn register_persistent_overlay(state: &AppState, run_id: &str, stored: StoredPersistentOverlay) {
+    if let Ok(mut guard) = state.persistent_overlays.lock() {
+        if guard.len() >= 12 {
+            if let Some(oldest) = guard.keys().next().cloned() {
+                if oldest != run_id {
+                    guard.remove(&oldest);
+                }
+            }
+        }
+        guard.insert(run_id.to_string(), stored);
+    }
+}
+
+fn ensure_overlay_registered_from_record(
+    state: &AppState,
+    record: &PersistentRunRecord,
+) -> Result<(), String> {
+    let exists = state
+        .persistent_overlays
+        .lock()
+        .map(|g| g.contains_key(&record.id))
+        .unwrap_or(false);
+    if exists {
+        return Ok(());
+    }
+    let project = state
+        .db
+        .get_project(&record.project_id)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| format!("Project '{}' not found.", record.project_id))?;
+    let defaults = get_persistent_defaults_impl(state, Some(&record.project_id))?;
+    register_persistent_overlay(
+        state,
+        &record.id,
+        StoredPersistentOverlay {
+            workspace_roots: project.roots.iter().map(PathBuf::from).collect(),
+            overlay: Arc::new(WorkspaceOverlay::new()),
+            model_spec: ArenaContenderSpec {
+                label: record.model_id.clone(),
+                provider_id: record.model_provider.clone(),
+                model_id: record.model_id.clone(),
+                credential_kind: str_to_credential_kind(&record.credential_kind),
+                credential_id: record.credential_id.clone(),
+                reasoning_effort: None,
+            },
+            enable_self_audit: defaults.enable_self_audit,
+            enable_native_gpt63: defaults.enable_native_gpt63,
+        },
+    );
+    Ok(())
+}
+
+fn get_stored_overlay(
+    state: &AppState,
+    record: &PersistentRunRecord,
+) -> Result<StoredPersistentOverlay, String> {
+    ensure_overlay_registered_from_record(state, record)?;
+    let guard = state
+        .persistent_overlays
+        .lock()
+        .map_err(|_| "Persistent overlays lock poisoned.".to_string())?;
+    guard
+        .get(&record.id)
+        .cloned()
+        .ok_or_else(|| format!("Overlay missing for Persistent run '{}'.", record.id))
+}
+
+fn overlay_stats(overlay: &WorkspaceOverlay, roots: &[PathBuf]) -> (u32, u32, u32) {
+    let diffs = overlay.compute_diffs(roots.first().map(PathBuf::as_path));
+    summarize_diffs(&diffs)
+}
+
+fn isolation_to_str(level: IsolationLevel) -> &'static str {
+    match level {
+        IsolationLevel::SharedReadOnly => "shared-read-only",
+        IsolationLevel::OverlayCow => "overlay-cow",
+        IsolationLevel::GitWorktree => "git-worktree",
+    }
+}
+
+fn str_to_isolation(raw: &str) -> IsolationLevel {
+    match raw {
+        "shared-read-only" => IsolationLevel::SharedReadOnly,
+        "git-worktree" => IsolationLevel::GitWorktree,
+        _ => IsolationLevel::OverlayCow,
+    }
+}
+
+fn credential_kind_to_str(kind: CredentialKind) -> &'static str {
+    match kind {
+        CredentialKind::ApiKey => "api-key",
+        CredentialKind::Subscription => "subscription",
+        CredentialKind::Local => "local",
+    }
+}
+
+fn str_to_credential_kind(raw: &str) -> CredentialKind {
+    match raw {
+        "subscription" => CredentialKind::Subscription,
+        "local" => CredentialKind::Local,
+        _ => CredentialKind::ApiKey,
+    }
+}
+
+fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+        .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::AtomicU32;
+
+    use seri_storage::models::{CreateProjectInput, CreateSessionInput};
+    use seri_storage::secrets::MemorySecretStore;
+    use tempfile::tempdir;
+
+    use super::*;
+
+    struct ScriptedCycleRunner {
+        seen_overlays: Arc<StdMutex<Vec<String>>>,
+        write_good_on_cycle: u32,
+        tokens_per_cycle: u64,
+    }
+
+    impl PersistentCycleRunner for ScriptedCycleRunner {
+        fn run_cycle<'a>(
+            &'a self,
+            _state: &'a AppState,
+            _run: &'a PersistentRunRecord,
+            cycle_index: u32,
+            cycle_overlay_prompt: String,
+            _spec: &'a ArenaContenderSpec,
+            _isolation: IsolationLevel,
+            workspace_roots: &'a [PathBuf],
+            overlay: Arc<WorkspaceOverlay>,
+            _cancel: CancellationToken,
+        ) -> CycleFuture<'a> {
+            Box::pin(async move {
+                self.seen_overlays
+                    .lock()
+                    .unwrap()
+                    .push(cycle_overlay_prompt);
+                if cycle_index >= self.write_good_on_cycle {
+                    if let Some(root) = workspace_roots.first() {
+                        overlay.write_bytes(
+                            &root.join("solution.txt"),
+                            b"fixed-with-pivot\n".to_vec(),
+                        );
+                    }
+                }
+                Ok(CycleTurnOutput {
+                    final_text: format!("Finished work for cycle {cycle_index}"),
+                    input_tokens: self.tokens_per_cycle / 2,
+                    output_tokens: self.tokens_per_cycle / 2,
+                    cost_usd: Some(0.01),
+                })
+            })
+        }
+    }
+
+    struct ScriptedSelfAuditor {
+        approve_on_cycle: u32,
+        calls: AtomicU32,
+    }
+
+    impl PersistentSelfAuditor for ScriptedSelfAuditor {
+        fn audit<'a>(
+            &'a self,
+            _state: &'a AppState,
+            _run_id: &'a str,
+            _spec: &'a ArenaContenderSpec,
+            _audit_prompt: String,
+            _cancel: CancellationToken,
+        ) -> AuditFuture<'a> {
+            Box::pin(async move {
+                let n = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
+                if n >= self.approve_on_cycle {
+                    Ok(PersistentAuditDecision {
+                        verdict: PersistentAuditVerdict::Done,
+                        reason: "All criteria satisfied with concrete diff.".to_string(),
+                        approach_summary: format!("Cycle {n} solved goal"),
+                        verified_facts: vec!["solution.txt updated".to_string()],
+                        next_plan: None,
+                    })
+                } else {
+                    Ok(PersistentAuditDecision {
+                        verdict: PersistentAuditVerdict::Continue,
+                        reason: "Not ready yet.".to_string(),
+                        approach_summary: format!("Cycle {n} explored"),
+                        verified_facts: Vec::new(),
+                        next_plan: Some("try another angle".to_string()),
+                    })
+                }
+            })
+        }
+    }
+
+    fn setup_state() -> (
+        tempfile::TempDir,
+        tempfile::TempDir,
+        AppState,
+        String,
+        String,
+    ) {
+        let data_dir = tempdir().unwrap();
+        let ws_dir = tempdir().unwrap();
+        std::fs::write(ws_dir.path().join("solution.txt"), "initial\n").unwrap();
+        let state = AppState::init_with_secrets(
+            data_dir.path().to_path_buf(),
+            Arc::new(MemorySecretStore::new()),
+        )
+        .unwrap();
+        let project = state
+            .db
+            .create_project(CreateProjectInput {
+                name: "Persistent Test".to_string(),
+                roots: vec![ws_dir.path().to_string_lossy().into_owned()],
+            })
+            .unwrap();
+        let session = state
+            .db
+            .create_session(CreateSessionInput {
+                project_id: project.id.clone(),
+                title: Some("Persistent · Goal".to_string()),
+            })
+            .unwrap();
+        (data_dir, ws_dir, state, project.id, session.id)
+    }
+
+    #[tokio::test]
+    async fn persistent_multi_cycle_pivot_complete_apply_and_undo() {
+        let (_data_dir, ws_dir, state, project_id, session_id) = setup_state();
+        let created = state
+            .db
+            .insert_persistent_run(CreatePersistentRunInput {
+                project_id: project_id.clone(),
+                session_id: session_id.clone(),
+                goal: "Produce fixed solution.txt".to_string(),
+                done_criteria: vec!["solution.txt contains fixed-with-pivot".to_string()],
+                isolation: "overlay-cow".to_string(),
+                model_provider: "openai".to_string(),
+                model_id: "gpt-5.6-luna".to_string(),
+                credential_kind: "api-key".to_string(),
+                credential_id: None,
+                verify_command: None,
+                deadline_secs: 3600,
+                max_cycles: 6,
+                token_budget: None,
+                cost_budget_usd: None,
+                working_ledger: WorkingLedger {
+                    goal: "Produce fixed solution.txt".to_string(),
+                    ..Default::default()
+                },
+            })
+            .unwrap();
+        let run_id = created.id;
+        let spec = ArenaContenderSpec {
+            label: "GPT-5.6-Luna".to_string(),
+            provider_id: "openai".to_string(),
+            model_id: "gpt-5.6-luna".to_string(),
+            credential_kind: CredentialKind::ApiKey,
+            credential_id: None,
+            reasoning_effort: None,
+        };
+        register_persistent_overlay(
+            &state,
+            &run_id,
+            StoredPersistentOverlay {
+                workspace_roots: vec![ws_dir.path().to_path_buf()],
+                overlay: Arc::new(WorkspaceOverlay::new()),
+                model_spec: spec,
+                enable_self_audit: true,
+                enable_native_gpt63: false,
+            },
+        );
+        let control = register_persistent_control(&state, &run_id);
+
+        let seen = Arc::new(StdMutex::new(Vec::new()));
+        let runner = ScriptedCycleRunner {
+            seen_overlays: Arc::clone(&seen),
+            write_good_on_cycle: 3,
+            tokens_per_cycle: 100,
+        };
+        let auditor = ScriptedSelfAuditor {
+            approve_on_cycle: 3,
+            calls: AtomicU32::new(0),
+        };
+
+        let view = execute_persistent_loop(&state, None, &run_id, control, &runner, &auditor, 0)
+            .await
+            .unwrap();
+        assert_eq!(view.status, PersistentRunStatus::Completed);
+        assert_eq!(view.current_cycle, 3);
+        assert_eq!(view.cycles.len(), 3);
+        assert_eq!(
+            view.cycles[1].audit_verdict,
+            Some(PersistentAuditVerdict::Pivot)
+        );
+        assert_eq!(
+            view.cycles[2].audit_verdict,
+            Some(PersistentAuditVerdict::Done)
+        );
+        assert!(view.can_apply);
+
+        // Cycle 3 overlay must contain the stagnation pivot block after 2 flat cycles!
+        let overlays = seen.lock().unwrap();
+        assert!(overlays[2].contains("<stagnation_pivot>"));
+
+        // Disk is untouched before Apply.
+        assert_eq!(
+            std::fs::read_to_string(ws_dir.path().join("solution.txt")).unwrap(),
+            "initial\n"
+        );
+
+        let applied = apply_persistent_run_impl(&state, &run_id).unwrap();
+        assert_eq!(applied.applied_files, vec!["solution.txt"]);
+        assert_eq!(
+            std::fs::read_to_string(ws_dir.path().join("solution.txt")).unwrap(),
+            "fixed-with-pivot\n"
+        );
+
+        // Undo via CheckpointStore restores original content cleanly.
+        let checkpoints = state.db.list_checkpoints(&session_id).unwrap();
+        assert!(!checkpoints.is_empty());
+        state
+            .checkpoints
+            .restore_checkpoint(
+                &session_id,
+                &project_id,
+                &checkpoints[0].id,
+                &state.eol_cache,
+            )
+            .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(ws_dir.path().join("solution.txt")).unwrap(),
+            "initial\n"
+        );
+
+        // Audit trail report persisted in session transcript.
+        let archive = ConversationArchive::load_from_db(&state.db, &session_id).unwrap();
+        let all_text = format!("{:?}", archive.messages);
+        assert!(all_text.contains("Persistent Goal Report"));
+        assert!(all_text.contains("Persistent Changes Applied"));
+    }
+
+    #[tokio::test]
+    async fn persistent_enforces_hard_token_budget_and_supports_defaults_roundtrip() {
+        let (_data_dir, ws_dir, state, project_id, session_id) = setup_state();
+        let saved = save_persistent_defaults_impl(
+            &state,
+            Some(&project_id),
+            PersistentDefaultsConfig {
+                deadline_secs: 7200,
+                max_cycles: 8,
+                token_budget: Some(250),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(saved.deadline_secs, 7200);
+        assert_eq!(
+            get_persistent_defaults_impl(&state, Some(&project_id))
+                .unwrap()
+                .max_cycles,
+            8
+        );
+
+        let created = state
+            .db
+            .insert_persistent_run(CreatePersistentRunInput {
+                project_id: project_id.clone(),
+                session_id: session_id.clone(),
+                goal: "Long task capped by token budget".to_string(),
+                done_criteria: Vec::new(),
+                isolation: "overlay-cow".to_string(),
+                model_provider: "openai".to_string(),
+                model_id: "gpt-5.6-luna".to_string(),
+                credential_kind: "api-key".to_string(),
+                credential_id: None,
+                verify_command: None,
+                deadline_secs: 3600,
+                max_cycles: 10,
+                token_budget: Some(200),
+                cost_budget_usd: None,
+                working_ledger: WorkingLedger {
+                    goal: "Long task capped by token budget".to_string(),
+                    ..Default::default()
+                },
+            })
+            .unwrap();
+        let run_id = created.id;
+        register_persistent_overlay(
+            &state,
+            &run_id,
+            StoredPersistentOverlay {
+                workspace_roots: vec![ws_dir.path().to_path_buf()],
+                overlay: Arc::new(WorkspaceOverlay::new()),
+                model_spec: ArenaContenderSpec {
+                    label: "GPT-5.6-Luna".to_string(),
+                    provider_id: "openai".to_string(),
+                    model_id: "gpt-5.6-luna".to_string(),
+                    credential_kind: CredentialKind::ApiKey,
+                    credential_id: None,
+                    reasoning_effort: None,
+                },
+                enable_self_audit: true,
+                enable_native_gpt63: false,
+            },
+        );
+        let control = register_persistent_control(&state, &run_id);
+        let runner = ScriptedCycleRunner {
+            seen_overlays: Arc::new(StdMutex::new(Vec::new())),
+            write_good_on_cycle: 99,
+            tokens_per_cycle: 120,
+        };
+        let auditor = ScriptedSelfAuditor {
+            approve_on_cycle: 99,
+            calls: AtomicU32::new(0),
+        };
+
+        let view = execute_persistent_loop(&state, None, &run_id, control, &runner, &auditor, 0)
+            .await
+            .unwrap();
+        assert_eq!(view.status, PersistentRunStatus::BudgetReached);
+        assert_eq!(view.current_cycle, 2);
+        assert!(view.can_resume);
+    }
+
+    #[tokio::test]
+    async fn persistent_restart_recovery_and_steer_resume_work_cleanly() {
+        let (_data_dir, ws_dir, state, project_id, session_id) = setup_state();
+        let created = state
+            .db
+            .insert_persistent_run(CreatePersistentRunInput {
+                project_id: project_id.clone(),
+                session_id: session_id.clone(),
+                goal: "Survive restart and apply steering".to_string(),
+                done_criteria: Vec::new(),
+                isolation: "overlay-cow".to_string(),
+                model_provider: "openai".to_string(),
+                model_id: "gpt-5.6-luna".to_string(),
+                credential_kind: "api-key".to_string(),
+                credential_id: None,
+                verify_command: None,
+                deadline_secs: 3600,
+                max_cycles: 5,
+                token_budget: None,
+                cost_budget_usd: None,
+                working_ledger: WorkingLedger {
+                    goal: "Survive restart and apply steering".to_string(),
+                    ..Default::default()
+                },
+            })
+            .unwrap();
+        let run_id = created.id;
+        state
+            .db
+            .update_persistent_run(
+                &run_id,
+                UpdatePersistentRunPatch {
+                    status: Some(PersistentRunStatus::Working),
+                    current_cycle: Some(1),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+
+        // Simulate app restart recovery.
+        assert_eq!(
+            state.db.mark_interrupted_persistent_runs_paused().unwrap(),
+            1
+        );
+        let paused = get_persistent_run_by_session_impl(&state, &session_id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(paused.status, PersistentRunStatus::Paused);
+        assert!(paused.can_resume);
+
+        // Steer before resuming.
+        let steered = steer_persistent_run_impl(&state, &run_id, "Focus on solution.txt").unwrap();
+        assert_eq!(
+            steered.pending_steer_note.as_deref(),
+            Some("Focus on solution.txt")
+        );
+
+        let seen = Arc::new(StdMutex::new(Vec::new()));
+        let runner = ScriptedCycleRunner {
+            seen_overlays: Arc::clone(&seen),
+            write_good_on_cycle: 2,
+            tokens_per_cycle: 80,
+        };
+        let auditor = ScriptedSelfAuditor {
+            approve_on_cycle: 1,
+            calls: AtomicU32::new(0),
+        };
+        register_persistent_overlay(
+            &state,
+            &run_id,
+            StoredPersistentOverlay {
+                workspace_roots: vec![ws_dir.path().to_path_buf()],
+                overlay: Arc::new(WorkspaceOverlay::new()),
+                model_spec: ArenaContenderSpec {
+                    label: "GPT-5.6-Luna".to_string(),
+                    provider_id: "openai".to_string(),
+                    model_id: "gpt-5.6-luna".to_string(),
+                    credential_kind: CredentialKind::ApiKey,
+                    credential_id: None,
+                    reasoning_effort: None,
+                },
+                enable_self_audit: true,
+                enable_native_gpt63: false,
+            },
+        );
+        let control = register_persistent_control(&state, &run_id);
+        let completed =
+            execute_persistent_loop(&state, None, &run_id, control, &runner, &auditor, 0)
+                .await
+                .unwrap();
+        assert_eq!(completed.status, PersistentRunStatus::Completed);
+        assert_eq!(completed.current_cycle, 2);
+        assert!(seen.lock().unwrap()[0].contains("Focus on solution.txt"));
+    }
+}

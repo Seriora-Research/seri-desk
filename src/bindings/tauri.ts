@@ -151,6 +151,16 @@ export const commands = {
 	applyArenaLane: (runId: string, laneId: string, options?: InvokeOptions) => __TAURI_INVOKE<ApplyArenaOutcome_Serialize>("apply_arena_lane", { runId, laneId }, options),
 	graftArenaLanes: (input: GraftArenaInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<ArenaRunView_Serialize>("graft_arena_lanes", { input }, options),
 	applyArenaGraft: (runId: string, options?: InvokeOptions) => __TAURI_INVOKE<ApplyArenaOutcome_Serialize>("apply_arena_graft", { runId }, options),
+	getPersistentDefaults: (projectId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<PersistentDefaultsConfig_Serialize>("get_persistent_defaults", { projectId }, options),
+	savePersistentDefaults: (projectId: string | null, config: PersistentDefaultsConfig_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<PersistentDefaultsConfig_Serialize>("save_persistent_defaults", { projectId, config }, options),
+	startPersistentRun: (input: StartPersistentRunInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<PersistentRunView_Serialize>("start_persistent_run", { input }, options),
+	resumePersistentRun: (runId: string, steerNote: string | null, options?: InvokeOptions) => __TAURI_INVOKE<PersistentRunView_Serialize>("resume_persistent_run", { runId, steerNote }, options),
+	pausePersistentRun: (runId: string, options?: InvokeOptions) => __TAURI_INVOKE<PersistentRunView_Serialize>("pause_persistent_run", { runId }, options),
+	steerPersistentRun: (runId: string, message: string, options?: InvokeOptions) => __TAURI_INVOKE<PersistentRunView_Serialize>("steer_persistent_run", { runId, message }, options),
+	cancelPersistentRun: (runId: string, options?: InvokeOptions) => __TAURI_INVOKE<PersistentRunView_Serialize>("cancel_persistent_run", { runId }, options),
+	applyPersistentRun: (runId: string, options?: InvokeOptions) => __TAURI_INVOKE<ApplyPersistentOutcome_Serialize>("apply_persistent_run", { runId }, options),
+	discardPersistentRun: (runId: string, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("discard_persistent_run", { runId }, options),
+	getPersistentRunBySession: (sessionId: string, options?: InvokeOptions) => __TAURI_INVOKE<PersistentRunView_Serialize | null>("get_persistent_run_by_session", { sessionId }, options),
 };
 
 /* Types */
@@ -260,6 +270,18 @@ export type ApplyArenaOutcome_Deserialize = {
 
 export type ApplyArenaOutcome_Serialize = {
 	run: ArenaRunView_Serialize,
+	appliedFiles: string[],
+};
+
+export type ApplyPersistentOutcome = ApplyPersistentOutcome_Serialize | ApplyPersistentOutcome_Deserialize;
+
+export type ApplyPersistentOutcome_Deserialize = {
+	run: PersistentRunView_Deserialize,
+	appliedFiles: string[],
+};
+
+export type ApplyPersistentOutcome_Serialize = {
+	run: PersistentRunView_Serialize,
 	appliedFiles: string[],
 };
 
@@ -1318,6 +1340,163 @@ export type PermissionPolicy_Serialize = {
 	denyRules: string[],
 };
 
+export type PersistentAuditVerdict = "done" | "continue" | "pivot" | "ask-human";
+
+export type PersistentCycleRecord = PersistentCycleRecord_Serialize | PersistentCycleRecord_Deserialize;
+
+export type PersistentCycleRecord_Deserialize = {
+	id: string,
+	runId: string,
+	cycleIndex: number,
+	phaseSummary: string,
+	verifyPassed?: boolean | null,
+	verifyExitCode?: number | null,
+	lspErrors?: number | null,
+	filesTouched: number,
+	addedLines: number,
+	removedLines: number,
+	auditVerdict?: PersistentAuditVerdict | null,
+	auditReason?: string | null,
+	tokensUsed: number,
+	durationMs: number,
+	createdAtMs: number,
+};
+
+export type PersistentCycleRecord_Serialize = {
+	id: string,
+	runId: string,
+	cycleIndex: number,
+	phaseSummary: string,
+	verifyPassed: boolean | null,
+	verifyExitCode: number | null,
+	lspErrors: number | null,
+	filesTouched: number,
+	addedLines: number,
+	removedLines: number,
+	auditVerdict: PersistentAuditVerdict | null,
+	auditReason: string | null,
+	tokensUsed: number,
+	durationMs: number,
+	createdAtMs: number,
+};
+
+export type PersistentDefaultsConfig = PersistentDefaultsConfig_Serialize | PersistentDefaultsConfig_Deserialize;
+
+export type PersistentDefaultsConfig_Deserialize = {
+	model?: ArenaContenderSpec_Deserialize | null,
+	deadlineSecs?: number,
+	maxCycles?: number,
+	tokenBudget?: number | null,
+	costBudgetUsd?: number | null,
+	isolation?: IsolationLevel,
+	defaultVerifyCommand?: string | null,
+	enableSelfAudit?: boolean,
+	enableNativeGpt63?: boolean,
+};
+
+export type PersistentDefaultsConfig_Serialize = {
+	model: ArenaContenderSpec_Serialize | null,
+	deadlineSecs: number,
+	maxCycles: number,
+	tokenBudget: number | null,
+	costBudgetUsd: number | null,
+	isolation: IsolationLevel,
+	defaultVerifyCommand: string | null,
+	enableSelfAudit: boolean,
+	enableNativeGpt63: boolean,
+};
+
+export type PersistentHypothesisRecord = {
+	cycle: number,
+	approach: string,
+	outcome: string,
+	evidence: string,
+};
+
+export type PersistentRunStatus = "planning" | "working" | "verifying" | "auditing" | "resting" | "waiting-human" | "paused" | "completed" | "budget-reached" | "failed" | "cancelled";
+
+export type PersistentRunView = PersistentRunView_Serialize | PersistentRunView_Deserialize;
+
+export type PersistentRunView_Deserialize = {
+	runId: string,
+	projectId: string,
+	sessionId: string,
+	goal: string,
+	doneCriteria: string[],
+	status: PersistentRunStatus,
+	isolation: IsolationLevel,
+	modelProvider: string,
+	modelId: string,
+	modelLabel: string,
+	credentialKind: CredentialKind,
+	credentialId?: string | null,
+	verifyCommand?: string | null,
+	deadlineSecs: number,
+	maxCycles: number,
+	tokenBudget?: number | null,
+	costBudgetUsd?: number | null,
+	currentCycle: number,
+	totalInputTokens: number,
+	totalOutputTokens: number,
+	totalCostUsd?: number | null,
+	stagnationCount: number,
+	workingLedger: WorkingLedger_Deserialize,
+	pendingSteerNote?: string | null,
+	applied: boolean,
+	nativeGpt63Active: boolean,
+	startedAtMs: number,
+	elapsedActiveMs: number,
+	finishedAtMs?: number | null,
+	error?: string | null,
+	cycles: PersistentCycleRecord_Deserialize[],
+	diffs: FileDiff_Deserialize[],
+	filesTouched: number,
+	addedLines: number,
+	removedLines: number,
+	canResume: boolean,
+	canApply: boolean,
+};
+
+export type PersistentRunView_Serialize = {
+	runId: string,
+	projectId: string,
+	sessionId: string,
+	goal: string,
+	doneCriteria: string[],
+	status: PersistentRunStatus,
+	isolation: IsolationLevel,
+	modelProvider: string,
+	modelId: string,
+	modelLabel: string,
+	credentialKind: CredentialKind,
+	credentialId: string | null,
+	verifyCommand: string | null,
+	deadlineSecs: number,
+	maxCycles: number,
+	tokenBudget: number | null,
+	costBudgetUsd: number | null,
+	currentCycle: number,
+	totalInputTokens: number,
+	totalOutputTokens: number,
+	totalCostUsd: number | null,
+	stagnationCount: number,
+	workingLedger: WorkingLedger_Serialize,
+	pendingSteerNote: string | null,
+	applied: boolean,
+	nativeGpt63Active: boolean,
+	startedAtMs: number,
+	elapsedActiveMs: number,
+	finishedAtMs: number | null,
+	error: string | null,
+	cycles: PersistentCycleRecord_Serialize[],
+	diffs: FileDiff_Serialize[],
+	filesTouched: number,
+	addedLines: number,
+	removedLines: number,
+	canResume: boolean,
+	canApply: boolean,
+};
+
 export type PlanQuestionAnswer = PlanQuestionAnswer_Serialize | PlanQuestionAnswer_Deserialize;
 
 export type PlanQuestionAnswer_Deserialize = {
@@ -2255,6 +2434,40 @@ export type SpeedTier = {
 
 export type SpeedWireStrategy = { kind: "default" } | { kind: "open-ai-service-tier"; tier: string } | { kind: "model-id-variant"; modelId: string } | { kind: "open-router-sort-throughput" };
 
+export type StartPersistentRunInput = StartPersistentRunInput_Serialize | StartPersistentRunInput_Deserialize;
+
+export type StartPersistentRunInput_Deserialize = {
+	projectId: string,
+	sessionId: string,
+	goal: string,
+	doneCriteria?: string[],
+	isolation: IsolationLevel,
+	model: ArenaContenderSpec_Deserialize,
+	verifyCommand?: string | null,
+	deadlineSecs?: number | null,
+	maxCycles?: number | null,
+	tokenBudget?: number | null,
+	costBudgetUsd?: number | null,
+	enableSelfAudit?: boolean | null,
+	enableNativeGpt63?: boolean | null,
+};
+
+export type StartPersistentRunInput_Serialize = {
+	projectId: string,
+	sessionId: string,
+	goal: string,
+	doneCriteria: string[],
+	isolation: IsolationLevel,
+	model: ArenaContenderSpec_Serialize,
+	verifyCommand: string | null,
+	deadlineSecs: number | null,
+	maxCycles: number | null,
+	tokenBudget: number | null,
+	costBudgetUsd: number | null,
+	enableSelfAudit: boolean | null,
+	enableNativeGpt63: boolean | null,
+};
+
 export type StorageFootprint = {
 	dbBytes: number,
 	artifactsBytes: number,
@@ -2546,6 +2759,26 @@ export type WebSearchConfigView_Serialize = {
 	searxngUrl: string | null,
 	hasTavilyKey: boolean,
 	hasBraveKey: boolean,
+};
+
+export type WorkingLedger = WorkingLedger_Serialize | WorkingLedger_Deserialize;
+
+export type WorkingLedger_Deserialize = {
+	goal?: string,
+	doneCriteria?: string[],
+	verifiedFacts?: string[],
+	hypothesesTried?: PersistentHypothesisRecord[],
+	lastVerifySummary?: string | null,
+	nextPlan?: string | null,
+};
+
+export type WorkingLedger_Serialize = {
+	goal: string,
+	doneCriteria: string[],
+	verifiedFacts: string[],
+	hypothesesTried: PersistentHypothesisRecord[],
+	lastVerifySummary: string | null,
+	nextPlan: string | null,
 };
 
 export type WorktreeApplyOutcome = {
