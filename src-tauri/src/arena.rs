@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
@@ -41,6 +41,11 @@ const ARENA_MAX_ITERATIONS: u32 = 24;
 const ARENA_DEFAULT_VERIFY_TIMEOUT_SECS: u64 = 120;
 const ARENA_ACP_TURN_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 const ARENA_MAX_ACTIVITY_LOG: usize = 32;
+pub const ARENA_DEFAULTS_SETTING_KEY: &str = "arena.defaults";
+
+fn default_true() -> bool {
+    true
+}
 
 const ARENA_CONTENDER_OVERLAY_PROMPT: &str = "\n\n## Arena Mode (Isolated Copy-on-Write Workspace)\n\
 You are competing in parallel against other models on the same user task inside an isolated Copy-on-Write workspace overlay.\n\
@@ -76,6 +81,30 @@ pub struct ArenaContenderSpec {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
+pub struct ArenaDefaultsConfig {
+    #[serde(default)]
+    pub contenders: Vec<ArenaContenderSpec>,
+    #[serde(default)]
+    pub judge: Option<ArenaContenderSpec>,
+    #[serde(default = "default_true")]
+    pub auto_graft: bool,
+    #[serde(default)]
+    pub default_verify_command: Option<String>,
+}
+
+impl Default for ArenaDefaultsConfig {
+    fn default() -> Self {
+        Self {
+            contenders: Vec::new(),
+            judge: None,
+            auto_graft: true,
+            default_verify_command: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
 pub struct RunArenaInput {
     pub project_id: String,
     pub session_id: String,
@@ -83,6 +112,10 @@ pub struct RunArenaInput {
     pub isolation: IsolationLevel,
     pub contenders: Vec<ArenaContenderSpec>,
     pub verify_command: Option<String>,
+    #[serde(default)]
+    pub auto_graft: bool,
+    #[serde(default)]
+    pub judge: Option<ArenaContenderSpec>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
@@ -137,6 +170,8 @@ pub struct ArenaRunView {
     pub consensus_summary: Option<String>,
     pub applied_lane_id: Option<String>,
     pub graft_preview: Option<ArenaGraftPreview>,
+    #[serde(default)]
+    pub auto_graft_note: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
@@ -266,6 +301,79 @@ pub fn list_execution_modes_impl() -> Vec<ExecutionModeSpec> {
     ExecutionModeRegistry::with_builtins().list()
 }
 
+fn arena_defaults_project_key(project_id: &str) -> String {
+    format!("{ARENA_DEFAULTS_SETTING_KEY}.{}", project_id.trim())
+}
+
+pub fn get_arena_defaults_impl(
+    state: &AppState,
+    project_id: Option<&str>,
+) -> Result<ArenaDefaultsConfig, String> {
+    if let Some(pid) = project_id.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(value) = state
+            .db
+            .get_setting(&arena_defaults_project_key(pid))
+            .map_err(|err| err.to_string())?
+        {
+            if let Ok(parsed) = serde_json::from_value::<ArenaDefaultsConfig>(value) {
+                return Ok(parsed);
+            }
+        }
+    }
+    if let Some(value) = state
+        .db
+        .get_setting(ARENA_DEFAULTS_SETTING_KEY)
+        .map_err(|err| err.to_string())?
+    {
+        if let Ok(parsed) = serde_json::from_value::<ArenaDefaultsConfig>(value) {
+            return Ok(parsed);
+        }
+    }
+    Ok(ArenaDefaultsConfig::default())
+}
+
+pub fn save_arena_defaults_impl(
+    state: &AppState,
+    project_id: Option<&str>,
+    config: ArenaDefaultsConfig,
+) -> Result<ArenaDefaultsConfig, String> {
+    let contenders: Vec<ArenaContenderSpec> = config
+        .contenders
+        .into_iter()
+        .filter(|c| !c.provider_id.trim().is_empty() && !c.model_id.trim().is_empty())
+        .take(ARENA_MAX_CONTENDERS)
+        .collect();
+    let judge = config
+        .judge
+        .filter(|j| !j.provider_id.trim().is_empty() && !j.model_id.trim().is_empty());
+    let default_verify_command = config
+        .default_verify_command
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+
+    let normalized = ArenaDefaultsConfig {
+        contenders,
+        judge,
+        auto_graft: config.auto_graft,
+        default_verify_command,
+    };
+
+    let value = serde_json::to_value(&normalized).map_err(|err| err.to_string())?;
+    state
+        .db
+        .set_setting(ARENA_DEFAULTS_SETTING_KEY, &value)
+        .map_err(|err| err.to_string())?;
+    if let Some(pid) = project_id.map(str::trim).filter(|s| !s.is_empty()) {
+        state
+            .db
+            .set_setting(&arena_defaults_project_key(pid), &value)
+            .map_err(|err| err.to_string())?;
+    }
+    Ok(normalized)
+}
+
 pub fn get_arena_run_impl(state: &AppState, run_id: &str) -> Option<ArenaRunView> {
     state
         .arena_runs
@@ -290,12 +398,24 @@ pub fn cancel_arena_run_impl(state: &AppState, run_id: &str) -> bool {
 
 pub fn discard_arena_run_impl(state: &AppState, run_id: &str) -> bool {
     let _ = cancel_arena_run_impl(state, run_id);
-    state
+    let removed = state
         .arena_runs
         .lock()
         .ok()
-        .and_then(|mut map| map.remove(run_id))
-        .is_some()
+        .and_then(|mut map| map.remove(run_id));
+    if let Some(stored) = removed {
+        if stored.view.applied_lane_id.is_none() {
+            append_arena_session_message(
+                state,
+                &stored.view.session_id,
+                MessageRole::Assistant,
+                "**Arena Discarded** — Isolated changes were dropped; no workspace files were modified.",
+            );
+        }
+        true
+    } else {
+        false
+    }
 }
 
 pub async fn run_arena_impl(
@@ -329,6 +449,8 @@ pub async fn run_arena_impl(
         .map(str::to_string);
 
     let run_id = format!("arena-{}", Uuid::new_v4());
+    append_arena_session_message(state, &input.session_id, MessageRole::User, &input.prompt);
+
     let cancel = CancellationToken::new();
     if let Ok(mut guard) = state.arena_cancels.lock() {
         guard.insert(run_id.clone(), cancel.clone());
@@ -562,6 +684,7 @@ async fn execute_arena_lanes(
         consensus_summary: consensus_summary.clone(),
         applied_lane_id: None,
         graft_preview: None,
+        auto_graft_note: None,
     };
 
     if let Ok(mut guard) = state.arena_runs.lock() {
@@ -582,16 +705,90 @@ async fn execute_arena_lanes(
         );
     }
 
+    let final_view = maybe_auto_graft_run(state, view, input, isolation, &cancel).await;
+    let decision_md = format_arena_decision_markdown(&final_view);
+    append_arena_session_message(
+        state,
+        &input.session_id,
+        MessageRole::Assistant,
+        &decision_md,
+    );
+
     emit_mode_snapshot(
         state,
         run_id,
         "completed",
         isolation,
         &shared_lanes,
-        consensus_summary,
+        final_view.consensus_summary.clone(),
     );
 
-    Ok(view)
+    Ok(final_view)
+}
+
+async fn maybe_auto_graft_run(
+    state: &AppState,
+    view: ArenaRunView,
+    input: &RunArenaInput,
+    isolation: IsolationLevel,
+    cancel: &CancellationToken,
+) -> ArenaRunView {
+    if !input.auto_graft || isolation == IsolationLevel::SharedReadOnly || cancel.is_cancelled() {
+        return view;
+    }
+    let succeeded_with_diffs = view
+        .lanes
+        .iter()
+        .filter(|l| l.status == ModeLaneState::Succeeded && !l.diffs.is_empty())
+        .count();
+    if succeeded_with_diffs < 2 {
+        return view;
+    }
+    let Some(judge_spec) = input
+        .judge
+        .clone()
+        .or_else(|| input.contenders.first().cloned())
+    else {
+        return view;
+    };
+    let judge = ProviderArenaGraftJudge {
+        state: state.clone(),
+        session_key: format!("arena-graft-{}", view.run_id),
+        spec: judge_spec.clone(),
+    };
+    maybe_auto_graft_with_judge(state, view, judge_spec, &judge).await
+}
+
+async fn maybe_auto_graft_with_judge(
+    state: &AppState,
+    mut view: ArenaRunView,
+    judge_spec: ArenaContenderSpec,
+    judge: &dyn ArenaGraftJudge,
+) -> ArenaRunView {
+    match graft_arena_lanes_with_judge(
+        state,
+        GraftArenaInput {
+            run_id: view.run_id.clone(),
+            judge: judge_spec,
+            instructions: None,
+        },
+        judge,
+    )
+    .await
+    {
+        Ok(grafted) => grafted,
+        Err(err) => {
+            let note = format!("Automatic combination skipped: {err}");
+            if let Ok(mut guard) = state.arena_runs.lock() {
+                if let Some(stored) = guard.get_mut(&view.run_id) {
+                    stored.view.auto_graft_note = Some(note.clone());
+                    return stored.view.clone();
+                }
+            }
+            view.auto_graft_note = Some(note);
+            view
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -995,7 +1192,7 @@ pub fn apply_arena_lane_impl(
     run_id: &str,
     lane_id: &str,
 ) -> Result<ApplyArenaOutcome, String> {
-    let (overlay, roots, project_id, session_id) = {
+    let (overlay, roots, project_id, session_id, lane_label) = {
         let guard = state
             .arena_runs
             .lock()
@@ -1008,11 +1205,19 @@ pub fn apply_arena_lane_impl(
             .get(lane_id)
             .cloned()
             .ok_or_else(|| format!("Arena lane '{lane_id}' not found."))?;
+        let label = stored
+            .view
+            .lanes
+            .iter()
+            .find(|l| l.lane_id == lane_id)
+            .map(|l| l.label.clone())
+            .unwrap_or_else(|| lane_id.to_string());
         (
             overlay,
             stored.workspace_roots.clone(),
             stored.view.project_id.clone(),
             stored.view.session_id.clone(),
+            label,
         )
     };
 
@@ -1022,7 +1227,7 @@ pub fn apply_arena_lane_impl(
         .map_err(|err| err.to_string())?;
 
     let display_root = roots.first().map(PathBuf::as_path);
-    let applied_files = applied_paths
+    let applied_files: Vec<String> = applied_paths
         .iter()
         .map(|p| format_rel_display(p, display_root))
         .collect();
@@ -1041,6 +1246,17 @@ pub fn apply_arena_lane_impl(
         }
         stored.view.clone()
     };
+
+    let files_list = applied_files
+        .iter()
+        .map(|f| format!("`{f}`"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let decision_msg = format!(
+        "**Arena Applied — {lane_label}**\n\nUpdated {} file(s): {files_list}\n\nUse `/undo` anytime to revert.",
+        applied_files.len()
+    );
+    append_arena_session_message(state, &session_id, MessageRole::Assistant, &decision_msg);
 
     Ok(ApplyArenaOutcome {
         run: updated_view,
@@ -1235,7 +1451,7 @@ async fn graft_arena_lanes_with_judge(
 }
 
 pub fn apply_arena_graft_impl(state: &AppState, run_id: &str) -> Result<ApplyArenaOutcome, String> {
-    let (overlay, roots, project_id, session_id) = {
+    let (overlay, roots, project_id, session_id, judge_label) = {
         let guard = state
             .arena_runs
             .lock()
@@ -1247,11 +1463,18 @@ pub fn apply_arena_graft_impl(state: &AppState, run_id: &str) -> Result<ApplyAre
             .graft_overlay
             .clone()
             .ok_or_else(|| "No Semantic Graft preview available to apply.".to_string())?;
+        let judge = stored
+            .view
+            .graft_preview
+            .as_ref()
+            .map(|p| p.judge_label.clone())
+            .unwrap_or_else(|| "Semantic Graft".to_string());
         (
             overlay,
             stored.workspace_roots.clone(),
             stored.view.project_id.clone(),
             stored.view.session_id.clone(),
+            judge,
         )
     };
 
@@ -1261,7 +1484,7 @@ pub fn apply_arena_graft_impl(state: &AppState, run_id: &str) -> Result<ApplyAre
         .map_err(|err| err.to_string())?;
 
     let display_root = roots.first().map(PathBuf::as_path);
-    let applied_files = applied_paths
+    let applied_files: Vec<String> = applied_paths
         .iter()
         .map(|p| format_rel_display(p, display_root))
         .collect();
@@ -1280,6 +1503,17 @@ pub fn apply_arena_graft_impl(state: &AppState, run_id: &str) -> Result<ApplyAre
         }
         stored.view.clone()
     };
+
+    let files_list = applied_files
+        .iter()
+        .map(|f| format!("`{f}`"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let decision_msg = format!(
+        "**Arena Applied — Combined Patch ({judge_label})**\n\nUpdated {} file(s): {files_list}\n\nUse `/undo` anytime to revert.",
+        applied_files.len()
+    );
+    append_arena_session_message(state, &session_id, MessageRole::Assistant, &decision_msg);
 
     Ok(ApplyArenaOutcome {
         run: updated_view,
@@ -2423,6 +2657,134 @@ fn format_rel_display(path: &Path, display_root: Option<&Path>) -> String {
     path.to_string_lossy().replace('\\', "/")
 }
 
+fn append_arena_session_message(state: &AppState, session_id: &str, role: MessageRole, text: &str) {
+    let trimmed = text.trim();
+    if session_id.trim().is_empty() || trimmed.is_empty() {
+        return;
+    }
+    let Ok(Some(_)) = state.db.get_session(session_id) else {
+        return;
+    };
+    let Ok(mut archive) = ConversationArchive::load_from_db(&state.db, session_id) else {
+        return;
+    };
+    if role == MessageRole::User {
+        if let Some(last) = archive.messages.last() {
+            if last.role == MessageRole::User
+                && last.parts.len() == 1
+                && matches!(&last.parts[0], ContentPart::Text { text: existing } if existing.trim() == trimmed)
+            {
+                return;
+            }
+        }
+    }
+    archive.push(ChatMessage {
+        role,
+        parts: vec![ContentPart::Text {
+            text: trimmed.to_string(),
+        }],
+    });
+    let _ = archive.persist_to_db(&state.db, session_id, &HashSet::new());
+}
+
+fn format_arena_decision_markdown(view: &ArenaRunView) -> String {
+    let isolation_label = match view.isolation {
+        IsolationLevel::OverlayCow => "Isolated Overlay (CoW)",
+        IsolationLevel::SharedReadOnly => "Read-Only Analysis",
+        IsolationLevel::GitWorktree => "Git Worktree",
+    };
+
+    let mut md = String::new();
+    md.push_str(&format!(
+        "### Arena Decision Record\n\n- **Mode:** {isolation_label}\n- **Models:** {}\n",
+        view.lanes
+            .iter()
+            .map(|l| l.label.as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
+    ));
+    if let Some(cmd) = view.verify_command.as_deref() {
+        md.push_str(&format!("- **Verification:** `{cmd}`\n"));
+    }
+    if let Some(consensus) = view.consensus_summary.as_deref() {
+        md.push_str(&format!("- **Summary:** {consensus}\n"));
+    }
+
+    md.push_str("\n| Contender | Status | Diff | Verify | Time | Tokens |\n");
+    md.push_str("| --- | --- | --- | --- | --- | --- |\n");
+    for lane in &view.lanes {
+        let status = match lane.status {
+            ModeLaneState::Succeeded => "Completed",
+            ModeLaneState::Failed => "Failed",
+            ModeLaneState::Cancelled => "Cancelled",
+            _ => "Done",
+        };
+        let diff_str = format!(
+            "{}f (+{} -{})",
+            lane.files_touched, lane.added_lines, lane.removed_lines
+        );
+        let verify_str = match &lane.verify_outcome {
+            Some(v) if v.passed => "Passed".to_string(),
+            Some(v) => format!("Failed (exit {})", v.exit_code),
+            None => "—".to_string(),
+        };
+        let elapsed_str = if lane.elapsed_ms < 1000 {
+            format!("{}ms", lane.elapsed_ms)
+        } else {
+            format!("{:.1}s", lane.elapsed_ms as f64 / 1000.0)
+        };
+        let tokens = lane.input_tokens.saturating_add(lane.output_tokens);
+        let tokens_str = if tokens >= 1000 {
+            format!("{:.1}k", tokens as f64 / 1000.0)
+        } else if tokens > 0 {
+            tokens.to_string()
+        } else {
+            "—".to_string()
+        };
+        md.push_str(&format!(
+            "| {} | {} | {} | {} | {} | {} |\n",
+            lane.label.replace('|', "\\|"),
+            status,
+            diff_str,
+            verify_str,
+            elapsed_str,
+            tokens_str
+        ));
+    }
+
+    if let Some(graft) = &view.graft_preview {
+        md.push_str(&format!(
+            "\n#### Combined Patch Ready ({})\n\n{}\n\n- **Files:** {} (+{} -{})\n",
+            graft.judge_label,
+            graft.rationale.trim(),
+            graft.files_touched,
+            graft.added_lines,
+            graft.removed_lines
+        ));
+    } else if let Some(note) = view.auto_graft_note.as_deref() {
+        md.push_str(&format!("\n> Auto-combine note: {note}\n"));
+    }
+
+    md.push_str("\n#### Contender Notes\n");
+    for lane in &view.lanes {
+        if let Some(err) = lane.error.as_deref() {
+            md.push_str(&format!(
+                "\n- **{}** — Error: {}\n",
+                lane.label,
+                truncate_chars(err.trim(), 240)
+            ));
+        } else if !lane.final_text.trim().is_empty() {
+            md.push_str(&format!(
+                "\n- **{}** — {}\n",
+                lane.label,
+                truncate_chars(lane.final_text.trim(), 500)
+            ));
+        }
+    }
+
+    md
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -2747,6 +3109,7 @@ mod tests {
                     consensus_summary: None,
                     applied_lane_id: None,
                     graft_preview: None,
+                    auto_graft_note: None,
                 },
                 workspace_roots: vec![workspace.path().to_path_buf()],
                 overlays,
@@ -3063,5 +3426,182 @@ mod tests {
         assert_eq!(proposal.rationale, "combined via ACP");
         assert_eq!(proposal.files[0].0, "README.md");
         assert_eq!(proposal.files[0].1, "# Grafted\n");
+    }
+
+    #[tokio::test]
+    async fn arena_defaults_auto_graft_and_persistent_session_audit_trail() {
+        let data_dir = tempdir().unwrap();
+        let workspace = tempdir().unwrap();
+        let file_path = workspace.path().join("README.md");
+        std::fs::write(&file_path, "# Before\n").unwrap();
+
+        let state = test_state(data_dir.path());
+        let project = state
+            .db
+            .create_project(CreateProjectInput {
+                name: "AuditProj".to_string(),
+                roots: vec![workspace.path().to_string_lossy().into_owned()],
+            })
+            .unwrap();
+        let session = state
+            .db
+            .create_session(CreateSessionInput {
+                project_id: project.id.clone(),
+                title: Some("Arena · Polish README".to_string()),
+            })
+            .unwrap();
+
+        // 1. Defaults start with auto_graft=true and round-trip per project & global fallback.
+        let initial = get_arena_defaults_impl(&state, Some(&project.id)).unwrap();
+        assert!(initial.auto_graft);
+        assert!(initial.contenders.is_empty());
+
+        let spec_a = ArenaContenderSpec {
+            label: "Model A".to_string(),
+            provider_id: "openai".to_string(),
+            model_id: "gpt-a".to_string(),
+            credential_kind: CredentialKind::ApiKey,
+            credential_id: None,
+            reasoning_effort: None,
+        };
+        let spec_b = ArenaContenderSpec {
+            label: "Model B".to_string(),
+            provider_id: "xai".to_string(),
+            model_id: "grok-b".to_string(),
+            credential_kind: CredentialKind::Subscription,
+            credential_id: None,
+            reasoning_effort: None,
+        };
+        let saved = save_arena_defaults_impl(
+            &state,
+            Some(&project.id),
+            ArenaDefaultsConfig {
+                contenders: vec![spec_a.clone(), spec_b.clone()],
+                judge: Some(spec_a.clone()),
+                auto_graft: true,
+                default_verify_command: Some("  cargo test  ".to_string()),
+            },
+        )
+        .unwrap();
+        assert_eq!(saved.contenders.len(), 2);
+        assert_eq!(saved.default_verify_command.as_deref(), Some("cargo test"));
+        let reloaded_proj = get_arena_defaults_impl(&state, Some(&project.id)).unwrap();
+        assert_eq!(reloaded_proj, saved);
+        let reloaded_other = get_arena_defaults_impl(&state, Some("other-project")).unwrap();
+        assert_eq!(reloaded_other, saved);
+
+        // 2. Seed two overlays + stored run, invoke maybe_auto_graft_with_judge, persist audit trail.
+        let overlay_a = Arc::new(WorkspaceOverlay::new());
+        overlay_a.write_bytes(&file_path, b"# Model A\n".to_vec());
+        let overlay_b = Arc::new(WorkspaceOverlay::new());
+        overlay_b.write_bytes(&file_path, b"# Model B\n".to_vec());
+
+        let diffs_a = overlay_a.compute_diffs(Some(workspace.path()));
+        let diffs_b = overlay_b.compute_diffs(Some(workspace.path()));
+        let base_view = ArenaRunView {
+            run_id: "arena-audit".to_string(),
+            mode_id: "arena".to_string(),
+            project_id: project.id.clone(),
+            session_id: session.id.clone(),
+            prompt: "Polish README".to_string(),
+            isolation: IsolationLevel::OverlayCow,
+            verify_command: None,
+            lanes: vec![
+                ArenaLaneResult {
+                    lane_id: "lane-1".to_string(),
+                    label: "Model A".to_string(),
+                    provider_id: "openai".to_string(),
+                    model_id: "gpt-a".to_string(),
+                    status: ModeLaneState::Succeeded,
+                    final_text: "Updated structure".to_string(),
+                    activity_log: Vec::new(),
+                    diffs: diffs_a,
+                    files_touched: 1,
+                    added_lines: 1,
+                    removed_lines: 1,
+                    verify_outcome: None,
+                    elapsed_ms: 1200,
+                    input_tokens: 1000,
+                    output_tokens: 200,
+                    cost_usd: None,
+                    error: None,
+                },
+                ArenaLaneResult {
+                    lane_id: "lane-2".to_string(),
+                    label: "Model B".to_string(),
+                    provider_id: "xai".to_string(),
+                    model_id: "grok-b".to_string(),
+                    status: ModeLaneState::Succeeded,
+                    final_text: "Added examples".to_string(),
+                    activity_log: Vec::new(),
+                    diffs: diffs_b,
+                    files_touched: 1,
+                    added_lines: 1,
+                    removed_lines: 1,
+                    verify_outcome: None,
+                    elapsed_ms: 1500,
+                    input_tokens: 900,
+                    output_tokens: 250,
+                    cost_usd: None,
+                    error: None,
+                },
+            ],
+            consensus_summary: Some("2/2 contenders finished".to_string()),
+            applied_lane_id: None,
+            graft_preview: None,
+            auto_graft_note: None,
+        };
+        let mut overlays = HashMap::new();
+        overlays.insert("lane-1".to_string(), overlay_a);
+        overlays.insert("lane-2".to_string(), overlay_b);
+        state.arena_runs.lock().unwrap().insert(
+            "arena-audit".to_string(),
+            StoredArenaRun {
+                view: base_view.clone(),
+                workspace_roots: vec![workspace.path().to_path_buf()],
+                overlays,
+                graft_overlay: None,
+            },
+        );
+
+        append_arena_session_message(&state, &session.id, MessageRole::User, "Polish README");
+        let judge = ScriptedGraftJudge {
+            response: serde_json::json!({
+                "rationale": "Merged Model A structure with Model B examples.",
+                "files": [{ "path": "README.md", "content": "# Combined README\n" }]
+            })
+            .to_string(),
+        };
+        let grafted = maybe_auto_graft_with_judge(&state, base_view, spec_a, &judge).await;
+        assert!(grafted.graft_preview.is_some());
+
+        let md = format_arena_decision_markdown(&grafted);
+        append_arena_session_message(&state, &session.id, MessageRole::Assistant, &md);
+
+        // Apply graft persists final confirmation message to the session transcript.
+        let outcome = apply_arena_graft_impl(&state, "arena-audit").unwrap();
+        assert_eq!(outcome.applied_files, vec!["README.md"]);
+        assert_eq!(
+            std::fs::read_to_string(&file_path).unwrap(),
+            "# Combined README\n"
+        );
+
+        let archive = ConversationArchive::load_from_db(&state.db, &session.id).unwrap();
+        assert_eq!(archive.messages.len(), 3);
+        assert_eq!(archive.messages[0].role, MessageRole::User);
+        assert_eq!(archive.messages[1].role, MessageRole::Assistant);
+        assert_eq!(archive.messages[2].role, MessageRole::Assistant);
+        let record_text = match &archive.messages[1].parts[0] {
+            ContentPart::Text { text } => text.as_str(),
+            _ => "",
+        };
+        assert!(record_text.contains("Arena Decision Record"));
+        assert!(record_text.contains("Merged Model A structure"));
+        let applied_text = match &archive.messages[2].parts[0] {
+            ContentPart::Text { text } => text.as_str(),
+            _ => "",
+        };
+        assert!(applied_text.contains("Arena Applied — Combined Patch"));
+        assert!(applied_text.contains("/undo"));
     }
 }
