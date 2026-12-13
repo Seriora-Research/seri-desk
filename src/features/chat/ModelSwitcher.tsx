@@ -62,7 +62,7 @@ export function computePopoverLayout(
   }
   const spaceAbove = Math.max(0, rect.top - VIEWPORT_TOP_SAFE - POPOVER_GAP);
   const spaceBelow = Math.max(0, viewportHeight - rect.bottom - VIEWPORT_EDGE_SAFE - POPOVER_GAP);
-  const placement: "up" | "down" = spaceAbove >= 260 || spaceAbove >= spaceBelow ? "up" : "down";
+  const placement: "up" | "down" = spaceBelow >= 220 || spaceBelow >= spaceAbove ? "down" : "up";
   const availableHeight = placement === "up" ? spaceAbove : spaceBelow;
   const maxHeight = Math.min(POPOVER_MAX_HEIGHT, Math.max(80, Math.floor(availableHeight)));
   const effectiveWidth = Math.min(

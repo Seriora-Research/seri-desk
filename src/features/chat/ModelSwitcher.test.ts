@@ -8,29 +8,30 @@ describe("computePopoverLayout", () => {
     ).toBeNull();
   });
 
-  it("clamps upward maxHeight below the titlebar safe inset when composer is centered", () => {
+  it("opens downward when composer is centered with room below", () => {
     const layout = computePopoverLayout(
       { left: 160, top: 340, bottom: 368, width: 160, height: 28 },
       1024,
       700,
     );
     expect(layout).not.toBeNull();
-    expect(layout?.placement).toBe("up");
-    expect(layout?.maxHeight).toBe(284);
-    expect((layout?.bottom ?? 0) + (layout?.maxHeight ?? 0)).toBeLessThanOrEqual(700 - 48);
+    expect(layout?.placement).toBe("down");
+    expect(layout?.top).toBe(376);
+    expect(layout?.maxHeight).toBe(312);
+    expect((layout?.top ?? 0) + (layout?.maxHeight ?? 0)).toBeLessThanOrEqual(700 - 12);
     expect(layout?.flyoutSide).toBe("right");
   });
 
-  it("flips downward when space above is tight and space below is larger", () => {
+  it("opens upward and clamps below the titlebar when composer is docked at the bottom", () => {
     const layout = computePopoverLayout(
-      { left: 160, top: 200, bottom: 228, width: 160, height: 28 },
+      { left: 160, top: 340, bottom: 368, width: 160, height: 28 },
       1024,
-      620,
+      400,
     );
     expect(layout).not.toBeNull();
-    expect(layout?.placement).toBe("down");
-    expect(layout?.top).toBe(236);
-    expect(layout?.maxHeight).toBe(372);
+    expect(layout?.placement).toBe("up");
+    expect(layout?.maxHeight).toBe(284);
+    expect((layout?.bottom ?? 0) + (layout?.maxHeight ?? 0)).toBeLessThanOrEqual(400 - 48);
   });
 
   it("flips the options flyout to the left on narrow viewports", () => {
