@@ -2424,3 +2424,97 @@ fn migration_v10_agent_sessions_and_mailbox_enforce_isolation_and_redaction() {
         .unwrap();
     assert_eq!(processed.len(), 1);
 }
+
+#[test]
+fn migration_v12_reflexes_crud_runs_and_steps_patch_roundtrip() {
+    use crate::models::{
+        ReflexAssertion, ReflexAssertionKind, ReflexParam, ReflexRunStatus, ReflexStep,
+        ReflexStepResult, ReflexStepStatus, SaveReflexInput, GENERAL_PROJECT_ID,
+    };
+
+    let db = Database::open_in_memory().unwrap();
+    let saved = db
+        .save_reflex(SaveReflexInput {
+            id: None,
+            project_id: GENERAL_PROJECT_ID.to_string(),
+            name: "Daily Status".to_string(),
+            description: "Checks repo health".to_string(),
+            source_session_id: None,
+            params: vec![ReflexParam {
+                name: "target_url".to_string(),
+                label: "Target URL".to_string(),
+                default_value: "https://example.com".to_string(),
+                required: true,
+            }],
+            steps: vec![ReflexStep {
+                id: "step-1".to_string(),
+                label: "Run git status".to_string(),
+                tool_name: "shell".to_string(),
+                arguments_json: r#"{"command":"git status"}"#.to_string(),
+                assertions: vec![ReflexAssertion {
+                    kind: ReflexAssertionKind::ExitCodeZero,
+                    value: None,
+                }],
+                continue_on_error: false,
+            }],
+            allow_self_heal: true,
+        })
+        .unwrap();
+    assert_eq!(saved.version, 1);
+    assert_eq!(saved.run_count, 0);
+
+    let listed = db.list_reflexes(Some(GENERAL_PROJECT_ID)).unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].id, saved.id);
+
+    let run = db
+        .insert_reflex_run(
+            &saved.id,
+            GENERAL_PROJECT_ID,
+            &std::collections::BTreeMap::new(),
+        )
+        .unwrap();
+    assert_eq!(run.status, ReflexRunStatus::Running);
+
+    let finished = db
+        .finish_reflex_run(
+            &run.id,
+            &saved.id,
+            ReflexRunStatus::Succeeded,
+            &[ReflexStepResult {
+                step_id: "step-1".to_string(),
+                label: "Run git status".to_string(),
+                tool_name: "shell".to_string(),
+                status: ReflexStepStatus::Passed,
+                duration_ms: 42,
+                tokens_used: 0,
+                healed: false,
+                heal_reason: None,
+                repaired_arguments_json: None,
+                assertion_summary: "Verified (exit=0)".to_string(),
+                output_preview: "clean".to_string(),
+                error: None,
+            }],
+            42,
+            0,
+            0,
+            None,
+        )
+        .unwrap();
+    assert_eq!(finished.status, ReflexRunStatus::Succeeded);
+    assert_eq!(finished.total_tokens, 0);
+
+    let runs = db.list_reflex_runs(&saved.id, 10).unwrap();
+    assert_eq!(runs.len(), 1);
+
+    let mut next_steps = saved.steps.clone();
+    next_steps[0].arguments_json = r#"{"command":"git status --short"}"#.to_string();
+    let patched = db.apply_reflex_steps_patch(&saved.id, &next_steps).unwrap();
+    assert_eq!(patched.version, 2);
+    assert_eq!(patched.run_count, 1);
+    assert_eq!(patched.last_status, Some(ReflexRunStatus::Succeeded));
+
+    assert!(db.delete_reflex(&saved.id).unwrap());
+    assert!(db.get_reflex(&saved.id).unwrap().is_none());
+    assert!(db.list_reflex_runs(&saved.id, 10).unwrap().is_empty());
+}
