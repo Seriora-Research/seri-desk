@@ -20,6 +20,7 @@ pub mod persistent;
 pub mod reflex;
 pub mod settings;
 pub mod state;
+pub mod swarm;
 
 pub use commands::{app_info, AppInfo};
 
@@ -182,6 +183,15 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             commands::apply_persistent_run,
             commands::discard_persistent_run,
             commands::get_persistent_run_by_session,
+            commands::get_swarm_defaults,
+            commands::save_swarm_defaults,
+            commands::run_swarm,
+            commands::cancel_swarm_run,
+            commands::cancel_swarm_worker,
+            commands::send_swarm_message,
+            commands::apply_swarm_run,
+            commands::discard_swarm_run,
+            commands::get_swarm_run_by_session,
         ])
         .typ::<crate::reflex::ReflexRunEvent>()
         .typ::<seri_core::ModeProgressEvent>()
