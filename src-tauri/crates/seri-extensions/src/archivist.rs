@@ -10,8 +10,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use seri_core::{ModelStreamer, ToolCallContext, ToolExecutionOutcome, ToolExecutor};
 use seri_providers::{
-    aggregate_costs, compute_cost, ChatMessage, ContentPart, CostReport, MessageRole, ModelPricing,
-    StreamChunk, StreamRequest, TokenUsage, ToolDefinition,
+    aggregate_costs, compute_cost, ChatMessage, ContentPart, CostReport, CredentialKind,
+    MessageRole, ModelPricing, ModelTier, StreamChunk, StreamRequest, TokenUsage, ToolDefinition,
 };
 use seri_storage::models::ReviewProposalKind;
 use tokio_util::sync::CancellationToken;
@@ -62,12 +62,59 @@ A human reviews staged proposals before they take effect. If a write is refused,
 
 Close with one concise sentence stating what you proposed, or that nothing was worth recording."#;
 
+pub const CONSOLIDATE_MEMORY_SYSTEM_PROMPT: &str = r#"You are Seri's memory curator performing a scheduled or user-requested consolidation and pruning pass. You receive the current contents of persistent memory files (`USER.md`, `MEMORY.md`, and optionally project `MEMORY.md`) plus lightweight workspace context. Your ONLY tool is `memory_write`.
+
+Goal: eliminate memory rot without losing durable signal.
+- Merge duplicate or overlapping entries into one crisp line using `replace` (and `remove` the redundant entry).
+- Remove stale, one-off, or obsolete entries that clearly no longer apply to the workspace.
+- Tighten verbose lines so every scope stays compact and high-signal.
+- NEVER invent new facts not already grounded in the existing memories or workspace context.
+- If memories are already clean and non-redundant, make zero tool calls and say so in one concise sentence.
+
+Close with one concise sentence summarizing what you consolidated or pruned."#;
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_archivist_tool_threshold() -> u32 {
+    DEFAULT_ARCHIVIST_TOOL_THRESHOLD
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "kebab-case")]
+pub enum ArchivistApprovalMode {
+    #[default]
+    ReviewAll,
+    SmartAuto,
+    AutoAll,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ArchivistModelRoute {
+    pub label: String,
+    pub provider_id: String,
+    pub model_id: String,
+    pub credential_kind: CredentialKind,
+    #[serde(default)]
+    pub credential_id: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ArchivistConfig {
     pub enabled: bool,
+    #[serde(default = "default_true")]
     pub approval_required: bool,
+    #[serde(default)]
+    pub approval_mode: ArchivistApprovalMode,
+    #[serde(default = "default_archivist_tool_threshold")]
     pub tool_count_threshold: u32,
+    #[serde(default)]
+    pub curator_model: Option<ArchivistModelRoute>,
+    #[serde(default = "default_true")]
+    pub skip_on_local_small: bool,
 }
 
 impl Default for ArchivistConfig {
@@ -75,8 +122,27 @@ impl Default for ArchivistConfig {
         Self {
             enabled: true,
             approval_required: true,
+            approval_mode: ArchivistApprovalMode::ReviewAll,
             tool_count_threshold: DEFAULT_ARCHIVIST_TOOL_THRESHOLD,
+            curator_model: None,
+            skip_on_local_small: true,
         }
+    }
+}
+
+impl ArchivistConfig {
+    pub fn effective_memory_approval_required(&self, curator_tier: ModelTier) -> bool {
+        match self.approval_mode {
+            ArchivistApprovalMode::ReviewAll => self.approval_required,
+            ArchivistApprovalMode::SmartAuto => curator_tier == ModelTier::LocalSmall,
+            ArchivistApprovalMode::AutoAll => false,
+        }
+    }
+
+    pub fn normalize(mut self) -> Self {
+        self.tool_count_threshold = self.tool_count_threshold.clamp(1, 200);
+        self.approval_required = matches!(self.approval_mode, ArchivistApprovalMode::ReviewAll);
+        self
     }
 }
 
@@ -86,6 +152,8 @@ pub enum ArchivistTrigger {
     ToolCount,
     NearCompaction,
     IdleTimeout,
+    SessionComplete,
+    ManualConsolidate,
 }
 
 impl ArchivistTrigger {
@@ -94,6 +162,8 @@ impl ArchivistTrigger {
             Self::ToolCount => "tool-count",
             Self::NearCompaction => "near-compaction",
             Self::IdleTimeout => "idle-timeout",
+            Self::SessionComplete => "session-complete",
+            Self::ManualConsolidate => "manual-consolidate",
         }
     }
 }
@@ -105,6 +175,7 @@ pub struct ArchivistModelContext {
     pub session_id: String,
     pub config: ArchivistConfig,
     pub trigger: ArchivistTrigger,
+    pub curator_tier: ModelTier,
     pub pricing: Option<ModelPricing>,
     pub max_iterations: u32,
     pub today: Option<String>,
@@ -125,6 +196,7 @@ impl ArchivistModelContext {
             session_id: session_id.into(),
             config,
             trigger,
+            curator_tier: ModelTier::Standard,
             pricing: None,
             max_iterations: DEFAULT_ARCHIVIST_MAX_ITERATIONS,
             today: None,
@@ -141,12 +213,27 @@ pub struct ArchivistStagedItem {
     pub title: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArchivistDirectMemoryWrite {
+    pub scope_key: String,
+    pub project_id: Option<String>,
+    pub scope_label: String,
+    pub path: PathBuf,
+    pub action: String,
+    pub reason: String,
+    pub previous_content: String,
+    pub new_content: String,
+    pub added_line: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct ArchivistRunReport {
     pub trigger: ArchivistTrigger,
     pub next_cursor: usize,
     pub staged: Vec<ArchivistStagedItem>,
     pub applied_direct: Vec<PathBuf>,
+    pub direct_memory_writes: Vec<ArchivistDirectMemoryWrite>,
     pub summary: Option<String>,
     pub tool_calls_made: u32,
     pub usage: TokenUsage,
@@ -285,6 +372,7 @@ pub fn skill_write_tool_definition() -> ToolDefinition {
 struct ArchivistEffects {
     staged: Vec<ArchivistStagedItem>,
     applied_direct: Vec<PathBuf>,
+    direct_memory_writes: Vec<ArchivistDirectMemoryWrite>,
 }
 
 pub struct ArchivistToolExecutor {
@@ -293,6 +381,7 @@ pub struct ArchivistToolExecutor {
     skills_dir: PathBuf,
     project_id: Option<String>,
     approval_required: bool,
+    allow_skills: bool,
     today: String,
     effects: Mutex<ArchivistEffects>,
 }
@@ -312,18 +401,31 @@ impl ArchivistToolExecutor {
             skills_dir: skills_dir.into(),
             project_id,
             approval_required,
+            allow_skills: true,
             today: today.unwrap_or_else(today_utc_date),
             effects: Mutex::new(ArchivistEffects::default()),
         }
     }
 
-    pub fn take_effects(&self) -> (Vec<ArchivistStagedItem>, Vec<PathBuf>) {
+    pub fn with_allow_skills(mut self, allow_skills: bool) -> Self {
+        self.allow_skills = allow_skills;
+        self
+    }
+
+    pub fn take_effects(
+        &self,
+    ) -> (
+        Vec<ArchivistStagedItem>,
+        Vec<PathBuf>,
+        Vec<ArchivistDirectMemoryWrite>,
+    ) {
         match self.effects.lock() {
             Ok(mut guard) => (
                 std::mem::take(&mut guard.staged),
                 std::mem::take(&mut guard.applied_direct),
+                std::mem::take(&mut guard.direct_memory_writes),
             ),
-            Err(_) => (Vec::new(), Vec::new()),
+            Err(_) => (Vec::new(), Vec::new(), Vec::new()),
         }
     }
 
@@ -450,18 +552,43 @@ impl ArchivistToolExecutor {
                 },
             }
         } else {
+            let previous_content = self
+                .memory_store
+                .read_scope(&scope)
+                .map(|doc| doc.content)
+                .unwrap_or_default();
             match self
                 .memory_store
                 .apply_operation_direct(&scope, &operation, reason, &self.today)
             {
-                Ok((path, _)) => {
+                Ok((path, new_content)) => {
+                    let added_line = if action_str == "add" {
+                        new_content
+                            .lines()
+                            .rev()
+                            .find(|l| !l.trim().is_empty())
+                            .map(ToOwned::to_owned)
+                    } else {
+                        None
+                    };
                     if let Ok(mut guard) = self.effects.lock() {
                         guard.applied_direct.push(path.clone());
+                        guard.direct_memory_writes.push(ArchivistDirectMemoryWrite {
+                            scope_key: scope.scope_key().to_string(),
+                            project_id: scope.project_id().map(ToOwned::to_owned),
+                            scope_label: scope.label(),
+                            path: path.clone(),
+                            action: action_str.to_string(),
+                            reason: reason.trim().to_string(),
+                            previous_content,
+                            new_content,
+                            added_line,
+                        });
                     }
                     let output = json!({
                         "staged": false,
                         "path": path.to_string_lossy(),
-                        "message": "Written directly (approval gate disabled)."
+                        "message": "Written directly (auto-saved with undo history)."
                     })
                     .to_string();
                     ToolExecutionOutcome::Ok {
@@ -544,10 +671,11 @@ impl ArchivistToolExecutor {
 impl ToolExecutor for ArchivistToolExecutor {
     fn definitions(&self) -> Vec<ToolDefinition> {
         let has_project = normalize_project_memory_id(self.project_id.as_deref()).is_some();
-        vec![
-            memory_write_tool_definition_for_scope(has_project),
-            skill_write_tool_definition(),
-        ]
+        let mut defs = vec![memory_write_tool_definition_for_scope(has_project)];
+        if self.allow_skills {
+            defs.push(skill_write_tool_definition());
+        }
+        defs
     }
 
     fn is_read_only(&self, _name: &str) -> bool {
@@ -569,10 +697,15 @@ impl ToolExecutor for ArchivistToolExecutor {
             }
             match name {
                 MEMORY_WRITE_TOOL_NAME => self.execute_memory_write(arguments),
-                SKILL_WRITE_TOOL_NAME => self.execute_skill_write(arguments),
+                SKILL_WRITE_TOOL_NAME if self.allow_skills => self.execute_skill_write(arguments),
                 other => ToolExecutionOutcome::Error {
                     message: format!(
-                        "Unknown tool \"{other}\": archivist only exposes memory_write and skill_write."
+                        "Unknown tool \"{other}\": archivist only exposes {}.",
+                        if self.allow_skills {
+                            "memory_write and skill_write"
+                        } else {
+                            "memory_write"
+                        }
                     ),
                 },
             }
@@ -681,12 +814,15 @@ pub async fn run_archivist_pass(
         truncated_transcript
     );
 
+    let memory_approval_required = model_ctx
+        .config
+        .effective_memory_approval_required(model_ctx.curator_tier);
     let executor = ArchivistToolExecutor::new(
         inbox.clone(),
         memory_store.clone(),
         skills_dir.to_path_buf(),
         model_ctx.project_id.clone(),
-        model_ctx.config.approval_required,
+        memory_approval_required,
         model_ctx.today.clone(),
     );
     let tools = executor.definitions();
@@ -856,7 +992,7 @@ pub async fn run_archivist_pass(
         });
     }
 
-    let (staged, applied_direct) = executor.take_effects();
+    let (staged, applied_direct, direct_memory_writes) = executor.take_effects();
     let next_cursor = if completed || !staged.is_empty() || !applied_direct.is_empty() {
         transcript_slice.len()
     } else {
@@ -868,6 +1004,235 @@ pub async fn run_archivist_pass(
         next_cursor,
         staged,
         applied_direct,
+        direct_memory_writes,
+        summary: last_summary,
+        tool_calls_made,
+        usage: total_usage,
+        cost: aggregate_costs(&step_costs),
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn run_memory_consolidation_pass(
+    streamer: &dyn ModelStreamer,
+    model_ctx: &ArchivistModelContext,
+    workspace_context: Option<&str>,
+    inbox: &ReviewInbox,
+    memory_store: &MemoryStore,
+    skills_dir: &Path,
+    cancel: CancellationToken,
+) -> Result<ArchivistRunReport, ExtensionError> {
+    if cancel.is_cancelled() {
+        return Ok(empty_report(ArchivistTrigger::ManualConsolidate, 0));
+    }
+
+    let active_project = normalize_project_memory_id(model_ctx.project_id.as_deref());
+    let memory_snapshot = memory_store.render_archivist_memory(active_project)?;
+    if memory_snapshot.trim().is_empty() {
+        return Ok(ArchivistRunReport {
+            summary: Some("All memory files are currently empty; nothing to consolidate.".into()),
+            ..empty_report(ArchivistTrigger::ManualConsolidate, 0)
+        });
+    }
+
+    let pending_snapshot = render_pending_proposals_for_archivist(inbox, active_project);
+    let pending_section = if pending_snapshot.is_empty() {
+        String::new()
+    } else {
+        format!("\n\nAlready pending human review:\n{pending_snapshot}")
+    };
+    let workspace_section = workspace_context
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|ctx| format!("\n\nWorkspace context:\n{ctx}"))
+        .unwrap_or_default();
+    let goal = format!(
+        "Current memory to review, deduplicate, and prune:\n{memory_snapshot}{pending_section}{workspace_section}"
+    );
+
+    let memory_approval_required = model_ctx
+        .config
+        .effective_memory_approval_required(model_ctx.curator_tier);
+    let executor = ArchivistToolExecutor::new(
+        inbox.clone(),
+        memory_store.clone(),
+        skills_dir.to_path_buf(),
+        model_ctx.project_id.clone(),
+        memory_approval_required,
+        model_ctx.today.clone(),
+    )
+    .with_allow_skills(false);
+    let tools = executor.definitions();
+
+    let mut messages = vec![ChatMessage {
+        role: MessageRole::User,
+        parts: vec![ContentPart::Text { text: goal }],
+    }];
+
+    let max_iterations = model_ctx.max_iterations.max(1);
+    let mut total_usage = TokenUsage::default();
+    let mut step_costs: Vec<CostReport> = Vec::new();
+    let mut tool_calls_made: u32 = 0;
+    let mut last_summary: Option<String> = None;
+
+    for _ in 0..max_iterations {
+        if cancel.is_cancelled() {
+            break;
+        }
+        let mut req = model_ctx.base_request.clone();
+        req.system_prompt = Some(CONSOLIDATE_MEMORY_SYSTEM_PROMPT.to_string());
+        req.tools = tools.clone();
+        req.messages = messages.clone();
+
+        let mut stream = streamer.stream(req, cancel.clone()).await?;
+        let mut step_text = String::new();
+        let mut partials: BTreeMap<usize, PartialToolCall> = BTreeMap::new();
+        let mut completed_calls: Vec<PlannedToolCall> = Vec::new();
+        let mut step_usage = TokenUsage::default();
+        let mut actual_cost_usd: Option<f64> = None;
+        let mut refused = false;
+
+        while let Some(item) = stream.next().await {
+            if cancel.is_cancelled() {
+                break;
+            }
+            match item? {
+                StreamChunk::Hold | StreamChunk::ReasoningDelta(_) => {}
+                StreamChunk::TextDelta(delta) => step_text.push_str(&delta),
+                StreamChunk::ToolCallDelta {
+                    index,
+                    id,
+                    name,
+                    arguments_delta,
+                } => {
+                    let entry = partials.entry(index).or_default();
+                    if let Some(id) = id {
+                        entry.id = Some(id);
+                    }
+                    if let Some(name) = name {
+                        entry.name = Some(name);
+                    }
+                    entry.arguments_raw.push_str(&arguments_delta);
+                }
+                StreamChunk::ToolCallComplete {
+                    id,
+                    name,
+                    arguments,
+                } => {
+                    completed_calls.push(PlannedToolCall {
+                        id,
+                        name,
+                        arguments,
+                    });
+                }
+                StreamChunk::Usage {
+                    usage,
+                    actual_cost_usd: cost_usd,
+                    ..
+                } => {
+                    step_usage = usage;
+                    if cost_usd.is_some() {
+                        actual_cost_usd = cost_usd;
+                    }
+                }
+                StreamChunk::Refusal(_) => {
+                    refused = true;
+                }
+                StreamChunk::Done { .. } => {}
+            }
+        }
+
+        if cancel.is_cancelled() {
+            break;
+        }
+
+        total_usage = add_usage(total_usage, step_usage);
+        step_costs.push(compute_cost(
+            model_ctx.base_request.credential_kind,
+            model_ctx.pricing.as_ref(),
+            &step_usage,
+            actual_cost_usd,
+        ));
+
+        for (idx, partial) in partials {
+            let Some(name) = partial.name else {
+                continue;
+            };
+            let id = partial
+                .id
+                .unwrap_or_else(|| format!("consolidate-call-{tool_calls_made}-{idx}"));
+            let arguments = serde_json::from_str::<Value>(&partial.arguments_raw)
+                .unwrap_or_else(|_| Value::Object(serde_json::Map::new()));
+            completed_calls.push(PlannedToolCall {
+                id,
+                name,
+                arguments,
+            });
+        }
+
+        let trimmed = step_text.trim();
+        if !trimmed.is_empty() {
+            last_summary = Some(trimmed.to_string());
+        }
+
+        if refused || completed_calls.is_empty() {
+            break;
+        }
+
+        let mut assistant_parts = Vec::new();
+        if !step_text.is_empty() {
+            assistant_parts.push(ContentPart::Text { text: step_text });
+        }
+        for call in &completed_calls {
+            assistant_parts.push(ContentPart::ToolCall {
+                id: call.id.clone(),
+                name: call.name.clone(),
+                arguments: call.arguments.clone(),
+            });
+        }
+        messages.push(ChatMessage {
+            role: MessageRole::Assistant,
+            parts: assistant_parts,
+        });
+
+        let mut tool_parts = Vec::with_capacity(completed_calls.len());
+        for call in completed_calls {
+            tool_calls_made = tool_calls_made.saturating_add(1);
+            let call_ctx = ToolCallContext {
+                project_id: model_ctx.project_id.clone().unwrap_or_default(),
+                session_id: model_ctx.session_id.clone(),
+                workspace_roots: Vec::new(),
+                tool_call_id: call.id.clone(),
+            };
+            let outcome = executor
+                .execute(&call.name, &call.arguments, call_ctx, cancel.clone())
+                .await;
+            let (content, is_error) = match outcome {
+                ToolExecutionOutcome::Ok { output, .. }
+                | ToolExecutionOutcome::OkWithUsage { output, .. }
+                | ToolExecutionOutcome::PlanSubmitted { output, .. } => (output, false),
+                ToolExecutionOutcome::Error { message } => (message, true),
+                ToolExecutionOutcome::Denied { reason, .. } => (reason, true),
+            };
+            tool_parts.push(ContentPart::ToolResult {
+                tool_call_id: call.id,
+                content,
+                is_error,
+            });
+        }
+        messages.push(ChatMessage {
+            role: MessageRole::Tool,
+            parts: tool_parts,
+        });
+    }
+
+    let (staged, applied_direct, direct_memory_writes) = executor.take_effects();
+    Ok(ArchivistRunReport {
+        trigger: ArchivistTrigger::ManualConsolidate,
+        next_cursor: 0,
+        staged,
+        applied_direct,
+        direct_memory_writes,
         summary: last_summary,
         tool_calls_made,
         usage: total_usage,
@@ -943,6 +1308,7 @@ fn empty_report(trigger: ArchivistTrigger, cursor: usize) -> ArchivistRunReport 
         next_cursor: cursor,
         staged: Vec::new(),
         applied_direct: Vec::new(),
+        direct_memory_writes: Vec::new(),
         summary: None,
         tool_calls_made: 0,
         usage: TokenUsage::default(),
@@ -1391,5 +1757,203 @@ mod tests {
         assert_eq!(rendered.lines().count(), 2);
         assert!(rendered.contains("verify-seri"));
         assert!(rendered.contains("release-check"));
+    }
+
+    #[test]
+    fn smart_auto_approval_stages_local_small_and_auto_saves_strong_tiers() {
+        let smart = ArchivistConfig {
+            approval_mode: ArchivistApprovalMode::SmartAuto,
+            ..Default::default()
+        }
+        .normalize();
+        assert!(!smart.effective_memory_approval_required(ModelTier::Frontier));
+        assert!(!smart.effective_memory_approval_required(ModelTier::Standard));
+        assert!(smart.effective_memory_approval_required(ModelTier::LocalSmall));
+
+        let review_all = ArchivistConfig {
+            approval_mode: ArchivistApprovalMode::ReviewAll,
+            ..Default::default()
+        }
+        .normalize();
+        assert!(review_all.effective_memory_approval_required(ModelTier::Frontier));
+        assert!(review_all.effective_memory_approval_required(ModelTier::LocalSmall));
+
+        let auto_all = ArchivistConfig {
+            approval_mode: ArchivistApprovalMode::AutoAll,
+            ..Default::default()
+        }
+        .normalize();
+        assert!(!auto_all.effective_memory_approval_required(ModelTier::LocalSmall));
+    }
+
+    #[tokio::test]
+    async fn smart_auto_records_direct_memory_writes_for_undo_while_staging_skills() {
+        let dir = tempdir().unwrap();
+        let db = Database::open_in_memory().unwrap();
+        let inbox = ReviewInbox::new(db);
+        let store = MemoryStore::new(dir.path());
+        let skills_dir = dir.path().join("skills");
+
+        let streamer = ScriptedStreamer::new(vec![
+            vec![
+                StreamChunk::ToolCallComplete {
+                    id: "call-1".to_string(),
+                    name: "memory_write".to_string(),
+                    arguments: json!({
+                        "scope": "memory-project",
+                        "action": "add",
+                        "content": "Run pnpm lint before opening PRs.",
+                        "reason": "project verification convention",
+                        "durable": true
+                    }),
+                },
+                StreamChunk::ToolCallComplete {
+                    id: "call-2".to_string(),
+                    name: "skill_write".to_string(),
+                    arguments: json!({
+                        "name": "ci-check",
+                        "description": "Run local CI checks.",
+                        "body": "Run pnpm lint and cargo test for $ARGUMENTS.",
+                        "reason": "reusable check flow",
+                        "durable": true
+                    }),
+                },
+                StreamChunk::Done {
+                    finish_reason: FinishReason::ToolCalls,
+                },
+            ],
+            vec![
+                StreamChunk::TextDelta("Auto-saved memory and staged skill.".to_string()),
+                StreamChunk::Done {
+                    finish_reason: FinishReason::Stop,
+                },
+            ],
+        ]);
+
+        let mut cfg = ArchivistConfig {
+            approval_mode: ArchivistApprovalMode::SmartAuto,
+            ..Default::default()
+        }
+        .normalize();
+        cfg.enabled = true;
+        let mut model_ctx = ArchivistModelContext::new(
+            base_request(),
+            "sess-smart",
+            Some("proj-1".to_string()),
+            cfg,
+            ArchivistTrigger::SessionComplete,
+        );
+        model_ctx.curator_tier = ModelTier::Frontier;
+        model_ctx.today = Some("2026-04-10".to_string());
+
+        let transcript = vec![ChatMessage {
+            role: MessageRole::User,
+            parts: vec![ContentPart::Text {
+                text: "Remember to run pnpm lint".to_string(),
+            }],
+        }];
+        let report = run_archivist_pass(
+            &streamer,
+            &model_ctx,
+            &transcript,
+            0,
+            &inbox,
+            &store,
+            &skills_dir,
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(report.direct_memory_writes.len(), 1);
+        assert_eq!(report.direct_memory_writes[0].scope_key, "memory-project");
+        assert_eq!(report.direct_memory_writes[0].previous_content, "");
+        assert!(report.direct_memory_writes[0]
+            .new_content
+            .contains("Run pnpm lint before opening PRs."));
+        assert_eq!(report.staged.len(), 1);
+        assert_eq!(report.staged[0].kind, ReviewProposalKind::Skill);
+    }
+
+    #[tokio::test]
+    async fn consolidate_memory_pass_exposes_only_memory_write_and_prunes_duplicates() {
+        let dir = tempdir().unwrap();
+        let db = Database::open_in_memory().unwrap();
+        let inbox = ReviewInbox::new(db);
+        let store = MemoryStore::new(dir.path());
+        let skills_dir = dir.path().join("skills");
+
+        store
+            .write_scope_direct(
+                &MemoryScope::Project {
+                    project_id: "proj-1".to_string(),
+                },
+                "- [2026-04-01] Run pnpm lint.\n- [2026-04-02] Run pnpm lint and pnpm typecheck before PR.",
+            )
+            .unwrap();
+
+        let streamer = ScriptedStreamer::new(vec![
+            vec![
+                StreamChunk::ToolCallComplete {
+                    id: "call-prune-1".to_string(),
+                    name: "memory_write".to_string(),
+                    arguments: json!({
+                        "scope": "memory-project",
+                        "action": "remove",
+                        "target": "Run pnpm lint.",
+                        "reason": "duplicate of newer entry",
+                        "durable": true
+                    }),
+                },
+                StreamChunk::Done {
+                    finish_reason: FinishReason::ToolCalls,
+                },
+            ],
+            vec![
+                StreamChunk::TextDelta("Removed 1 duplicate entry.".to_string()),
+                StreamChunk::Done {
+                    finish_reason: FinishReason::Stop,
+                },
+            ],
+        ]);
+
+        let cfg = ArchivistConfig {
+            approval_mode: ArchivistApprovalMode::SmartAuto,
+            ..Default::default()
+        }
+        .normalize();
+        let mut model_ctx = ArchivistModelContext::new(
+            base_request(),
+            "consolidate-1",
+            Some("proj-1".to_string()),
+            cfg,
+            ArchivistTrigger::ManualConsolidate,
+        );
+        model_ctx.curator_tier = ModelTier::Frontier;
+
+        let report = run_memory_consolidation_pass(
+            &streamer,
+            &model_ctx,
+            Some("Workspace: seri-desk"),
+            &inbox,
+            &store,
+            &skills_dir,
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+
+        let requests = streamer.captured_requests.lock().unwrap();
+        let tool_names: Vec<&str> = requests[0].tools.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(tool_names, vec!["memory_write"]);
+        assert_eq!(report.direct_memory_writes.len(), 1);
+        let after = store
+            .read_scope(&MemoryScope::Project {
+                project_id: "proj-1".to_string(),
+            })
+            .unwrap()
+            .content;
+        assert!(!after.contains("[2026-04-01]"));
+        assert!(after.contains("Run pnpm lint and pnpm typecheck before PR."));
     }
 }

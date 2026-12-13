@@ -2,7 +2,9 @@ import type {
   AcpRuntimeStatus,
   ApiKeyAccountView,
   AppInfo,
-  ArchivistConfig,
+  ArchivistApprovalMode,
+  ArchivistConfig_Deserialize,
+  ArchivistConfig_Serialize,
   ArenaDefaultsConfig_Serialize,
   ArenaRunView_Serialize,
   AttachedImageView,
@@ -30,6 +32,8 @@ import type {
   McpRegistryServerEntry,
   McpServerStatusView,
   McpToolDescriptor,
+  MemoryAutoWriteRecord_Serialize,
+  MemoryConsolidateOutcome,
   MessagePartView_Serialize,
   MessageSearchHit,
   ModelTier,
@@ -186,7 +190,11 @@ export interface PreviewSeed {
     global?: string;
     byProject?: Record<string, string>;
   };
-  archivistConfig?: ArchivistConfig;
+  archivistConfig?: ArchivistConfig_Deserialize;
+  memoryAutoWrites?: MemoryAutoWriteRecord_Serialize[];
+  onConsolidateMemory?: (
+    projectId: string | null,
+  ) => MemoryConsolidateOutcome | Promise<MemoryConsolidateOutcome>;
   activeSkillsByProject?: Record<string, SkillSummaryView_Serialize[]>;
   plugins?: PluginSummary_Serialize[];
   mcpServersByProject?: Record<string, McpServerStatusView[]>;
@@ -671,9 +679,27 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
   const projectMemories = new Map<string, string>(
     Object.entries(seed.memoryContents?.byProject ?? {}),
   );
-  let archivistConfig: ArchivistConfig = seed.archivistConfig
-    ? { ...seed.archivistConfig }
-    : { enabled: true, approvalRequired: true, toolCountThreshold: 10 };
+  let archivistConfig: ArchivistConfig_Serialize = {
+    enabled: seed.archivistConfig?.enabled ?? true,
+    approvalRequired:
+      seed.archivistConfig?.approvalMode !== undefined
+        ? seed.archivistConfig.approvalMode === "review-all"
+        : (seed.archivistConfig?.approvalRequired ?? true),
+    approvalMode:
+      seed.archivistConfig?.approvalMode ??
+      (seed.archivistConfig?.approvalRequired === false ? "auto-all" : "review-all"),
+    toolCountThreshold: seed.archivistConfig?.toolCountThreshold ?? 10,
+    curatorModel: seed.archivistConfig?.curatorModel
+      ? {
+          ...seed.archivistConfig.curatorModel,
+          credentialId: seed.archivistConfig.curatorModel.credentialId ?? null,
+        }
+      : null,
+    skipOnLocalSmall: seed.archivistConfig?.skipOnLocalSmall ?? true,
+  };
+  let memoryAutoWrites: MemoryAutoWriteRecord_Serialize[] = (seed.memoryAutoWrites ?? []).map(
+    (item) => ({ ...item }),
+  );
   const activeSkillsByProject = new Map<string, SkillSummaryView_Serialize[]>();
   for (const [pid, list] of Object.entries(seed.activeSkillsByProject ?? {})) {
     activeSkillsByProject.set(
@@ -2829,15 +2855,77 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
       }
     },
     async getArchivistConfig() {
-      return { ...archivistConfig };
+      return {
+        ...archivistConfig,
+        curatorModel: archivistConfig.curatorModel ? { ...archivistConfig.curatorModel } : null,
+      };
     },
     async updateArchivistConfig(config) {
+      if (config.curatorModel?.providerId === "antigravity-acp") {
+        throw new Error(
+          "Google Antigravity (ACP) runtimes cannot be used as the background Archivist curator model.",
+        );
+      }
+      const nextMode: ArchivistApprovalMode =
+        config.approvalMode === "review-all" && config.approvalRequired === false
+          ? "auto-all"
+          : (config.approvalMode ??
+            (config.approvalRequired === false ? "auto-all" : "review-all"));
       archivistConfig = {
         enabled: config.enabled,
-        approvalRequired: config.approvalRequired,
-        toolCountThreshold: Math.max(1, Math.min(200, config.toolCountThreshold)),
+        approvalRequired: nextMode === "review-all",
+        approvalMode: nextMode,
+        toolCountThreshold: Math.max(1, Math.min(200, config.toolCountThreshold ?? 10)),
+        curatorModel: config.curatorModel
+          ? {
+              ...config.curatorModel,
+              credentialId: config.curatorModel.credentialId ?? null,
+            }
+          : null,
+        skipOnLocalSmall: config.skipOnLocalSmall ?? true,
       };
-      return { ...archivistConfig };
+      return {
+        ...archivistConfig,
+        curatorModel: archivistConfig.curatorModel ? { ...archivistConfig.curatorModel } : null,
+      };
+    },
+    async listMemoryAutoWrites() {
+      return memoryAutoWrites.map((item) => ({ ...item }));
+    },
+    async undoMemoryAutoWrite(id) {
+      const target = memoryAutoWrites.find((item) => item.id === id);
+      if (!target) {
+        throw new Error(`Memory auto-write '${id}' not found.`);
+      }
+      if (!target.reverted) {
+        if (target.scopeKey === "user") {
+          userMemory = target.previousContent;
+        } else if (target.scopeKey === "memory-global") {
+          globalMemory = target.previousContent;
+        } else if (target.scopeKey === "memory-project" && target.projectId) {
+          projectMemories.set(target.projectId, target.previousContent);
+        }
+        memoryAutoWrites = memoryAutoWrites.map((item) =>
+          item.id === id ? { ...item, reverted: true } : item,
+        );
+      }
+      return memoryAutoWrites.map((item) => ({ ...item }));
+    },
+    async consolidateMemory(projectId) {
+      if (seed.onConsolidateMemory) {
+        return await seed.onConsolidateMemory(projectId);
+      }
+      if (!archivistConfig.curatorModel) {
+        throw new Error(
+          "Select a Curator Model under Background Archivist first to consolidate and prune memory.",
+        );
+      }
+      return {
+        summary: "Memory is already clean and non-redundant.",
+        directWrites: 0,
+        stagedProposals: 0,
+        curatorModel: archivistConfig.curatorModel.label,
+      };
     },
     async getPolicyOverview(tier) {
       const current = policyByTier.get(tier) ?? {

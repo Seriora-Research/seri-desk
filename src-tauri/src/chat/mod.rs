@@ -54,6 +54,7 @@ mod tests;
 
 #[cfg(test)]
 pub(crate) use archivist::maybe_run_archivist_for_turn;
+pub(crate) use archivist::maybe_spawn_archivist_for_session_completion;
 use archivist::{maybe_spawn_archivist_for_compaction, maybe_spawn_archivist_for_turn};
 pub use checkpoints::UndoToMessageOutcome;
 pub(crate) use checkpoints::{
