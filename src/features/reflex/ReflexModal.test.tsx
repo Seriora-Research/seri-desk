@@ -91,11 +91,53 @@ describe("Phase 12 Seri Reflex UI", () => {
     const liveRun = await screen.findByTestId("reflex-live-run");
     expect(liveRun).toHaveTextContent("0 tok");
     expect(liveRun).toHaveTextContent("Verified run complete");
+    // Single unified step list — never duplicated during or after a run!
+    expect(screen.getAllByTestId("reflex-step-row-step-1")).toHaveLength(1);
 
-    // Simulate a live Surgical Self-Healing event with a staged patch proposal -> Review patch CTA appears.
+    // Simulate a failed run -> failure reason surfaces immediately inline without needing to expand
     const savedReflex = store.getState().reflexes[0];
     if (!savedReflex) throw new Error("Expected saved Reflex");
 
+    act(() => {
+      store.getState().handleReflexRunEvent({
+        type: "run-completed",
+        run: {
+          id: "run-failed-1",
+          reflexId: savedReflex.id,
+          projectId: GENERAL_PROJECT_ID,
+          status: "failed",
+          paramValues: {},
+          stepResults: [
+            {
+              stepId: "step-1",
+              label: "Run shell",
+              toolName: "shell",
+              status: "failed",
+              durationMs: 42,
+              tokensUsed: 0,
+              healed: false,
+              healReason: null,
+              repairedArgumentsJson: null,
+              assertionSummary: "Tool returned an error",
+              outputPreview: "permission denied",
+              error: "Permission denied for workspace write",
+            },
+          ],
+          totalDurationMs: 42,
+          totalTokens: 0,
+          healedSteps: 0,
+          patchProposalId: null,
+          startedAtMs: 1,
+          finishedAtMs: 43,
+        },
+      });
+    });
+
+    expect(screen.getByTestId("reflex-step-error-step-1")).toHaveTextContent(
+      "Permission denied for workspace write",
+    );
+
+    // Simulate a live Surgical Self-Healing event with a staged patch proposal -> Review patch CTA appears.
     act(() => {
       store.getState().handleReflexRunEvent({
         type: "run-completed",
