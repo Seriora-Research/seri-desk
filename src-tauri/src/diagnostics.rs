@@ -893,6 +893,70 @@ fn check_orphan_worktrees(state: &AppState) -> DiagnosticCheck {
     }
 }
 
+async fn check_acp_runtime(state: &AppState) -> DiagnosticCheck {
+    let status = state.acp.status(&state.db).await;
+    if !status.binary_found {
+        let mut details = vec![status.install_hint.clone()];
+        if let Some(err) = status.last_error {
+            details.push(err);
+        }
+        return DiagnosticCheck {
+            id: "acp-runtime".to_string(),
+            title: "Google Antigravity (ACP)".to_string(),
+            status: DiagnosticStatus::Info,
+            summary: "Optional `agy` CLI not detected (0 ACP subprocesses running).".to_string(),
+            details,
+            action_hint: Some("Install `agy` or set path in Settings → Subscriptions".to_string()),
+        };
+    }
+
+    let mut details = Vec::new();
+    if let Some(path) = status.binary_path {
+        details.push(format!("Binary: {path}"));
+    }
+    if let Some(ver) = status.version.as_deref() {
+        details.push(format!("Version: {ver}"));
+    }
+    details.push(format!(
+        "Process state: {} · Cached models: {}",
+        if status.running {
+            "running"
+        } else {
+            "idle (lazy)"
+        },
+        status.cached_model_count
+    ));
+    if let Some(err) = status.last_error.as_deref() {
+        details.push(format!("Last error: {err}"));
+    }
+
+    let check_status = if status.last_error.is_some() {
+        DiagnosticStatus::Warn
+    } else {
+        DiagnosticStatus::Ok
+    };
+    let summary = format!(
+        "Detected `agy`{} ({} cached model(s)).",
+        status
+            .version
+            .as_deref()
+            .map(|v| format!(" {v}"))
+            .unwrap_or_default(),
+        status.cached_model_count
+    );
+
+    DiagnosticCheck {
+        id: "acp-runtime".to_string(),
+        title: "Google Antigravity (ACP)".to_string(),
+        status: check_status,
+        summary,
+        details,
+        action_hint: status
+            .last_error
+            .map(|_| "Reconnect Google Antigravity in Settings → Subscriptions".to_string()),
+    }
+}
+
 pub async fn run_diagnostics_impl(
     state: &AppState,
     project_id: Option<&str>,
@@ -901,6 +965,7 @@ pub async fn run_diagnostics_impl(
     let sqlite_check = check_sqlite_integrity(state);
     let credentials_check = check_credentials(state, checked_at_ms);
     let local_check = check_local_endpoints(state).await;
+    let acp_check = check_acp_runtime(state).await;
     let extensions_check = check_extensions_trust(state, project_id);
     let worktrees_check = check_orphan_worktrees(state);
     let storage = compute_storage_footprint(state);
@@ -913,6 +978,7 @@ pub async fn run_diagnostics_impl(
             sqlite_check,
             credentials_check,
             local_check,
+            acp_check,
             extensions_check,
             worktrees_check,
             storage_check,
@@ -1046,7 +1112,8 @@ mod tests {
         let report = run_diagnostics_impl(&state, Some(GENERAL_PROJECT_ID))
             .await
             .unwrap();
-        assert_eq!(report.checks.len(), 7);
+        assert_eq!(report.checks.len(), 8);
+        assert!(report.checks.iter().any(|c| c.id == "acp-runtime"));
         assert!(report
             .checks
             .iter()

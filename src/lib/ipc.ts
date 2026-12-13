@@ -1060,6 +1060,9 @@ function normalizeSessionSummary(session: SessionSummary): SessionSummary_Serial
     worktreeBranch: session.worktreeBranch ?? null,
     agentState: session.agentState ?? "idle",
     unreadMailCount: session.unreadMailCount ?? 0,
+    runtimeKind: session.runtimeKind ?? "native",
+    acpAgentId: session.acpAgentId ?? null,
+    acpSessionId: session.acpSessionId ?? null,
     createdAtMs: session.createdAtMs,
     updatedAtMs: session.updatedAtMs,
   };
@@ -1841,6 +1844,9 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
         worktreeBranch: null,
         agentState: "idle",
         unreadMailCount: 0,
+        runtimeKind: "native",
+        acpAgentId: null,
+        acpSessionId: null,
         createdAtMs: now,
         updatedAtMs: now,
       };
@@ -1856,6 +1862,7 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
       const now = nextTimestamp();
       const id = nextId("sess");
       const isWorktree = (input.workspaceMode ?? "inherit") === "worktree";
+      const isAcp = input.modelProvider === "antigravity-acp";
       const session: SessionSummary_Serialize = {
         id,
         projectId: input.projectId,
@@ -1874,6 +1881,9 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
         worktreeBranch: isWorktree ? `seri/session-${id.slice(-8)}` : null,
         agentState: "idle",
         unreadMailCount: 0,
+        runtimeKind: isAcp ? "acp" : "native",
+        acpAgentId: isAcp ? "antigravity" : null,
+        acpSessionId: null,
         createdAtMs: now,
         updatedAtMs: now,
       };

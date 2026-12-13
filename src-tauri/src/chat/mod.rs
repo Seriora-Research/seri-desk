@@ -26,7 +26,8 @@ use seri_providers::{
 };
 use seri_storage::artifacts::{validate_and_sniff_image, MAX_IMAGE_BYTES};
 use seri_storage::models::{
-    PlanRecord, SessionAgentState, SessionSummary, SessionWorkspaceMode, StoredMessage,
+    PlanRecord, SessionAgentState, SessionRuntimeKind, SessionSummary, SessionWorkspaceMode,
+    StoredMessage,
 };
 use seri_tools::{
     parse_unified_file_diff, FileDiff, InterruptLifecycleEvent, PostToolHook, PreToolHook,
@@ -41,6 +42,7 @@ use crate::state::{
     artifact_url, AppState, SessionInterruptPayload, SESSION_INTERRUPT_REQUESTED_EVENT,
 };
 
+mod acp;
 mod archivist;
 mod checkpoints;
 mod coordinator;
@@ -320,6 +322,13 @@ where
         .get_project(&session.project_id)
         .map_err(|err| err.to_string())?
         .ok_or_else(|| format!("Project '{}' not found.", session.project_id))?;
+
+    if acp::is_acp_provider(&input.provider_id) {
+        return acp::execute_acp_turn_impl(
+            state, turn_guard, session, project, input, origin, on_event,
+        )
+        .await;
+    }
 
     let mut state_guard = SessionStateGuard::enter(state, &session_id, &session.project_id);
 
@@ -832,6 +841,18 @@ pub(crate) async fn compact_session_impl(
         .map_err(|err| err.to_string())?
         .ok_or_else(|| format!("Session '{session_id}' not found."))?;
 
+    if session.runtime_kind == SessionRuntimeKind::Acp
+        || session
+            .model_provider
+            .as_deref()
+            .is_some_and(acp::is_acp_provider)
+    {
+        return Err(
+            "Sessions powered by Google Antigravity (ACP) manage their own context window and cannot be compacted via Seri's native compactor."
+                .to_string(),
+        );
+    }
+
     let provider_id = session
         .model_provider
         .as_deref()
@@ -1043,6 +1064,17 @@ pub(crate) async fn generate_session_title_impl(
     let first_user = extract_first_role_text(&archive.messages, MessageRole::User, 600);
     let first_assistant = extract_first_role_text(&archive.messages, MessageRole::Assistant, 400);
     if first_user.is_empty() && first_assistant.is_empty() {
+        return Ok(session);
+    }
+
+    // Never proxy background title generation through `agy acp` (compliance rule #4).
+    if acp::is_acp_provider(&input.provider_id) || session.runtime_kind == SessionRuntimeKind::Acp {
+        if let Some(local_title) = derive_session_title(&first_user) {
+            return state
+                .db
+                .update_session_title(session_id, &local_title)
+                .map_err(|err| err.to_string());
+        }
         return Ok(session);
     }
 

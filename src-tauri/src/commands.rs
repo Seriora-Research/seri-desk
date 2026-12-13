@@ -31,6 +31,7 @@ use tauri_plugin_opener::OpenerExt;
 use tokio_util::sync::CancellationToken;
 use url::Url;
 
+use crate::acp::{AcpLoginOutcome, AcpRuntimeManager, AcpRuntimeStatus};
 use crate::automation::{
     approve_hooks_dir_impl, create_schedule_impl, delete_schedule_impl, list_project_hooks_impl,
     list_schedule_runs_impl, list_schedules_impl, pause_schedule_impl, resume_schedule_impl,
@@ -1471,6 +1472,38 @@ pub fn save_subagent_role_routes(
     save_subagent_role_routes_impl(&state, input)
 }
 
+#[tauri::command]
+#[specta::specta]
+pub async fn get_acp_runtime_status(
+    state: State<'_, AppState>,
+) -> Result<AcpRuntimeStatus, String> {
+    Ok(state.acp.status(&state.db).await)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn refresh_acp_models(state: State<'_, AppState>) -> Result<Vec<CatalogModel>, String> {
+    state.acp.refresh_models(&state).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn start_acp_login(state: State<'_, AppState>) -> Result<AcpLoginOutcome, String> {
+    state.acp.start_login(&state).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn set_acp_binary_path(
+    state: State<'_, AppState>,
+    path: Option<String>,
+) -> Result<AcpRuntimeStatus, String> {
+    state
+        .acp
+        .set_custom_binary_path(&state.db, path.as_deref())
+        .await
+}
+
 fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -1779,6 +1812,8 @@ pub(crate) async fn list_catalog_models_impl(
     let mut models = catalog.models();
     let ollama_ids = ollama_endpoint_ids(&state.db);
     enrich_catalog_models(&mut models, &ollama_ids);
+    let acp_models = AcpRuntimeManager::load_cached_models(&state.db);
+    models.extend(acp_models);
     let gen_after = state.db.catalog_generation();
     let cached = state.catalog_cache.set_for_generation(gen_after, models);
     Ok((*cached).clone())

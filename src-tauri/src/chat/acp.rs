@@ -1,0 +1,1076 @@
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex as StdMutex};
+use std::time::{Duration, Instant};
+
+use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
+use base64::Engine;
+use seri_core::{
+    AcpError, AcpPermissionOption, AcpPermissionOutcome, AcpPermissionRequest, AcpPromptBlock,
+    AcpSessionNewParams, AcpSessionUpdate, ConversationArchive, DoneReason, InterruptRequest,
+    InterruptResponse, PermissionDecisionKind, SessionTurnGuard, TodoItem, TodoStatus, TurnEvent,
+    DEFAULT_ACP_REQUEST_TIMEOUT,
+};
+use seri_providers::{ChatMessage, ContentPart, CostReport, CostStatus, MessageRole, TokenUsage};
+use seri_storage::models::{
+    Project, SessionAgentState, SessionRuntimeKind, SessionSummary, SessionWorkspaceMode,
+};
+use seri_tools::PermissionMode;
+use uuid::Uuid;
+
+use crate::acp::{
+    format_acp_error, AcpSessionEvent, ANTIGRAVITY_ACP_AGENT_ID, ANTIGRAVITY_ACP_PROVIDER_ID,
+};
+use crate::permissions::resolve_effective_policy;
+use crate::state::{AppState, SessionInterruptPayload, SESSION_INTERRUPT_REQUESTED_EVENT};
+
+use super::routing::credential_kind_to_str;
+use super::{
+    build_user_message_parts, derive_session_title, load_session_transcript_impl, SendChatInput,
+    SessionStateGuard, SessionTranscriptView, TurnOriginMeta, DEFAULT_SESSION_TITLE,
+};
+
+const ACP_PROMPT_DEFAULT_TIMEOUT: Duration = Duration::from_secs(15 * 60);
+const ACP_TOOL_PREVIEW_MAX_CHARS: usize = 2_000;
+
+pub(super) fn is_acp_provider(provider_id: &str) -> bool {
+    provider_id
+        .trim()
+        .eq_ignore_ascii_case(ANTIGRAVITY_ACP_PROVIDER_ID)
+}
+
+pub(super) async fn execute_acp_turn_impl<F>(
+    state: &AppState,
+    turn_guard: SessionTurnGuard,
+    session: SessionSummary,
+    project: Project,
+    input: SendChatInput,
+    origin: TurnOriginMeta,
+    on_event: F,
+) -> Result<SessionTranscriptView, String>
+where
+    F: FnMut(TurnEvent) + Send + 'static,
+{
+    let session_id = session.id.clone();
+    let cancel = turn_guard.cancel_token();
+    let mut state_guard = SessionStateGuard::enter(state, &session_id, &session.project_id);
+
+    let trimmed_text = input.text.trim().to_string();
+    let user_parts =
+        build_user_message_parts(state, &session_id, &trimmed_text, &input.attachment_shas)?;
+
+    let mut archive =
+        ConversationArchive::load_from_db(&state.db, &session_id).map_err(|err| err.to_string())?;
+    let should_auto_title = session.agent_name.is_none()
+        && session.title == DEFAULT_SESSION_TITLE
+        && archive.messages.is_empty();
+
+    archive.push(ChatMessage {
+        role: MessageRole::User,
+        parts: user_parts,
+    });
+
+    let requested_model_id = input.model_id.trim().to_string();
+    state
+        .db
+        .update_session_route(
+            &session_id,
+            ANTIGRAVITY_ACP_PROVIDER_ID,
+            &requested_model_id,
+            credential_kind_to_str(seri_providers::CredentialKind::Subscription),
+            input.reasoning_effort.map(|e| e.as_str()),
+        )
+        .map_err(|err| err.to_string())?;
+
+    if should_auto_title {
+        if let Some(auto_title) = derive_session_title(&trimmed_text) {
+            let _ = state.db.update_session_title(&session_id, &auto_title);
+        }
+    }
+
+    let cwd_path = resolve_acp_cwd(state, &session, &project)?;
+    let cwd_str = cwd_path.to_string_lossy().to_string();
+
+    let effective_policy = resolve_effective_policy(&state.db, &session.project_id)?;
+
+    // Fail closed with zero silent fallback to API keys if `agy` is missing or fails to launch.
+    let client = state.acp.ensure_connected(&state.db).await?;
+
+    let acp_session_id = match session.acp_session_id.as_deref() {
+        Some(existing) if !existing.trim().is_empty() && state.acp.is_session_known(existing) => {
+            existing.to_string()
+        }
+        _ => {
+            let created = client
+                .session_new(
+                    AcpSessionNewParams {
+                        cwd: cwd_str,
+                        mcp_servers: Vec::new(),
+                    },
+                    DEFAULT_ACP_REQUEST_TIMEOUT,
+                )
+                .await
+                .map_err(|err| {
+                    let msg = format_acp_error("session/new", &err, &client.stderr_tail());
+                    state.acp.set_last_error(Some(msg.clone()));
+                    msg
+                })?;
+            state.acp.mark_session_known(&created.session_id);
+            state
+                .db
+                .update_session_acp_binding(
+                    &session_id,
+                    SessionRuntimeKind::Acp,
+                    Some(ANTIGRAVITY_ACP_AGENT_ID),
+                    Some(&created.session_id),
+                )
+                .map_err(|err| err.to_string())?;
+            created.session_id
+        }
+    };
+
+    if session.runtime_kind != SessionRuntimeKind::Acp
+        || session.acp_agent_id.as_deref() != Some(ANTIGRAVITY_ACP_AGENT_ID)
+    {
+        let _ = state.db.update_session_acp_binding(
+            &session_id,
+            SessionRuntimeKind::Acp,
+            Some(ANTIGRAVITY_ACP_AGENT_ID),
+            Some(&acp_session_id),
+        );
+    }
+
+    // Best-effort model + mode sync on the ACP session.
+    if !requested_model_id.is_empty()
+        && client
+            .session_set_config_option(
+                &acp_session_id,
+                "model",
+                &requested_model_id,
+                DEFAULT_ACP_REQUEST_TIMEOUT,
+            )
+            .await
+            .is_err()
+    {
+        let _ = client
+            .session_set_model(
+                &acp_session_id,
+                &requested_model_id,
+                DEFAULT_ACP_REQUEST_TIMEOUT,
+            )
+            .await;
+    }
+
+    let desired_mode = if input.plan_mode {
+        "plan"
+    } else {
+        match effective_policy.mode {
+            PermissionMode::Auto => "accept-edits",
+            _ => "default",
+        }
+    };
+    let _ = client
+        .session_set_mode(&acp_session_id, desired_mode, DEFAULT_ACP_REQUEST_TIMEOUT)
+        .await;
+
+    let prompt_blocks =
+        build_acp_prompt_blocks(state, &session_id, &trimmed_text, &input.attachment_shas)?;
+
+    let (_registration, mut rx) = state.acp.register_turn_listener(&acp_session_id);
+    let started_at = Instant::now();
+    let timeout = input
+        .max_duration_secs
+        .map(|secs| Duration::from_secs(u64::from(secs)))
+        .unwrap_or(ACP_PROMPT_DEFAULT_TIMEOUT);
+
+    let shared_on_event = Arc::new(StdMutex::new(on_event));
+    let state_for_pump = state.clone();
+    let session_id_for_pump = session_id.clone();
+    let project_id_for_pump = session.project_id.clone();
+    let cancel_for_pump = cancel.clone();
+    let emit_for_pump = Arc::clone(&shared_on_event);
+    let is_bg = origin.is_background_mailbox;
+
+    let pump_handle = tokio::spawn(async move {
+        let mut assistant_text = String::new();
+        let mut tool_calls: Vec<(String, String, String)> = Vec::new();
+        let mut tool_names: HashMap<String, String> = HashMap::new();
+        let mut finished_tools: HashSet<String> = HashSet::new();
+        let mut tool_results: Vec<(String, String, bool)> = Vec::new();
+
+        while let Some(ev) = rx.recv().await {
+            match ev {
+                AcpSessionEvent::SessionUpdate(update) => match update {
+                    AcpSessionUpdate::AgentMessageChunk { text } => {
+                        if !text.is_empty() {
+                            assistant_text.push_str(&text);
+                            emit_event(&emit_for_pump, TurnEvent::TextDelta { text });
+                        }
+                    }
+                    AcpSessionUpdate::AgentThoughtChunk { text } => {
+                        if !text.is_empty() {
+                            emit_event(&emit_for_pump, TurnEvent::ReasoningDelta { text });
+                        }
+                    }
+                    AcpSessionUpdate::ToolCall {
+                        tool_call_id,
+                        title,
+                        raw_input,
+                        ..
+                    } => {
+                        let call_id = if tool_call_id.is_empty() {
+                            format!("acp-call-{}", Uuid::new_v4())
+                        } else {
+                            tool_call_id
+                        };
+                        let args_json = raw_input
+                            .and_then(|v| serde_json::to_string(&v).ok())
+                            .unwrap_or_else(|| "{}".to_string());
+                        if !tool_names.contains_key(&call_id) {
+                            tool_names.insert(call_id.clone(), title.clone());
+                            tool_calls.push((call_id.clone(), title.clone(), args_json.clone()));
+                            emit_event(
+                                &emit_for_pump,
+                                TurnEvent::ToolCall {
+                                    call_id,
+                                    name: title,
+                                    arguments_json: args_json,
+                                },
+                            );
+                        }
+                    }
+                    AcpSessionUpdate::ToolCallUpdate {
+                        tool_call_id,
+                        title,
+                        status,
+                        content,
+                        raw_output,
+                        is_error,
+                    } => {
+                        let is_terminal = matches!(
+                            status.as_deref(),
+                            Some("completed" | "failed" | "error" | "rejected")
+                        );
+                        if is_terminal && finished_tools.insert(tool_call_id.clone()) {
+                            let name = title
+                                .or_else(|| tool_names.get(&tool_call_id).cloned())
+                                .unwrap_or_else(|| "ACP tool".to_string());
+                            let raw_preview = content
+                                .or_else(|| raw_output.and_then(|v| serde_json::to_string(&v).ok()))
+                                .unwrap_or_else(|| {
+                                    status.clone().unwrap_or_else(|| "completed".to_string())
+                                });
+                            let preview: String = raw_preview
+                                .chars()
+                                .take(ACP_TOOL_PREVIEW_MAX_CHARS)
+                                .collect();
+                            tool_results.push((tool_call_id.clone(), preview.clone(), is_error));
+                            emit_event(
+                                &emit_for_pump,
+                                TurnEvent::ToolResult {
+                                    call_id: tool_call_id,
+                                    name,
+                                    output_preview: preview,
+                                    is_error,
+                                },
+                            );
+                        }
+                    }
+                    AcpSessionUpdate::Plan { entries } => {
+                        let items: Vec<TodoItem> = entries
+                            .into_iter()
+                            .enumerate()
+                            .map(|(idx, entry)| TodoItem {
+                                id: format!("acp-plan-{}", idx + 1),
+                                content: entry.content,
+                                status: match entry.status.as_str() {
+                                    "completed" | "done" => TodoStatus::Done,
+                                    "in_progress" | "in-progress" => TodoStatus::InProgress,
+                                    _ => TodoStatus::Pending,
+                                },
+                            })
+                            .collect();
+                        emit_event(&emit_for_pump, TurnEvent::TodoUpdated { items });
+                    }
+                    AcpSessionUpdate::CurrentModeUpdate { .. }
+                    | AcpSessionUpdate::ConfigOptionsUpdate { .. }
+                    | AcpSessionUpdate::Other { .. } => {}
+                },
+                AcpSessionEvent::PermissionRequest { request, responder } => {
+                    let interrupt_id = Uuid::new_v4().to_string();
+                    let interrupt_req =
+                        build_interrupt_from_acp_permission(&interrupt_id, &request);
+                    state_for_pump.set_session_agent_state(
+                        &session_id_for_pump,
+                        &project_id_for_pump,
+                        SessionAgentState::WaitingHuman,
+                    );
+                    emit_event(
+                        &emit_for_pump,
+                        TurnEvent::InterruptRequested {
+                            request: interrupt_req.clone(),
+                        },
+                    );
+                    if is_bg {
+                        state_for_pump.emit_ui_event(
+                            SESSION_INTERRUPT_REQUESTED_EVENT,
+                            &SessionInterruptPayload {
+                                session_id: session_id_for_pump.clone(),
+                                project_id: project_id_for_pump.clone(),
+                                request: interrupt_req.clone(),
+                            },
+                        );
+                    }
+
+                    let outcome = match state_for_pump
+                        .interrupts
+                        .request(&session_id_for_pump, interrupt_req, &cancel_for_pump)
+                        .await
+                    {
+                        Ok(InterruptResponse::PermissionDecision { decision, .. }) => {
+                            map_decision_to_acp_outcome(decision, &request.options)
+                        }
+                        _ => AcpPermissionOutcome::Cancelled,
+                    };
+
+                    state_for_pump.set_session_agent_state(
+                        &session_id_for_pump,
+                        &project_id_for_pump,
+                        SessionAgentState::Working,
+                    );
+                    emit_event(
+                        &emit_for_pump,
+                        TurnEvent::InterruptResolved { interrupt_id },
+                    );
+                    let _ = responder.respond(outcome);
+                }
+                AcpSessionEvent::TransportClosed { stderr_tail, .. } => {
+                    let msg = if stderr_tail.is_empty() {
+                        "Google Antigravity ACP runtime disconnected unexpectedly.".to_string()
+                    } else {
+                        format!("Google Antigravity ACP runtime disconnected: {stderr_tail}")
+                    };
+                    emit_event(&emit_for_pump, TurnEvent::Error { message: msg });
+                    break;
+                }
+            }
+        }
+
+        (assistant_text, tool_calls, tool_results)
+    });
+
+    let prompt_outcome = client
+        .session_prompt(&acp_session_id, prompt_blocks, cancel.clone(), timeout)
+        .await;
+
+    // Drop the listener registration so the pump drains remaining buffered events and exits.
+    drop(_registration);
+    let (assistant_text, tool_calls, tool_results) = pump_handle
+        .await
+        .map_err(|err| format!("ACP stream task failed: {err}"))?;
+
+    let latency_ms = u32::try_from(started_at.elapsed().as_millis()).unwrap_or(u32::MAX);
+    let cost = CostReport {
+        amount_usd: None,
+        status: CostStatus::Included,
+        source: ANTIGRAVITY_ACP_PROVIDER_ID.to_string(),
+    };
+
+    // Persist assistant output + tool summaries into SQLite (automatically redacted & FTS5-indexed).
+    persist_acp_turn_messages(
+        &mut archive,
+        &state.db,
+        &session_id,
+        &assistant_text,
+        &tool_calls,
+        &tool_results,
+    )?;
+
+    match prompt_outcome {
+        Ok(res) => {
+            let reason = match res.stop_reason.as_str() {
+                "cancelled" => DoneReason::Aborted,
+                "max_turn_requests" | "max_tokens" => DoneReason::MaxIterations,
+                "refusal" => DoneReason::ModelRefusal,
+                _ => DoneReason::NoToolCall,
+            };
+            emit_event(
+                &shared_on_event,
+                TurnEvent::Usage {
+                    usage: TokenUsage::default(),
+                    cost: cost.clone(),
+                    served_provider: ANTIGRAVITY_ACP_PROVIDER_ID.to_string(),
+                    latency_ms,
+                },
+            );
+            emit_event(
+                &shared_on_event,
+                TurnEvent::Done {
+                    reason,
+                    total_usage: TokenUsage::default(),
+                    total_cost: cost,
+                },
+            );
+            state_guard.set_final(SessionAgentState::Idle);
+            drop(state_guard);
+            drop(turn_guard);
+            load_session_transcript_impl(state, &session_id)
+        }
+        Err(AcpError::Cancelled) => {
+            emit_event(
+                &shared_on_event,
+                TurnEvent::Done {
+                    reason: DoneReason::Aborted,
+                    total_usage: TokenUsage::default(),
+                    total_cost: cost,
+                },
+            );
+            state_guard.set_final(SessionAgentState::Idle);
+            drop(state_guard);
+            drop(turn_guard);
+            load_session_transcript_impl(state, &session_id)
+        }
+        Err(err) => {
+            let msg = format_acp_error("session/prompt", &err, &client.stderr_tail());
+            state.acp.set_last_error(Some(msg.clone()));
+            emit_event(
+                &shared_on_event,
+                TurnEvent::Error {
+                    message: msg.clone(),
+                },
+            );
+            state_guard.set_final(SessionAgentState::Error);
+            drop(state_guard);
+            drop(turn_guard);
+            Err(msg)
+        }
+    }
+}
+
+fn emit_event<F: FnMut(TurnEvent)>(slot: &Arc<StdMutex<F>>, event: TurnEvent) {
+    if let Ok(mut cb) = slot.lock() {
+        cb(event);
+    }
+}
+
+fn resolve_acp_cwd(
+    state: &AppState,
+    session: &SessionSummary,
+    project: &Project,
+) -> Result<PathBuf, String> {
+    match session.workspace_mode {
+        SessionWorkspaceMode::Worktree => {
+            let wt_raw = session.worktree_path.as_deref().ok_or_else(|| {
+                "Session is configured for worktree isolation, but its worktree path is missing."
+                    .to_string()
+            })?;
+            let wt_path = PathBuf::from(wt_raw);
+            if !wt_path.exists() {
+                return Err(format!(
+                    "Session worktree '{}' no longer exists on disk. Discard or recreate the session worktree.",
+                    wt_path.display()
+                ));
+            }
+            Ok(wt_path)
+        }
+        SessionWorkspaceMode::Inherit => Ok(project
+            .roots
+            .first()
+            .map(PathBuf::from)
+            .unwrap_or_else(|| state.data_dir.clone())),
+    }
+}
+
+fn build_acp_prompt_blocks(
+    state: &AppState,
+    session_id: &str,
+    text: &str,
+    attachment_shas: &[String],
+) -> Result<Vec<AcpPromptBlock>, String> {
+    let mut blocks = Vec::new();
+    if !text.is_empty() {
+        blocks.push(AcpPromptBlock::Text {
+            text: text.to_string(),
+        });
+    }
+    for sha in attachment_shas {
+        if let Ok((mime, bytes)) = state.artifacts.read_artifact(&state.db, session_id, sha) {
+            blocks.push(AcpPromptBlock::Image {
+                data: BASE64_STANDARD.encode(&bytes),
+                mime_type: mime,
+            });
+        }
+    }
+    if blocks.is_empty() {
+        blocks.push(AcpPromptBlock::Text {
+            text: String::new(),
+        });
+    }
+    Ok(blocks)
+}
+
+fn build_interrupt_from_acp_permission(
+    interrupt_id: &str,
+    req: &AcpPermissionRequest,
+) -> InterruptRequest {
+    let allow_project_grant = req
+        .options
+        .iter()
+        .any(|opt| matches!(opt.kind.as_deref(), Some("allow_always" | "allowAlways")));
+    let detail = req
+        .raw_input
+        .as_ref()
+        .and_then(|v| serde_json::to_string_pretty(v).ok())
+        .unwrap_or_else(|| req.title.clone());
+    InterruptRequest::PermissionApproval {
+        interrupt_id: interrupt_id.to_string(),
+        call_id: req
+            .tool_call_id
+            .clone()
+            .unwrap_or_else(|| format!("acp-perm-{interrupt_id}")),
+        tool_name: req.title.clone(),
+        category: req
+            .kind
+            .clone()
+            .unwrap_or_else(|| "antigravity-acp".to_string()),
+        summary: format!("Google Antigravity requested permission: {}", req.title),
+        detail,
+        allow_project_grant,
+        suggested_shell_prefix: None,
+    }
+}
+
+pub(super) fn map_decision_to_acp_outcome(
+    decision: PermissionDecisionKind,
+    options: &[AcpPermissionOption],
+) -> AcpPermissionOutcome {
+    let find_by_kinds = |kinds: &[&str]| -> Option<String> {
+        options
+            .iter()
+            .find(|opt| opt.kind.as_deref().is_some_and(|k| kinds.contains(&k)))
+            .map(|opt| opt.option_id.clone())
+    };
+
+    match decision {
+        PermissionDecisionKind::AllowOnce => {
+            if let Some(id) = find_by_kinds(&["allow_once", "allowOnce", "allow"]) {
+                AcpPermissionOutcome::Selected { option_id: id }
+            } else if let Some(first_allow) = options
+                .iter()
+                .find(|opt| opt.option_id.to_ascii_lowercase().contains("allow"))
+            {
+                AcpPermissionOutcome::Selected {
+                    option_id: first_allow.option_id.clone(),
+                }
+            } else {
+                AcpPermissionOutcome::Cancelled
+            }
+        }
+        PermissionDecisionKind::AllowProject | PermissionDecisionKind::AllowPrefix => {
+            if let Some(id) =
+                find_by_kinds(&["allow_always", "allowAlways", "allow_once", "allowOnce"])
+            {
+                AcpPermissionOutcome::Selected { option_id: id }
+            } else if let Some(first_allow) = options
+                .iter()
+                .find(|opt| opt.option_id.to_ascii_lowercase().contains("allow"))
+            {
+                AcpPermissionOutcome::Selected {
+                    option_id: first_allow.option_id.clone(),
+                }
+            } else {
+                AcpPermissionOutcome::Cancelled
+            }
+        }
+        PermissionDecisionKind::Deny => {
+            if let Some(id) =
+                find_by_kinds(&["reject_once", "rejectOnce", "reject_always", "reject"])
+            {
+                AcpPermissionOutcome::Selected { option_id: id }
+            } else if let Some(first_reject) = options.iter().find(|opt| {
+                let lower = opt.option_id.to_ascii_lowercase();
+                lower.contains("reject") || lower.contains("deny")
+            }) {
+                AcpPermissionOutcome::Selected {
+                    option_id: first_reject.option_id.clone(),
+                }
+            } else {
+                AcpPermissionOutcome::Cancelled
+            }
+        }
+    }
+}
+
+fn persist_acp_turn_messages(
+    archive: &mut ConversationArchive,
+    db: &seri_storage::db::Database,
+    session_id: &str,
+    assistant_text: &str,
+    tool_calls: &[(String, String, String)],
+    tool_results: &[(String, String, bool)],
+) -> Result<(), String> {
+    if !tool_calls.is_empty() {
+        let mut parts = Vec::with_capacity(tool_calls.len());
+        for (id, name, arguments_json) in tool_calls {
+            let arguments = serde_json::from_str::<serde_json::Value>(arguments_json)
+                .unwrap_or_else(|_| serde_json::json!({}));
+            parts.push(ContentPart::ToolCall {
+                id: id.clone(),
+                name: name.clone(),
+                arguments,
+            });
+        }
+        archive.push(ChatMessage {
+            role: MessageRole::Assistant,
+            parts,
+        });
+    }
+
+    for (call_id, output, is_error) in tool_results {
+        archive.push(ChatMessage {
+            role: MessageRole::Tool,
+            parts: vec![ContentPart::ToolResult {
+                tool_call_id: call_id.clone(),
+                content: output.clone(),
+                is_error: *is_error,
+            }],
+        });
+    }
+
+    let trimmed_assistant = assistant_text.trim();
+    if !trimmed_assistant.is_empty() {
+        archive.push(ChatMessage {
+            role: MessageRole::Assistant,
+            parts: vec![ContentPart::Text {
+                text: assistant_text.to_string(),
+            }],
+        });
+    }
+
+    archive
+        .persist_to_db(db, session_id, &HashSet::new())
+        .map_err(|err| err.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex as StdMutex};
+
+    use serde_json::{json, Value};
+    use seri_core::{AcpClient, InterruptRequest, InterruptResponse, StderrRingBuffer};
+    use seri_providers::CredentialKind;
+    use seri_storage::models::{CreateSessionInput, SessionRuntimeKind, GENERAL_PROJECT_ID};
+    use seri_storage::secrets::{MemorySecretStore, SecretKey};
+    use tempfile::tempdir;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    use crate::acp::{AcpRuntimeManager, ANTIGRAVITY_ACP_AGENT_ID, ANTIGRAVITY_ACP_PROVIDER_ID};
+    use crate::chat::{
+        compact_session_impl, execute_session_turn_impl, generate_session_title_impl,
+        resolve_interrupt_impl, GenerateSessionTitleInput, SendChatInput, TurnOriginMeta,
+    };
+    use crate::commands::list_catalog_models_impl;
+    use crate::state::AppState;
+
+    use super::*;
+
+    async fn send_mock_line<W: AsyncWriteExt + Unpin>(writer: &mut W, payload: &Value) {
+        let mut line = serde_json::to_string(payload).expect("serialize");
+        line.push('\n');
+        writer.write_all(line.as_bytes()).await.expect("write");
+        writer.flush().await.expect("flush");
+    }
+
+    fn make_test_state() -> (tempfile::TempDir, AppState) {
+        let dir = tempdir().unwrap();
+        let state = AppState::init_with_secrets(
+            dir.path().to_path_buf(),
+            Arc::new(MemorySecretStore::new()),
+        )
+        .unwrap();
+        (dir, state)
+    }
+
+    #[tokio::test]
+    async fn acp_runtime_lazy_boot_refresh_turn_interrupt_and_persistence() {
+        let (_dir, state) = make_test_state();
+
+        // Zero subprocesses at startup.
+        assert!(!state.acp.is_running());
+
+        let (client_read, mut server_write) = tokio::io::duplex(64 * 1024);
+        let (server_read, client_write) = tokio::io::duplex(64 * 1024);
+
+        let server_task = tokio::spawn(async move {
+            let mut lines = BufReader::new(server_read).lines();
+            let mut next_sess_num = 1u32;
+
+            while let Ok(Some(raw)) = lines.next_line().await {
+                let msg: Value = serde_json::from_str(&raw).unwrap();
+                let method = msg.get("method").and_then(Value::as_str).unwrap_or("");
+                let id = msg.get("id").cloned();
+
+                match method {
+                    "initialize" => {
+                        send_mock_line(
+                            &mut server_write,
+                            &json!({
+                                "jsonrpc": "2.0",
+                                "id": id,
+                                "result": {
+                                    "protocolVersion": 1,
+                                    "agentInfo": { "name": "antigravity-mock", "version": "0.9.0" },
+                                    "authMethods": [{ "id": "google", "name": "Google Account" }]
+                                }
+                            }),
+                        )
+                        .await;
+                    }
+                    "session/new" => {
+                        let sid = format!("acp-sess-{next_sess_num}");
+                        next_sess_num += 1;
+                        send_mock_line(
+                            &mut server_write,
+                            &json!({
+                                "jsonrpc": "2.0",
+                                "id": id,
+                                "result": {
+                                    "sessionId": sid,
+                                    "configOptions": [{
+                                        "id": "model",
+                                        "name": "Model",
+                                        "category": "model",
+                                        "currentValue": "gemini-3.1-pro",
+                                        "options": [
+                                            { "value": "gemini-3.1-pro", "name": "Gemini 3.1 Pro" },
+                                            { "value": "gemini-3.1-flash", "name": "Gemini 3.1 Flash" }
+                                        ]
+                                    }]
+                                }
+                            }),
+                        )
+                        .await;
+                    }
+                    "session/set_config_option" | "session/set_model" | "session/set_mode" => {
+                        send_mock_line(
+                            &mut server_write,
+                            &json!({ "jsonrpc": "2.0", "id": id, "result": {} }),
+                        )
+                        .await;
+                    }
+                    "session/prompt" => {
+                        let sid = msg["params"]["sessionId"].as_str().unwrap().to_string();
+                        send_mock_line(
+                            &mut server_write,
+                            &json!({
+                                "jsonrpc": "2.0",
+                                "method": "session/update",
+                                "params": {
+                                    "sessionId": sid,
+                                    "update": {
+                                        "sessionUpdate": "agent_thought_chunk",
+                                        "content": { "type": "text", "text": "Inspecting workspace" }
+                                    }
+                                }
+                            }),
+                        )
+                        .await;
+                        send_mock_line(
+                            &mut server_write,
+                            &json!({
+                                "jsonrpc": "2.0",
+                                "method": "session/update",
+                                "params": {
+                                    "sessionId": sid,
+                                    "update": {
+                                        "sessionUpdate": "tool_call",
+                                        "toolCallId": "acp-tc-1",
+                                        "title": "Run tests",
+                                        "kind": "execute",
+                                        "rawInput": { "cmd": "cargo test" }
+                                    }
+                                }
+                            }),
+                        )
+                        .await;
+                        // Interactive permission handshake -> InterruptGate
+                        send_mock_line(
+                            &mut server_write,
+                            &json!({
+                                "jsonrpc": "2.0",
+                                "id": "perm-e2e",
+                                "method": "session/request_permission",
+                                "params": {
+                                    "sessionId": sid,
+                                    "toolCall": {
+                                        "toolCallId": "acp-tc-1",
+                                        "title": "Run tests",
+                                        "kind": "execute",
+                                        "rawInput": { "cmd": "cargo test" }
+                                    },
+                                    "options": [
+                                        { "optionId": "allow_once", "name": "Allow Once", "kind": "allow_once" },
+                                        { "optionId": "reject_once", "name": "Reject", "kind": "reject_once" }
+                                    ]
+                                }
+                            }),
+                        )
+                        .await;
+
+                        let perm_reply: Value =
+                            serde_json::from_str(&lines.next_line().await.unwrap().unwrap())
+                                .unwrap();
+                        assert_eq!(perm_reply["id"], "perm-e2e");
+                        assert_eq!(perm_reply["result"]["outcome"]["optionId"], "allow_once");
+
+                        send_mock_line(
+                            &mut server_write,
+                            &json!({
+                                "jsonrpc": "2.0",
+                                "method": "session/update",
+                                "params": {
+                                    "sessionId": sid,
+                                    "update": {
+                                        "sessionUpdate": "tool_call_update",
+                                        "toolCallId": "acp-tc-1",
+                                        "status": "completed",
+                                        "content": { "type": "text", "text": "ok" }
+                                    }
+                                }
+                            }),
+                        )
+                        .await;
+                        send_mock_line(
+                            &mut server_write,
+                            &json!({
+                                "jsonrpc": "2.0",
+                                "method": "session/update",
+                                "params": {
+                                    "sessionId": sid,
+                                    "update": {
+                                        "sessionUpdate": "agent_message_chunk",
+                                        "content": { "type": "text", "text": "ACP turn succeeded cleanly." }
+                                    }
+                                }
+                            }),
+                        )
+                        .await;
+                        send_mock_line(
+                            &mut server_write,
+                            &json!({
+                                "jsonrpc": "2.0",
+                                "id": id,
+                                "result": { "stopReason": "end_turn" }
+                            }),
+                        )
+                        .await;
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+        });
+
+        let client_cell = Arc::new(StdMutex::new(Some((client_read, client_write))));
+        state.acp.set_test_connector(Arc::new(move || {
+            let (r, w) = client_cell
+                .lock()
+                .unwrap()
+                .take()
+                .expect("connector called once");
+            Ok(AcpClient::from_io(r, w, StderrRingBuffer::default()))
+        }));
+
+        // 1. Refresh models -> caches in SQLite + surfaces in list_catalog_models_impl
+        let refreshed = state.acp.refresh_models(&state).await.unwrap();
+        assert_eq!(refreshed.len(), 2);
+        assert_eq!(refreshed[0].provider_id, ANTIGRAVITY_ACP_PROVIDER_ID);
+        assert!(refreshed[0].pricing.is_none());
+
+        let catalog = list_catalog_models_impl(&state, false).await.unwrap();
+        assert!(catalog.iter().any(
+            |m| m.provider_id == ANTIGRAVITY_ACP_PROVIDER_ID && m.model_id == "gemini-3.1-pro"
+        ));
+
+        // 2. Run an ACP turn and approve the interactive permission via InterruptGate
+        let session = state
+            .db
+            .create_session(CreateSessionInput {
+                project_id: GENERAL_PROJECT_ID.to_string(),
+                title: None,
+            })
+            .unwrap();
+
+        let captured_events = Arc::new(StdMutex::new(Vec::<TurnEvent>::new()));
+        let captured_for_cb = Arc::clone(&captured_events);
+        let state_for_approve = state.clone();
+        let sid_for_approve = session.id.clone();
+
+        let transcript = execute_session_turn_impl(
+            &state,
+            SendChatInput {
+                session_id: session.id.clone(),
+                text: "Verify the repo tests".to_string(),
+                provider_id: ANTIGRAVITY_ACP_PROVIDER_ID.to_string(),
+                model_id: "gemini-3.1-pro".to_string(),
+                credential_kind: CredentialKind::Subscription,
+                credential_id: None,
+                reasoning_effort: None,
+                context_window: None,
+                speed_mode: None,
+                attachment_shas: Vec::new(),
+                plan_mode: false,
+                max_duration_secs: Some(30),
+            },
+            TurnOriginMeta::default(),
+            move |ev| {
+                if let TurnEvent::InterruptRequested {
+                    request:
+                        InterruptRequest::PermissionApproval {
+                            ref interrupt_id, ..
+                        },
+                } = ev
+                {
+                    let approve_state = state_for_approve.clone();
+                    let approve_sid = sid_for_approve.clone();
+                    let iid = interrupt_id.clone();
+                    tokio::spawn(async move {
+                        let _ = resolve_interrupt_impl(
+                            &approve_state,
+                            &approve_sid,
+                            &iid,
+                            InterruptResponse::PermissionDecision {
+                                decision: PermissionDecisionKind::AllowOnce,
+                                note: None,
+                                granted_prefix: None,
+                            },
+                        )
+                        .await;
+                    });
+                }
+                captured_for_cb.lock().unwrap().push(ev);
+            },
+        )
+        .await
+        .expect("ACP turn should succeed");
+
+        assert_eq!(transcript.session.runtime_kind, SessionRuntimeKind::Acp);
+        assert_eq!(
+            transcript.session.acp_agent_id.as_deref(),
+            Some(ANTIGRAVITY_ACP_AGENT_ID)
+        );
+        assert!(transcript.session.acp_session_id.is_some());
+
+        {
+            let events = captured_events.lock().unwrap();
+            assert!(events
+                .iter()
+                .any(|e| matches!(e, TurnEvent::ReasoningDelta { .. })));
+            assert!(events
+                .iter()
+                .any(|e| matches!(e, TurnEvent::InterruptRequested { .. })));
+            assert!(events
+                .iter()
+                .any(|e| matches!(e, TurnEvent::ToolCall { .. })));
+            assert!(events
+                .iter()
+                .any(|e| matches!(e, TurnEvent::ToolResult { .. })));
+            assert!(events.iter().any(|e| matches!(
+                e,
+                TurnEvent::Done {
+                    reason: DoneReason::NoToolCall,
+                    ..
+                }
+            )));
+        }
+
+        // Persisted in SQLite + FTS5
+        let hits = state
+            .db
+            .search_messages(None, "ACP turn succeeded cleanly", 10)
+            .unwrap();
+        assert_eq!(hits.len(), 1);
+
+        // No-proxy compliance: title generation & compaction never call `agy acp`
+        let titled = generate_session_title_impl(
+            &state,
+            GenerateSessionTitleInput {
+                session_id: session.id.clone(),
+                provider_id: ANTIGRAVITY_ACP_PROVIDER_ID.to_string(),
+                model_id: "gemini-3.1-pro".to_string(),
+                credential_kind: CredentialKind::Subscription,
+                credential_id: None,
+                expected_current_title: None,
+            },
+        )
+        .await
+        .unwrap();
+        assert!(!titled.title.is_empty());
+
+        let compact_err = compact_session_impl(&state, &session.id, None)
+            .await
+            .unwrap_err();
+        assert!(compact_err.contains("Antigravity (ACP)"));
+
+        server_task.await.unwrap();
+        state.acp.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn acp_missing_binary_fails_closed_without_api_key_fallback() {
+        let (_dir, state) = make_test_state();
+        // Configure a real metered Gemini API key in secrets to verify ZERO silent fallback.
+        state
+            .secrets
+            .set(
+                &SecretKey::provider_api_key("google").unwrap(),
+                "AIzaSyFakeMeteredKey1234567890",
+            )
+            .unwrap();
+        // Point custom binary path to a non-existent path so PATH cannot interfere.
+        state
+            .db
+            .set_setting(
+                crate::acp::ACP_BINARY_PATH_SETTING_KEY,
+                &Value::String("/nonexistent/path/to/agy-missing".to_string()),
+            )
+            .unwrap();
+
+        let session = state
+            .db
+            .create_session(CreateSessionInput {
+                project_id: GENERAL_PROJECT_ID.to_string(),
+                title: None,
+            })
+            .unwrap();
+
+        let err = execute_session_turn_impl(
+            &state,
+            SendChatInput {
+                session_id: session.id.clone(),
+                text: "Hello".to_string(),
+                provider_id: ANTIGRAVITY_ACP_PROVIDER_ID.to_string(),
+                model_id: "gemini-3.1-pro".to_string(),
+                credential_kind: CredentialKind::Subscription,
+                credential_id: None,
+                reasoning_effort: None,
+                context_window: None,
+                speed_mode: None,
+                attachment_shas: Vec::new(),
+                plan_mode: false,
+                max_duration_secs: None,
+            },
+            TurnOriginMeta::default(),
+            |_| {},
+        )
+        .await
+        .unwrap_err();
+
+        assert!(
+            err.contains("Antigravity CLI") || err.contains("agy"),
+            "expected actionable missing-binary error, got: {err}"
+        );
+        assert!(!state.acp.is_running());
+        assert!(AcpRuntimeManager::load_cached_models(&state.db).is_empty());
+    }
+}

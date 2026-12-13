@@ -22,6 +22,8 @@ use tauri::http::{header, Response, StatusCode};
 use tauri::Manager;
 use tokio_util::sync::CancellationToken;
 
+use crate::acp::AcpRuntimeManager;
+
 pub const SERI_DATA_DIR_ENV: &str = "SERI_DATA_DIR";
 pub const SERI_TEST_MEMORY_SECRETS_ENV: &str = "SERI_TEST_MEMORY_SECRETS";
 pub const SESSION_STATE_CHANGED_EVENT: &str = "session-state-changed";
@@ -113,6 +115,7 @@ pub struct AppState {
     pub policies: PolicyStore,
     pub plugins: PluginManager,
     pub mcp: McpClient,
+    pub acp: AcpRuntimeManager,
     pub trajectories: TrajectoryRecorder,
     pub catalog_cache: Arc<CatalogMemoryCache>,
     pub coordinator: Arc<SessionCoordinator>,
@@ -156,6 +159,7 @@ impl AppState {
         let policies = PolicyStore::from_policies_dir(data_dir.join("policies"));
         let plugins = PluginManager::new(data_dir.join("plugins"));
         let mcp = McpClient::with_oauth(&oauth);
+        let acp = AcpRuntimeManager::new();
         let trajectories = TrajectoryRecorder::new(db.clone());
         Ok(Self {
             db,
@@ -173,6 +177,7 @@ impl AppState {
             policies,
             plugins,
             mcp,
+            acp,
             trajectories,
             catalog_cache: Arc::new(CatalogMemoryCache::default()),
             coordinator: Arc::new(SessionCoordinator::default()),
