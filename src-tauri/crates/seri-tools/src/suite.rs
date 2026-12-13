@@ -28,9 +28,9 @@ use crate::lsp::{
 use crate::policy::PermissionPolicy;
 use crate::safety::{is_inside_roots, normalize_lexical, resolve_against_root};
 use crate::tools::{
-    build_web_http_client, edit_file, glob_files, grep_files, read_file, run_shell, web_fetch,
-    web_search, write_file, GrepMode, GrepOptions, GrepOutput, ReadFileOutput, ShellOptions,
-    WebSearchConfig, MAX_FILE_RESULTS, MAX_MATCHES,
+    build_web_http_client, edit_file_with_options, glob_files, grep_files, read_file, run_shell,
+    web_fetch, web_search, write_file, GrepMode, GrepOptions, GrepOutput, ReadFileOutput,
+    ShellOptions, WebSearchConfig, MAX_FILE_RESULTS, MAX_MATCHES,
 };
 use crate::truncate::cap_tool_result;
 
@@ -127,6 +127,7 @@ pub type BrowserStateCallback = Arc<dyn Fn(&ToolCallContext, bool, Option<&str>)
 
 pub struct ToolSuite {
     gate_context: Arc<Mutex<GateContext>>,
+    has_workspace_roots: bool,
     interrupt_gate: InterruptGate,
     eol_cache: Arc<EolCache>,
     http_client: Client,
@@ -153,8 +154,10 @@ impl ToolSuite {
         interrupt_gate: InterruptGate,
     ) -> Result<Self, ToolError> {
         let http_client = build_web_http_client()?;
+        let has_workspace_roots = !workspace_roots.is_empty();
         Ok(Self {
             gate_context: Arc::new(Mutex::new(GateContext::new(workspace_roots, policy))),
+            has_workspace_roots,
             interrupt_gate,
             eol_cache: Arc::new(EolCache::new()),
             http_client,
@@ -662,10 +665,17 @@ impl ToolSuite {
         let limit_lines = usize_arg(args, "limit_lines");
 
         match read_file(&path, offset_line, limit_lines, &self.eol_cache).await {
-            Ok(ReadFileOutput::Text { content, .. }) => ToolExecutionOutcome::Ok {
-                output_preview: make_preview(&content),
-                output: content,
-            },
+            Ok(ReadFileOutput::Text {
+                content,
+                start_line,
+                ..
+            }) => {
+                let numbered = format_numbered_lines(&content, start_line);
+                ToolExecutionOutcome::Ok {
+                    output_preview: make_preview(&content),
+                    output: numbered,
+                }
+            }
             Ok(ReadFileOutput::Image {
                 mime,
                 bytes_len,
@@ -705,6 +715,10 @@ impl ToolSuite {
         let Some(new_string) = args.get("new_string").and_then(Value::as_str) else {
             return invalid_arg("edit requires a \"new_string\" string");
         };
+        let replace_all = args
+            .get("replace_all")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
 
         let path = resolve_tool_path(raw_path, roots);
         if let Err(outcome) = self
@@ -714,7 +728,9 @@ impl ToolSuite {
             return outcome;
         }
 
-        match edit_file(&path, old_string, new_string, &self.eol_cache).await {
+        match edit_file_with_options(&path, old_string, new_string, replace_all, &self.eol_cache)
+            .await
+        {
             Ok(out) => {
                 self.run_post_write(ctx, "edit", &path, &out.written_bytes)
                     .await;
@@ -975,8 +991,12 @@ impl ToolSuite {
         };
         let root = match str_arg(args, "path") {
             Some(raw_path) => resolve_tool_path(raw_path, roots),
-            None => match roots.first() {
-                Some(primary) => primary.clone(),
+            None => match roots
+                .first()
+                .cloned()
+                .or_else(general_workspace_fallback_dir)
+            {
+                Some(primary) => primary,
                 None => return invalid_arg("glob requires a workspace root or \"path\" argument"),
             },
         };
@@ -1016,8 +1036,12 @@ impl ToolSuite {
         };
         let root = match str_arg(args, "path") {
             Some(raw_path) => resolve_tool_path(raw_path, roots),
-            None => match roots.first() {
-                Some(primary) => primary.clone(),
+            None => match roots
+                .first()
+                .cloned()
+                .or_else(general_workspace_fallback_dir)
+            {
+                Some(primary) => primary,
                 None => return invalid_arg("grep requires a workspace root or \"path\" argument"),
             },
         };
@@ -1133,8 +1157,12 @@ impl ToolSuite {
                 }
                 resolved
             }
-            None => match roots.first() {
-                Some(primary) => primary.clone(),
+            None => match roots
+                .first()
+                .cloned()
+                .or_else(general_workspace_fallback_dir)
+            {
+                Some(primary) => primary,
                 None => {
                     return invalid_arg(
                         "shell requires a workspace root or \"working_dir\" argument",
@@ -1704,7 +1732,28 @@ impl ToolSuite {
 
 impl ToolExecutor for ToolSuite {
     fn definitions(&self) -> Vec<ToolDefinition> {
+        let lsp_active = self.has_workspace_roots
+            && self
+                .lsp_manager
+                .as_ref()
+                .is_some_and(|mgr| mgr.config().enabled);
+        let browser_active = self
+            .browser_manager
+            .as_ref()
+            .is_some_and(|mgr| mgr.config().enabled);
+
         builtin_tool_definitions()
+            .into_iter()
+            .filter(|def| {
+                if def.name.starts_with("lsp_") {
+                    return lsp_active;
+                }
+                if def.name.starts_with("browser_") {
+                    return browser_active;
+                }
+                true
+            })
+            .collect()
     }
 
     fn is_read_only(&self, name: &str) -> bool {
@@ -1738,7 +1787,7 @@ pub fn builtin_tool_definitions() -> Vec<ToolDefinition> {
     vec![
         ToolDefinition {
             name: "read_file".to_string(),
-            description: "Read a file from disk (text or PNG/JPEG/GIF/WebP image <= 4 MiB). Supports optional 1-based line offset and line limit."
+            description: "Read a file from disk (text or PNG/JPEG/GIF/WebP image <= 4 MiB). Text lines are prefixed with 1-based line numbers (`N| line`); omit the `N| ` prefix when passing `old_string` to `edit`. Supports optional `offset_line` and `limit_lines`."
                 .to_string(),
             parameters: json!({
                 "type": "object",
@@ -1753,14 +1802,15 @@ pub fn builtin_tool_definitions() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: "edit".to_string(),
-            description: "Replace a unique text span directly in a file on disk, preserving line endings and returning a multi-hunk diff. Always read the target file first and include enough surrounding context so `old_string` matches uniquely."
+            description: "Replace a unique text span directly in a file on disk, preserving line endings and returning a multi-hunk diff. Always read the target file first, omit any `N| ` line-number prefix from `old_string`, and set `replace_all: true` to replace every exact occurrence."
                 .to_string(),
             parameters: json!({
                 "type": "object",
                 "properties": {
                     "path": { "type": "string", "description": "Target file path." },
-                    "old_string": { "type": "string", "description": "Unique text snippet to replace." },
-                    "new_string": { "type": "string", "description": "Replacement text." }
+                    "old_string": { "type": "string", "description": "Unique text snippet to replace (exact match required when replace_all is true)." },
+                    "new_string": { "type": "string", "description": "Replacement text (must differ from old_string)." },
+                    "replace_all": { "type": "boolean", "description": "Optional. Replace all exact occurrences of old_string instead of requiring a unique match." }
                 },
                 "required": ["path", "old_string", "new_string"],
                 "additionalProperties": false
@@ -2156,6 +2206,36 @@ fn format_approval_detail(tool_name: &str, args: &Value) -> String {
     format!("{tool_name}: {}", args)
 }
 
+fn format_numbered_lines(content: &str, start_line: usize) -> String {
+    if content.is_empty() {
+        return String::new();
+    }
+    let start = start_line.max(1);
+    let mut out = String::with_capacity(content.len() + content.lines().count() * 6);
+    for (idx, line) in content.split('\n').enumerate() {
+        if idx > 0 && idx == content.split('\n').count() - 1 && line.is_empty() {
+            break;
+        }
+        if idx > 0 {
+            out.push('\n');
+        }
+        use std::fmt::Write as _;
+        let _ = write!(&mut out, "{}| {}", start + idx, line);
+    }
+    if content.ends_with('\n') {
+        out.push('\n');
+    }
+    out
+}
+
+fn general_workspace_fallback_dir() -> Option<PathBuf> {
+    #[cfg(windows)]
+    let candidate = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"));
+    #[cfg(not(windows))]
+    let candidate = std::env::var_os("HOME");
+    candidate.map(PathBuf::from).filter(|p| p.is_dir())
+}
+
 fn make_preview(text: &str) -> String {
     let trimmed = text.trim();
     if trimmed.chars().count() <= PREVIEW_MAX_CHARS {
@@ -2232,7 +2312,9 @@ mod tests {
             PermissionPolicy::default(),
             InterruptGate::new(),
         )
-        .unwrap();
+        .unwrap()
+        .with_lsp_manager(Arc::new(LspManager::default()))
+        .with_browser_manager(Arc::new(BrowserManager::default()));
 
         let defs = suite.definitions();
         let names: Vec<&str> = defs.iter().map(|d| d.name.as_str()).collect();
@@ -2372,7 +2454,7 @@ mod tests {
             )
             .await;
         match read_out {
-            ToolExecutionOutcome::Ok { output, .. } => assert_eq!(output, "one\nTWO\n"),
+            ToolExecutionOutcome::Ok { output, .. } => assert_eq!(output, "1| one\n2| TWO\n"),
             other => panic!("expected Ok read_file, got {other:?}"),
         }
     }
@@ -3209,5 +3291,96 @@ mod tests {
             .await;
         assert!(matches!(closed, ToolExecutionOutcome::Ok { .. }));
         let _ = tokio::time::timeout(Duration::from_secs(2), server_task).await;
+    }
+
+    #[tokio::test]
+    async fn dynamic_tool_filtering_numbered_read_file_edit_replace_all_and_general_fallback() {
+        let dir = TempDir::new().unwrap();
+        std::fs::write(
+            dir.path().join("sample.rs"),
+            "fn foo() {}\nfn bar() { foo(); }\n",
+        )
+        .unwrap();
+
+        // General workspace (no roots) without browser/LSP managers omits lsp_* and browser_*.
+        let general_suite = ToolSuite::new(
+            Vec::new(),
+            PermissionPolicy {
+                mode: crate::policy::PermissionMode::Auto,
+                ..PermissionPolicy::default()
+            },
+            InterruptGate::new(),
+        )
+        .unwrap();
+        let general_names: Vec<String> = general_suite
+            .definitions()
+            .into_iter()
+            .map(|d| d.name)
+            .collect();
+        assert!(!general_names.iter().any(|n| n.starts_with("lsp_")));
+        assert!(!general_names.iter().any(|n| n.starts_with("browser_")));
+
+        // Shell in General workspace without working_dir uses home fallback instead of invalid_arg.
+        let shell_out = general_suite
+            .execute(
+                "shell",
+                &json!({ "command": "echo general-ok" }),
+                ToolCallContext {
+                    project_id: "general".to_string(),
+                    session_id: "sess-g".to_string(),
+                    workspace_roots: Vec::new(),
+                    tool_call_id: "g-shell".to_string(),
+                },
+                CancellationToken::new(),
+            )
+            .await;
+        assert!(
+            matches!(shell_out, ToolExecutionOutcome::Ok { ref output, .. } if output.contains("general-ok")),
+            "expected general workspace shell fallback to succeed, got {shell_out:?}"
+        );
+
+        // Numbered read_file output and edit replace_all
+        let suite = ToolSuite::new(
+            vec![dir.path().to_path_buf()],
+            PermissionPolicy {
+                mode: crate::policy::PermissionMode::Auto,
+                ..PermissionPolicy::default()
+            },
+            InterruptGate::new(),
+        )
+        .unwrap();
+        let read_out = suite
+            .execute(
+                "read_file",
+                &json!({ "path": "sample.rs", "offset_line": 2 }),
+                call_ctx(dir.path(), "r-num"),
+                CancellationToken::new(),
+            )
+            .await;
+        match read_out {
+            ToolExecutionOutcome::Ok { output, .. } => {
+                assert_eq!(output, "2| fn bar() { foo(); }\n");
+            }
+            other => panic!("expected Ok numbered read_file, got {other:?}"),
+        }
+
+        let edit_out = suite
+            .execute(
+                "edit",
+                &json!({
+                    "path": "sample.rs",
+                    "old_string": "foo",
+                    "new_string": "baz",
+                    "replace_all": true
+                }),
+                call_ctx(dir.path(), "e-all"),
+                CancellationToken::new(),
+            )
+            .await;
+        assert!(matches!(edit_out, ToolExecutionOutcome::Ok { .. }));
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("sample.rs")).unwrap(),
+            "fn baz() {}\nfn bar() { baz(); }\n"
+        );
     }
 }
