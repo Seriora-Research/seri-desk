@@ -10,12 +10,13 @@ import {
   Layers,
   type LucideIcon,
   Plug,
+  Search,
   Shield,
   Sparkles,
   X,
 } from "lucide-react";
-import { lazy, Suspense } from "react";
-import { Badge, Button, Modal } from "../../components/ui";
+import { lazy, Suspense, useEffect, useMemo, useState } from "react";
+import { Modal } from "../../components/ui";
 import { type SettingsSection, useAppSelector } from "../../stores/appStore";
 
 const AutomationsSettings = lazy(() =>
@@ -56,71 +57,178 @@ const SubscriptionsSettings = lazy(() =>
 interface SettingsSectionSpec {
   id: SettingsSection;
   label: string;
+  subtitle: string;
   icon: LucideIcon;
+  keywords: readonly string[];
 }
 
-const SETTINGS_SECTIONS: readonly SettingsSectionSpec[] = [
+interface SettingsCategorySpec {
+  id: string;
+  label: string;
+  sections: readonly SettingsSectionSpec[];
+}
+
+const SETTINGS_CATEGORIES: readonly SettingsCategorySpec[] = [
   {
-    id: "models",
-    label: "Models",
-    icon: Layers,
+    id: "models-accounts",
+    label: "Models & Accounts",
+    sections: [
+      {
+        id: "models",
+        label: "Models",
+        subtitle: "Curate which catalog models appear in the switcher.",
+        icon: Layers,
+        keywords: ["catalog", "visibility", "switcher", "curate", "hide", "show"],
+      },
+      {
+        id: "subscriptions",
+        label: "Subscriptions",
+        subtitle: "ChatGPT, Grok & Google Antigravity (ACP) plans.",
+        icon: Sparkles,
+        keywords: ["oauth", "chatgpt", "codex", "grok", "antigravity", "acp", "google", "plan"],
+      },
+      {
+        id: "providers",
+        label: "Providers",
+        subtitle: "API keys, web search engines & subagent routing.",
+        icon: KeyRound,
+        keywords: [
+          "api",
+          "key",
+          "openai",
+          "anthropic",
+          "openrouter",
+          "xai",
+          "web search",
+          "tavily",
+          "brave",
+          "searxng",
+          "subagents",
+          "routing",
+        ],
+      },
+      {
+        id: "local",
+        label: "Local Models",
+        subtitle: "Ollama, LM Studio, llama.cpp & custom endpoints.",
+        icon: Cpu,
+        keywords: ["ollama", "lm studio", "llama", "endpoint", "offline", "override", "context"],
+      },
+    ],
   },
   {
-    id: "providers",
-    label: "Providers",
-    icon: KeyRound,
+    id: "workspace-safety",
+    label: "Workspace & Safety",
+    sections: [
+      {
+        id: "projects",
+        label: "Projects",
+        subtitle: "Workspace folders, roots & archived projects.",
+        icon: FolderKanban,
+        keywords: ["folders", "roots", "workspace", "archive", "general"],
+      },
+      {
+        id: "permissions",
+        label: "Permissions",
+        subtitle: "Approval modes, shell allowlist & deny rules.",
+        icon: Shield,
+        keywords: ["security", "ask", "auto", "read-only", "shell", "deny", "safety", "policy"],
+      },
+      {
+        id: "review",
+        label: "Pending Review",
+        subtitle: "Approve memory, skills, harness policy & reflex patches.",
+        icon: GitPullRequest,
+        keywords: [
+          "memory",
+          "skills",
+          "policy",
+          "evolve",
+          "archivist",
+          "reflex",
+          "approve",
+          "inbox",
+        ],
+      },
+    ],
   },
   {
-    id: "subscriptions",
-    label: "Subscriptions",
-    icon: Sparkles,
+    id: "capabilities",
+    label: "Capabilities",
+    sections: [
+      {
+        id: "lsp",
+        label: "Code Intelligence",
+        subtitle: "Native LSP servers, symbols & post-edit diagnostics.",
+        icon: Code2,
+        keywords: [
+          "lsp",
+          "rust-analyzer",
+          "typescript",
+          "pyright",
+          "gopls",
+          "clangd",
+          "symbols",
+          "diagnostics",
+        ],
+      },
+      {
+        id: "browser",
+        label: "Browser",
+        subtitle: "Native Chrome / Edge CDP automation & headless toggle.",
+        icon: Globe,
+        keywords: ["cdp", "chrome", "edge", "brave", "headless", "localhost", "web"],
+      },
+      {
+        id: "plugins",
+        label: "Plugins & Hooks",
+        subtitle: "Plugins, MCP servers, registry & SHA-256 project hooks.",
+        icon: Plug,
+        keywords: ["mcp", "hooks", "extensions", "stdio", "registry", "github", "trust"],
+      },
+      {
+        id: "automations",
+        label: "Automations",
+        subtitle: "Scheduled background tasks & cron cadences.",
+        icon: Clock,
+        keywords: ["cron", "schedule", "timer", "background", "recurring"],
+      },
+    ],
   },
   {
-    id: "local",
-    label: "Local Models",
-    icon: Cpu,
-  },
-  {
-    id: "permissions",
-    label: "Permissions",
-    icon: Shield,
-  },
-  {
-    id: "lsp",
-    label: "Code Intelligence",
-    icon: Code2,
-  },
-  {
-    id: "browser",
-    label: "Browser",
-    icon: Globe,
-  },
-  {
-    id: "projects",
-    label: "Projects",
-    icon: FolderKanban,
-  },
-  {
-    id: "automations",
-    label: "Automations",
-    icon: Clock,
-  },
-  {
-    id: "review",
-    label: "Pending Review",
-    icon: GitPullRequest,
-  },
-  {
-    id: "plugins",
-    label: "Plugins & Hooks",
-    icon: Plug,
-  },
-  {
-    id: "diagnostics",
-    label: "Diagnostics",
-    icon: Activity,
+    id: "system",
+    label: "System",
+    sections: [
+      {
+        id: "diagnostics",
+        label: "Diagnostics",
+        subtitle: "Desktop tray, shortcuts, updates, storage & telemetry.",
+        icon: Activity,
+        keywords: [
+          "desktop",
+          "tray",
+          "shortcut",
+          "hotkey",
+          "notifications",
+          "updates",
+          "gc",
+          "storage",
+          "scrub",
+          "trajectories",
+          "telemetry",
+          "health",
+        ],
+      },
+    ],
   },
 ];
+
+const ALL_SECTIONS = SETTINGS_CATEGORIES.flatMap((category) =>
+  category.sections.map((section) => ({
+    ...section,
+    categoryLabel: category.label,
+  })),
+);
 
 function renderSettingsSection(activeSection: SettingsSection) {
   switch (activeSection) {
@@ -158,8 +266,32 @@ export function SettingsModal() {
   const closeSettings = useAppSelector((s) => s.closeSettings);
   const setActiveSettingsSection = useAppSelector((s) => s.setActiveSettingsSection);
 
-  const currentSpec =
-    SETTINGS_SECTIONS.find((item) => item.id === activeSection) ?? SETTINGS_SECTIONS[4];
+  const [query, setQuery] = useState("");
+
+  useEffect(() => {
+    if (!settingsOpen) {
+      setQuery("");
+    }
+  }, [settingsOpen]);
+
+  const normalizedQuery = query.trim().toLowerCase();
+
+  const filteredCategories = useMemo(() => {
+    if (!normalizedQuery) return SETTINGS_CATEGORIES;
+    return SETTINGS_CATEGORIES.map((category) => ({
+      ...category,
+      sections: category.sections.filter((section) => {
+        const haystack = [category.label, section.label, section.subtitle, ...section.keywords]
+          .join(" ")
+          .toLowerCase();
+        return haystack.includes(normalizedQuery);
+      }),
+    })).filter((category) => category.sections.length > 0);
+  }, [normalizedQuery]);
+
+  const firstFilteredSection = filteredCategories[0]?.sections[0] ?? null;
+
+  const currentSpec = ALL_SECTIONS.find((item) => item.id === activeSection) ?? ALL_SECTIONS[0];
 
   return (
     <Modal
@@ -167,66 +299,143 @@ export function SettingsModal() {
       onClose={closeSettings}
       titleId="settings-modal-title"
       testId="settings-modal"
-      className="max-w-4xl"
+      className="max-w-4xl border-0 bg-transparent p-0 shadow-none"
     >
-      <div className="flex h-[620px] max-h-[85vh]">
+      <div className="flex h-[640px] max-h-[86vh] overflow-hidden rounded-2xl bg-[#101014] text-[#FAFAFA] shadow-[0_24px_80px_rgba(0,0,0,0.72)] ring-1 ring-white/[0.06]">
+        {/* Categorized left navigation */}
         <nav
           aria-label="Settings navigation"
-          className="flex w-52 shrink-0 flex-col bg-[#0D0D10] p-3"
+          className="flex w-60 shrink-0 flex-col bg-[#0C0C0F] p-3"
         >
-          <div className="px-2.5 pt-0.5 pb-3">
+          <div className="px-2 pt-1 pb-2.5">
             <h2
               id="settings-modal-title"
-              className="text-[11px] font-medium tracking-wider text-[#63636E] uppercase"
+              className="text-[11px] font-medium tracking-[0.08em] text-[#63636E] uppercase"
             >
               Settings
             </h2>
           </div>
 
-          <ul className="flex flex-1 flex-col gap-0.5 overflow-y-auto">
-            {SETTINGS_SECTIONS.map((item) => {
-              const Icon = item.icon;
-              const isActive = item.id === activeSection;
-              return (
-                <li key={item.id}>
-                  <button
-                    type="button"
-                    data-testid={`settings-nav-${item.id}`}
-                    aria-current={isActive ? "page" : undefined}
-                    onClick={() => setActiveSettingsSection(item.id)}
-                    className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] transition-colors ${
-                      isActive
-                        ? "bg-white/[0.08] font-medium text-[#FAFAFA]"
-                        : "text-[#8E8E99] hover:bg-white/[0.04] hover:text-[#E4E4E7]"
-                    }`}
-                  >
-                    <Icon className="h-3.5 w-3.5 shrink-0" strokeWidth={1.5} />
-                    <span className="min-w-0 flex-1 truncate">{item.label}</span>
-                    {item.id === "review" && pendingReviewCount > 0 && (
-                      <Badge className="bg-[#162038] text-[#93c5fd]">{pendingReviewCount}</Badge>
-                    )}
-                  </button>
-                </li>
-              );
-            })}
-          </ul>
+          {/* Quick filter */}
+          <div className="mb-3 flex items-center gap-2 rounded-xl bg-white/[0.04] px-2.5 py-1.5 transition-colors focus-within:bg-white/[0.065] focus-within:ring-1 focus-within:ring-white/[0.1]">
+            <Search className="h-3.5 w-3.5 shrink-0 text-[#63636E]" strokeWidth={1.6} />
+            <input
+              type="text"
+              data-testid="settings-search-input"
+              aria-label="Filter settings"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && firstFilteredSection) {
+                  e.preventDefault();
+                  setActiveSettingsSection(firstFilteredSection.id);
+                } else if (e.key === "Escape" && query.length > 0) {
+                  e.stopPropagation();
+                  setQuery("");
+                }
+              }}
+              placeholder="Find a setting…"
+              className="min-w-0 flex-1 bg-transparent text-[12px] text-[#FAFAFA] placeholder:text-[#52525B] focus:outline-none"
+            />
+            {query && (
+              <button
+                type="button"
+                aria-label="Clear settings filter"
+                onClick={() => setQuery("")}
+                className="cursor-pointer rounded p-0.5 text-[#71717A] transition-colors hover:text-[#FAFAFA]"
+              >
+                <X className="h-3 w-3" strokeWidth={1.7} />
+              </button>
+            )}
+          </div>
+
+          <div className="flex flex-1 flex-col gap-3.5 overflow-y-auto pr-0.5">
+            {filteredCategories.length === 0 ? (
+              <div
+                data-testid="settings-search-empty"
+                className="px-2.5 py-6 text-center text-[11.5px] text-[#63636E]"
+              >
+                No settings match "{query}"
+              </div>
+            ) : (
+              filteredCategories.map((category) => (
+                <div
+                  key={category.id}
+                  data-testid={`settings-category-${category.id}`}
+                  className="space-y-1"
+                >
+                  <div className="px-2.5 pb-0.5 text-[10px] font-medium tracking-[0.06em] text-[#52525B] uppercase">
+                    {category.label}
+                  </div>
+                  <ul className="flex flex-col gap-0.5">
+                    {category.sections.map((item) => {
+                      const Icon = item.icon;
+                      const isActive = item.id === activeSection;
+                      return (
+                        <li key={item.id}>
+                          <button
+                            type="button"
+                            data-testid={`settings-nav-${item.id}`}
+                            aria-current={isActive ? "page" : undefined}
+                            onClick={() => setActiveSettingsSection(item.id)}
+                            className={`flex w-full cursor-pointer items-center gap-2.5 rounded-xl px-2.5 py-1.5 text-left text-[12.5px] transition-colors duration-150 ${
+                              isActive
+                                ? "bg-white/[0.08] font-medium text-[#FAFAFA]"
+                                : "text-[#8E8E99] hover:bg-white/[0.04] hover:text-[#E4E4E7]"
+                            }`}
+                          >
+                            <Icon
+                              className={`h-3.5 w-3.5 shrink-0 ${
+                                isActive ? "text-[#FAFAFA]" : "text-[#71717A]"
+                              }`}
+                              strokeWidth={1.6}
+                            />
+                            <span className="min-w-0 flex-1 truncate">{item.label}</span>
+                            {item.id === "review" && pendingReviewCount > 0 && (
+                              <span className="inline-flex min-w-[18px] items-center justify-center rounded-full bg-white/[0.12] px-1.5 py-0.5 font-mono text-[10px] font-medium text-[#FAFAFA]">
+                                {pendingReviewCount}
+                              </span>
+                            )}
+                          </button>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </div>
+              ))
+            )}
+          </div>
         </nav>
 
-        <div className="flex min-w-0 flex-1 flex-col bg-[#131317]">
-          <div className="flex h-12 shrink-0 items-center justify-between px-6">
-            <h3 className="text-[14px] font-semibold tracking-[-0.014em] text-[#FAFAFA]">
-              {currentSpec?.label ?? "Settings"}
-            </h3>
+        {/* Right section content */}
+        <div className="flex min-w-0 flex-1 flex-col bg-[#121216]">
+          <div className="flex shrink-0 items-start justify-between gap-4 px-6 pt-5 pb-3.5">
+            <div className="min-w-0">
+              <div className="text-[10.5px] font-medium tracking-[0.04em] text-[#63636E]">
+                {currentSpec?.categoryLabel ?? "Settings"}
+              </div>
+              <h3 className="mt-0.5 text-[15px] font-semibold tracking-[-0.015em] text-[#FAFAFA]">
+                {currentSpec?.label ?? "Settings"}
+              </h3>
+              {currentSpec?.subtitle && (
+                <p className="mt-0.5 text-[11.5px] text-[#71717A]">{currentSpec.subtitle}</p>
+              )}
+            </div>
 
-            <Button variant="ghost" size="icon" aria-label="Close settings" onClick={closeSettings}>
-              <X className="h-4 w-4" strokeWidth={1.5} />
-            </Button>
+            <button
+              type="button"
+              aria-label="Close settings"
+              onClick={closeSettings}
+              className="cursor-pointer rounded-xl p-1.5 text-[#71717A] transition-colors duration-150 hover:bg-white/[0.06] hover:text-[#FAFAFA]"
+            >
+              <X className="h-4 w-4" strokeWidth={1.6} />
+            </button>
           </div>
 
           <div className="flex-1 overflow-y-auto px-6 pt-1 pb-6">
             <Suspense
               fallback={
-                <div className="py-8 text-center text-xs text-[#71717A]">Loading section...</div>
+                <div className="py-8 text-center text-xs text-[#71717A]">Loading section…</div>
               }
             >
               {renderSettingsSection(activeSection)}
