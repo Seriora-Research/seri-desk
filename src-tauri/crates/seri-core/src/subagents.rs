@@ -1022,6 +1022,9 @@ async fn run_single_subagent(
         max_duration: ctx.parent_config.max_duration,
         pricing: route.pricing,
         max_consecutive_denials: ctx.parent_config.max_consecutive_denials,
+        max_transient_retries: ctx.parent_config.max_transient_retries,
+        transient_retry_base_ms: ctx.parent_config.transient_retry_base_ms,
+        doom_loop_threshold: ctx.parent_config.doom_loop_threshold,
     };
 
     let child_ctx = TurnContext {
