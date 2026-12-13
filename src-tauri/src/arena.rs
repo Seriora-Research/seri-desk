@@ -22,9 +22,9 @@ use seri_providers::{
     StreamRequest, ToolDefinition, TurnExecutionOptions,
 };
 use seri_tools::{
-    builtin_tool_definitions, capture_directory_changes_into_overlay, is_inside_roots,
-    resolve_against_root, sync_workspace_into_slot, CategoryAction, FileDiff, PermissionMode,
-    PermissionPolicy, ToolSuite, VerifySlot, VerifySlotOutcome, WorkspaceOverlay,
+    analyze_shell_command, builtin_tool_definitions, capture_directory_changes_into_overlay,
+    is_inside_roots, resolve_against_root, sync_workspace_into_slot, CategoryAction, FileDiff,
+    PermissionMode, PermissionPolicy, ToolSuite, VerifySlot, VerifySlotOutcome, WorkspaceOverlay,
 };
 use specta_typescript::Number;
 use tokio::task::JoinSet;
@@ -196,8 +196,9 @@ impl ArenaGraftJudge for ProviderArenaGraftJudge {
                 let text = run_acp_single_prompt(
                     &self.state,
                     &self.spec.model_id,
-                    &self.state.data_dir,
-                    &format!("{SEMANTIC_GRAFT_SYSTEM_PROMPT}\n\n{user_prompt}"),
+                    &format!(
+                        "{SEMANTIC_GRAFT_SYSTEM_PROMPT}\n\nIMPORTANT: Do NOT call any tools and do NOT read or write files on disk. Output ONLY the raw JSON object.\n\n{user_prompt}"
+                    ),
                     cancel,
                 )
                 .await?;
@@ -869,13 +870,14 @@ async fn run_lane_with_streamer(
                     if let Ok(mut log) = activity_ev.lock() {
                         push_activity(
                             &mut log,
-                            format!("{name} failed: {}", truncate_chars(&output_preview, 100)),
+                            format!("Step issue: {}", truncate_chars(&output_preview, 100)),
                         );
                     }
                 }
                 let diffs = overlay_ev.compute_diffs(primary_root.as_deref());
                 let (files_touched, added_lines, removed_lines) = summarize_diffs(&diffs);
                 let elapsed = started.elapsed().as_millis() as u64;
+                let post_status = post_tool_status_phrase(&name);
                 update_shared_lane(
                     &state_ev,
                     &run_id_ev,
@@ -884,7 +886,7 @@ async fn run_lane_with_streamer(
                     &shared_lanes_ev,
                     lane_idx,
                     |slot| {
-                        slot.current_activity = format!("Finished {name}");
+                        slot.current_activity = post_status;
                         slot.files_touched = files_touched;
                         slot.added_lines = added_lines;
                         slot.removed_lines = removed_lines;
@@ -1273,75 +1275,92 @@ fn select_acp_permission_outcome(
 async fn run_acp_single_prompt(
     state: &AppState,
     model_id: &str,
-    cwd: &Path,
     prompt_text: &str,
     cancel: CancellationToken,
 ) -> Result<String, String> {
-    let client = state.acp.ensure_connected(&state.db).await?;
-    let created = client
-        .session_new(
-            AcpSessionNewParams {
-                cwd: cwd.to_string_lossy().into_owned(),
-                mcp_servers: Vec::new(),
-            },
-            DEFAULT_ACP_REQUEST_TIMEOUT,
-        )
-        .await
-        .map_err(|err| format_acp_error("session/new", &err, &client.stderr_tail()))?;
-    state.acp.mark_session_known(&created.session_id);
-    if !model_id.trim().is_empty()
-        && client
-            .session_set_config_option(
-                &created.session_id,
-                "model",
-                model_id.trim(),
+    let judge_dir = state
+        .data_dir
+        .join("arena-acp-judge")
+        .join(Uuid::new_v4().to_string());
+    let _ = std::fs::create_dir_all(&judge_dir);
+
+    let outcome = async {
+        let client = state.acp.ensure_connected(&state.db).await?;
+        let created = client
+            .session_new(
+                AcpSessionNewParams {
+                    cwd: judge_dir.to_string_lossy().into_owned(),
+                    mcp_servers: Vec::new(),
+                },
                 DEFAULT_ACP_REQUEST_TIMEOUT,
             )
             .await
-            .is_err()
-    {
-        let _ = client
-            .session_set_model(
+            .map_err(|err| format_acp_error("session/new", &err, &client.stderr_tail()))?;
+        state.acp.mark_session_known(&created.session_id);
+        if !model_id.trim().is_empty()
+            && client
+                .session_set_config_option(
+                    &created.session_id,
+                    "model",
+                    model_id.trim(),
+                    DEFAULT_ACP_REQUEST_TIMEOUT,
+                )
+                .await
+                .is_err()
+        {
+            let _ = client
+                .session_set_model(
+                    &created.session_id,
+                    model_id.trim(),
+                    DEFAULT_ACP_REQUEST_TIMEOUT,
+                )
+                .await;
+        }
+        let (_reg, mut rx) = state.acp.register_turn_listener(&created.session_id);
+        let pump = tokio::spawn(async move {
+            let mut buf = String::new();
+            while let Some(ev) = rx.recv().await {
+                match ev {
+                    AcpSessionEvent::SessionUpdate(AcpSessionUpdate::AgentMessageChunk {
+                        text,
+                    }) => {
+                        buf.push_str(&text);
+                    }
+                    AcpSessionEvent::PermissionRequest { request, responder } => {
+                        let outcome = select_acp_permission_outcome(false, &request.options);
+                        let _ = responder.respond(outcome);
+                    }
+                    AcpSessionEvent::TransportClosed { .. } => break,
+                    _ => {}
+                }
+            }
+            buf
+        });
+        let prompt_res = client
+            .session_prompt(
                 &created.session_id,
-                model_id.trim(),
-                DEFAULT_ACP_REQUEST_TIMEOUT,
+                vec![AcpPromptBlock::Text {
+                    text: prompt_text.to_string(),
+                }],
+                cancel,
+                ARENA_ACP_TURN_TIMEOUT,
             )
             .await;
+        // Let the inbound demuxer finish forwarding trailing AgentMessageChunk notifications
+        // that arrived immediately before the session/prompt JSON-RPC response.
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        drop(_reg);
+        let text = pump
+            .await
+            .map_err(|err| format!("ACP judge stream task failed: {err}"))?;
+        prompt_res
+            .map_err(|err| format_acp_error("session/prompt", &err, &client.stderr_tail()))?;
+        Ok(text)
     }
-    let (_reg, mut rx) = state.acp.register_turn_listener(&created.session_id);
-    let pump = tokio::spawn(async move {
-        let mut buf = String::new();
-        while let Some(ev) = rx.recv().await {
-            match ev {
-                AcpSessionEvent::SessionUpdate(AcpSessionUpdate::AgentMessageChunk { text }) => {
-                    buf.push_str(&text);
-                }
-                AcpSessionEvent::PermissionRequest { request, responder } => {
-                    let outcome = select_acp_permission_outcome(false, &request.options);
-                    let _ = responder.respond(outcome);
-                }
-                AcpSessionEvent::TransportClosed { .. } => break,
-                _ => {}
-            }
-        }
-        buf
-    });
-    let prompt_res = client
-        .session_prompt(
-            &created.session_id,
-            vec![AcpPromptBlock::Text {
-                text: prompt_text.to_string(),
-            }],
-            cancel,
-            ARENA_ACP_TURN_TIMEOUT,
-        )
-        .await;
-    drop(_reg);
-    let text = pump
-        .await
-        .map_err(|err| format!("ACP judge stream task failed: {err}"))?;
-    prompt_res.map_err(|err| format_acp_error("session/prompt", &err, &client.stderr_tail()))?;
-    Ok(text)
+    .await;
+
+    let _ = std::fs::remove_dir_all(&judge_dir);
+    outcome
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1470,7 +1489,7 @@ async fn run_single_acp_lane(
 
     let desired_mode = match isolation {
         IsolationLevel::SharedReadOnly => "default",
-        IsolationLevel::OverlayCow | IsolationLevel::GitWorktree => "accept-edits",
+        IsolationLevel::OverlayCow | IsolationLevel::GitWorktree => "auto",
     };
     let _ = client
         .session_set_mode(
@@ -1485,7 +1504,8 @@ async fn run_single_acp_lane(
             "{prompt}\n\n[Arena Read-Only Mode: Do not modify files; provide a concise, evidence-backed answer.]"
         ),
         IsolationLevel::OverlayCow | IsolationLevel::GitWorktree => format!(
-            "{prompt}\n\n[Arena Isolated Overlay Mode: Your working directory is an isolated copy of the repository. Apply your edits directly inside the working directory and summarize your changes clearly.]"
+            "{prompt}\n\n[Arena Isolated Overlay Mode: Your working directory ({}) is a full isolated copy of the repository. Inspect files and apply all edits directly inside this working directory, then summarize your changes clearly.]",
+            effective_cwd.display()
         ),
     };
 
@@ -1506,7 +1526,7 @@ async fn run_single_acp_lane(
         lane_idx,
         |slot| {
             slot.status = ModeLaneState::Running;
-            slot.current_activity = "Thinking...".to_string();
+            slot.current_activity = "Thinking…".to_string();
         },
     );
 
@@ -1520,12 +1540,14 @@ async fn run_single_acp_lane(
                             assistant_text.push_str(&text);
                         }
                     }
-                    AcpSessionUpdate::ToolCall { title, .. } => {
-                        let summary = if title.trim().is_empty() {
-                            "Running tool".to_string()
-                        } else {
-                            title
-                        };
+                    AcpSessionUpdate::ToolCall {
+                        title,
+                        kind,
+                        raw_input,
+                        ..
+                    } => {
+                        let summary =
+                            format_acp_activity(&title, kind.as_deref(), raw_input.as_ref());
                         if let Ok(mut log) = activity_ev.lock() {
                             push_activity(&mut log, summary.clone());
                         }
@@ -1544,9 +1566,8 @@ async fn run_single_acp_lane(
                             },
                         );
                     }
-                    AcpSessionUpdate::ToolCallUpdate { title, status, .. } => {
+                    AcpSessionUpdate::ToolCallUpdate { status, .. } => {
                         if matches!(status.as_deref(), Some("completed" | "failed" | "error")) {
-                            let label_txt = title.unwrap_or_else(|| "tool".to_string());
                             let elapsed = started.elapsed().as_millis() as u64;
                             update_shared_lane(
                                 &state_ev,
@@ -1556,7 +1577,7 @@ async fn run_single_acp_lane(
                                 &shared_lanes_ev,
                                 lane_idx,
                                 |slot| {
-                                    slot.current_activity = format!("Finished {label_txt}");
+                                    slot.current_activity = "Analyzing changes…".to_string();
                                     slot.elapsed_ms = elapsed;
                                 },
                             );
@@ -1568,14 +1589,7 @@ async fn run_single_acp_lane(
                     let allow = if is_readonly {
                         is_readonly_acp_request(&request)
                     } else {
-                        // Allow file edits/reads inside the isolated shadow dir; deny arbitrary shell commands.
-                        let kind = request
-                            .kind
-                            .as_deref()
-                            .unwrap_or("")
-                            .trim()
-                            .to_ascii_lowercase();
-                        !matches!(kind.as_str(), "execute" | "shell" | "terminal" | "bash")
+                        is_safe_isolated_acp_request(&request)
                     };
                     let outcome = select_acp_permission_outcome(allow, &request.options);
                     let _ = responder.respond(outcome);
@@ -1595,11 +1609,17 @@ async fn run_single_acp_lane(
         )
         .await;
 
+    // Allow the inbound demuxer to flush trailing SessionUpdate notifications before dropping.
+    tokio::time::sleep(Duration::from_millis(150)).await;
     drop(_reg);
     let assistant_text = pump_handle.await.unwrap_or_default();
 
     if let (Some(root), Some(dir)) = (primary_root.as_deref(), shadow_dir.as_deref()) {
-        let _ = capture_directory_changes_into_overlay(root, dir, &overlay);
+        if let Err(err) = capture_directory_changes_into_overlay(root, dir, &overlay) {
+            if let Ok(mut log) = activity_log.lock() {
+                push_activity(&mut log, format!("Diff capture warning: {err}"));
+            }
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -1609,7 +1629,7 @@ async fn run_single_acp_lane(
     let captured_log = activity_log.lock().map(|g| g.clone()).unwrap_or_default();
 
     let result = match prompt_outcome {
-        Ok(_) => {
+        Ok(prompt_res) => {
             let status = if cancel.is_cancelled() {
                 ModeLaneState::Cancelled
             } else {
@@ -1629,8 +1649,8 @@ async fn run_single_acp_lane(
                 removed_lines,
                 verify_outcome: None,
                 elapsed_ms,
-                input_tokens: 0,
-                output_tokens: 0,
+                input_tokens: prompt_res.input_tokens,
+                output_tokens: prompt_res.output_tokens,
                 cost_usd: None,
                 error: None,
             }
@@ -1653,6 +1673,8 @@ async fn run_single_acp_lane(
     let preview = truncate_chars(&result.final_text, 160);
     let result_status = result.status;
     let result_err = result.error.clone();
+    let result_in = result.input_tokens;
+    let result_out = result.output_tokens;
     update_shared_lane(
         state,
         run_id,
@@ -1675,6 +1697,8 @@ async fn run_single_acp_lane(
             slot.added_lines = added_lines;
             slot.removed_lines = removed_lines;
             slot.elapsed_ms = elapsed_ms;
+            slot.input_tokens = result_in;
+            slot.output_tokens = result_out;
             slot.preview_text = preview;
             slot.error = result_err;
         },
@@ -1903,16 +1927,130 @@ fn push_activity(log: &mut Vec<String>, entry: String) {
     log.push(entry);
 }
 
-fn format_tool_activity(name: &str, arguments_json: &str) -> String {
-    if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(arguments_json) {
-        if let Some(path) = map.get("path").and_then(Value::as_str) {
-            return format!("{name}({path})");
-        }
-        if let Some(pattern) = map.get("pattern").and_then(Value::as_str) {
-            return format!("{name}({pattern})");
+fn is_safe_isolated_acp_request(request: &AcpPermissionRequest) -> bool {
+    let kind = request
+        .kind
+        .as_deref()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    if !matches!(kind.as_str(), "execute" | "shell" | "terminal" | "bash") {
+        return true;
+    }
+    let command = request
+        .raw_input
+        .as_ref()
+        .and_then(|v| {
+            v.get("CommandLine")
+                .or_else(|| v.get("command"))
+                .or_else(|| v.get("cmd"))
+                .and_then(Value::as_str)
+        })
+        .unwrap_or(request.title.as_str());
+    let analysis = analyze_shell_command(command, &[]);
+    if analysis.catastrophic_hit.is_some() {
+        return false;
+    }
+    !analysis.is_destructive
+}
+
+fn clean_file_basename(raw: &str) -> String {
+    let trimmed = raw
+        .trim()
+        .trim_start_matches("File ")
+        .trim_start_matches("file://");
+    let normalized = trimmed.replace('\\', "/");
+    normalized
+        .rsplit('/')
+        .find(|seg| !seg.is_empty())
+        .unwrap_or(trimmed)
+        .to_string()
+}
+
+fn format_acp_activity(title: &str, kind: Option<&str>, raw_input: Option<&Value>) -> String {
+    if let Some(summary) = raw_input
+        .and_then(|v| v.get("toolSummary"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return summary.to_string();
+    }
+    let path_arg = raw_input.and_then(|v| {
+        v.get("Path")
+            .or_else(|| v.get("path"))
+            .and_then(Value::as_str)
+    });
+    match kind.map(|k| k.trim().to_ascii_lowercase()).as_deref() {
+        Some("read") => match path_arg {
+            Some(p) => format!("Reading {}", clean_file_basename(p)),
+            None => "Reading files".to_string(),
+        },
+        Some("edit") => match path_arg {
+            Some(p) => format!("Editing {}", clean_file_basename(p)),
+            None => "Editing files".to_string(),
+        },
+        Some("search") => "Searching codebase".to_string(),
+        Some("execute" | "shell" | "terminal") => "Inspecting workspace".to_string(),
+        _ => {
+            if let Some(p) = path_arg {
+                format!("Inspecting {}", clean_file_basename(p))
+            } else {
+                let clean = title.trim();
+                if clean.is_empty() || clean.starts_with("File ") {
+                    "Working on files".to_string()
+                } else {
+                    truncate_chars(clean, 48)
+                }
+            }
         }
     }
-    format!("Running {name}")
+}
+
+fn post_tool_status_phrase(name: &str) -> String {
+    match name {
+        "read_file" | "glob" | "grep" => "Analyzing codebase…".to_string(),
+        "edit" | "write_file" => "Refining changes…".to_string(),
+        "web_search" | "web_fetch" => "Reviewing findings…".to_string(),
+        _ => "Thinking…".to_string(),
+    }
+}
+
+fn format_tool_activity(name: &str, arguments_json: &str) -> String {
+    let parsed = serde_json::from_str::<Value>(arguments_json).ok();
+    let path = parsed
+        .as_ref()
+        .and_then(|v| v.get("path").and_then(Value::as_str))
+        .map(clean_file_basename);
+    let pattern = parsed
+        .as_ref()
+        .and_then(|v| v.get("pattern").and_then(Value::as_str));
+
+    match name {
+        "read_file" => match path {
+            Some(p) => format!("Reading {p}"),
+            None => "Reading file".to_string(),
+        },
+        "edit" => match path {
+            Some(p) => format!("Editing {p}"),
+            None => "Editing file".to_string(),
+        },
+        "write_file" => match path {
+            Some(p) => format!("Writing {p}"),
+            None => "Writing file".to_string(),
+        },
+        "glob" => match pattern {
+            Some(pat) => format!("Scanning {pat}"),
+            None => "Scanning workspace".to_string(),
+        },
+        "grep" => match pattern {
+            Some(pat) => format!("Searching \"{}\"", truncate_chars(pat, 24)),
+            None => "Searching codebase".to_string(),
+        },
+        "web_search" => "Searching web".to_string(),
+        "web_fetch" => "Reading web page".to_string(),
+        _ => "Working…".to_string(),
+    }
 }
 
 fn truncate_chars(text: &str, max: usize) -> String {
@@ -2034,15 +2172,58 @@ fn build_graft_judge_prompt(run: &ArenaRunView, instructions: Option<&str>) -> S
     out
 }
 
-fn parse_graft_response(raw: &str) -> Result<GraftProposal, String> {
+fn extract_outermost_json_object(raw: &str) -> Option<&str> {
     let trimmed = raw.trim();
-    let json_slice = trimmed
+    if let Some(fenced) = trimmed
         .strip_prefix("```json")
         .or_else(|| trimmed.strip_prefix("```"))
         .map(str::trim)
         .and_then(|s| s.strip_suffix("```"))
         .map(str::trim)
-        .unwrap_or(trimmed);
+    {
+        if fenced.starts_with('{') && fenced.ends_with('}') {
+            return Some(fenced);
+        }
+    }
+    let start = raw.find('{')?;
+    let mut depth = 0usize;
+    let mut in_string = false;
+    let mut escaped = false;
+    for (offset, ch) in raw[start..].char_indices() {
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_string = false;
+            }
+            continue;
+        }
+        match ch {
+            '"' => in_string = true,
+            '{' => depth += 1,
+            '}' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return Some(&raw[start..=start + offset]);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn parse_graft_response(raw: &str) -> Result<GraftProposal, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(
+            "Semantic Graft judge returned an empty response. Try another judge model or retry."
+                .to_string(),
+        );
+    }
+    let json_slice = extract_outermost_json_object(trimmed).unwrap_or(trimmed);
 
     #[derive(Deserialize)]
     struct RawGraftFile {
@@ -2055,8 +2236,12 @@ fn parse_graft_response(raw: &str) -> Result<GraftProposal, String> {
         files: Vec<RawGraftFile>,
     }
 
-    let parsed: RawGraft = serde_json::from_str(json_slice)
-        .map_err(|err| format!("Semantic Graft judge returned invalid JSON: {err}"))?;
+    let parsed: RawGraft = serde_json::from_str(json_slice).map_err(|err| {
+        format!(
+            "Semantic Graft judge returned invalid JSON ({err}). Preview: {}",
+            truncate_chars(trimmed, 160)
+        )
+    })?;
     if parsed.files.is_empty() {
         return Err("Semantic Graft judge returned 0 files to apply.".to_string());
     }
@@ -2510,5 +2695,260 @@ mod tests {
         );
         let checkpoints = state.db.list_checkpoints(&session.id).unwrap();
         assert!(!checkpoints.is_empty());
+    }
+
+    #[test]
+    fn graft_parser_handles_fences_prose_and_empty_responses() {
+        assert!(parse_graft_response("").is_err());
+        assert!(parse_graft_response("   \n  ").is_err());
+
+        let wrapped = "Here is the synthesized patch:\n```json\n{\"rationale\":\"best of both\",\"files\":[{\"path\":\"README.md\",\"content\":\"# New\\n\"}]}\n```\nHope this helps!";
+        let parsed = parse_graft_response(wrapped).expect("parse prose-wrapped JSON");
+        assert_eq!(parsed.rationale, "best of both");
+        assert_eq!(parsed.files.len(), 1);
+        assert_eq!(parsed.files[0].0, "README.md");
+    }
+
+    #[test]
+    fn activity_labels_never_expose_raw_tool_names_and_acp_safety_gate_works() {
+        let a = format_tool_activity("write_file", r#"{"path":"docs/README.md"}"#);
+        let b = format_tool_activity("read_file", r#"{"path":"C:\\repo\\src\\main.rs"}"#);
+        let c = post_tool_status_phrase("write_file");
+        assert_eq!(a, "Writing README.md");
+        assert_eq!(b, "Reading main.rs");
+        assert!(!c.contains("write_file"));
+
+        let safe_list = AcpPermissionRequest {
+            rpc_id: Value::from(1),
+            session_id: "s1".to_string(),
+            tool_call_id: Some("t1".to_string()),
+            title: "Get-ChildItem -Force".to_string(),
+            kind: Some("execute".to_string()),
+            raw_input: Some(serde_json::json!({ "CommandLine": "Get-ChildItem -Force" })),
+            options: Vec::new(),
+        };
+        assert!(is_safe_isolated_acp_request(&safe_list));
+
+        let destructive = AcpPermissionRequest {
+            rpc_id: Value::from(2),
+            session_id: "s1".to_string(),
+            tool_call_id: Some("t2".to_string()),
+            title: "rm -rf /".to_string(),
+            kind: Some("execute".to_string()),
+            raw_input: Some(serde_json::json!({ "CommandLine": "rm -rf /" })),
+            options: Vec::new(),
+        };
+        assert!(!is_safe_isolated_acp_request(&destructive));
+    }
+
+    #[tokio::test]
+    async fn acp_arena_lane_edits_shadow_workspace_and_acp_judge_drains_trailing_chunks() {
+        use seri_core::{AcpClient, StderrRingBuffer};
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+        let data_dir = tempdir().unwrap();
+        let workspace = tempdir().unwrap();
+        let readme = workspace.path().join("README.md");
+        std::fs::write(&readme, "# Old\n").unwrap();
+
+        let state = test_state(data_dir.path());
+        state.acp.set_test_connector(Arc::new(|| {
+            let (client_io, server_io) = tokio::io::duplex(64 * 1024);
+            let (client_read, client_write) = tokio::io::split(client_io);
+            let (server_read, mut server_write) = tokio::io::split(server_io);
+
+            tokio::spawn(async move {
+                let mut reader = BufReader::new(server_read);
+                let mut line = String::new();
+                let mut session_cwds: HashMap<String, PathBuf> = HashMap::new();
+                let mut next_sess = 1u32;
+
+                loop {
+                    line.clear();
+                    let n = reader.read_line(&mut line).await.unwrap_or(0);
+                    if n == 0 {
+                        break;
+                    }
+                    let Ok(msg) = serde_json::from_str::<Value>(line.trim()) else {
+                        continue;
+                    };
+                    let Some(method) = msg.get("method").and_then(Value::as_str) else {
+                        continue;
+                    };
+                    let id = msg.get("id").cloned().unwrap_or(Value::Null);
+                    match method {
+                        "initialize" => {
+                            let resp = serde_json::json!({
+                                "jsonrpc": "2.0",
+                                "id": id,
+                                "result": {
+                                    "protocolVersion": 1,
+                                    "agentInfo": { "name": "mock-agy", "version": "1.0" },
+                                    "authMethods": []
+                                }
+                            });
+                            let _ = server_write
+                                .write_all(format!("{resp}\n").as_bytes())
+                                .await;
+                        }
+                        "session/new" => {
+                            let sid = format!("mock-acp-{next_sess}");
+                            next_sess += 1;
+                            if let Some(cwd) = msg["params"]["cwd"].as_str() {
+                                session_cwds.insert(sid.clone(), PathBuf::from(cwd));
+                            }
+                            let resp = serde_json::json!({
+                                "jsonrpc": "2.0",
+                                "id": id,
+                                "result": { "sessionId": sid }
+                            });
+                            let _ = server_write
+                                .write_all(format!("{resp}\n").as_bytes())
+                                .await;
+                        }
+                        "session/set_config_option" | "session/set_model" | "session/set_mode" => {
+                            let resp = serde_json::json!({
+                                "jsonrpc": "2.0",
+                                "id": id,
+                                "result": {}
+                            });
+                            let _ = server_write
+                                .write_all(format!("{resp}\n").as_bytes())
+                                .await;
+                        }
+                        "session/prompt" => {
+                            let sid = msg["params"]["sessionId"]
+                                .as_str()
+                                .unwrap_or("")
+                                .to_string();
+                            let text = msg["params"]["prompt"][0]["text"].as_str().unwrap_or("");
+                            if text.contains("Semantic Graft Judge") {
+                                // Emit trailing chunk immediately before prompt response!
+                                let chunk = serde_json::json!({
+                                    "jsonrpc": "2.0",
+                                    "method": "session/update",
+                                    "params": {
+                                        "sessionId": sid,
+                                        "update": {
+                                            "sessionUpdate": "agent_message_chunk",
+                                            "content": {
+                                                "type": "text",
+                                                "text": "{\"rationale\":\"combined via ACP\",\"files\":[{\"path\":\"README.md\",\"content\":\"# Grafted\\n\"}]}"
+                                            }
+                                        }
+                                    }
+                                });
+                                let resp = serde_json::json!({
+                                    "jsonrpc": "2.0",
+                                    "id": id,
+                                    "result": { "stopReason": "end_turn", "usage": { "inputTokens": 500, "outputTokens": 60 } }
+                                });
+                                let _ = server_write
+                                    .write_all(format!("{chunk}\n{resp}\n").as_bytes())
+                                    .await;
+                            } else {
+                                // Simulate editing README.md inside the isolated shadow cwd!
+                                if let Some(cwd) = session_cwds.get(&sid) {
+                                    let _ = std::fs::write(cwd.join("README.md"), "# Updated by ACP\n");
+                                }
+                                let chunk = serde_json::json!({
+                                    "jsonrpc": "2.0",
+                                    "method": "session/update",
+                                    "params": {
+                                        "sessionId": sid,
+                                        "update": {
+                                            "sessionUpdate": "agent_message_chunk",
+                                            "content": { "type": "text", "text": "Updated README cleanly." }
+                                        }
+                                    }
+                                });
+                                let resp = serde_json::json!({
+                                    "jsonrpc": "2.0",
+                                    "id": id,
+                                    "result": { "stopReason": "end_turn", "usage": { "inputTokens": 1200, "outputTokens": 150 } }
+                                });
+                                let _ = server_write
+                                    .write_all(format!("{chunk}\n{resp}\n").as_bytes())
+                                    .await;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            });
+
+            Ok(AcpClient::from_io(
+                client_read,
+                client_write,
+                StderrRingBuffer::default(),
+            ))
+        }));
+
+        let spec = ArenaContenderSpec {
+            label: "Gemini 4 Neon (High)".to_string(),
+            provider_id: ANTIGRAVITY_ACP_PROVIDER_ID.to_string(),
+            model_id: "gemini-4-neon".to_string(),
+            credential_kind: CredentialKind::Subscription,
+            credential_id: None,
+            reasoning_effort: None,
+        };
+        let overlay = Arc::new(WorkspaceOverlay::new());
+        let shared_lanes = Arc::new(StdMutex::new(vec![ModeLaneStatus {
+            lane_id: "lane-1".to_string(),
+            label: spec.label.clone(),
+            provider_id: spec.provider_id.clone(),
+            model_id: spec.model_id.clone(),
+            status: ModeLaneState::Pending,
+            current_activity: "Queued".to_string(),
+            files_touched: 0,
+            added_lines: 0,
+            removed_lines: 0,
+            verify_passed: None,
+            lsp_errors: None,
+            elapsed_ms: 0,
+            input_tokens: 0,
+            output_tokens: 0,
+            cost_usd: None,
+            preview_text: String::new(),
+            error: None,
+        }]));
+
+        let lane = run_single_acp_lane(
+            &state,
+            "arena-acp-e2e",
+            0,
+            "lane-1",
+            &spec.label,
+            "Update README.md",
+            &spec,
+            IsolationLevel::OverlayCow,
+            &[workspace.path().to_path_buf()],
+            Arc::clone(&overlay),
+            shared_lanes,
+            CancellationToken::new(),
+        )
+        .await;
+
+        assert_eq!(lane.status, ModeLaneState::Succeeded);
+        assert_eq!(lane.files_touched, 1);
+        assert_eq!(lane.input_tokens, 1200);
+        assert_eq!(lane.output_tokens, 150);
+        assert_eq!(lane.final_text, "Updated README cleanly.");
+        // Real workspace on disk MUST remain untouched!
+        assert_eq!(std::fs::read_to_string(&readme).unwrap(), "# Old\n");
+
+        // Now verify ACP Semantic Graft judge drains trailing chunk and parses JSON cleanly!
+        let judge = ProviderArenaGraftJudge {
+            state: state.clone(),
+            session_key: "arena-graft-test".to_string(),
+            spec,
+        };
+        let proposal = judge
+            .synthesize("Combine patches".to_string(), CancellationToken::new())
+            .await
+            .expect("ACP graft judge must return valid JSON");
+        assert_eq!(proposal.rationale, "combined via ACP");
+        assert_eq!(proposal.files[0].0, "README.md");
+        assert_eq!(proposal.files[0].1, "# Grafted\n");
     }
 }
