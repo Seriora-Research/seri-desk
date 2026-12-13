@@ -142,6 +142,8 @@ export const commands = {
 	cancelReflexRun: (runId: string, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("cancel_reflex_run", { runId }, options),
 	listReflexRuns: (reflexId: string, limit: number | null, options?: InvokeOptions) => __TAURI_INVOKE<ReflexRunRecord_Serialize[]>("list_reflex_runs", { reflexId, limit }, options),
 	listExecutionModes: (options?: InvokeOptions) => __TAURI_INVOKE<ExecutionModeSpec[]>("list_execution_modes", undefined, options),
+	getArenaDefaults: (projectId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<ArenaDefaultsConfig_Serialize>("get_arena_defaults", { projectId }, options),
+	saveArenaDefaults: (projectId: string | null, config: ArenaDefaultsConfig_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<ArenaDefaultsConfig_Serialize>("save_arena_defaults", { projectId, config }, options),
 	runArena: (input: RunArenaInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<ArenaRunView_Serialize>("run_arena", { input }, options),
 	getArenaRun: (runId: string, options?: InvokeOptions) => __TAURI_INVOKE<ArenaRunView_Serialize | null>("get_arena_run", { runId }, options),
 	cancelArenaRun: (runId: string, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("cancel_arena_run", { runId }, options),
@@ -287,6 +289,22 @@ export type ArenaContenderSpec_Serialize = {
 	reasoningEffort: ReasoningEffort | null,
 };
 
+export type ArenaDefaultsConfig = ArenaDefaultsConfig_Serialize | ArenaDefaultsConfig_Deserialize;
+
+export type ArenaDefaultsConfig_Deserialize = {
+	contenders?: ArenaContenderSpec_Deserialize[],
+	judge?: ArenaContenderSpec_Deserialize | null,
+	autoGraft?: boolean,
+	defaultVerifyCommand?: string | null,
+};
+
+export type ArenaDefaultsConfig_Serialize = {
+	contenders: ArenaContenderSpec_Serialize[],
+	judge: ArenaContenderSpec_Serialize | null,
+	autoGraft: boolean,
+	defaultVerifyCommand: string | null,
+};
+
 export type ArenaGraftPreview = ArenaGraftPreview_Serialize | ArenaGraftPreview_Deserialize;
 
 export type ArenaGraftPreview_Deserialize = {
@@ -367,6 +385,7 @@ export type ArenaRunView_Deserialize = {
 	consensusSummary?: string | null,
 	appliedLaneId?: string | null,
 	graftPreview?: ArenaGraftPreview_Deserialize | null,
+	autoGraftNote?: string | null,
 };
 
 export type ArenaRunView_Serialize = {
@@ -381,6 +400,7 @@ export type ArenaRunView_Serialize = {
 	consensusSummary: string | null,
 	appliedLaneId: string | null,
 	graftPreview: ArenaGraftPreview_Serialize | null,
+	autoGraftNote: string | null,
 };
 
 export type AttachedImageView = {
@@ -1812,6 +1832,8 @@ export type RunArenaInput_Deserialize = {
 	isolation: IsolationLevel,
 	contenders: ArenaContenderSpec_Deserialize[],
 	verifyCommand?: string | null,
+	autoGraft?: boolean,
+	judge?: ArenaContenderSpec_Deserialize | null,
 };
 
 export type RunArenaInput_Serialize = {
@@ -1821,6 +1843,8 @@ export type RunArenaInput_Serialize = {
 	isolation: IsolationLevel,
 	contenders: ArenaContenderSpec_Serialize[],
 	verifyCommand: string | null,
+	autoGraft: boolean,
+	judge: ArenaContenderSpec_Serialize | null,
 };
 
 export type RunPolicyEvolveInput = RunPolicyEvolveInput_Serialize | RunPolicyEvolveInput_Deserialize;
