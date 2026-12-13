@@ -1028,6 +1028,74 @@ async fn check_lsp_servers(state: &AppState) -> DiagnosticCheck {
     }
 }
 
+async fn check_browser_cdp(state: &AppState) -> DiagnosticCheck {
+    let status = state.browser.status().await;
+    let mut details = Vec::new();
+    if let (Some(kind), Some(path)) = (status.browser_kind, status.binary_path.as_deref()) {
+        details.push(format!("Browser: {} ({path})", kind.display_name()));
+    } else {
+        details.push(status.install_hint.clone());
+    }
+    details.push(format!(
+        "Mode: {} · Localhost: {} · Active sessions: {}",
+        if status.headless {
+            "headless"
+        } else {
+            "visible"
+        },
+        if status.allow_localhost {
+            "allowed"
+        } else {
+            "blocked"
+        },
+        status.active_sessions.len()
+    ));
+
+    if !status.enabled {
+        return DiagnosticCheck {
+            id: "browser-cdp".to_string(),
+            title: "Native Browser (CDP)".to_string(),
+            status: DiagnosticStatus::Info,
+            summary: format!(
+                "Disabled in Settings ({} active session(s)).",
+                status.active_sessions.len()
+            ),
+            details,
+            action_hint: Some("Enable Native Browser in Settings → Browser".to_string()),
+        };
+    }
+
+    if !status.binary_found {
+        return DiagnosticCheck {
+            id: "browser-cdp".to_string(),
+            title: "Native Browser (CDP)".to_string(),
+            status: DiagnosticStatus::Info,
+            summary: "No local Chromium browser detected (0 browser processes running)."
+                .to_string(),
+            details,
+            action_hint: Some(
+                "Install Edge, Chrome, Brave, or set path in Settings → Browser".to_string(),
+            ),
+        };
+    }
+
+    let browser_name = status
+        .browser_kind
+        .map(|k| k.display_name())
+        .unwrap_or("Chromium");
+    DiagnosticCheck {
+        id: "browser-cdp".to_string(),
+        title: "Native Browser (CDP)".to_string(),
+        status: DiagnosticStatus::Ok,
+        summary: format!(
+            "Detected {browser_name} · {} active session(s) (ephemeral profile, lazy).",
+            status.active_sessions.len()
+        ),
+        details,
+        action_hint: None,
+    }
+}
+
 pub async fn run_diagnostics_impl(
     state: &AppState,
     project_id: Option<&str>,
@@ -1038,6 +1106,7 @@ pub async fn run_diagnostics_impl(
     let local_check = check_local_endpoints(state).await;
     let acp_check = check_acp_runtime(state).await;
     let lsp_check = check_lsp_servers(state).await;
+    let browser_check = check_browser_cdp(state).await;
     let extensions_check = check_extensions_trust(state, project_id);
     let worktrees_check = check_orphan_worktrees(state);
     let storage = compute_storage_footprint(state);
@@ -1052,6 +1121,7 @@ pub async fn run_diagnostics_impl(
             local_check,
             acp_check,
             lsp_check,
+            browser_check,
             extensions_check,
             worktrees_check,
             storage_check,
@@ -1185,9 +1255,10 @@ mod tests {
         let report = run_diagnostics_impl(&state, Some(GENERAL_PROJECT_ID))
             .await
             .unwrap();
-        assert_eq!(report.checks.len(), 9);
+        assert_eq!(report.checks.len(), 10);
         assert!(report.checks.iter().any(|c| c.id == "acp-runtime"));
         assert!(report.checks.iter().any(|c| c.id == "lsp-servers"));
+        assert!(report.checks.iter().any(|c| c.id == "browser-cdp"));
         assert!(report
             .checks
             .iter()
@@ -1516,5 +1587,49 @@ mod tests {
             Some("/custom/bin/rust-analyzer")
         );
         assert_eq!(reloaded.lsp.active_server_count().await, 0);
+    }
+
+    #[tokio::test]
+    async fn browser_config_persists_across_app_state_restart_with_zero_spawned_sessions() {
+        let (dir, state) = test_state();
+        let initial = state.browser.status().await;
+        assert!(initial.enabled);
+        assert!(initial.headless);
+        assert!(initial.allow_localhost);
+        assert!(initial.active_sessions.is_empty());
+
+        let updated = crate::commands::update_browser_config_impl(
+            &state,
+            seri_tools::BrowserConfig {
+                enabled: true,
+                headless: false,
+                allow_localhost: false,
+                custom_binary_path: Some("  /custom/bin/chromium  ".to_string()),
+            },
+        )
+        .await
+        .unwrap();
+        assert!(!updated.headless);
+        assert!(!updated.allow_localhost);
+        assert_eq!(
+            updated.custom_binary_path.as_deref(),
+            Some("/custom/bin/chromium")
+        );
+        assert!(updated.active_sessions.is_empty());
+
+        let reloaded = AppState::init_with_secrets(
+            dir.path().to_path_buf(),
+            Arc::new(MemorySecretStore::new()),
+        )
+        .unwrap();
+        let cfg = reloaded.browser.config();
+        assert!(cfg.enabled);
+        assert!(!cfg.headless);
+        assert!(!cfg.allow_localhost);
+        assert_eq!(
+            cfg.custom_binary_path.as_deref(),
+            Some("/custom/bin/chromium")
+        );
+        assert_eq!(reloaded.browser.active_session_count().await, 0);
     }
 }

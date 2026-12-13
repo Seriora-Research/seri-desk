@@ -348,7 +348,18 @@ pub fn is_mcp_tool_name(tool_name: &str) -> bool {
 
 pub fn is_web_tool_name(tool_name: &str) -> bool {
     let lower = tool_name.trim().to_ascii_lowercase();
-    lower == "web_fetch" || lower == "web_search"
+    matches!(
+        lower.as_str(),
+        "web_fetch"
+            | "web_search"
+            | "browser_open"
+            | "browser_snapshot"
+            | "browser_click"
+            | "browser_type"
+            | "browser_scroll"
+            | "browser_screenshot"
+            | "browser_close"
+    )
 }
 
 enum ExtractedPayload {

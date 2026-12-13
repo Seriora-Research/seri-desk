@@ -17,7 +17,7 @@ use seri_storage::db::Database;
 use seri_storage::models::SessionAgentState;
 use seri_storage::secrets::{MemorySecretStore, OsKeychainStore, SecretStore};
 use seri_storage::StorageError;
-use seri_tools::{CheckpointStore, EolCache, LspConfig, LspManager};
+use seri_tools::{BrowserConfig, BrowserManager, CheckpointStore, EolCache, LspConfig, LspManager};
 use tauri::http::{header, Response, StatusCode};
 use tauri::Manager;
 use tokio_util::sync::CancellationToken;
@@ -27,9 +27,11 @@ use crate::acp::AcpRuntimeManager;
 pub const SERI_DATA_DIR_ENV: &str = "SERI_DATA_DIR";
 pub const SERI_TEST_MEMORY_SECRETS_ENV: &str = "SERI_TEST_MEMORY_SECRETS";
 pub const LSP_CONFIG_SETTING_KEY: &str = "lsp.config";
+pub const BROWSER_CONFIG_SETTING_KEY: &str = "browser.config";
 pub const SESSION_STATE_CHANGED_EVENT: &str = "session-state-changed";
 pub const MAILBOX_UPDATED_EVENT: &str = "mailbox-updated";
 pub const SESSION_INTERRUPT_REQUESTED_EVENT: &str = "session-interrupt-requested";
+pub const BROWSER_STATE_CHANGED_EVENT: &str = "browser-state-changed";
 
 pub type UiEventEmitter = Arc<dyn Fn(&str, serde_json::Value) + Send + Sync>;
 
@@ -57,6 +59,14 @@ pub struct SessionInterruptPayload {
     pub session_id: String,
     pub project_id: String,
     pub request: InterruptRequest,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BrowserStateChangedPayload {
+    pub session_id: String,
+    pub active: bool,
+    pub current_url: Option<String>,
 }
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -118,6 +128,7 @@ pub struct AppState {
     pub mcp: McpClient,
     pub acp: AcpRuntimeManager,
     pub lsp: Arc<LspManager>,
+    pub browser: Arc<BrowserManager>,
     pub trajectories: TrajectoryRecorder,
     pub catalog_cache: Arc<CatalogMemoryCache>,
     pub coordinator: Arc<SessionCoordinator>,
@@ -169,6 +180,13 @@ impl AppState {
             .and_then(|v| serde_json::from_value::<LspConfig>(v).ok())
             .unwrap_or_default();
         let lsp = Arc::new(LspManager::new(lsp_config));
+        let browser_config = db
+            .get_setting(BROWSER_CONFIG_SETTING_KEY)
+            .ok()
+            .flatten()
+            .and_then(|v| serde_json::from_value::<BrowserConfig>(v).ok())
+            .unwrap_or_default();
+        let browser = Arc::new(BrowserManager::new(browser_config));
         let trajectories = TrajectoryRecorder::new(db.clone());
         Ok(Self {
             db,
@@ -188,6 +206,7 @@ impl AppState {
             mcp,
             acp,
             lsp,
+            browser,
             trajectories,
             catalog_cache: Arc::new(CatalogMemoryCache::default()),
             coordinator: Arc::new(SessionCoordinator::default()),
