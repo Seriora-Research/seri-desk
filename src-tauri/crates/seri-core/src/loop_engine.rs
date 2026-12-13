@@ -32,9 +32,12 @@ use crate::history::{
 };
 
 pub const DEFAULT_MAX_ITERATIONS: u32 = 500;
-pub const DEFAULT_COMPACTION_THRESHOLD: f32 = 0.5;
+pub const DEFAULT_COMPACTION_THRESHOLD: f32 = 0.78;
 pub const DEFAULT_CONTEXT_WINDOW: u32 = 131_072;
 pub const DEFAULT_MAX_CONSECUTIVE_DENIALS: u32 = 3;
+pub const DEFAULT_MAX_TRANSIENT_RETRIES: u32 = 2;
+pub const DEFAULT_TRANSIENT_RETRY_BASE_MS: u64 = 500;
+pub const DEFAULT_DOOM_LOOP_THRESHOLD: u32 = 3;
 pub const MAX_DURATION_MIN_SECS: u64 = 1;
 pub const MAX_DURATION_MAX_SECS: u64 = 86_400;
 
@@ -70,6 +73,9 @@ pub struct TurnConfig {
     pub max_duration: Option<MaxDuration>,
     pub pricing: Option<ModelPricing>,
     pub max_consecutive_denials: u32,
+    pub max_transient_retries: u32,
+    pub transient_retry_base_ms: u64,
+    pub doom_loop_threshold: u32,
 }
 
 impl Default for TurnConfig {
@@ -83,6 +89,9 @@ impl Default for TurnConfig {
             max_duration: None,
             pricing: None,
             max_consecutive_denials: DEFAULT_MAX_CONSECUTIVE_DENIALS,
+            max_transient_retries: DEFAULT_MAX_TRANSIENT_RETRIES,
+            transient_retry_base_ms: DEFAULT_TRANSIENT_RETRY_BASE_MS,
+            doom_loop_threshold: DEFAULT_DOOM_LOOP_THRESHOLD,
         }
     }
 }
@@ -501,6 +510,8 @@ where
     let mut last_input_tokens: u32 = 0;
     let mut consecutive_denials: u32 = 0;
     let mut iterations_run: u32 = 0;
+    let mut last_step_tool_signature: Option<String> = None;
+    let mut identical_tool_streak: u32 = 0;
 
     drop_incomplete_tool_calls(&mut archive.messages, archive.compact.window_start);
     close_unanswered_tool_calls(&mut archive.messages);
@@ -618,6 +629,7 @@ where
 
         let mut overflow_retried = false;
         let mut credit_retried = false;
+        let mut transient_retries: u32 = 0;
         let mut retry_attempt: u32 = 0;
         let mut current_max_output = ctx
             .config
@@ -671,7 +683,7 @@ where
             .await
             {
                 Ok(step) => break step,
-                Err(ProviderError::Cancelled) => {
+                Err((ProviderError::Cancelled, _)) => {
                     return finish_and_persist(
                         stop_reason(&timed_out),
                         archive,
@@ -685,10 +697,13 @@ where
                         &mut on_event,
                     );
                 }
-                Err(ProviderError::InsufficientCredits {
-                    affordable_output_tokens: Some(affordable),
-                    ..
-                }) if !credit_retried && current_max_output.is_none_or(|cur| affordable < cur) => {
+                Err((
+                    ProviderError::InsufficientCredits {
+                        affordable_output_tokens: Some(affordable),
+                        ..
+                    },
+                    _,
+                )) if !credit_retried && current_max_output.is_none_or(|cur| affordable < cur) => {
                     credit_retried = true;
                     retry_attempt += 1;
                     current_max_output = Some(affordable);
@@ -700,7 +715,7 @@ where
                     });
                     continue;
                 }
-                Err(ProviderError::ContextOverflow(detail)) if !overflow_retried => {
+                Err((ProviderError::ContextOverflow(detail), _)) if !overflow_retried => {
                     overflow_retried = true;
                     retry_attempt += 1;
                     on_event(TurnEvent::Retry {
@@ -801,7 +816,46 @@ where
                         }
                     }
                 }
-                Err(err) => {
+                Err((err, emitted_output))
+                    if is_transient_provider_error(&err, emitted_output)
+                        && transient_retries < ctx.config.max_transient_retries =>
+                {
+                    transient_retries += 1;
+                    retry_attempt += 1;
+                    let delay_ms = ctx
+                        .config
+                        .transient_retry_base_ms
+                        .saturating_mul(3u64.saturating_pow(transient_retries - 1))
+                        .min(10_000);
+                    on_event(TurnEvent::Retry {
+                        attempt: retry_attempt,
+                        reason: format!(
+                            "Transient provider error ({err}); retrying in {delay_ms}ms"
+                        ),
+                    });
+                    if delay_ms > 0 {
+                        tokio::select! {
+                            biased;
+                            () = turn_cancel.cancelled() => {
+                                return finish_and_persist(
+                                    stop_reason(&timed_out),
+                                    archive,
+                                    db,
+                                    &ctx.session_id,
+                                    &withheld_tool_call_ids,
+                                    total_usage,
+                                    &step_costs,
+                                    compaction_hold,
+                                    iterations_run,
+                                    &mut on_event,
+                                );
+                            }
+                            () = tokio::time::sleep(Duration::from_millis(delay_ms)) => {}
+                        }
+                    }
+                    continue;
+                }
+                Err((err, _)) => {
                     if turn_cancel.is_cancelled() {
                         return finish_and_persist(
                             stop_reason(&timed_out),
@@ -831,8 +885,9 @@ where
         step_costs.push(step.cost.clone());
         last_input_tokens = u32::try_from(step.usage.input_tokens).unwrap_or(u32::MAX);
         if compacted_this_iteration && compaction_hold.is_none() {
-            if let Some(hold) = CompactionHold::arm_if_low_yield(
+            if let Some(hold) = CompactionHold::arm_if_low_yield_with_baseline(
                 last_input_tokens.max(estimated_tokens),
+                estimated_tokens,
                 usable_input,
                 ctx.config.compaction_threshold,
             ) {
@@ -904,6 +959,71 @@ where
             role: MessageRole::Assistant,
             parts: assistant_parts,
         });
+
+        let doom_loop_hit = if ctx.config.doom_loop_threshold > 0 {
+            let sig = step_tool_signature(&step.tool_calls);
+            if last_step_tool_signature.as_deref() == Some(sig.as_str()) {
+                identical_tool_streak = identical_tool_streak.saturating_add(1);
+            } else {
+                last_step_tool_signature = Some(sig);
+                identical_tool_streak = 1;
+            }
+            identical_tool_streak >= ctx.config.doom_loop_threshold
+        } else {
+            false
+        };
+
+        if doom_loop_hit {
+            let repeated_count = identical_tool_streak;
+            let hard_stop = repeated_count > ctx.config.doom_loop_threshold;
+            on_event(TurnEvent::Warning {
+                message: format!(
+                    "Loop detected: identical tool call(s) repeated {repeated_count} consecutive times."
+                ),
+            });
+            let mut loop_results = Vec::with_capacity(step.tool_calls.len());
+            for call in &step.tool_calls {
+                let message = format!(
+                    "Loop detected: tool \"{}\" was called with identical arguments {repeated_count} consecutive times without progress. Change your approach, inspect different inputs, or explain the blocker to the user.",
+                    call.name
+                );
+                on_event(TurnEvent::ToolCall {
+                    call_id: call.id.clone(),
+                    name: call.name.clone(),
+                    arguments_json: serde_json::to_string(&call.arguments).unwrap_or_default(),
+                });
+                on_event(TurnEvent::ToolResult {
+                    call_id: call.id.clone(),
+                    name: call.name.clone(),
+                    output_preview: message.clone(),
+                    is_error: true,
+                });
+                loop_results.push(ContentPart::ToolResult {
+                    tool_call_id: call.id.clone(),
+                    content: message,
+                    is_error: true,
+                });
+            }
+            archive.push(ChatMessage {
+                role: MessageRole::Tool,
+                parts: loop_results,
+            });
+            if hard_stop {
+                return finish_and_persist(
+                    DoneReason::RepeatedDenials,
+                    archive,
+                    db,
+                    &ctx.session_id,
+                    &withheld_tool_call_ids,
+                    total_usage,
+                    &step_costs,
+                    compaction_hold,
+                    iterations_run,
+                    &mut on_event,
+                );
+            }
+            continue;
+        }
 
         let mut tool_results: Vec<ContentPart> = Vec::with_capacity(step.tool_calls.len());
         let mut answered_ids: HashSet<String> = HashSet::with_capacity(step.tool_calls.len());
@@ -1230,22 +1350,52 @@ where
     })
 }
 
+fn is_transient_provider_error(err: &ProviderError, emitted_output: bool) -> bool {
+    if emitted_output {
+        return false;
+    }
+    match err {
+        ProviderError::HttpStatus { status, .. } => {
+            *status == 429 || *status == 408 || (500..=599).contains(status)
+        }
+        ProviderError::Http(_) | ProviderError::Stalled { .. } => true,
+        _ => false,
+    }
+}
+
+fn step_tool_signature(calls: &[PlannedToolCall]) -> String {
+    let mut out = String::new();
+    for (idx, call) in calls.iter().enumerate() {
+        if idx > 0 {
+            out.push('\n');
+        }
+        out.push_str(&call.name);
+        out.push(':');
+        out.push_str(&serde_json::to_string(&call.arguments).unwrap_or_default());
+    }
+    out
+}
+
 async fn execute_stream_step<F>(
     streamer: &dyn ModelStreamer,
     request: StreamRequest,
     pricing: Option<&ModelPricing>,
     cancel: CancellationToken,
     on_event: &mut F,
-) -> Result<StreamStepOutput, ProviderError>
+) -> Result<StreamStepOutput, (ProviderError, bool)>
 where
     F: FnMut(TurnEvent),
 {
     let credential_kind = request.credential_kind;
     let default_provider = request.provider_id.clone();
     let started = Instant::now();
-    let mut stream = streamer.stream(request, cancel.clone()).await?;
+    let mut stream = streamer
+        .stream(request, cancel.clone())
+        .await
+        .map_err(|err| (err, false))?;
 
     let mut text = String::new();
+    let mut emitted_output = false;
     let mut tool_calls: Vec<PlannedToolCall> = Vec::new();
     let mut seen_call_ids: HashSet<String> = HashSet::new();
     let mut partial_calls: BTreeMap<usize, PartialToolCall> = BTreeMap::new();
@@ -1256,18 +1406,20 @@ where
 
     while let Some(item) = stream.next().await {
         if cancel.is_cancelled() {
-            return Err(ProviderError::Cancelled);
+            return Err((ProviderError::Cancelled, emitted_output));
         }
-        match item? {
+        match item.map_err(|err| (err, emitted_output))? {
             StreamChunk::Hold => {}
             StreamChunk::TextDelta(delta) => {
                 if !delta.is_empty() {
+                    emitted_output = true;
                     text.push_str(&delta);
                     on_event(TurnEvent::TextDelta { text: delta });
                 }
             }
             StreamChunk::ReasoningDelta(delta) => {
                 if !delta.is_empty() {
+                    emitted_output = true;
                     on_event(TurnEvent::ReasoningDelta { text: delta });
                 }
             }
@@ -1277,6 +1429,7 @@ where
                 name,
                 arguments_delta,
             } => {
+                emitted_output = true;
                 let entry = partial_calls.entry(index).or_default();
                 if let Some(call_id) = id.filter(|s| !s.is_empty()) {
                     entry.id = Some(call_id);
@@ -1291,6 +1444,7 @@ where
                 name,
                 arguments,
             } => {
+                emitted_output = true;
                 if seen_call_ids.insert(id.clone()) {
                     if is_incomplete_tool_call_arguments(&arguments) {
                         let raw_preview: String =
@@ -2609,5 +2763,128 @@ mod tests {
                         if tool_call_id == "call-bad-json" && content.contains("Malformed or truncated JSON"))
                 })
         }));
+    }
+
+    #[tokio::test]
+    async fn transient_429_and_503_errors_retry_with_backoff_and_recover() {
+        let (db, session_id) = setup_db_session();
+        let registry = SessionTurnRegistry::new();
+        let (streamer, seen) = ScriptedStreamer::from_results(vec![
+            Err(ProviderError::HttpStatus {
+                status: 429,
+                message: "rate limited".to_string(),
+            }),
+            Err(ProviderError::HttpStatus {
+                status: 503,
+                message: "service unavailable".to_string(),
+            }),
+            Ok(vec![
+                Ok(StreamChunk::TextDelta(
+                    "Recovered after retries".to_string(),
+                )),
+                Ok(StreamChunk::Done {
+                    finish_reason: FinishReason::Stop,
+                }),
+            ]),
+        ]);
+        let (summarizer, _) =
+            StubSummarizer::new(r#"{"goal":"g","progress":"p","blockers":"","next_steps":"n"}"#);
+        let mut archive =
+            ConversationArchive::from_messages(vec![text_msg(MessageRole::User, "Hello")]);
+        let ctx = TurnContext {
+            project_id: GENERAL_PROJECT_ID.to_string(),
+            session_id,
+            workspace_roots: Vec::new(),
+            base_request: base_request("anthropic", true),
+            config: TurnConfig {
+                transient_retry_base_ms: 1,
+                ..Default::default()
+            },
+            compaction_hold: None,
+        };
+
+        let mut retries = 0u32;
+        let outcome = run_turn(
+            ctx,
+            &mut archive,
+            &db,
+            &registry,
+            &streamer,
+            &summarizer,
+            &NoopToolExecutor,
+            CancellationToken::new(),
+            |ev| {
+                if matches!(ev, TurnEvent::Retry { .. }) {
+                    retries += 1;
+                }
+            },
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(outcome.reason, DoneReason::NoToolCall);
+        assert_eq!(retries, 2);
+        assert_eq!(seen.lock().unwrap().len(), 3);
+        assert!((DEFAULT_COMPACTION_THRESHOLD - 0.78).abs() < f32::EPSILON);
+    }
+
+    #[tokio::test]
+    async fn doom_loop_detector_steers_on_third_repeat_and_stops_on_fourth() {
+        let (db, session_id) = setup_db_session();
+        let registry = SessionTurnRegistry::new();
+        let identical_step = |id: &str| {
+            Ok(vec![
+                Ok(StreamChunk::ToolCallComplete {
+                    id: id.to_string(),
+                    name: "read_file".to_string(),
+                    arguments: json!({"path": "same.rs"}),
+                }),
+                Ok(StreamChunk::Done {
+                    finish_reason: FinishReason::ToolCalls,
+                }),
+            ])
+        };
+        let (streamer, _) = ScriptedStreamer::from_results(vec![
+            identical_step("c1"),
+            identical_step("c2"),
+            identical_step("c3"),
+            identical_step("c4"),
+        ]);
+        let (summarizer, _) =
+            StubSummarizer::new(r#"{"goal":"g","progress":"p","blockers":"","next_steps":"n"}"#);
+        let mut archive =
+            ConversationArchive::from_messages(vec![text_msg(MessageRole::User, "Loop")]);
+        let ctx = TurnContext {
+            project_id: GENERAL_PROJECT_ID.to_string(),
+            session_id,
+            workspace_roots: Vec::new(),
+            base_request: base_request("anthropic", true),
+            config: TurnConfig::default(),
+            compaction_hold: None,
+        };
+
+        let mut warnings = Vec::new();
+        let outcome = run_turn(
+            ctx,
+            &mut archive,
+            &db,
+            &registry,
+            &streamer,
+            &summarizer,
+            &NoopToolExecutor,
+            CancellationToken::new(),
+            |ev| {
+                if let TurnEvent::Warning { message } = ev {
+                    warnings.push(message);
+                }
+            },
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(outcome.reason, DoneReason::RepeatedDenials);
+        assert_eq!(outcome.iterations, 4);
+        assert_eq!(warnings.len(), 2);
+        assert!(warnings[0].contains("Loop detected"));
     }
 }

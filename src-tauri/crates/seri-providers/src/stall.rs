@@ -11,7 +11,7 @@ use tokio_util::sync::CancellationToken;
 use crate::error::{ProviderError, StallPhase};
 use crate::stream::{StreamChunk, StreamPulse};
 
-pub const DEFAULT_FIRST_BYTE_TIMEOUT: Duration = Duration::from_secs(300);
+pub const DEFAULT_FIRST_BYTE_TIMEOUT: Duration = Duration::from_secs(60);
 pub const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 pub const DEFAULT_MAX_FIRST_BYTE_RETRIES: usize = 1;
 
