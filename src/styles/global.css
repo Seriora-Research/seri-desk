@@ -75,3 +75,26 @@ h3 {
 ::-webkit-scrollbar-thumb:hover {
   background-color: #363641;
 }
+
+@keyframes seri-dot-pulse {
+  0%,
+  100% {
+    opacity: 0.28;
+  }
+  50% {
+    opacity: 0.95;
+  }
+}
+
+.seri-dot-1 {
+  animation: seri-dot-pulse 1.2s ease-in-out infinite 0ms;
+}
+.seri-dot-2 {
+  animation: seri-dot-pulse 1.2s ease-in-out infinite 200ms;
+}
+.seri-dot-3 {
+  animation: seri-dot-pulse 1.2s ease-in-out infinite 400ms;
+}
+.seri-dot-4 {
+  animation: seri-dot-pulse 1.2s ease-in-out infinite 600ms;
+}

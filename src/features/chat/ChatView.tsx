@@ -8,7 +8,7 @@ import { ChatComposer } from "./ChatComposer";
 import { CheckpointPanel } from "./CheckpointPanel";
 import type { SelectedModel } from "./chatModels";
 import { MessageBubble, OptimisticUserBubble, StreamingAssistantBubble } from "./MessageBubble";
-import { SubagentCard } from "./SubagentCard";
+import { SubagentActivityBar } from "./SubagentCard";
 import { TodoBlock } from "./TodoBlock";
 import { buildMergedTranscriptItems } from "./transcriptItems";
 
@@ -55,12 +55,19 @@ export function ChatView() {
   const undoToMessage = useAppSelector((s) => s.undoToMessage);
   const resolveInterrupt = useAppSelector((s) => s.resolveInterrupt);
   const openPathInOs = useAppSelector((s) => s.openPathInOs);
+  const selectSession = useAppSelector((s) => s.selectSession);
+  const setSplitSessionId = useAppSelector((s) => s.setSplitSessionId);
   const approveAndExecutePlan = useAppSelector((s) => s.approveAndExecutePlan);
   const requestPlanChanges = useAppSelector((s) => s.requestPlanChanges);
   const declinePlan = useAppSelector((s) => s.declinePlan);
 
   const activeProject = projects.find((project) => project.id === activeProjectId) ?? projects[0];
   const activeSession = sessions.find((session) => session.id === activeSessionId) ?? null;
+  const childAgentSessions = useMemo(
+    () =>
+      activeSession ? sessions.filter((item) => item.parentSessionId === activeSession.id) : [],
+    [activeSession, sessions],
+  );
   const sessionPlans = activeSession
     ? (sessionPlansOverride ?? transcript?.plans ?? EMPTY_ARRAY)
     : EMPTY_ARRAY;
@@ -98,6 +105,18 @@ export function ChatView() {
       void openPathInOs(path);
     },
     [openPathInOs],
+  );
+  const handleOpenChildSession = useCallback(
+    (sessionId: string, projectId: string) => {
+      void selectSession(sessionId, projectId);
+    },
+    [selectSession],
+  );
+  const handleSplitChildSession = useCallback(
+    (sessionId: string) => {
+      void setSplitSessionId(sessionId);
+    },
+    [setSplitSessionId],
   );
 
   const scrollContainerRef = useRef<HTMLDivElement>(null);
@@ -142,6 +161,7 @@ export function ChatView() {
       sessionPlans.length === 0 &&
       sessionTodos.length === 0 &&
       sessionSubagents.length === 0 &&
+      childAgentSessions.length === 0 &&
       !streamState?.errorMessage);
 
   const firstActiveWindowIdx =
@@ -282,12 +302,13 @@ export function ChatView() {
 
             {sessionTodos.length > 0 && <TodoBlock items={sessionTodos} />}
 
-            {sessionSubagents.length > 0 && (
-              <div className="flex flex-col gap-2">
-                {sessionSubagents.map((sub) => (
-                  <SubagentCard key={sub.subagentId} subagent={sub} />
-                ))}
-              </div>
+            {(sessionSubagents.length > 0 || childAgentSessions.length > 0) && (
+              <SubagentActivityBar
+                subagents={sessionSubagents}
+                childSessions={childAgentSessions}
+                onOpenSession={handleOpenChildSession}
+                onSplitSession={handleSplitChildSession}
+              />
             )}
 
             {sessionPlans.length > 0 && (
