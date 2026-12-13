@@ -134,6 +134,13 @@ export const commands = {
 	getBrowserRuntimeStatus: (options?: InvokeOptions) => __TAURI_INVOKE<BrowserRuntimeStatus_Serialize>("get_browser_runtime_status", undefined, options),
 	updateBrowserConfig: (config: BrowserConfig_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<BrowserRuntimeStatus_Serialize>("update_browser_config", { config }, options),
 	closeSessionBrowser: (sessionId: string, options?: InvokeOptions) => __TAURI_INVOKE<BrowserRuntimeStatus_Serialize>("close_session_browser", { sessionId }, options),
+	compileReflexFromSession: (sessionId: string, options?: InvokeOptions) => __TAURI_INVOKE<CompiledReflexDraft_Serialize>("compile_reflex_from_session", { sessionId }, options),
+	listReflexes: (projectId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<ReflexRecord_Serialize[]>("list_reflexes", { projectId }, options),
+	saveReflex: (input: SaveReflexInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<ReflexRecord_Serialize>("save_reflex", { input }, options),
+	deleteReflex: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("delete_reflex", { id }, options),
+	runReflex: (input: RunReflexInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<ReflexRunRecord_Serialize>("run_reflex", { input }, options),
+	cancelReflexRun: (runId: string, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("cancel_reflex_run", { runId }, options),
+	listReflexRuns: (reflexId: string, limit: number | null, options?: InvokeOptions) => __TAURI_INVOKE<ReflexRunRecord_Serialize[]>("list_reflex_runs", { reflexId, limit }, options),
 };
 
 /* Types */
@@ -369,6 +376,30 @@ export type CompactionOutcomeView = {
 	windowStart: number,
 	tokensBefore: number,
 	tokensAfter: number,
+};
+
+export type CompiledReflexDraft = CompiledReflexDraft_Serialize | CompiledReflexDraft_Deserialize;
+
+export type CompiledReflexDraft_Deserialize = {
+	projectId: string,
+	sourceSessionId: string,
+	name: string,
+	description: string,
+	params: ReflexParam[],
+	steps: ReflexStep_Deserialize[],
+	skippedSteps: number,
+	allowSelfHeal: boolean,
+};
+
+export type CompiledReflexDraft_Serialize = {
+	projectId: string,
+	sourceSessionId: string,
+	name: string,
+	description: string,
+	params: ReflexParam[],
+	steps: ReflexStep_Serialize[],
+	skippedSteps: number,
+	allowSelfHeal: boolean,
 };
 
 export type ContextTier = {
@@ -1302,6 +1333,173 @@ export type ReasoningEffort = "off" | "low" | "medium" | "high" | "max";
 
 export type ReasoningSupport = { type: "none" } | { type: "toggle" } | { type: "effort"; values: ReasoningEffort[] };
 
+export type ReflexAssertion = ReflexAssertion_Serialize | ReflexAssertion_Deserialize;
+
+export type ReflexAssertionKind = "exit-code-zero" | "non-empty-output" | "output-contains" | "output-not-contains";
+
+export type ReflexAssertion_Deserialize = {
+	kind: ReflexAssertionKind,
+	value?: string | null,
+};
+
+export type ReflexAssertion_Serialize = {
+	kind: ReflexAssertionKind,
+	value: string | null,
+};
+
+export type ReflexHealRoute = ReflexHealRoute_Serialize | ReflexHealRoute_Deserialize;
+
+export type ReflexHealRoute_Deserialize = {
+	providerId: string,
+	modelId: string,
+	credentialKind: CredentialKind,
+	credentialId?: string | null,
+};
+
+export type ReflexHealRoute_Serialize = {
+	providerId: string,
+	modelId: string,
+	credentialKind: CredentialKind,
+	credentialId: string | null,
+};
+
+export type ReflexParam = {
+	name: string,
+	label: string,
+	defaultValue: string,
+	required: boolean,
+};
+
+export type ReflexRecord = ReflexRecord_Serialize | ReflexRecord_Deserialize;
+
+export type ReflexRecord_Deserialize = {
+	id: string,
+	projectId: string,
+	name: string,
+	description: string,
+	sourceSessionId?: string | null,
+	params: ReflexParam[],
+	steps: ReflexStep_Deserialize[],
+	allowSelfHeal: boolean,
+	version: number,
+	runCount: number,
+	lastRunAtMs?: number | null,
+	lastStatus?: ReflexRunStatus | null,
+	createdAtMs: number,
+	updatedAtMs: number,
+};
+
+export type ReflexRecord_Serialize = {
+	id: string,
+	projectId: string,
+	name: string,
+	description: string,
+	sourceSessionId: string | null,
+	params: ReflexParam[],
+	steps: ReflexStep_Serialize[],
+	allowSelfHeal: boolean,
+	version: number,
+	runCount: number,
+	lastRunAtMs: number | null,
+	lastStatus: ReflexRunStatus | null,
+	createdAtMs: number,
+	updatedAtMs: number,
+};
+
+export type ReflexRunEvent = ReflexRunEvent_Serialize | ReflexRunEvent_Deserialize;
+
+export type ReflexRunEvent_Deserialize = { type: "run-started"; runId: string; reflexId: string; reflexName: string; totalSteps: number } | { type: "step-started"; runId: string; reflexId: string; stepIndex: number; stepId: string; label: string; toolName: string } | { type: "step-finished"; runId: string; reflexId: string; stepIndex: number; result: ReflexStepResult_Deserialize } | { type: "healing-started"; runId: string; reflexId: string; stepIndex: number; stepId: string; label: string; failureReason: string } | { type: "healing-finished"; runId: string; reflexId: string; stepIndex: number; stepId: string; succeeded: boolean; healReason: string; tokensUsed: number } | { type: "run-completed"; run: ReflexRunRecord_Deserialize };
+
+export type ReflexRunEvent_Serialize = { type: "run-started"; runId: string; reflexId: string; reflexName: string; totalSteps: number } | { type: "step-started"; runId: string; reflexId: string; stepIndex: number; stepId: string; label: string; toolName: string } | { type: "step-finished"; runId: string; reflexId: string; stepIndex: number; result: ReflexStepResult_Serialize } | { type: "healing-started"; runId: string; reflexId: string; stepIndex: number; stepId: string; label: string; failureReason: string } | { type: "healing-finished"; runId: string; reflexId: string; stepIndex: number; stepId: string; succeeded: boolean; healReason: string; tokensUsed: number } | { type: "run-completed"; run: ReflexRunRecord_Serialize };
+
+export type ReflexRunRecord = ReflexRunRecord_Serialize | ReflexRunRecord_Deserialize;
+
+export type ReflexRunRecord_Deserialize = {
+	id: string,
+	reflexId: string,
+	projectId: string,
+	status: ReflexRunStatus,
+	paramValues: { [key in string]: string },
+	stepResults: ReflexStepResult_Deserialize[],
+	totalDurationMs: number,
+	totalTokens: number,
+	healedSteps: number,
+	patchProposalId?: string | null,
+	startedAtMs: number,
+	finishedAtMs?: number | null,
+};
+
+export type ReflexRunRecord_Serialize = {
+	id: string,
+	reflexId: string,
+	projectId: string,
+	status: ReflexRunStatus,
+	paramValues: { [key in string]: string },
+	stepResults: ReflexStepResult_Serialize[],
+	totalDurationMs: number,
+	totalTokens: number,
+	healedSteps: number,
+	patchProposalId: string | null,
+	startedAtMs: number,
+	finishedAtMs: number | null,
+};
+
+export type ReflexRunStatus = "running" | "succeeded" | "healed" | "failed" | "cancelled";
+
+export type ReflexStep = ReflexStep_Serialize | ReflexStep_Deserialize;
+
+export type ReflexStepResult = ReflexStepResult_Serialize | ReflexStepResult_Deserialize;
+
+export type ReflexStepResult_Deserialize = {
+	stepId: string,
+	label: string,
+	toolName: string,
+	status: ReflexStepStatus,
+	durationMs: number,
+	tokensUsed: number,
+	healed: boolean,
+	healReason?: string | null,
+	repairedArgumentsJson?: string | null,
+	assertionSummary: string,
+	outputPreview: string,
+	error?: string | null,
+};
+
+export type ReflexStepResult_Serialize = {
+	stepId: string,
+	label: string,
+	toolName: string,
+	status: ReflexStepStatus,
+	durationMs: number,
+	tokensUsed: number,
+	healed: boolean,
+	healReason: string | null,
+	repairedArgumentsJson: string | null,
+	assertionSummary: string,
+	outputPreview: string,
+	error: string | null,
+};
+
+export type ReflexStepStatus = "pending" | "running" | "passed" | "healing" | "healed" | "failed" | "skipped";
+
+export type ReflexStep_Deserialize = {
+	id: string,
+	label: string,
+	toolName: string,
+	argumentsJson: string,
+	assertions: ReflexAssertion_Deserialize[],
+	continueOnError: boolean,
+};
+
+export type ReflexStep_Serialize = {
+	id: string,
+	label: string,
+	toolName: string,
+	argumentsJson: string,
+	assertions: ReflexAssertion_Serialize[],
+	continueOnError: boolean,
+};
+
 export type RestoreActionKind = "restore" | "delete" | "preserve";
 
 export type RestoreOutcome = {
@@ -1322,7 +1520,7 @@ export type RestorePlanEntry = {
 	reason: string,
 };
 
-export type ReviewProposalKind = "memory" | "skill" | "policy";
+export type ReviewProposalKind = "memory" | "skill" | "policy" | "reflex-patch";
 
 export type ReviewProposalRecord = ReviewProposalRecord_Serialize | ReviewProposalRecord_Deserialize;
 
@@ -1388,6 +1586,44 @@ export type RunPolicyEvolveInput_Serialize = {
 	modelId: string,
 	credentialKind: CredentialKind,
 	credentialId: string | null,
+};
+
+export type RunReflexInput = RunReflexInput_Serialize | RunReflexInput_Deserialize;
+
+export type RunReflexInput_Deserialize = {
+	reflexId: string,
+	paramValues: { [key in string]: string },
+	healRoute?: ReflexHealRoute_Deserialize | null,
+};
+
+export type RunReflexInput_Serialize = {
+	reflexId: string,
+	paramValues: { [key in string]: string },
+	healRoute: ReflexHealRoute_Serialize | null,
+};
+
+export type SaveReflexInput = SaveReflexInput_Serialize | SaveReflexInput_Deserialize;
+
+export type SaveReflexInput_Deserialize = {
+	id?: string | null,
+	projectId: string,
+	name: string,
+	description: string,
+	sourceSessionId?: string | null,
+	params: ReflexParam[],
+	steps: ReflexStep_Deserialize[],
+	allowSelfHeal: boolean,
+};
+
+export type SaveReflexInput_Serialize = {
+	id: string | null,
+	projectId: string,
+	name: string,
+	description: string,
+	sourceSessionId: string | null,
+	params: ReflexParam[],
+	steps: ReflexStep_Serialize[],
+	allowSelfHeal: boolean,
 };
 
 export type SaveSubagentRoleRoutesInput = {
