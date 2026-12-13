@@ -141,6 +141,14 @@ export const commands = {
 	runReflex: (input: RunReflexInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<ReflexRunRecord_Serialize>("run_reflex", { input }, options),
 	cancelReflexRun: (runId: string, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("cancel_reflex_run", { runId }, options),
 	listReflexRuns: (reflexId: string, limit: number | null, options?: InvokeOptions) => __TAURI_INVOKE<ReflexRunRecord_Serialize[]>("list_reflex_runs", { reflexId, limit }, options),
+	listExecutionModes: (options?: InvokeOptions) => __TAURI_INVOKE<ExecutionModeSpec[]>("list_execution_modes", undefined, options),
+	runArena: (input: RunArenaInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<ArenaRunView_Serialize>("run_arena", { input }, options),
+	getArenaRun: (runId: string, options?: InvokeOptions) => __TAURI_INVOKE<ArenaRunView_Serialize | null>("get_arena_run", { runId }, options),
+	cancelArenaRun: (runId: string, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("cancel_arena_run", { runId }, options),
+	discardArenaRun: (runId: string, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("discard_arena_run", { runId }, options),
+	applyArenaLane: (runId: string, laneId: string, options?: InvokeOptions) => __TAURI_INVOKE<ApplyArenaOutcome_Serialize>("apply_arena_lane", { runId, laneId }, options),
+	graftArenaLanes: (input: GraftArenaInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<ArenaRunView_Serialize>("graft_arena_lanes", { input }, options),
+	applyArenaGraft: (runId: string, options?: InvokeOptions) => __TAURI_INVOKE<ApplyArenaOutcome_Serialize>("apply_arena_graft", { runId }, options),
 };
 
 /* Types */
@@ -241,10 +249,138 @@ export type AppInfo = {
 	platform: string,
 };
 
+export type ApplyArenaOutcome = ApplyArenaOutcome_Serialize | ApplyArenaOutcome_Deserialize;
+
+export type ApplyArenaOutcome_Deserialize = {
+	run: ArenaRunView_Deserialize,
+	appliedFiles: string[],
+};
+
+export type ApplyArenaOutcome_Serialize = {
+	run: ArenaRunView_Serialize,
+	appliedFiles: string[],
+};
+
 export type ArchivistConfig = {
 	enabled: boolean,
 	approvalRequired: boolean,
 	toolCountThreshold: number,
+};
+
+export type ArenaContenderSpec = ArenaContenderSpec_Serialize | ArenaContenderSpec_Deserialize;
+
+export type ArenaContenderSpec_Deserialize = {
+	label: string,
+	providerId: string,
+	modelId: string,
+	credentialKind: CredentialKind,
+	credentialId?: string | null,
+	reasoningEffort?: ReasoningEffort | null,
+};
+
+export type ArenaContenderSpec_Serialize = {
+	label: string,
+	providerId: string,
+	modelId: string,
+	credentialKind: CredentialKind,
+	credentialId: string | null,
+	reasoningEffort: ReasoningEffort | null,
+};
+
+export type ArenaGraftPreview = ArenaGraftPreview_Serialize | ArenaGraftPreview_Deserialize;
+
+export type ArenaGraftPreview_Deserialize = {
+	judgeLabel: string,
+	rationale: string,
+	diffs: FileDiff_Deserialize[],
+	filesTouched: number,
+	addedLines: number,
+	removedLines: number,
+	verifyOutcome?: VerifySlotOutcome | null,
+	applied: boolean,
+};
+
+export type ArenaGraftPreview_Serialize = {
+	judgeLabel: string,
+	rationale: string,
+	diffs: FileDiff_Serialize[],
+	filesTouched: number,
+	addedLines: number,
+	removedLines: number,
+	verifyOutcome: VerifySlotOutcome | null,
+	applied: boolean,
+};
+
+export type ArenaLaneResult = ArenaLaneResult_Serialize | ArenaLaneResult_Deserialize;
+
+export type ArenaLaneResult_Deserialize = {
+	laneId: string,
+	label: string,
+	providerId: string,
+	modelId: string,
+	status: ModeLaneState,
+	finalText: string,
+	activityLog: string[],
+	diffs: FileDiff_Deserialize[],
+	filesTouched: number,
+	addedLines: number,
+	removedLines: number,
+	verifyOutcome?: VerifySlotOutcome | null,
+	elapsedMs: number,
+	inputTokens: number,
+	outputTokens: number,
+	costUsd?: number | null,
+	error?: string | null,
+};
+
+export type ArenaLaneResult_Serialize = {
+	laneId: string,
+	label: string,
+	providerId: string,
+	modelId: string,
+	status: ModeLaneState,
+	finalText: string,
+	activityLog: string[],
+	diffs: FileDiff_Serialize[],
+	filesTouched: number,
+	addedLines: number,
+	removedLines: number,
+	verifyOutcome: VerifySlotOutcome | null,
+	elapsedMs: number,
+	inputTokens: number,
+	outputTokens: number,
+	costUsd: number | null,
+	error: string | null,
+};
+
+export type ArenaRunView = ArenaRunView_Serialize | ArenaRunView_Deserialize;
+
+export type ArenaRunView_Deserialize = {
+	runId: string,
+	modeId: string,
+	projectId: string,
+	sessionId: string,
+	prompt: string,
+	isolation: IsolationLevel,
+	verifyCommand?: string | null,
+	lanes: ArenaLaneResult_Deserialize[],
+	consensusSummary?: string | null,
+	appliedLaneId?: string | null,
+	graftPreview?: ArenaGraftPreview_Deserialize | null,
+};
+
+export type ArenaRunView_Serialize = {
+	runId: string,
+	modeId: string,
+	projectId: string,
+	sessionId: string,
+	prompt: string,
+	isolation: IsolationLevel,
+	verifyCommand: string | null,
+	lanes: ArenaLaneResult_Serialize[],
+	consensusSummary: string | null,
+	appliedLaneId: string | null,
+	graftPreview: ArenaGraftPreview_Serialize | null,
 };
 
 export type AttachedImageView = {
@@ -657,6 +793,17 @@ export type DiffLine_Serialize = {
 
 export type DoneReason = "no-tool-call" | "max-iterations" | "aborted" | "timed-out" | "repeated-denials" | "destructive-denied" | "plan-submitted" | "model-refusal";
 
+export type ExecutionModeSpec = {
+	id: string,
+	slashCommand: string,
+	title: string,
+	description: string,
+	defaultIsolation: IsolationLevel,
+	supportsMultiModel: boolean,
+	supportsVerification: boolean,
+	maxLanes: number,
+};
+
 export type FileDiff = FileDiff_Serialize | FileDiff_Deserialize;
 
 export type FileDiff_Deserialize = {
@@ -691,6 +838,20 @@ export type GenerateSessionTitleInput_Serialize = {
 	credentialKind: CredentialKind,
 	credentialId: string | null,
 	expectedCurrentTitle: string | null,
+};
+
+export type GraftArenaInput = GraftArenaInput_Serialize | GraftArenaInput_Deserialize;
+
+export type GraftArenaInput_Deserialize = {
+	runId: string,
+	judge: ArenaContenderSpec_Deserialize,
+	instructions?: string | null,
+};
+
+export type GraftArenaInput_Serialize = {
+	runId: string,
+	judge: ArenaContenderSpec_Serialize,
+	instructions: string | null,
 };
 
 export type GrokOAuthConfig = {
@@ -757,6 +918,14 @@ export type InterruptResponse = InterruptResponse_Serialize | InterruptResponse_
 export type InterruptResponse_Deserialize = { kind: "permission-decision"; decision: PermissionDecisionKind; note?: string | null; grantedPrefix?: string | null } | { kind: "ask-user-answer"; selected: string[]; otherText?: string | null; cancelled: boolean } | { kind: "plan-questions-answer"; answers: PlanQuestionAnswer_Deserialize[]; cancelled: boolean } | { kind: "plan-review-decision"; action: PlanReviewAction; feedback?: string | null };
 
 export type InterruptResponse_Serialize = { kind: "permission-decision"; decision: PermissionDecisionKind; note: string | null; grantedPrefix: string | null } | { kind: "ask-user-answer"; selected: string[]; otherText: string | null; cancelled: boolean } | { kind: "plan-questions-answer"; answers: PlanQuestionAnswer_Serialize[]; cancelled: boolean } | { kind: "plan-review-decision"; action: PlanReviewAction; feedback: string | null };
+
+export type IsolationLevel = 
+/**  Zero-copy concurrent reads on the active workspace (0 ms, 0 MB). */
+"shared-read-only" | 
+/**  Copy-on-Write in-memory/temp file overlay per lane + warm VerifySlot (default for code). */
+"overlay-cow" | 
+/**  Full isolated git worktree per lane (opt-in for concurrent live dev servers). */
+"git-worktree";
 
 export type KeyValidationResult = KeyValidationResult_Serialize | KeyValidationResult_Deserialize;
 
@@ -1011,6 +1180,70 @@ export type MessageSearchHit = {
 	seq: number,
 	snippet: string,
 	createdAtMs: number,
+};
+
+export type ModeLaneState = "pending" | "running" | "verifying" | "succeeded" | "failed" | "cancelled";
+
+export type ModeLaneStatus = ModeLaneStatus_Serialize | ModeLaneStatus_Deserialize;
+
+export type ModeLaneStatus_Deserialize = {
+	laneId: string,
+	label: string,
+	providerId: string,
+	modelId: string,
+	status: ModeLaneState,
+	currentActivity: string,
+	filesTouched: number,
+	addedLines: number,
+	removedLines: number,
+	verifyPassed?: boolean | null,
+	lspErrors?: number | null,
+	elapsedMs: number,
+	inputTokens: number,
+	outputTokens: number,
+	costUsd?: number | null,
+	previewText: string,
+	error?: string | null,
+};
+
+export type ModeLaneStatus_Serialize = {
+	laneId: string,
+	label: string,
+	providerId: string,
+	modelId: string,
+	status: ModeLaneState,
+	currentActivity: string,
+	filesTouched: number,
+	addedLines: number,
+	removedLines: number,
+	verifyPassed: boolean | null,
+	lspErrors: number | null,
+	elapsedMs: number,
+	inputTokens: number,
+	outputTokens: number,
+	costUsd: number | null,
+	previewText: string,
+	error: string | null,
+};
+
+export type ModeProgressEvent = ModeProgressEvent_Serialize | ModeProgressEvent_Deserialize;
+
+export type ModeProgressEvent_Deserialize = {
+	modeId: string,
+	runId: string,
+	phase: string,
+	isolation: IsolationLevel,
+	lanes: ModeLaneStatus_Deserialize[],
+	summary?: string | null,
+};
+
+export type ModeProgressEvent_Serialize = {
+	modeId: string,
+	runId: string,
+	phase: string,
+	isolation: IsolationLevel,
+	lanes: ModeLaneStatus_Serialize[],
+	summary: string | null,
 };
 
 export type ModelPricing = ModelPricing_Serialize | ModelPricing_Deserialize;
@@ -1568,6 +1801,26 @@ export type ReviewProposalView_Serialize = {
 	currentContent: string,
 	diff: FileDiff_Serialize,
 	staleOnDisk: boolean,
+};
+
+export type RunArenaInput = RunArenaInput_Serialize | RunArenaInput_Deserialize;
+
+export type RunArenaInput_Deserialize = {
+	projectId: string,
+	sessionId: string,
+	prompt: string,
+	isolation: IsolationLevel,
+	contenders: ArenaContenderSpec_Deserialize[],
+	verifyCommand?: string | null,
+};
+
+export type RunArenaInput_Serialize = {
+	projectId: string,
+	sessionId: string,
+	prompt: string,
+	isolation: IsolationLevel,
+	contenders: ArenaContenderSpec_Serialize[],
+	verifyCommand: string | null,
 };
 
 export type RunPolicyEvolveInput = RunPolicyEvolveInput_Serialize | RunPolicyEvolveInput_Deserialize;
@@ -2245,6 +2498,14 @@ export type UpsertLocalModelOverrideInput_Serialize = {
 	supportsToolCalling: boolean | null,
 	supportsVision: boolean | null,
 	reasoningWireFormat: string | null,
+};
+
+export type VerifySlotOutcome = {
+	command: string,
+	exitCode: number,
+	passed: boolean,
+	durationMs: number,
+	outputPreview: string,
 };
 
 export type WebSearchConfigView = WebSearchConfigView_Serialize | WebSearchConfigView_Deserialize;

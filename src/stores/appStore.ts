@@ -5,7 +5,10 @@ import type {
   AcpRuntimeStatus,
   AddApiKeyAccountResult_Serialize,
   AppInfo,
+  ApplyArenaOutcome_Serialize,
   ArchivistConfig,
+  ArenaContenderSpec_Deserialize,
+  ArenaRunView_Serialize,
   AttachedImageView,
   BrowserConfig_Deserialize,
   BrowserRuntimeStatus_Serialize,
@@ -25,10 +28,12 @@ import type {
   DeviceFlowChallenge,
   DiagnosticsReport_Serialize,
   DoneReason,
+  ExecutionModeSpec,
   GrokOAuthConfig,
   HooksTrustStatusView_Serialize,
   InterruptRequest_Deserialize,
   InterruptResponse_Deserialize,
+  IsolationLevel,
   KeyValidationResult_Serialize,
   LocalEndpointDiscovery_Serialize,
   LocalEndpointRecord,
@@ -41,6 +46,7 @@ import type {
   MemoryContentsView_Serialize,
   MessageSearchHit,
   ModelTier,
+  ModeProgressEvent_Deserialize,
   PermissionMode,
   PermissionPolicy_Deserialize,
   PermissionPolicy_Serialize,
@@ -311,6 +317,16 @@ export interface AppState {
   reflexCompileDraft: CompiledReflexDraft_Serialize | null;
   reflexRunsById: Record<string, ReflexRunRecord_Serialize[]>;
   liveReflexRun: LiveReflexRunState | null;
+  arenaOpen: boolean;
+  arenaInitialPrompt: string;
+  executionModes: ExecutionModeSpec[];
+  arenaRunning: boolean;
+  arenaGrafting: boolean;
+  arenaGraftStatus: string | null;
+  arenaApplying: boolean;
+  arenaLiveProgress: ModeProgressEvent_Deserialize | null;
+  arenaRun: ArenaRunView_Serialize | null;
+  arenaAppliedNotice: { label: string; files: string[] } | null;
 }
 
 export interface AppActions {
@@ -600,6 +616,24 @@ export interface AppActions {
   cancelReflexRun: (runId: string) => Promise<boolean>;
   loadReflexRuns: (reflexId: string, limit?: number) => Promise<void>;
   handleReflexRunEvent: (event: ReflexRunEvent_Deserialize) => void;
+  openArena: (initialPrompt?: string) => void;
+  closeArena: () => void;
+  loadExecutionModes: () => Promise<void>;
+  runArena: (input: {
+    prompt: string;
+    isolation: IsolationLevel;
+    contenders: ArenaContenderSpec_Deserialize[];
+    verifyCommand?: string | null;
+  }) => Promise<ArenaRunView_Serialize | null>;
+  cancelArenaRun: () => Promise<boolean>;
+  discardArenaRun: () => Promise<void>;
+  applyArenaLane: (laneId: string) => Promise<ApplyArenaOutcome_Serialize | null>;
+  graftArenaLanes: (
+    judge: ArenaContenderSpec_Deserialize,
+    instructions?: string | null,
+  ) => Promise<ArenaRunView_Serialize | null>;
+  applyArenaGraft: () => Promise<ApplyArenaOutcome_Serialize | null>;
+  handleModeProgressEvent: (event: ModeProgressEvent_Deserialize) => void;
 }
 
 export type AppStore = AppState & AppActions;
@@ -1154,6 +1188,16 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
       reflexCompileDraft: null,
       reflexRunsById: {},
       liveReflexRun: null,
+      arenaOpen: false,
+      arenaInitialPrompt: "",
+      executionModes: [],
+      arenaRunning: false,
+      arenaGrafting: false,
+      arenaGraftStatus: null,
+      arenaApplying: false,
+      arenaLiveProgress: null,
+      arenaRun: null,
+      arenaAppliedNotice: null,
 
       async bootstrap() {
         set({ loading: true, error: null });
@@ -4016,6 +4060,187 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
             };
           }
           return {};
+        });
+      },
+
+      openArena(initialPrompt) {
+        set((state) => ({
+          arenaOpen: true,
+          arenaInitialPrompt:
+            initialPrompt !== undefined ? initialPrompt : state.arenaInitialPrompt,
+        }));
+        if (get().executionModes.length === 0) {
+          void get().loadExecutionModes();
+        }
+      },
+
+      closeArena() {
+        set({ arenaOpen: false });
+      },
+
+      async loadExecutionModes() {
+        try {
+          const modes = await client.listExecutionModes();
+          set({ executionModes: modes });
+        } catch (err) {
+          set({ error: formatError(err) });
+        }
+      },
+
+      async runArena(input) {
+        const projectId = get().activeProjectId;
+        const sessionId = get().activeSessionId ?? `arena-session-${projectId}`;
+        set({
+          arenaRunning: true,
+          arenaRun: null,
+          arenaAppliedNotice: null,
+          error: null,
+          arenaLiveProgress: {
+            modeId: "arena",
+            runId: "",
+            phase: "racing",
+            isolation: input.isolation,
+            lanes: input.contenders.map((c, idx) => ({
+              laneId: `lane-${idx + 1}`,
+              label: c.label || c.modelId,
+              providerId: c.providerId,
+              modelId: c.modelId,
+              status: "pending",
+              currentActivity: "Starting...",
+              filesTouched: 0,
+              addedLines: 0,
+              removedLines: 0,
+              verifyPassed: null,
+              lspErrors: null,
+              elapsedMs: 0,
+              inputTokens: 0,
+              outputTokens: 0,
+              costUsd: null,
+              previewText: "",
+              error: null,
+            })),
+            summary: null,
+          },
+        });
+        try {
+          const run = await client.runArena({
+            projectId,
+            sessionId,
+            prompt: input.prompt,
+            isolation: input.isolation,
+            contenders: input.contenders,
+            verifyCommand: input.verifyCommand ?? null,
+          });
+          set({ arenaRunning: false, arenaRun: run });
+          return run;
+        } catch (err) {
+          set({ arenaRunning: false, error: formatError(err) });
+          return null;
+        }
+      },
+
+      async cancelArenaRun() {
+        const runId = get().arenaLiveProgress?.runId || get().arenaRun?.runId;
+        if (!runId) return false;
+        try {
+          const ok = await client.cancelArenaRun(runId);
+          set({ arenaRunning: false });
+          return ok;
+        } catch {
+          return false;
+        }
+      },
+
+      async discardArenaRun() {
+        const runId = get().arenaRun?.runId || get().arenaLiveProgress?.runId;
+        if (runId) {
+          await client.discardArenaRun(runId).catch(() => false);
+        }
+        set({
+          arenaRunning: false,
+          arenaGrafting: false,
+          arenaGraftStatus: null,
+          arenaApplying: false,
+          arenaLiveProgress: null,
+          arenaRun: null,
+          arenaAppliedNotice: null,
+        });
+      },
+
+      async applyArenaLane(laneId) {
+        const run = get().arenaRun;
+        if (!run) return null;
+        set({ arenaApplying: true, error: null });
+        try {
+          const outcome = await client.applyArenaLane(run.runId, laneId);
+          const lane = outcome.run.lanes.find((l) => l.laneId === laneId);
+          set({
+            arenaApplying: false,
+            arenaRun: outcome.run,
+            arenaAppliedNotice: {
+              label: lane?.label ?? laneId,
+              files: outcome.appliedFiles,
+            },
+          });
+          return outcome;
+        } catch (err) {
+          set({ arenaApplying: false, error: formatError(err) });
+          return null;
+        }
+      },
+
+      async graftArenaLanes(judge, instructions) {
+        const run = get().arenaRun;
+        if (!run) return null;
+        set({
+          arenaGrafting: true,
+          arenaGraftStatus: `Preparing diffs for ${judge.label || judge.modelId}…`,
+          error: null,
+        });
+        try {
+          const updated = await client.graftArenaLanes({
+            runId: run.runId,
+            judge,
+            instructions: instructions?.trim() ? instructions.trim() : null,
+          });
+          set({ arenaGrafting: false, arenaGraftStatus: null, arenaRun: updated });
+          return updated;
+        } catch (err) {
+          set({ arenaGrafting: false, arenaGraftStatus: null, error: formatError(err) });
+          return null;
+        }
+      },
+
+      async applyArenaGraft() {
+        const run = get().arenaRun;
+        if (!run) return null;
+        set({ arenaApplying: true, error: null });
+        try {
+          const outcome = await client.applyArenaGraft(run.runId);
+          set({
+            arenaApplying: false,
+            arenaRun: outcome.run,
+            arenaAppliedNotice: {
+              label: `Semantic Graft (${outcome.run.graftPreview?.judgeLabel ?? "Judge"})`,
+              files: outcome.appliedFiles,
+            },
+          });
+          return outcome;
+        } catch (err) {
+          set({ arenaApplying: false, error: formatError(err) });
+          return null;
+        }
+      },
+
+      handleModeProgressEvent(event) {
+        if (event.modeId !== "arena") return;
+        if (event.phase === "grafting") {
+          set({ arenaGraftStatus: event.summary ?? "Synthesizing combined patch…" });
+          return;
+        }
+        set({
+          arenaLiveProgress: event,
+          arenaRunning: event.phase !== "completed",
         });
       },
     };

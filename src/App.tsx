@@ -1,7 +1,7 @@
 import { listen } from "@tauri-apps/api/event";
 import { AlertCircle, X } from "lucide-react";
 import { lazy, Suspense, useEffect } from "react";
-import type { ReflexRunEvent_Deserialize } from "./bindings/tauri";
+import type { ModeProgressEvent_Deserialize, ReflexRunEvent_Deserialize } from "./bindings/tauri";
 import { ChatHeader } from "./features/chat/ChatHeader";
 import { ChatView } from "./features/chat/ChatView";
 import { Sidebar } from "./features/projects/Sidebar";
@@ -39,6 +39,9 @@ const SettingsModal = lazy(() =>
 );
 const ReflexModal = lazy(() =>
   import("./features/reflex/ReflexModal").then((m) => ({ default: m.ReflexModal })),
+);
+const ArenaModal = lazy(() =>
+  import("./features/arena/ArenaModal").then((m) => ({ default: m.ArenaModal })),
 );
 
 function ErrorBanner() {
@@ -81,6 +84,7 @@ function DesktopShell() {
   const splitSessionId = useAppSelector((s) => s.splitSessionId);
   const settingsOpen = useAppSelector((s) => s.settingsOpen);
   const reflexesOpen = useAppSelector((s) => s.reflexesOpen);
+  const arenaOpen = useAppSelector((s) => s.arenaOpen);
   const evolveModalOpen = useAppSelector((s) => s.evolveModalOpen);
   const commandPaletteOpen = useAppSelector((s) => s.commandPaletteOpen);
 
@@ -133,6 +137,7 @@ function DesktopShell() {
         {newAgentModalOpen && <NewAgentSessionModal />}
         {settingsOpen && <SettingsModal />}
         {reflexesOpen && <ReflexModal />}
+        {arenaOpen && <ArenaModal />}
         {evolveModalOpen && <EvolveModal />}
         {commandPaletteOpen && <CommandPalette />}
       </Suspense>
@@ -173,6 +178,9 @@ export function App({ store = useAppStore }: AppProps) {
       }),
       listen<ReflexRunEvent_Deserialize>("reflex-run-event", (event) => {
         store.getState().handleReflexRunEvent(event.payload);
+      }),
+      listen<ModeProgressEvent_Deserialize>("mode-progress-event", (event) => {
+        store.getState().handleModeProgressEvent(event.payload);
       }),
     ])
       .then((fns) => {
