@@ -51,7 +51,13 @@ Fase 11: Browser Nativo vía CDP                 ◄── Milestone 8: Navegaci
 Fase 12: Seri Reflex (System 2 → System 1)      ◄── Milestone 9: Procedimientos deterministas 0-tokens + Self-Healing
    │
    ▼
-Fase 13: Execution Modes Engine & /arena        ◄── Milestone 10: Modos extensibles (/arena, /swarm, /persistent) + OverlayFs + Graft
+Fase 13: Execution Modes Engine & /arena        ◄── Milestone 10: Modos extensibles (/arena) + OverlayFs + Semantic Graft
+   │
+   ▼
+Fase 14: Persistent Mode (/persistent)          ◄── Milestone 11: Ejecución autónoma multi-ciclo estilo GPT-6.3-Astra para todos los modelos
+   │
+   ▼
+Fase 15: Swarm Mode (/swarm)                    ◄── Milestone 12: Descomposición paralela y coordinación multi-agente sobre Mailbox
 ```
 
 | Fase | Documento | Objetivo principal | Criterio de Done |
@@ -69,6 +75,8 @@ Fase 13: Execution Modes Engine & /arena        ◄── Milestone 10: Modos ex
 | **Fase 11** | [phase-11-native-browser-cdp.md](phases/phase-11-native-browser-cdp.md) | Automatización y verificación visual de **Browser nativo vía CDP** (WebSocket sobre Edge/Chrome/Brave/Chromium instalado, sin bundlear Playwright), perfil efímero aislado, `AXTree` compacto con refs `[eN]`, screenshots en `ArtifactStore`, `InterruptGate` y `scan_for_injection`. | 0 procesos de browser en reposo, navegación + click/type + screenshot reales bajo rails SSRF/metadata fail-closed, limpieza total del perfil temporal y controles minimalistas en Header/Settings. |
 | **Fase 12** | [phase-12-seri-reflex.md](phases/phase-12-seri-reflex.md) | **Seri Reflex (System 2 → System 1):** compilación de trayectorias exitosas en procedimientos deterministas parametrizados de **0 tokens** en Rust (`seri_core::reflex`), ejecución paso a paso con verificación y **Surgical Self-Healing** (despierta al LLM solo en el paso roto y propone parche auditable en Pending Review). | Compilar una sesión real a Reflex, correrla en milisegundos con 0 tokens y evidencia paso a paso, simular rotura de un paso con auto-reparación quirúrgica y aprobar el parche en Pending Review para que la siguiente corrida vuelva a 0 tokens. |
 | **Fase 13** | [phase-13-execution-modes-arena.md](phases/phase-13-execution-modes-arena.md) | **Execution Modes Engine (`ExecutionModeRegistry`) + `/arena`:** arquitectura escalable de modos slash (`/arena` primero, extensible a `/swarm`, `/persistent`, `/redteam`), aislamiento adaptativo en 3 niveles (`Shared ReadOnly` → `OverlayFs` CoW + Verify Slot caliente → `Worktree` opt-in), Scorecard objetivo y **Semantic Graft** multi-modelo. | Motor de modos extensible probado con `/arena` entre 2+ modelos reales/mock en `OverlayFs` sin tocar el workspace activo, Scorecard objetivo (tests/LSP/diff/costo), Apply Winner y Graft verificados en app desktop real. |
+| **Fase 14** | [phase-14-persistent-mode.md](phases/phase-14-persistent-mode.md) | **Persistent Mode (`/persistent`):** ejecución autónoma de largo horizonte (15m–24h) inspirada en GPT-6.3-Astra para cualquier modelo (HTTP, ACP y local), con estado durable en SQLite, reloj sintético (`<persistent_clock>`), `WorkingLedger` anti-amnesia, verificación 0-tokens + Self-Audit Critic, Stagnation Pivot, pausa/reanudación tras reinicio y passthrough nativo opcional para `gpt-6.3-astra`. | Lanzar `/persistent <goal>` en 1 paso en sesión dedicada `Persistent · ...`, iterar múltiples ciclos con verificación real, pausar/reanudar tras reiniciar la app sin perder estado, aplicar con `/undo` y respetar topes de tiempo/presupuesto. |
+| **Fase 15** | [phase-15-swarm-mode.md](phases/phase-15-swarm-mode.md) | **Swarm Mode (`/swarm`):** coordinación cooperativa multi-agente sobre el Mailbox reactivo de Fase 8 + `WorkspaceOverlay` CoW + `VerifySlot`. Coordinator descompone en 2–5 frentes disjuntos con DAG de dependencias, workers comparten avances en tiempo real, sidebar agrupada bajo el chat padre, Split View por worker e integración atómica con `/undo`. | Lanzar `/swarm <tarea>` en 1 paso, observar descomposición + workers en paralelo + feed de coordinación en vivo + inspección en Split View sin ensuciar la sidebar, e integrar cambios verificados en 1 click con `/undo`. |
 
 ---
 
