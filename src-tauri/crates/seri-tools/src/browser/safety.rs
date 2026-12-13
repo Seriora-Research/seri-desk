@@ -35,6 +35,17 @@ const SENSITIVE_PATH_SEGMENTS: &[&str] = &[
     "/authorize",
 ];
 
+const SENSITIVE_FRAGMENT_OR_QUERY_TOKENS: &[&str] = &[
+    "login",
+    "signin",
+    "sign-in",
+    "checkout",
+    "payment",
+    "billing",
+    "oauth",
+    "authorize",
+];
+
 pub fn is_localhost_url(url: &Url) -> bool {
     let Some(host) = url.host_str() else {
         return false;
@@ -68,7 +79,54 @@ pub fn is_sensitive_auth_or_payment_url(raw_url: &str) -> bool {
         return true;
     }
     let path = parsed.path().to_ascii_lowercase();
-    SENSITIVE_PATH_SEGMENTS.iter().any(|seg| path.contains(seg))
+    if SENSITIVE_PATH_SEGMENTS.iter().any(|seg| path.contains(seg)) {
+        return true;
+    }
+    if let Some(fragment) = parsed.fragment() {
+        let frag_lower = fragment.to_ascii_lowercase();
+        if SENSITIVE_PATH_SEGMENTS
+            .iter()
+            .any(|seg| frag_lower.contains(seg))
+            || SENSITIVE_FRAGMENT_OR_QUERY_TOKENS
+                .iter()
+                .any(|tok| frag_lower == *tok || frag_lower.starts_with(&format!("{tok}/")))
+        {
+            return true;
+        }
+    }
+    if let Some(query) = parsed.query() {
+        let query_lower = query.to_ascii_lowercase();
+        if query_lower.contains("redirect_uri=")
+            || query_lower.contains("response_type=code")
+            || query_lower.contains("checkout_session")
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Validates an intercepted CDP network request (navigations, HTTP redirects, JS nav, XHR/fetch,
+/// iframes, subresources). Allows `about:blank` and non-document `data:`/`blob:` subresources;
+/// enforces `validate_browser_url` on every other URL.
+pub async fn validate_intercepted_browser_request(
+    raw_url: &str,
+    resource_type: &str,
+    allow_localhost: bool,
+    cancel: &CancellationToken,
+) -> Result<(), ToolError> {
+    let trimmed = raw_url.trim();
+    if trimmed.eq_ignore_ascii_case("about:blank") {
+        return Ok(());
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let is_document = resource_type.eq_ignore_ascii_case("Document");
+    if !is_document && (lower.starts_with("data:") || lower.starts_with("blob:")) {
+        return Ok(());
+    }
+    validate_browser_url(trimmed, allow_localhost, cancel)
+        .await
+        .map(|_| ())
 }
 
 fn is_ip_allowed_for_browser(ip: IpAddr, allow_localhost: bool) -> bool {
