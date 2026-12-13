@@ -49,6 +49,13 @@ function toolIcon(name: string) {
       return Terminal;
     case "web_fetch":
     case "web_search":
+    case "browser_open":
+    case "browser_snapshot":
+    case "browser_click":
+    case "browser_type":
+    case "browser_scroll":
+    case "browser_screenshot":
+    case "browser_close":
       return Globe;
     default:
       return Wrench;
@@ -205,6 +212,64 @@ function formatToolRowLabel(
         tooltip: url,
       };
     }
+    case "browser_open": {
+      let hostLabel = url ?? "page";
+      if (url) {
+        try {
+          const parsedUrl = new URL(url);
+          hostLabel = `${parsedUrl.hostname}${parsedUrl.pathname === "/" ? "" : parsedUrl.pathname}`;
+        } catch {
+          hostLabel = url;
+        }
+      }
+      return {
+        verb: "Opened",
+        target: hostLabel,
+        tooltip: url,
+      };
+    }
+    case "browser_snapshot":
+      return {
+        verb: "Inspected page",
+        target: "accessibility tree",
+        tooltip: null,
+      };
+    case "browser_click": {
+      const ref = args ? (nonEmptyString(args.ref) ?? nonEmptyString(args.element_ref)) : null;
+      return {
+        verb: "Clicked",
+        target: ref ? `[${ref.replace(/^\[|\]$/g, "")}]` : "element",
+        tooltip: ref,
+      };
+    }
+    case "browser_type": {
+      const ref = args ? (nonEmptyString(args.ref) ?? nonEmptyString(args.element_ref)) : null;
+      return {
+        verb: "Typed into",
+        target: ref ? `[${ref.replace(/^\[|\]$/g, "")}]` : "element",
+        tooltip: ref,
+      };
+    }
+    case "browser_scroll": {
+      const dir = args ? nonEmptyString(args.direction) : null;
+      return {
+        verb: "Scrolled",
+        target: dir ?? "down",
+        tooltip: null,
+      };
+    }
+    case "browser_screenshot":
+      return {
+        verb: "Captured screenshot",
+        target: "viewport",
+        tooltip: null,
+      };
+    case "browser_close":
+      return {
+        verb: "Closed browser",
+        target: "",
+        tooltip: null,
+      };
     default: {
       const fallback = path ? pathBasename(path) : (command ?? pattern ?? url ?? query ?? "");
       return {
@@ -308,10 +373,37 @@ function formatPrettyJson(raw: string): string {
   }
 }
 
+function parseBrowserScreenshotPayload(
+  name: string,
+  bodyOutput: string | null | undefined,
+): { artifactUri: string; url: string; title: string } | null {
+  if (name !== "browser_screenshot" || !bodyOutput) {
+    return null;
+  }
+  try {
+    const parsed = JSON.parse(bodyOutput) as Record<string, unknown>;
+    if (
+      parsed.kind === "browser_screenshot" &&
+      typeof parsed.artifactUri === "string" &&
+      parsed.artifactUri.length > 0
+    ) {
+      return {
+        artifactUri: parsed.artifactUri,
+        url: typeof parsed.url === "string" ? parsed.url : "",
+        title: typeof parsed.title === "string" ? parsed.title : "",
+      };
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
 export function ToolActivityCard({ item, defaultExpanded, onOpenFile }: ToolActivityCardProps) {
   const [expanded, setExpanded] = useState(
     defaultExpanded ?? Boolean(item.diff || item.status === "denied"),
   );
+  const [screenshotZoomed, setScreenshotZoomed] = useState(false);
 
   const Icon = toolIcon(item.name);
   const rowLabel = useMemo(
@@ -320,6 +412,10 @@ export function ToolActivityCard({ item, defaultExpanded, onOpenFile }: ToolActi
   );
   const prettyArgs = useMemo(() => formatPrettyJson(item.argumentsJson), [item.argumentsJson]);
   const bodyOutput = item.outputContent ?? item.outputPreview;
+  const screenshotPayload = useMemo(
+    () => parseBrowserScreenshotPayload(item.name, bodyOutput),
+    [bodyOutput, item.name],
+  );
   const hasDetails = Boolean(
     item.diff ||
       (item.status === "denied" && item.denialReason) ||
@@ -403,7 +499,36 @@ export function ToolActivityCard({ item, defaultExpanded, onOpenFile }: ToolActi
             </pre>
           )}
 
-          {!item.diff && bodyOutput && item.status !== "denied" && (
+          {!item.diff && screenshotPayload && item.status !== "denied" && (
+            <div className="flex flex-col gap-1.5">
+              <button
+                type="button"
+                data-testid="browser-screenshot-thumbnail"
+                onClick={() => setScreenshotZoomed((prev) => !prev)}
+                className="group relative w-fit cursor-pointer overflow-hidden rounded-md bg-white/[0.03] transition-opacity hover:opacity-95"
+                title={
+                  screenshotZoomed ? "Click to shrink screenshot" : "Click to enlarge screenshot"
+                }
+              >
+                <img
+                  src={screenshotPayload.artifactUri}
+                  alt={screenshotPayload.title || screenshotPayload.url || "Browser screenshot"}
+                  className={
+                    screenshotZoomed
+                      ? "max-h-[420px] max-w-full rounded-md object-contain"
+                      : "max-h-36 max-w-[260px] rounded-md object-cover"
+                  }
+                />
+              </button>
+              {screenshotPayload.url && (
+                <span className="truncate font-mono text-[10.5px] text-[#71717A]">
+                  {screenshotPayload.url}
+                </span>
+              )}
+            </div>
+          )}
+
+          {!item.diff && !screenshotPayload && bodyOutput && item.status !== "denied" && (
             <pre className="max-h-56 overflow-auto rounded-md bg-white/[0.02] px-2.5 py-1.5 font-mono text-[11px] leading-relaxed whitespace-pre-wrap break-all text-[#A1A1AA]">
               {bodyOutput}
             </pre>
