@@ -125,9 +125,73 @@ export const commands = {
 	saveWebSearchConfig: (input: SaveWebSearchConfigInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<WebSearchConfigView_Serialize>("save_web_search_config", { input }, options),
 	getSubagentRoleRoutes: (options?: InvokeOptions) => __TAURI_INVOKE<SubagentRoleRoutesView>("get_subagent_role_routes", undefined, options),
 	saveSubagentRoleRoutes: (input: SaveSubagentRoleRoutesInput, options?: InvokeOptions) => __TAURI_INVOKE<SubagentRoleRoutesView>("save_subagent_role_routes", { input }, options),
+	getAcpRuntimeStatus: (options?: InvokeOptions) => __TAURI_INVOKE<AcpRuntimeStatus_Serialize>("get_acp_runtime_status", undefined, options),
+	refreshAcpModels: (options?: InvokeOptions) => __TAURI_INVOKE<CatalogModel_Serialize[]>("refresh_acp_models", undefined, options),
+	startAcpLogin: (options?: InvokeOptions) => __TAURI_INVOKE<AcpLoginOutcome_Serialize>("start_acp_login", undefined, options),
+	setAcpBinaryPath: (path: string | null, options?: InvokeOptions) => __TAURI_INVOKE<AcpRuntimeStatus_Serialize>("set_acp_binary_path", { path }, options),
 };
 
 /* Types */
+export type AcpAuthMethodView = AcpAuthMethodView_Serialize | AcpAuthMethodView_Deserialize;
+
+export type AcpAuthMethodView_Deserialize = {
+	id: string,
+	name: string,
+	description?: string | null,
+};
+
+export type AcpAuthMethodView_Serialize = {
+	id: string,
+	name: string,
+	description: string | null,
+};
+
+export type AcpLoginOutcome = AcpLoginOutcome_Serialize | AcpLoginOutcome_Deserialize;
+
+export type AcpLoginOutcome_Deserialize = {
+	authenticated: boolean,
+	status: AcpRuntimeStatus_Deserialize,
+	message: string,
+};
+
+export type AcpLoginOutcome_Serialize = {
+	authenticated: boolean,
+	status: AcpRuntimeStatus_Serialize,
+	message: string,
+};
+
+export type AcpRuntimeStatus = AcpRuntimeStatus_Serialize | AcpRuntimeStatus_Deserialize;
+
+export type AcpRuntimeStatus_Deserialize = {
+	agentId: string,
+	providerId: string,
+	binaryFound: boolean,
+	binaryPath?: string | null,
+	customBinaryPath?: string | null,
+	version?: string | null,
+	running: boolean,
+	authenticated: boolean,
+	authMethods: AcpAuthMethodView_Deserialize[],
+	cachedModelCount: number,
+	lastError?: string | null,
+	installHint: string,
+};
+
+export type AcpRuntimeStatus_Serialize = {
+	agentId: string,
+	providerId: string,
+	binaryFound: boolean,
+	binaryPath: string | null,
+	customBinaryPath: string | null,
+	version: string | null,
+	running: boolean,
+	authenticated: boolean,
+	authMethods: AcpAuthMethodView_Serialize[],
+	cachedModelCount: number,
+	lastError: string | null,
+	installHint: string,
+};
+
 export type AddApiKeyAccountResult = AddApiKeyAccountResult_Serialize | AddApiKeyAccountResult_Deserialize;
 
 export type AddApiKeyAccountResult_Deserialize = {
@@ -1459,6 +1523,8 @@ export type SessionMailRecord_Serialize = {
 	processedAtMs: number | null,
 };
 
+export type SessionRuntimeKind = "native" | "acp";
+
 export type SessionSummary = SessionSummary_Serialize | SessionSummary_Deserialize;
 
 export type SessionSummary_Deserialize = {
@@ -1479,6 +1545,9 @@ export type SessionSummary_Deserialize = {
 	worktreeBranch?: string | null,
 	agentState?: SessionAgentState,
 	unreadMailCount?: number,
+	runtimeKind?: SessionRuntimeKind,
+	acpAgentId?: string | null,
+	acpSessionId?: string | null,
 	createdAtMs: number,
 	updatedAtMs: number,
 };
@@ -1501,6 +1570,9 @@ export type SessionSummary_Serialize = {
 	worktreeBranch: string | null,
 	agentState: SessionAgentState,
 	unreadMailCount: number,
+	runtimeKind: SessionRuntimeKind,
+	acpAgentId: string | null,
+	acpSessionId: string | null,
 	createdAtMs: number,
 	updatedAtMs: number,
 };

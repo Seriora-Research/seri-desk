@@ -6,6 +6,7 @@ use specta_typescript::Typescript;
 use tauri::{Emitter, Manager};
 use tauri_specta::{collect_commands, Builder};
 
+pub mod acp;
 pub mod automation;
 pub mod chat;
 pub mod commands;
@@ -141,6 +142,10 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
         commands::save_web_search_config,
         commands::get_subagent_role_routes,
         commands::save_subagent_role_routes,
+        commands::get_acp_runtime_status,
+        commands::refresh_acp_models,
+        commands::start_acp_login,
+        commands::set_acp_binary_path,
     ])
 }
 

@@ -7,8 +7,8 @@ use uuid::Uuid;
 use crate::error::StorageError;
 use crate::models::{
     ArtifactRecord, CreateProjectInput, CreateSessionInput, DbIntegrityReport, MessageSearchHit,
-    Project, ProjectKind, ScrubReport, SessionAgentState, SessionCompactState, SessionSummary,
-    SessionWorkspaceMode, StoredMessage, UpdateProjectInput, GENERAL_PROJECT_ID,
+    Project, ProjectKind, ScrubReport, SessionAgentState, SessionCompactState, SessionRuntimeKind,
+    SessionSummary, SessionWorkspaceMode, StoredMessage, UpdateProjectInput, GENERAL_PROJECT_ID,
 };
 use crate::redact::{redact_json, redact_text, SecretKind};
 
@@ -22,7 +22,8 @@ pub(super) const SESSION_SELECT_SQL: &str =
             s.agent_name, s.system_prompt_override, s.credential_id,
             s.workspace_mode, s.worktree_path, s.worktree_branch, s.agent_state,
             (SELECT COUNT(*) FROM session_mailbox m WHERE m.to_session_id = s.id AND m.status = 'unread') AS unread_mail_count,
-            s.created_at_ms, s.updated_at_ms
+            s.created_at_ms, s.updated_at_ms,
+            s.runtime_kind, s.acp_agent_id, s.acp_session_id
      FROM sessions s";
 
 pub(super) const DEFAULT_SESSION_TITLE: &str = "New session";
@@ -275,9 +276,39 @@ impl Database {
             worktree_branch: None,
             agent_state: SessionAgentState::Idle,
             unread_mail_count: 0,
+            runtime_kind: SessionRuntimeKind::Native,
+            acp_agent_id: None,
+            acp_session_id: None,
             created_at_ms: now,
             updated_at_ms: now,
         })
+    }
+
+    pub fn update_session_acp_binding(
+        &self,
+        session_id: &str,
+        runtime_kind: SessionRuntimeKind,
+        acp_agent_id: Option<&str>,
+        acp_session_id: Option<&str>,
+    ) -> Result<SessionSummary, StorageError> {
+        let conn = self.lock()?;
+        let changed = conn.execute(
+            "UPDATE sessions
+             SET runtime_kind = ?1, acp_agent_id = ?2, acp_session_id = ?3, updated_at_ms = ?4
+             WHERE id = ?5",
+            params![
+                runtime_kind.as_str(),
+                acp_agent_id,
+                acp_session_id,
+                now_ms(),
+                session_id
+            ],
+        )?;
+        if changed == 0 {
+            return Err(StorageError::NotFound(format!("session '{session_id}'")));
+        }
+        get_session_tx(&conn, session_id)?
+            .ok_or_else(|| StorageError::NotFound(format!("session '{session_id}'")))
     }
 
     pub fn delete_session(&self, id: &str) -> Result<bool, StorageError> {
@@ -1229,6 +1260,9 @@ pub(super) fn map_session_row(row: &Row<'_>) -> rusqlite::Result<SessionSummary>
     let agent_state =
         SessionAgentState::from_db_str(&agent_state_raw).unwrap_or(SessionAgentState::Idle);
     let unread_raw: i64 = row.get(16)?;
+    let runtime_kind_raw: String = row.get(19)?;
+    let runtime_kind =
+        SessionRuntimeKind::from_db_str(&runtime_kind_raw).unwrap_or(SessionRuntimeKind::Native);
 
     Ok(SessionSummary {
         id: row.get(0)?,
@@ -1248,6 +1282,9 @@ pub(super) fn map_session_row(row: &Row<'_>) -> rusqlite::Result<SessionSummary>
         worktree_branch: row.get(14)?,
         agent_state,
         unread_mail_count: u32::try_from(unread_raw.max(0)).unwrap_or(u32::MAX),
+        runtime_kind,
+        acp_agent_id: row.get(20)?,
+        acp_session_id: row.get(21)?,
         created_at_ms: row.get(17)?,
         updated_at_ms: row.get(18)?,
     })

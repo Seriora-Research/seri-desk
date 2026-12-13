@@ -120,6 +120,33 @@ impl SessionAgentState {
     }
 }
 
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, specta::Type,
+)]
+#[serde(rename_all = "kebab-case")]
+pub enum SessionRuntimeKind {
+    #[default]
+    Native,
+    Acp,
+}
+
+impl SessionRuntimeKind {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Native => "native",
+            Self::Acp => "acp",
+        }
+    }
+
+    pub fn from_db_str(raw: &str) -> Option<Self> {
+        match raw {
+            "native" => Some(Self::Native),
+            "acp" => Some(Self::Acp),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionSummary {
@@ -149,6 +176,12 @@ pub struct SessionSummary {
     pub agent_state: SessionAgentState,
     #[serde(default)]
     pub unread_mail_count: u32,
+    #[serde(default)]
+    pub runtime_kind: SessionRuntimeKind,
+    #[serde(default)]
+    pub acp_agent_id: Option<String>,
+    #[serde(default)]
+    pub acp_session_id: Option<String>,
     #[specta(type = Number)]
     pub created_at_ms: i64,
     #[specta(type = Number)]
