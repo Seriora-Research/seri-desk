@@ -2,6 +2,7 @@ import {
   Check,
   CheckCircle2,
   ChevronDown,
+  ChevronRight,
   GitMerge,
   Layers,
   Play,
@@ -53,10 +54,13 @@ function catalogModelKey(m: ModelRef): string {
 }
 
 function modelToContenderSpec(m: ModelRef): ArenaContenderSpec_Deserialize {
+  const baseName = m.displayName || m.modelId;
+  const redundantAccount =
+    !m.accountLabel ||
+    m.accountLabel.toLowerCase().includes("antigravity") ||
+    baseName.toLowerCase().includes(m.accountLabel.toLowerCase());
   return {
-    label: m.accountLabel
-      ? `${m.displayName || m.modelId} (${m.accountLabel})`
-      : m.displayName || m.modelId,
+    label: redundantAccount ? baseName : `${baseName} · ${m.accountLabel}`,
     providerId: m.providerId,
     modelId: m.modelId,
     credentialKind: m.credentialKind,
@@ -66,6 +70,9 @@ function modelToContenderSpec(m: ModelRef): ArenaContenderSpec_Deserialize {
 }
 
 function formatProviderBadge(m: AvailableModelOption): string {
+  if (m.providerId === "antigravity-acp") {
+    return "Antigravity";
+  }
   if (m.accountLabel) {
     return `${m.providerId} · ${m.accountLabel}`;
   }
@@ -334,6 +341,7 @@ export function ArenaModal() {
   const [verifyCommand, setVerifyCommand] = useState("");
   const [slots, setSlots] = useState<ContenderSlot[]>([]);
   const [selectedLaneId, setSelectedLaneId] = useState<string>("lane-1");
+  const [traceOpen, setTraceOpen] = useState(false);
   const [graftOpen, setGraftOpen] = useState(false);
   const [judgeModelKey, setJudgeModelKey] = useState<string>("");
   const [graftInstructions, setGraftInstructions] = useState("");
@@ -715,8 +723,8 @@ export function ArenaModal() {
 
                       <p
                         title={lane.error ?? lane.currentActivity}
-                        className={`line-clamp-2 font-mono text-[11px] leading-snug ${
-                          lane.error ? "text-[#fca5a5]" : "text-[#8E8E99]"
+                        className={`line-clamp-2 text-[11.5px] leading-snug ${
+                          lane.error ? "font-mono text-[#fca5a5]" : "text-[#8E8E99]"
                         }`}
                       >
                         {lane.error ?? lane.currentActivity}
@@ -897,28 +905,42 @@ export function ArenaModal() {
 
                   {selectedLane.activityLog.length > 0 && (
                     <div className="space-y-1.5">
-                      <span className="text-[11px] font-medium text-[#71717A]">
-                        Execution Trace ({selectedLane.activityLog.length})
-                      </span>
-                      <div className="flex flex-wrap gap-1.5">
-                        {selectedLane.activityLog
-                          .reduce<Array<{ key: string; entry: string }>>((acc, entry) => {
-                            const count = acc.filter((item) => item.entry === entry).length;
-                            acc.push({
-                              key: `${selectedLane.laneId}-act-${entry}-${count}`,
-                              entry,
-                            });
-                            return acc;
-                          }, [])
-                          .map(({ key, entry }) => (
-                            <span
-                              key={key}
-                              className="rounded-md bg-white/[0.045] px-2 py-0.5 font-mono text-[10.5px] text-[#A1A1AA]"
-                            >
-                              {entry}
-                            </span>
-                          ))}
-                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setTraceOpen((prev) => !prev)}
+                        className="inline-flex cursor-pointer items-center gap-1 text-[11.5px] text-[#71717A] transition-colors hover:text-[#D4D4D8]"
+                      >
+                        {traceOpen ? (
+                          <ChevronDown className="h-3 w-3" strokeWidth={1.7} />
+                        ) : (
+                          <ChevronRight className="h-3 w-3" strokeWidth={1.7} />
+                        )}
+                        <span>
+                          Activity · {selectedLane.activityLog.length} step
+                          {selectedLane.activityLog.length === 1 ? "" : "s"}
+                        </span>
+                      </button>
+                      {traceOpen && (
+                        <div className="flex flex-wrap gap-1.5 pt-0.5">
+                          {selectedLane.activityLog
+                            .reduce<Array<{ key: string; entry: string }>>((acc, entry) => {
+                              const count = acc.filter((item) => item.entry === entry).length;
+                              acc.push({
+                                key: `${selectedLane.laneId}-act-${entry}-${count}`,
+                                entry,
+                              });
+                              return acc;
+                            }, [])
+                            .map(({ key, entry }) => (
+                              <span
+                                key={key}
+                                className="rounded-md bg-white/[0.04] px-2 py-0.5 text-[11px] text-[#A1A1AA]"
+                              >
+                                {entry}
+                              </span>
+                            ))}
+                        </div>
+                      )}
                     </div>
                   )}
 

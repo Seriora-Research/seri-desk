@@ -402,6 +402,10 @@ pub enum AcpPromptBlock {
 #[serde(rename_all = "camelCase")]
 pub struct AcpPromptResult {
     pub stop_reason: String,
+    #[serde(default)]
+    pub input_tokens: u64,
+    #[serde(default)]
+    pub output_tokens: u64,
 }
 
 impl AcpPromptResult {
@@ -411,7 +415,20 @@ impl AcpPromptResult {
             .and_then(Value::as_str)
             .unwrap_or("end_turn")
             .to_string();
-        Self { stop_reason }
+        let usage = value.get("usage");
+        let input_tokens = usage
+            .and_then(|u| u.get("inputTokens"))
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let output_tokens = usage
+            .and_then(|u| u.get("outputTokens"))
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        Self {
+            stop_reason,
+            input_tokens,
+            output_tokens,
+        }
     }
 }
 

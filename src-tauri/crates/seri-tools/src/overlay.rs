@@ -447,8 +447,9 @@ pub fn capture_directory_changes_into_overlay(
                     continue;
                 };
                 let base_path = base_root.join(rel);
-                let shadow_bytes =
-                    fs::read(&shadow_path).map_err(|err| ToolError::Execution(err.to_string()))?;
+                let Ok(shadow_bytes) = fs::read(&shadow_path) else {
+                    continue;
+                };
                 let changed = match fs::read(&base_path) {
                     Ok(base_bytes) => base_bytes != shadow_bytes,
                     Err(_) => true,

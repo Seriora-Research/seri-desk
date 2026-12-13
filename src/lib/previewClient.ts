@@ -3999,8 +3999,8 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
             ? `Optimized implementation by ${contender.modelId} for: ${input.prompt}`
             : `Defensive implementation with validation by ${contender.modelId} for: ${input.prompt}`,
           activityLog: [
-            "read_file(src/parser.ts)",
-            ...(input.isolation === "shared-read-only" ? [] : ["edit(src/parser.ts)"]),
+            "Reading parser.ts",
+            ...(input.isolation === "shared-read-only" ? [] : ["Editing parser.ts"]),
             ...(verifyCmd ? [`Verify passed (exit 0 in ${isFirst ? 180 : 210}ms)`] : []),
           ],
           diffs,
