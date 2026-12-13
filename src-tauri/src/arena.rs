@@ -1,0 +1,1997 @@
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::future::Future;
+use std::path::{Path, PathBuf};
+use std::pin::Pin;
+use std::sync::{Arc, Mutex as StdMutex};
+use std::time::Instant;
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use seri_core::{
+    build_stable_tier, build_system_prompt, build_volatile_tier, current_local_date,
+    detect_git_branch, load_agents_md, run_ephemeral_loop, ConversationArchive,
+    ExecutionModeRegistry, ExecutionModeSpec, IsolationLevel, ModeLaneState, ModeLaneStatus,
+    ModeProgressEvent, ModelStreamer, PromptMode, PromptTiers, ProviderModelStreamer,
+    ProviderSummaryGenerator, RuntimePromptContext, SummaryGenerator, SummaryRequest, TurnConfig,
+    TurnContext, TurnEvent,
+};
+use seri_providers::{
+    ChatMessage, ContentPart, CredentialKind, MessageRole, ReasoningEffort, StallConfig,
+    StreamRequest, ToolDefinition, TurnExecutionOptions,
+};
+use seri_tools::{
+    builtin_tool_definitions, is_inside_roots, resolve_against_root, CategoryAction, FileDiff,
+    PermissionMode, PermissionPolicy, ToolSuite, VerifySlot, VerifySlotOutcome, WorkspaceOverlay,
+};
+use specta_typescript::Number;
+use tokio::task::JoinSet;
+use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
+
+use crate::chat::resolve_turn_target;
+use crate::state::{AppState, MODE_PROGRESS_EVENT};
+
+const ARENA_MAX_CONTENDERS: usize = 3;
+const ARENA_MIN_CONTENDERS: usize = 2;
+const ARENA_MAX_ITERATIONS: u32 = 24;
+const ARENA_DEFAULT_VERIFY_TIMEOUT_SECS: u64 = 120;
+const ARENA_MAX_ACTIVITY_LOG: usize = 32;
+
+const ARENA_CONTENDER_OVERLAY_PROMPT: &str = "\n\n## Arena Mode (Isolated Copy-on-Write Workspace)\n\
+You are competing in parallel against other models on the same user task inside an isolated Copy-on-Write workspace overlay.\n\
+- Read, search, edit, and write files freely with your workspace tools; your edits stay isolated until the user applies or grafts your solution.\n\
+- Keep changes focused, minimal, well-structured, and ready to pass objective verification.\n\
+- End with a concise summary explaining your design choices and tradeoffs.";
+
+const ARENA_CONTENDER_READONLY_PROMPT: &str = "\n\n## Arena Mode (Read-Only Analysis)\n\
+You are competing in parallel against other models on the same user task in Read-Only mode.\n\
+- Investigate the workspace thoroughly using read/search tools without attempting file edits.\n\
+- Provide a concrete, evidence-backed answer referencing exact files or symbols where relevant.";
+
+const SEMANTIC_GRAFT_SYSTEM_PROMPT: &str = "You are Seri's Semantic Graft Judge. You receive a user task plus multiple contender patches and their objective verification results.\n\
+Synthesize the single strongest combined solution by taking the best parts from each contender (e.g., cleaner architecture from one, bug fixes or edge-case handling from another).\n\
+Respond ONLY with strict JSON (no markdown fences) matching:\n\
+{\"rationale\":\"concise explanation of what was taken from each contender and why\",\"files\":[{\"path\":\"relative/path/from/workspace/root\",\"content\":\"complete final file content\"}]}\n\
+Rules:\n\
+- Include ONLY files that should be modified or created relative to the workspace root.\n\
+- Every path MUST be relative to the workspace root (no '..' traversal, no absolute paths).\n\
+- Output complete file contents for each modified file so it can be applied atomically.\n\
+- Never include literal secrets or unrelated refactors.";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ArenaContenderSpec {
+    pub label: String,
+    pub provider_id: String,
+    pub model_id: String,
+    pub credential_kind: CredentialKind,
+    pub credential_id: Option<String>,
+    pub reasoning_effort: Option<ReasoningEffort>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct RunArenaInput {
+    pub project_id: String,
+    pub session_id: String,
+    pub prompt: String,
+    pub isolation: IsolationLevel,
+    pub contenders: Vec<ArenaContenderSpec>,
+    pub verify_command: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ArenaLaneResult {
+    pub lane_id: String,
+    pub label: String,
+    pub provider_id: String,
+    pub model_id: String,
+    pub status: ModeLaneState,
+    pub final_text: String,
+    pub activity_log: Vec<String>,
+    pub diffs: Vec<FileDiff>,
+    pub files_touched: u32,
+    pub added_lines: u32,
+    pub removed_lines: u32,
+    pub verify_outcome: Option<VerifySlotOutcome>,
+    #[specta(type = Number)]
+    pub elapsed_ms: u64,
+    #[specta(type = Number)]
+    pub input_tokens: u64,
+    #[specta(type = Number)]
+    pub output_tokens: u64,
+    pub cost_usd: Option<f64>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ArenaGraftPreview {
+    pub judge_label: String,
+    pub rationale: String,
+    pub diffs: Vec<FileDiff>,
+    pub files_touched: u32,
+    pub added_lines: u32,
+    pub removed_lines: u32,
+    pub verify_outcome: Option<VerifySlotOutcome>,
+    pub applied: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ArenaRunView {
+    pub run_id: String,
+    pub mode_id: String,
+    pub project_id: String,
+    pub session_id: String,
+    pub prompt: String,
+    pub isolation: IsolationLevel,
+    pub verify_command: Option<String>,
+    pub lanes: Vec<ArenaLaneResult>,
+    pub consensus_summary: Option<String>,
+    pub applied_lane_id: Option<String>,
+    pub graft_preview: Option<ArenaGraftPreview>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ApplyArenaOutcome {
+    pub run: ArenaRunView,
+    pub applied_files: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct GraftArenaInput {
+    pub run_id: String,
+    pub judge: ArenaContenderSpec,
+    pub instructions: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct StoredArenaRun {
+    pub view: ArenaRunView,
+    pub workspace_roots: Vec<PathBuf>,
+    pub overlays: HashMap<String, Arc<WorkspaceOverlay>>,
+    pub graft_overlay: Option<Arc<WorkspaceOverlay>>,
+}
+
+#[derive(Debug, Clone)]
+struct GraftProposal {
+    rationale: String,
+    files: Vec<(String, String)>,
+}
+
+type GraftJudgeFuture<'a> =
+    Pin<Box<dyn Future<Output = Result<GraftProposal, String>> + Send + 'a>>;
+
+trait ArenaGraftJudge: Send + Sync {
+    fn synthesize<'a>(
+        &'a self,
+        user_prompt: String,
+        cancel: CancellationToken,
+    ) -> GraftJudgeFuture<'a>;
+}
+
+struct ProviderArenaGraftJudge {
+    state: AppState,
+    session_key: String,
+    spec: ArenaContenderSpec,
+}
+
+impl ArenaGraftJudge for ProviderArenaGraftJudge {
+    fn synthesize<'a>(
+        &'a self,
+        user_prompt: String,
+        cancel: CancellationToken,
+    ) -> GraftJudgeFuture<'a> {
+        Box::pin(async move {
+            let execution = TurnExecutionOptions::default();
+            let target = resolve_turn_target(
+                &self.state,
+                &self.session_key,
+                &self.spec.provider_id,
+                &self.spec.model_id,
+                self.spec.credential_kind,
+                self.spec.credential_id.as_deref(),
+                &execution,
+                &cancel,
+            )
+            .await?;
+
+            let base_request = StreamRequest {
+                provider_id: target.provider_id.clone(),
+                model_id: target.model_id.clone(),
+                credential_kind: target.credential_kind,
+                base_url: target.base_url.clone(),
+                api_key: target.api_key.clone(),
+                extra_headers: target.extra_headers.clone(),
+                system_prompt: Some(SEMANTIC_GRAFT_SYSTEM_PROMPT.to_string()),
+                messages: Vec::new(),
+                tools: Vec::new(),
+                max_output_tokens: Some(target.max_output_tokens.map_or(8_192, |n| n.min(8_192))),
+                temperature: Some(0.15),
+                seed: None,
+                reasoning_effort: self.spec.reasoning_effort,
+                capabilities: target.capabilities.clone(),
+                reasoning_support: target.reasoning_support.clone(),
+                openrouter: target.openrouter.clone(),
+                service_tier: target.service_tier.clone(),
+                ollama_num_ctx: target.ollama_num_ctx,
+                openrouter_sort: target.openrouter_sort.clone(),
+                stall: StallConfig::default(),
+            };
+
+            let generator = ProviderSummaryGenerator::new(
+                self.state.provider_client.clone(),
+                target.adapter,
+                base_request,
+            );
+            let reply = generator
+                .generate(
+                    SummaryRequest {
+                        system_prompt: SEMANTIC_GRAFT_SYSTEM_PROMPT.to_string(),
+                        user_prompt,
+                    },
+                    cancel,
+                )
+                .await
+                .map_err(|err| format!("Semantic Graft judge error: {err}"))?;
+
+            parse_graft_response(&reply.text)
+        })
+    }
+}
+
+pub fn list_execution_modes_impl() -> Vec<ExecutionModeSpec> {
+    ExecutionModeRegistry::with_builtins().list()
+}
+
+pub fn get_arena_run_impl(state: &AppState, run_id: &str) -> Option<ArenaRunView> {
+    state
+        .arena_runs
+        .lock()
+        .ok()
+        .and_then(|runs| runs.get(run_id).map(|entry| entry.view.clone()))
+}
+
+pub fn cancel_arena_run_impl(state: &AppState, run_id: &str) -> bool {
+    let token = state
+        .arena_cancels
+        .lock()
+        .ok()
+        .and_then(|map| map.get(run_id).cloned());
+    if let Some(cancel) = token {
+        cancel.cancel();
+        true
+    } else {
+        false
+    }
+}
+
+pub fn discard_arena_run_impl(state: &AppState, run_id: &str) -> bool {
+    let _ = cancel_arena_run_impl(state, run_id);
+    state
+        .arena_runs
+        .lock()
+        .ok()
+        .and_then(|mut map| map.remove(run_id))
+        .is_some()
+}
+
+pub async fn run_arena_impl(
+    state: &AppState,
+    input: RunArenaInput,
+) -> Result<ArenaRunView, String> {
+    validate_arena_input(&input)?;
+
+    let project = state
+        .db
+        .get_project(&input.project_id)
+        .map_err(|err| err.to_string())?
+        .ok_or_else(|| format!("Project '{}' not found.", input.project_id))?;
+    let workspace_roots: Vec<PathBuf> = project
+        .roots
+        .iter()
+        .filter(|p| !p.trim().is_empty())
+        .map(PathBuf::from)
+        .collect();
+
+    let effective_isolation = if workspace_roots.is_empty() {
+        IsolationLevel::SharedReadOnly
+    } else {
+        input.isolation
+    };
+    let verify_command = input
+        .verify_command
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+
+    let run_id = format!("arena-{}", Uuid::new_v4());
+    let cancel = CancellationToken::new();
+    if let Ok(mut guard) = state.arena_cancels.lock() {
+        guard.insert(run_id.clone(), cancel.clone());
+    }
+
+    let initial_lanes: Vec<ModeLaneStatus> = input
+        .contenders
+        .iter()
+        .enumerate()
+        .map(|(idx, spec)| ModeLaneStatus {
+            lane_id: format!("lane-{}", idx + 1),
+            label: contender_display_label(spec, idx),
+            provider_id: spec.provider_id.clone(),
+            model_id: spec.model_id.clone(),
+            status: ModeLaneState::Pending,
+            current_activity: "Queued".to_string(),
+            files_touched: 0,
+            added_lines: 0,
+            removed_lines: 0,
+            verify_passed: None,
+            lsp_errors: None,
+            elapsed_ms: 0,
+            input_tokens: 0,
+            output_tokens: 0,
+            cost_usd: None,
+            preview_text: String::new(),
+            error: None,
+        })
+        .collect();
+
+    let shared_lanes = Arc::new(StdMutex::new(initial_lanes));
+    emit_mode_snapshot(
+        state,
+        &run_id,
+        "racing",
+        effective_isolation,
+        &shared_lanes,
+        None,
+    );
+
+    let result = execute_arena_lanes(
+        state,
+        &run_id,
+        &input,
+        effective_isolation,
+        &workspace_roots,
+        verify_command,
+        shared_lanes,
+        cancel.clone(),
+    )
+    .await;
+
+    if let Ok(mut guard) = state.arena_cancels.lock() {
+        guard.remove(&run_id);
+    }
+
+    result
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn execute_arena_lanes(
+    state: &AppState,
+    run_id: &str,
+    input: &RunArenaInput,
+    isolation: IsolationLevel,
+    workspace_roots: &[PathBuf],
+    verify_command: Option<String>,
+    shared_lanes: Arc<StdMutex<Vec<ModeLaneStatus>>>,
+    cancel: CancellationToken,
+) -> Result<ArenaRunView, String> {
+    let mut join_set = JoinSet::new();
+
+    for (idx, spec) in input.contenders.iter().enumerate() {
+        let lane_id = format!("lane-{}", idx + 1);
+        let label = contender_display_label(spec, idx);
+        let state_clone = state.clone();
+        let run_id_clone = run_id.to_string();
+        let project_id = input.project_id.clone();
+        let session_id = input.session_id.clone();
+        let prompt = input.prompt.clone();
+        let spec_clone = spec.clone();
+        let roots_clone = workspace_roots.to_vec();
+        let shared_lanes_clone = Arc::clone(&shared_lanes);
+        let lane_cancel = cancel.child_token();
+
+        join_set.spawn(async move {
+            let overlay = Arc::new(WorkspaceOverlay::new());
+            let lane_result = run_single_provider_lane(
+                &state_clone,
+                &run_id_clone,
+                idx,
+                &lane_id,
+                &label,
+                &project_id,
+                &session_id,
+                &prompt,
+                &spec_clone,
+                isolation,
+                &roots_clone,
+                Arc::clone(&overlay),
+                shared_lanes_clone,
+                lane_cancel,
+            )
+            .await;
+            (idx, lane_result, overlay)
+        });
+    }
+
+    let mut ordered: BTreeMap<usize, (ArenaLaneResult, Arc<WorkspaceOverlay>)> = BTreeMap::new();
+    while let Some(joined) = join_set.join_next().await {
+        match joined {
+            Ok((idx, result, overlay)) => {
+                ordered.insert(idx, (result, overlay));
+            }
+            Err(err) => {
+                return Err(format!("Arena worker task failed: {err}"));
+            }
+        }
+    }
+
+    let mut lanes: Vec<ArenaLaneResult> = Vec::with_capacity(ordered.len());
+    let mut overlays: HashMap<String, Arc<WorkspaceOverlay>> = HashMap::new();
+    for (_idx, (lane, overlay)) in ordered {
+        overlays.insert(lane.lane_id.clone(), overlay);
+        lanes.push(lane);
+    }
+
+    // Run optional objective verification serially via VerifySlot so build caches never race.
+    if let (Some(cmd), Some(primary_root)) = (verify_command.as_deref(), workspace_roots.first()) {
+        if isolation != IsolationLevel::SharedReadOnly && !cancel.is_cancelled() {
+            let slot_root = state.data_dir.join("arena-verify-slots");
+            let verify_slot = VerifySlot::new(slot_root);
+            for (idx, lane) in lanes.iter_mut().enumerate() {
+                if lane.status != ModeLaneState::Succeeded {
+                    continue;
+                }
+                let Some(overlay) = overlays.get(&lane.lane_id) else {
+                    continue;
+                };
+                lane.status = ModeLaneState::Verifying;
+                update_shared_lane(
+                    state,
+                    run_id,
+                    "verifying",
+                    isolation,
+                    &shared_lanes,
+                    idx,
+                    |slot| {
+                        slot.status = ModeLaneState::Verifying;
+                        slot.current_activity = format!("Verifying: {cmd}");
+                    },
+                );
+
+                match verify_slot
+                    .verify_overlay(
+                        primary_root,
+                        overlay,
+                        cmd,
+                        ARENA_DEFAULT_VERIFY_TIMEOUT_SECS,
+                        cancel.clone(),
+                    )
+                    .await
+                {
+                    Ok(outcome) => {
+                        let status_msg = if outcome.passed {
+                            format!("Verify passed (exit 0 in {}ms)", outcome.duration_ms)
+                        } else {
+                            format!(
+                                "Verify failed (exit {} in {}ms)",
+                                outcome.exit_code, outcome.duration_ms
+                            )
+                        };
+                        push_activity(&mut lane.activity_log, status_msg.clone());
+                        let passed = outcome.passed;
+                        lane.verify_outcome = Some(outcome);
+                        lane.status = ModeLaneState::Succeeded;
+                        update_shared_lane(
+                            state,
+                            run_id,
+                            "verifying",
+                            isolation,
+                            &shared_lanes,
+                            idx,
+                            |slot| {
+                                slot.status = ModeLaneState::Succeeded;
+                                slot.verify_passed = Some(passed);
+                                slot.current_activity = status_msg;
+                            },
+                        );
+                    }
+                    Err(err) => {
+                        let msg = format!("Verify error: {err}");
+                        push_activity(&mut lane.activity_log, msg.clone());
+                        lane.verify_outcome = Some(VerifySlotOutcome {
+                            command: cmd.to_string(),
+                            exit_code: -1,
+                            passed: false,
+                            duration_ms: 0,
+                            output_preview: err.to_string(),
+                        });
+                        lane.status = ModeLaneState::Succeeded;
+                        update_shared_lane(
+                            state,
+                            run_id,
+                            "verifying",
+                            isolation,
+                            &shared_lanes,
+                            idx,
+                            |slot| {
+                                slot.status = ModeLaneState::Succeeded;
+                                slot.verify_passed = Some(false);
+                                slot.current_activity = msg;
+                            },
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    let consensus_summary = build_consensus_summary(&lanes);
+    let view = ArenaRunView {
+        run_id: run_id.to_string(),
+        mode_id: "arena".to_string(),
+        project_id: input.project_id.clone(),
+        session_id: input.session_id.clone(),
+        prompt: input.prompt.clone(),
+        isolation,
+        verify_command,
+        lanes: lanes.clone(),
+        consensus_summary: consensus_summary.clone(),
+        applied_lane_id: None,
+        graft_preview: None,
+    };
+
+    if let Ok(mut guard) = state.arena_runs.lock() {
+        // Keep memory bounded: retain at most the 8 most recent in-memory arena runs.
+        if guard.len() >= 8 {
+            if let Some(oldest_key) = guard.keys().next().cloned() {
+                guard.remove(&oldest_key);
+            }
+        }
+        guard.insert(
+            run_id.to_string(),
+            StoredArenaRun {
+                view: view.clone(),
+                workspace_roots: workspace_roots.to_vec(),
+                overlays,
+                graft_overlay: None,
+            },
+        );
+    }
+
+    emit_mode_snapshot(
+        state,
+        run_id,
+        "completed",
+        isolation,
+        &shared_lanes,
+        consensus_summary,
+    );
+
+    Ok(view)
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_single_provider_lane(
+    state: &AppState,
+    run_id: &str,
+    lane_idx: usize,
+    lane_id: &str,
+    label: &str,
+    project_id: &str,
+    session_id: &str,
+    prompt: &str,
+    spec: &ArenaContenderSpec,
+    isolation: IsolationLevel,
+    workspace_roots: &[PathBuf],
+    overlay: Arc<WorkspaceOverlay>,
+    shared_lanes: Arc<StdMutex<Vec<ModeLaneStatus>>>,
+    cancel: CancellationToken,
+) -> ArenaLaneResult {
+    let execution = TurnExecutionOptions::default();
+    let target = match resolve_turn_target(
+        state,
+        session_id,
+        &spec.provider_id,
+        &spec.model_id,
+        spec.credential_kind,
+        spec.credential_id.as_deref(),
+        &execution,
+        &cancel,
+    )
+    .await
+    {
+        Ok(target) => target,
+        Err(err) => {
+            let failed = failed_lane_result(lane_id, label, spec, err.clone(), 0);
+            update_shared_lane(
+                state,
+                run_id,
+                "racing",
+                isolation,
+                &shared_lanes,
+                lane_idx,
+                |slot| {
+                    slot.status = ModeLaneState::Failed;
+                    slot.current_activity = "Failed".to_string();
+                    slot.error = Some(err);
+                },
+            );
+            return failed;
+        }
+    };
+
+    let system_prompt =
+        build_arena_system_prompt(&target.model_display_name, workspace_roots, isolation);
+    let tools = arena_tool_definitions(isolation);
+
+    let base_request = StreamRequest {
+        provider_id: target.provider_id.clone(),
+        model_id: target.model_id.clone(),
+        credential_kind: target.credential_kind,
+        base_url: target.base_url.clone(),
+        api_key: target.api_key.clone(),
+        extra_headers: target.extra_headers.clone(),
+        system_prompt: Some(system_prompt),
+        messages: Vec::new(),
+        tools,
+        max_output_tokens: target.max_output_tokens,
+        temperature: None,
+        seed: None,
+        reasoning_effort: spec.reasoning_effort,
+        capabilities: target.capabilities.clone(),
+        reasoning_support: target.reasoning_support.clone(),
+        openrouter: target.openrouter.clone(),
+        service_tier: target.service_tier.clone(),
+        ollama_num_ctx: target.ollama_num_ctx,
+        openrouter_sort: target.openrouter_sort.clone(),
+        stall: StallConfig::default(),
+    };
+
+    let streamer = ProviderModelStreamer::new(state.provider_client.clone(), target.adapter);
+    let summarizer = ProviderSummaryGenerator::new(
+        state.provider_client.clone(),
+        target.adapter,
+        base_request.clone(),
+    );
+    let config = TurnConfig {
+        max_iterations: ARENA_MAX_ITERATIONS,
+        context_window: target.context_window,
+        max_output_tokens: target.max_output_tokens,
+        pricing: target.pricing,
+        ..Default::default()
+    };
+
+    run_lane_with_streamer(
+        state,
+        run_id,
+        lane_idx,
+        lane_id,
+        label,
+        project_id,
+        session_id,
+        prompt,
+        spec,
+        isolation,
+        workspace_roots,
+        overlay,
+        shared_lanes,
+        base_request,
+        config,
+        &streamer,
+        &summarizer,
+        cancel,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_lane_with_streamer(
+    state: &AppState,
+    run_id: &str,
+    lane_idx: usize,
+    lane_id: &str,
+    label: &str,
+    project_id: &str,
+    session_id: &str,
+    prompt: &str,
+    spec: &ArenaContenderSpec,
+    isolation: IsolationLevel,
+    workspace_roots: &[PathBuf],
+    overlay: Arc<WorkspaceOverlay>,
+    shared_lanes: Arc<StdMutex<Vec<ModeLaneStatus>>>,
+    base_request: StreamRequest,
+    config: TurnConfig,
+    streamer: &dyn ModelStreamer,
+    summarizer: &dyn SummaryGenerator,
+    cancel: CancellationToken,
+) -> ArenaLaneResult {
+    let started = Instant::now();
+    let policy = arena_permission_policy(isolation);
+    let mut suite = match ToolSuite::new(
+        workspace_roots.to_vec(),
+        policy,
+        (*state.interrupts).clone(),
+    ) {
+        Ok(s) => s,
+        Err(err) => {
+            let msg = err.to_string();
+            let failed = failed_lane_result(lane_id, label, spec, msg.clone(), 0);
+            update_shared_lane(
+                state,
+                run_id,
+                "racing",
+                isolation,
+                &shared_lanes,
+                lane_idx,
+                |slot| {
+                    slot.status = ModeLaneState::Failed;
+                    slot.current_activity = "Failed".to_string();
+                    slot.error = Some(msg);
+                },
+            );
+            return failed;
+        }
+    };
+    if isolation != IsolationLevel::SharedReadOnly {
+        suite = suite.with_workspace_overlay(Arc::clone(&overlay));
+    }
+
+    let mut archive = ConversationArchive::default();
+    archive.messages.push(ChatMessage {
+        role: MessageRole::User,
+        parts: vec![ContentPart::Text {
+            text: prompt.to_string(),
+        }],
+    });
+
+    let ctx = TurnContext {
+        project_id: project_id.to_string(),
+        session_id: format!("{session_id}:{lane_id}"),
+        workspace_roots: workspace_roots.to_vec(),
+        base_request,
+        config,
+        compaction_hold: None,
+    };
+
+    let activity_log = Arc::new(StdMutex::new(Vec::<String>::new()));
+    let final_text = Arc::new(StdMutex::new(String::new()));
+    let state_ev = state.clone();
+    let run_id_ev = run_id.to_string();
+    let overlay_ev = Arc::clone(&overlay);
+    let primary_root = workspace_roots.first().cloned();
+    let activity_ev = Arc::clone(&activity_log);
+    let final_text_ev = Arc::clone(&final_text);
+    let shared_lanes_ev = Arc::clone(&shared_lanes);
+
+    update_shared_lane(
+        state,
+        run_id,
+        "racing",
+        isolation,
+        &shared_lanes,
+        lane_idx,
+        |slot| {
+            slot.status = ModeLaneState::Running;
+            slot.current_activity = "Thinking...".to_string();
+        },
+    );
+
+    let outcome = run_ephemeral_loop(
+        ctx,
+        &mut archive,
+        streamer,
+        summarizer,
+        &suite,
+        cancel.clone(),
+        move |event| match event {
+            TurnEvent::TextDelta { text } => {
+                if let Ok(mut buf) = final_text_ev.lock() {
+                    buf.push_str(&text);
+                }
+            }
+            TurnEvent::ToolCall {
+                name,
+                arguments_json,
+                ..
+            } => {
+                let summary = format_tool_activity(&name, &arguments_json);
+                if let Ok(mut log) = activity_ev.lock() {
+                    push_activity(&mut log, summary.clone());
+                }
+                let diffs = overlay_ev.compute_diffs(primary_root.as_deref());
+                let (files_touched, added_lines, removed_lines) = summarize_diffs(&diffs);
+                let elapsed = started.elapsed().as_millis() as u64;
+                update_shared_lane(
+                    &state_ev,
+                    &run_id_ev,
+                    "racing",
+                    isolation,
+                    &shared_lanes_ev,
+                    lane_idx,
+                    |slot| {
+                        slot.status = ModeLaneState::Running;
+                        slot.current_activity = summary;
+                        slot.files_touched = files_touched;
+                        slot.added_lines = added_lines;
+                        slot.removed_lines = removed_lines;
+                        slot.elapsed_ms = elapsed;
+                    },
+                );
+            }
+            TurnEvent::ToolResult {
+                name,
+                output_preview,
+                is_error,
+                ..
+            } => {
+                if is_error {
+                    if let Ok(mut log) = activity_ev.lock() {
+                        push_activity(
+                            &mut log,
+                            format!("{name} failed: {}", truncate_chars(&output_preview, 100)),
+                        );
+                    }
+                }
+                let diffs = overlay_ev.compute_diffs(primary_root.as_deref());
+                let (files_touched, added_lines, removed_lines) = summarize_diffs(&diffs);
+                let elapsed = started.elapsed().as_millis() as u64;
+                update_shared_lane(
+                    &state_ev,
+                    &run_id_ev,
+                    "racing",
+                    isolation,
+                    &shared_lanes_ev,
+                    lane_idx,
+                    |slot| {
+                        slot.current_activity = format!("Finished {name}");
+                        slot.files_touched = files_touched;
+                        slot.added_lines = added_lines;
+                        slot.removed_lines = removed_lines;
+                        slot.elapsed_ms = elapsed;
+                    },
+                );
+            }
+            _ => {}
+        },
+    )
+    .await;
+
+    let elapsed_ms = started.elapsed().as_millis() as u64;
+    let diffs = overlay.compute_diffs(workspace_roots.first().map(PathBuf::as_path));
+    let (files_touched, added_lines, removed_lines) = summarize_diffs(&diffs);
+    let captured_log = activity_log.lock().map(|g| g.clone()).unwrap_or_default();
+    let captured_text = final_text
+        .lock()
+        .map(|g| g.trim().to_string())
+        .unwrap_or_default();
+
+    let result = match outcome {
+        Ok(turn) => {
+            let status = if cancel.is_cancelled() {
+                ModeLaneState::Cancelled
+            } else {
+                ModeLaneState::Succeeded
+            };
+            let text = if captured_text.is_empty() {
+                extract_last_assistant_text(&archive)
+            } else {
+                captured_text
+            };
+            ArenaLaneResult {
+                lane_id: lane_id.to_string(),
+                label: label.to_string(),
+                provider_id: spec.provider_id.clone(),
+                model_id: spec.model_id.clone(),
+                status,
+                final_text: text,
+                activity_log: captured_log,
+                diffs,
+                files_touched,
+                added_lines,
+                removed_lines,
+                verify_outcome: None,
+                elapsed_ms,
+                input_tokens: turn.total_usage.input_tokens,
+                output_tokens: turn.total_usage.output_tokens,
+                cost_usd: turn.total_cost.amount_usd,
+                error: None,
+            }
+        }
+        Err(err) => {
+            let mut failed = failed_lane_result(lane_id, label, spec, err.to_string(), elapsed_ms);
+            failed.activity_log = captured_log;
+            failed.diffs = diffs;
+            failed.files_touched = files_touched;
+            failed.added_lines = added_lines;
+            failed.removed_lines = removed_lines;
+            if cancel.is_cancelled() {
+                failed.status = ModeLaneState::Cancelled;
+            }
+            failed
+        }
+    };
+
+    let preview = truncate_chars(&result.final_text, 160);
+    let result_status = result.status;
+    let result_err = result.error.clone();
+    let result_in = result.input_tokens;
+    let result_out = result.output_tokens;
+    let result_cost = result.cost_usd;
+    update_shared_lane(
+        state,
+        run_id,
+        "racing",
+        isolation,
+        &shared_lanes,
+        lane_idx,
+        |slot| {
+            slot.status = result_status;
+            slot.current_activity = match result_status {
+                ModeLaneState::Succeeded => "Completed".to_string(),
+                ModeLaneState::Cancelled => "Cancelled".to_string(),
+                ModeLaneState::Failed => "Failed".to_string(),
+                _ => "Done".to_string(),
+            };
+            slot.files_touched = files_touched;
+            slot.added_lines = added_lines;
+            slot.removed_lines = removed_lines;
+            slot.elapsed_ms = elapsed_ms;
+            slot.input_tokens = result_in;
+            slot.output_tokens = result_out;
+            slot.cost_usd = result_cost;
+            slot.preview_text = preview;
+            slot.error = result_err;
+        },
+    );
+
+    result
+}
+
+pub fn apply_arena_lane_impl(
+    state: &AppState,
+    run_id: &str,
+    lane_id: &str,
+) -> Result<ApplyArenaOutcome, String> {
+    let (overlay, roots, project_id, session_id) = {
+        let guard = state
+            .arena_runs
+            .lock()
+            .map_err(|_| "Arena runs lock poisoned.".to_string())?;
+        let stored = guard
+            .get(run_id)
+            .ok_or_else(|| format!("Arena run '{run_id}' not found or already discarded."))?;
+        let overlay = stored
+            .overlays
+            .get(lane_id)
+            .cloned()
+            .ok_or_else(|| format!("Arena lane '{lane_id}' not found."))?;
+        (
+            overlay,
+            stored.workspace_roots.clone(),
+            stored.view.project_id.clone(),
+            stored.view.session_id.clone(),
+        )
+    };
+
+    ensure_overlay_contained(&overlay, &roots)?;
+    let applied_paths = overlay
+        .apply_to_disk(Some((state.checkpoints.as_ref(), &project_id, &session_id)))
+        .map_err(|err| err.to_string())?;
+
+    let display_root = roots.first().map(PathBuf::as_path);
+    let applied_files = applied_paths
+        .iter()
+        .map(|p| format_rel_display(p, display_root))
+        .collect();
+
+    let updated_view = {
+        let mut guard = state
+            .arena_runs
+            .lock()
+            .map_err(|_| "Arena runs lock poisoned.".to_string())?;
+        let stored = guard
+            .get_mut(run_id)
+            .ok_or_else(|| format!("Arena run '{run_id}' not found."))?;
+        stored.view.applied_lane_id = Some(lane_id.to_string());
+        if let Some(preview) = stored.view.graft_preview.as_mut() {
+            preview.applied = false;
+        }
+        stored.view.clone()
+    };
+
+    Ok(ApplyArenaOutcome {
+        run: updated_view,
+        applied_files,
+    })
+}
+
+pub async fn graft_arena_lanes_impl(
+    state: &AppState,
+    input: GraftArenaInput,
+) -> Result<ArenaRunView, String> {
+    let judge = ProviderArenaGraftJudge {
+        state: state.clone(),
+        session_key: format!("arena-graft-{}", input.run_id),
+        spec: input.judge.clone(),
+    };
+    graft_arena_lanes_with_judge(state, input, &judge).await
+}
+
+async fn graft_arena_lanes_with_judge(
+    state: &AppState,
+    input: GraftArenaInput,
+    judge: &dyn ArenaGraftJudge,
+) -> Result<ArenaRunView, String> {
+    let (view_snapshot, roots) = {
+        let guard = state
+            .arena_runs
+            .lock()
+            .map_err(|_| "Arena runs lock poisoned.".to_string())?;
+        let stored = guard
+            .get(&input.run_id)
+            .ok_or_else(|| format!("Arena run '{}' not found.", input.run_id))?;
+        (stored.view.clone(), stored.workspace_roots.clone())
+    };
+
+    let primary_root = roots
+        .first()
+        .ok_or_else(|| "Semantic Graft requires a project with a workspace directory.".to_string())?
+        .clone();
+
+    let prompt = build_graft_judge_prompt(&view_snapshot, input.instructions.as_deref());
+    let cancel = CancellationToken::new();
+    let proposal = judge.synthesize(prompt, cancel.clone()).await?;
+
+    let graft_overlay = Arc::new(WorkspaceOverlay::new());
+    for (rel_path, content) in &proposal.files {
+        let abs = resolve_safe_relative_path(&primary_root, rel_path, &roots)?;
+        graft_overlay.write_bytes(&abs, content.as_bytes().to_vec());
+    }
+
+    let diffs = graft_overlay.compute_diffs(Some(&primary_root));
+    let (files_touched, added_lines, removed_lines) = summarize_diffs(&diffs);
+
+    let verify_outcome = if let Some(cmd) = view_snapshot.verify_command.as_deref() {
+        let slot = VerifySlot::new(state.data_dir.join("arena-verify-slots"));
+        match slot
+            .verify_overlay(
+                &primary_root,
+                &graft_overlay,
+                cmd,
+                ARENA_DEFAULT_VERIFY_TIMEOUT_SECS,
+                cancel,
+            )
+            .await
+        {
+            Ok(out) => Some(out),
+            Err(err) => Some(VerifySlotOutcome {
+                command: cmd.to_string(),
+                exit_code: -1,
+                passed: false,
+                duration_ms: 0,
+                output_preview: err.to_string(),
+            }),
+        }
+    } else {
+        None
+    };
+
+    let preview = ArenaGraftPreview {
+        judge_label: if input.judge.label.trim().is_empty() {
+            input.judge.model_id.clone()
+        } else {
+            input.judge.label.clone()
+        },
+        rationale: proposal.rationale,
+        diffs,
+        files_touched,
+        added_lines,
+        removed_lines,
+        verify_outcome,
+        applied: false,
+    };
+
+    let updated = {
+        let mut guard = state
+            .arena_runs
+            .lock()
+            .map_err(|_| "Arena runs lock poisoned.".to_string())?;
+        let stored = guard
+            .get_mut(&input.run_id)
+            .ok_or_else(|| format!("Arena run '{}' not found.", input.run_id))?;
+        stored.graft_overlay = Some(graft_overlay);
+        stored.view.graft_preview = Some(preview);
+        stored.view.clone()
+    };
+
+    Ok(updated)
+}
+
+pub fn apply_arena_graft_impl(state: &AppState, run_id: &str) -> Result<ApplyArenaOutcome, String> {
+    let (overlay, roots, project_id, session_id) = {
+        let guard = state
+            .arena_runs
+            .lock()
+            .map_err(|_| "Arena runs lock poisoned.".to_string())?;
+        let stored = guard
+            .get(run_id)
+            .ok_or_else(|| format!("Arena run '{run_id}' not found."))?;
+        let overlay = stored
+            .graft_overlay
+            .clone()
+            .ok_or_else(|| "No Semantic Graft preview available to apply.".to_string())?;
+        (
+            overlay,
+            stored.workspace_roots.clone(),
+            stored.view.project_id.clone(),
+            stored.view.session_id.clone(),
+        )
+    };
+
+    ensure_overlay_contained(&overlay, &roots)?;
+    let applied_paths = overlay
+        .apply_to_disk(Some((state.checkpoints.as_ref(), &project_id, &session_id)))
+        .map_err(|err| err.to_string())?;
+
+    let display_root = roots.first().map(PathBuf::as_path);
+    let applied_files = applied_paths
+        .iter()
+        .map(|p| format_rel_display(p, display_root))
+        .collect();
+
+    let updated_view = {
+        let mut guard = state
+            .arena_runs
+            .lock()
+            .map_err(|_| "Arena runs lock poisoned.".to_string())?;
+        let stored = guard
+            .get_mut(run_id)
+            .ok_or_else(|| format!("Arena run '{run_id}' not found."))?;
+        stored.view.applied_lane_id = Some("graft".to_string());
+        if let Some(preview) = stored.view.graft_preview.as_mut() {
+            preview.applied = true;
+        }
+        stored.view.clone()
+    };
+
+    Ok(ApplyArenaOutcome {
+        run: updated_view,
+        applied_files,
+    })
+}
+
+fn update_shared_lane<F>(
+    state: &AppState,
+    run_id: &str,
+    phase: &str,
+    isolation: IsolationLevel,
+    shared_lanes: &Arc<StdMutex<Vec<ModeLaneStatus>>>,
+    lane_idx: usize,
+    mutate: F,
+) where
+    F: FnOnce(&mut ModeLaneStatus),
+{
+    let snapshot = {
+        let Ok(mut guard) = shared_lanes.lock() else {
+            return;
+        };
+        if let Some(slot) = guard.get_mut(lane_idx) {
+            mutate(slot);
+        }
+        guard.clone()
+    };
+    state.emit_ui_event(
+        MODE_PROGRESS_EVENT,
+        &ModeProgressEvent {
+            mode_id: "arena".to_string(),
+            run_id: run_id.to_string(),
+            phase: phase.to_string(),
+            isolation,
+            lanes: snapshot,
+            summary: None,
+        },
+    );
+}
+
+fn emit_mode_snapshot(
+    state: &AppState,
+    run_id: &str,
+    phase: &str,
+    isolation: IsolationLevel,
+    shared_lanes: &Arc<StdMutex<Vec<ModeLaneStatus>>>,
+    summary: Option<String>,
+) {
+    let snapshot = shared_lanes.lock().map(|g| g.clone()).unwrap_or_default();
+    state.emit_ui_event(
+        MODE_PROGRESS_EVENT,
+        &ModeProgressEvent {
+            mode_id: "arena".to_string(),
+            run_id: run_id.to_string(),
+            phase: phase.to_string(),
+            isolation,
+            lanes: snapshot,
+            summary,
+        },
+    );
+}
+
+fn validate_arena_input(input: &RunArenaInput) -> Result<(), String> {
+    if input.prompt.trim().is_empty() {
+        return Err("Arena prompt cannot be empty.".to_string());
+    }
+    if input.contenders.len() < ARENA_MIN_CONTENDERS
+        || input.contenders.len() > ARENA_MAX_CONTENDERS
+    {
+        return Err(format!(
+            "Arena requires between {ARENA_MIN_CONTENDERS} and {ARENA_MAX_CONTENDERS} contenders."
+        ));
+    }
+    for contender in &input.contenders {
+        if contender.provider_id.trim().is_empty() || contender.model_id.trim().is_empty() {
+            return Err("Every Arena contender must specify providerId and modelId.".to_string());
+        }
+    }
+    Ok(())
+}
+
+fn contender_display_label(spec: &ArenaContenderSpec, idx: usize) -> String {
+    let trimmed = spec.label.trim();
+    if trimmed.is_empty() {
+        format!("Model {} ({})", idx + 1, spec.model_id)
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn arena_permission_policy(isolation: IsolationLevel) -> PermissionPolicy {
+    match isolation {
+        IsolationLevel::SharedReadOnly => PermissionPolicy {
+            mode: PermissionMode::ReadOnly,
+            outside_project_read: CategoryAction::Deny,
+            project_write: CategoryAction::Deny,
+            outside_project_write: CategoryAction::Deny,
+            shell: CategoryAction::Deny,
+            web_fetch: CategoryAction::Allow,
+            web_search: CategoryAction::Allow,
+            mcp: CategoryAction::Deny,
+            ..Default::default()
+        },
+        IsolationLevel::OverlayCow | IsolationLevel::GitWorktree => PermissionPolicy {
+            mode: PermissionMode::Auto,
+            outside_project_read: CategoryAction::Deny,
+            project_write: CategoryAction::Allow,
+            outside_project_write: CategoryAction::Deny,
+            // Shell is deliberately denied inside CoW contender turns so contenders cannot bypass
+            // the overlay; objective verification runs through VerifySlot instead.
+            shell: CategoryAction::Deny,
+            web_fetch: CategoryAction::Allow,
+            web_search: CategoryAction::Allow,
+            mcp: CategoryAction::Deny,
+            ..Default::default()
+        },
+    }
+}
+
+fn arena_tool_definitions(isolation: IsolationLevel) -> Vec<ToolDefinition> {
+    let allowed: &[&str] = match isolation {
+        IsolationLevel::SharedReadOnly => &["read_file", "glob", "grep", "web_fetch", "web_search"],
+        IsolationLevel::OverlayCow | IsolationLevel::GitWorktree => &[
+            "read_file",
+            "edit",
+            "write_file",
+            "glob",
+            "grep",
+            "web_fetch",
+            "web_search",
+        ],
+    };
+    builtin_tool_definitions()
+        .into_iter()
+        .filter(|def| allowed.contains(&def.name.as_str()))
+        .collect()
+}
+
+fn build_arena_system_prompt(
+    model_display_name: &str,
+    workspace_roots: &[PathBuf],
+    isolation: IsolationLevel,
+) -> String {
+    let agents_md = load_agents_md(workspace_roots);
+    let git_branch = detect_git_branch(workspace_roots);
+    let local_date = current_local_date();
+    let mode = match isolation {
+        IsolationLevel::SharedReadOnly => PromptMode::ReadOnly,
+        IsolationLevel::OverlayCow | IsolationLevel::GitWorktree => PromptMode::Interactive,
+    };
+    let overlay_block = match isolation {
+        IsolationLevel::SharedReadOnly => ARENA_CONTENDER_READONLY_PROMPT,
+        IsolationLevel::OverlayCow | IsolationLevel::GitWorktree => ARENA_CONTENDER_OVERLAY_PROMPT,
+    };
+    let ctx = RuntimePromptContext {
+        model_display_name,
+        platform: std::env::consts::OS,
+        local_date: Some(local_date.as_str()),
+        project_name: None,
+        project_kind: None,
+        workspace_roots,
+        git_branch: git_branch.as_deref(),
+        permission_mode: Some(match isolation {
+            IsolationLevel::SharedReadOnly => "read-only",
+            IsolationLevel::OverlayCow | IsolationLevel::GitWorktree => "auto",
+        }),
+        memory: agents_md.as_deref(),
+        policy: None,
+        overlay: Some(overlay_block),
+    };
+    let stable = build_stable_tier(mode);
+    let volatile = build_volatile_tier(&ctx);
+    build_system_prompt(&PromptTiers {
+        stable,
+        volatile,
+        session_context: String::new(),
+    })
+}
+
+fn failed_lane_result(
+    lane_id: &str,
+    label: &str,
+    spec: &ArenaContenderSpec,
+    error: String,
+    elapsed_ms: u64,
+) -> ArenaLaneResult {
+    ArenaLaneResult {
+        lane_id: lane_id.to_string(),
+        label: label.to_string(),
+        provider_id: spec.provider_id.clone(),
+        model_id: spec.model_id.clone(),
+        status: ModeLaneState::Failed,
+        final_text: String::new(),
+        activity_log: vec![format!("Failed: {}", truncate_chars(&error, 140))],
+        diffs: Vec::new(),
+        files_touched: 0,
+        added_lines: 0,
+        removed_lines: 0,
+        verify_outcome: None,
+        elapsed_ms,
+        input_tokens: 0,
+        output_tokens: 0,
+        cost_usd: None,
+        error: Some(error),
+    }
+}
+
+fn summarize_diffs(diffs: &[FileDiff]) -> (u32, u32, u32) {
+    let files = u32::try_from(diffs.len()).unwrap_or(u32::MAX);
+    let added = diffs
+        .iter()
+        .map(|d| d.added)
+        .fold(0u32, u32::saturating_add);
+    let removed = diffs
+        .iter()
+        .map(|d| d.removed)
+        .fold(0u32, u32::saturating_add);
+    (files, added, removed)
+}
+
+fn push_activity(log: &mut Vec<String>, entry: String) {
+    if log.len() >= ARENA_MAX_ACTIVITY_LOG {
+        log.remove(0);
+    }
+    log.push(entry);
+}
+
+fn format_tool_activity(name: &str, arguments_json: &str) -> String {
+    if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(arguments_json) {
+        if let Some(path) = map.get("path").and_then(Value::as_str) {
+            return format!("{name}({path})");
+        }
+        if let Some(pattern) = map.get("pattern").and_then(Value::as_str) {
+            return format!("{name}({pattern})");
+        }
+    }
+    format!("Running {name}")
+}
+
+fn truncate_chars(text: &str, max: usize) -> String {
+    let mut chars = text.chars();
+    let prefix: String = chars.by_ref().take(max).collect();
+    if chars.next().is_some() {
+        format!("{prefix}...")
+    } else {
+        prefix
+    }
+}
+
+fn extract_last_assistant_text(archive: &ConversationArchive) -> String {
+    for msg in archive.messages.iter().rev() {
+        if msg.role == MessageRole::Assistant {
+            let text: String = msg
+                .parts
+                .iter()
+                .filter_map(|p| match p {
+                    ContentPart::Text { text } => Some(text.as_str()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            if !text.trim().is_empty() {
+                return text.trim().to_string();
+            }
+        }
+    }
+    String::new()
+}
+
+fn build_consensus_summary(lanes: &[ArenaLaneResult]) -> Option<String> {
+    if lanes.is_empty() {
+        return None;
+    }
+    let completed = lanes
+        .iter()
+        .filter(|l| l.status == ModeLaneState::Succeeded)
+        .count();
+    let verified_pass = lanes
+        .iter()
+        .filter(|l| l.verify_outcome.as_ref().is_some_and(|v| v.passed))
+        .count();
+    let verified_total = lanes.iter().filter(|l| l.verify_outcome.is_some()).count();
+
+    let mut file_counts: BTreeMap<&str, usize> = BTreeMap::new();
+    for lane in lanes {
+        let mut seen = BTreeSet::new();
+        for diff in &lane.diffs {
+            if seen.insert(diff.path.as_str()) {
+                *file_counts.entry(diff.path.as_str()).or_insert(0) += 1;
+            }
+        }
+    }
+    let shared_files: Vec<&str> = file_counts
+        .into_iter()
+        .filter(|(_, count)| *count > 1)
+        .map(|(path, _)| path)
+        .collect();
+
+    let mut parts = vec![format!("{completed}/{} contenders finished", lanes.len())];
+    if verified_total > 0 {
+        parts.push(format!("{verified_pass}/{verified_total} passed verify"));
+    }
+    if !shared_files.is_empty() {
+        parts.push(format!(
+            "overlap on {} file(s): {}",
+            shared_files.len(),
+            shared_files
+                .into_iter()
+                .take(4)
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    }
+    Some(parts.join(" · "))
+}
+
+fn build_graft_judge_prompt(run: &ArenaRunView, instructions: Option<&str>) -> String {
+    let mut out = format!("Original user task:\n{}\n", run.prompt);
+    if let Some(extra) = instructions.map(str::trim).filter(|s| !s.is_empty()) {
+        out.push_str(&format!("\nUser graft instructions:\n{extra}\n"));
+    }
+    out.push_str("\nContenders:\n");
+    for lane in &run.lanes {
+        out.push_str(&format!(
+            "\n=== {} ({}) — status: {:?}, files: {}, +{} -{} ===\n",
+            lane.label,
+            lane.model_id,
+            lane.status,
+            lane.files_touched,
+            lane.added_lines,
+            lane.removed_lines
+        ));
+        if let Some(verify) = &lane.verify_outcome {
+            out.push_str(&format!(
+                "Verify ({}): passed={} exit={}\n{}\n",
+                verify.command,
+                verify.passed,
+                verify.exit_code,
+                truncate_chars(&verify.output_preview, 800)
+            ));
+        }
+        if !lane.final_text.trim().is_empty() {
+            out.push_str(&format!(
+                "Summary:\n{}\n",
+                truncate_chars(&lane.final_text, 1_200)
+            ));
+        }
+        for diff in &lane.diffs {
+            out.push_str(&format!(
+                "Diff ({}):\n{}\n",
+                diff.path,
+                truncate_chars(&diff.to_unified_string(), 3_000)
+            ));
+        }
+    }
+    out
+}
+
+fn parse_graft_response(raw: &str) -> Result<GraftProposal, String> {
+    let trimmed = raw.trim();
+    let json_slice = trimmed
+        .strip_prefix("```json")
+        .or_else(|| trimmed.strip_prefix("```"))
+        .map(str::trim)
+        .and_then(|s| s.strip_suffix("```"))
+        .map(str::trim)
+        .unwrap_or(trimmed);
+
+    #[derive(Deserialize)]
+    struct RawGraftFile {
+        path: String,
+        content: String,
+    }
+    #[derive(Deserialize)]
+    struct RawGraft {
+        rationale: String,
+        files: Vec<RawGraftFile>,
+    }
+
+    let parsed: RawGraft = serde_json::from_str(json_slice)
+        .map_err(|err| format!("Semantic Graft judge returned invalid JSON: {err}"))?;
+    if parsed.files.is_empty() {
+        return Err("Semantic Graft judge returned 0 files to apply.".to_string());
+    }
+    let files = parsed
+        .files
+        .into_iter()
+        .map(|f| (f.path, f.content))
+        .collect();
+    Ok(GraftProposal {
+        rationale: parsed.rationale,
+        files,
+    })
+}
+
+fn resolve_safe_relative_path(
+    primary_root: &Path,
+    rel_path: &str,
+    workspace_roots: &[PathBuf],
+) -> Result<PathBuf, String> {
+    let trimmed = rel_path.trim();
+    if trimmed.is_empty() {
+        return Err("Graft file path cannot be empty.".to_string());
+    }
+    let candidate = Path::new(trimmed);
+    if candidate.is_absolute() {
+        return Err(format!("Graft rejected absolute path '{trimmed}'."));
+    }
+    for comp in candidate.components() {
+        if matches!(comp, std::path::Component::ParentDir) {
+            return Err(format!("Graft rejected path traversal '{trimmed}'."));
+        }
+    }
+    let resolved = resolve_against_root(primary_root, candidate);
+    if !is_inside_roots(&resolved, workspace_roots) {
+        return Err(format!(
+            "Graft path '{trimmed}' escapes allowed workspace roots."
+        ));
+    }
+    Ok(resolved)
+}
+
+fn ensure_overlay_contained(
+    overlay: &WorkspaceOverlay,
+    workspace_roots: &[PathBuf],
+) -> Result<(), String> {
+    if workspace_roots.is_empty() {
+        return Err("Cannot apply edits: project has no workspace roots.".to_string());
+    }
+    for path in overlay.touched_paths() {
+        if !is_inside_roots(&path, workspace_roots) {
+            return Err(format!(
+                "Refusing to apply path '{}' outside workspace roots.",
+                path.display()
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn format_rel_display(path: &Path, display_root: Option<&Path>) -> String {
+    if let Some(root) = display_root {
+        if let Ok(rel) = path.strip_prefix(root) {
+            return rel.to_string_lossy().replace('\\', "/");
+        }
+    }
+    path.to_string_lossy().replace('\\', "/")
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use futures_util::stream;
+    use seri_core::{CoreError, ProviderChunkStream, StreamFuture, SummaryReply};
+    use seri_providers::{
+        FinishReason, ProviderCapabilities, ReasoningSupport, ReasoningWireFormat, StreamChunk,
+        TokenUsage,
+    };
+    use seri_storage::models::{CreateProjectInput, CreateSessionInput};
+    use seri_storage::secrets::MemorySecretStore;
+    use tempfile::tempdir;
+
+    use super::*;
+
+    struct ScriptedEditStreamer {
+        step: AtomicUsize,
+        file_name: String,
+        new_content: String,
+        final_summary: String,
+    }
+
+    impl ModelStreamer for ScriptedEditStreamer {
+        fn stream<'a>(
+            &'a self,
+            _request: StreamRequest,
+            _cancel: CancellationToken,
+        ) -> StreamFuture<'a> {
+            let call = self.step.fetch_add(1, Ordering::SeqCst);
+            let file_name = self.file_name.clone();
+            let new_content = self.new_content.clone();
+            let summary = self.final_summary.clone();
+            Box::pin(async move {
+                let chunks: Vec<Result<StreamChunk, seri_providers::ProviderError>> = if call == 0 {
+                    vec![
+                        Ok(StreamChunk::ToolCallComplete {
+                            id: format!("call-{file_name}"),
+                            name: "write_file".to_string(),
+                            arguments: serde_json::json!({
+                                "path": file_name,
+                                "content": new_content,
+                            }),
+                        }),
+                        Ok(StreamChunk::Usage {
+                            usage: TokenUsage {
+                                input_tokens: 100,
+                                output_tokens: 40,
+                                ..Default::default()
+                            },
+                            actual_cost_usd: None,
+                            served_provider: None,
+                        }),
+                        Ok(StreamChunk::Done {
+                            finish_reason: FinishReason::ToolCalls,
+                        }),
+                    ]
+                } else {
+                    vec![
+                        Ok(StreamChunk::TextDelta(summary)),
+                        Ok(StreamChunk::Usage {
+                            usage: TokenUsage {
+                                input_tokens: 120,
+                                output_tokens: 30,
+                                ..Default::default()
+                            },
+                            actual_cost_usd: None,
+                            served_provider: None,
+                        }),
+                        Ok(StreamChunk::Done {
+                            finish_reason: FinishReason::Stop,
+                        }),
+                    ]
+                };
+                let boxed: ProviderChunkStream = Box::pin(stream::iter(chunks));
+                Ok(boxed)
+            })
+        }
+    }
+
+    struct DummySummarizer;
+
+    impl SummaryGenerator for DummySummarizer {
+        fn generate<'a>(
+            &'a self,
+            _request: SummaryRequest,
+            _cancel: CancellationToken,
+        ) -> Pin<Box<dyn Future<Output = Result<SummaryReply, CoreError>> + Send + 'a>> {
+            Box::pin(async {
+                Ok(SummaryReply {
+                    text: "summary".to_string(),
+                    usage: TokenUsage::default(),
+                    actual_cost_usd: None,
+                    reasoned: false,
+                    served_provider: None,
+                })
+            })
+        }
+    }
+
+    struct ScriptedGraftJudge {
+        response: String,
+    }
+
+    impl ArenaGraftJudge for ScriptedGraftJudge {
+        fn synthesize<'a>(
+            &'a self,
+            _user_prompt: String,
+            _cancel: CancellationToken,
+        ) -> GraftJudgeFuture<'a> {
+            let text = self.response.clone();
+            Box::pin(async move { parse_graft_response(&text) })
+        }
+    }
+
+    fn test_state(data_dir: &Path) -> AppState {
+        AppState::init_with_secrets(data_dir.to_path_buf(), Arc::new(MemorySecretStore::new()))
+            .expect("init AppState")
+    }
+
+    fn test_capabilities() -> ProviderCapabilities {
+        ProviderCapabilities {
+            requires_streaming: true,
+            supports_max_output_tokens: true,
+            supports_temperature: true,
+            supports_seed: false,
+            supports_vision: false,
+            supports_tool_calling: true,
+            reasoning_wire_format: ReasoningWireFormat::None,
+            needs_refusal_recovery: false,
+            supports_prompt_cache_pinning: false,
+        }
+    }
+
+    #[tokio::test]
+    async fn arena_cow_isolation_apply_and_semantic_graft_end_to_end() {
+        let data_dir = tempdir().unwrap();
+        let workspace = tempdir().unwrap();
+        let state = test_state(data_dir.path());
+
+        let file_path = workspace.path().join("calc.txt");
+        std::fs::write(&file_path, "v0\n").unwrap();
+
+        let project = state
+            .db
+            .create_project(CreateProjectInput {
+                name: "ArenaTest".to_string(),
+                roots: vec![workspace.path().to_string_lossy().into_owned()],
+            })
+            .unwrap();
+        let session = state
+            .db
+            .create_session(CreateSessionInput {
+                project_id: project.id.clone(),
+                title: Some("Arena Session".to_string()),
+            })
+            .unwrap();
+
+        let spec_a = ArenaContenderSpec {
+            label: "Model A".to_string(),
+            provider_id: "openai".to_string(),
+            model_id: "gpt-a".to_string(),
+            credential_kind: CredentialKind::ApiKey,
+            credential_id: None,
+            reasoning_effort: None,
+        };
+        let spec_b = ArenaContenderSpec {
+            label: "Model B".to_string(),
+            provider_id: "anthropic".to_string(),
+            model_id: "claude-b".to_string(),
+            credential_kind: CredentialKind::ApiKey,
+            credential_id: None,
+            reasoning_effort: None,
+        };
+
+        let shared_lanes = Arc::new(StdMutex::new(vec![
+            ModeLaneStatus {
+                lane_id: "lane-1".to_string(),
+                label: "Model A".to_string(),
+                provider_id: "openai".to_string(),
+                model_id: "gpt-a".to_string(),
+                status: ModeLaneState::Pending,
+                current_activity: "Queued".to_string(),
+                files_touched: 0,
+                added_lines: 0,
+                removed_lines: 0,
+                verify_passed: None,
+                lsp_errors: None,
+                elapsed_ms: 0,
+                input_tokens: 0,
+                output_tokens: 0,
+                cost_usd: None,
+                preview_text: String::new(),
+                error: None,
+            },
+            ModeLaneStatus {
+                lane_id: "lane-2".to_string(),
+                label: "Model B".to_string(),
+                provider_id: "anthropic".to_string(),
+                model_id: "claude-b".to_string(),
+                status: ModeLaneState::Pending,
+                current_activity: "Queued".to_string(),
+                files_touched: 0,
+                added_lines: 0,
+                removed_lines: 0,
+                verify_passed: None,
+                lsp_errors: None,
+                elapsed_ms: 0,
+                input_tokens: 0,
+                output_tokens: 0,
+                cost_usd: None,
+                preview_text: String::new(),
+                error: None,
+            },
+        ]));
+
+        let overlay_a = Arc::new(WorkspaceOverlay::new());
+        let overlay_b = Arc::new(WorkspaceOverlay::new());
+        let streamer_a = ScriptedEditStreamer {
+            step: AtomicUsize::new(0),
+            file_name: "calc.txt".to_string(),
+            new_content: "fast-algo\n".to_string(),
+            final_summary: "Implemented fast algorithm.".to_string(),
+        };
+        let streamer_b = ScriptedEditStreamer {
+            step: AtomicUsize::new(0),
+            file_name: "calc.txt".to_string(),
+            new_content: "safe-checks\n".to_string(),
+            final_summary: "Implemented strict safety checks.".to_string(),
+        };
+
+        let dummy_req = StreamRequest {
+            provider_id: "openai".to_string(),
+            model_id: "gpt-a".to_string(),
+            credential_kind: CredentialKind::ApiKey,
+            base_url: "http://127.0.0.1".to_string(),
+            api_key: None,
+            extra_headers: BTreeMap::new(),
+            system_prompt: None,
+            messages: Vec::new(),
+            tools: arena_tool_definitions(IsolationLevel::OverlayCow),
+            max_output_tokens: Some(512),
+            temperature: None,
+            seed: None,
+            reasoning_effort: None,
+            capabilities: test_capabilities(),
+            reasoning_support: ReasoningSupport::None,
+            openrouter: None,
+            service_tier: None,
+            ollama_num_ctx: None,
+            openrouter_sort: None,
+            stall: StallConfig::default(),
+        };
+
+        let lane_a = run_lane_with_streamer(
+            &state,
+            "arena-test",
+            0,
+            "lane-1",
+            "Model A",
+            &project.id,
+            &session.id,
+            "Improve calc.txt",
+            &spec_a,
+            IsolationLevel::OverlayCow,
+            &[workspace.path().to_path_buf()],
+            Arc::clone(&overlay_a),
+            Arc::clone(&shared_lanes),
+            dummy_req.clone(),
+            TurnConfig::default(),
+            &streamer_a,
+            &DummySummarizer,
+            CancellationToken::new(),
+        )
+        .await;
+
+        let lane_b = run_lane_with_streamer(
+            &state,
+            "arena-test",
+            1,
+            "lane-2",
+            "Model B",
+            &project.id,
+            &session.id,
+            "Improve calc.txt",
+            &spec_b,
+            IsolationLevel::OverlayCow,
+            &[workspace.path().to_path_buf()],
+            Arc::clone(&overlay_b),
+            shared_lanes,
+            dummy_req,
+            TurnConfig::default(),
+            &streamer_b,
+            &DummySummarizer,
+            CancellationToken::new(),
+        )
+        .await;
+
+        // Real workspace on disk MUST still be untouched ("v0\n")!
+        assert_eq!(std::fs::read_to_string(&file_path).unwrap(), "v0\n");
+        assert_eq!(lane_a.files_touched, 1);
+        assert_eq!(lane_b.files_touched, 1);
+        assert_eq!(lane_a.status, ModeLaneState::Succeeded);
+        assert_eq!(lane_b.status, ModeLaneState::Succeeded);
+
+        // Register run in state for graft & apply testing.
+        let mut overlays = HashMap::new();
+        overlays.insert("lane-1".to_string(), overlay_a);
+        overlays.insert("lane-2".to_string(), overlay_b);
+        state.arena_runs.lock().unwrap().insert(
+            "arena-test".to_string(),
+            StoredArenaRun {
+                view: ArenaRunView {
+                    run_id: "arena-test".to_string(),
+                    mode_id: "arena".to_string(),
+                    project_id: project.id.clone(),
+                    session_id: session.id.clone(),
+                    prompt: "Improve calc.txt".to_string(),
+                    isolation: IsolationLevel::OverlayCow,
+                    verify_command: None,
+                    lanes: vec![lane_a, lane_b],
+                    consensus_summary: None,
+                    applied_lane_id: None,
+                    graft_preview: None,
+                },
+                workspace_roots: vec![workspace.path().to_path_buf()],
+                overlays,
+                graft_overlay: None,
+            },
+        );
+
+        // Reject path traversal in Semantic Graft!
+        let bad_judge = ScriptedGraftJudge {
+            response: serde_json::json!({
+                "rationale": "escape attempt",
+                "files": [{ "path": "../outside.txt", "content": "nope" }]
+            })
+            .to_string(),
+        };
+        let err = graft_arena_lanes_with_judge(
+            &state,
+            GraftArenaInput {
+                run_id: "arena-test".to_string(),
+                judge: spec_a.clone(),
+                instructions: None,
+            },
+            &bad_judge,
+        )
+        .await
+        .unwrap_err();
+        assert!(err.contains("traversal"));
+
+        // Valid Semantic Graft previews combined patch without touching disk yet.
+        let good_judge = ScriptedGraftJudge {
+            response: serde_json::json!({
+                "rationale": "Combined fast-algo from Model A with safe-checks from Model B.",
+                "files": [{ "path": "calc.txt", "content": "fast-algo + safe-checks\n" }]
+            })
+            .to_string(),
+        };
+        let grafted = graft_arena_lanes_with_judge(
+            &state,
+            GraftArenaInput {
+                run_id: "arena-test".to_string(),
+                judge: spec_a,
+                instructions: Some("Keep both".to_string()),
+            },
+            &good_judge,
+        )
+        .await
+        .unwrap();
+        let preview = grafted.graft_preview.as_ref().expect("graft preview");
+        assert!(!preview.applied);
+        assert_eq!(preview.files_touched, 1);
+        assert_eq!(std::fs::read_to_string(&file_path).unwrap(), "v0\n");
+
+        // Explicit Apply Graft writes atomically + creates Checkpoint for /undo!
+        let applied = apply_arena_graft_impl(&state, "arena-test").unwrap();
+        assert_eq!(applied.applied_files, vec!["calc.txt"]);
+        assert_eq!(
+            std::fs::read_to_string(&file_path).unwrap(),
+            "fast-algo + safe-checks\n"
+        );
+        let checkpoints = state.db.list_checkpoints(&session.id).unwrap();
+        assert!(!checkpoints.is_empty());
+    }
+}
