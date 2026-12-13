@@ -8,7 +8,8 @@ import {
   type ApplyArenaOutcome_Serialize,
   type ApplyPersistentOutcome_Serialize,
   type ApplySwarmOutcome_Serialize,
-  type ArchivistConfig,
+  type ArchivistConfig_Deserialize,
+  type ArchivistConfig_Serialize,
   type ArenaDefaultsConfig_Deserialize,
   type ArenaDefaultsConfig_Serialize,
   type ArenaRunView_Serialize,
@@ -48,6 +49,8 @@ import {
   type McpRegistryServerEntry,
   type McpServerStatusView,
   type McpToolDescriptor,
+  type MemoryAutoWriteRecord_Serialize,
+  type MemoryConsolidateOutcome,
   type MemoryContentsView_Serialize,
   type MessageSearchHit,
   type ModelTier,
@@ -277,8 +280,11 @@ export interface DesktopClient {
   rejectReviewProposal(id: string): Promise<void>;
   getMemoryContents(projectId: string | null): Promise<MemoryContentsView_Serialize>;
   saveMemoryContent(scope: string, projectId: string | null, content: string): Promise<void>;
-  getArchivistConfig(): Promise<ArchivistConfig>;
-  updateArchivistConfig(config: ArchivistConfig): Promise<ArchivistConfig>;
+  getArchivistConfig(): Promise<ArchivistConfig_Serialize>;
+  updateArchivistConfig(config: ArchivistConfig_Deserialize): Promise<ArchivistConfig_Serialize>;
+  listMemoryAutoWrites(): Promise<MemoryAutoWriteRecord_Serialize[]>;
+  undoMemoryAutoWrite(id: string): Promise<MemoryAutoWriteRecord_Serialize[]>;
+  consolidateMemory(projectId: string | null): Promise<MemoryConsolidateOutcome>;
   getPolicyOverview(tier: ModelTier): Promise<PolicyOverviewView_Serialize>;
   savePolicyContent(
     tier: ModelTier,
@@ -591,6 +597,9 @@ export function createTauriClient(): DesktopClient {
     },
     getArchivistConfig: () => commands.getArchivistConfig(),
     updateArchivistConfig: (config) => commands.updateArchivistConfig(config),
+    listMemoryAutoWrites: () => commands.listMemoryAutoWrites(),
+    undoMemoryAutoWrite: (id) => commands.undoMemoryAutoWrite(id),
+    consolidateMemory: (projectId) => commands.consolidateMemory(projectId),
     getPolicyOverview: (tier) => commands.getPolicyOverview(tier),
     savePolicyContent: (tier, content, note = null) =>
       commands.savePolicyContent(tier, content, note ?? null),

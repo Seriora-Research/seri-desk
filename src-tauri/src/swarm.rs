@@ -1264,6 +1264,26 @@ async fn execute_swarm_pipeline_inner(
     let md = format_swarm_report_markdown(&final_view);
     append_arena_session_message(state, &final_record.session_id, MessageRole::Assistant, &md);
 
+    crate::chat::maybe_spawn_archivist_for_session_completion(
+        state,
+        &final_record.session_id,
+        &final_record.project_id,
+        workspace_roots,
+        vec![
+            ChatMessage {
+                role: MessageRole::User,
+                parts: vec![ContentPart::Text {
+                    text: format!("Swarm task: {}", final_record.prompt),
+                }],
+            },
+            ChatMessage {
+                role: MessageRole::Assistant,
+                parts: vec![ContentPart::Text { text: md }],
+            },
+        ],
+        false,
+    );
+
     emit_swarm_progress(state, &final_record, "ready", &integration_summary);
 
     if let Some(handle) = app {

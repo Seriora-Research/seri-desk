@@ -8,7 +8,8 @@ import type {
   ApplyArenaOutcome_Serialize,
   ApplyPersistentOutcome_Serialize,
   ApplySwarmOutcome_Serialize,
-  ArchivistConfig,
+  ArchivistConfig_Deserialize,
+  ArchivistConfig_Serialize,
   ArenaContenderSpec_Deserialize,
   ArenaDefaultsConfig_Deserialize,
   ArenaDefaultsConfig_Serialize,
@@ -47,6 +48,8 @@ import type {
   McpRegistryServerEntry,
   McpServerStatusView,
   McpToolDescriptor,
+  MemoryAutoWriteRecord_Serialize,
+  MemoryConsolidateOutcome,
   MemoryContentsView_Serialize,
   MessageSearchHit,
   ModelTier,
@@ -211,6 +214,14 @@ export interface BrowserStateChangedEvent {
   currentUrl: string | null;
 }
 
+export interface MemoryUpdatedEvent {
+  projectId: string | null;
+  autoSavedCount: number;
+  stagedCount: number;
+  curatorModel: string;
+  summary: string | null;
+}
+
 export interface LiveReflexStepProgress {
   stepId: string;
   label: string;
@@ -296,7 +307,8 @@ export interface AppState {
   pendingReviews: ReviewProposalView_Serialize[];
   reviewInboxLoading: boolean;
   memoryContents: MemoryContentsView_Serialize | null;
-  archivistConfig: ArchivistConfig | null;
+  archivistConfig: ArchivistConfig_Serialize | null;
+  memoryAutoWrites: MemoryAutoWriteRecord_Serialize[];
   activeSkills: SkillSummaryView_Serialize[];
   plugins: PluginSummary_Serialize[];
   pluginsLoading: boolean;
@@ -535,7 +547,12 @@ export interface AppActions {
   rejectReviewProposal: (id: string) => Promise<void>;
   loadMemoryAndSkills: (projectId?: string | null) => Promise<void>;
   saveMemoryContent: (scope: string, projectId: string | null, content: string) => Promise<void>;
-  updateArchivistConfig: (config: ArchivistConfig) => Promise<ArchivistConfig>;
+  updateArchivistConfig: (
+    config: ArchivistConfig_Deserialize,
+  ) => Promise<ArchivistConfig_Serialize>;
+  undoMemoryAutoWrite: (id: string) => Promise<MemoryAutoWriteRecord_Serialize[]>;
+  consolidateMemory: (projectId?: string | null) => Promise<MemoryConsolidateOutcome>;
+  handleMemoryUpdated: (payload: MemoryUpdatedEvent) => void;
   openEvolveModal: () => void;
   closeEvolveModal: () => void;
   loadPolicyOverview: (tier?: ModelTier) => Promise<PolicyOverviewView_Serialize>;
@@ -1274,6 +1291,7 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
       reviewInboxLoading: false,
       memoryContents: null,
       archivistConfig: null,
+      memoryAutoWrites: [],
       activeSkills: [],
       plugins: [],
       pluginsLoading: false,
@@ -3110,12 +3128,14 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
       async loadMemoryAndSkills(projectId) {
         const pid = projectId !== undefined ? projectId : get().activeProjectId;
         try {
-          const [memoryContents, archivistConfig, activeSkills] = await Promise.all([
-            client.getMemoryContents(pid),
-            client.getArchivistConfig(),
-            pid ? client.listActiveSkills(pid) : Promise.resolve([]),
-          ]);
-          set({ memoryContents, archivistConfig, activeSkills });
+          const [memoryContents, archivistConfig, memoryAutoWrites, activeSkills] =
+            await Promise.all([
+              client.getMemoryContents(pid),
+              client.getArchivistConfig(),
+              client.listMemoryAutoWrites(),
+              pid ? client.listActiveSkills(pid) : Promise.resolve([]),
+            ]);
+          set({ memoryContents, archivistConfig, memoryAutoWrites, activeSkills });
         } catch (err) {
           set({ error: formatError(err) });
         }
@@ -3133,6 +3153,29 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
         const updated = await client.updateArchivistConfig(config);
         set({ archivistConfig: updated });
         return updated;
+      },
+
+      async undoMemoryAutoWrite(id) {
+        set({ error: null });
+        const updated = await client.undoMemoryAutoWrite(id);
+        const memoryContents = await client.getMemoryContents(get().activeProjectId);
+        set({ memoryAutoWrites: updated, memoryContents });
+        return updated;
+      },
+
+      async consolidateMemory(projectId) {
+        set({ error: null });
+        const pid = projectId !== undefined ? projectId : get().activeProjectId;
+        const outcome = await client.consolidateMemory(pid);
+        await Promise.all([get().loadMemoryAndSkills(pid), get().loadPendingReviews()]);
+        return outcome;
+      },
+
+      handleMemoryUpdated(payload) {
+        void get().loadMemoryAndSkills(payload.projectId ?? get().activeProjectId);
+        if (payload.stagedCount > 0) {
+          void get().loadPendingReviews();
+        }
       },
 
       openEvolveModal() {

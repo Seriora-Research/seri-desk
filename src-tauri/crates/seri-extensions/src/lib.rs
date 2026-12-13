@@ -17,10 +17,12 @@ pub mod rules;
 pub mod skills;
 
 pub use archivist::{
-    memory_write_tool_definition, run_archivist_pass, should_trigger_archivist,
-    skill_write_tool_definition, truncate_transcript, ArchivistConfig, ArchivistModelContext,
-    ArchivistRunReport, ArchivistStagedItem, ArchivistToolExecutor, ArchivistTrigger,
-    ARCHIVIST_NEAR_COMPACTION_FRACTION, ARCHIVIST_SYSTEM_PROMPT, DEFAULT_ARCHIVIST_MAX_ITERATIONS,
+    memory_write_tool_definition, run_archivist_pass, run_memory_consolidation_pass,
+    should_trigger_archivist, skill_write_tool_definition, truncate_transcript,
+    ArchivistApprovalMode, ArchivistConfig, ArchivistDirectMemoryWrite, ArchivistModelContext,
+    ArchivistModelRoute, ArchivistRunReport, ArchivistStagedItem, ArchivistToolExecutor,
+    ArchivistTrigger, ARCHIVIST_NEAR_COMPACTION_FRACTION, ARCHIVIST_SYSTEM_PROMPT,
+    CONSOLIDATE_MEMORY_SYSTEM_PROMPT, DEFAULT_ARCHIVIST_MAX_ITERATIONS,
     DEFAULT_ARCHIVIST_TOOL_THRESHOLD, MAX_ARCHIVIST_TRANSCRIPT_CHARS, MEMORY_WRITE_TOOL_NAME,
     SKILL_WRITE_TOOL_NAME,
 };

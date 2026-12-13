@@ -12,14 +12,19 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import type {
+  ArchivistApprovalMode,
+  ArchivistConfig_Deserialize,
   ModelTier,
   ReviewProposalKind,
   ReviewProposalView_Serialize,
 } from "../../bindings/tauri";
-import { Badge, Button } from "../../components/ui";
+import { Badge, Button, InfoTooltip } from "../../components/ui";
 import { formatError } from "../../lib/ipc";
 import { useAppSelector } from "../../stores/appStore";
+import { catalogModelKey } from "../arena/arenaModels";
+import { SearchableModelPicker } from "../arena/SearchableModelPicker";
 import { DiffViewer } from "../artifacts/DiffViewer";
+import { getAvailableCatalogModels, getVisibleCatalogModels } from "../chat/chatModels";
 
 type ReviewTab = "pending" | "policy" | "active";
 type PendingFilter = "all" | ReviewProposalKind;
@@ -250,9 +255,16 @@ export function ReviewInboxSettings() {
   const reviewInboxLoading = useAppSelector((s) => s.reviewInboxLoading);
   const memoryContents = useAppSelector((s) => s.memoryContents);
   const archivistConfig = useAppSelector((s) => s.archivistConfig);
+  const memoryAutoWrites = useAppSelector((s) => s.memoryAutoWrites);
   const activeSkills = useAppSelector((s) => s.activeSkills);
   const policyTier = useAppSelector((s) => s.policyTier);
   const policyOverview = useAppSelector((s) => s.policyOverview);
+  const catalogModels = useAppSelector((s) => s.catalogModels);
+  const providerStatuses = useAppSelector((s) => s.providerStatuses);
+  const subscriptionsOverview = useAppSelector((s) => s.subscriptionsOverview);
+  const credentialAccounts = useAppSelector((s) => s.credentialAccounts);
+  const localDiscoveries = useAppSelector((s) => s.localDiscoveries);
+  const modelVisibility = useAppSelector((s) => s.modelVisibility);
 
   const loadPendingReviews = useAppSelector((s) => s.loadPendingReviews);
   const approveReviewProposal = useAppSelector((s) => s.approveReviewProposal);
@@ -260,6 +272,8 @@ export function ReviewInboxSettings() {
   const loadMemoryAndSkills = useAppSelector((s) => s.loadMemoryAndSkills);
   const saveMemoryContent = useAppSelector((s) => s.saveMemoryContent);
   const updateArchivistConfig = useAppSelector((s) => s.updateArchivistConfig);
+  const undoMemoryAutoWrite = useAppSelector((s) => s.undoMemoryAutoWrite);
+  const consolidateMemory = useAppSelector((s) => s.consolidateMemory);
   const loadPolicyOverview = useAppSelector((s) => s.loadPolicyOverview);
   const savePolicyContent = useAppSelector((s) => s.savePolicyContent);
   const rollbackPolicyVersion = useAppSelector((s) => s.rollbackPolicyVersion);
@@ -272,10 +286,42 @@ export function ReviewInboxSettings() {
   const [projectDraft, setProjectDraft] = useState("");
   const [policyDraft, setPolicyDraft] = useState("");
   const [savingScope, setSavingScope] = useState<string | null>(null);
+  const [undoingWriteId, setUndoingWriteId] = useState<string | null>(null);
+  const [consolidating, setConsolidating] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [localError, setLocalError] = useState<string | null>(null);
 
   const activeProject = projects.find((p) => p.id === activeProjectId) ?? projects[0];
+
+  const curatorSelectableModels = useMemo(() => {
+    const available = getAvailableCatalogModels(
+      catalogModels,
+      providerStatuses,
+      subscriptionsOverview,
+      credentialAccounts,
+      localDiscoveries,
+    ).filter((m) => m.providerId !== "antigravity-acp");
+    const visible = getVisibleCatalogModels(available, modelVisibility);
+    return visible.length > 0 ? visible : available;
+  }, [
+    catalogModels,
+    providerStatuses,
+    subscriptionsOverview,
+    credentialAccounts,
+    localDiscoveries,
+    modelVisibility,
+  ]);
+
+  const curatorModelKey = useMemo(() => {
+    const route = archivistConfig?.curatorModel;
+    if (!route) return "";
+    return catalogModelKey({
+      providerId: route.providerId,
+      modelId: route.modelId,
+      credentialKind: route.credentialKind,
+      credentialId: route.credentialId ?? null,
+    });
+  }, [archivistConfig?.curatorModel]);
 
   useEffect(() => {
     void loadPendingReviews();
@@ -372,19 +418,72 @@ export function ReviewInboxSettings() {
     }
   };
 
-  const handleToggleArchivist = async (field: "enabled" | "approvalRequired") => {
-    const base = archivistConfig ?? {
-      enabled: true,
-      approvalRequired: true,
-      toolCountThreshold: 10,
-    };
+  const currentArchivistBase = (): ArchivistConfig_Deserialize => ({
+    enabled: archivistConfig?.enabled ?? true,
+    approvalRequired: archivistConfig?.approvalRequired ?? true,
+    approvalMode: archivistConfig?.approvalMode ?? "review-all",
+    toolCountThreshold: archivistConfig?.toolCountThreshold ?? 10,
+    curatorModel: archivistConfig?.curatorModel ?? null,
+    skipOnLocalSmall: archivistConfig?.skipOnLocalSmall ?? true,
+  });
+
+  const persistArchivistPatch = async (patch: Partial<ArchivistConfig_Deserialize>) => {
+    setLocalError(null);
+    setFeedback(null);
     try {
-      await updateArchivistConfig({
-        ...base,
-        [field]: !base[field],
-      });
+      const next = { ...currentArchivistBase(), ...patch };
+      if (patch.approvalMode !== undefined) {
+        next.approvalRequired = patch.approvalMode === "review-all";
+      }
+      await updateArchivistConfig(next);
     } catch (err) {
       setLocalError(formatError(err));
+    }
+  };
+
+  const handleCuratorModelChange = (nextKey: string) => {
+    if (!nextKey) {
+      void persistArchivistPatch({ curatorModel: null });
+      return;
+    }
+    const chosen = curatorSelectableModels.find((m) => catalogModelKey(m) === nextKey);
+    if (!chosen) return;
+    void persistArchivistPatch({
+      curatorModel: {
+        label: chosen.displayName || chosen.modelId,
+        providerId: chosen.providerId,
+        modelId: chosen.modelId,
+        credentialKind: chosen.credentialKind,
+        credentialId: chosen.credentialId ?? null,
+      },
+    });
+  };
+
+  const handleUndoAutoWrite = async (id: string) => {
+    setUndoingWriteId(id);
+    setLocalError(null);
+    setFeedback(null);
+    try {
+      await undoMemoryAutoWrite(id);
+      setFeedback("Reverted auto-saved memory update.");
+    } catch (err) {
+      setLocalError(formatError(err));
+    } finally {
+      setUndoingWriteId(null);
+    }
+  };
+
+  const handleConsolidateMemory = async () => {
+    setConsolidating(true);
+    setLocalError(null);
+    setFeedback(null);
+    try {
+      const outcome = await consolidateMemory(activeProjectId);
+      setFeedback(`${outcome.curatorModel}: ${outcome.summary}`);
+    } catch (err) {
+      setLocalError(formatError(err));
+    } finally {
+      setConsolidating(false);
     }
   };
 
@@ -678,26 +777,30 @@ export function ReviewInboxSettings() {
 
       {tab === "active" && (
         <div className="flex flex-col gap-6">
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-white/[0.025] px-4 py-3">
-            <div className="min-w-0 flex-1">
-              <div className="flex items-center gap-2">
-                <Sparkles className="h-3.5 w-3.5 text-[#8E8E99]" strokeWidth={1.5} />
-                <h4 className="text-[13px] font-semibold tracking-[-0.01em] text-[#FAFAFA]">
-                  Background Archivist
-                </h4>
+          <div className="flex flex-col gap-4 rounded-xl bg-white/[0.025] px-4 py-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-1.5">
+                  <Sparkles className="h-3.5 w-3.5 text-[#8E8E99]" strokeWidth={1.5} />
+                  <h4 className="text-[13px] font-semibold tracking-[-0.01em] text-[#FAFAFA]">
+                    Background Archivist
+                  </h4>
+                  <InfoTooltip text="Quietly extracts durable project conventions, personal preferences, and reusable skills across sessions." />
+                </div>
+                <p className="mt-0.5 text-[11px] text-[#71717A]">
+                  Decouple memory curation from your chat model so weak models never pollute project
+                  memory.
+                </p>
               </div>
-              <p className="mt-0.5 text-[11px] text-[#71717A]">
-                Extracts durable personal preferences, environment facts, and reusable skills.
-              </p>
-            </div>
 
-            <div className="flex flex-wrap items-center gap-1.5">
               <button
                 type="button"
                 data-testid="archivist-enabled-toggle"
                 aria-pressed={archivistConfig?.enabled ?? true}
-                onClick={() => void handleToggleArchivist("enabled")}
-                className={`rounded-md px-2.5 py-1 text-[11.5px] font-medium transition-colors ${
+                onClick={() =>
+                  void persistArchivistPatch({ enabled: !(archivistConfig?.enabled ?? true) })
+                }
+                className={`cursor-pointer rounded-md px-2.5 py-1 text-[11.5px] font-medium transition-colors ${
                   (archivistConfig?.enabled ?? true)
                     ? "bg-[#102018] text-[#86efac]"
                     : "bg-white/[0.04] text-[#71717A] hover:text-[#FAFAFA]"
@@ -705,22 +808,176 @@ export function ReviewInboxSettings() {
               >
                 Archivist: {(archivistConfig?.enabled ?? true) ? "ON" : "OFF"}
               </button>
+            </div>
 
-              <button
-                type="button"
-                data-testid="archivist-approval-toggle"
-                aria-pressed={archivistConfig?.approvalRequired ?? true}
-                onClick={() => void handleToggleArchivist("approvalRequired")}
-                className={`rounded-md px-2.5 py-1 text-[11.5px] font-medium transition-colors ${
-                  (archivistConfig?.approvalRequired ?? true)
-                    ? "bg-[#141e33] text-[#93c5fd]"
-                    : "bg-white/[0.04] text-[#71717A] hover:text-[#FAFAFA]"
-                }`}
+            <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
+              <div className="flex flex-col gap-1.5">
+                <div className="flex items-center gap-1">
+                  <span className="text-[11px] font-medium text-[#A1A1AA]">Write policy</span>
+                  <InfoTooltip text="Review all stages every write in Pending Review. Smart auto saves durable memories from Strong/Frontier models with 1-click Undo while always staging Skills and Local Small models." />
+                </div>
+                <div className="inline-flex rounded-lg bg-white/[0.035] p-0.5">
+                  {(
+                    [
+                      { id: "review-all", label: "Review all" },
+                      { id: "smart-auto", label: "Smart auto" },
+                      { id: "auto-all", label: "Auto all" },
+                    ] as Array<{ id: ArchivistApprovalMode; label: string }>
+                  ).map((opt) => {
+                    const active = (archivistConfig?.approvalMode ?? "review-all") === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        data-testid={`archivist-mode-${opt.id}`}
+                        aria-pressed={active}
+                        onClick={() => void persistArchivistPatch({ approvalMode: opt.id })}
+                        className={`flex-1 cursor-pointer rounded-md px-2 py-1 text-[11px] font-medium transition-colors ${
+                          active
+                            ? "bg-white/[0.11] text-[#FAFAFA]"
+                            : "text-[#8E8E99] hover:text-[#FAFAFA]"
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="flex flex-col gap-1.5">
+                <div className="flex items-center gap-1">
+                  <span className="text-[11px] font-medium text-[#A1A1AA]">Curator model</span>
+                  <InfoTooltip text="Optional dedicated model used to write & prune memories. Also enables learning from Antigravity ACP, /persistent, and /swarm sessions." />
+                </div>
+                <SearchableModelPicker
+                  models={curatorSelectableModels}
+                  value={curatorModelKey}
+                  onChange={handleCuratorModelChange}
+                  allowAutoOption={{
+                    label: "Auto (inherit active chat)",
+                    subtitle: "Uses chat model on HTTP turns",
+                  }}
+                  ariaLabel="Archivist curator model"
+                  testId="archivist-curator-picker"
+                />
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+              {!archivistConfig?.curatorModel ? (
+                <div className="inline-flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    data-testid="archivist-skip-small-toggle"
+                    aria-pressed={archivistConfig?.skipOnLocalSmall ?? true}
+                    onClick={() =>
+                      void persistArchivistPatch({
+                        skipOnLocalSmall: !(archivistConfig?.skipOnLocalSmall ?? true),
+                      })
+                    }
+                    className="inline-flex cursor-pointer items-center gap-1.5 text-[11px] text-[#8E8E99] transition-colors hover:text-[#FAFAFA]"
+                  >
+                    <span
+                      className={`h-2 w-2 rounded-full transition-colors ${
+                        (archivistConfig?.skipOnLocalSmall ?? true)
+                          ? "bg-[#86efac]"
+                          : "bg-[#52525B]"
+                      }`}
+                    />
+                    <span>
+                      Skip on Local Small models:{" "}
+                      {(archivistConfig?.skipOnLocalSmall ?? true) ? "ON" : "OFF"}
+                    </span>
+                  </button>
+                  <InfoTooltip text="Prevents weak local models (7B/8B) from writing noisy memories when no dedicated Curator Model is selected." />
+                </div>
+              ) : (
+                <span className="text-[11px] text-[#71717A]">
+                  Covers HTTP chats, Antigravity ACP, /persistent, and /swarm.
+                </span>
+              )}
+
+              <Button
+                variant="secondary"
+                size="sm"
+                data-testid="memory-consolidate-btn"
+                disabled={consolidating || !archivistConfig?.curatorModel}
+                title={
+                  archivistConfig?.curatorModel
+                    ? "Deduplicate and prune stale entries across active memory files"
+                    : "Select a Curator Model first"
+                }
+                onClick={() => void handleConsolidateMemory()}
               >
-                Require approval: {(archivistConfig?.approvalRequired ?? true) ? "ON" : "OFF"}
-              </button>
+                <Sparkles className="h-3 w-3" strokeWidth={1.5} />
+                <span>{consolidating ? "Consolidating…" : "Consolidate & prune"}</span>
+              </Button>
             </div>
           </div>
+
+          {memoryAutoWrites.length > 0 && (
+            <div
+              data-testid="memory-auto-writes-section"
+              className="flex flex-col gap-2 rounded-xl bg-white/[0.02] px-4 py-3"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5">
+                  <History className="h-3.5 w-3.5 text-[#71717A]" strokeWidth={1.5} />
+                  <h4 className="text-xs font-medium text-[#D4D4D8]">
+                    Recent auto-saved memories ({memoryAutoWrites.filter((w) => !w.reverted).length}
+                    )
+                  </h4>
+                </div>
+                <span className="text-[10.5px] text-[#71717A]">1-click reversible</span>
+              </div>
+              <ul className="divide-y divide-white/[0.05]">
+                {memoryAutoWrites.slice(0, 6).map((entry) => (
+                  <li
+                    key={entry.id}
+                    data-testid={`memory-auto-write-${entry.id}`}
+                    className="flex flex-wrap items-center justify-between gap-2 py-2 text-xs first:pt-1 last:pb-0"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="font-mono text-[10.5px] text-[#93c5fd]">
+                          {entry.scopeLabel}
+                        </span>
+                        <span className="text-[10.5px] text-[#71717A]">· {entry.curatorModel}</span>
+                        <span className="font-mono text-[10px] text-[#63636E]">
+                          {formatTimestamp(entry.createdAtMs)}
+                        </span>
+                        {entry.reverted && (
+                          <span className="rounded bg-white/[0.05] px-1.5 py-0.5 text-[10px] text-[#71717A]">
+                            Reverted
+                          </span>
+                        )}
+                      </div>
+                      <p
+                        className={`mt-0.5 truncate text-[11.5px] ${
+                          entry.reverted ? "text-[#63636E] line-through" : "text-[#D4D4D8]"
+                        }`}
+                      >
+                        {entry.reason || entry.addedLine || `${entry.action} memory`}
+                      </p>
+                    </div>
+                    {!entry.reverted && (
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        data-testid={`memory-auto-undo-${entry.id}`}
+                        disabled={undoingWriteId === entry.id}
+                        onClick={() => void handleUndoAutoWrite(entry.id)}
+                      >
+                        <RotateCcw className="h-3 w-3" strokeWidth={1.5} />
+                        <span>Undo</span>
+                      </Button>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
 
           <div className="divide-y divide-white/[0.06]">
             {[
