@@ -40,6 +40,12 @@ Fase 8: Multi-Session Mailbox, Worktrees & Perf ◄── Milestone 5: Multi-age
    │
    ▼
 Fase 9: Google Antigravity / AI Ultra vía ACP   ◄── Milestone 6: Suscripción Google AI Ultra oficial (BYOS)
+   │
+   ▼
+Fase 10: Inteligencia de Código Nativa vía LSP  ◄── Milestone 7: Diagnósticos post-edit + símbolos reales
+   │
+   ▼
+Fase 11: Browser Nativo vía CDP                 ◄── Milestone 8: Navegación, AXTree y verificación visual
 ```
 
 | Fase | Documento | Objetivo principal | Criterio de Done |
@@ -53,6 +59,8 @@ Fase 9: Google Antigravity / AI Ultra vía ACP   ◄── Milestone 6: Suscripc
 | **Fase 7** | [phase-07-trajectory-policy.md](phases/phase-07-trajectory-policy.md) | Trajectory Event Recorder en SQLite + export JSONL (`12a`), agregador determinístico + compactor incremental (`12b`), `POLICY.<tier>.md` versionado + `evolver` + `/evolve` + UX minimalista de Pending Review (`12d`). | Trayectorias redactadas con `model_tier` por turno, compactaciones determinísticas cacheadas, evolución aprobable en Pending Review con provenance/rollback y cero auto-promoción silenciosa. |
 | **Fase 8** | [phase-08-multi-session-mailbox.md](phases/phase-08-multi-session-mailbox.md) | Hardening de performance (caché de catálogo en `Arc`, pool read-only SQLite WAL, code-splitting UI), sesiones persistentes multi-sub con `session_mailbox` reactivo, 4 tools inter-sesión, aislamiento fail-closed por `git worktree` y Split View minimalista. | Resolución de turno `< 1 ms`, bundle inicial `< 450 kB`, sesiones heterogéneas comunicándose por mailbox sin polling (con tope de hops y permisos humanos intactos) y worktrees sin ghost locks. |
 | **Fase 9** | [phase-09-antigravity-acp.md](phases/phase-09-antigravity-acp.md) | Integración oficial de **Google AI Ultra / Antigravity** vía **Agent Client Protocol (ACP)** (`agy acp` sobre JSON-RPC 2.0 `stdio`, mismo patrón que T3 Code), mapeo a `TurnEvent` + `InterruptGate`, compatibilidad con Mailbox/Worktrees y UI minimalista en Subscriptions. | Detección/login oficial vía `agy acp` sin extraer tokens ni proxies, streaming + permisos humanos funcionando en la UI nativa de Seri, 0 subprocesos ACP en reposo y cero fallback silencioso a API keys. |
+| **Fase 10** | [phase-10-native-lsp.md](phases/phase-10-native-lsp.md) | Inteligencia semántica de código vía **LSP 3.17** en Rust (`seri-tools::lsp`): auto-detección lazy de `rust-analyzer`/`tsserver`/`pyright`/`gopls`/`clangd`, diagnósticos automáticos post-edit (`<lsp_diagnostics>`) y 4 tools paralelas read-only (`lsp_diagnostics`, `lsp_definition`, `lsp_references`, `lsp_hover`). | 0 servidores LSP al iniciar, diagnósticos inyectados tras `edit_file`/`write_file` en `≤ 600 ms`, navegación de símbolos dentro de `fs_boundary`, reaper a 10 min y Settings/Diagnostics minimalistas. |
+| **Fase 11** | [phase-11-native-browser-cdp.md](phases/phase-11-native-browser-cdp.md) | Automatización y verificación visual de **Browser nativo vía CDP** (WebSocket sobre Edge/Chrome/Brave/Chromium instalado, sin bundlear Playwright), perfil efímero aislado, `AXTree` compacto con refs `[eN]`, screenshots en `ArtifactStore`, `InterruptGate` y `scan_for_injection`. | 0 procesos de browser en reposo, navegación + click/type + screenshot reales bajo rails SSRF/metadata fail-closed, limpieza total del perfil temporal y controles minimalistas en Header/Settings. |
 
 ---
 
