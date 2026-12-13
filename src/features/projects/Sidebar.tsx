@@ -15,7 +15,7 @@ import {
   Terminal,
   Trash2,
 } from "lucide-react";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import type { SessionSummary } from "../../bindings/tauri";
 import { GENERAL_PROJECT_ID } from "../../lib/ipc";
 import {
@@ -46,8 +46,28 @@ export function Sidebar() {
   const sessionsByProject = useAppSelector((s) => s.sessionsByProject);
   const activeSessionId = useAppSelector((s) => s.activeSessionId);
   const splitSessionId = useAppSelector((s) => s.splitSessionId);
-  const streamingBySession = useAppSelector((s) => s.streamingBySession);
-  const pendingInterruptBySession = useAppSelector((s) => s.pendingInterruptBySession);
+  const activeStreamingKey = useAppSelector((s) =>
+    Object.entries(s.streamingBySession)
+      .filter(([, value]) => value.turnActive)
+      .map(([id]) => id)
+      .sort()
+      .join(","),
+  );
+  const pendingInterruptKey = useAppSelector((s) =>
+    Object.entries(s.pendingInterruptBySession)
+      .filter(([, value]) => value !== null)
+      .map(([id]) => id)
+      .sort()
+      .join(","),
+  );
+  const activeStreamingIds = useMemo(
+    () => new Set(activeStreamingKey ? activeStreamingKey.split(",") : []),
+    [activeStreamingKey],
+  );
+  const pendingInterruptIds = useMemo(
+    () => new Set(pendingInterruptKey ? pendingInterruptKey.split(",") : []),
+    [pendingInterruptKey],
+  );
   const pendingReviewCount = useAppSelector((s) => s.pendingReviews.length);
   const nowMs = useRelativeTimeNow();
 
@@ -161,7 +181,7 @@ export function Sidebar() {
           {workspaceProjects.map((project) => {
             const isActive = project.id === activeProjectId;
             const isWorking = (sessionsByProject[project.id] ?? []).some((s) =>
-              Boolean(streamingBySession[s.id]?.turnActive),
+              activeStreamingIds.has(s.id),
             );
             return (
               <button
@@ -219,10 +239,9 @@ export function Sidebar() {
   const renderSessionRow = (session: SessionSummary, indented: boolean) => {
     const selected = session.id === activeSessionId;
     const isPinnedSplit = session.id === splitSessionId;
-    const isWorking =
-      Boolean(streamingBySession[session.id]?.turnActive) || session.agentState === "working";
+    const isWorking = activeStreamingIds.has(session.id) || session.agentState === "working";
     const isWaitingApproval =
-      Boolean(pendingInterruptBySession[session.id]) || session.agentState === "waiting-human";
+      pendingInterruptIds.has(session.id) || session.agentState === "waiting-human";
     const isError = session.agentState === "error";
     const unreadMail = session.unreadMailCount ?? 0;
     const ageLabel = formatRelativeCompact(session.updatedAtMs, nowMs);

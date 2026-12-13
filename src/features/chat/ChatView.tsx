@@ -1,29 +1,51 @@
 import { AlertCircle, Folder, Globe } from "lucide-react";
-import { useEffect, useMemo, useRef } from "react";
+import { useCallback, useEffect, useMemo, useRef } from "react";
 import { SeriLogo } from "../../components/SeriLogo";
 import { useAppSelector } from "../../stores/appStore";
 import { PlanArtifactCard } from "../artifacts/PlanArtifactCard";
 import { InterruptCard } from "../interrupts/InterruptCard";
 import { ChatComposer } from "./ChatComposer";
 import { CheckpointPanel } from "./CheckpointPanel";
+import type { SelectedModel } from "./chatModels";
 import { MessageBubble, OptimisticUserBubble, StreamingAssistantBubble } from "./MessageBubble";
 import { SubagentCard } from "./SubagentCard";
 import { TodoBlock } from "./TodoBlock";
 import { buildMergedTranscriptItems } from "./transcriptItems";
 
+const EMPTY_TURN_META = {};
+const EMPTY_ARRAY: never[] = [];
+
 export function ChatView() {
   const projects = useAppSelector((s) => s.projects);
   const activeProjectId = useAppSelector((s) => s.activeProjectId);
-  const sessionsByProject = useAppSelector((s) => s.sessionsByProject);
+  const sessions = useAppSelector((s) => s.sessionsByProject[s.activeProjectId] ?? EMPTY_ARRAY);
   const activeSessionId = useAppSelector((s) => s.activeSessionId);
-  const transcriptsBySession = useAppSelector((s) => s.transcriptsBySession);
-  const streamingBySession = useAppSelector((s) => s.streamingBySession);
-  const turnMetaBySession = useAppSelector((s) => s.turnMetaBySession);
-  const pendingInterruptBySession = useAppSelector((s) => s.pendingInterruptBySession);
-  const toolEventsBySession = useAppSelector((s) => s.toolEventsBySession);
-  const plansBySession = useAppSelector((s) => s.plansBySession);
-  const todosBySession = useAppSelector((s) => s.todosBySession);
-  const subagentsBySession = useAppSelector((s) => s.subagentsBySession);
+  const transcript = useAppSelector((s) =>
+    s.activeSessionId ? s.transcriptsBySession[s.activeSessionId] : undefined,
+  );
+  const streamState = useAppSelector((s) =>
+    s.activeSessionId ? s.streamingBySession[s.activeSessionId] : undefined,
+  );
+  const sessionTurnMeta = useAppSelector((s) =>
+    s.activeSessionId
+      ? (s.turnMetaBySession[s.activeSessionId] ?? EMPTY_TURN_META)
+      : EMPTY_TURN_META,
+  );
+  const pendingInterrupt = useAppSelector((s) =>
+    s.activeSessionId ? (s.pendingInterruptBySession[s.activeSessionId] ?? null) : null,
+  );
+  const liveToolEvents = useAppSelector((s) =>
+    s.activeSessionId ? (s.toolEventsBySession[s.activeSessionId] ?? EMPTY_ARRAY) : EMPTY_ARRAY,
+  );
+  const sessionPlansOverride = useAppSelector((s) =>
+    s.activeSessionId ? s.plansBySession[s.activeSessionId] : undefined,
+  );
+  const sessionTodosOverride = useAppSelector((s) =>
+    s.activeSessionId ? s.todosBySession[s.activeSessionId] : undefined,
+  );
+  const sessionSubagents = useAppSelector((s) =>
+    s.activeSessionId ? (s.subagentsBySession[s.activeSessionId] ?? EMPTY_ARRAY) : EMPTY_ARRAY,
+  );
   const loading = useAppSelector((s) => s.loading);
 
   const checkpointsOpen = useAppSelector((s) => s.checkpointsOpen);
@@ -38,28 +60,51 @@ export function ChatView() {
   const declinePlan = useAppSelector((s) => s.declinePlan);
 
   const activeProject = projects.find((project) => project.id === activeProjectId) ?? projects[0];
-  const sessions = sessionsByProject[activeProjectId] ?? [];
   const activeSession = sessions.find((session) => session.id === activeSessionId) ?? null;
-  const transcript = activeSession ? transcriptsBySession[activeSession.id] : undefined;
-  const streamState = activeSession ? streamingBySession[activeSession.id] : undefined;
-  const sessionTurnMeta = activeSession ? (turnMetaBySession[activeSession.id] ?? {}) : {};
-  const pendingInterrupt = activeSession
-    ? (pendingInterruptBySession[activeSession.id] ?? null)
-    : null;
-  const liveToolEvents = activeSession ? (toolEventsBySession[activeSession.id] ?? []) : [];
   const sessionPlans = activeSession
-    ? (plansBySession[activeSession.id] ?? transcript?.plans ?? [])
-    : [];
+    ? (sessionPlansOverride ?? transcript?.plans ?? EMPTY_ARRAY)
+    : EMPTY_ARRAY;
   const sessionTodos = activeSession
-    ? (todosBySession[activeSession.id] ?? transcript?.todos ?? [])
-    : [];
-  const sessionSubagents = activeSession ? (subagentsBySession[activeSession.id] ?? []) : [];
+    ? (sessionTodosOverride ?? transcript?.todos ?? EMPTY_ARRAY)
+    : EMPTY_ARRAY;
+
+  const activeSid = activeSession?.id ?? null;
+  const handleFork = useCallback(
+    (upToSeq: number) => {
+      if (activeSid) {
+        void forkFromMessage(activeSid, upToSeq, null);
+      }
+    },
+    [activeSid, forkFromMessage],
+  );
+  const handleUndo = useCallback(
+    (messageSeq: number) => {
+      if (activeSid) {
+        void undoToMessage(activeSid, messageSeq);
+      }
+    },
+    [activeSid, undoToMessage],
+  );
+  const handleForkAndRerun = useCallback(
+    (upToSeq: number, model: SelectedModel) => {
+      if (activeSid) {
+        void forkFromMessage(activeSid, upToSeq, model);
+      }
+    },
+    [activeSid, forkFromMessage],
+  );
+  const handleOpenFile = useCallback(
+    (path: string) => {
+      void openPathInOs(path);
+    },
+    [openPathInOs],
+  );
 
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const stickToBottomRef = useRef(true);
   const lastSessionIdRef = useRef<string | null>(activeSessionId);
 
-  const messages = transcript?.messages ?? [];
+  const messages = transcript?.messages ?? EMPTY_ARRAY;
   const compactWindowStart = transcript?.compactWindowStart ?? 0;
 
   const { visibleMessages, transcriptItems } = useMemo(
@@ -67,12 +112,12 @@ export function ChatView() {
     [messages, sessionTurnMeta],
   );
 
-  const handleScroll = () => {
+  const handleScroll = useCallback(() => {
     const el = scrollContainerRef.current;
     if (!el) return;
     const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
     stickToBottomRef.current = distanceFromBottom < 80;
-  };
+  }, []);
 
   const scrollTriggerKey = `${activeSessionId ?? ""}:${visibleMessages.length}:${streamState?.text.length ?? 0}:${streamState?.reasoning.length ?? 0}:${streamState?.turnActive ? 1 : 0}:${liveToolEvents.length}:${pendingInterrupt?.interruptId ?? ""}:${sessionPlans.length}:${sessionTodos.length}:${sessionSubagents.length}`;
   useEffect(() => {
@@ -185,12 +230,10 @@ export function ChatView() {
                   <MessageBubble
                     message={item.message}
                     disabled={Boolean(streamState?.turnActive)}
-                    onFork={(upToSeq) => void forkFromMessage(activeSession.id, upToSeq, null)}
-                    onUndo={(messageSeq) => void undoToMessage(activeSession.id, messageSeq)}
-                    onForkAndRerun={(upToSeq, model) =>
-                      void forkFromMessage(activeSession.id, upToSeq, model)
-                    }
-                    onOpenFile={(path) => void openPathInOs(path)}
+                    onFork={handleFork}
+                    onUndo={handleUndo}
+                    onForkAndRerun={handleForkAndRerun}
+                    onOpenFile={handleOpenFile}
                   />
                 ) : (
                   <MessageBubble
@@ -201,12 +244,10 @@ export function ChatView() {
                     mergedImages={item.mergedImages}
                     workDurationMs={item.workDurationMs}
                     disabled={Boolean(streamState?.turnActive)}
-                    onFork={(upToSeq) => void forkFromMessage(activeSession.id, upToSeq, null)}
-                    onUndo={(messageSeq) => void undoToMessage(activeSession.id, messageSeq)}
-                    onForkAndRerun={(upToSeq, model) =>
-                      void forkFromMessage(activeSession.id, upToSeq, model)
-                    }
-                    onOpenFile={(path) => void openPathInOs(path)}
+                    onFork={handleFork}
+                    onUndo={handleUndo}
+                    onForkAndRerun={handleForkAndRerun}
+                    onOpenFile={handleOpenFile}
                   />
                 )}
               </div>
@@ -221,7 +262,7 @@ export function ChatView() {
                 <StreamingAssistantBubble
                   stream={streamState}
                   toolEvents={liveToolEvents}
-                  onOpenFile={(path) => void openPathInOs(path)}
+                  onOpenFile={handleOpenFile}
                 />
               </>
             )}

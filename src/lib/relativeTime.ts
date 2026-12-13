@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useSyncExternalStore } from "react";
 
 const MINUTE_MS = 60_000;
 const HOUR_MS = 60 * MINUTE_MS;
@@ -6,6 +6,64 @@ const DAY_MS = 24 * HOUR_MS;
 const WEEK_MS = 7 * DAY_MS;
 const MONTH_MS = 30 * DAY_MS;
 const YEAR_MS = 365 * DAY_MS;
+
+interface SharedClockBucket {
+  nowMs: number;
+  timerId: number | null;
+  listeners: Set<() => void>;
+}
+
+const sharedClocks = new Map<number, SharedClockBucket>();
+
+function getOrCreateClock(intervalMs: number): SharedClockBucket {
+  let bucket = sharedClocks.get(intervalMs);
+  if (!bucket) {
+    bucket = {
+      nowMs: Date.now(),
+      timerId: null,
+      listeners: new Set(),
+    };
+    sharedClocks.set(intervalMs, bucket);
+  }
+  return bucket;
+}
+
+function subscribeClock(intervalMs: number, listener: () => void): () => void {
+  const bucket = getOrCreateClock(intervalMs);
+  if (bucket.listeners.size === 0) {
+    bucket.nowMs = Date.now();
+  }
+  bucket.listeners.add(listener);
+
+  if (bucket.timerId === null && typeof window !== "undefined") {
+    bucket.timerId = window.setInterval(() => {
+      bucket.nowMs = Date.now();
+      for (const cb of bucket.listeners) {
+        cb();
+      }
+    }, intervalMs);
+  }
+
+  return () => {
+    bucket.listeners.delete(listener);
+    if (bucket.listeners.size === 0) {
+      if (bucket.timerId !== null && typeof window !== "undefined") {
+        window.clearInterval(bucket.timerId);
+      }
+      bucket.timerId = null;
+      sharedClocks.delete(intervalMs);
+    }
+  };
+}
+
+function getClockSnapshot(intervalMs: number): number {
+  const bucket = sharedClocks.get(intervalMs);
+  return bucket ? bucket.nowMs : Date.now();
+}
+
+export function __getActiveRelativeClockCountForTests(): number {
+  return sharedClocks.size;
+}
 
 function clampElapsedMs(timestampMs: number, nowMs: number): number {
   if (!Number.isFinite(timestampMs) || timestampMs <= 0) {
@@ -53,18 +111,12 @@ export function formatExactLocalTime(timestampMs: number): string {
   }
 }
 
-/** Periodic local clock tick so relative timestamps stay fresh without manual refreshes. */
+/** Shared local clock subscription so N mounted bubbles reuse a single timer. */
 export function useRelativeTimeNow(intervalMs = 30_000): number {
-  const [nowMs, setNowMs] = useState(() => Date.now());
-
-  useEffect(() => {
-    const id = window.setInterval(() => {
-      setNowMs(Date.now());
-    }, intervalMs);
-    return () => {
-      window.clearInterval(id);
-    };
-  }, [intervalMs]);
-
-  return nowMs;
+  const subscribe = useCallback(
+    (onStoreChange: () => void) => subscribeClock(intervalMs, onStoreChange),
+    [intervalMs],
+  );
+  const getSnapshot = useCallback(() => getClockSnapshot(intervalMs), [intervalMs]);
+  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }
