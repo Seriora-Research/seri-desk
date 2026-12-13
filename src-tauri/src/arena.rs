@@ -2769,15 +2769,15 @@ fn format_arena_decision_markdown(view: &ArenaRunView) -> String {
     for lane in &view.lanes {
         if let Some(err) = lane.error.as_deref() {
             md.push_str(&format!(
-                "\n- **{}** — Error: {}\n",
+                "\n##### {}\n\nError: {}\n",
                 lane.label,
-                truncate_chars(err.trim(), 240)
+                err.trim()
             ));
         } else if !lane.final_text.trim().is_empty() {
             md.push_str(&format!(
-                "\n- **{}** — {}\n",
+                "\n##### {}\n\n{}\n",
                 lane.label,
-                truncate_chars(lane.final_text.trim(), 500)
+                truncate_chars(lane.final_text.trim(), 16_000)
             ));
         }
     }
