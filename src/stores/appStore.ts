@@ -1,6 +1,8 @@
 import { createContext, useContext } from "react";
 import { create, type StoreApi, type UseBoundStore, useStore } from "zustand";
 import type {
+  AcpLoginOutcome,
+  AcpRuntimeStatus,
   AddApiKeyAccountResult_Serialize,
   AppInfo,
   ArchivistConfig,
@@ -187,6 +189,8 @@ export interface AppState {
   providersLoading: boolean;
   subscriptionsOverview: SubscriptionsOverview_Serialize | null;
   subscriptionsLoading: boolean;
+  acpStatus: AcpRuntimeStatus | null;
+  acpLoading: boolean;
   credentialAccounts: CredentialAccountsOverview_Serialize | null;
   credentialAccountsLoading: boolean;
   localDiscoveries: LocalEndpointDiscovery_Serialize[];
@@ -280,6 +284,10 @@ export interface AppActions {
   ) => Promise<KeyValidationResult_Serialize>;
   deleteProviderApiKey: (providerId: string) => Promise<void>;
   refreshSubscriptionsOverview: () => Promise<void>;
+  refreshAcpStatus: () => Promise<AcpRuntimeStatus | null>;
+  refreshAcpModels: () => Promise<CatalogModel_Serialize[]>;
+  startAcpLogin: () => Promise<AcpLoginOutcome>;
+  setAcpBinaryPath: (path: string | null) => Promise<AcpRuntimeStatus>;
   updateGrokOauthConfig: (config: GrokOAuthConfig) => Promise<GrokOAuthConfig>;
   updateCodexOauthConfig: (config: CodexOAuthConfig) => Promise<CodexOAuthConfig>;
   startGrokDeviceFlow: () => Promise<DeviceFlowChallenge>;
@@ -687,6 +695,8 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
       providersLoading: false,
       subscriptionsOverview: null,
       subscriptionsLoading: false,
+      acpStatus: null,
+      acpLoading: false,
       credentialAccounts: null,
       credentialAccountsLoading: false,
       localDiscoveries: [],
@@ -1208,6 +1218,57 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
           });
         } catch (err) {
           set({ subscriptionsLoading: false, credentialAccountsLoading: false });
+          throw err;
+        }
+      },
+
+      async refreshAcpStatus() {
+        set({ acpLoading: true });
+        try {
+          const acpStatus = await client.getAcpRuntimeStatus();
+          set({ acpStatus, acpLoading: false });
+          return acpStatus;
+        } catch (err) {
+          set({ acpLoading: false });
+          throw err;
+        }
+      },
+
+      async refreshAcpModels() {
+        set({ acpLoading: true });
+        try {
+          const models = await client.refreshAcpModels();
+          const acpStatus = await client.getAcpRuntimeStatus();
+          set({ acpStatus, acpLoading: false });
+          await syncCatalogAndSelection(false);
+          return models;
+        } catch (err) {
+          set({ acpLoading: false });
+          throw err;
+        }
+      },
+
+      async startAcpLogin() {
+        set({ acpLoading: true });
+        try {
+          const outcome = await client.startAcpLogin();
+          set({ acpStatus: outcome.status, acpLoading: false });
+          await syncCatalogAndSelection(false);
+          return outcome;
+        } catch (err) {
+          set({ acpLoading: false });
+          throw err;
+        }
+      },
+
+      async setAcpBinaryPath(path) {
+        set({ acpLoading: true });
+        try {
+          const acpStatus = await client.setAcpBinaryPath(path);
+          set({ acpStatus, acpLoading: false });
+          return acpStatus;
+        } catch (err) {
+          set({ acpLoading: false });
           throw err;
         }
       },

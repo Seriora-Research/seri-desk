@@ -1,6 +1,8 @@
 import { Channel } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import {
+  type AcpLoginOutcome,
+  type AcpRuntimeStatus,
   type AddApiKeyAccountResult_Serialize,
   type ApiKeyAccountView,
   type AppInfo,
@@ -328,6 +330,10 @@ export interface DesktopClient {
   ): Promise<WebSearchConfigView_Serialize>;
   getSubagentRoleRoutes(): Promise<SubagentRoleRoutesView>;
   saveSubagentRoleRoutes(input: SaveSubagentRoleRoutesInput): Promise<SubagentRoleRoutesView>;
+  getAcpRuntimeStatus(): Promise<AcpRuntimeStatus>;
+  refreshAcpModels(): Promise<CatalogModel_Serialize[]>;
+  startAcpLogin(): Promise<AcpLoginOutcome>;
+  setAcpBinaryPath(path: string | null): Promise<AcpRuntimeStatus>;
 }
 
 export interface PreviewMessageSeed {
@@ -393,6 +399,8 @@ export interface PreviewSeed {
   codexSubscription?: Partial<SubscriptionStatus_Serialize>;
   grokConfig?: GrokOAuthConfig;
   codexConfig?: CodexOAuthConfig;
+  acpStatus?: Partial<AcpRuntimeStatus>;
+  acpModels?: CatalogModel_Serialize[];
   externalCodexAuth?: { accountId: string; planType?: string | null } | null;
   localEndpoints?: LocalEndpointRecord[];
   localDiscoveries?: Record<string, PreviewLocalDiscoverySeed>;
@@ -821,6 +829,10 @@ export function createTauriClient(): DesktopClient {
     saveWebSearchConfig: (input) => commands.saveWebSearchConfig(input),
     getSubagentRoleRoutes: () => commands.getSubagentRoleRoutes(),
     saveSubagentRoleRoutes: (input) => commands.saveSubagentRoleRoutes(input),
+    getAcpRuntimeStatus: () => commands.getAcpRuntimeStatus(),
+    refreshAcpModels: () => commands.refreshAcpModels(),
+    startAcpLogin: () => commands.startAcpLogin(),
+    setAcpBinaryPath: (path) => commands.setAcpBinaryPath(path),
   };
 }
 
@@ -1718,6 +1730,24 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
       entries: plan.entries.map((entry) => ({ ...entry })),
     });
   }
+
+  let cachedAcpModels: CatalogModel_Serialize[] = (seed.acpModels ?? []).map((m) => ({ ...m }));
+  let acpStatus: AcpRuntimeStatus = {
+    agentId: "antigravity",
+    providerId: "antigravity-acp",
+    binaryFound: false,
+    binaryPath: null,
+    customBinaryPath: null,
+    version: null,
+    running: false,
+    authenticated: false,
+    authMethods: [],
+    cachedModelCount: seed.acpModels?.length ?? 0,
+    lastError: null,
+    installHint:
+      "Install Google Antigravity CLI (agy) from https://antigravity.google/docs/cli/acp/ and sign in with `agy acp --login`, or set a custom binary path in Settings.",
+    ...(seed.acpStatus ?? {}),
+  };
 
   return {
     mode: "preview",
@@ -2938,7 +2968,7 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
       const baseModels = seed.catalogModels
         ? seed.catalogModels.map((m) => ({ ...m }))
         : BUILTIN_PREVIEW_CATALOG_MODELS.map((m) => ({ ...m }));
-      return [...baseModels, ...localModels];
+      return [...baseModels, ...localModels, ...cachedAcpModels.map((m) => ({ ...m }))];
     },
     async getModelVisibility() {
       return { ...modelVisibility };
@@ -4039,6 +4069,66 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
           .map(([role, modelSpec]) => ({ role, modelSpec })),
       };
       return { routes: subagentRoleRoutes.routes.map((r) => ({ ...r })) };
+    },
+    async getAcpRuntimeStatus() {
+      return { ...acpStatus, authMethods: [...acpStatus.authMethods] };
+    },
+    async refreshAcpModels() {
+      if (!acpStatus.binaryFound) {
+        throw new Error(`Google Antigravity CLI (\`agy\`) was not found. ${acpStatus.installHint}`);
+      }
+      const nextModels: CatalogModel_Serialize[] =
+        seed.acpModels && seed.acpModels.length > 0
+          ? seed.acpModels.map((m) => ({ ...m }))
+          : [
+              {
+                providerId: "antigravity-acp",
+                modelId: "gemini-3.1-pro",
+                displayName: "Gemini 3.1 Pro",
+                credentialKind: "subscription",
+                contextWindow: 1_000_000,
+                maxOutputTokens: 65_536,
+                supportsToolCalling: true,
+                supportsVision: true,
+                reasoning: { type: "toggle" },
+                pricing: null,
+                contextTiers: [],
+                speedTiers: [],
+                modelTier: "frontier",
+              },
+            ];
+      cachedAcpModels = nextModels.map((m) => ({ ...m }));
+      acpStatus = {
+        ...acpStatus,
+        running: true,
+        authenticated: true,
+        cachedModelCount: nextModels.length,
+        lastError: null,
+      };
+      return nextModels;
+    },
+    async startAcpLogin() {
+      if (!acpStatus.binaryFound) {
+        throw new Error(`Google Antigravity CLI (\`agy\`) was not found. ${acpStatus.installHint}`);
+      }
+      const models = await this.refreshAcpModels();
+      return {
+        authenticated: true,
+        status: { ...acpStatus, authMethods: [...acpStatus.authMethods] },
+        message: `Connected to Google Antigravity (ACP). Loaded ${models.length} model(s).`,
+      };
+    },
+    async setAcpBinaryPath(path) {
+      const trimmed = path?.trim() || null;
+      acpStatus = {
+        ...acpStatus,
+        customBinaryPath: trimmed,
+        binaryFound: Boolean(trimmed || seed.acpStatus?.binaryFound),
+        binaryPath: trimmed ?? seed.acpStatus?.binaryPath ?? null,
+        version: trimmed ? "agy 0.1.0" : (seed.acpStatus?.version ?? null),
+        lastError: null,
+      };
+      return { ...acpStatus, authMethods: [...acpStatus.authMethods] };
     },
   };
 }

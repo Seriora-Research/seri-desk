@@ -223,7 +223,9 @@ export function NewAgentSessionModal() {
               <span className="text-[12px] font-medium text-[#E4E4E7]">Isolated Git Worktree</span>
               <span className="text-[10.5px] text-[#71717A]">
                 {canUseWorktree
-                  ? "Edits a dedicated branch without touching the base working tree."
+                  ? chosenModel?.providerId === "antigravity-acp"
+                    ? "Recommended for Google Antigravity (ACP) sessions for guaranteed git rollback."
+                    : "Edits a dedicated branch without touching the base working tree."
                   : "Attach a git folder to this project to enable worktrees."}
               </span>
             </div>
