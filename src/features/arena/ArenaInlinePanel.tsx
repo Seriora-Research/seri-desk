@@ -72,6 +72,7 @@ export function ArenaInlinePanel({ sessionId }: ArenaInlinePanelProps) {
   const run = useAppSelector((s) => s.arenaRunsBySession[sessionId] ?? null);
   const liveProgress = useAppSelector((s) => s.arenaLiveProgressBySession[sessionId] ?? null);
   const isRunning = useAppSelector((s) => s.arenaRunningSessionId === sessionId);
+  const isCancelling = useAppSelector((s) => s.arenaCancellingSessionId === sessionId);
   const graftStatus = useAppSelector((s) => s.arenaGraftStatusBySession[sessionId] ?? null);
   const appliedNotice = useAppSelector((s) => s.arenaAppliedNoticeBySession[sessionId] ?? null);
   const dismissed = useAppSelector((s) => Boolean(s.arenaPanelDismissedBySession[sessionId]));
@@ -293,11 +294,12 @@ export function ArenaInlinePanel({ sessionId }: ArenaInlinePanelProps) {
             <button
               type="button"
               data-testid="arena-inline-stop-btn"
+              disabled={isCancelling}
               onClick={() => void cancelArenaRun(sessionId)}
-              className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-white/[0.045] px-2.5 py-1 text-[11.5px] font-medium text-[#D4D4D8] transition-colors duration-150 hover:bg-[#f87171]/12 hover:text-[#FAFAFA]"
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-white/[0.045] px-2.5 py-1 text-[11.5px] font-medium text-[#D4D4D8] transition-colors duration-150 hover:bg-[#f87171]/12 hover:text-[#FAFAFA] disabled:cursor-default disabled:opacity-55"
             >
               <Square className="h-3 w-3 fill-[#f87171]/25 text-[#f87171]" strokeWidth={1.8} />
-              <span>Stop</span>
+              <span>{isCancelling ? "Stopping…" : "Stop"}</span>
             </button>
           ) : (
             <>
