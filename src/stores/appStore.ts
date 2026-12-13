@@ -7,6 +7,8 @@ import type {
   AppInfo,
   ArchivistConfig,
   AttachedImageView,
+  BrowserConfig_Deserialize,
+  BrowserRuntimeStatus_Serialize,
   CatalogModel_Serialize,
   CheckpointRecord,
   CodexOAuthConfig,
@@ -128,6 +130,7 @@ export type SettingsSection =
   | "local"
   | "permissions"
   | "lsp"
+  | "browser"
   | "projects"
   | "automations"
   | "review"
@@ -167,6 +170,12 @@ export interface SessionInterruptEvent {
   request: InterruptRequest_Deserialize;
 }
 
+export interface BrowserStateChangedEvent {
+  sessionId: string;
+  active: boolean;
+  currentUrl: string | null;
+}
+
 export interface AppState {
   runtime: RuntimeMode;
   appInfo: AppInfo | null;
@@ -196,6 +205,9 @@ export interface AppState {
   acpLoading: boolean;
   lspStatus: LspStatusOverview_Serialize | null;
   lspLoading: boolean;
+  browserStatus: BrowserRuntimeStatus_Serialize | null;
+  browserLoading: boolean;
+  activeBrowserUrlBySession: Record<string, string>;
   credentialAccounts: CredentialAccountsOverview_Serialize | null;
   credentialAccountsLoading: boolean;
   localDiscoveries: LocalEndpointDiscovery_Serialize[];
@@ -295,6 +307,12 @@ export interface AppActions {
   setAcpBinaryPath: (path: string | null) => Promise<AcpRuntimeStatus>;
   refreshLspStatus: () => Promise<LspStatusOverview_Serialize | null>;
   updateLspConfig: (config: LspConfig_Deserialize) => Promise<LspStatusOverview_Serialize>;
+  refreshBrowserStatus: () => Promise<BrowserRuntimeStatus_Serialize | null>;
+  updateBrowserConfig: (
+    config: BrowserConfig_Deserialize,
+  ) => Promise<BrowserRuntimeStatus_Serialize>;
+  closeSessionBrowser: (sessionId: string) => Promise<BrowserRuntimeStatus_Serialize>;
+  handleBrowserStateChanged: (event: BrowserStateChangedEvent) => void;
   updateGrokOauthConfig: (config: GrokOAuthConfig) => Promise<GrokOAuthConfig>;
   updateCodexOauthConfig: (config: CodexOAuthConfig) => Promise<CodexOAuthConfig>;
   startGrokDeviceFlow: () => Promise<DeviceFlowChallenge>;
@@ -706,6 +724,9 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
       acpLoading: false,
       lspStatus: null,
       lspLoading: false,
+      browserStatus: null,
+      browserLoading: false,
+      activeBrowserUrlBySession: {},
       credentialAccounts: null,
       credentialAccountsLoading: false,
       localDiscoveries: [],
@@ -1304,6 +1325,60 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
           set({ lspLoading: false });
           throw err;
         }
+      },
+
+      async refreshBrowserStatus() {
+        set({ browserLoading: true });
+        try {
+          const browserStatus = await client.getBrowserRuntimeStatus();
+          const activeBrowserUrlBySession: Record<string, string> = {};
+          for (const entry of browserStatus.activeSessions) {
+            activeBrowserUrlBySession[entry.sessionId] = entry.currentUrl || "about:blank";
+          }
+          set({ browserStatus, browserLoading: false, activeBrowserUrlBySession });
+          return browserStatus;
+        } catch (err) {
+          set({ browserLoading: false });
+          throw err;
+        }
+      },
+
+      async updateBrowserConfig(config) {
+        set({ browserLoading: true });
+        try {
+          const browserStatus = await client.updateBrowserConfig(config);
+          const activeBrowserUrlBySession: Record<string, string> = {};
+          for (const entry of browserStatus.activeSessions) {
+            activeBrowserUrlBySession[entry.sessionId] = entry.currentUrl || "about:blank";
+          }
+          set({ browserStatus, browserLoading: false, activeBrowserUrlBySession });
+          return browserStatus;
+        } catch (err) {
+          set({ browserLoading: false });
+          throw err;
+        }
+      },
+
+      async closeSessionBrowser(sessionId) {
+        const browserStatus = await client.closeSessionBrowser(sessionId);
+        const activeBrowserUrlBySession: Record<string, string> = {};
+        for (const entry of browserStatus.activeSessions) {
+          activeBrowserUrlBySession[entry.sessionId] = entry.currentUrl || "about:blank";
+        }
+        set({ browserStatus, activeBrowserUrlBySession });
+        return browserStatus;
+      },
+
+      handleBrowserStateChanged(event) {
+        set((state) => {
+          const next = { ...state.activeBrowserUrlBySession };
+          if (event.active) {
+            next[event.sessionId] = event.currentUrl || "about:blank";
+          } else {
+            delete next[event.sessionId];
+          }
+          return { activeBrowserUrlBySession: next };
+        });
       },
 
       async updateGrokOauthConfig(config) {
