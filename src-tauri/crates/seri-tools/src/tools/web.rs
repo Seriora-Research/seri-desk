@@ -93,6 +93,8 @@ pub struct WebSearchResult {
     pub snippet: String,
 }
 
+pub type WebHttpClient = Client;
+
 pub fn build_web_http_client() -> Result<Client, ToolError> {
     Client::builder()
         .redirect(reqwest::redirect::Policy::none())

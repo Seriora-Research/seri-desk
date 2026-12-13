@@ -92,13 +92,22 @@ impl BrowserProcessHandle {
                 let _ = child.start_kill();
             }
         }
-        // Best-effort brief retry for Windows file locks on profile dir.
-        for _ in 0..4 {
-            self.profile.cleanup();
-            if !self.profile.dir.exists() {
-                break;
+        // Immediate best-effort cleanup; if Windows still briefly holds file handles after
+        // process termination, retry asynchronously without blocking the caller or Tokio worker.
+        self.profile.cleanup();
+        if self.profile.dir.exists() {
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                let dir = self.profile.dir.clone();
+                handle.spawn(async move {
+                    for _ in 0..4 {
+                        tokio::time::sleep(Duration::from_millis(75)).await;
+                        let _ = std::fs::remove_dir_all(&dir);
+                        if !dir.exists() {
+                            break;
+                        }
+                    }
+                });
             }
-            std::thread::sleep(Duration::from_millis(75));
         }
     }
 }

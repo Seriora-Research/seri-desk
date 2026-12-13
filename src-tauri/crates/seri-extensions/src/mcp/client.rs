@@ -1,8 +1,8 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 use std::process::Stdio;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue, ACCEPT, AUTHORIZATION, CONTENT_TYPE};
 use serde::{Deserialize, Serialize};
@@ -15,6 +15,7 @@ use seri_storage::Database;
 use seri_tools::tools::web::build_ssrf_pinned_client;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
+use tokio::sync::Mutex as AsyncMutex;
 use tokio_util::sync::CancellationToken;
 
 use crate::error::ExtensionError;
@@ -26,8 +27,11 @@ use crate::mcp::types::{
 
 pub const MCP_PROTOCOL_VERSION: &str = "2025-03-26";
 pub const DEFAULT_MCP_TIMEOUT: Duration = Duration::from_secs(30);
+const STDIO_POOL_IDLE_TTL: Duration = Duration::from_secs(120);
 const MAX_TOOLS_LIST_PAGES: usize = 50;
 const MCP_SESSION_ID_HEADER: &str = "mcp-session-id";
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -239,6 +243,13 @@ pub struct McpClient {
     secrets: Option<Arc<dyn SecretStore>>,
     allow_http_loopback: bool,
     timeout: Duration,
+    stdio_pool: Arc<AsyncMutex<HashMap<String, PooledStdioSession>>>,
+}
+
+struct PooledStdioSession {
+    session: StdioSession,
+    next_id: u64,
+    last_used: Instant,
 }
 
 impl McpClient {
@@ -247,6 +258,7 @@ impl McpClient {
             secrets: None,
             allow_http_loopback: false,
             timeout: DEFAULT_MCP_TIMEOUT,
+            stdio_pool: Arc::new(AsyncMutex::new(HashMap::new())),
         }
     }
 
@@ -255,6 +267,7 @@ impl McpClient {
             secrets: Some(Arc::clone(oauth.secrets())),
             allow_http_loopback: false,
             timeout: DEFAULT_MCP_TIMEOUT,
+            stdio_pool: Arc::new(AsyncMutex::new(HashMap::new())),
         }
     }
 
@@ -263,6 +276,17 @@ impl McpClient {
             secrets: Some(secrets),
             allow_http_loopback: false,
             timeout: DEFAULT_MCP_TIMEOUT,
+            stdio_pool: Arc::new(AsyncMutex::new(HashMap::new())),
+        }
+    }
+
+    pub async fn shutdown_pool(&self) {
+        let sessions: Vec<PooledStdioSession> = {
+            let mut pool = self.stdio_pool.lock().await;
+            pool.drain().map(|(_, entry)| entry).collect()
+        };
+        for entry in sessions {
+            entry.session.shutdown().await;
         }
     }
 
@@ -651,6 +675,82 @@ impl McpClient {
         Ok(parse_tool_call_result(&result))
     }
 
+    fn stdio_pool_key(
+        server_name: &str,
+        command: &str,
+        args: &[String],
+        env: &BTreeMap<String, String>,
+    ) -> String {
+        serde_json::json!({
+            "server": server_name,
+            "command": command,
+            "args": args,
+            "env": env,
+        })
+        .to_string()
+    }
+
+    async fn checkout_stdio_session(
+        &self,
+        pool_key: &str,
+        server_name: &str,
+        command: &str,
+        args: &[String],
+        env: &BTreeMap<String, String>,
+    ) -> Result<(PooledStdioSession, bool), ExtensionError> {
+        let now = Instant::now();
+        let mut stale_to_close = Vec::new();
+        let cached = {
+            let mut pool = self.stdio_pool.lock().await;
+            let expired_keys: Vec<String> = pool
+                .iter()
+                .filter(|(_, entry)| now.duration_since(entry.last_used) >= STDIO_POOL_IDLE_TTL)
+                .map(|(k, _)| k.clone())
+                .collect();
+            for key in expired_keys {
+                if let Some(entry) = pool.remove(&key) {
+                    stale_to_close.push(entry);
+                }
+            }
+            pool.remove(pool_key)
+        };
+        for old in stale_to_close {
+            old.session.shutdown().await;
+        }
+        if let Some(mut entry) = cached {
+            if entry.session.is_alive() {
+                return Ok((entry, true));
+            }
+            entry.session.shutdown().await;
+        }
+        let session = self
+            .spawn_stdio_session(server_name, command, args, env)
+            .await?;
+        Ok((
+            PooledStdioSession {
+                session,
+                next_id: 2,
+                last_used: Instant::now(),
+            },
+            false,
+        ))
+    }
+
+    async fn return_stdio_session(&self, pool_key: String, mut entry: PooledStdioSession) {
+        if !entry.session.is_alive() {
+            entry.session.shutdown().await;
+            return;
+        }
+        entry.last_used = Instant::now();
+        let replaced = {
+            let mut pool = self.stdio_pool.lock().await;
+            pool.insert(pool_key, entry)
+        };
+        if let Some(old) = replaced {
+            old.session.shutdown().await;
+        }
+    }
+
     async fn spawn_stdio_session(
         &self,
         server_name: &str,
@@ -665,6 +765,10 @@ impl McpClient {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
+        #[cfg(windows)]
+        {
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
 
         let mut child = cmd.spawn().map_err(|err| {
             ExtensionError::Mcp(format!(
@@ -705,40 +809,55 @@ impl McpClient {
         args: &[String],
         env: &BTreeMap<String, String>,
     ) -> Result<Vec<McpToolDescriptor>, ExtensionError> {
-        let mut session = self
-            .spawn_stdio_session(server_name, command, args, env)
-            .await?;
+        let pool_key = Self::stdio_pool_key(server_name, command, args, env);
+        for attempt in 0..2 {
+            let (mut pooled, reused) = self
+                .checkout_stdio_session(&pool_key, server_name, command, args, env)
+                .await?;
 
-        let mut all_tools = Vec::new();
-        let mut cursor: Option<String> = None;
+            let outcome: Result<Vec<McpToolDescriptor>, ExtensionError> = async {
+                let mut all_tools = Vec::new();
+                let mut cursor: Option<String> = None;
+                for _ in 0..MAX_TOOLS_LIST_PAGES {
+                    let req_id = pooled.next_id;
+                    pooled.next_id = pooled.next_id.saturating_add(1);
+                    let params = match &cursor {
+                        Some(c) => json!({ "cursor": c }),
+                        None => json!({}),
+                    };
+                    let req = json!({
+                        "jsonrpc": "2.0",
+                        "id": req_id,
+                        "method": "tools/list",
+                        "params": params,
+                    });
+                    let result = pooled.session.request(&req, req_id).await?;
+                    let (page_tools, next_cursor) = parse_tools_list_result(server_name, &result)?;
+                    all_tools.extend(page_tools);
+                    match next_cursor {
+                        Some(c) if !c.is_empty() => cursor = Some(c),
+                        _ => break,
+                    }
+                }
+                Ok(all_tools)
+            }
+            .await;
 
-        let outcome = async {
-            for next_id in (2u64..).take(MAX_TOOLS_LIST_PAGES) {
-                let params = match &cursor {
-                    Some(c) => json!({ "cursor": c }),
-                    None => json!({}),
-                };
-                let req = json!({
-                    "jsonrpc": "2.0",
-                    "id": next_id,
-                    "method": "tools/list",
-                    "params": params,
-                });
-                let result = session.request(&req, next_id).await?;
-
-                let (page_tools, next_cursor) = parse_tools_list_result(server_name, &result)?;
-                all_tools.extend(page_tools);
-                match next_cursor {
-                    Some(c) if !c.is_empty() => cursor = Some(c),
-                    _ => break,
+            match outcome {
+                Ok(tools) => {
+                    self.return_stdio_session(pool_key, pooled).await;
+                    return Ok(tools);
+                }
+                Err(err) => {
+                    pooled.session.shutdown().await;
+                    if reused && attempt == 0 {
+                        continue;
+                    }
+                    return Err(err);
                 }
             }
-            Ok(all_tools)
         }
-        .await;
-
-        session.shutdown().await;
-        outcome
+        unreachable!("loop returns on final attempt")
     }
 
     async fn stdio_call_tool(
@@ -750,26 +869,44 @@ impl McpClient {
         tool_name: &str,
         arguments: Value,
     ) -> Result<McpToolCallResult, ExtensionError> {
-        let mut session = self
-            .spawn_stdio_session(server_name, command, args, env)
-            .await?;
+        let pool_key = Self::stdio_pool_key(server_name, command, args, env);
+        for attempt in 0..2 {
+            let (mut pooled, reused) = self
+                .checkout_stdio_session(&pool_key, server_name, command, args, env)
+                .await?;
 
-        let req = json!({
-            "jsonrpc": "2.0",
-            "id": 2,
-            "method": "tools/call",
-            "params": {
-                "name": tool_name,
-                "arguments": arguments,
-            },
-        });
-        let outcome = session
-            .request(&req, 2)
-            .await
-            .map(|result| parse_tool_call_result(&result));
+            let req_id = pooled.next_id;
+            pooled.next_id = pooled.next_id.saturating_add(1);
+            let req = json!({
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "method": "tools/call",
+                "params": {
+                    "name": tool_name,
+                    "arguments": arguments.clone(),
+                },
+            });
+            let outcome = pooled
+                .session
+                .request(&req, req_id)
+                .await
+                .map(|result| parse_tool_call_result(&result));
 
-        session.shutdown().await;
-        outcome
+            match outcome {
+                Ok(result) => {
+                    self.return_stdio_session(pool_key, pooled).await;
+                    return Ok(result);
+                }
+                Err(err) => {
+                    pooled.session.shutdown().await;
+                    if reused && attempt == 0 {
+                        continue;
+                    }
+                    return Err(err);
+                }
+            }
+        }
+        unreachable!("loop returns on final attempt")
     }
 }
 
@@ -789,6 +926,10 @@ struct StdioSession {
 }
 
 impl StdioSession {
+    fn is_alive(&mut self) -> bool {
+        self.stdin.is_some() && matches!(self.child.try_wait(), Ok(None))
+    }
+
     async fn notify(&mut self, payload: &Value) -> Result<(), ExtensionError> {
         let line = serde_json::to_string(payload)
             .map_err(|err| ExtensionError::Mcp(format!("JSON-RPC encode failed: {err}")))?;

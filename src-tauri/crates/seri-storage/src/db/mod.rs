@@ -171,8 +171,10 @@ impl Database {
         configure_common_pragmas(&conn, is_file_backed)?;
 
         migrations::verify_fts5_available(&conn)?;
-        migrations::run_migrations(&mut conn)?;
-        migrations::verify_foreign_keys(&conn)?;
+        let migrated = migrations::run_migrations(&mut conn)?;
+        if migrated {
+            migrations::verify_foreign_keys(&conn)?;
+        }
         migrations::ensure_general_project(&conn)?;
 
         let readers = match file_path {
