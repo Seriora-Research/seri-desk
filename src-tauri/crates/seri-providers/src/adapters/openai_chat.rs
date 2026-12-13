@@ -4,7 +4,8 @@ use reqwest::{Client, RequestBuilder};
 use serde_json::{json, Map, Value};
 
 use crate::adapters::{
-    apply_extra_headers, join_endpoint, merge_json_object, parse_tool_arguments, SseDecoder,
+    apply_extra_headers, derive_openai_prompt_cache_key, join_endpoint, merge_json_object,
+    parse_tool_arguments, SseDecoder,
 };
 use crate::error::ProviderError;
 use crate::reasoning::build_reasoning_payload;
@@ -122,6 +123,13 @@ pub(crate) fn build_body(req: &StreamRequest) -> Value {
             {
                 body.insert("session_id".to_string(), json!(session_id));
             }
+        } else if req.provider_id == "openai"
+            && req.credential_kind == crate::types::CredentialKind::ApiKey
+        {
+            body.insert(
+                "prompt_cache_key".to_string(),
+                json!(derive_openai_prompt_cache_key(req)),
+            );
         }
     }
 

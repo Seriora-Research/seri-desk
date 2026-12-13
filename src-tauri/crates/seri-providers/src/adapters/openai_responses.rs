@@ -4,7 +4,8 @@ use reqwest::{Client, RequestBuilder};
 use serde_json::{json, Map, Value};
 
 use crate::adapters::{
-    apply_extra_headers, join_endpoint, merge_json_object, parse_tool_arguments, SseDecoder,
+    apply_extra_headers, derive_openai_prompt_cache_key, join_endpoint, merge_json_object,
+    parse_tool_arguments, SseDecoder,
 };
 use crate::error::ProviderError;
 use crate::reasoning::build_reasoning_payload;
@@ -104,6 +105,15 @@ pub(crate) fn build_body(req: &StreamRequest) -> Value {
                 merge_json_object(&mut body, payload);
             }
         }
+    }
+
+    if req.capabilities.supports_prompt_cache_pinning
+        && req.credential_kind == CredentialKind::ApiKey
+    {
+        body.insert(
+            "prompt_cache_key".to_string(),
+            json!(derive_openai_prompt_cache_key(req)),
+        );
     }
 
     if let Some(service_tier) = req
@@ -535,5 +545,62 @@ impl SseDecoder for OpenAiResponsesDecoder {
 
     fn finish(&mut self, out: &mut VecDeque<Result<StreamChunk, ProviderError>>) {
         self.emit_done(out);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::registry::ProviderRegistry;
+    use crate::stall::StallConfig;
+    use crate::types::ReasoningSupport;
+
+    fn mk_req(credential_kind: CredentialKind, volatile_date: &str) -> StreamRequest {
+        let caps = ProviderRegistry::with_builtins()
+            .capabilities_for("openai", credential_kind)
+            .unwrap()
+            .clone();
+        StreamRequest {
+            provider_id: "openai".to_string(),
+            model_id: "gpt-5".to_string(),
+            credential_kind,
+            base_url: "https://api.openai.com/v1".to_string(),
+            api_key: Some("sk-test".to_string()),
+            extra_headers: BTreeMap::new(),
+            system_prompt: Some(format!(
+                "You are Seri.\n\n# Environment\nDate: {volatile_date}"
+            )),
+            messages: vec![ChatMessage {
+                role: MessageRole::User,
+                parts: vec![ContentPart::Text {
+                    text: "Hi".to_string(),
+                }],
+            }],
+            tools: Vec::new(),
+            max_output_tokens: Some(1024),
+            temperature: None,
+            seed: None,
+            reasoning_effort: None,
+            capabilities: caps,
+            reasoning_support: ReasoningSupport::None,
+            openrouter: None,
+            service_tier: None,
+            ollama_num_ctx: None,
+            openrouter_sort: None,
+            stall: StallConfig::default(),
+        }
+    }
+
+    #[test]
+    fn openai_responses_emits_stable_prompt_cache_key_for_api_key_and_omits_for_subscription() {
+        let b1 = build_body(&mk_req(CredentialKind::ApiKey, "2026-12-13"));
+        let b2 = build_body(&mk_req(CredentialKind::ApiKey, "2026-12-14"));
+        let k1 = b1["prompt_cache_key"].as_str().expect("prompt_cache_key");
+        let k2 = b2["prompt_cache_key"].as_str().expect("prompt_cache_key");
+        assert!(k1.starts_with("seri-"));
+        assert_eq!(k1, k2, "volatile environment date must not bust cache key");
+
+        let sub = build_body(&mk_req(CredentialKind::Subscription, "2026-12-13"));
+        assert!(sub.get("prompt_cache_key").is_none());
     }
 }
