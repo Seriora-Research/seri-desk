@@ -118,6 +118,7 @@ export interface TurnMetadata {
 
 export interface ActiveStreamState {
   turnActive: boolean;
+  startedAtMs: number | null;
   text: string;
   reasoning: string;
   warnings: string[];
@@ -142,6 +143,7 @@ export interface ModelGroup {
 export function createEmptyStreamState(): ActiveStreamState {
   return {
     turnActive: false,
+    startedAtMs: null,
     text: "",
     reasoning: "",
     warnings: [],

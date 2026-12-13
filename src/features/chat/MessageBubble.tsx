@@ -838,20 +838,22 @@ export function StreamingAssistantBubble({
   toolEvents?: readonly ToolActivityItem[];
   onOpenFile?: (path: string) => void;
 }) {
-  const startedAtRef = useRef<number>(Date.now());
-  const [elapsedMs, setElapsedMs] = useState(0);
+  const fallbackStartedAtRef = useRef<number>(stream.startedAtMs ?? Date.now());
+  const startedAtMs = stream.startedAtMs ?? fallbackStartedAtRef.current;
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
 
   useEffect(() => {
     if (!stream.turnActive) {
       return;
     }
-    startedAtRef.current = Date.now();
-    setElapsedMs(0);
+    setNowMs(Date.now());
     const interval = window.setInterval(() => {
-      setElapsedMs(Date.now() - startedAtRef.current);
+      setNowMs(Date.now());
     }, 1_000);
     return () => window.clearInterval(interval);
   }, [stream.turnActive]);
+
+  const elapsedMs = Math.max(0, nowMs - startedAtMs);
 
   return (
     <div
