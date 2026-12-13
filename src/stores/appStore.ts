@@ -80,6 +80,7 @@ import type {
   TokenUsage,
   TrajectoryConfig,
   TrajectoryStats_Serialize,
+  TurnEvent_Deserialize,
   UndoToMessageOutcome_Serialize,
   UpdateCheckResult_Serialize,
   UpdateLocalEndpointInput_Deserialize,
@@ -155,6 +156,13 @@ export interface SessionStateChangedEvent {
   projectId: string;
   agentState: SessionAgentState;
   unreadMailCount: number;
+  updatedAtMs?: number;
+}
+
+export interface BackgroundTurnEvent {
+  sessionId: string;
+  projectId: string;
+  event: TurnEvent_Deserialize;
 }
 
 export interface MailboxUpdatedEvent {
@@ -537,6 +545,7 @@ export interface AppActions {
   discardSessionWorktree: (sessionId: string) => Promise<SessionSummary_Serialize | null>;
   pruneOrphanWorktrees: () => Promise<number>;
   handleSessionStateChanged: (payload: SessionStateChangedEvent) => void;
+  handleBackgroundTurnEvent: (payload: BackgroundTurnEvent) => void;
   handleMailboxUpdated: (payload: MailboxUpdatedEvent) => void;
   handleSessionInterruptRequested: (payload: SessionInterruptEvent) => void;
 }
@@ -573,8 +582,308 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
   const isPolicySeqCurrent = (pid: string | null, seq: number): boolean =>
     pid ? (projectPolicySeq.get(pid) ?? 0) === seq : globalPolicySeq === seq;
   const foregroundCompletedAt = new Map<string, number>();
+  const foregroundActiveSessions = new Set<string>();
+  const backgroundStreamBuffers = new Map<string, ReturnType<typeof createStreamBuffer>>();
 
   return create<AppStore>()((set, get) => {
+    const getOrCreateBackgroundStreamBuffer = (sessionId: string) => {
+      const existing = backgroundStreamBuffers.get(sessionId);
+      if (existing) {
+        return existing;
+      }
+      const created = createStreamBuffer(({ text: textChunk, reasoning: reasoningChunk }) => {
+        set((state) => {
+          const current = state.streamingBySession[sessionId] ?? createEmptyStreamState();
+          return {
+            streamingBySession: {
+              ...state.streamingBySession,
+              [sessionId]: {
+                ...current,
+                turnActive: true,
+                startedAtMs: current.startedAtMs ?? Date.now(),
+                text: textChunk.length > 0 ? current.text + textChunk : current.text,
+                reasoning:
+                  reasoningChunk.length > 0
+                    ? current.reasoning + reasoningChunk
+                    : current.reasoning,
+              },
+            },
+          };
+        });
+      });
+      backgroundStreamBuffers.set(sessionId, created);
+      return created;
+    };
+
+    const disposeBackgroundStreamBuffer = (sessionId: string) => {
+      const buffer = backgroundStreamBuffers.get(sessionId);
+      if (!buffer) return;
+      buffer.flush();
+      buffer.dispose();
+      backgroundStreamBuffers.delete(sessionId);
+    };
+
+    const applyNonDeltaTurnEvent = (sessionId: string, event: TurnEvent_Deserialize) => {
+      if (event.type === "usage") {
+        const nextCost = {
+          amountUsd: event.cost.amountUsd ?? null,
+          status: event.cost.status,
+          source: event.cost.source,
+        };
+        set((state) => {
+          const current = state.streamingBySession[sessionId] ?? createEmptyStreamState();
+          return {
+            streamingBySession: {
+              ...state.streamingBySession,
+              [sessionId]: {
+                ...current,
+                lastUsage: event.usage,
+                lastCost: nextCost,
+                servedProvider: event.servedProvider,
+                latencyMs: event.latencyMs,
+              },
+            },
+          };
+        });
+      } else if (event.type === "done") {
+        const nextCost = {
+          amountUsd: event.totalCost.amountUsd ?? null,
+          status: event.totalCost.status,
+          source: event.totalCost.source,
+        };
+        set((state) => {
+          const current = state.streamingBySession[sessionId] ?? createEmptyStreamState();
+          return {
+            streamingBySession: {
+              ...state.streamingBySession,
+              [sessionId]: {
+                ...current,
+                lastUsage: event.totalUsage,
+                lastCost: nextCost,
+                doneReason: event.reason,
+              },
+            },
+          };
+        });
+      } else if (event.type === "warning") {
+        set((state) => {
+          const current = state.streamingBySession[sessionId] ?? createEmptyStreamState();
+          return {
+            streamingBySession: {
+              ...state.streamingBySession,
+              [sessionId]: {
+                ...current,
+                warnings: [...current.warnings, event.message],
+              },
+            },
+          };
+        });
+      } else if (event.type === "error") {
+        set((state) => {
+          const current = state.streamingBySession[sessionId] ?? createEmptyStreamState();
+          return {
+            streamingBySession: {
+              ...state.streamingBySession,
+              [sessionId]: {
+                ...current,
+                errorMessage: event.message,
+              },
+            },
+          };
+        });
+      } else if (event.type === "interrupt-requested") {
+        set((state) => ({
+          pendingInterruptBySession: {
+            ...state.pendingInterruptBySession,
+            [sessionId]: event.request,
+          },
+        }));
+      } else if (event.type === "interrupt-resolved") {
+        set((state) => {
+          const current = state.pendingInterruptBySession[sessionId];
+          if (current && current.interruptId !== event.interruptId) {
+            return {};
+          }
+          return {
+            pendingInterruptBySession: {
+              ...state.pendingInterruptBySession,
+              [sessionId]: null,
+            },
+          };
+        });
+      } else if (event.type === "tool-call") {
+        set((state) => {
+          const existing = state.toolEventsBySession[sessionId] ?? [];
+          const nextItem: ToolActivityItem = {
+            callId: event.callId,
+            name: event.name,
+            argumentsJson: event.argumentsJson,
+            status: "running",
+            outputPreview: null,
+            outputContent: null,
+            diff: null,
+            denialKind: null,
+            denialReason: null,
+          };
+          const idx = existing.findIndex((item) => item.callId === event.callId);
+          const nextList =
+            idx >= 0
+              ? existing.map((item, i) => (i === idx ? nextItem : item))
+              : [...existing, nextItem];
+          return {
+            toolEventsBySession: {
+              ...state.toolEventsBySession,
+              [sessionId]: nextList,
+            },
+          };
+        });
+      } else if (event.type === "tool-result") {
+        const { summary, diff } = extractFileDiffFromPreview(event.outputPreview);
+        set((state) => {
+          const existing = state.toolEventsBySession[sessionId] ?? [];
+          const idx = existing.findIndex((item) => item.callId === event.callId);
+          const nextStatus: ToolActivityItem["status"] = event.isError ? "error" : "ok";
+          const nextList: ToolActivityItem[] =
+            idx >= 0
+              ? existing.map((item, i) =>
+                  i === idx
+                    ? {
+                        ...item,
+                        status: nextStatus,
+                        outputPreview: summary,
+                        diff: diff ?? item.diff,
+                      }
+                    : item,
+                )
+              : [
+                  ...existing,
+                  {
+                    callId: event.callId,
+                    name: event.name,
+                    argumentsJson: "{}",
+                    status: nextStatus,
+                    outputPreview: summary,
+                    outputContent: null,
+                    diff,
+                    denialKind: null,
+                    denialReason: null,
+                  },
+                ];
+          return {
+            toolEventsBySession: {
+              ...state.toolEventsBySession,
+              [sessionId]: nextList,
+            },
+          };
+        });
+      } else if (event.type === "permission-denied") {
+        set((state) => {
+          const existing = state.toolEventsBySession[sessionId] ?? [];
+          const idx = existing.findIndex((item) => item.callId === event.callId);
+          const nextList =
+            idx >= 0
+              ? existing.map((item, i) =>
+                  i === idx
+                    ? {
+                        ...item,
+                        status: "denied" as const,
+                        denialKind: event.kind,
+                        denialReason: event.reason,
+                        outputPreview: event.reason,
+                      }
+                    : item,
+                )
+              : [
+                  ...existing,
+                  {
+                    callId: event.callId,
+                    name: event.name,
+                    argumentsJson: "{}",
+                    status: "denied" as const,
+                    outputPreview: event.reason,
+                    outputContent: null,
+                    diff: null,
+                    denialKind: event.kind,
+                    denialReason: event.reason,
+                  },
+                ];
+          return {
+            toolEventsBySession: {
+              ...state.toolEventsBySession,
+              [sessionId]: nextList,
+            },
+          };
+        });
+      } else if (event.type === "plan-artifact") {
+        const plan: PlanRecord_Serialize = {
+          ...event.plan,
+          feedback: event.plan.feedback ?? null,
+        };
+        set((state) => {
+          const existing = state.plansBySession[sessionId] ?? [];
+          const idx = existing.findIndex((item) => item.id === plan.id);
+          const nextPlans =
+            idx >= 0 ? existing.map((item, i) => (i === idx ? plan : item)) : [...existing, plan];
+          return {
+            plansBySession: {
+              ...state.plansBySession,
+              [sessionId]: nextPlans,
+            },
+          };
+        });
+      } else if (event.type === "todo-updated") {
+        set((state) => ({
+          todosBySession: {
+            ...state.todosBySession,
+            [sessionId]: event.items,
+          },
+        }));
+      } else if (event.type === "subagent-event") {
+        const subagentItem: SubagentActivityItem = {
+          subagentId: event.subagentId,
+          role: event.role,
+          status: event.status,
+          summary: event.summary,
+          usage: event.usage,
+          cost: {
+            amountUsd: event.cost.amountUsd ?? null,
+            status: event.cost.status,
+            source: event.cost.source,
+          },
+        };
+        set((state) => {
+          const existing = state.subagentsBySession[sessionId] ?? [];
+          const idx = existing.findIndex((item) => item.subagentId === subagentItem.subagentId);
+          const nextList =
+            idx >= 0
+              ? existing.map((item, i) => (i === idx ? subagentItem : item))
+              : [...existing, subagentItem];
+          return {
+            subagentsBySession: {
+              ...state.subagentsBySession,
+              [sessionId]: nextList,
+            },
+          };
+        });
+      } else if (event.type === "compacted") {
+        set((state) => {
+          const existing = state.transcriptsBySession[sessionId];
+          if (!existing) {
+            return {};
+          }
+          return {
+            transcriptsBySession: {
+              ...state.transcriptsBySession,
+              [sessionId]: {
+                ...existing,
+                compactWindowStart: event.windowStart,
+                estimatedWindowTokens: event.tokensAfter,
+              },
+            },
+          };
+        });
+      }
+    };
     const runSearch = async (query: string, projectId: string | null) => {
       const trimmed = query.trim();
       searchSeq += 1;
@@ -1776,6 +2085,9 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
           },
         );
 
+        foregroundActiveSessions.add(sessionId);
+        disposeBackgroundStreamBuffer(sessionId);
+
         try {
           const effortParam = effortToRequestParam(model.reasoning, get().selectedEffort);
           const contextWindowParam =
@@ -1822,21 +2134,6 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
                 };
                 servedProvider = event.servedProvider;
                 latencyMs = event.latencyMs;
-                set((state) => {
-                  const current = state.streamingBySession[sessionId] ?? createEmptyStreamState();
-                  return {
-                    streamingBySession: {
-                      ...state.streamingBySession,
-                      [sessionId]: {
-                        ...current,
-                        lastUsage,
-                        lastCost,
-                        servedProvider,
-                        latencyMs,
-                      },
-                    },
-                  };
-                });
               } else if (event.type === "done") {
                 lastUsage = event.totalUsage;
                 lastCost = {
@@ -1845,247 +2142,15 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
                   source: event.totalCost.source,
                 };
                 doneReason = event.reason;
-                set((state) => {
-                  const current = state.streamingBySession[sessionId] ?? createEmptyStreamState();
-                  return {
-                    streamingBySession: {
-                      ...state.streamingBySession,
-                      [sessionId]: {
-                        ...current,
-                        lastUsage,
-                        lastCost,
-                        doneReason,
-                      },
-                    },
-                  };
-                });
-              } else if (event.type === "warning") {
-                set((state) => {
-                  const current = state.streamingBySession[sessionId] ?? createEmptyStreamState();
-                  return {
-                    streamingBySession: {
-                      ...state.streamingBySession,
-                      [sessionId]: {
-                        ...current,
-                        warnings: [...current.warnings, event.message],
-                      },
-                    },
-                  };
-                });
-              } else if (event.type === "error") {
-                set((state) => {
-                  const current = state.streamingBySession[sessionId] ?? createEmptyStreamState();
-                  return {
-                    streamingBySession: {
-                      ...state.streamingBySession,
-                      [sessionId]: {
-                        ...current,
-                        errorMessage: event.message,
-                      },
-                    },
-                  };
-                });
-              } else if (event.type === "interrupt-requested") {
-                set((state) => ({
-                  pendingInterruptBySession: {
-                    ...state.pendingInterruptBySession,
-                    [sessionId]: event.request,
-                  },
-                }));
-              } else if (event.type === "interrupt-resolved") {
-                set((state) => {
-                  const current = state.pendingInterruptBySession[sessionId];
-                  if (current && current.interruptId !== event.interruptId) {
-                    return {};
-                  }
-                  return {
-                    pendingInterruptBySession: {
-                      ...state.pendingInterruptBySession,
-                      [sessionId]: null,
-                    },
-                  };
-                });
-              } else if (event.type === "tool-call") {
-                set((state) => {
-                  const existing = state.toolEventsBySession[sessionId] ?? [];
-                  const nextItem: ToolActivityItem = {
-                    callId: event.callId,
-                    name: event.name,
-                    argumentsJson: event.argumentsJson,
-                    status: "running",
-                    outputPreview: null,
-                    outputContent: null,
-                    diff: null,
-                    denialKind: null,
-                    denialReason: null,
-                  };
-                  const idx = existing.findIndex((item) => item.callId === event.callId);
-                  const nextList =
-                    idx >= 0
-                      ? existing.map((item, i) => (i === idx ? nextItem : item))
-                      : [...existing, nextItem];
-                  return {
-                    toolEventsBySession: {
-                      ...state.toolEventsBySession,
-                      [sessionId]: nextList,
-                    },
-                  };
-                });
-              } else if (event.type === "tool-result") {
-                const { summary, diff } = extractFileDiffFromPreview(event.outputPreview);
-                set((state) => {
-                  const existing = state.toolEventsBySession[sessionId] ?? [];
-                  const idx = existing.findIndex((item) => item.callId === event.callId);
-                  const nextStatus: ToolActivityItem["status"] = event.isError ? "error" : "ok";
-                  const nextList: ToolActivityItem[] =
-                    idx >= 0
-                      ? existing.map((item, i) =>
-                          i === idx
-                            ? {
-                                ...item,
-                                status: nextStatus,
-                                outputPreview: summary,
-                                diff: diff ?? item.diff,
-                              }
-                            : item,
-                        )
-                      : [
-                          ...existing,
-                          {
-                            callId: event.callId,
-                            name: event.name,
-                            argumentsJson: "{}",
-                            status: nextStatus,
-                            outputPreview: summary,
-                            outputContent: null,
-                            diff,
-                            denialKind: null,
-                            denialReason: null,
-                          },
-                        ];
-                  return {
-                    toolEventsBySession: {
-                      ...state.toolEventsBySession,
-                      [sessionId]: nextList,
-                    },
-                  };
-                });
-              } else if (event.type === "permission-denied") {
-                set((state) => {
-                  const existing = state.toolEventsBySession[sessionId] ?? [];
-                  const idx = existing.findIndex((item) => item.callId === event.callId);
-                  const nextList =
-                    idx >= 0
-                      ? existing.map((item, i) =>
-                          i === idx
-                            ? {
-                                ...item,
-                                status: "denied" as const,
-                                denialKind: event.kind,
-                                denialReason: event.reason,
-                                outputPreview: event.reason,
-                              }
-                            : item,
-                        )
-                      : [
-                          ...existing,
-                          {
-                            callId: event.callId,
-                            name: event.name,
-                            argumentsJson: "{}",
-                            status: "denied" as const,
-                            outputPreview: event.reason,
-                            outputContent: null,
-                            diff: null,
-                            denialKind: event.kind,
-                            denialReason: event.reason,
-                          },
-                        ];
-                  return {
-                    toolEventsBySession: {
-                      ...state.toolEventsBySession,
-                      [sessionId]: nextList,
-                    },
-                  };
-                });
-              } else if (event.type === "plan-artifact") {
-                const plan: PlanRecord_Serialize = {
-                  ...event.plan,
-                  feedback: event.plan.feedback ?? null,
-                };
-                set((state) => {
-                  const existing = state.plansBySession[sessionId] ?? [];
-                  const idx = existing.findIndex((item) => item.id === plan.id);
-                  const nextPlans =
-                    idx >= 0
-                      ? existing.map((item, i) => (i === idx ? plan : item))
-                      : [...existing, plan];
-                  return {
-                    plansBySession: {
-                      ...state.plansBySession,
-                      [sessionId]: nextPlans,
-                    },
-                  };
-                });
-              } else if (event.type === "todo-updated") {
-                set((state) => ({
-                  todosBySession: {
-                    ...state.todosBySession,
-                    [sessionId]: event.items,
-                  },
-                }));
-              } else if (event.type === "subagent-event") {
-                const subagentItem: SubagentActivityItem = {
-                  subagentId: event.subagentId,
-                  role: event.role,
-                  status: event.status,
-                  summary: event.summary,
-                  usage: event.usage,
-                  cost: {
-                    amountUsd: event.cost.amountUsd ?? null,
-                    status: event.cost.status,
-                    source: event.cost.source,
-                  },
-                };
-                set((state) => {
-                  const existing = state.subagentsBySession[sessionId] ?? [];
-                  const idx = existing.findIndex(
-                    (item) => item.subagentId === subagentItem.subagentId,
-                  );
-                  const nextList =
-                    idx >= 0
-                      ? existing.map((item, i) => (i === idx ? subagentItem : item))
-                      : [...existing, subagentItem];
-                  return {
-                    subagentsBySession: {
-                      ...state.subagentsBySession,
-                      [sessionId]: nextList,
-                    },
-                  };
-                });
-              } else if (event.type === "compacted") {
-                set((state) => {
-                  const existing = state.transcriptsBySession[sessionId];
-                  if (!existing) {
-                    return {};
-                  }
-                  return {
-                    transcriptsBySession: {
-                      ...state.transcriptsBySession,
-                      [sessionId]: {
-                        ...existing,
-                        compactWindowStart: event.windowStart,
-                        estimatedWindowTokens: event.tokensAfter,
-                      },
-                    },
-                  };
-                });
               }
+
+              applyNonDeltaTurnEvent(sessionId, event);
             },
           );
 
           streamBuffer.flush();
           streamBuffer.dispose();
+          foregroundActiveSessions.delete(sessionId);
           foregroundCompletedAt.set(sessionId, Date.now());
 
           const assistantMsg = [...transcript.messages]
@@ -2194,6 +2259,7 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
         } catch (err) {
           streamBuffer.flush();
           streamBuffer.dispose();
+          foregroundActiveSessions.delete(sessionId);
           foregroundCompletedAt.set(sessionId, Date.now());
           const message = formatError(err);
           set((state) => {
@@ -3346,11 +3412,49 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
         return removed;
       },
 
+      handleBackgroundTurnEvent(payload) {
+        const { sessionId, event } = payload;
+        if (foregroundActiveSessions.has(sessionId)) {
+          return;
+        }
+
+        if (!get().streamingBySession[sessionId]?.turnActive) {
+          set((state) => {
+            const current = state.streamingBySession[sessionId] ?? createEmptyStreamState();
+            return {
+              streamingBySession: {
+                ...state.streamingBySession,
+                [sessionId]: {
+                  ...current,
+                  turnActive: true,
+                  startedAtMs: current.startedAtMs ?? Date.now(),
+                  errorMessage: null,
+                },
+              },
+            };
+          });
+        }
+
+        if (event.type === "text-delta") {
+          getOrCreateBackgroundStreamBuffer(sessionId).pushText(event.text);
+          return;
+        }
+        if (event.type === "reasoning-delta") {
+          getOrCreateBackgroundStreamBuffer(sessionId).pushReasoning(event.text);
+          return;
+        }
+
+        backgroundStreamBuffers.get(sessionId)?.flush();
+        applyNonDeltaTurnEvent(sessionId, event);
+      },
+
       handleSessionStateChanged(payload) {
-        const { sessionId, projectId, agentState, unreadMailCount } = payload;
+        const { sessionId, projectId, agentState, unreadMailCount, updatedAtMs } = payload;
+        const isForeground = foregroundActiveSessions.has(sessionId);
         const list = get().sessionsByProject[projectId] ?? [];
-        const exists = list.some((s) => s.id === sessionId);
-        if (!exists) {
+        const existingSession = list.find((s) => s.id === sessionId);
+
+        if (!existingSession) {
           void client
             .listSessions(projectId)
             .then((fresh) => {
@@ -3362,50 +3466,132 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
               }));
             })
             .catch(() => {});
+        } else {
+          set((state) => ({
+            sessionsByProject: {
+              ...state.sessionsByProject,
+              [projectId]: (state.sessionsByProject[projectId] ?? []).map((s) =>
+                s.id === sessionId
+                  ? {
+                      ...s,
+                      agentState,
+                      unreadMailCount,
+                      ...(updatedAtMs !== undefined ? { updatedAtMs } : {}),
+                    }
+                  : s,
+              ),
+            },
+            pendingInterruptBySession:
+              agentState !== "waiting-human" && state.pendingInterruptBySession[sessionId]
+                ? { ...state.pendingInterruptBySession, [sessionId]: null }
+                : state.pendingInterruptBySession,
+          }));
+        }
+
+        if (isForeground) {
           return;
         }
 
-        set((state) => ({
-          sessionsByProject: {
-            ...state.sessionsByProject,
-            [projectId]: (state.sessionsByProject[projectId] ?? []).map((s) =>
-              s.id === sessionId ? { ...s, agentState, unreadMailCount } : s,
-            ),
-          },
-          pendingInterruptBySession:
-            agentState !== "waiting-human" && state.pendingInterruptBySession[sessionId]
-              ? { ...state.pendingInterruptBySession, [sessionId]: null }
-              : state.pendingInterruptBySession,
-        }));
+        if (agentState === "working") {
+          const alreadyStreaming = Boolean(get().streamingBySession[sessionId]?.turnActive);
+          if (!alreadyStreaming) {
+            set((state) => ({
+              toolEventsBySession: {
+                ...state.toolEventsBySession,
+                [sessionId]: [],
+              },
+              subagentsBySession: {
+                ...state.subagentsBySession,
+                [sessionId]: [],
+              },
+              streamingBySession: {
+                ...state.streamingBySession,
+                [sessionId]: {
+                  ...createEmptyStreamState(),
+                  turnActive: true,
+                  startedAtMs: Date.now(),
+                },
+              },
+            }));
+          }
+          return;
+        }
 
-        const recentlyCompletedForeground =
-          Date.now() - (foregroundCompletedAt.get(sessionId) ?? 0) < 2_000;
-        const turnActiveLocally = Boolean(get().streamingBySession[sessionId]?.turnActive);
-        if (
-          agentState === "idle" &&
-          !turnActiveLocally &&
-          !recentlyCompletedForeground &&
-          (get().activeSessionId === sessionId || get().splitSessionId === sessionId)
-        ) {
-          void client
-            .loadSessionTranscript(sessionId)
-            .then((transcript) => {
-              set((state) => ({
-                transcriptsBySession: {
-                  ...state.transcriptsBySession,
-                  [sessionId]: transcript,
+        if (agentState === "idle" || agentState === "error") {
+          disposeBackgroundStreamBuffer(sessionId);
+          const recentlyCompletedForeground =
+            Date.now() - (foregroundCompletedAt.get(sessionId) ?? 0) < 2_000;
+          const isVisible =
+            get().activeSessionId === sessionId || get().splitSessionId === sessionId;
+
+          if (isVisible && !recentlyCompletedForeground) {
+            void client
+              .loadSessionTranscript(sessionId)
+              .then((transcript) => {
+                set((state) => {
+                  const prevStream = state.streamingBySession[sessionId];
+                  return {
+                    transcriptsBySession: {
+                      ...state.transcriptsBySession,
+                      [sessionId]: transcript,
+                    },
+                    plansBySession: {
+                      ...state.plansBySession,
+                      [sessionId]: transcript.plans,
+                    },
+                    todosBySession: {
+                      ...state.todosBySession,
+                      [sessionId]: transcript.todos,
+                    },
+                    toolEventsBySession: {
+                      ...state.toolEventsBySession,
+                      [sessionId]: [],
+                    },
+                    streamingBySession: {
+                      ...state.streamingBySession,
+                      [sessionId]: {
+                        ...createEmptyStreamState(),
+                        errorMessage:
+                          agentState === "error" ? (prevStream?.errorMessage ?? null) : null,
+                      },
+                    },
+                  };
+                });
+              })
+              .catch(() => {
+                set((state) => ({
+                  streamingBySession: {
+                    ...state.streamingBySession,
+                    [sessionId]: {
+                      ...(state.streamingBySession[sessionId] ?? createEmptyStreamState()),
+                      turnActive: false,
+                      startedAtMs: null,
+                    },
+                  },
+                }));
+              });
+          } else if (!recentlyCompletedForeground) {
+            set((state) => {
+              const nextTranscripts = { ...state.transcriptsBySession };
+              delete nextTranscripts[sessionId];
+              const prevStream = state.streamingBySession[sessionId];
+              return {
+                transcriptsBySession: nextTranscripts,
+                toolEventsBySession: {
+                  ...state.toolEventsBySession,
+                  [sessionId]: [],
                 },
-                plansBySession: {
-                  ...state.plansBySession,
-                  [sessionId]: transcript.plans,
+                streamingBySession: {
+                  ...state.streamingBySession,
+                  [sessionId]: {
+                    ...createEmptyStreamState(),
+                    errorMessage:
+                      agentState === "error" ? (prevStream?.errorMessage ?? null) : null,
+                  },
                 },
-                todosBySession: {
-                  ...state.todosBySession,
-                  [sessionId]: transcript.todos,
-                },
-              }));
-            })
-            .catch(() => {});
+              };
+            });
+          }
         }
       },
 

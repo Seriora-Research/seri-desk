@@ -135,6 +135,9 @@ export function ChatView() {
     !activeSession ||
     (transcriptItems.length === 0 &&
       !streamState?.turnActive &&
+      activeSession.agentState !== "working" &&
+      activeSession.agentState !== "waiting-human" &&
+      activeSession.unreadMailCount === 0 &&
       !pendingInterrupt &&
       sessionPlans.length === 0 &&
       sessionTodos.length === 0 &&

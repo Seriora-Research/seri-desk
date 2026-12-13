@@ -220,7 +220,11 @@ export function SplitSessionPane({ sessionId }: { sessionId: string }) {
       </div>
 
       <div ref={scrollRef} className="flex-1 overflow-x-hidden overflow-y-auto px-4 py-4">
-        {transcriptItems.length === 0 && !streamState?.turnActive && !pendingInterrupt ? (
+        {transcriptItems.length === 0 &&
+        !streamState?.turnActive &&
+        session.agentState !== "working" &&
+        session.agentState !== "waiting-human" &&
+        !pendingInterrupt ? (
           <p className="py-8 text-center text-[12px] text-[#52525B]">
             No messages yet. Send a mailbox task below to wake this session.
           </p>
