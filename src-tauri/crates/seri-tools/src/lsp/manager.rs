@@ -1,0 +1,513 @@
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, RwLock};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use tokio::sync::Mutex as AsyncMutex;
+use tokio_util::sync::CancellationToken;
+
+use crate::error::ToolError;
+use crate::lsp::client::{LspClient, DEFAULT_LSP_REQUEST_TIMEOUT};
+use crate::lsp::types::{
+    LspConfig, LspDiagnostic, LspLanguage, LspLocation, LspServerStatusView, LspStatusOverview,
+    DEFAULT_POST_EDIT_DIAGNOSTIC_WAIT_MS,
+};
+
+const LSP_IDLE_REAPER_TIMEOUT_MS: u64 = 10 * 60 * 1_000;
+const LSP_IDLE_REAPER_POLL: Duration = Duration::from_secs(30);
+const LSP_VERSION_PROBE_TIMEOUT: Duration = Duration::from_secs(2);
+
+struct ManagedLspInstance {
+    client: LspClient,
+    last_used_ms: AtomicU64,
+}
+
+impl ManagedLspInstance {
+    fn touch(&self) {
+        self.last_used_ms.store(now_ms_u64(), Ordering::SeqCst);
+    }
+
+    fn idle_ms(&self) -> u64 {
+        now_ms_u64().saturating_sub(self.last_used_ms.load(Ordering::SeqCst))
+    }
+}
+
+struct LspManagerInner {
+    config: RwLock<LspConfig>,
+    instances: AsyncMutex<HashMap<(PathBuf, LspLanguage), Arc<ManagedLspInstance>>>,
+    reaper_started: AtomicBool,
+}
+
+#[derive(Clone)]
+pub struct LspManager {
+    inner: Arc<LspManagerInner>,
+}
+
+impl Default for LspManager {
+    fn default() -> Self {
+        Self::new(LspConfig::default())
+    }
+}
+
+impl LspManager {
+    pub fn new(config: LspConfig) -> Self {
+        Self {
+            inner: Arc::new(LspManagerInner {
+                config: RwLock::new(config),
+                instances: AsyncMutex::new(HashMap::new()),
+                reaper_started: AtomicBool::new(false),
+            }),
+        }
+    }
+
+    pub fn config(&self) -> LspConfig {
+        self.inner
+            .config
+            .read()
+            .expect("lsp config read lock")
+            .clone()
+    }
+
+    pub async fn set_config(&self, next: LspConfig) {
+        let prev = {
+            let mut guard = self.inner.config.write().expect("lsp config write lock");
+            let prev = guard.clone();
+            *guard = next.clone();
+            prev
+        };
+
+        if !next.enabled {
+            self.shutdown_all().await;
+            return;
+        }
+
+        // Shutdown only servers whose binary override changed.
+        let mut to_shutdown = Vec::new();
+        {
+            let mut map = self.inner.instances.lock().await;
+            let keys: Vec<_> = map
+                .keys()
+                .filter(|(_, lang)| {
+                    prev.binary_overrides.get(lang) != next.binary_overrides.get(lang)
+                })
+                .cloned()
+                .collect();
+            for key in keys {
+                if let Some(entry) = map.remove(&key) {
+                    to_shutdown.push(entry);
+                }
+            }
+        }
+        for entry in to_shutdown {
+            entry.client.shutdown();
+        }
+    }
+
+    pub async fn active_server_count(&self) -> u32 {
+        let map = self.inner.instances.lock().await;
+        let count = map.values().filter(|e| e.client.is_alive()).count();
+        u32::try_from(count).unwrap_or(u32::MAX)
+    }
+
+    pub async fn status(&self) -> LspStatusOverview {
+        let cfg = self.config();
+        let active_by_lang: HashMap<LspLanguage, u32> = {
+            let map = self.inner.instances.lock().await;
+            let mut counts = HashMap::new();
+            for ((_, lang), entry) in map.iter() {
+                if entry.client.is_alive() {
+                    *counts.entry(*lang).or_insert(0) += 1;
+                }
+            }
+            counts
+        };
+
+        let mut servers = Vec::with_capacity(LspLanguage::ALL.len());
+        let mut total_active = 0u32;
+
+        for lang in LspLanguage::ALL {
+            let custom = cfg
+                .binary_overrides
+                .get(&lang)
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
+            let resolved = resolve_binary_for_language(lang, custom.as_deref());
+            let version = match &resolved {
+                Some(path) => probe_lsp_version(path).await,
+                None => None,
+            };
+            let active_instances = active_by_lang.get(&lang).copied().unwrap_or(0);
+            total_active = total_active.saturating_add(active_instances);
+            servers.push(LspServerStatusView {
+                language: lang,
+                display_name: lang.display_name().to_string(),
+                binary_found: resolved.is_some(),
+                binary_path: resolved.map(|p| p.to_string_lossy().to_string()),
+                custom_binary_path: custom,
+                version,
+                active_instances,
+                install_hint: lang.install_hint().to_string(),
+            });
+        }
+
+        LspStatusOverview {
+            enabled: cfg.enabled,
+            auto_diagnostics: cfg.auto_diagnostics,
+            active_server_count: total_active,
+            servers,
+        }
+    }
+
+    /// Post-edit convenience hook: silently returns `None` if LSP or auto-diagnostics is disabled,
+    /// the file extension has no language mapping, or no language server is installed.
+    pub async fn post_edit_diagnostics(
+        &self,
+        workspace_root: &Path,
+        file_path: &Path,
+        wait_timeout: Option<Duration>,
+        cancel: &CancellationToken,
+    ) -> Option<(String, Vec<LspDiagnostic>)> {
+        let cfg = self.config();
+        if !cfg.enabled || !cfg.auto_diagnostics {
+            return None;
+        }
+        let language = LspLanguage::from_path(file_path)?;
+        let text = tokio::fs::read_to_string(file_path).await.ok()?;
+        let client = self
+            .get_or_spawn_client(workspace_root, language)
+            .await
+            .ok()??;
+        let timeout = wait_timeout
+            .unwrap_or_else(|| Duration::from_millis(DEFAULT_POST_EDIT_DIAGNOSTIC_WAIT_MS));
+        let diags = client
+            .sync_and_wait_diagnostics(file_path, &text, timeout, cancel)
+            .await
+            .ok()?;
+        Some((client.server_name().to_string(), diags))
+    }
+
+    pub async fn diagnostics_for_file(
+        &self,
+        workspace_root: &Path,
+        file_path: &Path,
+        wait_timeout: Duration,
+        cancel: &CancellationToken,
+    ) -> Result<(String, Vec<LspDiagnostic>), ToolError> {
+        let client = self
+            .require_client_for_file(workspace_root, file_path)
+            .await?;
+        let text = tokio::fs::read_to_string(file_path).await.map_err(|err| {
+            ToolError::Execution(format!("failed reading '{}': {err}", file_path.display()))
+        })?;
+        let diags = client
+            .sync_and_wait_diagnostics(file_path, &text, wait_timeout, cancel)
+            .await?;
+        Ok((client.server_name().to_string(), diags))
+    }
+
+    pub async fn definition(
+        &self,
+        workspace_root: &Path,
+        file_path: &Path,
+        line_1: u32,
+        character_1: u32,
+    ) -> Result<(String, Vec<LspLocation>), ToolError> {
+        let client = self
+            .require_client_for_file(workspace_root, file_path)
+            .await?;
+        sync_file_from_disk(&client, file_path).await?;
+        let locs = client
+            .definition(file_path, line_1, character_1, DEFAULT_LSP_REQUEST_TIMEOUT)
+            .await?;
+        Ok((client.server_name().to_string(), locs))
+    }
+
+    pub async fn references(
+        &self,
+        workspace_root: &Path,
+        file_path: &Path,
+        line_1: u32,
+        character_1: u32,
+        include_declaration: bool,
+    ) -> Result<(String, Vec<LspLocation>), ToolError> {
+        let client = self
+            .require_client_for_file(workspace_root, file_path)
+            .await?;
+        sync_file_from_disk(&client, file_path).await?;
+        let locs = client
+            .references(
+                file_path,
+                line_1,
+                character_1,
+                include_declaration,
+                DEFAULT_LSP_REQUEST_TIMEOUT,
+            )
+            .await?;
+        Ok((client.server_name().to_string(), locs))
+    }
+
+    pub async fn hover(
+        &self,
+        workspace_root: &Path,
+        file_path: &Path,
+        line_1: u32,
+        character_1: u32,
+    ) -> Result<(String, Option<String>), ToolError> {
+        let client = self
+            .require_client_for_file(workspace_root, file_path)
+            .await?;
+        sync_file_from_disk(&client, file_path).await?;
+        let info = client
+            .hover(file_path, line_1, character_1, DEFAULT_LSP_REQUEST_TIMEOUT)
+            .await?;
+        Ok((client.server_name().to_string(), info))
+    }
+
+    pub async fn shutdown_for_root(&self, root: &Path) {
+        let canonical = canonical_root_key(root);
+        let mut removed = Vec::new();
+        {
+            let mut map = self.inner.instances.lock().await;
+            let keys: Vec<_> = map
+                .keys()
+                .filter(|(r, _)| *r == canonical)
+                .cloned()
+                .collect();
+            for key in keys {
+                if let Some(entry) = map.remove(&key) {
+                    removed.push(entry);
+                }
+            }
+        }
+        for entry in removed {
+            entry.client.shutdown();
+        }
+    }
+
+    pub async fn shutdown_all(&self) {
+        let removed: Vec<_> = {
+            let mut map = self.inner.instances.lock().await;
+            map.drain().map(|(_, entry)| entry).collect()
+        };
+        for entry in removed {
+            entry.client.shutdown();
+        }
+    }
+
+    pub async fn register_client_for_test(
+        &self,
+        workspace_root: &Path,
+        language: LspLanguage,
+        client: LspClient,
+    ) {
+        let key = (canonical_root_key(workspace_root), language);
+        let entry = Arc::new(ManagedLspInstance {
+            client,
+            last_used_ms: AtomicU64::new(now_ms_u64()),
+        });
+        self.inner.instances.lock().await.insert(key, entry);
+    }
+
+    async fn require_client_for_file(
+        &self,
+        workspace_root: &Path,
+        file_path: &Path,
+    ) -> Result<LspClient, ToolError> {
+        let cfg = self.config();
+        if !cfg.enabled {
+            return Err(ToolError::Execution(
+                "LSP Code Intelligence is disabled in Settings.".to_string(),
+            ));
+        }
+        let language = LspLanguage::from_path(file_path).ok_or_else(|| {
+            ToolError::InvalidInput(format!(
+                "no built-in LSP language mapping for '{}'",
+                file_path.display()
+            ))
+        })?;
+        self.get_or_spawn_client(workspace_root, language)
+            .await?
+            .ok_or_else(|| {
+                ToolError::Execution(format!(
+                    "No LSP server binary found for {}. {}",
+                    language.display_name(),
+                    language.install_hint()
+                ))
+            })
+    }
+
+    async fn get_or_spawn_client(
+        &self,
+        workspace_root: &Path,
+        language: LspLanguage,
+    ) -> Result<Option<LspClient>, ToolError> {
+        let key = (canonical_root_key(workspace_root), language);
+        {
+            let mut map = self.inner.instances.lock().await;
+            if let Some(existing) = map.get(&key) {
+                if existing.client.is_alive() {
+                    existing.touch();
+                    return Ok(Some(existing.client.clone()));
+                }
+                map.remove(&key);
+            }
+        }
+
+        let cfg = self.config();
+        if !cfg.enabled {
+            return Ok(None);
+        }
+        let custom = cfg
+            .binary_overrides
+            .get(&language)
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let Some(binary) = resolve_binary_for_language(language, custom.as_deref()) else {
+            return Ok(None);
+        };
+
+        let client = LspClient::spawn(&binary, language.default_args(), &key.0, language)?;
+        if let Err(err) = client.initialize(DEFAULT_LSP_REQUEST_TIMEOUT).await {
+            client.shutdown();
+            return Err(err);
+        }
+
+        let entry = Arc::new(ManagedLspInstance {
+            client: client.clone(),
+            last_used_ms: AtomicU64::new(now_ms_u64()),
+        });
+        {
+            let mut map = self.inner.instances.lock().await;
+            map.insert(key, entry);
+        }
+        self.ensure_reaper_started();
+        Ok(Some(client))
+    }
+
+    fn ensure_reaper_started(&self) {
+        if self
+            .inner
+            .reaper_started
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            return;
+        }
+        let manager = self.clone();
+        tokio::spawn(async move {
+            let mut interval = tokio::time::interval(LSP_IDLE_REAPER_POLL);
+            loop {
+                interval.tick().await;
+                let mut expired = Vec::new();
+                {
+                    let mut map = manager.inner.instances.lock().await;
+                    let stale_keys: Vec<_> = map
+                        .iter()
+                        .filter(|(_, entry)| {
+                            !entry.client.is_alive()
+                                || entry.idle_ms() >= LSP_IDLE_REAPER_TIMEOUT_MS
+                        })
+                        .map(|(k, _)| k.clone())
+                        .collect();
+                    for key in stale_keys {
+                        if let Some(entry) = map.remove(&key) {
+                            expired.push(entry);
+                        }
+                    }
+                }
+                for entry in expired {
+                    entry.client.shutdown();
+                }
+            }
+        });
+    }
+}
+
+async fn sync_file_from_disk(client: &LspClient, file_path: &Path) -> Result<(), ToolError> {
+    let text = tokio::fs::read_to_string(file_path).await.map_err(|err| {
+        ToolError::Execution(format!("failed reading '{}': {err}", file_path.display()))
+    })?;
+    let _ = client.sync_document(file_path, &text)?;
+    Ok(())
+}
+
+fn canonical_root_key(root: &Path) -> PathBuf {
+    std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf())
+}
+
+pub fn resolve_binary_for_language(
+    language: LspLanguage,
+    custom_override: Option<&str>,
+) -> Option<PathBuf> {
+    if let Some(custom) = custom_override.map(str::trim).filter(|s| !s.is_empty()) {
+        let p = PathBuf::from(custom);
+        return p.is_file().then_some(p);
+    }
+
+    for candidate_name in language.default_binaries() {
+        if let Some(found) = find_executable_in_path(candidate_name) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+fn find_executable_in_path(name: &str) -> Option<PathBuf> {
+    #[cfg(windows)]
+    let variants: Vec<String> = vec![
+        format!("{name}.exe"),
+        format!("{name}.cmd"),
+        format!("{name}.bat"),
+        name.to_string(),
+    ];
+    #[cfg(not(windows))]
+    let variants: Vec<String> = vec![name.to_string()];
+
+    if let Some(path_os) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path_os) {
+            for variant in &variants {
+                let candidate = dir.join(variant);
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
+            }
+        }
+    }
+    None
+}
+
+async fn probe_lsp_version(path: &Path) -> Option<String> {
+    let mut cmd = tokio::process::Command::new(path);
+    cmd.arg("--version")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    #[cfg(windows)]
+    {
+        cmd.creation_flags(0x0800_0000);
+    }
+
+    let output = tokio::time::timeout(LSP_VERSION_PROBE_TIMEOUT, cmd.output())
+        .await
+        .ok()?
+        .ok()?;
+    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    if !stdout.is_empty() {
+        return stdout.lines().next().map(|l| l.trim().to_string());
+    }
+    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+    if !stderr.is_empty() {
+        return stderr.lines().next().map(|l| l.trim().to_string());
+    }
+    None
+}
+
+fn now_ms_u64() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
