@@ -129,6 +129,8 @@ export const commands = {
 	refreshAcpModels: (options?: InvokeOptions) => __TAURI_INVOKE<CatalogModel_Serialize[]>("refresh_acp_models", undefined, options),
 	startAcpLogin: (options?: InvokeOptions) => __TAURI_INVOKE<AcpLoginOutcome_Serialize>("start_acp_login", undefined, options),
 	setAcpBinaryPath: (path: string | null, options?: InvokeOptions) => __TAURI_INVOKE<AcpRuntimeStatus_Serialize>("set_acp_binary_path", { path }, options),
+	getLspStatus: (options?: InvokeOptions) => __TAURI_INVOKE<LspStatusOverview_Serialize>("get_lsp_status", undefined, options),
+	updateLspConfig: (config: LspConfig_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<LspStatusOverview_Serialize>("update_lsp_config", { config }, options),
 };
 
 /* Types */
@@ -743,6 +745,62 @@ export type LocalModelOverrideRecord_Serialize = {
 };
 
 export type LocalPreset = "ollama" | "lm-studio" | "llama-cpp" | "custom";
+
+export type LspConfig = LspConfig_Serialize | LspConfig_Deserialize;
+
+export type LspConfig_Deserialize = {
+	enabled: boolean,
+	autoDiagnostics: boolean,
+	binaryOverrides?: Partial<{ [key in LspLanguage]: string }>,
+};
+
+export type LspConfig_Serialize = {
+	enabled: boolean,
+	autoDiagnostics: boolean,
+	binaryOverrides: Partial<{ [key in LspLanguage]: string }>,
+};
+
+export type LspLanguage = "rust" | "typescript" | "python" | "go" | "cpp";
+
+export type LspServerStatusView = LspServerStatusView_Serialize | LspServerStatusView_Deserialize;
+
+export type LspServerStatusView_Deserialize = {
+	language: LspLanguage,
+	displayName: string,
+	binaryFound: boolean,
+	binaryPath?: string | null,
+	customBinaryPath?: string | null,
+	version?: string | null,
+	activeInstances: number,
+	installHint: string,
+};
+
+export type LspServerStatusView_Serialize = {
+	language: LspLanguage,
+	displayName: string,
+	binaryFound: boolean,
+	binaryPath: string | null,
+	customBinaryPath: string | null,
+	version: string | null,
+	activeInstances: number,
+	installHint: string,
+};
+
+export type LspStatusOverview = LspStatusOverview_Serialize | LspStatusOverview_Deserialize;
+
+export type LspStatusOverview_Deserialize = {
+	enabled: boolean,
+	autoDiagnostics: boolean,
+	activeServerCount: number,
+	servers: LspServerStatusView_Deserialize[],
+};
+
+export type LspStatusOverview_Serialize = {
+	enabled: boolean,
+	autoDiagnostics: boolean,
+	activeServerCount: number,
+	servers: LspServerStatusView_Serialize[],
+};
 
 export type MailboxContextRef = {
 	kind: string,

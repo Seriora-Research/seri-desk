@@ -601,6 +601,7 @@ where
         )
         .map_err(|err| err.to_string())?
         .with_eol_cache(Arc::clone(&state.eol_cache))
+        .with_lsp_manager(Arc::clone(&state.lsp))
         .with_web_search_config(resolve_web_search_config(state))
         .with_checkpoint_store(Arc::clone(&state.checkpoints))
         .with_pre_tool_hook(Arc::clone(&hook_runner) as Arc<dyn PreToolHook>)

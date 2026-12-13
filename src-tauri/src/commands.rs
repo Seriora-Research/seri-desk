@@ -24,7 +24,9 @@ use seri_storage::models::{
     UpdateProjectInput, UpdateScheduleInput, UpsertLocalModelOverrideInput,
 };
 use seri_storage::secrets::SecretKey;
-use seri_tools::{PermissionPolicy, WorktreeApplyOutcome, WorktreeStatusView};
+use seri_tools::{
+    LspConfig, LspStatusOverview, PermissionPolicy, WorktreeApplyOutcome, WorktreeStatusView,
+};
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager, State};
 use tauri_plugin_opener::OpenerExt;
@@ -93,7 +95,7 @@ use crate::settings::{
     save_web_search_config_impl, SaveSubagentRoleRoutesInput, SaveWebSearchConfigInput,
     SubagentRoleRoutesView, WebSearchConfigView,
 };
-use crate::state::AppState;
+use crate::state::{AppState, LSP_CONFIG_SETTING_KEY};
 
 const GROK_OAUTH_CONFIG_SETTING_KEY: &str = "oauth.xai.config";
 const CODEX_OAUTH_CONFIG_SETTING_KEY: &str = "oauth.openai.config";
@@ -1502,6 +1504,52 @@ pub async fn set_acp_binary_path(
         .acp
         .set_custom_binary_path(&state.db, path.as_deref())
         .await
+}
+
+pub(crate) async fn update_lsp_config_impl(
+    state: &AppState,
+    config: LspConfig,
+) -> Result<LspStatusOverview, String> {
+    let mut normalized_overrides = BTreeMap::new();
+    for (lang, raw_path) in config.binary_overrides {
+        let trimmed = raw_path.trim();
+        if !trimmed.is_empty() {
+            if trimmed.chars().any(char::is_control) {
+                return Err(format!(
+                    "Invalid LSP binary path for {}: control characters are not allowed.",
+                    lang.display_name()
+                ));
+            }
+            normalized_overrides.insert(lang, trimmed.to_string());
+        }
+    }
+    let normalized = LspConfig {
+        enabled: config.enabled,
+        auto_diagnostics: config.auto_diagnostics,
+        binary_overrides: normalized_overrides,
+    };
+    let value = serde_json::to_value(&normalized).map_err(|err| err.to_string())?;
+    state
+        .db
+        .set_setting(LSP_CONFIG_SETTING_KEY, &value)
+        .map_err(|err| err.to_string())?;
+    state.lsp.set_config(normalized).await;
+    Ok(state.lsp.status().await)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn get_lsp_status(state: State<'_, AppState>) -> Result<LspStatusOverview, String> {
+    Ok(state.lsp.status().await)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn update_lsp_config(
+    state: State<'_, AppState>,
+    config: LspConfig,
+) -> Result<LspStatusOverview, String> {
+    update_lsp_config_impl(&state, config).await
 }
 
 fn now_ms() -> i64 {

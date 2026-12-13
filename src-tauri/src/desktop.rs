@@ -217,8 +217,10 @@ pub fn sync_system_tray(app: &AppHandle, enabled: bool) {
                 state.quitting.store(true, Ordering::SeqCst);
                 state.scheduler_cancel.cancel();
                 let acp = state.acp.clone();
+                let lsp = state.lsp.clone();
                 tauri::async_runtime::spawn(async move {
                     acp.shutdown().await;
+                    lsp.shutdown_all().await;
                 });
                 app.exit(0);
             }
