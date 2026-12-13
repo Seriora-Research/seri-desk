@@ -218,9 +218,11 @@ pub fn sync_system_tray(app: &AppHandle, enabled: bool) {
                 state.scheduler_cancel.cancel();
                 let acp = state.acp.clone();
                 let lsp = state.lsp.clone();
+                let browser = state.browser.clone();
                 tauri::async_runtime::spawn(async move {
                     acp.shutdown().await;
                     lsp.shutdown_all().await;
+                    browser.shutdown_all().await;
                 });
                 app.exit(0);
             }

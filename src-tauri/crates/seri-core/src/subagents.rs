@@ -59,6 +59,13 @@ pub const KNOWN_WORKSPACE_TOOLS: &[&str] = &[
     "shell",
     "web_fetch",
     "web_search",
+    "browser_open",
+    "browser_snapshot",
+    "browser_click",
+    "browser_type",
+    "browser_scroll",
+    "browser_screenshot",
+    "browser_close",
 ];
 pub const FORBIDDEN_CHILD_TOOLS: &[&str] = &[
     DISPATCH_SUBAGENTS_TOOL_NAME,

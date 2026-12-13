@@ -56,10 +56,11 @@ pub use safety::{
     CONTAINMENT_SCAN_LIMIT, MAX_SYMLINK_HOPS,
 };
 pub use suite::{
-    builtin_tool_definitions, BeforeMutationFuture, BeforeMutationHook, FileDiffCallback,
-    InterruptEventCallback, InterruptLifecycleEvent, MutationTarget, PolicyUpdatedCallback,
-    PostToolHook, PostToolHookFuture, PostWriteFuture, PostWriteHook, PreToolHook,
-    PreToolHookDecision, PreToolHookFuture, ToolSuite,
+    builtin_tool_definitions, BeforeMutationFuture, BeforeMutationHook, BrowserScreenshotSaver,
+    BrowserStateCallback, BrowserTextSanitizer, FileDiffCallback, InterruptEventCallback,
+    InterruptLifecycleEvent, MutationTarget, PolicyUpdatedCallback, PostToolHook,
+    PostToolHookFuture, PostWriteFuture, PostWriteHook, PreToolHook, PreToolHookDecision,
+    PreToolHookFuture, ToolSuite,
 };
 pub use tools::{
     apply_edit_str, build_web_http_client, describe_near_miss, edit_file, glob_files, grep_files,

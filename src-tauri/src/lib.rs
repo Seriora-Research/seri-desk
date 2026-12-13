@@ -148,6 +148,9 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
         commands::set_acp_binary_path,
         commands::get_lsp_status,
         commands::update_lsp_config,
+        commands::get_browser_runtime_status,
+        commands::update_browser_config,
+        commands::close_session_browser,
     ])
 }
 
@@ -187,9 +190,11 @@ pub fn run() {
                     } else {
                         let acp = state.acp.clone();
                         let lsp = state.lsp.clone();
+                        let browser = state.browser.clone();
                         tauri::async_runtime::spawn(async move {
                             acp.shutdown().await;
                             lsp.shutdown_all().await;
+                            browser.shutdown_all().await;
                         });
                     }
                 }

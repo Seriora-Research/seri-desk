@@ -186,7 +186,8 @@ fn classify_tool(tool_name: &str) -> ToolKind {
         "read_file" | "glob" | "grep" | "lsp_diagnostics" | "lsp_definition" | "lsp_references"
         | "lsp_hover" => ToolKind::FsRead,
         "write_file" | "edit" => ToolKind::FsWrite,
-        "web_fetch" => ToolKind::WebFetch,
+        "web_fetch" | "browser_open" | "browser_snapshot" | "browser_click" | "browser_type"
+        | "browser_scroll" | "browser_screenshot" | "browser_close" => ToolKind::WebFetch,
         "web_search" => ToolKind::WebSearch,
         _ if is_shell_tool(&lower) => ToolKind::Shell,
         _ if is_mcp_tool_name(&lower) => ToolKind::Mcp,
