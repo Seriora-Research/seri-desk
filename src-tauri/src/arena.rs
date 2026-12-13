@@ -3,31 +3,35 @@ use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex as StdMutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use seri_core::{
     build_stable_tier, build_system_prompt, build_volatile_tier, current_local_date,
-    detect_git_branch, load_agents_md, run_ephemeral_loop, ConversationArchive,
-    ExecutionModeRegistry, ExecutionModeSpec, IsolationLevel, ModeLaneState, ModeLaneStatus,
-    ModeProgressEvent, ModelStreamer, PromptMode, PromptTiers, ProviderModelStreamer,
-    ProviderSummaryGenerator, RuntimePromptContext, SummaryGenerator, SummaryRequest, TurnConfig,
-    TurnContext, TurnEvent,
+    detect_git_branch, load_agents_md, run_ephemeral_loop, AcpPermissionOption,
+    AcpPermissionOutcome, AcpPermissionRequest, AcpPromptBlock, AcpSessionNewParams,
+    AcpSessionUpdate, ConversationArchive, ExecutionModeRegistry, ExecutionModeSpec,
+    IsolationLevel, ModeLaneState, ModeLaneStatus, ModeProgressEvent, ModelStreamer, PromptMode,
+    PromptTiers, ProviderModelStreamer, ProviderSummaryGenerator, RuntimePromptContext,
+    SummaryGenerator, SummaryRequest, TurnConfig, TurnContext, TurnEvent,
+    DEFAULT_ACP_REQUEST_TIMEOUT,
 };
 use seri_providers::{
     ChatMessage, ContentPart, CredentialKind, MessageRole, ReasoningEffort, StallConfig,
     StreamRequest, ToolDefinition, TurnExecutionOptions,
 };
 use seri_tools::{
-    builtin_tool_definitions, is_inside_roots, resolve_against_root, CategoryAction, FileDiff,
-    PermissionMode, PermissionPolicy, ToolSuite, VerifySlot, VerifySlotOutcome, WorkspaceOverlay,
+    builtin_tool_definitions, capture_directory_changes_into_overlay, is_inside_roots,
+    resolve_against_root, sync_workspace_into_slot, CategoryAction, FileDiff, PermissionMode,
+    PermissionPolicy, ToolSuite, VerifySlot, VerifySlotOutcome, WorkspaceOverlay,
 };
 use specta_typescript::Number;
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
+use crate::acp::{format_acp_error, AcpSessionEvent, ANTIGRAVITY_ACP_PROVIDER_ID};
 use crate::chat::resolve_turn_target;
 use crate::state::{AppState, MODE_PROGRESS_EVENT};
 
@@ -35,6 +39,7 @@ const ARENA_MAX_CONTENDERS: usize = 3;
 const ARENA_MIN_CONTENDERS: usize = 2;
 const ARENA_MAX_ITERATIONS: u32 = 24;
 const ARENA_DEFAULT_VERIFY_TIMEOUT_SECS: u64 = 120;
+const ARENA_ACP_TURN_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 const ARENA_MAX_ACTIVITY_LOG: usize = 32;
 
 const ARENA_CONTENDER_OVERLAY_PROMPT: &str = "\n\n## Arena Mode (Isolated Copy-on-Write Workspace)\n\
@@ -187,6 +192,18 @@ impl ArenaGraftJudge for ProviderArenaGraftJudge {
         cancel: CancellationToken,
     ) -> GraftJudgeFuture<'a> {
         Box::pin(async move {
+            if is_acp_provider_id(&self.spec.provider_id) {
+                let text = run_acp_single_prompt(
+                    &self.state,
+                    &self.spec.model_id,
+                    &self.state.data_dir,
+                    &format!("{SEMANTIC_GRAFT_SYSTEM_PROMPT}\n\n{user_prompt}"),
+                    cancel,
+                )
+                .await?;
+                return parse_graft_response(&text);
+            }
+
             let execution = TurnExecutionOptions::default();
             let target = resolve_turn_target(
                 &self.state,
@@ -593,6 +610,24 @@ async fn run_single_provider_lane(
     shared_lanes: Arc<StdMutex<Vec<ModeLaneStatus>>>,
     cancel: CancellationToken,
 ) -> ArenaLaneResult {
+    if is_acp_provider_id(&spec.provider_id) {
+        return run_single_acp_lane(
+            state,
+            run_id,
+            lane_idx,
+            lane_id,
+            label,
+            prompt,
+            spec,
+            isolation,
+            workspace_roots,
+            overlay,
+            shared_lanes,
+            cancel,
+        )
+        .await;
+    }
+
     let execution = TurnExecutionOptions::default();
     let target = match resolve_turn_target(
         state,
@@ -618,7 +653,7 @@ async fn run_single_provider_lane(
                 lane_idx,
                 |slot| {
                     slot.status = ModeLaneState::Failed;
-                    slot.current_activity = "Failed".to_string();
+                    slot.current_activity = truncate_chars(&err, 120);
                     slot.error = Some(err);
                 },
             );
@@ -1164,6 +1199,488 @@ pub fn apply_arena_graft_impl(state: &AppState, run_id: &str) -> Result<ApplyAre
         run: updated_view,
         applied_files,
     })
+}
+
+fn is_acp_provider_id(provider_id: &str) -> bool {
+    provider_id
+        .trim()
+        .eq_ignore_ascii_case(ANTIGRAVITY_ACP_PROVIDER_ID)
+}
+
+fn is_readonly_acp_request(request: &AcpPermissionRequest) -> bool {
+    let kind = request
+        .kind
+        .as_deref()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    if matches!(
+        kind.as_str(),
+        "read" | "search" | "fetch" | "list" | "view" | "grep" | "glob" | "inspect" | "think"
+    ) {
+        return true;
+    }
+    let title = request.title.trim().to_ascii_lowercase();
+    matches!(
+        title.as_str(),
+        "read_file" | "grep" | "glob" | "view_file" | "list_dir" | "find_by_name" | "grep_search"
+    )
+}
+
+fn select_acp_permission_outcome(
+    allow: bool,
+    options: &[AcpPermissionOption],
+) -> AcpPermissionOutcome {
+    let find_by_kinds = |kinds: &[&str]| -> Option<String> {
+        options.iter().find_map(|opt| {
+            let kind = opt.kind.as_deref().unwrap_or("").trim();
+            if kinds.iter().any(|k| kind.eq_ignore_ascii_case(k)) {
+                Some(opt.option_id.clone())
+            } else {
+                None
+            }
+        })
+    };
+    if allow {
+        if let Some(id) = find_by_kinds(&["allow_once", "allowOnce", "allow_always", "allow"]) {
+            AcpPermissionOutcome::Selected { option_id: id }
+        } else if let Some(opt) = options
+            .iter()
+            .find(|o| o.option_id.to_ascii_lowercase().contains("allow"))
+        {
+            AcpPermissionOutcome::Selected {
+                option_id: opt.option_id.clone(),
+            }
+        } else {
+            AcpPermissionOutcome::Cancelled
+        }
+    } else if let Some(id) =
+        find_by_kinds(&["reject_once", "rejectOnce", "reject_always", "reject"])
+    {
+        AcpPermissionOutcome::Selected { option_id: id }
+    } else if let Some(opt) = options.iter().find(|o| {
+        let lower = o.option_id.to_ascii_lowercase();
+        lower.contains("reject") || lower.contains("deny")
+    }) {
+        AcpPermissionOutcome::Selected {
+            option_id: opt.option_id.clone(),
+        }
+    } else {
+        AcpPermissionOutcome::Cancelled
+    }
+}
+
+async fn run_acp_single_prompt(
+    state: &AppState,
+    model_id: &str,
+    cwd: &Path,
+    prompt_text: &str,
+    cancel: CancellationToken,
+) -> Result<String, String> {
+    let client = state.acp.ensure_connected(&state.db).await?;
+    let created = client
+        .session_new(
+            AcpSessionNewParams {
+                cwd: cwd.to_string_lossy().into_owned(),
+                mcp_servers: Vec::new(),
+            },
+            DEFAULT_ACP_REQUEST_TIMEOUT,
+        )
+        .await
+        .map_err(|err| format_acp_error("session/new", &err, &client.stderr_tail()))?;
+    state.acp.mark_session_known(&created.session_id);
+    if !model_id.trim().is_empty()
+        && client
+            .session_set_config_option(
+                &created.session_id,
+                "model",
+                model_id.trim(),
+                DEFAULT_ACP_REQUEST_TIMEOUT,
+            )
+            .await
+            .is_err()
+    {
+        let _ = client
+            .session_set_model(
+                &created.session_id,
+                model_id.trim(),
+                DEFAULT_ACP_REQUEST_TIMEOUT,
+            )
+            .await;
+    }
+    let (_reg, mut rx) = state.acp.register_turn_listener(&created.session_id);
+    let pump = tokio::spawn(async move {
+        let mut buf = String::new();
+        while let Some(ev) = rx.recv().await {
+            match ev {
+                AcpSessionEvent::SessionUpdate(AcpSessionUpdate::AgentMessageChunk { text }) => {
+                    buf.push_str(&text);
+                }
+                AcpSessionEvent::PermissionRequest { request, responder } => {
+                    let outcome = select_acp_permission_outcome(false, &request.options);
+                    let _ = responder.respond(outcome);
+                }
+                AcpSessionEvent::TransportClosed { .. } => break,
+                _ => {}
+            }
+        }
+        buf
+    });
+    let prompt_res = client
+        .session_prompt(
+            &created.session_id,
+            vec![AcpPromptBlock::Text {
+                text: prompt_text.to_string(),
+            }],
+            cancel,
+            ARENA_ACP_TURN_TIMEOUT,
+        )
+        .await;
+    drop(_reg);
+    let text = pump
+        .await
+        .map_err(|err| format!("ACP judge stream task failed: {err}"))?;
+    prompt_res.map_err(|err| format_acp_error("session/prompt", &err, &client.stderr_tail()))?;
+    Ok(text)
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_single_acp_lane(
+    state: &AppState,
+    run_id: &str,
+    lane_idx: usize,
+    lane_id: &str,
+    label: &str,
+    prompt: &str,
+    spec: &ArenaContenderSpec,
+    isolation: IsolationLevel,
+    workspace_roots: &[PathBuf],
+    overlay: Arc<WorkspaceOverlay>,
+    shared_lanes: Arc<StdMutex<Vec<ModeLaneStatus>>>,
+    cancel: CancellationToken,
+) -> ArenaLaneResult {
+    let started = Instant::now();
+    let fail = |msg: String| {
+        let elapsed = started.elapsed().as_millis() as u64;
+        let failed = failed_lane_result(lane_id, label, spec, msg.clone(), elapsed);
+        update_shared_lane(
+            state,
+            run_id,
+            "racing",
+            isolation,
+            &shared_lanes,
+            lane_idx,
+            |slot| {
+                slot.status = ModeLaneState::Failed;
+                slot.current_activity = truncate_chars(&msg, 120);
+                slot.elapsed_ms = elapsed;
+                slot.error = Some(msg);
+            },
+        );
+        failed
+    };
+
+    update_shared_lane(
+        state,
+        run_id,
+        "racing",
+        isolation,
+        &shared_lanes,
+        lane_idx,
+        |slot| {
+            slot.status = ModeLaneState::Running;
+            slot.current_activity = "Preparing isolated ACP workspace...".to_string();
+        },
+    );
+
+    let primary_root = workspace_roots.first().cloned();
+    let mut shadow_dir: Option<PathBuf> = None;
+    let effective_cwd = match (isolation, primary_root.as_deref()) {
+        (IsolationLevel::OverlayCow | IsolationLevel::GitWorktree, Some(root)) => {
+            let dir = state
+                .data_dir
+                .join("arena-acp-shadows")
+                .join(format!("{run_id}-{lane_id}"));
+            if let Err(err) = std::fs::create_dir_all(&dir) {
+                return fail(format!("Failed to create ACP shadow dir: {err}"));
+            }
+            if let Err(err) = sync_workspace_into_slot(root, &dir) {
+                let _ = std::fs::remove_dir_all(&dir);
+                return fail(format!("Failed to sync ACP shadow workspace: {err}"));
+            }
+            shadow_dir = Some(dir.clone());
+            dir
+        }
+        (_, Some(root)) => root.to_path_buf(),
+        (_, None) => state.data_dir.clone(),
+    };
+
+    let client = match state.acp.ensure_connected(&state.db).await {
+        Ok(c) => c,
+        Err(err) => {
+            if let Some(dir) = &shadow_dir {
+                let _ = std::fs::remove_dir_all(dir);
+            }
+            return fail(err);
+        }
+    };
+
+    let created = match client
+        .session_new(
+            AcpSessionNewParams {
+                cwd: effective_cwd.to_string_lossy().into_owned(),
+                mcp_servers: Vec::new(),
+            },
+            DEFAULT_ACP_REQUEST_TIMEOUT,
+        )
+        .await
+    {
+        Ok(res) => res,
+        Err(err) => {
+            if let Some(dir) = &shadow_dir {
+                let _ = std::fs::remove_dir_all(dir);
+            }
+            let msg = format_acp_error("session/new", &err, &client.stderr_tail());
+            state.acp.set_last_error(Some(msg.clone()));
+            return fail(msg);
+        }
+    };
+    state.acp.mark_session_known(&created.session_id);
+
+    let requested_model = spec.model_id.trim();
+    if !requested_model.is_empty()
+        && client
+            .session_set_config_option(
+                &created.session_id,
+                "model",
+                requested_model,
+                DEFAULT_ACP_REQUEST_TIMEOUT,
+            )
+            .await
+            .is_err()
+    {
+        let _ = client
+            .session_set_model(
+                &created.session_id,
+                requested_model,
+                DEFAULT_ACP_REQUEST_TIMEOUT,
+            )
+            .await;
+    }
+
+    let desired_mode = match isolation {
+        IsolationLevel::SharedReadOnly => "default",
+        IsolationLevel::OverlayCow | IsolationLevel::GitWorktree => "accept-edits",
+    };
+    let _ = client
+        .session_set_mode(
+            &created.session_id,
+            desired_mode,
+            DEFAULT_ACP_REQUEST_TIMEOUT,
+        )
+        .await;
+
+    let arena_prompt = match isolation {
+        IsolationLevel::SharedReadOnly => format!(
+            "{prompt}\n\n[Arena Read-Only Mode: Do not modify files; provide a concise, evidence-backed answer.]"
+        ),
+        IsolationLevel::OverlayCow | IsolationLevel::GitWorktree => format!(
+            "{prompt}\n\n[Arena Isolated Overlay Mode: Your working directory is an isolated copy of the repository. Apply your edits directly inside the working directory and summarize your changes clearly.]"
+        ),
+    };
+
+    let (_reg, mut rx) = state.acp.register_turn_listener(&created.session_id);
+    let activity_log = Arc::new(StdMutex::new(Vec::<String>::new()));
+    let state_ev = state.clone();
+    let run_id_ev = run_id.to_string();
+    let shared_lanes_ev = Arc::clone(&shared_lanes);
+    let activity_ev = Arc::clone(&activity_log);
+    let is_readonly = isolation == IsolationLevel::SharedReadOnly;
+
+    update_shared_lane(
+        state,
+        run_id,
+        "racing",
+        isolation,
+        &shared_lanes,
+        lane_idx,
+        |slot| {
+            slot.status = ModeLaneState::Running;
+            slot.current_activity = "Thinking...".to_string();
+        },
+    );
+
+    let pump_handle = tokio::spawn(async move {
+        let mut assistant_text = String::new();
+        while let Some(ev) = rx.recv().await {
+            match ev {
+                AcpSessionEvent::SessionUpdate(update) => match update {
+                    AcpSessionUpdate::AgentMessageChunk { text } => {
+                        if !text.is_empty() {
+                            assistant_text.push_str(&text);
+                        }
+                    }
+                    AcpSessionUpdate::ToolCall { title, .. } => {
+                        let summary = if title.trim().is_empty() {
+                            "Running tool".to_string()
+                        } else {
+                            title
+                        };
+                        if let Ok(mut log) = activity_ev.lock() {
+                            push_activity(&mut log, summary.clone());
+                        }
+                        let elapsed = started.elapsed().as_millis() as u64;
+                        update_shared_lane(
+                            &state_ev,
+                            &run_id_ev,
+                            "racing",
+                            isolation,
+                            &shared_lanes_ev,
+                            lane_idx,
+                            |slot| {
+                                slot.status = ModeLaneState::Running;
+                                slot.current_activity = summary;
+                                slot.elapsed_ms = elapsed;
+                            },
+                        );
+                    }
+                    AcpSessionUpdate::ToolCallUpdate { title, status, .. } => {
+                        if matches!(status.as_deref(), Some("completed" | "failed" | "error")) {
+                            let label_txt = title.unwrap_or_else(|| "tool".to_string());
+                            let elapsed = started.elapsed().as_millis() as u64;
+                            update_shared_lane(
+                                &state_ev,
+                                &run_id_ev,
+                                "racing",
+                                isolation,
+                                &shared_lanes_ev,
+                                lane_idx,
+                                |slot| {
+                                    slot.current_activity = format!("Finished {label_txt}");
+                                    slot.elapsed_ms = elapsed;
+                                },
+                            );
+                        }
+                    }
+                    _ => {}
+                },
+                AcpSessionEvent::PermissionRequest { request, responder } => {
+                    let allow = if is_readonly {
+                        is_readonly_acp_request(&request)
+                    } else {
+                        // Allow file edits/reads inside the isolated shadow dir; deny arbitrary shell commands.
+                        let kind = request
+                            .kind
+                            .as_deref()
+                            .unwrap_or("")
+                            .trim()
+                            .to_ascii_lowercase();
+                        !matches!(kind.as_str(), "execute" | "shell" | "terminal" | "bash")
+                    };
+                    let outcome = select_acp_permission_outcome(allow, &request.options);
+                    let _ = responder.respond(outcome);
+                }
+                AcpSessionEvent::TransportClosed { .. } => break,
+            }
+        }
+        assistant_text
+    });
+
+    let prompt_outcome = client
+        .session_prompt(
+            &created.session_id,
+            vec![AcpPromptBlock::Text { text: arena_prompt }],
+            cancel.clone(),
+            ARENA_ACP_TURN_TIMEOUT,
+        )
+        .await;
+
+    drop(_reg);
+    let assistant_text = pump_handle.await.unwrap_or_default();
+
+    if let (Some(root), Some(dir)) = (primary_root.as_deref(), shadow_dir.as_deref()) {
+        let _ = capture_directory_changes_into_overlay(root, dir, &overlay);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    let elapsed_ms = started.elapsed().as_millis() as u64;
+    let diffs = overlay.compute_diffs(primary_root.as_deref());
+    let (files_touched, added_lines, removed_lines) = summarize_diffs(&diffs);
+    let captured_log = activity_log.lock().map(|g| g.clone()).unwrap_or_default();
+
+    let result = match prompt_outcome {
+        Ok(_) => {
+            let status = if cancel.is_cancelled() {
+                ModeLaneState::Cancelled
+            } else {
+                ModeLaneState::Succeeded
+            };
+            ArenaLaneResult {
+                lane_id: lane_id.to_string(),
+                label: label.to_string(),
+                provider_id: spec.provider_id.clone(),
+                model_id: spec.model_id.clone(),
+                status,
+                final_text: assistant_text.trim().to_string(),
+                activity_log: captured_log,
+                diffs,
+                files_touched,
+                added_lines,
+                removed_lines,
+                verify_outcome: None,
+                elapsed_ms,
+                input_tokens: 0,
+                output_tokens: 0,
+                cost_usd: None,
+                error: None,
+            }
+        }
+        Err(err) => {
+            let msg = format_acp_error("session/prompt", &err, &client.stderr_tail());
+            let mut failed = failed_lane_result(lane_id, label, spec, msg, elapsed_ms);
+            failed.activity_log = captured_log;
+            failed.diffs = diffs;
+            failed.files_touched = files_touched;
+            failed.added_lines = added_lines;
+            failed.removed_lines = removed_lines;
+            if cancel.is_cancelled() {
+                failed.status = ModeLaneState::Cancelled;
+            }
+            failed
+        }
+    };
+
+    let preview = truncate_chars(&result.final_text, 160);
+    let result_status = result.status;
+    let result_err = result.error.clone();
+    update_shared_lane(
+        state,
+        run_id,
+        "racing",
+        isolation,
+        &shared_lanes,
+        lane_idx,
+        |slot| {
+            slot.status = result_status;
+            slot.current_activity = match result_status {
+                ModeLaneState::Succeeded => "Completed".to_string(),
+                ModeLaneState::Cancelled => "Cancelled".to_string(),
+                ModeLaneState::Failed => result_err
+                    .as_deref()
+                    .map(|e| truncate_chars(e, 120))
+                    .unwrap_or_else(|| "Failed".to_string()),
+                _ => "Done".to_string(),
+            };
+            slot.files_touched = files_touched;
+            slot.added_lines = added_lines;
+            slot.removed_lines = removed_lines;
+            slot.elapsed_ms = elapsed_ms;
+            slot.preview_text = preview;
+            slot.error = result_err;
+        },
+    );
+
+    result
 }
 
 fn update_shared_lane<F>(
