@@ -95,7 +95,7 @@ function LaneStatusGlyph({ status }: { status: ModeLaneState }) {
   if (status === "running" || status === "verifying") {
     return (
       <SubagentDotsSpinner
-        className={`h-3.5 w-3.5 ${status === "verifying" ? "text-[#93c5fd]" : "text-[#FAFAFA]"}`}
+        className={`h-3.5 w-3.5 ${status === "verifying" ? "text-[#D4D4D8]" : "text-[#FAFAFA]"}`}
       />
     );
   }
@@ -261,7 +261,7 @@ function SearchableModelPicker({
                       </div>
                     </div>
                     {isSelected && (
-                      <Check className="h-3.5 w-3.5 shrink-0 text-[#93c5fd]" strokeWidth={1.9} />
+                      <Check className="h-3.5 w-3.5 shrink-0 text-[#FAFAFA]" strokeWidth={1.9} />
                     )}
                   </button>
                 );
@@ -279,6 +279,7 @@ export function ArenaModal() {
   const arenaInitialPrompt = useAppSelector((s) => s.arenaInitialPrompt);
   const arenaRunning = useAppSelector((s) => s.arenaRunning);
   const arenaGrafting = useAppSelector((s) => s.arenaGrafting);
+  const arenaGraftStatus = useAppSelector((s) => s.arenaGraftStatus);
   const arenaApplying = useAppSelector((s) => s.arenaApplying);
   const arenaLiveProgress = useAppSelector((s) => s.arenaLiveProgress);
   const arenaRun = useAppSelector((s) => s.arenaRun);
@@ -345,6 +346,20 @@ export function ArenaModal() {
   const [graftOpen, setGraftOpen] = useState(false);
   const [judgeModelKey, setJudgeModelKey] = useState<string>("");
   const [graftInstructions, setGraftInstructions] = useState("");
+  const [graftElapsedSec, setGraftElapsedSec] = useState(0);
+  const bodyScrollRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!arenaGrafting) {
+      setGraftElapsedSec(0);
+      return;
+    }
+    const startedAt = Date.now();
+    const timer = window.setInterval(() => {
+      setGraftElapsedSec(Math.floor((Date.now() - startedAt) / 1000));
+    }, 500);
+    return () => window.clearInterval(timer);
+  }, [arenaGrafting]);
 
   useEffect(() => {
     if (arenaOpen && arenaInitialPrompt) {
@@ -448,7 +463,7 @@ export function ArenaModal() {
         <div className="flex items-center justify-between px-6 pt-5 pb-3.5">
           <div className="flex items-center gap-3">
             <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-white/[0.05]">
-              <Swords className="h-4 w-4 text-[#93c5fd]" strokeWidth={1.7} />
+              <Swords className="h-4 w-4 text-[#EAEAEF]" strokeWidth={1.7} />
             </div>
             <div>
               <div className="flex items-center gap-2">
@@ -477,7 +492,7 @@ export function ArenaModal() {
         </div>
 
         {/* Body */}
-        <div className="flex-1 overflow-y-auto px-6 py-2">
+        <div ref={bodyScrollRef} className="flex-1 overflow-y-auto px-6 py-2">
           {!showResultsView ? (
             <div data-testid="arena-launcher" className="space-y-5 pb-3">
               {/* Prompt */}
@@ -510,7 +525,7 @@ export function ArenaModal() {
                       type="button"
                       data-testid="arena-add-contender-btn"
                       onClick={handleAddSlot}
-                      className="inline-flex cursor-pointer items-center gap-1 rounded-lg px-2 py-1 text-[11.5px] font-medium text-[#93c5fd] transition-colors duration-150 hover:bg-white/[0.05]"
+                      className="inline-flex cursor-pointer items-center gap-1 rounded-lg px-2 py-1 text-[11.5px] font-medium text-[#D4D4D8] transition-colors duration-150 hover:bg-white/[0.06] hover:text-[#FAFAFA]"
                     >
                       <Plus className="h-3 w-3" strokeWidth={1.8} />
                       Add 3rd model
@@ -645,28 +660,46 @@ export function ArenaModal() {
                 </div>
               )}
 
-              {/* Status Strip */}
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-white/[0.03] px-4 py-2.5 text-[12px]">
-                <div className="flex items-center gap-2 text-[#EAEAEF]">
+              {/* Status Strip + Top Combine Action */}
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-white/[0.03] px-4 py-2.5 text-[12px]">
+                <div className="flex min-w-0 items-center gap-2.5 text-[#EAEAEF]">
                   {arenaRunning ? (
                     <>
-                      <SubagentDotsSpinner className="h-3.5 w-3.5 text-[#93c5fd]" />
-                      <span className="font-medium capitalize">
+                      <SubagentDotsSpinner className="h-3.5 w-3.5 text-[#FAFAFA]" />
+                      <span className="shrink-0 font-medium capitalize">
                         {arenaLiveProgress?.phase ?? "Racing"}…
                       </span>
                     </>
                   ) : (
                     <>
-                      <Check className="h-3.5 w-3.5 text-[#4ade80]" strokeWidth={1.8} />
-                      <span className="font-medium">
+                      <Check className="h-3.5 w-3.5 shrink-0 text-[#4ade80]" strokeWidth={1.8} />
+                      <span className="shrink-0 font-medium">
                         {arenaRun?.consensusSummary ?? "Arena completed"}
                       </span>
                     </>
                   )}
+                  <span className="truncate text-[11.5px] text-[#71717A]">
+                    · {arenaRun?.prompt ?? prompt}
+                  </span>
                 </div>
-                <span className="max-w-[60%] truncate text-[11.5px] text-[#71717A]">
-                  {arenaRun?.prompt ?? prompt}
-                </span>
+
+                {!arenaRunning && arenaRun && hasAnyDiffs && (
+                  <Button
+                    data-testid="arena-open-graft-btn"
+                    variant={graftOpen ? "secondary" : "primary"}
+                    size="sm"
+                    onClick={() => {
+                      const next = !graftOpen;
+                      setGraftOpen(next);
+                      if (next && typeof bodyScrollRef.current?.scrollTo === "function") {
+                        bodyScrollRef.current.scrollTo({ top: 0, behavior: "smooth" });
+                      }
+                    }}
+                  >
+                    <GitMerge className="mr-1.5 h-3.5 w-3.5" strokeWidth={1.7} />
+                    {graftOpen ? "Hide Combine" : "Graft Best Parts"}
+                  </Button>
+                )}
               </div>
 
               {/* Objective Scorecard Grid */}
@@ -679,8 +712,13 @@ export function ArenaModal() {
                       status: l.status,
                       currentActivity:
                         l.error ??
-                        l.activityLog[l.activityLog.length - 1] ??
-                        (l.status === "succeeded" ? "Completed" : "Running"),
+                        (l.status === "succeeded"
+                          ? l.filesTouched > 0
+                            ? `Ready · ${l.filesTouched} file${l.filesTouched === 1 ? "" : "s"} modified`
+                            : "Completed"
+                          : l.status === "cancelled"
+                            ? "Cancelled"
+                            : "Failed"),
                       filesTouched: l.filesTouched,
                       addedLines: l.addedLines,
                       removedLines: l.removedLines,
@@ -761,17 +799,17 @@ export function ArenaModal() {
                 })}
               </div>
 
-              {/* Semantic Graft Panel */}
+              {/* Semantic Graft Panel — pure Vercel monochrome */}
               {arenaRun && graftOpen && (
                 <div
                   data-testid="arena-graft-panel"
-                  className="space-y-3 rounded-2xl bg-[#161923] p-4 ring-1 ring-[#93c5fd]/15"
+                  className="space-y-3 rounded-2xl bg-white/[0.04] p-4 ring-1 ring-white/[0.08]"
                 >
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-2">
-                      <GitMerge className="h-4 w-4 text-[#93c5fd]" strokeWidth={1.7} />
+                      <GitMerge className="h-4 w-4 text-[#EAEAEF]" strokeWidth={1.7} />
                       <span className="text-[12.5px] font-semibold text-[#FAFAFA]">
-                        Semantic Graft — Combine Best Parts
+                        Combine Best Parts
                       </span>
                     </div>
                     <button
@@ -802,19 +840,21 @@ export function ArenaModal() {
                     />
                   </div>
 
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2.5">
                     <Button
                       data-testid="arena-synthesize-graft-btn"
+                      variant="primary"
                       size="sm"
                       disabled={arenaGrafting}
                       onClick={() => void handleSynthesizeGraft()}
                     >
-                      <Sparkles className="mr-1.5 h-3.5 w-3.5" strokeWidth={1.6} />
-                      {arenaGrafting ? "Synthesizing graft…" : "Synthesize Combined Patch"}
+                      <Sparkles className="mr-1.5 h-3.5 w-3.5" strokeWidth={1.7} />
+                      {arenaGrafting ? "Synthesizing…" : "Synthesize Combined Patch"}
                     </Button>
                     {arenaRun.graftPreview && !arenaRun.graftPreview.applied && (
                       <Button
                         data-testid="arena-apply-graft-btn"
+                        variant="secondary"
                         size="sm"
                         disabled={arenaApplying}
                         onClick={() => void applyArenaGraft()}
@@ -825,10 +865,27 @@ export function ArenaModal() {
                     )}
                   </div>
 
+                  {arenaGrafting && (
+                    <div
+                      data-testid="arena-graft-live-status"
+                      className="flex items-center justify-between gap-3 rounded-xl bg-white/[0.03] px-3.5 py-2.5 text-[12px] text-[#D4D4D8]"
+                    >
+                      <div className="flex min-w-0 items-center gap-2.5">
+                        <SubagentDotsSpinner className="h-3.5 w-3.5 text-[#FAFAFA]" />
+                        <span className="truncate">
+                          {arenaGraftStatus ?? "Synthesizing combined patch…"}
+                        </span>
+                      </div>
+                      <span className="shrink-0 font-mono text-[11px] text-[#71717A]">
+                        {graftElapsedSec}s
+                      </span>
+                    </div>
+                  )}
+
                   {arenaRun.graftPreview && (
                     <div data-testid="arena-graft-preview" className="space-y-2.5 pt-1">
-                      <p className="rounded-xl bg-white/[0.04] px-3.5 py-2.5 text-[12px] text-[#D4D4D8]">
-                        <strong className="text-[#93c5fd]">
+                      <p className="rounded-xl bg-white/[0.035] px-3.5 py-2.5 text-[12px] text-[#D4D4D8]">
+                        <strong className="text-[#FAFAFA]">
                           {arenaRun.graftPreview.judgeLabel}:
                         </strong>{" "}
                         {arenaRun.graftPreview.rationale}
@@ -1000,6 +1057,7 @@ export function ArenaModal() {
                 </Button>
                 <Button
                   data-testid="arena-launch-btn"
+                  variant="primary"
                   size="sm"
                   disabled={!canLaunch}
                   onClick={() => void handleLaunch()}
@@ -1039,17 +1097,6 @@ export function ArenaModal() {
               </div>
 
               <div className="flex items-center gap-2">
-                {!arenaRunning && arenaRun && hasAnyDiffs && (
-                  <Button
-                    data-testid="arena-open-graft-btn"
-                    variant="secondary"
-                    size="sm"
-                    onClick={() => setGraftOpen((prev) => !prev)}
-                  >
-                    <GitMerge className="mr-1.5 h-3.5 w-3.5" strokeWidth={1.6} />
-                    Graft Best Parts
-                  </Button>
-                )}
                 <Button variant="ghost" size="sm" onClick={closeArena}>
                   Close
                 </Button>
