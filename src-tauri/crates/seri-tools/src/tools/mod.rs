@@ -6,7 +6,8 @@ pub mod web;
 pub mod write_file;
 
 pub use edit::{
-    apply_edit_str, describe_near_miss, edit_file, EditFileOutput, DISPROPORTIONATE_MATCH_RATIO,
+    apply_edit_str, apply_edit_str_with_options, describe_near_miss, edit_file,
+    edit_file_with_options, EditFileOutput, DISPROPORTIONATE_MATCH_RATIO,
 };
 pub use read_file::{read_file, ReadFileOutput, LARGE_TEXT_FILE_BYTES};
 pub use search::{

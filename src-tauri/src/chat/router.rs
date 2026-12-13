@@ -780,7 +780,9 @@ impl ToolExecutor for AgentToolRouter {
         if self.plan_mode {
             defs.push(ask_plan_questions_tool_definition());
             defs.push(submit_plan_tool_definition());
-            strip_mutating_tool_definitions(defs, |name| self.is_read_only(name))
+            strip_mutating_tool_definitions(defs, |name| {
+                self.is_read_only(name) && !name.starts_with("browser_")
+            })
         } else {
             defs.push(dispatch_subagents_tool_definition(&self.subagent_registry));
             if self.mcp_allowed_by_policy {
