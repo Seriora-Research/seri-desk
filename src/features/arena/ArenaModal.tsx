@@ -1,7 +1,7 @@
 import { Check, Layers, Play, Plus, ShieldCheck, Swords, Trash2, X } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import type { IsolationLevel } from "../../bindings/tauri";
-import { Button, Modal } from "../../components/ui";
+import { Button, InfoTooltip, Modal } from "../../components/ui";
 import { useAppSelector } from "../../stores/appStore";
 import {
   type AvailableModelOption,
@@ -242,13 +242,19 @@ export function ArenaModal() {
           <div data-testid="arena-launcher" className="space-y-5 pb-3">
             {/* Prompt */}
             <div className="space-y-2">
-              <label
-                htmlFor="arena-prompt-input"
-                className="block text-[11.5px] font-medium text-[#8E8E99]"
-              >
-                Task Prompt{" "}
-                <span className="text-[#52525B]">(or leave blank to save defaults)</span>
-              </label>
+              <div className="flex items-center gap-1.5">
+                <label
+                  htmlFor="arena-prompt-input"
+                  className="block text-[11.5px] font-medium text-[#8E8E99]"
+                >
+                  Task Prompt{" "}
+                  <span className="text-[#52525B]">(or leave blank to save defaults)</span>
+                </label>
+                <InfoTooltip
+                  label="Task Prompt"
+                  text="The exact same task sent simultaneously to every competing model so you can compare or combine their outputs."
+                />
+              </div>
               <textarea
                 id="arena-prompt-input"
                 data-testid="arena-prompt-input"
@@ -263,9 +269,15 @@ export function ArenaModal() {
             {/* Contenders */}
             <div className="space-y-2.5">
               <div className="flex items-center justify-between">
-                <span className="text-[11.5px] font-medium text-[#8E8E99]">
-                  Default Contenders · {slots.length}/3
-                </span>
+                <div className="flex items-center gap-1.5">
+                  <span className="text-[11.5px] font-medium text-[#8E8E99]">
+                    Default Contenders · {slots.length}/3
+                  </span>
+                  <InfoTooltip
+                    label="Default Contenders"
+                    text="Models that race in parallel on your task whenever you run /arena <task>."
+                  />
+                </div>
                 {slots.length < 3 && selectableModels.length > 0 && (
                   <button
                     type="button"
@@ -323,8 +335,12 @@ export function ArenaModal() {
               <div className="space-y-2.5 rounded-xl bg-white/[0.03] p-3.5">
                 <div className="flex items-center justify-between gap-3">
                   <div>
-                    <div className="text-[12px] font-medium text-[#FAFAFA]">
-                      Auto-combine best parts
+                    <div className="flex items-center gap-1.5 text-[12px] font-medium text-[#FAFAFA]">
+                      <span>Auto-combine best parts</span>
+                      <InfoTooltip
+                        label="Auto-combine best parts"
+                        text="Uses the Judge model to synthesize the strongest ideas from every contender into one reviewable patch."
+                      />
                     </div>
                     <p className="text-[11px] text-[#71717A]">
                       Automatically synthesize a combined patch preview after models finish — you
@@ -368,7 +384,13 @@ export function ArenaModal() {
             {/* Adaptive Isolation & Verification */}
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <div className="space-y-2">
-                <span className="block text-[11.5px] font-medium text-[#8E8E99]">Isolation</span>
+                <div className="flex items-center gap-1.5">
+                  <span className="block text-[11.5px] font-medium text-[#8E8E99]">Isolation</span>
+                  <InfoTooltip
+                    label="Isolation"
+                    text="Overlay CoW gives each contender an isolated copy until you Apply; Read-Only compares answers without editing files."
+                  />
+                </div>
                 <div className="inline-flex w-full rounded-xl bg-white/[0.035] p-1">
                   <button
                     type="button"
@@ -407,12 +429,18 @@ export function ArenaModal() {
 
               {isolation === "overlay-cow" && (
                 <div className="space-y-2">
-                  <label
-                    htmlFor="arena-verify-cmd"
-                    className="block text-[11.5px] font-medium text-[#8E8E99]"
-                  >
-                    Verify Command <span className="text-[#52525B]">(optional)</span>
-                  </label>
+                  <div className="flex items-center gap-1.5">
+                    <label
+                      htmlFor="arena-verify-cmd"
+                      className="block text-[11.5px] font-medium text-[#8E8E99]"
+                    >
+                      Verify Command <span className="text-[#52525B]">(optional)</span>
+                    </label>
+                    <InfoTooltip
+                      label="Verify Command"
+                      text="Command run automatically against each contender's overlay (e.g. cargo test) to score real pass/fail."
+                    />
+                  </div>
                   <input
                     id="arena-verify-cmd"
                     data-testid="arena-verify-cmd"
