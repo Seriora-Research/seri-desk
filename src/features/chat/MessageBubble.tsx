@@ -17,6 +17,7 @@ import type {
   ChatMessageView_Serialize,
   MessagePartView_Serialize,
 } from "../../bindings/tauri";
+import { ArtifactPreviewModal } from "../../components/ArtifactPreviewModal";
 import {
   formatExactLocalTime,
   formatRelativeAgo,
@@ -399,26 +400,35 @@ function ImageAttachments({
 }: {
   images: readonly { sha256: string; mime: string; url: string }[];
 }) {
+  const [preview, setPreview] = useState<{ url: string; title: string } | null>(null);
   if (images.length === 0) {
     return null;
   }
   return (
     <div className="mt-2 flex flex-wrap gap-2">
       {images.map((img) => (
-        <a
+        <button
           key={img.sha256}
-          href={img.url}
-          target="_blank"
-          rel="noreferrer noopener"
-          className="block overflow-hidden rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-primary)]"
+          type="button"
+          data-testid="message-image-attachment"
+          onClick={() => setPreview({ url: img.url, title: `Attached ${img.mime}` })}
+          className="block cursor-pointer overflow-hidden rounded-lg bg-[var(--bg-primary)] transition-opacity hover:opacity-95"
+          title="Click to enlarge"
         >
           <img
             src={img.url}
             alt={`Attached ${img.mime}`}
             className="max-h-48 max-w-[240px] object-contain"
           />
-        </a>
+        </button>
       ))}
+      {preview && (
+        <ArtifactPreviewModal
+          url={preview.url}
+          title={preview.title}
+          onClose={() => setPreview(null)}
+        />
+      )}
     </div>
   );
 }
