@@ -284,6 +284,8 @@ export function ArenaModal() {
   const arenaLiveProgress = useAppSelector((s) => s.arenaLiveProgress);
   const arenaRun = useAppSelector((s) => s.arenaRun);
   const arenaAppliedNotice = useAppSelector((s) => s.arenaAppliedNotice);
+  const appError = useAppSelector((s) => s.error);
+  const clearError = useAppSelector((s) => s.clearError);
   const catalogModels = useAppSelector((s) => s.catalogModels);
   const providerStatuses = useAppSelector((s) => s.providerStatuses);
   const subscriptionsOverview = useAppSelector((s) => s.subscriptionsOverview);
@@ -493,6 +495,23 @@ export function ArenaModal() {
 
         {/* Body */}
         <div ref={bodyScrollRef} className="flex-1 overflow-y-auto px-6 py-2">
+          {appError && (
+            <div
+              role="alert"
+              data-testid="arena-error-banner"
+              className="mb-3 flex items-start justify-between gap-3 rounded-xl bg-[#241316] px-3.5 py-2.5 text-[12px] text-[#fca5a5]"
+            >
+              <span className="leading-relaxed">{appError}</span>
+              <button
+                type="button"
+                aria-label="Dismiss error"
+                onClick={clearError}
+                className="shrink-0 cursor-pointer rounded-md p-0.5 text-[#fca5a5]/70 transition-colors hover:text-[#fecaca]"
+              >
+                <X className="h-3.5 w-3.5" strokeWidth={1.6} />
+              </button>
+            </div>
+          )}
           {!showResultsView ? (
             <div data-testid="arena-launcher" className="space-y-5 pb-3">
               {/* Prompt */}
