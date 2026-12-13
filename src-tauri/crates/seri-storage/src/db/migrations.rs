@@ -5,7 +5,7 @@ use crate::models::GENERAL_PROJECT_ID;
 
 use super::now_ms;
 
-pub(super) const LATEST_SCHEMA_VERSION: i64 = 13;
+pub(super) const LATEST_SCHEMA_VERSION: i64 = 14;
 
 pub(super) const MIGRATION_V1_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS projects (
@@ -586,6 +586,62 @@ CREATE INDEX IF NOT EXISTS idx_persistent_cycles_run_order
     ON persistent_cycles(run_id, cycle_index ASC);
 "#;
 
+pub(super) const MIGRATION_V14_SQL: &str = r#"
+CREATE TABLE IF NOT EXISTS swarm_runs (
+    id TEXT PRIMARY KEY NOT NULL,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    prompt TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN (
+        'planning', 'running', 'integrating', 'verifying',
+        'ready', 'applied', 'discarded', 'failed', 'cancelled'
+    )),
+    isolation TEXT NOT NULL DEFAULT 'overlay-cow',
+    coordinator_model_json TEXT NOT NULL DEFAULT '{}',
+    verify_command TEXT,
+    plan_json TEXT NOT NULL DEFAULT '{}',
+    integration_summary TEXT,
+    applied_at_ms INTEGER,
+    created_at_ms INTEGER NOT NULL,
+    finished_at_ms INTEGER
+);
+
+CREATE INDEX IF NOT EXISTS idx_swarm_runs_session_recent
+    ON swarm_runs(session_id, created_at_ms DESC);
+
+CREATE INDEX IF NOT EXISTS idx_swarm_runs_project_recent
+    ON swarm_runs(project_id, created_at_ms DESC);
+
+CREATE TABLE IF NOT EXISTS swarm_workers (
+    id TEXT PRIMARY KEY NOT NULL,
+    run_id TEXT NOT NULL REFERENCES swarm_runs(id) ON DELETE CASCADE,
+    session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    handle TEXT NOT NULL,
+    role TEXT NOT NULL,
+    brief TEXT NOT NULL,
+    owned_paths_json TEXT NOT NULL DEFAULT '[]',
+    depends_on_json TEXT NOT NULL DEFAULT '[]',
+    provider_id TEXT NOT NULL,
+    model_id TEXT NOT NULL,
+    model_label TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL CHECK (status IN (
+        'queued', 'running', 'succeeded', 'failed', 'cancelled'
+    )),
+    files_touched INTEGER NOT NULL DEFAULT 0,
+    added_lines INTEGER NOT NULL DEFAULT 0,
+    removed_lines INTEGER NOT NULL DEFAULT 0,
+    elapsed_ms INTEGER NOT NULL DEFAULT 0,
+    input_tokens INTEGER NOT NULL DEFAULT 0,
+    output_tokens INTEGER NOT NULL DEFAULT 0,
+    cost_usd REAL,
+    summary TEXT,
+    error TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_swarm_workers_run
+    ON swarm_workers(run_id);
+"#;
+
 pub(super) fn verify_fts5_available(conn: &Connection) -> Result<(), StorageError> {
     let enabled: i64 = conn.query_row(
         "SELECT sqlite_compileoption_used('ENABLE_FTS5')",
@@ -709,6 +765,14 @@ pub(super) fn run_migrations(conn: &mut Connection) -> Result<bool, StorageError
         let tx = conn.transaction()?;
         tx.execute_batch(MIGRATION_V13_SQL)?;
         tx.pragma_update(None, "user_version", 13i64)?;
+        tx.commit()?;
+        migrated = true;
+    }
+
+    if current_version < 14 {
+        let tx = conn.transaction()?;
+        tx.execute_batch(MIGRATION_V14_SQL)?;
+        tx.pragma_update(None, "user_version", 14i64)?;
         tx.commit()?;
         migrated = true;
     }

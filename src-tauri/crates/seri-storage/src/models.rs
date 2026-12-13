@@ -1593,3 +1593,186 @@ pub struct RecordPersistentCycleInput {
     pub tokens_used: u64,
     pub duration_ms: u64,
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "kebab-case")]
+pub enum SwarmRunStatus {
+    Planning,
+    Running,
+    Integrating,
+    Verifying,
+    Ready,
+    Applied,
+    Discarded,
+    Failed,
+    Cancelled,
+}
+
+impl SwarmRunStatus {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Planning => "planning",
+            Self::Running => "running",
+            Self::Integrating => "integrating",
+            Self::Verifying => "verifying",
+            Self::Ready => "ready",
+            Self::Applied => "applied",
+            Self::Discarded => "discarded",
+            Self::Failed => "failed",
+            Self::Cancelled => "cancelled",
+        }
+    }
+
+    pub fn from_db_str(value: &str) -> Option<Self> {
+        match value {
+            "planning" => Some(Self::Planning),
+            "running" => Some(Self::Running),
+            "integrating" => Some(Self::Integrating),
+            "verifying" => Some(Self::Verifying),
+            "ready" => Some(Self::Ready),
+            "applied" => Some(Self::Applied),
+            "discarded" => Some(Self::Discarded),
+            "failed" => Some(Self::Failed),
+            "cancelled" => Some(Self::Cancelled),
+            _ => None,
+        }
+    }
+
+    pub const fn is_active(self) -> bool {
+        matches!(
+            self,
+            Self::Planning | Self::Running | Self::Integrating | Self::Verifying
+        )
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "kebab-case")]
+pub enum SwarmWorkerStatus {
+    Queued,
+    Running,
+    Succeeded,
+    Failed,
+    Cancelled,
+}
+
+impl SwarmWorkerStatus {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Queued => "queued",
+            Self::Running => "running",
+            Self::Succeeded => "succeeded",
+            Self::Failed => "failed",
+            Self::Cancelled => "cancelled",
+        }
+    }
+
+    pub fn from_db_str(value: &str) -> Option<Self> {
+        match value {
+            "queued" => Some(Self::Queued),
+            "running" => Some(Self::Running),
+            "succeeded" => Some(Self::Succeeded),
+            "failed" => Some(Self::Failed),
+            "cancelled" => Some(Self::Cancelled),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SwarmWorkerRecord {
+    pub id: String,
+    pub run_id: String,
+    pub session_id: String,
+    pub handle: String,
+    pub role: String,
+    pub brief: String,
+    pub owned_paths: Vec<String>,
+    pub depends_on: Vec<String>,
+    pub provider_id: String,
+    pub model_id: String,
+    pub model_label: String,
+    pub status: SwarmWorkerStatus,
+    pub files_touched: u32,
+    pub added_lines: u32,
+    pub removed_lines: u32,
+    #[specta(type = Number)]
+    pub elapsed_ms: u64,
+    #[specta(type = Number)]
+    pub input_tokens: u64,
+    #[specta(type = Number)]
+    pub output_tokens: u64,
+    pub cost_usd: Option<f64>,
+    pub summary: Option<String>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SwarmRunRecord {
+    pub id: String,
+    pub project_id: String,
+    pub session_id: String,
+    pub prompt: String,
+    pub status: SwarmRunStatus,
+    pub isolation: String,
+    pub coordinator_model_json: String,
+    pub verify_command: Option<String>,
+    pub plan_json: String,
+    pub integration_summary: Option<String>,
+    #[specta(type = Option<Number>)]
+    pub applied_at_ms: Option<i64>,
+    #[specta(type = Number)]
+    pub created_at_ms: i64,
+    #[specta(type = Option<Number>)]
+    pub finished_at_ms: Option<i64>,
+    pub workers: Vec<SwarmWorkerRecord>,
+}
+
+#[derive(Debug, Clone)]
+pub struct CreateSwarmRunInput {
+    pub project_id: String,
+    pub session_id: String,
+    pub prompt: String,
+    pub isolation: String,
+    pub coordinator_model_json: String,
+    pub verify_command: Option<String>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct UpdateSwarmRunPatch {
+    pub status: Option<SwarmRunStatus>,
+    pub plan_json: Option<String>,
+    pub integration_summary: Option<Option<String>>,
+    pub applied_at_ms: Option<Option<i64>>,
+    pub finished_at_ms: Option<Option<i64>>,
+}
+
+#[derive(Debug, Clone)]
+pub struct CreateSwarmWorkerInput {
+    pub run_id: String,
+    pub session_id: String,
+    pub handle: String,
+    pub role: String,
+    pub brief: String,
+    pub owned_paths: Vec<String>,
+    pub depends_on: Vec<String>,
+    pub provider_id: String,
+    pub model_id: String,
+    pub model_label: String,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct UpdateSwarmWorkerPatch {
+    pub status: Option<SwarmWorkerStatus>,
+    pub files_touched: Option<u32>,
+    pub added_lines: Option<u32>,
+    pub removed_lines: Option<u32>,
+    pub elapsed_ms: Option<u64>,
+    pub input_tokens: Option<u64>,
+    pub output_tokens: Option<u64>,
+    pub cost_usd: Option<Option<f64>>,
+    pub summary: Option<Option<String>>,
+    pub error: Option<Option<String>>,
+}
