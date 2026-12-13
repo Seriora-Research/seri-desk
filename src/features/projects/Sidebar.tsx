@@ -460,7 +460,7 @@ export function Sidebar() {
             onClick={openReflexes}
             className="flex h-7 w-full items-center gap-2 rounded-lg px-2.5 text-[12.5px] font-medium text-[#B4B4BE] transition-colors hover:bg-white/[0.04] hover:text-[#FAFAFA]"
           >
-            <Zap className="h-3.5 w-3.5 text-[#86efac]" strokeWidth={1.5} />
+            <Zap className="h-3.5 w-3.5 text-[#8E8E99]" strokeWidth={1.5} />
             <span>Reflexes</span>
           </button>
 

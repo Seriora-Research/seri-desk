@@ -80,7 +80,8 @@ describe("Phase 12 Seri Reflex UI", () => {
 
     fireEvent.click(screen.getByTestId("reflex-compile-current-btn"));
     expect(await screen.findByTestId("reflex-compile-view")).toBeInTheDocument();
-    expect(screen.getByTestId("compile-step-step-1")).toHaveTextContent("shell");
+    expect(screen.getByTestId("compile-step-step-1")).toHaveTextContent("Run command");
+    expect(screen.getByTestId("compile-step-step-1")).toHaveTextContent("git status --short");
 
     // Save the compiled Reflex and run it deterministically at 0 tokens.
     fireEvent.click(screen.getByTestId("reflex-save-btn"));
