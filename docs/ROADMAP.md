@@ -46,6 +46,12 @@ Fase 10: Inteligencia de Código Nativa vía LSP  ◄── Milestone 7: Diagnó
    │
    ▼
 Fase 11: Browser Nativo vía CDP                 ◄── Milestone 8: Navegación, AXTree y verificación visual
+   │
+   ▼
+Fase 12: Seri Reflex (System 2 → System 1)      ◄── Milestone 9: Procedimientos deterministas 0-tokens + Self-Healing
+   │
+   ▼
+Fase 13: Execution Modes Engine & /arena        ◄── Milestone 10: Modos extensibles (/arena, /swarm, /persistent) + OverlayFs + Graft
 ```
 
 | Fase | Documento | Objetivo principal | Criterio de Done |
@@ -61,6 +67,8 @@ Fase 11: Browser Nativo vía CDP                 ◄── Milestone 8: Navegaci
 | **Fase 9** | [phase-09-antigravity-acp.md](phases/phase-09-antigravity-acp.md) | Integración oficial de **Google AI Ultra / Antigravity** vía **Agent Client Protocol (ACP)** (`agy acp` sobre JSON-RPC 2.0 `stdio`, mismo patrón que T3 Code), mapeo a `TurnEvent` + `InterruptGate`, compatibilidad con Mailbox/Worktrees y UI minimalista en Subscriptions. | Detección/login oficial vía `agy acp` sin extraer tokens ni proxies, streaming + permisos humanos funcionando en la UI nativa de Seri, 0 subprocesos ACP en reposo y cero fallback silencioso a API keys. |
 | **Fase 10** | [phase-10-native-lsp.md](phases/phase-10-native-lsp.md) | Inteligencia semántica de código vía **LSP 3.17** en Rust (`seri-tools::lsp`): auto-detección lazy de `rust-analyzer`/`tsserver`/`pyright`/`gopls`/`clangd`, diagnósticos automáticos post-edit (`<lsp_diagnostics>`) y 4 tools paralelas read-only (`lsp_diagnostics`, `lsp_definition`, `lsp_references`, `lsp_hover`). | 0 servidores LSP al iniciar, diagnósticos inyectados tras `edit_file`/`write_file` en `≤ 600 ms`, navegación de símbolos dentro de `fs_boundary`, reaper a 10 min y Settings/Diagnostics minimalistas. |
 | **Fase 11** | [phase-11-native-browser-cdp.md](phases/phase-11-native-browser-cdp.md) | Automatización y verificación visual de **Browser nativo vía CDP** (WebSocket sobre Edge/Chrome/Brave/Chromium instalado, sin bundlear Playwright), perfil efímero aislado, `AXTree` compacto con refs `[eN]`, screenshots en `ArtifactStore`, `InterruptGate` y `scan_for_injection`. | 0 procesos de browser en reposo, navegación + click/type + screenshot reales bajo rails SSRF/metadata fail-closed, limpieza total del perfil temporal y controles minimalistas en Header/Settings. |
+| **Fase 12** | [phase-12-seri-reflex.md](phases/phase-12-seri-reflex.md) | **Seri Reflex (System 2 → System 1):** compilación de trayectorias exitosas en procedimientos deterministas parametrizados de **0 tokens** en Rust (`seri_core::reflex`), ejecución paso a paso con verificación y **Surgical Self-Healing** (despierta al LLM solo en el paso roto y propone parche auditable en Pending Review). | Compilar una sesión real a Reflex, correrla en milisegundos con 0 tokens y evidencia paso a paso, simular rotura de un paso con auto-reparación quirúrgica y aprobar el parche en Pending Review para que la siguiente corrida vuelva a 0 tokens. |
+| **Fase 13** | [phase-13-execution-modes-arena.md](phases/phase-13-execution-modes-arena.md) | **Execution Modes Engine (`ExecutionModeRegistry`) + `/arena`:** arquitectura escalable de modos slash (`/arena` primero, extensible a `/swarm`, `/persistent`, `/redteam`), aislamiento adaptativo en 3 niveles (`Shared ReadOnly` → `OverlayFs` CoW + Verify Slot caliente → `Worktree` opt-in), Scorecard objetivo y **Semantic Graft** multi-modelo. | Motor de modos extensible probado con `/arena` entre 2+ modelos reales/mock en `OverlayFs` sin tocar el workspace activo, Scorecard objetivo (tests/LSP/diff/costo), Apply Winner y Graft verificados en app desktop real. |
 
 ---
 
