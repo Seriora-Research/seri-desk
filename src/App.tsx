@@ -43,6 +43,9 @@ const ReflexModal = lazy(() =>
 const ArenaModal = lazy(() =>
   import("./features/arena/ArenaModal").then((m) => ({ default: m.ArenaModal })),
 );
+const PersistentModal = lazy(() =>
+  import("./features/persistent/PersistentModal").then((m) => ({ default: m.PersistentModal })),
+);
 
 function ErrorBanner() {
   const error = useAppSelector((s) => s.error);
@@ -85,6 +88,7 @@ function DesktopShell() {
   const settingsOpen = useAppSelector((s) => s.settingsOpen);
   const reflexesOpen = useAppSelector((s) => s.reflexesOpen);
   const arenaOpen = useAppSelector((s) => s.arenaOpen);
+  const persistentOpen = useAppSelector((s) => s.persistentOpen);
   const evolveModalOpen = useAppSelector((s) => s.evolveModalOpen);
   const commandPaletteOpen = useAppSelector((s) => s.commandPaletteOpen);
 
@@ -138,6 +142,7 @@ function DesktopShell() {
         {settingsOpen && <SettingsModal />}
         {reflexesOpen && <ReflexModal />}
         {arenaOpen && <ArenaModal />}
+        {persistentOpen && <PersistentModal />}
         {evolveModalOpen && <EvolveModal />}
         {commandPaletteOpen && <CommandPalette />}
       </Suspense>

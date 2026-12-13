@@ -6,6 +6,7 @@ import {
   type AddApiKeyAccountResult_Serialize,
   type AppInfo,
   type ApplyArenaOutcome_Serialize,
+  type ApplyPersistentOutcome_Serialize,
   type ArchivistConfig,
   type ArenaDefaultsConfig_Deserialize,
   type ArenaDefaultsConfig_Serialize,
@@ -51,6 +52,9 @@ import {
   type ModelTier,
   type PermissionPolicy_Deserialize,
   type PermissionPolicy_Serialize,
+  type PersistentDefaultsConfig_Deserialize,
+  type PersistentDefaultsConfig_Serialize,
+  type PersistentRunView_Serialize,
   type PlanRecord_Serialize,
   type PlanStatus,
   type PluginSummary_Serialize,
@@ -83,6 +87,7 @@ import {
   type SessionSummary_Serialize,
   type SessionTranscriptView_Serialize,
   type SkillSummaryView_Serialize,
+  type StartPersistentRunInput_Deserialize,
   type StorageGcReport,
   type SubagentRoleRoutesView,
   type SubscriptionAccountView_Serialize,
@@ -369,6 +374,24 @@ export interface DesktopClient {
   applyArenaLane(runId: string, laneId: string): Promise<ApplyArenaOutcome_Serialize>;
   graftArenaLanes(input: GraftArenaInput_Deserialize): Promise<ArenaRunView_Serialize>;
   applyArenaGraft(runId: string): Promise<ApplyArenaOutcome_Serialize>;
+  getPersistentDefaults(projectId?: string | null): Promise<PersistentDefaultsConfig_Serialize>;
+  savePersistentDefaults(
+    projectId: string | null,
+    config: PersistentDefaultsConfig_Deserialize,
+  ): Promise<PersistentDefaultsConfig_Serialize>;
+  startPersistentRun(
+    input: StartPersistentRunInput_Deserialize,
+  ): Promise<PersistentRunView_Serialize>;
+  resumePersistentRun(
+    runId: string,
+    steerNote?: string | null,
+  ): Promise<PersistentRunView_Serialize>;
+  pausePersistentRun(runId: string): Promise<PersistentRunView_Serialize>;
+  steerPersistentRun(runId: string, message: string): Promise<PersistentRunView_Serialize>;
+  cancelPersistentRun(runId: string): Promise<PersistentRunView_Serialize>;
+  applyPersistentRun(runId: string): Promise<ApplyPersistentOutcome_Serialize>;
+  discardPersistentRun(runId: string): Promise<boolean>;
+  getPersistentRunBySession(sessionId: string): Promise<PersistentRunView_Serialize | null>;
 }
 
 export function isTauriRuntime(): boolean {
@@ -633,6 +656,18 @@ export function createTauriClient(): DesktopClient {
     applyArenaLane: (runId, laneId) => commands.applyArenaLane(runId, laneId),
     graftArenaLanes: (input) => commands.graftArenaLanes(input),
     applyArenaGraft: (runId) => commands.applyArenaGraft(runId),
+    getPersistentDefaults: (projectId) => commands.getPersistentDefaults(projectId ?? null),
+    savePersistentDefaults: (projectId, config) =>
+      commands.savePersistentDefaults(projectId, config),
+    startPersistentRun: (input) => commands.startPersistentRun(input),
+    resumePersistentRun: (runId, steerNote) =>
+      commands.resumePersistentRun(runId, steerNote ?? null),
+    pausePersistentRun: (runId) => commands.pausePersistentRun(runId),
+    steerPersistentRun: (runId, message) => commands.steerPersistentRun(runId, message),
+    cancelPersistentRun: (runId) => commands.cancelPersistentRun(runId),
+    applyPersistentRun: (runId) => commands.applyPersistentRun(runId),
+    discardPersistentRun: (runId) => commands.discardPersistentRun(runId),
+    getPersistentRunBySession: (sessionId) => commands.getPersistentRunBySession(sessionId),
   };
 }
 

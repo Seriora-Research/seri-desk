@@ -35,6 +35,8 @@ import type {
   ModelTier,
   PermissionPolicy_Deserialize,
   PermissionPolicy_Serialize,
+  PersistentDefaultsConfig_Serialize,
+  PersistentRunView_Serialize,
   PlanRecord_Serialize,
   PlanStatus,
   PluginSummary_Serialize,
@@ -1318,6 +1320,19 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
     defaultVerifyCommand: null,
   };
   const previewProjectArenaDefaults = new Map<string, ArenaDefaultsConfig_Serialize>();
+  const previewPersistentRuns = new Map<string, PersistentRunView_Serialize>();
+  let previewGlobalPersistentDefaults: PersistentDefaultsConfig_Serialize = {
+    model: null,
+    deadlineSecs: 3600,
+    maxCycles: 12,
+    tokenBudget: null,
+    costBudgetUsd: null,
+    isolation: "overlay-cow",
+    defaultVerifyCommand: null,
+    enableSelfAudit: true,
+    enableNativeGpt63: true,
+  };
+  const previewProjectPersistentDefaults = new Map<string, PersistentDefaultsConfig_Serialize>();
 
   const appendPreviewArenaMessage = (
     sessionId: string,
@@ -3961,6 +3976,17 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
           supportsVerification: true,
           maxLanes: 3,
         },
+        {
+          id: "persistent",
+          slashCommand: "/persistent",
+          title: "Persistent Mode",
+          description:
+            "Autonomous multi-cycle execution with working ledger, objective verification, and self-audit.",
+          defaultIsolation: "overlay-cow",
+          supportsMultiModel: false,
+          supportsVerification: true,
+          maxLanes: 1,
+        },
       ];
     },
     async getArenaDefaults(projectId) {
@@ -4322,6 +4348,268 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
         run: updated,
         appliedFiles: files,
       };
+    },
+    async getPersistentDefaults(projectId) {
+      if (projectId && previewProjectPersistentDefaults.has(projectId)) {
+        const stored = previewProjectPersistentDefaults.get(projectId);
+        if (stored) return { ...stored };
+      }
+      return { ...previewGlobalPersistentDefaults };
+    },
+    async savePersistentDefaults(projectId, config) {
+      const normalized: PersistentDefaultsConfig_Serialize = {
+        model: config.model
+          ? {
+              label: config.model.label,
+              providerId: config.model.providerId,
+              modelId: config.model.modelId,
+              credentialKind: config.model.credentialKind,
+              credentialId: config.model.credentialId ?? null,
+              reasoningEffort: config.model.reasoningEffort ?? null,
+            }
+          : null,
+        deadlineSecs: Math.max(60, Math.min(86400, config.deadlineSecs ?? 3600)),
+        maxCycles: Math.max(1, Math.min(64, config.maxCycles ?? 12)),
+        tokenBudget: config.tokenBudget && config.tokenBudget > 0 ? config.tokenBudget : null,
+        costBudgetUsd:
+          config.costBudgetUsd && config.costBudgetUsd > 0 ? config.costBudgetUsd : null,
+        isolation: config.isolation ?? "overlay-cow",
+        defaultVerifyCommand: config.defaultVerifyCommand?.trim() || null,
+        enableSelfAudit: config.enableSelfAudit ?? true,
+        enableNativeGpt63: config.enableNativeGpt63 ?? true,
+      };
+      previewGlobalPersistentDefaults = normalized;
+      if (projectId?.trim()) {
+        previewProjectPersistentDefaults.set(projectId.trim(), normalized);
+      }
+      return { ...normalized };
+    },
+    async startPersistentRun(input) {
+      const runId = nextId("persist");
+      const now = nextTimestamp();
+      appendPreviewArenaMessage(input.sessionId, "user", input.goal);
+      const isReadOnly = input.isolation === "shared-read-only";
+      const diffs = isReadOnly
+        ? []
+        : [
+            {
+              path: "src/auth.ts",
+              added: 12,
+              removed: 3,
+              truncated: false,
+              hunks: [
+                {
+                  header: "@@ -1,3 +1,6 @@",
+                  oldStart: 1,
+                  oldCount: 3,
+                  newStart: 1,
+                  newCount: 6,
+                  lines: [
+                    {
+                      kind: "context" as const,
+                      oldLine: 1,
+                      newLine: 1,
+                      text: "export async function refresh() {",
+                    },
+                    {
+                      kind: "del" as const,
+                      oldLine: 2,
+                      newLine: null,
+                      text: "  return fetchToken();",
+                    },
+                    {
+                      kind: "add" as const,
+                      oldLine: null,
+                      newLine: 2,
+                      text: "  return singleFlightRefresh();",
+                    },
+                    { kind: "context" as const, oldLine: 3, newLine: 3, text: "}" },
+                  ],
+                },
+              ],
+            },
+          ];
+      const view: PersistentRunView_Serialize = {
+        runId,
+        projectId: input.projectId,
+        sessionId: input.sessionId,
+        goal: input.goal,
+        doneCriteria: input.doneCriteria ?? [],
+        status: "completed",
+        isolation: input.isolation,
+        modelProvider: input.model.providerId,
+        modelId: input.model.modelId,
+        modelLabel: input.model.label || input.model.modelId,
+        credentialKind: input.model.credentialKind,
+        credentialId: input.model.credentialId ?? null,
+        verifyCommand: input.verifyCommand ?? null,
+        deadlineSecs: input.deadlineSecs ?? 3600,
+        maxCycles: input.maxCycles ?? 12,
+        tokenBudget: input.tokenBudget ?? null,
+        costBudgetUsd: input.costBudgetUsd ?? null,
+        currentCycle: 2,
+        totalInputTokens: 2400,
+        totalOutputTokens: 980,
+        totalCostUsd: 0.018,
+        stagnationCount: 0,
+        workingLedger: {
+          goal: input.goal,
+          doneCriteria: input.doneCriteria ?? [],
+          verifiedFacts: ["Added single-flight guard in src/auth.ts"],
+          hypothesesTried: [
+            {
+              cycle: 1,
+              approach: "Mapped refresh flow and reproduced race",
+              outcome: "continue",
+              evidence: "Initial test reproduction",
+            },
+            {
+              cycle: 2,
+              approach: "Implemented single-flight lock and verified tests",
+              outcome: "done",
+              evidence: "All done criteria satisfied",
+            },
+          ],
+          lastVerifySummary: input.verifyCommand
+            ? `verify \`${input.verifyCommand}\` passed (exit 0)`
+            : null,
+          nextPlan: null,
+        },
+        pendingSteerNote: null,
+        applied: false,
+        nativeGpt63Active:
+          input.model.providerId === "openai" &&
+          input.model.modelId.toLowerCase().includes("gpt-6.3-astra") &&
+          input.model.credentialKind === "apiKey",
+        startedAtMs: now,
+        elapsedActiveMs: 4200,
+        finishedAtMs: now + 4200,
+        error: null,
+        cycles: [
+          {
+            id: nextId("pcyc"),
+            runId,
+            cycleIndex: 1,
+            phaseSummary: "Mapped codebase & reproduced baseline behavior",
+            verifyPassed: input.verifyCommand ? false : null,
+            verifyExitCode: input.verifyCommand ? 1 : null,
+            lspErrors: 0,
+            filesTouched: isReadOnly ? 0 : 1,
+            addedLines: isReadOnly ? 0 : 4,
+            removedLines: isReadOnly ? 0 : 1,
+            auditVerdict: "continue",
+            auditReason: "Need to verify edge cases.",
+            tokensUsed: 1500,
+            durationMs: 2100,
+            createdAtMs: now + 2100,
+          },
+          {
+            id: nextId("pcyc"),
+            runId,
+            cycleIndex: 2,
+            phaseSummary: "Completed fix and passed objective verification",
+            verifyPassed: input.verifyCommand ? true : null,
+            verifyExitCode: input.verifyCommand ? 0 : null,
+            lspErrors: 0,
+            filesTouched: isReadOnly ? 0 : 1,
+            addedLines: isReadOnly ? 0 : 12,
+            removedLines: isReadOnly ? 0 : 3,
+            auditVerdict: "done",
+            auditReason: "All criteria satisfied with concrete diff.",
+            tokensUsed: 1880,
+            durationMs: 2100,
+            createdAtMs: now + 4200,
+          },
+        ],
+        diffs,
+        filesTouched: diffs.length,
+        addedLines: isReadOnly ? 0 : 12,
+        removedLines: isReadOnly ? 0 : 3,
+        canResume: false,
+        canApply: !isReadOnly && diffs.length > 0,
+      };
+      previewPersistentRuns.set(runId, view);
+      appendPreviewArenaMessage(
+        input.sessionId,
+        "assistant",
+        `### Persistent Goal Report\n\n- **Status:** Completed\n- **Model:** ${view.modelLabel}\n- **Progress:** 2/${view.maxCycles} cycles · 4s · 3380 tokens\n`,
+      );
+      return { ...view };
+    },
+    async resumePersistentRun(runId, steerNote) {
+      const existing = previewPersistentRuns.get(runId);
+      if (!existing) throw new Error(`Persistent run '${runId}' not found.`);
+      const updated: PersistentRunView_Serialize = {
+        ...existing,
+        status: "completed",
+        pendingSteerNote: steerNote?.trim() || null,
+        canResume: false,
+      };
+      previewPersistentRuns.set(runId, updated);
+      return { ...updated };
+    },
+    async pausePersistentRun(runId) {
+      const existing = previewPersistentRuns.get(runId);
+      if (!existing) throw new Error(`Persistent run '${runId}' not found.`);
+      const updated: PersistentRunView_Serialize = {
+        ...existing,
+        status: "paused",
+        canResume: true,
+      };
+      previewPersistentRuns.set(runId, updated);
+      return { ...updated };
+    },
+    async steerPersistentRun(runId, message) {
+      const existing = previewPersistentRuns.get(runId);
+      if (!existing) throw new Error(`Persistent run '${runId}' not found.`);
+      const updated: PersistentRunView_Serialize = {
+        ...existing,
+        pendingSteerNote: message.trim(),
+      };
+      previewPersistentRuns.set(runId, updated);
+      return { ...updated };
+    },
+    async cancelPersistentRun(runId) {
+      const existing = previewPersistentRuns.get(runId);
+      if (!existing) throw new Error(`Persistent run '${runId}' not found.`);
+      const updated: PersistentRunView_Serialize = {
+        ...existing,
+        status: "cancelled",
+        canResume: false,
+      };
+      previewPersistentRuns.set(runId, updated);
+      return { ...updated };
+    },
+    async applyPersistentRun(runId) {
+      const existing = previewPersistentRuns.get(runId);
+      if (!existing) throw new Error(`Persistent run '${runId}' not found.`);
+      const files = existing.diffs.map((d) => d.path);
+      const updated: PersistentRunView_Serialize = {
+        ...existing,
+        applied: true,
+        canApply: false,
+      };
+      previewPersistentRuns.set(runId, updated);
+      appendPreviewArenaMessage(
+        existing.sessionId,
+        "assistant",
+        `**Persistent Changes Applied**\n\nUpdated ${files.length} file(s): ${files.map((f) => `\`${f}\``).join(", ")}\n\nUse \`/undo\` anytime to revert.`,
+      );
+      return { run: { ...updated }, appliedFiles: files };
+    },
+    async discardPersistentRun(runId) {
+      return previewPersistentRuns.delete(runId);
+    },
+    async getPersistentRunBySession(sessionId) {
+      let latest: PersistentRunView_Serialize | null = null;
+      for (const run of previewPersistentRuns.values()) {
+        if (run.sessionId === sessionId) {
+          if (!latest || run.startedAtMs >= latest.startedAtMs) {
+            latest = run;
+          }
+        }
+      }
+      return latest ? { ...latest } : null;
     },
   };
 }
