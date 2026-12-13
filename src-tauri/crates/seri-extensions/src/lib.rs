@@ -53,12 +53,13 @@ pub use hooks::{
 };
 pub use injection_scan::{scan_for_injection, InjectionCategory, InjectionHit};
 pub use mcp::{
-    approve_stdio_server, cache_server_catalog, canonical_json_string, compute_server_identity,
-    compute_tool_fingerprint, expand_env_refs, filter_valid_mcp_grants, is_stdio_approved,
-    is_valid_mcp_server_name, mcp_grant_key, mcp_tool_name, mcp_tools_to_definitions,
-    parse_mcp_grant_key, parse_mcp_servers_file, parse_mcp_servers_file_with_env, redact_mcp_text,
-    sync_server_trust, McpClient, McpEndpoint, McpOAuthConfig, McpServerSpec,
-    McpServersParseResult, McpToolCallResult, McpToolDescriptor, McpTransportConfig,
+    approve_mcp_server, approve_stdio_server, cache_server_catalog, canonical_json_string,
+    compute_server_identity, compute_tool_fingerprint, expand_env_refs, filter_valid_mcp_grants,
+    is_server_approved, is_stdio_approved, is_valid_mcp_server_name, mcp_grant_key, mcp_tool_name,
+    mcp_tools_to_definitions, parse_mcp_grant_key, parse_mcp_servers_file,
+    parse_mcp_servers_file_with_env, redact_mcp_text, requires_explicit_server_approval,
+    sync_server_trust, verify_tool_fingerprint, McpClient, McpEndpoint, McpOAuthConfig,
+    McpServerSpec, McpServersParseResult, McpToolCallResult, McpToolDescriptor, McpTransportConfig,
     DEFAULT_MCP_TIMEOUT, MCP_PROTOCOL_VERSION, MCP_TOOL_PREFIX, TOOL_FINGERPRINT_HEX_LEN,
 };
 pub use memory::{
