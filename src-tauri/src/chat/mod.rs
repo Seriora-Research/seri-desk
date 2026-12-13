@@ -47,7 +47,7 @@ mod archivist;
 mod checkpoints;
 mod coordinator;
 mod router;
-mod routing;
+pub(crate) mod routing;
 
 #[cfg(test)]
 mod tests;

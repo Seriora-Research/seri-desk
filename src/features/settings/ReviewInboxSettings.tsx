@@ -38,10 +38,15 @@ function kindBadgeMeta(kind: ReviewProposalKind): { label: string; className: st
       return { label: "Memory", className: "bg-[#141e33] text-[#93c5fd]" };
     case "skill":
       return { label: "Skill", className: "bg-[#1f1910] text-[#fcd34d]" };
+    case "reflex-patch":
+      return { label: "Reflex Patch", className: "bg-[#1e1530] text-[#c4b5fd]" };
   }
 }
 
 function formatScopeLabel(kind: ReviewProposalKind, scope: string): string {
+  if (kind === "reflex-patch") {
+    return "Self-healed Reflex step";
+  }
   if (kind === "policy") {
     const tier = scope.replace(/^policy-/, "");
     return tier === "local-small"
@@ -294,12 +299,20 @@ export function ReviewInboxSettings() {
     let policy = 0;
     let memory = 0;
     let skill = 0;
+    let reflexPatch = 0;
     for (const item of pendingReviews) {
       if (item.proposal.kind === "policy") policy += 1;
       else if (item.proposal.kind === "memory") memory += 1;
       else if (item.proposal.kind === "skill") skill += 1;
+      else if (item.proposal.kind === "reflex-patch") reflexPatch += 1;
     }
-    return { all: pendingReviews.length, policy, memory, skill };
+    return {
+      all: pendingReviews.length,
+      policy,
+      memory,
+      skill,
+      "reflex-patch": reflexPatch,
+    };
   }, [pendingReviews]);
 
   const filteredReviews = useMemo(() => {
@@ -476,6 +489,7 @@ export function ReviewInboxSettings() {
                   { id: "policy", label: "Policy", count: counts.policy },
                   { id: "memory", label: "Memory", count: counts.memory },
                   { id: "skill", label: "Skills", count: counts.skill },
+                  { id: "reflex-patch", label: "Reflex", count: counts["reflex-patch"] },
                 ] as const
               )
                 .filter((pill) => pill.id === "all" || pill.count > 0)
