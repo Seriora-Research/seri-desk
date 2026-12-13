@@ -9,6 +9,7 @@ pub mod history;
 pub mod interrupt;
 pub mod loop_engine;
 pub mod modes;
+pub mod persistent;
 pub mod plan;
 pub mod prompt;
 pub mod reflex;
@@ -62,6 +63,14 @@ pub use loop_engine::{
 pub use modes::{
     ExecutionModeRegistry, ExecutionModeSpec, IsolationLevel, ModeLaneState, ModeLaneStatus,
     ModeProgressEvent,
+};
+pub use persistent::{
+    apply_audit_to_ledger, build_persistent_cycle_overlay, check_persistent_budget,
+    evaluate_stagnation, format_duration_compact, format_persistent_clock_block,
+    format_working_ledger_block, parse_self_audit_response, BudgetStopReason, CycleProgressMetrics,
+    PersistentAuditDecision, PersistentClockSnapshot, DEFAULT_PERSISTENT_DEADLINE_SECS,
+    DEFAULT_PERSISTENT_MAX_CYCLES, MAX_PERSISTENT_CYCLES, MAX_PERSISTENT_DEADLINE_SECS,
+    MIN_PERSISTENT_DEADLINE_SECS, PERSISTENT_SELF_AUDIT_SYSTEM_PROMPT, STAGNATION_PIVOT_THRESHOLD,
 };
 pub use plan::{
     ask_plan_questions_tool_definition, ask_user_tool_definition, execute_ask_plan_questions,

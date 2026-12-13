@@ -13,6 +13,7 @@ mod checkpoints;
 mod extensions;
 mod mailbox;
 mod migrations;
+mod persistent;
 mod projects;
 mod providers;
 mod reflexes;
