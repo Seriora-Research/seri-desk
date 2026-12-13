@@ -257,6 +257,15 @@ export function Sidebar() {
             </span>
           </span>
           <span className="flex shrink-0 items-center gap-1.5 transition-opacity duration-150 group-focus-within:opacity-0 group-hover:opacity-0">
+            {session.runtimeKind === "acp" && (
+              <span
+                data-testid={`session-acp-${session.id}`}
+                title="Google Antigravity (ACP) session"
+                className="rounded bg-[#141e33] px-1 py-0.5 font-mono text-[9px] font-medium text-[#93c5fd]"
+              >
+                ACP
+              </span>
+            )}
             {session.workspaceMode === "worktree" && (
               <GitBranch
                 aria-label="Isolated worktree"

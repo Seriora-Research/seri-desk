@@ -499,4 +499,51 @@ describe("Settings: Providers, Subscriptions & Local Models", () => {
       ],
     });
   });
+
+  it("manages Google Antigravity (ACP) runtime status, custom path, login, and surfaces models in ModelSwitcher", async () => {
+    const { modal } = await openSettingsSection("subscriptions", {
+      providerKeys: { google: "AIzaSyExampleKey1234567890" },
+    });
+
+    const acpSection = await within(modal).findByTestId("antigravity-acp-section");
+    await waitFor(() => {
+      expect(within(acpSection).getByTestId("acp-status-badge")).toHaveTextContent("CLI not found");
+    });
+    expect(within(acpSection).getByTestId("acp-install-hint")).toHaveTextContent("agy acp --login");
+    expect(within(acpSection).getByTestId("acp-login-btn")).toBeDisabled();
+
+    fireEvent.click(within(acpSection).getByTestId("acp-binary-path-toggle"));
+    fireEvent.change(within(acpSection).getByTestId("acp-binary-path-input"), {
+      target: { value: "/usr/local/bin/agy" },
+    });
+    fireEvent.click(within(acpSection).getByTestId("acp-binary-path-save"));
+
+    await waitFor(() => {
+      expect(within(acpSection).getByTestId("acp-status-badge")).toHaveTextContent(
+        "Sign in required",
+      );
+    });
+    expect(within(acpSection).getByTestId("acp-login-btn")).not.toBeDisabled();
+
+    fireEvent.click(within(acpSection).getByTestId("acp-login-btn"));
+    await waitFor(() => {
+      expect(within(acpSection).getByTestId("acp-status-badge")).toHaveTextContent("Connected");
+      expect(within(acpSection).getByTestId("acp-feedback")).toHaveTextContent("Loaded 1 model(s)");
+    });
+
+    // Close Settings and verify Antigravity ACP model appears distinctly in ModelSwitcher
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => {
+      expect(screen.queryByTestId("settings-modal")).not.toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByTestId("model-switcher-btn"));
+    const switcherMenu = await screen.findByTestId("model-switcher-popover");
+    expect(within(switcherMenu).getByText("Google Antigravity")).toBeInTheDocument();
+    expect(within(switcherMenu).getByText("ACP")).toBeInTheDocument();
+    const acpOption = within(switcherMenu).getByTestId(
+      "model-option-subscription-antigravity-acp-gemini-3.1-pro",
+    );
+    expect(acpOption.querySelector('[data-provider-logo="antigravity-acp"]')).not.toBeNull();
+  });
 });
