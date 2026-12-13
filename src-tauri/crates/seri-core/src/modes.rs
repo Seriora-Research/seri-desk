@@ -113,6 +113,16 @@ impl ExecutionModeRegistry {
             supports_verification: true,
             max_lanes: 1,
         });
+        reg.register(ExecutionModeSpec {
+            id: "swarm".to_string(),
+            slash_command: "/swarm".to_string(),
+            title: "Agent Swarm".to_string(),
+            description: "Decompose a complex task into 2–5 coordinated parallel workers sharing progress over the mailbox.".to_string(),
+            default_isolation: IsolationLevel::OverlayCow,
+            supports_multi_model: true,
+            supports_verification: true,
+            max_lanes: 5,
+        });
         reg
     }
 
@@ -153,11 +163,15 @@ mod tests {
             reg.find_by_slash("/persistent").map(|m| m.id.as_str()),
             Some("persistent")
         );
+        assert_eq!(
+            reg.find_by_slash("/swarm").map(|m| m.id.as_str()),
+            Some("swarm")
+        );
 
         reg.register(ExecutionModeSpec {
-            id: "swarm".to_string(),
-            slash_command: "/swarm".to_string(),
-            title: "Agent Swarm".to_string(),
+            id: "redteam".to_string(),
+            slash_command: "/redteam".to_string(),
+            title: "Red Team".to_string(),
             description: "Coordinate N parallel agents across subtasks.".to_string(),
             default_isolation: IsolationLevel::OverlayCow,
             supports_multi_model: true,
@@ -165,8 +179,9 @@ mod tests {
             max_lanes: 6,
         });
 
-        assert_eq!(reg.list().len(), 3);
+        assert_eq!(reg.list().len(), 4);
         assert!(reg.find_by_slash("/swarm").is_some());
         assert!(reg.find_by_slash("/persistent").is_some());
+        assert!(reg.find_by_slash("/redteam").is_some());
     }
 }
