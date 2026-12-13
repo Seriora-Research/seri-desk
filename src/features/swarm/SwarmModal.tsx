@@ -1,6 +1,7 @@
 import { Check, Layers, Network, Play, ShieldCheck, X } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import type { IsolationLevel } from "../../bindings/tauri";
+import { InfoTooltip } from "../../components/ui";
 import { useAppSelector } from "../../stores/appStore";
 import { catalogModelKey, modelToContenderSpec } from "../arena/arenaModels";
 import { SearchableModelPicker } from "../arena/SearchableModelPicker";
@@ -193,13 +194,19 @@ export function SwarmModal() {
         {/* Body */}
         <div className="flex flex-1 flex-col gap-4 overflow-y-auto px-5 py-2">
           <div className="flex flex-col gap-1.5">
-            <label
-              htmlFor="swarm-prompt-input"
-              className="text-[11.5px] font-medium text-[#A1A1AA]"
-            >
-              Task Prompt{" "}
-              <span className="font-normal text-[#52525B]">(leave blank to save defaults)</span>
-            </label>
+            <div className="flex items-center gap-1.5">
+              <label
+                htmlFor="swarm-prompt-input"
+                className="text-[11.5px] font-medium text-[#A1A1AA]"
+              >
+                Task Prompt{" "}
+                <span className="font-normal text-[#52525B]">(leave blank to save defaults)</span>
+              </label>
+              <InfoTooltip
+                label="Task Prompt"
+                text="The overall task the Coordinator will split into parallel workstreams across specialized workers."
+              />
+            </div>
             <textarea
               id="swarm-prompt-input"
               data-testid="swarm-prompt-input"
@@ -212,7 +219,13 @@ export function SwarmModal() {
           </div>
 
           <div className="flex flex-col gap-1.5">
-            <span className="text-[11.5px] font-medium text-[#A1A1AA]">Coordinator Model</span>
+            <div className="flex items-center gap-1.5">
+              <span className="text-[11.5px] font-medium text-[#A1A1AA]">Coordinator Model</span>
+              <InfoTooltip
+                label="Coordinator Model"
+                text="Plans worker assignments, coordinates handoffs, and resolves overlapping file edits during integration."
+              />
+            </div>
             <SearchableModelPicker
               models={selectableModels}
               value={coordinatorKey}
@@ -225,7 +238,13 @@ export function SwarmModal() {
           <div className="flex flex-col gap-2 rounded-xl bg-white/[0.025] px-3.5 py-2.5">
             <div className="flex items-center justify-between">
               <div>
-                <div className="text-[12px] font-medium text-[#E4E4E7]">Dedicated Worker Model</div>
+                <div className="flex items-center gap-1.5 text-[12px] font-medium text-[#E4E4E7]">
+                  <span>Dedicated Worker Model</span>
+                  <InfoTooltip
+                    label="Dedicated Worker Model"
+                    text="Optional separate model for worker sessions — e.g. a faster model for parallel coding while a frontier model coordinates."
+                  />
+                </div>
                 <div className="text-[11px] text-[#71717A]">
                   Use a different or faster model for parallel workers.
                 </div>
@@ -261,7 +280,13 @@ export function SwarmModal() {
 
           <div className="grid grid-cols-2 gap-4">
             <div className="flex flex-col gap-1.5">
-              <span className="text-[11.5px] font-medium text-[#A1A1AA]">Max Workers</span>
+              <div className="flex items-center gap-1.5">
+                <span className="text-[11.5px] font-medium text-[#A1A1AA]">Max Workers</span>
+                <InfoTooltip
+                  label="Max Workers"
+                  text="Upper limit on how many parallel worker agents the Coordinator can spawn for this task."
+                />
+              </div>
               <div className="grid grid-cols-4 gap-1 rounded-xl bg-white/[0.03] p-1">
                 {WORKER_COUNTS.map((count) => (
                   <button
@@ -282,7 +307,13 @@ export function SwarmModal() {
             </div>
 
             <div className="flex flex-col gap-1.5">
-              <span className="text-[11.5px] font-medium text-[#A1A1AA]">Isolation</span>
+              <div className="flex items-center gap-1.5">
+                <span className="text-[11.5px] font-medium text-[#A1A1AA]">Isolation</span>
+                <InfoTooltip
+                  label="Isolation"
+                  text="Overlay CoW isolates each worker's edits until merged & applied; Read-Only runs parallel analysis without writing files."
+                />
+              </div>
               <div className="grid grid-cols-2 gap-1 rounded-xl bg-white/[0.03] p-1">
                 <button
                   type="button"
@@ -314,9 +345,18 @@ export function SwarmModal() {
           </div>
 
           <div className="flex flex-col gap-1.5">
-            <label htmlFor="swarm-verify-cmd" className="text-[11.5px] font-medium text-[#A1A1AA]">
-              Verify Command <span className="font-normal text-[#52525B]">(optional)</span>
-            </label>
+            <div className="flex items-center gap-1.5">
+              <label
+                htmlFor="swarm-verify-cmd"
+                className="text-[11.5px] font-medium text-[#A1A1AA]"
+              >
+                Verify Command <span className="font-normal text-[#52525B]">(optional)</span>
+              </label>
+              <InfoTooltip
+                label="Verify Command"
+                text="Test or build command run at 0 tokens on the merged Swarm patch before you apply it."
+              />
+            </div>
             <input
               id="swarm-verify-cmd"
               data-testid="swarm-verify-input"

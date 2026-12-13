@@ -1,6 +1,7 @@
 import { Check, Infinity as InfinityIcon, Layers, Play, ShieldCheck, X } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import type { IsolationLevel } from "../../bindings/tauri";
+import { InfoTooltip } from "../../components/ui";
 import { useAppSelector } from "../../stores/appStore";
 import { catalogModelKey, modelToContenderSpec } from "../arena/arenaModels";
 import { SearchableModelPicker } from "../arena/SearchableModelPicker";
@@ -219,13 +220,19 @@ export function PersistentModal() {
         {/* Body */}
         <div className="flex flex-1 flex-col gap-4 overflow-y-auto px-5 py-2">
           <div className="flex flex-col gap-1.5">
-            <label
-              htmlFor="persistent-goal-input"
-              className="text-[11.5px] font-medium text-[#A1A1AA]"
-            >
-              Goal{" "}
-              <span className="font-normal text-[#52525B]">(leave blank to save defaults)</span>
-            </label>
+            <div className="flex items-center gap-1.5">
+              <label
+                htmlFor="persistent-goal-input"
+                className="text-[11.5px] font-medium text-[#A1A1AA]"
+              >
+                Goal{" "}
+                <span className="font-normal text-[#52525B]">(leave blank to save defaults)</span>
+              </label>
+              <InfoTooltip
+                label="Goal"
+                text="The long-horizon objective the agent will work on across cycles until verified or stopped."
+              />
+            </div>
             <textarea
               id="persistent-goal-input"
               data-testid="persistent-goal-input"
@@ -239,7 +246,13 @@ export function PersistentModal() {
 
           {/* Model selector */}
           <div className="flex flex-col gap-1.5">
-            <span className="text-[11.5px] font-medium text-[#A1A1AA]">Model</span>
+            <div className="flex items-center gap-1.5">
+              <span className="text-[11.5px] font-medium text-[#A1A1AA]">Model</span>
+              <InfoTooltip
+                label="Model"
+                text="The AI model used to execute each autonomous cycle and self-audit progress."
+              />
+            </div>
             <SearchableModelPicker
               models={selectableModels}
               value={modelKey}
@@ -252,7 +265,13 @@ export function PersistentModal() {
           {/* Horizon & Cycles */}
           <div className="grid grid-cols-2 gap-4">
             <div className="flex flex-col gap-1.5">
-              <span className="text-[11.5px] font-medium text-[#A1A1AA]">Time Horizon</span>
+              <div className="flex items-center gap-1.5">
+                <span className="text-[11.5px] font-medium text-[#A1A1AA]">Time Horizon</span>
+                <InfoTooltip
+                  label="Time Horizon"
+                  text="Hard time limit for the run. The agent paces its work against this clock and stops cleanly when reached."
+                />
+              </div>
               <div className="grid grid-cols-4 gap-1 rounded-xl bg-white/[0.03] p-1">
                 {HORIZON_PRESETS.map((preset) => (
                   <button
@@ -273,7 +292,13 @@ export function PersistentModal() {
             </div>
 
             <div className="flex flex-col gap-1.5">
-              <span className="text-[11.5px] font-medium text-[#A1A1AA]">Max Cycles</span>
+              <div className="flex items-center gap-1.5">
+                <span className="text-[11.5px] font-medium text-[#A1A1AA]">Max Cycles</span>
+                <InfoTooltip
+                  label="Max Cycles"
+                  text="Maximum number of work-verify-audit iterations before pausing automatically."
+                />
+              </div>
               <div className="grid grid-cols-3 gap-1 rounded-xl bg-white/[0.03] p-1">
                 {CYCLE_PRESETS.map((count) => (
                   <button
@@ -297,12 +322,18 @@ export function PersistentModal() {
           {/* Optional Hard Budget Caps */}
           <div className="grid grid-cols-2 gap-4">
             <div className="flex flex-col gap-1.5">
-              <label
-                htmlFor="persistent-token-cap"
-                className="text-[11.5px] font-medium text-[#A1A1AA]"
-              >
-                Token Cap <span className="font-normal text-[#52525B]">(optional)</span>
-              </label>
+              <div className="flex items-center gap-1.5">
+                <label
+                  htmlFor="persistent-token-cap"
+                  className="text-[11.5px] font-medium text-[#A1A1AA]"
+                >
+                  Token Cap <span className="font-normal text-[#52525B]">(optional)</span>
+                </label>
+                <InfoTooltip
+                  label="Token Cap"
+                  text="Stops the run once total input + output tokens reach this ceiling."
+                />
+              </div>
               <input
                 id="persistent-token-cap"
                 type="number"
@@ -316,12 +347,18 @@ export function PersistentModal() {
             </div>
 
             <div className="flex flex-col gap-1.5">
-              <label
-                htmlFor="persistent-cost-cap"
-                className="text-[11.5px] font-medium text-[#A1A1AA]"
-              >
-                Cost Cap USD <span className="font-normal text-[#52525B]">(optional)</span>
-              </label>
+              <div className="flex items-center gap-1.5">
+                <label
+                  htmlFor="persistent-cost-cap"
+                  className="text-[11.5px] font-medium text-[#A1A1AA]"
+                >
+                  Cost Cap USD <span className="font-normal text-[#52525B]">(optional)</span>
+                </label>
+                <InfoTooltip
+                  label="Cost Cap USD"
+                  text="Hard spending limit in USD for API-key runs. Stops safely when reached."
+                />
+              </div>
               <input
                 id="persistent-cost-cap"
                 type="number"
@@ -338,7 +375,13 @@ export function PersistentModal() {
           {/* Isolation + Verify Command */}
           <div className="grid grid-cols-2 gap-4">
             <div className="flex flex-col gap-1.5">
-              <span className="text-[11.5px] font-medium text-[#A1A1AA]">Isolation</span>
+              <div className="flex items-center gap-1.5">
+                <span className="text-[11.5px] font-medium text-[#A1A1AA]">Isolation</span>
+                <InfoTooltip
+                  label="Isolation"
+                  text="Overlay CoW stages edits safely in memory until you click Apply; Read-Only inspects without editing files."
+                />
+              </div>
               <div className="grid grid-cols-2 gap-1 rounded-xl bg-white/[0.03] p-1">
                 <button
                   type="button"
@@ -369,12 +412,18 @@ export function PersistentModal() {
             </div>
 
             <div className="flex flex-col gap-1.5">
-              <label
-                htmlFor="persistent-verify-cmd"
-                className="text-[11.5px] font-medium text-[#A1A1AA]"
-              >
-                Verify Command <span className="font-normal text-[#52525B]">(optional)</span>
-              </label>
+              <div className="flex items-center gap-1.5">
+                <label
+                  htmlFor="persistent-verify-cmd"
+                  className="text-[11.5px] font-medium text-[#A1A1AA]"
+                >
+                  Verify Command <span className="font-normal text-[#52525B]">(optional)</span>
+                </label>
+                <InfoTooltip
+                  label="Verify Command"
+                  text="Shell check run at 0 tokens after every cycle (e.g. cargo test) to prove changes actually pass."
+                />
+              </div>
               <input
                 id="persistent-verify-cmd"
                 data-testid="persistent-verify-input"
@@ -389,13 +438,19 @@ export function PersistentModal() {
 
           {/* Done Criteria + Self-Audit Toggle */}
           <div className="flex flex-col gap-1.5">
-            <label
-              htmlFor="persistent-criteria-input"
-              className="text-[11.5px] font-medium text-[#A1A1AA]"
-            >
-              Done Criteria{" "}
-              <span className="font-normal text-[#52525B]">(optional, 1 per line)</span>
-            </label>
+            <div className="flex items-center gap-1.5">
+              <label
+                htmlFor="persistent-criteria-input"
+                className="text-[11.5px] font-medium text-[#A1A1AA]"
+              >
+                Done Criteria{" "}
+                <span className="font-normal text-[#52525B]">(optional, 1 per line)</span>
+              </label>
+              <InfoTooltip
+                label="Done Criteria"
+                text="Concrete requirements checked at the end of each cycle before the goal can be marked complete."
+              />
+            </div>
             <textarea
               id="persistent-criteria-input"
               rows={2}
@@ -408,7 +463,13 @@ export function PersistentModal() {
 
           <div className="flex items-center justify-between rounded-xl bg-white/[0.025] px-3.5 py-2.5">
             <div>
-              <div className="text-[12px] font-medium text-[#E4E4E7]">Self-Audit Critic</div>
+              <div className="flex items-center gap-1.5 text-[12px] font-medium text-[#E4E4E7]">
+                <span>Self-Audit Critic</span>
+                <InfoTooltip
+                  label="Self-Audit Critic"
+                  text="Audits real diff and test evidence after each cycle to prevent premature completion or infinite loops."
+                />
+              </div>
               <div className="text-[11px] text-[#71717A]">
                 Verifies concrete diff &amp; test evidence before accepting completion.
               </div>
