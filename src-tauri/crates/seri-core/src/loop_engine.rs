@@ -365,6 +365,7 @@ struct PlannedToolCall {
     id: String,
     name: String,
     arguments: Value,
+    parse_error: Option<String>,
 }
 
 #[derive(Debug, Default)]
@@ -914,6 +915,50 @@ where
             if turn_cancel.is_cancelled() || plan_submitted {
                 break;
             }
+            if let Some(parse_err) = &call.parse_error {
+                if !read_batch.is_empty() {
+                    flush_read_batch(
+                        &mut read_batch,
+                        &ctx,
+                        tools,
+                        turn_cancel.clone(),
+                        &mut tool_results,
+                        &mut answered_ids,
+                        &mut withheld_tool_call_ids,
+                        &mut consecutive_denials,
+                        &mut stop_after_destructive,
+                        &mut plan_submitted,
+                        &mut total_usage,
+                        &mut step_costs,
+                        &mut on_event,
+                    )
+                    .await;
+                    if turn_cancel.is_cancelled() || plan_submitted {
+                        break;
+                    }
+                }
+                on_event(TurnEvent::ToolCall {
+                    call_id: call.id.clone(),
+                    name: call.name.clone(),
+                    arguments_json: "{}".to_string(),
+                });
+                apply_tool_outcome(
+                    call,
+                    ToolExecutionOutcome::Error {
+                        message: parse_err.clone(),
+                    },
+                    &mut tool_results,
+                    &mut answered_ids,
+                    &mut withheld_tool_call_ids,
+                    &mut consecutive_denials,
+                    &mut stop_after_destructive,
+                    &mut plan_submitted,
+                    &mut total_usage,
+                    &mut step_costs,
+                    &mut on_event,
+                );
+                continue;
+            }
             if tools.is_read_only(&call.name) {
                 read_batch.push(call.clone());
                 continue;
@@ -1246,14 +1291,26 @@ where
                 name,
                 arguments,
             } => {
-                if !is_incomplete_tool_call_arguments(&arguments)
-                    && seen_call_ids.insert(id.clone())
-                {
-                    tool_calls.push(PlannedToolCall {
-                        id,
-                        name,
-                        arguments,
-                    });
+                if seen_call_ids.insert(id.clone()) {
+                    if is_incomplete_tool_call_arguments(&arguments) {
+                        let raw_preview: String =
+                            arguments.as_str().unwrap_or("").chars().take(180).collect();
+                        tool_calls.push(PlannedToolCall {
+                            id,
+                            name,
+                            arguments: Value::Object(serde_json::Map::new()),
+                            parse_error: Some(format!(
+                                "Malformed or truncated JSON arguments for tool call (expected a valid JSON object). Fragment: {raw_preview}. Retry with valid, complete JSON arguments."
+                            )),
+                        });
+                    } else {
+                        tool_calls.push(PlannedToolCall {
+                            id,
+                            name,
+                            arguments,
+                            parse_error: None,
+                        });
+                    }
                 }
             }
             StreamChunk::Usage {
@@ -1291,20 +1348,44 @@ where
         if seen_call_ids.contains(&id) {
             continue;
         }
-        let parsed: Value = if partial.arguments_raw.trim().is_empty() {
-            Value::Object(serde_json::Map::new())
+        let parsed: Result<Value, String> = if partial.arguments_raw.trim().is_empty() {
+            Ok(Value::Object(serde_json::Map::new()))
         } else {
-            match serde_json::from_str(&partial.arguments_raw) {
-                Ok(val) => val,
-                Err(_) => continue,
-            }
+            serde_json::from_str::<Value>(&partial.arguments_raw).map_err(|err| err.to_string())
         };
-        if !is_incomplete_tool_call_arguments(&parsed) && seen_call_ids.insert(id.clone()) {
-            tool_calls.push(PlannedToolCall {
-                id,
-                name,
-                arguments: parsed,
-            });
+        if seen_call_ids.insert(id.clone()) {
+            match parsed {
+                Ok(val) if !is_incomplete_tool_call_arguments(&val) => {
+                    tool_calls.push(PlannedToolCall {
+                        id,
+                        name,
+                        arguments: val,
+                        parse_error: None,
+                    });
+                }
+                Ok(_) => {
+                    let raw_preview: String = partial.arguments_raw.chars().take(180).collect();
+                    tool_calls.push(PlannedToolCall {
+                        id,
+                        name,
+                        arguments: Value::Object(serde_json::Map::new()),
+                        parse_error: Some(format!(
+                            "Tool call arguments must be a JSON object. Fragment: {raw_preview}. Retry with a valid JSON object."
+                        )),
+                    });
+                }
+                Err(err) => {
+                    let raw_preview: String = partial.arguments_raw.chars().take(180).collect();
+                    tool_calls.push(PlannedToolCall {
+                        id,
+                        name,
+                        arguments: Value::Object(serde_json::Map::new()),
+                        parse_error: Some(format!(
+                            "Malformed or truncated JSON arguments ({err}). Fragment: {raw_preview}. Retry with valid, complete JSON arguments."
+                        )),
+                    });
+                }
+            }
         }
     }
 
@@ -2454,5 +2535,79 @@ mod tests {
 
         assert_eq!(summary_calls.load(Ordering::SeqCst), 1);
         assert_eq!(outcome2.compaction_hold.map(|h| h.remaining_turns), Some(9));
+    }
+
+    #[tokio::test]
+    async fn malformed_tool_call_json_returns_error_tool_result_and_lets_model_recover() {
+        let (db, session_id) = setup_db_session();
+        let registry = SessionTurnRegistry::new();
+        let (streamer, seen) = ScriptedStreamer::from_results(vec![
+            Ok(vec![
+                Ok(StreamChunk::ToolCallComplete {
+                    id: "call-bad-json".to_string(),
+                    name: "read_file".to_string(),
+                    arguments: Value::String("{\"path\": \"Cargo.toml".to_string()),
+                }),
+                Ok(StreamChunk::Done {
+                    finish_reason: FinishReason::ToolCalls,
+                }),
+            ]),
+            Ok(vec![
+                Ok(StreamChunk::TextDelta("Recovered cleanly.".to_string())),
+                Ok(StreamChunk::Done {
+                    finish_reason: FinishReason::Stop,
+                }),
+            ]),
+        ]);
+        let (summarizer, _) =
+            StubSummarizer::new(r#"{"goal":"g","progress":"p","blockers":"","next_steps":"n"}"#);
+        let mut archive = ConversationArchive::from_messages(vec![text_msg(
+            MessageRole::User,
+            "Read Cargo.toml",
+        )]);
+        let ctx = TurnContext {
+            project_id: GENERAL_PROJECT_ID.to_string(),
+            session_id,
+            workspace_roots: Vec::new(),
+            base_request: base_request("anthropic", true),
+            config: TurnConfig::default(),
+            compaction_hold: None,
+        };
+
+        let mut events = Vec::new();
+        let outcome = run_turn(
+            ctx,
+            &mut archive,
+            &db,
+            &registry,
+            &streamer,
+            &summarizer,
+            &NoopToolExecutor,
+            CancellationToken::new(),
+            |ev| events.push(ev),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(outcome.reason, DoneReason::NoToolCall);
+        assert_eq!(outcome.iterations, 2);
+        assert!(events.iter().any(|ev| matches!(
+            ev,
+            TurnEvent::ToolResult {
+                call_id,
+                is_error: true,
+                output_preview,
+                ..
+            } if call_id == "call-bad-json" && output_preview.contains("Malformed or truncated JSON")
+        )));
+        let reqs = seen.lock().unwrap();
+        assert_eq!(reqs.len(), 2);
+        assert!(reqs[1].messages.iter().any(|m| {
+            m.role == MessageRole::Tool
+                && m.parts.iter().any(|p| {
+                    matches!(p, ContentPart::ToolResult { tool_call_id, is_error: true, content }
+                        if tool_call_id == "call-bad-json" && content.contains("Malformed or truncated JSON"))
+                })
+        }));
     }
 }
