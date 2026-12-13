@@ -2334,6 +2334,7 @@ pub(crate) fn post_tool_status_phrase(name: &str) -> String {
         "read_file" | "glob" | "grep" => "Analyzing codebase…".to_string(),
         "edit" | "write_file" => "Refining changes…".to_string(),
         "web_search" | "web_fetch" => "Reviewing findings…".to_string(),
+        "send_session_message" => "Coordinating with swarm…".to_string(),
         _ => "Thinking…".to_string(),
     }
 }
@@ -2347,6 +2348,11 @@ pub(crate) fn format_tool_activity(name: &str, arguments_json: &str) -> String {
     let pattern = parsed
         .as_ref()
         .and_then(|v| v.get("pattern").and_then(Value::as_str));
+    let target = parsed
+        .as_ref()
+        .and_then(|v| v.get("target").and_then(Value::as_str))
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
 
     match name {
         "read_file" => match path {
@@ -2371,6 +2377,17 @@ pub(crate) fn format_tool_activity(name: &str, arguments_json: &str) -> String {
         },
         "web_search" => "Searching web".to_string(),
         "web_fetch" => "Reading web page".to_string(),
+        "send_session_message" => match target {
+            Some(t) => format!(
+                "Messaging {}",
+                if t.starts_with('@') {
+                    t.to_string()
+                } else {
+                    format!("@{t}")
+                }
+            ),
+            None => "Sharing handoff".to_string(),
+        },
         _ => "Working…".to_string(),
     }
 }
