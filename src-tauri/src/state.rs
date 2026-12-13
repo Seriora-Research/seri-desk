@@ -156,6 +156,8 @@ pub struct AppState {
     pub persistent_cancels: Arc<Mutex<HashMap<String, crate::persistent::PersistentRunControl>>>,
     pub persistent_overlays:
         Arc<Mutex<HashMap<String, crate::persistent::StoredPersistentOverlay>>>,
+    pub swarm_cancels: Arc<Mutex<HashMap<String, crate::swarm::SwarmRunControl>>>,
+    pub swarm_runs: Arc<Mutex<HashMap<String, crate::swarm::StoredSwarmRun>>>,
     pub grok_pending_endpoints: Arc<Mutex<HashMap<String, GrokOidcEndpoints>>>,
     pub scheduler_cancel: CancellationToken,
     pub quitting: Arc<AtomicBool>,
@@ -243,6 +245,8 @@ impl AppState {
             arena_runs: Arc::new(Mutex::new(HashMap::new())),
             persistent_cancels: Arc::new(Mutex::new(HashMap::new())),
             persistent_overlays: Arc::new(Mutex::new(HashMap::new())),
+            swarm_cancels: Arc::new(Mutex::new(HashMap::new())),
+            swarm_runs: Arc::new(Mutex::new(HashMap::new())),
             grok_pending_endpoints: Arc::new(Mutex::new(HashMap::new())),
             scheduler_cancel: CancellationToken::new(),
             quitting: Arc::new(AtomicBool::new(false)),
