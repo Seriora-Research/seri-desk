@@ -1,0 +1,153 @@
+use std::net::IpAddr;
+
+use tokio_util::sync::CancellationToken;
+use url::Url;
+
+use crate::error::ToolError;
+use crate::tools::web::is_blocked_ip;
+
+const BLOCKED_METADATA_HOSTS: &[&str] = &[
+    "metadata.google.internal",
+    "metadata.goog",
+    "metadata.azure.com",
+    "instance-data",
+];
+
+const SENSITIVE_HOST_KEYWORDS: &[&str] = &[
+    "checkout.stripe.com",
+    "pay.google.com",
+    "paypal.com",
+    "accounts.google.com",
+    "login.microsoftonline.com",
+    "auth0.com",
+    "okta.com",
+];
+
+const SENSITIVE_PATH_SEGMENTS: &[&str] = &[
+    "/checkout",
+    "/payment",
+    "/billing",
+    "/pay/",
+    "/signin",
+    "/sign-in",
+    "/login",
+    "/oauth",
+    "/authorize",
+];
+
+pub fn is_localhost_url(url: &Url) -> bool {
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    let normalized = host
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    if normalized == "localhost" {
+        return true;
+    }
+    normalized
+        .parse::<IpAddr>()
+        .map(|ip| ip.is_loopback())
+        .unwrap_or(false)
+}
+
+pub fn is_sensitive_auth_or_payment_url(raw_url: &str) -> bool {
+    let Ok(parsed) = Url::parse(raw_url.trim()) else {
+        return false;
+    };
+    let host = parsed
+        .host_str()
+        .map(|h| h.to_ascii_lowercase())
+        .unwrap_or_default();
+    if SENSITIVE_HOST_KEYWORDS
+        .iter()
+        .any(|needle| host == *needle || host.ends_with(&format!(".{needle}")))
+    {
+        return true;
+    }
+    let path = parsed.path().to_ascii_lowercase();
+    SENSITIVE_PATH_SEGMENTS.iter().any(|seg| path.contains(seg))
+}
+
+fn is_ip_allowed_for_browser(ip: IpAddr, allow_localhost: bool) -> bool {
+    if allow_localhost && ip.is_loopback() {
+        return true;
+    }
+    !is_blocked_ip(ip)
+}
+
+pub async fn validate_browser_url(
+    raw_url: &str,
+    allow_localhost: bool,
+    cancel: &CancellationToken,
+) -> Result<Url, ToolError> {
+    let trimmed = raw_url.trim();
+    if trimmed.is_empty() {
+        return Err(ToolError::InvalidInput("URL cannot be empty".to_string()));
+    }
+    let parsed = Url::parse(trimmed)
+        .map_err(|err| ToolError::InvalidInput(format!("invalid URL \"{trimmed}\": {err}")))?;
+
+    match parsed.scheme() {
+        "http" | "https" => {}
+        scheme => {
+            return Err(ToolError::Containment(format!(
+                "Browser blocked non-HTTP scheme \"{scheme}\": only http:// and https:// are permitted"
+            )));
+        }
+    }
+
+    let host = parsed
+        .host_str()
+        .filter(|h| !h.is_empty())
+        .ok_or_else(|| ToolError::InvalidInput("URL must contain a host".to_string()))?;
+
+    let host_lower = host.trim_end_matches('.').to_ascii_lowercase();
+    if BLOCKED_METADATA_HOSTS.contains(&host_lower.as_str()) {
+        return Err(ToolError::Containment(format!(
+            "Browser SSRF blocked: cloud metadata host \"{host}\" is forbidden"
+        )));
+    }
+
+    let port = parsed
+        .port_or_known_default()
+        .ok_or_else(|| ToolError::InvalidInput("URL has no known port".to_string()))?;
+
+    let lookup_host = host.trim_start_matches('[').trim_end_matches(']');
+    if let Ok(ip) = lookup_host.parse::<IpAddr>() {
+        if !is_ip_allowed_for_browser(ip, allow_localhost) {
+            return Err(ToolError::Containment(format!(
+                "Browser SSRF blocked: target IP {ip} is not allowed (allow_localhost={allow_localhost})"
+            )));
+        }
+        return Ok(parsed);
+    }
+
+    let addrs = tokio::select! {
+        biased;
+        () = cancel.cancelled() => return Err(ToolError::Cancelled),
+        res = tokio::net::lookup_host((lookup_host, port)) => {
+            res.map_err(|err| ToolError::Execution(format!("DNS resolution failed for \"{host}\": {err}")))?
+        }
+    };
+
+    let resolved: Vec<_> = addrs.collect();
+    if resolved.is_empty() {
+        return Err(ToolError::Execution(format!(
+            "DNS resolution returned no addresses for \"{host}\""
+        )));
+    }
+
+    for addr in &resolved {
+        if !is_ip_allowed_for_browser(addr.ip(), allow_localhost) {
+            return Err(ToolError::Containment(format!(
+                "Browser SSRF blocked: \"{host}\" resolved to restricted IP {} (allow_localhost={allow_localhost})",
+                addr.ip()
+            )));
+        }
+    }
+
+    Ok(parsed)
+}
