@@ -6,6 +6,7 @@ import type {
   AddApiKeyAccountResult_Serialize,
   AppInfo,
   ApplyArenaOutcome_Serialize,
+  ApplyPersistentOutcome_Serialize,
   ArchivistConfig,
   ArenaContenderSpec_Deserialize,
   ArenaDefaultsConfig_Deserialize,
@@ -52,6 +53,9 @@ import type {
   PermissionMode,
   PermissionPolicy_Deserialize,
   PermissionPolicy_Serialize,
+  PersistentDefaultsConfig_Deserialize,
+  PersistentDefaultsConfig_Serialize,
+  PersistentRunView_Serialize,
   PlanRecord_Serialize,
   PlanStatus,
   PluginSummary_Serialize,
@@ -342,6 +346,13 @@ export interface AppState {
   arenaAppliedNotice: { label: string; files: string[] } | null;
   arenaAppliedNoticeBySession: Record<string, { label: string; files: string[] } | null>;
   arenaPanelDismissedBySession: Record<string, boolean>;
+  persistentOpen: boolean;
+  persistentInitialGoal: string;
+  persistentDefaults: PersistentDefaultsConfig_Serialize | null;
+  persistentRunsBySession: Record<string, PersistentRunView_Serialize>;
+  persistentLiveBySession: Record<string, ModeProgressEvent_Deserialize>;
+  persistentApplying: boolean;
+  persistentAppliedNoticeBySession: Record<string, { files: string[] } | null>;
 }
 
 export interface AppActions {
@@ -663,6 +674,44 @@ export interface AppActions {
     sessionId?: string,
   ) => Promise<ArenaRunView_Serialize | null>;
   applyArenaGraft: (sessionId?: string) => Promise<ApplyArenaOutcome_Serialize | null>;
+  openPersistent: (initialGoal?: string) => void;
+  closePersistent: () => void;
+  loadPersistentDefaults: (
+    projectId?: string | null,
+  ) => Promise<PersistentDefaultsConfig_Serialize | null>;
+  savePersistentDefaults: (
+    config: PersistentDefaultsConfig_Deserialize,
+    projectId?: string | null,
+  ) => Promise<PersistentDefaultsConfig_Serialize | null>;
+  loadPersistentRunForSession: (sessionId: string) => Promise<PersistentRunView_Serialize | null>;
+  launchQuickPersistent: (goal: string) => Promise<PersistentRunView_Serialize | null>;
+  startPersistentRun: (input: {
+    goal: string;
+    doneCriteria?: string[];
+    isolation: IsolationLevel;
+    model: ArenaContenderSpec_Deserialize;
+    verifyCommand?: string | null;
+    deadlineSecs?: number | null;
+    maxCycles?: number | null;
+    tokenBudget?: number | null;
+    costBudgetUsd?: number | null;
+    enableSelfAudit?: boolean | null;
+    enableNativeGpt63?: boolean | null;
+    saveAsDefaults?: boolean;
+    targetSessionId?: string;
+  }) => Promise<PersistentRunView_Serialize | null>;
+  pausePersistentRun: (sessionId?: string) => Promise<PersistentRunView_Serialize | null>;
+  resumePersistentRun: (
+    sessionId?: string,
+    steerNote?: string | null,
+  ) => Promise<PersistentRunView_Serialize | null>;
+  steerPersistentRun: (
+    message: string,
+    sessionId?: string,
+  ) => Promise<PersistentRunView_Serialize | null>;
+  cancelPersistentRun: (sessionId?: string) => Promise<PersistentRunView_Serialize | null>;
+  applyPersistentRun: (sessionId?: string) => Promise<ApplyPersistentOutcome_Serialize | null>;
+  discardPersistentRun: (sessionId?: string) => Promise<void>;
   handleModeProgressEvent: (event: ModeProgressEvent_Deserialize) => void;
 }
 
@@ -1236,6 +1285,13 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
       arenaAppliedNotice: null,
       arenaAppliedNoticeBySession: {},
       arenaPanelDismissedBySession: {},
+      persistentOpen: false,
+      persistentInitialGoal: "",
+      persistentDefaults: null,
+      persistentRunsBySession: {},
+      persistentLiveBySession: {},
+      persistentApplying: false,
+      persistentAppliedNoticeBySession: {},
 
       async bootstrap() {
         set({ loading: true, error: null });
@@ -1457,7 +1513,10 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
             summary.agentState !== "working" &&
             !state.streamingBySession[sessionId]?.turnActive;
 
-          const tasks: Promise<unknown>[] = [get().loadCheckpoints(sessionId)];
+          const tasks: Promise<unknown>[] = [
+            get().loadCheckpoints(sessionId),
+            get().loadPersistentRunForSession(sessionId),
+          ];
           if (!transcriptFresh) {
             tasks.unshift(get().loadTranscript(sessionId));
           } else if (cached) {
@@ -4516,7 +4575,375 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
         }
       },
 
+      openPersistent(initialGoal = "") {
+        set({ persistentOpen: true, persistentInitialGoal: initialGoal, error: null });
+        void get().loadPersistentDefaults();
+      },
+
+      closePersistent() {
+        set({ persistentOpen: false });
+      },
+
+      async loadPersistentDefaults(projectId) {
+        const pid = projectId !== undefined ? projectId : get().activeProjectId;
+        try {
+          const defaults = await client.getPersistentDefaults(pid ?? null);
+          set({ persistentDefaults: defaults });
+          return defaults;
+        } catch {
+          return get().persistentDefaults;
+        }
+      },
+
+      async savePersistentDefaults(config, projectId) {
+        const pid = projectId !== undefined ? projectId : get().activeProjectId;
+        try {
+          const saved = await client.savePersistentDefaults(pid ?? null, config);
+          set({ persistentDefaults: saved });
+          return saved;
+        } catch (err) {
+          set({ error: formatError(err) });
+          return null;
+        }
+      },
+
+      async loadPersistentRunForSession(sessionId) {
+        try {
+          const run = await client.getPersistentRunBySession(sessionId);
+          set((state) => {
+            if (!run) {
+              if (!(sessionId in state.persistentRunsBySession)) return {};
+              const next = { ...state.persistentRunsBySession };
+              delete next[sessionId];
+              return { persistentRunsBySession: next };
+            }
+            return {
+              persistentRunsBySession: {
+                ...state.persistentRunsBySession,
+                [sessionId]: run,
+              },
+            };
+          });
+          return run;
+        } catch {
+          return get().persistentRunsBySession[sessionId] ?? null;
+        }
+      },
+
+      async launchQuickPersistent(goal) {
+        const trimmed = goal.trim();
+        if (!trimmed) {
+          get().openPersistent("");
+          return null;
+        }
+        const state = get();
+        const projectId = state.activeProjectId || GENERAL_PROJECT_ID;
+        const defaults =
+          (await get().loadPersistentDefaults(projectId)) ?? state.persistentDefaults;
+        const activeProject = state.projects.find((p) => p.id === projectId);
+        const hasWorkspace = Boolean(activeProject && activeProject.roots.length > 0);
+
+        let modelSpec: ArenaContenderSpec_Deserialize | null = defaults?.model
+          ? {
+              label: defaults.model.label,
+              providerId: defaults.model.providerId,
+              modelId: defaults.model.modelId,
+              credentialKind: defaults.model.credentialKind,
+              credentialId: defaults.model.credentialId ?? null,
+              reasoningEffort: defaults.model.reasoningEffort ?? null,
+            }
+          : null;
+
+        if (!modelSpec) {
+          const available = getAvailableCatalogModels(
+            state.catalogModels,
+            state.providerStatuses,
+            state.subscriptionsOverview,
+            state.credentialAccounts,
+            state.localDiscoveries,
+          );
+          const visible = getVisibleCatalogModels(available, state.modelVisibility);
+          const pool = visible.length > 0 ? visible : available;
+          const chosen =
+            (state.selectedModel &&
+              pool.find(
+                (m) =>
+                  m.providerId === state.selectedModel?.providerId &&
+                  m.modelId === state.selectedModel?.modelId &&
+                  m.credentialKind === state.selectedModel?.credentialKind &&
+                  (m.credentialId ?? null) === (state.selectedModel?.credentialId ?? null),
+              )) ??
+            pool[0];
+          if (!chosen) {
+            get().openPersistent(trimmed);
+            set({ error: "Configure a model in Settings before launching Persistent mode." });
+            return null;
+          }
+          modelSpec = {
+            label: chosen.accountLabel
+              ? `${chosen.displayName} · ${chosen.accountLabel}`
+              : chosen.displayName,
+            providerId: chosen.providerId,
+            modelId: chosen.modelId,
+            credentialKind: chosen.credentialKind,
+            credentialId: chosen.credentialId ?? null,
+            reasoningEffort: null,
+          };
+        }
+
+        const shortTitle = `Persistent · ${trimmed.length > 42 ? `${trimmed.slice(0, 42).trim()}…` : trimmed}`;
+        const dedicated = await get().createSession(shortTitle, projectId);
+        if (!dedicated) return null;
+
+        return get().startPersistentRun({
+          goal: trimmed,
+          doneCriteria: [],
+          isolation: hasWorkspace ? (defaults?.isolation ?? "overlay-cow") : "shared-read-only",
+          model: modelSpec,
+          verifyCommand: defaults?.defaultVerifyCommand ?? null,
+          deadlineSecs: defaults?.deadlineSecs ?? 3600,
+          maxCycles: defaults?.maxCycles ?? 12,
+          tokenBudget: defaults?.tokenBudget ?? null,
+          costBudgetUsd: defaults?.costBudgetUsd ?? null,
+          enableSelfAudit: defaults?.enableSelfAudit ?? true,
+          enableNativeGpt63: defaults?.enableNativeGpt63 ?? true,
+          saveAsDefaults: false,
+          targetSessionId: dedicated.id,
+        });
+      },
+
+      async startPersistentRun(input) {
+        const projectId = get().activeProjectId || GENERAL_PROJECT_ID;
+        let sessionId = input.targetSessionId ?? get().activeSessionId;
+        if (!sessionId) {
+          const shortTitle = `Persistent · ${input.goal.length > 42 ? `${input.goal.slice(0, 42).trim()}…` : input.goal}`;
+          const created = await get().createSession(shortTitle, projectId);
+          sessionId = created?.id ?? null;
+        }
+        if (!sessionId) {
+          set({ error: "Unable to create a Persistent session." });
+          return null;
+        }
+        if (input.saveAsDefaults) {
+          void get().savePersistentDefaults(
+            {
+              model: input.model,
+              deadlineSecs: input.deadlineSecs ?? 3600,
+              maxCycles: input.maxCycles ?? 12,
+              tokenBudget: input.tokenBudget ?? null,
+              costBudgetUsd: input.costBudgetUsd ?? null,
+              isolation: input.isolation,
+              defaultVerifyCommand: input.verifyCommand ?? null,
+              enableSelfAudit: input.enableSelfAudit ?? true,
+              enableNativeGpt63: input.enableNativeGpt63 ?? true,
+            },
+            projectId,
+          );
+        }
+        set({ persistentOpen: false, error: null });
+        try {
+          const run = await client.startPersistentRun({
+            projectId,
+            sessionId,
+            goal: input.goal,
+            doneCriteria: input.doneCriteria ?? [],
+            isolation: input.isolation,
+            model: input.model,
+            verifyCommand: input.verifyCommand ?? null,
+            deadlineSecs: input.deadlineSecs ?? null,
+            maxCycles: input.maxCycles ?? null,
+            tokenBudget: input.tokenBudget ?? null,
+            costBudgetUsd: input.costBudgetUsd ?? null,
+            enableSelfAudit: input.enableSelfAudit ?? null,
+            enableNativeGpt63: input.enableNativeGpt63 ?? null,
+          });
+          set((state) => ({
+            persistentRunsBySession: {
+              ...state.persistentRunsBySession,
+              [sessionId]: run,
+            },
+            persistentAppliedNoticeBySession: {
+              ...state.persistentAppliedNoticeBySession,
+              [sessionId]: null,
+            },
+          }));
+          await get().loadTranscript(sessionId);
+          return run;
+        } catch (err) {
+          set({ error: formatError(err) });
+          return null;
+        }
+      },
+
+      async pausePersistentRun(sessionId) {
+        const targetSid = sessionId ?? get().activeSessionId;
+        const run = targetSid ? get().persistentRunsBySession[targetSid] : null;
+        if (!run) return null;
+        try {
+          const updated = await client.pausePersistentRun(run.runId);
+          set((state) => ({
+            persistentRunsBySession: {
+              ...state.persistentRunsBySession,
+              [updated.sessionId]: updated,
+            },
+          }));
+          return updated;
+        } catch (err) {
+          set({ error: formatError(err) });
+          return null;
+        }
+      },
+
+      async resumePersistentRun(sessionId, steerNote) {
+        const targetSid = sessionId ?? get().activeSessionId;
+        const run = targetSid ? get().persistentRunsBySession[targetSid] : null;
+        if (!run) return null;
+        try {
+          const updated = await client.resumePersistentRun(run.runId, steerNote ?? null);
+          set((state) => ({
+            persistentRunsBySession: {
+              ...state.persistentRunsBySession,
+              [updated.sessionId]: updated,
+            },
+          }));
+          return updated;
+        } catch (err) {
+          set({ error: formatError(err) });
+          return null;
+        }
+      },
+
+      async steerPersistentRun(message, sessionId) {
+        const targetSid = sessionId ?? get().activeSessionId;
+        const run = targetSid ? get().persistentRunsBySession[targetSid] : null;
+        if (!run) return null;
+        try {
+          const updated = await client.steerPersistentRun(run.runId, message);
+          set((state) => ({
+            persistentRunsBySession: {
+              ...state.persistentRunsBySession,
+              [updated.sessionId]: updated,
+            },
+          }));
+          return updated;
+        } catch (err) {
+          set({ error: formatError(err) });
+          return null;
+        }
+      },
+
+      async cancelPersistentRun(sessionId) {
+        const targetSid = sessionId ?? get().activeSessionId;
+        const run = targetSid ? get().persistentRunsBySession[targetSid] : null;
+        if (!run) return null;
+        try {
+          const updated = await client.cancelPersistentRun(run.runId);
+          set((state) => ({
+            persistentRunsBySession: {
+              ...state.persistentRunsBySession,
+              [updated.sessionId]: updated,
+            },
+          }));
+          await get().loadTranscript(updated.sessionId);
+          return updated;
+        } catch (err) {
+          set({ error: formatError(err) });
+          return null;
+        }
+      },
+
+      async applyPersistentRun(sessionId) {
+        const targetSid = sessionId ?? get().activeSessionId;
+        const run = targetSid ? get().persistentRunsBySession[targetSid] : null;
+        if (!run) return null;
+        set({ persistentApplying: true, error: null });
+        try {
+          const outcome = await client.applyPersistentRun(run.runId);
+          set((state) => ({
+            persistentApplying: false,
+            persistentRunsBySession: {
+              ...state.persistentRunsBySession,
+              [outcome.run.sessionId]: outcome.run,
+            },
+            persistentAppliedNoticeBySession: {
+              ...state.persistentAppliedNoticeBySession,
+              [outcome.run.sessionId]: { files: outcome.appliedFiles },
+            },
+          }));
+          await Promise.all([
+            get().loadTranscript(outcome.run.sessionId),
+            get().loadCheckpoints(outcome.run.sessionId),
+          ]);
+          return outcome;
+        } catch (err) {
+          set({ persistentApplying: false, error: formatError(err) });
+          return null;
+        }
+      },
+
+      async discardPersistentRun(sessionId) {
+        const targetSid = sessionId ?? get().activeSessionId;
+        const run = targetSid ? get().persistentRunsBySession[targetSid] : null;
+        if (run) {
+          await client.discardPersistentRun(run.runId).catch(() => false);
+        }
+        if (targetSid) {
+          set((state) => {
+            const nextRuns = { ...state.persistentRunsBySession };
+            const nextLive = { ...state.persistentLiveBySession };
+            const nextApplied = { ...state.persistentAppliedNoticeBySession };
+            delete nextRuns[targetSid];
+            delete nextLive[targetSid];
+            delete nextApplied[targetSid];
+            return {
+              persistentRunsBySession: nextRuns,
+              persistentLiveBySession: nextLive,
+              persistentAppliedNoticeBySession: nextApplied,
+            };
+          });
+          await get().loadTranscript(targetSid);
+        }
+      },
+
       handleModeProgressEvent(event) {
+        if (event.modeId === "persistent") {
+          const state = get();
+          const matchedRun = Object.values(state.persistentRunsBySession).find(
+            (r) => r.runId === event.runId,
+          );
+          const targetSid = matchedRun?.sessionId ?? state.activeSessionId;
+          if (!targetSid) return;
+          set((prev) => ({
+            persistentLiveBySession: {
+              ...prev.persistentLiveBySession,
+              [targetSid]: event,
+            },
+          }));
+          const refreshPhases = new Set([
+            "verifying",
+            "auditing",
+            "resting",
+            "paused",
+            "waiting-human",
+            "completed",
+            "budget-reached",
+            "failed",
+            "cancelled",
+          ]);
+          if (refreshPhases.has(event.phase)) {
+            void get().loadPersistentRunForSession(targetSid);
+          }
+          if (
+            event.phase === "completed" ||
+            event.phase === "budget-reached" ||
+            event.phase === "waiting-human" ||
+            event.phase === "failed" ||
+            event.phase === "cancelled"
+          ) {
+            void get().loadTranscript(targetSid);
+          }
+          return;
+        }
         if (event.modeId !== "arena") return;
         const state = get();
         const targetSid =

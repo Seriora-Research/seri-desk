@@ -3,6 +3,7 @@ import {
   Eye,
   FoldVertical,
   ImagePlus,
+  Infinity as InfinityIcon,
   ListChecks,
   type LucideIcon,
   Plus,
@@ -48,6 +49,7 @@ const SLASH_COMMAND_ICONS: Record<SlashCommandIcon, LucideIcon> = {
   evolve: Sparkles,
   reflex: Zap,
   arena: Swords,
+  persistent: InfinityIcon,
   skill: Sparkles,
 };
 
@@ -94,6 +96,20 @@ export function ChatComposer() {
   const openReflexes = useAppSelector((s) => s.openReflexes);
   const openArena = useAppSelector((s) => s.openArena);
   const launchQuickArena = useAppSelector((s) => s.launchQuickArena);
+  const openPersistent = useAppSelector((s) => s.openPersistent);
+  const launchQuickPersistent = useAppSelector((s) => s.launchQuickPersistent);
+  const steerPersistentRun = useAppSelector((s) => s.steerPersistentRun);
+  const activePersistentRun = useAppSelector((s) =>
+    s.activeSessionId ? (s.persistentRunsBySession[s.activeSessionId] ?? null) : null,
+  );
+  const activePersistentRunning = Boolean(
+    activePersistentRun &&
+      (activePersistentRun.status === "planning" ||
+        activePersistentRun.status === "working" ||
+        activePersistentRun.status === "verifying" ||
+        activePersistentRun.status === "auditing" ||
+        activePersistentRun.status === "resting"),
+  );
   const sendMessage = useAppSelector((s) => s.sendMessage);
   const sendSessionMail = useAppSelector((s) => s.sendSessionMail);
   const cancelActiveTurn = useAppSelector((s) => s.cancelActiveTurn);
@@ -346,6 +362,16 @@ export function ChatComposer() {
       return true;
     }
 
+    if (cmd.name === "persistent") {
+      resetDraft();
+      if (args.trim().length > 0) {
+        void launchQuickPersistent(args.trim());
+      } else {
+        openPersistent("");
+      }
+      return true;
+    }
+
     return false;
   };
 
@@ -407,6 +433,16 @@ export function ChatComposer() {
         currentPendingFiles,
       );
       if (handled) return;
+    }
+
+    if (activePersistentRunning && activeSessionId && trimmed.length > 0) {
+      resetDraft();
+      const steered = await steerPersistentRun(trimmed, activeSessionId);
+      if (steered) {
+        setMailSentNotice(`Queued steering for Cycle ${steered.currentCycle + 1}`);
+        window.setTimeout(() => setMailSentNotice(null), 2600);
+      }
+      return;
     }
 
     if (!selectedModel) return;
@@ -759,11 +795,13 @@ export function ChatComposer() {
             data-testid="chat-input"
             aria-label="Message input"
             placeholder={
-              selectedModel
-                ? planMode
-                  ? `Plan with ${selectedModel.displayName}... (type / for commands)`
-                  : `Ask ${selectedModel.displayName}... (type / for commands)`
-                : "Configure a model in Settings to start chatting..."
+              activePersistentRunning
+                ? "Steer next Persistent cycle without interrupting current work…"
+                : selectedModel
+                  ? planMode
+                    ? `Plan with ${selectedModel.displayName}... (type / for commands)`
+                    : `Ask ${selectedModel.displayName}... (type / for commands)`
+                  : "Configure a model in Settings to start chatting..."
             }
             onChange={(event) => {
               setDraft(event.target.value);
