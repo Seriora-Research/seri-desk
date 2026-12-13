@@ -2604,3 +2604,88 @@ fn migration_v13_persistent_runs_cycles_steer_and_restart_pause_recovery() {
     assert_eq!(reloaded.cycles[0].cycle_index, 1);
     assert_eq!(reloaded.total_input_tokens, 4_000);
 }
+
+#[test]
+fn migration_v14_swarm_runs_and_workers_crud() {
+    let db = Database::open_in_memory().unwrap();
+    let version: i64 = db
+        .lock()
+        .unwrap()
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .unwrap();
+    assert_eq!(version, 14);
+
+    let parent_session = db
+        .create_session(CreateSessionInput {
+            project_id: GENERAL_PROJECT_ID.to_string(),
+            title: Some("Swarm · Build OAuth".to_string()),
+        })
+        .unwrap();
+    let worker_session = db
+        .create_session(CreateSessionInput {
+            project_id: GENERAL_PROJECT_ID.to_string(),
+            title: Some("@backend".to_string()),
+        })
+        .unwrap();
+
+    let run = db
+        .insert_swarm_run(CreateSwarmRunInput {
+            project_id: GENERAL_PROJECT_ID.to_string(),
+            session_id: parent_session.id.clone(),
+            prompt: "Build OAuth flow".to_string(),
+            isolation: "overlay-cow".to_string(),
+            coordinator_model_json: r#"{"modelId":"gpt-5.6-luna"}"#.to_string(),
+            verify_command: Some("cargo test".to_string()),
+        })
+        .unwrap();
+    assert_eq!(run.status, SwarmRunStatus::Planning);
+
+    let worker = db
+        .insert_swarm_worker(CreateSwarmWorkerInput {
+            run_id: run.id.clone(),
+            session_id: worker_session.id.clone(),
+            handle: "backend".to_string(),
+            role: "backend".to_string(),
+            brief: "Implement token exchange".to_string(),
+            owned_paths: vec!["src-tauri/**".to_string()],
+            depends_on: Vec::new(),
+            provider_id: "openai".to_string(),
+            model_id: "gpt-5.6-luna".to_string(),
+            model_label: "GPT-5.6-Luna".to_string(),
+        })
+        .unwrap();
+    assert_eq!(worker.status, SwarmWorkerStatus::Queued);
+
+    db.update_swarm_worker(
+        &worker.id,
+        UpdateSwarmWorkerPatch {
+            status: Some(SwarmWorkerStatus::Succeeded),
+            files_touched: Some(2),
+            added_lines: Some(48),
+            removed_lines: Some(5),
+            summary: Some(Some("Implemented token exchange".to_string())),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    db.update_swarm_run(
+        &run.id,
+        UpdateSwarmRunPatch {
+            status: Some(SwarmRunStatus::Ready),
+            integration_summary: Some(Some("Merged 2 files cleanly".to_string())),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    let reloaded = db
+        .get_latest_swarm_run_for_session(&parent_session.id)
+        .unwrap()
+        .expect("swarm run");
+    assert_eq!(reloaded.status, SwarmRunStatus::Ready);
+    assert_eq!(reloaded.workers.len(), 1);
+    assert_eq!(reloaded.workers[0].handle, "backend");
+    assert_eq!(reloaded.workers[0].status, SwarmWorkerStatus::Succeeded);
+    assert_eq!(reloaded.workers[0].files_touched, 2);
+}

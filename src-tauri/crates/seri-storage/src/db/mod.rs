@@ -18,6 +18,7 @@ mod projects;
 mod providers;
 mod reflexes;
 mod schedules;
+mod swarm;
 mod trajectories;
 
 #[cfg(test)]

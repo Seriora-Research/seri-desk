@@ -15,6 +15,7 @@ pub mod prompt;
 pub mod reflex;
 pub mod scheduler;
 pub mod subagents;
+pub mod swarm;
 pub mod todo;
 pub mod trajectory;
 
