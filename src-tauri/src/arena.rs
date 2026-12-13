@@ -53,14 +53,14 @@ You are competing in parallel against other models on the same user task in Read
 - Investigate the workspace thoroughly using read/search tools without attempting file edits.\n\
 - Provide a concrete, evidence-backed answer referencing exact files or symbols where relevant.";
 
-const SEMANTIC_GRAFT_SYSTEM_PROMPT: &str = "You are Seri's Semantic Graft Judge. You receive a user task plus multiple contender patches and their objective verification results.\n\
-Synthesize the single strongest combined solution by taking the best parts from each contender (e.g., cleaner architecture from one, bug fixes or edge-case handling from another).\n\
+const SEMANTIC_GRAFT_SYSTEM_PROMPT: &str = "You are Seri's Semantic Graft Judge. You receive a user task plus each contender's complete modified file contents and objective verification results.\n\
+Synthesize the single strongest combined solution by taking the best parts from each contender (e.g., cleaner architecture or completeness from one, accuracy or edge-case handling from another).\n\
 Respond ONLY with strict JSON (no markdown fences) matching:\n\
 {\"rationale\":\"concise explanation of what was taken from each contender and why\",\"files\":[{\"path\":\"relative/path/from/workspace/root\",\"content\":\"complete final file content\"}]}\n\
 Rules:\n\
-- Include ONLY files that should be modified or created relative to the workspace root.\n\
+- You MUST include at least one file in \"files\" whenever contenders produced file edits (never return an empty \"files\" array).\n\
 - Every path MUST be relative to the workspace root (no '..' traversal, no absolute paths).\n\
-- Output complete file contents for each modified file so it can be applied atomically.\n\
+- Output COMPLETE final file contents for each modified file so it can be applied atomically without truncation.\n\
 - Never include literal secrets or unrelated refactors.";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
@@ -1106,7 +1106,7 @@ async fn graft_arena_lanes_with_judge(
     input: GraftArenaInput,
     judge: &dyn ArenaGraftJudge,
 ) -> Result<ArenaRunView, String> {
-    let (view_snapshot, roots) = {
+    let (view_snapshot, roots, overlays) = {
         let guard = state
             .arena_runs
             .lock()
@@ -1114,7 +1114,11 @@ async fn graft_arena_lanes_with_judge(
         let stored = guard
             .get(&input.run_id)
             .ok_or_else(|| format!("Arena run '{}' not found.", input.run_id))?;
-        (stored.view.clone(), stored.workspace_roots.clone())
+        (
+            stored.view.clone(),
+            stored.workspace_roots.clone(),
+            stored.overlays.clone(),
+        )
     };
 
     let primary_root = roots
@@ -1132,12 +1136,17 @@ async fn graft_arena_lanes_with_judge(
         state,
         &view_snapshot,
         &format!(
-            "Comparing diffs across {} contenders…",
+            "Comparing file contents across {} contenders…",
             view_snapshot.lanes.len()
         ),
     );
 
-    let prompt = build_graft_judge_prompt(&view_snapshot, input.instructions.as_deref());
+    let prompt = build_graft_judge_prompt(
+        &view_snapshot,
+        &overlays,
+        &primary_root,
+        input.instructions.as_deref(),
+    );
     let cancel = CancellationToken::new();
 
     emit_graft_progress(
@@ -2205,7 +2214,12 @@ fn build_consensus_summary(lanes: &[ArenaLaneResult]) -> Option<String> {
     Some(parts.join(" · "))
 }
 
-fn build_graft_judge_prompt(run: &ArenaRunView, instructions: Option<&str>) -> String {
+fn build_graft_judge_prompt(
+    run: &ArenaRunView,
+    overlays: &HashMap<String, Arc<WorkspaceOverlay>>,
+    primary_root: &Path,
+    instructions: Option<&str>,
+) -> String {
     let mut out = format!("Original user task:\n{}\n", run.prompt);
     if let Some(extra) = instructions.map(str::trim).filter(|s| !s.is_empty()) {
         out.push_str(&format!("\nUser graft instructions:\n{extra}\n"));
@@ -2236,12 +2250,27 @@ fn build_graft_judge_prompt(run: &ArenaRunView, instructions: Option<&str>) -> S
                 truncate_chars(&lane.final_text, 1_200)
             ));
         }
-        for diff in &lane.diffs {
-            out.push_str(&format!(
-                "Diff ({}):\n{}\n",
-                diff.path,
-                truncate_chars(&diff.to_unified_string(), 3_000)
-            ));
+        let entries = overlays
+            .get(&lane.lane_id)
+            .map(|ov| ov.entries_snapshot())
+            .unwrap_or_default();
+        if !entries.is_empty() {
+            for (abs_path, bytes) in &entries {
+                let rel = format_rel_display(abs_path, Some(primary_root));
+                let full_text = String::from_utf8_lossy(bytes);
+                out.push_str(&format!(
+                    "Complete File ({rel}):\n{}\n",
+                    truncate_chars(&full_text, 24_000)
+                ));
+            }
+        } else {
+            for diff in &lane.diffs {
+                out.push_str(&format!(
+                    "Diff ({}):\n{}\n",
+                    diff.path,
+                    truncate_chars(&diff.to_unified_string(), 12_000)
+                ));
+            }
         }
     }
     out
@@ -2303,6 +2332,7 @@ fn parse_graft_response(raw: &str) -> Result<GraftProposal, String> {
     #[derive(Deserialize)]
     struct RawGraftFile {
         path: String,
+        #[serde(alias = "newContent")]
         content: String,
     }
     #[derive(Deserialize)]
@@ -2318,7 +2348,15 @@ fn parse_graft_response(raw: &str) -> Result<GraftProposal, String> {
         )
     })?;
     if parsed.files.is_empty() {
-        return Err("Semantic Graft judge returned 0 files to apply.".to_string());
+        let note = parsed.rationale.trim();
+        return Err(if note.is_empty() {
+            "Semantic Graft judge returned 0 files to apply.".to_string()
+        } else {
+            format!(
+                "Semantic Graft judge returned 0 files to apply. Judge note: {}",
+                truncate_chars(note, 240)
+            )
+        });
     }
     let files = parsed
         .files
