@@ -16,6 +16,7 @@ pub mod stream;
 pub mod types;
 pub mod validate;
 
+pub use adapters::openai_responses::{build_native_persistent_body, is_native_persistent_model};
 pub use adapters::{parse_openrouter_affordable_tokens, ProviderClient};
 pub use capabilities::{
     classify_model_tier, classify_model_tier_with_metadata, enrich_catalog_models,

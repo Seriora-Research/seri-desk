@@ -16,6 +16,7 @@ pub mod desktop;
 pub mod diagnostics;
 pub mod extensions;
 pub mod permissions;
+pub mod persistent;
 pub mod reflex;
 pub mod settings;
 pub mod state;
@@ -171,6 +172,16 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             commands::apply_arena_lane,
             commands::graft_arena_lanes,
             commands::apply_arena_graft,
+            commands::get_persistent_defaults,
+            commands::save_persistent_defaults,
+            commands::start_persistent_run,
+            commands::resume_persistent_run,
+            commands::pause_persistent_run,
+            commands::steer_persistent_run,
+            commands::cancel_persistent_run,
+            commands::apply_persistent_run,
+            commands::discard_persistent_run,
+            commands::get_persistent_run_by_session,
         ])
         .typ::<crate::reflex::ReflexRunEvent>()
         .typ::<seri_core::ModeProgressEvent>()
