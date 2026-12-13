@@ -2518,3 +2518,89 @@ fn migration_v12_reflexes_crud_runs_and_steps_patch_roundtrip() {
     assert!(db.get_reflex(&saved.id).unwrap().is_none());
     assert!(db.list_reflex_runs(&saved.id, 10).unwrap().is_empty());
 }
+
+#[test]
+fn migration_v13_persistent_runs_cycles_steer_and_restart_pause_recovery() {
+    let db = Database::open_in_memory().unwrap();
+    let session = db
+        .create_session(CreateSessionInput {
+            project_id: GENERAL_PROJECT_ID.to_string(),
+            title: Some("Persistent · Audit auth".to_string()),
+        })
+        .unwrap();
+
+    let run = db
+        .insert_persistent_run(CreatePersistentRunInput {
+            project_id: GENERAL_PROJECT_ID.to_string(),
+            session_id: session.id.clone(),
+            goal: "Audit auth with key sk-ant-api03-1234567890abcdefghij1234567890".to_string(),
+            done_criteria: vec!["All auth tests pass".to_string()],
+            isolation: "overlay-cow".to_string(),
+            model_provider: "openai".to_string(),
+            model_id: "gpt-5.6-luna".to_string(),
+            credential_kind: "subscription".to_string(),
+            credential_id: None,
+            verify_command: Some("cargo test".to_string()),
+            deadline_secs: 3_600,
+            max_cycles: 12,
+            token_budget: Some(250_000),
+            cost_budget_usd: None,
+            working_ledger: WorkingLedger {
+                goal: "Audit auth".to_string(),
+                done_criteria: vec!["All auth tests pass".to_string()],
+                ..Default::default()
+            },
+        })
+        .unwrap();
+
+    assert_eq!(run.status, PersistentRunStatus::Planning);
+    assert!(!run.goal.contains("sk-ant-api03-1234567890"));
+
+    // Simulate active working state + steering note + recorded cycle.
+    db.update_persistent_run(
+        &run.id,
+        UpdatePersistentRunPatch {
+            status: Some(PersistentRunStatus::Working),
+            current_cycle: Some(1),
+            total_input_tokens: Some(4_000),
+            total_output_tokens: Some(900),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    db.set_persistent_steer_note(&run.id, Some("Check refresh token locking"))
+        .unwrap();
+    let taken = db.take_persistent_steer_note(&run.id).unwrap();
+    assert_eq!(taken.as_deref(), Some("Check refresh token locking"));
+    assert!(db.take_persistent_steer_note(&run.id).unwrap().is_none());
+
+    db.record_persistent_cycle(RecordPersistentCycleInput {
+        run_id: run.id.clone(),
+        cycle_index: 1,
+        phase_summary: "Reproduced lock race".to_string(),
+        verify_passed: Some(false),
+        verify_exit_code: Some(101),
+        lsp_errors: Some(0),
+        files_touched: 1,
+        added_lines: 12,
+        removed_lines: 3,
+        audit_verdict: Some(PersistentAuditVerdict::Continue),
+        audit_reason: Some("Fix not verified yet".to_string()),
+        tokens_used: 4_900,
+        duration_ms: 8_200,
+    })
+    .unwrap();
+
+    // Crash/restart recovery marks active runs as paused cleanly!
+    let paused_count = db.mark_interrupted_persistent_runs_paused().unwrap();
+    assert_eq!(paused_count, 1);
+
+    let reloaded = db
+        .get_latest_persistent_run_for_session(&session.id)
+        .unwrap()
+        .expect("persisted run");
+    assert_eq!(reloaded.status, PersistentRunStatus::Paused);
+    assert_eq!(reloaded.cycles.len(), 1);
+    assert_eq!(reloaded.cycles[0].cycle_index, 1);
+    assert_eq!(reloaded.total_input_tokens, 4_000);
+}
