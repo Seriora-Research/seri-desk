@@ -1828,6 +1828,101 @@ pub async fn apply_arena_graft(
     crate::arena::apply_arena_graft_impl(&state, &run_id)
 }
 
+#[tauri::command]
+#[specta::specta]
+pub async fn get_persistent_defaults(
+    state: State<'_, AppState>,
+    project_id: Option<String>,
+) -> Result<crate::persistent::PersistentDefaultsConfig, String> {
+    crate::persistent::get_persistent_defaults_impl(&state, project_id.as_deref())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn save_persistent_defaults(
+    state: State<'_, AppState>,
+    project_id: Option<String>,
+    config: crate::persistent::PersistentDefaultsConfig,
+) -> Result<crate::persistent::PersistentDefaultsConfig, String> {
+    crate::persistent::save_persistent_defaults_impl(&state, project_id.as_deref(), config)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn start_persistent_run(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    input: crate::persistent::StartPersistentRunInput,
+) -> Result<crate::persistent::PersistentRunView, String> {
+    crate::persistent::start_persistent_run_impl(&state, Some(app), input).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn resume_persistent_run(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    run_id: String,
+    steer_note: Option<String>,
+) -> Result<crate::persistent::PersistentRunView, String> {
+    crate::persistent::resume_persistent_run_impl(&state, Some(app), &run_id, steer_note).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn pause_persistent_run(
+    state: State<'_, AppState>,
+    run_id: String,
+) -> Result<crate::persistent::PersistentRunView, String> {
+    crate::persistent::pause_persistent_run_impl(&state, &run_id)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn steer_persistent_run(
+    state: State<'_, AppState>,
+    run_id: String,
+    message: String,
+) -> Result<crate::persistent::PersistentRunView, String> {
+    crate::persistent::steer_persistent_run_impl(&state, &run_id, &message)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn cancel_persistent_run(
+    state: State<'_, AppState>,
+    run_id: String,
+) -> Result<crate::persistent::PersistentRunView, String> {
+    crate::persistent::cancel_persistent_run_impl(&state, &run_id)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn apply_persistent_run(
+    state: State<'_, AppState>,
+    run_id: String,
+) -> Result<crate::persistent::ApplyPersistentOutcome, String> {
+    crate::persistent::apply_persistent_run_impl(&state, &run_id)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn discard_persistent_run(
+    state: State<'_, AppState>,
+    run_id: String,
+) -> Result<bool, String> {
+    crate::persistent::discard_persistent_run_impl(&state, &run_id)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn get_persistent_run_by_session(
+    state: State<'_, AppState>,
+    session_id: String,
+) -> Result<Option<crate::persistent::PersistentRunView>, String> {
+    crate::persistent::get_persistent_run_by_session_impl(&state, &session_id)
+}
+
 fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
