@@ -47,13 +47,19 @@ export function ChatView() {
   const sessionSubagents = useAppSelector((s) =>
     s.activeSessionId ? (s.subagentsBySession[s.activeSessionId] ?? EMPTY_ARRAY) : EMPTY_ARRAY,
   );
-  const hasInlineArena = useAppSelector((s) => {
-    if (!s.activeSessionId) return false;
-    const isRunning = s.arenaRunningSessionId === s.activeSessionId;
-    const hasRun = Boolean(s.arenaRunsBySession[s.activeSessionId]);
-    const dismissed = Boolean(s.arenaPanelDismissedBySession[s.activeSessionId]);
-    return isRunning || (hasRun && !dismissed);
-  });
+  const activeArenaRun = useAppSelector((s) =>
+    s.activeSessionId ? (s.arenaRunsBySession[s.activeSessionId] ?? null) : null,
+  );
+  const activeArenaLive = useAppSelector((s) =>
+    s.activeSessionId ? (s.arenaLiveProgressBySession[s.activeSessionId] ?? null) : null,
+  );
+  const activeArenaRunning = useAppSelector((s) =>
+    s.activeSessionId ? s.arenaRunningSessionId === s.activeSessionId : false,
+  );
+  const activeArenaDismissed = useAppSelector((s) =>
+    s.activeSessionId ? Boolean(s.arenaPanelDismissedBySession[s.activeSessionId]) : false,
+  );
+  const hasInlineArena = activeArenaRunning || (Boolean(activeArenaRun) && !activeArenaDismissed);
   const loading = useAppSelector((s) => s.loading);
 
   const checkpointsOpen = useAppSelector((s) => s.checkpointsOpen);
@@ -146,7 +152,7 @@ export function ChatView() {
     stickToBottomRef.current = distanceFromBottom < 80;
   }, []);
 
-  const scrollTriggerKey = `${activeSessionId ?? ""}:${visibleMessages.length}:${streamState?.text.length ?? 0}:${streamState?.reasoning.length ?? 0}:${streamState?.turnActive ? 1 : 0}:${liveToolEvents.length}:${pendingInterrupt?.interruptId ?? ""}:${sessionPlans.length}:${sessionTodos.length}:${sessionSubagents.length}:${hasInlineArena ? 1 : 0}`;
+  const scrollTriggerKey = `${activeSessionId ?? ""}:${visibleMessages.length}:${streamState?.text.length ?? 0}:${streamState?.reasoning.length ?? 0}:${streamState?.turnActive ? 1 : 0}:${liveToolEvents.length}:${pendingInterrupt?.interruptId ?? ""}:${sessionPlans.length}:${sessionTodos.length}:${sessionSubagents.length}:${hasInlineArena ? 1 : 0}:${activeArenaLive?.phase ?? ""}:${activeArenaRun?.runId ?? ""}:${activeArenaRun?.graftPreview ? 1 : 0}:${activeArenaRun?.appliedLaneId ?? ""}`;
   useEffect(() => {
     if (lastSessionIdRef.current !== activeSessionId) {
       lastSessionIdRef.current = activeSessionId;
