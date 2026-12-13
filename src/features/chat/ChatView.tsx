@@ -6,6 +6,7 @@ import { ArenaInlinePanel } from "../arena/ArenaInlinePanel";
 import { PlanArtifactCard } from "../artifacts/PlanArtifactCard";
 import { InterruptCard } from "../interrupts/InterruptCard";
 import { PersistentInlinePanel } from "../persistent/PersistentInlinePanel";
+import { SwarmInlinePanel } from "../swarm/SwarmInlinePanel";
 import { ChatComposer } from "./ChatComposer";
 import { CheckpointPanel } from "./CheckpointPanel";
 import type { SelectedModel } from "./chatModels";
@@ -68,6 +69,13 @@ export function ChatView() {
     s.activeSessionId ? (s.persistentLiveBySession[s.activeSessionId] ?? null) : null,
   );
   const hasInlinePersistent = Boolean(activePersistentRun);
+  const activeSwarmRun = useAppSelector((s) =>
+    s.activeSessionId ? (s.swarmRunsBySession[s.activeSessionId] ?? null) : null,
+  );
+  const activeSwarmLive = useAppSelector((s) =>
+    s.activeSessionId ? (s.swarmLiveBySession[s.activeSessionId] ?? null) : null,
+  );
+  const hasInlineSwarm = Boolean(activeSwarmRun);
   const loading = useAppSelector((s) => s.loading);
 
   const checkpointsOpen = useAppSelector((s) => s.checkpointsOpen);
@@ -160,7 +168,7 @@ export function ChatView() {
     stickToBottomRef.current = distanceFromBottom < 80;
   }, []);
 
-  const scrollTriggerKey = `${activeSessionId ?? ""}:${visibleMessages.length}:${streamState?.text.length ?? 0}:${streamState?.reasoning.length ?? 0}:${streamState?.turnActive ? 1 : 0}:${liveToolEvents.length}:${pendingInterrupt?.interruptId ?? ""}:${sessionPlans.length}:${sessionTodos.length}:${sessionSubagents.length}:${hasInlineArena ? 1 : 0}:${activeArenaLive?.phase ?? ""}:${activeArenaRun?.runId ?? ""}:${activeArenaRun?.graftPreview ? 1 : 0}:${activeArenaRun?.appliedLaneId ?? ""}:${hasInlinePersistent ? 1 : 0}:${activePersistentRun?.status ?? ""}:${activePersistentRun?.cycles.length ?? 0}:${activePersistentLive?.phase ?? ""}`;
+  const scrollTriggerKey = `${activeSessionId ?? ""}:${visibleMessages.length}:${streamState?.text.length ?? 0}:${streamState?.reasoning.length ?? 0}:${streamState?.turnActive ? 1 : 0}:${liveToolEvents.length}:${pendingInterrupt?.interruptId ?? ""}:${sessionPlans.length}:${sessionTodos.length}:${sessionSubagents.length}:${hasInlineArena ? 1 : 0}:${activeArenaLive?.phase ?? ""}:${activeArenaRun?.runId ?? ""}:${activeArenaRun?.graftPreview ? 1 : 0}:${activeArenaRun?.appliedLaneId ?? ""}:${hasInlinePersistent ? 1 : 0}:${activePersistentRun?.status ?? ""}:${activePersistentRun?.cycles.length ?? 0}:${activePersistentLive?.phase ?? ""}:${hasInlineSwarm ? 1 : 0}:${activeSwarmRun?.status ?? ""}:${activeSwarmRun?.boardMessages.length ?? 0}:${activeSwarmLive?.phase ?? ""}`;
   useEffect(() => {
     if (lastSessionIdRef.current !== activeSessionId) {
       lastSessionIdRef.current = activeSessionId;
@@ -186,6 +194,7 @@ export function ChatView() {
       childAgentSessions.length === 0 &&
       !hasInlineArena &&
       !hasInlinePersistent &&
+      !hasInlineSwarm &&
       !streamState?.errorMessage);
 
   const firstActiveWindowIdx =
@@ -362,6 +371,8 @@ export function ChatView() {
             {activeSession && hasInlinePersistent && (
               <PersistentInlinePanel sessionId={activeSession.id} />
             )}
+
+            {activeSession && hasInlineSwarm && <SwarmInlinePanel sessionId={activeSession.id} />}
 
             {!streamState?.turnActive && streamState?.errorMessage && (
               <div

@@ -39,6 +39,12 @@ describe("Phase 14 Persistent Mode — 1-step slash, defaults modal, inline time
     fireEvent.click(screen.getByTestId("chat-send-btn"));
 
     expect(await screen.findByTestId("persistent-modal")).toBeInTheDocument();
+    // Hovering an info icon reveals a concise plain-language tooltip for the field.
+    const horizonInfoBtn = screen.getByRole("button", { name: "Info about Time Horizon" });
+    fireEvent.mouseEnter(horizonInfoBtn);
+    expect(await screen.findByRole("tooltip")).toHaveTextContent(/Hard time limit/i);
+    fireEvent.mouseLeave(horizonInfoBtn);
+
     fireEvent.click(screen.getByTestId("persistent-horizon-4h"));
     fireEvent.click(screen.getByTestId("persistent-cycles-24"));
     fireEvent.change(screen.getByTestId("persistent-verify-input"), {
