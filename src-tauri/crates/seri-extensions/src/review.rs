@@ -5,8 +5,8 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 use seri_storage::fs::atomic_write;
 use seri_storage::models::{
-    NewPolicyVersionInput, NewReviewProposalInput, ReviewProposalKind, ReviewProposalRecord,
-    ReviewProposalStatus,
+    NewPolicyVersionInput, NewReviewProposalInput, ReflexStep, ReviewProposalKind,
+    ReviewProposalRecord, ReviewProposalStatus,
 };
 use seri_storage::redact::redact_text;
 use seri_storage::Database;
@@ -136,11 +136,62 @@ fn proposal_contents_equivalent(kind: ReviewProposalKind, a: &str, b: &str) -> b
     false
 }
 
+pub const REFLEX_TARGET_PREFIX: &str = "reflex:";
+
+pub fn reflex_target_path(reflex_id: &str) -> String {
+    format!("{REFLEX_TARGET_PREFIX}{reflex_id}")
+}
+
+pub fn parse_reflex_target_id(target_path: &str) -> Option<&str> {
+    target_path
+        .strip_prefix(REFLEX_TARGET_PREFIX)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
+pub fn format_reflex_steps_canonical(steps: &[ReflexStep]) -> Result<String, ExtensionError> {
+    serde_json::to_string_pretty(steps)
+        .map(|s| normalize_lf(&s))
+        .map_err(|err| {
+            ExtensionError::InvalidInput(format!("failed serializing reflex steps: {err}"))
+        })
+}
+
 pub fn list_pending_views(db: &Database) -> Result<Vec<ReviewProposalView>, ExtensionError> {
     let pending = db.list_review_proposals(Some(ReviewProposalStatus::Pending))?;
     let mut views = Vec::with_capacity(pending.len());
 
     for proposal in pending {
+        if proposal.kind == ReviewProposalKind::ReflexPatch {
+            let reflex_id = parse_reflex_target_id(&proposal.target_path);
+            let existing_reflex = match reflex_id {
+                Some(id) => db.get_reflex(id)?,
+                None => None,
+            };
+            let (current_content, actual_sha256, display_path) = match existing_reflex {
+                Some(reflex) => {
+                    let canonical = format_reflex_steps_canonical(&reflex.steps)?;
+                    let sha = sha256_hex(canonical.as_bytes());
+                    (canonical, Some(sha), format!("reflex/{}", reflex.name))
+                }
+                None => (String::new(), None, proposal.target_path.clone()),
+            };
+            let stale_on_disk = actual_sha256 != proposal.base_sha256;
+            let diff = compute_file_diff(
+                &display_path,
+                &current_content,
+                &proposal.proposed_content,
+                DEFAULT_DIFF_CONTEXT_LINES,
+            );
+            views.push(ReviewProposalView {
+                proposal,
+                current_content,
+                diff,
+                stale_on_disk,
+            });
+            continue;
+        }
+
         let target = Path::new(&proposal.target_path);
         let current_content = read_file_normalized(target)?;
         let actual_sha256 = hash_file_on_disk(target)?;
@@ -180,6 +231,42 @@ pub fn approve_proposal(
     }
 
     let final_content = normalize_lf(edited_content.unwrap_or(&proposal.proposed_content));
+
+    if proposal.kind == ReviewProposalKind::ReflexPatch {
+        scan_for_injection(&final_content)?;
+        let redacted_content = redact_text(&final_content).text;
+        let parsed_steps: Vec<ReflexStep> =
+            serde_json::from_str(&redacted_content).map_err(|err| {
+                ExtensionError::InvalidInput(format!("invalid reflex patch JSON steps: {err}"))
+            })?;
+        let reflex_id = parse_reflex_target_id(&proposal.target_path).ok_or_else(|| {
+            ExtensionError::InvalidInput(format!(
+                "invalid reflex target path '{}'",
+                proposal.target_path
+            ))
+        })?;
+        let existing = db
+            .get_reflex(reflex_id)?
+            .ok_or_else(|| ExtensionError::NotFound(format!("reflex '{reflex_id}'")))?;
+        let current_canonical = format_reflex_steps_canonical(&existing.steps)?;
+        let actual_sha256 = Some(sha256_hex(current_canonical.as_bytes()));
+        let expected = expected_base_sha256
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned)
+            .or_else(|| proposal.base_sha256.clone());
+        if actual_sha256 != expected {
+            return Err(ExtensionError::ToctouConflict {
+                target_path: Path::new(&proposal.target_path).to_path_buf(),
+                expected_sha256: expected,
+                actual_sha256,
+            });
+        }
+        db.apply_reflex_steps_patch(reflex_id, &parsed_steps)?;
+        db.resolve_review_proposal(id, ReviewProposalStatus::Approved)?;
+        return Ok(());
+    }
+
     let redacted_content = if proposal.kind == ReviewProposalKind::Policy {
         validate_policy_content(&final_content)?
     } else {
@@ -447,5 +534,65 @@ mod tests {
 
         assert_eq!(first.id, second.id);
         assert_eq!(inbox.list_pending_views().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn stages_diffs_and_approves_reflex_patch_atomically_with_toctou_guard() {
+        use seri_storage::models::{
+            ReflexAssertion, ReflexAssertionKind, ReflexStep, SaveReflexInput, GENERAL_PROJECT_ID,
+        };
+
+        let db = Database::open_in_memory().unwrap();
+        let inbox = ReviewInbox::new(db.clone());
+        let saved = db
+            .save_reflex(SaveReflexInput {
+                id: None,
+                project_id: GENERAL_PROJECT_ID.to_string(),
+                name: "Check health".to_string(),
+                description: "Verify build".to_string(),
+                source_session_id: None,
+                params: Vec::new(),
+                steps: vec![ReflexStep {
+                    id: "step-1".to_string(),
+                    label: "Run check".to_string(),
+                    tool_name: "shell".to_string(),
+                    arguments_json: r#"{"command":"cargo check"}"#.to_string(),
+                    assertions: vec![ReflexAssertion {
+                        kind: ReflexAssertionKind::ExitCodeZero,
+                        value: None,
+                    }],
+                    continue_on_error: false,
+                }],
+                allow_self_heal: true,
+            })
+            .unwrap();
+
+        let base_json = format_reflex_steps_canonical(&saved.steps).unwrap();
+        let base_sha = sha256_hex(base_json.as_bytes());
+        let mut patched_steps = saved.steps.clone();
+        patched_steps[0].arguments_json = r#"{"command":"cargo check --workspace"}"#.to_string();
+        let proposed_json = format_reflex_steps_canonical(&patched_steps).unwrap();
+
+        let proposal = inbox
+            .stage(NewReviewProposalInput {
+                kind: ReviewProposalKind::ReflexPatch,
+                scope: "reflex".to_string(),
+                project_id: Some(GENERAL_PROJECT_ID.to_string()),
+                target_path: reflex_target_path(&saved.id),
+                title: "Heal step-1 in Check health".to_string(),
+                proposed_content: proposed_json,
+                base_sha256: Some(base_sha),
+            })
+            .unwrap();
+
+        let views = inbox.list_pending_views().unwrap();
+        assert_eq!(views.len(), 1);
+        assert!(!views[0].stale_on_disk);
+        assert!(views[0].diff.added > 0);
+
+        inbox.approve(&proposal.id, None, None).unwrap();
+        let updated = db.get_reflex(&saved.id).unwrap().unwrap();
+        assert_eq!(updated.version, 2);
+        assert!(updated.steps[0].arguments_json.contains("--workspace"));
     }
 }
