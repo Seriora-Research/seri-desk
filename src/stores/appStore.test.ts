@@ -287,4 +287,66 @@ describe("appStore", () => {
     // Both s1 and s2 are already cached with matching updatedAtMs, so switching back and forth makes 0 extra IPC calls.
     expect(transcriptLoads).toBe(loadsAfterFirstSelect);
   });
+
+  it("streams live background turn events and invalidates stale cached transcripts when background turns finish", async () => {
+    const baseClient = createPreviewClient();
+    let transcriptLoads = 0;
+    const countedClient: DesktopClient = {
+      ...baseClient,
+      loadSessionTranscript: async (sessionId) => {
+        transcriptLoads += 1;
+        return baseClient.loadSessionTranscript(sessionId);
+      },
+    };
+    const store = createAppStore(countedClient);
+    await store.getState().bootstrap();
+
+    const parent = await store.getState().createSession("Parent");
+    const child = await store.getState().createSession("Child Agent");
+    if (!parent || !child) {
+      throw new Error("Expected sessions to be created");
+    }
+
+    // Visit child while empty (caches empty transcript), then switch back to parent.
+    await store.getState().selectSession(child.id, GENERAL_PROJECT_ID);
+    await store.getState().selectSession(parent.id, GENERAL_PROJECT_ID);
+    const loadsBeforeBg = transcriptLoads;
+
+    // Background mailbox worker starts working and emits live tool + text events.
+    store.getState().handleSessionStateChanged({
+      sessionId: child.id,
+      projectId: GENERAL_PROJECT_ID,
+      agentState: "working",
+      unreadMailCount: 0,
+      updatedAtMs: child.updatedAtMs,
+    });
+    expect(store.getState().streamingBySession[child.id]?.turnActive).toBe(true);
+
+    store.getState().handleBackgroundTurnEvent({
+      sessionId: child.id,
+      projectId: GENERAL_PROJECT_ID,
+      event: {
+        type: "tool-call",
+        callId: "bg-call-1",
+        name: "read_file",
+        argumentsJson: '{"path":"README.md"}',
+      },
+    });
+    expect(store.getState().toolEventsBySession[child.id]?.[0]?.name).toBe("read_file");
+
+    // Background worker finishes while parent is still active -> cached child transcript is invalidated.
+    store.getState().handleSessionStateChanged({
+      sessionId: child.id,
+      projectId: GENERAL_PROJECT_ID,
+      agentState: "idle",
+      unreadMailCount: 0,
+      updatedAtMs: child.updatedAtMs + 5_000,
+    });
+    expect(store.getState().streamingBySession[child.id]?.turnActive).toBe(false);
+    expect(store.getState().transcriptsBySession[child.id]).toBeUndefined();
+
+    // Selecting child again MUST reload its persisted transcript instead of serving stale [].
+    await store.getState().selectSession(child.id, GENERAL_PROJECT_ID);
+    expect(transcriptLoads).toBe(loadsBeforeBg + 1);
+  });
 });

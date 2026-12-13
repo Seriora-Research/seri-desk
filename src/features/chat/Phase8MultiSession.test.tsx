@@ -126,5 +126,29 @@ describe("Phase 8 Multi-Session, Mailbox, Worktree & Split View UI", () => {
     await waitFor(() => {
       expect(screen.queryByTestId("split-session-pane")).toBeNull();
     });
+
+    // 6. Opening a working background agent session shows live streaming, never the empty welcome screen.
+    if (reviewerSession) {
+      await act(async () => {
+        await store.getState().selectSession(reviewerSession.id, project.id);
+        store.getState().handleSessionStateChanged({
+          sessionId: reviewerSession.id,
+          projectId: project.id,
+          agentState: "working",
+          unreadMailCount: 0,
+        });
+        store.getState().handleBackgroundTurnEvent({
+          sessionId: reviewerSession.id,
+          projectId: project.id,
+          event: {
+            type: "tool-call",
+            callId: "bg-read-1",
+            name: "read_file",
+            argumentsJson: '{"path":"README.md"}',
+          },
+        });
+      });
+      expect(screen.getByTestId("chat-transcript").getAttribute("data-empty")).toBe("false");
+    }
   });
 });

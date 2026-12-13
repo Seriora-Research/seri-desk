@@ -7,6 +7,7 @@ import { Sidebar } from "./features/projects/Sidebar";
 import {
   AppStoreContext,
   type AppStoreHook,
+  type BackgroundTurnEvent,
   type BrowserStateChangedEvent,
   type MailboxUpdatedEvent,
   type SessionInterruptEvent,
@@ -151,6 +152,9 @@ export function App({ store = useAppStore }: AppProps) {
     void Promise.all([
       listen<SessionStateChangedEvent>("session-state-changed", (event) => {
         store.getState().handleSessionStateChanged(event.payload);
+      }),
+      listen<BackgroundTurnEvent>("background-turn-event", (event) => {
+        store.getState().handleBackgroundTurnEvent(event.payload);
       }),
       listen<MailboxUpdatedEvent>("mailbox-updated", (event) => {
         store.getState().handleMailboxUpdated(event.payload);
