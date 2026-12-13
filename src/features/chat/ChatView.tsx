@@ -300,8 +300,6 @@ export function ChatView() {
               </div>
             )}
 
-            {sessionTodos.length > 0 && <TodoBlock items={sessionTodos} />}
-
             {(sessionSubagents.length > 0 || childAgentSessions.length > 0) && (
               <SubagentActivityBar
                 subagents={sessionSubagents}
@@ -349,7 +347,8 @@ export function ChatView() {
       </div>
 
       <div className="shrink-0 px-6 pb-5 pt-2">
-        <div className="mx-auto w-full max-w-3xl">
+        <div className="mx-auto flex w-full max-w-3xl flex-col gap-2.5">
+          {!isEmptyConversation && sessionTodos.length > 0 && <TodoBlock items={sessionTodos} />}
           {loading && !activeSession ? (
             <p className="py-3 text-center text-xs text-[#71717A]">Loading workspace...</p>
           ) : (
