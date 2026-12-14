@@ -755,7 +755,7 @@ describe("Minimalist Chat UI", () => {
     fireEvent.change(input, { target: { value: "/plan refactor auth" } });
     const highlight = screen.getByTestId("composer-slash-highlight");
     expect(highlight).toHaveTextContent("/plan");
-    expect(highlight.className).toContain("text-[#93c5fd]");
+    expect(highlight.className).toContain("text-[var(--ds-accent)]");
 
     fireEvent.keyDown(input, { key: "Enter" });
     await waitFor(() => {
@@ -772,21 +772,27 @@ describe("Minimalist Chat UI", () => {
     const activeInput = screen.getByTestId("chat-input") as HTMLTextAreaElement;
 
     fireEvent.change(activeInput, { target: { value: "/auto" } });
-    expect(screen.getByTestId("composer-slash-highlight").className).toContain("text-[#86efac]");
+    expect(screen.getByTestId("composer-slash-highlight").className).toContain(
+      "text-[var(--ds-status-green)]",
+    );
     fireEvent.keyDown(activeInput, { key: "Enter" });
     await waitFor(() => {
       expect(screen.getByTestId("permission-switcher-btn")).toHaveTextContent("Auto");
     });
 
     fireEvent.change(activeInput, { target: { value: "/readonly" } });
-    expect(screen.getByTestId("composer-slash-highlight").className).toContain("text-[#fcd34d]");
+    expect(screen.getByTestId("composer-slash-highlight").className).toContain(
+      "text-[var(--ds-status-orange)]",
+    );
     fireEvent.keyDown(activeInput, { key: "Enter" });
     await waitFor(() => {
       expect(screen.getByTestId("permission-switcher-btn")).toHaveTextContent("Read-Only");
     });
 
     fireEvent.change(activeInput, { target: { value: "/ask" } });
-    expect(screen.getByTestId("composer-slash-highlight").className).toContain("text-[#67e8f9]");
+    expect(screen.getByTestId("composer-slash-highlight").className).toContain(
+      "text-[var(--ds-status-teal)]",
+    );
     fireEvent.keyDown(activeInput, { key: "Enter" });
     await waitFor(() => {
       expect(screen.getByTestId("permission-switcher-btn")).toHaveTextContent("Ask");
@@ -795,7 +801,9 @@ describe("Minimalist Chat UI", () => {
     const activeSessionId = store.getState().activeSessionId;
     expect(activeSessionId).toBeTruthy();
     fireEvent.change(activeInput, { target: { value: "/undo" } });
-    expect(screen.getByTestId("composer-slash-highlight").className).toContain("text-[#c4b5fd]");
+    expect(screen.getByTestId("composer-slash-highlight").className).toContain(
+      "text-[var(--ds-status-purple)]",
+    );
     fireEvent.keyDown(activeInput, { key: "Enter" });
     await waitFor(() => {
       expect(undoCalls).toEqual([activeSessionId]);
@@ -1014,7 +1022,7 @@ describe("Minimalist Chat UI", () => {
     ).not.toBeNull();
     const fastIndicator = screen.getByTestId("model-switcher-fast-indicator");
     expect(fastIndicator).toHaveTextContent("Fast");
-    expect(fastIndicator.className).toContain("text-[#4ADE80]");
+    expect(fastIndicator.className).toContain("text-[var(--ds-success-text)]");
     expect(fastIndicator.querySelector("svg")).not.toBeNull();
     expect(screen.getByTestId("model-switcher-active-pill")).toHaveTextContent("ChatGPT #1");
     expect(screen.getByTestId("context-usage-bar")).toHaveTextContent("/ 1.1M");

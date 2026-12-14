@@ -46,7 +46,7 @@ export function Modal({
         aria-label="Close dialog"
         tabIndex={-1}
         onClick={onClose}
-        className="fixed inset-0 cursor-default bg-black/70 backdrop-blur-[2px]"
+        className="fixed inset-0 cursor-default bg-[var(--ds-backdrop)] backdrop-blur-[2px]"
       />
       <div
         role="dialog"
@@ -54,7 +54,7 @@ export function Modal({
         aria-labelledby={titleId}
         aria-label={ariaLabel}
         data-testid={testId}
-        className={`relative z-10 w-full overflow-hidden rounded-2xl bg-[#131317] text-[var(--text-primary)] shadow-2xl ring-1 ring-white/[0.08] ${className}`}
+        className={`ds-modal ds-animate-modal relative z-10 w-full overflow-hidden rounded-[12px] bg-[var(--ds-bg-elevated)] text-[var(--ds-text-primary)] ${className}`}
       >
         {children}
       </div>

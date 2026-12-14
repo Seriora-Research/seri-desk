@@ -83,19 +83,28 @@ function PermissionApprovalCard({
     <section
       data-testid="interrupt-card"
       aria-label="Permission approval request"
-      className="w-full rounded-r-lg border-l-2 border-[#FCD34D]/65 bg-white/[0.02] px-3.5 py-2.5"
+      className="ds-border w-full rounded-[12px] border-l-2 border-l-[var(--ds-status-orange)] bg-[var(--ds-bg-elevated)] px-3.5 py-2.5"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-2">
-          <ShieldAlert className="h-3.5 w-3.5 shrink-0 text-[#fcd34d]" strokeWidth={1.65} />
-          <span className="truncate text-[13px] font-medium text-[#FAFAFA]">{request.summary}</span>
-          <span className="shrink-0 font-mono text-[11px] text-[#71717A]">{request.toolName}</span>
+          <ShieldAlert
+            className="h-3.5 w-3.5 shrink-0 text-[var(--ds-status-orange)]"
+            strokeWidth={1.65}
+          />
+          <span className="truncate text-[13px] font-medium text-[var(--ds-text-primary)]">
+            {request.summary}
+          </span>
+          <span className="shrink-0 font-mono text-[11px] text-[var(--ds-text-muted)]">
+            {request.toolName}
+          </span>
         </div>
-        <span className="shrink-0 font-mono text-[10.5px] text-[#52525B]">Enter · Esc</span>
+        <span className="shrink-0 font-mono text-[10.5px] text-[var(--ds-text-muted)]">
+          Enter · Esc
+        </span>
       </div>
 
       {showDetail && (
-        <pre className="mt-2 max-h-32 overflow-auto rounded-md bg-white/[0.03] px-2.5 py-1.5 font-mono text-[11.5px] leading-relaxed whitespace-pre-wrap break-all text-[#A1A1AA]">
+        <pre className="mt-2 max-h-32 overflow-auto rounded-[6px] bg-[var(--ds-bg-recessed)] px-2.5 py-1.5 font-mono text-[11.5px] leading-relaxed whitespace-pre-wrap break-all text-[var(--ds-text-secondary)]">
           {trimmedDetail}
         </pre>
       )}
@@ -155,7 +164,7 @@ function PermissionApprovalCard({
             data-testid="interrupt-add-note-btn"
             disabled={submitting}
             onClick={() => setNoteOpen(true)}
-            className="px-2 py-1 text-[11.5px] text-[#71717A] transition-colors hover:text-[#E4E4E7] disabled:opacity-45"
+            className="ds-focus-ring rounded-[6px] px-2 py-1 text-[11.5px] text-[var(--ds-text-muted)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)] disabled:opacity-45"
           >
             + Note
           </button>
@@ -236,19 +245,19 @@ function AskUserCard({
     <section
       data-testid="ask-user-card"
       aria-label="Agent question"
-      className="w-full rounded-xl border border-[#2c3a5e] bg-[var(--bg-surface)] p-4 shadow-lg"
+      className="ds-border-medium w-full rounded-[12px] bg-[var(--ds-bg-elevated)] p-4"
     >
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-2">
-          <HelpCircle className="h-4 w-4 text-[#93c5fd]" strokeWidth={1.5} />
-          <span className="font-mono text-[10px] tracking-wide text-[var(--text-muted)] uppercase">
+          <HelpCircle className="h-4 w-4 text-[var(--ds-accent)]" strokeWidth={1.5} />
+          <span className="font-mono text-[10px] tracking-wide text-[var(--ds-text-muted)] uppercase">
             Question
           </span>
           {request.multiSelect && <Badge variant="muted">Multi-select</Badge>}
         </div>
       </div>
 
-      <p className="mt-2 text-xs font-medium text-[var(--text-primary)]">{request.question}</p>
+      <p className="mt-2 text-xs font-medium text-[var(--ds-text-primary)]">{request.question}</p>
 
       <div className="mt-3 flex flex-wrap gap-2">
         {request.options.map((option) => {
@@ -260,13 +269,13 @@ function AskUserCard({
               disabled={submitting}
               aria-pressed={active}
               onClick={() => toggleOption(option)}
-              className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs transition-colors ${
+              className={`ds-border ds-focus-ring inline-flex items-center gap-1.5 rounded-[6px] px-3 py-1.5 text-xs transition-colors ${
                 active
-                  ? "border-[#4f6fb5] bg-[#162038] font-medium text-[var(--text-primary)]"
-                  : "border-[var(--border-hairline)] bg-[var(--bg-primary)] text-[var(--text-secondary)] hover:border-[#32323a] hover:text-[var(--text-primary)]"
+                  ? "bg-[var(--ds-accent-soft)] font-medium text-[var(--ds-accent)]"
+                  : "bg-[var(--ds-bg-canvas)] text-[var(--ds-text-secondary)] hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
               }`}
             >
-              {active && <Check className="h-3 w-3 text-[#93c5fd]" strokeWidth={2} />}
+              {active && <Check className="h-3 w-3 text-[var(--ds-accent)]" strokeWidth={2} />}
               <span>{option}</span>
             </button>
           );
@@ -407,11 +416,11 @@ function PlanQuestionsCard({
     <section
       data-testid="plan-questions-card"
       aria-label="Planning questions"
-      className="w-full rounded-xl border border-[#2c3a5e] bg-[var(--bg-surface)] p-4 shadow-lg"
+      className="ds-border-medium w-full rounded-[12px] bg-[var(--ds-bg-elevated)] p-4"
     >
       <div className="flex items-center gap-2">
-        <ListChecks className="h-4 w-4 text-[#93c5fd]" strokeWidth={1.5} />
-        <span className="font-mono text-[10px] tracking-wide text-[var(--text-muted)] uppercase">
+        <ListChecks className="h-4 w-4 text-[var(--ds-accent)]" strokeWidth={1.5} />
+        <span className="font-mono text-[10px] tracking-wide text-[var(--ds-text-muted)] uppercase">
           Planning Questions
         </span>
         <Badge variant="muted">{request.questions.length}</Badge>
@@ -424,10 +433,10 @@ function PlanQuestionsCard({
             <div
               key={prompt.id}
               data-testid={`plan-question-${prompt.id}`}
-              className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-primary)]/60 p-3"
+              className="ds-border rounded-[12px] bg-[var(--ds-bg-canvas)] p-3"
             >
               <div className="flex items-center justify-between gap-2">
-                <p className="text-xs font-medium text-[var(--text-primary)]">
+                <p className="text-xs font-medium text-[var(--ds-text-primary)]">
                   {idx + 1}. {prompt.question}
                 </p>
                 {prompt.multiSelect && <Badge variant="muted">Multi</Badge>}
@@ -443,13 +452,15 @@ function PlanQuestionsCard({
                       disabled={submitting}
                       aria-pressed={active}
                       onClick={() => toggleOption(prompt, option)}
-                      className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs transition-colors ${
+                      className={`ds-border ds-focus-ring inline-flex items-center gap-1.5 rounded-[6px] px-2.5 py-1 text-xs transition-colors ${
                         active
-                          ? "border-[#4f6fb5] bg-[#162038] font-medium text-[var(--text-primary)]"
-                          : "border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[#32323a] hover:text-[var(--text-primary)]"
+                          ? "bg-[var(--ds-accent-soft)] font-medium text-[var(--ds-accent)]"
+                          : "bg-[var(--ds-bg-elevated)] text-[var(--ds-text-secondary)] hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
                       }`}
                     >
-                      {active && <Check className="h-3 w-3 text-[#93c5fd]" strokeWidth={2} />}
+                      {active && (
+                        <Check className="h-3 w-3 text-[var(--ds-accent)]" strokeWidth={2} />
+                      )}
                       <span>{option}</span>
                     </button>
                   );

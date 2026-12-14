@@ -43,4 +43,27 @@ describe("SettingsModal categorized navigation & instant search", () => {
     expect(screen.getByTestId("settings-modal")).toBeInTheDocument();
     expect(within(modal).getByTestId("settings-nav-models")).toBeInTheDocument();
   });
+
+  it("toggles Light and Dark Vercel Geist themes from Sidebar and Diagnostics Settings", async () => {
+    window.localStorage.removeItem("seri.theme");
+    const client = createPreviewClient();
+    const store = createAppStore(client);
+    render(<App store={store} />);
+
+    const themeBtn = await screen.findByTestId("theme-toggle-btn");
+    expect(document.documentElement.dataset.theme).toBe("light");
+
+    fireEvent.click(themeBtn);
+    expect(document.documentElement.dataset.theme).toBe("dark");
+    expect(window.localStorage.getItem("seri.theme")).toBe("dark");
+
+    fireEvent.click(screen.getByTestId("settings-btn"));
+    const modal = await screen.findByTestId("settings-modal");
+    fireEvent.click(within(modal).getByTestId("settings-nav-diagnostics"));
+
+    const lightPref = await within(modal).findByTestId("theme-pref-light");
+    fireEvent.click(lightPref);
+    expect(document.documentElement.dataset.theme).toBe("light");
+    expect(window.localStorage.getItem("seri.theme")).toBe("light");
+  });
 });

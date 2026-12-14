@@ -349,12 +349,12 @@ export function ChatHeader() {
     <header
       ref={headerRef}
       data-testid="app-titlebar"
-      className="flex h-10 shrink-0 select-none items-center justify-between bg-[var(--bg-surface)] px-2"
+      className="ds-header-shadow relative z-20 flex h-10 shrink-0 select-none items-center justify-between bg-[var(--ds-bg-canvas)] px-2"
     >
       {/* Left chrome cluster: Seri mark + sidebar toggle + history arrows + search */}
       <div className="flex h-full shrink-0 items-center gap-0.5 pl-1">
         <div className="mr-1.5 flex h-7 items-center gap-1.5 px-1.5" title="Seri Desktop">
-          <SeriLogo width={44} height={9} className="shrink-0 text-[#E4E4E7]" />
+          <SeriLogo width={44} height={9} className="shrink-0 text-[var(--ds-text-primary)]" />
         </div>
 
         <button
@@ -363,7 +363,7 @@ export function ChatHeader() {
           aria-label={sidebarOpen ? "Collapse sidebar" : "Open sidebar"}
           title={sidebarOpen ? "Collapse sidebar (Ctrl+B)" : "Open sidebar (Ctrl+B)"}
           onClick={toggleSidebar}
-          className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[#8E8E99] transition-colors hover:bg-white/[0.06] hover:text-[#FAFAFA]"
+          className="ds-focus-ring inline-flex h-7 w-7 items-center justify-center rounded-[6px] text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
         >
           <PanelLeft className="h-[15px] w-[15px]" strokeWidth={1.6} />
         </button>
@@ -375,7 +375,7 @@ export function ChatHeader() {
           title="Back"
           disabled={!canGoBack}
           onClick={() => void goBackSession()}
-          className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[#8E8E99] transition-colors hover:bg-white/[0.06] hover:text-[#FAFAFA] disabled:opacity-30 disabled:hover:bg-transparent disabled:hover:text-[#8E8E99]"
+          className="ds-focus-ring inline-flex h-7 w-7 items-center justify-center rounded-[6px] text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)] disabled:opacity-30 disabled:hover:bg-transparent disabled:hover:text-[var(--ds-text-secondary)]"
         >
           <ArrowLeft className="h-[15px] w-[15px]" strokeWidth={1.6} />
         </button>
@@ -387,7 +387,7 @@ export function ChatHeader() {
           title="Forward"
           disabled={!canGoForward}
           onClick={() => void goForwardSession()}
-          className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[#8E8E99] transition-colors hover:bg-white/[0.06] hover:text-[#FAFAFA] disabled:opacity-30 disabled:hover:bg-transparent disabled:hover:text-[#8E8E99]"
+          className="ds-focus-ring inline-flex h-7 w-7 items-center justify-center rounded-[6px] text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)] disabled:opacity-30 disabled:hover:bg-transparent disabled:hover:text-[var(--ds-text-secondary)]"
         >
           <ArrowRight className="h-[15px] w-[15px]" strokeWidth={1.6} />
         </button>
@@ -398,7 +398,7 @@ export function ChatHeader() {
           aria-label="Search conversations"
           title="Search conversations (Ctrl+K)"
           onClick={() => setCommandPaletteOpen(true, "conversations")}
-          className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[#8E8E99] transition-colors hover:bg-white/[0.06] hover:text-[#FAFAFA]"
+          className="ds-focus-ring inline-flex h-7 w-7 items-center justify-center rounded-[6px] text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
         >
           <Search className="h-[15px] w-[15px]" strokeWidth={1.6} />
         </button>
@@ -408,14 +408,14 @@ export function ChatHeader() {
       <div className="flex h-full min-w-0 flex-1 items-center gap-1.5 pl-4">
         <span
           data-testid={activeSession ? "workspace-project-name" : undefined}
-          className="shrink-0 truncate text-[12px] font-medium text-[#71717A]"
+          className="shrink-0 truncate text-[12px] font-medium text-[var(--ds-text-muted)]"
         >
           {activeProject?.name ?? "General"}
         </span>
 
         {activeSession && (
           <>
-            <span className="shrink-0 text-[12px] text-[#3F3F46]">/</span>
+            <span className="shrink-0 text-[12px] text-[var(--ds-border-strong)]">/</span>
             {editingTitle ? (
               <input
                 ref={titleInputRef}
@@ -433,7 +433,7 @@ export function ChatHeader() {
                     setEditingTitle(false);
                   }
                 }}
-                className="h-6 w-56 max-w-full rounded bg-white/[0.06] px-2 text-[12px] text-[#FAFAFA] focus:outline-none focus:ring-1 focus:ring-white/20"
+                className="ds-input h-6 w-56 max-w-full px-2 text-[12px]"
               />
             ) : (
               <button
@@ -441,11 +441,11 @@ export function ChatHeader() {
                 data-testid="active-session-title"
                 title="Click to rename conversation"
                 onClick={startTitleEdit}
-                className="flex min-w-0 items-center gap-1.5 rounded px-1.5 py-0.5 text-left text-[12px] font-medium text-[#D4D4D8] transition-colors hover:bg-white/[0.05] hover:text-[#FAFAFA]"
+                className="ds-focus-ring flex min-w-0 items-center gap-1.5 rounded-[6px] px-1.5 py-0.5 text-left text-[12px] font-medium text-[var(--ds-text-primary)] transition-colors hover:bg-[var(--ds-bg-hover)]"
               >
                 {activeSession.parentSessionId && (
                   <GitFork
-                    className="h-3 w-3 shrink-0 text-[#71717A]"
+                    className="h-3 w-3 shrink-0 text-[var(--ds-text-muted)]"
                     strokeWidth={1.5}
                     aria-label="Forked session"
                   />
@@ -458,8 +458,9 @@ export function ChatHeader() {
               <span
                 data-testid="session-acp-badge"
                 title="Powered by Google Antigravity official ACP runtime"
-                className="shrink-0 rounded bg-[#141e33] px-1.5 py-0.5 font-mono text-[9.5px] font-medium text-[#93c5fd]"
+                className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--ds-bg-recessed)] px-2 py-0.5 font-mono text-[9.5px] font-medium text-[var(--ds-text-secondary)]"
               >
+                <span className="h-1.5 w-1.5 rounded-full bg-[var(--ds-status-blue)]" />
                 ACP
               </span>
             )}
@@ -477,18 +478,23 @@ export function ChatHeader() {
               <div
                 data-testid="browser-active-pill"
                 title={`Active browser session: ${activeBrowserUrl}`}
-                className="mr-1.5 flex items-center gap-1.5 rounded-md bg-white/[0.045] px-2 py-0.5 text-[11px]"
+                className="ds-border mr-1.5 flex items-center gap-1.5 rounded-full bg-[var(--ds-bg-elevated)] px-2 py-0.5 text-[11px]"
               >
-                <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#86efac]" />
-                <Globe className="h-3 w-3 shrink-0 text-[#A1A1AA]" strokeWidth={1.6} />
-                <span className="text-[11px] font-medium text-[#D4D4D8]">Browser</span>
+                <span className="h-2 w-2 shrink-0 rounded-full bg-[var(--ds-status-green-mid)]" />
+                <Globe
+                  className="h-3 w-3 shrink-0 text-[var(--ds-text-secondary)]"
+                  strokeWidth={1.6}
+                />
+                <span className="text-[11px] font-medium text-[var(--ds-text-primary)]">
+                  Browser
+                </span>
                 <button
                   type="button"
                   data-testid="browser-close-btn"
                   aria-label="Close session browser"
                   title="Close browser and remove ephemeral profile"
                   onClick={() => void closeSessionBrowser(activeSession.id)}
-                  className="ml-0.5 cursor-pointer rounded p-0.5 text-[#71717A] transition-colors hover:bg-white/[0.08] hover:text-[#FAFAFA]"
+                  className="ml-0.5 cursor-pointer rounded-full p-0.5 text-[var(--ds-text-muted)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
                 >
                   <X className="h-3 w-3" strokeWidth={1.75} />
                 </button>
@@ -497,25 +503,29 @@ export function ChatHeader() {
             {activeWorktreeId && (
               <div
                 data-testid="worktree-header-bar"
-                className="mr-1.5 flex items-center gap-1.5 rounded-md bg-white/[0.045] px-2 py-0.5 text-[11px]"
+                className="ds-border mr-1.5 flex items-center gap-1.5 rounded-[6px] bg-[var(--ds-bg-elevated)] px-2 py-0.5 text-[11px]"
               >
-                <GitBranch className="h-3 w-3 shrink-0 text-[#93c5fd]" strokeWidth={1.6} />
+                <GitBranch className="h-3 w-3 shrink-0 text-[var(--ds-accent)]" strokeWidth={1.6} />
                 <span
                   title={activeSession.worktreeBranch ?? "Isolated worktree"}
-                  className="max-w-[110px] truncate font-mono text-[10.5px] text-[#D4D4D8]"
+                  className="max-w-[110px] truncate font-mono text-[10.5px] text-[var(--ds-text-primary)]"
                 >
                   {(activeSession.worktreeBranch ?? "worktree").replace(/^seri\//, "")}
                 </span>
                 {activeWorktreeStatus && (
-                  <span className="hidden font-mono text-[10px] text-[#71717A] sm:inline">
-                    <span className="text-[#86efac]">+{activeWorktreeStatus.insertions}</span>{" "}
-                    <span className="text-[#fca5a5]">-{activeWorktreeStatus.deletions}</span>
+                  <span className="hidden font-mono text-[10px] text-[var(--ds-text-muted)] sm:inline">
+                    <span className="text-[var(--ds-diff-add-text)]">
+                      +{activeWorktreeStatus.insertions}
+                    </span>{" "}
+                    <span className="text-[var(--ds-diff-del-text)]">
+                      -{activeWorktreeStatus.deletions}
+                    </span>
                   </span>
                 )}
                 {worktreeNotice ? (
                   <span
                     data-testid="worktree-action-notice"
-                    className="font-mono text-[10px] text-[#86efac]"
+                    className="font-mono text-[10px] text-[var(--ds-success-text)]"
                   >
                     {worktreeNotice}
                   </span>
@@ -527,7 +537,7 @@ export function ChatHeader() {
                       disabled={worktreeBusy || isStreaming}
                       title="Merge worktree changes into base branch"
                       onClick={() => void handleApplyWorktree()}
-                      className="rounded px-1.5 py-0.5 text-[10.5px] font-medium text-[#86efac] transition-colors hover:bg-white/[0.08] disabled:opacity-40"
+                      className="rounded-[4px] px-1.5 py-0.5 text-[10.5px] font-medium text-[var(--ds-success-text)] transition-colors hover:bg-[var(--ds-bg-hover)] disabled:opacity-40"
                     >
                       Apply
                     </button>
@@ -537,7 +547,7 @@ export function ChatHeader() {
                       disabled={worktreeBusy || isStreaming}
                       title="Delete isolated worktree and branch"
                       onClick={() => void handleDiscardWorktree()}
-                      className="rounded px-1.5 py-0.5 text-[10.5px] font-medium text-[#fca5a5] transition-colors hover:bg-white/[0.08] disabled:opacity-40"
+                      className="rounded-[4px] px-1.5 py-0.5 text-[10.5px] font-medium text-[var(--ds-danger-text)] transition-colors hover:bg-[var(--ds-bg-hover)] disabled:opacity-40"
                     >
                       Discard
                     </button>
@@ -549,7 +559,7 @@ export function ChatHeader() {
             {compactStatus && (
               <span
                 data-testid="compact-status"
-                className="mr-1 font-mono text-[10.5px] text-[#A1A1AA]"
+                className="mr-1 font-mono text-[10.5px] text-[var(--ds-text-secondary)]"
               >
                 {compactStatus}
               </span>
@@ -557,7 +567,7 @@ export function ChatHeader() {
             {exportStatus && (
               <span
                 data-testid="export-md-status"
-                className="mr-1 inline-flex items-center gap-1 font-mono text-[10.5px] text-[#86efac]"
+                className="mr-1 inline-flex items-center gap-1 font-mono text-[10.5px] text-[var(--ds-success-text)]"
               >
                 <Check className="h-3 w-3" strokeWidth={1.75} />
                 <span>{exportStatus}</span>
@@ -569,15 +579,17 @@ export function ChatHeader() {
               title={`Estimated context window: ${estimatedTokens.toLocaleString()} / ${contextWindow.toLocaleString()} tokens (${usagePercent}%)`}
               className="mr-1 hidden items-center gap-1.5 md:flex"
             >
-              <span className="font-mono text-[10px] text-[#71717A]">
+              <span className="font-mono text-[10px] text-[var(--ds-text-muted)]">
                 {formatTokenCount(estimatedTokens)} / {formatTokenCount(contextWindow)}
               </span>
-              <div className="h-1 w-10 overflow-hidden rounded-full bg-white/[0.08]">
+              <div className="h-1 w-10 overflow-hidden rounded-full bg-[var(--ds-bg-hover)]">
                 <div
-                  className={`h-full transition-all ${
-                    usagePercent >= 80 ? "bg-[#f59e0b]" : "bg-[#71717A]"
-                  }`}
-                  style={{ width: `${usagePercent}%` }}
+                  className="h-full transition-all"
+                  style={{
+                    width: `${usagePercent}%`,
+                    backgroundColor:
+                      usagePercent >= 80 ? "var(--ds-status-orange)" : "var(--ds-text-muted)",
+                  }}
                 />
               </div>
             </div>
@@ -595,10 +607,10 @@ export function ChatHeader() {
                     void setSplitSessionId(splitCandidate.id);
                   }
                 }}
-                className={`inline-flex h-7 w-7 items-center justify-center rounded-md transition-colors ${
+                className={`ds-focus-ring inline-flex h-7 w-7 items-center justify-center rounded-[6px] transition-colors ${
                   splitSessionId
-                    ? "bg-white/[0.1] text-[#FAFAFA]"
-                    : "text-[#8E8E99] hover:bg-white/[0.06] hover:text-[#FAFAFA]"
+                    ? "bg-[var(--ds-bg-hover)] text-[var(--ds-text-primary)]"
+                    : "text-[var(--ds-text-secondary)] hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
                 }`}
               >
                 <Columns2 className="h-3.5 w-3.5" strokeWidth={1.6} />
@@ -611,15 +623,17 @@ export function ChatHeader() {
               aria-label="Checkpoints"
               title="Inspect checkpoints and undo file changes"
               onClick={toggleCheckpointsOpen}
-              className={`relative inline-flex h-7 items-center gap-1 rounded-md px-1.5 text-[11px] transition-colors ${
+              className={`ds-focus-ring relative inline-flex h-7 items-center gap-1 rounded-[6px] px-1.5 text-[11px] transition-colors ${
                 checkpointsOpen
-                  ? "bg-white/[0.1] text-[#FAFAFA]"
-                  : "text-[#8E8E99] hover:bg-white/[0.06] hover:text-[#FAFAFA]"
+                  ? "bg-[var(--ds-bg-hover)] text-[var(--ds-text-primary)]"
+                  : "text-[var(--ds-text-secondary)] hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
               }`}
             >
               <History className="h-3.5 w-3.5" strokeWidth={1.6} />
               {checkpointCount > 0 && (
-                <span className="font-mono text-[10px] text-[#A1A1AA]">{checkpointCount}</span>
+                <span className="font-mono text-[10px] text-[var(--ds-text-secondary)]">
+                  {checkpointCount}
+                </span>
               )}
             </button>
 
@@ -632,10 +646,10 @@ export function ChatHeader() {
                 aria-haspopup="menu"
                 title="Conversation actions"
                 onClick={() => setActionsMenuOpen((prev) => !prev)}
-                className={`inline-flex h-7 w-7 items-center justify-center rounded-md transition-colors ${
+                className={`ds-focus-ring inline-flex h-7 w-7 items-center justify-center rounded-[6px] transition-colors ${
                   actionsMenuOpen
-                    ? "bg-white/[0.1] text-[#FAFAFA]"
-                    : "text-[#8E8E99] hover:bg-white/[0.06] hover:text-[#FAFAFA]"
+                    ? "bg-[var(--ds-bg-hover)] text-[var(--ds-text-primary)]"
+                    : "text-[var(--ds-text-secondary)] hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
                 }`}
               >
                 <MoreVertical className="h-3.5 w-3.5" strokeWidth={1.6} />
@@ -644,7 +658,7 @@ export function ChatHeader() {
               {actionsMenuOpen && (
                 <div
                   role="menu"
-                  className="absolute top-8 right-0 z-40 w-44 rounded-lg bg-[#18181d] p-1 shadow-2xl ring-1 ring-white/[0.08]"
+                  className="ds-menu ds-animate-popover absolute top-8 right-0 z-40 w-44 rounded-[12px] bg-[var(--ds-bg-elevated)] p-1"
                 >
                   <button
                     type="button"
@@ -657,9 +671,12 @@ export function ChatHeader() {
                         void compileSessionToReflex(activeSession.id);
                       }
                     }}
-                    className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-[12px] text-[#D4D4D8] transition-colors hover:bg-white/[0.06] hover:text-[#FAFAFA] disabled:opacity-40"
+                    className="flex w-full items-center gap-2 rounded-[6px] px-2.5 py-1.5 text-left text-[12px] text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)] disabled:opacity-40"
                   >
-                    <Zap className="h-3.5 w-3.5 text-[#86efac]" strokeWidth={1.5} />
+                    <Zap
+                      className="h-3.5 w-3.5 text-[var(--ds-status-green-mid)]"
+                      strokeWidth={1.5}
+                    />
                     <span>Compile to Reflex</span>
                   </button>
 
@@ -669,9 +686,12 @@ export function ChatHeader() {
                     data-testid="compact-btn"
                     disabled={isStreaming || isCompacting || messageCount === 0}
                     onClick={() => void handleCompact()}
-                    className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-[12px] text-[#D4D4D8] transition-colors hover:bg-white/[0.06] hover:text-[#FAFAFA] disabled:opacity-40"
+                    className="flex w-full items-center gap-2 rounded-[6px] px-2.5 py-1.5 text-left text-[12px] text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)] disabled:opacity-40"
                   >
-                    <Minimize2 className="h-3.5 w-3.5 text-[#8E8E99]" strokeWidth={1.5} />
+                    <Minimize2
+                      className="h-3.5 w-3.5 text-[var(--ds-text-muted)]"
+                      strokeWidth={1.5}
+                    />
                     <span>{isCompacting ? "Compacting…" : "Compact"}</span>
                   </button>
                   <button
@@ -680,9 +700,12 @@ export function ChatHeader() {
                     data-testid="header-fork-btn"
                     disabled={isStreaming || messageCount === 0}
                     onClick={() => void handleForkLatest()}
-                    className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-[12px] text-[#D4D4D8] transition-colors hover:bg-white/[0.06] hover:text-[#FAFAFA] disabled:opacity-40"
+                    className="flex w-full items-center gap-2 rounded-[6px] px-2.5 py-1.5 text-left text-[12px] text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)] disabled:opacity-40"
                   >
-                    <GitFork className="h-3.5 w-3.5 text-[#8E8E99]" strokeWidth={1.5} />
+                    <GitFork
+                      className="h-3.5 w-3.5 text-[var(--ds-text-muted)]"
+                      strokeWidth={1.5}
+                    />
                     <span>Fork conversation</span>
                   </button>
                   <button
@@ -691,9 +714,12 @@ export function ChatHeader() {
                     data-testid="export-md-btn"
                     disabled={messageCount === 0}
                     onClick={() => void handleExportMarkdown()}
-                    className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-[12px] text-[#D4D4D8] transition-colors hover:bg-white/[0.06] hover:text-[#FAFAFA] disabled:opacity-40"
+                    className="flex w-full items-center gap-2 rounded-[6px] px-2.5 py-1.5 text-left text-[12px] text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)] disabled:opacity-40"
                   >
-                    <Download className="h-3.5 w-3.5 text-[#8E8E99]" strokeWidth={1.5} />
+                    <Download
+                      className="h-3.5 w-3.5 text-[var(--ds-text-muted)]"
+                      strokeWidth={1.5}
+                    />
                     <span>Export Markdown</span>
                   </button>
                 </div>
@@ -705,20 +731,20 @@ export function ChatHeader() {
             type="button"
             onClick={() => openSettings("projects")}
             title="Manage projects in Settings"
-            className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[#8E8E99] transition-colors hover:bg-white/[0.06] hover:text-[#FAFAFA]"
+            className="ds-focus-ring inline-flex h-7 w-7 items-center justify-center rounded-[6px] text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
           >
             <Settings className="h-3.5 w-3.5" strokeWidth={1.6} />
           </button>
         )}
 
-        <div className="mx-1 h-3.5 w-px bg-white/[0.08]" aria-hidden="true" />
+        <div className="mx-1 h-3.5 w-px bg-[var(--ds-border-color)]" aria-hidden="true" />
 
         <button
           type="button"
           data-testid="window-minimize-btn"
           aria-label="Minimize window"
           onClick={() => void handleMinimize()}
-          className="inline-flex h-7 w-8 items-center justify-center rounded-md text-[#8E8E99] transition-colors hover:bg-white/[0.06] hover:text-[#FAFAFA]"
+          className="ds-focus-ring inline-flex h-7 w-8 items-center justify-center rounded-[6px] text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
         >
           <Minus className="h-3.5 w-3.5" strokeWidth={1.6} />
         </button>
@@ -728,7 +754,7 @@ export function ChatHeader() {
           data-testid="window-maximize-btn"
           aria-label={isMaximized ? "Restore window" : "Maximize window"}
           onClick={() => void handleToggleMaximize()}
-          className="inline-flex h-7 w-8 items-center justify-center rounded-md text-[#8E8E99] transition-colors hover:bg-white/[0.06] hover:text-[#FAFAFA]"
+          className="ds-focus-ring inline-flex h-7 w-8 items-center justify-center rounded-[6px] text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
         >
           {isMaximized ? (
             <Copy className="h-3 w-3" strokeWidth={1.6} />
@@ -742,7 +768,7 @@ export function ChatHeader() {
           data-testid="window-close-btn"
           aria-label="Close window"
           onClick={() => void handleClose()}
-          className="inline-flex h-7 w-8 items-center justify-center rounded-md text-[#8E8E99] transition-colors hover:bg-[#dc2626]/85 hover:text-[#FAFAFA]"
+          className="ds-focus-ring inline-flex h-7 w-8 items-center justify-center rounded-[6px] text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-status-red)] hover:text-white"
         >
           <X className="h-3.5 w-3.5" strokeWidth={1.6} />
         </button>

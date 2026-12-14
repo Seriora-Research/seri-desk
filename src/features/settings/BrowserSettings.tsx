@@ -106,12 +106,12 @@ export function BrowserSettings() {
     <div data-testid="browser-settings" className="flex flex-col gap-6">
       <div className="flex items-start justify-between gap-4">
         <div className="space-y-1">
-          <p className="text-[12.5px] leading-relaxed text-[#A1A1AA]">
+          <p className="text-[12.5px] leading-relaxed text-[var(--ds-text-secondary)]">
             Drive your installed Chromium browser via Chrome DevTools Protocol (CDP) inside a
             disposable isolated profile. Never touches your personal cookies or passwords; idle
             sessions close after 5 minutes.
           </p>
-          <div className="flex flex-wrap items-center gap-2 pt-1 text-[11.5px] text-[#71717A]">
+          <div className="flex flex-wrap items-center gap-2 pt-1 text-[11.5px] text-[var(--ds-text-muted)]">
             <span data-testid="browser-detected-summary">
               {browserStatus?.binaryFound
                 ? browserKindLabel(browserStatus.browserKind)
@@ -142,7 +142,7 @@ export function BrowserSettings() {
       {error && (
         <div
           role="alert"
-          className="flex items-center gap-2 rounded-lg bg-[#241316] px-3 py-2 text-[12px] text-[#fca5a5]"
+          className="flex items-center gap-2 rounded-[6px] bg-[var(--ds-danger-bg)] px-3 py-2 text-[12px] text-[var(--ds-danger-text)]"
         >
           <AlertCircle className="h-3.5 w-3.5 shrink-0" strokeWidth={1.5} />
           <span className="min-w-0 flex-1">{error}</span>
@@ -150,19 +150,19 @@ export function BrowserSettings() {
       )}
 
       {notice && (
-        <div className="flex items-center gap-2 rounded-lg bg-[#102018] px-3 py-2 text-[12px] text-[#86efac]">
+        <div className="flex items-center gap-2 rounded-[6px] bg-[var(--ds-success-bg)] px-3 py-2 text-[12px] text-[var(--ds-success-text)]">
           <Check className="h-3.5 w-3.5 shrink-0" strokeWidth={1.5} />
           <span>{notice}</span>
         </div>
       )}
 
-      <section className="divide-y divide-white/[0.06]">
+      <section className="divide-y divide-[var(--ds-border-color)]">
         <div className="flex items-center justify-between gap-4 py-3">
           <div className="min-w-0 space-y-0.5">
-            <div className="text-[13px] font-medium text-[#FAFAFA]">
+            <div className="text-[13px] font-medium text-[var(--ds-text-primary)]">
               Enable Native Browser (CDP)
             </div>
-            <p className="text-[12px] text-[#71717A]">
+            <p className="text-[12px] text-[var(--ds-text-secondary)]">
               Allow the agent to open pages, inspect accessibility trees, click, type, and capture
               screenshots.
             </p>
@@ -175,16 +175,16 @@ export function BrowserSettings() {
             data-testid="browser-enabled-toggle"
             disabled={!browserStatus || saving}
             onClick={() => handleToggle("enabled")}
-            className={`relative inline-flex h-[18px] w-[32px] shrink-0 cursor-pointer items-center rounded-full transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-white/40 disabled:cursor-not-allowed disabled:opacity-50 ${
-              (browserStatus?.enabled ?? true) ? "bg-[#FAFAFA]" : "bg-white/[0.16]"
+            className={`ds-focus-ring relative inline-flex h-[18px] w-[32px] shrink-0 cursor-pointer items-center rounded-full transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
+              (browserStatus?.enabled ?? true)
+                ? "bg-[var(--ds-accent)]"
+                : "bg-[var(--ds-bg-active)]"
             }`}
           >
             <span
               aria-hidden="true"
-              className={`pointer-events-none block h-[14px] w-[14px] rounded-full transition-transform ${
-                (browserStatus?.enabled ?? true)
-                  ? "translate-x-[16px] bg-[#09090B]"
-                  : "translate-x-[2px] bg-[#A1A1AA]"
+              className={`pointer-events-none block h-[14px] w-[14px] rounded-full bg-white shadow-sm transition-transform ${
+                (browserStatus?.enabled ?? true) ? "translate-x-[16px]" : "translate-x-[2px]"
               }`}
             />
           </button>
@@ -192,8 +192,10 @@ export function BrowserSettings() {
 
         <div className="flex items-center justify-between gap-4 py-3">
           <div className="min-w-0 space-y-0.5">
-            <div className="text-[13px] font-medium text-[#FAFAFA]">Headless mode</div>
-            <p className="text-[12px] text-[#71717A]">
+            <div className="text-[13px] font-medium text-[var(--ds-text-primary)]">
+              Headless mode
+            </div>
+            <p className="text-[12px] text-[var(--ds-text-secondary)]">
               Run browser sessions silently in the background. Turn off for a visible window when
               handing off logins or reviews.
             </p>
@@ -206,18 +208,18 @@ export function BrowserSettings() {
             data-testid="browser-headless-toggle"
             disabled={!browserStatus?.enabled || saving}
             onClick={() => handleToggle("headless")}
-            className={`relative inline-flex h-[18px] w-[32px] shrink-0 cursor-pointer items-center rounded-full transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-white/40 disabled:cursor-not-allowed disabled:opacity-40 ${
+            className={`ds-focus-ring relative inline-flex h-[18px] w-[32px] shrink-0 cursor-pointer items-center rounded-full transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
               (browserStatus?.headless ?? true) && (browserStatus?.enabled ?? true)
-                ? "bg-[#FAFAFA]"
-                : "bg-white/[0.16]"
+                ? "bg-[var(--ds-accent)]"
+                : "bg-[var(--ds-bg-active)]"
             }`}
           >
             <span
               aria-hidden="true"
-              className={`pointer-events-none block h-[14px] w-[14px] rounded-full transition-transform ${
+              className={`pointer-events-none block h-[14px] w-[14px] rounded-full bg-white shadow-sm transition-transform ${
                 (browserStatus?.headless ?? true) && (browserStatus?.enabled ?? true)
-                  ? "translate-x-[16px] bg-[#09090B]"
-                  : "translate-x-[2px] bg-[#A1A1AA]"
+                  ? "translate-x-[16px]"
+                  : "translate-x-[2px]"
               }`}
             />
           </button>
@@ -225,8 +227,10 @@ export function BrowserSettings() {
 
         <div className="flex items-center justify-between gap-4 py-3">
           <div className="min-w-0 space-y-0.5">
-            <div className="text-[13px] font-medium text-[#FAFAFA]">Allow localhost URLs</div>
-            <p className="text-[12px] text-[#71717A]">
+            <div className="text-[13px] font-medium text-[var(--ds-text-primary)]">
+              Allow localhost URLs
+            </div>
+            <p className="text-[12px] text-[var(--ds-text-secondary)]">
               Permit navigation to local dev servers (localhost / 127.0.0.1) while cloud metadata
               and private LAN hosts remain blocked.
             </p>
@@ -239,18 +243,18 @@ export function BrowserSettings() {
             data-testid="browser-localhost-toggle"
             disabled={!browserStatus?.enabled || saving}
             onClick={() => handleToggle("allowLocalhost")}
-            className={`relative inline-flex h-[18px] w-[32px] shrink-0 cursor-pointer items-center rounded-full transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-white/40 disabled:cursor-not-allowed disabled:opacity-40 ${
+            className={`ds-focus-ring relative inline-flex h-[18px] w-[32px] shrink-0 cursor-pointer items-center rounded-full transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
               (browserStatus?.allowLocalhost ?? true) && (browserStatus?.enabled ?? true)
-                ? "bg-[#FAFAFA]"
-                : "bg-white/[0.16]"
+                ? "bg-[var(--ds-accent)]"
+                : "bg-[var(--ds-bg-active)]"
             }`}
           >
             <span
               aria-hidden="true"
-              className={`pointer-events-none block h-[14px] w-[14px] rounded-full transition-transform ${
+              className={`pointer-events-none block h-[14px] w-[14px] rounded-full bg-white shadow-sm transition-transform ${
                 (browserStatus?.allowLocalhost ?? true) && (browserStatus?.enabled ?? true)
-                  ? "translate-x-[16px] bg-[#09090B]"
-                  : "translate-x-[2px] bg-[#A1A1AA]"
+                  ? "translate-x-[16px]"
+                  : "translate-x-[2px]"
               }`}
             />
           </button>
@@ -258,7 +262,7 @@ export function BrowserSettings() {
       </section>
 
       <section className="space-y-2">
-        <div className="flex items-center gap-2 text-[11px] font-medium tracking-wider text-[#63636E] uppercase">
+        <div className="flex items-center gap-2 text-[11px] font-medium tracking-wider text-[var(--ds-text-muted)] uppercase">
           <Globe className="h-3.5 w-3.5" strokeWidth={1.5} />
           <span>Browser Runtime</span>
         </div>
@@ -267,20 +271,17 @@ export function BrowserSettings() {
           <div className="flex items-center justify-between gap-3">
             <div className="min-w-0 flex-1 space-y-0.5">
               <div className="flex items-center gap-2">
-                <span className="text-[13px] font-medium text-[#FAFAFA]">
+                <span className="text-[13px] font-medium text-[var(--ds-text-primary)]">
                   {browserKindLabel(browserStatus?.browserKind ?? null)}
                 </span>
                 <Badge
-                  className={
-                    browserStatus?.binaryFound
-                      ? "bg-[#102018]/75 text-[#86efac]"
-                      : "bg-white/[0.05] text-[#71717A]"
-                  }
+                  variant={browserStatus?.binaryFound ? "default" : "muted"}
+                  dotColor={browserStatus?.binaryFound ? "var(--ds-status-green-mid)" : undefined}
                 >
                   {browserStatus?.binaryFound ? "Detected" : "Not found"}
                 </Badge>
               </div>
-              <p className="truncate font-mono text-[11px] text-[#71717A]">
+              <p className="truncate font-mono text-[11px] text-[var(--ds-text-muted)]">
                 {browserStatus?.binaryPath
                   ? browserStatus.binaryPath
                   : browserStatus?.customBinaryPath
@@ -300,7 +301,7 @@ export function BrowserSettings() {
                   setPathEditing(true);
                 }
               }}
-              className="shrink-0 cursor-pointer rounded-md px-2 py-1 text-[11.5px] text-[#8E8E99] transition-colors hover:bg-white/[0.06] hover:text-[#FAFAFA]"
+              className="ds-focus-ring shrink-0 cursor-pointer rounded-[6px] px-2 py-1 text-[11.5px] text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
             >
               {pathEditing
                 ? "Cancel"
@@ -353,23 +354,28 @@ export function BrowserSettings() {
 
       {browserStatus && browserStatus.activeSessions.length > 0 && (
         <section className="space-y-2" data-testid="browser-active-sessions">
-          <div className="text-[11px] font-medium tracking-wider text-[#63636E] uppercase">
+          <div className="text-[11px] font-medium tracking-wider text-[var(--ds-text-muted)] uppercase">
             Active Browser Sessions
           </div>
-          <div className="divide-y divide-white/[0.05]">
+          <div className="divide-y divide-[var(--ds-border-color)]">
             {browserStatus.activeSessions.map((sess) => (
               <div key={sess.sessionId} className="flex items-center justify-between gap-3 py-2.5">
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-2">
-                    <span className="h-1.5 w-1.5 rounded-full bg-[#86efac]" />
-                    <span className="truncate text-[12.5px] font-medium text-[#FAFAFA]">
+                    <span
+                      className="h-2 w-2 rounded-full"
+                      style={{ backgroundColor: "var(--ds-status-green-mid)" }}
+                    />
+                    <span className="truncate text-[12.5px] font-medium text-[var(--ds-text-primary)]">
                       {sess.title || sess.currentUrl || "Active page"}
                     </span>
-                    <span className="text-[11px] text-[#71717A]">
+                    <span className="text-[11px] text-[var(--ds-text-muted)]">
                       {sess.headless ? "headless" : "visible"}
                     </span>
                   </div>
-                  <p className="truncate font-mono text-[11px] text-[#71717A]">{sess.currentUrl}</p>
+                  <p className="truncate font-mono text-[11px] text-[var(--ds-text-muted)]">
+                    {sess.currentUrl}
+                  </p>
                 </div>
                 <Button
                   variant="ghost"

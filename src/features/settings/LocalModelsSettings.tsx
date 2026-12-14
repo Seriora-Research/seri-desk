@@ -167,13 +167,12 @@ function ModelOverrideEditor({
     }
   };
 
-  const selectClass =
-    "h-8 w-full rounded-lg bg-white/[0.045] px-2.5 text-xs text-[#FAFAFA] transition-colors focus:bg-white/[0.07] focus:outline-none focus:ring-1 focus:ring-white/[0.16] disabled:opacity-50";
+  const selectClass = "ds-input h-8 w-full px-2.5 text-xs transition-shadow disabled:opacity-50";
 
   return (
     <div
       data-testid={`local-override-editor-${endpointId}-${model.modelId}`}
-      className="mt-2 flex flex-col gap-3 rounded-xl bg-white/[0.03] p-3"
+      className="ds-border mt-2 flex flex-col gap-3 rounded-[12px] bg-[var(--ds-bg-canvas)] p-3"
     >
       <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
         <Input
@@ -198,7 +197,7 @@ function ModelOverrideEditor({
         />
 
         <label className="flex flex-col gap-1.5">
-          <span className="text-xs font-medium text-[#8E8E99]">Tool calling</span>
+          <span className="text-xs font-normal text-[var(--ds-text-secondary)]">Tool calling</span>
           <select
             aria-label="Tool calling"
             value={toolCalling}
@@ -206,20 +205,29 @@ function ModelOverrideEditor({
             disabled={saving}
             className={selectClass}
           >
-            <option value="inherit" className="bg-[#131317]">
+            <option
+              value="inherit"
+              className="bg-[var(--ds-bg-elevated)] text-[var(--ds-text-primary)]"
+            >
               Inherit ({model.supportsToolCalling ? "Yes" : "No"})
             </option>
-            <option value="true" className="bg-[#131317]">
+            <option
+              value="true"
+              className="bg-[var(--ds-bg-elevated)] text-[var(--ds-text-primary)]"
+            >
               Enabled
             </option>
-            <option value="false" className="bg-[#131317]">
+            <option
+              value="false"
+              className="bg-[var(--ds-bg-elevated)] text-[var(--ds-text-primary)]"
+            >
               Disabled
             </option>
           </select>
         </label>
 
         <label className="flex flex-col gap-1.5">
-          <span className="text-xs font-medium text-[#8E8E99]">Vision</span>
+          <span className="text-xs font-normal text-[var(--ds-text-secondary)]">Vision</span>
           <select
             aria-label="Vision"
             value={vision}
@@ -227,20 +235,31 @@ function ModelOverrideEditor({
             disabled={saving}
             className={selectClass}
           >
-            <option value="inherit" className="bg-[#131317]">
+            <option
+              value="inherit"
+              className="bg-[var(--ds-bg-elevated)] text-[var(--ds-text-primary)]"
+            >
               Inherit ({model.supportsVision ? "Yes" : "No"})
             </option>
-            <option value="true" className="bg-[#131317]">
+            <option
+              value="true"
+              className="bg-[var(--ds-bg-elevated)] text-[var(--ds-text-primary)]"
+            >
               Enabled
             </option>
-            <option value="false" className="bg-[#131317]">
+            <option
+              value="false"
+              className="bg-[var(--ds-bg-elevated)] text-[var(--ds-text-primary)]"
+            >
               Disabled
             </option>
           </select>
         </label>
 
         <label className="flex flex-col gap-1.5 sm:col-span-2">
-          <span className="text-xs font-medium text-[#8E8E99]">Reasoning wire format</span>
+          <span className="text-xs font-normal text-[var(--ds-text-secondary)]">
+            Reasoning wire format
+          </span>
           <select
             aria-label="Reasoning wire format"
             value={reasoningWireFormat}
@@ -249,7 +268,11 @@ function ModelOverrideEditor({
             className={selectClass}
           >
             {REASONING_WIRE_OPTIONS.map((opt) => (
-              <option key={opt.value || "inherit"} value={opt.value} className="bg-[#131317]">
+              <option
+                key={opt.value || "inherit"}
+                value={opt.value}
+                className="bg-[var(--ds-bg-elevated)] text-[var(--ds-text-primary)]"
+              >
                 {opt.label}
               </option>
             ))}
@@ -258,7 +281,10 @@ function ModelOverrideEditor({
       </div>
 
       {error && (
-        <div role="alert" className="rounded-lg bg-[#241316] px-2.5 py-1.5 text-xs text-[#fca5a5]">
+        <div
+          role="alert"
+          className="rounded-[6px] bg-[var(--ds-danger-bg)] px-2.5 py-1.5 text-xs text-[var(--ds-danger-text)]"
+        >
           {error}
         </div>
       )}
@@ -340,13 +366,15 @@ function EndpointCard({ discovery, onError }: EndpointCardProps) {
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-2">
-          <Cpu className="h-3.5 w-3.5 shrink-0 text-[#8E8E99]" strokeWidth={1.5} />
-          <span className="truncate text-[13px] font-semibold text-[#FAFAFA]">{endpoint.name}</span>
+          <Cpu className="h-3.5 w-3.5 shrink-0 text-[var(--ds-text-muted)]" strokeWidth={1.5} />
+          <span className="truncate text-[13px] font-semibold text-[var(--ds-text-primary)]">
+            {endpoint.name}
+          </span>
           <Badge variant="default">{presetLabel(endpoint.preset)}</Badge>
           {isOnline ? (
             <Badge
               data-testid={`local-status-${endpoint.id}`}
-              className="bg-[#102018] text-[#86efac]"
+              dotColor="var(--ds-status-green-mid)"
             >
               Online{discovery.latencyMs !== null ? ` · ${discovery.latencyMs} ms` : ""}
             </Badge>
@@ -358,7 +386,7 @@ function EndpointCard({ discovery, onError }: EndpointCardProps) {
         </div>
 
         <div className="flex items-center gap-2">
-          <label className="flex cursor-pointer items-center gap-1.5 text-xs text-[#8E8E99]">
+          <label className="flex cursor-pointer items-center gap-1.5 text-xs text-[var(--ds-text-secondary)]">
             <input
               type="checkbox"
               checked={endpoint.enabled}
@@ -366,7 +394,7 @@ function EndpointCard({ discovery, onError }: EndpointCardProps) {
               data-testid={`local-toggle-${endpoint.id}`}
               aria-label={`Enable ${endpoint.name}`}
               onChange={() => void handleToggleEnabled()}
-              className="h-3.5 w-3.5 rounded bg-white/[0.06] accent-[#fafafa]"
+              className="h-3.5 w-3.5 rounded-[4px] accent-[var(--ds-accent)]"
             />
             <span>Enabled</span>
           </label>
@@ -385,14 +413,14 @@ function EndpointCard({ discovery, onError }: EndpointCardProps) {
         </div>
       </div>
 
-      <p className="font-mono text-[11px] text-[#71717A]">{endpoint.baseUrl}</p>
+      <p className="font-mono text-[11px] text-[var(--ds-text-muted)]">{endpoint.baseUrl}</p>
 
       {!isOnline && endpoint.enabled && discovery.error && (
-        <p className="text-[11px] text-[#71717A]">{discovery.error}</p>
+        <p className="text-[11px] text-[var(--ds-text-muted)]">{discovery.error}</p>
       )}
 
       {discovery.models.length > 0 ? (
-        <ul className="ml-1 divide-y divide-white/[0.05] border-l border-white/[0.06] pl-3">
+        <ul className="ml-1 divide-y divide-[var(--ds-border-color)] border-l border-[var(--ds-border-color)] pl-3">
           {discovery.models.map((model) => {
             const overrideRec = overrideByModel.get(model.modelId);
             const isEditing = editingModelId === model.modelId;
@@ -404,7 +432,7 @@ function EndpointCard({ discovery, onError }: EndpointCardProps) {
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-                    <span className="truncate font-mono text-xs text-[#FAFAFA]">
+                    <span className="truncate font-mono text-xs text-[var(--ds-text-primary)]">
                       {model.modelId}
                     </span>
                     <Badge variant="subtle">Local · $0</Badge>
@@ -441,7 +469,9 @@ function EndpointCard({ discovery, onError }: EndpointCardProps) {
           })}
         </ul>
       ) : isOnline ? (
-        <p className="text-xs text-[#71717A]">Endpoint is online, but no models were returned.</p>
+        <p className="text-xs text-[var(--ds-text-muted)]">
+          Endpoint is online, but no models were returned.
+        </p>
       ) : null}
     </article>
   );
@@ -524,10 +554,10 @@ export function LocalModelsSettings() {
     <div className="flex flex-col gap-6" data-testid="local-models-settings">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <h3 className="text-[13px] font-semibold tracking-[-0.01em] text-[#FAFAFA]">
+          <h3 className="text-[13px] font-semibold tracking-[-0.015em] text-[var(--ds-text-primary)]">
             Local Models
           </h3>
-          <p className="mt-0.5 text-xs text-[#71717A]">
+          <p className="mt-0.5 text-xs text-[var(--ds-text-secondary)]">
             Connect Ollama, LM Studio, llama.cpp, or any OpenAI-compatible server. Local models
             never fall back to cloud providers.
           </p>
@@ -578,9 +608,9 @@ export function LocalModelsSettings() {
       {customFormOpen && (
         <div
           data-testid="local-custom-form"
-          className="flex flex-col gap-3 rounded-xl bg-white/[0.025] p-4"
+          className="ds-border flex flex-col gap-3 rounded-[12px] bg-[var(--ds-bg-canvas)] p-4"
         >
-          <h4 className="text-[13px] font-semibold tracking-[-0.01em] text-[#FAFAFA]">
+          <h4 className="text-[13px] font-semibold tracking-[-0.015em] text-[var(--ds-text-primary)]">
             Add Custom OpenAI-Compatible Endpoint
           </h4>
           <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
@@ -638,19 +668,22 @@ export function LocalModelsSettings() {
       )}
 
       {error && (
-        <div role="alert" className="rounded-lg bg-[#241316] px-3 py-2 text-xs text-[#fca5a5]">
+        <div
+          role="alert"
+          className="rounded-[6px] bg-[var(--ds-danger-bg)] px-3 py-2 text-xs text-[var(--ds-danger-text)]"
+        >
           {error}
         </div>
       )}
 
-      <div className="border-t border-white/[0.06] pt-4">
+      <div className="border-t border-[var(--ds-border-color)] pt-4">
         {localDiscoveries.length === 0 ? (
-          <p className="py-2 text-xs text-[#71717A]">
+          <p className="py-2 text-xs text-[var(--ds-text-muted)]">
             No local endpoints configured yet. Add Ollama, LM Studio, llama.cpp, or a custom
             OpenAI-compatible endpoint above.
           </p>
         ) : (
-          <div className="divide-y divide-white/[0.06]">
+          <div className="divide-y divide-[var(--ds-border-color)]">
             {localDiscoveries.map((discovery) => (
               <EndpointCard key={discovery.endpoint.id} discovery={discovery} onError={setError} />
             ))}

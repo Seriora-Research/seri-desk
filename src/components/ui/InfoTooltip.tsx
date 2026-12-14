@@ -71,7 +71,7 @@ export function InfoTooltip({ text, label }: InfoTooltipProps) {
           if (open) handleClose();
           else handleOpen();
         }}
-        className="inline-flex h-4 w-4 shrink-0 cursor-help items-center justify-center rounded-full text-[#52525B] transition-colors hover:text-[#A1A1AA] focus:text-[#D4D4D8] focus:outline-none"
+        className="ds-focus-ring inline-flex h-4 w-4 shrink-0 cursor-help items-center justify-center rounded-full text-[var(--ds-text-muted)] transition-colors hover:text-[var(--ds-text-primary)]"
       >
         <Info className="h-3 w-3" strokeWidth={1.7} />
       </button>
@@ -89,7 +89,7 @@ export function InfoTooltip({ text, label }: InfoTooltipProps) {
               maxWidth: TOOLTIP_MAX_WIDTH,
               transform: coords.below ? "translate(-50%, 0)" : "translate(-50%, -100%)",
             }}
-            className="pointer-events-none fixed z-[100] rounded-lg bg-[#1A1A20] px-2.5 py-1.5 text-[11px] leading-[1.45] font-normal text-[#D4D4D8] shadow-[0_10px_30px_rgba(0,0,0,0.6)] ring-1 ring-white/[0.08]"
+            className="ds-tooltip pointer-events-none fixed z-[100] rounded-[6px] bg-[var(--ds-bg-elevated)] px-2.5 py-1.5 text-[11px] leading-[1.45] font-normal text-[var(--ds-text-secondary)]"
           >
             {text}
           </div>,

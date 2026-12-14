@@ -639,10 +639,10 @@ export function ChatComposer() {
       onDragOver={handleDragOver}
       onDragLeave={handleDragLeave}
       onDrop={handleDrop}
-      className={`relative rounded-xl border bg-[var(--bg-surface)] transition-colors ${
+      className={`relative rounded-[12px] transition-shadow ${
         dragging
-          ? "border-[#71717a] bg-[var(--bg-elevated)]"
-          : "border-[var(--border-hairline)] focus-within:border-[#3a3a44]"
+          ? "ds-border-medium bg-[var(--ds-bg-recessed)]"
+          : "ds-border bg-[var(--ds-bg-elevated)] focus-within:shadow-[var(--ds-shadow-border-hover)]"
       }`}
     >
       {mentionMenuOpen && mentionMatch && (
@@ -650,7 +650,7 @@ export function ChatComposer() {
           role="listbox"
           aria-label="Mention agent session"
           data-testid="agent-mention-menu"
-          className="absolute right-0 bottom-full left-0 z-40 mb-2 max-h-52 overflow-y-auto rounded-xl border border-white/[0.08] bg-[#16161A] py-1 shadow-2xl"
+          className="ds-menu ds-animate-popover absolute right-0 bottom-full left-0 z-40 mb-2 max-h-52 overflow-y-auto rounded-[12px] bg-[var(--ds-bg-elevated)] p-1"
         >
           {mentionMatch.map((peer, idx) => {
             const isSelected = idx === activeMentionIdx;
@@ -674,14 +674,16 @@ export function ChatComposer() {
                     }
                   });
                 }}
-                className={`flex w-full items-center justify-between gap-3 px-3 py-1.5 text-left text-[12.5px] transition-colors ${
+                className={`ds-focus-ring flex w-full items-center justify-between gap-3 rounded-[6px] px-3 py-1.5 text-left text-[12.5px] transition-colors ${
                   isSelected
-                    ? "bg-white/[0.08] text-[#FAFAFA]"
-                    : "text-[#D4D4D8] hover:bg-white/[0.05]"
+                    ? "bg-[var(--ds-bg-hover)] text-[var(--ds-text-primary)]"
+                    : "text-[var(--ds-text-secondary)] hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
                 }`}
               >
-                <span className="font-mono text-[#93c5fd]">@{peer.agentName}</span>
-                <span className="truncate text-[11.5px] text-[#71717A]">{peer.title}</span>
+                <span className="font-mono text-[var(--ds-accent)]">@{peer.agentName}</span>
+                <span className="truncate text-[11.5px] text-[var(--ds-text-muted)]">
+                  {peer.title}
+                </span>
               </button>
             );
           })}
@@ -691,7 +693,7 @@ export function ChatComposer() {
       {mailSentNotice && (
         <div
           data-testid="composer-mail-sent-notice"
-          className="px-3.5 pt-2 font-mono text-[11px] text-[#86efac]"
+          className="px-3.5 pt-2 font-mono text-[11px] text-[var(--ds-success-text)]"
         >
           {mailSentNotice}
         </div>
@@ -702,7 +704,7 @@ export function ChatComposer() {
           role="listbox"
           aria-label="Slash commands"
           data-testid="slash-command-menu"
-          className="absolute right-0 bottom-full left-0 z-40 mb-2 max-h-64 overflow-y-auto rounded-xl border border-white/[0.08] bg-[#16161A] py-1 shadow-2xl"
+          className="ds-menu ds-animate-popover absolute right-0 bottom-full left-0 z-40 mb-2 max-h-64 overflow-y-auto rounded-[12px] bg-[var(--ds-bg-elevated)] p-1"
         >
           {filteredCommands.map((cmd, idx) => {
             const isSelected = idx === activeMenuIdx;
@@ -717,19 +719,21 @@ export function ChatComposer() {
                 onMouseDown={(event) => event.preventDefault()}
                 onMouseEnter={() => setSelectedMenuIdx(idx)}
                 onClick={() => acceptMenuCommand(cmd, false)}
-                className={`flex w-full items-center gap-2.5 px-3 py-1.5 text-left transition-colors ${
-                  isSelected ? "bg-white/[0.08]" : "hover:bg-white/[0.04]"
+                className={`ds-focus-ring flex w-full items-center gap-2.5 rounded-[6px] px-3 py-1.5 text-left transition-colors ${
+                  isSelected ? "bg-[var(--ds-bg-hover)]" : "hover:bg-[var(--ds-bg-hover)]"
                 }`}
               >
                 <Icon
                   aria-hidden="true"
-                  className="h-3.5 w-3.5 shrink-0 text-[#8E8E99]"
+                  className="h-3.5 w-3.5 shrink-0 text-[var(--ds-text-muted)]"
                   strokeWidth={1.75}
                 />
-                <span className="shrink-0 text-[13px] font-semibold text-[#FAFAFA]">
+                <span className="shrink-0 text-[13px] font-medium text-[var(--ds-text-primary)]">
                   {cmd.name}
                 </span>
-                <span className="truncate text-[12.5px] text-[#8E8E99]">{cmd.description}</span>
+                <span className="truncate text-[12.5px] text-[var(--ds-text-secondary)]">
+                  {cmd.description}
+                </span>
               </button>
             );
           })}
@@ -739,19 +743,19 @@ export function ChatComposer() {
       {totalAttachmentCount > 0 && (
         <div
           data-testid="composer-attachments"
-          className="flex flex-wrap gap-2 border-b border-[var(--border-hairline)] px-3 pt-2.5 pb-2"
+          className="flex flex-wrap gap-2 border-b border-[var(--ds-border-color)] px-3 pt-2.5 pb-2"
         >
           {attachments.map((att) => (
             <div
               key={att.sha256}
-              className="group relative flex items-center gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-1 pr-2"
+              className="ds-border group relative flex items-center gap-2 rounded-[6px] bg-[var(--ds-bg-recessed)] p-1 pr-2"
             >
               <img
                 src={att.url}
                 alt={`Pending ${att.mime}`}
-                className="h-9 w-9 rounded object-cover"
+                className="h-9 w-9 rounded-[6px] object-cover"
               />
-              <span className="font-mono text-[10px] text-[var(--text-secondary)]">
+              <span className="font-mono text-[10px] text-[var(--ds-text-secondary)]">
                 {Math.max(1, Math.round(att.bytes / 1024))} KB
               </span>
               <button
@@ -760,7 +764,7 @@ export function ChatComposer() {
                 onClick={() =>
                   setAttachments((prev) => prev.filter((item) => item.sha256 !== att.sha256))
                 }
-                className="rounded p-0.5 text-[var(--text-muted)] transition-colors hover:bg-[#222229] hover:text-[var(--text-primary)]"
+                className="ds-focus-ring rounded-[6px] p-0.5 text-[var(--ds-text-muted)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
               >
                 <X className="h-3 w-3" strokeWidth={1.5} />
               </button>
@@ -769,20 +773,20 @@ export function ChatComposer() {
           {pendingDraftImages.map((item) => (
             <div
               key={item.id}
-              className="group relative flex items-center gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-1 pr-2"
+              className="ds-border group relative flex items-center gap-2 rounded-[6px] bg-[var(--ds-bg-recessed)] p-1 pr-2"
             >
               {item.previewUrl ? (
                 <img
                   src={item.previewUrl}
                   alt={`Pending ${item.mime}`}
-                  className="h-9 w-9 rounded object-cover"
+                  className="h-9 w-9 rounded-[6px] object-cover"
                 />
               ) : (
-                <div className="flex h-9 w-9 items-center justify-center rounded bg-white/[0.06] text-[10px] text-[#71717A]">
+                <div className="flex h-9 w-9 items-center justify-center rounded-[6px] bg-[var(--ds-bg-hover)] text-[10px] text-[var(--ds-text-muted)]">
                   IMG
                 </div>
               )}
-              <span className="font-mono text-[10px] text-[var(--text-secondary)]">
+              <span className="font-mono text-[10px] text-[var(--ds-text-secondary)]">
                 {Math.max(1, Math.round(item.bytes / 1024))} KB
               </span>
               <button
@@ -795,7 +799,7 @@ export function ChatComposer() {
                     return prev.filter((p) => p.id !== item.id);
                   })
                 }
-                className="rounded p-0.5 text-[var(--text-muted)] transition-colors hover:bg-[#222229] hover:text-[var(--text-primary)]"
+                className="ds-focus-ring rounded-[6px] p-0.5 text-[var(--ds-text-muted)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
               >
                 <X className="h-3 w-3" strokeWidth={1.5} />
               </button>
@@ -805,7 +809,7 @@ export function ChatComposer() {
       )}
 
       {attachmentError && (
-        <div className="border-b border-[#3f2226] bg-[#1a1113] px-3 py-1.5 text-[11px] text-[#fca5a5]">
+        <div className="border-b border-[var(--ds-border-color)] bg-[var(--ds-danger-bg)] px-3 py-1.5 text-[11px] text-[var(--ds-danger-text)]">
           {attachmentError}
         </div>
       )}
@@ -820,11 +824,11 @@ export function ChatComposer() {
             >
               <span
                 data-testid="composer-slash-highlight"
-                className={`font-semibold ${parsedSlash.command.colorClass}`}
+                className={`font-medium ${parsedSlash.command.colorClass}`}
               >
                 {parsedSlash.token}
               </span>
-              <span className="text-[var(--text-primary)]">{parsedSlash.rawRest}</span>
+              <span className="text-[var(--ds-text-primary)]">{parsedSlash.rawRest}</span>
               {draft.endsWith("\n") ? "\n" : null}
             </div>
           )}
@@ -854,10 +858,10 @@ export function ChatComposer() {
             onScroll={(event) => syncMirrorScroll(event.currentTarget)}
             onKeyDown={handleKeyDown}
             onPaste={handlePaste}
-            className={`relative block max-h-[200px] min-h-[24px] resize-none overflow-y-auto bg-transparent p-0 placeholder:text-[var(--text-muted)] focus:outline-none ${COMPOSER_TEXT_CLASSES} ${
+            className={`relative block max-h-[200px] min-h-[24px] resize-none overflow-y-auto bg-transparent p-0 placeholder:text-[var(--ds-text-muted)] focus:outline-none ${COMPOSER_TEXT_CLASSES} ${
               hasHighlightedSlash
-                ? "text-transparent caret-[var(--text-primary)] selection:bg-white/15"
-                : "text-[var(--text-primary)]"
+                ? "text-transparent caret-[var(--ds-text-primary)] selection:bg-[var(--ds-accent-soft)]"
+                : "text-[var(--ds-text-primary)]"
             }`}
           />
         </div>
@@ -885,7 +889,7 @@ export function ChatComposer() {
             aria-label="Attach image"
             title="Attach image (up to 4 MiB)"
             onClick={() => fileInputRef.current?.click()}
-            className="inline-flex h-7 w-7 items-center justify-center rounded-lg text-[var(--text-secondary)] transition-colors hover:bg-white/[0.05] hover:text-[var(--text-primary)] disabled:pointer-events-none disabled:opacity-45"
+            className="ds-focus-ring inline-flex h-7 w-7 items-center justify-center rounded-[6px] text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)] disabled:pointer-events-none disabled:opacity-45"
           >
             <ImagePlus className="h-3.5 w-3.5" strokeWidth={1.5} />
           </button>
@@ -900,9 +904,12 @@ export function ChatComposer() {
               aria-label="Exit Plan Mode"
               title="Plan Mode active (Ctrl+Shift+P or click to exit)"
               onClick={() => setPlanMode(false)}
-              className="inline-flex h-6 items-center gap-1.5 rounded-full bg-[#93c5fd]/10 px-2 text-[11px] font-medium text-[#93c5fd] transition-colors hover:bg-[#93c5fd]/15 disabled:pointer-events-none disabled:opacity-45"
+              className="ds-focus-ring inline-flex h-6 items-center gap-1.5 rounded-full bg-[var(--ds-accent-soft)] px-2 text-[11px] font-medium text-[var(--ds-accent)] transition-colors hover:bg-[var(--ds-bg-hover)] disabled:pointer-events-none disabled:opacity-45"
             >
-              <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-[#93c5fd]" />
+              <span
+                aria-hidden="true"
+                className="h-2 w-2 rounded-full bg-[var(--ds-status-blue)]"
+              />
               <span>Plan</span>
               <X className="h-2.5 w-2.5 opacity-75" strokeWidth={2} />
             </button>
@@ -918,7 +925,7 @@ export function ChatComposer() {
               aria-label="Stop generating"
               title="Stop generating"
               onClick={() => void cancelActiveTurn(activeSessionId ?? undefined)}
-              className="inline-flex h-7 items-center gap-1.5 rounded-lg border border-[#3f2226] bg-[#1a1113] px-2.5 text-xs font-medium text-[#fca5a5] transition-colors hover:border-[#692b32] hover:bg-[#241316]"
+              className="ds-border ds-focus-ring inline-flex h-7 items-center gap-1.5 rounded-[6px] bg-[var(--ds-danger-bg)] px-2.5 text-xs font-medium text-[var(--ds-danger-text)] transition-colors hover:bg-[var(--ds-danger-bg-hover)]"
             >
               <Square className="h-3 w-3 fill-current" strokeWidth={1.5} />
               <span>Stop</span>
@@ -931,7 +938,7 @@ export function ChatComposer() {
               aria-label="Send message"
               title="Send message (Enter)"
               onClick={() => void handleSubmit()}
-              className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-[var(--text-primary)] bg-[var(--text-primary)] text-[var(--bg-primary)] transition-colors hover:bg-[#e4e4e7] disabled:pointer-events-none disabled:border-[var(--border-hairline)] disabled:bg-[var(--bg-elevated)] disabled:text-[var(--text-muted)]"
+              className="ds-focus-ring inline-flex h-7 w-7 items-center justify-center rounded-[6px] bg-[var(--ds-bg-inverted)] text-[var(--ds-text-inverted)] transition-colors hover:bg-[var(--ds-bg-inverted-hover)] disabled:pointer-events-none disabled:bg-[var(--ds-bg-recessed)] disabled:text-[var(--ds-text-muted)]"
             >
               <ArrowUp className="h-3.5 w-3.5" strokeWidth={2} />
             </button>

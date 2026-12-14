@@ -35,16 +35,16 @@ const POLICY_TIERS: Array<{ id: ModelTier; label: string }> = [
   { id: "local-small", label: "Local Small" },
 ];
 
-function kindBadgeMeta(kind: ReviewProposalKind): { label: string; className: string } {
+function kindBadgeMeta(kind: ReviewProposalKind): { label: string; dotColor: string } {
   switch (kind) {
     case "policy":
-      return { label: "Policy", className: "bg-[#102018] text-[#86efac]" };
+      return { label: "Policy", dotColor: "var(--ds-status-green-mid)" };
     case "memory":
-      return { label: "Memory", className: "bg-[#141e33] text-[#93c5fd]" };
+      return { label: "Memory", dotColor: "var(--ds-status-blue)" };
     case "skill":
-      return { label: "Skill", className: "bg-[#1f1910] text-[#fcd34d]" };
+      return { label: "Skill", dotColor: "var(--ds-status-orange)" };
     case "reflex-patch":
-      return { label: "Reflex Patch", className: "bg-[#1e1530] text-[#c4b5fd]" };
+      return { label: "Reflex Patch", dotColor: "var(--ds-status-purple)" };
   }
 }
 
@@ -143,27 +143,28 @@ function ProposalCard({
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-1.5">
-            <Badge className={badge.className}>{badge.label}</Badge>
-            <span className="text-[11px] text-[#8E8E99]">{scopeLabel}</span>
+            <Badge dotColor={badge.dotColor}>{badge.label}</Badge>
+            <span className="text-[11px] text-[var(--ds-text-secondary)]">{scopeLabel}</span>
             {proposal.kind === "policy" && (
-              <span className="text-[10.5px] text-[#71717A]">· Manual approval required</span>
+              <span className="text-[10.5px] text-[var(--ds-text-muted)]">
+                · Manual approval required
+              </span>
             )}
             {view.staleOnDisk && (
-              <Badge
-                data-testid={`review-stale-${proposal.id}`}
-                className="bg-[#1f1910] text-[#fcd34d]"
-              >
+              <Badge data-testid={`review-stale-${proposal.id}`} dotColor="var(--ds-status-orange)">
                 <AlertTriangle className="h-2.5 w-2.5" strokeWidth={1.75} />
                 <span>Changed on disk</span>
               </Badge>
             )}
           </div>
-          <h4 className="mt-1.5 text-[13px] font-medium text-[#FAFAFA]">{proposal.title}</h4>
+          <h4 className="mt-1.5 text-[13px] font-medium text-[var(--ds-text-primary)]">
+            {proposal.title}
+          </h4>
         </div>
       </div>
 
       {view.staleOnDisk && (
-        <div className="flex items-center gap-2 rounded-lg bg-[#1f1910] px-3 py-2 text-[11px] text-[#fcd34d]">
+        <div className="flex items-center gap-2 rounded-[6px] bg-[var(--ds-warning-bg)] px-3 py-2 text-[11px] text-[var(--ds-warning-text)]">
           <AlertTriangle className="h-3.5 w-3.5 shrink-0" strokeWidth={1.5} />
           <span>
             Target file changed on disk after this proposal was staged. Approving with stale state
@@ -178,7 +179,7 @@ function ProposalCard({
         <div className="flex flex-col gap-1.5">
           <label
             htmlFor={`edit-proposal-${proposal.id}`}
-            className="text-[11px] font-medium text-[#A1A1AA]"
+            className="text-[11px] font-medium text-[var(--ds-text-secondary)]"
           >
             Edit content before approving
           </label>
@@ -189,7 +190,7 @@ function ProposalCard({
             value={draftContent}
             disabled={busy}
             onChange={(e) => setDraftContent(e.target.value)}
-            className="w-full resize-y rounded-lg bg-white/[0.045] px-3 py-2 font-mono text-xs text-[#FAFAFA] focus:bg-white/[0.07] focus:outline-none focus:ring-1 focus:ring-white/[0.14]"
+            className="ds-input w-full resize-y px-3 py-2 font-mono text-xs"
           />
         </div>
       )}
@@ -197,7 +198,7 @@ function ProposalCard({
       {localError && (
         <div
           role="alert"
-          className="flex items-center gap-2 rounded-lg bg-[#241316] px-3 py-2 text-xs text-[#fca5a5]"
+          className="flex items-center gap-2 rounded-[6px] bg-[var(--ds-danger-bg)] px-3 py-2 text-xs text-[var(--ds-danger-text)]"
         >
           <AlertCircle className="h-3.5 w-3.5 shrink-0" strokeWidth={1.5} />
           <span>{localError}</span>
@@ -493,17 +494,17 @@ export function ReviewInboxSettings() {
 
   return (
     <section data-testid="review-inbox-settings" className="flex flex-col gap-5">
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.06] pb-3">
-        <div className="flex items-center gap-1">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--ds-border-color)] pb-3">
+        <div className="inline-flex items-center gap-1 rounded-[6px] bg-[var(--ds-bg-recessed)] p-0.5">
           <button
             type="button"
             data-testid="review-tab-pending"
             aria-pressed={tab === "pending"}
             onClick={() => setTab("pending")}
-            className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+            className={`ds-focus-ring inline-flex items-center gap-1.5 rounded-[6px] px-2.5 py-1 text-xs font-medium transition-colors ${
               tab === "pending"
-                ? "bg-white/[0.1] text-[#FAFAFA]"
-                : "text-[#8E8E99] hover:text-[#FAFAFA]"
+                ? "ds-border-small bg-[var(--ds-bg-elevated)] text-[var(--ds-text-primary)]"
+                : "text-[var(--ds-text-secondary)] hover:text-[var(--ds-text-primary)]"
             }`}
           >
             <span>Pending</span>
@@ -515,10 +516,10 @@ export function ReviewInboxSettings() {
             data-testid="review-tab-policy"
             aria-pressed={tab === "policy"}
             onClick={() => setTab("policy")}
-            className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+            className={`ds-focus-ring inline-flex items-center gap-1.5 rounded-[6px] px-2.5 py-1 text-xs font-medium transition-colors ${
               tab === "policy"
-                ? "bg-white/[0.1] text-[#FAFAFA]"
-                : "text-[#8E8E99] hover:text-[#FAFAFA]"
+                ? "ds-border-small bg-[var(--ds-bg-elevated)] text-[var(--ds-text-primary)]"
+                : "text-[var(--ds-text-secondary)] hover:text-[var(--ds-text-primary)]"
             }`}
           >
             <span>Policy</span>
@@ -529,10 +530,10 @@ export function ReviewInboxSettings() {
             data-testid="review-tab-active"
             aria-pressed={tab === "active"}
             onClick={() => setTab("active")}
-            className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+            className={`ds-focus-ring inline-flex items-center gap-1.5 rounded-[6px] px-2.5 py-1 text-xs font-medium transition-colors ${
               tab === "active"
-                ? "bg-white/[0.1] text-[#FAFAFA]"
-                : "text-[#8E8E99] hover:text-[#FAFAFA]"
+                ? "ds-border-small bg-[var(--ds-bg-elevated)] text-[var(--ds-text-primary)]"
+                : "text-[var(--ds-text-secondary)] hover:text-[var(--ds-text-primary)]"
             }`}
           >
             <span>Memory &amp; Skills</span>
@@ -567,7 +568,7 @@ export function ReviewInboxSettings() {
       {localError && (
         <div
           role="alert"
-          className="flex items-center gap-2 rounded-lg bg-[#241316] px-3 py-2 text-xs text-[#fca5a5]"
+          className="flex items-center gap-2 rounded-[6px] bg-[var(--ds-danger-bg)] px-3 py-2 text-xs text-[var(--ds-danger-text)]"
         >
           <AlertCircle className="h-3.5 w-3.5 shrink-0" strokeWidth={1.5} />
           <span>{localError}</span>
@@ -575,7 +576,9 @@ export function ReviewInboxSettings() {
       )}
 
       {feedback && (
-        <div className="rounded-lg bg-[#102018] px-3 py-2 text-xs text-[#86efac]">{feedback}</div>
+        <div className="rounded-[6px] bg-[var(--ds-success-bg)] px-3 py-2 text-xs text-[var(--ds-success-text)]">
+          {feedback}
+        </div>
       )}
 
       {tab === "pending" && (
@@ -601,14 +604,16 @@ export function ReviewInboxSettings() {
                       data-testid={`review-filter-${pill.id}`}
                       aria-pressed={active}
                       onClick={() => setFilter(pill.id)}
-                      className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-[11.5px] font-medium transition-colors ${
+                      className={`ds-focus-ring inline-flex items-center gap-1.5 rounded-[6px] px-2.5 py-1 text-[11.5px] font-medium transition-colors ${
                         active
-                          ? "bg-white/[0.1] text-[#FAFAFA]"
-                          : "bg-white/[0.025] text-[#8E8E99] hover:text-[#FAFAFA]"
+                          ? "ds-border-small bg-[var(--ds-bg-hover)] text-[var(--ds-text-primary)]"
+                          : "bg-[var(--ds-bg-subtle)] text-[var(--ds-text-secondary)] hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
                       }`}
                     >
                       <span>{pill.label}</span>
-                      <span className="font-mono text-[10.5px] text-[#71717A]">{pill.count}</span>
+                      <span className="font-mono text-[10.5px] text-[var(--ds-text-muted)]">
+                        {pill.count}
+                      </span>
                     </button>
                   );
                 })}
@@ -617,13 +622,13 @@ export function ReviewInboxSettings() {
 
           {filteredReviews.length === 0 ? (
             <div className="py-8 text-center">
-              <p className="text-xs font-medium text-[#D4D4D8]">All caught up.</p>
-              <p className="mt-1 text-xs text-[#71717A]">
+              <p className="text-xs font-medium text-[var(--ds-text-primary)]">All caught up.</p>
+              <p className="mt-1 text-xs text-[var(--ds-text-muted)]">
                 Proposed Policy, Memory, and Skill updates appear here with diffs for your approval.
               </p>
             </div>
           ) : (
-            <div className="divide-y divide-white/[0.06]">
+            <div className="divide-y divide-[var(--ds-border-color)]">
               {filteredReviews.map((view) => (
                 <ProposalCard
                   key={view.proposal.id}
@@ -640,7 +645,7 @@ export function ReviewInboxSettings() {
       {tab === "policy" && (
         <div data-testid="policy-panel" className="flex flex-col gap-5">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-1 rounded-lg bg-white/[0.03] p-0.5">
+            <div className="flex items-center gap-1 rounded-[6px] bg-[var(--ds-bg-recessed)] p-0.5">
               {POLICY_TIERS.map((item) => {
                 const active = policyTier === item.id;
                 return (
@@ -650,10 +655,10 @@ export function ReviewInboxSettings() {
                     data-testid={`policy-tier-${item.id}`}
                     aria-pressed={active}
                     onClick={() => void loadPolicyOverview(item.id)}
-                    className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+                    className={`ds-focus-ring rounded-[6px] px-2.5 py-1 text-xs font-medium transition-colors ${
                       active
-                        ? "bg-white/[0.1] text-[#FAFAFA]"
-                        : "text-[#8E8E99] hover:text-[#FAFAFA]"
+                        ? "ds-border-small bg-[var(--ds-bg-elevated)] text-[var(--ds-text-primary)]"
+                        : "text-[var(--ds-text-secondary)] hover:text-[var(--ds-text-primary)]"
                     }`}
                   >
                     {item.label}
@@ -662,22 +667,23 @@ export function ReviewInboxSettings() {
               })}
             </div>
 
-            <span className="font-mono text-[11px] text-[#71717A]">
+            <span className="font-mono text-[11px] text-[var(--ds-text-muted)]">
               {policyDraft.length} / {policyOverview?.capChars ?? 2200} chars · {draftRuleCount} /{" "}
               {policyOverview?.maxRules ?? 12} rules
             </span>
           </div>
 
-          <p className="text-[11.5px] text-[#71717A]">
+          <p className="text-[11.5px] text-[var(--ds-text-secondary)]">
             Global harness behavior rules for the{" "}
-            <strong className="text-[#D4D4D8]">{policyTier}</strong> model tier. Loaded into the
-            frozen session prompt (provenance lines are stripped from the prompt automatically).
+            <strong className="font-medium text-[var(--ds-text-primary)]">{policyTier}</strong>{" "}
+            model tier. Loaded into the frozen session prompt (provenance lines are stripped from
+            the prompt automatically).
           </p>
 
           {policyOverview?.regression?.regressed && (
             <div
               data-testid="policy-regression-banner"
-              className="flex flex-wrap items-center justify-between gap-3 rounded-lg bg-[#1f1910] px-3.5 py-2.5 text-xs text-[#fcd34d]"
+              className="flex flex-wrap items-center justify-between gap-3 rounded-[6px] bg-[var(--ds-warning-bg)] px-3.5 py-2.5 text-xs text-[var(--ds-warning-text)]"
             >
               <div className="flex min-w-0 flex-1 items-start gap-2">
                 <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" strokeWidth={1.5} />
@@ -711,10 +717,10 @@ export function ReviewInboxSettings() {
               value={policyDraft}
               onChange={(e) => setPolicyDraft(e.target.value)}
               placeholder="No harness policy rules for this tier yet. Run /evolve after a few sessions."
-              className="w-full resize-y rounded-lg bg-white/[0.045] px-3 py-2.5 font-mono text-xs text-[#FAFAFA] placeholder:text-[#63636E] focus:bg-white/[0.07] focus:outline-none focus:ring-1 focus:ring-white/[0.12]"
+              className="ds-input w-full resize-y px-3 py-2.5 font-mono text-xs"
             />
             <div className="flex items-center justify-between gap-2">
-              <span className="font-mono text-[10.5px] text-[#71717A]">
+              <span className="font-mono text-[10.5px] text-[var(--ds-text-muted)]">
                 {policyOverview?.activeVersion
                   ? `Active: v${policyOverview.activeVersion}`
                   : "No promoted version"}
@@ -733,12 +739,12 @@ export function ReviewInboxSettings() {
           </div>
 
           {policyOverview && policyOverview.versions.length > 0 && (
-            <div className="border-t border-white/[0.06] pt-4">
-              <div className="mb-2 flex items-center gap-1.5 text-xs font-medium text-[#D4D4D8]">
-                <History className="h-3.5 w-3.5 text-[#71717A]" strokeWidth={1.5} />
+            <div className="border-t border-[var(--ds-border-color)] pt-4">
+              <div className="mb-2 flex items-center gap-1.5 text-xs font-medium text-[var(--ds-text-primary)]">
+                <History className="h-3.5 w-3.5 text-[var(--ds-text-muted)]" strokeWidth={1.5} />
                 <span>Version History</span>
               </div>
-              <ul className="divide-y divide-white/[0.06]">
+              <ul className="divide-y divide-[var(--ds-border-color)]">
                 {policyOverview.versions.map((ver) => (
                   <li
                     key={ver.id}
@@ -746,12 +752,16 @@ export function ReviewInboxSettings() {
                     className="flex flex-wrap items-center justify-between gap-2 py-2 text-xs"
                   >
                     <div className="flex min-w-0 items-center gap-2">
-                      <span className="font-mono font-medium text-[#FAFAFA]">v{ver.version}</span>
-                      {ver.active && <Badge className="bg-[#102018] text-[#86efac]">Active</Badge>}
-                      {ver.note && <span className="truncate text-[#A1A1AA]">{ver.note}</span>}
+                      <span className="font-mono font-medium text-[var(--ds-text-primary)]">
+                        v{ver.version}
+                      </span>
+                      {ver.active && <Badge dotColor="var(--ds-status-green-mid)">Active</Badge>}
+                      {ver.note && (
+                        <span className="truncate text-[var(--ds-text-secondary)]">{ver.note}</span>
+                      )}
                     </div>
                     <div className="flex items-center gap-2.5">
-                      <span className="font-mono text-[10.5px] text-[#71717A]">
+                      <span className="font-mono text-[10.5px] text-[var(--ds-text-muted)]">
                         {formatTimestamp(ver.promotedAtMs)}
                       </span>
                       {!ver.active && (
@@ -777,17 +787,17 @@ export function ReviewInboxSettings() {
 
       {tab === "active" && (
         <div className="flex flex-col gap-6">
-          <div className="flex flex-col gap-4 rounded-xl bg-white/[0.025] px-4 py-3.5">
+          <div className="ds-border flex flex-col gap-4 rounded-[12px] bg-[var(--ds-bg-canvas)] px-4 py-3.5">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="min-w-0 flex-1">
                 <div className="flex items-center gap-1.5">
-                  <Sparkles className="h-3.5 w-3.5 text-[#8E8E99]" strokeWidth={1.5} />
-                  <h4 className="text-[13px] font-semibold tracking-[-0.01em] text-[#FAFAFA]">
+                  <Sparkles className="h-3.5 w-3.5 text-[var(--ds-text-muted)]" strokeWidth={1.5} />
+                  <h4 className="text-[13px] font-semibold tracking-[-0.015em] text-[var(--ds-text-primary)]">
                     Background Archivist
                   </h4>
                   <InfoTooltip text="Quietly extracts durable project conventions, personal preferences, and reusable skills across sessions." />
                 </div>
-                <p className="mt-0.5 text-[11px] text-[#71717A]">
+                <p className="mt-0.5 text-[11px] text-[var(--ds-text-secondary)]">
                   Decouple memory curation from your chat model so weak models never pollute project
                   memory.
                 </p>
@@ -800,10 +810,10 @@ export function ReviewInboxSettings() {
                 onClick={() =>
                   void persistArchivistPatch({ enabled: !(archivistConfig?.enabled ?? true) })
                 }
-                className={`cursor-pointer rounded-md px-2.5 py-1 text-[11.5px] font-medium transition-colors ${
+                className={`ds-focus-ring cursor-pointer rounded-[6px] px-2.5 py-1 text-[11.5px] font-medium transition-colors ${
                   (archivistConfig?.enabled ?? true)
-                    ? "bg-[#102018] text-[#86efac]"
-                    : "bg-white/[0.04] text-[#71717A] hover:text-[#FAFAFA]"
+                    ? "bg-[var(--ds-success-bg)] text-[var(--ds-success-text)]"
+                    : "bg-[var(--ds-bg-recessed)] text-[var(--ds-text-muted)] hover:text-[var(--ds-text-primary)]"
                 }`}
               >
                 Archivist: {(archivistConfig?.enabled ?? true) ? "ON" : "OFF"}
@@ -813,10 +823,12 @@ export function ReviewInboxSettings() {
             <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
               <div className="flex flex-col gap-1.5">
                 <div className="flex items-center gap-1">
-                  <span className="text-[11px] font-medium text-[#A1A1AA]">Write policy</span>
+                  <span className="text-[11px] font-medium text-[var(--ds-text-secondary)]">
+                    Write policy
+                  </span>
                   <InfoTooltip text="Review all stages every write in Pending Review. Smart auto saves durable memories from Strong/Frontier models with 1-click Undo while always staging Skills and Local Small models." />
                 </div>
-                <div className="inline-flex rounded-lg bg-white/[0.035] p-0.5">
+                <div className="inline-flex rounded-[6px] bg-[var(--ds-bg-recessed)] p-0.5">
                   {(
                     [
                       { id: "review-all", label: "Review all" },
@@ -832,10 +844,10 @@ export function ReviewInboxSettings() {
                         data-testid={`archivist-mode-${opt.id}`}
                         aria-pressed={active}
                         onClick={() => void persistArchivistPatch({ approvalMode: opt.id })}
-                        className={`flex-1 cursor-pointer rounded-md px-2 py-1 text-[11px] font-medium transition-colors ${
+                        className={`ds-focus-ring flex-1 cursor-pointer rounded-[6px] px-2 py-1 text-[11px] font-medium transition-colors ${
                           active
-                            ? "bg-white/[0.11] text-[#FAFAFA]"
-                            : "text-[#8E8E99] hover:text-[#FAFAFA]"
+                            ? "ds-border-small bg-[var(--ds-bg-elevated)] text-[var(--ds-text-primary)]"
+                            : "text-[var(--ds-text-secondary)] hover:text-[var(--ds-text-primary)]"
                         }`}
                       >
                         {opt.label}
@@ -847,7 +859,9 @@ export function ReviewInboxSettings() {
 
               <div className="flex flex-col gap-1.5">
                 <div className="flex items-center gap-1">
-                  <span className="text-[11px] font-medium text-[#A1A1AA]">Curator model</span>
+                  <span className="text-[11px] font-medium text-[var(--ds-text-secondary)]">
+                    Curator model
+                  </span>
                   <InfoTooltip text="Optional dedicated model used to write & prune memories. Also enables learning from Antigravity ACP, /persistent, and /swarm sessions." />
                 </div>
                 <SearchableModelPicker
@@ -876,14 +890,16 @@ export function ReviewInboxSettings() {
                         skipOnLocalSmall: !(archivistConfig?.skipOnLocalSmall ?? true),
                       })
                     }
-                    className="inline-flex cursor-pointer items-center gap-1.5 text-[11px] text-[#8E8E99] transition-colors hover:text-[#FAFAFA]"
+                    className="ds-focus-ring inline-flex cursor-pointer items-center gap-1.5 rounded-[6px] text-[11px] text-[var(--ds-text-secondary)] transition-colors hover:text-[var(--ds-text-primary)]"
                   >
                     <span
-                      className={`h-2 w-2 rounded-full transition-colors ${
-                        (archivistConfig?.skipOnLocalSmall ?? true)
-                          ? "bg-[#86efac]"
-                          : "bg-[#52525B]"
-                      }`}
+                      className="h-2 w-2 rounded-full transition-colors"
+                      style={{
+                        backgroundColor:
+                          (archivistConfig?.skipOnLocalSmall ?? true)
+                            ? "var(--ds-status-green-mid)"
+                            : "var(--ds-text-muted)",
+                      }}
                     />
                     <span>
                       Skip on Local Small models:{" "}
@@ -893,7 +909,7 @@ export function ReviewInboxSettings() {
                   <InfoTooltip text="Prevents weak local models (7B/8B) from writing noisy memories when no dedicated Curator Model is selected." />
                 </div>
               ) : (
-                <span className="text-[11px] text-[#71717A]">
+                <span className="text-[11px] text-[var(--ds-text-muted)]">
                   Covers HTTP chats, Antigravity ACP, /persistent, and /swarm.
                 </span>
               )}
@@ -919,19 +935,21 @@ export function ReviewInboxSettings() {
           {memoryAutoWrites.length > 0 && (
             <div
               data-testid="memory-auto-writes-section"
-              className="flex flex-col gap-2 rounded-xl bg-white/[0.02] px-4 py-3"
+              className="ds-border flex flex-col gap-2 rounded-[12px] bg-[var(--ds-bg-canvas)] px-4 py-3"
             >
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-1.5">
-                  <History className="h-3.5 w-3.5 text-[#71717A]" strokeWidth={1.5} />
-                  <h4 className="text-xs font-medium text-[#D4D4D8]">
+                  <History className="h-3.5 w-3.5 text-[var(--ds-text-muted)]" strokeWidth={1.5} />
+                  <h4 className="text-xs font-medium text-[var(--ds-text-primary)]">
                     Recent auto-saved memories ({memoryAutoWrites.filter((w) => !w.reverted).length}
                     )
                   </h4>
                 </div>
-                <span className="text-[10.5px] text-[#71717A]">1-click reversible</span>
+                <span className="text-[10.5px] text-[var(--ds-text-muted)]">
+                  1-click reversible
+                </span>
               </div>
-              <ul className="divide-y divide-white/[0.05]">
+              <ul className="divide-y divide-[var(--ds-border-color)]">
                 {memoryAutoWrites.slice(0, 6).map((entry) => (
                   <li
                     key={entry.id}
@@ -940,22 +958,22 @@ export function ReviewInboxSettings() {
                   >
                     <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="font-mono text-[10.5px] text-[#93c5fd]">
+                        <span className="font-mono text-[10.5px] text-[var(--ds-accent)]">
                           {entry.scopeLabel}
                         </span>
-                        <span className="text-[10.5px] text-[#71717A]">· {entry.curatorModel}</span>
-                        <span className="font-mono text-[10px] text-[#63636E]">
+                        <span className="text-[10.5px] text-[var(--ds-text-muted)]">
+                          · {entry.curatorModel}
+                        </span>
+                        <span className="font-mono text-[10px] text-[var(--ds-text-muted)]">
                           {formatTimestamp(entry.createdAtMs)}
                         </span>
-                        {entry.reverted && (
-                          <span className="rounded bg-white/[0.05] px-1.5 py-0.5 text-[10px] text-[#71717A]">
-                            Reverted
-                          </span>
-                        )}
+                        {entry.reverted && <Badge variant="muted">Reverted</Badge>}
                       </div>
                       <p
                         className={`mt-0.5 truncate text-[11.5px] ${
-                          entry.reverted ? "text-[#63636E] line-through" : "text-[#D4D4D8]"
+                          entry.reverted
+                            ? "text-[var(--ds-text-muted)] line-through"
+                            : "text-[var(--ds-text-secondary)]"
                         }`}
                       >
                         {entry.reason || entry.addedLine || `${entry.action} memory`}
@@ -979,7 +997,7 @@ export function ReviewInboxSettings() {
             </div>
           )}
 
-          <div className="divide-y divide-white/[0.06]">
+          <div className="divide-y divide-[var(--ds-border-color)]">
             {[
               {
                 scope: "user" as const,
@@ -1019,17 +1037,19 @@ export function ReviewInboxSettings() {
                     <div className="flex items-center gap-2">
                       <label
                         htmlFor={`memory-editor-${item.scope}`}
-                        className="text-xs font-medium text-[#FAFAFA]"
+                        className="text-xs font-medium text-[var(--ds-text-primary)]"
                       >
                         {item.title}
                       </label>
-                      <span className="font-mono text-[10.5px] text-[#71717A]">
+                      <span className="font-mono text-[10.5px] text-[var(--ds-text-muted)]">
                         {item.fileLabel}
                       </span>
                     </div>
-                    <p className="mt-0.5 text-[11px] text-[#71717A]">{item.hint}</p>
+                    <p className="mt-0.5 text-[11px] text-[var(--ds-text-secondary)]">
+                      {item.hint}
+                    </p>
                   </div>
-                  <span className="shrink-0 font-mono text-[10.5px] text-[#71717A]">
+                  <span className="shrink-0 font-mono text-[10.5px] text-[var(--ds-text-muted)]">
                     {item.value.length} / {item.cap} chars
                   </span>
                 </div>
@@ -1040,7 +1060,7 @@ export function ReviewInboxSettings() {
                   value={item.value}
                   onChange={(e) => item.onChange(e.target.value)}
                   placeholder="No entries yet."
-                  className="w-full resize-y rounded-lg bg-white/[0.045] px-3 py-2 font-mono text-xs text-[#FAFAFA] placeholder:text-[#63636E] focus:bg-white/[0.07] focus:outline-none focus:ring-1 focus:ring-white/[0.1]"
+                  className="ds-input w-full resize-y px-3 py-2 font-mono text-xs"
                 />
                 <div className="flex justify-end">
                   <Button
@@ -1058,30 +1078,30 @@ export function ReviewInboxSettings() {
             ))}
           </div>
 
-          <div className="border-t border-white/[0.06] pt-6">
+          <div className="border-t border-[var(--ds-border-color)] pt-6">
             <div className="flex items-center justify-between gap-2">
-              <h4 className="text-[13px] font-semibold tracking-[-0.01em] text-[#FAFAFA]">
+              <h4 className="text-[13px] font-semibold tracking-[-0.015em] text-[var(--ds-text-primary)]">
                 Active Skills ({activeSkills.length})
               </h4>
-              <span className="font-mono text-[10.5px] text-[#71717A]">
+              <span className="font-mono text-[10.5px] text-[var(--ds-text-muted)]">
                 {activeProject?.name ?? activeProjectId}
               </span>
             </div>
 
             {activeSkills.length === 0 ? (
-              <p className="mt-2 text-xs text-[#71717A]">
+              <p className="mt-2 text-xs text-[var(--ds-text-muted)]">
                 No skills discovered in this project or enabled plugins.
               </p>
             ) : (
-              <ul className="mt-2 divide-y divide-white/[0.06]">
+              <ul className="mt-2 divide-y divide-[var(--ds-border-color)]">
                 {activeSkills.map((skill) => (
                   <li key={skill.name} className="py-2.5 first:pt-1 last:pb-1">
                     <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="font-mono text-xs font-medium text-[#FAFAFA]">
+                      <span className="font-mono text-xs font-medium text-[var(--ds-text-primary)]">
                         {skill.name}
                       </span>
                       {skill.argumentHint && (
-                        <span className="font-mono text-[10.5px] text-[#71717A]">
+                        <span className="font-mono text-[10.5px] text-[var(--ds-text-muted)]">
                           {skill.argumentHint}
                         </span>
                       )}
@@ -1089,7 +1109,9 @@ export function ReviewInboxSettings() {
                       {skill.disableModelInvocation && <Badge variant="muted">Manual only</Badge>}
                     </div>
                     {skill.description && (
-                      <p className="mt-1 text-xs text-[#A1A1AA]">{skill.description}</p>
+                      <p className="mt-1 text-xs text-[var(--ds-text-secondary)]">
+                        {skill.description}
+                      </p>
                     )}
                   </li>
                 ))}

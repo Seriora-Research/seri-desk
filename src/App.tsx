@@ -5,6 +5,7 @@ import type { ModeProgressEvent_Deserialize, ReflexRunEvent_Deserialize } from "
 import { ChatHeader } from "./features/chat/ChatHeader";
 import { ChatView } from "./features/chat/ChatView";
 import { Sidebar } from "./features/projects/Sidebar";
+import { applyThemeToDocument, readThemePreference } from "./lib/theme";
 import {
   AppStoreContext,
   type AppStoreHook,
@@ -62,7 +63,7 @@ function ErrorBanner() {
   return (
     <div
       role="alert"
-      className="flex shrink-0 items-center justify-between gap-3 border-b border-[#3f2226] bg-[#1a1113] px-4 py-2 text-xs text-[#fca5a5]"
+      className="flex shrink-0 items-center justify-between gap-3 bg-[var(--ds-danger-bg)] px-4 py-2 text-xs text-[var(--ds-danger-text)] ds-header-shadow"
     >
       <div className="flex min-w-0 items-center gap-2">
         <AlertCircle className="h-3.5 w-3.5 shrink-0" strokeWidth={1.5} />
@@ -72,7 +73,7 @@ function ErrorBanner() {
         type="button"
         aria-label="Dismiss error"
         onClick={clearError}
-        className="shrink-0 rounded p-0.5 text-[#fca5a5]/70 transition-colors hover:text-[#fca5a5]"
+        className="ds-focus-ring shrink-0 rounded-[6px] p-0.5 text-[var(--ds-danger-text)] opacity-75 transition-colors hover:opacity-100"
       >
         <X className="h-3.5 w-3.5" strokeWidth={1.5} />
       </button>
@@ -129,7 +130,7 @@ function DesktopShell() {
   }, [openSettings, startNewConversation, toggleCommandPalette, togglePlanMode, toggleSidebar]);
 
   return (
-    <div className="flex h-screen w-screen flex-col overflow-hidden bg-[var(--bg-surface)] text-[var(--text-primary)]">
+    <div className="flex h-screen w-screen flex-col overflow-hidden bg-[var(--ds-bg-canvas)] text-[var(--ds-text-primary)]">
       <ChatHeader />
       <ErrorBanner />
       <div className="flex min-h-0 flex-1 overflow-hidden">
@@ -162,6 +163,7 @@ export interface AppProps {
 
 export function App({ store = useAppStore }: AppProps) {
   useEffect(() => {
+    applyThemeToDocument(readThemePreference());
     void store.getState().bootstrap();
   }, [store]);
 

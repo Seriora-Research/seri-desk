@@ -1,15 +1,168 @@
-:root {
-  color-scheme: dark;
+:root,
+[data-theme="light"] {
+  color-scheme: light;
 
-  --bg-primary: #09090b;
-  --bg-surface: #121215;
-  --bg-elevated: #19191e;
-  --border-hairline: #232329;
+  /* Core Vercel Geist Light Surfaces */
+  --ds-bg-canvas: #fafafa;
+  --ds-bg-elevated: #ffffff;
+  --ds-bg-recessed: #f2f2f2;
+  --ds-bg-hover: #ebebeb;
+  --ds-bg-active: #e4e4e4;
+  --ds-bg-subtle: rgba(0, 0, 0, 0.03);
+  --ds-bg-inverted: #171717;
+  --ds-bg-inverted-hover: #2e2e2e;
 
-  --text-primary: #fafafa;
-  --text-secondary: #a1a1aa;
-  --text-muted: #63636e;
+  /* Typography Hierarchy */
+  --ds-text-primary: #171717;
+  --ds-text-secondary: #4d4d4d;
+  --ds-text-muted: #8f8f8f;
+  --ds-text-inverted: #fafafa;
 
+  /* Interactive Accent (Sole Accent Color) */
+  --ds-accent: #0072f5;
+  --ds-accent-hover: #005fcc;
+  --ds-accent-soft: rgba(0, 114, 245, 0.08);
+
+  /* Shadow-as-Border & Elevation System */
+  --ds-border-color: rgba(0, 0, 0, 0.08);
+  --ds-border-strong: rgba(0, 0, 0, 0.14);
+  --ds-header-border: 0 1px 0 0 rgba(0, 0, 0, 0.1);
+  --ds-shadow-border: 0 0 0 1px rgba(0, 0, 0, 0.08);
+  --ds-shadow-border-hover: 0 0 0 1px rgba(0, 0, 0, 0.16);
+  --ds-shadow-border-small: 0 0 0 1px rgba(0, 0, 0, 0.08), 0 2px 2px rgba(0, 0, 0, 0.04);
+  --ds-shadow-border-medium:
+    0 0 0 1px rgba(0, 0, 0, 0.08), 0 2px 2px rgba(0, 0, 0, 0.04), 0 8px 8px -8px rgba(0, 0, 0, 0.04);
+  --ds-shadow-border-large:
+    0 0 0 1px rgba(0, 0, 0, 0.08), 0 2px 2px rgba(0, 0, 0, 0.04),
+    0 8px 16px -4px rgba(0, 0, 0, 0.04);
+  --ds-shadow-tooltip:
+    0 0 0 1px rgba(0, 0, 0, 0.08), 0 1px 1px rgba(0, 0, 0, 0.02), 0 4px 8px rgba(0, 0, 0, 0.04);
+  --ds-shadow-menu:
+    0 0 0 1px rgba(0, 0, 0, 0.08), 0 1px 1px rgba(0, 0, 0, 0.02),
+    0 4px 8px -4px rgba(0, 0, 0, 0.04), 0 16px 24px -8px rgba(0, 0, 0, 0.06);
+  --ds-shadow-modal:
+    0 0 0 1px rgba(0, 0, 0, 0.08), 0 1px 1px rgba(0, 0, 0, 0.02),
+    0 8px 16px -4px rgba(0, 0, 0, 0.04), 0 24px 32px -8px rgba(0, 0, 0, 0.06);
+
+  /* Signature Double-Ring Focus */
+  --ds-focus-ring: 0 0 0 2px #ffffff, 0 0 0 4px #0072f5;
+  --ds-focus-input: 0 0 0 1px #005fcc;
+  --ds-backdrop: rgba(250, 250, 250, 0.8);
+
+  /* Status Indicator Dots (dot-sized indicators only) */
+  --ds-status-blue: #0062d1;
+  --ds-status-cyan: #52aeff;
+  --ds-status-teal: #067a6e;
+  --ds-status-green: #398e4a;
+  --ds-status-green-mid: #45a557;
+  --ds-status-orange: #ff990a;
+  --ds-status-red: #e5484d;
+  --ds-status-pink: #ea3e83;
+  --ds-status-purple: #7820bc;
+
+  /* Subtle Functional Semantic Surfaces (alerts, danger actions, code diffs) */
+  --ds-danger-bg: rgba(229, 72, 77, 0.08);
+  --ds-danger-bg-hover: rgba(229, 72, 77, 0.14);
+  --ds-danger-text: #c92a2f;
+  --ds-warning-bg: rgba(255, 153, 10, 0.1);
+  --ds-warning-text: #9a4d00;
+  --ds-success-bg: rgba(69, 165, 87, 0.1);
+  --ds-success-text: #277337;
+  --ds-diff-add-bg: rgba(69, 165, 87, 0.11);
+  --ds-diff-add-text: #226b32;
+  --ds-diff-del-bg: rgba(229, 72, 77, 0.1);
+  --ds-diff-del-text: #c2272c;
+
+  /* Scrollbars */
+  --ds-scrollbar-thumb: rgba(0, 0, 0, 0.16);
+  --ds-scrollbar-thumb-hover: rgba(0, 0, 0, 0.28);
+
+  /* Motion & Radii */
+  --ds-motion-timing-swift: cubic-bezier(0.175, 0.885, 0.32, 1.1);
+  --ds-radius-control: 6px;
+  --ds-radius-card: 12px;
+
+  /* Backwards-compatible aliases */
+  --bg-primary: var(--ds-bg-canvas);
+  --bg-surface: var(--ds-bg-elevated);
+  --bg-elevated: var(--ds-bg-recessed);
+  --border-hairline: var(--ds-border-color);
+  --text-primary: var(--ds-text-primary);
+  --text-secondary: var(--ds-text-secondary);
+  --text-muted: var(--ds-text-muted);
+
+  /* Typography */
   --font-sans: "Inter Variable", "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+[data-theme="dark"] {
+  color-scheme: dark;
+
+  /* Core Vercel Geist Dark Surfaces */
+  --ds-bg-canvas: #0a0a0a;
+  --ds-bg-elevated: #111111;
+  --ds-bg-recessed: #171717;
+  --ds-bg-hover: #1f1f1f;
+  --ds-bg-active: #292929;
+  --ds-bg-subtle: rgba(255, 255, 255, 0.035);
+  --ds-bg-inverted: #ededed;
+  --ds-bg-inverted-hover: #ffffff;
+
+  /* Typography Hierarchy */
+  --ds-text-primary: #ededed;
+  --ds-text-secondary: #a1a1a1;
+  --ds-text-muted: #666666;
+  --ds-text-inverted: #0a0a0a;
+
+  /* Interactive Accent */
+  --ds-accent: #0072f5;
+  --ds-accent-hover: #3291ff;
+  --ds-accent-soft: rgba(0, 114, 245, 0.16);
+
+  /* Shadow-as-Border & Elevation System */
+  --ds-border-color: rgba(255, 255, 255, 0.1);
+  --ds-border-strong: rgba(255, 255, 255, 0.18);
+  --ds-header-border: 0 1px 0 0 rgba(255, 255, 255, 0.09);
+  --ds-shadow-border: 0 0 0 1px rgba(255, 255, 255, 0.1);
+  --ds-shadow-border-hover: 0 0 0 1px rgba(255, 255, 255, 0.18);
+  --ds-shadow-border-small: 0 0 0 1px rgba(255, 255, 255, 0.1), 0 2px 4px rgba(0, 0, 0, 0.35);
+  --ds-shadow-border-medium: 0 0 0 1px rgba(255, 255, 255, 0.1), 0 4px 12px rgba(0, 0, 0, 0.45);
+  --ds-shadow-border-large: 0 0 0 1px rgba(255, 255, 255, 0.11), 0 8px 24px rgba(0, 0, 0, 0.55);
+  --ds-shadow-tooltip: 0 0 0 1px rgba(255, 255, 255, 0.12), 0 6px 18px rgba(0, 0, 0, 0.6);
+  --ds-shadow-menu: 0 0 0 1px rgba(255, 255, 255, 0.11), 0 12px 32px rgba(0, 0, 0, 0.65);
+  --ds-shadow-modal: 0 0 0 1px rgba(255, 255, 255, 0.11), 0 24px 48px rgba(0, 0, 0, 0.72);
+
+  /* Signature Double-Ring Focus */
+  --ds-focus-ring: 0 0 0 2px #0a0a0a, 0 0 0 4px #0072f5;
+  --ds-focus-input: 0 0 0 1px #3291ff;
+  --ds-backdrop: rgba(0, 0, 0, 0.72);
+
+  /* Status Indicator Dots */
+  --ds-status-blue: #52aeff;
+  --ds-status-cyan: #52aeff;
+  --ds-status-teal: #45dec5;
+  --ds-status-green: #45a557;
+  --ds-status-green-mid: #6cda75;
+  --ds-status-orange: #ff990a;
+  --ds-status-red: #e5484d;
+  --ds-status-pink: #ea3e83;
+  --ds-status-purple: #bf89ec;
+
+  /* Subtle Functional Semantic Surfaces */
+  --ds-danger-bg: rgba(229, 72, 77, 0.14);
+  --ds-danger-bg-hover: rgba(229, 72, 77, 0.22);
+  --ds-danger-text: #ff6b70;
+  --ds-warning-bg: rgba(255, 153, 10, 0.14);
+  --ds-warning-text: #ffb224;
+  --ds-success-bg: rgba(69, 165, 87, 0.14);
+  --ds-success-text: #6cda75;
+  --ds-diff-add-bg: rgba(69, 165, 87, 0.15);
+  --ds-diff-add-text: #6cda75;
+  --ds-diff-del-bg: rgba(229, 72, 77, 0.15);
+  --ds-diff-del-text: #ff6b70;
+
+  /* Scrollbars */
+  --ds-scrollbar-thumb: rgba(255, 255, 255, 0.14);
+  --ds-scrollbar-thumb-hover: rgba(255, 255, 255, 0.26);
 }

@@ -294,8 +294,8 @@ export function PermissionsSettings() {
 
   return (
     <div data-testid="permissions-settings" className="flex flex-col gap-6">
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.06] pb-3">
-        <div className="inline-flex items-center gap-1 rounded-lg bg-white/[0.035] p-0.5">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--ds-border-color)] pb-3">
+        <div className="inline-flex items-center gap-1 rounded-[6px] bg-[var(--ds-bg-recessed)] p-0.5">
           <button
             type="button"
             data-testid="perm-scope-global"
@@ -305,10 +305,10 @@ export function PermissionsSettings() {
               setLocalError(null);
               setStatusNote(null);
             }}
-            className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+            className={`ds-focus-ring rounded-[6px] px-2.5 py-1 text-xs font-medium transition-colors ${
               scope === "global"
-                ? "bg-white/[0.1] text-[#FAFAFA]"
-                : "text-[#71717A] hover:text-[#D4D4D8]"
+                ? "ds-border-small bg-[var(--ds-bg-elevated)] text-[var(--ds-text-primary)]"
+                : "text-[var(--ds-text-secondary)] hover:text-[var(--ds-text-primary)]"
             }`}
           >
             Global defaults
@@ -323,10 +323,10 @@ export function PermissionsSettings() {
                 setLocalError(null);
                 setStatusNote(null);
               }}
-              className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+              className={`ds-focus-ring rounded-[6px] px-2.5 py-1 text-xs font-medium transition-colors ${
                 scope === "project"
-                  ? "bg-white/[0.1] text-[#FAFAFA]"
-                  : "text-[#71717A] hover:text-[#D4D4D8]"
+                  ? "ds-border-small bg-[var(--ds-bg-elevated)] text-[var(--ds-text-primary)]"
+                  : "text-[var(--ds-text-secondary)] hover:text-[var(--ds-text-primary)]"
               }`}
             >
               Project: {activeProject.name}
@@ -352,7 +352,7 @@ export function PermissionsSettings() {
         <div
           role="alert"
           data-testid="permissions-error"
-          className="flex items-center gap-2 rounded-lg bg-[#241316] px-3 py-2 text-xs text-[#fca5a5]"
+          className="flex items-center gap-2 rounded-[6px] bg-[var(--ds-danger-bg)] px-3 py-2 text-xs text-[var(--ds-danger-text)]"
         >
           <AlertCircle className="h-3.5 w-3.5 shrink-0" strokeWidth={1.5} />
           <span>{localError}</span>
@@ -362,7 +362,7 @@ export function PermissionsSettings() {
       {statusNote && (
         <div
           data-testid="permissions-status"
-          className="rounded-lg bg-white/[0.04] px-3 py-2 text-xs text-[#A1A1AA]"
+          className="rounded-[6px] bg-[var(--ds-bg-recessed)] px-3 py-2 text-xs text-[var(--ds-text-secondary)]"
         >
           {statusNote}
         </div>
@@ -370,10 +370,10 @@ export function PermissionsSettings() {
 
       <section className="flex flex-col gap-2.5">
         <div>
-          <h4 className="text-[13px] font-semibold tracking-[-0.01em] text-[#FAFAFA]">
+          <h4 className="text-[13px] font-semibold tracking-[-0.015em] text-[var(--ds-text-primary)]">
             Permission mode
           </h4>
-          <p className="mt-0.5 text-xs text-[#71717A]">
+          <p className="mt-0.5 text-xs text-[var(--ds-text-secondary)]">
             Catastrophic shell blocks, SSRF/IMDS containment, and symlink escape rails stay
             non-bypassable in every mode.
           </p>
@@ -389,30 +389,35 @@ export function PermissionsSettings() {
                 data-testid={`perm-mode-${mode.id}`}
                 aria-pressed={selected}
                 onClick={() => handleModeChange(mode.id)}
-                className={`flex w-full items-start gap-3 rounded-xl px-3.5 py-2.5 text-left transition-colors ${
-                  selected ? "bg-white/[0.08]" : "bg-white/[0.02] hover:bg-white/[0.045]"
+                className={`ds-focus-ring flex w-full items-start gap-3 rounded-[12px] px-3.5 py-2.5 text-left transition-colors ${
+                  selected
+                    ? "ds-border bg-[var(--ds-bg-hover)]"
+                    : "ds-border bg-[var(--ds-bg-canvas)] hover:bg-[var(--ds-bg-hover)]"
                 }`}
               >
                 <Icon
                   className={`mt-0.5 h-4 w-4 shrink-0 ${
                     mode.id === "auto"
-                      ? "text-[#4ADE80]"
+                      ? "text-[var(--ds-status-green-mid)]"
                       : mode.id === "read-only"
-                        ? "text-[#FCD34D]"
-                        : "text-[#A1A1AA]"
+                        ? "text-[var(--ds-status-orange)]"
+                        : "text-[var(--ds-text-secondary)]"
                   }`}
                   strokeWidth={1.65}
                 />
                 <div className="min-w-0 flex-1">
-                  <div className="text-[13px] font-semibold tracking-[-0.01em] text-[#FAFAFA]">
+                  <div className="text-[13px] font-semibold tracking-[-0.015em] text-[var(--ds-text-primary)]">
                     {mode.label}
                   </div>
-                  <p className="mt-0.5 text-[11.5px] leading-snug text-[#8E8E99]">
+                  <p className="mt-0.5 text-[11.5px] leading-snug text-[var(--ds-text-secondary)]">
                     {mode.description}
                   </p>
                 </div>
                 {selected && (
-                  <Check className="mt-0.5 h-4 w-4 shrink-0 text-[#FAFAFA]" strokeWidth={2} />
+                  <Check
+                    className="mt-0.5 h-4 w-4 shrink-0 text-[var(--ds-accent)]"
+                    strokeWidth={2}
+                  />
                 )}
               </button>
             );
@@ -420,24 +425,27 @@ export function PermissionsSettings() {
         </div>
       </section>
 
-      <div className="flex flex-col gap-4 border-t border-white/[0.06] pt-5">
+      <div className="flex flex-col gap-4 border-t border-[var(--ds-border-color)] pt-5">
         <button
           type="button"
           data-testid="perm-advanced-toggle"
           aria-expanded={showAdvanced}
           onClick={() => setAdvancedOpen((prev) => !prev)}
-          className="flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-white/[0.035]"
+          className="ds-focus-ring flex w-full items-center justify-between gap-2 rounded-[6px] px-2 py-1.5 text-left transition-colors hover:bg-[var(--ds-bg-hover)]"
         >
           <div className="flex items-center gap-2">
             {showAdvanced ? (
-              <ChevronDown className="h-3.5 w-3.5 text-[#71717A]" strokeWidth={1.75} />
+              <ChevronDown className="h-3.5 w-3.5 text-[var(--ds-text-muted)]" strokeWidth={1.75} />
             ) : (
-              <ChevronRight className="h-3.5 w-3.5 text-[#71717A]" strokeWidth={1.75} />
+              <ChevronRight
+                className="h-3.5 w-3.5 text-[var(--ds-text-muted)]"
+                strokeWidth={1.75}
+              />
             )}
-            <span className="text-[13px] font-semibold tracking-[-0.01em] text-[#FAFAFA]">
+            <span className="text-[13px] font-semibold tracking-[-0.015em] text-[var(--ds-text-primary)]">
               Advanced rules
             </span>
-            <span className="text-[11px] text-[#71717A]">
+            <span className="text-[11px] text-[var(--ds-text-muted)]">
               Categories, shell prefix allowlist, deny globs
             </span>
           </div>
@@ -448,15 +456,15 @@ export function PermissionsSettings() {
           <div className="flex flex-col gap-6 pl-1">
             <section className="flex flex-col gap-3">
               <div className="flex items-center justify-between">
-                <h4 className="text-[13px] font-semibold tracking-[-0.01em] text-[#FAFAFA]">
+                <h4 className="text-[13px] font-semibold tracking-[-0.015em] text-[var(--ds-text-primary)]">
                   Category rules
                 </h4>
-                <span className="font-mono text-[10.5px] text-[#71717A]">
+                <span className="font-mono text-[10.5px] text-[var(--ds-text-muted)]">
                   Evaluated after catastrophic &amp; deny rails
                 </span>
               </div>
 
-              <div className="divide-y divide-white/[0.06]">
+              <div className="divide-y divide-[var(--ds-border-color)]">
                 {CATEGORY_ROWS.map((row) => {
                   const current = activePolicy[row.field];
                   return (
@@ -465,10 +473,12 @@ export function PermissionsSettings() {
                       className="flex flex-wrap items-center justify-between gap-2 py-2.5 first:pt-0 last:pb-0"
                     >
                       <div className="min-w-0">
-                        <div className="text-xs font-medium text-[#FAFAFA]">{row.label}</div>
-                        <div className="text-[11px] text-[#71717A]">{row.hint}</div>
+                        <div className="text-xs font-medium text-[var(--ds-text-primary)]">
+                          {row.label}
+                        </div>
+                        <div className="text-[11px] text-[var(--ds-text-muted)]">{row.hint}</div>
                       </div>
-                      <div className="inline-flex rounded-lg bg-white/[0.035] p-0.5">
+                      <div className="inline-flex rounded-[6px] bg-[var(--ds-bg-recessed)] p-0.5">
                         {ACTIONS.map((action) => {
                           const selected = current === action.id;
                           return (
@@ -478,14 +488,14 @@ export function PermissionsSettings() {
                               data-testid={`perm-cat-${row.id}-${action.id}`}
                               aria-pressed={selected}
                               onClick={() => handleCategoryChange(row.field, action.id)}
-                              className={`rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                              className={`ds-focus-ring rounded-[6px] px-2.5 py-1 text-[11px] font-medium transition-colors ${
                                 selected
                                   ? action.id === "deny"
-                                    ? "bg-[#241316] text-[#fca5a5]"
+                                    ? "bg-[var(--ds-danger-bg)] text-[var(--ds-danger-text)]"
                                     : action.id === "allow"
-                                      ? "bg-[#102018] text-[#86efac]"
-                                      : "bg-white/[0.1] text-[#FAFAFA]"
-                                  : "text-[#71717A] hover:text-[#D4D4D8]"
+                                      ? "bg-[var(--ds-success-bg)] text-[var(--ds-success-text)]"
+                                      : "ds-border-small bg-[var(--ds-bg-elevated)] text-[var(--ds-text-primary)]"
+                                  : "text-[var(--ds-text-secondary)] hover:text-[var(--ds-text-primary)]"
                               }`}
                             >
                               {action.label}
@@ -499,18 +509,18 @@ export function PermissionsSettings() {
               </div>
             </section>
 
-            <section className="border-t border-white/[0.06] pt-5">
+            <section className="border-t border-[var(--ds-border-color)] pt-5">
               <div className="flex items-start justify-between gap-3">
                 <div>
-                  <h4 className="text-[13px] font-semibold tracking-[-0.01em] text-[#FAFAFA]">
+                  <h4 className="text-[13px] font-semibold tracking-[-0.015em] text-[var(--ds-text-primary)]">
                     Shell prefix allowlist
                   </h4>
-                  <p className="mt-0.5 text-xs text-[#71717A]">
+                  <p className="mt-0.5 text-xs text-[var(--ds-text-secondary)]">
                     Allow specific safe command prefixes (for example{" "}
-                    <code className="font-mono text-[#A1A1AA]">cargo test</code> or{" "}
-                    <code className="font-mono text-[#A1A1AA]">git status</code>). Unrestricted
-                    permanent &ldquo;always&rdquo; approval on generic shell execution is disabled
-                    by design.
+                    <code className="font-mono text-[var(--ds-text-primary)]">cargo test</code> or{" "}
+                    <code className="font-mono text-[var(--ds-text-primary)]">git status</code>).
+                    Unrestricted permanent &ldquo;always&rdquo; approval on generic shell execution
+                    is disabled by design.
                   </p>
                 </div>
                 <Badge variant="muted">Prefix only</Badge>
@@ -546,14 +556,14 @@ export function PermissionsSettings() {
                     <span
                       key={prefix}
                       data-testid="shell-prefix-item"
-                      className="inline-flex items-center gap-1.5 rounded-md bg-white/[0.05] px-2 py-1 font-mono text-[11px] text-[#FAFAFA]"
+                      className="inline-flex items-center gap-1.5 rounded-[6px] bg-[var(--ds-bg-recessed)] px-2 py-1 font-mono text-[11px] text-[var(--ds-text-primary)]"
                     >
                       <span>{prefix}</span>
                       <button
                         type="button"
                         aria-label={`Remove shell prefix ${prefix}`}
                         onClick={() => handleRemovePrefix(prefix)}
-                        className="text-[#71717A] transition-colors hover:text-[#FAFAFA]"
+                        className="ds-focus-ring rounded-[4px] text-[var(--ds-text-muted)] transition-colors hover:text-[var(--ds-text-primary)]"
                       >
                         <X className="h-3 w-3" strokeWidth={1.5} />
                       </button>
@@ -561,22 +571,26 @@ export function PermissionsSettings() {
                   ))}
                 </div>
               ) : (
-                <p className="mt-2.5 text-[11px] text-[#71717A]">
+                <p className="mt-2.5 text-[11px] text-[var(--ds-text-muted)]">
                   No shell command prefixes allowlisted.
                 </p>
               )}
             </section>
 
-            <section className="border-t border-white/[0.06] pt-5">
+            <section className="border-t border-[var(--ds-border-color)] pt-5">
               <div className="flex items-start justify-between gap-3">
                 <div>
-                  <h4 className="text-[13px] font-semibold tracking-[-0.01em] text-[#FAFAFA]">
+                  <h4 className="text-[13px] font-semibold tracking-[-0.015em] text-[var(--ds-text-primary)]">
                     Deny glob rules
                   </h4>
-                  <p className="mt-0.5 text-xs text-[#71717A]">
+                  <p className="mt-0.5 text-xs text-[var(--ds-text-secondary)]">
                     Block matching tool targets unconditionally using{" "}
-                    <code className="font-mono text-[#A1A1AA]">tool(glob)</code> syntax (for example{" "}
-                    <code className="font-mono text-[#A1A1AA]">read_file(**/.env*)</code>).
+                    <code className="font-mono text-[var(--ds-text-primary)]">tool(glob)</code>{" "}
+                    syntax (for example{" "}
+                    <code className="font-mono text-[var(--ds-text-primary)]">
+                      read_file(**/.env*)
+                    </code>
+                    ).
                   </p>
                 </div>
                 <Badge variant="muted">Hard deny</Badge>
@@ -612,14 +626,14 @@ export function PermissionsSettings() {
                     <span
                       key={rule}
                       data-testid="deny-rule-item"
-                      className="inline-flex items-center gap-1.5 rounded-md bg-[#241316] px-2 py-1 font-mono text-[11px] text-[#fca5a5]"
+                      className="inline-flex items-center gap-1.5 rounded-[6px] bg-[var(--ds-danger-bg)] px-2 py-1 font-mono text-[11px] text-[var(--ds-danger-text)]"
                     >
                       <span>{rule}</span>
                       <button
                         type="button"
                         aria-label={`Remove deny rule ${rule}`}
                         onClick={() => handleRemoveDenyRule(rule)}
-                        className="text-[#fca5a5]/70 transition-colors hover:text-[#fca5a5]"
+                        className="ds-focus-ring rounded-[4px] opacity-75 transition-opacity hover:opacity-100"
                       >
                         <X className="h-3 w-3" strokeWidth={1.5} />
                       </button>
@@ -627,15 +641,17 @@ export function PermissionsSettings() {
                   ))}
                 </div>
               ) : (
-                <p className="mt-2.5 text-[11px] text-[#71717A]">No custom deny rules set.</p>
+                <p className="mt-2.5 text-[11px] text-[var(--ds-text-muted)]">
+                  No custom deny rules set.
+                </p>
               )}
             </section>
 
             {activePolicy.projectAllowedTools.length > 0 && (
-              <section className="border-t border-white/[0.06] pt-5">
+              <section className="border-t border-[var(--ds-border-color)] pt-5">
                 <div className="flex items-center gap-2">
-                  <Shield className="h-3.5 w-3.5 text-[#8E8E99]" strokeWidth={1.5} />
-                  <h4 className="text-[13px] font-semibold tracking-[-0.01em] text-[#FAFAFA]">
+                  <Shield className="h-3.5 w-3.5 text-[var(--ds-text-muted)]" strokeWidth={1.5} />
+                  <h4 className="text-[13px] font-semibold tracking-[-0.015em] text-[var(--ds-text-primary)]">
                     Granted project tools
                   </h4>
                 </div>
@@ -643,14 +659,14 @@ export function PermissionsSettings() {
                   {activePolicy.projectAllowedTools.map((tool) => (
                     <span
                       key={tool}
-                      className="inline-flex items-center gap-1.5 rounded-md bg-white/[0.05] px-2 py-1 font-mono text-[11px] text-[#A1A1AA]"
+                      className="inline-flex items-center gap-1.5 rounded-[6px] bg-[var(--ds-bg-recessed)] px-2 py-1 font-mono text-[11px] text-[var(--ds-text-secondary)]"
                     >
                       <span>{tool}</span>
                       <button
                         type="button"
                         aria-label={`Revoke tool ${tool}`}
                         onClick={() => handleRevokeProjectTool(tool)}
-                        className="text-[#71717A] transition-colors hover:text-[#FAFAFA]"
+                        className="ds-focus-ring rounded-[4px] text-[var(--ds-text-muted)] transition-colors hover:text-[var(--ds-text-primary)]"
                       >
                         <X className="h-3 w-3" strokeWidth={1.5} />
                       </button>

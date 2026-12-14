@@ -8,11 +8,19 @@ export interface DiffViewerProps {
 
 export function DiffViewer({ diff, onOpenFile }: DiffViewerProps) {
   return (
-    <div data-testid="diff-viewer" className="overflow-hidden rounded-xl bg-[#0D0D10]">
-      <div className="flex flex-wrap items-center justify-between gap-2 bg-white/[0.03] px-3 py-1.5">
+    <div
+      data-testid="diff-viewer"
+      className="ds-border overflow-hidden rounded-[12px] bg-[var(--ds-bg-elevated)]"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--ds-border-color)] bg-[var(--ds-bg-recessed)] px-3 py-1.5">
         <div className="flex min-w-0 items-center gap-2">
-          <FileDiffIcon className="h-3.5 w-3.5 shrink-0 text-[#71717A]" strokeWidth={1.5} />
-          <span className="truncate font-mono text-[11px] text-[#D4D4D8]">{diff.path}</span>
+          <FileDiffIcon
+            className="h-3.5 w-3.5 shrink-0 text-[var(--ds-text-muted)]"
+            strokeWidth={1.5}
+          />
+          <span className="truncate font-mono text-[11px] text-[var(--ds-text-primary)]">
+            {diff.path}
+          </span>
         </div>
 
         <div className="flex shrink-0 items-center gap-2">
@@ -20,8 +28,8 @@ export function DiffViewer({ diff, onOpenFile }: DiffViewerProps) {
             data-testid="diff-stats"
             className="inline-flex items-center gap-1.5 font-mono text-[11px]"
           >
-            <span className="text-[#4ade80]">+{diff.added}</span>
-            <span className="text-[#f87171]">-{diff.removed}</span>
+            <span className="text-[var(--ds-diff-add-text)]">+{diff.added}</span>
+            <span className="text-[var(--ds-diff-del-text)]">-{diff.removed}</span>
           </span>
 
           {onOpenFile && (
@@ -29,7 +37,7 @@ export function DiffViewer({ diff, onOpenFile }: DiffViewerProps) {
               type="button"
               data-testid="diff-open-file"
               onClick={() => onOpenFile(diff.path)}
-              className="inline-flex items-center gap-1 rounded-md bg-white/[0.06] px-2 py-0.5 text-[10px] font-medium text-[#A1A1AA] transition-colors hover:bg-white/[0.11] hover:text-[#FAFAFA]"
+              className="ds-border ds-focus-ring inline-flex items-center gap-1 rounded-[6px] bg-[var(--ds-bg-elevated)] px-2 py-0.5 text-[10px] font-medium text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
             >
               <ExternalLink className="h-2.5 w-2.5" strokeWidth={1.5} />
               <span>Open file</span>
@@ -39,12 +47,14 @@ export function DiffViewer({ diff, onOpenFile }: DiffViewerProps) {
       </div>
 
       {diff.hunks.length === 0 ? (
-        <div className="px-3 py-2 font-mono text-[11px] text-[#71717A]">(no changes)</div>
+        <div className="px-3 py-2 font-mono text-[11px] text-[var(--ds-text-muted)]">
+          (no changes)
+        </div>
       ) : (
         <div className="max-h-96 overflow-auto font-mono text-[11px] leading-[1.45]">
           {diff.hunks.map((hunk) => (
             <div key={hunk.header} data-testid="diff-hunk">
-              <div className="bg-white/[0.02] px-3 py-0.5 text-[10px] text-[#71717A]">
+              <div className="bg-[var(--ds-bg-subtle)] px-3 py-0.5 text-[10px] text-[var(--ds-text-muted)]">
                 {hunk.header}
               </div>
               <table className="w-full border-collapse">
@@ -52,27 +62,27 @@ export function DiffViewer({ diff, onOpenFile }: DiffViewerProps) {
                   {hunk.lines.map((line) => {
                     const rowClass =
                       line.kind === "add"
-                        ? "bg-emerald-950/35 text-emerald-200"
+                        ? "bg-[var(--ds-diff-add-bg)] text-[var(--ds-diff-add-text)]"
                         : line.kind === "del"
-                          ? "bg-rose-950/35 text-rose-200"
-                          : "text-[#A1A1AA]";
+                          ? "bg-[var(--ds-diff-del-bg)] text-[var(--ds-diff-del-text)]"
+                          : "text-[var(--ds-text-secondary)]";
                     const prefix = line.kind === "add" ? "+" : line.kind === "del" ? "-" : " ";
                     const prefixColor =
                       line.kind === "add"
-                        ? "text-emerald-400"
+                        ? "text-[var(--ds-diff-add-text)]"
                         : line.kind === "del"
-                          ? "text-rose-400"
-                          : "text-[#71717A]";
+                          ? "text-[var(--ds-diff-del-text)]"
+                          : "text-[var(--ds-text-muted)]";
 
                     return (
                       <tr
                         key={`${hunk.header}:${line.kind}:${line.oldLine ?? "n"}:${line.newLine ?? "n"}`}
                         className={rowClass}
                       >
-                        <td className="w-10 select-none border-r border-white/[0.05] px-1.5 text-right text-[10px] text-[#52525B]">
+                        <td className="w-10 select-none border-r border-[var(--ds-border-color)] px-1.5 text-right text-[10px] text-[var(--ds-text-muted)]">
                           {line.oldLine ?? ""}
                         </td>
-                        <td className="w-10 select-none border-r border-white/[0.05] px-1.5 text-right text-[10px] text-[#52525B]">
+                        <td className="w-10 select-none border-r border-[var(--ds-border-color)] px-1.5 text-right text-[10px] text-[var(--ds-text-muted)]">
                           {line.newLine ?? ""}
                         </td>
                         <td className={`w-4 select-none px-1 text-center ${prefixColor}`}>

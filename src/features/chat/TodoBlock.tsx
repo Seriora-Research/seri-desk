@@ -28,9 +28,12 @@ export function TodoBlock({ items }: TodoBlockProps) {
           data-testid="todo-block-toggle"
           aria-expanded={false}
           onClick={() => setCollapsed(false)}
-          className="inline-flex items-center gap-1.5 py-0.5 text-[12px] font-medium text-[#71717A] transition-colors hover:text-[#E4E4E7]"
+          className="ds-focus-ring inline-flex items-center gap-1.5 rounded-[6px] py-0.5 text-[12px] font-medium text-[var(--ds-text-muted)] transition-colors hover:text-[var(--ds-text-primary)]"
         >
-          <Check className="h-3.5 w-3.5 shrink-0 text-[#4ade80]/80" strokeWidth={1.8} />
+          <Check
+            className="h-3.5 w-3.5 shrink-0 text-[var(--ds-status-green-mid)]"
+            strokeWidth={1.8}
+          />
           <span>
             Completed {items.length} {items.length === 1 ? "step" : "steps"}
           </span>
@@ -44,7 +47,7 @@ export function TodoBlock({ items }: TodoBlockProps) {
     <section
       data-testid="todo-block"
       aria-label="Session task checklist"
-      className="group/todo relative w-full rounded-xl border border-white/[0.07] bg-[#111115] px-4 py-3"
+      className="ds-border group/todo relative w-full rounded-[12px] bg-[var(--ds-bg-elevated)] px-4 py-3"
     >
       {allDone && (
         <button
@@ -52,7 +55,7 @@ export function TodoBlock({ items }: TodoBlockProps) {
           data-testid="todo-block-toggle"
           aria-expanded={true}
           onClick={() => setCollapsed(true)}
-          className="mb-2 inline-flex items-center gap-1.5 text-[11.5px] font-medium text-[#71717A] transition-colors hover:text-[#E4E4E7]"
+          className="ds-focus-ring mb-2 inline-flex items-center gap-1.5 rounded-[6px] text-[11.5px] font-medium text-[var(--ds-text-muted)] transition-colors hover:text-[var(--ds-text-primary)]"
         >
           <span>
             Completed {items.length} {items.length === 1 ? "step" : "steps"}
@@ -66,21 +69,24 @@ export function TodoBlock({ items }: TodoBlockProps) {
           <li key={item.id} className="flex items-start gap-2.5 text-[13px] leading-[1.4]">
             {item.status === "done" ? (
               <Check
-                className="mt-[3px] h-3.5 w-3.5 shrink-0 text-[#4ade80]/80"
+                className="mt-[3px] h-3.5 w-3.5 shrink-0 text-[var(--ds-status-green-mid)]"
                 strokeWidth={1.8}
               />
             ) : item.status === "in_progress" ? (
-              <SubagentDotsSpinner className="mt-[3px] h-3.5 w-3.5 text-[#D4D4D8]" />
+              <SubagentDotsSpinner className="mt-[3px] h-3.5 w-3.5 text-[var(--ds-text-primary)]" />
             ) : (
-              <Circle className="mt-[3px] h-3.5 w-3.5 shrink-0 text-[#52525B]" strokeWidth={1.5} />
+              <Circle
+                className="mt-[3px] h-3.5 w-3.5 shrink-0 text-[var(--ds-text-muted)]"
+                strokeWidth={1.5}
+              />
             )}
             <span
               className={
                 item.status === "done"
-                  ? "text-[#71717A]"
+                  ? "text-[var(--ds-text-muted)]"
                   : item.status === "in_progress"
-                    ? "text-[#FAFAFA]"
-                    : "text-[#A1A1AA]"
+                    ? "font-medium text-[var(--ds-text-primary)]"
+                    : "text-[var(--ds-text-secondary)]"
               }
             >
               {item.content}

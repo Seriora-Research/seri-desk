@@ -133,7 +133,7 @@ export function SplitSessionPane({ sessionId }: { sessionId: string }) {
       aria-label={`Split session ${session.title}`}
       data-testid="split-session-pane"
       style={{ width: `${paneWidthPx}px` }}
-      className="relative flex h-full min-w-[300px] max-w-[65vw] shrink-0 flex-col overflow-hidden bg-[#0c0c0f]"
+      className="relative flex h-full min-w-[300px] max-w-[65vw] shrink-0 flex-col overflow-hidden border-l border-[var(--ds-border-color)] bg-[var(--ds-bg-canvas)]"
     >
       <button
         type="button"
@@ -161,34 +161,41 @@ export function SplitSessionPane({ sessionId }: { sessionId: string }) {
         <span
           aria-hidden="true"
           className={`block h-full w-px transition-colors duration-150 ${
-            resizing ? "bg-white/25" : "bg-transparent group-hover:bg-white/[0.14]"
+            resizing
+              ? "bg-[var(--ds-accent)]"
+              : "bg-transparent group-hover:bg-[var(--ds-border-strong)]"
           }`}
         />
       </button>
 
-      <div className="flex h-9 shrink-0 items-center justify-between gap-2 bg-[#111115] px-3">
+      <div className="ds-header-shadow flex h-9 shrink-0 items-center justify-between gap-2 bg-[var(--ds-bg-elevated)] px-3">
         <div className="flex min-w-0 items-center gap-2">
           {session.agentName && (
-            <span className="shrink-0 font-mono text-[11px] font-medium text-[#93c5fd]">
+            <span className="shrink-0 font-mono text-[11px] font-medium text-[var(--ds-accent)]">
               @{session.agentName}
             </span>
           )}
-          <span className="truncate text-[12px] font-medium text-[#E4E4E7]">{session.title}</span>
+          <span className="truncate text-[12px] font-medium text-[var(--ds-text-primary)]">
+            {session.title}
+          </span>
           {session.worktreeBranch && (
             <span
               title={session.worktreeBranch}
-              className="hidden items-center gap-1 rounded bg-white/[0.05] px-1.5 py-0.5 font-mono text-[10px] text-[#8E8E99] lg:inline-flex"
+              className="hidden items-center gap-1 rounded-full bg-[var(--ds-bg-recessed)] px-2 py-0.5 font-mono text-[10px] text-[var(--ds-text-secondary)] lg:inline-flex"
             >
               <GitBranch className="h-2.5 w-2.5" strokeWidth={1.6} />
               <span className="max-w-[96px] truncate">{session.worktreeBranch}</span>
             </span>
           )}
           {session.agentState === "working" && (
-            <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-[#93c5fd]" title="Working" />
+            <span
+              className="h-2 w-2 animate-pulse rounded-full bg-[var(--ds-status-blue)]"
+              title="Working"
+            />
           )}
           {session.agentState === "waiting-human" && (
             <span
-              className="h-1.5 w-1.5 animate-pulse rounded-full bg-[#fcd34d]"
+              className="h-2 w-2 animate-pulse rounded-full bg-[var(--ds-status-orange)]"
               title="Waiting for human approval"
             />
           )}
@@ -202,7 +209,7 @@ export function SplitSessionPane({ sessionId }: { sessionId: string }) {
               void selectSession(session.id, session.projectId);
               void setSplitSessionId(null);
             }}
-            className="inline-flex h-6 w-6 items-center justify-center rounded text-[#71717A] transition-colors hover:bg-white/[0.06] hover:text-[#FAFAFA]"
+            className="ds-focus-ring inline-flex h-6 w-6 items-center justify-center rounded-[6px] text-[var(--ds-text-muted)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
           >
             <Maximize2 className="h-3 w-3" strokeWidth={1.6} />
           </button>
@@ -212,7 +219,7 @@ export function SplitSessionPane({ sessionId }: { sessionId: string }) {
             title="Close split view"
             aria-label="Close split view"
             onClick={() => void setSplitSessionId(null)}
-            className="inline-flex h-6 w-6 items-center justify-center rounded text-[#71717A] transition-colors hover:bg-white/[0.06] hover:text-[#FAFAFA]"
+            className="ds-focus-ring inline-flex h-6 w-6 items-center justify-center rounded-[6px] text-[var(--ds-text-muted)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
           >
             <X className="h-3.5 w-3.5" strokeWidth={1.6} />
           </button>
@@ -225,7 +232,7 @@ export function SplitSessionPane({ sessionId }: { sessionId: string }) {
         session.agentState !== "working" &&
         session.agentState !== "waiting-human" &&
         !pendingInterrupt ? (
-          <p className="py-8 text-center text-[12px] text-[#52525B]">
+          <p className="py-8 text-center text-[12px] text-[var(--ds-text-muted)]">
             No messages yet. Send a mailbox task below to wake this session.
           </p>
         ) : (
@@ -270,9 +277,9 @@ export function SplitSessionPane({ sessionId }: { sessionId: string }) {
             {!streamState?.turnActive && session.agentState === "working" && (
               <div
                 data-testid="split-pane-background-working"
-                className="inline-flex items-center gap-2 py-1 text-[12px] text-[#8E8E99]"
+                className="inline-flex items-center gap-2 py-1 text-[12px] text-[var(--ds-text-secondary)]"
               >
-                <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-[#93c5fd]" />
+                <span className="h-2 w-2 animate-pulse rounded-full bg-[var(--ds-status-blue)]" />
                 <span>Working on mailbox task…</span>
               </div>
             )}
@@ -290,7 +297,7 @@ export function SplitSessionPane({ sessionId }: { sessionId: string }) {
 
       <form
         onSubmit={(e) => void handleSendMail(e)}
-        className="flex shrink-0 items-center gap-2 bg-[#111115] px-3 py-2"
+        className="flex shrink-0 items-center gap-2 border-t border-[var(--ds-border-color)] bg-[var(--ds-bg-elevated)] px-3 py-2"
       >
         <input
           type="text"
@@ -298,7 +305,7 @@ export function SplitSessionPane({ sessionId }: { sessionId: string }) {
           placeholder={`Message ${session.agentName ? `@${session.agentName}` : session.title}...`}
           value={quickDraft}
           onChange={(e) => setQuickDraft(e.target.value)}
-          className="h-8 flex-1 rounded-lg bg-white/[0.04] px-2.5 text-[12.5px] text-[#FAFAFA] placeholder:text-[#52525B] focus:outline-none focus:ring-1 focus:ring-white/20"
+          className="ds-input h-8 flex-1 px-2.5 text-[12.5px]"
         />
         <button
           type="submit"
@@ -306,7 +313,7 @@ export function SplitSessionPane({ sessionId }: { sessionId: string }) {
           data-testid="split-pane-mail-send"
           aria-label="Send mailbox task"
           title="Send to session mailbox"
-          className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-white/[0.08] text-[#FAFAFA] transition-colors hover:bg-white/[0.14] disabled:opacity-35"
+          className="ds-focus-ring inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-[6px] bg-[var(--ds-bg-inverted)] text-[var(--ds-text-inverted)] transition-colors hover:bg-[var(--ds-bg-inverted-hover)] disabled:pointer-events-none disabled:bg-[var(--ds-bg-recessed)] disabled:text-[var(--ds-text-muted)]"
         >
           <ArrowUp className="h-3.5 w-3.5" strokeWidth={1.8} />
         </button>

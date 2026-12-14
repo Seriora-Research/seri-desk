@@ -65,18 +65,21 @@ function SessionMailDisclosure({ block }: { block: ParsedSessionMailBlock }) {
         data-testid="session-mail-toggle"
         aria-expanded={expanded}
         onClick={() => setExpanded((prev) => !prev)}
-        className="inline-flex max-w-full items-center gap-1.5 rounded-lg bg-white/[0.04] px-2.5 py-1 text-[11.5px] font-medium text-[#A1A1AA] transition-colors hover:bg-white/[0.07] hover:text-[#FAFAFA]"
+        className="ds-focus-ring inline-flex max-w-full items-center gap-1.5 rounded-[6px] bg-[var(--ds-bg-recessed)] px-2.5 py-1 text-[11.5px] font-medium text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
       >
-        <Mail className="h-3 w-3 shrink-0 text-[#93c5fd]" strokeWidth={1.6} />
+        <Mail className="h-3 w-3 shrink-0 text-[var(--ds-accent)]" strokeWidth={1.6} />
         <span className="truncate">
-          Mail from <span className="font-mono text-[#D4D4D8]">{resolvedSender}</span>
+          Mail from{" "}
+          <span className="font-mono text-[var(--ds-text-primary)]">{resolvedSender}</span>
         </span>
-        <span className="text-[#52525B]">·</span>
-        <span className="text-[#71717A]">{block.kind}</span>
+        <span className="text-[var(--ds-text-muted)]">·</span>
+        <span className="text-[var(--ds-text-muted)]">{block.kind}</span>
         {block.hop > 0 && (
           <>
-            <span className="text-[#52525B]">·</span>
-            <span className="font-mono text-[10.5px] text-[#71717A]">hop {block.hop}</span>
+            <span className="text-[var(--ds-text-muted)]">·</span>
+            <span className="font-mono text-[10.5px] text-[var(--ds-text-muted)]">
+              hop {block.hop}
+            </span>
           </>
         )}
         {expanded ? (
@@ -88,11 +91,11 @@ function SessionMailDisclosure({ block }: { block: ParsedSessionMailBlock }) {
       {expanded && (
         <div
           data-testid="session-mail-body"
-          className="mt-1.5 border-l-2 border-white/[0.08] pl-3 text-[12.5px] leading-relaxed whitespace-pre-wrap text-[#D4D4D8]"
+          className="mt-1.5 border-l-2 border-[var(--ds-border-color)] pl-3 text-[12.5px] leading-relaxed whitespace-pre-wrap text-[var(--ds-text-secondary)]"
         >
           <div>{block.body}</div>
           {block.contextRefs.length > 0 && (
-            <ul className="mt-2 flex flex-col gap-0.5 font-mono text-[11px] text-[#71717A]">
+            <ul className="mt-2 flex flex-col gap-0.5 font-mono text-[11px] text-[var(--ds-text-muted)]">
               {block.contextRefs.map((ref) => (
                 <li key={ref}>{ref}</li>
               ))}
@@ -154,15 +157,19 @@ function SendToSessionPopover({ excerpt, onClose }: { excerpt: string; onClose: 
       ref={ref}
       role="menu"
       data-testid="send-to-session-popover"
-      className="absolute bottom-7 left-0 z-40 w-56 rounded-lg bg-[#18181d] p-1 shadow-2xl ring-1 ring-white/[0.08]"
+      className="ds-menu ds-animate-popover absolute bottom-7 left-0 z-40 w-56 rounded-[12px] bg-[var(--ds-bg-elevated)] p-1"
     >
-      <div className="px-2 py-1 text-[10.5px] font-medium text-[#71717A]">
+      <div className="px-2 py-1 text-[10.5px] font-medium text-[var(--ds-text-muted)]">
         Send context to session
       </div>
       {sentTo ? (
-        <div className="px-2 py-1.5 text-[11.5px] text-[#86efac]">Sent to {sentTo}</div>
+        <div className="px-2 py-1.5 text-[11.5px] text-[var(--ds-success-text)]">
+          Sent to {sentTo}
+        </div>
       ) : peers.length === 0 ? (
-        <div className="px-2 py-1.5 text-[11.5px] text-[#52525B]">No other sessions in project</div>
+        <div className="px-2 py-1.5 text-[11.5px] text-[var(--ds-text-muted)]">
+          No other sessions in project
+        </div>
       ) : (
         peers.map((peer) => {
           const target = peer.agentName ? `@${peer.agentName}` : peer.id;
@@ -173,11 +180,11 @@ function SendToSessionPopover({ excerpt, onClose }: { excerpt: string; onClose: 
               type="button"
               role="menuitem"
               onClick={() => void handleSend(target, label)}
-              className="flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-[12px] text-[#D4D4D8] transition-colors hover:bg-white/[0.06] hover:text-[#FAFAFA]"
+              className="ds-focus-ring flex w-full items-center justify-between gap-2 rounded-[6px] px-2 py-1.5 text-left text-[12px] text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
             >
               <span className="truncate">{label}</span>
               {peer.agentName && peer.title !== `@${peer.agentName}` && (
-                <span className="max-w-[90px] truncate text-[10.5px] text-[#71717A]">
+                <span className="max-w-[90px] truncate text-[10.5px] text-[var(--ds-text-muted)]">
                   {peer.title}
                 </span>
               )}
@@ -209,7 +216,7 @@ function ReasoningDisclosure({
         data-testid="reasoning-toggle"
         aria-expanded={expanded}
         onClick={() => setExpanded((prev) => !prev)}
-        className="inline-flex items-center gap-1.5 py-0.5 text-[12px] font-medium text-[#71717a] transition-colors hover:text-[#e4e4e7]"
+        className="ds-focus-ring inline-flex items-center gap-1.5 rounded-[6px] py-0.5 text-[12px] font-medium text-[var(--ds-text-muted)] transition-colors hover:text-[var(--ds-text-primary)]"
       >
         <Brain className="h-3.5 w-3.5 shrink-0" strokeWidth={1.5} />
         <span>{streaming ? "Thinking..." : "Reasoning"}</span>
@@ -222,7 +229,7 @@ function ReasoningDisclosure({
       {expanded && (
         <div
           data-testid="reasoning-content"
-          className="mt-1.5 border-l-2 border-white/[0.08] pl-3.5 text-[12.5px] leading-relaxed whitespace-pre-wrap text-[var(--text-secondary)]"
+          className="mt-1.5 border-l-2 border-[var(--ds-border-color)] pl-3.5 text-[12.5px] leading-relaxed whitespace-pre-wrap text-[var(--ds-text-secondary)]"
         >
           {reasoning}
         </div>
@@ -309,17 +316,17 @@ function TurnFooter({
 
   return (
     <div className="mt-1.5 flex w-full items-center justify-between gap-3">
-      <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] text-[#52525b]">
+      <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] text-[var(--ds-text-muted)]">
         {responseText.length > 0 && (
           <button
             type="button"
             aria-label="Copy response"
             title={copied ? "Copied" : "Copy response"}
             onClick={() => void handleCopy()}
-            className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[#63636e] transition-colors hover:bg-white/[0.05] hover:text-[var(--text-primary)]"
+            className="ds-focus-ring inline-flex h-6 w-6 items-center justify-center rounded-[6px] text-[var(--ds-text-muted)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
           >
             {copied ? (
-              <Check className="h-3.5 w-3.5 text-[#86efac]" strokeWidth={1.75} />
+              <Check className="h-3.5 w-3.5 text-[var(--ds-success-text)]" strokeWidth={1.75} />
             ) : (
               <Copy className="h-3.5 w-3.5" strokeWidth={1.5} />
             )}
@@ -332,7 +339,7 @@ function TurnFooter({
           aria-label="Fork conversation from here"
           title="Fork conversation from here"
           onClick={() => onFork(seq)}
-          className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[#63636e] transition-colors hover:bg-white/[0.05] hover:text-[var(--text-primary)] disabled:pointer-events-none disabled:opacity-45"
+          className="ds-focus-ring inline-flex h-6 w-6 items-center justify-center rounded-[6px] text-[var(--ds-text-muted)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)] disabled:pointer-events-none disabled:opacity-45"
         >
           <GitFork className="h-3.5 w-3.5" strokeWidth={1.5} />
         </button>
@@ -345,7 +352,7 @@ function TurnFooter({
               aria-label="Send context to another session"
               title="Send context to another session"
               onClick={() => setForwardOpen((prev) => !prev)}
-              className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[#63636e] transition-colors hover:bg-white/[0.05] hover:text-[var(--text-primary)] disabled:pointer-events-none disabled:opacity-45"
+              className="ds-focus-ring inline-flex h-6 w-6 items-center justify-center rounded-[6px] text-[var(--ds-text-muted)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)] disabled:pointer-events-none disabled:opacity-45"
             >
               <Send className="h-3 w-3" strokeWidth={1.5} />
             </button>
@@ -358,7 +365,7 @@ function TurnFooter({
           <time
             data-testid={`message-time-${seq}`}
             title={exactTime}
-            className="ml-0.5 text-[11px] tabular-nums text-[#63636e]"
+            className="ml-0.5 text-[11px] tabular-nums text-[var(--ds-text-muted)]"
           >
             {relativeTime}
           </time>
@@ -366,7 +373,7 @@ function TurnFooter({
         {primaryItems.length > 0 && (
           <div
             data-testid="turn-metadata"
-            className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] text-[#52525b]"
+            className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] text-[var(--ds-text-muted)]"
           >
             {relativeTime.length > 0 && <span aria-hidden="true">·</span>}
             {primaryItems.map((item, idx) => (
@@ -412,7 +419,7 @@ function ImageAttachments({
           type="button"
           data-testid="message-image-attachment"
           onClick={() => setPreview({ url: img.url, title: `Attached ${img.mime}` })}
-          className="block cursor-pointer overflow-hidden rounded-lg bg-[var(--bg-primary)] transition-opacity hover:opacity-95"
+          className="ds-border ds-focus-ring block cursor-pointer overflow-hidden rounded-[6px] bg-[var(--ds-bg-recessed)] transition-opacity hover:opacity-95"
           title="Click to enlarge"
         >
           <img
@@ -483,14 +490,14 @@ function RerunModelPopover({
       ref={ref}
       role="menu"
       data-testid="rerun-model-popover"
-      className="absolute top-full right-0 z-30 mt-1 w-64 overflow-hidden rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-1 shadow-xl"
+      className="ds-menu ds-animate-popover absolute top-full right-0 z-30 mt-1 w-64 overflow-hidden rounded-[12px] bg-[var(--ds-bg-elevated)] p-1"
     >
-      <div className="px-2 py-1 text-[10px] font-medium tracking-wider text-[var(--text-muted)] uppercase">
+      <div className="px-2 py-1 text-[10px] font-medium tracking-wider text-[var(--ds-text-muted)] uppercase">
         Fork &amp; re-run with
       </div>
       <div className="max-h-56 overflow-y-auto">
         {available.length === 0 ? (
-          <p className="px-2 py-2 text-xs text-[var(--text-muted)]">No models configured.</p>
+          <p className="px-2 py-2 text-xs text-[var(--ds-text-muted)]">No models configured.</p>
         ) : (
           available.map((model) => (
             <button
@@ -501,13 +508,13 @@ function RerunModelPopover({
                 onChoose(toSelectedModel(model));
                 onClose();
               }}
-              className="flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-xs text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
+              className="ds-focus-ring flex w-full items-center justify-between gap-2 rounded-[6px] px-2 py-1.5 text-left text-xs text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
             >
-              <span className="truncate font-medium text-[var(--text-primary)]">
+              <span className="truncate font-medium text-[var(--ds-text-primary)]">
                 {model.displayName}
               </span>
               <span
-                className={`shrink-0 rounded px-1.5 py-0.5 font-mono text-[10px] ${routePillClassName(model.credentialKind)}`}
+                className={`shrink-0 rounded-full px-1.5 py-0.5 font-mono text-[10px] ${routePillClassName(model.credentialKind)}`}
               >
                 {formatAccountRoutePill(model)}
               </span>
@@ -682,7 +689,7 @@ export const MessageBubble = memo(function MessageBubble({
             <time
               data-testid={`message-time-${message.seq}`}
               title={userExact}
-              className="text-[11px] tabular-nums text-[#63636e] opacity-0 transition-opacity group-hover:opacity-100"
+              className="text-[11px] tabular-nums text-[var(--ds-text-muted)] opacity-0 transition-opacity group-hover:opacity-100"
             >
               {userAge}
             </time>
@@ -695,7 +702,7 @@ export const MessageBubble = memo(function MessageBubble({
         data-testid={`message-user-${message.seq}`}
         className="group flex flex-col items-end gap-1"
       >
-        <div className="max-w-[85%] rounded-2xl bg-[var(--bg-elevated)] px-4 py-2.5 text-[14.5px] leading-[1.6] tracking-[-0.006em] text-[var(--text-primary)]">
+        <div className="ds-border max-w-[85%] rounded-[12px] bg-[var(--ds-bg-recessed)] px-4 py-2.5 text-[14.5px] leading-[1.6] tracking-[-0.006em] text-[var(--ds-text-primary)]">
           {fullText.length > 0 && <div className="whitespace-pre-wrap break-words">{fullText}</div>}
           <ImageAttachments images={imageParts} />
         </div>
@@ -711,7 +718,7 @@ export const MessageBubble = memo(function MessageBubble({
             <time
               data-testid={`message-time-${message.seq}`}
               title={userExact}
-              className="mr-1 text-[11px] tabular-nums text-[#63636e]"
+              className="mr-1 text-[11px] tabular-nums text-[var(--ds-text-muted)]"
             >
               {userAge}
             </time>
@@ -723,10 +730,10 @@ export const MessageBubble = memo(function MessageBubble({
               aria-label="Copy message"
               title={userCopied ? "Copied" : "Copy message"}
               onClick={() => void handleCopyUser()}
-              className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[#63636e] transition-colors hover:bg-white/[0.06] hover:text-[var(--text-primary)]"
+              className="ds-focus-ring inline-flex h-6 w-6 items-center justify-center rounded-[6px] text-[var(--ds-text-muted)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
             >
               {userCopied ? (
-                <Check className="h-3.5 w-3.5 text-[#86efac]" strokeWidth={1.75} />
+                <Check className="h-3.5 w-3.5 text-[var(--ds-success-text)]" strokeWidth={1.75} />
               ) : (
                 <Copy className="h-3.5 w-3.5" strokeWidth={1.5} />
               )}
@@ -743,7 +750,7 @@ export const MessageBubble = memo(function MessageBubble({
                     setUndoConfirmOpen(false);
                     onUndo(message.seq);
                   }}
-                  className="absolute right-0 bottom-8 z-30 whitespace-nowrap rounded-full bg-[#1C1C22] px-3 py-1 text-[11.5px] font-medium text-[#E4E4E7] shadow-xl ring-1 ring-white/[0.12] transition-colors hover:bg-[#26262E] hover:text-[#FAFAFA]"
+                  className="ds-menu ds-animate-popover ds-focus-ring absolute right-0 bottom-8 z-30 whitespace-nowrap rounded-full bg-[var(--ds-bg-elevated)] px-3 py-1 text-[11.5px] font-medium text-[var(--ds-text-primary)] transition-colors hover:bg-[var(--ds-bg-hover)]"
                 >
                   Undo to this point
                 </button>
@@ -755,10 +762,10 @@ export const MessageBubble = memo(function MessageBubble({
                 aria-label="Undo to this point"
                 title="Undo to this point"
                 onClick={() => setUndoConfirmOpen((prev) => !prev)}
-                className={`inline-flex h-6 w-6 items-center justify-center rounded-md transition-colors disabled:pointer-events-none disabled:opacity-45 ${
+                className={`ds-focus-ring inline-flex h-6 w-6 items-center justify-center rounded-[6px] transition-colors disabled:pointer-events-none disabled:opacity-45 ${
                   undoConfirmOpen
-                    ? "bg-white/[0.1] text-[#FAFAFA]"
-                    : "text-[#63636e] hover:bg-white/[0.06] hover:text-[var(--text-primary)]"
+                    ? "bg-[var(--ds-bg-active)] text-[var(--ds-text-primary)]"
+                    : "text-[var(--ds-text-muted)] hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
                 }`}
               >
                 <Undo2 className="h-3.5 w-3.5" strokeWidth={1.5} />
@@ -772,7 +779,7 @@ export const MessageBubble = memo(function MessageBubble({
             aria-label="Re-run with another model"
             title="Re-run with another model"
             onClick={() => setRerunOpen((prev) => !prev)}
-            className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[#63636e] transition-colors hover:bg-white/[0.06] hover:text-[var(--text-primary)] disabled:pointer-events-none disabled:opacity-45"
+            className="ds-focus-ring inline-flex h-6 w-6 items-center justify-center rounded-[6px] text-[var(--ds-text-muted)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)] disabled:pointer-events-none disabled:opacity-45"
           >
             <RotateCcw className="h-3.5 w-3.5" strokeWidth={1.5} />
           </button>
@@ -831,7 +838,7 @@ export function OptimisticUserBubble({
   }
   return (
     <div className="flex flex-col items-end">
-      <div className="max-w-[85%] rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-4 py-2.5 text-[14.5px] leading-[1.6] tracking-[-0.006em] text-[var(--text-primary)]">
+      <div className="ds-border max-w-[85%] rounded-[12px] bg-[var(--ds-bg-recessed)] px-4 py-2.5 text-[14.5px] leading-[1.6] tracking-[-0.006em] text-[var(--ds-text-primary)]">
         {text && text.length > 0 && <div className="whitespace-pre-wrap break-words">{text}</div>}
         <ImageAttachments images={attachments} />
       </div>
@@ -913,8 +920,8 @@ export const StreamingAssistantBubble = memo(function StreamingAssistantBubble({
       ) : (
         stream.turnActive &&
         toolEvents.length === 0 && (
-          <div className="inline-flex items-center gap-2 py-1 text-xs text-[var(--text-muted)]">
-            <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-[var(--text-secondary)]" />
+          <div className="inline-flex items-center gap-2 py-1 text-xs text-[var(--ds-text-muted)]">
+            <span className="h-2 w-2 animate-pulse rounded-full bg-[var(--ds-text-muted)]" />
             <span>{stream.reasoning.length > 0 ? "Thinking..." : "Generating..."}</span>
           </div>
         )
@@ -924,7 +931,7 @@ export const StreamingAssistantBubble = memo(function StreamingAssistantBubble({
           {Array.from(new Set(stream.warnings)).map((warning) => (
             <div
               key={warning}
-              className="inline-flex items-center gap-1.5 rounded-md border border-[#3f3422] bg-[#1a1611] px-2.5 py-1 text-[11px] text-[#fcd34d]"
+              className="ds-border inline-flex items-center gap-1.5 rounded-[6px] bg-[var(--ds-warning-bg)] px-2.5 py-1 text-[11px] text-[var(--ds-warning-text)]"
             >
               <AlertTriangle className="h-3 w-3 shrink-0" strokeWidth={1.5} />
               <span>{warning}</span>

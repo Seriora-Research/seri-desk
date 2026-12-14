@@ -9,7 +9,7 @@ export function SubagentDotsSpinner({ className = "h-3 w-3" }: { className?: str
       viewBox="0 0 12 12"
       fill="currentColor"
       aria-hidden="true"
-      className={`shrink-0 text-[#A1A1AA] ${className}`}
+      className={`shrink-0 text-[var(--ds-text-secondary)] ${className}`}
     >
       <circle cx="3.2" cy="3.2" r="1.45" className="seri-dot-1" />
       <circle cx="8.8" cy="3.2" r="1.45" className="seri-dot-2" />
@@ -61,18 +61,22 @@ function mapSessionAgentState(session: SessionSummary): UnifiedSubagentStatus {
 
 function StatusGlyph({ status }: { status: UnifiedSubagentStatus }) {
   if (status === "running") {
-    return <SubagentDotsSpinner className="h-3 w-3 text-[#A1A1AA]" />;
+    return <SubagentDotsSpinner className="h-3 w-3 text-[var(--ds-text-secondary)]" />;
   }
   if (status === "waiting") {
-    return <span className="h-2 w-2 shrink-0 animate-pulse rounded-full bg-[#fcd34d]" />;
+    return (
+      <span className="h-2 w-2 shrink-0 animate-pulse rounded-full bg-[var(--ds-status-orange)]" />
+    );
   }
   if (status === "done") {
-    return <Check className="h-3 w-3 shrink-0 text-[#71717A]" strokeWidth={1.8} />;
+    return (
+      <Check className="h-3 w-3 shrink-0 text-[var(--ds-status-green-mid)]" strokeWidth={1.8} />
+    );
   }
   if (status === "error") {
-    return <XCircle className="h-3 w-3 shrink-0 text-[#fca5a5]" strokeWidth={1.6} />;
+    return <XCircle className="h-3 w-3 shrink-0 text-[var(--ds-status-red)]" strokeWidth={1.6} />;
   }
-  return <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#52525B]" />;
+  return <span className="h-2 w-2 shrink-0 rounded-full bg-[var(--ds-text-muted)]" />;
 }
 
 export interface SubagentCardProps {
@@ -94,17 +98,21 @@ export function SubagentCard({ subagent }: SubagentCardProps) {
       <div className="flex items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-2">
           <StatusGlyph status={status} />
-          <span className="truncate font-medium text-[#D4D4D8]">{subagent.role}</span>
+          <span className="truncate font-medium text-[var(--ds-text-primary)]">
+            {subagent.role}
+          </span>
         </div>
         {(totalTokens > 0 || formattedCost) && (
-          <div className="flex shrink-0 items-center gap-1.5 font-mono text-[10.5px] text-[#52525B]">
+          <div className="flex shrink-0 items-center gap-1.5 font-mono text-[10.5px] text-[var(--ds-text-muted)]">
             {totalTokens > 0 && <span>{formatTokenCount(totalTokens)} tok</span>}
             {formattedCost && <span>{formattedCost}</span>}
           </div>
         )}
       </div>
       {subagent.summary.trim().length > 0 && (
-        <p className="pl-5 text-[12px] leading-relaxed text-[#71717A]">{subagent.summary}</p>
+        <p className="pl-5 text-[12px] leading-relaxed text-[var(--ds-text-secondary)]">
+          {subagent.summary}
+        </p>
       )}
     </section>
   );
@@ -215,7 +223,7 @@ export function SubagentActivityBar({
               setPopoverPinned(false);
               setPopoverOpen(false);
             }}
-            className="inline-flex h-6 w-6 items-center justify-center rounded text-[#71717A] transition-colors hover:bg-white/[0.08] hover:text-[#FAFAFA]"
+            className="ds-focus-ring inline-flex h-6 w-6 items-center justify-center rounded-[6px] text-[var(--ds-text-muted)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
           >
             <Columns2 className="h-3 w-3" strokeWidth={1.6} />
           </button>
@@ -243,14 +251,16 @@ export function SubagentActivityBar({
           <section
             data-testid="subagents-popover"
             aria-label="Subagents"
-            className="absolute bottom-full left-0 z-30 mb-1.5 w-[300px] max-w-[85vw] rounded-xl border border-white/[0.08] bg-[#141418] p-2 shadow-2xl"
+            className="ds-menu ds-animate-popover absolute bottom-full left-0 z-30 mb-1.5 w-[300px] max-w-[85vw] rounded-[12px] bg-[var(--ds-bg-elevated)] p-2"
           >
-            <div className="px-2 pb-1.5 text-[11.5px] font-medium text-[#71717A]">Subagents</div>
+            <div className="px-2 pb-1.5 text-[11.5px] font-medium text-[var(--ds-text-muted)]">
+              Subagents
+            </div>
             <ul className="flex flex-col gap-0.5">
               {rows.map((row) => {
                 const clickable = Boolean(row.sessionId && onOpenSession && row.projectId);
                 return (
-                  <li key={row.key} className="group/sub flex items-center gap-1 rounded-lg">
+                  <li key={row.key} className="group/sub flex items-center gap-1 rounded-[6px]">
                     <button
                       type="button"
                       disabled={!clickable}
@@ -261,24 +271,26 @@ export function SubagentActivityBar({
                           setPopoverOpen(false);
                         }
                       }}
-                      className={`flex min-w-0 flex-1 items-center gap-2.5 rounded-lg px-2 py-1.5 text-left text-[12.5px] transition-colors ${
+                      className={`ds-focus-ring flex min-w-0 flex-1 items-center gap-2.5 rounded-[6px] px-2 py-1.5 text-left text-[12.5px] transition-colors ${
                         clickable
-                          ? "hover:bg-white/[0.05] text-[#D4D4D8] hover:text-[#FAFAFA]"
-                          : "cursor-default text-[#D4D4D8]"
+                          ? "text-[var(--ds-text-secondary)] hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
+                          : "cursor-default text-[var(--ds-text-secondary)]"
                       }`}
                     >
                       <StatusGlyph status={row.status} />
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-1.5 truncate">
                           {row.handle && (
-                            <span className="shrink-0 font-mono text-[11px] text-[#93c5fd]">
+                            <span className="shrink-0 font-mono text-[11px] text-[var(--ds-accent)]">
                               {row.handle}
                             </span>
                           )}
                           <span className="truncate">{row.label}</span>
                         </div>
                         {row.detail && row.detail !== "Working…" && (
-                          <div className="truncate text-[11px] text-[#71717A]">{row.detail}</div>
+                          <div className="truncate text-[11px] text-[var(--ds-text-muted)]">
+                            {row.detail}
+                          </div>
                         )}
                       </div>
                     </button>
@@ -301,7 +313,7 @@ export function SubagentActivityBar({
               return next;
             });
           }}
-          className="inline-flex items-center gap-2 py-0.5 text-[12.5px] font-medium text-[#8E8E99] transition-colors hover:text-[#FAFAFA]"
+          className="ds-focus-ring inline-flex items-center gap-2 rounded-[6px] py-0.5 text-[12.5px] font-medium text-[var(--ds-text-secondary)] transition-colors hover:text-[var(--ds-text-primary)]"
         >
           <SubagentDotsSpinner className="h-3 w-3" />
           <span className="animate-pulse">{runningLabel}</span>
@@ -320,7 +332,7 @@ export function SubagentActivityBar({
         data-testid="subagents-completed-toggle"
         aria-expanded={completedExpanded}
         onClick={() => setCompletedExpanded((prev) => !prev)}
-        className="inline-flex items-center gap-1.5 py-0.5 text-[12.5px] font-medium text-[#71717A] transition-colors hover:text-[#E4E4E7]"
+        className="ds-focus-ring inline-flex items-center gap-1.5 rounded-[6px] py-0.5 text-[12.5px] font-medium text-[var(--ds-text-muted)] transition-colors hover:text-[var(--ds-text-primary)]"
       >
         <span>{completedLabel}</span>
         {completedExpanded ? (
@@ -333,7 +345,7 @@ export function SubagentActivityBar({
       {completedExpanded && (
         <ul
           data-testid="subagents-completed-list"
-          className="mt-1 ml-1.5 flex flex-col gap-0.5 border-l border-white/[0.06] pl-3"
+          className="mt-1 ml-1.5 flex flex-col gap-0.5 border-l border-[var(--ds-border-color)] pl-3"
         >
           {rows.map((row) => {
             const canOpen = Boolean(row.sessionId && row.projectId && onOpenSession);
@@ -353,21 +365,23 @@ export function SubagentActivityBar({
                         setExpandedDetailKey((prev) => (prev === row.key ? null : row.key));
                       }
                     }}
-                    className={`flex min-w-0 flex-1 items-center gap-2 rounded-md py-1 text-left text-[12.5px] transition-colors ${
+                    className={`ds-focus-ring flex min-w-0 flex-1 items-center gap-2 rounded-[6px] py-1 text-left text-[12.5px] transition-colors ${
                       canOpen || hasExpandableDetail
-                        ? "text-[#A1A1AA] hover:text-[#FAFAFA]"
-                        : "cursor-default text-[#A1A1AA]"
+                        ? "text-[var(--ds-text-secondary)] hover:text-[var(--ds-text-primary)]"
+                        : "cursor-default text-[var(--ds-text-secondary)]"
                     }`}
                   >
                     <StatusGlyph status={row.status} />
                     {row.handle && (
-                      <span className="shrink-0 font-mono text-[11px] text-[#93c5fd]">
+                      <span className="shrink-0 font-mono text-[11px] text-[var(--ds-accent)]">
                         {row.handle}
                       </span>
                     )}
-                    <span className="min-w-0 truncate text-[#D4D4D8]">{row.label}</span>
+                    <span className="min-w-0 truncate text-[var(--ds-text-primary)]">
+                      {row.label}
+                    </span>
                     {row.meta && (
-                      <span className="shrink-0 font-mono text-[10.5px] text-[#52525B]">
+                      <span className="shrink-0 font-mono text-[10.5px] text-[var(--ds-text-muted)]">
                         {row.meta}
                       </span>
                     )}
@@ -375,7 +389,7 @@ export function SubagentActivityBar({
                   {renderRowActions(row)}
                 </div>
                 {isDetailOpen && row.detail && (
-                  <p className="mb-1.5 ml-5 text-[12px] leading-relaxed text-[#71717A]">
+                  <p className="mb-1.5 ml-5 text-[12px] leading-relaxed text-[var(--ds-text-secondary)]">
                     {row.detail}
                   </p>
                 )}

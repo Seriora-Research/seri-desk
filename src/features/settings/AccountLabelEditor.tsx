@@ -69,7 +69,7 @@ export function AccountLabelEditor({
               setEditing(false);
             }
           }}
-          className="h-6 w-40 rounded-md bg-white/[0.06] px-2 text-xs text-[#FAFAFA] focus:outline-none focus:ring-1 focus:ring-white/[0.2]"
+          className="ds-input h-6 w-40 px-2 text-xs"
         />
         <Button
           variant="ghost"
@@ -80,7 +80,7 @@ export function AccountLabelEditor({
           onClick={() => void commit()}
           className="h-6 w-6"
         >
-          <Check className="h-3 w-3 text-[#86efac]" strokeWidth={1.75} />
+          <Check className="h-3 w-3 text-[var(--ds-success-text)]" strokeWidth={1.75} />
         </Button>
         <Button
           variant="ghost"
@@ -104,7 +104,7 @@ export function AccountLabelEditor({
     <div className="flex min-w-0 items-center gap-1">
       <span
         data-testid={`account-label-${accountId}`}
-        className="truncate text-xs font-medium text-[var(--text-primary)]"
+        className="truncate text-xs font-medium text-[var(--ds-text-primary)]"
       >
         {label}
       </span>
@@ -118,7 +118,7 @@ export function AccountLabelEditor({
           setDraft(label);
           setEditing(true);
         }}
-        className="rounded p-0.5 text-[#71717A] transition-colors hover:bg-white/[0.07] hover:text-[#FAFAFA] disabled:pointer-events-none disabled:opacity-45"
+        className="ds-focus-ring rounded-[6px] p-0.5 text-[var(--ds-text-muted)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)] disabled:pointer-events-none disabled:opacity-45"
       >
         <Pencil className="h-3 w-3" strokeWidth={1.5} />
       </button>
