@@ -15,7 +15,7 @@ use uuid::Uuid;
 
 use crate::browser::cdp::{CdpClient, DEFAULT_CDP_REQUEST_TIMEOUT};
 use crate::browser::detect::{detect_chromium_browser, install_hint_for_platform};
-use crate::browser::safety::validate_browser_url;
+use crate::browser::safety::{register_active_cdp_port, validate_browser_url, ActiveCdpPortGuard};
 use crate::browser::snapshot::build_ax_snapshot;
 use crate::browser::types::{
     ActiveBrowserSessionView, BrowserConfig, BrowserPageSummary, BrowserRuntimeStatus,
@@ -75,6 +75,7 @@ impl Drop for EphemeralProfileGuard {
 struct BrowserProcessHandle {
     child: StdMutex<Option<tokio::process::Child>>,
     guard: StdMutex<Option<AcpProcessTreeGuard>>,
+    cdp_port_guard: StdMutex<Option<ActiveCdpPortGuard>>,
     profile: EphemeralProfileGuard,
     #[allow(dead_code)]
     stderr: StderrRingBuffer,
@@ -91,6 +92,9 @@ impl BrowserProcessHandle {
             if let Some(mut child) = guard.take() {
                 let _ = child.start_kill();
             }
+        }
+        if let Ok(mut port_guard) = self.cdp_port_guard.lock() {
+            port_guard.take();
         }
         // Immediate best-effort cleanup; if Windows still briefly holds file handles after
         // process termination, retry asynchronously without blocking the caller or Tokio worker.
@@ -296,9 +300,7 @@ impl BrowserManager {
         session.client.set_allow_localhost(cfg.allow_localhost);
         session.touch();
         let meta = session.client.navigate(validated.as_str()).await?;
-        if !meta.url.trim().is_empty() && !meta.url.eq_ignore_ascii_case("about:blank") {
-            validate_browser_url(&meta.url, cfg.allow_localhost, cancel).await?;
-        }
+        validate_post_nav_url(&session, &meta, cfg.allow_localhost, cancel).await?;
         session.set_meta(&meta);
         if let Ok(mut refs) = session.last_refs.lock() {
             refs.clear();
@@ -346,6 +348,9 @@ impl BrowserManager {
             })?;
         session.client.click_backend_node(backend_node_id).await?;
         let meta = session.client.page_meta().await?;
+        let cfg = self.config();
+        let cancel = CancellationToken::new();
+        validate_post_nav_url(&session, &meta, cfg.allow_localhost, &cancel).await?;
         session.set_meta(&meta);
         Ok(meta)
     }
@@ -375,6 +380,9 @@ impl BrowserManager {
             .type_into_backend_node(backend_node_id, text, submit)
             .await?;
         let meta = session.client.page_meta().await?;
+        let cfg = self.config();
+        let cancel = CancellationToken::new();
+        validate_post_nav_url(&session, &meta, cfg.allow_localhost, &cancel).await?;
         session.set_meta(&meta);
         Ok(meta)
     }
@@ -500,6 +508,7 @@ impl BrowserManager {
             })?;
 
         let port = pick_ephemeral_loopback_port()?;
+        let cdp_port_guard = register_active_cdp_port(port);
         let profile = EphemeralProfileGuard::create(session_id)?;
 
         let mut cmd = tokio::process::Command::new(&binary);
@@ -549,6 +558,7 @@ impl BrowserManager {
         let proc_handle = BrowserProcessHandle {
             child: StdMutex::new(Some(child)),
             guard: StdMutex::new(guard),
+            cdp_port_guard: StdMutex::new(Some(cdp_port_guard)),
             profile,
             stderr: stderr_buf,
         };
@@ -631,6 +641,28 @@ impl BrowserManager {
             }
         });
     }
+}
+
+async fn validate_post_nav_url(
+    session: &ManagedBrowserSession,
+    meta: &BrowserPageSummary,
+    allow_localhost: bool,
+    cancel: &CancellationToken,
+) -> Result<(), ToolError> {
+    if !meta.url.trim().is_empty() && !meta.url.eq_ignore_ascii_case("about:blank") {
+        if let Err(err) = validate_browser_url(&meta.url, allow_localhost, cancel).await {
+            let _ = session.client.navigate("about:blank").await;
+            session.set_meta(&BrowserPageSummary {
+                url: "about:blank".to_string(),
+                title: String::new(),
+            });
+            if let Ok(mut refs) = session.last_refs.lock() {
+                refs.clear();
+            }
+            return Err(err);
+        }
+    }
+    Ok(())
 }
 
 fn normalize_element_ref(raw: &str) -> String {

@@ -256,10 +256,20 @@ fn chunked_delete<B: RawKeychainBackend>(backend: &B, base_key: &str) -> Result<
     backend.delete_raw(base_key)
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct OsKeychainStore {
     service: String,
     cache: Arc<RwLock<HashMap<String, Option<String>>>>,
+}
+
+impl fmt::Debug for OsKeychainStore {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let cached_entries = self.cache.read().map(|map| map.len()).unwrap_or(0);
+        f.debug_struct("OsKeychainStore")
+            .field("service", &self.service)
+            .field("cached_entries", &cached_entries)
+            .finish()
+    }
 }
 
 impl Default for OsKeychainStore {
@@ -667,5 +677,31 @@ mod tests {
         chunked_delete(&backend, base_key).unwrap();
         assert_eq!(backend.len(), 0);
         assert_eq!(chunked_get(&backend, base_key).unwrap(), None);
+    }
+
+    #[test]
+    fn os_keychain_store_debug_never_leaks_cached_secrets() {
+        let store = OsKeychainStore::with_service("com.seriora.seri.debug-test");
+        {
+            let mut guard = store.cache.write().unwrap();
+            guard.insert(
+                "provider:anthropic:api_key".to_string(),
+                Some("sk-ant-api03-supersecretvalue9999".to_string()),
+            );
+            guard.insert(
+                "sub:openai.acc_1".to_string(),
+                Some("{\"accessToken\":\"eyJhbGciOiJSUzI1NiJ9.secretpayload.sig\"}".to_string()),
+            );
+        }
+
+        let debug_repr = format!("{store:?}");
+        assert!(debug_repr.contains("OsKeychainStore"));
+        assert!(debug_repr.contains("com.seriora.seri.debug-test"));
+        assert!(debug_repr.contains("cached_entries: 2"));
+        assert!(!debug_repr.contains("sk-ant-api03"));
+        assert!(!debug_repr.contains("supersecretvalue9999"));
+        assert!(!debug_repr.contains("eyJhbGciOiJSUzI1NiJ9"));
+        assert!(!debug_repr.contains("secretpayload"));
+        assert!(!debug_repr.contains("provider:anthropic"));
     }
 }

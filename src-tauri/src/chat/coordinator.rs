@@ -95,7 +95,10 @@ fn default_wake_true() -> bool {
     true
 }
 
-fn validate_mail_payload(body: &str, context_refs: &[MailboxContextRef]) -> Result<(), String> {
+pub(crate) fn validate_mail_payload(
+    body: &str,
+    context_refs: &[MailboxContextRef],
+) -> Result<(), String> {
     if let Err(hit) = scan_for_injection(body) {
         return Err(format!(
             "Session mail blocked by injection scanner ({}): {}",

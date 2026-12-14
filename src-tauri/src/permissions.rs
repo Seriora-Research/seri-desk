@@ -1,11 +1,24 @@
 use std::collections::HashSet;
 
 use seri_storage::Database;
-use seri_tools::{can_grant_project_tool, PermissionPolicy};
+use seri_tools::{can_grant_project_tool, CategoryAction, PermissionPolicy};
 
 use crate::state::AppState;
 
 pub const GLOBAL_PERMISSION_POLICY_KEY: &str = "permissions.global";
+
+/// Clamp a desired category action against the user's configured policy so automated
+/// or isolated modes can never elevate `Deny` -> `Ask`/`Allow` or `Ask` -> `Allow`.
+pub fn clamp_category_action(
+    desired: CategoryAction,
+    user_configured: CategoryAction,
+) -> CategoryAction {
+    match (desired, user_configured) {
+        (CategoryAction::Deny, _) | (_, CategoryAction::Deny) => CategoryAction::Deny,
+        (CategoryAction::Ask, _) | (_, CategoryAction::Ask) => CategoryAction::Ask,
+        (CategoryAction::Allow, CategoryAction::Allow) => CategoryAction::Allow,
+    }
+}
 
 fn project_policy_key(project_id: &str) -> Result<String, String> {
     let trimmed = project_id.trim();

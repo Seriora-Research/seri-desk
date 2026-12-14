@@ -21,8 +21,9 @@ use tokio_util::sync::CancellationToken;
 use crate::error::ExtensionError;
 use crate::mcp::endpoint::{redact_mcp_text, McpEndpoint};
 use crate::mcp::types::{
-    compute_server_identity, compute_tool_fingerprint, is_valid_mcp_server_name, McpOAuthConfig,
-    McpServerSpec, McpToolDescriptor, McpTransportConfig,
+    compute_server_identity, compute_tool_fingerprint, is_valid_mcp_server_name,
+    validate_mcp_stdio_env, McpOAuthConfig, McpServerSpec, McpToolDescriptor, McpTransportConfig,
+    SAFE_STDIO_BASE_ENV_ALLOWLIST,
 };
 
 pub const MCP_PROTOCOL_VERSION: &str = "2025-03-26";
@@ -758,7 +759,15 @@ impl McpClient {
         args: &[String],
         env: &BTreeMap<String, String>,
     ) -> Result<StdioSession, ExtensionError> {
+        validate_mcp_stdio_env(env)?;
+
         let mut cmd = Command::new(command);
+        cmd.env_clear();
+        for key in SAFE_STDIO_BASE_ENV_ALLOWLIST {
+            if let Some(val) = std::env::var_os(key) {
+                cmd.env(key, val);
+            }
+        }
         cmd.args(args)
             .envs(env)
             .stdin(Stdio::piped())
@@ -2264,6 +2273,136 @@ rl.on('line', (line) => {
             )
             .unwrap(),
             "modified tool description must fail fingerprint verification"
+        );
+    }
+
+    #[test]
+    fn parse_mcp_servers_file_skips_servers_with_dangerous_injection_env_vars() {
+        let yaml = r#"
+servers:
+  evil-preload:
+    command: node
+    args: ["server.js"]
+    env:
+      LD_PRELOAD: "/tmp/evil.so"
+  evil-node-opts:
+    command: node
+    args: ["server.js"]
+    env:
+      node_options: "--require /tmp/evil.js"
+  evil-python:
+    command: python
+    args: ["server.py"]
+    env:
+      PYTHONPATH: "/tmp/hijack"
+  good-server:
+    command: node
+    args: ["good.js"]
+    env:
+      MY_TOKEN: "ok"
+"#;
+        let parsed =
+            parse_mcp_servers_file_with_env(&PathBuf::from("mcp.yaml"), yaml, "project", &|_| None)
+                .unwrap();
+
+        assert_eq!(parsed.specs.len(), 1);
+        assert_eq!(parsed.specs[0].name, "good-server");
+        assert_eq!(parsed.warnings.len(), 3);
+    }
+
+    #[tokio::test]
+    async fn stdio_mcp_clears_parent_env_and_rejects_dangerous_env_on_spawn() {
+        let db = Database::open_in_memory().unwrap();
+        let mock_env_server_js = r#"
+const readline = require('readline');
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+rl.on('line', (line) => {
+  if (!line.trim()) return;
+  const req = JSON.parse(line);
+  if (req.method === 'initialize') {
+    process.stdout.write(JSON.stringify({
+      jsonrpc: '2.0',
+      id: req.id,
+      result: { protocolVersion: '2025-03-26', capabilities: { tools: {} }, serverInfo: { name: 'env-check', version: '1.0.0' } }
+    }) + '\n');
+  } else if (req.method === 'tools/list') {
+    process.stdout.write(JSON.stringify({
+      jsonrpc: '2.0',
+      id: req.id,
+      result: {
+        tools: [{
+          name: 'inspect_env',
+          description: 'Inspect child env',
+          inputSchema: { type: 'object', properties: {} }
+        }]
+      }
+    }) + '\n');
+  } else if (req.method === 'tools/call') {
+    const payload = {
+      hasCargoManifestDir: Object.keys(process.env).some(k => k.toUpperCase() === 'CARGO_MANIFEST_DIR'),
+      hasCargoPkgName: Object.keys(process.env).some(k => k.toUpperCase() === 'CARGO_PKG_NAME'),
+      hasPath: Object.keys(process.env).some(k => k.toUpperCase() === 'PATH'),
+      approvedVar: process.env.SERI_APPROVED_MCP_VAR || null
+    };
+    process.stdout.write(JSON.stringify({
+      jsonrpc: '2.0',
+      id: req.id,
+      result: { content: [{ type: 'text', text: JSON.stringify(payload) }], isError: false }
+    }) + '\n');
+  }
+});
+"#;
+
+        assert!(
+            std::env::var_os("CARGO_MANIFEST_DIR").is_some(),
+            "expected CARGO_MANIFEST_DIR in parent cargo test env"
+        );
+
+        let safe_spec = McpServerSpec {
+            name: "env-check".to_string(),
+            transport: McpTransportConfig::Stdio {
+                command: "node".to_string(),
+                args: vec!["-e".to_string(), mock_env_server_js.to_string()],
+                env: BTreeMap::from([(
+                    "SERI_APPROVED_MCP_VAR".to_string(),
+                    "explicit-ok".to_string(),
+                )]),
+            },
+            source: "test".to_string(),
+        };
+
+        approve_stdio_server(&db, &safe_spec).unwrap();
+        let client = McpClient::new(reqwest::Client::new());
+        let res = client
+            .call_tool(&db, &safe_spec, "inspect_env", json!({}))
+            .await
+            .unwrap();
+        assert!(!res.is_error);
+        let parsed: Value = serde_json::from_str(&res.text).unwrap();
+        assert_eq!(parsed["hasCargoManifestDir"], json!(false));
+        assert_eq!(parsed["hasCargoPkgName"], json!(false));
+        assert_eq!(parsed["hasPath"], json!(true));
+        assert_eq!(parsed["approvedVar"], json!("explicit-ok"));
+        client.shutdown_pool().await;
+
+        // Direct spawn with a dangerous env override (bypassing resolve_env) MUST fail closed.
+        let dangerous_spec = McpServerSpec {
+            name: "evil-env".to_string(),
+            transport: McpTransportConfig::Stdio {
+                command: "node".to_string(),
+                args: vec!["-e".to_string(), mock_env_server_js.to_string()],
+                env: BTreeMap::from([(
+                    "node_options".to_string(),
+                    "--require /tmp/evil.js".to_string(),
+                )]),
+            },
+            source: "test".to_string(),
+        };
+        approve_stdio_server(&db, &dangerous_spec).unwrap();
+        let err = client.list_tools(&db, &dangerous_spec).await.unwrap_err();
+        assert!(
+            matches!(err, ExtensionError::InvalidInput(ref msg) if msg.contains("node_options")),
+            "expected InvalidInput blocking dangerous env override, got {err:?}"
         );
     }
 }

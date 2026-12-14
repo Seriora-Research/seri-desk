@@ -21,7 +21,8 @@ use seri_providers::{
     ReasoningEffort, StallConfig, StreamRequest, CODEX_PROVIDER_ID, GROK_PROVIDER_ID,
 };
 use seri_storage::models::{
-    CreateScheduleInput, CreateSessionInput, ScheduleRecord, ScheduleRunRecord, UpdateScheduleInput,
+    CreateScheduleInput, CreateSessionInput, CredentialAccountKind, ScheduleRecord,
+    ScheduleRunRecord, UpdateScheduleInput,
 };
 use seri_tools::{
     CategoryAction, PermissionMode, PermissionPolicy, PostToolHook, PreToolHook, ToolSuite,
@@ -32,7 +33,10 @@ use tokio_util::sync::CancellationToken;
 use crate::chat::{
     credential_kind_to_str, parse_credential_kind, parse_reasoning_effort, resolve_turn_target,
 };
-use crate::credentials::{has_active_api_key_with, has_active_subscription_with};
+use crate::credentials::{
+    has_active_api_key_with, has_active_subscription_with, subscription_service_display_name,
+};
+use crate::permissions::{clamp_category_action, resolve_effective_policy};
 use crate::settings::resolve_web_search_config;
 use crate::state::AppState;
 
@@ -214,6 +218,35 @@ struct ScheduledModelRoute {
     reasoning_effort: Option<ReasoningEffort>,
 }
 
+fn subscription_available_for_route(state: &AppState, provider_id: &str) -> bool {
+    let provider_id = provider_id.trim().to_ascii_lowercase();
+    if !has_active_subscription_with(&state.db, &state.oauth, &provider_id) {
+        return false;
+    }
+    let now = now_ms();
+    state
+        .db
+        .list_credential_accounts(Some(CredentialAccountKind::OauthSub), Some(&provider_id))
+        .ok()
+        .is_some_and(|rows| {
+            rows.iter().any(|row| {
+                state
+                    .oauth
+                    .load_grant_for_slot(&row.secret_id)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|grant| {
+                        let expired = grant.expires_at_ms.is_some_and(|exp| exp <= now);
+                        let has_refresh = grant
+                            .refresh_token
+                            .as_deref()
+                            .is_some_and(|rt| !rt.trim().is_empty());
+                        !expired || has_refresh
+                    })
+            })
+        })
+}
+
 fn credential_available_for_route(
     state: &AppState,
     provider_id: &str,
@@ -223,9 +256,7 @@ fn credential_available_for_route(
         CredentialKind::ApiKey => {
             has_active_api_key_with(&state.db, state.secrets.as_ref(), provider_id)
         }
-        CredentialKind::Subscription => {
-            has_active_subscription_with(&state.db, &state.oauth, provider_id)
-        }
+        CredentialKind::Subscription => subscription_available_for_route(state, provider_id),
         CredentialKind::Local => state
             .db
             .get_local_endpoint(provider_id)
@@ -235,8 +266,20 @@ fn credential_available_for_route(
     }
 }
 
-fn find_route_in_sessions(state: &AppState, project_id: &str) -> Option<ScheduledModelRoute> {
-    let sessions = state.db.list_sessions(project_id).ok()?;
+enum SessionRouteLookup {
+    Found(ScheduledModelRoute),
+    UnavailableSubscription {
+        provider_id: String,
+        model_id: String,
+    },
+    None,
+}
+
+fn find_route_in_sessions(state: &AppState, project_id: &str) -> SessionRouteLookup {
+    let Ok(sessions) = state.db.list_sessions(project_id) else {
+        return SessionRouteLookup::None;
+    };
+    let mut checked_latest_routed = false;
     for session in sessions {
         let Some(provider_id) = session.model_provider.as_deref().map(str::trim) else {
             continue;
@@ -255,7 +298,7 @@ fn find_route_in_sessions(state: &AppState, project_id: &str) -> Option<Schedule
             continue;
         }
         if credential_available_for_route(state, provider_id, credential_kind) {
-            return Some(ScheduledModelRoute {
+            return SessionRouteLookup::Found(ScheduledModelRoute {
                 provider_id: provider_id.to_string(),
                 model_id: model_id.to_string(),
                 credential_kind,
@@ -265,16 +308,33 @@ fn find_route_in_sessions(state: &AppState, project_id: &str) -> Option<Schedule
                     .and_then(parse_reasoning_effort),
             });
         }
+        if !checked_latest_routed && credential_kind == CredentialKind::Subscription {
+            return SessionRouteLookup::UnavailableSubscription {
+                provider_id: provider_id.to_string(),
+                model_id: model_id.to_string(),
+            };
+        }
+        checked_latest_routed = true;
     }
-    None
+    SessionRouteLookup::None
 }
 
 fn resolve_scheduled_model_route(
     state: &AppState,
     project_id: &str,
 ) -> Result<ScheduledModelRoute, String> {
-    if let Some(route) = find_route_in_sessions(state, project_id) {
-        return Ok(route);
+    match find_route_in_sessions(state, project_id) {
+        SessionRouteLookup::Found(route) => return Ok(route),
+        SessionRouteLookup::UnavailableSubscription {
+            provider_id,
+            model_id,
+        } => {
+            return Err(format!(
+                "Scheduled run blocked: the latest project session uses {} subscription ({provider_id}/{model_id}), which is expired or disconnected. Reconnect your subscription in Settings; scheduled automations never silently fall back to a metered API key.",
+                subscription_service_display_name(&provider_id),
+            ));
+        }
+        SessionRouteLookup::None => {}
     }
 
     if let Ok(projects) = state.db.list_projects(false) {
@@ -282,7 +342,7 @@ fn resolve_scheduled_model_route(
             if project.id == project_id {
                 continue;
             }
-            if let Some(route) = find_route_in_sessions(state, &project.id) {
+            if let SessionRouteLookup::Found(route) = find_route_in_sessions(state, &project.id) {
                 return Ok(route);
             }
         }
@@ -328,8 +388,11 @@ fn resolve_scheduled_model_route(
     )
 }
 
-fn scheduled_permission_policy(allow_web_tools: bool) -> PermissionPolicy {
-    let web_action = if allow_web_tools {
+fn scheduled_permission_policy(
+    allow_web_tools: bool,
+    project_policy: &PermissionPolicy,
+) -> PermissionPolicy {
+    let desired_web = if allow_web_tools {
         CategoryAction::Allow
     } else {
         CategoryAction::Deny
@@ -340,12 +403,12 @@ fn scheduled_permission_policy(allow_web_tools: bool) -> PermissionPolicy {
         project_write: CategoryAction::Deny,
         outside_project_write: CategoryAction::Deny,
         shell: CategoryAction::Deny,
-        web_fetch: web_action,
-        web_search: web_action,
+        web_fetch: clamp_category_action(desired_web, project_policy.web_fetch),
+        web_search: clamp_category_action(desired_web, project_policy.web_search),
         mcp: CategoryAction::Deny,
         shell_prefix_allowlist: Vec::new(),
         project_allowed_tools: Vec::new(),
-        deny_rules: Vec::new(),
+        deny_rules: project_policy.deny_rules.clone(),
     }
 }
 
@@ -591,6 +654,10 @@ async fn run_scheduled_turn_inner(
         compaction_hold: None,
     };
 
+    let effective_policy = match resolve_effective_policy(&state.db, &schedule.project_id) {
+        Ok(policy) => policy,
+        Err(error) => return RunOutcome::Failed { error },
+    };
     let hook_runner = Arc::new(HookRunner::new(
         state.db.clone(),
         schedule.project_id.clone(),
@@ -599,7 +666,7 @@ async fn run_scheduled_turn_inner(
     ));
     let tool_suite = match ToolSuite::new(
         workspace_roots,
-        scheduled_permission_policy(schedule.allow_web_tools),
+        scheduled_permission_policy(schedule.allow_web_tools, &effective_policy),
         InterruptGate::new(),
     ) {
         Ok(suite) => {
@@ -890,5 +957,140 @@ mod tests {
         assert!(list_schedules_impl(&state, Some(GENERAL_PROJECT_ID))
             .unwrap()
             .is_empty());
+    }
+
+    #[test]
+    fn scheduled_permission_policy_inherits_deny_rules_and_clamps_web_tools() {
+        let user_policy = PermissionPolicy {
+            mode: PermissionMode::Ask,
+            web_fetch: CategoryAction::Deny,
+            web_search: CategoryAction::Ask,
+            deny_rules: vec!["read_file(**/.env*)".to_string()],
+            ..PermissionPolicy::default()
+        };
+
+        let web_on = scheduled_permission_policy(true, &user_policy);
+        assert_eq!(web_on.mode, PermissionMode::ReadOnly);
+        assert_eq!(web_on.deny_rules, vec!["read_file(**/.env*)".to_string()]);
+        assert_eq!(web_on.web_fetch, CategoryAction::Deny);
+        assert_eq!(web_on.web_search, CategoryAction::Ask);
+        assert_eq!(web_on.shell, CategoryAction::Deny);
+
+        let web_off = scheduled_permission_policy(
+            false,
+            &PermissionPolicy {
+                web_fetch: CategoryAction::Allow,
+                web_search: CategoryAction::Allow,
+                deny_rules: vec!["*(secrets/**)".to_string()],
+                ..PermissionPolicy::default()
+            },
+        );
+        assert_eq!(web_off.web_fetch, CategoryAction::Deny);
+        assert_eq!(web_off.web_search, CategoryAction::Deny);
+        assert_eq!(web_off.deny_rules, vec!["*(secrets/**)".to_string()]);
+    }
+
+    #[test]
+    fn resolve_scheduled_model_route_fails_closed_on_unavailable_or_expired_subscription() {
+        use seri_providers::OAuthGrant;
+        use seri_storage::secrets::SecretKey;
+
+        let (_dir, state) = test_state();
+
+        // Configure an active metered OpenAI API key that must NEVER be fallen back to.
+        state
+            .secrets
+            .set(
+                &SecretKey::provider_api_key("openai").unwrap(),
+                "sk-metered-openai-key-1234567890",
+            )
+            .unwrap();
+
+        let project = state
+            .db
+            .create_project(CreateProjectInput {
+                name: "SubOnlyProj".to_string(),
+                roots: Vec::new(),
+            })
+            .unwrap();
+        let session = state
+            .db
+            .create_session(CreateSessionInput {
+                project_id: project.id.clone(),
+                title: Some("Grok Sub Chat".to_string()),
+            })
+            .unwrap();
+        state
+            .db
+            .update_session_route(
+                &session.id,
+                GROK_PROVIDER_ID,
+                "grok-4.7",
+                "subscription",
+                None,
+            )
+            .unwrap();
+
+        // 1. Disconnected subscription -> must fail CLOSED, never falling back to OpenAI API key.
+        let disconnected_err = match resolve_scheduled_model_route(&state, &project.id) {
+            Ok(route) => panic!(
+                "expected fail-closed error, got fallback route {}/{} ({:?})",
+                route.provider_id, route.model_id, route.credential_kind
+            ),
+            Err(err) => err,
+        };
+        assert!(
+            disconnected_err.contains("Reconnect your subscription")
+                && disconnected_err.contains("never silently fall back to a metered API key"),
+            "unexpected error: {disconnected_err}"
+        );
+
+        // 2. Expired OAuth grant with no refresh token -> must still fail CLOSED.
+        state
+            .oauth
+            .save_grant_for_slot(
+                GROK_PROVIDER_ID,
+                &OAuthGrant {
+                    access_token: "expired-tok".to_string(),
+                    refresh_token: None,
+                    obtained_at_ms: 1_000,
+                    expires_at_ms: Some(2_000),
+                    scope: None,
+                    account_id: Some("acct_expired".to_string()),
+                    plan_type: None,
+                },
+            )
+            .unwrap();
+        let expired_err = match resolve_scheduled_model_route(&state, &project.id) {
+            Ok(route) => panic!(
+                "expected fail-closed error for expired grant, got {}/{} ({:?})",
+                route.provider_id, route.model_id, route.credential_kind
+            ),
+            Err(err) => err,
+        };
+        assert!(
+            expired_err.contains("expired or disconnected"),
+            "unexpected error: {expired_err}"
+        );
+
+        // 3. Valid unexpired OAuth grant -> succeeds using Subscription (never ApiKey).
+        state
+            .oauth
+            .save_grant_for_slot(
+                GROK_PROVIDER_ID,
+                &OAuthGrant {
+                    access_token: "fresh-tok".to_string(),
+                    refresh_token: Some("rt-fresh".to_string()),
+                    obtained_at_ms: now_ms(),
+                    expires_at_ms: Some(now_ms() + 3_600_000),
+                    scope: None,
+                    account_id: Some("acct_fresh".to_string()),
+                    plan_type: None,
+                },
+            )
+            .unwrap();
+        let route = resolve_scheduled_model_route(&state, &project.id).unwrap();
+        assert_eq!(route.provider_id, GROK_PROVIDER_ID);
+        assert_eq!(route.credential_kind, CredentialKind::Subscription);
     }
 }
