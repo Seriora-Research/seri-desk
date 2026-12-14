@@ -12,8 +12,8 @@ use seri_providers::{
     enrich_catalog_models, fetch_codex_catalog_models_for_slot, fetch_grok_catalog_models_for_slot,
     refresh_models_dev_catalog, start_grok_device_flow as start_grok_device_flow_oidc,
     CatalogModel, CatalogService, CodexOAuthConfig, DeviceFlowChallenge, GrokOAuthConfig,
-    KeyValidationResult, LocalEndpointDiscovery, ModelTier, ProviderKind, SubscriptionStatus,
-    CODEX_PROVIDER_ID, GROK_PROVIDER_ID,
+    KeyValidationResult, LocalEndpointDiscovery, LocalHealthStatus, ModelTier, ProviderKind,
+    SubscriptionStatus, CODEX_PROVIDER_ID, GROK_PROVIDER_ID,
 };
 use seri_storage::models::{
     CheckpointRecord, CreateLocalEndpointInput, CreateProjectInput, CreateScheduleInput,
@@ -107,6 +107,8 @@ const GROK_OAUTH_CONFIG_SETTING_KEY: &str = "oauth.xai.config";
 const CODEX_OAUTH_CONFIG_SETTING_KEY: &str = "oauth.openai.config";
 pub(crate) const GROK_SUB_CATALOG_CACHE_KEY: &str = "catalog.xai.subscription_models";
 pub(crate) const CODEX_SUB_CATALOG_CACHE_KEY: &str = "catalog.openai.subscription_models";
+pub(crate) const LOCAL_CATALOG_CACHE_KEY: &str = "catalog.local.models";
+pub(crate) const CATALOG_UPDATED_EVENT: &str = "seri:catalog-updated";
 const MODEL_VISIBILITY_SETTING_KEY: &str = "catalog.model_visibility";
 const SUBSCRIPTION_CATALOG_FETCH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(6);
 
@@ -887,6 +889,8 @@ pub async fn discover_local_endpoints(
         .discover_all(&state.db, Some(state.secrets.as_ref()))
         .await
         .map_err(|err| err.to_string())?;
+    let local_models = local_models_from_discoveries(&discoveries);
+    save_cached_local_models(&state.db, &local_models);
     state.catalog_cache.invalidate();
     Ok(discoveries)
 }
@@ -2544,6 +2548,10 @@ pub(crate) fn load_catalog_with_cached_overlays(
     if let Some(models) = load_cached_subscription_models(db, CODEX_SUB_CATALOG_CACHE_KEY) {
         apply_codex_catalog_overlay(&mut catalog, models);
     }
+    let local_models = load_cached_local_models(db);
+    if !local_models.is_empty() {
+        catalog.apply_local_models(local_models);
+    }
     Some(catalog)
 }
 
@@ -2569,6 +2577,101 @@ fn save_cached_subscription_models(
     }
 }
 
+fn enabled_local_endpoint_ids(db: &seri_storage::Database) -> HashSet<String> {
+    db.list_local_endpoints()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|ep| ep.enabled)
+        .map(|ep| ep.id)
+        .collect()
+}
+
+fn local_models_from_discoveries(discoveries: &[LocalEndpointDiscovery]) -> Vec<CatalogModel> {
+    discoveries
+        .iter()
+        .filter(|d| d.endpoint.enabled && d.status == LocalHealthStatus::Online)
+        .flat_map(|d| d.models.iter().cloned())
+        .collect()
+}
+
+fn load_cached_local_models(db: &seri_storage::Database) -> Vec<CatalogModel> {
+    let enabled_ids = enabled_local_endpoint_ids(db);
+    if enabled_ids.is_empty() {
+        return Vec::new();
+    }
+    let Some(value) = db.get_setting(LOCAL_CATALOG_CACHE_KEY).ok().flatten() else {
+        return Vec::new();
+    };
+    let models: Vec<CatalogModel> = serde_json::from_value(value).unwrap_or_default();
+    models
+        .into_iter()
+        .filter(|m| enabled_ids.contains(&m.provider_id))
+        .collect()
+}
+
+fn save_cached_local_models(db: &seri_storage::Database, models: &[CatalogModel]) {
+    if let Ok(value) = serde_json::to_value(models) {
+        let _ = db.set_setting(LOCAL_CATALOG_CACHE_KEY, &value);
+    }
+}
+
+fn finalize_catalog_models(state: &AppState, catalog: CatalogService) -> Vec<CatalogModel> {
+    let mut models = catalog.models();
+    let ollama_ids = ollama_endpoint_ids(&state.db);
+    enrich_catalog_models(&mut models, &ollama_ids);
+    let acp_models = AcpRuntimeManager::load_cached_models(&state.db);
+    models.extend(acp_models);
+    models
+}
+
+async fn refresh_local_catalog_background(state: AppState, prev_local_models: Vec<CatalogModel>) {
+    let Ok(discoveries) = state
+        .local_runtime
+        .discover_all(&state.db, Some(state.secrets.as_ref()))
+        .await
+    else {
+        return;
+    };
+
+    let enabled_ids = enabled_local_endpoint_ids(&state.db);
+    let fresh_local_models: Vec<CatalogModel> = local_models_from_discoveries(&discoveries)
+        .into_iter()
+        .filter(|m| enabled_ids.contains(&m.provider_id))
+        .collect();
+
+    if fresh_local_models == prev_local_models {
+        return;
+    }
+
+    save_cached_local_models(&state.db, &fresh_local_models);
+
+    let Ok(mut catalog) = CatalogService::load_from_db(&state.db) else {
+        state.catalog_cache.invalidate();
+        return;
+    };
+    if resolve_subscription_account_with(&state.db, &state.oauth, GROK_PROVIDER_ID, None).is_ok() {
+        if let Some(models) = load_cached_subscription_models(&state.db, GROK_SUB_CATALOG_CACHE_KEY)
+        {
+            apply_grok_catalog_overlay(&mut catalog, models);
+        }
+    }
+    if resolve_subscription_account_with(&state.db, &state.oauth, CODEX_PROVIDER_ID, None).is_ok() {
+        if let Some(models) =
+            load_cached_subscription_models(&state.db, CODEX_SUB_CATALOG_CACHE_KEY)
+        {
+            apply_codex_catalog_overlay(&mut catalog, models);
+        }
+    }
+    if !fresh_local_models.is_empty() {
+        catalog.apply_local_models(fresh_local_models);
+    }
+
+    let models = finalize_catalog_models(&state, catalog);
+    let gen_after = state.db.catalog_generation();
+    let cached = state.catalog_cache.set_for_generation(gen_after, models);
+    state.emit_ui_event(CATALOG_UPDATED_EVENT, cached.as_ref());
+}
+
 pub(crate) async fn list_catalog_models_impl(
     state: &AppState,
     refresh_remote: bool,
@@ -2580,105 +2683,158 @@ pub(crate) async fn list_catalog_models_impl(
         }
     }
 
-    let mut catalog = if refresh_remote {
-        match refresh_models_dev_catalog(
-            state.provider_client.http_client(),
-            &state.db,
-            None,
-            now_ms(),
-        )
-        .await
-        {
-            Ok((refreshed, _)) => refreshed,
-            Err(_) => CatalogService::load_from_db(&state.db).map_err(|err| err.to_string())?,
+    let grok_acc =
+        resolve_subscription_account_with(&state.db, &state.oauth, GROK_PROVIDER_ID, None).ok();
+    let codex_acc =
+        resolve_subscription_account_with(&state.db, &state.oauth, CODEX_PROVIDER_ID, None).ok();
+
+    let cached_grok = grok_acc
+        .as_ref()
+        .and_then(|_| load_cached_subscription_models(&state.db, GROK_SUB_CATALOG_CACHE_KEY));
+    let cached_codex = codex_acc
+        .as_ref()
+        .and_then(|_| load_cached_subscription_models(&state.db, CODEX_SUB_CATALOG_CACHE_KEY));
+
+    let grok_secret_id = grok_acc
+        .as_ref()
+        .filter(|_| refresh_remote || cached_grok.is_none())
+        .map(|acc| acc.secret_id.clone());
+    let codex_secret_id = codex_acc
+        .as_ref()
+        .filter(|_| refresh_remote || cached_codex.is_none())
+        .map(|acc| acc.secret_id.clone());
+
+    let grok_cfg = grok_secret_id
+        .as_ref()
+        .and_then(|_| load_grok_oauth_config(state).ok());
+    let codex_cfg = codex_secret_id
+        .as_ref()
+        .and_then(|_| load_codex_oauth_config(state).ok());
+
+    let base_catalog_fut = async {
+        if refresh_remote {
+            match refresh_models_dev_catalog(
+                state.provider_client.http_client(),
+                &state.db,
+                None,
+                now_ms(),
+            )
+            .await
+            {
+                Ok((refreshed, _)) => Ok(refreshed),
+                Err(_) => CatalogService::load_from_db(&state.db).map_err(|err| err.to_string()),
+            }
+        } else {
+            CatalogService::load_from_db(&state.db).map_err(|err| err.to_string())
         }
-    } else {
-        CatalogService::load_from_db(&state.db).map_err(|err| err.to_string())?
     };
 
-    if let Ok(grok_acc) =
-        resolve_subscription_account_with(&state.db, &state.oauth, GROK_PROVIDER_ID, None)
-    {
-        let cached = load_cached_subscription_models(&state.db, GROK_SUB_CATALOG_CACHE_KEY);
-        let live_models = if refresh_remote || cached.is_none() {
-            if let Ok(cfg) = load_grok_oauth_config(state) {
-                tokio::time::timeout(
-                    SUBSCRIPTION_CATALOG_FETCH_TIMEOUT,
-                    fetch_grok_catalog_models_for_slot(
-                        &state.oauth,
-                        &grok_acc.secret_id,
-                        &cfg,
-                        CancellationToken::new(),
-                    ),
-                )
-                .await
-                .ok()
-                .and_then(Result::ok)
-                .filter(|models| !models.is_empty())
-            } else {
-                None
-            }
+    let grok_live_fut = async {
+        let (Some(secret_id), Some(cfg)) = (grok_secret_id.as_deref(), grok_cfg.as_ref()) else {
+            return None;
+        };
+        tokio::time::timeout(
+            SUBSCRIPTION_CATALOG_FETCH_TIMEOUT,
+            fetch_grok_catalog_models_for_slot(
+                &state.oauth,
+                secret_id,
+                cfg,
+                CancellationToken::new(),
+            ),
+        )
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .filter(|models| !models.is_empty())
+    };
+
+    let codex_live_fut = async {
+        let (Some(secret_id), Some(cfg)) = (codex_secret_id.as_deref(), codex_cfg.as_ref()) else {
+            return None;
+        };
+        tokio::time::timeout(
+            SUBSCRIPTION_CATALOG_FETCH_TIMEOUT,
+            fetch_codex_catalog_models_for_slot(
+                &state.oauth,
+                secret_id,
+                cfg,
+                CancellationToken::new(),
+            ),
+        )
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .map(|fetched| fetched.models)
+        .filter(|models| !models.is_empty())
+    };
+
+    let local_live_fut = async {
+        if refresh_remote {
+            Some(
+                state
+                    .local_runtime
+                    .discover_all(&state.db, Some(state.secrets.as_ref()))
+                    .await,
+            )
         } else {
             None
-        };
+        }
+    };
 
-        if let Some(models) = live_models {
+    let (base_catalog_res, live_grok, live_codex, live_local_opt) = tokio::join!(
+        base_catalog_fut,
+        grok_live_fut,
+        codex_live_fut,
+        local_live_fut
+    );
+
+    let mut catalog = base_catalog_res?;
+
+    if grok_acc.is_some() {
+        if let Some(models) = live_grok {
             save_cached_subscription_models(&state.db, GROK_SUB_CATALOG_CACHE_KEY, &models);
             apply_grok_catalog_overlay(&mut catalog, models);
-        } else if let Some(models) = cached {
+        } else if let Some(models) = cached_grok {
             apply_grok_catalog_overlay(&mut catalog, models);
         }
     }
 
-    if let Ok(codex_acc) =
-        resolve_subscription_account_with(&state.db, &state.oauth, CODEX_PROVIDER_ID, None)
-    {
-        let cached = load_cached_subscription_models(&state.db, CODEX_SUB_CATALOG_CACHE_KEY);
-        let live_models = if refresh_remote || cached.is_none() {
-            if let Ok(cfg) = load_codex_oauth_config(state) {
-                tokio::time::timeout(
-                    SUBSCRIPTION_CATALOG_FETCH_TIMEOUT,
-                    fetch_codex_catalog_models_for_slot(
-                        &state.oauth,
-                        &codex_acc.secret_id,
-                        &cfg,
-                        CancellationToken::new(),
-                    ),
-                )
-                .await
-                .ok()
-                .and_then(Result::ok)
-                .map(|fetched| fetched.models)
-                .filter(|models| !models.is_empty())
-            } else {
-                None
-            }
-        } else {
-            None
-        };
-
-        if let Some(models) = live_models {
+    if codex_acc.is_some() {
+        if let Some(models) = live_codex {
             save_cached_subscription_models(&state.db, CODEX_SUB_CATALOG_CACHE_KEY, &models);
             apply_codex_catalog_overlay(&mut catalog, models);
-        } else if let Some(models) = cached {
+        } else if let Some(models) = cached_codex {
             apply_codex_catalog_overlay(&mut catalog, models);
         }
     }
 
-    let discoveries = state
-        .local_runtime
-        .discover_all(&state.db, Some(state.secrets.as_ref()))
-        .await
-        .map_err(|err| err.to_string())?;
-    apply_discoveries_to_catalog(&mut catalog, &discoveries);
+    let mut spawn_local_swr_prev: Option<Vec<CatalogModel>> = None;
+    if let Some(discoveries_res) = live_local_opt {
+        let discoveries = discoveries_res.map_err(|err| err.to_string())?;
+        let fresh_local_models = local_models_from_discoveries(&discoveries);
+        save_cached_local_models(&state.db, &fresh_local_models);
+        apply_discoveries_to_catalog(&mut catalog, &discoveries);
+    } else {
+        let cached_local = load_cached_local_models(&state.db);
+        if !cached_local.is_empty() {
+            catalog.apply_local_models(cached_local.clone());
+        }
+        if !enabled_local_endpoint_ids(&state.db).is_empty() {
+            spawn_local_swr_prev = Some(cached_local);
+        }
+    }
 
-    let mut models = catalog.models();
-    let ollama_ids = ollama_endpoint_ids(&state.db);
-    enrich_catalog_models(&mut models, &ollama_ids);
-    let acp_models = AcpRuntimeManager::load_cached_models(&state.db);
-    models.extend(acp_models);
+    let models = finalize_catalog_models(state, catalog);
     let gen_after = state.db.catalog_generation();
     let cached = state.catalog_cache.set_for_generation(gen_after, models);
+
+    if let Some(prev_local_models) = spawn_local_swr_prev {
+        let state_bg = state.clone();
+        tokio::spawn(async move {
+            refresh_local_catalog_background(state_bg, prev_local_models).await;
+        });
+    }
+
     Ok((*cached).clone())
 }
 
@@ -3014,5 +3170,117 @@ mod tests {
                 "expected data_dir/{subdir}/report.txt to be allowed"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn catalog_cold_start_swr_returns_immediately_and_refreshes_local_in_background() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let (_dir, state) = test_state();
+
+        // Bind a deliberately slow local mock OpenAI-compatible server (300ms delay)
+        // so any blocking live probe during cold start would visibly blow past our budget.
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server_task = tokio::spawn(async move {
+            if let Ok((mut socket, _)) = listener.accept().await {
+                let mut req_buf = [0u8; 1024];
+                let _ = socket.read(&mut req_buf).await;
+                tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                let body = r#"{"data":[{"id":"qwen2.5-local-swr","context_length":65536}]}"#;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = socket.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let ep = state
+            .db
+            .create_local_endpoint(CreateLocalEndpointInput {
+                name: "Slow Local SWR".to_string(),
+                preset: LocalPreset::LmStudio,
+                base_url: format!("http://{addr}/v1"),
+            })
+            .unwrap();
+
+        // Seed a persisted local model so we also verify cold start serves cached local models immediately.
+        let stale_local = vec![CatalogModel {
+            provider_id: ep.id.clone(),
+            model_id: "cached-stale-local".to_string(),
+            display_name: "cached-stale-local".to_string(),
+            credential_kind: seri_providers::CredentialKind::Local,
+            context_window: 32_768,
+            max_output_tokens: 8_192,
+            supports_tool_calling: true,
+            supports_vision: false,
+            reasoning: seri_providers::ReasoningSupport::None,
+            pricing: None,
+            context_tiers: Vec::new(),
+            speed_tiers: Vec::new(),
+            model_tier: seri_providers::ModelTier::default(),
+        }];
+        save_cached_local_models(&state.db, &stale_local);
+
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<(String, serde_json::Value)>();
+        state.set_ui_event_emitter(Arc::new(move |event_name, payload| {
+            let _ = tx.send((event_name.to_string(), payload));
+        }));
+
+        // Cold start (`refresh_remote: false`) must return immediately without awaiting the 300ms HTTP probe.
+        let started = std::time::Instant::now();
+        let cold_models = list_catalog_models_impl(&state, false).await.unwrap();
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed < std::time::Duration::from_millis(200),
+            "cold-start SWR blocked for {elapsed:?}; expected immediate return before 300ms probe"
+        );
+        assert!(
+            cold_models
+                .iter()
+                .any(|m| m.provider_id == ep.id && m.model_id == "cached-stale-local"),
+            "expected persisted cached local model on immediate cold-start SWR return"
+        );
+        assert!(
+            !cold_models
+                .iter()
+                .any(|m| m.provider_id == ep.id && m.model_id == "qwen2.5-local-swr"),
+            "cold-start SWR should not have awaited live discovery"
+        );
+
+        // Background task completes the probe, persists updated local models, updates cache, and emits event.
+        let (event_name, payload) =
+            tokio::time::timeout(std::time::Duration::from_secs(3), rx.recv())
+                .await
+                .expect("expected seri:catalog-updated event from background SWR task")
+                .expect("event channel closed unexpectedly");
+        assert_eq!(event_name, CATALOG_UPDATED_EVENT);
+        let emitted_models: Vec<CatalogModel> = serde_json::from_value(payload).unwrap();
+        assert!(
+            emitted_models
+                .iter()
+                .any(|m| m.provider_id == ep.id && m.model_id == "qwen2.5-local-swr"),
+            "expected freshly discovered local model in seri:catalog-updated payload"
+        );
+
+        // Subsequent non-remote call serves the refreshed warm cache immediately.
+        let warm_models = list_catalog_models_impl(&state, false).await.unwrap();
+        assert!(
+            warm_models
+                .iter()
+                .any(|m| m.provider_id == ep.id && m.model_id == "qwen2.5-local-swr"),
+            "expected warm catalog cache to reflect background local refresh"
+        );
+        assert!(
+            !warm_models
+                .iter()
+                .any(|m| m.provider_id == ep.id && m.model_id == "cached-stale-local"),
+            "expected stale local model to be replaced after background refresh"
+        );
+
+        let _ = server_task.await;
     }
 }

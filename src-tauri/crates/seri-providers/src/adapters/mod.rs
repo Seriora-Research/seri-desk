@@ -45,6 +45,7 @@ impl ProviderClient {
     pub fn new() -> Result<Self, ProviderError> {
         let http = Client::builder()
             .user_agent(USER_AGENT)
+            .tcp_nodelay(true)
             .build()
             .map_err(|err| ProviderError::Http(format!("failed to build HTTP client: {err}")))?;
         Ok(Self { http })

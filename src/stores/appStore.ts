@@ -298,6 +298,7 @@ export interface AppState {
   localDiscoveries: LocalEndpointDiscovery_Serialize[];
   localLoading: boolean;
   transcriptsBySession: Record<string, SessionTranscriptView_Serialize>;
+  transcriptLruOrder: string[];
   activeStreamingSessionIds: Record<string, boolean>;
   activePendingInterruptSessionIds: Record<string, boolean>;
   activeModeRunningIds: ActiveModeRunningIds;
@@ -516,6 +517,7 @@ export interface AppActions {
   setSelectedSpeedMode: (mode: SpeedMode) => void;
   setModelVisibility: (updates: Record<string, boolean>) => Promise<void>;
   refreshCatalog: (refreshRemote?: boolean) => Promise<void>;
+  handleCatalogUpdated: (payload?: unknown) => Promise<void>;
   loadPermissionPolicy: (projectId?: string | null) => Promise<PermissionPolicy_Serialize | null>;
   savePermissionPolicy: (
     projectId: string | null,
@@ -792,6 +794,46 @@ export interface AppActions {
 export type AppStore = AppState & AppActions;
 export type AppStoreHook = UseBoundStore<StoreApi<AppStore>>;
 
+export const MAX_CACHED_TRANSCRIPTS = 15;
+
+function omitKey<T>(record: Record<string, T>, key: string): Record<string, T> {
+  if (!(key in record)) {
+    return record;
+  }
+  const next = { ...record };
+  delete next[key];
+  return next;
+}
+
+export function evictSessionData(state: AppState, sessionId: string): Partial<AppState> {
+  const nextLruOrder = state.transcriptLruOrder.includes(sessionId)
+    ? state.transcriptLruOrder.filter((id) => id !== sessionId)
+    : state.transcriptLruOrder;
+
+  return {
+    transcriptsBySession: omitKey(state.transcriptsBySession, sessionId),
+    transcriptLruOrder: nextLruOrder,
+    turnMetaBySession: omitKey(state.turnMetaBySession, sessionId),
+    checkpointsBySession: omitKey(state.checkpointsBySession, sessionId),
+    plansBySession: omitKey(state.plansBySession, sessionId),
+    todosBySession: omitKey(state.todosBySession, sessionId),
+    subagentsBySession: omitKey(state.subagentsBySession, sessionId),
+    activeBrowserUrlBySession: omitKey(state.activeBrowserUrlBySession, sessionId),
+    worktreeStatusBySession: omitKey(state.worktreeStatusBySession, sessionId),
+    compactingBySession: omitKey(state.compactingBySession, sessionId),
+    pendingInterruptBySession: omitKey(state.pendingInterruptBySession, sessionId),
+    streamErrorBySession: omitKey(state.streamErrorBySession, sessionId),
+    arenaGraftStatusBySession: omitKey(state.arenaGraftStatusBySession, sessionId),
+    arenaRunsBySession: omitKey(state.arenaRunsBySession, sessionId),
+    arenaAppliedNoticeBySession: omitKey(state.arenaAppliedNoticeBySession, sessionId),
+    arenaPanelDismissedBySession: omitKey(state.arenaPanelDismissedBySession, sessionId),
+    persistentRunsBySession: omitKey(state.persistentRunsBySession, sessionId),
+    persistentAppliedNoticeBySession: omitKey(state.persistentAppliedNoticeBySession, sessionId),
+    swarmRunsBySession: omitKey(state.swarmRunsBySession, sessionId),
+    swarmAppliedNoticeBySession: omitKey(state.swarmAppliedNoticeBySession, sessionId),
+  };
+}
+
 function buildSessionsById(
   sessionsByProject: Record<string, SessionSummary[]>,
 ): Record<string, SessionSummary> {
@@ -1024,6 +1066,7 @@ function createInitialAppState(runtime: RuntimeMode): AppState {
     localDiscoveries: [],
     localLoading: false,
     transcriptsBySession: {},
+    transcriptLruOrder: [],
     activeStreamingSessionIds: {},
     activePendingInterruptSessionIds: {},
     activeModeRunningIds: { arena: {}, persistent: {}, swarm: {} },
@@ -1153,6 +1196,9 @@ export function createAppStore(
   const foregroundActiveSessions = new Set<string>();
   const backgroundStreamBuffers = new Map<string, ReturnType<typeof createStreamBuffer>>();
   const swarmProgressCoalescers = new Map<string, SwarmProgressCoalesceEntry>();
+  const checkedNoPersistentSessions = new Set<string>();
+  const checkedNoSwarmSessions = new Set<string>();
+  const inFlightCheckpoints = new Map<string, Promise<CheckpointRecord[]>>();
 
   const store = create<AppStore>()((rawSet, get) => {
     const set: typeof rawSet = (partial, replace) => {
@@ -1206,6 +1252,124 @@ export function createAppStore(
         }
       }
       swarmProgressCoalescers.clear();
+    };
+
+    const cleanupSessionSideEffects = (sessionId: string) => {
+      disposeBackgroundStreamBuffer(sessionId);
+      foregroundCompletedAt.delete(sessionId);
+      clearSwarmProgressCoalescer(sessionId);
+      checkedNoPersistentSessions.delete(sessionId);
+      checkedNoSwarmSessions.delete(sessionId);
+      inFlightCheckpoints.delete(sessionId);
+      liveStreamStore.getState().clearSessionLiveState(sessionId, { removeEntry: true });
+    };
+
+    const isSessionProtectedFromEviction = (
+      state: AppState,
+      sessionId: string,
+      activeId: string | null,
+      splitId: string | null,
+    ): boolean => {
+      if (sessionId === activeId || sessionId === splitId) {
+        return true;
+      }
+      if (foregroundActiveSessions.has(sessionId)) {
+        return true;
+      }
+      if (
+        state.activeStreamingSessionIds[sessionId] ||
+        state.activePendingInterruptSessionIds[sessionId] ||
+        state.compactingBySession[sessionId] ||
+        state.arenaRunningSessionId === sessionId ||
+        state.activeModeRunningIds.arena[sessionId] ||
+        state.activeModeRunningIds.persistent[sessionId] ||
+        state.activeModeRunningIds.swarm[sessionId]
+      ) {
+        return true;
+      }
+      return false;
+    };
+
+    const applyTranscriptLru = (
+      state: AppState,
+      sessionId: string,
+      transcript?: SessionTranscriptView_Serialize,
+      options?: { activeSessionId?: string | null; splitSessionId?: string | null },
+    ): { patch: Partial<AppState>; evictedIds: string[] } => {
+      const nextTranscripts =
+        transcript !== undefined
+          ? { ...state.transcriptsBySession, [sessionId]: transcript }
+          : state.transcriptsBySession;
+
+      const presentIds = new Set(Object.keys(nextTranscripts));
+      const baseOrder: string[] = [];
+      for (const id of state.transcriptLruOrder) {
+        if (id !== sessionId && presentIds.has(id)) {
+          baseOrder.push(id);
+        }
+      }
+      for (const id of presentIds) {
+        if (id !== sessionId && !baseOrder.includes(id)) {
+          baseOrder.push(id);
+        }
+      }
+      if (presentIds.has(sessionId)) {
+        baseOrder.push(sessionId);
+      }
+
+      let working: AppState = {
+        ...state,
+        transcriptsBySession: nextTranscripts,
+        transcriptLruOrder: baseOrder,
+      };
+      const patch: Partial<AppState> = {
+        transcriptsBySession: nextTranscripts,
+        transcriptLruOrder: baseOrder,
+      };
+
+      const activeId =
+        options?.activeSessionId !== undefined ? options.activeSessionId : state.activeSessionId;
+      const splitId =
+        options?.splitSessionId !== undefined ? options.splitSessionId : state.splitSessionId;
+
+      const evictedIds: string[] = [];
+      let cachedCount = presentIds.size;
+
+      while (cachedCount > MAX_CACHED_TRANSCRIPTS) {
+        const victimId = working.transcriptLruOrder.find(
+          (candidate) =>
+            candidate !== sessionId &&
+            !isSessionProtectedFromEviction(working, candidate, activeId, splitId),
+        );
+        if (!victimId) {
+          break;
+        }
+        const evictedPatch = evictSessionData(working, victimId);
+        working = { ...working, ...evictedPatch };
+        Object.assign(patch, evictedPatch);
+        evictedIds.push(victimId);
+        cachedCount -= 1;
+      }
+
+      return { patch, evictedIds };
+    };
+
+    const touchTranscriptLru = (
+      sessionId: string,
+      options?: { activeSessionId?: string | null; splitSessionId?: string | null },
+    ) => {
+      const evicted: string[] = [];
+      set((state) => {
+        if (!(sessionId in state.transcriptsBySession)) {
+          return {};
+        }
+        const { patch, evictedIds } = applyTranscriptLru(state, sessionId, undefined, options);
+        evicted.push(...evictedIds);
+        return patch;
+      });
+      for (const id of evicted) {
+        cleanupSessionSideEffects(id);
+      }
     };
 
     const cleanupTerminalSwarmCoalescerIfIdle = (
@@ -1658,6 +1822,137 @@ export function createAppStore(
       });
     };
 
+    const reconcileCachedSessionModel = (session: SessionSummary) => {
+      const state = get();
+      const available = getAvailableCatalogModels(
+        state.catalogModels,
+        state.providerStatuses,
+        state.subscriptionsOverview,
+        state.credentialAccounts,
+        state.localDiscoveries,
+      );
+      const visible = getVisibleCatalogModels(available, state.modelVisibility);
+      const resolved = resolveSelectedModelForSession(visible, state.selectedModel, session);
+      const effortFromSession = (session.reasoningEffort ?? null) as ReasoningEffort | null;
+      const executionState = resolveModelExecutionState(
+        resolved,
+        state.modelPrefsByKey,
+        state.selectedEffort,
+        effortFromSession,
+      );
+      set({
+        selectedModel: resolved,
+        ...executionState,
+      });
+    };
+
+    const isTranscriptFresh = (state: AppState, sessionId: string): boolean => {
+      const cached = state.transcriptsBySession[sessionId];
+      const summary = state.sessionsById[sessionId];
+      return (
+        cached !== undefined &&
+        summary !== undefined &&
+        cached.session.updatedAtMs === summary.updatedAtMs &&
+        summary.agentState !== "working" &&
+        !state.activeStreamingSessionIds[sessionId]
+      );
+    };
+
+    const shouldLoadPersistentForSession = (
+      state: AppState,
+      sessionId: string,
+      transcriptFresh: boolean,
+    ): boolean => {
+      if (checkedNoPersistentSessions.has(sessionId)) {
+        return false;
+      }
+      if (sessionId in state.persistentRunsBySession) {
+        return Boolean(state.activeModeRunningIds.persistent[sessionId]) || !transcriptFresh;
+      }
+      const summary = state.sessionsById[sessionId];
+      return Boolean(
+        summary?.title.startsWith("Persistent · ") ||
+          state.activeModeRunningIds.persistent[sessionId],
+      );
+    };
+
+    const shouldLoadSwarmForSession = (
+      state: AppState,
+      sessionId: string,
+      transcriptFresh: boolean,
+    ): boolean => {
+      if (checkedNoSwarmSessions.has(sessionId)) {
+        return false;
+      }
+      if (sessionId in state.swarmRunsBySession) {
+        return Boolean(state.activeModeRunningIds.swarm[sessionId]) || !transcriptFresh;
+      }
+      const summary = state.sessionsById[sessionId];
+      return Boolean(
+        summary?.title.startsWith("Swarm · ") || state.activeModeRunningIds.swarm[sessionId],
+      );
+    };
+
+    const activateSession = async (
+      targetProjectId: string,
+      sessionId: string | null,
+      navUpdate: "record" | number,
+    ) => {
+      const switchingProject = targetProjectId !== get().activeProjectId;
+      const navPatch = typeof navUpdate === "number" ? { navIndex: navUpdate } : {};
+      set({
+        ...navPatch,
+        activeProjectId: targetProjectId,
+        activeSessionId: sessionId,
+        checkpointsOpen: false,
+        error: null,
+      });
+      if (navUpdate === "record") {
+        recordNavEntry(targetProjectId, sessionId);
+      }
+
+      try {
+        if (switchingProject && !(targetProjectId in get().sessionsByProject)) {
+          const sessions = await client.listSessions(targetProjectId);
+          set((state) => ({
+            sessionsByProject: {
+              ...state.sessionsByProject,
+              [targetProjectId]: sessions,
+            },
+          }));
+        }
+
+        if (sessionId) {
+          touchTranscriptLru(sessionId, { activeSessionId: sessionId });
+          const state = get();
+          const transcriptFresh = isTranscriptFresh(state, sessionId);
+          const tasks: Promise<unknown>[] = [];
+
+          if (!transcriptFresh) {
+            tasks.push(get().loadTranscript(sessionId));
+          } else {
+            const cached = state.transcriptsBySession[sessionId];
+            if (cached) {
+              reconcileCachedSessionModel(cached.session);
+            }
+          }
+
+          if (shouldLoadPersistentForSession(state, sessionId, transcriptFresh)) {
+            tasks.push(get().loadPersistentRunForSession(sessionId));
+          }
+          if (shouldLoadSwarmForSession(state, sessionId, transcriptFresh)) {
+            tasks.push(get().loadSwarmRunForSession(sessionId));
+          }
+
+          if (tasks.length > 0) {
+            await Promise.all(tasks);
+          }
+        }
+      } catch (err) {
+        set({ error: formatError(err) });
+      }
+    };
+
     const loadSessionsForProject = async (
       projectId: string,
       preferredSessionId?: string | null,
@@ -1680,7 +1975,16 @@ export function createAppStore(
         };
       });
       if (nextActiveId) {
-        await get().loadTranscript(nextActiveId);
+        touchTranscriptLru(nextActiveId, { activeSessionId: nextActiveId });
+        const state = get();
+        if (isTranscriptFresh(state, nextActiveId)) {
+          const cached = state.transcriptsBySession[nextActiveId];
+          if (cached) {
+            reconcileCachedSessionModel(cached.session);
+          }
+        } else {
+          await get().loadTranscript(nextActiveId);
+        }
       }
     };
 
@@ -1707,32 +2011,90 @@ export function createAppStore(
       async bootstrap() {
         set({ loading: true, error: null });
         try {
-          const [appInfo, projects] = await Promise.all([
-            client.appInfo(),
-            client.listProjects(get().includeArchived),
-          ]);
-          const activeProjectId = resolveFallbackProjectId(projects, get().activeProjectId);
-          const sessionEntries = await Promise.all(
-            projects.map(async (project) => {
-              const list = await client.listSessions(project.id).catch(() => []);
-              return [project.id, list] as const;
-            }),
+          // Launch Stage 1 (appInfo, listProjects) and all 7 project-independent global IPCs concurrently at T=0.
+          const appInfoPromise = client.appInfo();
+          const projectsPromise = client.listProjects(get().includeArchived);
+          const globalDataPromise = Promise.all([
+            client.listProviderStatuses().catch(() => get().providerStatuses),
+            client.listSubscriptionsOverview().catch(() => get().subscriptionsOverview),
+            client.listCredentialAccounts().catch(() => get().credentialAccounts),
+            client.listCatalogModels(false).catch(() => get().catalogModels),
+            client.getModelVisibility().catch(() => get().modelVisibility),
+            client.getPermissionPolicy(null).catch(() => get().globalPermissionPolicy),
+            client.listPendingReviews().catch(() => get().pendingReviews),
+          ]).then(
+            ([
+              providerStatuses,
+              subscriptionsOverview,
+              credentialAccounts,
+              catalogModels,
+              modelVisibility,
+              globalPolicy,
+              pendingReviews,
+            ]) => {
+              set({
+                providerStatuses,
+                subscriptionsOverview,
+                credentialAccounts,
+                catalogModels,
+                modelVisibility,
+                pendingReviews,
+                globalPermissionPolicy: globalPolicy,
+              });
+              reconcileSelectedModel();
+            },
           );
-          const sessionsByProject: Record<string, SessionSummary[]> = {};
-          for (const [pid, list] of sessionEntries) {
-            sessionsByProject[pid] = list;
-          }
-          const sessions = sessionsByProject[activeProjectId] ?? [];
-          const nextSessionId = sessions.some((session) => session.id === get().activeSessionId)
+
+          const [appInfo, projects] = await Promise.all([appInfoPromise, projectsPromise]);
+          const activeProjectId = resolveFallbackProjectId(projects, get().activeProjectId);
+
+          // Load active project's sessions first while fetching other projects' sessions and project metadata concurrently.
+          const activeSessionsPromise = client.listSessions(activeProjectId).catch(() => []);
+          const projectScopedPromise = Promise.all([
+            client.getPermissionPolicy(activeProjectId).catch(() => null),
+            client.listActiveSkills(activeProjectId).catch(() => get().activeSkills),
+          ]).then(([projectPolicy, activeSkills]) => {
+            set((state) => ({
+              activeSkills,
+              projectPermissionPolicyByProject: projectPolicy
+                ? { ...state.projectPermissionPolicyByProject, [activeProjectId]: projectPolicy }
+                : state.projectPermissionPolicyByProject,
+            }));
+          });
+
+          const otherProjects = projects.filter((project) => project.id !== activeProjectId);
+          const otherSessionsPromise =
+            otherProjects.length > 0
+              ? Promise.all(
+                  otherProjects.map(async (project) => {
+                    const list = await client.listSessions(project.id).catch(() => []);
+                    return [project.id, list] as const;
+                  }),
+                ).then((entries) => {
+                  set((state) => {
+                    const nextByProject = { ...state.sessionsByProject };
+                    for (const [pid, list] of entries) {
+                      nextByProject[pid] = list;
+                    }
+                    return { sessionsByProject: nextByProject };
+                  });
+                })
+              : Promise.resolve();
+
+          const activeSessions = await activeSessionsPromise;
+          const nextSessionId = activeSessions.some(
+            (session) => session.id === get().activeSessionId,
+          )
             ? get().activeSessionId
-            : (sessions[0]?.id ?? null);
+            : (activeSessions[0]?.id ?? null);
+
           set((state) => ({
             appInfo,
             projects,
             activeProjectId,
             sessionsByProject: {
               ...state.sessionsByProject,
-              ...sessionsByProject,
+              [activeProjectId]: activeSessions,
             },
             activeSessionId: nextSessionId,
             navHistory: [{ projectId: activeProjectId, sessionId: nextSessionId }],
@@ -1740,48 +2102,17 @@ export function createAppStore(
             loading: false,
           }));
 
-          const [
-            providerStatuses,
-            subscriptionsOverview,
-            credentialAccounts,
-            catalogModels,
-            modelVisibility,
-            globalPolicy,
-            projectPolicy,
-            pendingReviews,
-            activeSkills,
-          ] = await Promise.all([
-            client.listProviderStatuses().catch(() => get().providerStatuses),
-            client.listSubscriptionsOverview().catch(() => get().subscriptionsOverview),
-            client.listCredentialAccounts().catch(() => get().credentialAccounts),
-            client.listCatalogModels(false).catch(() => get().catalogModels),
-            client.getModelVisibility().catch(() => get().modelVisibility),
-            client.getPermissionPolicy(null).catch(() => get().globalPermissionPolicy),
-            client.getPermissionPolicy(activeProjectId).catch(() => null),
-            client.listPendingReviews().catch(() => get().pendingReviews),
-            client.listActiveSkills(activeProjectId).catch(() => get().activeSkills),
-          ]);
-          set((state) => ({
-            providerStatuses,
-            subscriptionsOverview,
-            credentialAccounts,
-            catalogModels,
-            modelVisibility,
-            pendingReviews,
-            activeSkills,
-            globalPermissionPolicy: globalPolicy,
-            projectPermissionPolicyByProject: projectPolicy
-              ? { ...state.projectPermissionPolicyByProject, [activeProjectId]: projectPolicy }
-              : state.projectPermissionPolicyByProject,
-          }));
-          reconcileSelectedModel();
+          // Immediately start loading the active transcript; defer checkpoints until CheckpointPanel opens.
+          const transcriptPromise = nextSessionId
+            ? get().loadTranscript(nextSessionId)
+            : Promise.resolve(null);
 
-          if (nextSessionId) {
-            await Promise.all([
-              get().loadTranscript(nextSessionId),
-              get().loadCheckpoints(nextSessionId),
-            ]);
-          }
+          await Promise.all([
+            transcriptPromise,
+            globalDataPromise,
+            projectScopedPromise,
+            otherSessionsPromise,
+          ]);
         } catch (err) {
           set({ loading: false, error: formatError(err) });
         }
@@ -1860,13 +2191,31 @@ export function createAppStore(
             projects,
             wasActive ? GENERAL_PROJECT_ID : get().activeProjectId,
           );
+          const removedSessions = get().sessionsByProject[id] ?? [];
+          for (const session of removedSessions) {
+            foregroundActiveSessions.delete(session.id);
+            cleanupSessionSideEffects(session.id);
+          }
 
           set((state) => {
             const { [id]: _removed, ...remainingSessions } = state.sessionsByProject;
+            let working: AppState = state;
+            const evictedPatch: Partial<AppState> = {};
+            for (const session of removedSessions) {
+              const patch = evictSessionData(working, session.id);
+              working = { ...working, ...patch };
+              Object.assign(evictedPatch, patch);
+            }
+            const removedIds = new Set(removedSessions.map((s) => s.id));
             return {
+              ...evictedPatch,
               projects,
               activeProjectId: nextActiveId,
               sessionsByProject: remainingSessions,
+              splitSessionId:
+                state.splitSessionId && removedIds.has(state.splitSessionId)
+                  ? null
+                  : state.splitSessionId,
               searchHits: state.searchHits.filter((hit) => hit.projectId !== id),
             };
           });
@@ -1898,57 +2247,7 @@ export function createAppStore(
 
       async selectSession(sessionId, projectId) {
         const targetProjectId = projectId ?? get().activeProjectId;
-        set({ checkpointsOpen: false });
-        if (targetProjectId !== get().activeProjectId) {
-          set({ activeProjectId: targetProjectId, activeSessionId: sessionId, error: null });
-          recordNavEntry(targetProjectId, sessionId);
-          try {
-            await loadSessionsForProject(targetProjectId, sessionId);
-          } catch (err) {
-            set({ error: formatError(err) });
-          }
-          return;
-        }
-        set({ activeSessionId: sessionId });
-        recordNavEntry(targetProjectId, sessionId);
-        if (sessionId) {
-          const state = get();
-          const cached = state.transcriptsBySession[sessionId];
-          const summary = state.sessionsById[sessionId];
-          const transcriptFresh =
-            cached !== undefined &&
-            summary !== undefined &&
-            cached.session.updatedAtMs === summary.updatedAtMs &&
-            summary.agentState !== "working" &&
-            !state.activeStreamingSessionIds[sessionId];
-
-          const tasks: Promise<unknown>[] = [
-            get().loadCheckpoints(sessionId),
-            get().loadPersistentRunForSession(sessionId),
-            get().loadSwarmRunForSession(sessionId),
-          ];
-          if (!transcriptFresh) {
-            tasks.unshift(get().loadTranscript(sessionId));
-          } else if (cached) {
-            const available = getAvailableCatalogModels(
-              state.catalogModels,
-              state.providerStatuses,
-              state.subscriptionsOverview,
-              state.credentialAccounts,
-              state.localDiscoveries,
-            );
-            const visible = getVisibleCatalogModels(available, state.modelVisibility);
-            const resolved = resolveSelectedModelForSession(
-              visible,
-              state.selectedModel,
-              cached.session,
-            );
-            if (resolved) {
-              set({ selectedModel: resolved });
-            }
-          }
-          await Promise.all(tasks);
-        }
+        await activateSession(targetProjectId, sessionId, "record");
       },
 
       async goBackSession() {
@@ -1961,14 +2260,7 @@ export function createAppStore(
         if (!target) {
           return;
         }
-        set({
-          navIndex: nextIndex,
-          activeProjectId: target.projectId,
-          activeSessionId: target.sessionId,
-          checkpointsOpen: false,
-          error: null,
-        });
-        await loadSessionsForProject(target.projectId, target.sessionId);
+        await activateSession(target.projectId, target.sessionId, nextIndex);
       },
 
       async goForwardSession() {
@@ -1981,22 +2273,29 @@ export function createAppStore(
         if (!target) {
           return;
         }
-        set({
-          navIndex: nextIndex,
-          activeProjectId: target.projectId,
-          activeSessionId: target.sessionId,
-          checkpointsOpen: false,
-          error: null,
-        });
-        await loadSessionsForProject(target.projectId, target.sessionId);
+        await activateSession(target.projectId, target.sessionId, nextIndex);
       },
 
       setCheckpointsOpen(open) {
+        const wasOpen = get().checkpointsOpen;
         set({ checkpointsOpen: open });
+        if (open && !wasOpen) {
+          const sid = get().activeSessionId;
+          if (sid) {
+            void get().loadCheckpoints(sid);
+          }
+        }
       },
 
       toggleCheckpointsOpen() {
-        set((state) => ({ checkpointsOpen: !state.checkpointsOpen }));
+        const nextOpen = !get().checkpointsOpen;
+        set({ checkpointsOpen: nextOpen });
+        if (nextOpen) {
+          const sid = get().activeSessionId;
+          if (sid) {
+            void get().loadCheckpoints(sid);
+          }
+        }
       },
 
       async startNewConversation(targetProjectId) {
@@ -2059,9 +2358,8 @@ export function createAppStore(
         set({ error: null });
         try {
           await client.deleteSession(id);
-          disposeBackgroundStreamBuffer(id);
-          clearSwarmProgressCoalescer(id);
-          liveStreamStore.getState().clearSessionLiveState(id, { removeEntry: true });
+          foregroundActiveSessions.delete(id);
+          cleanupSessionSideEffects(id);
           let nextActiveId: string | null = null;
           set((state) => {
             const updatedByProject: Record<string, SessionSummary[]> = {};
@@ -2072,49 +2370,39 @@ export function createAppStore(
             nextActiveId =
               state.activeSessionId === id ? (activeList[0]?.id ?? null) : state.activeSessionId;
 
-            const { [id]: _t, ...remainingTranscripts } = state.transcriptsBySession;
-            const { [id]: _m, ...remainingMeta } = state.turnMetaBySession;
-            const { [id]: _c, ...remainingCompacting } = state.compactingBySession;
-            const { [id]: _i, ...remainingInterrupts } = state.pendingInterruptBySession;
-            const { [id]: _cp, ...remainingCheckpoints } = state.checkpointsBySession;
-            const { [id]: _wt, ...remainingWorktrees } = state.worktreeStatusBySession;
-            const { [id]: _se, ...remainingStreamErrors } = state.streamErrorBySession;
-            const { [id]: _pl, ...remainingPlans } = state.plansBySession;
-            const { [id]: _td, ...remainingTodos } = state.todosBySession;
-            const { [id]: _sa, ...remainingSubagents } = state.subagentsBySession;
-            const { [id]: _ar, ...remainingArenaRuns } = state.arenaRunsBySession;
-            const { [id]: _pr, ...remainingPersistentRuns } = state.persistentRunsBySession;
-            const { [id]: _sw, ...remainingSwarmRuns } = state.swarmRunsBySession;
+            const evicted = evictSessionData(state, id);
 
             return {
+              ...evicted,
               sessionsByProject: updatedByProject,
               activeSessionId: nextActiveId,
               splitSessionId: state.splitSessionId === id ? null : state.splitSessionId,
-              worktreeStatusBySession: remainingWorktrees,
-              transcriptsBySession: remainingTranscripts,
               activeStreamingSessionIds: setFlagInRecord(
                 state.activeStreamingSessionIds,
                 id,
                 false,
               ),
-              streamErrorBySession: remainingStreamErrors,
-              turnMetaBySession: remainingMeta,
-              compactingBySession: remainingCompacting,
-              pendingInterruptBySession: remainingInterrupts,
-              checkpointsBySession: remainingCheckpoints,
-              plansBySession: remainingPlans,
-              todosBySession: remainingTodos,
-              subagentsBySession: remainingSubagents,
               arenaRunningSessionId:
                 state.arenaRunningSessionId === id ? null : state.arenaRunningSessionId,
-              arenaRunsBySession: remainingArenaRuns,
-              persistentRunsBySession: remainingPersistentRuns,
-              swarmRunsBySession: remainingSwarmRuns,
+              arenaCancellingSessionId:
+                state.arenaCancellingSessionId === id ? null : state.arenaCancellingSessionId,
+              arenaRun: state.arenaRun?.sessionId === id ? null : state.arenaRun,
+              composerDraftRequest:
+                state.composerDraftRequest?.sessionId === id ? null : state.composerDraftRequest,
               searchHits: state.searchHits.filter((hit) => hit.sessionId !== id),
             };
           });
           if (nextActiveId) {
-            await get().loadTranscript(nextActiveId);
+            const state = get();
+            if (isTranscriptFresh(state, nextActiveId)) {
+              touchTranscriptLru(nextActiveId, { activeSessionId: nextActiveId });
+              const cached = state.transcriptsBySession[nextActiveId];
+              if (cached) {
+                reconcileCachedSessionModel(cached.session);
+              }
+            } else {
+              await get().loadTranscript(nextActiveId);
+            }
           }
           return true;
         } catch (err) {
@@ -2556,47 +2844,28 @@ export function createAppStore(
       async loadTranscript(sessionId) {
         try {
           const transcript = await client.loadSessionTranscript(sessionId);
-          set((state) => ({
-            transcriptsBySession: {
-              ...state.transcriptsBySession,
-              [sessionId]: transcript,
-            },
-            plansBySession: {
-              ...state.plansBySession,
-              [sessionId]: transcript.plans ?? [],
-            },
-            todosBySession: {
-              ...state.todosBySession,
-              [sessionId]: transcript.todos ?? [],
-            },
-          }));
+          const evicted: string[] = [];
+          set((state) => {
+            const { patch, evictedIds } = applyTranscriptLru(state, sessionId, transcript);
+            evicted.push(...evictedIds);
+            return {
+              ...patch,
+              plansBySession: {
+                ...(patch.plansBySession ?? state.plansBySession),
+                [sessionId]: transcript.plans ?? [],
+              },
+              todosBySession: {
+                ...(patch.todosBySession ?? state.todosBySession),
+                [sessionId]: transcript.todos ?? [],
+              },
+            };
+          });
+          for (const id of evicted) {
+            cleanupSessionSideEffects(id);
+          }
           upsertSessionInList(transcript.session);
           if (get().activeSessionId === sessionId) {
-            const state = get();
-            const available = getAvailableCatalogModels(
-              state.catalogModels,
-              state.providerStatuses,
-              state.subscriptionsOverview,
-              state.credentialAccounts,
-              state.localDiscoveries,
-            );
-            const visible = getVisibleCatalogModels(available, state.modelVisibility);
-            const resolved = resolveSelectedModelForSession(
-              visible,
-              state.selectedModel,
-              transcript.session,
-            );
-            const effortFromSession = transcript.session.reasoningEffort as ReasoningEffort | null;
-            const executionState = resolveModelExecutionState(
-              resolved,
-              state.modelPrefsByKey,
-              state.selectedEffort,
-              effortFromSession,
-            );
-            set({
-              selectedModel: resolved,
-              ...executionState,
-            });
+            reconcileCachedSessionModel(transcript.session);
           }
           return transcript;
         } catch (err) {
@@ -2779,11 +3048,15 @@ export function createAppStore(
           // so the live bubble and committed assistant message never render simultaneously.
           liveStreamStore.getState().clearSessionLiveState(sessionId);
 
+          const evictedAfterSend: string[] = [];
           set((state) => {
-            const existingSessionMeta = state.turnMetaBySession[sessionId] ?? {};
+            const { patch, evictedIds } = applyTranscriptLru(state, sessionId, transcript);
+            evictedAfterSend.push(...evictedIds);
+            const baseTurnMeta = patch.turnMetaBySession ?? state.turnMetaBySession;
+            const existingSessionMeta = baseTurnMeta[sessionId] ?? {};
             const nextTurnMeta = assistantMsg
               ? {
-                  ...state.turnMetaBySession,
+                  ...baseTurnMeta,
                   [sessionId]: {
                     ...existingSessionMeta,
                     [assistantMsg.seq]: {
@@ -2802,24 +3075,27 @@ export function createAppStore(
                     },
                   },
                 }
-              : state.turnMetaBySession;
+              : baseTurnMeta;
+
+            const basePlans = patch.plansBySession ?? state.plansBySession;
+            const baseTodos = patch.todosBySession ?? state.todosBySession;
+            const baseInterrupts =
+              patch.pendingInterruptBySession ?? state.pendingInterruptBySession;
+            const baseStreamErrors = patch.streamErrorBySession ?? state.streamErrorBySession;
 
             return {
-              transcriptsBySession: {
-                ...state.transcriptsBySession,
-                [sessionId]: transcript,
-              },
+              ...patch,
               plansBySession: {
-                ...state.plansBySession,
-                [sessionId]: transcript.plans ?? state.plansBySession[sessionId] ?? [],
+                ...basePlans,
+                [sessionId]: transcript.plans ?? basePlans[sessionId] ?? [],
               },
               todosBySession: {
-                ...state.todosBySession,
-                [sessionId]: transcript.todos ?? state.todosBySession[sessionId] ?? [],
+                ...baseTodos,
+                [sessionId]: transcript.todos ?? baseTodos[sessionId] ?? [],
               },
               turnMetaBySession: nextTurnMeta,
               pendingInterruptBySession: {
-                ...state.pendingInterruptBySession,
+                ...baseInterrupts,
                 [sessionId]: null,
               },
               activeStreamingSessionIds: setFlagInRecord(
@@ -2827,16 +3103,19 @@ export function createAppStore(
                 sessionId,
                 false,
               ),
-              ...(state.streamErrorBySession[sessionId]
+              ...(baseStreamErrors[sessionId]
                 ? {
                     streamErrorBySession: {
-                      ...state.streamErrorBySession,
+                      ...baseStreamErrors,
                       [sessionId]: null,
                     },
                   }
                 : {}),
             };
           });
+          for (const id of evictedAfterSend) {
+            cleanupSessionSideEffects(id);
+          }
           upsertSessionInList(transcript.session);
           void get().loadCheckpoints(sessionId);
           void get().loadPermissionPolicy(transcript.session.projectId);
@@ -3178,6 +3457,33 @@ export function createAppStore(
         }
       },
 
+      async handleCatalogUpdated(payload) {
+        try {
+          if (Array.isArray(payload)) {
+            set({ catalogModels: payload as CatalogModel_Serialize[] });
+            reconcileSelectedModel();
+            return;
+          }
+          if (
+            payload &&
+            typeof payload === "object" &&
+            "models" in payload &&
+            Array.isArray((payload as { models?: unknown }).models)
+          ) {
+            set({
+              catalogModels: (payload as { models: CatalogModel_Serialize[] }).models,
+            });
+            reconcileSelectedModel();
+            return;
+          }
+          const catalogModels = await client.listCatalogModels(false);
+          set({ catalogModels });
+          reconcileSelectedModel();
+        } catch {
+          // Background SWR catalog refresh is best-effort; keep current catalog on transient errors.
+        }
+      },
+
       async loadPermissionPolicy(projectId = null) {
         const pid = projectId?.trim() || null;
         const seq = nextPolicySeq(pid);
@@ -3292,18 +3598,29 @@ export function createAppStore(
       },
 
       async loadCheckpoints(sessionId) {
-        try {
-          const checkpoints = await client.listCheckpoints(sessionId);
-          set((state) => ({
-            checkpointsBySession: {
-              ...state.checkpointsBySession,
-              [sessionId]: checkpoints,
-            },
-          }));
-          return checkpoints;
-        } catch {
-          return get().checkpointsBySession[sessionId] ?? [];
+        const existing = inFlightCheckpoints.get(sessionId);
+        if (existing) {
+          return existing;
         }
+        const promise = client
+          .listCheckpoints(sessionId)
+          .then((checkpoints) => {
+            set((state) => ({
+              checkpointsBySession: {
+                ...state.checkpointsBySession,
+                [sessionId]: checkpoints,
+              },
+            }));
+            return checkpoints;
+          })
+          .catch(() => get().checkpointsBySession[sessionId] ?? [])
+          .finally(() => {
+            if (inFlightCheckpoints.get(sessionId) === promise) {
+              inFlightCheckpoints.delete(sessionId);
+            }
+          });
+        inFlightCheckpoints.set(sessionId, promise);
+        return promise;
       },
 
       async previewRestore(sessionId, checkpointId) {
@@ -3329,25 +3646,30 @@ export function createAppStore(
         set({ error: null });
         try {
           const outcome = await client.undoToMessage(sessionId, messageSeq);
-          set((state) => ({
-            transcriptsBySession: {
-              ...state.transcriptsBySession,
-              [sessionId]: outcome.transcript,
-            },
-            plansBySession: {
-              ...state.plansBySession,
-              [sessionId]: outcome.transcript.plans ?? [],
-            },
-            todosBySession: {
-              ...state.todosBySession,
-              [sessionId]: outcome.transcript.todos ?? [],
-            },
-            composerDraftRequest: {
-              sessionId,
-              text: outcome.restoredPrompt,
-              nonce: Date.now(),
-            },
-          }));
+          const evictedAfterUndo: string[] = [];
+          set((state) => {
+            const { patch, evictedIds } = applyTranscriptLru(state, sessionId, outcome.transcript);
+            evictedAfterUndo.push(...evictedIds);
+            return {
+              ...patch,
+              plansBySession: {
+                ...(patch.plansBySession ?? state.plansBySession),
+                [sessionId]: outcome.transcript.plans ?? [],
+              },
+              todosBySession: {
+                ...(patch.todosBySession ?? state.todosBySession),
+                [sessionId]: outcome.transcript.todos ?? [],
+              },
+              composerDraftRequest: {
+                sessionId,
+                text: outcome.restoredPrompt,
+                nonce: Date.now(),
+              },
+            };
+          });
+          for (const id of evictedAfterUndo) {
+            cleanupSessionSideEffects(id);
+          }
           upsertSessionInList(outcome.transcript.session);
           await get().loadCheckpoints(sessionId);
           return outcome;
@@ -3645,6 +3967,12 @@ export function createAppStore(
           commandPaletteOpen: open,
           commandPaletteCategory: category ?? (open ? state.commandPaletteCategory : "all"),
         }));
+        if (open) {
+          const state = get();
+          if (state.activeSessionId && !(state.activeSessionId in state.checkpointsBySession)) {
+            void get().loadCheckpoints(state.activeSessionId);
+          }
+        }
       },
 
       setCommandPaletteCategory(category) {
@@ -3652,13 +3980,21 @@ export function createAppStore(
       },
 
       toggleCommandPalette(category) {
+        let opened = false;
         set((state) => {
           const nextOpen = !state.commandPaletteOpen;
+          opened = nextOpen;
           return {
             commandPaletteOpen: nextOpen,
             commandPaletteCategory: nextOpen ? (category ?? "all") : "all",
           };
         });
+        if (opened) {
+          const state = get();
+          if (state.activeSessionId && !(state.activeSessionId in state.checkpointsBySession)) {
+            void get().loadCheckpoints(state.activeSessionId);
+          }
+        }
       },
 
       async searchSessions(query, projectId = null, limit = 15) {
@@ -3920,23 +4256,32 @@ export function createAppStore(
         if (!get().transcriptsBySession[sessionId]) {
           try {
             const transcript = await client.loadSessionTranscript(sessionId);
-            set((state) => ({
-              transcriptsBySession: {
-                ...state.transcriptsBySession,
-                [sessionId]: transcript,
-              },
-              plansBySession: {
-                ...state.plansBySession,
-                [sessionId]: transcript.plans,
-              },
-              todosBySession: {
-                ...state.todosBySession,
-                [sessionId]: transcript.todos,
-              },
-            }));
+            const evicted: string[] = [];
+            set((state) => {
+              const { patch, evictedIds } = applyTranscriptLru(state, sessionId, transcript, {
+                splitSessionId: sessionId,
+              });
+              evicted.push(...evictedIds);
+              return {
+                ...patch,
+                plansBySession: {
+                  ...(patch.plansBySession ?? state.plansBySession),
+                  [sessionId]: transcript.plans,
+                },
+                todosBySession: {
+                  ...(patch.todosBySession ?? state.todosBySession),
+                  [sessionId]: transcript.todos,
+                },
+              };
+            });
+            for (const id of evicted) {
+              cleanupSessionSideEffects(id);
+            }
           } catch {
             // Keep split pane resilient if transcript load fails transiently.
           }
+        } else {
+          touchTranscriptLru(sessionId, { splitSessionId: sessionId });
         }
       },
 
@@ -4187,33 +4532,39 @@ export function createAppStore(
                 liveStreamStore.getState().clearSessionLiveState(sessionId, {
                   preserveErrorMessage: prevError,
                 });
-                set((state) => ({
-                  transcriptsBySession: {
-                    ...state.transcriptsBySession,
-                    [sessionId]: transcript,
-                  },
-                  plansBySession: {
-                    ...state.plansBySession,
-                    [sessionId]: transcript.plans,
-                  },
-                  todosBySession: {
-                    ...state.todosBySession,
-                    [sessionId]: transcript.todos,
-                  },
-                  activeStreamingSessionIds: setFlagInRecord(
-                    state.activeStreamingSessionIds,
-                    sessionId,
-                    false,
-                  ),
-                  ...(prevError !== (state.streamErrorBySession[sessionId] ?? null)
-                    ? {
-                        streamErrorBySession: {
-                          ...state.streamErrorBySession,
-                          [sessionId]: prevError,
-                        },
-                      }
-                    : {}),
-                }));
+                const evictedAfterBg: string[] = [];
+                set((state) => {
+                  const { patch, evictedIds } = applyTranscriptLru(state, sessionId, transcript);
+                  evictedAfterBg.push(...evictedIds);
+                  const baseErrors = patch.streamErrorBySession ?? state.streamErrorBySession;
+                  return {
+                    ...patch,
+                    plansBySession: {
+                      ...(patch.plansBySession ?? state.plansBySession),
+                      [sessionId]: transcript.plans,
+                    },
+                    todosBySession: {
+                      ...(patch.todosBySession ?? state.todosBySession),
+                      [sessionId]: transcript.todos,
+                    },
+                    activeStreamingSessionIds: setFlagInRecord(
+                      state.activeStreamingSessionIds,
+                      sessionId,
+                      false,
+                    ),
+                    ...(prevError !== (baseErrors[sessionId] ?? null)
+                      ? {
+                          streamErrorBySession: {
+                            ...baseErrors,
+                            [sessionId]: prevError,
+                          },
+                        }
+                      : {}),
+                  };
+                });
+                for (const id of evictedAfterBg) {
+                  cleanupSessionSideEffects(id);
+                }
               })
               .catch(() => {
                 liveStreamStore.getState().patchSessionStream(sessionId, (current) => ({
@@ -4242,6 +4593,7 @@ export function createAppStore(
               delete nextTranscripts[sessionId];
               return {
                 transcriptsBySession: nextTranscripts,
+                transcriptLruOrder: state.transcriptLruOrder.filter((id) => id !== sessionId),
                 activeStreamingSessionIds: setFlagInRecord(
                   state.activeStreamingSessionIds,
                   sessionId,
@@ -5072,6 +5424,11 @@ export function createAppStore(
       async loadPersistentRunForSession(sessionId) {
         try {
           const run = await client.getPersistentRunBySession(sessionId);
+          if (!run) {
+            checkedNoPersistentSessions.add(sessionId);
+          } else {
+            checkedNoPersistentSessions.delete(sessionId);
+          }
           set((state) => {
             if (!run) {
               if (!(sessionId in state.persistentRunsBySession)) return {};
@@ -5203,6 +5560,7 @@ export function createAppStore(
           );
         }
         set({ persistentOpen: false, error: null });
+        checkedNoPersistentSessions.delete(sessionId);
         try {
           const run = await client.startPersistentRun({
             projectId,
@@ -5400,6 +5758,11 @@ export function createAppStore(
       async loadSwarmRunForSession(sessionId) {
         try {
           const run = await client.getSwarmRunBySession(sessionId);
+          if (!run) {
+            checkedNoSwarmSessions.add(sessionId);
+          } else {
+            checkedNoSwarmSessions.delete(sessionId);
+          }
           set((state) => {
             if (!run) {
               if (!(sessionId in state.swarmRunsBySession)) return {};
@@ -5531,6 +5894,7 @@ export function createAppStore(
           );
         }
         set({ swarmOpen: false, error: null });
+        checkedNoSwarmSessions.delete(sessionId);
         try {
           const run = await client.runSwarm({
             projectId,
@@ -5686,6 +6050,7 @@ export function createAppStore(
           );
           const targetSid = matchedRun?.sessionId ?? state.activeSessionId;
           if (!targetSid) return;
+          checkedNoSwarmSessions.delete(targetSid);
           liveStreamStore.getState().setSwarmLive(targetSid, event);
           const pid = matchedRun?.projectId ?? state.activeProjectId ?? null;
           scheduleSwarmProgressSync(
@@ -5706,6 +6071,7 @@ export function createAppStore(
           );
           const targetSid = matchedRun?.sessionId ?? state.activeSessionId;
           if (!targetSid) return;
+          checkedNoPersistentSessions.delete(targetSid);
           liveStreamStore.getState().setPersistentLive(targetSid, event);
           const refreshPhases = new Set([
             "verifying",
@@ -5810,6 +6176,9 @@ export function createAppStore(
         clearAllSwarmProgressCoalescers();
         foregroundActiveSessions.clear();
         foregroundCompletedAt.clear();
+        checkedNoPersistentSessions.clear();
+        checkedNoSwarmSessions.clear();
+        inFlightCheckpoints.clear();
         liveStreamStore.getState().reset();
         set(createInitialAppState(client.mode));
       },

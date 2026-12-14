@@ -501,7 +501,7 @@ export function ReflexModal() {
                               onClick={() =>
                                 setDraftSteps((prev) => prev.filter((item) => item.id !== step.id))
                               }
-                              className="ds-focus-ring cursor-pointer rounded-[6px] p-1 text-[var(--ds-text-muted)] opacity-60 transition-all group-hover:opacity-100 hover:bg-[var(--ds-danger-bg)] hover:text-[var(--ds-danger-text)]"
+                              className="ds-focus-ring cursor-pointer rounded-[6px] p-1 text-[var(--ds-text-muted)] opacity-60 transition-[color,opacity,background-color] group-hover:opacity-100 hover:bg-[var(--ds-danger-bg)] hover:text-[var(--ds-danger-text)]"
                             >
                               <Trash2 className="h-3.5 w-3.5" strokeWidth={1.6} />
                             </button>

@@ -1,6 +1,25 @@
 use std::path::PathBuf;
+use std::sync::{LazyLock, Mutex};
+use std::time::{Duration, Instant};
 
 use crate::browser::types::BrowserKind;
+
+const BROWSER_DETECT_CACHE_TTL: Duration = Duration::from_secs(60);
+
+struct CachedBrowserDetection {
+    detected: Option<(BrowserKind, PathBuf)>,
+    checked_at: Instant,
+}
+
+static AUTO_DETECT_CACHE: LazyLock<Mutex<Option<CachedBrowserDetection>>> =
+    LazyLock::new(|| Mutex::new(None));
+
+#[cfg(test)]
+pub(crate) fn clear_browser_detect_cache() {
+    if let Ok(mut guard) = AUTO_DETECT_CACHE.lock() {
+        *guard = None;
+    }
+}
 
 pub fn install_hint_for_platform() -> &'static str {
     #[cfg(target_os = "windows")]
@@ -23,6 +42,25 @@ pub fn detect_chromium_browser(custom_override: Option<&str>) -> Option<(Browser
         return path.is_file().then_some((BrowserKind::Custom, path));
     }
 
+    if let Ok(guard) = AUTO_DETECT_CACHE.lock() {
+        if let Some(entry) = guard.as_ref() {
+            if entry.checked_at.elapsed() < BROWSER_DETECT_CACHE_TTL {
+                return entry.detected.clone();
+            }
+        }
+    }
+
+    let detected = probe_default_chromium_browser();
+    if let Ok(mut guard) = AUTO_DETECT_CACHE.lock() {
+        *guard = Some(CachedBrowserDetection {
+            detected: detected.clone(),
+            checked_at: Instant::now(),
+        });
+    }
+    detected
+}
+
+fn probe_default_chromium_browser() -> Option<(BrowserKind, PathBuf)> {
     for (kind, path) in standard_candidate_paths() {
         if path.is_file() {
             return Some((kind, path));

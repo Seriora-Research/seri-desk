@@ -256,6 +256,7 @@ impl LocalRuntimeService {
     pub fn with_timeout(probe_timeout: Duration) -> Result<Self, ProviderError> {
         let http = Client::builder()
             .user_agent(USER_AGENT)
+            .tcp_nodelay(true)
             .connect_timeout(probe_timeout)
             .timeout(probe_timeout)
             .build()
