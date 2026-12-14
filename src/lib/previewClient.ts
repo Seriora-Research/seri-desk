@@ -186,6 +186,7 @@ export interface PreviewSeed {
   onOpenPathInOs?: (path: string) => void | Promise<void>;
   plansBySession?: Record<string, PlanRecord_Serialize[]>;
   todosBySession?: Record<string, TodoItem[]>;
+  sessionMail?: SessionMailRecord_Serialize[];
   pendingReviews?: ReviewProposalView_Serialize[];
   memoryContents?: {
     user?: string;
@@ -675,6 +676,12 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
       list.map((t) => ({ ...t })),
     );
   }
+  const sessionMailRecords: SessionMailRecord_Serialize[] = (seed.sessionMail ?? []).map(
+    (mail) => ({
+      ...mail,
+      contextRefs: mail.contextRefs.map((ref) => ({ ...ref })),
+    }),
+  );
   let pendingReviews: ReviewProposalView_Serialize[] = (seed.pendingReviews ?? []).map((item) => ({
     ...item,
     proposal: { ...item.proposal },
@@ -1608,15 +1615,38 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
       if (!target) {
         throw new Error(`Target session '${input.target}' not found.`);
       }
+      const sender = input.fromSessionId ? (sessions.get(input.fromSessionId) ?? null) : null;
+      if (!target.modelProvider || !target.modelId) {
+        if (input.fallbackProviderId && input.fallbackModelId && input.fallbackCredentialKind) {
+          target.modelProvider = input.fallbackProviderId;
+          target.modelId = input.fallbackModelId;
+          target.credentialKind = input.fallbackCredentialKind;
+          if (!target.credentialId && input.fallbackCredentialId) {
+            target.credentialId = input.fallbackCredentialId;
+          }
+          if (input.fallbackReasoningEffort) {
+            target.reasoningEffort = input.fallbackReasoningEffort;
+          }
+        } else if (sender?.modelProvider && sender?.modelId && sender?.credentialKind) {
+          target.modelProvider = sender.modelProvider;
+          target.modelId = sender.modelId;
+          target.credentialKind = sender.credentialKind;
+          if (!target.credentialId && sender.credentialId) {
+            target.credentialId = sender.credentialId;
+          }
+          target.reasoningEffort = sender.reasoningEffort;
+        }
+      }
       const now = nextTimestamp();
       const mail: SessionMailRecord_Serialize = {
         id: nextId("mail"),
         projectId: input.projectId,
         fromSessionId: input.fromSessionId ?? null,
-        fromAgentName: input.fromSessionId
-          ? (sessions.get(input.fromSessionId)?.agentName ?? null)
-          : null,
+        fromAgentName: sender?.agentName ?? null,
+        fromSessionTitle: sender?.title ?? null,
         toSessionId: target.id,
+        toAgentName: target.agentName ?? null,
+        toSessionTitle: target.title,
         kind: input.kind ?? "task",
         hopDepth: 0,
         correlationId: nextId("corr"),
@@ -1627,12 +1657,33 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
         deliveredAtMs: null,
         processedAtMs: null,
       };
+      sessionMailRecords.push(mail);
       target.unreadMailCount += 1;
       target.updatedAtMs = now;
-      return { mail, woken: Boolean(input.wake ?? true), pauseNotice: null };
+      if (input.recordInSenderTranscript && sender) {
+        const targetDisplay = target.agentName ? `@${target.agentName}` : target.title;
+        const trimmedBody = input.body.trim();
+        if (trimmedBody.length > 0) {
+          appendPreviewArenaMessage(sender.id, "user", `${targetDisplay} ${trimmedBody}`);
+        }
+      }
+      return { mail: { ...mail }, woken: Boolean(input.wake ?? true), pauseNotice: null };
     },
-    async listSessionMail() {
-      return [];
+    async listSessionMail(sessionId, status = null, limit = 50) {
+      const cap = Math.max(1, Math.min(200, limit ?? 50));
+      return sessionMailRecords
+        .filter((m) => m.toSessionId === sessionId && (!status || m.status === status))
+        .sort((a, b) => a.createdAtMs - b.createdAtMs)
+        .slice(0, cap)
+        .map((m) => ({ ...m }));
+    },
+    async listSessionMailActivity(sessionId, limit = 50) {
+      const cap = Math.max(1, Math.min(200, limit ?? 50));
+      return sessionMailRecords
+        .filter((m) => m.toSessionId === sessionId || m.fromSessionId === sessionId)
+        .sort((a, b) => a.createdAtMs - b.createdAtMs)
+        .slice(0, cap)
+        .map((m) => ({ ...m }));
     },
     async updateSessionAgentConfig(input) {
       const existing = sessions.get(input.sessionId);

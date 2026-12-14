@@ -41,6 +41,7 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             commands::create_agent_session,
             commands::send_session_mail,
             commands::list_session_mail,
+            commands::list_session_mail_activity,
             commands::update_session_agent_config,
             commands::get_session_worktree_status,
             commands::apply_session_worktree,

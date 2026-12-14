@@ -86,6 +86,7 @@ import type {
   SendSessionMailRequest_Deserialize,
   SendSessionMailResponse_Serialize,
   SessionAgentState,
+  SessionMailRecord_Serialize,
   SessionSummary,
   SessionSummary_Serialize,
   SessionTranscriptView_Serialize,
@@ -291,6 +292,7 @@ export interface AppState {
   plansBySession: Record<string, PlanRecord_Serialize[]>;
   todosBySession: Record<string, TodoItem[]>;
   subagentsBySession: Record<string, SubagentActivityItem[]>;
+  sessionMailBySession: Record<string, SessionMailRecord_Serialize[]>;
   pendingReviews: ReviewProposalView_Serialize[];
   reviewInboxLoading: boolean;
   memoryContents: MemoryContentsView_Serialize | null;
@@ -505,6 +507,7 @@ export interface AppActions {
   setPlanMode: (enabled: boolean) => void;
   togglePlanMode: () => void;
   loadSessionPlans: (sessionId: string) => Promise<PlanRecord_Serialize[]>;
+  loadSessionMail: (sessionId: string) => Promise<SessionMailRecord_Serialize[]>;
   decidePlan: (
     planId: string,
     status: PlanStatus,
@@ -790,6 +793,7 @@ export function evictSessionData(state: AppState, sessionId: string): Partial<Ap
     plansBySession: omitKey(state.plansBySession, sessionId),
     todosBySession: omitKey(state.todosBySession, sessionId),
     subagentsBySession: omitKey(state.subagentsBySession, sessionId),
+    sessionMailBySession: omitKey(state.sessionMailBySession, sessionId),
     activeBrowserUrlBySession: omitKey(state.activeBrowserUrlBySession, sessionId),
     worktreeStatusBySession: omitKey(state.worktreeStatusBySession, sessionId),
     compactingBySession: omitKey(state.compactingBySession, sessionId),
@@ -1059,6 +1063,7 @@ export function createInitialAppState(runtime: RuntimeMode): AppState {
     plansBySession: {},
     todosBySession: {},
     subagentsBySession: {},
+    sessionMailBySession: {},
     pendingReviews: [],
     reviewInboxLoading: false,
     memoryContents: null,
@@ -1282,6 +1287,7 @@ export type ChatSlice = Pick<
   | "setPlanMode"
   | "togglePlanMode"
   | "loadSessionPlans"
+  | "loadSessionMail"
   | "decidePlan"
   | "approveAndExecutePlan"
   | "requestPlanChanges"

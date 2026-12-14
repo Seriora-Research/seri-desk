@@ -288,7 +288,13 @@ pub struct SessionMailRecord {
     pub project_id: String,
     pub from_session_id: Option<String>,
     pub from_agent_name: Option<String>,
+    #[serde(default)]
+    pub from_session_title: Option<String>,
     pub to_session_id: String,
+    #[serde(default)]
+    pub to_agent_name: Option<String>,
+    #[serde(default)]
+    pub to_session_title: Option<String>,
     pub kind: MailboxMessageKind,
     pub hop_depth: u32,
     pub correlation_id: Option<String>,

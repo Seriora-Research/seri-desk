@@ -1,7 +1,9 @@
 import type { SessionSummary } from "../../bindings/tauri";
 import { formatError, GENERAL_PROJECT_ID } from "../../lib/ipc";
+import { deriveInitialSessionTitle } from "../../lib/sessionTitle";
 import {
   type AppState,
+  buildSessionsById,
   createInitialAppState,
   evictSessionData,
   resolveFallbackProjectId,
@@ -133,7 +135,7 @@ export const createWorkspaceSlice: SliceCreator<WorkspaceSlice> = (ctx) => {
 
         // Immediately start loading the active transcript; defer checkpoints until CheckpointPanel opens.
         const transcriptPromise = nextSessionId
-          ? get().loadTranscript(nextSessionId)
+          ? Promise.all([get().loadTranscript(nextSessionId), get().loadSessionMail(nextSessionId)])
           : Promise.resolve(null);
 
         await Promise.all([
@@ -560,6 +562,7 @@ export const createWorkspaceSlice: SliceCreator<WorkspaceSlice> = (ctx) => {
         return;
       }
       set({ splitSessionId: sessionId });
+      void get().loadSessionMail(sessionId);
       if (!get().transcriptsBySession[sessionId]) {
         try {
           const transcript = await client.loadSessionTranscript(sessionId);
@@ -647,16 +650,47 @@ export const createWorkspaceSlice: SliceCreator<WorkspaceSlice> = (ctx) => {
     async sendSessionMail(input) {
       set({ error: null });
       try {
-        const response = await client.sendSessionMail(input);
+        let resolvedFromSessionId = input.fromSessionId ?? null;
+        if (
+          !resolvedFromSessionId &&
+          !get().activeSessionId &&
+          input.projectId === get().activeProjectId
+        ) {
+          const initialTitle = deriveInitialSessionTitle(input.body, 0);
+          const created = await get().createSession(initialTitle);
+          if (created) {
+            resolvedFromSessionId = created.id;
+          }
+        }
+        const payload =
+          resolvedFromSessionId !== (input.fromSessionId ?? null)
+            ? { ...input, fromSessionId: resolvedFromSessionId }
+            : input;
+        const response = await client.sendSessionMail(payload);
         const list = await client.listSessions(input.projectId).catch(() => null);
         if (list) {
-          set((state) => ({
-            sessionsByProject: {
+          set((state) => {
+            const nextByProject = {
               ...state.sessionsByProject,
               [input.projectId]: list,
-            },
-          }));
+            };
+            return {
+              sessionsByProject: nextByProject,
+              sessionsById: buildSessionsById(nextByProject),
+            };
+          });
         }
+        const refreshTargets = new Set<string>([response.mail.toSessionId]);
+        if (resolvedFromSessionId) {
+          refreshTargets.add(resolvedFromSessionId);
+        }
+        const refreshTasks: Promise<unknown>[] = Array.from(refreshTargets, (sid) =>
+          get().loadSessionMail(sid),
+        );
+        if (resolvedFromSessionId && payload.recordInSenderTranscript) {
+          refreshTasks.push(get().loadTranscript(resolvedFromSessionId));
+        }
+        await Promise.all(refreshTasks);
         return response;
       } catch (err) {
         set({ error: formatError(err) });
@@ -734,7 +768,10 @@ export const createWorkspaceSlice: SliceCreator<WorkspaceSlice> = (ctx) => {
         return;
       }
 
-      if (!liveStreamStore.getState().streamingBySession[sessionId]?.turnActive) {
+      if (
+        event.type !== "error" &&
+        !liveStreamStore.getState().streamingBySession[sessionId]?.turnActive
+      ) {
         liveStreamStore.getState().patchSessionStream(sessionId, (current) => ({
           ...current,
           turnActive: true,
@@ -946,15 +983,74 @@ export const createWorkspaceSlice: SliceCreator<WorkspaceSlice> = (ctx) => {
     },
 
     handleMailboxUpdated(payload) {
-      const { projectId, toSessionId, unreadMailCount } = payload;
-      set((state) => ({
-        sessionsByProject: {
-          ...state.sessionsByProject,
-          [projectId]: (state.sessionsByProject[projectId] ?? []).map((s) =>
-            s.id === toSessionId ? { ...s, unreadMailCount } : s,
-          ),
-        },
-      }));
+      const { projectId, toSessionId, fromSessionId, unreadMailCount } = payload;
+      const { activeSessionId, splitSessionId } = get();
+      const affectedIds = new Set<string>([toSessionId]);
+      if (fromSessionId && fromSessionId !== toSessionId) {
+        affectedIds.add(fromSessionId);
+      }
+
+      const visibleIds: string[] = [];
+      const staleNonVisibleIds: string[] = [];
+      for (const sid of affectedIds) {
+        if (activeSessionId === sid || splitSessionId === sid) {
+          visibleIds.push(sid);
+        } else {
+          staleNonVisibleIds.push(sid);
+        }
+      }
+
+      set((state) => {
+        const existingList = state.sessionsByProject[projectId];
+        const nextSessionsByProject = existingList
+          ? {
+              ...state.sessionsByProject,
+              [projectId]: existingList.map((s) =>
+                s.id === toSessionId ? { ...s, unreadMailCount } : s,
+              ),
+            }
+          : state.sessionsByProject;
+        const existingById = state.sessionsById[toSessionId];
+        const nextSessionsById = existingById
+          ? {
+              ...state.sessionsById,
+              [toSessionId]: { ...existingById, unreadMailCount },
+            }
+          : buildSessionsById(nextSessionsByProject);
+
+        let nextTranscripts = state.transcriptsBySession;
+        let nextLruOrder = state.transcriptLruOrder;
+        let transcriptsChanged = false;
+        for (const sid of staleNonVisibleIds) {
+          if (sid in nextTranscripts) {
+            if (!transcriptsChanged) {
+              nextTranscripts = { ...nextTranscripts };
+              transcriptsChanged = true;
+            }
+            delete nextTranscripts[sid];
+          }
+        }
+        if (transcriptsChanged) {
+          const staleSet = new Set(staleNonVisibleIds);
+          nextLruOrder = state.transcriptLruOrder.filter((id) => !staleSet.has(id));
+        }
+
+        return {
+          sessionsByProject: nextSessionsByProject,
+          sessionsById: nextSessionsById,
+          ...(transcriptsChanged
+            ? {
+                transcriptsBySession: nextTranscripts,
+                transcriptLruOrder: nextLruOrder,
+              }
+            : {}),
+        };
+      });
+
+      for (const sid of visibleIds) {
+        void get().loadSessionMail(sid);
+        void get().loadTranscript(sid);
+      }
     },
 
     handleSessionInterruptRequested(payload) {

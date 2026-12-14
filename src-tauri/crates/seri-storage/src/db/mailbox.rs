@@ -432,11 +432,13 @@ impl Database {
 
         let record = tx
             .prepare_cached(
-                "SELECT m.id, m.project_id, m.from_session_id, s.agent_name, m.to_session_id,
+                "SELECT m.id, m.project_id, m.from_session_id, sf.agent_name, sf.title,
+                        m.to_session_id, st.agent_name, st.title,
                         m.kind, m.hop_depth, m.correlation_id, m.body, m.context_refs_json,
                         m.status, m.created_at_ms, m.delivered_at_ms, m.processed_at_ms
                  FROM session_mailbox m
-                 LEFT JOIN sessions s ON s.id = m.from_session_id
+                 LEFT JOIN sessions sf ON sf.id = m.from_session_id
+                 LEFT JOIN sessions st ON st.id = m.to_session_id
                  WHERE m.id = ?1",
             )?
             .query_row(params![id], map_session_mail_row)?;
@@ -453,11 +455,13 @@ impl Database {
         let conn = self.read_lock()?;
         let capped = i64::from(limit.clamp(1, 200));
         let mut stmt = conn.prepare_cached(
-            "SELECT m.id, m.project_id, m.from_session_id, s.agent_name, m.to_session_id,
+            "SELECT m.id, m.project_id, m.from_session_id, sf.agent_name, sf.title,
+                    m.to_session_id, st.agent_name, st.title,
                     m.kind, m.hop_depth, m.correlation_id, m.body, m.context_refs_json,
                     m.status, m.created_at_ms, m.delivered_at_ms, m.processed_at_ms
              FROM session_mailbox m
-             LEFT JOIN sessions s ON s.id = m.from_session_id
+             LEFT JOIN sessions sf ON sf.id = m.from_session_id
+             LEFT JOIN sessions st ON st.id = m.to_session_id
              WHERE m.to_session_id = ?1
                AND (?2 IS NULL OR m.status = ?2)
              ORDER BY m.created_at_ms ASC
@@ -467,6 +471,33 @@ impl Database {
             params![session_id.trim(), status.map(|s| s.as_str()), capped],
             map_session_mail_row,
         )?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    pub fn list_session_mail_activity(
+        &self,
+        session_id: &str,
+        limit: u32,
+    ) -> Result<Vec<SessionMailRecord>, StorageError> {
+        let conn = self.read_lock()?;
+        let capped = i64::from(limit.clamp(1, 200));
+        let mut stmt = conn.prepare_cached(
+            "SELECT m.id, m.project_id, m.from_session_id, sf.agent_name, sf.title,
+                    m.to_session_id, st.agent_name, st.title,
+                    m.kind, m.hop_depth, m.correlation_id, m.body, m.context_refs_json,
+                    m.status, m.created_at_ms, m.delivered_at_ms, m.processed_at_ms
+             FROM session_mailbox m
+             LEFT JOIN sessions sf ON sf.id = m.from_session_id
+             LEFT JOIN sessions st ON st.id = m.to_session_id
+             WHERE m.to_session_id = ?1 OR m.from_session_id = ?1
+             ORDER BY m.created_at_ms ASC
+             LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![session_id.trim(), capped], map_session_mail_row)?;
         let mut out = Vec::new();
         for row in rows {
             out.push(row?);
@@ -496,11 +527,13 @@ impl Database {
         let tx = conn.transaction()?;
 
         let mut stmt = tx.prepare_cached(
-            "SELECT m.id, m.project_id, m.from_session_id, s.agent_name, m.to_session_id,
+            "SELECT m.id, m.project_id, m.from_session_id, sf.agent_name, sf.title,
+                    m.to_session_id, st.agent_name, st.title,
                     m.kind, m.hop_depth, m.correlation_id, m.body, m.context_refs_json,
                     m.status, m.created_at_ms, m.delivered_at_ms, m.processed_at_ms
              FROM session_mailbox m
-             LEFT JOIN sessions s ON s.id = m.from_session_id
+             LEFT JOIN sessions sf ON sf.id = m.from_session_id
+             LEFT JOIN sessions st ON st.id = m.to_session_id
              WHERE m.to_session_id = ?1 AND m.status = 'unread'
              ORDER BY m.created_at_ms ASC",
         )?;
@@ -567,11 +600,13 @@ impl Database {
         let cap = limit.clamp(1, 200) as i64;
         let conn = self.read_lock()?;
         let mut stmt = conn.prepare_cached(
-            "SELECT m.id, m.project_id, m.from_session_id, s.agent_name, m.to_session_id,
+            "SELECT m.id, m.project_id, m.from_session_id, sf.agent_name, sf.title,
+                    m.to_session_id, st.agent_name, st.title,
                     m.kind, m.hop_depth, m.correlation_id, m.body, m.context_refs_json,
                     m.status, m.created_at_ms, m.delivered_at_ms, m.processed_at_ms
              FROM session_mailbox m
-             LEFT JOIN sessions s ON s.id = m.from_session_id
+             LEFT JOIN sessions sf ON sf.id = m.from_session_id
+             LEFT JOIN sessions st ON st.id = m.to_session_id
              WHERE m.correlation_id = ?1
              ORDER BY m.created_at_ms ASC
              LIMIT ?2",
@@ -584,12 +619,12 @@ impl Database {
 }
 
 fn map_session_mail_row(row: &Row<'_>) -> rusqlite::Result<SessionMailRecord> {
-    let kind_raw: String = row.get(5)?;
+    let kind_raw: String = row.get(8)?;
     let kind = MailboxMessageKind::from_db_str(&kind_raw).unwrap_or(MailboxMessageKind::Task);
-    let hop_raw: i64 = row.get(6)?;
-    let refs_json: String = row.get(9)?;
+    let hop_raw: i64 = row.get(9)?;
+    let refs_json: String = row.get(12)?;
     let context_refs: Vec<MailboxContextRef> = serde_json::from_str(&refs_json).unwrap_or_default();
-    let status_raw: String = row.get(10)?;
+    let status_raw: String = row.get(13)?;
     let status =
         MailboxMessageStatus::from_db_str(&status_raw).unwrap_or(MailboxMessageStatus::Unread);
 
@@ -598,15 +633,18 @@ fn map_session_mail_row(row: &Row<'_>) -> rusqlite::Result<SessionMailRecord> {
         project_id: row.get(1)?,
         from_session_id: row.get(2)?,
         from_agent_name: row.get(3)?,
-        to_session_id: row.get(4)?,
+        from_session_title: row.get(4)?,
+        to_session_id: row.get(5)?,
+        to_agent_name: row.get(6)?,
+        to_session_title: row.get(7)?,
         kind,
         hop_depth: u32::try_from(hop_raw.max(0)).unwrap_or(u32::MAX),
-        correlation_id: row.get(7)?,
-        body: row.get(8)?,
+        correlation_id: row.get(10)?,
+        body: row.get(11)?,
         context_refs,
         status,
-        created_at_ms: row.get(11)?,
-        delivered_at_ms: row.get(12)?,
-        processed_at_ms: row.get(13)?,
+        created_at_ms: row.get(14)?,
+        delivered_at_ms: row.get(15)?,
+        processed_at_ms: row.get(16)?,
     })
 }

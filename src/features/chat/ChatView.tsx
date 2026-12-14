@@ -1,6 +1,10 @@
 import { AlertCircle, Folder, Globe } from "lucide-react";
 import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef } from "react";
-import type { InterruptResponse_Deserialize, SessionAgentState } from "../../bindings/tauri";
+import type {
+  InterruptResponse_Deserialize,
+  SessionAgentState,
+  SessionMailRecord_Serialize,
+} from "../../bindings/tauri";
 import { SeriLogo } from "../../components/SeriLogo";
 import {
   useActiveLiveStreamStore,
@@ -9,6 +13,7 @@ import {
 } from "../../stores/appStore";
 import { ChatComposer } from "./ChatComposer";
 import type { SelectedModel } from "./chatModels";
+import { MailboxActivityStrip } from "./MailboxActivityStrip";
 import { MessageBubble, OptimisticUserBubble, StreamingAssistantBubble } from "./MessageBubble";
 import { SubagentActivityBar } from "./SubagentCard";
 import { TodoBlock } from "./TodoBlock";
@@ -144,6 +149,9 @@ export function ChatView() {
   );
   const sessionSubagents = useAppSelector((s) =>
     s.activeSessionId ? (s.subagentsBySession[s.activeSessionId] ?? EMPTY_ARRAY) : EMPTY_ARRAY,
+  );
+  const sessionMail = useAppSelector((s) =>
+    s.activeSessionId ? (s.sessionMailBySession[s.activeSessionId] ?? EMPTY_ARRAY) : EMPTY_ARRAY,
   );
   const activeArenaRun = useAppSelector((s) =>
     s.activeSessionId ? (s.arenaRunsBySession[s.activeSessionId] ?? null) : null,
@@ -318,7 +326,33 @@ export function ChatView() {
     };
   }, []);
 
-  const scrollTriggerKey = `${activeSessionId ?? ""}:${visibleMessages.length}:${turnActive ? 1 : 0}:${pendingInterrupt?.interruptId ?? ""}:${sessionPlans.length}:${sessionTodos.length}:${sessionSubagents.length}:${hasInlineArena ? 1 : 0}:${activeArenaRun?.runId ?? ""}:${activeArenaRun?.graftPreview ? 1 : 0}:${activeArenaRun?.appliedLaneId ?? ""}:${hasInlinePersistent ? 1 : 0}:${activePersistentRun?.status ?? ""}:${activePersistentRun?.cycles.length ?? 0}:${hasInlineSwarm ? 1 : 0}:${activeSwarmRun?.status ?? ""}:${activeSwarmRun?.boardMessages.length ?? 0}`;
+  const visibleSessionMail = useMemo(() => {
+    if (!activeSession || sessionMail.length === 0) {
+      return EMPTY_ARRAY as readonly SessionMailRecord_Serialize[];
+    }
+    const swarmWorkerIds = new Set<string>();
+    if (activeSwarmRun) {
+      for (const worker of activeSwarmRun.workers) {
+        swarmWorkerIds.add(worker.sessionId);
+      }
+    }
+    const isSwarmHost = Boolean(activeSwarmRun) || activeSession.title.startsWith("Swarm · ");
+    if (isSwarmHost) {
+      for (const child of childAgentSessions) {
+        swarmWorkerIds.add(child.id);
+      }
+    }
+    if (swarmWorkerIds.size === 0) {
+      return sessionMail;
+    }
+    return sessionMail.filter((mail) => {
+      const peerId =
+        mail.fromSessionId === activeSession.id ? mail.toSessionId : mail.fromSessionId;
+      return !peerId || !swarmWorkerIds.has(peerId);
+    });
+  }, [activeSession, activeSwarmRun, childAgentSessions, sessionMail]);
+
+  const scrollTriggerKey = `${activeSessionId ?? ""}:${visibleMessages.length}:${turnActive ? 1 : 0}:${pendingInterrupt?.interruptId ?? ""}:${sessionPlans.length}:${sessionTodos.length}:${sessionSubagents.length}:${visibleSessionMail.length}:${hasInlineArena ? 1 : 0}:${activeArenaRun?.runId ?? ""}:${activeArenaRun?.graftPreview ? 1 : 0}:${activeArenaRun?.appliedLaneId ?? ""}:${hasInlinePersistent ? 1 : 0}:${activePersistentRun?.status ?? ""}:${activePersistentRun?.cycles.length ?? 0}:${hasInlineSwarm ? 1 : 0}:${activeSwarmRun?.status ?? ""}:${activeSwarmRun?.boardMessages.length ?? 0}`;
   const prevScrollKeyRef = useRef<string | null>(null);
   useEffect(() => {
     if (lastSessionIdRef.current !== activeSessionId) {
@@ -339,6 +373,7 @@ export function ChatView() {
       activeSession.agentState !== "working" &&
       activeSession.agentState !== "waiting-human" &&
       activeSession.unreadMailCount === 0 &&
+      visibleSessionMail.length === 0 &&
       !pendingInterrupt &&
       sessionPlans.length === 0 &&
       sessionTodos.length === 0 &&
@@ -353,6 +388,47 @@ export function ChatView() {
     compactWindowStart > 0
       ? transcriptItems.findIndex((item) => item.firstSeq >= compactWindowStart)
       : -1;
+
+  const hasInlineMode = hasInlineArena || hasInlinePersistent || hasInlineSwarm;
+  const modeSplitIndex = hasInlineMode
+    ? Math.min(transcriptItems.length, 2)
+    : transcriptItems.length;
+  const preModeItems = hasInlineMode ? transcriptItems.slice(0, modeSplitIndex) : transcriptItems;
+  const postModeItems = hasInlineMode ? transcriptItems.slice(modeSplitIndex) : EMPTY_ARRAY;
+
+  const renderTranscriptRow = (item: TranscriptRenderItem, idx: number) => (
+    <div key={item.key} className="ds-transcript-row flex min-w-0 flex-col gap-6">
+      {idx === firstActiveWindowIdx && firstActiveWindowIdx > 0 && (
+        <div className="flex items-center gap-3 text-[11px] text-[var(--ds-text-muted)]">
+          <div className="h-px flex-1 bg-[var(--ds-border-color)]" />
+          <span className="font-mono">Compacted earlier messages</span>
+          <div className="h-px flex-1 bg-[var(--ds-border-color)]" />
+        </div>
+      )}
+      {item.kind === "user" ? (
+        <MessageBubble
+          message={item.message}
+          onFork={handleFork}
+          onUndo={handleUndo}
+          onForkAndRerun={handleForkAndRerun}
+          onOpenFile={handleOpenFile}
+        />
+      ) : (
+        <MessageBubble
+          message={item.primaryMessage}
+          turnMeta={item.turnMeta}
+          mergedToolActivities={item.mergedToolActivities}
+          mergedText={item.mergedText}
+          mergedImages={item.mergedImages}
+          workDurationMs={item.workDurationMs}
+          onFork={handleFork}
+          onUndo={handleUndo}
+          onForkAndRerun={handleForkAndRerun}
+          onOpenFile={handleOpenFile}
+        />
+      )}
+    </div>
+  );
 
   return (
     <main className="flex min-w-0 flex-1 flex-col overflow-hidden rounded-tl-[12px] bg-[var(--ds-bg-canvas)]">
@@ -432,39 +508,27 @@ export function ChatView() {
           </div>
         ) : (
           <div className="mx-auto flex w-full min-w-0 max-w-3xl flex-col gap-6">
-            {transcriptItems.map((item, idx) => (
-              <div key={item.key} className="ds-transcript-row flex min-w-0 flex-col gap-6">
-                {idx === firstActiveWindowIdx && firstActiveWindowIdx > 0 && (
-                  <div className="flex items-center gap-3 text-[11px] text-[var(--ds-text-muted)]">
-                    <div className="h-px flex-1 bg-[var(--ds-border-color)]" />
-                    <span className="font-mono">Compacted earlier messages</span>
-                    <div className="h-px flex-1 bg-[var(--ds-border-color)]" />
-                  </div>
-                )}
-                {item.kind === "user" ? (
-                  <MessageBubble
-                    message={item.message}
-                    onFork={handleFork}
-                    onUndo={handleUndo}
-                    onForkAndRerun={handleForkAndRerun}
-                    onOpenFile={handleOpenFile}
-                  />
-                ) : (
-                  <MessageBubble
-                    message={item.primaryMessage}
-                    turnMeta={item.turnMeta}
-                    mergedToolActivities={item.mergedToolActivities}
-                    mergedText={item.mergedText}
-                    mergedImages={item.mergedImages}
-                    workDurationMs={item.workDurationMs}
-                    onFork={handleFork}
-                    onUndo={handleUndo}
-                    onForkAndRerun={handleForkAndRerun}
-                    onOpenFile={handleOpenFile}
-                  />
-                )}
-              </div>
-            ))}
+            {preModeItems.map((item, idx) => renderTranscriptRow(item, idx))}
+
+            {activeSession && hasInlineArena && (
+              <Suspense fallback={null}>
+                <ArenaInlinePanel sessionId={activeSession.id} />
+              </Suspense>
+            )}
+
+            {activeSession && hasInlinePersistent && (
+              <Suspense fallback={null}>
+                <PersistentInlinePanel sessionId={activeSession.id} />
+              </Suspense>
+            )}
+
+            {activeSession && hasInlineSwarm && (
+              <Suspense fallback={null}>
+                <SwarmInlinePanel sessionId={activeSession.id} />
+              </Suspense>
+            )}
+
+            {postModeItems.map((item, idx) => renderTranscriptRow(item, modeSplitIndex + idx))}
 
             {activeSession && (
               <LiveTurnRegion
@@ -507,22 +571,12 @@ export function ChatView() {
               </Suspense>
             )}
 
-            {activeSession && hasInlineArena && (
-              <Suspense fallback={null}>
-                <ArenaInlinePanel sessionId={activeSession.id} />
-              </Suspense>
-            )}
-
-            {activeSession && hasInlinePersistent && (
-              <Suspense fallback={null}>
-                <PersistentInlinePanel sessionId={activeSession.id} />
-              </Suspense>
-            )}
-
-            {activeSession && hasInlineSwarm && (
-              <Suspense fallback={null}>
-                <SwarmInlinePanel sessionId={activeSession.id} />
-              </Suspense>
+            {activeSession && visibleSessionMail.length > 0 && (
+              <MailboxActivityStrip
+                activeSessionId={activeSession.id}
+                items={visibleSessionMail}
+                onOpenSession={handleOpenChildSession}
+              />
             )}
           </div>
         )}

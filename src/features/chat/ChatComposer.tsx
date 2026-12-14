@@ -32,7 +32,7 @@ import {
   useRef,
   useState,
 } from "react";
-import type { AttachedImageView, SessionSummary } from "../../bindings/tauri";
+import type { AttachedImageView, ReasoningEffort, SessionSummary } from "../../bindings/tauri";
 import {
   type AppActions,
   type AppState,
@@ -42,6 +42,7 @@ import {
 import { MAX_IMAGE_BYTES, type SelectedModel } from "./chatModels";
 import { ModelSwitcher } from "./ModelSwitcher";
 import { PermissionSwitcher } from "./PermissionSwitcher";
+import { buildFallbackMailRoute } from "./sessionMail";
 import {
   buildSlashCommands,
   filterSlashCommands,
@@ -258,6 +259,7 @@ interface ComposerDraftSectionProps {
   activeSessionId: string | null;
   turnActive: boolean;
   selectedModel: SelectedModel | null;
+  selectedEffort: ReasoningEffort;
   planMode: boolean;
   activeSkills: AppState["activeSkills"];
   peerAgents: readonly SessionSummary[];
@@ -300,6 +302,7 @@ const ComposerDraftSection = memo(function ComposerDraftSection({
   activeSessionId,
   turnActive,
   selectedModel,
+  selectedEffort,
   planMode,
   activeSkills,
   peerAgents,
@@ -695,6 +698,8 @@ const ComposerDraftSection = memo(function ComposerDraftSection({
         kind: "task",
         contextRefs: [],
         wake: true,
+        recordInSenderTranscript: true,
+        ...buildFallbackMailRoute(selectedModel, selectedEffort),
       });
       if (res) {
         onShowNotice(`Sent to ${targetDisplay}`, 2200);
@@ -712,6 +717,8 @@ const ComposerDraftSection = memo(function ComposerDraftSection({
         kind: "task",
         contextRefs: [],
         wake: true,
+        recordInSenderTranscript: true,
+        ...buildFallbackMailRoute(selectedModel, selectedEffort),
       });
       if (res) {
         onShowNotice(`Sent to @${parsedDirectMail.handle}`, 2200);
@@ -1080,6 +1087,7 @@ export const ChatComposer = memo(function ChatComposer() {
     s.activeSessionId ? Boolean(s.activeStreamingSessionIds[s.activeSessionId]) : false,
   );
   const selectedModel = useAppSelector((s) => s.selectedModel);
+  const selectedEffort = useAppSelector((s) => s.selectedEffort);
   const planMode = useAppSelector((s) => s.planMode);
   const activeSkills = useAppSelector((s) => s.activeSkills);
   const composerDraftRequest = useAppSelector((s) => s.composerDraftRequest);
@@ -1372,6 +1380,7 @@ export const ChatComposer = memo(function ChatComposer() {
         activeSessionId={activeSessionId}
         turnActive={turnActive}
         selectedModel={selectedModel}
+        selectedEffort={selectedEffort}
         planMode={planMode}
         activeSkills={activeSkills}
         peerAgents={peerAgents}
