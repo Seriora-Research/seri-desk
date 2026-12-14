@@ -10,7 +10,7 @@ use crate::models::{
 use crate::redact::redact_text;
 
 use super::projects::{
-    get_project_tx, get_session_tx, map_session_row, DEFAULT_SESSION_TITLE, SESSION_SELECT_SQL,
+    get_project_tx, get_session_tx, map_session_row, DEFAULT_SESSION_TITLE, FIND_SESSION_BY_REF_SQL,
 };
 use super::{now_ms, Database};
 
@@ -212,24 +212,20 @@ impl Database {
         }
         let handle = trimmed.trim_start_matches('@').to_ascii_lowercase();
         let conn = self.read_lock()?;
-        let sql = format!(
-            "{SESSION_SELECT_SQL}
-             WHERE s.project_id = ?1
-               AND (s.id = ?2 OR LOWER(s.agent_name) = ?3)
-             LIMIT 1"
-        );
-        conn.query_row(&sql, params![project_id, trimmed, handle], map_session_row)
-            .optional()
-            .map_err(StorageError::from)
+        let mut stmt = conn.prepare_cached(FIND_SESSION_BY_REF_SQL)?;
+        let session = stmt
+            .query_row(params![project_id, trimmed, handle], map_session_row)
+            .optional()?;
+        Ok(session)
     }
 
     pub fn count_project_agent_sessions(&self, project_id: &str) -> Result<usize, StorageError> {
         let conn = self.read_lock()?;
-        let count: i64 = conn.query_row(
-            "SELECT COUNT(*) FROM sessions WHERE project_id = ?1 AND agent_name IS NOT NULL",
-            params![project_id.trim()],
-            |row| row.get(0),
-        )?;
+        let count: i64 = conn
+            .prepare_cached(
+                "SELECT COUNT(*) FROM sessions WHERE project_id = ?1 AND agent_name IS NOT NULL",
+            )?
+            .query_row(params![project_id.trim()], |row| row.get(0))?;
         Ok(usize::try_from(count.max(0)).unwrap_or(0))
     }
 
@@ -239,10 +235,11 @@ impl Database {
         state: SessionAgentState,
     ) -> Result<bool, StorageError> {
         let conn = self.lock()?;
-        let updated = conn.execute(
-            "UPDATE sessions SET agent_state = ?2, updated_at_ms = ?3 WHERE id = ?1",
-            params![session_id.trim(), state.as_str(), now_ms()],
-        )?;
+        let updated = conn
+            .prepare_cached(
+                "UPDATE sessions SET agent_state = ?2, updated_at_ms = ?3 WHERE id = ?1",
+            )?
+            .execute(params![session_id.trim(), state.as_str(), now_ms()])?;
         Ok(updated > 0)
     }
 
@@ -413,36 +410,36 @@ impl Database {
             }
         }
 
-        tx.execute(
+        tx.prepare_cached(
             "INSERT INTO session_mailbox (
                 id, project_id, from_session_id, to_session_id, kind,
                 hop_depth, correlation_id, body, context_refs_json,
                 status, created_at_ms
              ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'unread', ?10)",
-            params![
-                id,
-                project_id,
-                from_id,
-                to_session_id,
-                input.kind.as_str(),
-                i64::from(input.hop_depth),
-                correlation_id,
-                redacted_body,
-                refs_json,
-                now,
-            ],
-        )?;
+        )?
+        .execute(params![
+            id,
+            project_id,
+            from_id,
+            to_session_id,
+            input.kind.as_str(),
+            i64::from(input.hop_depth),
+            correlation_id,
+            redacted_body,
+            refs_json,
+            now,
+        ])?;
 
-        let record = tx.query_row(
-            "SELECT m.id, m.project_id, m.from_session_id, s.agent_name, m.to_session_id,
-                    m.kind, m.hop_depth, m.correlation_id, m.body, m.context_refs_json,
-                    m.status, m.created_at_ms, m.delivered_at_ms, m.processed_at_ms
-             FROM session_mailbox m
-             LEFT JOIN sessions s ON s.id = m.from_session_id
-             WHERE m.id = ?1",
-            params![id],
-            map_session_mail_row,
-        )?;
+        let record = tx
+            .prepare_cached(
+                "SELECT m.id, m.project_id, m.from_session_id, s.agent_name, m.to_session_id,
+                        m.kind, m.hop_depth, m.correlation_id, m.body, m.context_refs_json,
+                        m.status, m.created_at_ms, m.delivered_at_ms, m.processed_at_ms
+                 FROM session_mailbox m
+                 LEFT JOIN sessions s ON s.id = m.from_session_id
+                 WHERE m.id = ?1",
+            )?
+            .query_row(params![id], map_session_mail_row)?;
         tx.commit()?;
         Ok(record)
     }
@@ -455,7 +452,7 @@ impl Database {
     ) -> Result<Vec<SessionMailRecord>, StorageError> {
         let conn = self.read_lock()?;
         let capped = i64::from(limit.clamp(1, 200));
-        let mut stmt = conn.prepare(
+        let mut stmt = conn.prepare_cached(
             "SELECT m.id, m.project_id, m.from_session_id, s.agent_name, m.to_session_id,
                     m.kind, m.hop_depth, m.correlation_id, m.body, m.context_refs_json,
                     m.status, m.created_at_ms, m.delivered_at_ms, m.processed_at_ms
@@ -479,11 +476,11 @@ impl Database {
 
     pub fn count_unread_mail(&self, session_id: &str) -> Result<u32, StorageError> {
         let conn = self.read_lock()?;
-        let count: i64 = conn.query_row(
-            "SELECT COUNT(*) FROM session_mailbox WHERE to_session_id = ?1 AND status = 'unread'",
-            params![session_id.trim()],
-            |row| row.get(0),
-        )?;
+        let count: i64 = conn
+            .prepare_cached(
+                "SELECT COUNT(*) FROM session_mailbox WHERE to_session_id = ?1 AND status = 'unread'",
+            )?
+            .query_row(params![session_id.trim()], |row| row.get(0))?;
         Ok(u32::try_from(count.max(0)).unwrap_or(u32::MAX))
     }
 
@@ -498,7 +495,7 @@ impl Database {
         let mut conn = self.lock()?;
         let tx = conn.transaction()?;
 
-        let mut stmt = tx.prepare(
+        let mut stmt = tx.prepare_cached(
             "SELECT m.id, m.project_id, m.from_session_id, s.agent_name, m.to_session_id,
                     m.kind, m.hop_depth, m.correlation_id, m.body, m.context_refs_json,
                     m.status, m.created_at_ms, m.delivered_at_ms, m.processed_at_ms
@@ -518,13 +515,13 @@ impl Database {
         drop(stmt);
 
         if !claimed.is_empty() {
+            let mut update_stmt = tx.prepare_cached(
+                "UPDATE session_mailbox
+                 SET status = 'delivered', delivered_at_ms = ?2
+                 WHERE id = ?1 AND status = 'unread'",
+            )?;
             for rec in &claimed {
-                tx.execute(
-                    "UPDATE session_mailbox
-                     SET status = 'delivered', delivered_at_ms = ?2
-                     WHERE id = ?1 AND status = 'unread'",
-                    params![rec.id, now],
-                )?;
+                update_stmt.execute(params![rec.id, now])?;
             }
         }
         tx.commit()?;
@@ -543,15 +540,16 @@ impl Database {
         let mut conn = self.lock()?;
         let tx = conn.transaction()?;
         let mut updated = 0usize;
-        for id in ids {
-            let rows = tx.execute(
+        {
+            let mut update_stmt = tx.prepare_cached(
                 "UPDATE session_mailbox
                  SET status = ?2,
                      processed_at_ms = CASE WHEN ?2 IN ('processed', 'dropped') THEN ?3 ELSE processed_at_ms END
                  WHERE id = ?1",
-                params![id.trim(), status.as_str(), now],
             )?;
-            updated += rows;
+            for id in ids {
+                updated += update_stmt.execute(params![id.trim(), status.as_str(), now])?;
+            }
         }
         tx.commit()?;
         Ok(updated)
@@ -568,7 +566,7 @@ impl Database {
         }
         let cap = limit.clamp(1, 200) as i64;
         let conn = self.read_lock()?;
-        let mut stmt = conn.prepare(
+        let mut stmt = conn.prepare_cached(
             "SELECT m.id, m.project_id, m.from_session_id, s.agent_name, m.to_session_id,
                     m.kind, m.hop_depth, m.correlation_id, m.body, m.context_refs_json,
                     m.status, m.created_at_ms, m.delivered_at_ms, m.processed_at_ms

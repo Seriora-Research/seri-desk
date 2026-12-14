@@ -64,6 +64,7 @@ pub(super) struct HydratingModelStreamer {
     db: Database,
     artifacts: ArtifactStore,
     session_id: String,
+    image_cache: tokio::sync::Mutex<HashMap<String, (String, String)>>,
 }
 
 impl HydratingModelStreamer {
@@ -78,28 +79,73 @@ impl HydratingModelStreamer {
             db,
             artifacts,
             session_id,
+            image_cache: tokio::sync::Mutex::new(HashMap::new()),
         }
     }
 
-    fn hydrate_messages(&self, messages: &mut [ChatMessage]) -> Result<(), ProviderError> {
+    pub(super) async fn hydrate_messages(
+        &self,
+        messages: &mut [ChatMessage],
+    ) -> Result<(), ProviderError> {
+        let mut missing_shas: Vec<String> = Vec::new();
+        {
+            let cache = self.image_cache.lock().await;
+            for msg in messages.iter() {
+                for part in &msg.parts {
+                    if let ContentPart::Artifact { sha256, .. } = part {
+                        if !cache.contains_key(sha256) && !missing_shas.contains(sha256) {
+                            missing_shas.push(sha256.clone());
+                        }
+                    }
+                }
+            }
+        }
+
+        if !missing_shas.is_empty() {
+            let db = self.db.clone();
+            let artifacts = self.artifacts.clone();
+            let session_id = self.session_id.clone();
+            let loaded = tokio::task::spawn_blocking(move || {
+                let mut entries = Vec::with_capacity(missing_shas.len());
+                for sha256 in missing_shas {
+                    let (mime, bytes) = artifacts
+                        .read_artifact(&db, &session_id, &sha256)
+                        .map_err(|err| {
+                            ProviderError::Protocol(format!(
+                                "failed to load image artifact '{sha256}': {err}"
+                            ))
+                        })?;
+                    let base64_data = BASE64_STANDARD.encode(&bytes);
+                    entries.push((sha256, (mime, base64_data)));
+                }
+                Ok::<_, ProviderError>(entries)
+            })
+            .await
+            .map_err(|err| {
+                ProviderError::Protocol(format!("image hydration worker failed: {err}"))
+            })??;
+
+            let mut cache = self.image_cache.lock().await;
+            for (sha256, entry) in loaded {
+                cache.insert(sha256, entry);
+            }
+        }
+
+        let cache = self.image_cache.lock().await;
         for msg in messages {
             for part in &mut msg.parts {
                 let sha256 = match part {
-                    ContentPart::Artifact { sha256, .. } => sha256.clone(),
+                    ContentPart::Artifact { sha256, .. } => sha256.as_str(),
                     _ => continue,
                 };
-                let (mime, bytes) = self
-                    .artifacts
-                    .read_artifact(&self.db, &self.session_id, &sha256)
-                    .map_err(|err| {
-                        ProviderError::Protocol(format!(
-                            "failed to load image artifact '{sha256}': {err}"
-                        ))
-                    })?;
-                let base64_data = BASE64_STANDARD.encode(&bytes);
+                let (mime, base64_data) = cache.get(sha256).ok_or_else(|| {
+                    ProviderError::Protocol(format!(
+                        "image artifact '{sha256}' missing from hydration cache"
+                    ))
+                })?;
                 *part = ContentPart::Image {
-                    media_type: mime,
-                    base64_data,
+                    media_type: mime.clone(),
+                    base64_data: base64_data.clone(),
                 };
             }
         }
@@ -115,7 +161,7 @@ impl ModelStreamer for HydratingModelStreamer {
     ) -> StreamFuture<'a> {
         Box::pin(async move {
             if request.capabilities.supports_vision {
-                self.hydrate_messages(&mut request.messages)?;
+                self.hydrate_messages(&mut request.messages).await?;
             }
             self.inner.stream(request, cancel).await
         })

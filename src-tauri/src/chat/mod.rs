@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::atomic::AtomicU32;
-use std::sync::{Arc, Mutex as StdMutex};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex as StdMutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
@@ -9,12 +9,12 @@ use base64::Engine;
 use serde::{Deserialize, Serialize};
 use seri_core::{
     build_stable_tier, build_system_prompt, build_volatile_tier, compact_conversation,
-    current_local_date, detect_git_branch, estimate_window_tokens, load_agents_md,
-    run_turn_with_guard, todo_list_from_messages, AgentRegistry, CompactionHold, CompactionOutcome,
-    ConversationArchive, DeltaCoalescer, DoneReason, InterruptResponse, MaxDuration, ModelStreamer,
-    NoopToolExecutor, PromptMode, PromptTiers, ProviderModelStreamer, ProviderSummaryGenerator,
-    RuntimePromptContext, SubagentRouteResolver, SummaryGenerator, SummaryRequest, TodoItem,
-    ToolExecutor, TrajectoryTurnMeta, TurnConfig, TurnContext, TurnEvent, ASK_USER_OVERLAY,
+    current_local_date, detect_git_branch, load_agents_md, run_turn_with_guard,
+    todo_list_from_messages, AgentRegistry, CompactionHold, CompactionOutcome, ConversationArchive,
+    DeltaCoalescer, DoneReason, InterruptResponse, MaxDuration, ModelStreamer, NoopToolExecutor,
+    PromptMode, PromptTiers, ProviderModelStreamer, ProviderSummaryGenerator, RuntimePromptContext,
+    SubagentRouteResolver, SummaryGenerator, SummaryRequest, TodoItem, ToolExecutor,
+    TrajectoryTurnMeta, TurnConfig, TurnContext, TurnEvent, ASK_USER_OVERLAY,
     DEFAULT_PRESERVE_RECENT_TOKENS, PLAN_MODE_OVERLAY,
 };
 use seri_extensions::{
@@ -29,6 +29,7 @@ use seri_storage::models::{
     PlanRecord, SessionAgentState, SessionRuntimeKind, SessionSummary, SessionWorkspaceMode,
     StoredMessage,
 };
+use seri_storage::redact::{redact_json_cow, redact_text_cow};
 use seri_tools::{
     parse_unified_file_diff, FileDiff, InterruptLifecycleEvent, PostToolHook, PreToolHook,
     ToolSuite,
@@ -212,14 +213,14 @@ pub(crate) fn load_session_transcript_impl(
         .db
         .load_session_compact_state(session_id)
         .map_err(|err| err.to_string())?;
-    let archive = ConversationArchive::from_stored_rows(
+    let mut archive = ConversationArchive::from_stored_rows(
         session_id,
         &stored,
         compact_state.window_start,
         compact_state.recap_json,
     )
     .map_err(|err| err.to_string())?;
-    let estimated_window_tokens = estimate_window_tokens(&archive.active_window());
+    let estimated_window_tokens = archive.estimate_active_window_tokens();
     let compact_window_start = u32::try_from(archive.compact.window_start).unwrap_or(u32::MAX);
     let plans = state
         .db
@@ -227,10 +228,71 @@ pub(crate) fn load_session_transcript_impl(
         .map_err(|err| err.to_string())?;
     let todos = todo_list_from_messages(&archive.messages);
 
-    let messages = stored
+    let messages = archive
+        .messages
         .into_iter()
-        .map(|row| stored_message_to_view(session_id, row))
-        .collect::<Result<Vec<_>, _>>()?;
+        .zip(stored)
+        .map(|(msg, row)| {
+            chat_message_to_view(
+                session_id,
+                u32::try_from(row.seq).unwrap_or(u32::MAX),
+                row.role,
+                row.created_at_ms,
+                msg,
+                false,
+            )
+        })
+        .collect();
+
+    Ok(SessionTranscriptView {
+        session,
+        messages,
+        plans,
+        todos,
+        compact_window_start,
+        estimated_window_tokens,
+    })
+}
+
+pub(super) fn build_transcript_view_from_archive(
+    state: &AppState,
+    session_id: &str,
+    mut archive: ConversationArchive,
+) -> Result<SessionTranscriptView, String> {
+    let session = state
+        .db
+        .get_session(session_id)
+        .map_err(|err| err.to_string())?
+        .ok_or_else(|| format!("Session '{session_id}' not found."))?;
+    let estimated_window_tokens = archive.estimate_active_window_tokens();
+    let compact_window_start = u32::try_from(archive.compact.window_start).unwrap_or(u32::MAX);
+    let plans = state
+        .db
+        .list_session_plans(session_id)
+        .map_err(|err| err.to_string())?;
+    let todos = todo_list_from_messages(&archive.messages);
+    let fallback_now = now_ms();
+    let created_at: Vec<i64> = (0..archive.messages.len())
+        .map(|idx| archive.message_created_at_ms(idx).unwrap_or(fallback_now))
+        .collect();
+
+    let messages = archive
+        .messages
+        .into_iter()
+        .zip(created_at)
+        .enumerate()
+        .map(|(idx, (msg, created_at_ms))| {
+            let role = message_role_str(msg.role).to_string();
+            chat_message_to_view(
+                session_id,
+                u32::try_from(idx).unwrap_or(u32::MAX),
+                role,
+                created_at_ms,
+                msg,
+                true,
+            )
+        })
+        .collect();
 
     Ok(SessionTranscriptView {
         session,
@@ -767,7 +829,12 @@ where
     let turn_emitter = Arc::clone(&shared_on_event);
     let last_input_tokens: Arc<StdMutex<Option<u32>>> = Arc::new(StdMutex::new(None));
     let usage_tracker = Arc::clone(&last_input_tokens);
+    let saw_permission_denied = Arc::new(AtomicBool::new(false));
+    let denied_tracker = Arc::clone(&saw_permission_denied);
     let forward_event = move |mut event: TurnEvent| {
+        if matches!(event, TurnEvent::PermissionDenied { .. }) {
+            denied_tracker.store(true, Ordering::Release);
+        }
         if let TurnEvent::Usage { ref usage, .. } = event {
             if usage.input_tokens > 0 {
                 if let Ok(mut slot) = usage_tracker.lock() {
@@ -823,7 +890,7 @@ where
             .lock()
             .ok()
             .and_then(|slot| *slot)
-            .or_else(|| Some(estimate_window_tokens(&archive.active_window())));
+            .or_else(|| Some(archive.estimate_active_window_tokens()));
         let archivist_config = agent_router.subagent_parent_config;
         maybe_spawn_archivist_for_turn(
             state,
@@ -840,7 +907,11 @@ where
         );
     }
 
-    load_session_transcript_impl(state, &session_id)
+    if saw_permission_denied.load(Ordering::Acquire) {
+        load_session_transcript_impl(state, &session_id)
+    } else {
+        build_transcript_view_from_archive(state, &session_id, archive)
+    }
 }
 
 pub(crate) async fn cancel_turn_impl(state: &AppState, session_id: &str) -> bool {
@@ -943,7 +1014,7 @@ pub(crate) async fn compact_session_impl(
     let mut archive =
         ConversationArchive::load_from_db(&state.db, session_id).map_err(|err| err.to_string())?;
     let pre_compact_messages = archive.messages.clone();
-    let tokens_before = estimate_window_tokens(&archive.active_window());
+    let tokens_before = archive.estimate_active_window_tokens();
 
     let turn_config = TurnConfig {
         context_window: target.context_window,
@@ -1036,7 +1107,7 @@ pub(crate) async fn compact_session_impl(
             }
         }
         CompactionOutcome::Skipped { .. } => {
-            let tokens_after = estimate_window_tokens(&archive.active_window());
+            let tokens_after = archive.estimate_active_window_tokens();
             CompactionOutcomeView {
                 compacted: false,
                 window_start: u32::try_from(archive.compact.window_start).unwrap_or(u32::MAX),
@@ -1362,18 +1433,44 @@ fn build_user_message_parts(
     Ok(parts)
 }
 
-fn stored_message_to_view(session_id: &str, row: StoredMessage) -> Result<ChatMessageView, String> {
-    let msg: ChatMessage = serde_json::from_value(row.json).map_err(|err| {
-        format!(
-            "Failed to deserialize stored message seq {} in session '{session_id}': {err}",
-            row.seq
-        )
-    })?;
+fn message_role_str(role: MessageRole) -> &'static str {
+    match role {
+        MessageRole::System => "system",
+        MessageRole::User => "user",
+        MessageRole::Assistant => "assistant",
+        MessageRole::Tool => "tool",
+    }
+}
 
+fn rule_injection_separator() -> &'static str {
+    static SEP: OnceLock<String> = OnceLock::new();
+    SEP.get_or_init(|| format!("\n\n{RULE_MARKER_OPEN}"))
+        .as_str()
+}
+
+fn chat_message_to_view(
+    session_id: &str,
+    seq: u32,
+    role: String,
+    created_at_ms: i64,
+    msg: ChatMessage,
+    apply_redaction: bool,
+) -> ChatMessageView {
+    let empty_withheld = HashSet::new();
     let mut parts = Vec::with_capacity(msg.parts.len());
     for part in msg.parts {
         match part {
-            ContentPart::Text { text } => parts.push(MessagePartView::Text { text }),
+            ContentPart::Text { text } => {
+                let text = if apply_redaction {
+                    match redact_text_cow(&text) {
+                        (std::borrow::Cow::Borrowed(_), _) => text,
+                        (std::borrow::Cow::Owned(redacted), _) => redacted,
+                    }
+                } else {
+                    text
+                };
+                parts.push(MessagePartView::Text { text });
+            }
             ContentPart::Artifact {
                 sha256,
                 mime,
@@ -1388,25 +1485,49 @@ fn stored_message_to_view(session_id: &str, row: StoredMessage) -> Result<ChatMe
                 id,
                 name,
                 arguments,
-            } => parts.push(MessagePartView::ToolCall {
-                id,
-                name,
-                arguments_json: serde_json::to_string(&arguments)
-                    .unwrap_or_else(|_| "{}".to_string()),
-            }),
+            } => {
+                let arguments_json = if apply_redaction {
+                    let (redacted_args, _) = redact_json_cow(&arguments, &empty_withheld);
+                    serde_json::to_string(redacted_args.as_ref())
+                        .unwrap_or_else(|_| "{}".to_string())
+                } else {
+                    serde_json::to_string(&arguments).unwrap_or_else(|_| "{}".to_string())
+                };
+                parts.push(MessagePartView::ToolCall {
+                    id,
+                    name,
+                    arguments_json,
+                });
+            }
             ContentPart::ToolResult {
                 tool_call_id,
                 content,
                 is_error,
             } => {
+                let content = if apply_redaction {
+                    match redact_text_cow(&content) {
+                        (std::borrow::Cow::Borrowed(_), _) => content,
+                        (std::borrow::Cow::Owned(redacted), _) => redacted,
+                    }
+                } else {
+                    content
+                };
                 let diff = if is_error {
                     None
                 } else {
-                    let diff_source = content
-                        .split(&format!("\n\n{RULE_MARKER_OPEN}"))
-                        .next()
-                        .unwrap_or(&content);
-                    parse_unified_file_diff(diff_source)
+                    let diff_source = if content.contains(RULE_MARKER_OPEN) {
+                        content
+                            .split(rule_injection_separator())
+                            .next()
+                            .unwrap_or(&content)
+                    } else {
+                        content.as_str()
+                    };
+                    if diff_source.contains("--- ") && diff_source.contains("+++ ") {
+                        parse_unified_file_diff(diff_source)
+                    } else {
+                        None
+                    }
                 };
                 parts.push(MessagePartView::ToolResult {
                     tool_call_id,
@@ -1421,12 +1542,29 @@ fn stored_message_to_view(session_id: &str, row: StoredMessage) -> Result<ChatMe
         }
     }
 
-    Ok(ChatMessageView {
-        seq: u32::try_from(row.seq).unwrap_or(u32::MAX),
-        role: row.role,
+    ChatMessageView {
+        seq,
+        role,
         parts,
-        created_at_ms: row.created_at_ms,
-    })
+        created_at_ms,
+    }
+}
+
+fn stored_message_to_view(session_id: &str, row: StoredMessage) -> Result<ChatMessageView, String> {
+    let msg: ChatMessage = serde_json::from_value(row.json).map_err(|err| {
+        format!(
+            "Failed to deserialize stored message seq {} in session '{session_id}': {err}",
+            row.seq
+        )
+    })?;
+    Ok(chat_message_to_view(
+        session_id,
+        u32::try_from(row.seq).unwrap_or(u32::MAX),
+        row.role,
+        row.created_at_ms,
+        msg,
+        false,
+    ))
 }
 
 fn derive_session_title(text: &str) -> Option<String> {

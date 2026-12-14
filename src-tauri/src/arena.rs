@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
@@ -3301,29 +3301,28 @@ pub(crate) fn append_arena_session_message(
     if session_id.trim().is_empty() || trimmed.is_empty() {
         return;
     }
-    let Ok(Some(_)) = state.db.get_session(session_id) else {
-        return;
+    let role_str = match role {
+        MessageRole::System => "system",
+        MessageRole::User => "user",
+        MessageRole::Assistant => "assistant",
+        MessageRole::Tool => "tool",
     };
-    let Ok(mut archive) = ConversationArchive::load_from_db(&state.db, session_id) else {
-        return;
-    };
-    if role == MessageRole::User {
-        if let Some(last) = archive.messages.last() {
-            if last.role == MessageRole::User
-                && last.parts.len() == 1
-                && matches!(&last.parts[0], ContentPart::Text { text: existing } if existing.trim() == trimmed)
-            {
-                return;
-            }
-        }
-    }
-    archive.push(ChatMessage {
+    let message = ChatMessage {
         role,
         parts: vec![ContentPart::Text {
             text: trimmed.to_string(),
         }],
-    });
-    let _ = archive.persist_to_db(&state.db, session_id, &HashSet::new());
+    };
+    let Ok(json) = serde_json::to_value(&message) else {
+        return;
+    };
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0);
+    let _ = state
+        .db
+        .append_session_message(session_id, role_str, &json, trimmed, now_ms);
 }
 
 fn format_arena_decision_markdown(view: &ArenaRunView) -> String {
@@ -4563,5 +4562,60 @@ mod tests {
         assert_eq!(ro.deny_rules, vec!["read_file(**/.env*)".to_string()]);
         assert_eq!(ro.web_fetch, CategoryAction::Deny);
         assert_eq!(ro.web_search, CategoryAction::Ask);
+    }
+
+    #[test]
+    fn append_arena_session_message_appends_in_place_without_rewriting_history() {
+        let data_dir = tempdir().unwrap();
+        let state = test_state(data_dir.path());
+        let session = state
+            .db
+            .create_session(CreateSessionInput {
+                project_id: seri_storage::models::GENERAL_PROJECT_ID.to_string(),
+                title: Some("O(1) Arena Append".to_string()),
+            })
+            .unwrap();
+
+        let seed_msg = ChatMessage {
+            role: MessageRole::User,
+            parts: vec![ContentPart::Text {
+                text: "Initial message".to_string(),
+            }],
+        };
+        let seed_json = serde_json::to_value(&seed_msg).unwrap();
+        let seed_created_at_ms = 1_700_000_000_123i64;
+        state
+            .db
+            .append_session_message(
+                &session.id,
+                "user",
+                &seed_json,
+                "Initial message",
+                seed_created_at_ms,
+            )
+            .unwrap();
+
+        let fake_secret = format!("ghp_{}", "a".repeat(36));
+        append_arena_session_message(&state, &session.id, MessageRole::User, "Run arena task");
+        append_arena_session_message(
+            &state,
+            &session.id,
+            MessageRole::Assistant,
+            &format!("Done with token {fake_secret}"),
+        );
+
+        let rows = state.db.load_session_messages(&session.id).unwrap();
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0].seq, 0);
+        assert_eq!(rows[1].seq, 1);
+        assert_eq!(rows[2].seq, 2);
+        assert_eq!(rows[0].created_at_ms, seed_created_at_ms);
+        assert_eq!(rows[1].role, "user");
+        assert_eq!(rows[2].role, "assistant");
+        assert!(!rows[2].search_text.contains(&fake_secret));
+        assert!(rows[2].search_text.contains("[redacted:github-pat:"));
+
+        let archive = ConversationArchive::load_from_db(&state.db, &session.id).unwrap();
+        assert_eq!(archive.messages.len(), 3);
     }
 }

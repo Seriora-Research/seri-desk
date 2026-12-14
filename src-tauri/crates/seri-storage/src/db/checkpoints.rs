@@ -74,6 +74,9 @@ impl Database {
             }
         }
 
+        // Redact checkpoint summary off-lock before acquiring the SQLite writer mutex.
+        let summary = redact_text(&input.summary).text;
+
         let mut conn = self.lock()?;
         let tx = conn.transaction()?;
 
@@ -81,32 +84,31 @@ impl Database {
             return Err(StorageError::NotFound(format!("session '{session_id}'")));
         }
 
-        let seq: i64 = tx.query_row(
-            "SELECT COALESCE(MAX(seq), 0) + 1 FROM checkpoints WHERE session_id = ?1",
-            params![session_id],
-            |row| row.get(0),
-        )?;
+        let seq: i64 = tx
+            .prepare_cached(
+                "SELECT COALESCE(MAX(seq), 0) + 1 FROM checkpoints WHERE session_id = ?1",
+            )?
+            .query_row(params![session_id], |row| row.get(0))?;
         let created_at_ms = next_checkpoint_timestamp_ms(&tx, session_id)?;
         let id = Uuid::new_v4().to_string();
-        let summary = redact_text(&input.summary).text;
 
-        tx.execute(
+        tx.prepare_cached(
             "INSERT INTO checkpoints (id, session_id, project_id, seq, kind, tool_name, summary, created_at_ms)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-            params![
-                id,
-                session_id,
-                project_id,
-                seq,
-                input.kind.as_str(),
-                tool_name,
-                summary,
-                created_at_ms,
-            ],
-        )?;
+        )?
+        .execute(params![
+            id,
+            session_id,
+            project_id,
+            seq,
+            input.kind.as_str(),
+            tool_name,
+            summary,
+            created_at_ms,
+        ])?;
 
         {
-            let mut stmt = tx.prepare(
+            let mut stmt = tx.prepare_cached(
                 "INSERT OR REPLACE INTO checkpoint_entries (checkpoint_id, path, state, blake3_hash, bytes)
                  VALUES (?1, ?2, ?3, ?4, ?5)",
             )?;
@@ -140,7 +142,7 @@ impl Database {
         session_id: &str,
     ) -> Result<Vec<CheckpointRecord>, StorageError> {
         let conn = self.read_lock()?;
-        let mut stmt = conn.prepare(
+        let mut stmt = conn.prepare_cached(
             "SELECT id, session_id, project_id, seq, kind, tool_name, summary, created_at_ms
              FROM checkpoints
              WHERE session_id = ?1
@@ -156,15 +158,13 @@ impl Database {
 
     pub fn get_checkpoint(&self, id: &str) -> Result<Option<CheckpointRecord>, StorageError> {
         let conn = self.read_lock()?;
-        conn.query_row(
+        let mut stmt = conn.prepare_cached(
             "SELECT id, session_id, project_id, seq, kind, tool_name, summary, created_at_ms
              FROM checkpoints
              WHERE id = ?1",
-            params![id],
-            map_checkpoint_row,
-        )
-        .optional()
-        .map_err(StorageError::from)
+        )?;
+        let record = stmt.query_row(params![id], map_checkpoint_row).optional()?;
+        Ok(record)
     }
 
     pub fn get_checkpoint_entries(
@@ -172,7 +172,7 @@ impl Database {
         checkpoint_id: &str,
     ) -> Result<Vec<CheckpointEntryRecord>, StorageError> {
         let conn = self.read_lock()?;
-        let mut stmt = conn.prepare(
+        let mut stmt = conn.prepare_cached(
             "SELECT checkpoint_id, path, state, blake3_hash, bytes
              FROM checkpoint_entries
              WHERE checkpoint_id = ?1
@@ -206,13 +206,13 @@ impl Database {
         }
 
         let recorded_at_ms = next_checkpoint_timestamp_ms(&tx, session_id)?;
-        tx.execute(
+        tx.prepare_cached(
             "INSERT INTO write_ledger (session_id, path, blake3_hash, recorded_at_ms)
              VALUES (?1, ?2, ?3, ?4)
              ON CONFLICT(session_id, path, blake3_hash) DO UPDATE SET
                  recorded_at_ms = excluded.recorded_at_ms",
-            params![session_id, path, blake3_hash, recorded_at_ms],
-        )?;
+        )?
+        .execute(params![session_id, path, blake3_hash, recorded_at_ms])?;
         tx.commit()?;
         Ok(())
     }
@@ -234,9 +234,8 @@ impl Database {
                    LIMIT 1";
 
         let found: Option<i64> = conn
-            .query_row(sql, params![session_id, path, blake3_hash], |row| {
-                row.get(0)
-            })
+            .prepare_cached(sql)?
+            .query_row(params![session_id, path, blake3_hash], |row| row.get(0))
             .optional()?;
         Ok(found.is_some())
     }
@@ -248,19 +247,18 @@ impl Database {
     ) -> Result<Vec<String>, StorageError> {
         let conn = self.read_lock()?;
         let anchor_ms: Option<i64> = conn
-            .query_row(
+            .prepare_cached(
                 "SELECT MAX(created_at_ms)
                  FROM checkpoints
                  WHERE session_id = ?1 AND seq <= ?2",
-                params![session_id, after_seq],
-                |row| row.get(0),
-            )
+            )?
+            .query_row(params![session_id, after_seq], |row| row.get(0))
             .optional()?
             .flatten();
 
         let mut paths = Vec::new();
         if let Some(ts) = anchor_ms {
-            let mut stmt = conn.prepare(
+            let mut stmt = conn.prepare_cached(
                 "SELECT DISTINCT path
                  FROM write_ledger
                  WHERE session_id = ?1 AND recorded_at_ms > ?2
@@ -271,7 +269,7 @@ impl Database {
                 paths.push(row?);
             }
         } else {
-            let mut stmt = conn.prepare(
+            let mut stmt = conn.prepare_cached(
                 "SELECT DISTINCT path
                  FROM write_ledger
                  WHERE session_id = ?1
@@ -348,19 +346,13 @@ impl Database {
 
 fn next_checkpoint_timestamp_ms(conn: &Connection, session_id: &str) -> Result<i64, StorageError> {
     let max_checkpoint: Option<i64> = conn
-        .query_row(
-            "SELECT MAX(created_at_ms) FROM checkpoints WHERE session_id = ?1",
-            params![session_id],
-            |row| row.get(0),
-        )
+        .prepare_cached("SELECT MAX(created_at_ms) FROM checkpoints WHERE session_id = ?1")?
+        .query_row(params![session_id], |row| row.get(0))
         .optional()?
         .flatten();
     let max_ledger: Option<i64> = conn
-        .query_row(
-            "SELECT MAX(recorded_at_ms) FROM write_ledger WHERE session_id = ?1",
-            params![session_id],
-            |row| row.get(0),
-        )
+        .prepare_cached("SELECT MAX(recorded_at_ms) FROM write_ledger WHERE session_id = ?1")?
+        .query_row(params![session_id], |row| row.get(0))
         .optional()?
         .flatten();
     let max_existing = match (max_checkpoint, max_ledger) {

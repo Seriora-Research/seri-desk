@@ -2613,7 +2613,7 @@ fn migration_v14_swarm_runs_and_workers_crud() {
         .unwrap()
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 14);
+    assert_eq!(version, LATEST_SCHEMA_VERSION);
 
     let parent_session = db
         .create_session(CreateSessionInput {
@@ -2688,4 +2688,577 @@ fn migration_v14_swarm_runs_and_workers_crud() {
     assert_eq!(reloaded.workers[0].handle, "backend");
     assert_eq!(reloaded.workers[0].status, SwarmWorkerStatus::Succeeded);
     assert_eq!(reloaded.workers[0].files_touched, 2);
+}
+
+#[test]
+fn migration_v15_creates_four_missing_indexes_and_upgrades_from_v14() {
+    let dir = tempdir().unwrap();
+    let db_path = dir.path().join("upgrade-v14-to-v15.db");
+
+    {
+        let mut conn = Connection::open(&db_path).unwrap();
+        let all_v14 = [
+            (1i64, MIGRATION_V1_SQL),
+            (2, MIGRATION_V2_SQL),
+            (3, MIGRATION_V3_SQL),
+            (4, MIGRATION_V4_SQL),
+            (5, MIGRATION_V5_SQL),
+            (6, MIGRATION_V6_SQL),
+            (7, MIGRATION_V7_SQL),
+            (8, MIGRATION_V8_SQL),
+            (9, MIGRATION_V9_SQL),
+            (10, MIGRATION_V10_SQL),
+            (11, MIGRATION_V11_SQL),
+            (12, MIGRATION_V12_SQL),
+            (13, MIGRATION_V13_SQL),
+            (14, MIGRATION_V14_SQL),
+        ];
+        for (ver, sql) in all_v14 {
+            let tx = conn.transaction().unwrap();
+            tx.execute_batch(sql).unwrap();
+            tx.pragma_update(None, "user_version", ver).unwrap();
+            tx.commit().unwrap();
+        }
+    }
+
+    let db = Database::open(&db_path).unwrap();
+    let conn = db.lock().unwrap();
+    let version: i64 = conn
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .unwrap();
+    assert_eq!(version, 15);
+    assert_eq!(version, LATEST_SCHEMA_VERSION);
+
+    let expected_indexes = [
+        "idx_session_mailbox_correlation",
+        "idx_persistent_runs_status",
+        "idx_sessions_parent",
+        "idx_swarm_workers_session",
+    ];
+    for idx_name in expected_indexes {
+        let found: Option<String> = conn
+            .query_row(
+                "SELECT name FROM sqlite_master WHERE type = 'index' AND name = ?1",
+                params![idx_name],
+                |row| row.get(0),
+            )
+            .optional()
+            .unwrap();
+        assert_eq!(
+            found.as_deref(),
+            Some(idx_name),
+            "expected v15 index '{idx_name}' to exist"
+        );
+    }
+
+    // Confirm query planner uses the new correlation_id index.
+    let plan: Vec<String> = {
+        let mut stmt = conn
+            .prepare(
+                "EXPLAIN QUERY PLAN
+                 SELECT id FROM session_mailbox
+                 WHERE correlation_id = ?1
+                 ORDER BY created_at_ms ASC",
+            )
+            .unwrap();
+        stmt.query_map(params!["swarm-1"], |row| row.get::<_, String>(3))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect()
+    };
+    assert!(
+        plan.iter()
+            .any(|detail| detail.contains("idx_session_mailbox_correlation")),
+        "expected query plan to use idx_session_mailbox_correlation, got: {plan:?}"
+    );
+}
+
+#[test]
+fn save_session_turn_state_incremental_fast_path_and_fallbacks() {
+    let db = Database::open_in_memory().unwrap();
+    let session = db
+        .create_session(CreateSessionInput {
+            project_id: GENERAL_PROJECT_ID.to_string(),
+            title: Some("Incremental persist".to_string()),
+        })
+        .unwrap();
+
+    let rowids_for = |session_id: &str| -> Vec<(i64, i64)> {
+        let conn = db.lock().unwrap();
+        let mut stmt = conn
+            .prepare("SELECT id, seq FROM messages WHERE session_id = ?1 ORDER BY seq ASC")
+            .unwrap();
+        stmt.query_map(params![session_id], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect()
+    };
+
+    // 1. Fresh session (dirty_from = 0) appends rows and redacts secrets off-lock.
+    let m0 = sample_message(0, "user", "hello incremental world", 1000);
+    let m1 = sample_message(
+        1,
+        "assistant",
+        "key ghp_1234567890abcdefghijWXYZ handled",
+        1001,
+    );
+    let applied = db
+        .save_session_turn_state_incremental(
+            &session.id,
+            &[m0.clone(), m1.clone()],
+            0,
+            0,
+            None,
+            &HashSet::new(),
+        )
+        .unwrap();
+    assert!(applied, "expected fast-path insert on fresh session");
+
+    let initial_ids = rowids_for(&session.id);
+    assert_eq!(initial_ids.len(), 2);
+    let loaded = db.load_session_messages(&session.id).unwrap();
+    assert_eq!(
+        loaded[1].search_text,
+        "key [redacted:github-pat:WXYZ] handled"
+    );
+    assert_eq!(db.scan_secrets().unwrap().messages_scrubbed, 0);
+
+    // 2. Subsequent turn (dirty_from = 2) appends only seq 2..3 while preserving seq 0..1 rowids.
+    let m2 = sample_message(2, "user", "second turn alpha", 2000);
+    let m3 = sample_message(3, "assistant", "second turn omega", 2001);
+    let applied_next = db
+        .save_session_turn_state_incremental(
+            &session.id,
+            &[m2.clone(), m3.clone()],
+            2,
+            0,
+            None,
+            &HashSet::new(),
+        )
+        .unwrap();
+    assert!(applied_next, "expected fast-path append on dirty_from = 2");
+
+    let after_append_ids = rowids_for(&session.id);
+    assert_eq!(after_append_ids.len(), 4);
+    assert_eq!(after_append_ids[0], initial_ids[0]);
+    assert_eq!(after_append_ids[1], initial_ids[1]);
+
+    // FTS5 trigger indexed the incrementally inserted rows.
+    let hits = db
+        .search_messages(Some(GENERAL_PROJECT_ID), "omega", 10)
+        .unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].seq, 3);
+
+    // 3. Fallback when dirty_from != db_count (drift mismatch).
+    let m4 = sample_message(4, "user", "should not insert on mismatch", 3000);
+    let mismatch = db
+        .save_session_turn_state_incremental(
+            &session.id,
+            std::slice::from_ref(&m4),
+            3,
+            0,
+            None,
+            &HashSet::new(),
+        )
+        .unwrap();
+    assert!(!mismatch, "expected fallback on dirty_from != db_count");
+    assert_eq!(db.load_session_messages(&session.id).unwrap().len(), 4);
+
+    // 4. Fallback when withheld_tool_call_ids is non-empty and prior rows exist (dirty_from > 0).
+    let withheld = HashSet::from(["call-old".to_string()]);
+    let withheld_fallback = db
+        .save_session_turn_state_incremental(
+            &session.id,
+            std::slice::from_ref(&m4),
+            4,
+            0,
+            None,
+            &withheld,
+        )
+        .unwrap();
+    assert!(
+        !withheld_fallback,
+        "expected fallback when withheld_tool_call_ids is non-empty with prior rows"
+    );
+    assert_eq!(db.load_session_messages(&session.id).unwrap().len(), 4);
+
+    // 5. Fallback when compact_window_start shifts relative to stored value.
+    let recap = json!({
+        "role": "user",
+        "parts": [{ "type": "text", "text": "[Compacted history — 2 earlier messages condensed]" }]
+    });
+    let compact_fallback = db
+        .save_session_turn_state_incremental(
+            &session.id,
+            std::slice::from_ref(&m4),
+            4,
+            2,
+            Some(&recap),
+            &HashSet::new(),
+        )
+        .unwrap();
+    assert!(
+        !compact_fallback,
+        "expected fallback when compact_window_start shifted"
+    );
+    assert_eq!(db.load_session_messages(&session.id).unwrap().len(), 4);
+
+    // 6. Fallback when new_rows seqs are not contiguous starting at dirty_from.
+    let gapped = sample_message(9, "user", "gapped seq", 3001);
+    let gap_fallback = db
+        .save_session_turn_state_incremental(&session.id, &[gapped], 4, 0, None, &HashSet::new())
+        .unwrap();
+    assert!(!gap_fallback, "expected fallback on non-contiguous seqs");
+
+    // 7. Missing session surfaces NotFound error.
+    let missing = db.save_session_turn_state_incremental(
+        "nonexistent-session",
+        &[m0],
+        0,
+        0,
+        None,
+        &HashSet::new(),
+    );
+    assert!(matches!(missing, Err(StorageError::NotFound(_))));
+}
+
+#[test]
+fn append_session_message_assigns_monotonic_seq_redacts_and_indexes_fts() {
+    let db = Database::open_in_memory().unwrap();
+    let session = db
+        .create_session(CreateSessionInput {
+            project_id: GENERAL_PROJECT_ID.to_string(),
+            title: Some("Append O(1)".to_string()),
+        })
+        .unwrap();
+
+    let first = db
+        .append_session_message(
+            &session.id,
+            "user",
+            &json!({ "role": "user", "parts": [{ "type": "text", "text": "Compare models" }] }),
+            "Compare models",
+            10_000,
+        )
+        .unwrap();
+    assert_eq!(first.seq, 0);
+    assert_eq!(first.role, "user");
+
+    let second = db
+        .append_session_message(
+            &session.id,
+            "assistant",
+            &json!({
+                "role": "assistant",
+                "parts": [{ "type": "text", "text": "Decision with AKIAIOSFODNN7EXAMPLE" }]
+            }),
+            "Decision with AKIAIOSFODNN7EXAMPLE",
+            10_001,
+        )
+        .unwrap();
+    assert_eq!(second.seq, 1);
+    assert_eq!(
+        second.json["parts"][0]["text"],
+        "Decision with [redacted:aws-access-key:MPLE]"
+    );
+    assert_eq!(
+        second.search_text,
+        "Decision with [redacted:aws-access-key:MPLE]"
+    );
+
+    let loaded = db.load_session_messages(&session.id).unwrap();
+    assert_eq!(loaded.len(), 2);
+    assert_eq!(loaded[0], first);
+    assert_eq!(loaded[1], second);
+    assert_eq!(db.scan_secrets().unwrap().messages_scrubbed, 0);
+
+    let hits = db
+        .search_messages(Some(GENERAL_PROJECT_ID), "Compare models", 10)
+        .unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].seq, 0);
+
+    assert!(matches!(
+        db.append_session_message("no-such-session", "user", &json!({}), "x", 10_002,),
+        Err(StorageError::NotFound(_))
+    ));
+    assert!(matches!(
+        db.append_session_message(&session.id, "   ", &json!({}), "x", 10_002),
+        Err(StorageError::InvalidInput(_))
+    ));
+}
+
+#[test]
+fn get_latest_assistant_message_returns_count_and_latest_assistant_in_one_query() {
+    let db = Database::open_in_memory().unwrap();
+    let session = db
+        .create_session(CreateSessionInput {
+            project_id: GENERAL_PROJECT_ID.to_string(),
+            title: Some("Latest assistant".to_string()),
+        })
+        .unwrap();
+
+    // Empty session
+    let (count, latest) = db.get_latest_assistant_message(&session.id).unwrap();
+    assert_eq!(count, 0);
+    assert!(latest.is_none());
+
+    // Only user messages
+    db.append_session_message(
+        &session.id,
+        "user",
+        &json!({ "role": "user", "parts": [{ "type": "text", "text": "u0" }] }),
+        "u0",
+        100,
+    )
+    .unwrap();
+    db.append_session_message(
+        &session.id,
+        "user",
+        &json!({ "role": "user", "parts": [{ "type": "text", "text": "u1" }] }),
+        "u1",
+        101,
+    )
+    .unwrap();
+    let (count, latest) = db.get_latest_assistant_message(&session.id).unwrap();
+    assert_eq!(count, 2);
+    assert!(latest.is_none());
+
+    // Interleaved assistant, tool, assistant, user messages
+    db.append_session_message(
+        &session.id,
+        "assistant",
+        &json!({ "role": "assistant", "parts": [{ "type": "text", "text": "first reply" }] }),
+        "first reply",
+        102,
+    )
+    .unwrap();
+    db.append_session_message(
+        &session.id,
+        "tool",
+        &json!({ "role": "tool", "parts": [] }),
+        "",
+        103,
+    )
+    .unwrap();
+    let expected_latest = db
+        .append_session_message(
+            &session.id,
+            "assistant",
+            &json!({ "role": "assistant", "parts": [{ "type": "text", "text": "latest reply" }] }),
+            "latest reply",
+            104,
+        )
+        .unwrap();
+    db.append_session_message(
+        &session.id,
+        "user",
+        &json!({ "role": "user", "parts": [{ "type": "text", "text": "follow up" }] }),
+        "follow up",
+        105,
+    )
+    .unwrap();
+
+    let (count, latest) = db.get_latest_assistant_message(&session.id).unwrap();
+    assert_eq!(count, 6);
+    assert_eq!(latest, Some(expected_latest));
+}
+
+#[test]
+fn list_persistent_runs_batches_cycles_and_preserves_ordering() {
+    let db = Database::open_in_memory().unwrap();
+    let proj_a = db
+        .create_project(CreateProjectInput {
+            name: "Persist A".to_string(),
+            roots: vec![],
+        })
+        .unwrap();
+    let proj_b = db
+        .create_project(CreateProjectInput {
+            name: "Persist B".to_string(),
+            roots: vec![],
+        })
+        .unwrap();
+
+    let sess_a = db
+        .create_session(CreateSessionInput {
+            project_id: proj_a.id.clone(),
+            title: Some("A".to_string()),
+        })
+        .unwrap();
+    let sess_b = db
+        .create_session(CreateSessionInput {
+            project_id: proj_b.id.clone(),
+            title: Some("B".to_string()),
+        })
+        .unwrap();
+
+    let make_input = |project_id: &str, session_id: &str, goal: &str| CreatePersistentRunInput {
+        project_id: project_id.to_string(),
+        session_id: session_id.to_string(),
+        goal: goal.to_string(),
+        done_criteria: vec!["tests pass".to_string()],
+        isolation: "overlay-cow".to_string(),
+        model_provider: "openai".to_string(),
+        model_id: "gpt-5".to_string(),
+        credential_kind: "api-key".to_string(),
+        credential_id: None,
+        verify_command: Some("cargo test".to_string()),
+        deadline_secs: 600,
+        max_cycles: 5,
+        token_budget: None,
+        cost_budget_usd: None,
+        working_ledger: WorkingLedger::default(),
+    };
+
+    let run1 = db
+        .insert_persistent_run(make_input(&proj_a.id, &sess_a.id, "Goal 1"))
+        .unwrap();
+    let run2 = db
+        .insert_persistent_run(make_input(&proj_a.id, &sess_a.id, "Goal 2"))
+        .unwrap();
+    let run3 = db
+        .insert_persistent_run(make_input(&proj_b.id, &sess_b.id, "Goal 3"))
+        .unwrap();
+
+    // Ensure distinct deterministic timestamps for ORDER BY started_at_ms DESC.
+    {
+        let conn = db.lock().unwrap();
+        conn.execute(
+            "UPDATE persistent_runs SET started_at_ms = 1000 WHERE id = ?1",
+            params![run1.id],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE persistent_runs SET started_at_ms = 2000 WHERE id = ?1",
+            params![run2.id],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE persistent_runs SET started_at_ms = 3000 WHERE id = ?1",
+            params![run3.id],
+        )
+        .unwrap();
+    }
+
+    // run1 has 2 cycles, run2 has 0 cycles, run3 has 1 cycle.
+    db.record_persistent_cycle(RecordPersistentCycleInput {
+        run_id: run1.id.clone(),
+        cycle_index: 1,
+        phase_summary: "r1 c1".to_string(),
+        verify_passed: Some(false),
+        verify_exit_code: Some(1),
+        lsp_errors: Some(2),
+        files_touched: 1,
+        added_lines: 10,
+        removed_lines: 2,
+        audit_verdict: Some(PersistentAuditVerdict::Continue),
+        audit_reason: Some("needs fix".to_string()),
+        tokens_used: 500,
+        duration_ms: 1200,
+    })
+    .unwrap();
+    db.record_persistent_cycle(RecordPersistentCycleInput {
+        run_id: run1.id.clone(),
+        cycle_index: 2,
+        phase_summary: "r1 c2".to_string(),
+        verify_passed: Some(true),
+        verify_exit_code: Some(0),
+        lsp_errors: Some(0),
+        files_touched: 1,
+        added_lines: 4,
+        removed_lines: 1,
+        audit_verdict: Some(PersistentAuditVerdict::Done),
+        audit_reason: Some("green".to_string()),
+        tokens_used: 400,
+        duration_ms: 900,
+    })
+    .unwrap();
+    db.record_persistent_cycle(RecordPersistentCycleInput {
+        run_id: run3.id.clone(),
+        cycle_index: 1,
+        phase_summary: "r3 c1".to_string(),
+        verify_passed: Some(true),
+        verify_exit_code: Some(0),
+        lsp_errors: Some(0),
+        files_touched: 3,
+        added_lines: 20,
+        removed_lines: 5,
+        audit_verdict: Some(PersistentAuditVerdict::Done),
+        audit_reason: None,
+        tokens_used: 800,
+        duration_ms: 1500,
+    })
+    .unwrap();
+
+    // All projects batched list.
+    let all = db.list_persistent_runs(None, 10).unwrap();
+    assert_eq!(all.len(), 3);
+    assert_eq!(all[0].id, run3.id);
+    assert_eq!(all[0].cycles.len(), 1);
+    assert_eq!(all[0].cycles[0].phase_summary, "r3 c1");
+
+    assert_eq!(all[1].id, run2.id);
+    assert!(all[1].cycles.is_empty());
+
+    assert_eq!(all[2].id, run1.id);
+    assert_eq!(all[2].cycles.len(), 2);
+    assert_eq!(all[2].cycles[0].cycle_index, 1);
+    assert_eq!(all[2].cycles[1].cycle_index, 2);
+
+    // Filtered by project A.
+    let proj_a_runs = db.list_persistent_runs(Some(&proj_a.id), 10).unwrap();
+    assert_eq!(proj_a_runs.len(), 2);
+    assert_eq!(proj_a_runs[0].id, run2.id);
+    assert!(proj_a_runs[0].cycles.is_empty());
+    assert_eq!(proj_a_runs[1].id, run1.id);
+    assert_eq!(proj_a_runs[1].cycles.len(), 2);
+
+    // update_persistent_run updates fields, redacts error off-lock, and returns cycles cleanly.
+    let updated = db
+        .update_persistent_run(
+            &run1.id,
+            UpdatePersistentRunPatch {
+                status: Some(PersistentRunStatus::Completed),
+                current_cycle: Some(2),
+                error: Some(Some("leaked ghp_1234567890abcdefghijWXYZ".to_string())),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(updated.status, PersistentRunStatus::Completed);
+    assert_eq!(
+        updated.error.as_deref(),
+        Some("leaked [redacted:github-pat:WXYZ]")
+    );
+    assert_eq!(updated.cycles.len(), 2);
+
+    // Unread mail count via LEFT JOIN grouped subquery on SESSION_SELECT_SQL.
+    db.insert_session_mail(NewSessionMailInput {
+        project_id: proj_a.id.clone(),
+        from_session_id: None,
+        to_session_id: sess_a.id.clone(),
+        kind: MailboxMessageKind::Task,
+        hop_depth: 0,
+        correlation_id: Some("corr-1".to_string()),
+        body: "Task 1".to_string(),
+        context_refs: Vec::new(),
+    })
+    .unwrap();
+    db.insert_session_mail(NewSessionMailInput {
+        project_id: proj_a.id.clone(),
+        from_session_id: None,
+        to_session_id: sess_a.id.clone(),
+        kind: MailboxMessageKind::Note,
+        hop_depth: 0,
+        correlation_id: Some("corr-1".to_string()),
+        body: "Task 2".to_string(),
+        context_refs: Vec::new(),
+    })
+    .unwrap();
+    let sess_a_loaded = db.get_session(&sess_a.id).unwrap().unwrap();
+    assert_eq!(sess_a_loaded.unread_mail_count, 2);
+    let sess_b_loaded = db.get_session(&sess_b.id).unwrap().unwrap();
+    assert_eq!(sess_b_loaded.unread_mail_count, 0);
 }
