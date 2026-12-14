@@ -857,6 +857,28 @@ function isSwarmStatusActive(status: SwarmRunView_Serialize["status"]): boolean 
   );
 }
 
+const SWARM_PROGRESS_COALESCE_MS = 300;
+const SWARM_TERMINAL_PHASES = new Set<string>([
+  "ready",
+  "applied",
+  "discarded",
+  "failed",
+  "cancelled",
+]);
+
+interface SwarmProgressCoalesceEntry {
+  timer: ReturnType<typeof globalThis.setTimeout> | null;
+  runInFlight: boolean;
+  sessionsInFlight: boolean;
+  pendingRun: boolean;
+  pendingRunImmediate: boolean;
+  pendingSessionsProjectId: string | null;
+  pendingSessionsImmediate: boolean;
+  lastRunId: string | null;
+  lastPhase: string | null;
+  disposed: boolean;
+}
+
 function syncPendingInterruptIds(
   prev: Record<string, boolean>,
   pendingBySession: Record<string, InterruptRequest_Deserialize | null>,
@@ -1130,6 +1152,7 @@ export function createAppStore(
   const foregroundCompletedAt = new Map<string, number>();
   const foregroundActiveSessions = new Set<string>();
   const backgroundStreamBuffers = new Map<string, ReturnType<typeof createStreamBuffer>>();
+  const swarmProgressCoalescers = new Map<string, SwarmProgressCoalesceEntry>();
 
   const store = create<AppStore>()((rawSet, get) => {
     const set: typeof rawSet = (partial, replace) => {
@@ -1161,6 +1184,189 @@ export function createAppStore(
       buffer.flush();
       buffer.dispose();
       backgroundStreamBuffers.delete(sessionId);
+    };
+
+    const clearSwarmProgressCoalescer = (sessionId: string) => {
+      const entry = swarmProgressCoalescers.get(sessionId);
+      if (!entry) return;
+      entry.disposed = true;
+      if (entry.timer !== null) {
+        globalThis.clearTimeout(entry.timer);
+        entry.timer = null;
+      }
+      swarmProgressCoalescers.delete(sessionId);
+    };
+
+    const clearAllSwarmProgressCoalescers = () => {
+      for (const entry of swarmProgressCoalescers.values()) {
+        entry.disposed = true;
+        if (entry.timer !== null) {
+          globalThis.clearTimeout(entry.timer);
+          entry.timer = null;
+        }
+      }
+      swarmProgressCoalescers.clear();
+    };
+
+    const cleanupTerminalSwarmCoalescerIfIdle = (
+      sessionId: string,
+      entry: SwarmProgressCoalesceEntry,
+    ) => {
+      if (
+        entry.disposed ||
+        entry.runInFlight ||
+        entry.sessionsInFlight ||
+        entry.pendingRun ||
+        entry.pendingSessionsProjectId !== null ||
+        entry.timer !== null
+      ) {
+        return;
+      }
+      if (
+        entry.lastPhase !== null &&
+        SWARM_TERMINAL_PHASES.has(entry.lastPhase) &&
+        swarmProgressCoalescers.get(sessionId) === entry
+      ) {
+        swarmProgressCoalescers.delete(sessionId);
+      }
+    };
+
+    const ensureSwarmTrailingTimer = (sessionId: string, entry: SwarmProgressCoalesceEntry) => {
+      if (entry.disposed || entry.timer !== null) return;
+      entry.timer = globalThis.setTimeout(() => {
+        entry.timer = null;
+        if (entry.disposed) return;
+        flushSwarmProgressSync(sessionId, entry);
+      }, SWARM_PROGRESS_COALESCE_MS);
+    };
+
+    const startSwarmRunFetch = (sessionId: string, entry: SwarmProgressCoalesceEntry) => {
+      if (entry.disposed || entry.runInFlight || !entry.pendingRun) return;
+      entry.pendingRun = false;
+      entry.pendingRunImmediate = false;
+      entry.runInFlight = true;
+      void get()
+        .loadSwarmRunForSession(sessionId)
+        .finally(() => {
+          entry.runInFlight = false;
+          if (entry.disposed) return;
+          if (entry.pendingRun && entry.pendingRunImmediate) {
+            startSwarmRunFetch(sessionId, entry);
+          } else if (entry.pendingRun && entry.timer === null) {
+            ensureSwarmTrailingTimer(sessionId, entry);
+          }
+          cleanupTerminalSwarmCoalescerIfIdle(sessionId, entry);
+        });
+    };
+
+    const startSwarmSessionsFetch = (sessionId: string, entry: SwarmProgressCoalesceEntry) => {
+      if (entry.disposed || entry.sessionsInFlight || entry.pendingSessionsProjectId === null) {
+        return;
+      }
+      const pid = entry.pendingSessionsProjectId;
+      entry.pendingSessionsProjectId = null;
+      entry.pendingSessionsImmediate = false;
+      entry.sessionsInFlight = true;
+      void client
+        .listSessions(pid)
+        .then((list) => {
+          if (entry.disposed) return;
+          set((prev) => ({
+            sessionsByProject: {
+              ...prev.sessionsByProject,
+              [pid]: list,
+            },
+          }));
+        })
+        .catch(() => {})
+        .finally(() => {
+          entry.sessionsInFlight = false;
+          if (entry.disposed) return;
+          if (entry.pendingSessionsProjectId !== null && entry.pendingSessionsImmediate) {
+            startSwarmSessionsFetch(sessionId, entry);
+          } else if (entry.pendingSessionsProjectId !== null && entry.timer === null) {
+            ensureSwarmTrailingTimer(sessionId, entry);
+          }
+          cleanupTerminalSwarmCoalescerIfIdle(sessionId, entry);
+        });
+    };
+
+    const flushSwarmProgressSync = (sessionId: string, entry: SwarmProgressCoalesceEntry) => {
+      if (entry.disposed) return;
+      if (entry.timer !== null) {
+        globalThis.clearTimeout(entry.timer);
+        entry.timer = null;
+      }
+      if (entry.pendingRun) {
+        if (entry.runInFlight) {
+          entry.pendingRunImmediate = true;
+        } else {
+          startSwarmRunFetch(sessionId, entry);
+        }
+      }
+      if (entry.pendingSessionsProjectId !== null) {
+        if (entry.sessionsInFlight) {
+          entry.pendingSessionsImmediate = true;
+        } else {
+          startSwarmSessionsFetch(sessionId, entry);
+        }
+      }
+      cleanupTerminalSwarmCoalescerIfIdle(sessionId, entry);
+    };
+
+    const scheduleSwarmProgressSync = (
+      sessionId: string,
+      event: ModeProgressEvent_Deserialize,
+      projectId: string | null,
+      loadedRun: SwarmRunView_Serialize | null,
+    ) => {
+      const existingEntry = swarmProgressCoalescers.get(sessionId);
+      const isTerminal = SWARM_TERMINAL_PHASES.has(event.phase);
+      const hasLoadedRun = loadedRun !== null && loadedRun.runId === event.runId;
+      const hasTrackedRun = existingEntry !== undefined && existingEntry.lastRunId === event.runId;
+      const isRunNotYetLoaded = !hasLoadedRun && !hasTrackedRun;
+      const prevPhase = hasTrackedRun
+        ? existingEntry.lastPhase
+        : hasLoadedRun
+          ? loadedRun.status
+          : null;
+      const isPhaseTransition = prevPhase !== null && prevPhase !== event.phase;
+      const isImmediate = isTerminal || isPhaseTransition || isRunNotYetLoaded;
+
+      let entry = existingEntry;
+      if (!entry) {
+        entry = {
+          timer: null,
+          runInFlight: false,
+          sessionsInFlight: false,
+          pendingRun: false,
+          pendingRunImmediate: false,
+          pendingSessionsProjectId: null,
+          pendingSessionsImmediate: false,
+          lastRunId: event.runId,
+          lastPhase: event.phase,
+          disposed: false,
+        };
+        swarmProgressCoalescers.set(sessionId, entry);
+      } else {
+        entry.lastRunId = event.runId;
+        entry.lastPhase = event.phase;
+      }
+
+      entry.pendingRun = true;
+      if (projectId && (event.phase === "running" || event.phase === "ready")) {
+        entry.pendingSessionsProjectId = projectId;
+      }
+
+      if (isImmediate) {
+        entry.pendingRunImmediate = true;
+        if (entry.pendingSessionsProjectId !== null) {
+          entry.pendingSessionsImmediate = true;
+        }
+        flushSwarmProgressSync(sessionId, entry);
+      } else {
+        ensureSwarmTrailingTimer(sessionId, entry);
+      }
     };
 
     const applyNonDeltaTurnEvent = (sessionId: string, event: TurnEvent_Deserialize) => {
@@ -1854,6 +2060,7 @@ export function createAppStore(
         try {
           await client.deleteSession(id);
           disposeBackgroundStreamBuffer(id);
+          clearSwarmProgressCoalescer(id);
           liveStreamStore.getState().clearSessionLiveState(id, { removeEntry: true });
           let nextActiveId: string | null = null;
           set((state) => {
@@ -5455,6 +5662,7 @@ export function createAppStore(
           await client.discardSwarmRun(run.runId).catch(() => false);
         }
         if (targetSid) {
+          clearSwarmProgressCoalescer(targetSid);
           liveStreamStore.getState().clearSwarmLive(targetSid);
           set((state) => {
             const nextRuns = { ...state.swarmRunsBySession };
@@ -5479,23 +5687,13 @@ export function createAppStore(
           const targetSid = matchedRun?.sessionId ?? state.activeSessionId;
           if (!targetSid) return;
           liveStreamStore.getState().setSwarmLive(targetSid, event);
-          void get().loadSwarmRunForSession(targetSid);
-          if (event.phase === "running" || event.phase === "ready") {
-            const pid = matchedRun?.projectId ?? state.activeProjectId;
-            if (pid) {
-              void client
-                .listSessions(pid)
-                .then((list) => {
-                  set((prev) => ({
-                    sessionsByProject: {
-                      ...prev.sessionsByProject,
-                      [pid]: list,
-                    },
-                  }));
-                })
-                .catch(() => {});
-            }
-          }
+          const pid = matchedRun?.projectId ?? state.activeProjectId ?? null;
+          scheduleSwarmProgressSync(
+            targetSid,
+            event,
+            pid,
+            state.swarmRunsBySession[targetSid] ?? null,
+          );
           if (event.phase === "ready" || event.phase === "failed" || event.phase === "cancelled") {
             void get().loadTranscript(targetSid);
           }
@@ -5609,6 +5807,7 @@ export function createAppStore(
           buffer.dispose();
         }
         backgroundStreamBuffers.clear();
+        clearAllSwarmProgressCoalescers();
         foregroundActiveSessions.clear();
         foregroundCompletedAt.clear();
         liveStreamStore.getState().reset();

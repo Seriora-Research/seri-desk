@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
@@ -40,10 +41,11 @@ use tokio_util::sync::CancellationToken;
 use crate::acp::{format_acp_error, AcpSessionEvent};
 use crate::arena::{
     append_arena_session_message, arena_permission_policy, arena_tool_definitions,
-    ensure_overlay_contained, extract_last_assistant_text, format_acp_activity, format_rel_display,
-    format_tool_activity, is_acp_provider_id, is_readonly_acp_request,
-    is_safe_isolated_acp_request, post_tool_status_phrase, run_acp_single_prompt,
-    select_acp_permission_outcome, summarize_diffs, truncate_chars, ArenaContenderSpec,
+    ensure_overlay_contained, evict_lru_inactive, extract_last_assistant_text, format_acp_activity,
+    format_rel_display, format_tool_activity, is_acp_provider_id, is_readonly_acp_request,
+    is_safe_isolated_acp_request, next_lru_seq, post_tool_status_phrase, run_acp_single_prompt,
+    select_acp_permission_outcome, summarize_diffs, tool_may_mutate_overlay, truncate_chars,
+    ArenaContenderSpec,
 };
 use crate::chat::resolve_turn_target;
 use crate::desktop::notify_if_unfocused;
@@ -56,6 +58,7 @@ const PERSISTENT_DEFAULT_VERIFY_TIMEOUT_SECS: u64 = 120;
 const PERSISTENT_ACP_CYCLE_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 const PERSISTENT_INTER_CYCLE_REST_MS: u64 = 150;
 const PERSISTENT_LSP_DIAGNOSTIC_WAIT_MS: u64 = 600;
+const PERSISTENT_MAX_STORED_OVERLAYS: usize = 12;
 
 fn default_true() -> bool {
     true
@@ -204,6 +207,8 @@ pub struct StoredPersistentOverlay {
     pub model_spec: ArenaContenderSpec,
     pub enable_self_audit: bool,
     pub enable_native_gpt63: bool,
+    pub verify_slot: Arc<VerifySlot>,
+    pub last_accessed_seq: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -544,6 +549,9 @@ pub async fn start_persistent_run_impl(
     append_arena_session_message(state, &input.session_id, MessageRole::User, &goal);
 
     let overlay = Arc::new(WorkspaceOverlay::new());
+    let verify_slot = Arc::new(VerifySlot::new(
+        state.data_dir.join("persistent-verify-slots"),
+    ));
     register_persistent_overlay(
         state,
         &run_id,
@@ -553,6 +561,8 @@ pub async fn start_persistent_run_impl(
             model_spec: input.model.clone(),
             enable_self_audit,
             enable_native_gpt63,
+            verify_slot,
+            last_accessed_seq: next_lru_seq(),
         },
     );
     let control = register_persistent_control(state, &run_id);
@@ -808,13 +818,14 @@ pub fn apply_persistent_run_impl(
         return Err("Pause or finish the Persistent run before applying changes.".to_string());
     }
     let (overlay, roots) = {
-        let guard = state
+        let mut guard = state
             .persistent_overlays
             .lock()
             .map_err(|_| "Persistent overlays lock poisoned.".to_string())?;
-        let stored = guard.get(run_id).ok_or_else(|| {
+        let stored = guard.get_mut(run_id).ok_or_else(|| {
             "No staged overlay edits are available in memory for this run.".to_string()
         })?;
+        stored.last_accessed_seq = next_lru_seq();
         (Arc::clone(&stored.overlay), stored.workspace_roots.clone())
     };
     if overlay.is_empty() {
@@ -1126,7 +1137,7 @@ async fn execute_persistent_loop_inner(
         );
 
         let verify_outcome = run_cycle_verify(
-            state,
+            &stored.verify_slot,
             record.verify_command.as_deref(),
             &stored.workspace_roots,
             &stored.overlay,
@@ -1590,6 +1601,8 @@ async fn run_http_persistent_cycle(
     let run_ev = run.clone();
     let overlay_ev = Arc::clone(&overlay);
     let roots_ev = workspace_roots.to_vec();
+    let cached_stats = Arc::new(StdMutex::new(overlay_stats(&overlay, workspace_roots)));
+    let cached_stats_ev = Arc::clone(&cached_stats);
 
     let turn = run_ephemeral_loop(
         ctx,
@@ -1610,7 +1623,7 @@ async fn run_http_persistent_cycle(
                 ..
             } => {
                 let activity = format_tool_activity(&name, &arguments_json);
-                let (f, a, r) = overlay_stats(&overlay_ev, &roots_ev);
+                let (f, a, r) = cached_stats_ev.lock().map(|g| *g).unwrap_or((0, 0, 0));
                 emit_persistent_progress(
                     &state_ev,
                     &run_ev,
@@ -1625,7 +1638,15 @@ async fn run_http_persistent_cycle(
             }
             TurnEvent::ToolResult { name, .. } => {
                 let activity = post_tool_status_phrase(&name);
-                let (f, a, r) = overlay_stats(&overlay_ev, &roots_ev);
+                let (f, a, r) = if tool_may_mutate_overlay(&name) {
+                    let stats = overlay_stats(&overlay_ev, &roots_ev);
+                    if let Ok(mut guard) = cached_stats_ev.lock() {
+                        *guard = stats;
+                    }
+                    stats
+                } else {
+                    cached_stats_ev.lock().map(|g| *g).unwrap_or((0, 0, 0))
+                };
                 emit_persistent_progress(
                     &state_ev,
                     &run_ev,
@@ -1683,19 +1704,29 @@ async fn run_acp_persistent_cycle(
                 .data_dir
                 .join("persistent-acp-shadows")
                 .join(format!("{}-c{cycle_index}", run.id));
-            std::fs::create_dir_all(&dir)
-                .map_err(|err| format!("Failed to create ACP shadow dir: {err}"))?;
-            sync_workspace_into_slot(root, &dir)
-                .map_err(|err| format!("Failed to sync ACP shadow workspace: {err}"))?;
-            for (abs_path, bytes) in overlay.entries_snapshot() {
-                if let Ok(rel) = abs_path.strip_prefix(root) {
-                    let target = dir.join(rel);
-                    if let Some(parent) = target.parent() {
-                        let _ = std::fs::create_dir_all(parent);
-                    }
-                    let _ = std::fs::write(target, bytes);
+            let root_owned = root.to_path_buf();
+            let dir_owned = dir.clone();
+            let overlay_sync = Arc::clone(&overlay);
+            tokio::task::spawn_blocking(move || -> Result<(), String> {
+                std::fs::create_dir_all(&dir_owned)
+                    .map_err(|err| format!("Failed to create ACP shadow dir: {err}"))?;
+                if let Err(err) = sync_workspace_into_slot(&root_owned, &dir_owned) {
+                    let _ = std::fs::remove_dir_all(&dir_owned);
+                    return Err(format!("Failed to sync ACP shadow workspace: {err}"));
                 }
-            }
+                for (abs_path, bytes) in overlay_sync.entries_snapshot() {
+                    if let Ok(rel) = abs_path.strip_prefix(&root_owned) {
+                        let target = dir_owned.join(rel);
+                        if let Some(parent) = target.parent() {
+                            let _ = std::fs::create_dir_all(parent);
+                        }
+                        let _ = std::fs::write(target, bytes);
+                    }
+                }
+                Ok(())
+            })
+            .await
+            .map_err(|err| format!("ACP shadow sync task failed: {err}"))??;
             shadow_dir = Some(dir.clone());
             dir
         }
@@ -1835,16 +1866,20 @@ async fn run_acp_persistent_cycle(
     }
     .await;
 
-    if let (Some(root), Some(dir)) = (primary_root.as_deref(), shadow_dir.as_deref()) {
-        let _ = capture_directory_changes_into_overlay(root, dir, &overlay);
-        let _ = std::fs::remove_dir_all(dir);
+    if let (Some(root), Some(dir)) = (primary_root.clone(), shadow_dir.take()) {
+        let overlay_capture = Arc::clone(&overlay);
+        let _ = tokio::task::spawn_blocking(move || {
+            let _ = capture_directory_changes_into_overlay(&root, &dir, &overlay_capture);
+            let _ = std::fs::remove_dir_all(&dir);
+        })
+        .await;
     }
 
     outcome
 }
 
 async fn run_cycle_verify(
-    state: &AppState,
+    verify_slot: &VerifySlot,
     verify_command: Option<&str>,
     workspace_roots: &[PathBuf],
     overlay: &Arc<WorkspaceOverlay>,
@@ -1852,8 +1887,7 @@ async fn run_cycle_verify(
 ) -> Option<VerifySlotOutcome> {
     let cmd = verify_command.map(str::trim).filter(|s| !s.is_empty())?;
     let root = workspace_roots.first()?;
-    let slot = VerifySlot::new(state.data_dir.join("persistent-verify-slots"));
-    match slot
+    match verify_slot
         .verify_overlay(
             root,
             overlay,
@@ -2161,25 +2195,30 @@ fn emit_persistent_progress(
 }
 
 fn build_run_view(state: &AppState, record: PersistentRunRecord) -> PersistentRunView {
-    let (diffs, files_touched, added_lines, removed_lines, model_label, enable_native) = state
-        .persistent_overlays
-        .lock()
-        .ok()
-        .and_then(|g| {
-            g.get(&record.id).map(|stored| {
-                let d = stored
-                    .overlay
-                    .compute_diffs(stored.workspace_roots.first().map(PathBuf::as_path));
-                let (f, a, r) = summarize_diffs(&d);
-                let label = if stored.model_spec.label.trim().is_empty() {
-                    record.model_id.clone()
-                } else {
-                    stored.model_spec.label.clone()
-                };
-                (d, f, a, r, label, stored.enable_native_gpt63)
-            })
+    let overlay_snapshot = state.persistent_overlays.lock().ok().and_then(|mut g| {
+        g.get_mut(&record.id).map(|stored| {
+            stored.last_accessed_seq = next_lru_seq();
+            let label = if stored.model_spec.label.trim().is_empty() {
+                record.model_id.clone()
+            } else {
+                stored.model_spec.label.clone()
+            };
+            (
+                Arc::clone(&stored.overlay),
+                stored.workspace_roots.first().cloned(),
+                label,
+                stored.enable_native_gpt63,
+            )
         })
-        .unwrap_or_else(|| (Vec::new(), 0, 0, 0, record.model_id.clone(), false));
+    });
+    let (diffs, files_touched, added_lines, removed_lines, model_label, enable_native) =
+        if let Some((overlay, primary_root, label, enable_native)) = overlay_snapshot {
+            let d = overlay.compute_diffs(primary_root.as_deref());
+            let (f, a, r) = summarize_diffs(&d);
+            (d, f, a, r, label, enable_native)
+        } else {
+            (Vec::new(), 0, 0, 0, record.model_id.clone(), false)
+        };
 
     let isolation = str_to_isolation(&record.isolation);
     let credential_kind = str_to_credential_kind(&record.credential_kind);
@@ -2251,15 +2290,25 @@ fn register_persistent_control(state: &AppState, run_id: &str) -> PersistentRunC
     ctrl
 }
 
-fn register_persistent_overlay(state: &AppState, run_id: &str, stored: StoredPersistentOverlay) {
+fn register_persistent_overlay(
+    state: &AppState,
+    run_id: &str,
+    mut stored: StoredPersistentOverlay,
+) {
+    let active_ids: HashSet<String> = state
+        .persistent_cancels
+        .lock()
+        .map(|g| g.keys().cloned().collect())
+        .unwrap_or_default();
     if let Ok(mut guard) = state.persistent_overlays.lock() {
-        if guard.len() >= 12 {
-            if let Some(oldest) = guard.keys().next().cloned() {
-                if oldest != run_id {
-                    guard.remove(&oldest);
-                }
-            }
-        }
+        evict_lru_inactive(
+            &mut guard,
+            PERSISTENT_MAX_STORED_OVERLAYS,
+            run_id,
+            |id, _| active_ids.contains(id),
+            |entry| entry.last_accessed_seq,
+        );
+        stored.last_accessed_seq = next_lru_seq();
         guard.insert(run_id.to_string(), stored);
     }
 }
@@ -2298,6 +2347,10 @@ fn ensure_overlay_registered_from_record(
             },
             enable_self_audit: defaults.enable_self_audit,
             enable_native_gpt63: defaults.enable_native_gpt63,
+            verify_slot: Arc::new(VerifySlot::new(
+                state.data_dir.join("persistent-verify-slots"),
+            )),
+            last_accessed_seq: next_lru_seq(),
         },
     );
     Ok(())
@@ -2308,14 +2361,15 @@ fn get_stored_overlay(
     record: &PersistentRunRecord,
 ) -> Result<StoredPersistentOverlay, String> {
     ensure_overlay_registered_from_record(state, record)?;
-    let guard = state
+    let mut guard = state
         .persistent_overlays
         .lock()
         .map_err(|_| "Persistent overlays lock poisoned.".to_string())?;
-    guard
-        .get(&record.id)
-        .cloned()
-        .ok_or_else(|| format!("Overlay missing for Persistent run '{}'.", record.id))
+    let stored = guard
+        .get_mut(&record.id)
+        .ok_or_else(|| format!("Overlay missing for Persistent run '{}'.", record.id))?;
+    stored.last_accessed_seq = next_lru_seq();
+    Ok(stored.clone())
 }
 
 fn overlay_stats(overlay: &WorkspaceOverlay, roots: &[PathBuf]) -> (u32, u32, u32) {
@@ -2527,6 +2581,10 @@ mod tests {
                 model_spec: spec,
                 enable_self_audit: true,
                 enable_native_gpt63: false,
+                verify_slot: Arc::new(VerifySlot::new(
+                    state.data_dir.join("persistent-verify-slots"),
+                )),
+                last_accessed_seq: next_lru_seq(),
             },
         );
         let control = register_persistent_control(&state, &run_id);
@@ -2661,6 +2719,10 @@ mod tests {
                 },
                 enable_self_audit: true,
                 enable_native_gpt63: false,
+                verify_slot: Arc::new(VerifySlot::new(
+                    state.data_dir.join("persistent-verify-slots"),
+                )),
+                last_accessed_seq: next_lru_seq(),
             },
         );
         let control = register_persistent_control(&state, &run_id);
@@ -2765,6 +2827,10 @@ mod tests {
                 },
                 enable_self_audit: true,
                 enable_native_gpt63: false,
+                verify_slot: Arc::new(VerifySlot::new(
+                    state.data_dir.join("persistent-verify-slots"),
+                )),
+                last_accessed_seq: next_lru_seq(),
             },
         );
         let control = register_persistent_control(&state, &run_id);
@@ -2775,5 +2841,45 @@ mod tests {
         assert_eq!(completed.status, PersistentRunStatus::Completed);
         assert_eq!(completed.current_cycle, 2);
         assert!(seen.lock().unwrap()[0].contains("Focus on solution.txt"));
+    }
+
+    #[test]
+    fn persistent_overlay_lru_eviction_never_evicts_active_runs() {
+        let (_data_dir, ws_dir, state, _project_id, _session_id) = setup_state();
+        let make_overlay = || StoredPersistentOverlay {
+            workspace_roots: vec![ws_dir.path().to_path_buf()],
+            overlay: Arc::new(WorkspaceOverlay::new()),
+            model_spec: ArenaContenderSpec {
+                label: "GPT-5.6-Luna".to_string(),
+                provider_id: "openai".to_string(),
+                model_id: "gpt-5.6-luna".to_string(),
+                credential_kind: CredentialKind::ApiKey,
+                credential_id: None,
+                reasoning_effort: None,
+            },
+            enable_self_audit: true,
+            enable_native_gpt63: false,
+            verify_slot: Arc::new(VerifySlot::new(
+                state.data_dir.join("persistent-verify-slots"),
+            )),
+            last_accessed_seq: next_lru_seq(),
+        };
+
+        // Register oldest run as actively running.
+        register_persistent_overlay(&state, "run-active-0", make_overlay());
+        let _active_ctrl = register_persistent_control(&state, "run-active-0");
+
+        // Fill remaining slots with idle/completed runs up to capacity (12).
+        for idx in 1..PERSISTENT_MAX_STORED_OVERLAYS {
+            register_persistent_overlay(&state, &format!("run-idle-{idx}"), make_overlay());
+        }
+
+        // Adding another run must evict the oldest idle run (`run-idle-1`), NOT `run-active-0`.
+        register_persistent_overlay(&state, "run-new", make_overlay());
+        let guard = state.persistent_overlays.lock().unwrap();
+        assert!(guard.contains_key("run-active-0"));
+        assert!(!guard.contains_key("run-idle-1"));
+        assert!(guard.contains_key("run-new"));
+        assert_eq!(guard.len(), PERSISTENT_MAX_STORED_OVERLAYS);
     }
 }

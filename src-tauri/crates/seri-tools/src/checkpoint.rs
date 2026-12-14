@@ -1,9 +1,11 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use ignore::WalkBuilder;
+use ignore::{WalkBuilder, WalkState};
 use seri_core::ToolCallContext;
 use seri_storage::models::{
     CheckpointEntryState, CheckpointKind, CheckpointRecord, NewCheckpointEntry, NewCheckpointInput,
@@ -26,6 +28,185 @@ pub const MAX_SHELL_SNAPSHOT_FILES: usize = 5_000;
 const ZSTD_COMPRESSION_LEVEL: i32 = 3;
 const SUMMARY_MAX_CHARS: usize = 80;
 const PRESERVE_REASON: &str = "externally created or modified outside Seri";
+const RACY_GIT_WINDOW: Duration = Duration::from_secs(2);
+const MAX_STAT_HASH_CACHE_ENTRIES: usize = 50_000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FileStatFingerprint {
+    len: u64,
+    mtime_ns: i128,
+    ctime_ns: i128,
+    file_id: (u64, u64),
+}
+
+#[derive(Debug, Clone)]
+struct CachedStatHash {
+    fingerprint: FileStatFingerprint,
+    blake3_hash: String,
+}
+
+#[derive(Debug, Default)]
+struct StatHashCache {
+    entries: RwLock<HashMap<String, CachedStatHash>>,
+    hits: AtomicU64,
+    misses: AtomicU64,
+}
+
+impl StatHashCache {
+    fn lookup(
+        &self,
+        key: &str,
+        fingerprint: FileStatFingerprint,
+        mtime: SystemTime,
+        now: SystemTime,
+    ) -> Option<String> {
+        if !is_racy_safe(now, mtime) {
+            self.misses.fetch_add(1, Ordering::Relaxed);
+            return None;
+        }
+        let Ok(guard) = self.entries.read() else {
+            self.misses.fetch_add(1, Ordering::Relaxed);
+            return None;
+        };
+        if let Some(entry) = guard.get(key) {
+            if entry.fingerprint == fingerprint {
+                self.hits.fetch_add(1, Ordering::Relaxed);
+                return Some(entry.blake3_hash.clone());
+            }
+        }
+        self.misses.fetch_add(1, Ordering::Relaxed);
+        None
+    }
+
+    fn insert(&self, key: String, fingerprint: FileStatFingerprint, blake3_hash: String) {
+        if let Ok(mut guard) = self.entries.write() {
+            if guard.len() >= MAX_STAT_HASH_CACHE_ENTRIES && !guard.contains_key(&key) {
+                guard.clear();
+            }
+            guard.insert(
+                key,
+                CachedStatHash {
+                    fingerprint,
+                    blake3_hash,
+                },
+            );
+        }
+    }
+
+    fn invalidate_key(&self, key: &str) {
+        if let Ok(mut guard) = self.entries.write() {
+            guard.remove(key);
+        }
+    }
+
+    fn clear(&self) {
+        if let Ok(mut guard) = self.entries.write() {
+            guard.clear();
+        }
+    }
+}
+
+fn system_time_to_unix_nanos(time: SystemTime) -> i128 {
+    match time.duration_since(UNIX_EPOCH) {
+        Ok(d) => i128::try_from(d.as_nanos()).unwrap_or(i128::MAX),
+        Err(err) => -i128::try_from(err.duration().as_nanos()).unwrap_or(i128::MAX),
+    }
+}
+
+fn is_racy_safe(now: SystemTime, mtime: SystemTime) -> bool {
+    now.duration_since(mtime)
+        .is_ok_and(|age| age >= RACY_GIT_WINDOW)
+}
+
+#[cfg(windows)]
+fn windows_file_id(path: &Path) -> Option<(u64, u64)> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::Storage::FileSystem::{
+        CreateFileW, GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+        OPEN_EXISTING,
+    };
+
+    let wide: Vec<u16> = path
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let handle = unsafe {
+        CreateFileW(
+            wide.as_ptr(),
+            0,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            std::ptr::null(),
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS,
+            std::ptr::null_mut(),
+        )
+    };
+    if handle == INVALID_HANDLE_VALUE || handle.is_null() {
+        return None;
+    }
+    let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+    let ok = unsafe { GetFileInformationByHandle(handle, &mut info) };
+    unsafe {
+        CloseHandle(handle);
+    }
+    if ok == 0 {
+        return None;
+    }
+    let volume = u64::from(info.dwVolumeSerialNumber);
+    let index = (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow);
+    Some((volume, index))
+}
+
+fn extract_file_fingerprint(
+    path: &Path,
+    meta: &fs::Metadata,
+) -> Option<(FileStatFingerprint, SystemTime)> {
+    let mtime = meta.modified().ok()?;
+    let mtime_ns = system_time_to_unix_nanos(mtime);
+    let len = meta.len();
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let _ = path;
+        let ctime_ns = i128::from(meta.ctime()) * 1_000_000_000 + i128::from(meta.ctime_nsec());
+        let file_id = (meta.dev(), meta.ino());
+        Some((
+            FileStatFingerprint {
+                len,
+                mtime_ns,
+                ctime_ns,
+                file_id,
+            },
+            mtime,
+        ))
+    }
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        let ctime_ns = i128::from(meta.creation_time());
+        let file_id = windows_file_id(path)?;
+        Some((
+            FileStatFingerprint {
+                len,
+                mtime_ns,
+                ctime_ns,
+                file_id,
+            },
+            mtime,
+        ))
+    }
+
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = (path, len, mtime_ns, mtime);
+        None
+    }
+}
 
 pub type CheckpointWarningCallback = Arc<dyn Fn(&str) + Send + Sync>;
 
@@ -84,6 +265,7 @@ pub struct CheckpointStore {
     db: Database,
     blobs_dir: PathBuf,
     on_warning: Option<CheckpointWarningCallback>,
+    stat_hash_cache: Arc<StatHashCache>,
 }
 
 impl std::fmt::Debug for CheckpointStore {
@@ -100,6 +282,7 @@ impl CheckpointStore {
             db,
             blobs_dir: blobs_dir.into(),
             on_warning: None,
+            stat_hash_cache: Arc::new(StatHashCache::default()),
         }
     }
 
@@ -250,6 +433,54 @@ impl CheckpointStore {
             .map_err(|err| ToolError::Execution(format!("failed to persist checkpoint: {err}")))
     }
 
+    /// Snapshots multiple files into one atomic checkpoint transaction before mutating disk.
+    pub fn snapshot_files_batch(
+        &self,
+        session_id: &str,
+        project_id: &str,
+        tool_name: &str,
+        paths: &[PathBuf],
+    ) -> Result<CheckpointRecord, ToolError> {
+        let mut seen_keys = HashSet::with_capacity(paths.len());
+        let mut entries = Vec::with_capacity(paths.len());
+        let mut first_label: Option<String> = None;
+
+        for path in paths {
+            let norm = normalize_checkpoint_path(path);
+            let key = path_lookup_key(&norm);
+            if !seen_keys.insert(key) {
+                continue;
+            }
+            if first_label.is_none() {
+                let label = path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .filter(|n| !n.is_empty())
+                    .unwrap_or(&norm);
+                first_label = Some(label.to_string());
+            }
+            if let Some(entry) = self.snapshot_single_file(path)? {
+                entries.push(entry);
+            }
+        }
+
+        let summary = match (entries.len(), first_label) {
+            (1, Some(label)) => format!("{tool_name} {label}"),
+            (n, _) => format!("{tool_name} ({n} files)"),
+        };
+
+        self.db
+            .insert_checkpoint(NewCheckpointInput {
+                session_id: session_id.to_string(),
+                project_id: project_id.to_string(),
+                kind: CheckpointKind::Mutation,
+                tool_name: tool_name.to_string(),
+                summary,
+                entries,
+            })
+            .map_err(|err| ToolError::Execution(format!("failed to persist checkpoint: {err}")))
+    }
+
     fn snapshot_single_file(&self, path: &Path) -> Result<Option<NewCheckpointEntry>, ToolError> {
         let norm = normalize_checkpoint_path(path);
         match fs::symlink_metadata(path) {
@@ -289,19 +520,85 @@ impl CheckpointStore {
         }
     }
 
+    fn hash_file_for_shell_snapshot(
+        &self,
+        file_path: &Path,
+        norm: &str,
+        key: &str,
+        meta: &fs::Metadata,
+    ) -> Result<Option<(String, i64)>, ToolError> {
+        let now = SystemTime::now();
+        let stat = extract_file_fingerprint(file_path, meta);
+        if let Some((fp, mtime)) = stat {
+            if let Some(cached_hash) = self.stat_hash_cache.lookup(key, fp, mtime, now) {
+                let len = i64::try_from(fp.len).map_err(|_| {
+                    ToolError::Execution(format!("file \"{norm}\" exceeds i64 byte length"))
+                })?;
+                return Ok(Some((cached_hash, len)));
+            }
+        }
+
+        let bytes = match fs::read(file_path) {
+            Ok(bytes) => bytes,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(err) => return Err(err.into()),
+        };
+        let len = i64::try_from(bytes.len()).map_err(|_| {
+            ToolError::Execution(format!("file \"{norm}\" exceeds i64 byte length"))
+        })?;
+        let hash = self.store_blob(&bytes)?;
+        if let Some((fp, mtime)) = stat {
+            if is_racy_safe(now, mtime)
+                && fp.len == bytes.len() as u64
+                && self.blob_path(&hash)?.exists()
+            {
+                self.stat_hash_cache
+                    .insert(key.to_string(), fp, hash.clone());
+            }
+        }
+        Ok(Some((hash, len)))
+    }
+
     fn snapshot_shell_roots(
         &self,
         roots: &[PathBuf],
         max_file_bytes: u64,
         max_files: usize,
     ) -> Result<Vec<NewCheckpointEntry>, ToolError> {
-        let mut entries = Vec::new();
-        let mut seen_keys = HashSet::new();
-        let mut capped = false;
+        struct ShellSnapshotShared {
+            seen_keys: Mutex<HashSet<String>>,
+            accepted_count: AtomicUsize,
+            capped: AtomicBool,
+            first_err: Mutex<Option<ToolError>>,
+            entries: Mutex<Vec<NewCheckpointEntry>>,
+        }
 
-        'roots: for root in roots {
+        let shared = Arc::new(ShellSnapshotShared {
+            seen_keys: Mutex::new(HashSet::new()),
+            accepted_count: AtomicUsize::new(0),
+            capped: AtomicBool::new(false),
+            first_err: Mutex::new(None),
+            entries: Mutex::new(Vec::new()),
+        });
+
+        let threads = std::thread::available_parallelism()
+            .map(|n| n.get().clamp(2, 8))
+            .unwrap_or(4);
+
+        for root in roots {
             if !root.exists() {
                 continue;
+            }
+            if shared.capped.load(Ordering::SeqCst) {
+                break;
+            }
+            if shared
+                .first_err
+                .lock()
+                .map(|g| g.is_some())
+                .unwrap_or(false)
+            {
+                break;
             }
 
             let walker = WalkBuilder::new(root)
@@ -312,65 +609,123 @@ impl CheckpointStore {
                 .git_exclude(true)
                 .ignore(true)
                 .require_git(false)
+                .threads(threads)
                 .filter_entry(|entry| entry.file_name() != ".git")
-                .build();
+                .build_parallel();
 
-            for item in walker {
-                let Ok(entry) = item else {
-                    continue;
-                };
-                if !entry.file_type().is_some_and(|ft| ft.is_file()) {
-                    continue;
-                }
+            walker.run(|| {
+                let store = self.clone();
+                let shared = Arc::clone(&shared);
+                Box::new(move |item| {
+                    if shared.capped.load(Ordering::Relaxed)
+                        || shared
+                            .first_err
+                            .lock()
+                            .map(|g| g.is_some())
+                            .unwrap_or(false)
+                    {
+                        return WalkState::Quit;
+                    }
 
-                let file_path = entry.path();
-                let norm = normalize_checkpoint_path(file_path);
-                let key = path_lookup_key(&norm);
-                if !seen_keys.insert(key) {
-                    continue;
-                }
+                    let Ok(entry) = item else {
+                        return WalkState::Continue;
+                    };
+                    if !entry.file_type().is_some_and(|ft| ft.is_file()) {
+                        return WalkState::Continue;
+                    }
 
-                let Ok(meta) = entry.metadata() else {
-                    continue;
-                };
-                if meta.len() > max_file_bytes {
-                    self.warn(&format!(
-                        "Skipping checkpoint snapshot of \"{norm}\" ({} bytes exceeds {} byte limit)",
-                        meta.len(),
-                        max_file_bytes
-                    ));
-                    continue;
-                }
+                    let file_path = entry.path();
+                    let norm = normalize_checkpoint_path(file_path);
+                    let key = path_lookup_key(&norm);
+                    {
+                        let Ok(mut seen) = shared.seen_keys.lock() else {
+                            return WalkState::Quit;
+                        };
+                        if !seen.insert(key.clone()) {
+                            return WalkState::Continue;
+                        }
+                    }
 
-                if entries.len() >= max_files {
-                    capped = true;
-                    break 'roots;
-                }
+                    let Ok(meta) = entry.metadata() else {
+                        return WalkState::Continue;
+                    };
+                    if meta.len() > max_file_bytes {
+                        store.warn(&format!(
+                            "Skipping checkpoint snapshot of \"{norm}\" ({} bytes exceeds {} byte limit)",
+                            meta.len(),
+                            max_file_bytes
+                        ));
+                        return WalkState::Continue;
+                    }
 
-                let bytes = match fs::read(file_path) {
-                    Ok(bytes) => bytes,
-                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
-                    Err(err) => return Err(err.into()),
-                };
-                let len = i64::try_from(bytes.len()).map_err(|_| {
-                    ToolError::Execution(format!("file \"{norm}\" exceeds i64 byte length"))
-                })?;
-                let hash = self.store_blob(&bytes)?;
-                entries.push(NewCheckpointEntry {
-                    path: norm,
-                    state: CheckpointEntryState::Present,
-                    blake3_hash: Some(hash),
-                    bytes: Some(len),
-                });
+                    let mut reserved = false;
+                    let mut cur = shared.accepted_count.load(Ordering::SeqCst);
+                    while cur < max_files {
+                        match shared.accepted_count.compare_exchange_weak(
+                            cur,
+                            cur + 1,
+                            Ordering::SeqCst,
+                            Ordering::SeqCst,
+                        ) {
+                            Ok(_) => {
+                                reserved = true;
+                                break;
+                            }
+                            Err(actual) => cur = actual,
+                        }
+                    }
+                    if !reserved {
+                        shared.capped.store(true, Ordering::SeqCst);
+                        return WalkState::Quit;
+                    }
+
+                    match store.hash_file_for_shell_snapshot(file_path, &norm, &key, &meta) {
+                        Ok(Some((hash, len))) => {
+                            if let Ok(mut entries) = shared.entries.lock() {
+                                entries.push(NewCheckpointEntry {
+                                    path: norm,
+                                    state: CheckpointEntryState::Present,
+                                    blake3_hash: Some(hash),
+                                    bytes: Some(len),
+                                });
+                            }
+                            WalkState::Continue
+                        }
+                        Ok(None) => {
+                            shared.accepted_count.fetch_sub(1, Ordering::SeqCst);
+                            WalkState::Continue
+                        }
+                        Err(err) => {
+                            if let Ok(mut slot) = shared.first_err.lock() {
+                                if slot.is_none() {
+                                    *slot = Some(err);
+                                }
+                            }
+                            WalkState::Quit
+                        }
+                    }
+                })
+            });
+        }
+
+        if let Ok(mut err_guard) = shared.first_err.lock() {
+            if let Some(err) = err_guard.take() {
+                return Err(err);
             }
         }
 
-        if capped {
+        if shared.capped.load(Ordering::SeqCst) {
             self.warn(&format!(
                 "Shell checkpoint reached the {max_files}-file cap; additional workspace files were not snapshotted"
             ));
         }
 
+        let mut entries = shared
+            .entries
+            .lock()
+            .map(|mut guard| std::mem::take(&mut *guard))
+            .unwrap_or_default();
+        entries.sort_by(|a, b| a.path.cmp(&b.path));
         Ok(entries)
     }
 
@@ -382,10 +737,37 @@ impl CheckpointStore {
     ) -> Result<String, ToolError> {
         let hash = Self::hash_bytes(bytes);
         let norm = normalize_checkpoint_path(path);
+        self.stat_hash_cache.invalidate_key(&path_lookup_key(&norm));
         self.db
             .record_write_ledger(session_id, &norm, &hash)
             .map_err(|err| ToolError::Execution(format!("failed to record write ledger: {err}")))?;
         Ok(hash)
+    }
+
+    /// Records multiple Seri-written files in the Write Ledger in one atomic SQLite transaction.
+    pub fn record_seri_writes_batch(
+        &self,
+        session_id: &str,
+        writes: &[(&Path, &[u8])],
+    ) -> Result<Vec<String>, ToolError> {
+        if writes.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut db_entries = Vec::with_capacity(writes.len());
+        let mut hashes = Vec::with_capacity(writes.len());
+        for (path, bytes) in writes {
+            let hash = Self::hash_bytes(bytes);
+            let norm = normalize_checkpoint_path(path);
+            self.stat_hash_cache.invalidate_key(&path_lookup_key(&norm));
+            db_entries.push((norm, hash.clone()));
+            hashes.push(hash);
+        }
+        self.db
+            .record_write_ledger_batch(session_id, &db_entries)
+            .map_err(|err| {
+                ToolError::Execution(format!("failed to record write ledger batch: {err}"))
+            })?;
+        Ok(hashes)
     }
 
     fn compute_restore_plan(
@@ -614,6 +996,8 @@ impl CheckpointStore {
                     seri_storage::fs::atomic_write(disk_path, bytes).map_err(|err| {
                         ToolError::Execution(format!("failed to restore \"{}\": {err}", entry.path))
                     })?;
+                    self.stat_hash_cache
+                        .invalidate_key(&path_lookup_key(&entry.path));
                     restored.push(entry.path.clone());
                 }
                 RestoreActionKind::Delete => match fs::read(disk_path) {
@@ -630,6 +1014,8 @@ impl CheckpointStore {
                             })?;
                         if still_in_ledger {
                             fs::remove_file(disk_path)?;
+                            self.stat_hash_cache
+                                .invalidate_key(&path_lookup_key(&entry.path));
                             deleted.push(entry.path.clone());
                         } else {
                             preserved.push(entry.path.clone());
@@ -738,7 +1124,26 @@ impl CheckpointStore {
             }
         }
 
+        if deleted > 0 {
+            self.stat_hash_cache.clear();
+        }
+
         Ok(deleted)
+    }
+
+    #[cfg(test)]
+    fn stat_hash_cache_stats(&self) -> (u64, u64, usize) {
+        let len = self
+            .stat_hash_cache
+            .entries
+            .read()
+            .map(|g| g.len())
+            .unwrap_or(0);
+        (
+            self.stat_hash_cache.hits.load(Ordering::Relaxed),
+            self.stat_hash_cache.misses.load(Ordering::Relaxed),
+            len,
+        )
     }
 }
 
@@ -789,6 +1194,9 @@ impl PostWriteHook for CheckpointStore {
         Box::pin(async move {
             tokio::task::spawn_blocking(move || {
                 let norm = normalize_checkpoint_path(&path);
+                store
+                    .stat_hash_cache
+                    .invalidate_key(&path_lookup_key(&norm));
                 store
                     .db
                     .record_write_ledger(&session_id, &norm, &hash)
@@ -1389,5 +1797,146 @@ mod tests {
         assert_eq!(fs::read(&kept).unwrap(), b"original kept");
         assert_eq!(fs::read(&deleted_by_shell).unwrap(), b"original gone");
         assert_eq!(fs::read(&untracked).unwrap(), b"user or shell output");
+    }
+
+    #[test]
+    fn stat_hash_cache_enforces_racy_git_two_second_rule_and_hits_for_aged_files() {
+        let env = TestEnv::new();
+        let fresh_file = env.workspace.join("fresh.txt");
+        let aged_file = env.workspace.join("aged.txt");
+        fs::write(&fresh_file, b"fresh v1").unwrap();
+        fs::write(&aged_file, b"aged v1\n").unwrap();
+
+        // Backdate aged.txt by 10 seconds so it is strictly outside the 2-second racy-git window.
+        let ten_secs_ago = SystemTime::now() - Duration::from_secs(10);
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&aged_file)
+            .unwrap()
+            .set_modified(ten_secs_ago)
+            .unwrap();
+
+        // Pass 1: both miss; only aged.txt is eligible to be inserted into StatHashCache.
+        let entries_1 = env
+            .store
+            .snapshot_shell_roots(
+                std::slice::from_ref(&env.workspace),
+                MAX_SHELL_SNAPSHOT_FILE_BYTES,
+                MAX_SHELL_SNAPSHOT_FILES,
+            )
+            .unwrap();
+        assert_eq!(entries_1.len(), 2);
+        let (hits_1, misses_1, len_1) = env.store.stat_hash_cache_stats();
+        assert_eq!(hits_1, 0);
+        assert_eq!(misses_1, 2);
+        assert_eq!(
+            len_1, 1,
+            "fresh file within 2s racy window must not be cached"
+        );
+
+        // Overwrite fresh.txt with same length right away (racy-tick scenario) and re-snapshot.
+        fs::write(&fresh_file, b"fresh v2").unwrap();
+        let entries_2 = env
+            .store
+            .snapshot_shell_roots(
+                std::slice::from_ref(&env.workspace),
+                MAX_SHELL_SNAPSHOT_FILE_BYTES,
+                MAX_SHELL_SNAPSHOT_FILES,
+            )
+            .unwrap();
+        let (hits_2, misses_2, _) = env.store.stat_hash_cache_stats();
+        assert_eq!(hits_2, 1, "aged.txt must hit StatHashCache on second scan");
+        assert_eq!(
+            misses_2, 3,
+            "fresh.txt within 2s window must miss and re-hash from disk"
+        );
+
+        let fresh_norm = normalize_checkpoint_path(&fresh_file);
+        let fresh_entry = entries_2.iter().find(|e| e.path == fresh_norm).unwrap();
+        assert_eq!(
+            fresh_entry.blake3_hash.as_deref(),
+            Some(CheckpointStore::hash_bytes(b"fresh v2").as_str())
+        );
+
+        // Modifying aged.txt externally must invalidate its cache entry.
+        fs::write(&aged_file, b"aged v2 changed\n").unwrap();
+        let entries_3 = env
+            .store
+            .snapshot_shell_roots(
+                std::slice::from_ref(&env.workspace),
+                MAX_SHELL_SNAPSHOT_FILE_BYTES,
+                MAX_SHELL_SNAPSHOT_FILES,
+            )
+            .unwrap();
+        let aged_norm = normalize_checkpoint_path(&aged_file);
+        let aged_entry = entries_3.iter().find(|e| e.path == aged_norm).unwrap();
+        assert_eq!(
+            aged_entry.blake3_hash.as_deref(),
+            Some(CheckpointStore::hash_bytes(b"aged v2 changed\n").as_str())
+        );
+    }
+
+    #[test]
+    fn undo_write_ledger_verification_always_live_hashes_disk_and_ignores_stat_hash_cache() {
+        let env = TestEnv::new();
+        let target = env.workspace.join("ledger_guard.txt");
+
+        let cp = env
+            .store
+            .snapshot_before_mutation(
+                &env.session_id,
+                &env.project_id,
+                &MutationTarget::File {
+                    path: target.clone(),
+                },
+                std::slice::from_ref(&env.workspace),
+            )
+            .unwrap();
+
+        let seri_bytes = b"seri created!!";
+        fs::write(&target, seri_bytes).unwrap();
+        let seri_hash = env
+            .store
+            .record_seri_write(&env.session_id, &target, seri_bytes)
+            .unwrap();
+
+        // Simulate user modifying the file with same length and an aged mtime, AND deliberately
+        // poison StatHashCache with the old Seri hash matching the current file's stat fingerprint.
+        let user_bytes = b"user edited!!!";
+        assert_eq!(user_bytes.len(), seri_bytes.len());
+        fs::write(&target, user_bytes).unwrap();
+        let ten_secs_ago = SystemTime::now() - Duration::from_secs(10);
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&target)
+            .unwrap()
+            .set_modified(ten_secs_ago)
+            .unwrap();
+
+        let meta = fs::metadata(&target).unwrap();
+        let (fp, _) = extract_file_fingerprint(&target, &meta).unwrap();
+        let norm = normalize_checkpoint_path(&target);
+        env.store
+            .stat_hash_cache
+            .insert(path_lookup_key(&norm), fp, seri_hash);
+
+        let (hits_before, _, _) = env.store.stat_hash_cache_stats();
+        let eol_cache = EolCache::new();
+        let outcome = env
+            .store
+            .restore_checkpoint(&env.session_id, &env.project_id, &cp.id, &eol_cache)
+            .unwrap();
+        let (hits_after, _, _) = env.store.stat_hash_cache_stats();
+
+        assert_eq!(
+            hits_after, hits_before,
+            "/undo must never consult StatHashCache"
+        );
+        assert!(
+            outcome.deleted.is_empty(),
+            "user-modified file must not be deleted even if StatHashCache has a stale Seri hash"
+        );
+        assert!(outcome.preserved.contains(&norm));
+        assert_eq!(fs::read(&target).unwrap(), user_bytes);
     }
 }
