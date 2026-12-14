@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { MessageSearchHit, Project, SessionSummary } from "../bindings/tauri";
 import { type DesktopClient, GENERAL_PROJECT_ID } from "../lib/ipc";
 import { createPreviewClient } from "../lib/previewClient";
-import { createAppStore } from "./appStore";
+import { createAppStore, getLiveStreamStore } from "./appStore";
 
 function makeSession(overrides: Partial<SessionSummary> & { id: string; projectId: string }) {
   return {
@@ -320,7 +320,10 @@ describe("appStore", () => {
       unreadMailCount: 0,
       updatedAtMs: child.updatedAtMs,
     });
-    expect(store.getState().streamingBySession[child.id]?.turnActive).toBe(true);
+    expect(getLiveStreamStore(store).getState().streamingBySession[child.id]?.turnActive).toBe(
+      true,
+    );
+    expect(store.getState().activeStreamingSessionIds[child.id]).toBe(true);
 
     store.getState().handleBackgroundTurnEvent({
       sessionId: child.id,
@@ -332,7 +335,9 @@ describe("appStore", () => {
         argumentsJson: '{"path":"README.md"}',
       },
     });
-    expect(store.getState().toolEventsBySession[child.id]?.[0]?.name).toBe("read_file");
+    expect(getLiveStreamStore(store).getState().toolEventsBySession[child.id]?.[0]?.name).toBe(
+      "read_file",
+    );
 
     // Background worker finishes while parent is still active -> cached child transcript is invalidated.
     store.getState().handleSessionStateChanged({
@@ -342,7 +347,10 @@ describe("appStore", () => {
       unreadMailCount: 0,
       updatedAtMs: child.updatedAtMs + 5_000,
     });
-    expect(store.getState().streamingBySession[child.id]?.turnActive).toBe(false);
+    expect(getLiveStreamStore(store).getState().streamingBySession[child.id]?.turnActive).toBe(
+      false,
+    );
+    expect(store.getState().activeStreamingSessionIds[child.id]).toBeUndefined();
     expect(store.getState().transcriptsBySession[child.id]).toBeUndefined();
 
     // Selecting child again MUST reload its persisted transcript instead of serving stale [].

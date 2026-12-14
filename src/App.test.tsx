@@ -4,7 +4,7 @@ import { App } from "./App";
 import type { Project, SessionSummary } from "./bindings/tauri";
 import { type DesktopClient, GENERAL_PROJECT_ID } from "./lib/ipc";
 import { createPreviewClient } from "./lib/previewClient";
-import { createAppStore } from "./stores/appStore";
+import { createAppStore, getLiveStreamStore } from "./stores/appStore";
 
 function makeSession(
   overrides: Partial<SessionSummary> & { id: string; projectId: string },
@@ -423,24 +423,13 @@ describe("App desktop shell", () => {
 
     // Simulate active streaming turn on sess-live -> sidebar swaps timestamp for animated working icon.
     act(() => {
+      getLiveStreamStore(store).getState().startSessionStream("sess-live", {
+        text: "Working...",
+      });
       store.setState((state) => ({
-        streamingBySession: {
-          ...state.streamingBySession,
-          "sess-live": {
-            turnActive: true,
-            startedAtMs: Date.now(),
-            text: "Working...",
-            reasoning: "",
-            warnings: [],
-            optimisticUserText: null,
-            optimisticAttachments: [],
-            lastUsage: null,
-            lastCost: null,
-            servedProvider: null,
-            latencyMs: null,
-            doneReason: null,
-            errorMessage: null,
-          },
+        activeStreamingSessionIds: {
+          ...state.activeStreamingSessionIds,
+          "sess-live": true,
         },
       }));
     });

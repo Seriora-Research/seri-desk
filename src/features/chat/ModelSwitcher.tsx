@@ -7,7 +7,7 @@ import {
   SlidersHorizontal,
   Zap,
 } from "lucide-react";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { CredentialKind } from "../../bindings/tauri";
 import { ProviderLogo } from "../../components/ProviderLogo";
 import { useAppSelector } from "../../stores/appStore";
@@ -100,7 +100,10 @@ function credentialRouteKind(kind: CredentialKind): RouteKind {
   return "local";
 }
 
-export function ModelSwitcher({ disabled = false, onSelect }: ModelSwitcherProps) {
+export const ModelSwitcher = memo(function ModelSwitcher({
+  disabled = false,
+  onSelect,
+}: ModelSwitcherProps) {
   const catalogModels = useAppSelector((s) => s.catalogModels);
   const catalogLoading = useAppSelector((s) => s.catalogLoading);
   const providerStatuses = useAppSelector((s) => s.providerStatuses);
@@ -692,4 +695,4 @@ export function ModelSwitcher({ disabled = false, onSelect }: ModelSwitcherProps
       )}
     </div>
   );
-}
+});

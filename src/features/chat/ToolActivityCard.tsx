@@ -15,8 +15,9 @@ import {
   Users,
   Wrench,
 } from "lucide-react";
-import { useMemo, useState } from "react";
+import { memo, useMemo, useState } from "react";
 import { ArtifactPreviewModal } from "../../components/ArtifactPreviewModal";
+import { ElapsedClock } from "../../lib/relativeTime";
 import { DiffViewer } from "../artifacts/DiffViewer";
 import type { ToolActivityItem } from "./chatModels";
 
@@ -484,7 +485,11 @@ const TOOLS_WITH_SELF_EXPLANATORY_ROW = new Set([
   "todo",
 ]);
 
-export function ToolActivityCard({ item, defaultExpanded, onOpenFile }: ToolActivityCardProps) {
+export const ToolActivityCard = memo(function ToolActivityCard({
+  item,
+  defaultExpanded,
+  onOpenFile,
+}: ToolActivityCardProps) {
   const [expanded, setExpanded] = useState(
     defaultExpanded ?? Boolean(item.diff || item.status === "denied"),
   );
@@ -565,7 +570,7 @@ export function ToolActivityCard({ item, defaultExpanded, onOpenFile }: ToolActi
             />
           ) : (
             <ChevronRight
-              className="h-3 w-3 shrink-0 text-[var(--ds-text-muted)] opacity-70 transition-all group-hover/tool:text-[var(--ds-text-secondary)] group-hover/tool:opacity-100"
+              className="h-3 w-3 shrink-0 text-[var(--ds-text-muted)] opacity-70 transition-[color,opacity] group-hover/tool:text-[var(--ds-text-secondary)] group-hover/tool:opacity-100"
               strokeWidth={1.75}
             />
           ))}
@@ -649,7 +654,7 @@ export function ToolActivityCard({ item, defaultExpanded, onOpenFile }: ToolActi
       )}
     </div>
   );
-}
+});
 
 export function formatWorkDuration(ms: number | null | undefined): string | null {
   if (ms === null || ms === undefined || !Number.isFinite(ms) || ms <= 0) {
@@ -667,18 +672,25 @@ export function formatWorkDuration(ms: number | null | undefined): string | null
   return `${minutes}m ${seconds}s`;
 }
 
+function formatLiveWorkLabel(elapsedMs: number): string {
+  const label = formatWorkDuration(elapsedMs);
+  return label ? `Working for ${label}` : "Working...";
+}
+
 export interface TurnWorkDisclosureProps {
   items: readonly ToolActivityItem[];
   reasoning?: string;
   durationMs?: number | null;
+  startedAtMs?: number | null;
   streaming?: boolean;
   onOpenFile?: (path: string) => void;
 }
 
-export function TurnWorkDisclosure({
+export const TurnWorkDisclosure = memo(function TurnWorkDisclosure({
   items,
   reasoning = "",
   durationMs,
+  startedAtMs = null,
   streaming = false,
   onOpenFile,
 }: TurnWorkDisclosureProps) {
@@ -689,7 +701,8 @@ export function TurnWorkDisclosure({
     return null;
   }
 
-  const durationLabel = formatWorkDuration(durationMs);
+  const useLiveClock = streaming && startedAtMs !== null;
+  const durationLabel = useLiveClock ? null : formatWorkDuration(durationMs);
   const headerLabel = streaming
     ? durationLabel
       ? `Working for ${durationLabel}`
@@ -718,7 +731,16 @@ export function TurnWorkDisclosure({
         className="ds-focus-ring inline-flex max-w-full items-center gap-1.5 rounded-[6px] py-0.5 text-[12.5px] font-medium text-[var(--ds-text-muted)] transition-colors hover:text-[var(--ds-text-primary)]"
       >
         {streaming && <Loader2 className="h-3 w-3 shrink-0 animate-spin" strokeWidth={1.6} />}
-        <span className="shrink-0">{headerLabel}</span>
+        {useLiveClock && startedAtMs !== null ? (
+          <ElapsedClock
+            startedAtMs={startedAtMs}
+            active={streaming}
+            format={formatLiveWorkLabel}
+            className="shrink-0"
+          />
+        ) : (
+          <span className="shrink-0">{headerLabel}</span>
+        )}
         {!workExpanded && activeRunningLabel && (
           <span className="min-w-0 truncate text-[12px] font-normal text-[var(--ds-text-muted)]">
             · {activeRunningLabel.verb}
@@ -788,9 +810,9 @@ export function TurnWorkDisclosure({
       )}
     </div>
   );
-}
+});
 
-export function ToolActivityGroup({
+export const ToolActivityGroup = memo(function ToolActivityGroup({
   items,
   streaming = false,
   defaultExpanded = false,
@@ -852,4 +874,4 @@ export function ToolActivityGroup({
       )}
     </div>
   );
-}
+});

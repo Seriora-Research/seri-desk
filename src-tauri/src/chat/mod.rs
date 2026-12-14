@@ -11,7 +11,7 @@ use seri_core::{
     build_stable_tier, build_system_prompt, build_volatile_tier, compact_conversation,
     current_local_date, detect_git_branch, estimate_window_tokens, load_agents_md,
     run_turn_with_guard, todo_list_from_messages, AgentRegistry, CompactionHold, CompactionOutcome,
-    ConversationArchive, DoneReason, InterruptResponse, MaxDuration, ModelStreamer,
+    ConversationArchive, DeltaCoalescer, DoneReason, InterruptResponse, MaxDuration, ModelStreamer,
     NoopToolExecutor, PromptMode, PromptTiers, ProviderModelStreamer, ProviderSummaryGenerator,
     RuntimePromptContext, SubagentRouteResolver, SummaryGenerator, SummaryRequest, TodoItem,
     ToolExecutor, TrajectoryTurnMeta, TurnConfig, TurnContext, TurnEvent, ASK_USER_OVERLAY,
@@ -334,11 +334,23 @@ where
         .map_err(|err| err.to_string())?
         .ok_or_else(|| format!("Project '{}' not found.", session.project_id))?;
 
+    state.trajectories.ensure_background_writer();
+    let coalescer = DeltaCoalescer::with_default_window(on_event);
+    let coalescer_tx = coalescer.handle();
+
     if acp::is_acp_provider(&input.provider_id) {
-        return acp::execute_acp_turn_impl(
-            state, turn_guard, session, project, input, origin, on_event,
+        let result = acp::execute_acp_turn_impl(
+            state,
+            turn_guard,
+            session,
+            project,
+            input,
+            origin,
+            coalescer_tx,
         )
         .await;
+        coalescer.finish();
+        return result;
     }
 
     let mut state_guard = SessionStateGuard::enter(state, &session_id, &session.project_id);
@@ -560,38 +572,38 @@ where
     let session_id_for_events = session_id.clone();
     let project_id_for_events = session.project_id.clone();
     let is_bg_for_events = origin.is_background_mailbox;
-    let mut inner_on_event = on_event;
-    let shared_on_event = Arc::new(StdMutex::new(move |event: TurnEvent| {
-        match &event {
-            TurnEvent::InterruptRequested { request } => {
-                state_for_events.set_session_agent_state(
-                    &session_id_for_events,
-                    &project_id_for_events,
-                    SessionAgentState::WaitingHuman,
-                );
-                if is_bg_for_events {
-                    state_for_events.emit_ui_event(
-                        SESSION_INTERRUPT_REQUESTED_EVENT,
-                        &SessionInterruptPayload {
-                            session_id: session_id_for_events.clone(),
-                            project_id: project_id_for_events.clone(),
-                            request: request.clone(),
-                        },
+    let shared_on_event: Arc<dyn Fn(TurnEvent) + Send + Sync> =
+        Arc::new(move |event: TurnEvent| {
+            match &event {
+                TurnEvent::InterruptRequested { request } => {
+                    state_for_events.set_session_agent_state(
+                        &session_id_for_events,
+                        &project_id_for_events,
+                        SessionAgentState::WaitingHuman,
+                    );
+                    if is_bg_for_events {
+                        state_for_events.emit_ui_event(
+                            SESSION_INTERRUPT_REQUESTED_EVENT,
+                            &SessionInterruptPayload {
+                                session_id: session_id_for_events.clone(),
+                                project_id: project_id_for_events.clone(),
+                                request: request.clone(),
+                            },
+                        );
+                    }
+                }
+                TurnEvent::InterruptResolved { .. } => {
+                    state_for_events.set_session_agent_state(
+                        &session_id_for_events,
+                        &project_id_for_events,
+                        SessionAgentState::Working,
                     );
                 }
+                _ => {}
             }
-            TurnEvent::InterruptResolved { .. } => {
-                state_for_events.set_session_agent_state(
-                    &session_id_for_events,
-                    &project_id_for_events,
-                    SessionAgentState::Working,
-                );
-            }
-            _ => {}
-        }
-        trajectory_recorder.record_turn_event(&trajectory_event_meta, &event);
-        inner_on_event(event);
-    }));
+            trajectory_recorder.record_turn_event(&trajectory_event_meta, &event);
+            coalescer_tx.push(event);
+        });
     let pending_diffs: Arc<StdMutex<HashMap<String, FileDiff>>> =
         Arc::new(StdMutex::new(HashMap::new()));
 
@@ -668,9 +680,7 @@ where
                     TurnEvent::InterruptResolved { interrupt_id }
                 }
             };
-            if let Ok(mut cb) = interrupt_emitter.lock() {
-                cb(turn_event);
-            }
+            interrupt_emitter(turn_event);
         }))
         .with_on_policy_updated(Arc::new(move |call_ctx, updated_policy| {
             let _ = save_project_policy_override(&policy_db, &call_ctx.project_id, updated_policy);
@@ -694,12 +704,7 @@ where
         let _ = subagent_registry.register(agent);
     }
 
-    let router_emitter_lock = Arc::clone(&shared_on_event);
-    let router_emit: Arc<dyn Fn(TurnEvent) + Send + Sync> = Arc::new(move |event| {
-        if let Ok(mut cb) = router_emitter_lock.lock() {
-            cb(event);
-        }
-    });
+    let router_emit = Arc::clone(&shared_on_event);
 
     let mcp_tools = if input.plan_mode || !mcp_allowed_by_policy {
         McpToolRegistry::default()
@@ -785,9 +790,7 @@ where
                 }
             }
         }
-        if let Ok(mut cb) = turn_emitter.lock() {
-            cb(event);
-        }
+        turn_emitter(event);
     };
 
     let tool_executor: &dyn ToolExecutor = if target.capabilities.supports_tool_calling {
@@ -796,7 +799,7 @@ where
         &NoopToolExecutor
     };
 
-    let outcome = run_turn_with_guard(
+    let outcome_res = run_turn_with_guard(
         turn_guard,
         ctx,
         &mut archive,
@@ -806,8 +809,10 @@ where
         tool_executor,
         forward_event,
     )
-    .await
-    .map_err(|err| err.to_string())?;
+    .await;
+    coalescer.finish();
+    state.trajectories.flush().await;
+    let outcome = outcome_res.map_err(|err| err.to_string())?;
 
     state.set_compaction_hold(&session_id, outcome.compaction_hold);
     state_guard.set_final(SessionAgentState::Idle);

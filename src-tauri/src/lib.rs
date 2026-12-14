@@ -234,10 +234,13 @@ pub fn run() {
                         api.prevent_close();
                         let _ = window.hide();
                     } else {
+                        state.trajectories.flush_blocking_if_outside_runtime();
                         let acp = state.acp.clone();
                         let lsp = state.lsp.clone();
                         let browser = state.browser.clone();
+                        let trajectories = state.trajectories.clone();
                         tauri::async_runtime::spawn(async move {
+                            trajectories.shutdown().await;
                             acp.shutdown().await;
                             lsp.shutdown_all().await;
                             browser.shutdown_all().await;
@@ -261,6 +264,10 @@ pub fn run() {
             let desktop_prefs =
                 desktop::get_desktop_preferences_impl(&app_state).unwrap_or_default();
             let scheduler_cancel = app_state.scheduler_cancel.clone();
+            let trajectories_bg = app_state.trajectories.clone();
+            tauri::async_runtime::spawn(async move {
+                trajectories_bg.ensure_background_writer();
+            });
             app.manage(app_state);
             desktop::register_updater_if_configured(app.handle())?;
             desktop::sync_system_tray(app.handle(), desktop_prefs.tray_enabled);

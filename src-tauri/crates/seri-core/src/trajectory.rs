@@ -1,12 +1,13 @@
-use std::sync::atomic::{AtomicI64, Ordering};
-use std::sync::{Arc, RwLock};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex as StdMutex, RwLock};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use seri_providers::{CostReport, CostStatus, CredentialKind, ModelTier, TokenUsage};
 use seri_storage::models::NewTrajectoryEventInput;
 use seri_storage::Database;
+use tokio::sync::{mpsc, oneshot};
 
 use crate::events::{DenialKind, DoneReason, TurnEvent};
 use crate::subagents::SubagentStatus;
@@ -17,7 +18,12 @@ pub const DEFAULT_TRAJECTORY_RETENTION_DAYS: u32 = 30;
 pub const MIN_TRAJECTORY_RETENTION_DAYS: u32 = 1;
 pub const MAX_TRAJECTORY_RETENTION_DAYS: u32 = 365;
 
-const PRUNE_INTERVAL_MS: i64 = 60 * 60 * 1_000;
+const PRUNE_INTERVAL_MS: i64 = 15 * 60 * 1_000;
+const PRUNE_TURN_CADENCE: u64 = 16;
+const TRAJECTORY_QUEUE_CAPACITY: usize = 2_048;
+const TRAJECTORY_BATCH_MAX_EVENTS: usize = 64;
+const TRAJECTORY_BATCH_FLUSH_INTERVAL: Duration = Duration::from_millis(100);
+const TRAJECTORY_SYNC_FLUSH_TIMEOUT: Duration = Duration::from_secs(5);
 const MS_PER_DAY: i64 = 86_400_000;
 const MAX_GENERIC_JSON_BYTES: usize = 4_096;
 const MAX_COMMAND_CHARS: usize = 512;
@@ -375,11 +381,27 @@ pub fn summarize_tool_result(
     (value, edit_outcome)
 }
 
+enum WriterCommand {
+    Event(Box<NewTrajectoryEventInput>),
+    TriggerFlush,
+    Flush(oneshot::Sender<()>),
+    FlushSync(std::sync::mpsc::SyncSender<()>),
+    Prune {
+        now_ms: i64,
+        retention_days: u32,
+        keep_session_id: Option<String>,
+    },
+    Shutdown(oneshot::Sender<()>),
+}
+
 #[derive(Clone)]
 pub struct TrajectoryRecorder {
     db: Database,
     config: Arc<RwLock<TrajectoryConfig>>,
+    enabled: Arc<AtomicBool>,
     last_prune_ms: Arc<AtomicI64>,
+    turns_since_prune: Arc<AtomicU64>,
+    writer: Arc<StdMutex<Option<mpsc::Sender<WriterCommand>>>>,
 }
 
 impl std::fmt::Debug for TrajectoryRecorder {
@@ -393,11 +415,51 @@ impl std::fmt::Debug for TrajectoryRecorder {
 impl TrajectoryRecorder {
     pub fn new(db: Database) -> Self {
         let initial = load_config_from_db(&db);
-        Self {
+        let enabled = initial.enabled;
+        let recorder = Self {
             db,
             config: Arc::new(RwLock::new(initial)),
-            last_prune_ms: Arc::new(AtomicI64::new(0)),
+            enabled: Arc::new(AtomicBool::new(enabled)),
+            last_prune_ms: Arc::new(AtomicI64::new(now_ms())),
+            turns_since_prune: Arc::new(AtomicU64::new(0)),
+            writer: Arc::new(StdMutex::new(None)),
+        };
+        recorder.ensure_background_writer();
+        recorder
+    }
+
+    /// Starts the bounded background batch writer if a Tokio runtime is active
+    /// and the writer is not already running.
+    pub fn ensure_background_writer(&self) {
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            self.start_background_writer(&handle);
         }
+    }
+
+    /// Starts the bounded background batch writer on the supplied Tokio runtime
+    /// handle if not already running.
+    pub fn start_background_writer(&self, handle: &tokio::runtime::Handle) {
+        let mut guard = match self.writer.lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if guard.as_ref().is_some_and(|tx| !tx.is_closed()) {
+            return;
+        }
+        let (tx, rx) = mpsc::channel(TRAJECTORY_QUEUE_CAPACITY);
+        let db = self.db.clone();
+        handle.spawn(async move {
+            run_trajectory_writer(db, rx).await;
+        });
+        *guard = Some(tx);
+    }
+
+    fn writer_sender(&self) -> Option<mpsc::Sender<WriterCommand>> {
+        let guard = match self.writer.lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        guard.as_ref().filter(|tx| !tx.is_closed()).cloned()
     }
 
     pub fn config(&self) -> TrajectoryConfig {
@@ -413,6 +475,7 @@ impl TrajectoryRecorder {
         self.db
             .set_setting(TRAJECTORY_CONFIG_SETTING_KEY, &value)
             .map_err(|err| err.to_string())?;
+        self.enabled.store(normalized.enabled, Ordering::Release);
         if let Ok(mut guard) = self.config.write() {
             *guard = normalized.clone();
         }
@@ -420,7 +483,87 @@ impl TrajectoryRecorder {
     }
 
     pub fn is_enabled(&self) -> bool {
-        self.config().enabled
+        self.enabled.load(Ordering::Acquire)
+    }
+
+    /// Deterministically flushes all queued trajectory events to SQLite and
+    /// awaits completion. Safe to call when no background writer is active.
+    pub async fn flush(&self) {
+        let Some(tx) = self.writer_sender() else {
+            return;
+        };
+        let (ack_tx, ack_rx) = oneshot::channel();
+        if tx.send(WriterCommand::Flush(ack_tx)).await.is_ok() {
+            let _ = ack_rx.await;
+        }
+    }
+
+    /// Flushes all queued trajectory events and cleanly stops the background
+    /// writer task.
+    pub async fn shutdown(&self) {
+        let tx = {
+            let mut guard = match self.writer.lock() {
+                Ok(g) => g,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            guard.take()
+        };
+        let Some(tx) = tx else {
+            return;
+        };
+        let (ack_tx, ack_rx) = oneshot::channel();
+        if tx.send(WriterCommand::Shutdown(ack_tx)).await.is_ok() {
+            let _ = ack_rx.await;
+        }
+    }
+
+    /// Best-effort synchronous flush for callers running outside a Tokio
+    /// runtime (such as synchronous Tauri commands on the UI thread).
+    pub fn flush_blocking_if_outside_runtime(&self) {
+        if tokio::runtime::Handle::try_current().is_ok() {
+            return;
+        }
+        let Some(tx) = self.writer_sender() else {
+            return;
+        };
+        let (ack_tx, ack_rx) = std::sync::mpsc::sync_channel(1);
+        if tx.blocking_send(WriterCommand::FlushSync(ack_tx)).is_ok() {
+            let _ = ack_rx.recv_timeout(TRAJECTORY_SYNC_FLUSH_TIMEOUT);
+        }
+    }
+
+    fn trigger_flush(&self) {
+        if let Some(tx) = self.writer_sender() {
+            let _ = tx.try_send(WriterCommand::TriggerFlush);
+        }
+    }
+
+    fn schedule_periodic_prune(&self, keep_session_id: Option<&str>) {
+        let turns = self.turns_since_prune.fetch_add(1, Ordering::Relaxed) + 1;
+        let now = now_ms();
+        let prev = self.last_prune_ms.load(Ordering::Relaxed);
+        let due_by_turns = turns >= PRUNE_TURN_CADENCE;
+        let due_by_time = now.saturating_sub(prev) >= PRUNE_INTERVAL_MS;
+        if !due_by_turns && !due_by_time {
+            return;
+        }
+        let Some(tx) = self.writer_sender() else {
+            return;
+        };
+        if self
+            .last_prune_ms
+            .compare_exchange(prev, now, Ordering::SeqCst, Ordering::Relaxed)
+            .is_err()
+        {
+            return;
+        }
+        self.turns_since_prune.store(0, Ordering::Relaxed);
+        let retention_days = self.config().retention_days;
+        let _ = tx.try_send(WriterCommand::Prune {
+            now_ms: now,
+            retention_days,
+            keep_session_id: keep_session_id.map(ToOwned::to_owned),
+        });
     }
 
     pub fn prune_if_due(&self, keep_session_id: Option<&str>) {
@@ -455,11 +598,42 @@ impl TrajectoryRecorder {
         }
     }
 
-    fn emit(&self, input: NewTrajectoryEventInput) {
+    fn emit(&self, mut input: NewTrajectoryEventInput) {
         if !self.is_enabled() {
             return;
         }
-        if let Err(err) = self.db.insert_trajectory_event(input) {
+        if input.created_at_ms.is_none() {
+            input.created_at_ms = Some(now_ms());
+        }
+        if let Some(tx) = self.writer_sender() {
+            match tx.try_send(WriterCommand::Event(Box::new(input))) {
+                Ok(()) => return,
+                Err(mpsc::error::TrySendError::Full(WriterCommand::Event(ev))) => {
+                    eprintln!("[seri:trajectory] queue full; persisting event directly");
+                    if let Err(err) = self
+                        .db
+                        .insert_trajectory_events_batch(std::slice::from_ref(ev.as_ref()))
+                    {
+                        eprintln!("[seri:trajectory] fallback insert failed: {err}");
+                    }
+                    return;
+                }
+                Err(mpsc::error::TrySendError::Closed(WriterCommand::Event(ev))) => {
+                    if let Err(err) = self
+                        .db
+                        .insert_trajectory_events_batch(std::slice::from_ref(ev.as_ref()))
+                    {
+                        eprintln!("[seri:trajectory] closed-writer insert failed: {err}");
+                    }
+                    return;
+                }
+                Err(_) => return,
+            }
+        }
+        if let Err(err) = self
+            .db
+            .insert_trajectory_events_batch(std::slice::from_ref(&input))
+        {
             eprintln!("[seri:trajectory] insert failed: {err}");
         }
     }
@@ -474,7 +648,7 @@ impl TrajectoryRecorder {
         if !self.is_enabled() {
             return;
         }
-        self.prune_if_due(Some(&meta.session_id));
+        self.schedule_periodic_prune(Some(&meta.session_id));
         self.emit(NewTrajectoryEventInput {
             v: TRAJECTORY_SCHEMA_VERSION,
             session_id: meta.session_id.clone(),
@@ -496,6 +670,24 @@ impl TrajectoryRecorder {
     }
 
     pub fn record_turn_event(&self, meta: &TrajectoryTurnMeta, event: &TurnEvent) {
+        // Zero-allocation fast-path: skip streamed deltas and non-persisted events
+        // BEFORE checking config/locks or cloning any metadata strings.
+        match event {
+            TurnEvent::TextDelta { .. }
+            | TurnEvent::ReasoningDelta { .. }
+            | TurnEvent::InterruptRequested { .. }
+            | TurnEvent::InterruptResolved { .. }
+            | TurnEvent::PlanArtifact { .. }
+            | TurnEvent::TodoUpdated { .. }
+            | TurnEvent::CompactionHeld { .. }
+            | TurnEvent::MessageTrimmed { .. }
+            | TurnEvent::Warning { .. } => return,
+            TurnEvent::SubagentEvent { status, .. } if subagent_status_str(*status).is_none() => {
+                return;
+            }
+            _ => {}
+        }
+
         if !self.is_enabled() {
             return;
         }
@@ -741,6 +933,7 @@ impl TrajectoryRecorder {
                     .to_string(),
                     created_at_ms: None,
                 });
+                self.trigger_flush();
             }
             TurnEvent::Error { message } => {
                 let (capped, _) = truncate_chars(message, MAX_ERROR_SUMMARY_CHARS);
@@ -757,6 +950,7 @@ impl TrajectoryRecorder {
                     payload_json: json!({ "message": capped }).to_string(),
                     created_at_ms: None,
                 });
+                self.trigger_flush();
             }
             TurnEvent::TextDelta { .. }
             | TurnEvent::ReasoningDelta { .. }
@@ -870,6 +1064,181 @@ fn load_config_from_db(db: &Database) -> TrajectoryConfig {
         .and_then(|val| serde_json::from_value::<TrajectoryConfig>(val).ok())
         .map(TrajectoryConfig::normalized)
         .unwrap_or_default()
+}
+
+async fn flush_batch(db: &Database, batch: &mut Vec<NewTrajectoryEventInput>) {
+    if batch.is_empty() {
+        return;
+    }
+    let to_write = std::mem::take(batch);
+    let db_clone = db.clone();
+    let res = tokio::task::spawn_blocking(move || {
+        match db_clone.insert_trajectory_events_batch(&to_write) {
+            Ok(_) => Ok(()),
+            Err(err) if to_write.len() > 1 => {
+                for event in &to_write {
+                    if let Err(single_err) =
+                        db_clone.insert_trajectory_events_batch(std::slice::from_ref(event))
+                    {
+                        eprintln!("[seri:trajectory] batch fallback insert failed: {single_err}");
+                    }
+                }
+                Err(err)
+            }
+            Err(err) => Err(err),
+        }
+    })
+    .await;
+
+    match res {
+        Ok(Ok(())) => {}
+        Ok(Err(err)) => eprintln!("[seri:trajectory] batch insert failed: {err}"),
+        Err(join_err) => eprintln!("[seri:trajectory] batch writer panicked: {join_err}"),
+    }
+}
+
+async fn run_background_prune(
+    db: &Database,
+    now_ms_val: i64,
+    retention_days: u32,
+    keep_session_id: Option<String>,
+) {
+    let cutoff = now_ms_val.saturating_sub(i64::from(retention_days) * MS_PER_DAY);
+    let db_clone = db.clone();
+    let res = tokio::task::spawn_blocking(move || {
+        db_clone.prune_trajectory_events(cutoff, keep_session_id.as_deref())
+    })
+    .await;
+    match res {
+        Ok(Ok(_)) => {}
+        Ok(Err(err)) => eprintln!("[seri:trajectory] background prune failed: {err}"),
+        Err(join_err) => eprintln!("[seri:trajectory] background prune panicked: {join_err}"),
+    }
+}
+
+async fn handle_writer_command(
+    db: &Database,
+    cmd: WriterCommand,
+    rx: &mut mpsc::Receiver<WriterCommand>,
+    batch: &mut Vec<NewTrajectoryEventInput>,
+    timer_armed: &mut bool,
+    flush_sleep: &mut std::pin::Pin<&mut tokio::time::Sleep>,
+) -> bool {
+    let mut current = Some(cmd);
+    while let Some(next_cmd) = current.take() {
+        match next_cmd {
+            WriterCommand::Event(ev) => {
+                batch.push(*ev);
+                while batch.len() < TRAJECTORY_BATCH_MAX_EVENTS {
+                    match rx.try_recv() {
+                        Ok(WriterCommand::Event(extra)) => batch.push(*extra),
+                        Ok(control) => {
+                            current = Some(control);
+                            break;
+                        }
+                        Err(_) => break,
+                    }
+                }
+                if batch.len() >= TRAJECTORY_BATCH_MAX_EVENTS {
+                    *timer_armed = false;
+                    flush_batch(db, batch).await;
+                } else if !*timer_armed && !batch.is_empty() && current.is_none() {
+                    flush_sleep
+                        .as_mut()
+                        .reset(tokio::time::Instant::now() + TRAJECTORY_BATCH_FLUSH_INTERVAL);
+                    *timer_armed = true;
+                }
+            }
+            WriterCommand::TriggerFlush => {
+                *timer_armed = false;
+                flush_batch(db, batch).await;
+            }
+            WriterCommand::Flush(ack) => {
+                *timer_armed = false;
+                flush_batch(db, batch).await;
+                let _ = ack.send(());
+            }
+            WriterCommand::FlushSync(ack) => {
+                *timer_armed = false;
+                flush_batch(db, batch).await;
+                let _ = ack.send(());
+            }
+            WriterCommand::Prune {
+                now_ms: prune_now_ms,
+                retention_days,
+                keep_session_id,
+            } => {
+                *timer_armed = false;
+                flush_batch(db, batch).await;
+                run_background_prune(db, prune_now_ms, retention_days, keep_session_id).await;
+            }
+            WriterCommand::Shutdown(ack) => {
+                *timer_armed = false;
+                let mut pending_acks = vec![ack];
+                let mut pending_sync_acks = Vec::new();
+                while let Ok(rem) = rx.try_recv() {
+                    match rem {
+                        WriterCommand::Event(ev) => {
+                            batch.push(*ev);
+                            if batch.len() >= TRAJECTORY_BATCH_MAX_EVENTS {
+                                flush_batch(db, batch).await;
+                            }
+                        }
+                        WriterCommand::Flush(a) | WriterCommand::Shutdown(a) => {
+                            pending_acks.push(a);
+                        }
+                        WriterCommand::FlushSync(a) => {
+                            pending_sync_acks.push(a);
+                        }
+                        WriterCommand::TriggerFlush | WriterCommand::Prune { .. } => {}
+                    }
+                }
+                flush_batch(db, batch).await;
+                for a in pending_acks {
+                    let _ = a.send(());
+                }
+                for a in pending_sync_acks {
+                    let _ = a.send(());
+                }
+                return true;
+            }
+        }
+    }
+    false
+}
+
+async fn run_trajectory_writer(db: Database, mut rx: mpsc::Receiver<WriterCommand>) {
+    let mut batch: Vec<NewTrajectoryEventInput> = Vec::with_capacity(TRAJECTORY_BATCH_MAX_EVENTS);
+    let flush_sleep = tokio::time::sleep(TRAJECTORY_BATCH_FLUSH_INTERVAL);
+    tokio::pin!(flush_sleep);
+    let mut timer_armed = false;
+
+    loop {
+        tokio::select! {
+            maybe_cmd = rx.recv() => {
+                let Some(cmd) = maybe_cmd else {
+                    flush_batch(&db, &mut batch).await;
+                    break;
+                };
+                if handle_writer_command(
+                    &db,
+                    cmd,
+                    &mut rx,
+                    &mut batch,
+                    &mut timer_armed,
+                    &mut flush_sleep,
+                )
+                .await
+                {
+                    break;
+                }
+            }
+            () = &mut flush_sleep, if timer_armed => {
+                timer_armed = false;
+                flush_batch(&db, &mut batch).await;
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1023,5 +1392,205 @@ mod tests {
             6,
             "disabled recorder must not append events"
         );
+    }
+
+    #[tokio::test]
+    async fn async_batch_writer_flushes_deterministically_on_done_flush_and_shutdown() {
+        let db = Database::open_in_memory().unwrap();
+        let project = db
+            .create_project(CreateProjectInput {
+                name: "AsyncProj".to_string(),
+                roots: Vec::new(),
+            })
+            .unwrap();
+        let session = db
+            .create_session(CreateSessionInput {
+                project_id: project.id.clone(),
+                title: Some("AsyncSession".to_string()),
+            })
+            .unwrap();
+
+        let recorder = TrajectoryRecorder::new(db.clone());
+        let meta = test_meta(&session.id, &project.id);
+
+        recorder.record_turn_start(&meta, false, Some("medium"), "standard");
+        for i in 0..500 {
+            recorder.record_turn_event(
+                &meta,
+                &TurnEvent::TextDelta {
+                    text: format!("chunk-{i}"),
+                },
+            );
+            recorder.record_turn_event(
+                &meta,
+                &TurnEvent::ReasoningDelta {
+                    text: format!("thought-{i}"),
+                },
+            );
+        }
+        let secret = "sk-ant-api03-1234567890abcdefghijklmnopqrstuvwxyzABCD";
+        recorder.record_turn_event(
+            &meta,
+            &TurnEvent::ToolCall {
+                call_id: "call-1".to_string(),
+                name: "shell".to_string(),
+                arguments_json: json!({ "command": format!("echo {secret}") }).to_string(),
+            },
+        );
+        recorder.record_turn_event(
+            &meta,
+            &TurnEvent::ToolResult {
+                call_id: "call-1".to_string(),
+                name: "shell".to_string(),
+                output_preview: "ok".to_string(),
+                is_error: false,
+            },
+        );
+        recorder.record_turn_event(
+            &meta,
+            &TurnEvent::Usage {
+                usage: TokenUsage {
+                    input_tokens: 40,
+                    output_tokens: 10,
+                    cache_read_tokens: 0,
+                    cache_write_tokens: 0,
+                },
+                cost: CostReport {
+                    amount_usd: Some(0.001),
+                    status: CostStatus::Actual,
+                    source: "openrouter".to_string(),
+                },
+                served_provider: "openrouter".to_string(),
+                latency_ms: 120,
+            },
+        );
+        recorder.record_turn_event(
+            &meta,
+            &TurnEvent::Done {
+                reason: DoneReason::NoToolCall,
+                total_usage: TokenUsage {
+                    input_tokens: 40,
+                    output_tokens: 10,
+                    cache_read_tokens: 0,
+                    cache_write_tokens: 0,
+                },
+                total_cost: CostReport {
+                    amount_usd: Some(0.001),
+                    status: CostStatus::Actual,
+                    source: "openrouter".to_string(),
+                },
+            },
+        );
+
+        recorder.flush().await;
+
+        let events = db.list_trajectory_events(&session.id).unwrap();
+        let kinds: Vec<&str> = events.iter().map(|e| e.kind.as_str()).collect();
+        assert_eq!(
+            kinds,
+            vec!["turn_start", "tool_call", "tool_result", "usage", "done"]
+        );
+        assert_eq!(
+            events.iter().map(|e| e.seq).collect::<Vec<_>>(),
+            vec![1, 2, 3, 4, 5]
+        );
+        assert!(
+            !events[1].payload_json.contains(secret),
+            "async batch writer must redact secrets off-lock"
+        );
+
+        // Queue trailing error + checkpoint events right before shutdown and verify zero loss.
+        recorder.record_turn_event(
+            &meta,
+            &TurnEvent::Error {
+                message: "simulated tail error".to_string(),
+            },
+        );
+        recorder.record_checkpoint(&session.id, &project.id, "undo", Some("cp-9"), 1);
+        recorder.shutdown().await;
+
+        let final_events = db.list_trajectory_events(&session.id).unwrap();
+        let final_kinds: Vec<&str> = final_events.iter().map(|e| e.kind.as_str()).collect();
+        assert_eq!(
+            final_kinds,
+            vec![
+                "turn_start",
+                "tool_call",
+                "tool_result",
+                "usage",
+                "done",
+                "error",
+                "checkpoint",
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn turn_start_defers_prune_until_periodic_cadence() {
+        let db = Database::open_in_memory().unwrap();
+        let project = db
+            .create_project(CreateProjectInput {
+                name: "PruneProj".to_string(),
+                roots: Vec::new(),
+            })
+            .unwrap();
+        let old_session = db
+            .create_session(CreateSessionInput {
+                project_id: project.id.clone(),
+                title: Some("Old".to_string()),
+            })
+            .unwrap();
+        let active_session = db
+            .create_session(CreateSessionInput {
+                project_id: project.id.clone(),
+                title: Some("Active".to_string()),
+            })
+            .unwrap();
+
+        // Seed an expired event from 90 days ago.
+        db.insert_trajectory_event(NewTrajectoryEventInput {
+            v: TRAJECTORY_SCHEMA_VERSION,
+            session_id: old_session.id.clone(),
+            project_id: project.id.clone(),
+            kind: "turn_start".to_string(),
+            actor: "parent".to_string(),
+            provider_id: None,
+            model_id: None,
+            model_tier: None,
+            credential_kind: None,
+            payload_json: "{}".to_string(),
+            created_at_ms: Some(1_000),
+        })
+        .unwrap();
+
+        let recorder = TrajectoryRecorder::new(db.clone());
+        let meta = test_meta(&active_session.id, &project.id);
+
+        // Turn 1 must NOT run a synchronous prune.
+        recorder.record_turn_start(&meta, false, None, "standard");
+        recorder.flush().await;
+        assert_eq!(
+            db.list_trajectory_events(&old_session.id).unwrap().len(),
+            1,
+            "first turn should not stall on a full-table prune"
+        );
+
+        // Reaching PRUNE_TURN_CADENCE schedules an async background prune.
+        for _ in 1..PRUNE_TURN_CADENCE {
+            recorder.record_turn_start(&meta, false, None, "standard");
+        }
+        recorder.flush().await;
+        assert!(
+            db.list_trajectory_events(&old_session.id)
+                .unwrap()
+                .is_empty(),
+            "periodic cadence should prune expired trajectory sessions in background"
+        );
+        assert_eq!(
+            db.list_trajectory_events(&active_session.id).unwrap().len(),
+            PRUNE_TURN_CADENCE as usize
+        );
+
+        recorder.shutdown().await;
     }
 }
