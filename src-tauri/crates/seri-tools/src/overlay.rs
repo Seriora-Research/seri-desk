@@ -679,9 +679,9 @@ fn format_cmd_with_env(command: &str, envs: &[(String, String)]) -> String {
     {
         let prefix: Vec<String> = envs
             .iter()
-            .map(|(k, v)| format!("{k}='{}'", v.replace('\'', "'\\''")))
+            .map(|(k, v)| format!("export {k}='{}'", v.replace('\'', "'\\''")))
             .collect();
-        format!("{} {command}", prefix.join(" "))
+        format!("{}; {command}", prefix.join("; "))
     }
 }
 
