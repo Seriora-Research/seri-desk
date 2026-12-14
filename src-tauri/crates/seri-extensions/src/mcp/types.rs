@@ -13,6 +13,66 @@ use crate::review::sha256_hex;
 pub const MCP_TOOL_PREFIX: &str = "mcp_";
 pub const TOOL_FINGERPRINT_HEX_LEN: usize = 12;
 
+pub const SAFE_STDIO_BASE_ENV_ALLOWLIST: &[&str] = &[
+    "PATH",
+    "HOME",
+    "USERPROFILE",
+    "SYSTEMROOT",
+    "WINDIR",
+    "COMSPEC",
+    "TEMP",
+    "TMP",
+    "TMPDIR",
+    "LANG",
+    "LC_ALL",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
+    "PATHEXT",
+    "APPDATA",
+    "LOCALAPPDATA",
+];
+
+pub const DANGEROUS_MCP_ENV_VARS: &[&str] = &[
+    "LD_PRELOAD",
+    "LD_LIBRARY_PATH",
+    "DYLD_INSERT_LIBRARIES",
+    "DYLD_LIBRARY_PATH",
+    "NODE_OPTIONS",
+    "PYTHONSTARTUP",
+    "PYTHONPATH",
+    "RUSTC_WRAPPER",
+    "PERL5OPT",
+    "RUBYOPT",
+    "BASH_ENV",
+    "ENV",
+    "PROMPT_COMMAND",
+    "IFS",
+    "GIT_SSH_COMMAND",
+];
+
+pub fn is_dangerous_mcp_env_var(key: &str) -> bool {
+    let trimmed = key.trim();
+    DANGEROUS_MCP_ENV_VARS
+        .iter()
+        .any(|blocked| trimmed.eq_ignore_ascii_case(blocked))
+}
+
+pub fn validate_mcp_stdio_env(env: &BTreeMap<String, String>) -> Result<(), ExtensionError> {
+    for key in env.keys() {
+        if key.trim().is_empty() || key.contains('=') || key.contains('\0') {
+            return Err(ExtensionError::InvalidInput(format!(
+                "MCP stdio env contains invalid variable name '{key}'"
+            )));
+        }
+        if is_dangerous_mcp_env_var(key) {
+            return Err(ExtensionError::InvalidInput(format!(
+                "MCP stdio env variable '{key}' is blocked for security (dynamic-loader / interpreter injection)"
+            )));
+        }
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct McpOAuthConfig {
@@ -144,6 +204,7 @@ impl McpTransportConfig {
                 })
             }
             Self::Stdio { command, args, env } => {
+                validate_mcp_stdio_env(env)?;
                 let resolved_cmd = expand_env_refs(command, lookup).map_err(|var| {
                     ExtensionError::InvalidInput(format!(
                         "MCP stdio command references unset environment variable '{var}'"
@@ -556,5 +617,38 @@ mod tests {
         assert!(!dbg.contains("my_secret_key"));
         assert!(!dbg.contains("super-secret-header-token"));
         assert!(dbg.contains("REDACTED"));
+    }
+
+    #[test]
+    fn rejects_dangerous_mcp_env_vars_case_insensitively_and_allows_safe_vars() {
+        let lookup = |_: &str| None;
+        for var in DANGEROUS_MCP_ENV_VARS {
+            for candidate in [var.to_string(), var.to_ascii_lowercase()] {
+                assert!(
+                    is_dangerous_mcp_env_var(&candidate),
+                    "expected {candidate} to be flagged dangerous"
+                );
+                let transport = McpTransportConfig::Stdio {
+                    command: "node".to_string(),
+                    args: vec!["server.js".to_string()],
+                    env: BTreeMap::from([(candidate.clone(), "evil".to_string())]),
+                };
+                let err = transport.resolve_env(&lookup).unwrap_err();
+                assert!(
+                    matches!(err, ExtensionError::InvalidInput(_)),
+                    "expected InvalidInput for {candidate}, got {err:?}"
+                );
+            }
+        }
+
+        let safe_transport = McpTransportConfig::Stdio {
+            command: "node".to_string(),
+            args: vec!["server.js".to_string()],
+            env: BTreeMap::from([
+                ("NODE_ENV".to_string(), "production".to_string()),
+                ("API_TOKEN".to_string(), "safe-token".to_string()),
+            ]),
+        };
+        assert!(safe_transport.resolve_env(&lookup).is_ok());
     }
 }

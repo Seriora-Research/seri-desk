@@ -235,7 +235,7 @@ fn pop_keeping_root(path: &Path) -> PathBuf {
     out
 }
 
-fn is_reparse_link(path: &Path, meta: &fs::Metadata) -> bool {
+pub fn is_reparse_link(path: &Path, meta: &fs::Metadata) -> bool {
     if meta.file_type().is_symlink() {
         return true;
     }

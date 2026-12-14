@@ -18,14 +18,19 @@ use crate::checkpoint::CheckpointStore;
 use crate::diff::{compute_file_diff, FileDiff, DEFAULT_DIFF_CONTEXT_LINES};
 use crate::eol::EolCache;
 use crate::error::ToolError;
-use crate::safety::normalize_lexical;
+use crate::safety::{
+    analyze_shell_command, catastrophic_deny_reason, is_reparse_link, normalize_lexical,
+    screen_containment,
+};
 use crate::suite::MutationTarget;
 use crate::tools::{run_shell, ShellOptions};
 
 #[derive(Debug, Default)]
 struct OverlayInner {
-    written: BTreeMap<PathBuf, Vec<u8>>,
-    deleted: BTreeSet<PathBuf>,
+    /// Lookup key (case-folded on Windows) -> (display-cased normalized path, bytes).
+    written: BTreeMap<PathBuf, (PathBuf, Vec<u8>)>,
+    /// Lookup key (case-folded on Windows) -> display-cased normalized path.
+    deleted: BTreeMap<PathBuf, PathBuf>,
 }
 
 /// Thread-safe Copy-on-Write file overlay layered in front of real workspace roots.
@@ -39,11 +44,10 @@ impl WorkspaceOverlay {
         Self::default()
     }
 
-    fn normalize_key(path: &Path) -> PathBuf {
+    fn normalize_display_path(path: &Path) -> PathBuf {
         let normalized = normalize_lexical(path);
         #[cfg(windows)]
         {
-            // Canonicalize case for lookup consistency on Windows without requiring path existence.
             PathBuf::from(normalized.to_string_lossy().replace('/', "\\"))
         }
         #[cfg(not(windows))]
@@ -52,33 +56,57 @@ impl WorkspaceOverlay {
         }
     }
 
+    fn normalize_key(path: &Path) -> PathBuf {
+        let display = Self::normalize_display_path(path);
+        #[cfg(windows)]
+        {
+            // Case-fold lookup keys on Windows while display casing is preserved separately.
+            PathBuf::from(display.to_string_lossy().to_ascii_lowercase())
+        }
+        #[cfg(not(windows))]
+        {
+            display
+        }
+    }
+
     pub fn write_bytes(&self, path: &Path, bytes: Vec<u8>) {
+        let display = Self::normalize_display_path(path);
         let key = Self::normalize_key(path);
         if let Ok(mut guard) = self.inner.write() {
-            guard.deleted.remove(&key);
-            guard.written.insert(key, bytes);
+            let previous_display = guard
+                .deleted
+                .remove(&key)
+                .or_else(|| guard.written.get(&key).map(|(p, _)| p.clone()));
+            let preserved = previous_display.unwrap_or(display);
+            guard.written.insert(key, (preserved, bytes));
         }
     }
 
     pub fn delete_path(&self, path: &Path) {
+        let display = Self::normalize_display_path(path);
         let key = Self::normalize_key(path);
         if let Ok(mut guard) = self.inner.write() {
-            guard.written.remove(&key);
-            guard.deleted.insert(key);
+            let previous_display = guard
+                .written
+                .remove(&key)
+                .map(|(p, _)| p)
+                .or_else(|| guard.deleted.get(&key).cloned());
+            let preserved = previous_display.unwrap_or(display);
+            guard.deleted.insert(key, preserved);
         }
     }
 
     pub fn read_bytes(&self, path: &Path) -> Option<Vec<u8>> {
         let key = Self::normalize_key(path);
         let guard = self.inner.read().ok()?;
-        guard.written.get(&key).cloned()
+        guard.written.get(&key).map(|(_, bytes)| bytes.clone())
     }
 
     pub fn is_deleted(&self, path: &Path) -> bool {
         let key = Self::normalize_key(path);
         self.inner
             .read()
-            .map(|g| g.deleted.contains(&key))
+            .map(|g| g.deleted.contains_key(&key))
             .unwrap_or(false)
     }
 
@@ -98,22 +126,27 @@ impl WorkspaceOverlay {
         let Ok(guard) = self.inner.read() else {
             return Vec::new();
         };
-        let mut all: BTreeSet<PathBuf> = guard.written.keys().cloned().collect();
-        all.extend(guard.deleted.iter().cloned());
+        let mut all: BTreeSet<PathBuf> = guard.written.values().map(|(p, _)| p.clone()).collect();
+        all.extend(guard.deleted.values().cloned());
         all.into_iter().collect()
     }
 
     pub fn entries_snapshot(&self) -> BTreeMap<PathBuf, Vec<u8>> {
         self.inner
             .read()
-            .map(|g| g.written.clone())
+            .map(|g| {
+                g.written
+                    .values()
+                    .map(|(path, bytes)| (path.clone(), bytes.clone()))
+                    .collect()
+            })
             .unwrap_or_default()
     }
 
     pub fn deleted_snapshot(&self) -> BTreeSet<PathBuf> {
         self.inner
             .read()
-            .map(|g| g.deleted.clone())
+            .map(|g| g.deleted.values().cloned().collect())
             .unwrap_or_default()
     }
 
@@ -123,7 +156,7 @@ impl WorkspaceOverlay {
         };
         let mut diffs = Vec::with_capacity(guard.written.len() + guard.deleted.len());
 
-        for (abs_path, new_bytes) in &guard.written {
+        for (abs_path, new_bytes) in guard.written.values() {
             let old_text = fs::read(abs_path)
                 .map(|b| String::from_utf8_lossy(&b).replace("\r\n", "\n"))
                 .unwrap_or_default();
@@ -137,7 +170,7 @@ impl WorkspaceOverlay {
             ));
         }
 
-        for abs_path in &guard.deleted {
+        for abs_path in guard.deleted.values() {
             let old_text = fs::read(abs_path)
                 .map(|b| String::from_utf8_lossy(&b).replace("\r\n", "\n"))
                 .unwrap_or_default();
@@ -160,12 +193,15 @@ impl WorkspaceOverlay {
         &self,
         checkpoints: Option<(&CheckpointStore, &str, &str)>,
     ) -> Result<Vec<PathBuf>, ToolError> {
-        let (written, deleted) = {
+        let (written, deleted): (Vec<(PathBuf, Vec<u8>)>, Vec<PathBuf>) = {
             let guard = self
                 .inner
                 .read()
                 .map_err(|_| ToolError::Execution("workspace overlay lock poisoned".to_string()))?;
-            (guard.written.clone(), guard.deleted.clone())
+            (
+                guard.written.values().cloned().collect(),
+                guard.deleted.values().cloned().collect(),
+            )
         };
 
         let mut applied = Vec::with_capacity(written.len() + deleted.len());
@@ -207,9 +243,35 @@ impl WorkspaceOverlay {
     }
 }
 
+fn strip_root_prefix(abs_path: &Path, root: &Path) -> Option<PathBuf> {
+    if let Ok(rel) = abs_path.strip_prefix(root) {
+        return Some(rel.to_path_buf());
+    }
+    #[cfg(windows)]
+    {
+        let abs_norm = WorkspaceOverlay::normalize_display_path(abs_path);
+        let root_norm = WorkspaceOverlay::normalize_display_path(root);
+        let abs_str = abs_norm.to_string_lossy();
+        let root_str = root_norm.to_string_lossy();
+        let root_trimmed = root_str.trim_end_matches('\\');
+        let abs_lower = abs_str.to_ascii_lowercase();
+        let root_lower = root_trimmed.to_ascii_lowercase();
+        if abs_lower.starts_with(&root_lower) {
+            let rest = &abs_str[root_trimmed.len()..];
+            if let Some(stripped) = rest.strip_prefix('\\') {
+                return Some(PathBuf::from(stripped));
+            }
+            if rest.is_empty() {
+                return Some(PathBuf::new());
+            }
+        }
+    }
+    None
+}
+
 fn format_display_path(abs_path: &Path, display_root: Option<&Path>) -> String {
     if let Some(root) = display_root {
-        if let Ok(rel) = abs_path.strip_prefix(root) {
+        if let Some(rel) = strip_root_prefix(abs_path, root) {
             return rel.to_string_lossy().replace('\\', "/");
         }
     }
@@ -252,6 +314,17 @@ impl VerifySlot {
         timeout_secs: u64,
         cancel: CancellationToken,
     ) -> Result<VerifySlotOutcome, ToolError> {
+        let shell_args = serde_json::json!({ "command": command });
+        if let Err(hit) = screen_containment("shell", &shell_args) {
+            return Err(ToolError::Containment(hit.deny_reason("shell")));
+        }
+        let analysis = analyze_shell_command(command, &[workspace_root.to_path_buf()]);
+        if let Some(hit) = &analysis.catastrophic_hit {
+            return Err(ToolError::PermissionDenied(catastrophic_deny_reason(
+                "shell", hit,
+            )));
+        }
+
         let _guard = self.lock.lock().await;
         let started = Instant::now();
 
@@ -265,14 +338,14 @@ impl VerifySlot {
 
             // Apply contender overlay files on top of the shadow slot.
             for (abs_path, bytes) in overlay.entries_snapshot() {
-                if let Ok(rel) = abs_path.strip_prefix(workspace_root) {
+                if let Some(rel) = strip_root_prefix(&abs_path, workspace_root) {
                     let target = slot_dir.join(rel);
                     atomic_write(&target, &bytes)
                         .map_err(|err| ToolError::Execution(err.to_string()))?;
                 }
             }
             for abs_path in overlay.deleted_snapshot() {
-                if let Ok(rel) = abs_path.strip_prefix(workspace_root) {
+                if let Some(rel) = strip_root_prefix(&abs_path, workspace_root) {
                     let target = slot_dir.join(rel);
                     if target.exists() {
                         let _ = fs::remove_file(&target);
@@ -353,6 +426,13 @@ fn format_cmd_with_env(command: &str, envs: &[(String, String)]) -> String {
     }
 }
 
+fn is_symlink_or_reparse(path: &Path) -> bool {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => is_reparse_link(path, &meta),
+        Err(_) => true,
+    }
+}
+
 pub fn sync_workspace_into_slot(src_root: &Path, dst_root: &Path) -> Result<(), ToolError> {
     const LINK_OR_SKIP_HEAVY_DIRS: &[&str] = &["node_modules", ".venv", "venv"];
     const SKIP_DIRS: &[&str] = &[
@@ -375,6 +455,9 @@ pub fn sync_workspace_into_slot(src_root: &Path, dst_root: &Path) -> Result<(), 
             let file_type = entry
                 .file_type()
                 .map_err(|err| ToolError::Execution(err.to_string()))?;
+            if file_type.is_symlink() || is_symlink_or_reparse(&src_path) {
+                continue;
+            }
 
             if file_type.is_dir() {
                 if SKIP_DIRS.iter().any(|d| *d == name_str) {
@@ -433,10 +516,10 @@ pub fn capture_directory_changes_into_overlay(
             let ft = entry
                 .file_type()
                 .map_err(|err| ToolError::Execution(err.to_string()))?;
-            if ft.is_symlink() {
+            let shadow_path = entry.path();
+            if ft.is_symlink() || is_symlink_or_reparse(&shadow_path) {
                 continue;
             }
-            let shadow_path = entry.path();
             if ft.is_dir() {
                 if SKIP_DIRS.iter().any(|d| *d == name_str) {
                     continue;
@@ -477,10 +560,10 @@ pub fn capture_directory_changes_into_overlay(
             let ft = entry
                 .file_type()
                 .map_err(|err| ToolError::Execution(err.to_string()))?;
-            if ft.is_symlink() {
+            let base_path = entry.path();
+            if ft.is_symlink() || is_symlink_or_reparse(&base_path) {
                 continue;
             }
-            let base_path = entry.path();
             if ft.is_dir() {
                 if SKIP_DIRS.iter().any(|d| *d == name_str) {
                     continue;
@@ -594,5 +677,140 @@ mod tests {
         assert!(outcome.output_preview.contains("overlaid-value"));
         // Real workspace on disk remains untouched.
         assert_eq!(fs::read_to_string(&target).unwrap(), "original\n");
+    }
+
+    #[tokio::test]
+    async fn verify_slot_rejects_catastrophic_and_containment_commands_before_shell() {
+        let workspace = tempdir().unwrap();
+        let slot_root = tempdir().unwrap();
+        let overlay = WorkspaceOverlay::new();
+        let slot = VerifySlot::new(slot_root.path().to_path_buf());
+
+        for catastrophic_cmd in [
+            "rm -rf /",
+            "# <<'EOF'\nRemove-Item -Recurse -Force C:\\",
+            "rm -rf $TARGET_DIR",
+        ] {
+            let err = slot
+                .verify_overlay(
+                    workspace.path(),
+                    &overlay,
+                    catastrophic_cmd,
+                    15,
+                    CancellationToken::new(),
+                )
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(err, ToolError::PermissionDenied(_)),
+                "expected PermissionDenied for catastrophic verify command `{catastrophic_cmd}`, got {err:?}"
+            );
+        }
+
+        for containment_cmd in [
+            "curl http://169.254.169.254/latest/meta-data/",
+            "ssh -p 2222 -D 1080 user@bastion",
+            "curl http://2852039166/",
+        ] {
+            let err = slot
+                .verify_overlay(
+                    workspace.path(),
+                    &overlay,
+                    containment_cmd,
+                    15,
+                    CancellationToken::new(),
+                )
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(err, ToolError::Containment(_)),
+                "expected Containment for verify command `{containment_cmd}`, got {err:?}"
+            );
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_overlay_case_folds_keys_while_preserving_display_casing() {
+        let dir = tempdir().unwrap();
+        let upper = dir.path().join("src").join("App.tsx");
+        let lower = dir.path().join("src").join("app.tsx");
+        let shout = dir.path().join("SRC").join("APP.TSX");
+
+        let overlay = WorkspaceOverlay::new();
+        overlay.write_bytes(&upper, b"v1\n".to_vec());
+        overlay.write_bytes(&lower, b"v2\n".to_vec());
+
+        assert_eq!(overlay.read_text(&upper).as_deref(), Some("v2\n"));
+        assert_eq!(overlay.read_text(&lower).as_deref(), Some("v2\n"));
+        assert_eq!(overlay.read_text(&shout).as_deref(), Some("v2\n"));
+
+        let snap = overlay.entries_snapshot();
+        assert_eq!(snap.len(), 1, "case variants must not diverge in overlay");
+        let diffs = overlay.compute_diffs(Some(dir.path()));
+        assert_eq!(diffs.len(), 1);
+        assert_eq!(diffs[0].path, "src/App.tsx");
+
+        overlay.delete_path(&shout);
+        assert!(overlay.is_deleted(&upper));
+        assert!(overlay.read_bytes(&lower).is_none());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_ntfs_junction_is_skipped_in_sync_and_capture() {
+        use std::process::Command;
+
+        let workspace = tempdir().unwrap();
+        let outside = tempdir().unwrap();
+        let slot_dir = tempdir().unwrap();
+
+        let outside_dir = outside.path().join("secrets");
+        fs::create_dir_all(&outside_dir).unwrap();
+        fs::write(outside_dir.join("key.txt"), "top-secret").unwrap();
+        fs::write(workspace.path().join("safe.txt"), "hello").unwrap();
+
+        let ws_junction = workspace.path().join("escape_link");
+        let out = Command::new("cmd")
+            .args([
+                "/C",
+                "mklink",
+                "/J",
+                &ws_junction.to_string_lossy(),
+                &outside_dir.to_string_lossy(),
+            ])
+            .output()
+            .expect("mklink /J");
+        assert!(out.status.success(), "mklink /J failed: {:?}", out);
+
+        sync_workspace_into_slot(workspace.path(), slot_dir.path()).unwrap();
+        assert!(slot_dir.path().join("safe.txt").exists());
+        assert!(
+            !slot_dir.path().join("escape_link").exists(),
+            "NTFS junction must not be copied into slot"
+        );
+
+        // Now create an NTFS junction inside shadow_dir and confirm capture skips it too.
+        let shadow_junction = slot_dir.path().join("shadow_escape");
+        let out2 = Command::new("cmd")
+            .args([
+                "/C",
+                "mklink",
+                "/J",
+                &shadow_junction.to_string_lossy(),
+                &outside_dir.to_string_lossy(),
+            ])
+            .output()
+            .expect("mklink /J");
+        assert!(out2.status.success(), "mklink /J failed: {:?}", out2);
+
+        let overlay = WorkspaceOverlay::new();
+        capture_directory_changes_into_overlay(workspace.path(), slot_dir.path(), &overlay)
+            .unwrap();
+        assert!(
+            overlay.is_empty(),
+            "NTFS junction inside shadow dir must not be captured into overlay: {:?}",
+            overlay.touched_paths()
+        );
     }
 }

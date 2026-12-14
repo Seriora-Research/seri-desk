@@ -9,8 +9,9 @@ use crate::policy::{
     suggest_shell_prefix, CategoryAction, PermissionCategory, PermissionMode, PermissionPolicy,
 };
 use crate::safety::{
-    analyze_shell_command, catastrophic_deny_reason, follow_up_blocked, is_inside_roots,
-    is_mcp_tool_name, match_path_denial, screen_containment, ShellAnalysis,
+    analyze_shell_command_in_dir, catastrophic_deny_reason, follow_up_blocked, is_inside_roots,
+    is_mcp_tool_name, match_path_denial, normalize_lexical, resolve_against_root,
+    screen_containment, ShellAnalysis,
 };
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
@@ -136,7 +137,12 @@ impl GateContext {
 
         if is_shell_tool(tool_name) {
             if let Some(command) = command_from_args(args_json) {
-                let analysis = analyze_shell_command(command, &self.workspace_roots);
+                let working_dir = resolve_working_dir(args_json, &self.workspace_roots);
+                let analysis = analyze_shell_command_in_dir(
+                    command,
+                    working_dir.as_deref(),
+                    &self.workspace_roots,
+                );
                 if analysis.is_destructive {
                     self.turn_denied_targets
                         .extend(analysis.destructive_targets);
@@ -208,6 +214,26 @@ fn command_from_args(args_json: &Value) -> Option<&str> {
         .as_object()
         .and_then(|obj| obj.get("command"))
         .and_then(Value::as_str)
+}
+
+fn working_dir_from_args(args_json: &Value) -> Option<&str> {
+    args_json
+        .as_object()
+        .and_then(|obj| obj.get("working_dir"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
+fn resolve_working_dir(args_json: &Value, workspace_roots: &[PathBuf]) -> Option<PathBuf> {
+    let raw_dir = working_dir_from_args(args_json)?;
+    let path = Path::new(raw_dir);
+    let resolved = if let Some(primary) = workspace_roots.first() {
+        resolve_against_root(primary, path)
+    } else {
+        normalize_lexical(path)
+    };
+    Some(resolved)
 }
 
 fn deny_blocked(reason: impl Into<String>, stop_turn: Option<DoneReason>) -> GateVerdict {
@@ -349,12 +375,19 @@ pub fn evaluate_tool_call(
     pre_tool_use: Option<&dyn PreToolUseHook>,
 ) -> GateVerdict {
     let tool_kind = classify_tool(tool_name);
+    let shell_working_dir = if tool_kind == ToolKind::Shell {
+        resolve_working_dir(args_json, &ctx.workspace_roots)
+    } else {
+        None
+    };
     let shell_command = if tool_kind == ToolKind::Shell {
         command_from_args(args_json)
     } else {
         None
     };
-    let shell_analysis = shell_command.map(|cmd| analyze_shell_command(cmd, &ctx.workspace_roots));
+    let shell_analysis = shell_command.map(|cmd| {
+        analyze_shell_command_in_dir(cmd, shell_working_dir.as_deref(), &ctx.workspace_roots)
+    });
 
     // Step 1: Destructive Follow-up Block
     if let Some(analysis) = &shell_analysis {
@@ -393,6 +426,18 @@ pub fn evaluate_tool_call(
         };
     }
 
+    if let Some(dir) = &shell_working_dir {
+        if !ctx.workspace_roots.is_empty() && !is_inside_roots(dir, &ctx.workspace_roots) {
+            return deny_blocked(
+                format!(
+                    "Shell working_dir \"{}\" is outside authorized workspace roots.",
+                    dir.display()
+                ),
+                None,
+            );
+        }
+    }
+
     // Step 5: PreToolUse Hook callback slot
     if let Some(hook) = pre_tool_use {
         if let PreToolUseDecision::Deny { reason } = hook.check(tool_name, args_json) {
@@ -423,10 +468,11 @@ pub fn evaluate_tool_call(
             }
         },
         ToolKind::Shell => shell_analysis.as_ref().is_some_and(|analysis| {
-            analysis
-                .named_paths
-                .iter()
-                .any(|path| !is_inside_roots(path, &ctx.workspace_roots))
+            analysis.has_opaque_target
+                || analysis
+                    .named_paths
+                    .iter()
+                    .any(|path| !is_inside_roots(path, &ctx.workspace_roots))
         }),
         ToolKind::WebFetch | ToolKind::WebSearch | ToolKind::Mcp | ToolKind::Other => false,
     };
@@ -1056,5 +1102,113 @@ mod tests {
             ctx.record_human_denial("write_file", &write_args, PermissionCategory::ProjectWrite),
             Some(DoneReason::RepeatedDenials)
         );
+    }
+
+    #[test]
+    fn shell_working_dir_is_validated_and_used_for_deny_rules_and_boundaries() {
+        let workspace = TempDir::new().unwrap();
+        let outside = TempDir::new().unwrap();
+        let config_dir = workspace.path().join("config");
+        fs::create_dir_all(&config_dir).unwrap();
+        fs::write(config_dir.join("secret.env"), "TOKEN=top-secret").unwrap();
+
+        let mut policy = auto_policy();
+        policy
+            .deny_rules
+            .push("read_file(config/secret.env)".to_string());
+        let ctx = GateContext::new(vec![workspace.path().to_path_buf()], policy);
+
+        // Relative path inside working_dir must resolve to <root>/config/secret.env and hit deny_rules.
+        let denied = evaluate_tool_call(
+            &ctx,
+            "shell",
+            &json!({ "command": "cat secret.env", "working_dir": "config" }),
+            None,
+        );
+        assert!(matches!(
+            denied,
+            GateVerdict::Deny {
+                kind: DenialKind::Blocked,
+                ..
+            }
+        ));
+
+        // working_dir escaping workspace_roots must be denied even in Auto mode.
+        let escaped_rel = evaluate_tool_call(
+            &ctx,
+            "shell",
+            &json!({ "command": "ls", "working_dir": "../outside" }),
+            None,
+        );
+        assert!(matches!(
+            escaped_rel,
+            GateVerdict::Deny {
+                kind: DenialKind::Blocked,
+                ..
+            }
+        ));
+
+        let escaped_abs = evaluate_tool_call(
+            &ctx,
+            "shell",
+            &json!({ "command": "ls", "working_dir": outside.path().to_string_lossy() }),
+            None,
+        );
+        assert!(matches!(
+            escaped_abs,
+            GateVerdict::Deny {
+                kind: DenialKind::Blocked,
+                ..
+            }
+        ));
+
+        // Benign command in an authorized subdirectory is allowed in Auto mode.
+        let allowed = evaluate_tool_call(
+            &ctx,
+            "shell",
+            &json!({ "command": "ls", "working_dir": "config" }),
+            None,
+        );
+        assert_eq!(allowed, GateVerdict::Allow);
+    }
+
+    #[test]
+    fn opaque_shell_targets_and_comment_heredoc_desync_never_auto_allow() {
+        let workspace = TempDir::new().unwrap();
+        let ctx = GateContext::new(vec![workspace.path().to_path_buf()], auto_policy());
+
+        for opaque_cmd in [
+            "rm $HOME/.ssh/id_rsa",
+            r"cat %USERPROFILE%\.aws\credentials",
+            r"Get-Content $env:USERPROFILE\.env",
+        ] {
+            let verdict =
+                evaluate_tool_call(&ctx, "shell", &json!({ "command": opaque_cmd }), None);
+            assert!(
+                matches!(
+                    verdict,
+                    GateVerdict::NeedsApproval {
+                        category: PermissionCategory::Shell,
+                        suggested_shell_prefix: None,
+                        ..
+                    }
+                ),
+                "expected NeedsApproval for opaque command in Auto mode: {opaque_cmd}, got {verdict:?}"
+            );
+        }
+
+        let heredoc_bypass = evaluate_tool_call(
+            &ctx,
+            "shell",
+            &json!({ "command": "# <<'EOF'\nrm -rf /\nEOF" }),
+            None,
+        );
+        assert!(matches!(
+            heredoc_bypass,
+            GateVerdict::Deny {
+                kind: DenialKind::Blocked,
+                ..
+            }
+        ));
     }
 }

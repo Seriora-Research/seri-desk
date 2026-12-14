@@ -351,6 +351,21 @@ pub fn find_hooks_config_path(hooks_dir: &Path) -> Option<PathBuf> {
     None
 }
 
+fn is_symlink_or_reparse_point(meta: &fs::Metadata) -> bool {
+    if meta.file_type().is_symlink() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        if (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+            return true;
+        }
+    }
+    false
+}
+
 pub fn load_hooks_config(hooks_dir: &Path) -> Result<HooksConfig, ExtensionError> {
     let config_path = find_hooks_config_path(hooks_dir).ok_or_else(|| {
         ExtensionError::NotFound(format!(
@@ -359,9 +374,9 @@ pub fn load_hooks_config(hooks_dir: &Path) -> Result<HooksConfig, ExtensionError
         ))
     })?;
     let meta = fs::symlink_metadata(&config_path)?;
-    if meta.file_type().is_symlink() {
+    if is_symlink_or_reparse_point(&meta) {
         return Err(ExtensionError::InvalidInput(format!(
-            "symlinks are not permitted in hooks directory ('{}')",
+            "symlinks and reparse points are not permitted in hooks directory ('{}')",
             config_path.display()
         )));
     }
@@ -377,9 +392,9 @@ pub fn compute_hooks_manifest(hooks_dir: &Path) -> Result<HooksManifest, Extensi
         )));
     }
     let root_meta = fs::symlink_metadata(hooks_dir)?;
-    if root_meta.file_type().is_symlink() {
+    if is_symlink_or_reparse_point(&root_meta) {
         return Err(ExtensionError::InvalidInput(format!(
-            "hooks directory '{}' must not be a symlink",
+            "hooks directory '{}' must not be a symlink or reparse point",
             hooks_dir.display()
         )));
     }
@@ -414,9 +429,9 @@ fn collect_manifest_recursive(
 
     for path in entries {
         let meta = fs::symlink_metadata(&path)?;
-        if meta.file_type().is_symlink() {
+        if is_symlink_or_reparse_point(&meta) {
             return Err(ExtensionError::InvalidInput(format!(
-                "symlinks are not permitted in hooks directory ('{}')",
+                "symlinks and reparse points are not permitted in hooks directory ('{}')",
                 path.display()
             )));
         }
@@ -660,17 +675,34 @@ impl HookRunner {
         .to_string();
 
         for discovered in dirs {
-            let status = match HooksTrustManager::inspect_hooks_dir(
+            match HooksTrustManager::inspect_hooks_dir(
                 &self.db,
                 &self.project_id,
                 &discovered.dir_path,
                 discovered.source,
             ) {
-                Ok(view) => view.status,
-                Err(_) => continue,
-            };
-            if status != HooksTrustStatus::Trusted {
-                continue;
+                Ok(view) => match view.status {
+                    HooksTrustStatus::Trusted => {}
+                    HooksTrustStatus::Untrusted => continue,
+                    HooksTrustStatus::Modified => {
+                        return HookDecision::Veto {
+                            reason: format!(
+                                "PreToolUse hooks directory '{}' was modified after approval (fail-closed); review and re-approve or revoke hooks before continuing",
+                                discovered.dir_path.display()
+                            ),
+                            hook_script: "hooks.yaml".to_string(),
+                        };
+                    }
+                },
+                Err(err) => {
+                    return HookDecision::Veto {
+                        reason: format!(
+                            "PreToolUse hooks inspection failed for '{}' (fail-closed): {err}",
+                            discovered.dir_path.display()
+                        ),
+                        hook_script: "hooks.yaml".to_string(),
+                    };
+                }
             }
 
             let config = match load_hooks_config(&discovered.dir_path) {
@@ -894,7 +926,7 @@ fn resolve_script_invocation(
 
     let meta = fs::symlink_metadata(&script_path)
         .map_err(|err| format!("script '{}' is missing or unreadable: {err}", rule.script))?;
-    if meta.file_type().is_symlink() || !meta.is_file() {
+    if is_symlink_or_reparse_point(&meta) || !meta.is_file() {
         return Err(format!(
             "script '{}' must be a regular file inside the hooks directory",
             rule.script
@@ -1320,7 +1352,8 @@ mod tests {
             other => panic!("expected Ok outcome, got {other:?}"),
         }
 
-        // Modify 1 byte of notice.mjs -> trust becomes Modified -> hooks disabled immediately!
+        // Modify 1 byte of notice.mjs -> trust becomes Modified -> PreToolUse fails CLOSED
+        // (vetoing execution rather than silently bypassing hooks) and PostToolUse skips tampered scripts.
         let mut bytes = fs::read(&notice_script).unwrap();
         bytes.push(b' ');
         fs::write(&notice_script, bytes).unwrap();
@@ -1334,12 +1367,25 @@ mod tests {
             )
             .await;
         match after_tamper {
-            ToolExecutionOutcome::Ok { output, .. } => {
-                assert_eq!(output, "1| alpha\n");
-                assert!(!output.contains("[hook notice]"));
+            ToolExecutionOutcome::Denied { kind, reason, .. } => {
+                assert_eq!(kind, DenialKind::Hook);
+                assert!(
+                    reason.contains("modified after approval") && reason.contains("fail-closed"),
+                    "unexpected tamper veto reason: {reason}"
+                );
             }
-            other => panic!("expected Ok outcome, got {other:?}"),
+            other => panic!("expected fail-closed Hook denial after tamper, got {other:?}"),
         }
+        let post_after_tamper = runner
+            .run_post_tool_use(
+                "read_file",
+                &json!({ "path": "sample.txt" }),
+                "1| alpha\n",
+                false,
+                &CancellationToken::new(),
+            )
+            .await;
+        assert!(post_after_tamper.is_empty());
 
         // Re-approving re-enables hooks!
         HooksTrustManager::approve_hooks_dir(&db, &project_id, &hooks_dir).unwrap();
@@ -1505,5 +1551,172 @@ mod tests {
         assert_eq!(removed_entry.change_kind, HookFileChangeKind::Removed);
         assert_eq!(removed_entry.sha256, None);
         assert!(removed_entry.approved_sha256.is_some());
+    }
+
+    #[tokio::test]
+    async fn run_pre_tool_use_fails_closed_on_tampering_and_skips_never_approved_dirs() {
+        let (_tmp, db, project_id, workspace) = setup_workspace_with_db();
+        let hooks_dir = workspace.join(".seri").join("hooks");
+        fs::create_dir_all(&hooks_dir).unwrap();
+
+        fs::write(
+            hooks_dir.join("hooks.yaml"),
+            "preToolUse:\n  - tool: write_file\n    script: guard.mjs\n    command: node\n",
+        )
+        .unwrap();
+        fs::write(hooks_dir.join("guard.mjs"), "process.exit(0);\n").unwrap();
+
+        let runner = HookRunner::new(
+            db.clone(),
+            project_id.clone(),
+            vec![workspace.clone()],
+            vec![],
+        );
+
+        // Never-approved Untrusted hooks dir is skipped cleanly.
+        let untrusted_decision = runner
+            .run_pre_tool_use(
+                "write_file",
+                &json!({ "path": "a.txt" }),
+                &CancellationToken::new(),
+            )
+            .await;
+        assert_eq!(untrusted_decision, HookDecision::Allow);
+
+        // Approve hooks dir -> trusted execution succeeds.
+        HooksTrustManager::approve_hooks_dir(&db, &project_id, &hooks_dir).unwrap();
+        let trusted_decision = runner
+            .run_pre_tool_use(
+                "write_file",
+                &json!({ "path": "a.txt" }),
+                &CancellationToken::new(),
+            )
+            .await;
+        assert_eq!(trusted_decision, HookDecision::Allow);
+
+        // Dropping an unapproved dummy file into .seri/hooks flips status to Modified -> MUST fail CLOSED.
+        fs::write(hooks_dir.join("tamper.txt"), "bypass attempt").unwrap();
+        let tampered_decision = runner
+            .run_pre_tool_use(
+                "write_file",
+                &json!({ "path": "a.txt" }),
+                &CancellationToken::new(),
+            )
+            .await;
+        assert!(
+            matches!(
+                tampered_decision,
+                HookDecision::Veto { ref reason, .. }
+                if reason.contains("modified after approval") && reason.contains("fail-closed")
+            ),
+            "expected fail-closed Veto after tampering, got {tampered_decision:?}"
+        );
+
+        // Revoking trust returns the dir to Untrusted -> skipped again.
+        HooksTrustManager::revoke_hooks_dir(&db, &project_id, &hooks_dir).unwrap();
+        let revoked_decision = runner
+            .run_pre_tool_use(
+                "write_file",
+                &json!({ "path": "a.txt" }),
+                &CancellationToken::new(),
+            )
+            .await;
+        assert_eq!(revoked_decision, HookDecision::Allow);
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn rejects_windows_ntfs_junction_in_hooks_dir_and_fails_closed() {
+        let (tmp, db, project_id, workspace) = setup_workspace_with_db();
+        let hooks_dir = workspace.join(".seri").join("hooks");
+        fs::create_dir_all(&hooks_dir).unwrap();
+        fs::write(
+            hooks_dir.join("hooks.yaml"),
+            "preToolUse:\n  - tool: write_file\n    script: guard.mjs\n    command: node\n",
+        )
+        .unwrap();
+        fs::write(hooks_dir.join("guard.mjs"), "process.exit(0);\n").unwrap();
+
+        HooksTrustManager::approve_hooks_dir(&db, &project_id, &hooks_dir).unwrap();
+
+        let external_target = tmp.path().join("outside-target");
+        fs::create_dir_all(&external_target).unwrap();
+        fs::write(external_target.join("leak.txt"), "outside").unwrap();
+
+        let junction_path = hooks_dir.join("junction_escape");
+        let status = std::process::Command::new("cmd")
+            .args([
+                "/C",
+                "mklink",
+                "/J",
+                &junction_path.to_string_lossy(),
+                &external_target.to_string_lossy(),
+            ])
+            .status()
+            .unwrap();
+        assert!(status.success(), "mklink /J failed");
+
+        let manifest_err = compute_hooks_manifest(&hooks_dir).unwrap_err();
+        assert!(
+            matches!(manifest_err, ExtensionError::InvalidInput(ref msg) if msg.contains("reparse") || msg.contains("symlink")),
+            "expected InvalidInput rejecting NTFS junction, got {manifest_err:?}"
+        );
+
+        let runner = HookRunner::new(db, project_id, vec![workspace], vec![]);
+        let decision = runner
+            .run_pre_tool_use(
+                "write_file",
+                &json!({ "path": "a.txt" }),
+                &CancellationToken::new(),
+            )
+            .await;
+        assert!(
+            matches!(
+                decision,
+                HookDecision::Veto { ref reason, .. }
+                if reason.contains("fail-closed")
+            ),
+            "expected fail-closed Veto when hooks dir contains NTFS junction, got {decision:?}"
+        );
+
+        let _ = fs::remove_dir(&junction_path);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn rejects_symlink_in_hooks_dir_and_fails_closed() {
+        let (tmp, db, project_id, workspace) = setup_workspace_with_db();
+        let hooks_dir = workspace.join(".seri").join("hooks");
+        fs::create_dir_all(&hooks_dir).unwrap();
+        fs::write(
+            hooks_dir.join("hooks.yaml"),
+            "preToolUse:\n  - tool: write_file\n    script: guard.mjs\n    command: node\n",
+        )
+        .unwrap();
+        fs::write(hooks_dir.join("guard.mjs"), "process.exit(0);\n").unwrap();
+
+        HooksTrustManager::approve_hooks_dir(&db, &project_id, &hooks_dir).unwrap();
+
+        let external_file = tmp.path().join("outside.txt");
+        fs::write(&external_file, "outside").unwrap();
+        std::os::unix::fs::symlink(&external_file, hooks_dir.join("link.txt")).unwrap();
+
+        assert!(matches!(
+            compute_hooks_manifest(&hooks_dir),
+            Err(ExtensionError::InvalidInput(_))
+        ));
+
+        let runner = HookRunner::new(db, project_id, vec![workspace], vec![]);
+        let decision = runner
+            .run_pre_tool_use(
+                "write_file",
+                &json!({ "path": "a.txt" }),
+                &CancellationToken::new(),
+            )
+            .await;
+        assert!(matches!(
+            decision,
+            HookDecision::Veto { ref reason, .. } if reason.contains("fail-closed")
+        ));
     }
 }

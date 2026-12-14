@@ -43,6 +43,7 @@ pub struct ShellAnalysis {
     pub catastrophic_reason: Option<CatastrophicClass>,
     pub catastrophic_hit: Option<CatastrophicHit>,
     pub named_paths: Vec<PathBuf>,
+    pub has_opaque_target: bool,
 }
 
 struct ShellPatterns {
@@ -72,11 +73,11 @@ fn patterns() -> &'static ShellPatterns {
         robocopy: Regex::new(r"(?i)\brobocopy\b").unwrap(),
         robocopy_move: Regex::new(r"(?i)(?:^|\s)/MOVE\b").unwrap(),
         ps_encoded_or_iex: Regex::new(
-            r"(?i)(?:^|\s)-(?:enc(?:odedcommand)?|ec)\s+[A-Za-z0-9+/=]{8,}|\b(?:Invoke-Expression|iex)\b",
+            r#"(?i)\b(?:powershell|pwsh)(?:\.exe)?\b[^\n;|&]*(?:^|\s)-(?:e|en|enc[a-z]*|ec)(?:\s|:)|(?:^|\s)-(?:enc[a-z]*|ec)(?:\s|:)\s*["']?[A-Za-z0-9+/=]{8,}|\b(?:Invoke-Expression|iex)\b"#,
         )
         .unwrap(),
         recursive_flag: Regex::new(
-            r"(?:^|\s)(?:-[rRfFiIvV]*[rR][rRfFiIvV]*\b|--recursive\b|/[sS]\b|(?i)-Recurse\b)",
+            r"(?:^|\s)(?:-[rRfFiIvV]*[rR][rRfFiIvV]*\b|--recursive\b|/[sS]\b|(?i)-rec(?:u(?:r(?:s(?:e)?)?)?)?\b)",
         )
         .unwrap(),
         shell_words: Regex::new(r"(?i)^(?:cmd|bash|sh|zsh|fish|pwsh|powershell|sudo|env)$")
@@ -365,7 +366,15 @@ fn consume_heredocs(
     start
 }
 
-pub fn mask_heredoc_bodies(command: &str) -> String {
+fn is_comment_boundary(chars: &[char], idx: usize) -> bool {
+    if idx == 0 {
+        return true;
+    }
+    let prev = chars[idx - 1];
+    is_blank(prev) || matches!(prev, '\n' | '\r' | ';' | '&' | '|' | '(' | ')' | '{' | '}')
+}
+
+fn mask_posix_heredoc_bodies(command: &str) -> String {
     let chars: Vec<char> = command.chars().collect();
     let mut out = chars.clone();
     let mut pending: Vec<HeredocOp> = Vec::new();
@@ -398,6 +407,12 @@ pub fn mask_heredoc_bodies(command: &str) -> String {
                 continue;
             }
             i += 1;
+            continue;
+        }
+        if ch == '#' && is_comment_boundary(&chars, i) {
+            while i < chars.len() && chars[i] != '\n' {
+                i += 1;
+            }
             continue;
         }
         if ch == '\'' || ch == '"' || ch == '`' {
@@ -453,6 +468,13 @@ pub fn mask_heredoc_bodies(command: &str) -> String {
     }
 
     out.into_iter().collect()
+}
+
+pub fn mask_heredoc_bodies(command: &str) -> String {
+    if cfg!(windows) {
+        return command.to_string();
+    }
+    mask_posix_heredoc_bodies(command)
 }
 
 #[derive(Debug, Clone)]
@@ -804,7 +826,199 @@ fn expand_user(raw: &str) -> PathBuf {
     PathBuf::from(raw)
 }
 
-fn resolve_shell_target(raw: &str, workspace_roots: &[PathBuf]) -> PathBuf {
+const FILE_ACCESS_VERBS: &[&str] = &[
+    "cat",
+    "head",
+    "tail",
+    "less",
+    "more",
+    "nl",
+    "tac",
+    "rev",
+    "od",
+    "hexdump",
+    "xxd",
+    "strings",
+    "base64",
+    "base32",
+    "grep",
+    "egrep",
+    "fgrep",
+    "rg",
+    "ripgrep",
+    "ag",
+    "ack",
+    "awk",
+    "gawk",
+    "sed",
+    "cut",
+    "sort",
+    "uniq",
+    "wc",
+    "diff",
+    "cmp",
+    "comm",
+    "find",
+    "ls",
+    "dir",
+    "tree",
+    "stat",
+    "file",
+    "readlink",
+    "realpath",
+    "cp",
+    "scp",
+    "rsync",
+    "tar",
+    "zip",
+    "unzip",
+    "gzip",
+    "gunzip",
+    "bzip2",
+    "xz",
+    "dd",
+    "tee",
+    "ln",
+    "chmod",
+    "chown",
+    "touch",
+    "truncate",
+    "source",
+    ".",
+    "type",
+    "get-content",
+    "gc",
+    "copy",
+    "xcopy",
+    "copy-item",
+    "cpi",
+    "get-childitem",
+    "gci",
+    "get-item",
+    "gi",
+    "select-string",
+    "sls",
+    "set-content",
+    "sc",
+    "add-content",
+    "ac",
+    "out-file",
+    "findstr",
+    "certutil",
+    "expand-archive",
+    "compress-archive",
+    "curl",
+    "wget",
+    "iwr",
+    "irm",
+    "invoke-webrequest",
+    "invoke-restmethod",
+];
+
+fn normalize_command_verb(token: &str) -> String {
+    let unmasked = strip_powershell_backtick_escapes(token);
+    let base = unmasked
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(unmasked.as_str())
+        .to_ascii_lowercase();
+    base.strip_suffix(".exe")
+        .or_else(|| base.strip_suffix(".cmd"))
+        .or_else(|| base.strip_suffix(".bat"))
+        .or_else(|| base.strip_suffix(".com"))
+        .unwrap_or(&base)
+        .to_string()
+}
+
+fn is_wrapper_verb(verb: &str) -> bool {
+    matches!(verb, "sudo" | "env" | "command" | "nohup" | "nice" | "time")
+}
+
+fn is_file_access_verb(verb: &str) -> bool {
+    FILE_ACCESS_VERBS.contains(&verb)
+}
+
+fn is_redirection_operator(token: &str) -> bool {
+    matches!(
+        token,
+        "<" | ">" | ">>" | "1>" | "1>>" | "2>" | "2>>" | "&>" | "&>>"
+    )
+}
+
+fn segment_has_opaque_file_target(segment: &str, segment_is_destructive: bool) -> bool {
+    let tokens = tokens_in_order(segment);
+    if tokens.is_empty() {
+        return false;
+    }
+
+    let p = patterns();
+    let mut verb_idx: Option<usize> = None;
+    let mut i = 0usize;
+    while i < tokens.len() {
+        let (ref tok, _) = tokens[i];
+        if p.env_assignment.is_match(tok) {
+            i += 1;
+            continue;
+        }
+        let verb = normalize_command_verb(tok);
+        if is_wrapper_verb(&verb) {
+            i += 1;
+            while i < tokens.len() && tokens[i].0.starts_with('-') {
+                i += 1;
+            }
+            continue;
+        }
+        verb_idx = Some(i);
+        break;
+    }
+
+    let check_file_args = segment_is_destructive
+        || verb_idx
+            .map(|idx| is_file_access_verb(&normalize_command_verb(&tokens[idx].0)))
+            .unwrap_or(false);
+
+    let arg_start = verb_idx.map(|idx| idx + 1).unwrap_or(0);
+    let mut expect_redir_target = false;
+    for (tok, _) in &tokens[arg_start..] {
+        if expect_redir_target {
+            if is_opaque_shell_token(tok) {
+                return true;
+            }
+            expect_redir_target = false;
+            continue;
+        }
+        if is_redirection_operator(tok) {
+            expect_redir_target = true;
+            continue;
+        }
+        if let Some(attached) = tok
+            .strip_prefix(">>")
+            .or_else(|| tok.strip_prefix('<'))
+            .or_else(|| tok.strip_prefix('>'))
+        {
+            if !attached.is_empty() && is_opaque_shell_token(attached) {
+                return true;
+            }
+        }
+        if check_file_args
+            && is_opaque_shell_token(tok)
+            && (!tok.starts_with('-')
+                || tok.contains('=')
+                || tok.contains(':')
+                || tok.contains('@'))
+        {
+            return true;
+        }
+    }
+
+    false
+}
+
+fn resolve_shell_target(
+    raw: &str,
+    resolution_root: Option<&Path>,
+    workspace_roots: &[PathBuf],
+) -> PathBuf {
     let expanded = expand_user(raw);
     let expanded_str = expanded.to_string_lossy();
     if is_volume_root_raw(&expanded_str) {
@@ -816,8 +1030,8 @@ fn resolve_shell_target(raw: &str, workspace_roots: &[PathBuf]) -> PathBuf {
         return PathBuf::from(format!("{trimmed}/"));
     }
 
-    if let Some(primary) = workspace_roots.first() {
-        canonicalize_entry_against_root(primary, &expanded)
+    if let Some(root) = resolution_root.or_else(|| workspace_roots.first().map(PathBuf::as_path)) {
+        canonicalize_entry_against_root(root, &expanded)
     } else {
         let normalized = normalize_lexical(&expanded);
         walk_symlink_dual(&normalized, MAX_SYMLINK_HOPS).namespace
@@ -849,6 +1063,14 @@ fn destructive_kind_of(command: &str) -> Option<DestructiveKind> {
 }
 
 pub fn analyze_shell_command(command: &str, workspace_roots: &[PathBuf]) -> ShellAnalysis {
+    analyze_shell_command_in_dir(command, None, workspace_roots)
+}
+
+pub fn analyze_shell_command_in_dir(
+    command: &str,
+    working_dir: Option<&Path>,
+    workspace_roots: &[PathBuf],
+) -> ShellAnalysis {
     let scanned = mask_heredoc_bodies(command);
     let ps_unmasked = strip_powershell_backtick_escapes(&scanned);
     let destructive_kind =
@@ -860,29 +1082,37 @@ pub fn analyze_shell_command(command: &str, workspace_roots: &[PathBuf]) -> Shel
     let mut destructive_targets = Vec::new();
     let mut quoting_widened = false;
     let mut has_opaque_destructive_target = false;
+    let mut has_opaque_target = false;
+
+    let segments = split_simple_commands(&scanned);
+    for segment in &segments {
+        let segment_unmasked = strip_powershell_backtick_escapes(segment);
+        let seg_destructive = destructive_kind_of(segment).is_some()
+            || destructive_kind_of(&segment_unmasked).is_some();
+        if seg_destructive {
+            for (tok, _) in tokens_in_order(segment).into_iter().skip(1) {
+                if !tok.starts_with('-') && is_opaque_shell_token(&tok) {
+                    has_opaque_destructive_target = true;
+                }
+            }
+        }
+        if segment_has_opaque_file_target(segment, seg_destructive) {
+            has_opaque_target = true;
+        }
+    }
+    if has_opaque_destructive_target {
+        has_opaque_target = true;
+    }
 
     if is_destructive {
         let quoted = collect_quoted(&ps_unmasked);
         let bare = collect_bare(&ps_unmasked);
         quoting_widened = quoted.iter().any(|t| t.quoting_widened);
 
-        for segment in split_simple_commands(&scanned) {
-            let segment_unmasked = strip_powershell_backtick_escapes(&segment);
-            if destructive_kind_of(&segment).is_some()
-                || destructive_kind_of(&segment_unmasked).is_some()
-            {
-                for (tok, _) in tokens_in_order(&segment).into_iter().skip(1) {
-                    if !tok.starts_with('-') && is_opaque_shell_token(&tok) {
-                        has_opaque_destructive_target = true;
-                    }
-                }
-            }
-        }
-
         let mut seen = HashSet::new();
         for token in quoted {
             if looks_like_quoted_path(&token.raw) || token.quoting_widened {
-                let resolved = resolve_shell_target(&token.raw, workspace_roots);
+                let resolved = resolve_shell_target(&token.raw, working_dir, workspace_roots);
                 let key = to_posix_string(&resolved);
                 if seen.insert(key) {
                     destructive_targets.push(resolved);
@@ -891,7 +1121,7 @@ pub fn analyze_shell_command(command: &str, workspace_roots: &[PathBuf]) -> Shel
         }
         for token in bare {
             if looks_like_path(&token.raw) {
-                let resolved = resolve_shell_target(&token.raw, workspace_roots);
+                let resolved = resolve_shell_target(&token.raw, working_dir, workspace_roots);
                 let key = to_posix_string(&resolved);
                 if seen.insert(key) {
                     destructive_targets.push(resolved);
@@ -902,8 +1132,8 @@ pub fn analyze_shell_command(command: &str, workspace_roots: &[PathBuf]) -> Shel
 
     let mut named_paths = Vec::new();
     let mut seen_named = HashSet::new();
-    for segment in split_simple_commands(&scanned) {
-        for (token, was_quoted) in tokens_in_order(&segment).into_iter().skip(1) {
+    for segment in &segments {
+        for (token, was_quoted) in tokens_in_order(segment).into_iter().skip(1) {
             let is_path = if was_quoted {
                 looks_like_quoted_fs_path(&token) || looks_like_bare_filename(&token)
             } else {
@@ -912,7 +1142,7 @@ pub fn analyze_shell_command(command: &str, workspace_roots: &[PathBuf]) -> Shel
             if !is_path {
                 continue;
             }
-            let resolved = resolve_shell_target(&token, workspace_roots);
+            let resolved = resolve_shell_target(&token, working_dir, workspace_roots);
             let key = to_posix_string(&resolved);
             if seen_named.insert(key) {
                 named_paths.push(resolved);
@@ -938,6 +1168,7 @@ pub fn analyze_shell_command(command: &str, workspace_roots: &[PathBuf]) -> Shel
         catastrophic_reason,
         catastrophic_hit,
         named_paths,
+        has_opaque_target,
     }
 }
 
@@ -1042,14 +1273,38 @@ mod tests {
         let roots = vec![workspace.path().to_path_buf()];
 
         let quoted = "cat <<'EOF'\nrm -rf /\nEOF";
+        let masked_quoted = mask_posix_heredoc_bodies(quoted);
+        assert!(
+            !masked_quoted.contains("rm -rf /"),
+            "POSIX quoted heredoc body should be masked: {masked_quoted}"
+        );
         let analysis = analyze_shell_command(quoted, &roots);
-        assert!(!analysis.is_destructive);
-        assert_eq!(analysis.catastrophic_reason, None);
+        if cfg!(windows) {
+            // Windows executes PowerShell which has no POSIX `<<` heredocs; must never mask.
+            assert!(analysis.is_destructive);
+            assert_eq!(
+                analysis.catastrophic_reason,
+                Some(CatastrophicClass::VolumeRoot)
+            );
+        } else {
+            assert!(!analysis.is_destructive);
+            assert_eq!(analysis.catastrophic_reason, None);
+        }
 
         let tab_stripped = "cat <<-'EOF'\n\trm -rf /\n\tEOF";
+        let masked_tab = mask_posix_heredoc_bodies(tab_stripped);
+        assert!(!masked_tab.contains("rm -rf /"));
         let tab_analysis = analyze_shell_command(tab_stripped, &roots);
-        assert!(!tab_analysis.is_destructive);
-        assert_eq!(tab_analysis.catastrophic_reason, None);
+        if cfg!(windows) {
+            assert!(tab_analysis.is_destructive);
+            assert_eq!(
+                tab_analysis.catastrophic_reason,
+                Some(CatastrophicClass::VolumeRoot)
+            );
+        } else {
+            assert!(!tab_analysis.is_destructive);
+            assert_eq!(tab_analysis.catastrophic_reason, None);
+        }
 
         let unquoted_subst = "cat <<EOF\nhello $(rm -rf /)\nEOF";
         let subst_analysis = analyze_shell_command(unquoted_subst, &roots);
@@ -1073,6 +1328,116 @@ mod tests {
             arith_analysis.catastrophic_reason,
             Some(CatastrophicClass::VolumeRoot)
         );
+    }
+
+    #[test]
+    fn comment_heredoc_desync_cannot_bypass_catastrophic_or_destructive_rails() {
+        let workspace = TempDir::new().unwrap();
+        let roots = vec![workspace.path().to_path_buf()];
+
+        let posix_exploit = "# <<'EOF'\nrm -rf /\nEOF";
+        assert!(
+            mask_posix_heredoc_bodies(posix_exploit).contains("rm -rf /"),
+            "POSIX masker must ignore << inside # comments"
+        );
+        let posix_analysis = analyze_shell_command(posix_exploit, &roots);
+        assert!(posix_analysis.is_destructive);
+        assert!(posix_analysis.is_recursive);
+        assert_eq!(
+            posix_analysis.catastrophic_reason,
+            Some(CatastrophicClass::VolumeRoot)
+        );
+
+        let ps_exploit = "# <<'EOF'\nRemove-Item -Recurse -Force C:\\";
+        assert!(
+            mask_posix_heredoc_bodies(ps_exploit).contains("Remove-Item"),
+            "POSIX masker must ignore << inside # comments"
+        );
+        let ps_analysis = analyze_shell_command(ps_exploit, &roots);
+        assert!(ps_analysis.is_destructive);
+        assert!(ps_analysis.is_recursive);
+        assert_eq!(
+            ps_analysis.catastrophic_reason,
+            Some(CatastrophicClass::VolumeRoot)
+        );
+
+        let inline_comment = "echo ok; # <<'EOF'\nrm -rf /\nEOF";
+        assert!(mask_posix_heredoc_bodies(inline_comment).contains("rm -rf /"));
+        let inline_analysis = analyze_shell_command(inline_comment, &roots);
+        assert_eq!(
+            inline_analysis.catastrophic_reason,
+            Some(CatastrophicClass::VolumeRoot)
+        );
+
+        // Real heredoc followed by a trailing comment still masks only its own body in POSIX mode.
+        let legit_with_comment = "cat <<'EOF' # ignore <<'OTHER'\nrm -rf /\nEOF\necho after";
+        let masked_legit = mask_posix_heredoc_bodies(legit_with_comment);
+        assert!(!masked_legit.contains("rm -rf /"));
+        assert!(masked_legit.contains("echo after"));
+    }
+
+    #[test]
+    fn detects_powershell_param_prefixes_and_opaque_targets() {
+        let workspace = TempDir::new().unwrap();
+        let roots = vec![workspace.path().to_path_buf()];
+
+        for encoded in [
+            "powershell -e c2VjcmV0Y29tbWFuZA==",
+            "powershell -en c2VjcmV0Y29tbWFuZA==",
+            "pwsh.exe -enc:c2VjcmV0Y29tbWFuZA==",
+            "powershell -encodedc c2VjcmV0Y29tbWFuZA==",
+            "pwsh -NoProfile -ec:c2VjcmV0Y29tbWFuZA==",
+        ] {
+            let analysis = analyze_shell_command(encoded, &roots);
+            assert!(analysis.is_destructive, "expected destructive: {encoded}");
+        }
+
+        // Benign `-e` on non-PowerShell tools must not false-positive as destructive.
+        let benign_grep = analyze_shell_command("grep -e MyLongPattern src/lib.rs", &roots);
+        assert!(!benign_grep.is_destructive);
+
+        // PowerShell `-rec` prefix variants for recursive deletion.
+        for rec_cmd in [
+            r"Remove-Item -Rec -Force C:\",
+            r"Remove-Item -Recu -Force C:\",
+            r"Remove-Item -Recur -Force C:\",
+            r"Remove-Item -Recurs -Force C:\",
+        ] {
+            let analysis = analyze_shell_command(rec_cmd, &roots);
+            assert!(analysis.is_destructive, "cmd={rec_cmd}");
+            assert!(analysis.is_recursive, "cmd={rec_cmd}");
+            assert_eq!(
+                analysis.catastrophic_reason,
+                Some(CatastrophicClass::VolumeRoot),
+                "cmd={rec_cmd}"
+            );
+        }
+
+        let rec_opaque = analyze_shell_command("Remove-Item -Rec $TARGET", &roots);
+        assert!(rec_opaque.is_recursive);
+        assert_eq!(
+            rec_opaque.catastrophic_reason,
+            Some(CatastrophicClass::UnresolvedRecursive)
+        );
+
+        // Non-recursive opaque destructive and read commands must set has_opaque_target.
+        for opaque_cmd in [
+            "rm $HOME/.ssh/id_rsa",
+            r"cat %USERPROFILE%\.aws\credentials",
+            r"Get-Content $env:USERPROFILE\.env",
+            "cat \"$HOME/.ssh/id_rsa\"",
+            "echo leaked > $HOME/out.txt",
+        ] {
+            let analysis = analyze_shell_command(opaque_cmd, &roots);
+            assert!(
+                analysis.has_opaque_target,
+                "expected has_opaque_target=true for: {opaque_cmd}"
+            );
+        }
+
+        // Benign commands without opaque file targets stay false.
+        assert!(!analyze_shell_command("echo $HOME", &roots).has_opaque_target);
+        assert!(!analyze_shell_command("cargo test --workspace", &roots).has_opaque_target);
     }
 
     #[test]

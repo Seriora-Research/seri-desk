@@ -11,7 +11,10 @@ pub mod types;
 pub use cdp::{CdpClient, DEFAULT_CDP_REQUEST_TIMEOUT};
 pub use detect::{detect_chromium_browser, install_hint_for_platform};
 pub use manager::BrowserManager;
-pub use safety::{is_localhost_url, is_sensitive_auth_or_payment_url, validate_browser_url};
+pub use safety::{
+    is_active_cdp_port, is_localhost_url, is_sensitive_auth_or_payment_url,
+    register_active_cdp_port, validate_browser_url, ActiveCdpPortGuard,
+};
 pub use snapshot::build_ax_snapshot;
 pub use types::{
     ActiveBrowserSessionView, BrowserConfig, BrowserKind, BrowserPageSummary, BrowserRuntimeStatus,
@@ -581,6 +584,166 @@ mod tests {
                 .any(|(m, id)| m == "Fetch.failRequest" && id == "req-imds"),
             "expected Fetch.failRequest for IMDS redirect, got {actions:?}"
         );
+        server_task.abort();
+    }
+
+    #[tokio::test]
+    async fn active_cdp_ports_are_blocked_regardless_of_allow_localhost_and_click_type_revalidate_url(
+    ) {
+        use crate::browser::safety::validate_intercepted_browser_request;
+        use crate::ToolError;
+
+        let cancel = CancellationToken::new();
+        let cdp_port: u16 = 59_222;
+        let other_port: u16 = 59_223;
+        {
+            let _guard = register_active_cdp_port(cdp_port);
+            assert!(is_active_cdp_port(cdp_port));
+            assert!(!is_active_cdp_port(other_port));
+
+            for cdp_url in [
+                format!("http://127.0.0.1:{cdp_port}/json/list"),
+                format!("http://localhost:{cdp_port}/json/version"),
+                format!("http://[::1]:{cdp_port}/devtools/page/1"),
+            ] {
+                let err = validate_browser_url(&cdp_url, true, &cancel)
+                    .await
+                    .expect_err(&format!("expected active CDP URL blocked: {cdp_url}"));
+                assert!(matches!(err, ToolError::Containment(_)));
+
+                let intercepted_err =
+                    validate_intercepted_browser_request(&cdp_url, "Fetch", true, &cancel)
+                        .await
+                        .expect_err("expected intercepted CDP request blocked");
+                assert!(matches!(intercepted_err, ToolError::Containment(_)));
+            }
+
+            // Other localhost ports remain permitted when allow_localhost == true.
+            assert!(validate_browser_url(
+                &format!("http://127.0.0.1:{other_port}/app"),
+                true,
+                &cancel
+            )
+            .await
+            .is_ok());
+        }
+        assert!(!is_active_cdp_port(cdp_port));
+
+        // Verify click_ref and type_ref re-validate meta.url after navigation.
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let ws_url = format!("ws://{addr}/devtools/page/reval");
+        let cdp_port_guard = register_active_cdp_port(cdp_port);
+
+        let server_task = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+            let (mut write, mut read) = ws.split();
+            let mut current_url = "http://127.0.0.1:4173/start".to_string();
+
+            while let Some(Ok(Message::Text(text))) = read.next().await {
+                let req: Value = serde_json::from_str(&text).unwrap();
+                let id = req.get("id").and_then(Value::as_u64).unwrap();
+                let method = req.get("method").and_then(Value::as_str).unwrap_or("");
+                let result = match method {
+                    "Page.navigate" => {
+                        current_url = req
+                            .pointer("/params/url")
+                            .and_then(Value::as_str)
+                            .unwrap_or("about:blank")
+                            .to_string();
+                        let reply = json!({ "id": id, "result": { "frameId": "f1" } }).to_string();
+                        write.send(Message::Text(reply.into())).await.unwrap();
+                        let evt =
+                            json!({ "method": "Page.loadEventFired", "params": {} }).to_string();
+                        write.send(Message::Text(evt.into())).await.unwrap();
+                        continue;
+                    }
+                    "Accessibility.getFullAXTree" => {
+                        json!({
+                            "nodes": [
+                                {
+                                    "nodeId": "1",
+                                    "ignored": false,
+                                    "role": { "value": "button" },
+                                    "name": { "value": "Pivot" },
+                                    "backendDOMNodeId": 10,
+                                    "childIds": []
+                                },
+                                {
+                                    "nodeId": "2",
+                                    "ignored": false,
+                                    "role": { "value": "textbox" },
+                                    "name": { "value": "RedirectInput" },
+                                    "backendDOMNodeId": 20,
+                                    "childIds": []
+                                }
+                            ]
+                        })
+                    }
+                    "DOM.getBoxModel" => {
+                        json!({ "model": { "content": [10.0, 20.0, 110.0, 20.0, 110.0, 60.0, 10.0, 60.0] } })
+                    }
+                    "Input.dispatchMouseEvent" => {
+                        if req.pointer("/params/type").and_then(Value::as_str)
+                            == Some("mouseReleased")
+                        {
+                            // Clicking navigates to an active CDP port!
+                            current_url = format!("http://127.0.0.1:{cdp_port}/json/list");
+                        }
+                        json!({})
+                    }
+                    "Input.insertText" => {
+                        // Typing/submitting navigates to IMDS!
+                        current_url = "http://169.254.169.254/latest/meta-data/".to_string();
+                        json!({})
+                    }
+                    "Runtime.evaluate" => {
+                        json!({ "result": { "value": { "url": current_url, "title": "Nav" } } })
+                    }
+                    "Browser.close" => {
+                        let _ = write
+                            .send(Message::Text(
+                                json!({ "id": id, "result": {} }).to_string().into(),
+                            ))
+                            .await;
+                        break;
+                    }
+                    _ => json!({}),
+                };
+                let reply = json!({ "id": id, "result": result }).to_string();
+                write.send(Message::Text(reply.into())).await.unwrap();
+            }
+        });
+
+        let client = CdpClient::connect(&ws_url, Duration::from_secs(5))
+            .await
+            .unwrap();
+        client.enable_domains(true).await.unwrap();
+        let manager = BrowserManager::default();
+        manager
+            .register_session_for_test("sess-reval", client, None)
+            .await;
+
+        manager.snapshot("sess-reval").await.unwrap();
+        let click_err = manager.click_ref("sess-reval", "e1").await.unwrap_err();
+        assert!(
+            matches!(click_err, ToolError::Containment(_)),
+            "expected click_ref post-nav containment block, got {click_err:?}"
+        );
+
+        manager.snapshot("sess-reval").await.unwrap();
+        let type_err = manager
+            .type_ref("sess-reval", "e2", "go", true)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(type_err, ToolError::Containment(_)),
+            "expected type_ref post-nav containment block, got {type_err:?}"
+        );
+
+        drop(cdp_port_guard);
+        let _ = manager.close_session("sess-reval").await;
         server_task.abort();
     }
 }

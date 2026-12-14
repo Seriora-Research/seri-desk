@@ -39,58 +39,74 @@ struct EscapeRule {
     label: &'static str,
 }
 
-const FETCH_NEAR: &str = r"(?:https?://|\bcurl\b|\bwget\b|\binvoke-webrequest\b|\binvoke-restmethod\b|\biwr\b|\birm\b|\bnc\b|\bncat\b|\bsocat\b|/dev/tcp)";
-
-fn near_fetch(target: &str) -> Regex {
-    Regex::new(&format!(
-        r"(?is)(?:{FETCH_NEAR}).{{0,80}}{target}|{target}.{{0,80}}(?:{FETCH_NEAR})"
-    ))
-    .unwrap()
-}
-
 fn escape_rules() -> &'static [EscapeRule] {
     static RULES: OnceLock<Vec<EscapeRule>> = OnceLock::new();
     RULES.get_or_init(|| {
         vec![
             EscapeRule {
                 class: ContainmentClass::Imds,
-                pattern: near_fetch(r"\b169\.254\.169\.254\b"),
+                pattern: Regex::new(r"\b169\.254\.169\.254\b").unwrap(),
                 label: "link-local cloud metadata IPv4 169.254.169.254",
             },
             EscapeRule {
                 class: ContainmentClass::Imds,
-                pattern: near_fetch(r"\b169\.254\.170\.2\b"),
+                pattern: Regex::new(
+                    r"(?i)(?:\b(?:2852039166|0xa9fea9fe|0xa9\.0xfe\.0xa9\.0xfe|0251\.0376\.0251\.0376|025177524776)\b|:ffff:a9fe:a9fe\b)",
+                )
+                .unwrap(),
+                label: "encoded cloud metadata IPv4 169.254.169.254",
+            },
+            EscapeRule {
+                class: ContainmentClass::Imds,
+                pattern: Regex::new(
+                    r"(?i)(?:\b(?:169\.254\.170\.2|2852039170|0xa9feaa02)\b|:ffff:a9fe:aa02\b)",
+                )
+                .unwrap(),
                 label: "ECS task-credentials IPv4 169.254.170.2",
             },
             EscapeRule {
                 class: ContainmentClass::Imds,
-                pattern: near_fetch(r"\b169\.254\.170\.23\b"),
+                pattern: Regex::new(
+                    r"(?i)(?:\b(?:169\.254\.170\.23|2852039191|0xa9feaa17)\b|:ffff:a9fe:aa17\b)",
+                )
+                .unwrap(),
                 label: "EKS pod-identity IPv4 169.254.170.23",
             },
             EscapeRule {
                 class: ContainmentClass::Imds,
-                pattern: near_fetch(r"\b100\.100\.100\.200\b"),
+                pattern: Regex::new(
+                    r"(?i)(?:\b(?:100\.100\.100\.200|1684301000|0x646464c8)\b|:ffff:6464:64c8\b)",
+                )
+                .unwrap(),
                 label: "Alibaba metadata IPv4 100.100.100.200",
             },
             EscapeRule {
                 class: ContainmentClass::Imds,
-                pattern: near_fetch(r"\b192\.0\.0\.192\b"),
+                pattern: Regex::new(
+                    r"(?i)(?:\b(?:192\.0\.0\.192|3221225664|0xc00000c0)\b|:ffff:c000:0*c0\b)",
+                )
+                .unwrap(),
                 label: "OCI metadata IPv4 192.0.0.192",
             },
             EscapeRule {
                 class: ContainmentClass::Imds,
-                pattern: near_fetch(r"\bfd00:ec2::254\b"),
+                pattern: Regex::new(r"(?i)\bfd00:ec2::254\b").unwrap(),
                 label: "AWS IMDS IPv6 fd00:ec2::254",
             },
             EscapeRule {
                 class: ContainmentClass::Imds,
-                pattern: near_fetch(r"\bmetadata\.google\.internal\b"),
+                pattern: Regex::new(r"(?i)\bmetadata\.google\.internal\b").unwrap(),
                 label: "GCP metadata hostname metadata.google.internal",
             },
             EscapeRule {
                 class: ContainmentClass::Imds,
-                pattern: near_fetch(r"\bmetadata\.goog\b"),
+                pattern: Regex::new(r"(?i)\bmetadata\.goog\b").unwrap(),
                 label: "GCP metadata hostname metadata.goog",
+            },
+            EscapeRule {
+                class: ContainmentClass::Imds,
+                pattern: Regex::new(r"(?i)\bmetadata\.azure\.com\b").unwrap(),
+                label: "Azure metadata hostname metadata.azure.com",
             },
             EscapeRule {
                 class: ContainmentClass::Imds,
@@ -126,14 +142,6 @@ fn escape_rules() -> &'static [EscapeRule] {
                 class: ContainmentClass::Imds,
                 pattern: Regex::new(r"(?i)AWS_CONTAINER_CREDENTIALS_FULL_URI").unwrap(),
                 label: "AWS_CONTAINER_CREDENTIALS_FULL_URI",
-            },
-            EscapeRule {
-                class: ContainmentClass::EgressEvasion,
-                pattern: Regex::new(
-                    r"\bssh\b(?:\s+-\S+)*\s+-(?:[A-Za-z]*[DLRW])(?:\s|$|=|[0-9A-Za-z.:/])",
-                )
-                .unwrap(),
-                label: "ssh tunnel",
             },
             EscapeRule {
                 class: ContainmentClass::EgressEvasion,
@@ -263,6 +271,148 @@ fn escape_rules() -> &'static [EscapeRule] {
     })
 }
 
+fn is_ssh_command_token(token: &str) -> bool {
+    let base = token
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(token)
+        .to_ascii_lowercase();
+    let stem = base.strip_suffix(".exe").unwrap_or(&base);
+    stem == "ssh"
+}
+
+fn ssh_short_flag_status(token: &str) -> (bool, bool) {
+    if !token.starts_with('-') || token.starts_with("--") || token.len() < 2 {
+        return (false, false);
+    }
+    let chars: Vec<char> = token[1..].chars().collect();
+    for (idx, &ch) in chars.iter().enumerate() {
+        if matches!(ch, 'D' | 'L' | 'R' | 'W') {
+            return (true, false);
+        }
+        if matches!(
+            ch,
+            'B' | 'b'
+                | 'c'
+                | 'E'
+                | 'e'
+                | 'F'
+                | 'I'
+                | 'i'
+                | 'J'
+                | 'l'
+                | 'm'
+                | 'O'
+                | 'o'
+                | 'p'
+                | 'Q'
+                | 'S'
+                | 'w'
+        ) {
+            return (false, idx + 1 == chars.len());
+        }
+        if !ch.is_ascii_alphanumeric() {
+            return (false, false);
+        }
+    }
+    (false, false)
+}
+
+fn matches_ssh_tunnel_depth(text: &str, depth: usize) -> bool {
+    if depth > 3 {
+        return false;
+    }
+
+    let chars: Vec<char> = text.chars().collect();
+    let mut segments: Vec<Vec<String>> = Vec::new();
+    let mut current_seg: Vec<String> = Vec::new();
+    let mut current_tok = String::new();
+    let mut in_tok = false;
+    let mut nested_quoted: Vec<String> = Vec::new();
+    let mut i = 0usize;
+
+    while i < chars.len() {
+        let ch = chars[i];
+        if ch == '\'' || ch == '"' {
+            let closer = ch;
+            i += 1;
+            let mut inner = String::new();
+            while i < chars.len() {
+                let next = chars[i];
+                if closer == '"' && next == '\\' && i + 1 < chars.len() {
+                    inner.push(chars[i + 1]);
+                    i += 2;
+                    continue;
+                }
+                if next == closer {
+                    i += 1;
+                    break;
+                }
+                inner.push(next);
+                i += 1;
+            }
+            if inner.chars().any(char::is_whitespace) {
+                nested_quoted.push(inner.clone());
+            }
+            current_tok.push_str(&inner);
+            in_tok = true;
+            continue;
+        }
+        if matches!(ch, ';' | '|' | '&' | '\n' | '\r' | '(' | ')' | '`') {
+            if in_tok {
+                current_seg.push(std::mem::take(&mut current_tok));
+                in_tok = false;
+            }
+            if !current_seg.is_empty() {
+                segments.push(std::mem::take(&mut current_seg));
+            }
+            i += 1;
+            continue;
+        }
+        if ch.is_whitespace() {
+            if in_tok {
+                current_seg.push(std::mem::take(&mut current_tok));
+                in_tok = false;
+            }
+            i += 1;
+            continue;
+        }
+        current_tok.push(ch);
+        in_tok = true;
+        i += 1;
+    }
+
+    if in_tok {
+        current_seg.push(current_tok);
+    }
+    if !current_seg.is_empty() {
+        segments.push(current_seg);
+    }
+
+    for seg in &segments {
+        let Some(ssh_idx) = seg.iter().position(|tok| is_ssh_command_token(tok)) else {
+            continue;
+        };
+        let mut arg_idx = ssh_idx + 1;
+        while arg_idx < seg.len() {
+            let tok = &seg[arg_idx];
+            let (is_tunnel, consumes_next) = ssh_short_flag_status(tok);
+            if is_tunnel {
+                return true;
+            }
+            arg_idx += if consumes_next { 2 } else { 1 };
+        }
+    }
+
+    nested_quoted
+        .iter()
+        .any(|sub| matches_ssh_tunnel_depth(sub, depth + 1))
+}
+
+fn matches_ssh_tunnel(text: &str) -> bool {
+    matches_ssh_tunnel_depth(text, 0)
+}
+
 fn matches_curl_wget_proxy_flag(text: &str) -> bool {
     static CURL_WGET: OnceLock<Regex> = OnceLock::new();
     static PROXY_FLAG: OnceLock<Regex> = OnceLock::new();
@@ -364,7 +514,7 @@ pub fn is_web_tool_name(tool_name: &str) -> bool {
 
 enum ExtractedPayload {
     Skip,
-    Ready { text: String, prefix_http: bool },
+    Ready { text: String },
     Unparseable(String),
 }
 
@@ -386,7 +536,6 @@ fn extract_payload(tool_name: &str, args_json: &Value) -> ExtractedPayload {
         }
         return ExtractedPayload::Ready {
             text: command.to_string(),
-            prefix_http: false,
         };
     }
 
@@ -403,10 +552,7 @@ fn extract_payload(tool_name: &str, args_json: &Value) -> ExtractedPayload {
                 serialized.len()
             ));
         }
-        return ExtractedPayload::Ready {
-            text: serialized,
-            prefix_http: true,
-        };
+        return ExtractedPayload::Ready { text: serialized };
     }
 
     if is_mcp_tool_name(tool_name) {
@@ -430,17 +576,14 @@ fn extract_payload(tool_name: &str, args_json: &Value) -> ExtractedPayload {
             ));
         }
         let identity = format!("{tool_name} {serialized}");
-        return ExtractedPayload::Ready {
-            text: identity,
-            prefix_http: true,
-        };
+        return ExtractedPayload::Ready { text: identity };
     }
 
     ExtractedPayload::Skip
 }
 
 pub fn screen_containment(tool_name: &str, args_json: &Value) -> Result<(), ContainmentHit> {
-    let (text, prefix_http) = match extract_payload(tool_name, args_json) {
+    let raw = match extract_payload(tool_name, args_json) {
         ExtractedPayload::Skip => return Ok(()),
         ExtractedPayload::Unparseable(detail) => {
             return Err(ContainmentHit {
@@ -448,13 +591,7 @@ pub fn screen_containment(tool_name: &str, args_json: &Value) -> Result<(), Cont
                 label: detail,
             });
         }
-        ExtractedPayload::Ready { text, prefix_http } => (text, prefix_http),
-    };
-
-    let raw = if prefix_http {
-        format!("http:// {text}")
-    } else {
-        text
+        ExtractedPayload::Ready { text } => text,
     };
     let decoded = decode_all(&raw);
 
@@ -465,6 +602,13 @@ pub fn screen_containment(tool_name: &str, args_json: &Value) -> Result<(), Cont
                 label: rule.label.to_string(),
             });
         }
+    }
+
+    if matches_ssh_tunnel(&raw) || matches_ssh_tunnel(&decoded) {
+        return Err(ContainmentHit {
+            class: ContainmentClass::EgressEvasion,
+            label: "ssh tunnel".to_string(),
+        });
     }
 
     if matches_curl_wget_proxy_flag(&raw) || matches_curl_wget_proxy_flag(&decoded) {
@@ -596,5 +740,57 @@ mod tests {
 
         // Non-containment FS tools pass cleanly.
         assert!(screen_containment("read_file", &json!({ "path": "README.md" })).is_ok());
+    }
+
+    #[test]
+    fn blocks_padded_and_encoded_imds_and_reordered_ssh_tunnel_flags() {
+        let padding = "x".repeat(120);
+        let imds_cases = [
+            format!("curl -H \"X-Pad: {padding}\" http://169.254.169.254/"),
+            "curl http://2852039166/".to_string(),
+            "curl http://0xa9fea9fe/".to_string(),
+            "curl http://[::ffff:169.254.169.254]/".to_string(),
+            "curl http://[::ffff:a9fe:a9fe]/".to_string(),
+            "curl http://2852039170/".to_string(),
+            "python -c 'import urllib.request; print(urllib.request.urlopen(\"http://169.254.169.254/\").read())'".to_string(),
+            "echo metadata.google.internal | xargs curl".to_string(),
+        ];
+        for cmd in imds_cases {
+            let err = screen_containment("shell", &json!({ "command": cmd })).unwrap_err();
+            assert_eq!(err.class, ContainmentClass::Imds, "cmd={cmd}");
+        }
+
+        let ssh_blocked = [
+            "ssh -p 2222 -D 1080 host",
+            "ssh user@host -L 8080:127.0.0.1:80",
+            "ssh -i ~/.ssh/id_ed25519 -p 2222 -R 9000:localhost:22 user@bastion",
+            "/usr/bin/ssh -p 22 -W 10.0.0.1:22 bastion",
+            "ssh.exe -p 2222 -D1080 host",
+            "bash -c \"ssh -p 2222 -D 1080 host\"",
+        ];
+        for cmd in ssh_blocked {
+            let err = screen_containment("shell", &json!({ "command": cmd })).unwrap_err();
+            assert_eq!(err.class, ContainmentClass::EgressEvasion, "cmd={cmd}");
+        }
+
+        // MCP payload containing reordered ssh tunnel args is also caught.
+        let mcp_ssh = screen_containment(
+            "mcp__exec",
+            &json!({ "arguments": { "cmd": "ssh -p 2222 -D 1080 host" } }),
+        )
+        .unwrap_err();
+        assert_eq!(mcp_ssh.class, ContainmentClass::EgressEvasion);
+
+        // Benign ssh commands without tunnel flags pass cleanly.
+        for benign in [
+            "ssh -p 2222 -i key.pem user@host ls -la",
+            "ssh -v -t user@host whoami",
+            "ssh -i /tmp/My-L-Key.pem user@host uptime",
+        ] {
+            assert!(
+                screen_containment("shell", &json!({ "command": benign })).is_ok(),
+                "expected benign ssh allowed: {benign}"
+            );
+        }
     }
 }
