@@ -15,6 +15,7 @@ export const commands = {
 	createAgentSession: (input: CreateAgentSessionRequest_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<SessionSummary_Serialize>("create_agent_session", { input }, options),
 	sendSessionMail: (input: SendSessionMailRequest_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<SendSessionMailResponse_Serialize>("send_session_mail", { input }, options),
 	listSessionMail: (sessionId: string, status: MailboxMessageStatus | null, limit: number | null, options?: InvokeOptions) => __TAURI_INVOKE<SessionMailRecord_Serialize[]>("list_session_mail", { sessionId, status, limit }, options),
+	listSessionMailActivity: (sessionId: string, limit: number | null, options?: InvokeOptions) => __TAURI_INVOKE<SessionMailRecord_Serialize[]>("list_session_mail_activity", { sessionId, limit }, options),
 	updateSessionAgentConfig: (input: UpdateSessionAgentConfigRequest_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<SessionSummary_Serialize>("update_session_agent_config", { input }, options),
 	getSessionWorktreeStatus: (sessionId: string, options?: InvokeOptions) => __TAURI_INVOKE<WorktreeStatusView>("get_session_worktree_status", { sessionId }, options),
 	applySessionWorktree: (sessionId: string, options?: InvokeOptions) => __TAURI_INVOKE<WorktreeApplyOutcome>("apply_session_worktree", { sessionId }, options),
@@ -2478,6 +2479,11 @@ export type SendSessionMailRequest_Deserialize = {
 	kind?: MailboxMessageKind,
 	contextRefs?: MailboxContextRef[],
 	wake?: boolean,
+	fallbackProviderId?: string | null,
+	fallbackModelId?: string | null,
+	fallbackCredentialKind?: CredentialKind | null,
+	fallbackCredentialId?: string | null,
+	fallbackReasoningEffort?: ReasoningEffort | null,
 };
 
 export type SendSessionMailRequest_Serialize = {
@@ -2488,6 +2494,11 @@ export type SendSessionMailRequest_Serialize = {
 	kind: MailboxMessageKind,
 	contextRefs: MailboxContextRef[],
 	wake: boolean,
+	fallbackProviderId: string | null,
+	fallbackModelId: string | null,
+	fallbackCredentialKind: CredentialKind | null,
+	fallbackCredentialId: string | null,
+	fallbackReasoningEffort: ReasoningEffort | null,
 };
 
 export type SendSessionMailResponse = SendSessionMailResponse_Serialize | SendSessionMailResponse_Deserialize;
@@ -2513,7 +2524,10 @@ export type SessionMailRecord_Deserialize = {
 	projectId: string,
 	fromSessionId?: string | null,
 	fromAgentName?: string | null,
+	fromSessionTitle?: string | null,
 	toSessionId: string,
+	toAgentName?: string | null,
+	toSessionTitle?: string | null,
 	kind: MailboxMessageKind,
 	hopDepth: number,
 	correlationId?: string | null,
@@ -2530,7 +2544,10 @@ export type SessionMailRecord_Serialize = {
 	projectId: string,
 	fromSessionId: string | null,
 	fromAgentName: string | null,
+	fromSessionTitle: string | null,
 	toSessionId: string,
+	toAgentName: string | null,
+	toSessionTitle: string | null,
 	kind: MailboxMessageKind,
 	hopDepth: number,
 	correlationId: string | null,

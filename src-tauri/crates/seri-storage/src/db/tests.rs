@@ -2425,6 +2425,60 @@ fn migration_v10_agent_sessions_and_mailbox_enforce_isolation_and_redaction() {
         .list_session_mail(&researcher.id, Some(MailboxMessageStatus::Processed), 20)
         .unwrap();
     assert_eq!(processed.len(), 1);
+    assert_eq!(processed[0].from_agent_name.as_deref(), Some("lead"));
+    assert_eq!(
+        processed[0].from_session_title.as_deref(),
+        Some("Coordinator")
+    );
+    assert_eq!(processed[0].to_agent_name.as_deref(), Some("researcher"));
+    assert_eq!(
+        processed[0].to_session_title.as_deref(),
+        Some("@researcher")
+    );
+
+    // Reply back from researcher -> lead and verify bidirectional activity query for both peers.
+    let reply = db
+        .insert_session_mail(NewSessionMailInput {
+            project_id: proj_a.id.clone(),
+            from_session_id: Some(researcher.id.clone()),
+            to_session_id: lead.id.clone(),
+            kind: MailboxMessageKind::Reply,
+            hop_depth: 1,
+            correlation_id: sent.correlation_id.clone(),
+            body: "Done reviewing the spec.".to_string(),
+            context_refs: Vec::new(),
+        })
+        .unwrap();
+
+    let lead_activity = db.list_session_mail_activity(&lead.id, 20).unwrap();
+    assert_eq!(lead_activity.len(), 2);
+    assert_eq!(lead_activity[0].id, sent.id);
+    assert_eq!(
+        lead_activity[0].to_agent_name.as_deref(),
+        Some("researcher")
+    );
+    assert_eq!(
+        lead_activity[0].to_session_title.as_deref(),
+        Some("@researcher")
+    );
+    assert_eq!(lead_activity[1].id, reply.id);
+    assert_eq!(
+        lead_activity[1].from_agent_name.as_deref(),
+        Some("researcher")
+    );
+    assert_eq!(
+        lead_activity[1].from_session_title.as_deref(),
+        Some("@researcher")
+    );
+    assert_eq!(
+        lead_activity[1].to_session_title.as_deref(),
+        Some("Coordinator")
+    );
+
+    let researcher_activity = db.list_session_mail_activity(&researcher.id, 20).unwrap();
+    assert_eq!(researcher_activity.len(), 2);
+    assert_eq!(researcher_activity[0].id, sent.id);
+    assert_eq!(researcher_activity[1].id, reply.id);
 }
 
 #[test]

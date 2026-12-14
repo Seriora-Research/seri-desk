@@ -9,6 +9,7 @@ import {
 } from "../../stores/appStore";
 import { ChatComposer } from "./ChatComposer";
 import type { SelectedModel } from "./chatModels";
+import { MailboxActivityStrip } from "./MailboxActivityStrip";
 import { MessageBubble, OptimisticUserBubble, StreamingAssistantBubble } from "./MessageBubble";
 import { SubagentActivityBar } from "./SubagentCard";
 import { TodoBlock } from "./TodoBlock";
@@ -144,6 +145,9 @@ export function ChatView() {
   );
   const sessionSubagents = useAppSelector((s) =>
     s.activeSessionId ? (s.subagentsBySession[s.activeSessionId] ?? EMPTY_ARRAY) : EMPTY_ARRAY,
+  );
+  const sessionMail = useAppSelector((s) =>
+    s.activeSessionId ? (s.sessionMailBySession[s.activeSessionId] ?? EMPTY_ARRAY) : EMPTY_ARRAY,
   );
   const activeArenaRun = useAppSelector((s) =>
     s.activeSessionId ? (s.arenaRunsBySession[s.activeSessionId] ?? null) : null,
@@ -318,7 +322,7 @@ export function ChatView() {
     };
   }, []);
 
-  const scrollTriggerKey = `${activeSessionId ?? ""}:${visibleMessages.length}:${turnActive ? 1 : 0}:${pendingInterrupt?.interruptId ?? ""}:${sessionPlans.length}:${sessionTodos.length}:${sessionSubagents.length}:${hasInlineArena ? 1 : 0}:${activeArenaRun?.runId ?? ""}:${activeArenaRun?.graftPreview ? 1 : 0}:${activeArenaRun?.appliedLaneId ?? ""}:${hasInlinePersistent ? 1 : 0}:${activePersistentRun?.status ?? ""}:${activePersistentRun?.cycles.length ?? 0}:${hasInlineSwarm ? 1 : 0}:${activeSwarmRun?.status ?? ""}:${activeSwarmRun?.boardMessages.length ?? 0}`;
+  const scrollTriggerKey = `${activeSessionId ?? ""}:${visibleMessages.length}:${turnActive ? 1 : 0}:${pendingInterrupt?.interruptId ?? ""}:${sessionPlans.length}:${sessionTodos.length}:${sessionSubagents.length}:${sessionMail.length}:${hasInlineArena ? 1 : 0}:${activeArenaRun?.runId ?? ""}:${activeArenaRun?.graftPreview ? 1 : 0}:${activeArenaRun?.appliedLaneId ?? ""}:${hasInlinePersistent ? 1 : 0}:${activePersistentRun?.status ?? ""}:${activePersistentRun?.cycles.length ?? 0}:${hasInlineSwarm ? 1 : 0}:${activeSwarmRun?.status ?? ""}:${activeSwarmRun?.boardMessages.length ?? 0}`;
   const prevScrollKeyRef = useRef<string | null>(null);
   useEffect(() => {
     if (lastSessionIdRef.current !== activeSessionId) {
@@ -339,6 +343,7 @@ export function ChatView() {
       activeSession.agentState !== "working" &&
       activeSession.agentState !== "waiting-human" &&
       activeSession.unreadMailCount === 0 &&
+      sessionMail.length === 0 &&
       !pendingInterrupt &&
       sessionPlans.length === 0 &&
       sessionTodos.length === 0 &&
@@ -472,6 +477,14 @@ export function ChatView() {
                 agentState={activeSession.agentState}
                 onOpenFile={handleOpenFile}
                 onLiveContentChange={scheduleScrollToBottom}
+              />
+            )}
+
+            {activeSession && sessionMail.length > 0 && (
+              <MailboxActivityStrip
+                activeSessionId={activeSession.id}
+                items={sessionMail}
+                onOpenSession={handleOpenChildSession}
               />
             )}
 

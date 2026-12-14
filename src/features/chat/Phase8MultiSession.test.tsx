@@ -1,9 +1,12 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "../../App";
+import type { SessionMailRecord_Serialize } from "../../bindings/tauri";
 import { GENERAL_PROJECT_ID } from "../../lib/ipc";
 import { createPreviewClient } from "../../lib/previewClient";
-import { createAppStore } from "../../stores/appStore";
+import { AppStoreContext, createAppStore } from "../../stores/appStore";
+import { MailboxActivityStrip } from "./MailboxActivityStrip";
+import { MessageBubble } from "./MessageBubble";
 import { parseSessionMailBlocks } from "./sessionMail";
 
 afterEach(() => {
@@ -274,5 +277,169 @@ describe("Phase 8 Multi-Session, Mailbox, Worktree & Split View UI", () => {
         body: "Add methodology section",
       }),
     );
+  });
+
+  it("renders MailboxActivityStrip sent/received items with status badges and jumps to peer session", () => {
+    const onOpenSession = vi.fn();
+    const outgoingItem: SessionMailRecord_Serialize = {
+      id: "mail-out-1",
+      projectId: "proj-1",
+      fromSessionId: "sess-lead",
+      fromAgentName: "lead",
+      fromSessionTitle: "Lead Thread",
+      toSessionId: "sess-auditor",
+      toAgentName: "auditor",
+      toSessionTitle: "Swarm · Auditor",
+      kind: "task",
+      hopDepth: 0,
+      correlationId: "corr-1",
+      body: "Audit mode_runner fallback routing",
+      contextRefs: [],
+      status: "delivered",
+      createdAtMs: 1_700_000_000_000,
+      deliveredAtMs: 1_700_000_001_000,
+      processedAtMs: null,
+    };
+    const incomingItem: SessionMailRecord_Serialize = {
+      id: "mail-in-2",
+      projectId: "proj-1",
+      fromSessionId: "sess-lead",
+      fromAgentName: "lead",
+      fromSessionTitle: "Lead Thread",
+      toSessionId: "sess-current",
+      toAgentName: "auditor",
+      toSessionTitle: "Auditor",
+      kind: "task",
+      hopDepth: 0,
+      correlationId: "corr-2",
+      body: "Check status events",
+      contextRefs: [],
+      status: "processed",
+      createdAtMs: 1_700_000_002_000,
+      deliveredAtMs: 1_700_000_002_500,
+      processedAtMs: 1_700_000_003_000,
+    };
+
+    const { rerender } = render(
+      <MailboxActivityStrip
+        activeSessionId="sess-lead"
+        items={[outgoingItem]}
+        onOpenSession={onOpenSession}
+      />,
+    );
+
+    expect(screen.getByTestId("chat-mailbox-strip")).toHaveTextContent("Mailbox · 1");
+    expect(screen.getByTestId("chat-mailbox-item-mail-out-1")).toHaveTextContent(
+      "Sent -> @auditor",
+    );
+    expect(screen.getByTestId("chat-mailbox-item-mail-out-1")).toHaveTextContent(
+      "Audit mode_runner fallback routing",
+    );
+    expect(screen.getByTestId("chat-mailbox-status-mail-out-1")).toHaveTextContent("Working");
+
+    fireEvent.click(screen.getByTestId("chat-mailbox-jump-mail-out-1"));
+    expect(onOpenSession).toHaveBeenCalledWith("sess-auditor", "proj-1");
+
+    rerender(
+      <MailboxActivityStrip
+        activeSessionId="sess-current"
+        items={[incomingItem]}
+        onOpenSession={onOpenSession}
+      />,
+    );
+
+    expect(screen.getByTestId("chat-mailbox-item-mail-in-2")).toHaveTextContent("From @lead");
+    expect(screen.getByTestId("chat-mailbox-status-mail-in-2")).toHaveTextContent("Processed");
+
+    fireEvent.click(screen.getByTestId("chat-mailbox-jump-mail-in-2"));
+    expect(onOpenSession).toHaveBeenCalledWith("sess-lead", "proj-1");
+  });
+
+  it("renders <session_mail> user messages cleanly without raw XML tags", () => {
+    const store = createAppStore(createPreviewClient());
+    render(
+      <AppStoreContext.Provider value={store}>
+        <MessageBubble
+          message={{
+            seq: 1,
+            role: "user",
+            createdAtMs: 1_700_000_000_000,
+            parts: [
+              {
+                type: "text",
+                text: '<session_mail from="@lead" kind="task" hop="0">\nCheck mode_runner\n</session_mail>',
+              },
+            ],
+          }}
+          onFork={vi.fn()}
+          onForkAndRerun={vi.fn()}
+        />
+      </AppStoreContext.Provider>,
+    );
+
+    const block = screen.getByTestId("session-mail-block");
+    expect(screen.getByTestId("session-mail-header")).toHaveTextContent("Mailbox · from @lead");
+    expect(screen.getByTestId("session-mail-body")).toHaveTextContent("Check mode_runner");
+    expect(block.textContent).not.toContain("<session_mail");
+    expect(block.textContent).not.toContain("</session_mail>");
+  });
+
+  it("passes composer fallback model route on @mention sendSessionMail and shows persistent mailbox strip", async () => {
+    const client = createPreviewClient({
+      providerKeys: { anthropic: "sk-ant-test-key" },
+    });
+    const sendMailSpy = vi.spyOn(client, "sendSessionMail");
+    const project = await client.createProject({
+      name: "FallbackRouteRepo",
+      roots: ["/workspace/fallback"],
+    });
+    const sender = await client.createSession({
+      projectId: project.id,
+      title: "Main Thread",
+    });
+    const auditor = await client.createAgentSession({
+      projectId: project.id,
+      agentName: "auditor",
+      title: "Swarm · Auditor",
+    });
+
+    const store = createAppStore(client);
+    render(<App store={store} />);
+
+    await waitFor(() => {
+      expect(store.getState().selectedModel).not.toBeNull();
+    });
+
+    await act(async () => {
+      await store.getState().selectSession(sender.id, project.id);
+    });
+
+    const selectedModel = store.getState().selectedModel;
+    expect(selectedModel).not.toBeNull();
+    if (!selectedModel) return;
+    const composer = screen.getByTestId("chat-input");
+    fireEvent.change(composer, { target: { value: "@auditor Check mode_runner" } });
+    fireEvent.keyDown(composer, { key: "Enter" });
+
+    expect(await screen.findByTestId("chat-mailbox-strip")).toHaveTextContent("Sent -> @auditor");
+    expect(screen.getByTestId("chat-transcript").getAttribute("data-empty")).toBe("false");
+
+    expect(sendMailSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        projectId: project.id,
+        fromSessionId: sender.id,
+        target: "@auditor",
+        body: "Check mode_runner",
+        fallbackProviderId: selectedModel.providerId,
+        fallbackModelId: selectedModel.modelId,
+        fallbackCredentialKind: selectedModel.credentialKind,
+      }),
+    );
+
+    // Switching to @auditor shows the incoming mailbox strip too.
+    await act(async () => {
+      await store.getState().selectSession(auditor.id, project.id);
+    });
+    expect(await screen.findByTestId("chat-mailbox-strip")).toHaveTextContent("From Main Thread");
   });
 });

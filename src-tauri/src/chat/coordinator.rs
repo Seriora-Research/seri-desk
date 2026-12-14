@@ -8,7 +8,7 @@ use serde_json::{json, Value};
 use seri_core::{
     evaluate_hop_guardrail, format_incoming_mailbox_block, parse_read_session_summary_args,
     parse_send_session_message_args, parse_spawn_agent_session_args, ToolCallContext,
-    ToolExecutionOutcome, MAX_ACTIVE_AGENT_SESSIONS, MAX_SPAWNS_PER_TURN,
+    ToolExecutionOutcome, TurnEvent, MAX_ACTIVE_AGENT_SESSIONS, MAX_SPAWNS_PER_TURN,
 };
 use seri_extensions::scan_for_injection;
 use seri_providers::{ChatMessage, ContentPart, CredentialKind, ReasoningEffort};
@@ -72,6 +72,16 @@ pub struct SendSessionMailRequest {
     pub context_refs: Vec<MailboxContextRef>,
     #[serde(default = "default_wake_true")]
     pub wake: bool,
+    #[serde(default)]
+    pub fallback_provider_id: Option<String>,
+    #[serde(default)]
+    pub fallback_model_id: Option<String>,
+    #[serde(default)]
+    pub fallback_credential_kind: Option<CredentialKind>,
+    #[serde(default)]
+    pub fallback_credential_id: Option<String>,
+    #[serde(default)]
+    pub fallback_reasoning_effort: Option<ReasoningEffort>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
@@ -450,6 +460,34 @@ pub(crate) fn send_session_mail_impl(
 
     validate_mail_payload(&req.body, &req.context_refs)?;
 
+    if session_route_from_summary(&target).is_none() {
+        let fallback_route = fallback_route_from_mail_request(&req).or_else(|| {
+            req.from_session_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .and_then(|from_id| state.db.get_session(from_id).ok().flatten())
+                .and_then(|sender| session_route_from_summary(&sender))
+        });
+        if let Some(route) = fallback_route {
+            let _ = state.db.update_session_route(
+                &target.id,
+                &route.provider_id,
+                &route.model_id,
+                credential_kind_to_str(route.credential_kind),
+                route.reasoning_effort.map(ReasoningEffort::as_str),
+            );
+            if target.credential_id.is_none() && route.credential_id.is_some() {
+                let _ = state.db.update_session_agent_config(
+                    &target.id,
+                    target.agent_name.as_deref(),
+                    target.system_prompt_override.as_deref(),
+                    route.credential_id.as_deref(),
+                );
+            }
+        }
+    }
+
     let mail = state
         .db
         .insert_session_mail(NewSessionMailInput {
@@ -486,6 +524,17 @@ pub(crate) fn list_session_mail_impl(
     state
         .db
         .list_session_mail(session_id, status, limit.unwrap_or(50))
+        .map_err(|err| err.to_string())
+}
+
+pub(crate) fn list_session_mail_activity_impl(
+    state: &AppState,
+    session_id: &str,
+    limit: Option<u32>,
+) -> Result<Vec<SessionMailRecord>, String> {
+    state
+        .db
+        .list_session_mail_activity(session_id, limit.unwrap_or(50))
         .map_err(|err| err.to_string())
 }
 
@@ -961,10 +1010,17 @@ async fn run_mailbox_worker(state: AppState, session_id: String) {
             break;
         };
 
-        state.emit_mailbox_updated(&session.project_id, &session_id, None);
+        emit_mailbox_updated_for_batch(&state, &session.project_id, &session_id, &claimed);
 
-        let route = resolve_background_session_route(&state, &session);
+        let route = resolve_background_session_route(&state, &session, &claimed);
         let Some(route) = route else {
+            state.emit_background_turn_event(
+                &session_id,
+                &session.project_id,
+                TurnEvent::Error {
+                    message: "No model is configured for this session. Select a model in the composer or send a turn in this project before waking this session via mailbox.".to_string(),
+                },
+            );
             let ids: Vec<String> = claimed.iter().map(|m| m.id.clone()).collect();
             let _ = state
                 .db
@@ -974,6 +1030,7 @@ async fn run_mailbox_worker(state: AppState, session_id: String) {
                 &session.project_id,
                 SessionAgentState::Error,
             );
+            emit_mailbox_updated_for_batch(&state, &session.project_id, &session_id, &claimed);
             continue;
         };
 
@@ -984,6 +1041,7 @@ async fn run_mailbox_worker(state: AppState, session_id: String) {
                 let _ = state
                     .db
                     .mark_mail_status(&ids, MailboxMessageStatus::Dropped);
+                emit_mailbox_updated_for_batch(&state, &session.project_id, &session_id, &claimed);
                 state.finish_mailbox_worker(&session_id);
                 break;
             }
@@ -1036,9 +1094,15 @@ async fn run_mailbox_worker(state: AppState, session_id: String) {
                 let _ = state
                     .db
                     .mark_mail_status(&claimed_ids, MailboxMessageStatus::Processed);
+                emit_mailbox_updated_for_batch(&state, &session.project_id, &session_id, &claimed);
             }
             Err(err) => {
                 eprintln!("[seri-mailbox] background turn failed for '{session_id}': {err}");
+                state.emit_background_turn_event(
+                    &session_id,
+                    &session.project_id,
+                    TurnEvent::Error { message: err },
+                );
                 let _ = state
                     .db
                     .mark_mail_status(&claimed_ids, MailboxMessageStatus::Dropped);
@@ -1047,14 +1111,64 @@ async fn run_mailbox_worker(state: AppState, session_id: String) {
                     &session.project_id,
                     SessionAgentState::Error,
                 );
+                emit_mailbox_updated_for_batch(&state, &session.project_id, &session_id, &claimed);
             }
         }
     }
 }
 
+fn emit_mailbox_updated_for_batch(
+    state: &AppState,
+    project_id: &str,
+    to_session_id: &str,
+    claimed: &[SessionMailRecord],
+) {
+    let mut seen = HashSet::new();
+    let mut emitted = false;
+    for mail in claimed {
+        if seen.insert(mail.from_session_id.clone()) {
+            state.emit_mailbox_updated(project_id, to_session_id, mail.from_session_id.clone());
+            emitted = true;
+        }
+    }
+    if !emitted {
+        state.emit_mailbox_updated(project_id, to_session_id, None);
+    }
+}
+
+fn fallback_route_from_mail_request(req: &SendSessionMailRequest) -> Option<SessionRouteSnapshot> {
+    let provider_id = req
+        .fallback_provider_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?
+        .to_string();
+    let model_id = req
+        .fallback_model_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?
+        .to_string();
+    let credential_kind = req.fallback_credential_kind?;
+    let credential_id = req
+        .fallback_credential_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned);
+    Some(SessionRouteSnapshot {
+        provider_id,
+        model_id,
+        credential_kind,
+        credential_id,
+        reasoning_effort: req.fallback_reasoning_effort,
+    })
+}
+
 fn resolve_background_session_route(
     state: &AppState,
     session: &SessionSummary,
+    claimed_mail: &[SessionMailRecord],
 ) -> Option<SessionRouteSnapshot> {
     if let Some(route) = session_route_from_summary(session) {
         return Some(route);
@@ -1062,6 +1176,25 @@ fn resolve_background_session_route(
     if let Some(ref parent_id) = session.parent_session_id {
         if let Some(parent) = state.db.get_session(parent_id).ok().flatten() {
             if let Some(route) = session_route_from_summary(&parent) {
+                return Some(route);
+            }
+        }
+    }
+    for mail in claimed_mail.iter().rev() {
+        if let Some(ref from_id) = mail.from_session_id {
+            if let Some(sender) = state.db.get_session(from_id).ok().flatten() {
+                if let Some(route) = session_route_from_summary(&sender) {
+                    return Some(route);
+                }
+            }
+        }
+    }
+    if let Ok(project_sessions) = state.db.list_sessions(&session.project_id) {
+        for candidate in project_sessions {
+            if candidate.id == session.id {
+                continue;
+            }
+            if let Some(route) = session_route_from_summary(&candidate) {
                 return Some(route);
             }
         }

@@ -784,6 +784,8 @@ export function createStoreSliceContext(
           }
         }
 
+        tasks.push(get().loadSessionMail(sessionId));
+
         if (shouldLoadPersistentForSession(state, sessionId, transcriptFresh)) {
           tasks.push(get().loadPersistentRunForSession(sessionId));
         }

@@ -36,11 +36,14 @@ import {
   toSelectedModel,
 } from "./chatModels";
 import { MarkdownContent } from "./MarkdownContent";
-import { type ParsedSessionMailBlock, parseSessionMailBlocks } from "./sessionMail";
+import {
+  buildFallbackMailRoute,
+  type ParsedSessionMailBlock,
+  parseSessionMailBlocks,
+} from "./sessionMail";
 import { TurnWorkDisclosure } from "./ToolActivityCard";
 
-function SessionMailDisclosure({ block }: { block: ParsedSessionMailBlock }) {
-  const [expanded, setExpanded] = useState(false);
+function SessionMailBubble({ block }: { block: ParsedSessionMailBlock }) {
   const resolvedSender = useAppSelector((s) => {
     if (block.from.startsWith("@") || block.from === "user") {
       return block.from;
@@ -53,49 +56,44 @@ function SessionMailDisclosure({ block }: { block: ParsedSessionMailBlock }) {
   });
 
   return (
-    <div data-testid="session-mail-block" className="w-full max-w-2xl">
-      <button
-        type="button"
-        data-testid="session-mail-toggle"
-        aria-expanded={expanded}
-        onClick={() => setExpanded((prev) => !prev)}
-        className="ds-focus-ring inline-flex max-w-full items-center gap-1.5 rounded-[6px] bg-[var(--ds-bg-recessed)] px-2.5 py-1 text-[11.5px] font-medium text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
+    <div
+      data-testid="session-mail-block"
+      className="ds-border w-full max-w-[85%] rounded-[12px] bg-[var(--ds-bg-recessed)] px-3.5 py-2.5"
+    >
+      <div
+        data-testid="session-mail-header"
+        className="mb-1.5 flex flex-wrap items-center gap-1.5 text-[11px] font-medium text-[var(--ds-text-muted)]"
       >
         <Mail className="h-3 w-3 shrink-0 text-[var(--ds-accent)]" strokeWidth={1.6} />
-        <span className="truncate">
-          Mail from{" "}
-          <span className="font-mono text-[var(--ds-text-primary)]">{resolvedSender}</span>
+        <span>
+          Mailbox · from{" "}
+          <span className="font-mono text-[var(--ds-text-secondary)]">{resolvedSender}</span>
         </span>
-        <span className="text-[var(--ds-text-muted)]">·</span>
-        <span className="text-[var(--ds-text-muted)]">{block.kind}</span>
-        {block.hop > 0 && (
+        {block.kind && (
           <>
-            <span className="text-[var(--ds-text-muted)]">·</span>
-            <span className="font-mono text-[10.5px] text-[var(--ds-text-muted)]">
-              hop {block.hop}
-            </span>
+            <span aria-hidden="true">·</span>
+            <span>{block.kind}</span>
           </>
         )}
-        {expanded ? (
-          <ChevronDown className="h-3 w-3 shrink-0 opacity-75" strokeWidth={1.75} />
-        ) : (
-          <ChevronRight className="h-3 w-3 shrink-0 opacity-75" strokeWidth={1.75} />
+        {block.hop > 0 && (
+          <>
+            <span aria-hidden="true">·</span>
+            <span className="font-mono text-[10.5px]">hop {block.hop}</span>
+          </>
         )}
-      </button>
-      {expanded && (
-        <div
-          data-testid="session-mail-body"
-          className="mt-1.5 border-l-2 border-[var(--ds-border-color)] pl-3 text-[12.5px] leading-relaxed whitespace-pre-wrap text-[var(--ds-text-secondary)]"
-        >
-          <div>{block.body}</div>
-          {block.contextRefs.length > 0 && (
-            <ul className="mt-2 flex flex-col gap-0.5 font-mono text-[11px] text-[var(--ds-text-muted)]">
-              {block.contextRefs.map((ref) => (
-                <li key={ref}>{ref}</li>
-              ))}
-            </ul>
-          )}
-        </div>
+      </div>
+      <div
+        data-testid="session-mail-body"
+        className="text-[14px] leading-[1.55] tracking-[-0.006em] whitespace-pre-wrap break-words text-[var(--ds-text-primary)]"
+      >
+        {block.body}
+      </div>
+      {block.contextRefs.length > 0 && (
+        <ul className="mt-2 flex flex-col gap-0.5 border-t border-[var(--ds-border-color)] pt-1.5 font-mono text-[11px] text-[var(--ds-text-muted)]">
+          {block.contextRefs.map((ref) => (
+            <li key={ref}>{ref}</li>
+          ))}
+        </ul>
       )}
     </div>
   );
@@ -105,6 +103,8 @@ function SendToSessionPopover({ excerpt, onClose }: { excerpt: string; onClose: 
   const activeProjectId = useAppSelector((s) => s.activeProjectId);
   const activeSessionId = useAppSelector((s) => s.activeSessionId);
   const sessionsByProject = useAppSelector((s) => s.sessionsByProject);
+  const selectedModel = useAppSelector((s) => s.selectedModel);
+  const selectedEffort = useAppSelector((s) => s.selectedEffort);
   const sendSessionMail = useAppSelector((s) => s.sendSessionMail);
   const ref = useRef<HTMLDivElement>(null);
   const [sentTo, setSentTo] = useState<string | null>(null);
@@ -139,6 +139,7 @@ function SendToSessionPopover({ excerpt, onClose }: { excerpt: string; onClose: 
       kind: "note",
       contextRefs: [],
       wake: true,
+      ...buildFallbackMailRoute(selectedModel, selectedEffort),
     });
     if (res) {
       setSentTo(label);
@@ -664,18 +665,26 @@ export const MessageBubble = memo(function MessageBubble({
     };
     const actionsVisible = rerunOpen || undoConfirmOpen;
     const parsedMail = parseSessionMailBlocks(fullText);
-    if (parsedMail.mailBlocks.length > 0 && parsedMail.remainingText.length === 0) {
+    if (parsedMail.mailBlocks.length > 0) {
       return (
         <div
           data-testid={`message-user-${message.seq}`}
-          className="group flex flex-col items-start gap-1.5"
+          className="group flex flex-col items-start gap-2"
         >
           {parsedMail.mailBlocks.map((block) => (
-            <SessionMailDisclosure
+            <SessionMailBubble
               key={`${message.seq}-${block.from}-${block.kind}-${block.hop}-${block.body.slice(0, 24)}`}
               block={block}
             />
           ))}
+          {(parsedMail.remainingText.length > 0 || imageParts.length > 0) && (
+            <div className="ds-border max-w-[85%] rounded-[12px] bg-[var(--ds-bg-recessed)] px-4 py-2.5 text-[14.5px] leading-[1.6] tracking-[-0.006em] text-[var(--ds-text-primary)]">
+              {parsedMail.remainingText.length > 0 && (
+                <div className="whitespace-pre-wrap break-words">{parsedMail.remainingText}</div>
+              )}
+              <ImageAttachments images={imageParts} />
+            </div>
+          )}
           {hasUserTimestamp && (
             <RelativeTime
               timestampMs={message.createdAtMs}

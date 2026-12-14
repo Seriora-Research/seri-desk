@@ -45,13 +45,13 @@ use crate::chat::{
     cleanup_session_worktree_best_effort, compact_session_impl, create_agent_session_impl,
     discard_session_worktree_impl, export_session_markdown_impl, fork_session_impl,
     generate_session_title_impl, get_session_worktree_status_impl, list_checkpoints_impl,
-    list_session_mail_impl, load_session_transcript_impl, preview_restore_checkpoint_with_store,
-    prune_orphan_worktrees_impl, resolve_interrupt_impl, restore_checkpoint_with_store,
-    send_chat_message_impl, send_session_mail_impl, undo_last_checkpoint_with_store,
-    undo_to_message_with_store, update_session_agent_config_impl, update_session_title_impl,
-    AttachedImageView, CompactionOutcomeView, CreateAgentSessionRequest, GenerateSessionTitleInput,
-    SendChatInput, SendSessionMailRequest, SendSessionMailResponse, SessionTranscriptView,
-    UndoToMessageOutcome, UpdateSessionAgentConfigRequest,
+    list_session_mail_activity_impl, list_session_mail_impl, load_session_transcript_impl,
+    preview_restore_checkpoint_with_store, prune_orphan_worktrees_impl, resolve_interrupt_impl,
+    restore_checkpoint_with_store, send_chat_message_impl, send_session_mail_impl,
+    undo_last_checkpoint_with_store, undo_to_message_with_store, update_session_agent_config_impl,
+    update_session_title_impl, AttachedImageView, CompactionOutcomeView, CreateAgentSessionRequest,
+    GenerateSessionTitleInput, SendChatInput, SendSessionMailRequest, SendSessionMailResponse,
+    SessionTranscriptView, UndoToMessageOutcome, UpdateSessionAgentConfigRequest,
 };
 use crate::credentials::{
     add_api_key_account_impl, complete_grok_device_flow_account_impl,
@@ -307,6 +307,19 @@ pub async fn list_session_mail(
 ) -> Result<Vec<SessionMailRecord>, String> {
     run_blocking(&state, move |state| {
         list_session_mail_impl(&state, &session_id, status, limit)
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn list_session_mail_activity(
+    state: State<'_, AppState>,
+    session_id: String,
+    limit: Option<u32>,
+) -> Result<Vec<SessionMailRecord>, String> {
+    run_blocking(&state, move |state| {
+        list_session_mail_activity_impl(&state, &session_id, limit)
     })
     .await
 }

@@ -13,6 +13,7 @@ import {
 import { InterruptCard } from "../interrupts/InterruptCard";
 import type { SelectedModel, ToolActivityItem, TurnMetadata } from "./chatModels";
 import { MessageBubble, StreamingAssistantBubble } from "./MessageBubble";
+import { buildFallbackMailRoute } from "./sessionMail";
 import { buildMergedTranscriptItems, type TranscriptRenderItem } from "./transcriptItems";
 
 const SPLIT_WIDTH_STORAGE_KEY = "seri.splitPaneWidthPx";
@@ -96,6 +97,8 @@ export function SplitSessionPane({ sessionId }: { sessionId: string }) {
   const sessionTurnMeta = useAppSelector((s) => s.turnMetaBySession[sessionId] ?? EMPTY_TURN_META);
   const pendingInterrupt = useAppSelector((s) => s.pendingInterruptBySession[sessionId] ?? null);
   const activeSessionId = useAppSelector((s) => s.activeSessionId);
+  const selectedModel = useAppSelector((s) => s.selectedModel);
+  const selectedEffort = useAppSelector((s) => s.selectedEffort);
 
   const setSplitSessionId = useAppSelector((s) => s.setSplitSessionId);
   const selectSession = useAppSelector((s) => s.selectSession);
@@ -237,6 +240,7 @@ export function SplitSessionPane({ sessionId }: { sessionId: string }) {
         kind: "task",
         contextRefs: [],
         wake: true,
+        ...buildFallbackMailRoute(selectedModel, selectedEffort),
       });
       if (res) {
         setQuickDraft("");

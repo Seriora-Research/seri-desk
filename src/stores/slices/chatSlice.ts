@@ -607,6 +607,21 @@ export const createChatSlice: SliceCreator<ChatSlice> = (ctx) => {
       }
     },
 
+    async loadSessionMail(sessionId) {
+      try {
+        const mail = await client.listSessionMailActivity(sessionId, 50);
+        set((state) => ({
+          sessionMailBySession: {
+            ...state.sessionMailBySession,
+            [sessionId]: mail,
+          },
+        }));
+        return mail;
+      } catch {
+        return get().sessionMailBySession[sessionId] ?? [];
+      }
+    },
+
     async decidePlan(planId, status, feedback = null) {
       set({ error: null });
       const updated = await client.decidePlan(planId, status, feedback ?? null);

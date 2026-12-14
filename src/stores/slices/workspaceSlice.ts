@@ -2,6 +2,7 @@ import type { SessionSummary } from "../../bindings/tauri";
 import { formatError, GENERAL_PROJECT_ID } from "../../lib/ipc";
 import {
   type AppState,
+  buildSessionsById,
   createInitialAppState,
   evictSessionData,
   resolveFallbackProjectId,
@@ -133,7 +134,7 @@ export const createWorkspaceSlice: SliceCreator<WorkspaceSlice> = (ctx) => {
 
         // Immediately start loading the active transcript; defer checkpoints until CheckpointPanel opens.
         const transcriptPromise = nextSessionId
-          ? get().loadTranscript(nextSessionId)
+          ? Promise.all([get().loadTranscript(nextSessionId), get().loadSessionMail(nextSessionId)])
           : Promise.resolve(null);
 
         await Promise.all([
@@ -560,6 +561,7 @@ export const createWorkspaceSlice: SliceCreator<WorkspaceSlice> = (ctx) => {
         return;
       }
       set({ splitSessionId: sessionId });
+      void get().loadSessionMail(sessionId);
       if (!get().transcriptsBySession[sessionId]) {
         try {
           const transcript = await client.loadSessionTranscript(sessionId);
@@ -657,6 +659,11 @@ export const createWorkspaceSlice: SliceCreator<WorkspaceSlice> = (ctx) => {
             },
           }));
         }
+        const refreshTargets = new Set<string>([response.mail.toSessionId]);
+        if (input.fromSessionId) {
+          refreshTargets.add(input.fromSessionId);
+        }
+        await Promise.all(Array.from(refreshTargets, (sid) => get().loadSessionMail(sid)));
         return response;
       } catch (err) {
         set({ error: formatError(err) });
@@ -734,7 +741,10 @@ export const createWorkspaceSlice: SliceCreator<WorkspaceSlice> = (ctx) => {
         return;
       }
 
-      if (!liveStreamStore.getState().streamingBySession[sessionId]?.turnActive) {
+      if (
+        event.type !== "error" &&
+        !liveStreamStore.getState().streamingBySession[sessionId]?.turnActive
+      ) {
         liveStreamStore.getState().patchSessionStream(sessionId, (current) => ({
           ...current,
           turnActive: true,
@@ -946,15 +956,40 @@ export const createWorkspaceSlice: SliceCreator<WorkspaceSlice> = (ctx) => {
     },
 
     handleMailboxUpdated(payload) {
-      const { projectId, toSessionId, unreadMailCount } = payload;
-      set((state) => ({
-        sessionsByProject: {
-          ...state.sessionsByProject,
-          [projectId]: (state.sessionsByProject[projectId] ?? []).map((s) =>
-            s.id === toSessionId ? { ...s, unreadMailCount } : s,
-          ),
-        },
-      }));
+      const { projectId, toSessionId, fromSessionId, unreadMailCount } = payload;
+      set((state) => {
+        const existingList = state.sessionsByProject[projectId];
+        const nextSessionsByProject = existingList
+          ? {
+              ...state.sessionsByProject,
+              [projectId]: existingList.map((s) =>
+                s.id === toSessionId ? { ...s, unreadMailCount } : s,
+              ),
+            }
+          : state.sessionsByProject;
+        const existingById = state.sessionsById[toSessionId];
+        const nextSessionsById = existingById
+          ? {
+              ...state.sessionsById,
+              [toSessionId]: { ...existingById, unreadMailCount },
+            }
+          : buildSessionsById(nextSessionsByProject);
+        return {
+          sessionsByProject: nextSessionsByProject,
+          sessionsById: nextSessionsById,
+        };
+      });
+      const { activeSessionId, splitSessionId } = get();
+      if (activeSessionId === toSessionId || splitSessionId === toSessionId) {
+        void get().loadSessionMail(toSessionId);
+      }
+      if (
+        fromSessionId &&
+        fromSessionId !== toSessionId &&
+        (activeSessionId === fromSessionId || splitSessionId === fromSessionId)
+      ) {
+        void get().loadSessionMail(fromSessionId);
+      }
     },
 
     handleSessionInterruptRequested(payload) {

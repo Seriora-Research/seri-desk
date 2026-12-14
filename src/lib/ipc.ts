@@ -154,6 +154,10 @@ export interface DesktopClient {
     status?: MailboxMessageStatus | null,
     limit?: number | null,
   ): Promise<SessionMailRecord_Serialize[]>;
+  listSessionMailActivity(
+    sessionId: string,
+    limit?: number | null,
+  ): Promise<SessionMailRecord_Serialize[]>;
   updateSessionAgentConfig(
     input: UpdateSessionAgentConfigRequest_Deserialize,
   ): Promise<SessionSummary_Serialize>;
@@ -457,6 +461,8 @@ export function createTauriClient(): DesktopClient {
     sendSessionMail: (input) => commands.sendSessionMail(input),
     listSessionMail: (sessionId, status = null, limit = null) =>
       commands.listSessionMail(sessionId, status, limit),
+    listSessionMailActivity: (sessionId, limit = null) =>
+      commands.listSessionMailActivity(sessionId, limit),
     updateSessionAgentConfig: (input) => commands.updateSessionAgentConfig(input),
     getSessionWorktreeStatus: (sessionId) => commands.getSessionWorktreeStatus(sessionId),
     applySessionWorktree: (sessionId) => commands.applySessionWorktree(sessionId),
