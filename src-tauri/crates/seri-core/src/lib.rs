@@ -90,8 +90,10 @@ pub use prompt::{
     RuntimePromptContext,
 };
 pub use reflex::{
-    compile_reflex_from_messages, evaluate_assertions, is_replayable_reflex_tool,
-    render_step_arguments, AssertionReport, CompiledReflexDraft,
+    compile_reflex_from_messages, compute_reflex_signature, compute_step_sequence_signature,
+    detect_hot_reflex_suggestions, evaluate_assertions, is_replayable_reflex_tool,
+    render_step_arguments, AssertionReport, CompiledReflexDraft, HotTraceSessionInput,
+    ReflexSuggestion,
 };
 pub use scheduler::{
     claim_due_schedules, compute_backoff_delay_ms, compute_next_run_at_ms,

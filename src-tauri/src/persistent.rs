@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
@@ -17,14 +17,14 @@ use seri_core::persistent::{
 use seri_core::{
     build_stable_tier, build_system_prompt, build_volatile_tier, current_local_date,
     detect_git_branch, load_agents_md, run_ephemeral_loop, AcpPromptBlock, AcpSessionNewParams,
-    AcpSessionUpdate, ConversationArchive, IsolationLevel, ModeLaneState, ModeLaneStatus,
-    ModeProgressEvent, PromptMode, PromptTiers, ProviderModelStreamer, ProviderSummaryGenerator,
-    RuntimePromptContext, SummaryGenerator, SummaryRequest, TurnConfig, TurnContext, TurnEvent,
-    DEFAULT_ACP_REQUEST_TIMEOUT,
+    AcpSessionUpdate, ConversationArchive, DoneReason, IsolationLevel, ModeLaneState,
+    ModeLaneStatus, ModeProgressEvent, PromptMode, PromptTiers, ProviderModelStreamer,
+    ProviderSummaryGenerator, RuntimePromptContext, SummaryGenerator, SummaryRequest,
+    TrajectoryTurnMeta, TurnConfig, TurnContext, TurnEvent, DEFAULT_ACP_REQUEST_TIMEOUT,
 };
 use seri_providers::{
-    ChatMessage, ContentPart, CredentialKind, MessageRole, StallConfig, StreamRequest,
-    TurnExecutionOptions,
+    classify_model_tier, ChatMessage, ContentPart, CostReport, CostStatus, CredentialKind,
+    MessageRole, StallConfig, StreamRequest, TokenUsage, TurnExecutionOptions,
 };
 use seri_storage::models::{
     CreatePersistentRunInput, PersistentAuditVerdict, PersistentCycleRecord, PersistentRunRecord,
@@ -1601,6 +1601,25 @@ async fn run_http_persistent_cycle(
         compaction_hold: None,
     };
 
+    state.trajectories.ensure_background_writer();
+    let trajectory_meta = TrajectoryTurnMeta {
+        session_id: run.session_id.clone(),
+        project_id: run.project_id.clone(),
+        provider_id: target.provider_id.clone(),
+        model_id: target.model_id.clone(),
+        model_tier: target.model_tier,
+        credential_kind: target.credential_kind,
+        mode: Some("persistent".to_string()),
+    };
+    state.trajectories.record_turn_start(
+        &trajectory_meta,
+        false,
+        spec.reasoning_effort.map(|e| e.as_str()),
+        "standard",
+    );
+    let trajectory_recorder = state.trajectories.clone();
+    let trajectory_meta_ev = trajectory_meta.clone();
+
     let final_text = Arc::new(StdMutex::new(String::new()));
     let final_text_ev = Arc::clone(&final_text);
     let state_ev = state.clone();
@@ -1610,66 +1629,70 @@ async fn run_http_persistent_cycle(
     let cached_stats = Arc::new(StdMutex::new(overlay_stats(&overlay, workspace_roots)));
     let cached_stats_ev = Arc::clone(&cached_stats);
 
-    let turn = run_ephemeral_loop(
+    let turn_res = run_ephemeral_loop(
         ctx,
         &mut archive,
         &streamer,
         &summarizer,
         &suite,
         cancel,
-        move |event| match event {
-            TurnEvent::TextDelta { text } => {
-                if let Ok(mut buf) = final_text_ev.lock() {
-                    buf.push_str(&text);
-                }
-            }
-            TurnEvent::ToolCall {
-                name,
-                arguments_json,
-                ..
-            } => {
-                let activity = format_tool_activity(&name, &arguments_json);
-                let (f, a, r) = cached_stats_ev.lock().map(|g| *g).unwrap_or((0, 0, 0));
-                emit_persistent_progress(
-                    &state_ev,
-                    &run_ev,
-                    "working",
-                    &format!("Cycle {cycle_index} · {activity}"),
-                    None,
-                    f,
-                    a,
-                    r,
-                    None,
-                );
-            }
-            TurnEvent::ToolResult { name, .. } => {
-                let activity = post_tool_status_phrase(&name);
-                let (f, a, r) = if tool_may_mutate_overlay(&name) {
-                    let stats = overlay_stats(&overlay_ev, &roots_ev);
-                    if let Ok(mut guard) = cached_stats_ev.lock() {
-                        *guard = stats;
+        move |event| {
+            trajectory_recorder.record_turn_event(&trajectory_meta_ev, &event);
+            match event {
+                TurnEvent::TextDelta { text } => {
+                    if let Ok(mut buf) = final_text_ev.lock() {
+                        buf.push_str(&text);
                     }
-                    stats
-                } else {
-                    cached_stats_ev.lock().map(|g| *g).unwrap_or((0, 0, 0))
-                };
-                emit_persistent_progress(
-                    &state_ev,
-                    &run_ev,
-                    "working",
-                    &format!("Cycle {cycle_index} · {activity}"),
-                    None,
-                    f,
-                    a,
-                    r,
-                    None,
-                );
+                }
+                TurnEvent::ToolCall {
+                    name,
+                    arguments_json,
+                    ..
+                } => {
+                    let activity = format_tool_activity(&name, &arguments_json);
+                    let (f, a, r) = cached_stats_ev.lock().map(|g| *g).unwrap_or((0, 0, 0));
+                    emit_persistent_progress(
+                        &state_ev,
+                        &run_ev,
+                        "working",
+                        &format!("Cycle {cycle_index} · {activity}"),
+                        None,
+                        f,
+                        a,
+                        r,
+                        None,
+                    );
+                }
+                TurnEvent::ToolResult { name, .. } => {
+                    let activity = post_tool_status_phrase(&name);
+                    let (f, a, r) = if tool_may_mutate_overlay(&name) {
+                        let stats = overlay_stats(&overlay_ev, &roots_ev);
+                        if let Ok(mut guard) = cached_stats_ev.lock() {
+                            *guard = stats;
+                        }
+                        stats
+                    } else {
+                        cached_stats_ev.lock().map(|g| *g).unwrap_or((0, 0, 0))
+                    };
+                    emit_persistent_progress(
+                        &state_ev,
+                        &run_ev,
+                        "working",
+                        &format!("Cycle {cycle_index} · {activity}"),
+                        None,
+                        f,
+                        a,
+                        r,
+                        None,
+                    );
+                }
+                _ => {}
             }
-            _ => {}
         },
     )
-    .await
-    .map_err(|err| err.to_string())?;
+    .await;
+    state.trajectories.flush().await;
+    let turn = turn_res.map_err(|err| err.to_string())?;
 
     let captured = final_text
         .lock()
@@ -1793,6 +1816,30 @@ async fn run_acp_persistent_cycle(
             effective_cwd.display()
         );
 
+        state.trajectories.ensure_background_writer();
+        let trajectory_meta = TrajectoryTurnMeta {
+            session_id: run.session_id.clone(),
+            project_id: run.project_id.clone(),
+            provider_id: spec.provider_id.clone(),
+            model_id: spec.model_id.clone(),
+            model_tier: classify_model_tier(
+                &spec.provider_id,
+                &spec.model_id,
+                spec.credential_kind,
+            ),
+            credential_kind: spec.credential_kind,
+            mode: Some("persistent".to_string()),
+        };
+        state.trajectories.record_turn_start(
+            &trajectory_meta,
+            false,
+            spec.reasoning_effort.map(|e| e.as_str()),
+            "standard",
+        );
+        let traj_pump = state.trajectories.clone();
+        let traj_meta_pump = trajectory_meta.clone();
+        let started_acp = Instant::now();
+
         let (_reg, mut rx) = state.acp.register_turn_listener(&created.session_id);
         let state_ev = state.clone();
         let run_ev = run.clone();
@@ -1806,17 +1853,37 @@ async fn run_acp_persistent_cycle(
 
         let pump = tokio::spawn(async move {
             let mut text = String::new();
+            let mut tool_names: HashMap<String, String> = HashMap::new();
             while let Some(ev) = rx.recv().await {
                 match ev {
                     AcpSessionEvent::SessionUpdate(AcpSessionUpdate::AgentMessageChunk {
                         text: chunk,
                     }) => text.push_str(&chunk),
                     AcpSessionEvent::SessionUpdate(AcpSessionUpdate::ToolCall {
+                        tool_call_id,
                         title,
                         kind,
                         raw_input,
                         ..
                     }) => {
+                        let call_id = if tool_call_id.is_empty() {
+                            format!("persistent-acp-{}", uuid::Uuid::new_v4())
+                        } else {
+                            tool_call_id
+                        };
+                        let args_json = raw_input
+                            .as_ref()
+                            .and_then(|v| serde_json::to_string(v).ok())
+                            .unwrap_or_else(|| "{}".to_string());
+                        tool_names.insert(call_id.clone(), title.clone());
+                        traj_pump.record_turn_event(
+                            &traj_meta_pump,
+                            &TurnEvent::ToolCall {
+                                call_id,
+                                name: title.clone(),
+                                arguments_json: args_json,
+                            },
+                        );
                         let activity =
                             format_acp_activity(&title, kind.as_deref(), raw_input.as_ref());
                         emit_persistent_progress(
@@ -1830,6 +1897,37 @@ async fn run_acp_persistent_cycle(
                             0,
                             None,
                         );
+                    }
+                    AcpSessionEvent::SessionUpdate(AcpSessionUpdate::ToolCallUpdate {
+                        tool_call_id,
+                        title,
+                        status,
+                        content,
+                        raw_output,
+                        is_error,
+                    }) => {
+                        if matches!(
+                            status.as_deref(),
+                            Some("completed" | "failed" | "error" | "rejected")
+                        ) {
+                            let name = title
+                                .or_else(|| tool_names.get(&tool_call_id).cloned())
+                                .unwrap_or_else(|| "ACP tool".to_string());
+                            let preview = content
+                                .or_else(|| raw_output.and_then(|v| serde_json::to_string(&v).ok()))
+                                .unwrap_or_else(|| {
+                                    status.clone().unwrap_or_else(|| "completed".to_string())
+                                });
+                            traj_pump.record_turn_event(
+                                &traj_meta_pump,
+                                &TurnEvent::ToolResult {
+                                    call_id: tool_call_id,
+                                    name,
+                                    output_preview: preview,
+                                    is_error,
+                                },
+                            );
+                        }
                     }
                     AcpSessionEvent::PermissionRequest { request, responder } => {
                         let allow = if is_readonly {
@@ -1851,7 +1949,7 @@ async fn run_acp_persistent_cycle(
             text
         });
 
-        let prompt_res = client
+        let prompt_res = match client
             .session_prompt(
                 &created.session_id,
                 vec![AcpPromptBlock::Text { text: prompt_text }],
@@ -1859,10 +1957,51 @@ async fn run_acp_persistent_cycle(
                 PERSISTENT_ACP_CYCLE_TIMEOUT,
             )
             .await
-            .map_err(|err| format_acp_error("session/prompt", &err, &client.stderr_tail()))?;
+        {
+            Ok(res) => res,
+            Err(err) => {
+                let msg = format_acp_error("session/prompt", &err, &client.stderr_tail());
+                state.trajectories.record_turn_event(
+                    &trajectory_meta,
+                    &TurnEvent::Error {
+                        message: msg.clone(),
+                    },
+                );
+                state.trajectories.flush().await;
+                return Err(msg);
+            }
+        };
         tokio::time::sleep(Duration::from_millis(150)).await;
         drop(_reg);
         let assistant_text = pump.await.unwrap_or_default();
+        let usage = TokenUsage {
+            input_tokens: prompt_res.input_tokens,
+            output_tokens: prompt_res.output_tokens,
+            ..Default::default()
+        };
+        let cost = CostReport {
+            amount_usd: None,
+            status: CostStatus::Included,
+            source: spec.provider_id.clone(),
+        };
+        state.trajectories.record_turn_event(
+            &trajectory_meta,
+            &TurnEvent::Usage {
+                usage,
+                cost: cost.clone(),
+                served_provider: spec.provider_id.clone(),
+                latency_ms: u32::try_from(started_acp.elapsed().as_millis()).unwrap_or(u32::MAX),
+            },
+        );
+        state.trajectories.record_turn_event(
+            &trajectory_meta,
+            &TurnEvent::Done {
+                reason: DoneReason::NoToolCall,
+                total_usage: usage,
+                total_cost: cost,
+            },
+        );
+        state.trajectories.flush().await;
         Ok(CycleTurnOutput {
             final_text: assistant_text.trim().to_string(),
             input_tokens: prompt_res.input_tokens,

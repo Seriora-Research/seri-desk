@@ -49,8 +49,10 @@ import type {
   PolicyOverviewView_Serialize,
   Project,
   ProviderKind,
+  ReflexOverlaySummary,
   ReflexRecord_Serialize,
   ReflexRunRecord_Serialize,
+  ReflexSuggestion,
   RestoreOutcome,
   RestorePlan,
   ReviewProposalView_Serialize,
@@ -221,6 +223,8 @@ export interface PreviewSeed {
   ) => McpToolDescriptor[] | Promise<McpToolDescriptor[]>;
   schedules?: ScheduleRecord_Serialize[];
   reflexes?: ReflexRecord_Serialize[];
+  reflexSuggestions?: ReflexSuggestion[];
+  reflexCowOverlayPreview?: ReflexOverlaySummary;
   scheduleRunsById?: Record<string, ScheduleRunRecord_Serialize[]>;
   projectHooksByProject?: Record<string, HooksTrustStatusView_Serialize[]>;
   diagnosticsReport?: DiagnosticsReport_Serialize;
@@ -771,6 +775,7 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
             activeVersion: null,
             versions: [],
             regression: null,
+            verification: null,
           },
     );
   }
@@ -1349,6 +1354,11 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
     steps: r.steps.map((s) => ({ ...s, assertions: s.assertions.map((a) => ({ ...a })) })),
   }));
   const previewReflexRuns: Record<string, ReflexRunRecord_Serialize[]> = {};
+  const previewReflexSuggestions: ReflexSuggestion[] = (seed.reflexSuggestions ?? []).map((s) => ({
+    ...s,
+    toolNames: [...s.toolNames],
+  }));
+  const dismissedSuggestionsByProject = new Map<string, Set<string>>();
   const previewArenaRuns = new Map<string, ArenaRunView_Serialize>();
   let previewGlobalArenaDefaults: ArenaDefaultsConfig_Serialize = {
     contenders: [],
@@ -2844,6 +2854,7 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
         activeVersion: null,
         versions: [],
         regression: null,
+        verification: null,
       };
       return { ...current, versions: current.versions.map((v) => ({ ...v })) };
     },
@@ -2858,6 +2869,7 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
         activeVersion: null,
         versions: [],
         regression: null,
+        verification: null,
       };
       const nextVer = (current.versions[0]?.version ?? 0) + 1;
       const ruleCount = content
@@ -3992,6 +4004,29 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
         outputPreview: "ok",
         error: null,
       }));
+      const isCow = input.isolation === "overlay-cow";
+      const overlay: ReflexOverlaySummary | null = isCow
+        ? seed.reflexCowOverlayPreview
+          ? {
+              ...seed.reflexCowOverlayPreview,
+              files: seed.reflexCowOverlayPreview.files.map((f) => ({ ...f })),
+            }
+          : {
+              status: "pending",
+              filesChanged: 1,
+              additions: 2,
+              deletions: 1,
+              files: [
+                {
+                  path: "README.md",
+                  additions: 2,
+                  deletions: 1,
+                  unifiedDiff:
+                    "--- README.md\n+++ README.md\n@@ -1,1 +1,2 @@\n-# Old\n+# Updated\n+Preview change\n",
+                },
+              ],
+            }
+        : null;
       const run: ReflexRunRecord_Serialize = {
         id: nextId("reflex-run"),
         reflexId: reflex.id,
@@ -4003,6 +4038,7 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
         totalTokens: 0,
         healedSteps: 0,
         patchProposalId: null,
+        overlay,
         startedAtMs: now,
         finishedAtMs: now + stepResults.length * 18,
       };
@@ -4018,6 +4054,55 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
     async listReflexRuns(reflexId, limit) {
       const list = previewReflexRuns[reflexId] ?? [];
       return list.slice(0, limit ?? 20);
+    },
+    async listReflexSuggestions(projectId) {
+      const dismissed = dismissedSuggestionsByProject.get(projectId) ?? new Set<string>();
+      return previewReflexSuggestions
+        .filter((s) => !dismissed.has(s.signature))
+        .map((s) => ({ ...s, toolNames: [...s.toolNames] }));
+    },
+    async dismissReflexSuggestion(projectId, signature) {
+      const set = dismissedSuggestionsByProject.get(projectId) ?? new Set<string>();
+      const added = !set.has(signature);
+      set.add(signature);
+      dismissedSuggestionsByProject.set(projectId, set);
+      return added;
+    },
+    async applyReflexOverlay(runId) {
+      for (const runs of Object.values(previewReflexRuns)) {
+        const idx = runs.findIndex((r) => r.id === runId);
+        if (idx >= 0) {
+          const target = runs[idx];
+          if (!target?.overlay) {
+            throw new Error(`Reflex run '${runId}' has no CoW overlay changes.`);
+          }
+          const updated: ReflexRunRecord_Serialize = {
+            ...target,
+            overlay: { ...target.overlay, status: "applied" },
+          };
+          runs[idx] = updated;
+          return updated;
+        }
+      }
+      throw new Error(`Reflex run '${runId}' not found.`);
+    },
+    async discardReflexOverlay(runId) {
+      for (const runs of Object.values(previewReflexRuns)) {
+        const idx = runs.findIndex((r) => r.id === runId);
+        if (idx >= 0) {
+          const target = runs[idx];
+          if (!target?.overlay) {
+            throw new Error(`Reflex run '${runId}' has no CoW overlay changes.`);
+          }
+          const updated: ReflexRunRecord_Serialize = {
+            ...target,
+            overlay: { ...target.overlay, status: "discarded" },
+          };
+          runs[idx] = updated;
+          return updated;
+        }
+      }
+      throw new Error(`Reflex run '${runId}' not found.`);
     },
     async getArenaDefaults(projectId) {
       if (projectId && previewProjectArenaDefaults.has(projectId)) {

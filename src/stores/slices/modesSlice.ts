@@ -28,7 +28,9 @@ export const createModesSlice: SliceCreator<ModesSlice> = (ctx) => {
   return {
     openReflexes() {
       set({ reflexesOpen: true });
-      void get().loadReflexes(get().activeProjectId);
+      const projectId = get().activeProjectId;
+      void get().loadReflexes(projectId);
+      void get().loadReflexSuggestions(projectId);
     },
 
     closeReflexes() {
@@ -79,6 +81,7 @@ export const createModesSlice: SliceCreator<ModesSlice> = (ctx) => {
             reflexCompileDraft: null,
           };
         });
+        void get().loadReflexSuggestions(saved.projectId);
         return saved;
       } catch (err) {
         set({ error: formatError(err) });
@@ -108,7 +111,7 @@ export const createModesSlice: SliceCreator<ModesSlice> = (ctx) => {
       }
     },
 
-    async runReflex(reflexId, paramValues = {}) {
+    async runReflex(reflexId, paramValues = {}, isolation = "live") {
       const reflex = get().reflexes.find((r) => r.id === reflexId);
       const model = get().selectedModel;
       const initialSteps: LiveReflexStepProgress[] = (reflex?.steps ?? []).map((step) => ({
@@ -148,6 +151,7 @@ export const createModesSlice: SliceCreator<ModesSlice> = (ctx) => {
                 credentialId: model.credentialId ?? null,
               }
             : null,
+          isolation,
         });
         const mappedSteps: LiveReflexStepProgress[] = run.stepResults.map(
           (res: ReflexStepResult_Serialize) => ({
@@ -216,6 +220,95 @@ export const createModesSlice: SliceCreator<ModesSlice> = (ctx) => {
         }));
       } catch {
         // Non-fatal history refresh.
+      }
+    },
+
+    async loadReflexSuggestions(projectId) {
+      const targetProject = projectId ?? get().activeProjectId;
+      if (!targetProject) return;
+      set({ reflexSuggestionsLoading: true });
+      try {
+        const suggestions = await client.listReflexSuggestions(targetProject);
+        set({ reflexSuggestions: suggestions, reflexSuggestionsLoading: false });
+      } catch {
+        set({ reflexSuggestionsLoading: false });
+      }
+    },
+
+    async dismissReflexSuggestion(signature, projectId) {
+      const targetProject = projectId ?? get().activeProjectId;
+      if (!targetProject) return false;
+      try {
+        const ok = await client.dismissReflexSuggestion(targetProject, signature);
+        set((state) => ({
+          reflexSuggestions: state.reflexSuggestions.filter((s) => s.signature !== signature),
+        }));
+        return ok;
+      } catch (err) {
+        set({ error: formatError(err) });
+        return false;
+      }
+    },
+
+    async applyReflexOverlay(runId) {
+      set({ reflexOverlayBusy: true, error: null });
+      try {
+        const updated = await client.applyReflexOverlay(runId);
+        set((state) => {
+          const existingRuns = state.reflexRunsById[updated.reflexId] ?? [];
+          const nextRuns = existingRuns.some((r) => r.id === updated.id)
+            ? existingRuns.map((r) => (r.id === updated.id ? updated : r))
+            : [updated, ...existingRuns];
+          return {
+            reflexOverlayBusy: false,
+            reflexRunsById: {
+              ...state.reflexRunsById,
+              [updated.reflexId]: nextRuns,
+            },
+            liveReflexRun:
+              state.liveReflexRun?.completedRun?.id === updated.id ||
+              state.liveReflexRun?.runId === updated.id
+                ? { ...state.liveReflexRun, completedRun: updated }
+                : state.liveReflexRun,
+          };
+        });
+        const sid = get().activeSessionId;
+        if (sid) {
+          void get().loadCheckpoints(sid);
+        }
+        return updated;
+      } catch (err) {
+        set({ reflexOverlayBusy: false, error: formatError(err) });
+        return null;
+      }
+    },
+
+    async discardReflexOverlay(runId) {
+      set({ reflexOverlayBusy: true, error: null });
+      try {
+        const updated = await client.discardReflexOverlay(runId);
+        set((state) => {
+          const existingRuns = state.reflexRunsById[updated.reflexId] ?? [];
+          const nextRuns = existingRuns.some((r) => r.id === updated.id)
+            ? existingRuns.map((r) => (r.id === updated.id ? updated : r))
+            : [updated, ...existingRuns];
+          return {
+            reflexOverlayBusy: false,
+            reflexRunsById: {
+              ...state.reflexRunsById,
+              [updated.reflexId]: nextRuns,
+            },
+            liveReflexRun:
+              state.liveReflexRun?.completedRun?.id === updated.id ||
+              state.liveReflexRun?.runId === updated.id
+                ? { ...state.liveReflexRun, completedRun: updated }
+                : state.liveReflexRun,
+          };
+        });
+        return updated;
+      } catch (err) {
+        set({ reflexOverlayBusy: false, error: formatError(err) });
+        return null;
       }
     },
 
@@ -346,6 +439,7 @@ export const createModesSlice: SliceCreator<ModesSlice> = (ctx) => {
               completedRun: {
                 ...run,
                 patchProposalId: run.patchProposalId ?? null,
+                overlay: run.overlay ?? null,
                 finishedAtMs: run.finishedAtMs ?? null,
                 paramValues: Object.fromEntries(
                   Object.entries(run.paramValues).map(([k, v]) => [k, v ?? ""]),

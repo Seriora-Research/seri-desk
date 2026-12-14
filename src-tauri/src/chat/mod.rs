@@ -615,6 +615,7 @@ where
         model_id: target.model_id.clone(),
         model_tier: target.model_tier,
         credential_kind: target.credential_kind,
+        mode: Some("chat".to_string()),
     };
     let speed_mode_str = match input.speed_mode.unwrap_or_default() {
         SpeedMode::Standard => "standard",

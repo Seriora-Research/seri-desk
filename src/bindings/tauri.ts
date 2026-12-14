@@ -141,6 +141,10 @@ export const commands = {
 	runReflex: (input: RunReflexInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<ReflexRunRecord_Serialize>("run_reflex", { input }, options),
 	cancelReflexRun: (runId: string, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("cancel_reflex_run", { runId }, options),
 	listReflexRuns: (reflexId: string, limit: number | null, options?: InvokeOptions) => __TAURI_INVOKE<ReflexRunRecord_Serialize[]>("list_reflex_runs", { reflexId, limit }, options),
+	listReflexSuggestions: (projectId: string, options?: InvokeOptions) => __TAURI_INVOKE<ReflexSuggestion[]>("list_reflex_suggestions", { projectId }, options),
+	dismissReflexSuggestion: (projectId: string, signature: string, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("dismiss_reflex_suggestion", { projectId, signature }, options),
+	applyReflexOverlay: (runId: string, options?: InvokeOptions) => __TAURI_INVOKE<ReflexRunRecord_Serialize>("apply_reflex_overlay", { runId }, options),
+	discardReflexOverlay: (runId: string, options?: InvokeOptions) => __TAURI_INVOKE<ReflexRunRecord_Serialize>("discard_reflex_overlay", { runId }, options),
 	listExecutionModes: (options?: InvokeOptions) => __TAURI_INVOKE<ExecutionModeSpec_Serialize[]>("list_execution_modes", undefined, options),
 	getArenaDefaults: (projectId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<ArenaDefaultsConfig_Serialize>("get_arena_defaults", { projectId }, options),
 	saveArenaDefaults: (projectId: string | null, config: ArenaDefaultsConfig_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<ArenaDefaultsConfig_Serialize>("save_arena_defaults", { projectId, config }, options),
@@ -1766,6 +1770,17 @@ export type PolicyEvolveReport_Serialize = {
 
 export type PolicyEvolveStage = "compacting" | "filtering" | "analyzing" | "validating" | "done";
 
+export type PolicyHealthMetrics = {
+	version: number,
+	turnCount: number,
+	toolCallCount: number,
+	toolErrorCount: number,
+	toolErrorRate: number | null,
+	retryCount: number,
+	avgTokens: number,
+	totalTokens: number,
+};
+
 export type PolicyOverviewView = PolicyOverviewView_Serialize | PolicyOverviewView_Deserialize;
 
 export type PolicyOverviewView_Deserialize = {
@@ -1778,6 +1793,7 @@ export type PolicyOverviewView_Deserialize = {
 	activeVersion?: number | null,
 	versions: PolicyVersionRecord_Deserialize[],
 	regression?: PolicyRegressionStatus_Deserialize | null,
+	verification?: PolicyVerificationSummary_Deserialize | null,
 };
 
 export type PolicyOverviewView_Serialize = {
@@ -1790,6 +1806,7 @@ export type PolicyOverviewView_Serialize = {
 	activeVersion: number | null,
 	versions: PolicyVersionRecord_Serialize[],
 	regression: PolicyRegressionStatus_Serialize | null,
+	verification: PolicyVerificationSummary_Serialize | null,
 };
 
 export type PolicyRegressionStatus = PolicyRegressionStatus_Serialize | PolicyRegressionStatus_Deserialize;
@@ -1812,6 +1829,24 @@ export type PolicyRegressionStatus_Serialize = {
 	frictionRateAfter: number | null,
 	previousVersion: number | null,
 	summary: string,
+};
+
+export type PolicyVerificationSummary = PolicyVerificationSummary_Serialize | PolicyVerificationSummary_Deserialize;
+
+export type PolicyVerificationSummary_Deserialize = {
+	activeMetrics?: PolicyHealthMetrics | null,
+	previousMetrics?: PolicyHealthMetrics | null,
+	deltaErrorRate?: number | null,
+	regressionFlagged: boolean,
+	regressionReason?: string | null,
+};
+
+export type PolicyVerificationSummary_Serialize = {
+	activeMetrics: PolicyHealthMetrics | null,
+	previousMetrics: PolicyHealthMetrics | null,
+	deltaErrorRate: number | null,
+	regressionFlagged: boolean,
+	regressionReason: string | null,
 };
 
 export type PolicyVersionRecord = PolicyVersionRecord_Serialize | PolicyVersionRecord_Deserialize;
@@ -1910,6 +1945,25 @@ export type ReflexHealRoute_Serialize = {
 	credentialId: string | null,
 };
 
+export type ReflexIsolationMode = "live" | "overlay-cow";
+
+export type ReflexOverlayFileDiff = {
+	path: string,
+	additions: number,
+	deletions: number,
+	unifiedDiff: string,
+};
+
+export type ReflexOverlayStatus = "pending" | "applied" | "discarded";
+
+export type ReflexOverlaySummary = {
+	status: ReflexOverlayStatus,
+	filesChanged: number,
+	additions: number,
+	deletions: number,
+	files: ReflexOverlayFileDiff[],
+};
+
 export type ReflexParam = {
 	name: string,
 	label: string,
@@ -1972,6 +2026,7 @@ export type ReflexRunRecord_Deserialize = {
 	totalTokens: number,
 	healedSteps: number,
 	patchProposalId?: string | null,
+	overlay?: ReflexOverlaySummary | null,
 	startedAtMs: number,
 	finishedAtMs?: number | null,
 };
@@ -1987,6 +2042,7 @@ export type ReflexRunRecord_Serialize = {
 	totalTokens: number,
 	healedSteps: number,
 	patchProposalId: string | null,
+	overlay: ReflexOverlaySummary | null,
 	startedAtMs: number,
 	finishedAtMs: number | null,
 };
@@ -2045,6 +2101,17 @@ export type ReflexStep_Serialize = {
 	argumentsJson: string,
 	assertions: ReflexAssertion_Serialize[],
 	continueOnError: boolean,
+};
+
+export type ReflexSuggestion = {
+	signature: string,
+	suggestedName: string,
+	stepCount: number,
+	occurrenceCount: number,
+	toolNames: string[],
+	sampleSessionId: string,
+	sampleSessionTitle: string,
+	lastSeenMs: number,
 };
 
 export type RestoreActionKind = "restore" | "delete" | "preserve";
@@ -2165,12 +2232,14 @@ export type RunReflexInput_Deserialize = {
 	reflexId: string,
 	paramValues: { [key in string]: string },
 	healRoute?: ReflexHealRoute_Deserialize | null,
+	isolation?: ReflexIsolationMode | null,
 };
 
 export type RunReflexInput_Serialize = {
 	reflexId: string,
 	paramValues: { [key in string]: string },
 	healRoute: ReflexHealRoute_Serialize | null,
+	isolation: ReflexIsolationMode | null,
 };
 
 export type RunSwarmInput = RunSwarmInput_Serialize | RunSwarmInput_Deserialize;

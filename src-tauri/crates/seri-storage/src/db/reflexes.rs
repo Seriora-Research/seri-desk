@@ -5,8 +5,8 @@ use uuid::Uuid;
 
 use crate::error::StorageError;
 use crate::models::{
-    ReflexParam, ReflexRecord, ReflexRunRecord, ReflexRunStatus, ReflexStep, ReflexStepResult,
-    SaveReflexInput,
+    ReflexOverlayFileDiff, ReflexOverlaySummary, ReflexParam, ReflexRecord, ReflexRunRecord,
+    ReflexRunStatus, ReflexStep, ReflexStepResult, SaveReflexInput,
 };
 use crate::redact::redact_text;
 
@@ -239,9 +239,38 @@ impl Database {
             total_tokens: 0,
             healed_steps: 0,
             patch_proposal_id: None,
+            overlay: None,
             started_at_ms: now,
             finished_at_ms: None,
         })
+    }
+
+    pub fn get_reflex_run(&self, run_id: &str) -> Result<Option<ReflexRunRecord>, StorageError> {
+        let conn = self.read_lock()?;
+        query_reflex_run_by_id(&conn, run_id)
+    }
+
+    pub fn update_reflex_run_overlay(
+        &self,
+        run_id: &str,
+        overlay: Option<&ReflexOverlaySummary>,
+    ) -> Result<ReflexRunRecord, StorageError> {
+        let overlay_json = match overlay {
+            Some(summary) => Some(serde_json::to_string(&sanitize_overlay_summary(summary))?),
+            None => None,
+        };
+        let conn = self.lock()?;
+        let changed = conn.execute(
+            "UPDATE reflex_runs
+             SET overlay_json = ?1
+             WHERE id = ?2",
+            params![overlay_json, run_id],
+        )?;
+        if changed == 0 {
+            return Err(StorageError::NotFound(format!("reflex run '{run_id}'")));
+        }
+        query_reflex_run_by_id(&conn, run_id)?
+            .ok_or_else(|| StorageError::NotFound(format!("reflex run '{run_id}'")))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -316,7 +345,7 @@ impl Database {
         let mut stmt = conn.prepare(
             "SELECT id, reflex_id, project_id, status, param_values_json,
                     step_results_json, total_duration_ms, total_tokens,
-                    healed_steps, patch_proposal_id, started_at_ms, finished_at_ms
+                    healed_steps, patch_proposal_id, started_at_ms, finished_at_ms, overlay_json
              FROM reflex_runs
              WHERE reflex_id = ?1
              ORDER BY started_at_ms DESC
@@ -353,7 +382,7 @@ fn query_reflex_run_by_id(
     conn.query_row(
         "SELECT id, reflex_id, project_id, status, param_values_json,
                 step_results_json, total_duration_ms, total_tokens,
-                healed_steps, patch_proposal_id, started_at_ms, finished_at_ms
+                healed_steps, patch_proposal_id, started_at_ms, finished_at_ms, overlay_json
          FROM reflex_runs
          WHERE id = ?1",
         params![id],
@@ -361,6 +390,25 @@ fn query_reflex_run_by_id(
     )
     .optional()
     .map_err(StorageError::from)
+}
+
+fn sanitize_overlay_summary(summary: &ReflexOverlaySummary) -> ReflexOverlaySummary {
+    ReflexOverlaySummary {
+        status: summary.status,
+        files_changed: summary.files_changed,
+        additions: summary.additions,
+        deletions: summary.deletions,
+        files: summary
+            .files
+            .iter()
+            .map(|f| ReflexOverlayFileDiff {
+                path: redact_text(&f.path).text,
+                additions: f.additions,
+                deletions: f.deletions,
+                unified_diff: redact_text(&f.unified_diff).text,
+            })
+            .collect(),
+    }
 }
 
 fn map_reflex_row(row: &Row<'_>) -> rusqlite::Result<ReflexRecord> {
@@ -409,6 +457,11 @@ fn map_reflex_run_row(row: &Row<'_>) -> rusqlite::Result<ReflexRunRecord> {
     let step_results: Vec<ReflexStepResult> =
         serde_json::from_str(&results_raw).unwrap_or_default();
 
+    let overlay_raw: Option<String> = row.get(12)?;
+    let overlay: Option<ReflexOverlaySummary> = overlay_raw
+        .as_deref()
+        .and_then(|raw| serde_json::from_str(raw).ok());
+
     Ok(ReflexRunRecord {
         id: row.get(0)?,
         reflex_id: row.get(1)?,
@@ -420,6 +473,7 @@ fn map_reflex_run_row(row: &Row<'_>) -> rusqlite::Result<ReflexRunRecord> {
         total_tokens: u32::try_from(total_tokens.max(0)).unwrap_or(0),
         healed_steps: u32::try_from(healed_steps.max(0)).unwrap_or(0),
         patch_proposal_id: row.get(9)?,
+        overlay,
         started_at_ms: row.get(10)?,
         finished_at_ms: row.get(11)?,
     })

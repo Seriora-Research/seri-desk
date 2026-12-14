@@ -15,15 +15,15 @@ use seri_core::{
     build_stable_tier, build_system_prompt, build_volatile_tier, coordinator_tool_definitions,
     current_local_date, detect_git_branch, load_agents_md, parse_send_session_message_args,
     run_ephemeral_loop, AcpPromptBlock, AcpSessionNewParams, AcpSessionUpdate, ConversationArchive,
-    IsolationLevel, ModeLaneState, ModeLaneStatus, ModeProgressEvent, PromptMode, PromptTiers,
-    ProviderModelStreamer, ProviderSummaryGenerator, RoleRouteOverride, RoleRouteTable,
-    RuntimePromptContext, SummaryGenerator, SummaryRequest, ToolCallContext, ToolExecutionOutcome,
-    ToolExecutor, TurnConfig, TurnContext, TurnEvent, DEFAULT_ACP_REQUEST_TIMEOUT,
-    SEND_SESSION_MESSAGE_TOOL_NAME,
+    DoneReason, IsolationLevel, ModeLaneState, ModeLaneStatus, ModeProgressEvent, PromptMode,
+    PromptTiers, ProviderModelStreamer, ProviderSummaryGenerator, RoleRouteOverride,
+    RoleRouteTable, RuntimePromptContext, SummaryGenerator, SummaryRequest, ToolCallContext,
+    ToolExecutionOutcome, ToolExecutor, TrajectoryTurnMeta, TurnConfig, TurnContext, TurnEvent,
+    DEFAULT_ACP_REQUEST_TIMEOUT, SEND_SESSION_MESSAGE_TOOL_NAME,
 };
 use seri_providers::{
-    ChatMessage, ContentPart, CredentialKind, MessageRole, StallConfig, StreamRequest,
-    ToolDefinition, TurnExecutionOptions,
+    classify_model_tier, ChatMessage, ContentPart, CostReport, CostStatus, CredentialKind,
+    MessageRole, StallConfig, StreamRequest, TokenUsage, ToolDefinition, TurnExecutionOptions,
 };
 use seri_storage::models::{
     CreateAgentSessionInput, CreateSwarmRunInput, CreateSwarmWorkerInput, MailboxMessageKind,
@@ -2220,6 +2220,25 @@ async fn run_http_swarm_worker(
         compaction_hold: None,
     };
 
+    state.trajectories.ensure_background_writer();
+    let trajectory_meta = TrajectoryTurnMeta {
+        session_id: worker.session_id.clone(),
+        project_id: project_id.to_string(),
+        provider_id: target.provider_id.clone(),
+        model_id: target.model_id.clone(),
+        model_tier: target.model_tier,
+        credential_kind: target.credential_kind,
+        mode: Some("swarm".to_string()),
+    };
+    state.trajectories.record_turn_start(
+        &trajectory_meta,
+        false,
+        spec.reasoning_effort.map(|e| e.as_str()),
+        "standard",
+    );
+    let trajectory_recorder = state.trajectories.clone();
+    let trajectory_meta_ev = trajectory_meta.clone();
+
     let final_text = Arc::new(StdMutex::new(String::new()));
     let final_text_ev = Arc::clone(&final_text);
     let state_ev = state.clone();
@@ -2229,62 +2248,66 @@ async fn run_http_swarm_worker(
     let overlay_ev = Arc::clone(&overlay);
     let primary_root_ev = workspace_roots.first().cloned();
 
-    let turn = run_ephemeral_loop(
+    let turn_res = run_ephemeral_loop(
         ctx,
         &mut archive,
         &streamer,
         &summarizer,
         &executor,
         cancel,
-        move |event| match event {
-            TurnEvent::TextDelta { text } => {
-                if let Ok(mut buf) = final_text_ev.lock() {
-                    buf.push_str(&text);
+        move |event| {
+            trajectory_recorder.record_turn_event(&trajectory_meta_ev, &event);
+            match event {
+                TurnEvent::TextDelta { text } => {
+                    if let Ok(mut buf) = final_text_ev.lock() {
+                        buf.push_str(&text);
+                    }
                 }
-            }
-            TurnEvent::ToolCall {
-                name,
-                arguments_json,
-                ..
-            } => {
-                let activity = format_tool_activity(&name, &arguments_json);
-                if let Some(tracker) = &live_progress_ev {
-                    let summary = format!("@{handle_ev} · {activity}");
-                    tracker.update_worker_activity_throttled(
-                        &state_ev,
-                        &worker_id_ev,
-                        activity,
-                        None,
-                        summary,
-                        Instant::now(),
-                    );
+                TurnEvent::ToolCall {
+                    name,
+                    arguments_json,
+                    ..
+                } => {
+                    let activity = format_tool_activity(&name, &arguments_json);
+                    if let Some(tracker) = &live_progress_ev {
+                        let summary = format!("@{handle_ev} · {activity}");
+                        tracker.update_worker_activity_throttled(
+                            &state_ev,
+                            &worker_id_ev,
+                            activity,
+                            None,
+                            summary,
+                            Instant::now(),
+                        );
+                    }
                 }
-            }
-            TurnEvent::ToolResult { name, .. } => {
-                let activity = post_tool_status_phrase(&name);
-                if let Some(tracker) = &live_progress_ev {
-                    let diff_stats = if tool_may_mutate_overlay(&name) {
-                        let diffs = overlay_ev.compute_diffs(primary_root_ev.as_deref());
-                        Some(summarize_diffs(&diffs))
-                    } else {
-                        None
-                    };
-                    let summary = format!("@{handle_ev} · {activity}");
-                    tracker.update_worker_activity_throttled(
-                        &state_ev,
-                        &worker_id_ev,
-                        activity,
-                        diff_stats,
-                        summary,
-                        Instant::now(),
-                    );
+                TurnEvent::ToolResult { name, .. } => {
+                    let activity = post_tool_status_phrase(&name);
+                    if let Some(tracker) = &live_progress_ev {
+                        let diff_stats = if tool_may_mutate_overlay(&name) {
+                            let diffs = overlay_ev.compute_diffs(primary_root_ev.as_deref());
+                            Some(summarize_diffs(&diffs))
+                        } else {
+                            None
+                        };
+                        let summary = format!("@{handle_ev} · {activity}");
+                        tracker.update_worker_activity_throttled(
+                            &state_ev,
+                            &worker_id_ev,
+                            activity,
+                            diff_stats,
+                            summary,
+                            Instant::now(),
+                        );
+                    }
                 }
+                _ => {}
             }
-            _ => {}
         },
     )
-    .await
-    .map_err(|err| err.to_string())?;
+    .await;
+    state.trajectories.flush().await;
+    let turn = turn_res.map_err(|err| err.to_string())?;
 
     let captured = final_text
         .lock()
@@ -2400,6 +2423,29 @@ async fn run_acp_swarm_worker(
             brief = worker.brief,
             cwd = effective_cwd.display()
         );
+        state.trajectories.ensure_background_writer();
+        let trajectory_meta = TrajectoryTurnMeta {
+            session_id: worker.session_id.clone(),
+            project_id: project_id.to_string(),
+            provider_id: spec.provider_id.clone(),
+            model_id: spec.model_id.clone(),
+            model_tier: classify_model_tier(
+                &spec.provider_id,
+                &spec.model_id,
+                spec.credential_kind,
+            ),
+            credential_kind: spec.credential_kind,
+            mode: Some("swarm".to_string()),
+        };
+        state.trajectories.record_turn_start(
+            &trajectory_meta,
+            false,
+            spec.reasoning_effort.map(|e| e.as_str()),
+            "standard",
+        );
+        let traj_pump = state.trajectories.clone();
+        let traj_meta_pump = trajectory_meta.clone();
+
         let (_reg, mut rx) = state.acp.register_turn_listener(&created.session_id);
         let state_ev = state.clone();
         let live_progress_ev = get_swarm_progress_tracker(state, run_id);
@@ -2415,17 +2461,37 @@ async fn run_acp_swarm_worker(
 
         let pump = tokio::spawn(async move {
             let mut text = String::new();
+            let mut tool_names: HashMap<String, String> = HashMap::new();
             while let Some(ev) = rx.recv().await {
                 match ev {
                     AcpSessionEvent::SessionUpdate(AcpSessionUpdate::AgentMessageChunk {
                         text: chunk,
                     }) => text.push_str(&chunk),
                     AcpSessionEvent::SessionUpdate(AcpSessionUpdate::ToolCall {
+                        tool_call_id,
                         title,
                         kind,
                         raw_input,
                         ..
                     }) => {
+                        let call_id = if tool_call_id.is_empty() {
+                            format!("swarm-acp-{}", uuid::Uuid::new_v4())
+                        } else {
+                            tool_call_id
+                        };
+                        let args_json = raw_input
+                            .as_ref()
+                            .and_then(|v| serde_json::to_string(v).ok())
+                            .unwrap_or_else(|| "{}".to_string());
+                        tool_names.insert(call_id.clone(), title.clone());
+                        traj_pump.record_turn_event(
+                            &traj_meta_pump,
+                            &TurnEvent::ToolCall {
+                                call_id,
+                                name: title.clone(),
+                                arguments_json: args_json,
+                            },
+                        );
                         let activity =
                             format_acp_activity(&title, kind.as_deref(), raw_input.as_ref());
                         if let Some(tracker) = &live_progress_ev {
@@ -2437,6 +2503,37 @@ async fn run_acp_swarm_worker(
                                 None,
                                 summary,
                                 Instant::now(),
+                            );
+                        }
+                    }
+                    AcpSessionEvent::SessionUpdate(AcpSessionUpdate::ToolCallUpdate {
+                        tool_call_id,
+                        title,
+                        status,
+                        content,
+                        raw_output,
+                        is_error,
+                    }) => {
+                        if matches!(
+                            status.as_deref(),
+                            Some("completed" | "failed" | "error" | "rejected")
+                        ) {
+                            let name = title
+                                .or_else(|| tool_names.get(&tool_call_id).cloned())
+                                .unwrap_or_else(|| "ACP tool".to_string());
+                            let preview = content
+                                .or_else(|| raw_output.and_then(|v| serde_json::to_string(&v).ok()))
+                                .unwrap_or_else(|| {
+                                    status.clone().unwrap_or_else(|| "completed".to_string())
+                                });
+                            traj_pump.record_turn_event(
+                                &traj_meta_pump,
+                                &TurnEvent::ToolResult {
+                                    call_id: tool_call_id,
+                                    name,
+                                    output_preview: preview,
+                                    is_error,
+                                },
                             );
                         }
                     }
@@ -2460,7 +2557,7 @@ async fn run_acp_swarm_worker(
             text
         });
 
-        let prompt_res = client
+        let prompt_res = match client
             .session_prompt(
                 &created.session_id,
                 vec![AcpPromptBlock::Text { text: prompt_text }],
@@ -2468,16 +2565,58 @@ async fn run_acp_swarm_worker(
                 SWARM_ACP_TURN_TIMEOUT,
             )
             .await
-            .map_err(|err| format_acp_error("session/prompt", &err, &client.stderr_tail()))?;
+        {
+            Ok(res) => res,
+            Err(err) => {
+                let msg = format_acp_error("session/prompt", &err, &client.stderr_tail());
+                state.trajectories.record_turn_event(
+                    &trajectory_meta,
+                    &TurnEvent::Error {
+                        message: msg.clone(),
+                    },
+                );
+                state.trajectories.flush().await;
+                return Err(msg);
+            }
+        };
         tokio::time::sleep(Duration::from_millis(150)).await;
         drop(_reg);
         let summary = pump.await.unwrap_or_default().trim().to_string();
+        let elapsed_ms = started.elapsed().as_millis() as u64;
+        let usage = TokenUsage {
+            input_tokens: prompt_res.input_tokens,
+            output_tokens: prompt_res.output_tokens,
+            ..Default::default()
+        };
+        let cost = CostReport {
+            amount_usd: None,
+            status: CostStatus::Included,
+            source: spec.provider_id.clone(),
+        };
+        state.trajectories.record_turn_event(
+            &trajectory_meta,
+            &TurnEvent::Usage {
+                usage,
+                cost: cost.clone(),
+                served_provider: spec.provider_id.clone(),
+                latency_ms: u32::try_from(elapsed_ms).unwrap_or(u32::MAX),
+            },
+        );
+        state.trajectories.record_turn_event(
+            &trajectory_meta,
+            &TurnEvent::Done {
+                reason: DoneReason::NoToolCall,
+                total_usage: usage,
+                total_cost: cost,
+            },
+        );
+        state.trajectories.flush().await;
         Ok(WorkerTurnOutcome {
             summary,
             input_tokens: prompt_res.input_tokens,
             output_tokens: prompt_res.output_tokens,
             cost_usd: None,
-            elapsed_ms: started.elapsed().as_millis() as u64,
+            elapsed_ms,
         })
     }
     .await;

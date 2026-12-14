@@ -9,14 +9,15 @@ use serde::{Deserialize, Serialize};
 use seri_core::{
     build_stable_tier, build_system_prompt, build_volatile_tier, current_local_date,
     detect_git_branch, load_agents_md, run_ephemeral_loop, AcpPromptBlock, AcpSessionNewParams,
-    AcpSessionUpdate, ConversationArchive, ExecutionModeRegistry, ExecutionModeSpec,
+    AcpSessionUpdate, ConversationArchive, DoneReason, ExecutionModeRegistry, ExecutionModeSpec,
     IsolationLevel, ModeLaneState, ModeLaneStatus, ModeProgressEvent, ModelStreamer, PromptMode,
     PromptTiers, ProviderModelStreamer, ProviderSummaryGenerator, RuntimePromptContext,
-    SummaryGenerator, SummaryRequest, TurnConfig, TurnContext, TurnEvent,
+    SummaryGenerator, SummaryRequest, TrajectoryTurnMeta, TurnConfig, TurnContext, TurnEvent,
     DEFAULT_ACP_REQUEST_TIMEOUT,
 };
 use seri_providers::{
-    ChatMessage, ContentPart, MessageRole, StallConfig, StreamRequest, TurnExecutionOptions,
+    classify_model_tier, ChatMessage, ContentPart, CostReport, CostStatus, MessageRole,
+    StallConfig, StreamRequest, TokenUsage, TurnExecutionOptions,
 };
 use seri_tools::{
     capture_directory_changes_into_overlay, FileDiff, ToolSuite, VerifySlot, VerifySlotOutcome,
@@ -833,6 +834,7 @@ async fn run_single_provider_lane(
             lane_id,
             label,
             project_id,
+            session_id,
             prompt,
             spec,
             isolation,
@@ -1002,6 +1004,25 @@ async fn run_lane_with_streamer(
         }],
     });
 
+    state.trajectories.ensure_background_writer();
+    let trajectory_meta = TrajectoryTurnMeta {
+        session_id: session_id.to_string(),
+        project_id: project_id.to_string(),
+        provider_id: spec.provider_id.clone(),
+        model_id: spec.model_id.clone(),
+        model_tier: classify_model_tier(&spec.provider_id, &spec.model_id, spec.credential_kind),
+        credential_kind: spec.credential_kind,
+        mode: Some("arena".to_string()),
+    };
+    state.trajectories.record_turn_start(
+        &trajectory_meta,
+        false,
+        spec.reasoning_effort.map(|e| e.as_str()),
+        "standard",
+    );
+    let trajectory_recorder = state.trajectories.clone();
+    let trajectory_meta_ev = trajectory_meta.clone();
+
     let ctx = TurnContext {
         project_id: project_id.to_string(),
         session_id: format!("{session_id}:{lane_id}"),
@@ -1041,80 +1062,85 @@ async fn run_lane_with_streamer(
         summarizer,
         &suite,
         cancel.clone(),
-        move |event| match event {
-            TurnEvent::TextDelta { text } => {
-                if let Ok(mut buf) = final_text_ev.lock() {
-                    buf.push_str(&text);
-                }
-            }
-            TurnEvent::ToolCall {
-                name,
-                arguments_json,
-                ..
-            } => {
-                let summary = format_tool_activity(&name, &arguments_json);
-                if let Ok(mut log) = activity_ev.lock() {
-                    push_activity(&mut log, summary.clone());
-                }
-                let elapsed = started.elapsed().as_millis() as u64;
-                update_shared_lane(
-                    &state_ev,
-                    &run_id_ev,
-                    "racing",
-                    isolation,
-                    &shared_lanes_ev,
-                    lane_idx,
-                    |slot| {
-                        slot.status = ModeLaneState::Running;
-                        slot.current_activity = summary;
-                        slot.elapsed_ms = elapsed;
-                    },
-                );
-            }
-            TurnEvent::ToolResult {
-                name,
-                output_preview,
-                is_error,
-                ..
-            } => {
-                if is_error {
-                    if let Ok(mut log) = activity_ev.lock() {
-                        push_activity(
-                            &mut log,
-                            format!("Step issue: {}", truncate_chars(&output_preview, 100)),
-                        );
+        move |event| {
+            trajectory_recorder.record_turn_event(&trajectory_meta_ev, &event);
+            match event {
+                TurnEvent::TextDelta { text } => {
+                    if let Ok(mut buf) = final_text_ev.lock() {
+                        buf.push_str(&text);
                     }
                 }
-                let updated_stats = if tool_may_mutate_overlay(&name) {
-                    let diffs = overlay_ev.compute_diffs(primary_root.as_deref());
-                    Some(summarize_diffs(&diffs))
-                } else {
-                    None
-                };
-                let elapsed = started.elapsed().as_millis() as u64;
-                let post_status = post_tool_status_phrase(&name);
-                update_shared_lane(
-                    &state_ev,
-                    &run_id_ev,
-                    "racing",
-                    isolation,
-                    &shared_lanes_ev,
-                    lane_idx,
-                    |slot| {
-                        slot.current_activity = post_status;
-                        if let Some((files_touched, added_lines, removed_lines)) = updated_stats {
-                            slot.files_touched = files_touched;
-                            slot.added_lines = added_lines;
-                            slot.removed_lines = removed_lines;
+                TurnEvent::ToolCall {
+                    name,
+                    arguments_json,
+                    ..
+                } => {
+                    let summary = format_tool_activity(&name, &arguments_json);
+                    if let Ok(mut log) = activity_ev.lock() {
+                        push_activity(&mut log, summary.clone());
+                    }
+                    let elapsed = started.elapsed().as_millis() as u64;
+                    update_shared_lane(
+                        &state_ev,
+                        &run_id_ev,
+                        "racing",
+                        isolation,
+                        &shared_lanes_ev,
+                        lane_idx,
+                        |slot| {
+                            slot.status = ModeLaneState::Running;
+                            slot.current_activity = summary;
+                            slot.elapsed_ms = elapsed;
+                        },
+                    );
+                }
+                TurnEvent::ToolResult {
+                    name,
+                    output_preview,
+                    is_error,
+                    ..
+                } => {
+                    if is_error {
+                        if let Ok(mut log) = activity_ev.lock() {
+                            push_activity(
+                                &mut log,
+                                format!("Step issue: {}", truncate_chars(&output_preview, 100)),
+                            );
                         }
-                        slot.elapsed_ms = elapsed;
-                    },
-                );
+                    }
+                    let updated_stats = if tool_may_mutate_overlay(&name) {
+                        let diffs = overlay_ev.compute_diffs(primary_root.as_deref());
+                        Some(summarize_diffs(&diffs))
+                    } else {
+                        None
+                    };
+                    let elapsed = started.elapsed().as_millis() as u64;
+                    let post_status = post_tool_status_phrase(&name);
+                    update_shared_lane(
+                        &state_ev,
+                        &run_id_ev,
+                        "racing",
+                        isolation,
+                        &shared_lanes_ev,
+                        lane_idx,
+                        |slot| {
+                            slot.current_activity = post_status;
+                            if let Some((files_touched, added_lines, removed_lines)) = updated_stats
+                            {
+                                slot.files_touched = files_touched;
+                                slot.added_lines = added_lines;
+                                slot.removed_lines = removed_lines;
+                            }
+                            slot.elapsed_ms = elapsed;
+                        },
+                    );
+                }
+                _ => {}
             }
-            _ => {}
         },
     )
     .await;
+    state.trajectories.flush().await;
 
     let elapsed_ms = started.elapsed().as_millis() as u64;
     let diffs = overlay.compute_diffs(workspace_roots.first().map(PathBuf::as_path));
@@ -1552,6 +1578,7 @@ async fn run_single_acp_lane(
     lane_id: &str,
     label: &str,
     project_id: &str,
+    session_id: &str,
     prompt: &str,
     spec: &ArenaContenderSpec,
     isolation: IsolationLevel,
@@ -1707,6 +1734,25 @@ async fn run_single_acp_lane(
         ),
     };
 
+    state.trajectories.ensure_background_writer();
+    let trajectory_meta = TrajectoryTurnMeta {
+        session_id: session_id.to_string(),
+        project_id: project_id.to_string(),
+        provider_id: spec.provider_id.clone(),
+        model_id: spec.model_id.clone(),
+        model_tier: classify_model_tier(&spec.provider_id, &spec.model_id, spec.credential_kind),
+        credential_kind: spec.credential_kind,
+        mode: Some("arena".to_string()),
+    };
+    state.trajectories.record_turn_start(
+        &trajectory_meta,
+        false,
+        spec.reasoning_effort.map(|e| e.as_str()),
+        "standard",
+    );
+    let traj_pump = state.trajectories.clone();
+    let traj_meta_pump = trajectory_meta.clone();
+
     let (_reg, mut rx) = state.acp.register_turn_listener(&created.session_id);
     let activity_log = Arc::new(StdMutex::new(Vec::<String>::new()));
     let state_ev = state.clone();
@@ -1736,6 +1782,7 @@ async fn run_single_acp_lane(
 
     let pump_handle = tokio::spawn(async move {
         let mut assistant_text = String::new();
+        let mut tool_names: HashMap<String, String> = HashMap::new();
         while let Some(ev) = rx.recv().await {
             match ev {
                 AcpSessionEvent::SessionUpdate(update) => match update {
@@ -1745,11 +1792,30 @@ async fn run_single_acp_lane(
                         }
                     }
                     AcpSessionUpdate::ToolCall {
+                        tool_call_id,
                         title,
                         kind,
                         raw_input,
                         ..
                     } => {
+                        let call_id = if tool_call_id.is_empty() {
+                            format!("arena-acp-{}", Uuid::new_v4())
+                        } else {
+                            tool_call_id
+                        };
+                        let args_json = raw_input
+                            .as_ref()
+                            .and_then(|v| serde_json::to_string(v).ok())
+                            .unwrap_or_else(|| "{}".to_string());
+                        tool_names.insert(call_id.clone(), title.clone());
+                        traj_pump.record_turn_event(
+                            &traj_meta_pump,
+                            &TurnEvent::ToolCall {
+                                call_id,
+                                name: title.clone(),
+                                arguments_json: args_json,
+                            },
+                        );
                         let summary =
                             format_acp_activity(&title, kind.as_deref(), raw_input.as_ref());
                         if let Ok(mut log) = activity_ev.lock() {
@@ -1770,8 +1836,35 @@ async fn run_single_acp_lane(
                             },
                         );
                     }
-                    AcpSessionUpdate::ToolCallUpdate { status, .. } => {
-                        if matches!(status.as_deref(), Some("completed" | "failed" | "error")) {
+                    AcpSessionUpdate::ToolCallUpdate {
+                        tool_call_id,
+                        title,
+                        status,
+                        content,
+                        raw_output,
+                        is_error,
+                    } => {
+                        if matches!(
+                            status.as_deref(),
+                            Some("completed" | "failed" | "error" | "rejected")
+                        ) {
+                            let name = title
+                                .or_else(|| tool_names.get(&tool_call_id).cloned())
+                                .unwrap_or_else(|| "ACP tool".to_string());
+                            let preview = content
+                                .or_else(|| raw_output.and_then(|v| serde_json::to_string(&v).ok()))
+                                .unwrap_or_else(|| {
+                                    status.clone().unwrap_or_else(|| "completed".to_string())
+                                });
+                            traj_pump.record_turn_event(
+                                &traj_meta_pump,
+                                &TurnEvent::ToolResult {
+                                    call_id: tool_call_id,
+                                    name,
+                                    output_preview: preview,
+                                    is_error,
+                                },
+                            );
                             let elapsed = started.elapsed().as_millis() as u64;
                             update_shared_lane(
                                 &state_ev,
@@ -1848,6 +1941,38 @@ async fn run_single_acp_lane(
             } else {
                 ModeLaneState::Succeeded
             };
+            let usage = TokenUsage {
+                input_tokens: prompt_res.input_tokens,
+                output_tokens: prompt_res.output_tokens,
+                ..Default::default()
+            };
+            let cost = CostReport {
+                amount_usd: None,
+                status: CostStatus::Included,
+                source: spec.provider_id.clone(),
+            };
+            state.trajectories.record_turn_event(
+                &trajectory_meta,
+                &TurnEvent::Usage {
+                    usage,
+                    cost: cost.clone(),
+                    served_provider: spec.provider_id.clone(),
+                    latency_ms: u32::try_from(elapsed_ms).unwrap_or(u32::MAX),
+                },
+            );
+            state.trajectories.record_turn_event(
+                &trajectory_meta,
+                &TurnEvent::Done {
+                    reason: if cancel.is_cancelled() {
+                        DoneReason::Aborted
+                    } else {
+                        DoneReason::NoToolCall
+                    },
+                    total_usage: usage,
+                    total_cost: cost,
+                },
+            );
+            state.trajectories.flush().await;
             ArenaLaneResult {
                 lane_id: lane_id.to_string(),
                 label: label.to_string(),
@@ -1870,6 +1995,13 @@ async fn run_single_acp_lane(
         }
         Err(err) => {
             let msg = format_acp_error("session/prompt", &err, &client.stderr_tail());
+            state.trajectories.record_turn_event(
+                &trajectory_meta,
+                &TurnEvent::Error {
+                    message: msg.clone(),
+                },
+            );
+            state.trajectories.flush().await;
             let mut failed = failed_lane_result(lane_id, label, spec, msg, elapsed_ms);
             failed.activity_log = captured_log;
             failed.diffs = diffs;
@@ -2649,6 +2781,17 @@ mod tests {
         assert_eq!(lane_a.status, ModeLaneState::Succeeded);
         assert_eq!(lane_b.status, ModeLaneState::Succeeded);
 
+        let arena_traj = state.db.list_trajectory_events(&session.id).unwrap();
+        assert!(arena_traj
+            .iter()
+            .any(|e| e.kind == "turn_start" && e.payload_json.contains("\"mode\":\"arena\"")));
+        assert!(arena_traj
+            .iter()
+            .any(|e| e.kind == "tool_call" && e.payload_json.contains("\"mode\":\"arena\"")));
+        assert!(arena_traj
+            .iter()
+            .any(|e| e.kind == "done" && e.payload_json.contains("\"mode\":\"arena\"")));
+
         // Register run in state for graft & apply testing.
         let mut overlays = HashMap::new();
         overlays.insert("lane-1".to_string(), overlay_a);
@@ -2962,6 +3105,13 @@ mod tests {
             error: None,
         }]));
 
+        let acp_sess = state
+            .db
+            .create_session(seri_storage::models::CreateSessionInput {
+                project_id: seri_storage::models::GENERAL_PROJECT_ID.to_string(),
+                title: Some("Arena ACP E2E".to_string()),
+            })
+            .unwrap();
         let lane = run_single_acp_lane(
             &state,
             "arena-acp-e2e",
@@ -2969,6 +3119,7 @@ mod tests {
             "lane-1",
             &spec.label,
             seri_storage::models::GENERAL_PROJECT_ID,
+            &acp_sess.id,
             "Update README.md",
             &spec,
             IsolationLevel::OverlayCow,
@@ -2986,6 +3137,13 @@ mod tests {
         assert_eq!(lane.final_text, "Updated README cleanly.");
         // Real workspace on disk MUST remain untouched!
         assert_eq!(std::fs::read_to_string(&readme).unwrap(), "# Old\n");
+        let acp_arena_traj = state.db.list_trajectory_events(&acp_sess.id).unwrap();
+        assert!(acp_arena_traj
+            .iter()
+            .any(|e| e.kind == "turn_start" && e.payload_json.contains("\"mode\":\"arena\"")));
+        assert!(acp_arena_traj
+            .iter()
+            .any(|e| e.kind == "done" && e.payload_json.contains("\"mode\":\"arena\"")));
 
         // Now verify ACP Semantic Graft judge drains trailing chunk and parses JSON cleanly!
         let judge = ProviderArenaGraftJudge {

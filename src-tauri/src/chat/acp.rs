@@ -8,9 +8,12 @@ use seri_core::{
     AcpError, AcpPermissionOption, AcpPermissionOutcome, AcpPermissionRequest, AcpPromptBlock,
     AcpSessionNewParams, AcpSessionUpdate, ConversationArchive, DeltaCoalescerHandle, DoneReason,
     InterruptRequest, InterruptResponse, PermissionDecisionKind, SessionTurnGuard, TodoItem,
-    TodoStatus, TurnEvent, DEFAULT_ACP_REQUEST_TIMEOUT,
+    TodoStatus, TrajectoryTurnMeta, TurnEvent, DEFAULT_ACP_REQUEST_TIMEOUT,
 };
-use seri_providers::{ChatMessage, ContentPart, CostReport, CostStatus, MessageRole, TokenUsage};
+use seri_providers::{
+    classify_model_tier, ChatMessage, ContentPart, CostReport, CostStatus, CredentialKind,
+    MessageRole, TokenUsage,
+};
 use seri_storage::models::{
     Project, SessionAgentState, SessionRuntimeKind, SessionSummary, SessionWorkspaceMode,
 };
@@ -241,6 +244,28 @@ where
     let prompt_blocks =
         build_acp_prompt_blocks(state, &session_id, &trimmed_text, &input.attachment_shas)?;
 
+    state.trajectories.ensure_background_writer();
+    let acp_model_tier = classify_model_tier(
+        ANTIGRAVITY_ACP_PROVIDER_ID,
+        &requested_model_id,
+        CredentialKind::Subscription,
+    );
+    let trajectory_meta = TrajectoryTurnMeta {
+        session_id: session_id.clone(),
+        project_id: session.project_id.clone(),
+        provider_id: ANTIGRAVITY_ACP_PROVIDER_ID.to_string(),
+        model_id: requested_model_id.clone(),
+        model_tier: acp_model_tier,
+        credential_kind: CredentialKind::Subscription,
+        mode: Some("acp".to_string()),
+    };
+    state.trajectories.record_turn_start(
+        &trajectory_meta,
+        input.plan_mode,
+        input.reasoning_effort.map(|e| e.as_str()),
+        "standard",
+    );
+
     let (_registration, mut rx) = state.acp.register_turn_listener(&acp_session_id);
     let started_at = Instant::now();
     let timeout = input
@@ -253,6 +278,8 @@ where
     let project_id_for_pump = session.project_id.clone();
     let cancel_for_pump = cancel.clone();
     let emit_for_pump = on_event.clone();
+    let trajectory_for_pump = state.trajectories.clone();
+    let trajectory_meta_for_pump = trajectory_meta.clone();
     let is_bg = origin.is_background_mailbox;
     let is_readonly_mode = effective_policy.mode == PermissionMode::ReadOnly;
 
@@ -295,11 +322,13 @@ where
                         if !tool_names.contains_key(&call_id) {
                             tool_names.insert(call_id.clone(), title.clone());
                             tool_calls.push((call_id.clone(), title.clone(), args_json.clone()));
-                            emit_for_pump.push(TurnEvent::ToolCall {
+                            let ev = TurnEvent::ToolCall {
                                 call_id,
                                 name: title,
                                 arguments_json: args_json,
-                            });
+                            };
+                            trajectory_for_pump.record_turn_event(&trajectory_meta_for_pump, &ev);
+                            emit_for_pump.push(ev);
                         }
                     }
                     AcpSessionUpdate::ToolCallUpdate {
@@ -329,12 +358,14 @@ where
                                 .take(ACP_TOOL_PREVIEW_MAX_CHARS)
                                 .collect();
                             tool_results.push((tool_call_id.clone(), preview.clone(), is_error));
-                            emit_for_pump.push(TurnEvent::ToolResult {
+                            let ev = TurnEvent::ToolResult {
                                 call_id: tool_call_id,
                                 name,
                                 output_preview: preview,
                                 is_error,
-                            });
+                            };
+                            trajectory_for_pump.record_turn_event(&trajectory_meta_for_pump, &ev);
+                            emit_for_pump.push(ev);
                         }
                     }
                     AcpSessionUpdate::Plan { entries } => {
@@ -421,7 +452,9 @@ where
                     } else {
                         format!("Google Antigravity ACP runtime disconnected: {stderr_tail}")
                     };
-                    emit_for_pump.push(TurnEvent::Error { message: msg });
+                    let ev = TurnEvent::Error { message: msg };
+                    trajectory_for_pump.record_turn_event(&trajectory_meta_for_pump, &ev);
+                    emit_for_pump.push(ev);
                     break;
                 }
             }
@@ -465,17 +498,31 @@ where
                 "refusal" => DoneReason::ModelRefusal,
                 _ => DoneReason::NoToolCall,
             };
-            on_event.push(TurnEvent::Usage {
-                usage: TokenUsage::default(),
+            let usage = TokenUsage {
+                input_tokens: res.input_tokens,
+                output_tokens: res.output_tokens,
+                ..Default::default()
+            };
+            let usage_ev = TurnEvent::Usage {
+                usage,
                 cost: cost.clone(),
                 served_provider: ANTIGRAVITY_ACP_PROVIDER_ID.to_string(),
                 latency_ms,
-            });
-            on_event.push(TurnEvent::Done {
+            };
+            let done_ev = TurnEvent::Done {
                 reason,
-                total_usage: TokenUsage::default(),
+                total_usage: usage,
                 total_cost: cost,
-            });
+            };
+            state
+                .trajectories
+                .record_turn_event(&trajectory_meta, &usage_ev);
+            state
+                .trajectories
+                .record_turn_event(&trajectory_meta, &done_ev);
+            state.trajectories.flush().await;
+            on_event.push(usage_ev);
+            on_event.push(done_ev);
             state_guard.set_final(SessionAgentState::Idle);
             drop(state_guard);
             drop(turn_guard);
@@ -493,11 +540,16 @@ where
             build_transcript_view_from_archive(state, &session_id, archive)
         }
         Err(AcpError::Cancelled) => {
-            on_event.push(TurnEvent::Done {
+            let done_ev = TurnEvent::Done {
                 reason: DoneReason::Aborted,
                 total_usage: TokenUsage::default(),
                 total_cost: cost,
-            });
+            };
+            state
+                .trajectories
+                .record_turn_event(&trajectory_meta, &done_ev);
+            state.trajectories.flush().await;
+            on_event.push(done_ev);
             state_guard.set_final(SessionAgentState::Idle);
             drop(state_guard);
             drop(turn_guard);
@@ -506,9 +558,14 @@ where
         Err(err) => {
             let msg = format_acp_error("session/prompt", &err, &client.stderr_tail());
             state.acp.set_last_error(Some(msg.clone()));
-            on_event.push(TurnEvent::Error {
+            let err_ev = TurnEvent::Error {
                 message: msg.clone(),
-            });
+            };
+            state
+                .trajectories
+                .record_turn_event(&trajectory_meta, &err_ev);
+            state.trajectories.flush().await;
+            on_event.push(err_ev);
             state_guard.set_final(SessionAgentState::Error);
             drop(state_guard);
             drop(turn_guard);
@@ -1071,6 +1128,17 @@ mod tests {
             .search_messages(None, "ACP turn succeeded cleanly", 10)
             .unwrap();
         assert_eq!(hits.len(), 1);
+
+        let acp_traj = state.db.list_trajectory_events(&session.id).unwrap();
+        assert!(acp_traj
+            .iter()
+            .any(|e| e.kind == "turn_start" && e.payload_json.contains("\"mode\":\"acp\"")));
+        assert!(acp_traj
+            .iter()
+            .any(|e| e.kind == "tool_call" && e.payload_json.contains("\"mode\":\"acp\"")));
+        assert!(acp_traj
+            .iter()
+            .any(|e| e.kind == "done" && e.payload_json.contains("\"mode\":\"acp\"")));
 
         // No-proxy compliance: title generation & compaction never call `agy acp`
         let titled = generate_session_title_impl(

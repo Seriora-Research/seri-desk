@@ -74,6 +74,13 @@ function formatScopeLabel(kind: ReviewProposalKind, scope: string): string {
   }
 }
 
+function formatCompactTokens(tokens: number): string {
+  if (!Number.isFinite(tokens) || tokens <= 0) return "0";
+  if (tokens >= 1_000_000) return `${(tokens / 1_000_000).toFixed(1)}M`;
+  if (tokens >= 10_000) return `${(tokens / 1_000).toFixed(1)}k`;
+  return Math.round(tokens).toLocaleString("en-US");
+}
+
 function formatTimestamp(ms: number): string {
   try {
     return new Date(ms).toLocaleDateString(undefined, {
@@ -676,34 +683,106 @@ export function ReviewInboxSettings() {
             </span>
           </div>
 
-          {policyOverview?.regression?.regressed && (
-            <div
-              data-testid="policy-regression-banner"
-              className="flex flex-wrap items-center justify-between gap-3 rounded-[6px] bg-[var(--ds-warning-bg)] px-3.5 py-2.5 text-xs text-[var(--ds-warning-text)]"
-            >
-              <div className="flex min-w-0 flex-1 items-start gap-2">
-                <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" strokeWidth={1.5} />
-                <span>{policyOverview.regression.summary}</span>
-              </div>
-              {policyOverview.regression.previousVersion !== null && (
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  data-testid="policy-regression-rollback"
-                  disabled={savingScope !== null}
-                  onClick={() => {
-                    const prev = policyOverview.regression?.previousVersion;
-                    if (prev !== null && prev !== undefined) {
-                      void handleRollbackPolicy(prev);
-                    }
-                  }}
-                >
-                  <RotateCcw className="h-3 w-3" strokeWidth={1.5} />
-                  <span>Rollback to v{policyOverview.regression.previousVersion}</span>
-                </Button>
-              )}
-            </div>
-          )}
+          {(() => {
+            const verification = policyOverview?.verification ?? null;
+            const activeMetrics = verification?.activeMetrics ?? null;
+            const deltaErrorRate = verification?.deltaErrorRate ?? null;
+            const isRegressed = Boolean(
+              verification?.regressionFlagged || policyOverview?.regression?.regressed,
+            );
+            const regressionMessage =
+              verification?.regressionReason ?? policyOverview?.regression?.summary ?? null;
+            const rollbackVersion =
+              verification?.previousMetrics?.version ??
+              policyOverview?.regression?.previousVersion ??
+              null;
+
+            return (
+              <>
+                {activeMetrics && activeMetrics.turnCount > 0 ? (
+                  <div
+                    data-testid="policy-health-metrics"
+                    className="ds-border grid grid-cols-2 gap-3 rounded-[10px] bg-[var(--ds-bg-recessed)] px-3.5 py-2.5 sm:grid-cols-4"
+                  >
+                    <div className="flex flex-col gap-0.5">
+                      <span className="text-[10.5px] text-[var(--ds-text-muted)]">Turns</span>
+                      <span className="font-mono text-[13px] font-semibold text-[var(--ds-text-primary)]">
+                        {activeMetrics.turnCount}
+                      </span>
+                    </div>
+                    <div className="flex flex-col gap-0.5">
+                      <span className="text-[10.5px] text-[var(--ds-text-muted)]">
+                        Tool Error Rate
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        <span className="font-mono text-[13px] font-semibold text-[var(--ds-text-primary)]">
+                          {((activeMetrics.toolErrorRate ?? 0) * 100).toFixed(1)}%
+                        </span>
+                        {deltaErrorRate !== null && Number.isFinite(deltaErrorRate) && (
+                          <span
+                            data-testid="policy-error-delta"
+                            className={`rounded-full px-1.5 py-0.5 font-mono text-[10px] font-medium ${
+                              deltaErrorRate > 0.001
+                                ? "bg-[var(--ds-warning-bg)] text-[var(--ds-warning-text)]"
+                                : deltaErrorRate < -0.001
+                                  ? "bg-[var(--ds-success-bg)] text-[var(--ds-success-text)]"
+                                  : "bg-[var(--ds-bg-elevated)] text-[var(--ds-text-muted)]"
+                            }`}
+                          >
+                            {deltaErrorRate >= 0 ? "+" : ""}
+                            {(deltaErrorRate * 100).toFixed(1)} pp
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                    <div className="flex flex-col gap-0.5">
+                      <span className="text-[10.5px] text-[var(--ds-text-muted)]">Retries</span>
+                      <span className="font-mono text-[13px] font-semibold text-[var(--ds-text-primary)]">
+                        {activeMetrics.retryCount}
+                      </span>
+                    </div>
+                    <div className="flex flex-col gap-0.5">
+                      <span className="text-[10.5px] text-[var(--ds-text-muted)]">Avg Tokens</span>
+                      <span className="font-mono text-[13px] font-semibold text-[var(--ds-text-primary)]">
+                        {formatCompactTokens(activeMetrics.avgTokens)}
+                      </span>
+                    </div>
+                  </div>
+                ) : (
+                  <div
+                    data-testid="policy-metrics-empty"
+                    className="rounded-[10px] bg-[var(--ds-bg-recessed)] px-3.5 py-2 text-[11.5px] text-[var(--ds-text-muted)]"
+                  >
+                    No turns recorded under the active policy yet.
+                  </div>
+                )}
+
+                {isRegressed && regressionMessage && (
+                  <div
+                    data-testid="policy-regression-banner"
+                    className="flex flex-wrap items-center justify-between gap-3 rounded-[6px] bg-[var(--ds-warning-bg)] px-3.5 py-2.5 text-xs text-[var(--ds-warning-text)]"
+                  >
+                    <div className="flex min-w-0 flex-1 items-start gap-2">
+                      <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" strokeWidth={1.5} />
+                      <span>{regressionMessage}</span>
+                    </div>
+                    {rollbackVersion !== null && (
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        data-testid="policy-regression-rollback"
+                        disabled={savingScope !== null}
+                        onClick={() => void handleRollbackPolicy(rollbackVersion)}
+                      >
+                        <RotateCcw className="h-3 w-3" strokeWidth={1.5} />
+                        <span>Rollback to v{rollbackVersion}</span>
+                      </Button>
+                    )}
+                  </div>
+                )}
+              </>
+            );
+          })()}
 
           <div className="flex flex-col gap-2">
             <textarea

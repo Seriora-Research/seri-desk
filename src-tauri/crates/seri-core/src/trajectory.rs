@@ -89,6 +89,28 @@ pub struct TrajectoryTurnMeta {
     pub model_id: String,
     pub model_tier: ModelTier,
     pub credential_kind: CredentialKind,
+    pub mode: Option<String>,
+}
+
+impl TrajectoryTurnMeta {
+    pub fn with_mode(mut self, mode: impl Into<String>) -> Self {
+        let trimmed = mode.into().trim().to_string();
+        self.mode = if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed)
+        };
+        self
+    }
+}
+
+fn attach_mode(mut payload: Value, mode: Option<&str>) -> String {
+    if let Some(m) = mode.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(obj) = payload.as_object_mut() {
+            obj.insert("mode".to_string(), Value::String(m.to_string()));
+        }
+    }
+    payload.to_string()
 }
 
 fn credential_kind_str(kind: CredentialKind) -> &'static str {
@@ -659,12 +681,14 @@ impl TrajectoryRecorder {
             model_id: Some(meta.model_id.clone()),
             model_tier: Some(meta.model_tier.as_str().to_string()),
             credential_kind: Some(credential_kind_str(meta.credential_kind).to_string()),
-            payload_json: json!({
-                "planMode": plan_mode,
-                "reasoningEffort": reasoning_effort,
-                "speedMode": speed_mode,
-            })
-            .to_string(),
+            payload_json: attach_mode(
+                json!({
+                    "planMode": plan_mode,
+                    "reasoningEffort": reasoning_effort,
+                    "speedMode": speed_mode,
+                }),
+                meta.mode.as_deref(),
+            ),
             created_at_ms: None,
         });
     }
@@ -713,12 +737,14 @@ impl TrajectoryRecorder {
                     model_id,
                     model_tier,
                     credential_kind,
-                    payload_json: json!({
-                        "callId": call_id,
-                        "name": name,
-                        "args": args,
-                    })
-                    .to_string(),
+                    payload_json: attach_mode(
+                        json!({
+                            "callId": call_id,
+                            "name": name,
+                            "args": args,
+                        }),
+                        meta.mode.as_deref(),
+                    ),
                     created_at_ms: None,
                 });
             }
@@ -740,12 +766,14 @@ impl TrajectoryRecorder {
                     model_id: model_id.clone(),
                     model_tier: model_tier.clone(),
                     credential_kind: credential_kind.clone(),
-                    payload_json: json!({
-                        "callId": call_id,
-                        "name": name,
-                        "result": result_summary,
-                    })
-                    .to_string(),
+                    payload_json: attach_mode(
+                        json!({
+                            "callId": call_id,
+                            "name": name,
+                            "result": result_summary,
+                        }),
+                        meta.mode.as_deref(),
+                    ),
                     created_at_ms: None,
                 });
                 if let Some(status) = edit_outcome {
@@ -759,11 +787,13 @@ impl TrajectoryRecorder {
                         model_id,
                         model_tier,
                         credential_kind,
-                        payload_json: json!({
-                            "callId": call_id,
-                            "status": status.as_str(),
-                        })
-                        .to_string(),
+                        payload_json: attach_mode(
+                            json!({
+                                "callId": call_id,
+                                "status": status.as_str(),
+                            }),
+                            meta.mode.as_deref(),
+                        ),
                         created_at_ms: None,
                     });
                 }
@@ -785,13 +815,15 @@ impl TrajectoryRecorder {
                     model_id,
                     model_tier,
                     credential_kind,
-                    payload_json: json!({
-                        "callId": call_id,
-                        "name": name,
-                        "denialKind": denial_kind_str(*kind),
-                        "reason": capped_reason,
-                    })
-                    .to_string(),
+                    payload_json: attach_mode(
+                        json!({
+                            "callId": call_id,
+                            "name": name,
+                            "denialKind": denial_kind_str(*kind),
+                            "reason": capped_reason,
+                        }),
+                        meta.mode.as_deref(),
+                    ),
                     created_at_ms: None,
                 });
             }
@@ -811,18 +843,20 @@ impl TrajectoryRecorder {
                     model_id,
                     model_tier,
                     credential_kind,
-                    payload_json: json!({
-                        "source": "turn",
-                        "servedProvider": served_provider,
-                        "latencyMs": latency_ms,
-                        "inputTokens": usage.input_tokens,
-                        "outputTokens": usage.output_tokens,
-                        "cacheReadTokens": usage.cache_read_tokens,
-                        "cacheWriteTokens": usage.cache_write_tokens,
-                        "costUsd": cost.amount_usd,
-                        "costStatus": cost_status_str(cost.status),
-                    })
-                    .to_string(),
+                    payload_json: attach_mode(
+                        json!({
+                            "source": "turn",
+                            "servedProvider": served_provider,
+                            "latencyMs": latency_ms,
+                            "inputTokens": usage.input_tokens,
+                            "outputTokens": usage.output_tokens,
+                            "cacheReadTokens": usage.cache_read_tokens,
+                            "cacheWriteTokens": usage.cache_write_tokens,
+                            "costUsd": cost.amount_usd,
+                            "costStatus": cost_status_str(cost.status),
+                        }),
+                        meta.mode.as_deref(),
+                    ),
                     created_at_ms: None,
                 });
             }
@@ -898,11 +932,13 @@ impl TrajectoryRecorder {
                     model_id,
                     model_tier,
                     credential_kind,
-                    payload_json: json!({
-                        "attempt": attempt,
-                        "reason": capped_reason,
-                    })
-                    .to_string(),
+                    payload_json: attach_mode(
+                        json!({
+                            "attempt": attempt,
+                            "reason": capped_reason,
+                        }),
+                        meta.mode.as_deref(),
+                    ),
                     created_at_ms: None,
                 });
             }
@@ -921,16 +957,18 @@ impl TrajectoryRecorder {
                     model_id,
                     model_tier,
                     credential_kind,
-                    payload_json: json!({
-                        "reason": done_reason_str(*reason),
-                        "inputTokens": total_usage.input_tokens,
-                        "outputTokens": total_usage.output_tokens,
-                        "cacheReadTokens": total_usage.cache_read_tokens,
-                        "cacheWriteTokens": total_usage.cache_write_tokens,
-                        "costUsd": total_cost.amount_usd,
-                        "costStatus": cost_status_str(total_cost.status),
-                    })
-                    .to_string(),
+                    payload_json: attach_mode(
+                        json!({
+                            "reason": done_reason_str(*reason),
+                            "inputTokens": total_usage.input_tokens,
+                            "outputTokens": total_usage.output_tokens,
+                            "cacheReadTokens": total_usage.cache_read_tokens,
+                            "cacheWriteTokens": total_usage.cache_write_tokens,
+                            "costUsd": total_cost.amount_usd,
+                            "costStatus": cost_status_str(total_cost.status),
+                        }),
+                        meta.mode.as_deref(),
+                    ),
                     created_at_ms: None,
                 });
                 self.trigger_flush();
@@ -947,7 +985,7 @@ impl TrajectoryRecorder {
                     model_id,
                     model_tier,
                     credential_kind,
-                    payload_json: json!({ "message": capped }).to_string(),
+                    payload_json: attach_mode(json!({ "message": capped }), meta.mode.as_deref()),
                     created_at_ms: None,
                 });
                 self.trigger_flush();
@@ -1054,6 +1092,217 @@ impl TrajectoryRecorder {
             .to_string(),
             created_at_ms: None,
         });
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_reflex_start(
+        &self,
+        session_id: &str,
+        project_id: &str,
+        run_id: &str,
+        reflex_id: &str,
+        reflex_name: &str,
+        isolation: &str,
+        total_steps: usize,
+    ) {
+        if !self.is_enabled() {
+            return;
+        }
+        self.schedule_periodic_prune(Some(session_id));
+        self.emit(NewTrajectoryEventInput {
+            v: TRAJECTORY_SCHEMA_VERSION,
+            session_id: session_id.to_string(),
+            project_id: project_id.to_string(),
+            kind: "turn_start".to_string(),
+            actor: "reflex".to_string(),
+            provider_id: Some("reflex".to_string()),
+            model_id: None,
+            model_tier: None,
+            credential_kind: None,
+            payload_json: json!({
+                "mode": "reflex",
+                "runId": run_id,
+                "reflexId": reflex_id,
+                "reflexName": reflex_name,
+                "isolation": isolation,
+                "totalSteps": total_steps,
+            })
+            .to_string(),
+            created_at_ms: None,
+        });
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_reflex_step(
+        &self,
+        session_id: &str,
+        project_id: &str,
+        run_id: &str,
+        reflex_id: &str,
+        step_id: &str,
+        tool_name: &str,
+        arguments_json: &str,
+        output_preview: &str,
+        is_error: bool,
+    ) {
+        if !self.is_enabled() {
+            return;
+        }
+        let call_id = format!("{run_id}-{step_id}");
+        let args = summarize_tool_args(tool_name, arguments_json);
+        self.emit(NewTrajectoryEventInput {
+            v: TRAJECTORY_SCHEMA_VERSION,
+            session_id: session_id.to_string(),
+            project_id: project_id.to_string(),
+            kind: "tool_call".to_string(),
+            actor: "reflex".to_string(),
+            provider_id: Some("reflex".to_string()),
+            model_id: None,
+            model_tier: None,
+            credential_kind: None,
+            payload_json: json!({
+                "mode": "reflex",
+                "runId": run_id,
+                "reflexId": reflex_id,
+                "callId": call_id,
+                "name": tool_name,
+                "args": args,
+            })
+            .to_string(),
+            created_at_ms: None,
+        });
+        let (result_summary, edit_outcome) =
+            summarize_tool_result(tool_name, output_preview, is_error);
+        self.emit(NewTrajectoryEventInput {
+            v: TRAJECTORY_SCHEMA_VERSION,
+            session_id: session_id.to_string(),
+            project_id: project_id.to_string(),
+            kind: "tool_result".to_string(),
+            actor: "reflex".to_string(),
+            provider_id: Some("reflex".to_string()),
+            model_id: None,
+            model_tier: None,
+            credential_kind: None,
+            payload_json: json!({
+                "mode": "reflex",
+                "runId": run_id,
+                "reflexId": reflex_id,
+                "callId": call_id,
+                "name": tool_name,
+                "result": result_summary,
+            })
+            .to_string(),
+            created_at_ms: None,
+        });
+        if let Some(status) = edit_outcome {
+            self.emit(NewTrajectoryEventInput {
+                v: TRAJECTORY_SCHEMA_VERSION,
+                session_id: session_id.to_string(),
+                project_id: project_id.to_string(),
+                kind: "edit_outcome".to_string(),
+                actor: "reflex".to_string(),
+                provider_id: Some("reflex".to_string()),
+                model_id: None,
+                model_tier: None,
+                credential_kind: None,
+                payload_json: json!({
+                    "mode": "reflex",
+                    "runId": run_id,
+                    "reflexId": reflex_id,
+                    "callId": call_id,
+                    "status": status.as_str(),
+                })
+                .to_string(),
+                created_at_ms: None,
+            });
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_reflex_heal(
+        &self,
+        session_id: &str,
+        project_id: &str,
+        run_id: &str,
+        reflex_id: &str,
+        step_id: &str,
+        tool_name: &str,
+        succeeded: bool,
+        failure_reason: &str,
+        heal_reason: &str,
+        tokens_used: u32,
+    ) {
+        if !self.is_enabled() {
+            return;
+        }
+        let (capped_failure, _) = truncate_chars(failure_reason, MAX_ERROR_SUMMARY_CHARS);
+        let (capped_reason, _) = truncate_chars(heal_reason, MAX_ERROR_SUMMARY_CHARS);
+        self.emit(NewTrajectoryEventInput {
+            v: TRAJECTORY_SCHEMA_VERSION,
+            session_id: session_id.to_string(),
+            project_id: project_id.to_string(),
+            kind: "reflex_heal".to_string(),
+            actor: "reflex".to_string(),
+            provider_id: Some("reflex".to_string()),
+            model_id: None,
+            model_tier: None,
+            credential_kind: None,
+            payload_json: json!({
+                "mode": "reflex",
+                "runId": run_id,
+                "reflexId": reflex_id,
+                "stepId": step_id,
+                "toolName": tool_name,
+                "succeeded": succeeded,
+                "failureReason": capped_failure,
+                "healReason": capped_reason,
+                "tokensUsed": tokens_used,
+            })
+            .to_string(),
+            created_at_ms: None,
+        });
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_reflex_done(
+        &self,
+        session_id: &str,
+        project_id: &str,
+        run_id: &str,
+        reflex_id: &str,
+        status: &str,
+        isolation: &str,
+        healed_steps: u32,
+        total_tokens: u32,
+        total_duration_ms: u64,
+    ) {
+        if !self.is_enabled() {
+            return;
+        }
+        self.emit(NewTrajectoryEventInput {
+            v: TRAJECTORY_SCHEMA_VERSION,
+            session_id: session_id.to_string(),
+            project_id: project_id.to_string(),
+            kind: "done".to_string(),
+            actor: "reflex".to_string(),
+            provider_id: Some("reflex".to_string()),
+            model_id: None,
+            model_tier: None,
+            credential_kind: None,
+            payload_json: json!({
+                "mode": "reflex",
+                "runId": run_id,
+                "reflexId": reflex_id,
+                "reason": status,
+                "isolation": isolation,
+                "healedSteps": healed_steps,
+                "totalTokens": total_tokens,
+                "totalDurationMs": total_duration_ms,
+            })
+            .to_string(),
+            created_at_ms: None,
+        });
+        self.trigger_flush();
     }
 }
 
@@ -1254,6 +1503,7 @@ mod tests {
             model_id: "anthropic/claude-opus-4-6".to_string(),
             model_tier: ModelTier::Frontier,
             credential_kind: CredentialKind::ApiKey,
+            mode: Some("chat".to_string()),
         }
     }
 
@@ -1591,6 +1841,125 @@ mod tests {
             PRUNE_TURN_CADENCE as usize
         );
 
+        recorder.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn trajectory_recorder_tags_modes_across_acp_arena_persistent_swarm_and_reflex() {
+        let db = Database::open_in_memory().unwrap();
+        let project = db
+            .create_project(CreateProjectInput {
+                name: "ModesTrajProj".to_string(),
+                roots: Vec::new(),
+            })
+            .unwrap();
+        let session = db
+            .create_session(CreateSessionInput {
+                project_id: project.id.clone(),
+                title: Some("All Modes".to_string()),
+            })
+            .unwrap();
+
+        let recorder = TrajectoryRecorder::new(db.clone());
+        for mode in ["acp", "arena", "persistent", "swarm"] {
+            let meta = test_meta(&session.id, &project.id).with_mode(mode);
+            recorder.record_turn_start(&meta, false, None, "standard");
+            recorder.record_turn_event(
+                &meta,
+                &TurnEvent::ToolCall {
+                    call_id: format!("c-{mode}"),
+                    name: "read_file".to_string(),
+                    arguments_json: r#"{"path":"README.md"}"#.to_string(),
+                },
+            );
+            recorder.record_turn_event(
+                &meta,
+                &TurnEvent::Done {
+                    reason: DoneReason::NoToolCall,
+                    total_usage: TokenUsage {
+                        input_tokens: 100,
+                        output_tokens: 50,
+                        ..Default::default()
+                    },
+                    total_cost: CostReport {
+                        amount_usd: None,
+                        status: CostStatus::Unknown,
+                        source: "test".to_string(),
+                    },
+                },
+            );
+        }
+
+        recorder.record_reflex_start(
+            &session.id,
+            &project.id,
+            "run-1",
+            "rx-1",
+            "Check",
+            "overlay-cow",
+            1,
+        );
+        recorder.record_reflex_step(
+            &session.id,
+            &project.id,
+            "run-1",
+            "rx-1",
+            "step-1",
+            "shell",
+            r#"{"command":"echo ghp_1234567890abcdefghijklmnopWXYZ"}"#,
+            "ok",
+            false,
+        );
+        recorder.record_reflex_heal(
+            &session.id,
+            &project.id,
+            "run-1",
+            "rx-1",
+            "step-1",
+            "shell",
+            true,
+            "bad flag",
+            "fixed flag",
+            42,
+        );
+        recorder.record_reflex_done(
+            &session.id,
+            &project.id,
+            "run-1",
+            "rx-1",
+            "healed",
+            "overlay-cow",
+            1,
+            42,
+            120,
+        );
+        recorder.flush().await;
+
+        let events = db.list_trajectory_events(&session.id).unwrap();
+        for mode in ["acp", "arena", "persistent", "swarm", "reflex"] {
+            let needle = format!("\"mode\":\"{mode}\"");
+            assert!(
+                events
+                    .iter()
+                    .any(|e| e.kind == "turn_start" && e.payload_json.contains(&needle)),
+                "missing turn_start for mode {mode}"
+            );
+            assert!(
+                events
+                    .iter()
+                    .any(|e| e.kind == "done" && e.payload_json.contains(&needle)),
+                "missing done for mode {mode}"
+            );
+        }
+        assert!(events
+            .iter()
+            .any(|e| e.kind == "reflex_heal" && e.payload_json.contains("\"mode\":\"reflex\"")));
+        assert!(
+            events
+                .iter()
+                .all(|e| !e.payload_json.contains("ghp_1234567890")),
+            "secrets must be redacted in reflex trajectory events"
+        );
         recorder.shutdown().await;
     }
 }
