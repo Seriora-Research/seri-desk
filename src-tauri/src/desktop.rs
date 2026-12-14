@@ -5,14 +5,14 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use specta_typescript::Number;
-use tauri::menu::{Menu, MenuItem};
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut};
 use tauri_plugin_notification::NotificationExt;
 use tauri_plugin_updater::UpdaterExt;
 
-use crate::state::{AppState, StagedUpdate, UPDATE_PROGRESS_EVENT};
+use crate::state::{AppState, StagedUpdate, TRAY_CHECK_UPDATES_EVENT, UPDATE_PROGRESS_EVENT};
 
 pub const DESKTOP_PREFERENCES_SETTING_KEY: &str = "desktop.preferences";
 pub const SERI_DISABLE_NOTIFICATIONS_ENV: &str = "SERI_DISABLE_NOTIFICATIONS";
@@ -21,6 +21,7 @@ pub const SERI_SKIP_SPLASH_ENV: &str = "SERI_SKIP_SPLASH";
 pub const STARTUP_SPLASH_FALLBACK_TIMEOUT: Duration = Duration::from_secs(8);
 const TRAY_ID: &str = "seri-tray";
 const TRAY_MENU_SHOW_ID: &str = "show-seri";
+const TRAY_MENU_CHECK_UPDATES_ID: &str = "check-for-updates";
 const TRAY_MENU_QUIT_ID: &str = "quit-seri";
 const MAX_SHORTCUT_LEN: usize = 64;
 const UPDATE_PROGRESS_THROTTLE: Duration = Duration::from_millis(100);
@@ -262,6 +263,22 @@ pub fn sync_quick_launcher_shortcut(app: &AppHandle, shortcut: Option<&str>) -> 
         .map_err(|err| format!("Failed to register quick launcher shortcut '{raw}': {err}"))
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TrayMenuAction {
+    Show,
+    CheckForUpdates,
+    Quit,
+}
+
+pub(crate) fn parse_tray_menu_action(id: &str) -> Option<TrayMenuAction> {
+    match id {
+        TRAY_MENU_SHOW_ID => Some(TrayMenuAction::Show),
+        TRAY_MENU_CHECK_UPDATES_ID => Some(TrayMenuAction::CheckForUpdates),
+        TRAY_MENU_QUIT_ID => Some(TrayMenuAction::Quit),
+        _ => None,
+    }
+}
+
 pub fn sync_system_tray(app: &AppHandle, enabled: bool) {
     if !enabled {
         let _ = app.remove_tray_by_id(TRAY_ID);
@@ -275,11 +292,26 @@ pub fn sync_system_tray(app: &AppHandle, enabled: bool) {
     else {
         return;
     };
+    let Ok(check_updates_item) = MenuItem::with_id(
+        app,
+        TRAY_MENU_CHECK_UPDATES_ID,
+        "Check for Updates",
+        true,
+        None::<&str>,
+    ) else {
+        return;
+    };
+    let Ok(separator) = PredefinedMenuItem::separator(app) else {
+        return;
+    };
     let Ok(quit_item) = MenuItem::with_id(app, TRAY_MENU_QUIT_ID, "Quit", true, None::<&str>)
     else {
         return;
     };
-    let Ok(menu) = Menu::with_items(app, &[&show_item, &quit_item]) else {
+    let Ok(menu) = Menu::with_items(
+        app,
+        &[&show_item, &check_updates_item, &separator, &quit_item],
+    ) else {
         return;
     };
 
@@ -287,27 +319,34 @@ pub fn sync_system_tray(app: &AppHandle, enabled: bool) {
         .menu(&menu)
         .tooltip("Seri")
         .show_menu_on_left_click(false)
-        .on_menu_event(|app, event| match event.id().as_ref() {
-            TRAY_MENU_SHOW_ID => reveal_main_window(app),
-            TRAY_MENU_QUIT_ID => {
-                let state = app.state::<AppState>();
-                state.quitting.store(true, Ordering::SeqCst);
-                state.scheduler_cancel.cancel();
-                state.trajectories.flush_blocking_if_outside_runtime();
-                let acp = state.acp.clone();
-                let lsp = state.lsp.clone();
-                let browser = state.browser.clone();
-                let trajectories = state.trajectories.clone();
-                tauri::async_runtime::spawn(async move {
-                    trajectories.shutdown().await;
-                    acp.shutdown().await;
-                    lsp.shutdown_all().await;
-                    browser.shutdown_all().await;
-                });
-                app.exit(0);
-            }
-            _ => {}
-        })
+        .on_menu_event(
+            |app, event| match parse_tray_menu_action(event.id().as_ref()) {
+                Some(TrayMenuAction::Show) => reveal_main_window(app),
+                Some(TrayMenuAction::CheckForUpdates) => {
+                    reveal_main_window(app);
+                    let state = app.state::<AppState>();
+                    state.emit_ui_event(TRAY_CHECK_UPDATES_EVENT, &serde_json::json!({}));
+                }
+                Some(TrayMenuAction::Quit) => {
+                    let state = app.state::<AppState>();
+                    state.quitting.store(true, Ordering::SeqCst);
+                    state.scheduler_cancel.cancel();
+                    state.trajectories.flush_blocking_if_outside_runtime();
+                    let acp = state.acp.clone();
+                    let lsp = state.lsp.clone();
+                    let browser = state.browser.clone();
+                    let trajectories = state.trajectories.clone();
+                    tauri::async_runtime::spawn(async move {
+                        trajectories.shutdown().await;
+                        acp.shutdown().await;
+                        lsp.shutdown_all().await;
+                        browser.shutdown_all().await;
+                    });
+                    app.exit(0);
+                }
+                None => {}
+            },
+        )
         .on_tray_icon_event(|tray, event| {
             if let TrayIconEvent::Click {
                 button: MouseButton::Left,
@@ -839,5 +878,22 @@ mod tests {
         assert!(panic_result.is_err());
         assert!(!state.update_in_progress.load(Ordering::SeqCst));
         assert!(UpdateInProgressGuard::try_acquire(&state.update_in_progress).is_some());
+    }
+
+    #[test]
+    fn parse_tray_menu_action_maps_known_items_including_check_for_updates() {
+        assert_eq!(
+            parse_tray_menu_action("show-seri"),
+            Some(TrayMenuAction::Show)
+        );
+        assert_eq!(
+            parse_tray_menu_action("check-for-updates"),
+            Some(TrayMenuAction::CheckForUpdates)
+        );
+        assert_eq!(
+            parse_tray_menu_action("quit-seri"),
+            Some(TrayMenuAction::Quit)
+        );
+        assert_eq!(parse_tray_menu_action("unknown"), None);
     }
 }

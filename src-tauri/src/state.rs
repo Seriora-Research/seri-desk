@@ -37,6 +37,7 @@ pub const REFLEX_RUN_EVENT: &str = "reflex-run-event";
 pub const MODE_PROGRESS_EVENT: &str = "mode-progress-event";
 pub const MEMORY_UPDATED_EVENT: &str = "memory-updated";
 pub const UPDATE_PROGRESS_EVENT: &str = "seri:update-progress";
+pub const TRAY_CHECK_UPDATES_EVENT: &str = "seri:tray-check-updates";
 
 pub type UiEventEmitter = Arc<dyn Fn(&str, serde_json::Value) + Send + Sync>;
 
