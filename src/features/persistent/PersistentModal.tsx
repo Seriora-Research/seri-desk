@@ -193,22 +193,19 @@ export function PersistentModal() {
     >
       <div className="ds-modal ds-animate-modal flex max-h-[88vh] w-full max-w-xl flex-col overflow-hidden rounded-[12px] bg-[var(--ds-bg-elevated)] text-[var(--ds-text-primary)]">
         {/* Header */}
-        <div className="flex items-start justify-between gap-3 border-b border-[var(--ds-border-color)] px-5 pt-5 pb-3.5">
+        <div className="flex items-center justify-between gap-3 border-b border-[var(--ds-border-color)] px-5 py-4">
           <div className="flex items-center gap-2.5">
             <div className="flex h-8 w-8 items-center justify-center rounded-[6px] bg-[var(--ds-bg-recessed)] text-[var(--ds-text-primary)]">
               <InfinityIcon className="h-4 w-4" strokeWidth={1.6} />
             </div>
-            <div>
+            <div className="flex items-center gap-1.5">
               <h2 className="text-[14.5px] font-semibold tracking-[-0.02em] text-[var(--ds-text-primary)]">
                 Persistent Mode
               </h2>
-              <p className="text-[11.5px] text-[var(--ds-text-muted)]">
-                Configure defaults once — then run{" "}
-                <code className="font-mono text-[var(--ds-text-secondary)]">
-                  /persistent &lt;goal&gt;
-                </code>{" "}
-                from any chat.
-              </p>
+              <InfoTooltip
+                label="Persistent Mode"
+                text="Runs autonomous work-verify-audit cycles persisted in SQLite across restarts. Save defaults once, then run /persistent <goal> from any chat."
+              />
             </div>
           </div>
           <button
@@ -224,21 +221,12 @@ export function PersistentModal() {
         {/* Body */}
         <div className="flex flex-1 flex-col gap-4 overflow-y-auto px-5 py-4">
           <div className="flex flex-col gap-1.5">
-            <div className="flex items-center gap-1.5">
-              <label
-                htmlFor="persistent-goal-input"
-                className="text-[11.5px] font-medium text-[var(--ds-text-secondary)]"
-              >
-                Goal{" "}
-                <span className="font-normal text-[var(--ds-text-muted)]">
-                  (leave blank to save defaults)
-                </span>
-              </label>
-              <InfoTooltip
-                label="Goal"
-                text="The long-horizon objective the agent will work on across cycles until verified or stopped."
-              />
-            </div>
+            <label
+              htmlFor="persistent-goal-input"
+              className="text-[11.5px] font-medium text-[var(--ds-text-secondary)]"
+            >
+              Goal
+            </label>
             <textarea
               id="persistent-goal-input"
               data-testid="persistent-goal-input"
@@ -252,15 +240,7 @@ export function PersistentModal() {
 
           {/* Model selector */}
           <div className="flex flex-col gap-1.5">
-            <div className="flex items-center gap-1.5">
-              <span className="text-[11.5px] font-medium text-[var(--ds-text-secondary)]">
-                Model
-              </span>
-              <InfoTooltip
-                label="Model"
-                text="The AI model used to execute each autonomous cycle and self-audit progress."
-              />
-            </div>
+            <span className="text-[11.5px] font-medium text-[var(--ds-text-secondary)]">Model</span>
             <SearchableModelPicker
               models={selectableModels}
               value={modelKey}
@@ -481,17 +461,12 @@ export function PersistentModal() {
           </div>
 
           <div className="flex items-center justify-between rounded-[12px] bg-[var(--ds-bg-recessed)] px-3.5 py-2.5">
-            <div>
-              <div className="flex items-center gap-1.5 text-[12px] font-medium text-[var(--ds-text-primary)]">
-                <span>Self-Audit Critic</span>
-                <InfoTooltip
-                  label="Self-Audit Critic"
-                  text="Audits real diff and test evidence after each cycle to prevent premature completion or infinite loops."
-                />
-              </div>
-              <div className="text-[11px] text-[var(--ds-text-muted)]">
-                Verifies concrete diff &amp; test evidence before accepting completion.
-              </div>
+            <div className="flex items-center gap-1.5 text-[12px] font-medium text-[var(--ds-text-primary)]">
+              <span>Self-Audit Critic</span>
+              <InfoTooltip
+                label="Self-Audit Critic"
+                text="Audits real diff and test evidence after each cycle before accepting completion."
+              />
             </div>
             <button
               type="button"
@@ -514,10 +489,7 @@ export function PersistentModal() {
         </div>
 
         {/* Footer */}
-        <div className="flex items-center justify-between gap-3 border-t border-[var(--ds-border-color)] bg-[var(--ds-bg-subtle)] px-5 py-3.5">
-          <span className="text-[11px] text-[var(--ds-text-muted)]">
-            Persisted in SQLite — survives restarts cleanly.
-          </span>
+        <div className="flex items-center justify-end gap-3 border-t border-[var(--ds-border-color)] bg-[var(--ds-bg-subtle)] px-5 py-3.5">
           <div className="flex items-center gap-2">
             <button
               type="button"

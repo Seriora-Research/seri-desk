@@ -21,7 +21,7 @@ import {
 } from "lucide-react";
 import { useEffect, useState } from "react";
 import type { ReflexAssertion, ReflexParam, ReflexStep_Serialize } from "../../bindings/tauri";
-import { Button, Modal } from "../../components/ui";
+import { Button, InfoTooltip, Modal } from "../../components/ui";
 import { type LiveReflexStepProgress, useAppSelector } from "../../stores/appStore";
 import { SubagentDotsSpinner } from "../chat/SubagentCard";
 
@@ -289,23 +289,20 @@ export function ReflexModal() {
             <div className="flex h-8 w-8 items-center justify-center rounded-[6px] bg-[var(--ds-bg-recessed)] text-[var(--ds-text-primary)]">
               <Zap className="h-4 w-4" strokeWidth={1.7} />
             </div>
-            <div>
-              <div className="flex items-center gap-2">
-                <h2
-                  id="reflex-modal-title"
-                  className="text-[14.5px] font-semibold tracking-[-0.02em] text-[var(--ds-text-primary)]"
-                >
-                  {reflexCompileDraft ? "Compile to Reflex" : "Reflexes"}
-                </h2>
-                <span className="rounded-full bg-[var(--ds-bg-recessed)] px-2 py-0.5 font-mono text-[10px] text-[var(--ds-text-secondary)]">
-                  0-token
-                </span>
-              </div>
-              <p className="text-[11.5px] text-[var(--ds-text-muted)]">
-                {reflexCompileDraft
-                  ? "Review and trim the deterministic steps before saving."
-                  : "Local deterministic procedures that replay in milliseconds."}
-              </p>
+            <div className="flex items-center gap-2">
+              <h2
+                id="reflex-modal-title"
+                className="text-[14.5px] font-semibold tracking-[-0.02em] text-[var(--ds-text-primary)]"
+              >
+                {reflexCompileDraft ? "Compile to Reflex" : "Reflexes"}
+              </h2>
+              <span className="rounded-full bg-[var(--ds-bg-recessed)] px-2 py-0.5 font-mono text-[10px] text-[var(--ds-text-secondary)]">
+                0-token
+              </span>
+              <InfoTooltip
+                label="Reflexes"
+                text="Local deterministic procedures compiled from chats that replay in milliseconds at 0 tokens through your permission rails."
+              />
             </div>
           </div>
 
@@ -421,9 +418,6 @@ export function ReflexModal() {
                         ({reflexCompileDraft.skippedSteps} non-replayable excluded)
                       </span>
                     )}
-                  </span>
-                  <span className="text-[11px] text-[var(--ds-text-muted)]">
-                    Click any step to inspect
                   </span>
                 </div>
 
@@ -555,30 +549,26 @@ export function ReflexModal() {
               </div>
 
               {/* Surgical Self-Healing toggle */}
-              <label className="flex cursor-pointer items-center justify-between gap-3 rounded-[12px] bg-[var(--ds-bg-recessed)] px-4 py-3 transition-colors hover:bg-[var(--ds-bg-hover)]">
-                <div className="min-w-0">
-                  <div className="text-[12.5px] font-medium text-[var(--ds-text-primary)]">
-                    Surgical Self-Healing
-                  </div>
-                  <p className="text-[11px] text-[var(--ds-text-muted)]">
-                    If a step breaks, repair only that step with AI and stage the patch in Pending
-                    Review.
-                  </p>
+              <div className="flex items-center justify-between gap-3 rounded-[12px] bg-[var(--ds-bg-recessed)] px-4 py-3">
+                <div className="flex items-center gap-1.5 text-[12.5px] font-medium text-[var(--ds-text-primary)]">
+                  <span>Surgical Self-Healing</span>
+                  <InfoTooltip
+                    label="Surgical Self-Healing"
+                    text="If a step breaks, repair only that step with AI and stage the patch in Pending Review."
+                  />
                 </div>
                 <input
                   type="checkbox"
+                  aria-label="Surgical Self-Healing"
                   checked={draftSelfHeal}
                   onChange={(e) => setDraftSelfHeal(e.target.checked)}
                   className="h-4 w-4 shrink-0 cursor-pointer accent-[var(--ds-accent)]"
                 />
-              </label>
+              </div>
             </div>
 
             {/* Footer */}
-            <div className="flex shrink-0 items-center justify-between border-t border-[var(--ds-border-color)] bg-[var(--ds-bg-subtle)] px-6 py-3.5">
-              <span className="text-[11.5px] text-[var(--ds-text-muted)]">
-                Runs locally through your permission rails at 0 tokens.
-              </span>
+            <div className="flex shrink-0 items-center justify-end border-t border-[var(--ds-border-color)] bg-[var(--ds-bg-subtle)] px-6 py-3.5">
               <div className="flex items-center gap-2">
                 <Button variant="ghost" size="sm" onClick={dismissReflexCompileDraft}>
                   Cancel
@@ -605,9 +595,8 @@ export function ReflexModal() {
               {reflexesLoading && reflexes.length === 0 ? (
                 <p className="px-2.5 py-4 text-[12px] text-[var(--ds-text-muted)]">Loading…</p>
               ) : reflexes.length === 0 ? (
-                <p className="px-2.5 py-4 text-[12px] leading-relaxed text-[var(--ds-text-muted)]">
-                  No Reflexes yet. Finish a multi-step task in chat and click{" "}
-                  <span className="text-[var(--ds-text-secondary)]">Compile current chat</span>.
+                <p className="px-2.5 py-4 text-[12px] text-[var(--ds-text-muted)]">
+                  No Reflexes yet.
                 </p>
               ) : (
                 <ul className="flex flex-1 flex-col gap-1 overflow-y-auto">
@@ -653,9 +642,8 @@ export function ReflexModal() {
                   <div className="flex h-10 w-10 items-center justify-center rounded-[12px] bg-[var(--ds-bg-recessed)]">
                     <Zap className="h-5 w-5 text-[var(--ds-text-muted)]" strokeWidth={1.5} />
                   </div>
-                  <p className="max-w-sm text-[12.5px] leading-relaxed text-[var(--ds-text-muted)]">
-                    Compile any successful agent conversation into a repeatable local Reflex that
-                    runs deterministically in milliseconds at 0 LLM tokens.
+                  <p className="text-[12.5px] text-[var(--ds-text-muted)]">
+                    Select a Reflex or compile the current chat.
                   </p>
                 </div>
               ) : (

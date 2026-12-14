@@ -15,7 +15,7 @@ import type {
   ProviderKind,
   ProviderStatusView_Serialize,
 } from "../../bindings/tauri";
-import { Badge, Button, Input } from "../../components/ui";
+import { Badge, Button, InfoTooltip, Input } from "../../components/ui";
 import { formatError } from "../../lib/ipc";
 import { useAppSelector } from "../../stores/appStore";
 import { AccountLabelEditor } from "./AccountLabelEditor";
@@ -350,14 +350,13 @@ function WebSearchSettingsCard() {
           <h4 className="text-[13px] font-semibold tracking-[-0.015em] text-[var(--ds-text-primary)]">
             Web Search Provider
           </h4>
+          <InfoTooltip
+            label="Web Search Provider"
+            text="Search backend for the built-in web_search tool in chat and web-enabled automations. API keys are stored in your OS Keychain."
+          />
         </div>
         <Badge variant="muted">{provider}</Badge>
       </div>
-
-      <p className="text-xs leading-relaxed text-[var(--ds-text-secondary)]">
-        Choose the search backend used by the built-in <span className="font-mono">web_search</span>{" "}
-        tool in chat and web-enabled automations. API keys are stored in your OS Keychain.
-      </p>
 
       <div className="flex flex-col gap-2.5">
         <label className="flex flex-col gap-1">
@@ -565,12 +564,11 @@ function SubagentRoleRoutesCard() {
         <h4 className="text-[13px] font-semibold tracking-[-0.015em] text-[var(--ds-text-primary)]">
           Subagent Role Routing
         </h4>
+        <InfoTooltip
+          label="Subagent Role Routing"
+          text="Assign dedicated models to built-in subagent roles. Unset roles inherit the active chat model."
+        />
       </div>
-
-      <p className="text-xs leading-relaxed text-[var(--ds-text-secondary)]">
-        Optionally assign dedicated models to built-in subagent roles. Unset roles inherit the
-        active chat model.
-      </p>
 
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <label className="flex flex-col gap-1">
@@ -735,16 +733,6 @@ export function ProvidersSettings() {
 
   return (
     <div className="flex flex-col gap-6" data-testid="providers-settings">
-      <div>
-        <h3 className="text-[13px] font-semibold tracking-[-0.015em] text-[var(--ds-text-primary)]">
-          API Keys &amp; Aggregators
-        </h3>
-        <p className="mt-0.5 text-xs text-[var(--ds-text-secondary)]">
-          Add one or more API keys per provider or aggregator. Secrets are stored in your OS
-          Keychain, never in plaintext config files.
-        </p>
-      </div>
-
       {loadError && (
         <div
           role="alert"
@@ -764,6 +752,10 @@ export function ProvidersSettings() {
             <h4 className="text-[13px] font-semibold tracking-[-0.015em] text-[var(--ds-text-primary)]">
               Add API Key
             </h4>
+            <InfoTooltip
+              label="API Keys"
+              text="Add one or more API keys per provider or aggregator. Secrets are stored in your OS Keychain, never in plaintext files."
+            />
           </div>
           <Badge dotColor="var(--ds-status-green-mid)">API Key</Badge>
         </div>
@@ -901,9 +893,7 @@ export function ProvidersSettings() {
         {providersLoading && !credentialAccounts ? (
           <p className="py-2 text-xs text-[var(--ds-text-muted)]">Loading API keys...</p>
         ) : apiKeys.length === 0 ? (
-          <p className="py-2 text-xs text-[var(--ds-text-muted)]">
-            No API keys configured yet. Choose a provider above to add one or more keys.
-          </p>
+          <p className="py-2 text-xs text-[var(--ds-text-muted)]">No API keys added.</p>
         ) : (
           <div className="divide-y divide-[var(--ds-border-color)]">
             {apiKeys.map((account) => (

@@ -623,9 +623,6 @@ export function ReviewInboxSettings() {
           {filteredReviews.length === 0 ? (
             <div className="py-8 text-center">
               <p className="text-xs font-medium text-[var(--ds-text-primary)]">All caught up.</p>
-              <p className="mt-1 text-xs text-[var(--ds-text-muted)]">
-                Proposed Policy, Memory, and Skill updates appear here with diffs for your approval.
-              </p>
             </div>
           ) : (
             <div className="divide-y divide-[var(--ds-border-color)]">
@@ -645,26 +642,32 @@ export function ReviewInboxSettings() {
       {tab === "policy" && (
         <div data-testid="policy-panel" className="flex flex-col gap-5">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-1 rounded-[6px] bg-[var(--ds-bg-recessed)] p-0.5">
-              {POLICY_TIERS.map((item) => {
-                const active = policyTier === item.id;
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    data-testid={`policy-tier-${item.id}`}
-                    aria-pressed={active}
-                    onClick={() => void loadPolicyOverview(item.id)}
-                    className={`ds-focus-ring rounded-[6px] px-2.5 py-1 text-xs font-medium transition-colors ${
-                      active
-                        ? "ds-border-small bg-[var(--ds-bg-elevated)] text-[var(--ds-text-primary)]"
-                        : "text-[var(--ds-text-secondary)] hover:text-[var(--ds-text-primary)]"
-                    }`}
-                  >
-                    {item.label}
-                  </button>
-                );
-              })}
+            <div className="flex items-center gap-2">
+              <div className="flex items-center gap-1 rounded-[6px] bg-[var(--ds-bg-recessed)] p-0.5">
+                {POLICY_TIERS.map((item) => {
+                  const active = policyTier === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      data-testid={`policy-tier-${item.id}`}
+                      aria-pressed={active}
+                      onClick={() => void loadPolicyOverview(item.id)}
+                      className={`ds-focus-ring rounded-[6px] px-2.5 py-1 text-xs font-medium transition-colors ${
+                        active
+                          ? "ds-border-small bg-[var(--ds-bg-elevated)] text-[var(--ds-text-primary)]"
+                          : "text-[var(--ds-text-secondary)] hover:text-[var(--ds-text-primary)]"
+                      }`}
+                    >
+                      {item.label}
+                    </button>
+                  );
+                })}
+              </div>
+              <InfoTooltip
+                label="Harness policy"
+                text={`Global harness behavior rules for the ${policyTier} tier, injected into the frozen session prompt (provenance lines are stripped automatically).`}
+              />
             </div>
 
             <span className="font-mono text-[11px] text-[var(--ds-text-muted)]">
@@ -672,13 +675,6 @@ export function ReviewInboxSettings() {
               {policyOverview?.maxRules ?? 12} rules
             </span>
           </div>
-
-          <p className="text-[11.5px] text-[var(--ds-text-secondary)]">
-            Global harness behavior rules for the{" "}
-            <strong className="font-medium text-[var(--ds-text-primary)]">{policyTier}</strong>{" "}
-            model tier. Loaded into the frozen session prompt (provenance lines are stripped from
-            the prompt automatically).
-          </p>
 
           {policyOverview?.regression?.regressed && (
             <div
@@ -789,18 +785,15 @@ export function ReviewInboxSettings() {
         <div className="flex flex-col gap-6">
           <div className="ds-border flex flex-col gap-4 rounded-[12px] bg-[var(--ds-bg-canvas)] px-4 py-3.5">
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="min-w-0 flex-1">
-                <div className="flex items-center gap-1.5">
-                  <Sparkles className="h-3.5 w-3.5 text-[var(--ds-text-muted)]" strokeWidth={1.5} />
-                  <h4 className="text-[13px] font-semibold tracking-[-0.015em] text-[var(--ds-text-primary)]">
-                    Background Archivist
-                  </h4>
-                  <InfoTooltip text="Quietly extracts durable project conventions, personal preferences, and reusable skills across sessions." />
-                </div>
-                <p className="mt-0.5 text-[11px] text-[var(--ds-text-secondary)]">
-                  Decouple memory curation from your chat model so weak models never pollute project
-                  memory.
-                </p>
+              <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                <Sparkles className="h-3.5 w-3.5 text-[var(--ds-text-muted)]" strokeWidth={1.5} />
+                <h4 className="text-[13px] font-semibold tracking-[-0.015em] text-[var(--ds-text-primary)]">
+                  Background Archivist
+                </h4>
+                <InfoTooltip
+                  label="Background Archivist"
+                  text="Quietly extracts durable project conventions, personal preferences, and reusable skills across sessions — decoupled from your chat model so weak models never pollute memory."
+                />
               </div>
 
               <button
@@ -909,9 +902,7 @@ export function ReviewInboxSettings() {
                   <InfoTooltip text="Prevents weak local models (7B/8B) from writing noisy memories when no dedicated Curator Model is selected." />
                 </div>
               ) : (
-                <span className="text-[11px] text-[var(--ds-text-muted)]">
-                  Covers HTTP chats, Antigravity ACP, /persistent, and /swarm.
-                </span>
+                <span />
               )}
 
               <Button
@@ -937,17 +928,11 @@ export function ReviewInboxSettings() {
               data-testid="memory-auto-writes-section"
               className="ds-border flex flex-col gap-2 rounded-[12px] bg-[var(--ds-bg-canvas)] px-4 py-3"
             >
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-1.5">
-                  <History className="h-3.5 w-3.5 text-[var(--ds-text-muted)]" strokeWidth={1.5} />
-                  <h4 className="text-xs font-medium text-[var(--ds-text-primary)]">
-                    Recent auto-saved memories ({memoryAutoWrites.filter((w) => !w.reverted).length}
-                    )
-                  </h4>
-                </div>
-                <span className="text-[10.5px] text-[var(--ds-text-muted)]">
-                  1-click reversible
-                </span>
+              <div className="flex items-center gap-1.5">
+                <History className="h-3.5 w-3.5 text-[var(--ds-text-muted)]" strokeWidth={1.5} />
+                <h4 className="text-xs font-medium text-[var(--ds-text-primary)]">
+                  Recent auto-saved memories ({memoryAutoWrites.filter((w) => !w.reverted).length})
+                </h4>
               </div>
               <ul className="divide-y divide-[var(--ds-border-color)]">
                 {memoryAutoWrites.slice(0, 6).map((entry) => (
@@ -1032,22 +1017,18 @@ export function ReviewInboxSettings() {
                 : []),
             ].map((item) => (
               <div key={item.scope} className="flex flex-col gap-2 py-4 first:pt-0 last:pb-0">
-                <div className="flex items-start justify-between gap-2">
-                  <div>
-                    <div className="flex items-center gap-2">
-                      <label
-                        htmlFor={`memory-editor-${item.scope}`}
-                        className="text-xs font-medium text-[var(--ds-text-primary)]"
-                      >
-                        {item.title}
-                      </label>
-                      <span className="font-mono text-[10.5px] text-[var(--ds-text-muted)]">
-                        {item.fileLabel}
-                      </span>
-                    </div>
-                    <p className="mt-0.5 text-[11px] text-[var(--ds-text-secondary)]">
-                      {item.hint}
-                    </p>
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <label
+                      htmlFor={`memory-editor-${item.scope}`}
+                      className="text-xs font-medium text-[var(--ds-text-primary)]"
+                    >
+                      {item.title}
+                    </label>
+                    <span className="font-mono text-[10.5px] text-[var(--ds-text-muted)]">
+                      {item.fileLabel}
+                    </span>
+                    <InfoTooltip label={item.title} text={item.hint} />
                   </div>
                   <span className="shrink-0 font-mono text-[10.5px] text-[var(--ds-text-muted)]">
                     {item.value.length} / {item.cap} chars

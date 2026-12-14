@@ -414,7 +414,7 @@ export function SettingsModal() {
 
         {/* Right section content */}
         <div className="flex min-w-0 flex-1 flex-col bg-[var(--ds-bg-elevated)]">
-          <div className="flex shrink-0 items-start justify-between gap-4 border-b border-[var(--ds-border-color)] px-6 pt-5 pb-3.5">
+          <div className="flex shrink-0 items-center justify-between gap-4 border-b border-[var(--ds-border-color)] px-6 py-4">
             <div className="min-w-0">
               <div className="text-[10.5px] font-medium tracking-[0.04em] text-[var(--ds-text-muted)]">
                 {currentSpec?.categoryLabel ?? "Settings"}
@@ -422,11 +422,6 @@ export function SettingsModal() {
               <h3 className="mt-0.5 text-[15px] font-semibold tracking-[-0.02em] text-[var(--ds-text-primary)]">
                 {currentSpec?.label ?? "Settings"}
               </h3>
-              {currentSpec?.subtitle && (
-                <p className="mt-0.5 text-[11.5px] text-[var(--ds-text-secondary)]">
-                  {currentSpec.subtitle}
-                </p>
-              )}
             </div>
 
             <button

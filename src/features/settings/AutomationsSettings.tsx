@@ -18,7 +18,7 @@ import type {
   ScheduleRecord_Serialize,
   ScheduleRunStatus,
 } from "../../bindings/tauri";
-import { Badge, Button, Input } from "../../components/ui";
+import { Badge, Button, InfoTooltip, Input } from "../../components/ui";
 import { formatError } from "../../lib/ipc";
 import { useAppSelector } from "../../stores/appStore";
 
@@ -209,17 +209,15 @@ export function AutomationsSettings() {
               <Shield className="h-2.5 w-2.5" strokeWidth={1.75} />
               <span>Read-Only Sandbox</span>
             </Badge>
+            <InfoTooltip
+              label="Read-Only Sandbox"
+              text="Unattended runs execute in read-only mode (no file writes or shell commands). Missed slots during sleep are skipped, and 3 consecutive failures auto-pause the schedule."
+            />
           </div>
           <span className="font-mono text-[10.5px] text-[var(--ds-text-muted)]">
             Project: {activeProject?.name ?? activeProjectId}
           </span>
         </div>
-
-        <p className="text-[11.5px] leading-relaxed text-[var(--ds-text-secondary)]">
-          Unattended runs strictly execute in read-only mode (no file writes or shell commands).
-          Missed slots during sleep are skipped without stampedes, and 3 consecutive failures
-          auto-pause the schedule.
-        </p>
 
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <div className="flex flex-col gap-1">
@@ -273,12 +271,15 @@ export function AutomationsSettings() {
             </label>
 
             <div className="flex flex-col gap-1">
-              <label
-                htmlFor="schedule-cadence-value"
-                className="text-[11px] text-[var(--ds-text-secondary)]"
-              >
-                Value
-              </label>
+              <div className="flex items-center gap-1">
+                <label
+                  htmlFor="schedule-cadence-value"
+                  className="text-[11px] text-[var(--ds-text-secondary)]"
+                >
+                  Value
+                </label>
+                <InfoTooltip label="Cadence value" text={cadenceMeta.hint} />
+              </div>
               <Input
                 id="schedule-cadence-value"
                 value={cadenceValue}
@@ -343,8 +344,6 @@ export function AutomationsSettings() {
             </div>
           )}
         </div>
-
-        <p className="text-[11px] text-[var(--ds-text-muted)]">{cadenceMeta.hint}</p>
 
         <label className="flex flex-col gap-1">
           <span className="text-[11px] text-[var(--ds-text-secondary)]">Prompt</span>
@@ -415,9 +414,7 @@ export function AutomationsSettings() {
         </div>
 
         {schedules.length === 0 ? (
-          <p className="py-2 text-xs text-[var(--ds-text-muted)]">
-            No scheduled tasks configured for this project yet.
-          </p>
+          <p className="py-2 text-xs text-[var(--ds-text-muted)]">No schedules yet.</p>
         ) : (
           <div className="divide-y divide-[var(--ds-border-color)]">
             {schedules.map((schedule) => {

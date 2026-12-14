@@ -10,7 +10,7 @@ import {
 } from "lucide-react";
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import type { CheckpointRecord, RestoreOutcome, RestorePlan } from "../../bindings/tauri";
-import { Badge, Button } from "../../components/ui";
+import { Badge, Button, InfoTooltip } from "../../components/ui";
 import { formatError } from "../../lib/ipc";
 import { RelativeTime } from "../../lib/relativeTime";
 import { useAppSelector } from "../../stores/appStore";
@@ -186,13 +186,14 @@ export const CheckpointPanel = memo(function CheckpointPanel({
             className="ds-border rounded-[12px] bg-[var(--ds-bg-canvas)] p-3"
           >
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="min-w-0">
-                <div className="text-xs font-medium text-[var(--ds-text-primary)]">
+              <div className="flex min-w-0 items-center gap-1.5">
+                <div className="truncate text-xs font-medium text-[var(--ds-text-primary)]">
                   Restore preview: {selectedCheckpoint.summary}
                 </div>
-                <div className="text-[11px] text-[var(--ds-text-muted)]">
-                  A pre-undo checkpoint will be saved before modifying disk files.
-                </div>
+                <InfoTooltip
+                  label="Restore preview"
+                  text="A pre-undo checkpoint is saved automatically before modifying disk files."
+                />
               </div>
               <div className="flex items-center gap-1.5">
                 <Button

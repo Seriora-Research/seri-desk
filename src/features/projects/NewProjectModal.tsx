@@ -70,18 +70,13 @@ export function NewProjectModal() {
       className="max-w-lg"
     >
       <form onSubmit={(event) => void handleSubmit(event)} className="flex flex-col">
-        <div className="flex items-start justify-between px-5 pt-5 pb-3">
-          <div>
-            <h2
-              id="new-project-title"
-              className="text-[14px] font-medium tracking-[-0.02em] text-[var(--ds-text-primary)]"
-            >
-              New Project
-            </h2>
-            <p className="mt-0.5 text-xs text-[var(--ds-text-muted)]">
-              Attach one or more local workspace folders.
-            </p>
-          </div>
+        <div className="flex items-center justify-between px-5 pt-5 pb-3">
+          <h2
+            id="new-project-title"
+            className="text-[14px] font-medium tracking-[-0.02em] text-[var(--ds-text-primary)]"
+          >
+            New Project
+          </h2>
           <Button variant="ghost" size="icon" aria-label="Close modal" onClick={handleClose}>
             <X className="h-4 w-4" strokeWidth={1.5} />
           </Button>
@@ -134,7 +129,7 @@ export function NewProjectModal() {
               </Button>
             </div>
 
-            {roots.length > 0 ? (
+            {roots.length > 0 && (
               <ul className="flex flex-wrap gap-1.5 pt-1">
                 {roots.map((root) => (
                   <li
@@ -153,10 +148,6 @@ export function NewProjectModal() {
                   </li>
                 ))}
               </ul>
-            ) : (
-              <p className="text-[11px] text-[var(--ds-text-muted)]">
-                No folders selected yet. You can add or edit roots later in Settings.
-              </p>
             )}
           </div>
         </div>

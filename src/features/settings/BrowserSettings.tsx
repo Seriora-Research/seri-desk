@@ -1,7 +1,7 @@
 import { AlertCircle, Check, Globe, RefreshCw, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import type { BrowserKind } from "../../bindings/tauri";
-import { Badge, Button, Input } from "../../components/ui";
+import { Badge, Button, InfoTooltip, Input } from "../../components/ui";
 import { formatError } from "../../lib/ipc";
 import { useAppSelector } from "../../stores/appStore";
 
@@ -104,24 +104,19 @@ export function BrowserSettings() {
 
   return (
     <div data-testid="browser-settings" className="flex flex-col gap-6">
-      <div className="flex items-start justify-between gap-4">
-        <div className="space-y-1">
-          <p className="text-[12.5px] leading-relaxed text-[var(--ds-text-secondary)]">
-            Drive your installed Chromium browser via Chrome DevTools Protocol (CDP) inside a
-            disposable isolated profile. Never touches your personal cookies or passwords; idle
-            sessions close after 5 minutes.
-          </p>
-          <div className="flex flex-wrap items-center gap-2 pt-1 text-[11.5px] text-[var(--ds-text-muted)]">
-            <span data-testid="browser-detected-summary">
-              {browserStatus?.binaryFound
-                ? browserKindLabel(browserStatus.browserKind)
-                : "No browser detected"}
-            </span>
-            <span>·</span>
-            <span data-testid="browser-active-count">
-              {activeCount} running (ephemeral profile)
-            </span>
-          </div>
+      <div className="flex items-center justify-between gap-4">
+        <div className="flex flex-wrap items-center gap-2 text-[11.5px] text-[var(--ds-text-muted)]">
+          <span data-testid="browser-detected-summary">
+            {browserStatus?.binaryFound
+              ? browserKindLabel(browserStatus.browserKind)
+              : "No browser detected"}
+          </span>
+          <span>·</span>
+          <span data-testid="browser-active-count">{activeCount} running (ephemeral profile)</span>
+          <InfoTooltip
+            label="Native Browser"
+            text="Drives your installed Chromium browser via CDP inside a disposable isolated profile. Never touches your personal cookies or passwords; idle sessions close after 5 minutes."
+          />
         </div>
 
         <Button
@@ -158,14 +153,14 @@ export function BrowserSettings() {
 
       <section className="divide-y divide-[var(--ds-border-color)]">
         <div className="flex items-center justify-between gap-4 py-3">
-          <div className="min-w-0 space-y-0.5">
-            <div className="text-[13px] font-medium text-[var(--ds-text-primary)]">
+          <div className="flex min-w-0 items-center gap-1.5">
+            <span className="text-[13px] font-medium text-[var(--ds-text-primary)]">
               Enable Native Browser (CDP)
-            </div>
-            <p className="text-[12px] text-[var(--ds-text-secondary)]">
-              Allow the agent to open pages, inspect accessibility trees, click, type, and capture
-              screenshots.
-            </p>
+            </span>
+            <InfoTooltip
+              label="Enable Native Browser"
+              text="Allow the agent to open pages, inspect accessibility trees, click, type, and capture screenshots."
+            />
           </div>
           <button
             type="button"
@@ -191,14 +186,14 @@ export function BrowserSettings() {
         </div>
 
         <div className="flex items-center justify-between gap-4 py-3">
-          <div className="min-w-0 space-y-0.5">
-            <div className="text-[13px] font-medium text-[var(--ds-text-primary)]">
+          <div className="flex min-w-0 items-center gap-1.5">
+            <span className="text-[13px] font-medium text-[var(--ds-text-primary)]">
               Headless mode
-            </div>
-            <p className="text-[12px] text-[var(--ds-text-secondary)]">
-              Run browser sessions silently in the background. Turn off for a visible window when
-              handing off logins or reviews.
-            </p>
+            </span>
+            <InfoTooltip
+              label="Headless mode"
+              text="Run browser sessions silently in the background. Turn off for a visible window when handing off logins or reviews."
+            />
           </div>
           <button
             type="button"
@@ -226,14 +221,14 @@ export function BrowserSettings() {
         </div>
 
         <div className="flex items-center justify-between gap-4 py-3">
-          <div className="min-w-0 space-y-0.5">
-            <div className="text-[13px] font-medium text-[var(--ds-text-primary)]">
+          <div className="flex min-w-0 items-center gap-1.5">
+            <span className="text-[13px] font-medium text-[var(--ds-text-primary)]">
               Allow localhost URLs
-            </div>
-            <p className="text-[12px] text-[var(--ds-text-secondary)]">
-              Permit navigation to local dev servers (localhost / 127.0.0.1) while cloud metadata
-              and private LAN hosts remain blocked.
-            </p>
+            </span>
+            <InfoTooltip
+              label="Allow localhost URLs"
+              text="Permit navigation to local dev servers (localhost / 127.0.0.1) while cloud metadata and private LAN hosts remain blocked."
+            />
           </div>
           <button
             type="button"
