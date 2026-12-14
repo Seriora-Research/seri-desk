@@ -5,6 +5,9 @@ use seri_storage::models::ScheduleRunStatus;
 use specta_typescript::Typescript;
 use tauri::{Emitter, Manager};
 use tauri_specta::{collect_commands, Builder};
+use tokio::sync::Semaphore;
+
+const MAX_CONCURRENT_ARTIFACT_READS: usize = 16;
 
 pub mod acp;
 pub mod arena;
@@ -213,6 +216,8 @@ pub fn run() {
             .expect("failed to export TypeScript bindings");
     }
 
+    let artifact_semaphore = Arc::new(Semaphore::new(MAX_CONCURRENT_ARTIFACT_READS));
+
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
@@ -249,10 +254,43 @@ pub fn run() {
                 }
             }
         })
-        .register_uri_scheme_protocol("seri-artifact", |ctx, request| {
-            let app_state = ctx.app_handle().state::<state::AppState>();
-            state::handle_artifact_request(&app_state, &request.uri().to_string())
-        })
+        .register_asynchronous_uri_scheme_protocol(
+            "seri-artifact",
+            move |ctx, request, responder| {
+                let app_handle = ctx.app_handle().clone();
+                let uri = request.uri().to_string();
+                let semaphore = Arc::clone(&artifact_semaphore);
+                tauri::async_runtime::spawn(async move {
+                    let response = match app_handle
+                        .try_state::<state::AppState>()
+                        .map(|s| s.inner().clone())
+                    {
+                        None => state::artifact_error_response(
+                            tauri::http::StatusCode::SERVICE_UNAVAILABLE,
+                            "application state unavailable",
+                        ),
+                        Some(app_state) => match semaphore.acquire_owned().await {
+                            Err(_) => state::artifact_error_response(
+                                tauri::http::StatusCode::SERVICE_UNAVAILABLE,
+                                "artifact protocol unavailable",
+                            ),
+                            Ok(_permit) => match tokio::task::spawn_blocking(move || {
+                                state::handle_artifact_request(&app_state, &uri)
+                            })
+                            .await
+                            {
+                                Ok(resp) => resp,
+                                Err(_) => state::artifact_error_response(
+                                    tauri::http::StatusCode::INTERNAL_SERVER_ERROR,
+                                    "artifact worker failed",
+                                ),
+                            },
+                        },
+                    };
+                    responder.respond(response);
+                });
+            },
+        )
         .invoke_handler(builder.invoke_handler())
         .setup(move |app| {
             let data_dir = state::resolve_data_dir(app.handle())?;
@@ -265,8 +303,13 @@ pub fn run() {
                 desktop::get_desktop_preferences_impl(&app_state).unwrap_or_default();
             let scheduler_cancel = app_state.scheduler_cancel.clone();
             let trajectories_bg = app_state.trajectories.clone();
+            let db_bg = app_state.db.clone();
             tauri::async_runtime::spawn(async move {
                 trajectories_bg.ensure_background_writer();
+                let _ = tokio::task::spawn_blocking(move || {
+                    let _ = db_bg.mark_interrupted_persistent_runs_paused();
+                })
+                .await;
             });
             app.manage(app_state);
             desktop::register_updater_if_configured(app.handle())?;

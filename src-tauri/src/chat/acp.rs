@@ -26,8 +26,8 @@ use crate::state::{AppState, SessionInterruptPayload, SESSION_INTERRUPT_REQUESTE
 
 use super::routing::credential_kind_to_str;
 use super::{
-    build_user_message_parts, derive_session_title, load_session_transcript_impl, SendChatInput,
-    SessionStateGuard, SessionTranscriptView, TurnOriginMeta, DEFAULT_SESSION_TITLE,
+    build_transcript_view_from_archive, build_user_message_parts, derive_session_title,
+    SendChatInput, SessionStateGuard, SessionTranscriptView, TurnOriginMeta, DEFAULT_SESSION_TITLE,
 };
 
 const ACP_PROMPT_DEFAULT_TIMEOUT: Duration = Duration::from_secs(15 * 60);
@@ -490,7 +490,7 @@ where
                     true,
                 );
             }
-            load_session_transcript_impl(state, &session_id)
+            build_transcript_view_from_archive(state, &session_id, archive)
         }
         Err(AcpError::Cancelled) => {
             on_event.push(TurnEvent::Done {
@@ -501,7 +501,7 @@ where
             state_guard.set_final(SessionAgentState::Idle);
             drop(state_guard);
             drop(turn_guard);
-            load_session_transcript_impl(state, &session_id)
+            build_transcript_view_from_archive(state, &session_id, archive)
         }
         Err(err) => {
             let msg = format_acp_error("session/prompt", &err, &client.stderr_tail());

@@ -27,7 +27,6 @@ use crate::compaction::{
 use crate::error::CoreError;
 use crate::events::{DenialKind, DoneReason, TurnEvent};
 use crate::history::{
-    close_unanswered_tool_calls, drop_incomplete_tool_calls, estimate_window_tokens,
     is_incomplete_tool_call_arguments, strip_unsupported_images, ConversationArchive,
 };
 
@@ -148,6 +147,10 @@ pub enum ToolExecutionOutcome {
 
 pub trait ToolExecutor: Send + Sync {
     fn definitions(&self) -> Vec<ToolDefinition>;
+
+    fn definitions_version(&self) -> u64 {
+        0
+    }
 
     fn is_read_only(&self, name: &str) -> bool;
 
@@ -513,8 +516,11 @@ where
     let mut last_step_tool_signature: Option<String> = None;
     let mut identical_tool_streak: u32 = 0;
 
-    drop_incomplete_tool_calls(&mut archive.messages, archive.compact.window_start);
-    close_unanswered_tool_calls(&mut archive.messages);
+    archive.drop_incomplete_tool_calls();
+    archive.close_unanswered_tool_calls();
+
+    let mut cached_tool_version = tools.definitions_version();
+    let mut cached_tool_definitions = tools.definitions();
 
     for iteration in 0..ctx.config.max_iterations {
         if turn_cancel.is_cancelled() {
@@ -535,7 +541,7 @@ where
 
         emit_live_trims(archive, usable_input, &mut on_event);
 
-        let mut estimated_tokens = estimate_window_tokens(&archive.active_window());
+        let mut estimated_tokens = archive.estimate_active_window_tokens();
         if let Some(hold) = compaction_hold {
             compaction_hold = hold.tick(estimated_tokens, usable_input);
         }
@@ -652,8 +658,6 @@ where
                 );
             }
 
-            emit_live_trims(archive, usable_input, &mut on_event);
-
             let mut outbound = archive.active_window();
             let removed_images = strip_unsupported_images(
                 &mut outbound,
@@ -668,14 +672,23 @@ where
                 });
             }
 
-            let mut request = ctx.base_request.clone();
-            request.messages = outbound;
-            request.tools = tools.definitions();
-            request.max_output_tokens = current_max_output;
+            let current_tool_version = tools.definitions_version();
+            if current_tool_version != cached_tool_version {
+                cached_tool_definitions = tools.definitions();
+                cached_tool_version = current_tool_version;
+            }
+
+            let request = build_step_request(
+                &ctx.base_request,
+                outbound,
+                cached_tool_definitions.clone(),
+                current_max_output,
+            );
 
             match execute_stream_step(
                 streamer,
                 request,
+                &ctx.base_request.provider_id,
                 ctx.config.pricing.as_ref(),
                 turn_cancel.clone(),
                 &mut on_event,
@@ -779,11 +792,12 @@ where
                                 message: err.to_string(),
                             });
                             if let Some(db) = db {
-                                let _ = archive.persist_to_db(
-                                    db,
-                                    &ctx.session_id,
-                                    &withheld_tool_call_ids,
-                                );
+                                if archive
+                                    .persist_to_db(db, &ctx.session_id, &withheld_tool_call_ids)
+                                    .is_ok()
+                                {
+                                    archive.mark_persisted();
+                                }
                             }
                             return Err(CoreError::Provider(err));
                         }
@@ -806,11 +820,12 @@ where
                                 message: compaction_err.to_string(),
                             });
                             if let Some(db) = db {
-                                let _ = archive.persist_to_db(
-                                    db,
-                                    &ctx.session_id,
-                                    &withheld_tool_call_ids,
-                                );
+                                if archive
+                                    .persist_to_db(db, &ctx.session_id, &withheld_tool_call_ids)
+                                    .is_ok()
+                                {
+                                    archive.mark_persisted();
+                                }
                             }
                             return Err(compaction_err);
                         }
@@ -874,7 +889,12 @@ where
                         message: err.to_string(),
                     });
                     if let Some(db) = db {
-                        let _ = archive.persist_to_db(db, &ctx.session_id, &withheld_tool_call_ids);
+                        if archive
+                            .persist_to_db(db, &ctx.session_id, &withheld_tool_call_ids)
+                            .is_ok()
+                        {
+                            archive.mark_persisted();
+                        }
                     }
                     return Err(CoreError::Provider(err));
                 }
@@ -1027,7 +1047,7 @@ where
 
         let mut tool_results: Vec<ContentPart> = Vec::with_capacity(step.tool_calls.len());
         let mut answered_ids: HashSet<String> = HashSet::with_capacity(step.tool_calls.len());
-        let mut read_batch: Vec<PlannedToolCall> = Vec::new();
+        let mut read_batch: Vec<&PlannedToolCall> = Vec::new();
         let mut plan_submitted = false;
         let mut stop_after_destructive = false;
 
@@ -1080,7 +1100,7 @@ where
                 continue;
             }
             if tools.is_read_only(&call.name) {
-                read_batch.push(call.clone());
+                read_batch.push(call);
                 continue;
             }
 
@@ -1316,10 +1336,40 @@ where
     }
 }
 
+fn build_step_request(
+    base: &StreamRequest,
+    messages: Vec<ChatMessage>,
+    tools: Vec<ToolDefinition>,
+    max_output_tokens: Option<u32>,
+) -> StreamRequest {
+    StreamRequest {
+        provider_id: base.provider_id.clone(),
+        model_id: base.model_id.clone(),
+        credential_kind: base.credential_kind,
+        base_url: base.base_url.clone(),
+        api_key: base.api_key.clone(),
+        extra_headers: base.extra_headers.clone(),
+        system_prompt: base.system_prompt.clone(),
+        messages,
+        tools,
+        max_output_tokens,
+        temperature: base.temperature,
+        seed: base.seed,
+        reasoning_effort: base.reasoning_effort,
+        capabilities: base.capabilities.clone(),
+        reasoning_support: base.reasoning_support.clone(),
+        openrouter: base.openrouter.clone(),
+        service_tier: base.service_tier.clone(),
+        ollama_num_ctx: base.ollama_num_ctx,
+        openrouter_sort: base.openrouter_sort.clone(),
+        stall: base.stall,
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn finish_and_persist<F>(
     reason: DoneReason,
-    archive: &ConversationArchive,
+    archive: &mut ConversationArchive,
     db: Option<&Database>,
     session_id: &str,
     withheld_tool_call_ids: &HashSet<String>,
@@ -1334,6 +1384,7 @@ where
 {
     if let Some(db) = db {
         archive.persist_to_db(db, session_id, withheld_tool_call_ids)?;
+        archive.mark_persisted();
     }
     let total_cost = aggregate_costs(step_costs);
     on_event(TurnEvent::Done {
@@ -1379,6 +1430,7 @@ fn step_tool_signature(calls: &[PlannedToolCall]) -> String {
 async fn execute_stream_step<F>(
     streamer: &dyn ModelStreamer,
     request: StreamRequest,
+    default_provider: &str,
     pricing: Option<&ModelPricing>,
     cancel: CancellationToken,
     on_event: &mut F,
@@ -1387,7 +1439,6 @@ where
     F: FnMut(TurnEvent),
 {
     let credential_kind = request.credential_kind;
-    let default_provider = request.provider_id.clone();
     let started = Instant::now();
     let mut stream = streamer
         .stream(request, cancel.clone())
@@ -1551,7 +1602,7 @@ where
         tool_calls,
         usage,
         cost,
-        served_provider: served_provider.unwrap_or(default_provider),
+        served_provider: served_provider.unwrap_or_else(|| default_provider.to_string()),
         latency_ms,
         refusal,
     })
@@ -1559,7 +1610,7 @@ where
 
 #[allow(clippy::too_many_arguments)]
 async fn flush_read_batch<F>(
-    read_batch: &mut Vec<PlannedToolCall>,
+    read_batch: &mut Vec<&PlannedToolCall>,
     ctx: &TurnContext,
     tools: &dyn ToolExecutor,
     cancel: CancellationToken,
@@ -2886,5 +2937,132 @@ mod tests {
         assert_eq!(outcome.iterations, 4);
         assert_eq!(warnings.len(), 2);
         assert!(warnings[0].contains("Loop detected"));
+    }
+
+    #[tokio::test]
+    async fn run_turn_caches_tool_definitions_and_refreshes_on_version_change() {
+        use std::sync::atomic::AtomicU64;
+
+        struct VersionedToolExecutor {
+            version: AtomicU64,
+            definitions_calls: AtomicUsize,
+            execute_calls: AtomicUsize,
+        }
+
+        impl ToolExecutor for VersionedToolExecutor {
+            fn definitions(&self) -> Vec<ToolDefinition> {
+                self.definitions_calls.fetch_add(1, Ordering::SeqCst);
+                let ver = self.version.load(Ordering::SeqCst);
+                vec![ToolDefinition {
+                    name: format!("tool_v{ver}"),
+                    description: "versioned tool".to_string(),
+                    parameters: json!({"type": "object"}),
+                }]
+            }
+
+            fn definitions_version(&self) -> u64 {
+                self.version.load(Ordering::SeqCst)
+            }
+
+            fn is_read_only(&self, _name: &str) -> bool {
+                true
+            }
+
+            fn execute<'a>(
+                &'a self,
+                _name: &'a str,
+                _arguments: &'a Value,
+                _ctx: ToolCallContext,
+                _cancel: CancellationToken,
+            ) -> Pin<Box<dyn Future<Output = ToolExecutionOutcome> + Send + 'a>> {
+                let call_num = self.execute_calls.fetch_add(1, Ordering::SeqCst);
+                if call_num == 1 {
+                    self.version.store(1, Ordering::SeqCst);
+                }
+                Box::pin(async {
+                    ToolExecutionOutcome::Ok {
+                        output: "ok".to_string(),
+                        output_preview: "ok".to_string(),
+                    }
+                })
+            }
+        }
+
+        let (db, session_id) = setup_db_session();
+        let registry = SessionTurnRegistry::new();
+        let (streamer, seen) = ScriptedStreamer::from_results(vec![
+            Ok(vec![
+                Ok(StreamChunk::ToolCallComplete {
+                    id: "c1".to_string(),
+                    name: "tool_v0".to_string(),
+                    arguments: json!({"step": 1}),
+                }),
+                Ok(StreamChunk::Done {
+                    finish_reason: FinishReason::ToolCalls,
+                }),
+            ]),
+            Ok(vec![
+                Ok(StreamChunk::ToolCallComplete {
+                    id: "c2".to_string(),
+                    name: "tool_v0".to_string(),
+                    arguments: json!({"step": 2}),
+                }),
+                Ok(StreamChunk::Done {
+                    finish_reason: FinishReason::ToolCalls,
+                }),
+            ]),
+            Ok(vec![
+                Ok(StreamChunk::TextDelta("All done.".to_string())),
+                Ok(StreamChunk::Done {
+                    finish_reason: FinishReason::Stop,
+                }),
+            ]),
+        ]);
+        let (summarizer, _) =
+            StubSummarizer::new(r#"{"goal":"g","progress":"p","blockers":"","next_steps":"n"}"#);
+        let tools = VersionedToolExecutor {
+            version: AtomicU64::new(0),
+            definitions_calls: AtomicUsize::new(0),
+            execute_calls: AtomicUsize::new(0),
+        };
+
+        let mut archive =
+            ConversationArchive::from_messages(vec![text_msg(MessageRole::User, "Run steps")]);
+        let ctx = TurnContext {
+            project_id: GENERAL_PROJECT_ID.to_string(),
+            session_id,
+            workspace_roots: Vec::new(),
+            base_request: base_request("anthropic", true),
+            config: TurnConfig::default(),
+            compaction_hold: None,
+        };
+
+        let outcome = run_turn(
+            ctx,
+            &mut archive,
+            &db,
+            &registry,
+            &streamer,
+            &summarizer,
+            &tools,
+            CancellationToken::new(),
+            |_| {},
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(outcome.reason, DoneReason::NoToolCall);
+        assert_eq!(outcome.iterations, 3);
+        // Built once initially (reused on iteration 2) and rebuilt once after version bumped to 1.
+        assert_eq!(tools.definitions_calls.load(Ordering::SeqCst), 2);
+        let requests = seen.lock().unwrap();
+        assert_eq!(requests.len(), 3);
+        assert_eq!(requests[0].tools[0].name, "tool_v0");
+        assert_eq!(requests[1].tools[0].name, "tool_v0");
+        assert_eq!(requests[2].tools[0].name, "tool_v1");
+        // Token estimates cached for historical messages and persisted state marked clean.
+        assert!(archive.cached_token_estimate(0).is_some());
+        assert_eq!(archive.dirty_from(), archive.messages.len());
+        assert_eq!(archive.persisted_len(), archive.messages.len());
     }
 }

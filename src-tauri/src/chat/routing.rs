@@ -512,40 +512,69 @@ fn find_enriched_catalog_model_in_db(
         return (Some(exact.clone()), exact.clone());
     }
 
-    let mut models = (*snapshot).clone();
-    let (found_in_db, target_idx) = if let Some(fallback) = models
+    let (found_in_db, target) = if let Some(fallback) = snapshot
         .iter()
         .find(|m| m.provider_id == provider_id && m.model_id == model_id)
-        .cloned()
     {
         let mut adapted = fallback.clone();
         adapted.credential_kind = preferred_credential;
         if preferred_credential == CredentialKind::Subscription {
             adapted.pricing = None;
         }
-        models.push(adapted);
-        (Some(fallback), models.len() - 1)
+        (Some(fallback.clone()), adapted)
     } else {
-        models.push(CatalogModel {
-            provider_id: provider_id.to_string(),
-            model_id: model_id.to_string(),
-            display_name: model_id.to_string(),
-            credential_kind: preferred_credential,
-            context_window: DEFAULT_CONTEXT_WINDOW,
-            max_output_tokens: 0,
-            supports_tool_calling: true,
-            supports_vision: false,
-            reasoning: ReasoningSupport::None,
-            pricing: None,
-            context_tiers: Vec::new(),
-            speed_tiers: Vec::new(),
-            model_tier: ModelTier::default(),
-        });
-        (None, models.len() - 1)
+        (
+            None,
+            CatalogModel {
+                provider_id: provider_id.to_string(),
+                model_id: model_id.to_string(),
+                display_name: model_id.to_string(),
+                credential_kind: preferred_credential,
+                context_window: DEFAULT_CONTEXT_WINDOW,
+                max_output_tokens: 0,
+                supports_tool_calling: true,
+                supports_vision: false,
+                reasoning: ReasoningSupport::None,
+                pricing: None,
+                context_tiers: Vec::new(),
+                speed_tiers: Vec::new(),
+                model_tier: ModelTier::default(),
+            },
+        )
     };
 
-    enrich_catalog_models(&mut models, &HashSet::new());
-    let enriched = models.swap_remove(target_idx);
+    let needs_ref_pricing =
+        target.pricing.is_none() && target.credential_kind != CredentialKind::Local;
+    let target_slug_tail = model_id
+        .rsplit('/')
+        .next()
+        .unwrap_or(model_id)
+        .to_ascii_lowercase();
+    let fast_variant = format!("{model_id}-fast");
+    let build_fast_variant = format!("{model_id}-build-fast");
+
+    let mut subset = Vec::with_capacity(4);
+    subset.push(target);
+    for candidate in snapshot.iter() {
+        let is_paired_fast = candidate.provider_id == provider_id
+            && candidate.credential_kind == preferred_credential
+            && (candidate.model_id == fast_variant || candidate.model_id == build_fast_variant);
+        let is_pricing_ref = needs_ref_pricing
+            && candidate.credential_kind != CredentialKind::Local
+            && candidate.pricing.is_some()
+            && candidate
+                .model_id
+                .rsplit('/')
+                .next()
+                .unwrap_or(&candidate.model_id)
+                .eq_ignore_ascii_case(&target_slug_tail);
+        if is_paired_fast || is_pricing_ref {
+            subset.push(candidate.clone());
+        }
+    }
+
+    enrich_catalog_models(&mut subset, &HashSet::new());
+    let enriched = subset.swap_remove(0);
     (found_in_db, enriched)
 }
 

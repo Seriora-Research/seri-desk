@@ -5,7 +5,7 @@ use crate::models::GENERAL_PROJECT_ID;
 
 use super::now_ms;
 
-pub(super) const LATEST_SCHEMA_VERSION: i64 = 14;
+pub(super) const LATEST_SCHEMA_VERSION: i64 = 15;
 
 pub(super) const MIGRATION_V1_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS projects (
@@ -642,6 +642,20 @@ CREATE INDEX IF NOT EXISTS idx_swarm_workers_run
     ON swarm_workers(run_id);
 "#;
 
+pub(super) const MIGRATION_V15_SQL: &str = r#"
+CREATE INDEX IF NOT EXISTS idx_session_mailbox_correlation
+    ON session_mailbox(correlation_id, created_at_ms);
+
+CREATE INDEX IF NOT EXISTS idx_persistent_runs_status
+    ON persistent_runs(status);
+
+CREATE INDEX IF NOT EXISTS idx_sessions_parent
+    ON sessions(parent_session_id);
+
+CREATE INDEX IF NOT EXISTS idx_swarm_workers_session
+    ON swarm_workers(session_id);
+"#;
+
 pub(super) fn verify_fts5_available(conn: &Connection) -> Result<(), StorageError> {
     let enabled: i64 = conn.query_row(
         "SELECT sqlite_compileoption_used('ENABLE_FTS5')",
@@ -773,6 +787,14 @@ pub(super) fn run_migrations(conn: &mut Connection) -> Result<bool, StorageError
         let tx = conn.transaction()?;
         tx.execute_batch(MIGRATION_V14_SQL)?;
         tx.pragma_update(None, "user_version", 14i64)?;
+        tx.commit()?;
+        migrated = true;
+    }
+
+    if current_version < 15 {
+        let tx = conn.transaction()?;
+        tx.execute_batch(MIGRATION_V15_SQL)?;
+        tx.pragma_update(None, "user_version", 15i64)?;
         tx.commit()?;
         migrated = true;
     }

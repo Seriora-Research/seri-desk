@@ -35,7 +35,7 @@ impl Database {
         let now = now_ms();
 
         let conn = self.lock()?;
-        conn.execute(
+        conn.prepare_cached(
             "INSERT INTO swarm_runs (
                 id, project_id, session_id, prompt, status, isolation,
                 coordinator_model_json, verify_command, plan_json,
@@ -45,19 +45,33 @@ impl Database {
                 ?6, ?7, '{}',
                 NULL, NULL, ?8, NULL
              )",
-            params![
-                id,
-                input.project_id,
-                input.session_id,
-                prompt,
-                input.isolation,
-                input.coordinator_model_json,
-                verify_command,
-                now,
-            ],
-        )?;
-        query_swarm_run(&conn, &id)?
-            .ok_or_else(|| StorageError::NotFound(format!("swarm run '{id}'")))
+        )?
+        .execute(params![
+            id,
+            input.project_id,
+            input.session_id,
+            prompt,
+            input.isolation,
+            input.coordinator_model_json,
+            verify_command,
+            now,
+        ])?;
+        Ok(SwarmRunRecord {
+            id,
+            project_id: input.project_id,
+            session_id: input.session_id,
+            prompt,
+            status: SwarmRunStatus::Planning,
+            isolation: input.isolation,
+            coordinator_model_json: input.coordinator_model_json,
+            verify_command,
+            plan_json: "{}".to_string(),
+            integration_summary: None,
+            applied_at_ms: None,
+            created_at_ms: now,
+            finished_at_ms: None,
+            workers: Vec::new(),
+        })
     }
 
     pub fn get_swarm_run(&self, run_id: &str) -> Result<Option<SwarmRunRecord>, StorageError> {
@@ -70,20 +84,23 @@ impl Database {
         session_id: &str,
     ) -> Result<Option<SwarmRunRecord>, StorageError> {
         let conn = self.read_lock()?;
-        let id: Option<String> = conn
-            .query_row(
-                "SELECT id FROM swarm_runs
+        let row = conn
+            .prepare_cached(
+                "SELECT id, project_id, session_id, prompt, status, isolation,
+                        coordinator_model_json, verify_command, plan_json,
+                        integration_summary, applied_at_ms, created_at_ms, finished_at_ms
+                 FROM swarm_runs
                  WHERE session_id = ?1
                  ORDER BY created_at_ms DESC
                  LIMIT 1",
-                params![session_id],
-                |row| row.get(0),
-            )
+            )?
+            .query_row(params![session_id], map_swarm_run_row)
             .optional()?;
-        match id {
-            Some(run_id) => query_swarm_run(&conn, &run_id),
-            None => Ok(None),
-        }
+        let Some(mut run) = row else {
+            return Ok(None);
+        };
+        run.workers = query_swarm_workers_for_run(&conn, &run.id)?;
+        Ok(Some(run))
     }
 
     pub fn update_swarm_run(
@@ -91,25 +108,32 @@ impl Database {
         run_id: &str,
         patch: UpdateSwarmRunPatch,
     ) -> Result<SwarmRunRecord, StorageError> {
-        let conn = self.lock()?;
-        let existing = query_swarm_run(&conn, run_id)?
-            .ok_or_else(|| StorageError::NotFound(format!("swarm run '{run_id}'")))?;
-        let status = patch.status.unwrap_or(existing.status);
-        let plan_json = patch
-            .plan_json
-            .map(|raw| redact_text(&raw).text)
-            .unwrap_or(existing.plan_json);
-        let integration_summary = match patch.integration_summary {
-            Some(Some(raw)) => {
-                Some(redact_text(&truncate_chars(raw.trim(), MAX_SUMMARY_CHARS)).text)
-            }
-            Some(None) => None,
-            None => existing.integration_summary,
-        };
-        let applied_at_ms = patch.applied_at_ms.unwrap_or(existing.applied_at_ms);
-        let finished_at_ms = patch.finished_at_ms.unwrap_or(existing.finished_at_ms);
+        // Redact patch fields off-lock before acquiring the SQLite writer mutex.
+        let redacted_plan = patch.plan_json.map(|raw| redact_text(&raw).text);
+        let redacted_summary = patch.integration_summary.map(|opt| {
+            opt.map(|raw| redact_text(&truncate_chars(raw.trim(), MAX_SUMMARY_CHARS)).text)
+        });
 
-        conn.execute(
+        let conn = self.lock()?;
+        let mut existing = query_swarm_run_row(&conn, run_id)?
+            .ok_or_else(|| StorageError::NotFound(format!("swarm run '{run_id}'")))?;
+        if let Some(status) = patch.status {
+            existing.status = status;
+        }
+        if let Some(plan_json) = redacted_plan {
+            existing.plan_json = plan_json;
+        }
+        if let Some(integration_summary) = redacted_summary {
+            existing.integration_summary = integration_summary;
+        }
+        if let Some(applied_at_ms) = patch.applied_at_ms {
+            existing.applied_at_ms = applied_at_ms;
+        }
+        if let Some(finished_at_ms) = patch.finished_at_ms {
+            existing.finished_at_ms = finished_at_ms;
+        }
+
+        conn.prepare_cached(
             "UPDATE swarm_runs
              SET status = ?1,
                  plan_json = ?2,
@@ -117,17 +141,17 @@ impl Database {
                  applied_at_ms = ?4,
                  finished_at_ms = ?5
              WHERE id = ?6",
-            params![
-                status.as_str(),
-                plan_json,
-                integration_summary,
-                applied_at_ms,
-                finished_at_ms,
-                run_id,
-            ],
-        )?;
-        query_swarm_run(&conn, run_id)?
-            .ok_or_else(|| StorageError::NotFound(format!("swarm run '{run_id}'")))
+        )?
+        .execute(params![
+            existing.status.as_str(),
+            existing.plan_json,
+            existing.integration_summary,
+            existing.applied_at_ms,
+            existing.finished_at_ms,
+            run_id,
+        ])?;
+        existing.workers = query_swarm_workers_for_run(&conn, run_id)?;
+        Ok(existing)
     }
 
     pub fn insert_swarm_worker(
@@ -140,7 +164,7 @@ impl Database {
         let depends_json = serde_json::to_string(&input.depends_on)?;
 
         let conn = self.lock()?;
-        conn.execute(
+        conn.prepare_cached(
             "INSERT INTO swarm_workers (
                 id, run_id, session_id, handle, role, brief,
                 owned_paths_json, depends_on_json, provider_id, model_id, model_label,
@@ -152,22 +176,43 @@ impl Database {
                 'queued', 0, 0, 0,
                 0, 0, 0, NULL, NULL, NULL
              )",
-            params![
-                id,
-                input.run_id,
-                input.session_id,
-                input.handle,
-                input.role,
-                brief,
-                owned_json,
-                depends_json,
-                input.provider_id,
-                input.model_id,
-                input.model_label,
-            ],
-        )?;
-        query_swarm_worker(&conn, &id)?
-            .ok_or_else(|| StorageError::NotFound(format!("swarm worker '{id}'")))
+        )?
+        .execute(params![
+            id,
+            input.run_id,
+            input.session_id,
+            input.handle,
+            input.role,
+            brief,
+            owned_json,
+            depends_json,
+            input.provider_id,
+            input.model_id,
+            input.model_label,
+        ])?;
+        Ok(SwarmWorkerRecord {
+            id,
+            run_id: input.run_id,
+            session_id: input.session_id,
+            handle: input.handle,
+            role: input.role,
+            brief,
+            owned_paths: input.owned_paths,
+            depends_on: input.depends_on,
+            provider_id: input.provider_id,
+            model_id: input.model_id,
+            model_label: input.model_label,
+            status: SwarmWorkerStatus::Queued,
+            files_touched: 0,
+            added_lines: 0,
+            removed_lines: 0,
+            elapsed_ms: 0,
+            input_tokens: 0,
+            output_tokens: 0,
+            cost_usd: None,
+            summary: None,
+            error: None,
+        })
     }
 
     pub fn update_swarm_worker(
@@ -175,31 +220,49 @@ impl Database {
         worker_id: &str,
         patch: UpdateSwarmWorkerPatch,
     ) -> Result<SwarmWorkerRecord, StorageError> {
-        let conn = self.lock()?;
-        let existing = query_swarm_worker(&conn, worker_id)?
-            .ok_or_else(|| StorageError::NotFound(format!("swarm worker '{worker_id}'")))?;
-        let status = patch.status.unwrap_or(existing.status);
-        let files_touched = patch.files_touched.unwrap_or(existing.files_touched);
-        let added_lines = patch.added_lines.unwrap_or(existing.added_lines);
-        let removed_lines = patch.removed_lines.unwrap_or(existing.removed_lines);
-        let elapsed_ms = patch.elapsed_ms.unwrap_or(existing.elapsed_ms);
-        let input_tokens = patch.input_tokens.unwrap_or(existing.input_tokens);
-        let output_tokens = patch.output_tokens.unwrap_or(existing.output_tokens);
-        let cost_usd = patch.cost_usd.unwrap_or(existing.cost_usd);
-        let summary = match patch.summary {
-            Some(Some(raw)) => {
-                Some(redact_text(&truncate_chars(raw.trim(), MAX_SUMMARY_CHARS)).text)
-            }
-            Some(None) => None,
-            None => existing.summary,
-        };
-        let error = match patch.error {
-            Some(Some(raw)) => Some(redact_text(raw.trim()).text),
-            Some(None) => None,
-            None => existing.error,
-        };
+        // Redact summary and error off-lock before acquiring the SQLite writer mutex.
+        let redacted_summary = patch.summary.map(|opt| {
+            opt.map(|raw| redact_text(&truncate_chars(raw.trim(), MAX_SUMMARY_CHARS)).text)
+        });
+        let redacted_error = patch
+            .error
+            .map(|opt| opt.map(|raw| redact_text(raw.trim()).text));
 
-        conn.execute(
+        let conn = self.lock()?;
+        let mut existing = query_swarm_worker(&conn, worker_id)?
+            .ok_or_else(|| StorageError::NotFound(format!("swarm worker '{worker_id}'")))?;
+        if let Some(status) = patch.status {
+            existing.status = status;
+        }
+        if let Some(files_touched) = patch.files_touched {
+            existing.files_touched = files_touched;
+        }
+        if let Some(added_lines) = patch.added_lines {
+            existing.added_lines = added_lines;
+        }
+        if let Some(removed_lines) = patch.removed_lines {
+            existing.removed_lines = removed_lines;
+        }
+        if let Some(elapsed_ms) = patch.elapsed_ms {
+            existing.elapsed_ms = elapsed_ms;
+        }
+        if let Some(input_tokens) = patch.input_tokens {
+            existing.input_tokens = input_tokens;
+        }
+        if let Some(output_tokens) = patch.output_tokens {
+            existing.output_tokens = output_tokens;
+        }
+        if let Some(cost_usd) = patch.cost_usd {
+            existing.cost_usd = cost_usd;
+        }
+        if let Some(summary) = redacted_summary {
+            existing.summary = summary;
+        }
+        if let Some(error) = redacted_error {
+            existing.error = error;
+        }
+
+        conn.prepare_cached(
             "UPDATE swarm_workers
              SET status = ?1,
                  files_touched = ?2,
@@ -212,44 +275,45 @@ impl Database {
                  summary = ?9,
                  error = ?10
              WHERE id = ?11",
-            params![
-                status.as_str(),
-                i64::from(files_touched),
-                i64::from(added_lines),
-                i64::from(removed_lines),
-                elapsed_ms as i64,
-                input_tokens as i64,
-                output_tokens as i64,
-                cost_usd,
-                summary,
-                error,
-                worker_id,
-            ],
-        )?;
-        query_swarm_worker(&conn, worker_id)?
-            .ok_or_else(|| StorageError::NotFound(format!("swarm worker '{worker_id}'")))
+        )?
+        .execute(params![
+            existing.status.as_str(),
+            i64::from(existing.files_touched),
+            i64::from(existing.added_lines),
+            i64::from(existing.removed_lines),
+            existing.elapsed_ms as i64,
+            existing.input_tokens as i64,
+            existing.output_tokens as i64,
+            existing.cost_usd,
+            existing.summary,
+            existing.error,
+            worker_id,
+        ])?;
+        Ok(existing)
     }
 }
 
-fn query_swarm_run(
+fn query_swarm_run_row(
     conn: &rusqlite::Connection,
     run_id: &str,
 ) -> Result<Option<SwarmRunRecord>, StorageError> {
-    let row = conn
-        .query_row(
-            "SELECT id, project_id, session_id, prompt, status, isolation,
-                    coordinator_model_json, verify_command, plan_json,
-                    integration_summary, applied_at_ms, created_at_ms, finished_at_ms
-             FROM swarm_runs
-             WHERE id = ?1",
-            params![run_id],
-            map_swarm_run_row,
-        )
-        .optional()?;
-    let Some(mut run) = row else {
-        return Ok(None);
-    };
-    let mut stmt = conn.prepare(
+    conn.prepare_cached(
+        "SELECT id, project_id, session_id, prompt, status, isolation,
+                coordinator_model_json, verify_command, plan_json,
+                integration_summary, applied_at_ms, created_at_ms, finished_at_ms
+         FROM swarm_runs
+         WHERE id = ?1",
+    )?
+    .query_row(params![run_id], map_swarm_run_row)
+    .optional()
+    .map_err(StorageError::from)
+}
+
+fn query_swarm_workers_for_run(
+    conn: &rusqlite::Connection,
+    run_id: &str,
+) -> Result<Vec<SwarmWorkerRecord>, StorageError> {
+    let mut stmt = conn.prepare_cached(
         "SELECT id, run_id, session_id, handle, role, brief,
                 owned_paths_json, depends_on_json, provider_id, model_id, model_label,
                 status, files_touched, added_lines, removed_lines,
@@ -258,9 +322,20 @@ fn query_swarm_run(
          WHERE run_id = ?1
          ORDER BY rowid ASC",
     )?;
-    run.workers = stmt
+    let rows = stmt
         .query_map(params![run_id], map_swarm_worker_row)?
         .collect::<Result<Vec<_>, _>>()?;
+    Ok(rows)
+}
+
+fn query_swarm_run(
+    conn: &rusqlite::Connection,
+    run_id: &str,
+) -> Result<Option<SwarmRunRecord>, StorageError> {
+    let Some(mut run) = query_swarm_run_row(conn, run_id)? else {
+        return Ok(None);
+    };
+    run.workers = query_swarm_workers_for_run(conn, run_id)?;
     Ok(Some(run))
 }
 
@@ -268,16 +343,15 @@ fn query_swarm_worker(
     conn: &rusqlite::Connection,
     worker_id: &str,
 ) -> Result<Option<SwarmWorkerRecord>, StorageError> {
-    conn.query_row(
+    conn.prepare_cached(
         "SELECT id, run_id, session_id, handle, role, brief,
                 owned_paths_json, depends_on_json, provider_id, model_id, model_label,
                 status, files_touched, added_lines, removed_lines,
                 elapsed_ms, input_tokens, output_tokens, cost_usd, summary, error
          FROM swarm_workers
          WHERE id = ?1",
-        params![worker_id],
-        map_swarm_worker_row,
-    )
+    )?
+    .query_row(params![worker_id], map_swarm_worker_row)
     .optional()
     .map_err(StorageError::from)
 }

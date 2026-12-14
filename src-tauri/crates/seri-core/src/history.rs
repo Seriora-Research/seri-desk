@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -76,22 +76,104 @@ impl CompactCursor {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ConversationArchive {
     pub messages: Vec<ChatMessage>,
     pub compact: CompactCursor,
+    #[serde(skip)]
+    created_at_ms: Vec<i64>,
+    #[serde(skip)]
+    persisted_len: usize,
+    #[serde(skip)]
+    dirty_from: usize,
+    #[serde(skip)]
+    token_estimates: Vec<Option<u32>>,
+}
+
+impl PartialEq for ConversationArchive {
+    fn eq(&self, other: &Self) -> bool {
+        self.messages == other.messages && self.compact == other.compact
+    }
 }
 
 impl ConversationArchive {
     pub fn new(messages: Vec<ChatMessage>, compact: CompactCursor) -> Result<Self, CoreError> {
         compact.validate(messages.len())?;
-        Ok(Self { messages, compact })
+        let len = messages.len();
+        let now = now_ms();
+        Ok(Self {
+            messages,
+            compact,
+            created_at_ms: vec![now; len],
+            persisted_len: 0,
+            dirty_from: 0,
+            token_estimates: vec![None; len],
+        })
     }
 
     pub fn from_messages(messages: Vec<ChatMessage>) -> Self {
+        let len = messages.len();
+        let now = now_ms();
         Self {
             messages,
             compact: CompactCursor::full(),
+            created_at_ms: vec![now; len],
+            persisted_len: 0,
+            dirty_from: 0,
+            token_estimates: vec![None; len],
+        }
+    }
+
+    fn sync_metadata_to_messages_len(&mut self) {
+        let msg_len = self.messages.len();
+        let ts_len = self.created_at_ms.len();
+        if ts_len < msg_len {
+            let now = now_ms();
+            self.created_at_ms.resize(msg_len, now);
+            self.dirty_from = self.dirty_from.min(ts_len);
+        } else if ts_len > msg_len {
+            self.created_at_ms.truncate(msg_len);
+            self.dirty_from = self.dirty_from.min(msg_len);
+        }
+
+        let est_len = self.token_estimates.len();
+        if est_len < msg_len {
+            self.token_estimates.resize(msg_len, None);
+        } else if est_len > msg_len {
+            self.token_estimates.truncate(msg_len);
+        }
+
+        self.dirty_from = self.dirty_from.min(msg_len);
+    }
+
+    pub fn dirty_from(&self) -> usize {
+        self.dirty_from.min(self.messages.len())
+    }
+
+    pub fn persisted_len(&self) -> usize {
+        self.persisted_len
+    }
+
+    pub fn message_created_at_ms(&self, idx: usize) -> Option<i64> {
+        self.created_at_ms.get(idx).copied()
+    }
+
+    pub fn cached_token_estimate(&self, idx: usize) -> Option<u32> {
+        self.token_estimates.get(idx).copied().flatten()
+    }
+
+    pub fn mark_persisted(&mut self) {
+        self.sync_metadata_to_messages_len();
+        self.persisted_len = self.messages.len();
+        self.dirty_from = self.messages.len();
+    }
+
+    pub fn mark_dirty_from(&mut self, idx: usize) {
+        self.sync_metadata_to_messages_len();
+        let clamped = idx.min(self.messages.len());
+        self.dirty_from = self.dirty_from.min(clamped);
+        for slot in &mut self.token_estimates[clamped..] {
+            *slot = None;
         }
     }
 
@@ -109,7 +191,150 @@ impl ConversationArchive {
     }
 
     pub fn push(&mut self, message: ChatMessage) {
+        self.sync_metadata_to_messages_len();
+        let new_idx = self.messages.len();
         self.messages.push(message);
+        self.created_at_ms.push(now_ms());
+        self.token_estimates.push(None);
+        self.dirty_from = self.dirty_from.min(new_idx);
+    }
+
+    pub fn replace_message(&mut self, idx: usize, message: ChatMessage) -> Option<ChatMessage> {
+        self.sync_metadata_to_messages_len();
+        let slot = self.messages.get_mut(idx)?;
+        let prev = std::mem::replace(slot, message);
+        self.token_estimates[idx] = None;
+        self.dirty_from = self.dirty_from.min(idx);
+        Some(prev)
+    }
+
+    pub fn mutate_message<F, R>(&mut self, idx: usize, f: F) -> Option<R>
+    where
+        F: FnOnce(&mut ChatMessage) -> R,
+    {
+        self.sync_metadata_to_messages_len();
+        let msg = self.messages.get_mut(idx)?;
+        let out = f(msg);
+        self.token_estimates[idx] = None;
+        self.dirty_from = self.dirty_from.min(idx);
+        Some(out)
+    }
+
+    pub fn truncate(&mut self, len: usize) {
+        self.sync_metadata_to_messages_len();
+        if len >= self.messages.len() {
+            return;
+        }
+        self.messages.truncate(len);
+        self.created_at_ms.truncate(len);
+        self.token_estimates.truncate(len);
+        self.dirty_from = self.dirty_from.min(len);
+        if self.compact.window_start > len {
+            self.compact = CompactCursor::full();
+        }
+    }
+
+    pub fn estimate_message_tokens(&mut self, idx: usize) -> Option<u32> {
+        self.sync_metadata_to_messages_len();
+        let msg = self.messages.get(idx)?;
+        if let Some(cached) = self.token_estimates[idx] {
+            return Some(cached);
+        }
+        let computed = estimate_tokens(msg);
+        self.token_estimates[idx] = Some(computed);
+        Some(computed)
+    }
+
+    pub fn estimate_active_window_tokens(&mut self) -> u32 {
+        self.sync_metadata_to_messages_len();
+        let mut total = 0u32;
+        let start = if self.compact.is_compacted() {
+            if let Ok(Some(recap)) = self.compact.recap_message() {
+                total = total.saturating_add(estimate_tokens(&recap));
+            }
+            self.compact.window_start.min(self.messages.len())
+        } else {
+            0
+        };
+        for idx in start..self.messages.len() {
+            let tokens = match self.token_estimates[idx] {
+                Some(cached) => cached,
+                None => {
+                    let computed = estimate_tokens(&self.messages[idx]);
+                    self.token_estimates[idx] = Some(computed);
+                    computed
+                }
+            };
+            total = total.saturating_add(tokens);
+        }
+        total
+    }
+
+    pub fn drop_incomplete_tool_calls(&mut self) -> bool {
+        self.sync_metadata_to_messages_len();
+        let window_start = self.compact.window_start;
+        let created_at_ms = &mut self.created_at_ms;
+        let token_estimates = &mut self.token_estimates;
+        let dirty_from = &mut self.dirty_from;
+        drop_incomplete_tool_calls_inner(
+            &mut self.messages,
+            window_start,
+            |mutation| match mutation {
+                MessageMutation::Modified(idx) => {
+                    if let Some(slot) = token_estimates.get_mut(idx) {
+                        *slot = None;
+                    }
+                    *dirty_from = (*dirty_from).min(idx);
+                }
+                MessageMutation::Removed(idx) => {
+                    if idx < created_at_ms.len() {
+                        created_at_ms.remove(idx);
+                    }
+                    if idx < token_estimates.len() {
+                        token_estimates.remove(idx);
+                    }
+                    *dirty_from = (*dirty_from).min(idx);
+                }
+                MessageMutation::Inserted(idx) => {
+                    let insert_at = idx.min(created_at_ms.len());
+                    created_at_ms.insert(insert_at, now_ms());
+                    let est_at = idx.min(token_estimates.len());
+                    token_estimates.insert(est_at, None);
+                    *dirty_from = (*dirty_from).min(idx);
+                }
+            },
+        )
+    }
+
+    pub fn close_unanswered_tool_calls(&mut self) -> bool {
+        self.sync_metadata_to_messages_len();
+        let created_at_ms = &mut self.created_at_ms;
+        let token_estimates = &mut self.token_estimates;
+        let dirty_from = &mut self.dirty_from;
+        close_unanswered_tool_calls_inner(&mut self.messages, |mutation| match mutation {
+            MessageMutation::Modified(idx) => {
+                if let Some(slot) = token_estimates.get_mut(idx) {
+                    *slot = None;
+                }
+                *dirty_from = (*dirty_from).min(idx);
+            }
+            MessageMutation::Removed(idx) => {
+                if idx < created_at_ms.len() {
+                    created_at_ms.remove(idx);
+                }
+                if idx < token_estimates.len() {
+                    token_estimates.remove(idx);
+                }
+                *dirty_from = (*dirty_from).min(idx);
+            }
+            MessageMutation::Inserted(idx) => {
+                let insert_at = idx.min(created_at_ms.len());
+                created_at_ms.insert(insert_at, now_ms());
+                let est_at = idx.min(token_estimates.len());
+                token_estimates.insert(est_at, None);
+                *dirty_from = (*dirty_from).min(idx);
+            }
+        })
     }
 
     pub fn apply_recap(
@@ -117,6 +342,7 @@ impl ConversationArchive {
         recap_msg: ChatMessage,
         window_evict_boundary: usize,
     ) -> Result<(), CoreError> {
+        self.sync_metadata_to_messages_len();
         if window_evict_boundary < 1 {
             return Err(CoreError::Compaction(
                 "evict boundary must be at least 1".to_string(),
@@ -145,20 +371,38 @@ impl ConversationArchive {
         };
         next_cursor.validate(self.messages.len())?;
         self.compact = next_cursor;
+        self.dirty_from = 0;
         Ok(())
     }
 
     pub fn trim_live_oversized(&mut self, usable_input_tokens: u32) -> Vec<(usize, u32)> {
+        self.sync_metadata_to_messages_len();
         let start = if self.compact.is_compacted() {
             self.compact.window_start.min(self.messages.len())
         } else {
             0
         };
-        let trims = trim_oversized_messages(&mut self.messages[start..], usable_input_tokens);
+        let cap = max_message_tokens(usable_input_tokens);
+        let mut trims = Vec::new();
+        for idx in start..self.messages.len() {
+            let est = match self.token_estimates[idx] {
+                Some(cached) => cached,
+                None => {
+                    let computed = estimate_tokens(&self.messages[idx]);
+                    self.token_estimates[idx] = Some(computed);
+                    computed
+                }
+            };
+            if est <= cap {
+                continue;
+            }
+            if let Some(tokens_after) = trim_message_to_cap(&mut self.messages[idx], cap) {
+                self.token_estimates[idx] = Some(tokens_after);
+                self.dirty_from = self.dirty_from.min(idx);
+                trims.push((idx, tokens_after));
+            }
+        }
         trims
-            .into_iter()
-            .map(|(rel_idx, tokens_after)| (start + rel_idx, tokens_after))
-            .collect()
     }
 
     pub fn load_from_db(db: &Database, session_id: &str) -> Result<Self, CoreError> {
@@ -179,6 +423,7 @@ impl ConversationArchive {
         compact_recap_json: Option<Value>,
     ) -> Result<Self, CoreError> {
         let mut messages = Vec::with_capacity(stored.len());
+        let mut created_at_ms = Vec::with_capacity(stored.len());
         for row in stored {
             let msg: ChatMessage = serde_json::from_value(row.json.clone()).map_err(|err| {
                 CoreError::InvalidState(format!(
@@ -187,28 +432,34 @@ impl ConversationArchive {
                 ))
             })?;
             messages.push(msg);
+            created_at_ms.push(row.created_at_ms);
         }
         let compact = CompactCursor {
             window_start: compact_window_start.min(messages.len()),
             recap_json: compact_recap_json,
         };
-        Self::new(messages, compact)
+        compact.validate(messages.len())?;
+        let len = messages.len();
+        Ok(Self {
+            messages,
+            compact,
+            created_at_ms,
+            persisted_len: len,
+            dirty_from: len,
+            token_estimates: vec![None; len],
+        })
     }
 
-    pub fn persist_to_db(
+    pub fn build_stored_rows_from(
         &self,
-        db: &Database,
-        session_id: &str,
-        withheld_tool_call_ids: &HashSet<String>,
-    ) -> Result<(), CoreError> {
-        let existing_timestamps: HashMap<i64, i64> = db
-            .load_session_messages(session_id)?
-            .into_iter()
-            .map(|row| (row.seq, row.created_at_ms))
-            .collect();
-        let now = now_ms();
-        let mut rows = Vec::with_capacity(self.messages.len());
-        for (idx, msg) in self.messages.iter().enumerate() {
+        start_idx: usize,
+    ) -> Result<Vec<StoredMessage>, CoreError> {
+        if start_idx >= self.messages.len() {
+            return Ok(Vec::new());
+        }
+        let fallback_now = now_ms();
+        let mut rows = Vec::with_capacity(self.messages.len() - start_idx);
+        for (idx, msg) in self.messages.iter().enumerate().skip(start_idx) {
             let seq = i64::try_from(idx)
                 .map_err(|_| CoreError::InvalidState(format!("message index {idx} exceeds i64")))?;
             let json = serde_json::to_value(msg).map_err(|err| {
@@ -219,9 +470,44 @@ impl ConversationArchive {
                 role: role_as_str(msg.role).to_string(),
                 json,
                 search_text: extract_search_text(msg),
-                created_at_ms: existing_timestamps.get(&seq).copied().unwrap_or(now),
+                created_at_ms: self.created_at_ms.get(idx).copied().unwrap_or(fallback_now),
             });
         }
+        Ok(rows)
+    }
+
+    pub fn persist_to_db(
+        &self,
+        db: &Database,
+        session_id: &str,
+        withheld_tool_call_ids: &HashSet<String>,
+    ) -> Result<(), CoreError> {
+        let dirty_from = self.dirty_from();
+        let mut full_rows: Option<Vec<StoredMessage>> = None;
+
+        if dirty_from == self.persisted_len
+            && (dirty_from == 0 || withheld_tool_call_ids.is_empty())
+        {
+            let incremental_rows = self.build_stored_rows_from(dirty_from)?;
+            if db.save_session_turn_state_incremental(
+                session_id,
+                &incremental_rows,
+                dirty_from,
+                self.compact.window_start,
+                self.compact.recap_json.as_ref(),
+                withheld_tool_call_ids,
+            )? {
+                return Ok(());
+            }
+            if dirty_from == 0 {
+                full_rows = Some(incremental_rows);
+            }
+        }
+
+        let rows = match full_rows {
+            Some(rows) => rows,
+            None => self.build_stored_rows_from(0)?,
+        };
         db.save_session_turn_state(
             session_id,
             &rows,
@@ -280,7 +566,21 @@ pub fn is_incomplete_tool_call_arguments(arguments: &Value) -> bool {
     !arguments.is_object()
 }
 
+enum MessageMutation {
+    Modified(usize),
+    Removed(usize),
+    Inserted(usize),
+}
+
 pub fn drop_incomplete_tool_calls(messages: &mut Vec<ChatMessage>, window_start: usize) -> bool {
+    drop_incomplete_tool_calls_inner(messages, window_start, |_| {})
+}
+
+fn drop_incomplete_tool_calls_inner(
+    messages: &mut Vec<ChatMessage>,
+    window_start: usize,
+    mut on_change: impl FnMut(MessageMutation),
+) -> bool {
     let mut changed = false;
     let begin = window_start.min(messages.len());
 
@@ -316,6 +616,9 @@ pub fn drop_incomplete_tool_calls(messages: &mut Vec<ChatMessage>, window_start:
                 changed = true;
                 if messages[i + 1].parts.is_empty() {
                     messages.remove(i + 1);
+                    on_change(MessageMutation::Removed(i + 1));
+                } else {
+                    on_change(MessageMutation::Modified(i + 1));
                 }
             }
         }
@@ -329,6 +632,9 @@ pub fn drop_incomplete_tool_calls(messages: &mut Vec<ChatMessage>, window_start:
             changed = true;
             if messages[i].parts.is_empty() {
                 messages.remove(i);
+                on_change(MessageMutation::Removed(i));
+            } else {
+                on_change(MessageMutation::Modified(i));
             }
         }
     }
@@ -355,13 +661,18 @@ pub fn drop_incomplete_tool_calls(messages: &mut Vec<ChatMessage>, window_start:
                     }
                     _ => true,
                 });
-                if messages[idx].parts.len() != before_len {
+                let parts_changed = messages[idx].parts.len() != before_len;
+                if parts_changed {
                     changed = true;
                 }
                 if messages[idx].parts.is_empty() {
                     changed = true;
                     messages.remove(idx);
+                    on_change(MessageMutation::Removed(idx));
                 } else {
+                    if parts_changed {
+                        on_change(MessageMutation::Modified(idx));
+                    }
                     idx += 1;
                 }
             }
@@ -375,6 +686,13 @@ pub fn drop_incomplete_tool_calls(messages: &mut Vec<ChatMessage>, window_start:
 }
 
 pub fn close_unanswered_tool_calls(messages: &mut Vec<ChatMessage>) -> bool {
+    close_unanswered_tool_calls_inner(messages, |_| {})
+}
+
+fn close_unanswered_tool_calls_inner(
+    messages: &mut Vec<ChatMessage>,
+    mut on_change: impl FnMut(MessageMutation),
+) -> bool {
     let mut answered: HashSet<String> = HashSet::new();
     for msg in messages.iter() {
         if msg.role != MessageRole::Tool {
@@ -422,6 +740,7 @@ pub fn close_unanswered_tool_calls(messages: &mut Vec<ChatMessage>) -> bool {
 
         if i + 1 < messages.len() && messages[i + 1].role == MessageRole::Tool {
             messages[i + 1].parts.extend(synthetic_rows);
+            on_change(MessageMutation::Modified(i + 1));
         } else {
             messages.insert(
                 i + 1,
@@ -430,6 +749,7 @@ pub fn close_unanswered_tool_calls(messages: &mut Vec<ChatMessage>) -> bool {
                     parts: synthetic_rows,
                 },
             );
+            on_change(MessageMutation::Inserted(i + 1));
             i += 1;
         }
 
@@ -663,6 +983,22 @@ fn replace_oversized_images(parts: &mut [ContentPart], cap: u32) -> bool {
     changed
 }
 
+fn trim_message_to_cap(msg: &mut ChatMessage, cap: u32) -> Option<u32> {
+    let mut changed = false;
+    changed |= shrink_text_parts(&mut msg.parts, cap);
+    changed |= shrink_tool_result_parts(&mut msg.parts, cap);
+    changed |= shrink_tool_call_arguments(&mut msg.parts, cap);
+    changed |= replace_oversized_images(&mut msg.parts, cap);
+    if estimate_tokens(msg) > cap {
+        changed |= shrink_text_parts(&mut msg.parts, cap);
+    }
+    if changed {
+        Some(estimate_tokens(msg))
+    } else {
+        None
+    }
+}
+
 pub fn trim_oversized_messages(
     messages: &mut [ChatMessage],
     usable_input_tokens: u32,
@@ -673,16 +1009,8 @@ pub fn trim_oversized_messages(
         if estimate_tokens(msg) <= cap {
             continue;
         }
-        let mut changed = false;
-        changed |= shrink_text_parts(&mut msg.parts, cap);
-        changed |= shrink_tool_result_parts(&mut msg.parts, cap);
-        changed |= shrink_tool_call_arguments(&mut msg.parts, cap);
-        changed |= replace_oversized_images(&mut msg.parts, cap);
-        if estimate_tokens(msg) > cap {
-            changed |= shrink_text_parts(&mut msg.parts, cap);
-        }
-        if changed {
-            trims.push((idx, estimate_tokens(msg)));
+        if let Some(tokens_after) = trim_message_to_cap(msg, cap) {
+            trims.push((idx, tokens_after));
         }
     }
     trims
@@ -1037,5 +1365,305 @@ mod tests {
         assert_eq!(reloaded, archive);
         assert_eq!(strip_unsupported_images(&mut reloaded.messages, false), 1);
         assert_eq!(reloaded.messages[0].parts.len(), 1);
+    }
+
+    #[test]
+    fn from_stored_rows_preserves_timestamps_without_db_reload_and_builds_incremental_rows() {
+        let db = Database::open_in_memory().unwrap();
+        let source_session = db
+            .create_session(CreateSessionInput {
+                project_id: GENERAL_PROJECT_ID.to_string(),
+                title: Some("Timestamp source".to_string()),
+            })
+            .unwrap();
+        let target_session = db
+            .create_session(CreateSessionInput {
+                project_id: GENERAL_PROJECT_ID.to_string(),
+                title: Some("Timestamp target".to_string()),
+            })
+            .unwrap();
+
+        let seed_rows = vec![
+            StoredMessage {
+                seq: 0,
+                role: "user".to_string(),
+                json: serde_json::to_value(text_msg(MessageRole::User, "first")).unwrap(),
+                search_text: "first".to_string(),
+                created_at_ms: 1_700_000_001_000,
+            },
+            StoredMessage {
+                seq: 1,
+                role: "assistant".to_string(),
+                json: serde_json::to_value(text_msg(MessageRole::Assistant, "second")).unwrap(),
+                search_text: "second".to_string(),
+                created_at_ms: 1_700_000_002_000,
+            },
+        ];
+        db.save_session_turn_state(&source_session.id, &seed_rows, 0, None, &HashSet::new())
+            .unwrap();
+
+        let mut archive = ConversationArchive::load_from_db(&db, &source_session.id).unwrap();
+        assert_eq!(archive.persisted_len(), 2);
+        assert_eq!(archive.dirty_from(), 2);
+        assert_eq!(archive.message_created_at_ms(0), Some(1_700_000_001_000));
+        assert_eq!(archive.message_created_at_ms(1), Some(1_700_000_002_000));
+        assert_eq!(archive.message_created_at_ms(2), None);
+
+        archive.push(text_msg(MessageRole::User, "third"));
+        archive.push(text_msg(MessageRole::Assistant, "fourth"));
+        assert_eq!(archive.persisted_len(), 2);
+        assert_eq!(archive.dirty_from(), 2);
+
+        let ts2 = archive.message_created_at_ms(2).unwrap();
+        let ts3 = archive.message_created_at_ms(3).unwrap();
+        assert!(ts2 > 1_700_000_002_000);
+        assert!(ts3 >= ts2);
+
+        let delta_rows = archive
+            .build_stored_rows_from(archive.dirty_from())
+            .unwrap();
+        assert_eq!(delta_rows.len(), 2);
+        assert_eq!(delta_rows[0].seq, 2);
+        assert_eq!(delta_rows[0].created_at_ms, ts2);
+        assert_eq!(delta_rows[1].seq, 3);
+        assert_eq!(delta_rows[1].created_at_ms, ts3);
+
+        // Incremental persistence into source_session appends only seq 2..4 while
+        // preserving seq 0..2 timestamps intact.
+        archive
+            .persist_to_db(&db, &source_session.id, &HashSet::new())
+            .unwrap();
+        let source_persisted = db.load_session_messages(&source_session.id).unwrap();
+        assert_eq!(source_persisted.len(), 4);
+        assert_eq!(source_persisted[0].created_at_ms, 1_700_000_001_000);
+        assert_eq!(source_persisted[1].created_at_ms, 1_700_000_002_000);
+        assert_eq!(source_persisted[2].created_at_ms, ts2);
+        assert_eq!(source_persisted[3].created_at_ms, ts3);
+
+        // Persisting into a brand-new empty session falls back cleanly and proves
+        // persist_to_db uses in-memory timestamps rather than reloading rows from SQLite.
+        archive
+            .persist_to_db(&db, &target_session.id, &HashSet::new())
+            .unwrap();
+        let persisted = db.load_session_messages(&target_session.id).unwrap();
+        assert_eq!(persisted.len(), 4);
+        assert_eq!(persisted[0].created_at_ms, 1_700_000_001_000);
+        assert_eq!(persisted[1].created_at_ms, 1_700_000_002_000);
+        assert_eq!(persisted[2].created_at_ms, ts2);
+        assert_eq!(persisted[3].created_at_ms, ts3);
+
+        archive.mark_persisted();
+        assert_eq!(archive.persisted_len(), 4);
+        assert_eq!(archive.dirty_from(), 4);
+        assert!(archive
+            .build_stored_rows_from(archive.dirty_from())
+            .unwrap()
+            .is_empty());
+    }
+
+    #[test]
+    fn dirty_from_tracks_push_mutate_trim_compact_truncate_and_tool_cleanup() {
+        let stored: Vec<StoredMessage> = (0..4)
+            .map(|i| {
+                let role = if i % 2 == 0 {
+                    MessageRole::User
+                } else {
+                    MessageRole::Assistant
+                };
+                let msg = text_msg(role, &format!("msg {i}"));
+                StoredMessage {
+                    seq: i as i64,
+                    role: role_as_str(role).to_string(),
+                    json: serde_json::to_value(&msg).unwrap(),
+                    search_text: format!("msg {i}"),
+                    created_at_ms: 1_700_000_000_000 + i as i64 * 1000,
+                }
+            })
+            .collect();
+
+        let mut archive =
+            ConversationArchive::from_stored_rows("sess-1", &stored, 0, None).unwrap();
+        assert_eq!(archive.dirty_from(), 4);
+        assert_eq!(archive.persisted_len(), 4);
+
+        // Push marks only the newly appended suffix dirty.
+        archive.push(text_msg(MessageRole::User, &"z".repeat(4_000)));
+        assert_eq!(archive.dirty_from(), 4);
+        archive.mark_persisted();
+        assert_eq!(archive.dirty_from(), 5);
+        assert_eq!(archive.persisted_len(), 5);
+
+        // Populate token cache before mutations.
+        let _ = archive.estimate_active_window_tokens();
+        assert!(archive.cached_token_estimate(2).is_some());
+        assert!(archive.cached_token_estimate(3).is_some());
+
+        // Replace preserves timestamp, clears token cache, and lowers dirty_from.
+        let orig_ts3 = archive.message_created_at_ms(3);
+        archive.replace_message(3, text_msg(MessageRole::Assistant, "replaced 3"));
+        assert_eq!(archive.dirty_from(), 3);
+        assert_eq!(archive.message_created_at_ms(3), orig_ts3);
+        assert_eq!(archive.cached_token_estimate(3), None);
+        archive.mark_persisted();
+
+        // In-place mutation lowers dirty_from and invalidates that slot's token cache.
+        archive.mutate_message(2, |m| {
+            m.parts = vec![ContentPart::Text {
+                text: "mutated 2".to_string(),
+            }];
+        });
+        assert_eq!(archive.dirty_from(), 2);
+        assert_eq!(archive.cached_token_estimate(2), None);
+        archive.mark_persisted();
+
+        // Live trimming lowers dirty_from to the trimmed index and updates the cache.
+        let trims = archive.trim_live_oversized(400);
+        assert_eq!(trims.len(), 1);
+        assert_eq!(trims[0].0, 4);
+        assert_eq!(archive.dirty_from(), 4);
+        assert_eq!(archive.cached_token_estimate(4), Some(trims[0].1));
+        archive.mark_persisted();
+
+        // Compaction conservatively marks dirty_from = 0.
+        let recap = text_msg(
+            MessageRole::User,
+            "[Compacted history — 2 earlier messages condensed]\nGoal: compact",
+        );
+        archive.apply_recap(recap, 2).unwrap();
+        assert_eq!(archive.dirty_from(), 0);
+        archive.mark_persisted();
+        assert_eq!(archive.dirty_from(), 5);
+
+        // Truncate lowers dirty_from and resets invalid compact cursor.
+        archive.truncate(1);
+        assert_eq!(archive.messages.len(), 1);
+        assert_eq!(archive.dirty_from(), 1);
+        assert_eq!(archive.message_created_at_ms(1), None);
+        assert!(!archive.compact.is_compacted());
+        archive.mark_persisted();
+
+        // Archive-aware tool call cleanup keeps metadata aligned and updates dirty_from.
+        archive.push(ChatMessage {
+            role: MessageRole::Assistant,
+            parts: vec![
+                ContentPart::ToolCall {
+                    id: "bad-call".to_string(),
+                    name: "read_file".to_string(),
+                    arguments: json!("truncated"),
+                },
+                ContentPart::ToolCall {
+                    id: "good-call".to_string(),
+                    name: "read_file".to_string(),
+                    arguments: json!({"path": "lib.rs"}),
+                },
+            ],
+        });
+        archive.mark_persisted();
+        assert!(archive.drop_incomplete_tool_calls());
+        assert_eq!(archive.dirty_from(), 1);
+        archive.mark_persisted();
+        assert!(archive.close_unanswered_tool_calls());
+        assert_eq!(archive.dirty_from(), 2);
+        assert_eq!(archive.messages.len(), 3);
+        assert!(archive.message_created_at_ms(2).is_some());
+    }
+
+    #[test]
+    fn cached_token_estimates_match_uncached_across_parts_and_compaction() {
+        let mut archive = ConversationArchive::from_messages(vec![
+            text_msg(
+                MessageRole::User,
+                "Inspect the workspace and analyze files.",
+            ),
+            ChatMessage {
+                role: MessageRole::Assistant,
+                parts: vec![
+                    ContentPart::Text {
+                        text: "Calling tools now.".to_string(),
+                    },
+                    ContentPart::ToolCall {
+                        id: "tc-1".to_string(),
+                        name: "edit_file".to_string(),
+                        arguments: json!({
+                            "path": "src/main.rs",
+                            "old_text": "fn main() {}",
+                            "new_text": "fn main() { println!(\"hello\"); }",
+                            "nested": {"flags": [1, 2, 3, true, null]}
+                        }),
+                    },
+                ],
+            },
+            ChatMessage {
+                role: MessageRole::Tool,
+                parts: vec![ContentPart::ToolResult {
+                    tool_call_id: "tc-1".to_string(),
+                    content: "Edited src/main.rs successfully.".to_string(),
+                    is_error: false,
+                }],
+            },
+            ChatMessage {
+                role: MessageRole::User,
+                parts: vec![
+                    ContentPart::Image {
+                        media_type: "image/png".to_string(),
+                        base64_data: "A".repeat(512),
+                    },
+                    ContentPart::Artifact {
+                        sha256: "a".repeat(64),
+                        mime: "image/png".to_string(),
+                        bytes: 150_000,
+                    },
+                ],
+            },
+        ]);
+
+        let expected_initial = estimate_window_tokens(&archive.active_window());
+        assert_eq!(archive.estimate_active_window_tokens(), expected_initial);
+        for idx in 0..archive.messages.len() {
+            assert_eq!(
+                archive.cached_token_estimate(idx),
+                Some(estimate_tokens(&archive.messages[idx]))
+            );
+        }
+
+        // Second call hits cache and matches uncached identically.
+        assert_eq!(archive.estimate_active_window_tokens(), expected_initial);
+
+        // Mutating a message invalidates its cache entry and recomputes accurately.
+        archive.mutate_message(1, |msg| {
+            msg.parts.push(ContentPart::Text {
+                text: "Additional explanation for the edit.".to_string(),
+            });
+        });
+        assert_eq!(archive.cached_token_estimate(1), None);
+        let expected_mutated = estimate_window_tokens(&archive.active_window());
+        assert_eq!(archive.estimate_active_window_tokens(), expected_mutated);
+        assert_eq!(
+            archive.cached_token_estimate(1),
+            Some(estimate_tokens(&archive.messages[1]))
+        );
+
+        // Compaction window calculation matches uncached estimate identically.
+        let recap = text_msg(
+            MessageRole::User,
+            "[Compacted history — 2 earlier messages condensed]\nGoal: edit main.rs",
+        );
+        archive.apply_recap(recap, 2).unwrap();
+        let expected_compacted = estimate_window_tokens(&archive.active_window());
+        assert_eq!(archive.estimate_active_window_tokens(), expected_compacted);
+
+        // Oversized message trimming keeps cached estimate in sync with uncached estimate.
+        archive.push(text_msg(MessageRole::User, &"x".repeat(4_000)));
+        let trims = archive.trim_live_oversized(400);
+        assert_eq!(trims.len(), 2);
+        for (idx, after) in trims {
+            assert_eq!(archive.cached_token_estimate(idx), Some(after));
+            assert_eq!(
+                archive.cached_token_estimate(idx),
+                Some(estimate_tokens(&archive.messages[idx]))
+            );
+        }
+        let expected_trimmed = estimate_window_tokens(&archive.active_window());
+        assert_eq!(archive.estimate_active_window_tokens(), expected_trimmed);
     }
 }

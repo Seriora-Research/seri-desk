@@ -10,7 +10,7 @@ use crate::models::{
     TrajectoryCompactionRecord, TrajectoryEventRecord, TrajectoryStats, TrajectoryTierCount,
     UncompactedSessionCandidate, UpsertTrajectoryCompactionInput,
 };
-use crate::redact::{redact_json, redact_text};
+use crate::redact::{redact_text, redact_value_in_place};
 
 use super::{now_ms, Database};
 
@@ -49,10 +49,10 @@ fn prepare_trajectory_event(
         }
     };
 
-    let parsed_payload: Value = serde_json::from_str(&input.payload_json)
+    let mut parsed_payload: Value = serde_json::from_str(&input.payload_json)
         .unwrap_or_else(|_| Value::String(input.payload_json.clone()));
-    let (redacted_payload, _) = redact_json(&parsed_payload, &HashSet::new());
-    let payload_json = serde_json::to_string(&redacted_payload)?;
+    redact_value_in_place(&mut parsed_payload, &HashSet::new());
+    let payload_json = serde_json::to_string(&parsed_payload)?;
     let created_at_ms = input.created_at_ms.unwrap_or_else(now_ms);
     let v = i64::from(input.v.max(1));
 
@@ -80,43 +80,43 @@ impl Database {
 
         let mut conn = self.lock()?;
         let tx = conn.transaction()?;
-        let next_seq: i64 = tx.query_row(
-            "SELECT COALESCE(MAX(seq), 0) + 1 FROM trajectory_events WHERE session_id = ?1",
-            params![prepared.session_id],
-            |row| row.get(0),
-        )?;
+        let next_seq: i64 = tx
+            .prepare_cached(
+                "SELECT COALESCE(MAX(seq), 0) + 1 FROM trajectory_events WHERE session_id = ?1",
+            )?
+            .query_row(params![prepared.session_id], |row| row.get(0))?;
 
-        tx.execute(
+        tx.prepare_cached(
             "INSERT INTO trajectory_events (
                 v, session_id, project_id, seq, kind, actor,
                 provider_id, model_id, model_tier, credential_kind,
                 payload_json, created_at_ms
              ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
-            params![
-                prepared.v,
-                prepared.session_id,
-                prepared.project_id,
-                next_seq,
-                prepared.kind,
-                prepared.actor,
-                prepared.provider_id,
-                prepared.model_id,
-                prepared.model_tier,
-                prepared.credential_kind,
-                prepared.payload_json,
-                prepared.created_at_ms,
-            ],
-        )?;
+        )?
+        .execute(params![
+            prepared.v,
+            prepared.session_id,
+            prepared.project_id,
+            next_seq,
+            prepared.kind,
+            prepared.actor,
+            prepared.provider_id,
+            prepared.model_id,
+            prepared.model_tier,
+            prepared.credential_kind,
+            prepared.payload_json,
+            prepared.created_at_ms,
+        ])?;
         let id = tx.last_insert_rowid();
-        let record = tx.query_row(
-            "SELECT id, v, session_id, project_id, seq, kind, actor,
-                    provider_id, model_id, model_tier, credential_kind,
-                    payload_json, created_at_ms
-             FROM trajectory_events
-             WHERE id = ?1",
-            params![id],
-            row_to_trajectory_event,
-        )?;
+        let record = tx
+            .prepare_cached(
+                "SELECT id, v, session_id, project_id, seq, kind, actor,
+                        provider_id, model_id, model_tier, credential_kind,
+                        payload_json, created_at_ms
+                 FROM trajectory_events
+                 WHERE id = ?1",
+            )?
+            .query_row(params![id], row_to_trajectory_event)?;
         tx.commit()?;
         Ok(record)
     }
@@ -190,7 +190,7 @@ impl Database {
         session_id: &str,
     ) -> Result<Vec<TrajectoryEventRecord>, StorageError> {
         let conn = self.read_lock()?;
-        let mut stmt = conn.prepare(
+        let mut stmt = conn.prepare_cached(
             "SELECT id, v, session_id, project_id, seq, kind, actor,
                     provider_id, model_id, model_tier, credential_kind,
                     payload_json, created_at_ms
@@ -281,10 +281,10 @@ impl Database {
             ));
         }
 
-        let parsed_narrative: Value = serde_json::from_str(&input.narrative_json)
+        let mut parsed_narrative: Value = serde_json::from_str(&input.narrative_json)
             .unwrap_or_else(|_| Value::String(input.narrative_json.clone()));
-        let (redacted_narrative, _) = redact_json(&parsed_narrative, &HashSet::new());
-        let narrative_json = serde_json::to_string(&redacted_narrative)?;
+        redact_value_in_place(&mut parsed_narrative, &HashSet::new());
+        let narrative_json = serde_json::to_string(&parsed_narrative)?;
         let now = now_ms();
         let schema_version = input.schema_version.max(1);
 

@@ -1,4 +1,6 @@
-use rusqlite::{params, OptionalExtension, Row};
+use std::collections::HashMap;
+
+use rusqlite::{params, params_from_iter, OptionalExtension, Row};
 use uuid::Uuid;
 
 use crate::error::StorageError;
@@ -47,7 +49,7 @@ impl Database {
         let id = format!("persist-{}", Uuid::new_v4());
         let now = now_ms();
         let conn = self.lock()?;
-        conn.execute(
+        conn.prepare_cached(
             "INSERT INTO persistent_runs (
                 id, project_id, session_id, goal, done_criteria_json, status,
                 isolation, model_provider, model_id, credential_kind, credential_id,
@@ -63,28 +65,57 @@ impl Database {
                 0, ?16, NULL, 0,
                 ?17, 0, NULL, NULL
              )",
-            params![
-                id,
-                input.project_id,
-                input.session_id,
-                goal,
-                criteria_json,
-                input.isolation,
-                input.model_provider,
-                input.model_id,
-                input.credential_kind,
-                input.credential_id,
-                verify_command,
-                deadline_secs as i64,
-                i64::from(max_cycles),
-                input.token_budget.map(|v| v as i64),
-                input.cost_budget_usd,
-                ledger_json,
-                now,
-            ],
-        )?;
-        query_persistent_run(&conn, &id)?
-            .ok_or_else(|| StorageError::NotFound(format!("persistent run '{id}'")))
+        )?
+        .execute(params![
+            id,
+            input.project_id,
+            input.session_id,
+            goal,
+            criteria_json,
+            input.isolation,
+            input.model_provider,
+            input.model_id,
+            input.credential_kind,
+            input.credential_id,
+            verify_command,
+            deadline_secs as i64,
+            i64::from(max_cycles),
+            input.token_budget.map(|v| v as i64),
+            input.cost_budget_usd,
+            ledger_json,
+            now,
+        ])?;
+        Ok(PersistentRunRecord {
+            id,
+            project_id: input.project_id,
+            session_id: input.session_id,
+            goal,
+            done_criteria,
+            status: PersistentRunStatus::Planning,
+            isolation: input.isolation,
+            model_provider: input.model_provider,
+            model_id: input.model_id,
+            credential_kind: input.credential_kind,
+            credential_id: input.credential_id,
+            verify_command,
+            deadline_secs,
+            max_cycles,
+            token_budget: input.token_budget,
+            cost_budget_usd: input.cost_budget_usd,
+            current_cycle: 0,
+            total_input_tokens: 0,
+            total_output_tokens: 0,
+            total_cost_usd: None,
+            stagnation_count: 0,
+            working_ledger: sanitized_ledger,
+            pending_steer_note: None,
+            applied: false,
+            started_at_ms: now,
+            elapsed_active_ms: 0,
+            finished_at_ms: None,
+            error: None,
+            cycles: Vec::new(),
+        })
     }
 
     pub fn get_persistent_run(
@@ -100,18 +131,26 @@ impl Database {
         session_id: &str,
     ) -> Result<Option<PersistentRunRecord>, StorageError> {
         let conn = self.read_lock()?;
-        let id: Option<String> = conn
-            .query_row(
-                "SELECT id FROM persistent_runs
+        let row = conn
+            .prepare_cached(
+                "SELECT id, project_id, session_id, goal, done_criteria_json, status,
+                        isolation, model_provider, model_id, credential_kind, credential_id,
+                        verify_command, deadline_secs, max_cycles, token_budget, cost_budget_usd,
+                        current_cycle, total_input_tokens, total_output_tokens, total_cost_usd,
+                        stagnation_count, working_ledger_json, pending_steer_note, applied,
+                        started_at_ms, elapsed_active_ms, finished_at_ms, error
+                 FROM persistent_runs
                  WHERE session_id = ?1
                  ORDER BY started_at_ms DESC
                  LIMIT 1",
-                params![session_id],
-                |row| row.get(0),
-            )
+            )?
+            .query_row(params![session_id], map_persistent_run_row)
             .optional()?;
-        match id {
-            Some(run_id) => query_persistent_run(&conn, &run_id),
+        match row {
+            Some(mut record) => {
+                record.cycles = query_persistent_cycles(&conn, &record.id)?;
+                Ok(Some(record))
+            }
             None => Ok(None),
         }
     }
@@ -123,33 +162,79 @@ impl Database {
     ) -> Result<Vec<PersistentRunRecord>, StorageError> {
         let conn = self.read_lock()?;
         let cap = limit.clamp(1, 100) as i64;
-        let ids: Vec<String> = if let Some(pid) = project_id {
-            let mut stmt = conn.prepare(
-                "SELECT id FROM persistent_runs
+        let mut runs: Vec<PersistentRunRecord> = if let Some(pid) = project_id {
+            let mut stmt = conn.prepare_cached(
+                "SELECT id, project_id, session_id, goal, done_criteria_json, status,
+                        isolation, model_provider, model_id, credential_kind, credential_id,
+                        verify_command, deadline_secs, max_cycles, token_budget, cost_budget_usd,
+                        current_cycle, total_input_tokens, total_output_tokens, total_cost_usd,
+                        stagnation_count, working_ledger_json, pending_steer_note, applied,
+                        started_at_ms, elapsed_active_ms, finished_at_ms, error
+                 FROM persistent_runs
                  WHERE project_id = ?1
                  ORDER BY started_at_ms DESC
                  LIMIT ?2",
             )?;
             let rows = stmt
-                .query_map(params![pid, cap], |row| row.get(0))?
+                .query_map(params![pid, cap], map_persistent_run_row)?
                 .collect::<Result<Vec<_>, _>>()?;
             rows
         } else {
-            let mut stmt = conn.prepare(
-                "SELECT id FROM persistent_runs
+            let mut stmt = conn.prepare_cached(
+                "SELECT id, project_id, session_id, goal, done_criteria_json, status,
+                        isolation, model_provider, model_id, credential_kind, credential_id,
+                        verify_command, deadline_secs, max_cycles, token_budget, cost_budget_usd,
+                        current_cycle, total_input_tokens, total_output_tokens, total_cost_usd,
+                        stagnation_count, working_ledger_json, pending_steer_note, applied,
+                        started_at_ms, elapsed_active_ms, finished_at_ms, error
+                 FROM persistent_runs
                  ORDER BY started_at_ms DESC
                  LIMIT ?1",
             )?;
             let rows = stmt
-                .query_map(params![cap], |row| row.get(0))?
+                .query_map(params![cap], map_persistent_run_row)?
                 .collect::<Result<Vec<_>, _>>()?;
             rows
         };
 
-        let mut runs = Vec::with_capacity(ids.len());
-        for id in ids {
-            if let Some(run) = query_persistent_run(&conn, &id)? {
-                runs.push(run);
+        if runs.is_empty() {
+            return Ok(runs);
+        }
+
+        // Batch-load all cycles for the selected runs in a single IN (...) query (2 queries total).
+        let placeholders = (1..=runs.len())
+            .map(|idx| format!("?{idx}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let cycles_sql = format!(
+            "SELECT id, run_id, cycle_index, phase_summary,
+                    verify_passed, verify_exit_code, lsp_errors,
+                    files_touched, added_lines, removed_lines,
+                    audit_verdict, audit_reason, tokens_used, duration_ms, created_at_ms
+             FROM persistent_cycles
+             WHERE run_id IN ({placeholders})
+             ORDER BY cycle_index ASC, created_at_ms ASC"
+        );
+        let mut cycles_by_run: HashMap<String, Vec<PersistentCycleRecord>> =
+            HashMap::with_capacity(runs.len());
+        {
+            let mut stmt = conn.prepare(&cycles_sql)?;
+            let rows = stmt.query_map(
+                params_from_iter(runs.iter().map(|run| run.id.as_str())),
+                map_persistent_cycle_row,
+            )?;
+            for row in rows {
+                let cycle = row?;
+                cycles_by_run
+                    .entry(cycle.run_id.clone())
+                    .or_default()
+                    .push(cycle);
+            }
+        }
+
+        for run in &mut runs {
+            if let Some(cycles) = cycles_by_run.remove(&run.id) {
+                run.cycles = cycles;
             }
         }
         Ok(runs)
@@ -160,37 +245,53 @@ impl Database {
         run_id: &str,
         patch: UpdatePersistentRunPatch,
     ) -> Result<PersistentRunRecord, StorageError> {
+        // Redact/sanitize patch fields off-lock before acquiring the SQLite writer mutex.
+        let sanitized_ledger = patch.working_ledger.map(sanitize_ledger);
+        let redacted_error = patch
+            .error
+            .map(|opt| opt.map(|raw| redact_text(raw.trim()).text));
+
         let conn = self.lock()?;
-        let existing = query_persistent_run(&conn, run_id)?
+        // Load only the run row (without cycles) to avoid double-loading cycles inside the writer lock.
+        let mut existing = query_persistent_run_row(&conn, run_id)?
             .ok_or_else(|| StorageError::NotFound(format!("persistent run '{run_id}'")))?;
 
-        let status = patch.status.unwrap_or(existing.status);
-        let current_cycle = patch.current_cycle.unwrap_or(existing.current_cycle);
-        let total_input_tokens = patch
-            .total_input_tokens
-            .unwrap_or(existing.total_input_tokens);
-        let total_output_tokens = patch
-            .total_output_tokens
-            .unwrap_or(existing.total_output_tokens);
-        let total_cost_usd = patch.total_cost_usd.unwrap_or(existing.total_cost_usd);
-        let stagnation_count = patch.stagnation_count.unwrap_or(existing.stagnation_count);
-        let working_ledger = patch
-            .working_ledger
-            .map(sanitize_ledger)
-            .unwrap_or(existing.working_ledger);
-        let applied = patch.applied.unwrap_or(existing.applied);
-        let elapsed_active_ms = patch
-            .elapsed_active_ms
-            .unwrap_or(existing.elapsed_active_ms);
-        let finished_at_ms = patch.finished_at_ms.unwrap_or(existing.finished_at_ms);
-        let error = match patch.error {
-            Some(Some(raw)) => Some(redact_text(raw.trim()).text),
-            Some(None) => None,
-            None => existing.error,
-        };
-        let ledger_json = serde_json::to_string(&working_ledger)?;
+        if let Some(status) = patch.status {
+            existing.status = status;
+        }
+        if let Some(current_cycle) = patch.current_cycle {
+            existing.current_cycle = current_cycle;
+        }
+        if let Some(total_input_tokens) = patch.total_input_tokens {
+            existing.total_input_tokens = total_input_tokens;
+        }
+        if let Some(total_output_tokens) = patch.total_output_tokens {
+            existing.total_output_tokens = total_output_tokens;
+        }
+        if let Some(total_cost_usd) = patch.total_cost_usd {
+            existing.total_cost_usd = total_cost_usd;
+        }
+        if let Some(stagnation_count) = patch.stagnation_count {
+            existing.stagnation_count = stagnation_count;
+        }
+        if let Some(working_ledger) = sanitized_ledger {
+            existing.working_ledger = working_ledger;
+        }
+        if let Some(applied) = patch.applied {
+            existing.applied = applied;
+        }
+        if let Some(elapsed_active_ms) = patch.elapsed_active_ms {
+            existing.elapsed_active_ms = elapsed_active_ms;
+        }
+        if let Some(finished_at_ms) = patch.finished_at_ms {
+            existing.finished_at_ms = finished_at_ms;
+        }
+        if let Some(error) = redacted_error {
+            existing.error = error;
+        }
+        let ledger_json = serde_json::to_string(&existing.working_ledger)?;
 
-        conn.execute(
+        conn.prepare_cached(
             "UPDATE persistent_runs
              SET status = ?1,
                  current_cycle = ?2,
@@ -204,24 +305,24 @@ impl Database {
                  finished_at_ms = ?10,
                  error = ?11
              WHERE id = ?12",
-            params![
-                status.as_str(),
-                i64::from(current_cycle),
-                total_input_tokens as i64,
-                total_output_tokens as i64,
-                total_cost_usd,
-                i64::from(stagnation_count),
-                ledger_json,
-                if applied { 1i64 } else { 0i64 },
-                elapsed_active_ms as i64,
-                finished_at_ms,
-                error,
-                run_id,
-            ],
-        )?;
+        )?
+        .execute(params![
+            existing.status.as_str(),
+            i64::from(existing.current_cycle),
+            existing.total_input_tokens as i64,
+            existing.total_output_tokens as i64,
+            existing.total_cost_usd,
+            i64::from(existing.stagnation_count),
+            ledger_json,
+            if existing.applied { 1i64 } else { 0i64 },
+            existing.elapsed_active_ms as i64,
+            existing.finished_at_ms,
+            existing.error,
+            run_id,
+        ])?;
 
-        query_persistent_run(&conn, run_id)?
-            .ok_or_else(|| StorageError::NotFound(format!("persistent run '{run_id}'")))
+        existing.cycles = query_persistent_cycles(&conn, run_id)?;
+        Ok(existing)
     }
 
     pub fn set_persistent_steer_note(
@@ -234,10 +335,9 @@ impl Database {
             .filter(|s| !s.is_empty())
             .map(|s| redact_text(&truncate_chars(s, 4_000)).text);
         let conn = self.lock()?;
-        let changed = conn.execute(
-            "UPDATE persistent_runs SET pending_steer_note = ?1 WHERE id = ?2",
-            params![sanitized, run_id],
-        )?;
+        let changed = conn
+            .prepare_cached("UPDATE persistent_runs SET pending_steer_note = ?1 WHERE id = ?2")?
+            .execute(params![sanitized, run_id])?;
         if changed == 0 {
             return Err(StorageError::NotFound(format!("persistent run '{run_id}'")));
         }
@@ -248,18 +348,15 @@ impl Database {
     pub fn take_persistent_steer_note(&self, run_id: &str) -> Result<Option<String>, StorageError> {
         let conn = self.lock()?;
         let note: Option<String> = conn
-            .query_row(
-                "SELECT pending_steer_note FROM persistent_runs WHERE id = ?1",
-                params![run_id],
-                |row| row.get(0),
-            )
+            .prepare_cached("SELECT pending_steer_note FROM persistent_runs WHERE id = ?1")?
+            .query_row(params![run_id], |row| row.get(0))
             .optional()?
             .flatten();
         if note.is_some() {
-            conn.execute(
+            conn.prepare_cached(
                 "UPDATE persistent_runs SET pending_steer_note = NULL WHERE id = ?1",
-                params![run_id],
-            )?;
+            )?
+            .execute(params![run_id])?;
         }
         Ok(note)
     }
@@ -279,7 +376,7 @@ impl Database {
             .map(|s| redact_text(&truncate_chars(s, 1_500)).text);
 
         let conn = self.lock()?;
-        conn.execute(
+        conn.prepare_cached(
             "INSERT INTO persistent_cycles (
                 id, run_id, cycle_index, phase_summary,
                 verify_passed, verify_exit_code, lsp_errors,
@@ -291,24 +388,24 @@ impl Database {
                 ?8, ?9, ?10,
                 ?11, ?12, ?13, ?14, ?15
              )",
-            params![
-                id,
-                input.run_id,
-                i64::from(input.cycle_index),
-                summary,
-                input.verify_passed.map(|b| if b { 1i64 } else { 0i64 }),
-                input.verify_exit_code,
-                input.lsp_errors.map(i64::from),
-                i64::from(input.files_touched),
-                i64::from(input.added_lines),
-                i64::from(input.removed_lines),
-                input.audit_verdict.map(PersistentAuditVerdict::as_str),
-                audit_reason,
-                input.tokens_used as i64,
-                input.duration_ms as i64,
-                now,
-            ],
-        )?;
+        )?
+        .execute(params![
+            id,
+            input.run_id,
+            i64::from(input.cycle_index),
+            summary,
+            input.verify_passed.map(|b| if b { 1i64 } else { 0i64 }),
+            input.verify_exit_code,
+            input.lsp_errors.map(i64::from),
+            i64::from(input.files_touched),
+            i64::from(input.added_lines),
+            i64::from(input.removed_lines),
+            input.audit_verdict.map(PersistentAuditVerdict::as_str),
+            audit_reason,
+            input.tokens_used as i64,
+            input.duration_ms as i64,
+            now,
+        ])?;
 
         Ok(PersistentCycleRecord {
             id,
@@ -341,12 +438,13 @@ impl Database {
     /// so the user can resume them cleanly on the next launch.
     pub fn mark_interrupted_persistent_runs_paused(&self) -> Result<u32, StorageError> {
         let conn = self.lock()?;
-        let updated = conn.execute(
-            "UPDATE persistent_runs
-             SET status = 'paused'
-             WHERE status IN ('planning', 'working', 'verifying', 'auditing', 'resting')",
-            [],
-        )?;
+        let updated = conn
+            .prepare_cached(
+                "UPDATE persistent_runs
+                 SET status = 'paused'
+                 WHERE status IN ('planning', 'working', 'verifying', 'auditing', 'resting')",
+            )?
+            .execute([])?;
         Ok(u32::try_from(updated).unwrap_or(u32::MAX))
     }
 }
@@ -395,25 +493,30 @@ fn truncate_chars(text: &str, max: usize) -> String {
     }
 }
 
+fn query_persistent_run_row(
+    conn: &rusqlite::Connection,
+    run_id: &str,
+) -> Result<Option<PersistentRunRecord>, StorageError> {
+    conn.prepare_cached(
+        "SELECT id, project_id, session_id, goal, done_criteria_json, status,
+                isolation, model_provider, model_id, credential_kind, credential_id,
+                verify_command, deadline_secs, max_cycles, token_budget, cost_budget_usd,
+                current_cycle, total_input_tokens, total_output_tokens, total_cost_usd,
+                stagnation_count, working_ledger_json, pending_steer_note, applied,
+                started_at_ms, elapsed_active_ms, finished_at_ms, error
+         FROM persistent_runs
+         WHERE id = ?1",
+    )?
+    .query_row(params![run_id], map_persistent_run_row)
+    .optional()
+    .map_err(StorageError::from)
+}
+
 fn query_persistent_run(
     conn: &rusqlite::Connection,
     run_id: &str,
 ) -> Result<Option<PersistentRunRecord>, StorageError> {
-    let row = conn
-        .query_row(
-            "SELECT id, project_id, session_id, goal, done_criteria_json, status,
-                    isolation, model_provider, model_id, credential_kind, credential_id,
-                    verify_command, deadline_secs, max_cycles, token_budget, cost_budget_usd,
-                    current_cycle, total_input_tokens, total_output_tokens, total_cost_usd,
-                    stagnation_count, working_ledger_json, pending_steer_note, applied,
-                    started_at_ms, elapsed_active_ms, finished_at_ms, error
-             FROM persistent_runs
-             WHERE id = ?1",
-            params![run_id],
-            map_persistent_run_row,
-        )
-        .optional()?;
-    match row {
+    match query_persistent_run_row(conn, run_id)? {
         Some(mut record) => {
             record.cycles = query_persistent_cycles(conn, &record.id)?;
             Ok(Some(record))
@@ -426,7 +529,7 @@ fn query_persistent_cycles(
     conn: &rusqlite::Connection,
     run_id: &str,
 ) -> Result<Vec<PersistentCycleRecord>, StorageError> {
-    let mut stmt = conn.prepare(
+    let mut stmt = conn.prepare_cached(
         "SELECT id, run_id, cycle_index, phase_summary,
                 verify_passed, verify_exit_code, lsp_errors,
                 files_touched, added_lines, removed_lines,
