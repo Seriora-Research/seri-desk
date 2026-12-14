@@ -1,9 +1,15 @@
 import { Check, ChevronDown, ChevronRight, Columns2, XCircle } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import type { SessionSummary, SubagentStatus } from "../../bindings/tauri";
 import { formatCostReport, formatTokenCount, type SubagentActivityItem } from "./chatModels";
 
-export function SubagentDotsSpinner({ className = "h-3 w-3" }: { className?: string }) {
+const EMPTY_CHILD_SESSIONS: readonly SessionSummary[] = [];
+
+export const SubagentDotsSpinner = memo(function SubagentDotsSpinner({
+  className = "h-3 w-3",
+}: {
+  className?: string;
+}) {
   return (
     <svg
       viewBox="0 0 12 12"
@@ -17,7 +23,7 @@ export function SubagentDotsSpinner({ className = "h-3 w-3" }: { className?: str
       <circle cx="8.8" cy="8.8" r="1.45" className="seri-dot-3" />
     </svg>
   );
-}
+});
 
 type UnifiedSubagentStatus = "running" | "waiting" | "done" | "error" | "cancelled";
 
@@ -83,7 +89,7 @@ export interface SubagentCardProps {
   subagent: SubagentActivityItem;
 }
 
-export function SubagentCard({ subagent }: SubagentCardProps) {
+export const SubagentCard = memo(function SubagentCard({ subagent }: SubagentCardProps) {
   const status = mapSubagentStatus(subagent.status);
   const totalTokens = subagent.usage.inputTokens + subagent.usage.outputTokens;
   const formattedCost = formatCostReport(subagent.cost);
@@ -116,7 +122,7 @@ export function SubagentCard({ subagent }: SubagentCardProps) {
       )}
     </section>
   );
-}
+});
 
 export interface SubagentActivityBarProps {
   subagents: readonly SubagentActivityItem[];
@@ -125,9 +131,9 @@ export interface SubagentActivityBarProps {
   onSplitSession?: (sessionId: string) => void;
 }
 
-export function SubagentActivityBar({
+export const SubagentActivityBar = memo(function SubagentActivityBar({
   subagents,
-  childSessions = [],
+  childSessions = EMPTY_CHILD_SESSIONS,
   onOpenSession,
   onSplitSession,
 }: SubagentActivityBarProps) {
@@ -400,4 +406,4 @@ export function SubagentActivityBar({
       )}
     </div>
   );
-}
+});

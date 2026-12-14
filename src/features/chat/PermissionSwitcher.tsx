@@ -1,5 +1,5 @@
 import { Check, ChevronDown, Lock, Shield, ShieldAlert, SlidersHorizontal } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import type { PermissionMode } from "../../bindings/tauri";
 import { useAppSelector } from "../../stores/appStore";
 
@@ -35,7 +35,9 @@ const PERMISSION_MODE_OPTIONS: readonly PermissionModeOption[] = [
   },
 ];
 
-export function PermissionSwitcher({ disabled = false }: PermissionSwitcherProps) {
+export const PermissionSwitcher = memo(function PermissionSwitcher({
+  disabled = false,
+}: PermissionSwitcherProps) {
   const activeProjectId = useAppSelector((s) => s.activeProjectId);
   const globalPermissionPolicy = useAppSelector((s) => s.globalPermissionPolicy);
   const projectPermissionPolicyByProject = useAppSelector(
@@ -197,4 +199,4 @@ export function PermissionSwitcher({ disabled = false }: PermissionSwitcherProps
       )}
     </div>
   );
-}
+});

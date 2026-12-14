@@ -7,11 +7,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use seri_core::{
     evaluate_hop_guardrail, format_incoming_mailbox_block, parse_read_session_summary_args,
-    parse_send_session_message_args, parse_spawn_agent_session_args, ConversationArchive,
-    ToolCallContext, ToolExecutionOutcome, MAX_ACTIVE_AGENT_SESSIONS, MAX_SPAWNS_PER_TURN,
+    parse_send_session_message_args, parse_spawn_agent_session_args, ToolCallContext,
+    ToolExecutionOutcome, MAX_ACTIVE_AGENT_SESSIONS, MAX_SPAWNS_PER_TURN,
 };
 use seri_extensions::scan_for_injection;
-use seri_providers::{ContentPart, CredentialKind, MessageRole, ReasoningEffort};
+use seri_providers::{ChatMessage, ContentPart, CredentialKind, ReasoningEffort};
 use seri_storage::models::{
     CreateAgentSessionInput, MailboxContextRef, MailboxMessageKind, MailboxMessageStatus,
     NewSessionMailInput, SessionAgentState, SessionMailRecord, SessionSummary,
@@ -839,8 +839,18 @@ pub(super) fn execute_read_session_summary(
         }
     };
 
-    let archive = match ConversationArchive::load_from_db(&state.db, &target.id) {
-        Ok(a) => a,
+    let (message_count, latest_assistant_row) =
+        match state.db.get_latest_assistant_message(&target.id) {
+            Ok(result) => result,
+            Err(err) => {
+                return ToolExecutionOutcome::Error {
+                    message: err.to_string(),
+                };
+            }
+        };
+
+    let compact_state = match state.db.load_session_compact_state(&target.id) {
+        Ok(state) => state,
         Err(err) => {
             return ToolExecutionOutcome::Error {
                 message: err.to_string(),
@@ -848,30 +858,25 @@ pub(super) fn execute_read_session_summary(
         }
     };
 
-    let latest_reply = archive
-        .messages
-        .iter()
-        .rev()
-        .filter(|m| m.role == MessageRole::Assistant)
-        .find_map(|m| {
-            let text = m
-                .parts
-                .iter()
-                .filter_map(|p| match p {
-                    ContentPart::Text { text } if !text.trim().is_empty() => Some(text.trim()),
-                    _ => None,
-                })
-                .collect::<Vec<_>>()
-                .join("\n");
-            if text.is_empty() {
-                None
-            } else {
-                Some(truncate_chars(&text, SUMMARY_MAX_REPLY_CHARS))
-            }
-        });
+    let latest_reply = latest_assistant_row.and_then(|row| {
+        let msg: ChatMessage = serde_json::from_value(row.json).ok()?;
+        let text = msg
+            .parts
+            .iter()
+            .filter_map(|p| match p {
+                ContentPart::Text { text } if !text.trim().is_empty() => Some(text.trim()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        if text.is_empty() {
+            None
+        } else {
+            Some(truncate_chars(&text, SUMMARY_MAX_REPLY_CHARS))
+        }
+    });
 
-    let recap = archive
-        .compact
+    let recap = compact_state
         .recap_json
         .as_ref()
         .map(|val| truncate_chars(&val.to_string(), SUMMARY_MAX_REPLY_CHARS));
@@ -888,7 +893,7 @@ pub(super) fn execute_read_session_summary(
         "title": target.title,
         "agentState": target.agent_state,
         "unreadMailCount": target.unread_mail_count,
-        "messageCount": archive.messages.len(),
+        "messageCount": message_count,
         "worktreeBranch": target.worktree_branch,
         "recap": recap,
         "latestAssistantReply": latest_reply,

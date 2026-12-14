@@ -1205,6 +1205,7 @@ pub fn set_trajectory_config_impl(
 }
 
 pub fn get_trajectory_stats_impl(state: &AppState) -> Result<TrajectoryStats, String> {
+    state.trajectories.flush_blocking_if_outside_runtime();
     state.db.trajectory_stats().map_err(|err| err.to_string())
 }
 
@@ -1212,6 +1213,7 @@ pub fn export_trajectories_jsonl_impl(
     state: &AppState,
     project_id: Option<&str>,
 ) -> Result<String, String> {
+    state.trajectories.flush_blocking_if_outside_runtime();
     state
         .db
         .export_trajectory_events_jsonl(project_id, None)
@@ -1219,6 +1221,7 @@ pub fn export_trajectories_jsonl_impl(
 }
 
 pub fn clear_trajectories_impl(state: &AppState) -> Result<u32, String> {
+    state.trajectories.flush_blocking_if_outside_runtime();
     let deleted = state
         .db
         .clear_trajectory_events()

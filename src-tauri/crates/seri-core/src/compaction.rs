@@ -13,8 +13,8 @@ use tokio_util::sync::CancellationToken;
 
 use crate::error::CoreError;
 use crate::history::{
-    cap_text_with_omission, estimate_tokens, estimate_window_tokens, is_compact_summary_message,
-    ConversationArchive, COMPACT_HISTORY_PREFIX,
+    cap_text_with_omission, estimate_tokens, is_compact_summary_message, ConversationArchive,
+    COMPACT_HISTORY_PREFIX,
 };
 use crate::todo::{format_todo_lines, todo_list_from_messages};
 
@@ -455,8 +455,8 @@ pub async fn compact_conversation(
         Vec::new()
     };
 
+    let tokens_before = archive.estimate_active_window_tokens();
     let window = archive.active_window();
-    let tokens_before = estimate_window_tokens(&window);
     let Some(evict_boundary) = find_safe_eviction_boundary(&window, preserve_recent_tokens) else {
         return Ok(CompactionOutcome::Skipped { trimmed });
     };
@@ -535,7 +535,7 @@ pub async fn compact_conversation(
     );
 
     archive.apply_recap(recap_msg, evict_boundary)?;
-    let tokens_after = estimate_window_tokens(&archive.active_window());
+    let tokens_after = archive.estimate_active_window_tokens();
 
     Ok(CompactionOutcome::Compacted {
         summary,

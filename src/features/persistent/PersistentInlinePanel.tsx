@@ -13,9 +13,10 @@ import {
   Undo2,
   XCircle,
 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import type { PersistentRunStatus } from "../../bindings/tauri";
-import { useAppSelector } from "../../stores/appStore";
+import { ElapsedClock } from "../../lib/relativeTime";
+import { useAppSelector, useLiveStreamSelector } from "../../stores/appStore";
 import { formatDurationMs, formatTokens } from "../arena/arenaModels";
 import { DiffViewer } from "../artifacts/DiffViewer";
 import { SubagentDotsSpinner } from "../chat/SubagentCard";
@@ -47,13 +48,19 @@ function verdictLabel(verdict: string | null | undefined): string | null {
   return null;
 }
 
+function formatCompactElapsedMs(elapsedMs: number): string {
+  return formatCompactSecs(elapsedMs / 1000);
+}
+
 export interface PersistentInlinePanelProps {
   sessionId: string;
 }
 
-export function PersistentInlinePanel({ sessionId }: PersistentInlinePanelProps) {
+export const PersistentInlinePanel = memo(function PersistentInlinePanel({
+  sessionId,
+}: PersistentInlinePanelProps) {
   const run = useAppSelector((s) => s.persistentRunsBySession[sessionId] ?? null);
-  const live = useAppSelector((s) => s.persistentLiveBySession[sessionId] ?? null);
+  const live = useLiveStreamSelector((s) => s.persistentLiveBySession[sessionId] ?? null);
   const applying = useAppSelector((s) => s.persistentApplying);
   const appliedNotice = useAppSelector(
     (s) => s.persistentAppliedNoticeBySession[sessionId] ?? null,
@@ -69,21 +76,21 @@ export function PersistentInlinePanel({ sessionId }: PersistentInlinePanelProps)
   const [expandedCycleId, setExpandedCycleId] = useState<string | null>(null);
   const [diffOpen, setDiffOpen] = useState(false);
   const [stopping, setStopping] = useState(false);
-  const [liveTick, setLiveTick] = useState(0);
   const diffRef = useRef<HTMLDivElement>(null);
 
   const isActive = run ? isPersistentActiveStatus(run.status) : false;
+  const elapsedActiveMs = run?.elapsedActiveMs ?? 0;
 
   useEffect(() => {
     if (!isActive) {
       setStopping(false);
-      return;
     }
-    const timer = window.setInterval(() => {
-      setLiveTick((t) => t + 1);
-    }, 1000);
-    return () => window.clearInterval(timer);
   }, [isActive]);
+
+  const activeClockStartedAtMs = useMemo(
+    () => (isActive ? Date.now() - elapsedActiveMs : 0),
+    [elapsedActiveMs, isActive],
+  );
 
   useEffect(() => {
     if (!diffOpen) return;
@@ -100,9 +107,7 @@ export function PersistentInlinePanel({ sessionId }: PersistentInlinePanelProps)
   }
 
   const totalTokens = run.totalInputTokens + run.totalOutputTokens;
-  const elapsedSecs =
-    Math.floor(run.elapsedActiveMs / 1000) + (isActive ? Math.max(0, liveTick) : 0);
-  const elapsedLabel = formatCompactSecs(elapsedSecs);
+  const elapsedLabel = formatCompactSecs(Math.floor(run.elapsedActiveMs / 1000));
   const deadlineLabel = formatCompactSecs(run.deadlineSecs);
   const isolationLabel = run.isolation === "overlay-cow" ? "Overlay CoW" : "Read-Only";
   const liveActivity = live?.lanes[0]?.currentActivity ?? live?.summary ?? null;
@@ -162,7 +167,16 @@ export function PersistentInlinePanel({ sessionId }: PersistentInlinePanelProps)
           </span>
           <span className="text-[var(--ds-text-muted)] opacity-60">·</span>
           <span className="tabular-nums">
-            {elapsedLabel} / {deadlineLabel}
+            {isActive ? (
+              <ElapsedClock
+                startedAtMs={activeClockStartedAtMs}
+                active={isActive}
+                format={formatCompactElapsedMs}
+              />
+            ) : (
+              elapsedLabel
+            )}{" "}
+            / {deadlineLabel}
           </span>
           {totalTokens > 0 && (
             <>
@@ -425,4 +439,4 @@ export function PersistentInlinePanel({ sessionId }: PersistentInlinePanelProps)
       )}
     </section>
   );
-}
+});

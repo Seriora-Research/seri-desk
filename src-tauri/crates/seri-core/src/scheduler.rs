@@ -777,6 +777,10 @@ impl<T: ToolExecutor> ToolExecutor for ScheduledToolExecutor<T> {
         filter_scheduled_tool_definitions(self.inner.definitions(), self.allow_web_tools)
     }
 
+    fn definitions_version(&self) -> u64 {
+        self.inner.definitions_version()
+    }
+
     fn is_read_only(&self, name: &str) -> bool {
         is_tool_allowed_for_schedule(name, self.allow_web_tools) && self.inner.is_read_only(name)
     }

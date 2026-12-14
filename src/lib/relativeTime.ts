@@ -1,4 +1,4 @@
-import { useCallback, useSyncExternalStore } from "react";
+import { createElement, memo, useCallback, useMemo, useRef, useSyncExternalStore } from "react";
 
 const MINUTE_MS = 60_000;
 const HOUR_MS = 60 * MINUTE_MS;
@@ -96,19 +96,59 @@ export function formatRelativeAgo(timestampMs: number, nowMs = Date.now()): stri
   return `${Math.floor(diff / YEAR_MS)}y ago`;
 }
 
+let cachedExactLocalFormatter: Intl.DateTimeFormat | null | undefined;
+
+function getExactLocalFormatter(): Intl.DateTimeFormat | null {
+  if (cachedExactLocalFormatter !== undefined) {
+    return cachedExactLocalFormatter;
+  }
+  try {
+    cachedExactLocalFormatter = new Intl.DateTimeFormat(undefined, {
+      dateStyle: "medium",
+      timeStyle: "short",
+    });
+  } catch {
+    cachedExactLocalFormatter = null;
+  }
+  return cachedExactLocalFormatter;
+}
+
+export function __resetExactLocalFormatterForTests(): void {
+  cachedExactLocalFormatter = undefined;
+}
+
 /** Exact local date and time string for hover tooltips. */
 export function formatExactLocalTime(timestampMs: number): string {
   if (!Number.isFinite(timestampMs) || timestampMs <= 0) {
     return "";
   }
-  try {
-    return new Intl.DateTimeFormat(undefined, {
-      dateStyle: "medium",
-      timeStyle: "short",
-    }).format(new Date(timestampMs));
-  } catch {
-    return new Date(timestampMs).toLocaleString();
+  const formatter = getExactLocalFormatter();
+  if (formatter) {
+    try {
+      return formatter.format(timestampMs);
+    } catch {
+      // Fall through to Date#toLocaleString below.
+    }
   }
+  return new Date(timestampMs).toLocaleString();
+}
+
+/** Format an elapsed millisecond duration for live stopwatch clocks: "0s", "42s", "2m 5s", "1h 3m". */
+export function formatElapsedDuration(elapsedMs: number): string {
+  if (!Number.isFinite(elapsedMs) || elapsedMs <= 0) {
+    return "0s";
+  }
+  const totalSeconds = Math.floor(elapsedMs / 1_000);
+  if (totalSeconds < 60) {
+    return `${totalSeconds}s`;
+  }
+  const hours = Math.floor(totalSeconds / 3_600);
+  const minutes = Math.floor((totalSeconds % 3_600) / 60);
+  const seconds = totalSeconds % 60;
+  if (hours > 0) {
+    return minutes > 0 ? `${hours}h ${minutes}m` : `${hours}h`;
+  }
+  return seconds > 0 ? `${minutes}m ${seconds}s` : `${minutes}m`;
 }
 
 /** Shared local clock subscription so N mounted bubbles reuse a single timer. */
@@ -120,3 +160,91 @@ export function useRelativeTimeNow(intervalMs = 30_000): number {
   const getSnapshot = useCallback(() => getClockSnapshot(intervalMs), [intervalMs]);
   return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }
+
+const NOOP_UNSUBSCRIBE = () => {};
+
+export interface RelativeTimeProps {
+  timestampMs: number;
+  variant?: "ago" | "compact";
+  intervalMs?: number;
+  className?: string;
+  "data-testid"?: string;
+}
+
+/** Leaf relative-time element that subscribes to the shared clock without re-rendering parents. */
+export const RelativeTime = memo(function RelativeTime({
+  timestampMs,
+  variant = "ago",
+  intervalMs = 30_000,
+  className,
+  "data-testid": testId,
+}: RelativeTimeProps) {
+  const nowMs = useRelativeTimeNow(intervalMs);
+  const exactTitle = useMemo(() => formatExactLocalTime(timestampMs), [timestampMs]);
+
+  if (!Number.isFinite(timestampMs) || timestampMs <= 0) {
+    return null;
+  }
+
+  const label =
+    variant === "compact"
+      ? formatRelativeCompact(timestampMs, nowMs)
+      : formatRelativeAgo(timestampMs, nowMs);
+
+  return createElement(
+    "time",
+    {
+      className,
+      title: exactTitle || undefined,
+      "data-testid": testId,
+    },
+    label,
+  );
+});
+
+export interface ElapsedClockProps {
+  startedAtMs: number;
+  active: boolean;
+  intervalMs?: number;
+  className?: string;
+  format?: (elapsedMs: number) => string;
+  "data-testid"?: string;
+}
+
+/** Leaf elapsed-duration clock that ticks via the shared timer without re-rendering parent cards. */
+export const ElapsedClock = memo(function ElapsedClock({
+  startedAtMs,
+  active,
+  intervalMs = 1_000,
+  className,
+  format = formatElapsedDuration,
+  "data-testid": testId,
+}: ElapsedClockProps) {
+  const frozenNowRef = useRef<number>(Date.now());
+
+  const subscribe = useCallback(
+    (onStoreChange: () => void) =>
+      active ? subscribeClock(intervalMs, onStoreChange) : NOOP_UNSUBSCRIBE,
+    [active, intervalMs],
+  );
+  const getSnapshot = useCallback(() => {
+    if (!active) {
+      return frozenNowRef.current;
+    }
+    const now = getClockSnapshot(intervalMs);
+    frozenNowRef.current = now;
+    return now;
+  }, [active, intervalMs]);
+
+  const nowMs = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+  const elapsedMs = clampElapsedMs(startedAtMs, nowMs);
+
+  return createElement(
+    "span",
+    {
+      className,
+      "data-testid": testId,
+    },
+    format(elapsedMs),
+  );
+});
