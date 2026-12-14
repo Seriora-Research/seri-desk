@@ -12,6 +12,7 @@ import {
   useLiveStreamSelector,
 } from "../../stores/appStore";
 import { ChatComposer } from "./ChatComposer";
+import { buildChatTurnRailEntries, ChatTurnRail } from "./ChatTurnRail";
 import type { SelectedModel } from "./chatModels";
 import { MailboxActivityStrip } from "./MailboxActivityStrip";
 import { MessageBubble, OptimisticUserBubble, StreamingAssistantBubble } from "./MessageBubble";
@@ -153,6 +154,10 @@ export function ChatView() {
   const sessionMail = useAppSelector((s) =>
     s.activeSessionId ? (s.sessionMailBySession[s.activeSessionId] ?? EMPTY_ARRAY) : EMPTY_ARRAY,
   );
+  const sessionCheckpoints = useAppSelector((s) =>
+    s.activeSessionId ? (s.checkpointsBySession[s.activeSessionId] ?? EMPTY_ARRAY) : EMPTY_ARRAY,
+  );
+  const splitSessionOpen = useAppSelector((s) => Boolean(s.splitSessionId));
   const activeArenaRun = useAppSelector((s) =>
     s.activeSessionId ? (s.arenaRunsBySession[s.activeSessionId] ?? null) : null,
   );
@@ -269,6 +274,8 @@ export function ChatView() {
   const lastSessionIdRef = useRef<string | null>(activeSessionId);
   const scrollWriteRafRef = useRef<number | null>(null);
   const scrollReadRafRef = useRef<number | null>(null);
+  const jumpHighlightTimerRef = useRef<number | null>(null);
+  const jumpHighlightNodeRef = useRef<HTMLElement | null>(null);
 
   const prevTranscriptRef = useRef<{
     sessionId: string | null;
@@ -323,7 +330,39 @@ export function ChatView() {
         window.cancelAnimationFrame(scrollReadRafRef.current);
         scrollReadRafRef.current = null;
       }
+      if (jumpHighlightTimerRef.current !== null) {
+        window.clearTimeout(jumpHighlightTimerRef.current);
+        jumpHighlightTimerRef.current = null;
+      }
     };
+  }, []);
+
+  const handleJumpToTurn = useCallback((seq: number) => {
+    const container = scrollContainerRef.current;
+    if (!container) return;
+    const target = container.querySelector<HTMLElement>(`[data-turn-seq="${seq}"]`);
+    if (!target) return;
+
+    stickToBottomRef.current = false;
+    target.scrollIntoView({ behavior: "smooth", block: "start" });
+
+    if (jumpHighlightNodeRef.current) {
+      jumpHighlightNodeRef.current.classList.remove("ds-turn-jump-highlight");
+    }
+    if (jumpHighlightTimerRef.current !== null) {
+      window.clearTimeout(jumpHighlightTimerRef.current);
+    }
+    // Restart animation cleanly if clicking the same turn twice.
+    void target.offsetWidth;
+    target.classList.add("ds-turn-jump-highlight");
+    jumpHighlightNodeRef.current = target;
+    jumpHighlightTimerRef.current = window.setTimeout(() => {
+      target.classList.remove("ds-turn-jump-highlight");
+      if (jumpHighlightNodeRef.current === target) {
+        jumpHighlightNodeRef.current = null;
+      }
+      jumpHighlightTimerRef.current = null;
+    }, 1150);
   }, []);
 
   const visibleSessionMail = useMemo(() => {
@@ -389,6 +428,12 @@ export function ChatView() {
       ? transcriptItems.findIndex((item) => item.firstSeq >= compactWindowStart)
       : -1;
 
+  const turnRailEntries = useMemo(
+    () => buildChatTurnRailEntries(transcriptItems, sessionCheckpoints),
+    [sessionCheckpoints, transcriptItems],
+  );
+  const showTurnRail = !isEmptyConversation && !splitSessionOpen && turnRailEntries.length >= 2;
+
   const hasInlineMode = hasInlineArena || hasInlinePersistent || hasInlineSwarm;
   const modeSplitIndex = hasInlineMode
     ? Math.min(transcriptItems.length, 2)
@@ -397,7 +442,11 @@ export function ChatView() {
   const postModeItems = hasInlineMode ? transcriptItems.slice(modeSplitIndex) : EMPTY_ARRAY;
 
   const renderTranscriptRow = (item: TranscriptRenderItem, idx: number) => (
-    <div key={item.key} className="ds-transcript-row flex min-w-0 flex-col gap-6">
+    <div
+      key={item.key}
+      data-turn-seq={item.kind === "user" ? item.firstSeq : undefined}
+      className="ds-transcript-row flex min-w-0 flex-col gap-6 scroll-mt-4"
+    >
       {idx === firstActiveWindowIdx && firstActiveWindowIdx > 0 && (
         <div className="flex items-center gap-3 text-[11px] text-[var(--ds-text-muted)]">
           <div className="h-px flex-1 bg-[var(--ds-border-color)]" />
@@ -443,143 +492,153 @@ export function ChatView() {
         </Suspense>
       )}
 
-      <div
-        ref={scrollContainerRef}
-        onScroll={handleScroll}
-        data-testid="chat-transcript"
-        data-empty={isEmptyConversation ? "true" : "false"}
-        data-streaming={turnActive ? "true" : "false"}
-        className={`flex-1 px-6 ${
-          isEmptyConversation
-            ? "flex flex-col justify-end overflow-hidden pb-7"
-            : "overflow-x-hidden overflow-y-auto py-6"
-        }`}
-      >
-        {isEmptyConversation ? (
-          <div
-            data-testid="chat-empty-state"
-            className="mx-auto flex w-full max-w-3xl flex-col items-center text-center"
-          >
-            <SeriLogo
-              width={96}
-              height={20}
-              className="mb-4 text-[var(--ds-text-muted)] opacity-45"
-            />
+      <div className="relative flex min-h-0 flex-1 overflow-hidden">
+        {showTurnRail && (
+          <ChatTurnRail
+            entries={turnRailEntries}
+            scrollContainerRef={scrollContainerRef}
+            onJumpToTurn={handleJumpToTurn}
+          />
+        )}
 
-            <h1 className="text-[22px] font-semibold tracking-[-0.025em] text-[var(--ds-text-primary)]">
-              {activeSession && activeSession.title !== "New session"
-                ? activeSession.title
-                : "Where should we pick up?"}
-            </h1>
+        <div
+          ref={scrollContainerRef}
+          onScroll={handleScroll}
+          data-testid="chat-transcript"
+          data-empty={isEmptyConversation ? "true" : "false"}
+          data-streaming={turnActive ? "true" : "false"}
+          className={`flex-1 px-6 ${showTurnRail ? "lg:pl-10" : ""} ${
+            isEmptyConversation
+              ? "flex flex-col justify-end overflow-hidden pb-7"
+              : "overflow-x-hidden overflow-y-auto py-6"
+          }`}
+        >
+          {isEmptyConversation ? (
+            <div
+              data-testid="chat-empty-state"
+              className="mx-auto flex w-full max-w-3xl flex-col items-center text-center"
+            >
+              <SeriLogo
+                width={96}
+                height={20}
+                className="mb-4 text-[var(--ds-text-muted)] opacity-45"
+              />
 
-            <div className="mt-2.5 flex flex-wrap items-center justify-center gap-1.5">
-              <span
-                data-testid={!activeSession ? "workspace-project-name" : undefined}
-                className="inline-flex items-center gap-1.5 rounded-full bg-[var(--ds-bg-recessed)] px-2.5 py-0.5 text-[11.5px] font-medium text-[var(--ds-text-secondary)]"
-              >
-                {activeProject?.kind === "workspace" ? (
-                  <Folder className="h-3 w-3 text-[var(--ds-text-muted)]" strokeWidth={1.6} />
-                ) : (
-                  <Globe className="h-3 w-3 text-[var(--ds-text-muted)]" strokeWidth={1.6} />
-                )}
-                <span>{activeProject?.name ?? "General"}</span>
-              </span>
+              <h1 className="text-[22px] font-semibold tracking-[-0.025em] text-[var(--ds-text-primary)]">
+                {activeSession && activeSession.title !== "New session"
+                  ? activeSession.title
+                  : "Where should we pick up?"}
+              </h1>
 
-              {activeProject?.kind === "workspace" &&
-                activeProject.roots.map((root) => (
-                  <span
-                    key={root}
-                    className="max-w-xs truncate rounded-full bg-[var(--ds-bg-subtle)] px-2.5 py-0.5 font-mono text-[10.5px] text-[var(--ds-text-muted)]"
-                  >
-                    {root}
-                  </span>
-                ))}
-
-              {activeProject?.kind === "workspace" && (
-                <button
-                  type="button"
-                  onClick={handleOpenProjectsSettings}
-                  className="ds-focus-ring rounded-[6px] px-1.5 py-0.5 text-[11px] text-[var(--ds-text-muted)] transition-colors hover:text-[var(--ds-text-primary)]"
+              <div className="mt-2.5 flex flex-wrap items-center justify-center gap-1.5">
+                <span
+                  data-testid={!activeSession ? "workspace-project-name" : undefined}
+                  className="inline-flex items-center gap-1.5 rounded-full bg-[var(--ds-bg-recessed)] px-2.5 py-0.5 text-[11.5px] font-medium text-[var(--ds-text-secondary)]"
                 >
-                  Manage in Settings
-                </button>
+                  {activeProject?.kind === "workspace" ? (
+                    <Folder className="h-3 w-3 text-[var(--ds-text-muted)]" strokeWidth={1.6} />
+                  ) : (
+                    <Globe className="h-3 w-3 text-[var(--ds-text-muted)]" strokeWidth={1.6} />
+                  )}
+                  <span>{activeProject?.name ?? "General"}</span>
+                </span>
+
+                {activeProject?.kind === "workspace" &&
+                  activeProject.roots.map((root) => (
+                    <span
+                      key={root}
+                      className="max-w-xs truncate rounded-full bg-[var(--ds-bg-subtle)] px-2.5 py-0.5 font-mono text-[10.5px] text-[var(--ds-text-muted)]"
+                    >
+                      {root}
+                    </span>
+                  ))}
+
+                {activeProject?.kind === "workspace" && (
+                  <button
+                    type="button"
+                    onClick={handleOpenProjectsSettings}
+                    className="ds-focus-ring rounded-[6px] px-1.5 py-0.5 text-[11px] text-[var(--ds-text-muted)] transition-colors hover:text-[var(--ds-text-primary)]"
+                  >
+                    Manage in Settings
+                  </button>
+                )}
+              </div>
+            </div>
+          ) : (
+            <div className="mx-auto flex w-full min-w-0 max-w-3xl flex-col gap-6">
+              {preModeItems.map((item, idx) => renderTranscriptRow(item, idx))}
+
+              {activeSession && hasInlineArena && (
+                <Suspense fallback={null}>
+                  <ArenaInlinePanel sessionId={activeSession.id} />
+                </Suspense>
+              )}
+
+              {activeSession && hasInlinePersistent && (
+                <Suspense fallback={null}>
+                  <PersistentInlinePanel sessionId={activeSession.id} />
+                </Suspense>
+              )}
+
+              {activeSession && hasInlineSwarm && (
+                <Suspense fallback={null}>
+                  <SwarmInlinePanel sessionId={activeSession.id} />
+                </Suspense>
+              )}
+
+              {postModeItems.map((item, idx) => renderTranscriptRow(item, modeSplitIndex + idx))}
+
+              {activeSession && (
+                <LiveTurnRegion
+                  sessionId={activeSession.id}
+                  agentState={activeSession.agentState}
+                  onOpenFile={handleOpenFile}
+                  onLiveContentChange={scheduleScrollToBottom}
+                />
+              )}
+
+              {(sessionSubagents.length > 0 || childAgentSessions.length > 0) && (
+                <SubagentActivityBar
+                  subagents={sessionSubagents}
+                  childSessions={childAgentSessions}
+                  onOpenSession={handleOpenChildSession}
+                  onSplitSession={handleSplitChildSession}
+                />
+              )}
+
+              {sessionPlans.length > 0 && (
+                <Suspense fallback={null}>
+                  <div className="flex flex-col gap-3">
+                    {sessionPlans.map((plan) => (
+                      <PlanArtifactCard
+                        key={plan.id}
+                        plan={plan}
+                        disabled={turnActive}
+                        onApprove={approveAndExecutePlan}
+                        onRequestChanges={requestPlanChanges}
+                        onDecline={declinePlan}
+                      />
+                    ))}
+                  </div>
+                </Suspense>
+              )}
+
+              {pendingInterrupt && (
+                <Suspense fallback={null}>
+                  <InterruptCard request={pendingInterrupt} onResolve={handleResolveInterrupt} />
+                </Suspense>
+              )}
+
+              {activeSession && visibleSessionMail.length > 0 && (
+                <MailboxActivityStrip
+                  activeSessionId={activeSession.id}
+                  items={visibleSessionMail}
+                  onOpenSession={handleOpenChildSession}
+                />
               )}
             </div>
-          </div>
-        ) : (
-          <div className="mx-auto flex w-full min-w-0 max-w-3xl flex-col gap-6">
-            {preModeItems.map((item, idx) => renderTranscriptRow(item, idx))}
-
-            {activeSession && hasInlineArena && (
-              <Suspense fallback={null}>
-                <ArenaInlinePanel sessionId={activeSession.id} />
-              </Suspense>
-            )}
-
-            {activeSession && hasInlinePersistent && (
-              <Suspense fallback={null}>
-                <PersistentInlinePanel sessionId={activeSession.id} />
-              </Suspense>
-            )}
-
-            {activeSession && hasInlineSwarm && (
-              <Suspense fallback={null}>
-                <SwarmInlinePanel sessionId={activeSession.id} />
-              </Suspense>
-            )}
-
-            {postModeItems.map((item, idx) => renderTranscriptRow(item, modeSplitIndex + idx))}
-
-            {activeSession && (
-              <LiveTurnRegion
-                sessionId={activeSession.id}
-                agentState={activeSession.agentState}
-                onOpenFile={handleOpenFile}
-                onLiveContentChange={scheduleScrollToBottom}
-              />
-            )}
-
-            {(sessionSubagents.length > 0 || childAgentSessions.length > 0) && (
-              <SubagentActivityBar
-                subagents={sessionSubagents}
-                childSessions={childAgentSessions}
-                onOpenSession={handleOpenChildSession}
-                onSplitSession={handleSplitChildSession}
-              />
-            )}
-
-            {sessionPlans.length > 0 && (
-              <Suspense fallback={null}>
-                <div className="flex flex-col gap-3">
-                  {sessionPlans.map((plan) => (
-                    <PlanArtifactCard
-                      key={plan.id}
-                      plan={plan}
-                      disabled={turnActive}
-                      onApprove={approveAndExecutePlan}
-                      onRequestChanges={requestPlanChanges}
-                      onDecline={declinePlan}
-                    />
-                  ))}
-                </div>
-              </Suspense>
-            )}
-
-            {pendingInterrupt && (
-              <Suspense fallback={null}>
-                <InterruptCard request={pendingInterrupt} onResolve={handleResolveInterrupt} />
-              </Suspense>
-            )}
-
-            {activeSession && visibleSessionMail.length > 0 && (
-              <MailboxActivityStrip
-                activeSessionId={activeSession.id}
-                items={visibleSessionMail}
-                onOpenSession={handleOpenChildSession}
-              />
-            )}
-          </div>
-        )}
+          )}
+        </div>
       </div>
 
       <div className="shrink-0 px-6 pb-5 pt-2">
