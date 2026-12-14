@@ -227,8 +227,9 @@ describe("App desktop shell", () => {
 
     fireEvent.click(screen.getByTestId("settings-btn"));
     const modal = await screen.findByTestId("settings-modal");
+    fireEvent.click(within(modal).getByTestId("settings-nav-projects"));
 
-    const generalRow = within(modal).getByTestId("project-settings-row-general");
+    const generalRow = await within(modal).findByTestId("project-settings-row-general");
     expect(within(generalRow).getByRole("button", { name: "Archive General" })).toBeDisabled();
     expect(within(generalRow).getByRole("button", { name: "Delete General" })).toBeDisabled();
 

@@ -23,6 +23,7 @@ interface ContenderSlot {
 
 export function ArenaModal() {
   const arenaOpen = useAppSelector((s) => s.arenaOpen);
+  const defaultsOnly = useAppSelector((s) => s.arenaDefaultsOnly);
   const arenaInitialPrompt = useAppSelector((s) => s.arenaInitialPrompt);
   const arenaDefaults = useAppSelector((s) => s.arenaDefaults);
   const arenaRunning = useAppSelector((s) => s.arenaRunning);
@@ -194,7 +195,7 @@ export function ArenaModal() {
             </div>
             <div className="flex items-center gap-2">
               <h2 className="text-[14.5px] font-semibold tracking-[-0.02em] text-[var(--ds-text-primary)]">
-                Arena
+                {defaultsOnly ? "Arena Defaults" : "Arena"}
               </h2>
               <span className="rounded-full bg-[var(--ds-bg-recessed)] px-2 py-0.5 font-mono text-[10px] text-[var(--ds-text-secondary)]">
                 {isolation === "overlay-cow" ? "Overlay CoW" : "Read-Only"}
@@ -237,24 +238,25 @@ export function ArenaModal() {
           )}
 
           <div data-testid="arena-launcher" className="space-y-5 pb-2">
-            {/* Prompt */}
-            <div className="space-y-2">
-              <label
-                htmlFor="arena-prompt-input"
-                className="block text-[11.5px] font-medium text-[var(--ds-text-secondary)]"
-              >
-                Task Prompt
-              </label>
-              <textarea
-                id="arena-prompt-input"
-                data-testid="arena-prompt-input"
-                rows={3}
-                value={prompt}
-                onChange={(e) => setPrompt(e.target.value)}
-                placeholder="Describe the feature, refactor, bug fix, or analysis to race across models…"
-                className="ds-input w-full resize-none px-3.5 py-2.5 text-[13px] leading-relaxed"
-              />
-            </div>
+            {!defaultsOnly && (
+              <div className="space-y-2">
+                <label
+                  htmlFor="arena-prompt-input"
+                  className="block text-[11.5px] font-medium text-[var(--ds-text-secondary)]"
+                >
+                  Task Prompt
+                </label>
+                <textarea
+                  id="arena-prompt-input"
+                  data-testid="arena-prompt-input"
+                  rows={3}
+                  value={prompt}
+                  onChange={(e) => setPrompt(e.target.value)}
+                  placeholder="Describe the feature, refactor, bug fix, or analysis to race across models…"
+                  className="ds-input w-full resize-none px-3.5 py-2.5 text-[13px] leading-relaxed"
+                />
+              </div>
+            )}
 
             {/* Contenders */}
             <div className="space-y-2.5">
@@ -437,12 +439,11 @@ export function ArenaModal() {
           </div>
         </div>
 
-        {/* Soft footer */}
         <div className="flex flex-wrap items-center justify-end gap-2 border-t border-[var(--ds-border-color)] bg-[var(--ds-bg-subtle)] px-6 py-3.5">
           <div className="flex items-center gap-2">
             <Button
               data-testid="arena-save-defaults-btn"
-              variant="ghost"
+              variant={defaultsOnly ? "primary" : "ghost"}
               size="sm"
               disabled={!canSaveDefaults}
               onClick={() => void handleSaveDefaults()}
@@ -459,16 +460,18 @@ export function ArenaModal() {
                 "Save Defaults"
               )}
             </Button>
-            <Button
-              data-testid="arena-launch-btn"
-              variant="primary"
-              size="sm"
-              disabled={!canLaunch}
-              onClick={() => void handleLaunch()}
-            >
-              <Play className="mr-1.5 h-3.5 w-3.5" strokeWidth={1.8} />
-              Launch Arena
-            </Button>
+            {!defaultsOnly && (
+              <Button
+                data-testid="arena-launch-btn"
+                variant="primary"
+                size="sm"
+                disabled={!canLaunch}
+                onClick={() => void handleLaunch()}
+              >
+                <Play className="mr-1.5 h-3.5 w-3.5" strokeWidth={1.8} />
+                Launch Arena
+              </Button>
+            )}
           </div>
         </div>
       </div>

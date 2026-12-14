@@ -21,7 +21,8 @@ describe("Phase 10 Code Intelligence (LSP) Settings", () => {
 
     fireEvent.click(screen.getByTestId("settings-btn"));
     const modal = await screen.findByTestId("settings-modal");
-    fireEvent.click(within(modal).getByTestId("settings-nav-lsp"));
+    fireEvent.click(within(modal).getByTestId("settings-nav-extensions"));
+    fireEvent.click(await within(modal).findByTestId("extensions-subtab-lsp"));
 
     expect(await screen.findByTestId("lsp-settings")).toBeInTheDocument();
     expect(await screen.findByTestId("lsp-server-row-rust")).toHaveTextContent("Detected");

@@ -24,10 +24,11 @@ describe("Phase 11 Native Browser (CDP) UI", () => {
       expect(screen.getByTestId("workspace-project-name")).toHaveTextContent("General");
     });
 
-    // Open Settings -> Browser
+    // Open Settings -> Extensions & Tools -> Browser
     fireEvent.click(screen.getByTestId("settings-btn"));
     const modal = await screen.findByTestId("settings-modal");
-    fireEvent.click(within(modal).getByTestId("settings-nav-browser"));
+    fireEvent.click(within(modal).getByTestId("settings-nav-extensions"));
+    fireEvent.click(await within(modal).findByTestId("extensions-subtab-browser"));
 
     expect(await screen.findByTestId("browser-settings")).toBeInTheDocument();
     expect(await screen.findByTestId("browser-detected-summary")).toHaveTextContent(

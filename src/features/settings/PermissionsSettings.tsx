@@ -254,7 +254,7 @@ export function PermissionsSettings() {
     activePolicy.shellPrefixAllowlist.length +
     activePolicy.denyRules.length +
     activePolicy.projectAllowedTools.length;
-  const showAdvanced = advancedOpen || customRuleCount > 0;
+  const showAdvanced = advancedOpen;
 
   return (
     <div data-testid="permissions-settings" className="flex flex-col gap-6">

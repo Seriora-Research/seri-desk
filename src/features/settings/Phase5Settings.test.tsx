@@ -161,13 +161,19 @@ describe("Phase 5 Settings: Pending Review (Memory & Skills) and Plugins & MCP",
     const store = createAppStore(client);
     render(<App store={store} />);
 
-    // Badge appears immediately on Settings button after bootstrap.
+    // Dedicated quiet Review pill appears in Sidebar footer after bootstrap, while Settings still opens General.
     await waitFor(() => {
+      expect(screen.getByTestId("sidebar-review-pill-btn")).toHaveTextContent("Review (2)");
       expect(screen.getByTestId("settings-pending-badge")).toHaveTextContent("2");
     });
 
-    // Clicking Settings opens Pending Review directly when items are pending.
     fireEvent.click(screen.getByTestId("settings-btn"));
+    const generalModal = await screen.findByTestId("settings-modal");
+    expect(await within(generalModal).findByTestId("general-settings")).toBeInTheDocument();
+    fireEvent.click(within(generalModal).getByRole("button", { name: "Close settings" }));
+
+    // Clicking the dedicated Review pill opens Self-Evolve directly.
+    fireEvent.click(screen.getByTestId("sidebar-review-pill-btn"));
     const modal = await screen.findByTestId("settings-modal");
     await waitFor(() => {
       expect(within(modal).getByTestId("review-inbox-settings")).toBeInTheDocument();
@@ -291,7 +297,7 @@ describe("Phase 5 Settings: Pending Review (Memory & Skills) and Plugins & MCP",
 
     fireEvent.click(screen.getByTestId("settings-btn"));
     const modal = await screen.findByTestId("settings-modal");
-    fireEvent.click(within(modal).getByTestId("settings-nav-plugins"));
+    fireEvent.click(within(modal).getByTestId("settings-nav-extensions"));
 
     await waitFor(() => {
       expect(within(modal).getByTestId("plugins-settings")).toBeInTheDocument();
@@ -461,10 +467,10 @@ describe("Phase 5 Settings: Pending Review (Memory & Skills) and Plugins & MCP",
     render(<App store={store} />);
 
     await waitFor(() => {
-      expect(screen.getByTestId("settings-btn")).toBeInTheDocument();
+      expect(screen.getByTestId("sidebar-review-pill-btn")).toBeInTheDocument();
     });
 
-    fireEvent.click(screen.getByTestId("settings-btn"));
+    fireEvent.click(screen.getByTestId("sidebar-review-pill-btn"));
     const modal = await screen.findByTestId("settings-modal");
     await waitFor(() => {
       expect(within(modal).getByTestId("review-filter-memory")).toBeInTheDocument();

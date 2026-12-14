@@ -1,11 +1,13 @@
 import {
   ArrowUp,
+  Bot,
   Eye,
   FoldVertical,
   ImagePlus,
   Infinity as InfinityIcon,
   ListChecks,
   type LucideIcon,
+  MessageSquare,
   Network,
   Plus,
   Shield,
@@ -57,6 +59,7 @@ const SLASH_COMMAND_ICONS: Record<SlashCommandIcon, LucideIcon> = {
   compact: FoldVertical,
   undo: Undo2,
   new: Plus,
+  agent: Bot,
   evolve: Sparkles,
   reflex: Zap,
   arena: Swords,
@@ -71,6 +74,13 @@ const SUPPORTS_FIELD_SIZING =
   CSS.supports("field-sizing", "content");
 
 const EMPTY_SESSIONS: readonly SessionSummary[] = [];
+const MAX_MENTION_CANDIDATES = 8;
+
+interface SelectedMentionTarget {
+  id: string;
+  label: string;
+  agentName: string | null;
+}
 
 interface PendingDraftImage {
   id: string;
@@ -268,6 +278,7 @@ interface ComposerDraftSectionProps {
   setPlanMode: AppActions["setPlanMode"];
   togglePlanMode: AppActions["togglePlanMode"];
   startNewConversation: AppActions["startNewConversation"];
+  setNewAgentModalOpen: AppActions["setNewAgentModalOpen"];
   compactActiveSession: AppActions["compactActiveSession"];
   undoLastCheckpoint: AppActions["undoLastCheckpoint"];
   openEvolveModal: AppActions["openEvolveModal"];
@@ -309,6 +320,7 @@ const ComposerDraftSection = memo(function ComposerDraftSection({
   setPlanMode,
   togglePlanMode,
   startNewConversation,
+  setNewAgentModalOpen,
   compactActiveSession,
   undoLastCheckpoint,
   openEvolveModal,
@@ -325,6 +337,9 @@ const ComposerDraftSection = memo(function ComposerDraftSection({
   sendSessionMail,
 }: ComposerDraftSectionProps) {
   const [draft, setDraft] = useState("");
+  const [selectedMentionTarget, setSelectedMentionTarget] = useState<SelectedMentionTarget | null>(
+    null,
+  );
   const [menuDismissed, setMenuDismissed] = useState(false);
   const [selectedMenuIdx, setSelectedMenuIdx] = useState(0);
 
@@ -332,6 +347,15 @@ const ComposerDraftSection = memo(function ComposerDraftSection({
   const mirrorRef = useRef<HTMLDivElement>(null);
   const lastLineCountRef = useRef(1);
   const resizeRafRef = useRef<number | null>(null);
+
+  const lastScopeKeyRef = useRef(`${activeProjectId}:${activeSessionId ?? ""}`);
+  const currentScopeKey = `${activeProjectId}:${activeSessionId ?? ""}`;
+  useEffect(() => {
+    if (lastScopeKeyRef.current !== currentScopeKey) {
+      lastScopeKeyRef.current = currentScopeKey;
+      setSelectedMentionTarget(null);
+    }
+  }, [currentScopeKey]);
 
   useEffect(() => {
     return () => {
@@ -353,12 +377,31 @@ const ComposerDraftSection = memo(function ComposerDraftSection({
   const activeMenuIdx =
     filteredCommands.length > 0 ? Math.min(selectedMenuIdx, filteredCommands.length - 1) : 0;
 
-  const mentionMatch = useMemo(() => {
-    const match = /^@([a-zA-Z0-9_-]*)$/.exec(draft);
+  const parsedDirectMail = useMemo(() => {
+    const match = /^@([a-zA-Z0-9_-]+)\s+([\s\S]+)$/.exec(draft.trim());
     if (!match) return null;
-    const query = (match[1] ?? "").toLowerCase();
-    return peerAgents.filter((s) => (s.agentName ?? "").toLowerCase().startsWith(query));
+    const handle = (match[1] ?? "").toLowerCase();
+    const body = (match[2] ?? "").trim();
+    const target = peerAgents.find((s) => s.agentName?.toLowerCase() === handle);
+    if (!target || !body) return null;
+    return { target, handle, body };
   }, [draft, peerAgents]);
+
+  const mentionMatch = useMemo(() => {
+    if (selectedMentionTarget || parsedDirectMail) return null;
+    const match = /^@([^\n]*)$/.exec(draft);
+    if (!match) return null;
+    const query = (match[1] ?? "").trim().toLowerCase();
+    const filtered =
+      query.length === 0
+        ? peerAgents
+        : peerAgents.filter((s) => {
+            const handle = (s.agentName ?? "").toLowerCase();
+            const title = s.title.toLowerCase();
+            return handle.includes(query) || title.includes(query);
+          });
+    return filtered.slice(0, MAX_MENTION_CANDIDATES);
+  }, [draft, parsedDirectMail, peerAgents, selectedMentionTarget]);
 
   const mentionMenuOpen =
     !turnActive &&
@@ -369,16 +412,6 @@ const ComposerDraftSection = memo(function ComposerDraftSection({
     mentionMatch && mentionMatch.length > 0
       ? Math.min(selectedMenuIdx, mentionMatch.length - 1)
       : 0;
-
-  const parsedDirectMail = useMemo(() => {
-    const match = /^@([a-zA-Z0-9_-]+)\s+([\s\S]+)$/.exec(draft.trim());
-    if (!match) return null;
-    const handle = (match[1] ?? "").toLowerCase();
-    const body = (match[2] ?? "").trim();
-    const target = peerAgents.find((s) => s.agentName?.toLowerCase() === handle);
-    if (!target || !body) return null;
-    return { target, handle, body };
-  }, [draft, peerAgents]);
 
   const syncMirrorScroll = useCallback((el: HTMLTextAreaElement | null) => {
     if (el && mirrorRef.current) {
@@ -419,6 +452,7 @@ const ComposerDraftSection = memo(function ComposerDraftSection({
 
   const resetDraft = useCallback(() => {
     setDraft("");
+    setSelectedMentionTarget(null);
     setMenuDismissed(false);
     setSelectedMenuIdx(0);
     lastLineCountRef.current = 1;
@@ -515,6 +549,12 @@ const ComposerDraftSection = memo(function ComposerDraftSection({
       return true;
     }
 
+    if (cmd.name === "agent") {
+      resetDraft();
+      setNewAgentModalOpen(true);
+      return true;
+    }
+
     if (cmd.name === "evolve") {
       resetDraft();
       openEvolveModal();
@@ -580,6 +620,43 @@ const ComposerDraftSection = memo(function ComposerDraftSection({
     });
   };
 
+  const selectMentionPeer = useCallback(
+    (peer: SessionSummary) => {
+      if (peer.agentName) {
+        const nextValue = `@${peer.agentName} `;
+        setSelectedMentionTarget(null);
+        setDraft(nextValue);
+        setSelectedMenuIdx(0);
+        window.requestAnimationFrame(() => {
+          const el = textareaRef.current;
+          if (el) {
+            el.focus();
+            el.setSelectionRange(nextValue.length, nextValue.length);
+            scheduleFallbackResize(el, nextValue);
+          }
+        });
+        return;
+      }
+
+      setSelectedMentionTarget({
+        id: peer.id,
+        label: peer.title,
+        agentName: null,
+      });
+      setDraft("");
+      setMenuDismissed(false);
+      setSelectedMenuIdx(0);
+      window.requestAnimationFrame(() => {
+        const el = textareaRef.current;
+        if (el) {
+          el.focus();
+          scheduleFallbackResize(el, "");
+        }
+      });
+    },
+    [scheduleFallbackResize],
+  );
+
   const handleSubmit = async () => {
     if (turnActive) return;
     const trimmed = draft.trim();
@@ -598,6 +675,29 @@ const ComposerDraftSection = memo(function ComposerDraftSection({
           targetHandle === "all" ? "Sent update to Swarm" : `Sent to @${targetHandle}`,
           2400,
         );
+      }
+      return;
+    }
+
+    if (selectedMentionTarget && trimmed.length > 0) {
+      const targetSpec = selectedMentionTarget.agentName
+        ? `@${selectedMentionTarget.agentName}`
+        : selectedMentionTarget.id;
+      const targetDisplay = selectedMentionTarget.agentName
+        ? `@${selectedMentionTarget.agentName}`
+        : selectedMentionTarget.label;
+      resetDraft();
+      const res = await sendSessionMail({
+        projectId: activeProjectId,
+        fromSessionId: activeSessionId,
+        target: targetSpec,
+        body: trimmed,
+        kind: "task",
+        contextRefs: [],
+        wake: true,
+      });
+      if (res) {
+        onShowNotice(`Sent to ${targetDisplay}`, 2200);
       }
       return;
     }
@@ -671,22 +771,18 @@ const ComposerDraftSection = memo(function ComposerDraftSection({
       }
       if (event.key === "Tab" || (event.key === "Enter" && !event.shiftKey)) {
         const chosen = mentionMatch[activeMentionIdx];
-        if (chosen?.agentName) {
+        if (chosen) {
           event.preventDefault();
-          const nextValue = `@${chosen.agentName} `;
-          setDraft(nextValue);
-          setSelectedMenuIdx(0);
-          window.requestAnimationFrame(() => {
-            const el = textareaRef.current;
-            if (el) {
-              el.focus();
-              el.setSelectionRange(nextValue.length, nextValue.length);
-              scheduleFallbackResize(el, nextValue);
-            }
-          });
+          selectMentionPeer(chosen);
           return;
         }
       }
+    }
+
+    if (event.key === "Backspace" && draft.length === 0 && selectedMentionTarget) {
+      event.preventDefault();
+      setSelectedMentionTarget(null);
+      return;
     }
 
     if (slashMenuOpen) {
@@ -757,6 +853,7 @@ const ComposerDraftSection = memo(function ComposerDraftSection({
     !turnActive &&
     (isStandaloneBuiltinSlash(parsedSlash) ||
       Boolean(parsedDirectMail) ||
+      Boolean(selectedMentionTarget && draft.trim().length > 0) ||
       (selectedModel !== null && (draft.trim().length > 0 || hasAttachments)));
 
   return (
@@ -775,31 +872,39 @@ const ComposerDraftSection = memo(function ComposerDraftSection({
                 key={peer.id}
                 type="button"
                 role="option"
+                data-testid={`mention-option-${peer.id}`}
                 aria-selected={isSelected}
                 onMouseEnter={() => setSelectedMenuIdx(idx)}
-                onClick={() => {
-                  const nextValue = `@${peer.agentName} `;
-                  setDraft(nextValue);
-                  setSelectedMenuIdx(0);
-                  window.requestAnimationFrame(() => {
-                    const el = textareaRef.current;
-                    if (el) {
-                      el.focus();
-                      el.setSelectionRange(nextValue.length, nextValue.length);
-                      scheduleFallbackResize(el, nextValue);
-                    }
-                  });
-                }}
+                onClick={() => selectMentionPeer(peer)}
                 className={`ds-focus-ring flex w-full items-center justify-between gap-3 rounded-[6px] px-3 py-1.5 text-left text-[12.5px] transition-colors ${
                   isSelected
                     ? "bg-[var(--ds-bg-hover)] text-[var(--ds-text-primary)]"
                     : "text-[var(--ds-text-secondary)] hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
                 }`}
               >
-                <span className="font-mono text-[var(--ds-accent)]">@{peer.agentName}</span>
-                <span className="truncate text-[11.5px] text-[var(--ds-text-muted)]">
-                  {peer.title}
-                </span>
+                {peer.agentName ? (
+                  <>
+                    <span className="shrink-0 font-mono text-[var(--ds-accent)]">
+                      @{peer.agentName}
+                    </span>
+                    <span className="truncate text-[11.5px] text-[var(--ds-text-muted)]">
+                      {peer.title}
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <span className="flex min-w-0 items-center gap-1.5 truncate font-medium text-[var(--ds-text-primary)]">
+                      <MessageSquare
+                        className="h-3 w-3 shrink-0 text-[var(--ds-text-muted)]"
+                        strokeWidth={1.6}
+                      />
+                      <span className="truncate">{peer.title}</span>
+                    </span>
+                    <span className="shrink-0 font-mono text-[10.5px] text-[var(--ds-text-muted)]">
+                      chat
+                    </span>
+                  </>
+                )}
               </button>
             );
           })}
@@ -848,6 +953,33 @@ const ComposerDraftSection = memo(function ComposerDraftSection({
       )}
 
       <div className="px-3.5 pt-3 pb-1">
+        {selectedMentionTarget && (
+          <div className="mb-1.5 flex items-center gap-1.5">
+            <span
+              data-testid="composer-mention-chip"
+              className="inline-flex max-w-full items-center gap-1.5 rounded-full bg-[var(--ds-accent-soft)] px-2.5 py-0.5 text-[11.5px] font-medium text-[var(--ds-accent)]"
+            >
+              <span className="truncate">
+                To:{" "}
+                {selectedMentionTarget.agentName
+                  ? `@${selectedMentionTarget.agentName}`
+                  : selectedMentionTarget.label}
+              </span>
+              <button
+                type="button"
+                data-testid="composer-mention-chip-clear"
+                aria-label="Clear mention target"
+                onClick={() => {
+                  setSelectedMentionTarget(null);
+                  textareaRef.current?.focus();
+                }}
+                className="ds-focus-ring shrink-0 cursor-pointer rounded-full p-0.5 opacity-75 transition-opacity hover:opacity-100"
+              >
+                <X className="h-3 w-3" strokeWidth={1.8} />
+              </button>
+            </span>
+          </div>
+        )}
         <div className="relative w-full">
           {hasHighlightedSlash && parsedSlash.command && (
             <div
@@ -872,15 +1004,17 @@ const ComposerDraftSection = memo(function ComposerDraftSection({
             data-testid="chat-input"
             aria-label="Message input"
             placeholder={
-              activePersistentRunning
-                ? "Steer next Persistent cycle without interrupting current work…"
-                : activeSwarmRunning
-                  ? "Guide Swarm or @worker mid-run…"
-                  : selectedModel
-                    ? planMode
-                      ? `Plan with ${selectedModel.displayName}... (type / for commands)`
-                      : `Ask ${selectedModel.displayName}... (type / for commands)`
-                    : "Configure a model in Settings to start chatting..."
+              selectedMentionTarget
+                ? `Message ${selectedMentionTarget.label}…`
+                : activePersistentRunning
+                  ? "Steer next Persistent cycle without interrupting current work…"
+                  : activeSwarmRunning
+                    ? "Guide Swarm or @worker mid-run…"
+                    : selectedModel
+                      ? planMode
+                        ? `Plan with ${selectedModel.displayName}... (type / for commands)`
+                        : `Ask ${selectedModel.displayName}... (type / for commands)`
+                      : "Configure a model in Settings to start chatting..."
             }
             onChange={(event) => {
               const nextValue = event.target.value;
@@ -955,6 +1089,7 @@ export const ChatComposer = memo(function ChatComposer() {
   const setPlanMode = useAppSelector((s) => s.setPlanMode);
   const togglePlanMode = useAppSelector((s) => s.togglePlanMode);
   const startNewConversation = useAppSelector((s) => s.startNewConversation);
+  const setNewAgentModalOpen = useAppSelector((s) => s.setNewAgentModalOpen);
   const compactActiveSession = useAppSelector((s) => s.compactActiveSession);
   const undoLastCheckpoint = useAppSelector((s) => s.undoLastCheckpoint);
   const openEvolveModal = useAppSelector((s) => s.openEvolveModal);
@@ -967,9 +1102,8 @@ export const ChatComposer = memo(function ChatComposer() {
   const openSwarm = useAppSelector((s) => s.openSwarm);
   const launchQuickSwarm = useAppSelector((s) => s.launchQuickSwarm);
   const sendSwarmMessage = useAppSelector((s) => s.sendSwarmMessage);
-  const activeSwarmRun = useAppSelector((s) =>
-    s.activeSessionId ? (s.swarmRunsBySession[s.activeSessionId] ?? null) : null,
-  );
+  const swarmRunsBySession = useAppSelector((s) => s.swarmRunsBySession);
+  const activeSwarmRun = activeSessionId ? (swarmRunsBySession[activeSessionId] ?? null) : null;
   const activeSwarmRunning = Boolean(
     activeSwarmRun &&
       (activeSwarmRun.status === "planning" ||
@@ -1029,10 +1163,33 @@ export const ChatComposer = memo(function ChatComposer() {
     }
   }, [activeSessionId]);
 
-  const peerAgents = useMemo(
-    () => projectSessions.filter((s) => s.id !== activeSessionId && Boolean(s.agentName)),
-    [activeSessionId, projectSessions],
-  );
+  const peerAgents = useMemo(() => {
+    const swarmWorkerIds = new Set<string>();
+    for (const run of Object.values(swarmRunsBySession)) {
+      for (const worker of run.workers) {
+        swarmWorkerIds.add(worker.sessionId);
+      }
+    }
+    const swarmParentIds = new Set<string>(
+      projectSessions
+        .filter((s) => s.title.startsWith("Swarm · ") || Boolean(swarmRunsBySession[s.id]))
+        .map((s) => s.id),
+    );
+
+    return projectSessions
+      .filter((s) => {
+        if (s.id === activeSessionId) return false;
+        if (swarmWorkerIds.has(s.id)) return false;
+        if (s.parentSessionId && swarmParentIds.has(s.parentSessionId)) return false;
+        return true;
+      })
+      .sort((a, b) => {
+        const aNamed = Boolean(a.agentName);
+        const bNamed = Boolean(b.agentName);
+        if (aNamed !== bNamed) return aNamed ? -1 : 1;
+        return b.updatedAtMs - a.updatedAtMs;
+      });
+  }, [activeSessionId, projectSessions, swarmRunsBySession]);
 
   const showMailSentNotice = useCallback((message: string, durationMs: number) => {
     setMailSentNotice(message);
@@ -1235,6 +1392,7 @@ export const ChatComposer = memo(function ChatComposer() {
         setPlanMode={setPlanMode}
         togglePlanMode={togglePlanMode}
         startNewConversation={startNewConversation}
+        setNewAgentModalOpen={setNewAgentModalOpen}
         compactActiveSession={compactActiveSession}
         undoLastCheckpoint={undoLastCheckpoint}
         openEvolveModal={openEvolveModal}

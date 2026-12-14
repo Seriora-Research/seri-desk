@@ -387,7 +387,7 @@ export const ModelSwitcher = memo(function ModelSwitcher({
                     data-testid="configure-models-settings-btn"
                     onClick={() => {
                       setOpen(false);
-                      openSettings("providers");
+                      openSettings("models", "accounts");
                     }}
                     className="ds-border ds-focus-ring inline-flex items-center gap-1.5 rounded-[6px] bg-[var(--ds-bg-elevated)] px-2.5 py-1.5 text-xs font-medium text-[var(--ds-text-primary)] transition-colors hover:bg-[var(--ds-bg-hover)]"
                   >
@@ -405,7 +405,7 @@ export const ModelSwitcher = memo(function ModelSwitcher({
                     data-testid="manage-models-empty-btn"
                     onClick={() => {
                       setOpen(false);
-                      openSettings("models");
+                      openSettings("models", "catalog");
                     }}
                     className="ds-border ds-focus-ring inline-flex items-center gap-1.5 rounded-[6px] bg-[var(--ds-bg-elevated)] px-2.5 py-1.5 text-xs font-medium text-[var(--ds-text-primary)] transition-colors hover:bg-[var(--ds-bg-hover)]"
                   >
@@ -516,7 +516,7 @@ export const ModelSwitcher = memo(function ModelSwitcher({
                 data-testid="manage-models-settings-btn"
                 onClick={() => {
                   setOpen(false);
-                  openSettings("models");
+                  openSettings("models", "catalog");
                 }}
                 className="ds-focus-ring inline-flex items-center gap-1.5 rounded-[6px] text-[11px] text-[var(--ds-text-secondary)] transition-colors hover:text-[var(--ds-text-primary)]"
               >

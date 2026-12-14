@@ -85,6 +85,13 @@ describe("Phase 15 Swarm Mode — /swarm slash, mailbox feed, sidebar nesting, S
         true,
       );
     });
+
+    // Clicking Defaults from SwarmInlinePanel opens defaults-only mode (no task prompt or launch button).
+    fireEvent.click(screen.getByTestId("swarm-defaults-btn"));
+    expect(await screen.findByTestId("swarm-modal")).toBeInTheDocument();
+    expect(screen.queryByTestId("swarm-prompt-input")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("swarm-launch-btn")).not.toBeInTheDocument();
+    expect(screen.getByTestId("swarm-save-defaults-btn")).toBeInTheDocument();
   });
 
   it("launches 1-step via /swarm <task> and routes @worker mid-run steering into mailbox feed", async () => {

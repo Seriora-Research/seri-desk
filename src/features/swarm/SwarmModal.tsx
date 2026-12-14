@@ -1,7 +1,7 @@
 import { Check, Layers, Network, Play, ShieldCheck, X } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import type { IsolationLevel } from "../../bindings/tauri";
-import { InfoTooltip } from "../../components/ui";
+import { InfoTooltip, Modal } from "../../components/ui";
 import { useAppSelector } from "../../stores/appStore";
 import { catalogModelKey, modelToContenderSpec } from "../arena/arenaModels";
 import { SearchableModelPicker } from "../arena/SearchableModelPicker";
@@ -15,6 +15,7 @@ const WORKER_COUNTS = [2, 3, 4, 5] as const;
 
 export function SwarmModal() {
   const swarmOpen = useAppSelector((s) => s.swarmOpen);
+  const defaultsOnly = useAppSelector((s) => s.swarmDefaultsOnly);
   const initialPrompt = useAppSelector((s) => s.swarmInitialPrompt);
   const defaults = useAppSelector((s) => s.swarmDefaults);
   const closeSwarm = useAppSelector((s) => s.closeSwarm);
@@ -110,17 +111,6 @@ export function SwarmModal() {
     setWorkerKey((savedWorker && modelByKey.has(savedWorker) && savedWorker) || resolvedCoord);
   }, [swarmOpen, defaults, selectableModels, selectedModel, modelByKey]);
 
-  useEffect(() => {
-    if (!swarmOpen) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") closeSwarm();
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [swarmOpen, closeSwarm]);
-
-  if (!swarmOpen) return null;
-
   const coordModel = modelByKey.get(coordinatorKey) ?? selectableModels[0] ?? null;
   const workerModelOpt = separateWorkerModel ? (modelByKey.get(workerKey) ?? null) : null;
 
@@ -156,45 +146,40 @@ export function SwarmModal() {
   };
 
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-label="Swarm defaults"
-      data-testid="swarm-modal"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-[var(--ds-backdrop)] p-4 backdrop-blur-[2px]"
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget) closeSwarm();
-      }}
+    <Modal
+      open={swarmOpen}
+      onClose={closeSwarm}
+      ariaLabel={defaultsOnly ? "Swarm defaults" : "Agent Swarm"}
+      testId="swarm-modal"
+      className="flex max-h-[88vh] max-w-xl flex-col"
     >
-      <div className="ds-modal ds-animate-modal flex max-h-[88vh] w-full max-w-xl flex-col overflow-hidden rounded-[12px] bg-[var(--ds-bg-elevated)] text-[var(--ds-text-primary)]">
-        {/* Header */}
-        <div className="flex items-center justify-between gap-3 border-b border-[var(--ds-border-color)] px-5 py-4">
-          <div className="flex items-center gap-2.5">
-            <div className="flex h-8 w-8 items-center justify-center rounded-[6px] bg-[var(--ds-bg-recessed)] text-[var(--ds-text-primary)]">
-              <Network className="h-4 w-4" strokeWidth={1.6} />
-            </div>
-            <div className="flex items-center gap-1.5">
-              <h2 className="text-[14.5px] font-semibold tracking-[-0.02em] text-[var(--ds-text-primary)]">
-                Agent Swarm
-              </h2>
-              <InfoTooltip
-                label="Agent Swarm"
-                text="Splits a task across coordinated parallel workers nested under the Swarm chat. Save defaults once, then run /swarm <task> from any chat."
-              />
-            </div>
+      <div className="flex items-center justify-between gap-3 border-b border-[var(--ds-border-color)] px-5 py-4">
+        <div className="flex items-center gap-2.5">
+          <div className="flex h-8 w-8 items-center justify-center rounded-[6px] bg-[var(--ds-bg-recessed)] text-[var(--ds-text-primary)]">
+            <Network className="h-4 w-4" strokeWidth={1.6} />
           </div>
-          <button
-            type="button"
-            aria-label="Close Swarm modal"
-            onClick={closeSwarm}
-            className="ds-focus-ring inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-[6px] text-[var(--ds-text-muted)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
-          >
-            <X className="h-4 w-4" strokeWidth={1.6} />
-          </button>
+          <div className="flex items-center gap-1.5">
+            <h2 className="text-[14.5px] font-semibold tracking-[-0.02em] text-[var(--ds-text-primary)]">
+              {defaultsOnly ? "Agent Swarm Defaults" : "Agent Swarm"}
+            </h2>
+            <InfoTooltip
+              label="Agent Swarm"
+              text="Splits a task across coordinated parallel workers nested under the Swarm chat. Save defaults once, then run /swarm <task> from any chat."
+            />
+          </div>
         </div>
+        <button
+          type="button"
+          aria-label="Close Swarm modal"
+          onClick={closeSwarm}
+          className="ds-focus-ring inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-[6px] text-[var(--ds-text-muted)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
+        >
+          <X className="h-4 w-4" strokeWidth={1.6} />
+        </button>
+      </div>
 
-        {/* Body */}
-        <div className="flex flex-1 flex-col gap-4 overflow-y-auto px-5 py-4">
+      <div className="flex flex-1 flex-col gap-4 overflow-y-auto px-5 py-4">
+        {!defaultsOnly && (
           <div className="flex flex-col gap-1.5">
             <label
               htmlFor="swarm-prompt-input"
@@ -212,172 +197,177 @@ export function SwarmModal() {
               className="ds-input w-full resize-none px-3.5 py-2.5 text-[12.5px] leading-relaxed"
             />
           </div>
+        )}
+
+        <div className="flex flex-col gap-1.5">
+          <div className="flex items-center gap-1.5">
+            <span className="text-[11.5px] font-medium text-[var(--ds-text-secondary)]">
+              Coordinator Model
+            </span>
+            <InfoTooltip
+              label="Coordinator Model"
+              text="Plans worker assignments, coordinates handoffs, and resolves overlapping file edits during integration."
+            />
+          </div>
+          <SearchableModelPicker
+            models={selectableModels}
+            value={coordinatorKey}
+            onChange={setCoordinatorKey}
+            ariaLabel="Swarm coordinator model"
+            testId="swarm-coordinator-picker"
+          />
+        </div>
+
+        <div className="flex flex-col gap-2 rounded-[12px] bg-[var(--ds-bg-recessed)] px-3.5 py-2.5">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-1.5 text-[12px] font-medium text-[var(--ds-text-primary)]">
+              <span>Dedicated Worker Model</span>
+              <InfoTooltip
+                label="Dedicated Worker Model"
+                text="Optional separate model for worker sessions — e.g. a faster model for parallel coding while a frontier model coordinates."
+              />
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={separateWorkerModel}
+              onClick={() => setSeparateWorkerModel((prev) => !prev)}
+              className={`ds-focus-ring relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full transition-colors ${
+                separateWorkerModel ? "bg-[var(--ds-accent)]" : "bg-[var(--ds-bg-active)]"
+              }`}
+            >
+              <span
+                className={`inline-block h-3.5 w-3.5 rounded-full transition-transform ${
+                  separateWorkerModel
+                    ? "translate-x-4.5 bg-white"
+                    : "ds-border-small translate-x-1 bg-[var(--ds-bg-elevated)]"
+                }`}
+              />
+            </button>
+          </div>
+          {separateWorkerModel && (
+            <SearchableModelPicker
+              models={selectableModels}
+              value={workerKey}
+              onChange={setWorkerKey}
+              ariaLabel="Swarm worker model"
+              testId="swarm-worker-picker"
+            />
+          )}
+        </div>
+
+        <div className="grid grid-cols-2 gap-4">
+          <div className="flex flex-col gap-1.5">
+            <div className="flex items-center gap-1.5">
+              <span className="text-[11.5px] font-medium text-[var(--ds-text-secondary)]">
+                Max Workers
+              </span>
+              <InfoTooltip
+                label="Max Workers"
+                text="Upper limit on how many parallel worker agents the Coordinator can spawn for this task."
+              />
+            </div>
+            <div className="grid grid-cols-4 gap-1 rounded-[6px] bg-[var(--ds-bg-recessed)] p-1">
+              {WORKER_COUNTS.map((count) => (
+                <button
+                  key={count}
+                  type="button"
+                  data-testid={`swarm-workers-${count}`}
+                  onClick={() => setMaxWorkers(count)}
+                  className={`ds-focus-ring cursor-pointer rounded-[6px] py-1.5 text-[11.5px] font-medium tabular-nums transition-colors ${
+                    maxWorkers === count
+                      ? "ds-border-small bg-[var(--ds-bg-elevated)] text-[var(--ds-text-primary)]"
+                      : "text-[var(--ds-text-secondary)] hover:text-[var(--ds-text-primary)]"
+                  }`}
+                >
+                  {count}
+                </button>
+              ))}
+            </div>
+          </div>
 
           <div className="flex flex-col gap-1.5">
             <div className="flex items-center gap-1.5">
               <span className="text-[11.5px] font-medium text-[var(--ds-text-secondary)]">
-                Coordinator Model
+                Isolation
               </span>
               <InfoTooltip
-                label="Coordinator Model"
-                text="Plans worker assignments, coordinates handoffs, and resolves overlapping file edits during integration."
+                label="Isolation"
+                text="Overlay CoW isolates each worker's edits until merged & applied; Read-Only runs parallel analysis without writing files."
               />
             </div>
-            <SearchableModelPicker
-              models={selectableModels}
-              value={coordinatorKey}
-              onChange={setCoordinatorKey}
-              ariaLabel="Swarm coordinator model"
-              testId="swarm-coordinator-picker"
-            />
-          </div>
-
-          <div className="flex flex-col gap-2 rounded-[12px] bg-[var(--ds-bg-recessed)] px-3.5 py-2.5">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-1.5 text-[12px] font-medium text-[var(--ds-text-primary)]">
-                <span>Dedicated Worker Model</span>
-                <InfoTooltip
-                  label="Dedicated Worker Model"
-                  text="Optional separate model for worker sessions — e.g. a faster model for parallel coding while a frontier model coordinates."
-                />
-              </div>
+            <div className="grid grid-cols-2 gap-1 rounded-[6px] bg-[var(--ds-bg-recessed)] p-1">
               <button
                 type="button"
-                role="switch"
-                aria-checked={separateWorkerModel}
-                onClick={() => setSeparateWorkerModel((prev) => !prev)}
-                className={`ds-focus-ring relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full transition-colors ${
-                  separateWorkerModel ? "bg-[var(--ds-accent)]" : "bg-[var(--ds-bg-active)]"
+                disabled={!hasWorkspace}
+                onClick={() => setIsolation("overlay-cow")}
+                className={`ds-focus-ring inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-[6px] py-1.5 text-[11.5px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
+                  isolation === "overlay-cow"
+                    ? "ds-border-small bg-[var(--ds-bg-elevated)] text-[var(--ds-text-primary)]"
+                    : "text-[var(--ds-text-secondary)] hover:text-[var(--ds-text-primary)]"
                 }`}
               >
-                <span
-                  className={`inline-block h-3.5 w-3.5 rounded-full transition-transform ${
-                    separateWorkerModel
-                      ? "translate-x-4.5 bg-white"
-                      : "ds-border-small translate-x-1 bg-[var(--ds-bg-elevated)]"
-                  }`}
-                />
+                <Layers className="h-3 w-3" />
+                <span>Overlay CoW</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setIsolation("shared-read-only")}
+                className={`ds-focus-ring inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-[6px] py-1.5 text-[11.5px] font-medium transition-colors ${
+                  isolation === "shared-read-only"
+                    ? "ds-border-small bg-[var(--ds-bg-elevated)] text-[var(--ds-text-primary)]"
+                    : "text-[var(--ds-text-secondary)] hover:text-[var(--ds-text-primary)]"
+                }`}
+              >
+                <ShieldCheck className="h-3 w-3" />
+                <span>Read-Only</span>
               </button>
             </div>
-            {separateWorkerModel && (
-              <SearchableModelPicker
-                models={selectableModels}
-                value={workerKey}
-                onChange={setWorkerKey}
-                ariaLabel="Swarm worker model"
-                testId="swarm-worker-picker"
-              />
-            )}
-          </div>
-
-          <div className="grid grid-cols-2 gap-4">
-            <div className="flex flex-col gap-1.5">
-              <div className="flex items-center gap-1.5">
-                <span className="text-[11.5px] font-medium text-[var(--ds-text-secondary)]">
-                  Max Workers
-                </span>
-                <InfoTooltip
-                  label="Max Workers"
-                  text="Upper limit on how many parallel worker agents the Coordinator can spawn for this task."
-                />
-              </div>
-              <div className="grid grid-cols-4 gap-1 rounded-[6px] bg-[var(--ds-bg-recessed)] p-1">
-                {WORKER_COUNTS.map((count) => (
-                  <button
-                    key={count}
-                    type="button"
-                    data-testid={`swarm-workers-${count}`}
-                    onClick={() => setMaxWorkers(count)}
-                    className={`ds-focus-ring cursor-pointer rounded-[6px] py-1.5 text-[11.5px] font-medium tabular-nums transition-colors ${
-                      maxWorkers === count
-                        ? "ds-border-small bg-[var(--ds-bg-elevated)] text-[var(--ds-text-primary)]"
-                        : "text-[var(--ds-text-secondary)] hover:text-[var(--ds-text-primary)]"
-                    }`}
-                  >
-                    {count}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div className="flex flex-col gap-1.5">
-              <div className="flex items-center gap-1.5">
-                <span className="text-[11.5px] font-medium text-[var(--ds-text-secondary)]">
-                  Isolation
-                </span>
-                <InfoTooltip
-                  label="Isolation"
-                  text="Overlay CoW isolates each worker's edits until merged & applied; Read-Only runs parallel analysis without writing files."
-                />
-              </div>
-              <div className="grid grid-cols-2 gap-1 rounded-[6px] bg-[var(--ds-bg-recessed)] p-1">
-                <button
-                  type="button"
-                  disabled={!hasWorkspace}
-                  onClick={() => setIsolation("overlay-cow")}
-                  className={`ds-focus-ring inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-[6px] py-1.5 text-[11.5px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
-                    isolation === "overlay-cow"
-                      ? "ds-border-small bg-[var(--ds-bg-elevated)] text-[var(--ds-text-primary)]"
-                      : "text-[var(--ds-text-secondary)] hover:text-[var(--ds-text-primary)]"
-                  }`}
-                >
-                  <Layers className="h-3 w-3" />
-                  <span>Overlay CoW</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setIsolation("shared-read-only")}
-                  className={`ds-focus-ring inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-[6px] py-1.5 text-[11.5px] font-medium transition-colors ${
-                    isolation === "shared-read-only"
-                      ? "ds-border-small bg-[var(--ds-bg-elevated)] text-[var(--ds-text-primary)]"
-                      : "text-[var(--ds-text-secondary)] hover:text-[var(--ds-text-primary)]"
-                  }`}
-                >
-                  <ShieldCheck className="h-3 w-3" />
-                  <span>Read-Only</span>
-                </button>
-              </div>
-            </div>
-          </div>
-
-          <div className="flex flex-col gap-1.5">
-            <div className="flex items-center gap-1.5">
-              <label
-                htmlFor="swarm-verify-cmd"
-                className="text-[11.5px] font-medium text-[var(--ds-text-secondary)]"
-              >
-                Verify Command{" "}
-                <span className="font-normal text-[var(--ds-text-muted)]">(optional)</span>
-              </label>
-              <InfoTooltip
-                label="Verify Command"
-                text="Test or build command run at 0 tokens on the merged Swarm patch before you apply it."
-              />
-            </div>
-            <input
-              id="swarm-verify-cmd"
-              data-testid="swarm-verify-input"
-              type="text"
-              value={verifyCommand}
-              onChange={(e) => setVerifyCommand(e.target.value)}
-              placeholder="cargo test or pnpm test"
-              className="ds-input h-9 px-3 font-mono text-[11.5px]"
-            />
           </div>
         </div>
 
-        {/* Footer */}
-        <div className="flex items-center justify-end gap-4 border-t border-[var(--ds-border-color)] bg-[var(--ds-bg-subtle)] px-5 py-3.5">
-          <div className="flex shrink-0 items-center gap-2">
-            <button
-              type="button"
-              data-testid="swarm-save-defaults-btn"
-              onClick={() => void handleSaveDefaults()}
-              className="ds-focus-ring inline-flex shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-[6px] px-3 py-1.5 text-[12px] font-medium text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
+        <div className="flex flex-col gap-1.5">
+          <div className="flex items-center gap-1.5">
+            <label
+              htmlFor="swarm-verify-cmd"
+              className="text-[11.5px] font-medium text-[var(--ds-text-secondary)]"
             >
-              {savedNotice && <Check className="h-3.5 w-3.5 text-[var(--ds-status-green-mid)]" />}
-              <span>{savedNotice ? "Saved" : "Save Defaults"}</span>
-            </button>
+              Verify Command{" "}
+              <span className="font-normal text-[var(--ds-text-muted)]">(optional)</span>
+            </label>
+            <InfoTooltip
+              label="Verify Command"
+              text="Test or build command run at 0 tokens on the merged Swarm patch before you apply it."
+            />
+          </div>
+          <input
+            id="swarm-verify-cmd"
+            data-testid="swarm-verify-input"
+            type="text"
+            value={verifyCommand}
+            onChange={(e) => setVerifyCommand(e.target.value)}
+            placeholder="cargo test or pnpm test"
+            className="ds-input h-9 px-3 font-mono text-[11.5px]"
+          />
+        </div>
+      </div>
+
+      <div className="flex items-center justify-end gap-4 border-t border-[var(--ds-border-color)] bg-[var(--ds-bg-subtle)] px-5 py-3.5">
+        <div className="flex shrink-0 items-center gap-2">
+          <button
+            type="button"
+            data-testid="swarm-save-defaults-btn"
+            onClick={() => void handleSaveDefaults()}
+            className={
+              defaultsOnly
+                ? "ds-focus-ring inline-flex shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-[6px] bg-[var(--ds-bg-inverted)] px-3.5 py-1.5 text-[12px] font-medium text-[var(--ds-text-inverted)] transition-colors hover:bg-[var(--ds-bg-inverted-hover)]"
+                : "ds-focus-ring inline-flex shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-[6px] px-3 py-1.5 text-[12px] font-medium text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
+            }
+          >
+            {savedNotice && <Check className="h-3.5 w-3.5 text-[var(--ds-status-green-mid)]" />}
+            <span>{savedNotice ? "Saved" : "Save Defaults"}</span>
+          </button>
+          {!defaultsOnly && (
             <button
               type="button"
               data-testid="swarm-launch-btn"
@@ -388,9 +378,9 @@ export function SwarmModal() {
               <Play className="h-3 w-3 fill-current" strokeWidth={1.6} />
               <span>Launch Swarm</span>
             </button>
-          </div>
+          )}
         </div>
       </div>
-    </div>
+    </Modal>
   );
 }

@@ -714,7 +714,7 @@ function createLazyPreviewClient(): DesktopClient {
         const preview = await load();
         const fn = preview[prop as keyof DesktopClient];
         if (typeof fn === "function") {
-          return (fn as (...a: unknown[]) => unknown)(...args);
+          return Reflect.apply(fn as (...a: unknown[]) => unknown, preview, args);
         }
         return fn;
       };
