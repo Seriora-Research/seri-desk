@@ -69,6 +69,7 @@ import {
   type ProviderStatusView_Serialize,
   type ReflexRecord_Serialize,
   type ReflexRunRecord_Serialize,
+  type ReflexSuggestion,
   type RestoreOutcome,
   type RestorePlan,
   type ReviewProposalView_Serialize,
@@ -360,6 +361,10 @@ export interface DesktopClient {
   runReflex(input: RunReflexInput_Deserialize): Promise<ReflexRunRecord_Serialize>;
   cancelReflexRun(runId: string): Promise<boolean>;
   listReflexRuns(reflexId: string, limit?: number | null): Promise<ReflexRunRecord_Serialize[]>;
+  listReflexSuggestions(projectId: string): Promise<ReflexSuggestion[]>;
+  dismissReflexSuggestion(projectId: string, signature: string): Promise<boolean>;
+  applyReflexOverlay(runId: string): Promise<ReflexRunRecord_Serialize>;
+  discardReflexOverlay(runId: string): Promise<ReflexRunRecord_Serialize>;
   getArenaDefaults(projectId?: string | null): Promise<ArenaDefaultsConfig_Serialize>;
   saveArenaDefaults(
     projectId: string | null,
@@ -660,6 +665,11 @@ export function createTauriClient(): DesktopClient {
     runReflex: (input) => commands.runReflex(input),
     cancelReflexRun: (runId) => commands.cancelReflexRun(runId),
     listReflexRuns: (reflexId, limit) => commands.listReflexRuns(reflexId, limit ?? null),
+    listReflexSuggestions: (projectId) => commands.listReflexSuggestions(projectId),
+    dismissReflexSuggestion: (projectId, signature) =>
+      commands.dismissReflexSuggestion(projectId, signature),
+    applyReflexOverlay: (runId) => commands.applyReflexOverlay(runId),
+    discardReflexOverlay: (runId) => commands.discardReflexOverlay(runId),
     getArenaDefaults: (projectId) => commands.getArenaDefaults(projectId ?? null),
     saveArenaDefaults: (projectId, config) => commands.saveArenaDefaults(projectId, config),
     runArena: (input) => commands.runArena(input),

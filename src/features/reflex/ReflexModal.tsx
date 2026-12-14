@@ -20,8 +20,13 @@ import {
   Zap,
 } from "lucide-react";
 import { useEffect, useState } from "react";
-import type { ReflexAssertion, ReflexParam, ReflexStep_Serialize } from "../../bindings/tauri";
-import { Button, InfoTooltip, Modal } from "../../components/ui";
+import type {
+  ReflexAssertion,
+  ReflexIsolationMode,
+  ReflexParam,
+  ReflexStep_Serialize,
+} from "../../bindings/tauri";
+import { Badge, Button, InfoTooltip, Modal } from "../../components/ui";
 import { type LiveReflexStepProgress, useAppSelector } from "../../stores/appStore";
 import { SubagentDotsSpinner } from "../chat/SubagentCard";
 
@@ -195,6 +200,8 @@ export function ReflexModal() {
   const activeSessionId = useAppSelector((s) => s.activeSessionId);
   const liveReflexRun = useAppSelector((s) => s.liveReflexRun);
   const reflexRunsById = useAppSelector((s) => s.reflexRunsById);
+  const reflexSuggestions = useAppSelector((s) => s.reflexSuggestions);
+  const reflexOverlayBusy = useAppSelector((s) => s.reflexOverlayBusy);
 
   const closeReflexes = useAppSelector((s) => s.closeReflexes);
   const compileSessionToReflex = useAppSelector((s) => s.compileSessionToReflex);
@@ -204,12 +211,17 @@ export function ReflexModal() {
   const runReflex = useAppSelector((s) => s.runReflex);
   const cancelReflexRun = useAppSelector((s) => s.cancelReflexRun);
   const loadReflexRuns = useAppSelector((s) => s.loadReflexRuns);
+  const dismissReflexSuggestion = useAppSelector((s) => s.dismissReflexSuggestion);
+  const applyReflexOverlay = useAppSelector((s) => s.applyReflexOverlay);
+  const discardReflexOverlay = useAppSelector((s) => s.discardReflexOverlay);
   const openSettings = useAppSelector((s) => s.openSettings);
 
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [paramDrafts, setParamDrafts] = useState<Record<string, string>>({});
+  const [isolationMode, setIsolationMode] = useState<ReflexIsolationMode>("live");
   const [expandedStepId, setExpandedStepId] = useState<string | null>(null);
   const [expandedCompileStepId, setExpandedCompileStepId] = useState<string | null>(null);
+  const [expandedOverlayDiff, setExpandedOverlayDiff] = useState(false);
 
   // Compile-draft editor state
   const [draftName, setDraftName] = useState("");
@@ -273,6 +285,9 @@ export function ReflexModal() {
   const runs = selectedReflex ? (reflexRunsById[selectedReflex.id] ?? []) : [];
   const activeRunForSelected =
     selectedReflex && liveReflexRun?.reflexId === selectedReflex.id ? liveReflexRun : null;
+  const overlayRun = activeRunForSelected?.completedRun?.overlay
+    ? activeRunForSelected.completedRun
+    : (runs.find((r) => r.overlay?.status === "pending") ?? null);
 
   return (
     <Modal
@@ -637,6 +652,85 @@ export function ReflexModal() {
 
             {/* Detail pane */}
             <div className="flex min-w-0 flex-1 flex-col gap-5 overflow-y-auto p-6">
+              {reflexSuggestions.length > 0 && (
+                <section
+                  data-testid="reflex-suggestions-card"
+                  aria-label="Hot workflows detected"
+                  className="ds-border flex flex-col gap-2.5 rounded-[12px] bg-[var(--ds-bg-recessed)] px-4 py-3"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <Sparkles
+                        className="h-3.5 w-3.5 text-[var(--ds-text-secondary)]"
+                        strokeWidth={1.6}
+                      />
+                      <span className="text-[12px] font-semibold tracking-[-0.01em] text-[var(--ds-text-primary)]">
+                        Hot workflows detected
+                      </span>
+                      <Badge variant="muted">{reflexSuggestions.length}</Badge>
+                    </div>
+                    <span className="text-[11px] text-[var(--ds-text-muted)]">
+                      Repeated multi-step tool paths ready to compile at 0 tokens
+                    </span>
+                  </div>
+                  <ul className="divide-y divide-[var(--ds-border-color)]">
+                    {reflexSuggestions.map((suggestion) => {
+                      const uniqueTools = Array.from(new Set(suggestion.toolNames)).slice(0, 4);
+                      return (
+                        <li
+                          key={suggestion.signature}
+                          data-testid={`reflex-suggestion-${suggestion.signature}`}
+                          className="flex flex-wrap items-center justify-between gap-2.5 py-2 first:pt-1 last:pb-0.5"
+                        >
+                          <div className="min-w-0 flex-1">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="truncate text-[12.5px] font-medium text-[var(--ds-text-primary)]">
+                                {suggestion.suggestedName}
+                              </span>
+                              <span className="font-mono text-[10.5px] text-[var(--ds-text-muted)]">
+                                {suggestion.occurrenceCount}× seen · {suggestion.stepCount} steps
+                              </span>
+                            </div>
+                            <div className="mt-1 flex flex-wrap items-center gap-1">
+                              {uniqueTools.map((tool) => (
+                                <span
+                                  key={`${suggestion.signature}-${tool}`}
+                                  className="rounded-[5px] bg-[var(--ds-bg-elevated)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--ds-text-secondary)]"
+                                >
+                                  {tool}
+                                </span>
+                              ))}
+                            </div>
+                          </div>
+                          <div className="flex shrink-0 items-center gap-1">
+                            <Button
+                              variant="secondary"
+                              size="sm"
+                              data-testid={`reflex-suggestion-compile-${suggestion.signature}`}
+                              onClick={() =>
+                                void compileSessionToReflex(suggestion.sampleSessionId)
+                              }
+                            >
+                              <Zap className="h-3 w-3" strokeWidth={1.6} />
+                              <span>Compile</span>
+                            </Button>
+                            <button
+                              type="button"
+                              aria-label={`Dismiss ${suggestion.suggestedName}`}
+                              data-testid={`reflex-suggestion-dismiss-${suggestion.signature}`}
+                              onClick={() => void dismissReflexSuggestion(suggestion.signature)}
+                              className="ds-focus-ring cursor-pointer rounded-[6px] p-1 text-[var(--ds-text-muted)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
+                            >
+                              <X className="h-3.5 w-3.5" strokeWidth={1.6} />
+                            </button>
+                          </div>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </section>
+              )}
+
               {!selectedReflex ? (
                 <div className="flex flex-1 flex-col items-center justify-center gap-2.5 text-center">
                   <div className="flex h-10 w-10 items-center justify-center rounded-[12px] bg-[var(--ds-bg-recessed)]">
@@ -671,6 +765,39 @@ export function ReflexModal() {
                     </div>
 
                     <div className="flex shrink-0 items-center gap-1.5">
+                      <fieldset
+                        aria-label="Reflex execution mode"
+                        className="m-0 inline-flex items-center gap-0.5 rounded-[7px] border-0 bg-[var(--ds-bg-recessed)] p-0.5"
+                      >
+                        <button
+                          type="button"
+                          data-testid="reflex-isolation-live"
+                          aria-pressed={isolationMode === "live"}
+                          disabled={Boolean(activeRunForSelected?.running)}
+                          onClick={() => setIsolationMode("live")}
+                          className={`ds-focus-ring cursor-pointer rounded-[5px] px-2 py-1 text-[11px] font-medium transition-colors disabled:opacity-50 ${
+                            isolationMode === "live"
+                              ? "ds-border-small bg-[var(--ds-bg-elevated)] text-[var(--ds-text-primary)]"
+                              : "text-[var(--ds-text-secondary)] hover:text-[var(--ds-text-primary)]"
+                          }`}
+                        >
+                          Live
+                        </button>
+                        <button
+                          type="button"
+                          data-testid="reflex-isolation-cow"
+                          aria-pressed={isolationMode === "overlay-cow"}
+                          disabled={Boolean(activeRunForSelected?.running)}
+                          onClick={() => setIsolationMode("overlay-cow")}
+                          className={`ds-focus-ring cursor-pointer rounded-[5px] px-2 py-1 text-[11px] font-medium transition-colors disabled:opacity-50 ${
+                            isolationMode === "overlay-cow"
+                              ? "ds-border-small bg-[var(--ds-bg-elevated)] text-[var(--ds-text-primary)]"
+                              : "text-[var(--ds-text-secondary)] hover:text-[var(--ds-text-primary)]"
+                          }`}
+                        >
+                          CoW Preview
+                        </button>
+                      </fieldset>
                       {activeRunForSelected?.running && activeRunForSelected.runId ? (
                         <Button
                           variant="secondary"
@@ -690,10 +817,13 @@ export function ReflexModal() {
                           variant="primary"
                           size="sm"
                           data-testid="reflex-run-btn"
-                          onClick={() => void runReflex(selectedReflex.id, paramDrafts)}
+                          onClick={() => {
+                            setExpandedOverlayDiff(false);
+                            void runReflex(selectedReflex.id, paramDrafts, isolationMode);
+                          }}
                         >
                           <Play className="h-3 w-3" strokeWidth={2} />
-                          <span>Run (0 tok)</span>
+                          <span>{isolationMode === "overlay-cow" ? "Preview" : "Run (0 tok)"}</span>
                         </Button>
                       )}
                       <Button
@@ -788,6 +918,100 @@ export function ReflexModal() {
                         </div>
                       )}
                     </div>
+
+                    {overlayRun?.overlay && (
+                      <div
+                        data-testid="reflex-overlay-summary"
+                        className="ds-border flex flex-col gap-2.5 rounded-[12px] bg-[var(--ds-bg-recessed)] px-3.5 py-2.5 text-[12px]"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-medium text-[var(--ds-text-primary)]">
+                              CoW Preview
+                            </span>
+                            <span className="font-mono text-[11px] text-[var(--ds-text-secondary)]">
+                              {overlayRun.overlay.filesChanged}{" "}
+                              {overlayRun.overlay.filesChanged === 1 ? "file" : "files"}
+                            </span>
+                            <span className="font-mono text-[11px] text-[var(--ds-success-text)]">
+                              +{overlayRun.overlay.additions}
+                            </span>
+                            <span className="font-mono text-[11px] text-[var(--ds-danger-text)]">
+                              -{overlayRun.overlay.deletions}
+                            </span>
+                            <Badge
+                              data-testid="reflex-overlay-status"
+                              dotColor={
+                                overlayRun.overlay.status === "applied"
+                                  ? "var(--ds-status-green-mid)"
+                                  : overlayRun.overlay.status === "discarded"
+                                    ? "var(--ds-text-muted)"
+                                    : "var(--ds-status-orange)"
+                              }
+                            >
+                              {overlayRun.overlay.status}
+                            </Badge>
+                          </div>
+
+                          <div className="flex items-center gap-1.5">
+                            {overlayRun.overlay.files.length > 0 && (
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                data-testid="reflex-overlay-diff-toggle"
+                                onClick={() => setExpandedOverlayDiff((prev) => !prev)}
+                              >
+                                {expandedOverlayDiff ? "Hide diff" : "View diff"}
+                              </Button>
+                            )}
+                            {overlayRun.overlay.status === "pending" && (
+                              <>
+                                <Button
+                                  variant="secondary"
+                                  size="sm"
+                                  data-testid="reflex-overlay-discard-btn"
+                                  disabled={reflexOverlayBusy}
+                                  onClick={() => void discardReflexOverlay(overlayRun.id)}
+                                >
+                                  Discard
+                                </Button>
+                                <Button
+                                  variant="primary"
+                                  size="sm"
+                                  data-testid="reflex-overlay-apply-btn"
+                                  disabled={reflexOverlayBusy}
+                                  onClick={() => void applyReflexOverlay(overlayRun.id)}
+                                >
+                                  <Check className="h-3 w-3" strokeWidth={1.8} />
+                                  <span>Apply Changes</span>
+                                </Button>
+                              </>
+                            )}
+                          </div>
+                        </div>
+
+                        {expandedOverlayDiff && overlayRun.overlay.files.length > 0 && (
+                          <div
+                            data-testid="reflex-overlay-diff-preview"
+                            className="flex flex-col gap-2 border-t border-[var(--ds-border-color)] pt-2"
+                          >
+                            {overlayRun.overlay.files.map((file) => (
+                              <div key={file.path} className="space-y-1">
+                                <div className="flex items-center justify-between font-mono text-[10.5px] text-[var(--ds-text-secondary)]">
+                                  <span>{file.path}</span>
+                                  <span>
+                                    +{file.additions} / -{file.deletions}
+                                  </span>
+                                </div>
+                                <pre className="max-h-40 overflow-auto rounded-[8px] bg-[var(--ds-bg-elevated)] p-2.5 font-mono text-[10.5px] whitespace-pre-wrap break-words text-[var(--ds-text-secondary)]">
+                                  {file.unifiedDiff}
+                                </pre>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    )}
 
                     {activeRunForSelected?.completedRun?.patchProposalId && (
                       <div className="ds-border flex items-center justify-between gap-3 rounded-[12px] bg-[var(--ds-bg-recessed)] px-3.5 py-2.5 text-[12px] text-[var(--ds-text-primary)]">

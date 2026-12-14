@@ -3322,7 +3322,7 @@ fn migration_v16_upgrades_v15_schedules_and_persists_reflex_schedule() {
         let version: i64 = conn
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 16);
+        assert!(version >= 16);
         assert_eq!(version, LATEST_SCHEMA_VERSION);
     }
 

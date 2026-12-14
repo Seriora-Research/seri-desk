@@ -67,9 +67,11 @@ import type {
   Project,
   ProviderStatusView_Serialize,
   ReasoningEffort,
+  ReflexIsolationMode,
   ReflexRecord_Serialize,
   ReflexRunEvent_Deserialize,
   ReflexRunRecord_Serialize,
+  ReflexSuggestion,
   RestoreOutcome,
   RestorePlan,
   ReviewProposalView_Serialize,
@@ -334,6 +336,9 @@ export interface AppState {
   reflexCompileDraft: CompiledReflexDraft_Serialize | null;
   reflexRunsById: Record<string, ReflexRunRecord_Serialize[]>;
   liveReflexRun: LiveReflexRunState | null;
+  reflexSuggestions: ReflexSuggestion[];
+  reflexSuggestionsLoading: boolean;
+  reflexOverlayBusy: boolean;
   arenaOpen: boolean;
   arenaDefaultsOnly: boolean;
   arenaInitialPrompt: string;
@@ -645,9 +650,14 @@ export interface AppActions {
   runReflex: (
     reflexId: string,
     paramValues?: Record<string, string>,
+    isolation?: ReflexIsolationMode,
   ) => Promise<ReflexRunRecord_Serialize | null>;
   cancelReflexRun: (runId: string) => Promise<boolean>;
   loadReflexRuns: (reflexId: string, limit?: number) => Promise<void>;
+  loadReflexSuggestions: (projectId?: string | null) => Promise<void>;
+  dismissReflexSuggestion: (signature: string, projectId?: string | null) => Promise<boolean>;
+  applyReflexOverlay: (runId: string) => Promise<ReflexRunRecord_Serialize | null>;
+  discardReflexOverlay: (runId: string) => Promise<ReflexRunRecord_Serialize | null>;
   handleReflexRunEvent: (event: ReflexRunEvent_Deserialize) => void;
   openArena: (initialPrompt?: string, options?: { defaultsOnly?: boolean }) => void;
   closeArena: () => void;
@@ -1094,6 +1104,9 @@ export function createInitialAppState(runtime: RuntimeMode): AppState {
     reflexCompileDraft: null,
     reflexRunsById: {},
     liveReflexRun: null,
+    reflexSuggestions: [],
+    reflexSuggestionsLoading: false,
+    reflexOverlayBusy: false,
     arenaOpen: false,
     arenaDefaultsOnly: false,
     arenaInitialPrompt: "",
@@ -1397,6 +1410,10 @@ export type ModesSlice = Pick<
   | "runReflex"
   | "cancelReflexRun"
   | "loadReflexRuns"
+  | "loadReflexSuggestions"
+  | "dismissReflexSuggestion"
+  | "applyReflexOverlay"
+  | "discardReflexOverlay"
   | "handleReflexRunEvent"
   | "openArena"
   | "closeArena"

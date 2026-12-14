@@ -1376,6 +1376,33 @@ pub struct ReflexStepResult {
     pub error: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "kebab-case")]
+pub enum ReflexOverlayStatus {
+    Pending,
+    Applied,
+    Discarded,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ReflexOverlayFileDiff {
+    pub path: String,
+    pub additions: u32,
+    pub deletions: u32,
+    pub unified_diff: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ReflexOverlaySummary {
+    pub status: ReflexOverlayStatus,
+    pub files_changed: u32,
+    pub additions: u32,
+    pub deletions: u32,
+    pub files: Vec<ReflexOverlayFileDiff>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ReflexRunRecord {
@@ -1390,6 +1417,8 @@ pub struct ReflexRunRecord {
     pub total_tokens: u32,
     pub healed_steps: u32,
     pub patch_proposal_id: Option<String>,
+    #[serde(default)]
+    pub overlay: Option<ReflexOverlaySummary>,
     #[specta(type = Number)]
     pub started_at_ms: i64,
     #[specta(type = Option<Number>)]

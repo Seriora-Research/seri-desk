@@ -72,9 +72,11 @@ export function AutomationsSettings() {
   const scheduleRunsById = useAppSelector((s) => s.scheduleRunsById);
   const reflexes = useAppSelector((s) => s.reflexes);
   const reflexesCount = reflexes.length;
+  const reflexSuggestions = useAppSelector((s) => s.reflexSuggestions);
 
   const loadSchedules = useAppSelector((s) => s.loadSchedules);
   const loadReflexes = useAppSelector((s) => s.loadReflexes);
+  const loadReflexSuggestions = useAppSelector((s) => s.loadReflexSuggestions);
   const createSchedule = useAppSelector((s) => s.createSchedule);
   const deleteSchedule = useAppSelector((s) => s.deleteSchedule);
   const pauseSchedule = useAppSelector((s) => s.pauseSchedule);
@@ -106,7 +108,8 @@ export function AutomationsSettings() {
   useEffect(() => {
     void loadSchedules(activeProjectId);
     void loadReflexes(activeProjectId);
-  }, [activeProjectId, loadSchedules, loadReflexes]);
+    void loadReflexSuggestions(activeProjectId);
+  }, [activeProjectId, loadSchedules, loadReflexes, loadReflexSuggestions]);
 
   const handleCadenceKindChange = (nextKind: ScheduleCadenceKind) => {
     setCadenceKind(nextKind);
@@ -230,6 +233,15 @@ export function AutomationsSettings() {
               </span>
               <Badge variant="muted">0-token</Badge>
               {reflexesCount > 0 && <Badge variant="subtle">{reflexesCount} saved</Badge>}
+              {reflexSuggestions.length > 0 && (
+                <Badge
+                  variant="subtle"
+                  data-testid="automations-reflex-suggestions-badge"
+                  dotColor="var(--ds-status-orange)"
+                >
+                  {reflexSuggestions.length} detected
+                </Badge>
+              )}
             </div>
             <p className="mt-0.5 text-[11.5px] text-[var(--ds-text-secondary)]">
               Run deterministic compiled procedures locally without spending tokens.

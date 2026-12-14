@@ -206,6 +206,32 @@ impl Database {
         Ok(events)
     }
 
+    pub fn list_trajectory_events_for_tier(
+        &self,
+        model_tier: &str,
+        since_ms: Option<i64>,
+    ) -> Result<Vec<TrajectoryEventRecord>, StorageError> {
+        let conn = self.read_lock()?;
+        let mut stmt = conn.prepare_cached(
+            "SELECT id, v, session_id, project_id, seq, kind, actor,
+                    provider_id, model_id, model_tier, credential_kind,
+                    payload_json, created_at_ms
+             FROM trajectory_events
+             WHERE model_tier = ?1
+               AND (?2 IS NULL OR created_at_ms >= ?2)
+             ORDER BY created_at_ms ASC, session_id ASC, seq ASC",
+        )?;
+        let rows = stmt.query_map(
+            params![model_tier.trim(), since_ms],
+            row_to_trajectory_event,
+        )?;
+        let mut events = Vec::new();
+        for row in rows {
+            events.push(row?);
+        }
+        Ok(events)
+    }
+
     pub fn list_trajectory_session_ids(
         &self,
         since_ms: Option<i64>,

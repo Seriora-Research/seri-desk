@@ -5,7 +5,7 @@ use crate::models::GENERAL_PROJECT_ID;
 
 use super::now_ms;
 
-pub(super) const LATEST_SCHEMA_VERSION: i64 = 16;
+pub(super) const LATEST_SCHEMA_VERSION: i64 = 17;
 
 pub(super) const MIGRATION_V1_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS projects (
@@ -665,6 +665,11 @@ ALTER TABLE schedules
     ADD COLUMN reflex_id TEXT;
 "#;
 
+pub(super) const MIGRATION_V17_SQL: &str = r#"
+ALTER TABLE reflex_runs
+    ADD COLUMN overlay_json TEXT;
+"#;
+
 pub(super) fn verify_fts5_available(conn: &Connection) -> Result<(), StorageError> {
     let enabled: i64 = conn.query_row(
         "SELECT sqlite_compileoption_used('ENABLE_FTS5')",
@@ -812,6 +817,14 @@ pub(super) fn run_migrations(conn: &mut Connection) -> Result<bool, StorageError
         let tx = conn.transaction()?;
         tx.execute_batch(MIGRATION_V16_SQL)?;
         tx.pragma_update(None, "user_version", 16i64)?;
+        tx.commit()?;
+        migrated = true;
+    }
+
+    if current_version < 17 {
+        let tx = conn.transaction()?;
+        tx.execute_batch(MIGRATION_V17_SQL)?;
+        tx.pragma_update(None, "user_version", 17i64)?;
         tx.commit()?;
         migrated = true;
     }

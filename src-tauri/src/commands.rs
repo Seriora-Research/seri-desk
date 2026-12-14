@@ -1259,6 +1259,7 @@ pub async fn get_policy_overview(
     state: State<'_, AppState>,
     tier: ModelTier,
 ) -> Result<PolicyOverviewView, String> {
+    state.trajectories.flush().await;
     run_blocking(&state, move |state| get_policy_overview_impl(&state, tier)).await
 }
 
@@ -1977,6 +1978,55 @@ pub async fn list_reflex_runs(
 ) -> Result<Vec<seri_storage::models::ReflexRunRecord>, String> {
     run_blocking(&state, move |state| {
         crate::reflex::list_reflex_runs_impl(&state, &reflex_id, limit)
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn list_reflex_suggestions(
+    state: State<'_, AppState>,
+    project_id: String,
+) -> Result<Vec<seri_core::ReflexSuggestion>, String> {
+    run_blocking(&state, move |state| {
+        crate::reflex::list_reflex_suggestions_impl(&state, &project_id)
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn dismiss_reflex_suggestion(
+    state: State<'_, AppState>,
+    project_id: String,
+    signature: String,
+) -> Result<bool, String> {
+    run_blocking(&state, move |state| {
+        crate::reflex::dismiss_reflex_suggestion_impl(&state, &project_id, &signature)
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn apply_reflex_overlay(
+    state: State<'_, AppState>,
+    run_id: String,
+) -> Result<seri_storage::models::ReflexRunRecord, String> {
+    run_blocking(&state, move |state| {
+        crate::reflex::apply_reflex_overlay_impl(&state, &run_id)
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn discard_reflex_overlay(
+    state: State<'_, AppState>,
+    run_id: String,
+) -> Result<seri_storage::models::ReflexRunRecord, String> {
+    run_blocking(&state, move |state| {
+        crate::reflex::discard_reflex_overlay_impl(&state, &run_id)
     })
     .await
 }

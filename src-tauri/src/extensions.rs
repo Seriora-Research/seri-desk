@@ -12,8 +12,8 @@ use seri_extensions::{
     ArchivistDirectMemoryWrite, ArchivistModelContext, ArchivistTrigger, EffectiveExtensions,
     McpServerSpec, McpToolDescriptor, McpTransportConfig, MemoryScope, PluginSummary,
     PolicyEvolvePreview, PolicyEvolveProgress, PolicyEvolveReport, PolicyRegressionStatus,
-    ReviewProposalView, GLOBAL_MEMORY_CAP, POLICY_CHAR_CAP, POLICY_MAX_RULES, PROJECT_MEMORY_CAP,
-    USER_MEMORY_CAP,
+    PolicyVerificationSummary, ReviewProposalView, GLOBAL_MEMORY_CAP, POLICY_CHAR_CAP,
+    POLICY_MAX_RULES, PROJECT_MEMORY_CAP, USER_MEMORY_CAP,
 };
 use seri_providers::{
     classify_model_tier, CredentialKind, ModelTier, StallConfig, StreamRequest,
@@ -169,6 +169,8 @@ pub struct PolicyOverviewView {
     pub active_version: Option<u32>,
     pub versions: Vec<PolicyVersionRecord>,
     pub regression: Option<PolicyRegressionStatus>,
+    #[serde(default)]
+    pub verification: Option<PolicyVerificationSummary>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
@@ -667,6 +669,10 @@ pub(crate) fn get_policy_overview_impl(
         .policies
         .compute_regression_status(&state.db, tier)
         .map_err(|err| err.to_string())?;
+    let verification = state
+        .policies
+        .compute_policy_verification(&state.db, tier)
+        .map_err(|err| err.to_string())?;
     let char_count = u32::try_from(content.chars().count()).unwrap_or(u32::MAX);
     let rule_count = u32::try_from(count_policy_rules(&content)).unwrap_or(u32::MAX);
 
@@ -680,6 +686,7 @@ pub(crate) fn get_policy_overview_impl(
         active_version,
         versions,
         regression,
+        verification,
     })
 }
 
