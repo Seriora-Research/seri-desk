@@ -147,7 +147,6 @@ export function PersistentModal() {
       isolation: hasWorkspace ? isolation : "shared-read-only",
       defaultVerifyCommand: verifyCommand.trim() || null,
       enableSelfAudit,
-      enableNativeGpt63: true,
     });
     setSavedNotice(true);
     window.setTimeout(() => setSavedNotice(false), 1800);
@@ -174,7 +173,6 @@ export function PersistentModal() {
       tokenBudget: parsedTokenBudget,
       costBudgetUsd: parsedCostBudget,
       enableSelfAudit,
-      enableNativeGpt63: true,
       saveAsDefaults: true,
       targetSessionId: dedicated.id,
     });

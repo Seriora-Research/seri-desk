@@ -14,9 +14,8 @@ pub enum IsolationLevel {
     /// Zero-copy concurrent reads on the active workspace (0 ms, 0 MB).
     SharedReadOnly,
     /// Copy-on-Write in-memory/temp file overlay per lane + warm VerifySlot (default for code).
+    #[serde(alias = "git-worktree")]
     OverlayCow,
-    /// Full isolated git worktree per lane (opt-in for concurrent live dev servers).
-    GitWorktree,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
@@ -183,5 +182,11 @@ mod tests {
         assert!(reg.find_by_slash("/swarm").is_some());
         assert!(reg.find_by_slash("/persistent").is_some());
         assert!(reg.find_by_slash("/redteam").is_some());
+    }
+
+    #[test]
+    fn legacy_git_worktree_isolation_deserializes_to_overlay_cow() {
+        let parsed: IsolationLevel = serde_json::from_str("\"git-worktree\"").unwrap();
+        assert_eq!(parsed, IsolationLevel::OverlayCow);
     }
 }

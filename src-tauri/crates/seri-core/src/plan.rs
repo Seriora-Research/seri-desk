@@ -16,7 +16,6 @@ use crate::interrupt::{
 use crate::loop_engine::ToolExecutionOutcome;
 
 pub const ASK_USER_TOOL_NAME: &str = "ask_user";
-pub const ASK_PLAN_QUESTIONS_TOOL_NAME: &str = "ask_plan_questions";
 pub const SUBMIT_PLAN_TOOL_NAME: &str = "submit_plan";
 
 pub const MIN_ASK_CHOICES: usize = 2;
@@ -28,13 +27,13 @@ pub const PLAN_MODE_OVERLAY: &str = "\
 # Plan Mode (Read-Only)
 You are currently in Plan Mode. File mutations and shell execution are disabled.
 Inspect the relevant files, workspace, or web context with read-only tools first — never ask questions you can answer by inspecting what is already available.
-If key preferences, scope, or trade-offs remain genuinely ambiguous, call `ask_plan_questions` with 1 to 3 concise questions (2 to 6 distinct options each, putting your recommended option first).
+If key preferences, scope, or trade-offs remain genuinely ambiguous, call `ask_user` with a `questions` array of 1 to 3 concise questions (2 to 6 distinct options each, putting your recommended option first).
 When ready, call `submit_plan` with a clear title and an actionable Markdown plan covering goal, findings/constraints, concrete steps, risks, and verification. Calling `submit_plan` ends the planning turn so the user can review and approve before execution begins.";
 
 pub const ASK_USER_OVERLAY: &str = "\
 # Asking the user
 Investigate first using your tools before asking. Use `ask_user` only when a concrete preference, trade-off, or high-impact decision cannot be inferred from local state or prior context.
-Offer 2 to 6 distinct, concise choices (putting your recommended default first when appropriate). Always inspect the returned JSON `outcome` (`picked`, `other`, `cancelled`, or `invalid`) before proceeding.";
+Pass either a single `{ question, choices }` or a `questions` array of 1 to 3 items (2 to 6 distinct, concise choices each, putting your recommended default first when appropriate). Always inspect the returned JSON `outcome` (`picked`, `other`, `cancelled`, or `invalid`) before proceeding.";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -86,26 +85,23 @@ pub enum PlanQuestionsOutcome {
 }
 
 pub fn is_plan_mode_tool(name: &str) -> bool {
-    matches!(
-        name,
-        ASK_USER_TOOL_NAME | ASK_PLAN_QUESTIONS_TOOL_NAME | SUBMIT_PLAN_TOOL_NAME
-    )
+    matches!(name, ASK_USER_TOOL_NAME | SUBMIT_PLAN_TOOL_NAME)
 }
 
 pub fn ask_user_tool_definition() -> ToolDefinition {
     ToolDefinition {
         name: ASK_USER_TOOL_NAME.to_string(),
-        description: "Ask the user a structured multiple-choice question (2 to 6 unique choices) and wait for their reply.".to_string(),
+        description: "Ask the user either a single structured multiple-choice question (`question` + `choices`) or a batch of 1 to 3 clarifying questions (`questions`) and wait for their reply.".to_string(),
         parameters: json!({
             "type": "object",
             "properties": {
                 "question": {
                     "type": "string",
-                    "description": "Concise question to present to the user."
+                    "description": "Concise single question to present to the user (use with `choices`)."
                 },
                 "choices": {
                     "type": "array",
-                    "description": "2 to 6 distinct non-empty choice labels.",
+                    "description": "2 to 6 distinct non-empty choice labels for a single question.",
                     "minItems": MIN_ASK_CHOICES,
                     "maxItems": MAX_ASK_CHOICES,
                     "items": { "type": "string" }
@@ -117,25 +113,10 @@ pub fn ask_user_tool_definition() -> ToolDefinition {
                 "multi_select": {
                     "type": "boolean",
                     "description": "Whether the user may select multiple choices (default false)."
-                }
-            },
-            "required": ["question", "choices"],
-            "additionalProperties": false
-        }),
-    }
-}
-
-pub fn ask_plan_questions_tool_definition() -> ToolDefinition {
-    ToolDefinition {
-        name: ASK_PLAN_QUESTIONS_TOOL_NAME.to_string(),
-        description: "Ask 1 to 3 clarifying multiple-choice questions before finalizing a plan."
-            .to_string(),
-        parameters: json!({
-            "type": "object",
-            "properties": {
+                },
                 "questions": {
                     "type": "array",
-                    "description": "1 to 3 clarifying questions.",
+                    "description": "Batch of 1 to 3 clarifying multiple-choice questions (alternative to single `question` + `choices`).",
                     "minItems": MIN_PLAN_QUESTIONS,
                     "maxItems": MAX_PLAN_QUESTIONS,
                     "items": {
@@ -170,7 +151,6 @@ pub fn ask_plan_questions_tool_definition() -> ToolDefinition {
                     }
                 }
             },
-            "required": ["questions"],
             "additionalProperties": false
         }),
     }
@@ -219,11 +199,7 @@ where
 {
     let mut defs = strip_mutating_tool_definitions(base_defs, is_read_only);
     let mut seen: HashSet<String> = defs.iter().map(|d| d.name.clone()).collect();
-    for extra in [
-        ask_user_tool_definition(),
-        ask_plan_questions_tool_definition(),
-        submit_plan_tool_definition(),
-    ] {
+    for extra in [ask_user_tool_definition(), submit_plan_tool_definition()] {
         if seen.insert(extra.name.clone()) {
             defs.push(extra);
         }
@@ -268,9 +244,7 @@ pub fn parse_ask_user_args(args: &Value) -> Result<AskUserArgs, Vec<String>> {
 
 pub fn parse_plan_questions_args(args: &Value) -> Result<Vec<PlanQuestionPrompt>, Vec<String>> {
     let Some(obj) = args.as_object() else {
-        return Err(vec![
-            "ask_plan_questions arguments must be a JSON object".to_string()
-        ]);
+        return Err(vec!["ask_user arguments must be a JSON object".to_string()]);
     };
 
     let Some(raw_questions) = obj.get("questions").and_then(Value::as_array) else {
@@ -572,6 +546,13 @@ pub async fn execute_ask_user<F>(
 where
     F: FnMut(TurnEvent),
 {
+    if args
+        .as_object()
+        .is_some_and(|obj| obj.contains_key("questions"))
+    {
+        return execute_ask_user_batch(gate, session_id, args, on_event, cancel).await;
+    }
+
     let parsed = match parse_ask_user_args(args) {
         Ok(parsed) => parsed,
         Err(issues) => return serialize_non_throwing_outcome(&AskUserOutcome::Invalid { issues }),
@@ -610,7 +591,7 @@ where
     serialize_non_throwing_outcome(&outcome)
 }
 
-pub async fn execute_ask_plan_questions<F>(
+async fn execute_ask_user_batch<F>(
     gate: &InterruptGate,
     session_id: &str,
     args: &Value,
@@ -645,9 +626,7 @@ where
         }
         Err(CoreError::Cancelled) => PlanQuestionsOutcome::Cancelled,
         Ok(_) => PlanQuestionsOutcome::Invalid {
-            issues: vec![
-                "received mismatched interrupt response for ask_plan_questions".to_string(),
-            ],
+            issues: vec!["received mismatched interrupt response for ask_user".to_string()],
         },
         Err(err) => PlanQuestionsOutcome::Invalid {
             issues: vec![err.to_string()],
@@ -834,10 +813,7 @@ mod tests {
             |name| name == "read_file",
         );
         let plan_names: Vec<&str> = plan_defs.iter().map(|d| d.name.as_str()).collect();
-        assert_eq!(
-            plan_names,
-            vec!["read_file", "ask_user", "ask_plan_questions", "submit_plan"]
-        );
+        assert_eq!(plan_names, vec!["read_file", "ask_user", "submit_plan"]);
     }
 
     #[test]
@@ -1067,14 +1043,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn execute_ask_plan_questions_validates_all_answers_and_supports_other() {
+    async fn execute_ask_user_batch_questions_validates_all_answers_and_supports_other() {
         let gate = InterruptGate::new();
         let cancel = CancellationToken::new();
 
         let gate_bg = gate.clone();
         let cancel_bg = cancel.clone();
         let task = tokio::spawn(async move {
-            execute_ask_plan_questions(
+            execute_ask_user(
                 &gate_bg,
                 "s-plan",
                 &json!({

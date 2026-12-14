@@ -548,52 +548,6 @@ impl SseDecoder for OpenAiResponsesDecoder {
     }
 }
 
-pub fn is_native_persistent_model(
-    provider_id: &str,
-    model_id: &str,
-    credential_kind: CredentialKind,
-) -> bool {
-    credential_kind == CredentialKind::ApiKey
-        && provider_id.trim().eq_ignore_ascii_case("openai")
-        && model_id
-            .trim()
-            .to_ascii_lowercase()
-            .contains("gpt-6.3-astra")
-}
-
-pub fn build_native_persistent_body(req: &StreamRequest, deadline_label: &str) -> Value {
-    let mut body = build_body(req);
-    if let Some(obj) = body.as_object_mut() {
-        obj.insert("background".to_string(), json!(true));
-        let mut tools = obj
-            .remove("tools")
-            .and_then(|v| v.as_array().cloned())
-            .unwrap_or_default();
-        if !tools
-            .iter()
-            .any(|t| t.get("type").and_then(Value::as_str) == Some("clock"))
-        {
-            tools.push(json!({ "type": "clock" }));
-        }
-        obj.insert("tools".to_string(), Value::Array(tools));
-
-        let mut reasoning = obj
-            .remove("reasoning")
-            .and_then(|v| v.as_object().cloned())
-            .unwrap_or_default();
-        reasoning.insert(
-            "experimental".to_string(),
-            json!({
-                "persistent": {
-                    "deadline": deadline_label
-                }
-            }),
-        );
-        obj.insert("reasoning".to_string(), Value::Object(reasoning));
-    }
-    body
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -648,37 +602,5 @@ mod tests {
 
         let sub = build_body(&mk_req(CredentialKind::Subscription, "2026-12-13"));
         assert!(sub.get("prompt_cache_key").is_none());
-    }
-
-    #[test]
-    fn openai_native_persistent_body_sets_background_clock_and_deadline() {
-        assert!(is_native_persistent_model(
-            "openai",
-            "gpt-6.3-astra",
-            CredentialKind::ApiKey
-        ));
-        assert!(!is_native_persistent_model(
-            "openai",
-            "gpt-6.3-astra",
-            CredentialKind::Subscription
-        ));
-        assert!(!is_native_persistent_model(
-            "openai",
-            "gpt-5.6-luna",
-            CredentialKind::ApiKey
-        ));
-
-        let mut req = mk_req(CredentialKind::ApiKey, "2026-12-13");
-        req.model_id = "gpt-6.3-astra".to_string();
-        let body = build_native_persistent_body(&req, "4h");
-        assert_eq!(body["background"], json!(true));
-        assert_eq!(
-            body["reasoning"]["experimental"]["persistent"]["deadline"],
-            json!("4h")
-        );
-        let tools = body["tools"].as_array().expect("tools array");
-        assert!(tools
-            .iter()
-            .any(|t| t.get("type").and_then(Value::as_str) == Some("clock")));
     }
 }

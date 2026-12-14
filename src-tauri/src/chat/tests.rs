@@ -726,7 +726,7 @@ async fn plan_mode_turn_strips_mutating_tools_submits_plan_and_decides_cleanly()
         .filter_map(|t| t["function"]["name"].as_str())
         .collect();
     assert!(tool_names.contains(&"read_file"));
-    assert!(tool_names.contains(&"ask_plan_questions"));
+    assert!(!tool_names.contains(&"ask_plan_questions"));
     assert!(tool_names.contains(&"submit_plan"));
     assert!(tool_names.contains(&"ask_user"));
     assert!(tool_names.contains(&"todo"));

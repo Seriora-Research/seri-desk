@@ -32,16 +32,10 @@ export const commands = {
 	exportSessionMarkdown: (sessionId: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("export_session_markdown", { sessionId }, options),
 	searchMessages: (projectId: string | null, query: string, limit: number | null, options?: InvokeOptions) => __TAURI_INVOKE<MessageSearchHit[]>("search_messages", { projectId, query, limit }, options),
 	listProviderStatuses: (options?: InvokeOptions) => __TAURI_INVOKE<ProviderStatusView_Serialize[]>("list_provider_statuses", undefined, options),
-	saveProviderApiKey: (providerId: string, apiKey: string, skipValidation: boolean, options?: InvokeOptions) => __TAURI_INVOKE<KeyValidationResult_Serialize>("save_provider_api_key", { providerId, apiKey, skipValidation }, options),
-	deleteProviderApiKey: (providerId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_provider_api_key", { providerId }, options),
 	listSubscriptionsOverview: (options?: InvokeOptions) => __TAURI_INVOKE<SubscriptionsOverview_Serialize>("list_subscriptions_overview", undefined, options),
 	updateGrokOauthConfig: (config: GrokOAuthConfig, options?: InvokeOptions) => __TAURI_INVOKE<GrokOAuthConfig>("update_grok_oauth_config", { config }, options),
 	updateCodexOauthConfig: (config: CodexOAuthConfig, options?: InvokeOptions) => __TAURI_INVOKE<CodexOAuthConfig>("update_codex_oauth_config", { config }, options),
 	startGrokDeviceFlow: (options?: InvokeOptions) => __TAURI_INVOKE<DeviceFlowChallenge>("start_grok_device_flow", undefined, options),
-	completeGrokDeviceFlow: (deviceCode: string, intervalSecs: number, expiresInSecs: number, options?: InvokeOptions) => __TAURI_INVOKE<SubscriptionStatus_Serialize>("complete_grok_device_flow", { deviceCode, intervalSecs, expiresInSecs }, options),
-	connectCodexSubscription: (options?: InvokeOptions) => __TAURI_INVOKE<SubscriptionStatus_Serialize>("connect_codex_subscription", undefined, options),
-	importExternalCodexAuth: (options?: InvokeOptions) => __TAURI_INVOKE<SubscriptionStatus_Serialize>("import_external_codex_auth", undefined, options),
-	disconnectSubscription: (providerId: string, options?: InvokeOptions) => __TAURI_INVOKE<SubscriptionStatus_Serialize>("disconnect_subscription", { providerId }, options),
 	cancelSubscriptionConnect: (providerId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("cancel_subscription_connect", { providerId }, options),
 	listCredentialAccounts: (options?: InvokeOptions) => __TAURI_INVOKE<CredentialAccountsOverview_Serialize>("list_credential_accounts", undefined, options),
 	addApiKeyAccount: (providerId: string, label: string | null, apiKey: string, skipValidation: boolean, options?: InvokeOptions) => __TAURI_INVOKE<AddApiKeyAccountResult_Serialize>("add_api_key_account", { providerId, label, apiKey, skipValidation }, options),
@@ -147,7 +141,7 @@ export const commands = {
 	runReflex: (input: RunReflexInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<ReflexRunRecord_Serialize>("run_reflex", { input }, options),
 	cancelReflexRun: (runId: string, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("cancel_reflex_run", { runId }, options),
 	listReflexRuns: (reflexId: string, limit: number | null, options?: InvokeOptions) => __TAURI_INVOKE<ReflexRunRecord_Serialize[]>("list_reflex_runs", { reflexId, limit }, options),
-	listExecutionModes: (options?: InvokeOptions) => __TAURI_INVOKE<ExecutionModeSpec[]>("list_execution_modes", undefined, options),
+	listExecutionModes: (options?: InvokeOptions) => __TAURI_INVOKE<ExecutionModeSpec_Serialize[]>("list_execution_modes", undefined, options),
 	getArenaDefaults: (projectId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<ArenaDefaultsConfig_Serialize>("get_arena_defaults", { projectId }, options),
 	saveArenaDefaults: (projectId: string | null, config: ArenaDefaultsConfig_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<ArenaDefaultsConfig_Serialize>("save_arena_defaults", { projectId, config }, options),
 	runArena: (input: RunArenaInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<ArenaRunView_Serialize>("run_arena", { input }, options),
@@ -462,7 +456,7 @@ export type ArenaRunView_Deserialize = {
 	projectId: string,
 	sessionId: string,
 	prompt: string,
-	isolation: IsolationLevel,
+	isolation: IsolationLevel_Deserialize,
 	verifyCommand?: string | null,
 	lanes: ArenaLaneResult_Deserialize[],
 	consensusSummary?: string | null,
@@ -477,7 +471,7 @@ export type ArenaRunView_Serialize = {
 	projectId: string,
 	sessionId: string,
 	prompt: string,
-	isolation: IsolationLevel,
+	isolation: IsolationLevel_Serialize,
 	verifyCommand: string | null,
 	lanes: ArenaLaneResult_Serialize[],
 	consensusSummary: string | null,
@@ -896,12 +890,25 @@ export type DiffLine_Serialize = {
 
 export type DoneReason = "no-tool-call" | "max-iterations" | "aborted" | "timed-out" | "repeated-denials" | "destructive-denied" | "plan-submitted" | "model-refusal";
 
-export type ExecutionModeSpec = {
+export type ExecutionModeSpec = ExecutionModeSpec_Serialize | ExecutionModeSpec_Deserialize;
+
+export type ExecutionModeSpec_Deserialize = {
 	id: string,
 	slashCommand: string,
 	title: string,
 	description: string,
-	defaultIsolation: IsolationLevel,
+	defaultIsolation: IsolationLevel_Deserialize,
+	supportsMultiModel: boolean,
+	supportsVerification: boolean,
+	maxLanes: number,
+};
+
+export type ExecutionModeSpec_Serialize = {
+	id: string,
+	slashCommand: string,
+	title: string,
+	description: string,
+	defaultIsolation: IsolationLevel_Serialize,
 	supportsMultiModel: boolean,
 	supportsVerification: boolean,
 	maxLanes: number,
@@ -1022,13 +1029,21 @@ export type InterruptResponse_Deserialize = { kind: "permission-decision"; decis
 
 export type InterruptResponse_Serialize = { kind: "permission-decision"; decision: PermissionDecisionKind; note: string | null; grantedPrefix: string | null } | { kind: "ask-user-answer"; selected: string[]; otherText: string | null; cancelled: boolean } | { kind: "plan-questions-answer"; answers: PlanQuestionAnswer_Serialize[]; cancelled: boolean } | { kind: "plan-review-decision"; action: PlanReviewAction; feedback: string | null };
 
-export type IsolationLevel = 
+export type IsolationLevel = IsolationLevel_Serialize | IsolationLevel_Deserialize;
+
+export type IsolationLevel_Deserialize = 
 /**  Zero-copy concurrent reads on the active workspace (0 ms, 0 MB). */
 "shared-read-only" | 
 /**  Copy-on-Write in-memory/temp file overlay per lane + warm VerifySlot (default for code). */
 "overlay-cow" | 
-/**  Full isolated git worktree per lane (opt-in for concurrent live dev servers). */
+/**  Copy-on-Write in-memory/temp file overlay per lane + warm VerifySlot (default for code). */
 "git-worktree";
+
+export type IsolationLevel_Serialize = 
+/**  Zero-copy concurrent reads on the active workspace (0 ms, 0 MB). */
+"shared-read-only" | 
+/**  Copy-on-Write in-memory/temp file overlay per lane + warm VerifySlot (default for code). */
+"overlay-cow";
 
 export type KeyValidationResult = KeyValidationResult_Serialize | KeyValidationResult_Deserialize;
 
@@ -1374,7 +1389,7 @@ export type ModeProgressEvent_Deserialize = {
 	modeId: string,
 	runId: string,
 	phase: string,
-	isolation: IsolationLevel,
+	isolation: IsolationLevel_Deserialize,
 	lanes: ModeLaneStatus_Deserialize[],
 	summary?: string | null,
 };
@@ -1383,7 +1398,7 @@ export type ModeProgressEvent_Serialize = {
 	modeId: string,
 	runId: string,
 	phase: string,
-	isolation: IsolationLevel,
+	isolation: IsolationLevel_Serialize,
 	lanes: ModeLaneStatus_Serialize[],
 	summary: string | null,
 };
@@ -1488,10 +1503,9 @@ export type PersistentDefaultsConfig_Deserialize = {
 	maxCycles?: number,
 	tokenBudget?: number | null,
 	costBudgetUsd?: number | null,
-	isolation?: IsolationLevel,
+	isolation?: IsolationLevel_Deserialize,
 	defaultVerifyCommand?: string | null,
 	enableSelfAudit?: boolean,
-	enableNativeGpt63?: boolean,
 };
 
 export type PersistentDefaultsConfig_Serialize = {
@@ -1500,10 +1514,9 @@ export type PersistentDefaultsConfig_Serialize = {
 	maxCycles: number,
 	tokenBudget: number | null,
 	costBudgetUsd: number | null,
-	isolation: IsolationLevel,
+	isolation: IsolationLevel_Serialize,
 	defaultVerifyCommand: string | null,
 	enableSelfAudit: boolean,
-	enableNativeGpt63: boolean,
 };
 
 export type PersistentHypothesisRecord = {
@@ -1524,7 +1537,7 @@ export type PersistentRunView_Deserialize = {
 	goal: string,
 	doneCriteria: string[],
 	status: PersistentRunStatus,
-	isolation: IsolationLevel,
+	isolation: IsolationLevel_Deserialize,
 	modelProvider: string,
 	modelId: string,
 	modelLabel: string,
@@ -1543,7 +1556,6 @@ export type PersistentRunView_Deserialize = {
 	workingLedger: WorkingLedger_Deserialize,
 	pendingSteerNote?: string | null,
 	applied: boolean,
-	nativeGpt63Active: boolean,
 	startedAtMs: number,
 	elapsedActiveMs: number,
 	finishedAtMs?: number | null,
@@ -1564,7 +1576,7 @@ export type PersistentRunView_Serialize = {
 	goal: string,
 	doneCriteria: string[],
 	status: PersistentRunStatus,
-	isolation: IsolationLevel,
+	isolation: IsolationLevel_Serialize,
 	modelProvider: string,
 	modelId: string,
 	modelLabel: string,
@@ -1583,7 +1595,6 @@ export type PersistentRunView_Serialize = {
 	workingLedger: WorkingLedger_Serialize,
 	pendingSteerNote: string | null,
 	applied: boolean,
-	nativeGpt63Active: boolean,
 	startedAtMs: number,
 	elapsedActiveMs: number,
 	finishedAtMs: number | null,
@@ -2108,7 +2119,7 @@ export type RunArenaInput_Deserialize = {
 	projectId: string,
 	sessionId: string,
 	prompt: string,
-	isolation: IsolationLevel,
+	isolation: IsolationLevel_Deserialize,
 	contenders: ArenaContenderSpec_Deserialize[],
 	verifyCommand?: string | null,
 	autoGraft?: boolean,
@@ -2119,7 +2130,7 @@ export type RunArenaInput_Serialize = {
 	projectId: string,
 	sessionId: string,
 	prompt: string,
-	isolation: IsolationLevel,
+	isolation: IsolationLevel_Serialize,
 	contenders: ArenaContenderSpec_Serialize[],
 	verifyCommand: string | null,
 	autoGraft: boolean,
@@ -2164,7 +2175,7 @@ export type RunSwarmInput_Deserialize = {
 	projectId: string,
 	sessionId: string,
 	prompt: string,
-	isolation: IsolationLevel,
+	isolation: IsolationLevel_Deserialize,
 	coordinator: ArenaContenderSpec_Deserialize,
 	workerModel?: ArenaContenderSpec_Deserialize | null,
 	maxWorkers?: number | null,
@@ -2175,7 +2186,7 @@ export type RunSwarmInput_Serialize = {
 	projectId: string,
 	sessionId: string,
 	prompt: string,
-	isolation: IsolationLevel,
+	isolation: IsolationLevel_Serialize,
 	coordinator: ArenaContenderSpec_Serialize,
 	workerModel: ArenaContenderSpec_Serialize | null,
 	maxWorkers: number | null,
@@ -2565,7 +2576,7 @@ export type StartPersistentRunInput_Deserialize = {
 	sessionId: string,
 	goal: string,
 	doneCriteria?: string[],
-	isolation: IsolationLevel,
+	isolation: IsolationLevel_Deserialize,
 	model: ArenaContenderSpec_Deserialize,
 	verifyCommand?: string | null,
 	deadlineSecs?: number | null,
@@ -2573,7 +2584,6 @@ export type StartPersistentRunInput_Deserialize = {
 	tokenBudget?: number | null,
 	costBudgetUsd?: number | null,
 	enableSelfAudit?: boolean | null,
-	enableNativeGpt63?: boolean | null,
 };
 
 export type StartPersistentRunInput_Serialize = {
@@ -2581,7 +2591,7 @@ export type StartPersistentRunInput_Serialize = {
 	sessionId: string,
 	goal: string,
 	doneCriteria: string[],
-	isolation: IsolationLevel,
+	isolation: IsolationLevel_Serialize,
 	model: ArenaContenderSpec_Serialize,
 	verifyCommand: string | null,
 	deadlineSecs: number | null,
@@ -2589,7 +2599,6 @@ export type StartPersistentRunInput_Serialize = {
 	tokenBudget: number | null,
 	costBudgetUsd: number | null,
 	enableSelfAudit: boolean | null,
-	enableNativeGpt63: boolean | null,
 };
 
 export type StorageFootprint = {
@@ -2701,7 +2710,7 @@ export type SwarmDefaultsConfig_Deserialize = {
 	workerModel?: ArenaContenderSpec_Deserialize | null,
 	useRoleRoutes?: boolean,
 	maxWorkers?: number,
-	isolation?: IsolationLevel,
+	isolation?: IsolationLevel_Deserialize,
 	defaultVerifyCommand?: string | null,
 };
 
@@ -2710,7 +2719,7 @@ export type SwarmDefaultsConfig_Serialize = {
 	workerModel: ArenaContenderSpec_Serialize | null,
 	useRoleRoutes: boolean,
 	maxWorkers: number,
-	isolation: IsolationLevel,
+	isolation: IsolationLevel_Serialize,
 	defaultVerifyCommand: string | null,
 };
 
@@ -2724,7 +2733,7 @@ export type SwarmRunView_Deserialize = {
 	sessionId: string,
 	prompt: string,
 	status: SwarmRunStatus,
-	isolation: IsolationLevel,
+	isolation: IsolationLevel_Deserialize,
 	verifyCommand?: string | null,
 	planSummary: string,
 	ownershipWarnings: string[],
@@ -2749,7 +2758,7 @@ export type SwarmRunView_Serialize = {
 	sessionId: string,
 	prompt: string,
 	status: SwarmRunStatus,
-	isolation: IsolationLevel,
+	isolation: IsolationLevel_Serialize,
 	verifyCommand: string | null,
 	planSummary: string,
 	ownershipWarnings: string[],
