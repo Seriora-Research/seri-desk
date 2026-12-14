@@ -12,7 +12,7 @@ use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut};
 use tauri_plugin_notification::NotificationExt;
 use tauri_plugin_updater::UpdaterExt;
 
-use crate::state::{AppState, UPDATE_PROGRESS_EVENT};
+use crate::state::{AppState, StagedUpdate, UPDATE_PROGRESS_EVENT};
 
 pub const DESKTOP_PREFERENCES_SETTING_KEY: &str = "desktop.preferences";
 pub const SERI_DISABLE_NOTIFICATIONS_ENV: &str = "SERI_DISABLE_NOTIFICATIONS";
@@ -442,6 +442,28 @@ pub async fn install_available_update_impl(
     };
 
     let target_version = update.version.clone();
+    let already_staged = state
+        .staged_update
+        .lock()
+        .ok()
+        .and_then(|guard| guard.as_ref().map(|s| s.update.version.clone()))
+        .is_some_and(|staged_ver| staged_ver == target_version);
+    if already_staged {
+        state.emit_ui_event(
+            UPDATE_PROGRESS_EVENT,
+            &UpdateProgressEvent::Installed {
+                version: target_version.clone(),
+                restart_required: true,
+            },
+        );
+        return Ok(UpdateInstallResult {
+            installed: true,
+            version: Some(target_version),
+            restart_required: true,
+            message: None,
+        });
+    }
+
     state.emit_ui_event(
         UPDATE_PROGRESS_EVENT,
         &UpdateProgressEvent::Downloading {
@@ -456,8 +478,10 @@ pub async fn install_available_update_impl(
     let mut last_emitted_at = Instant::now();
     let mut last_emitted_percent: Option<u8> = None;
 
+    // Download and verify signature in background without exiting the app (including Windows NSIS).
+    // Installation is deferred until the user explicitly triggers "Restart to Update".
     let download_result = update
-        .download_and_install(
+        .download(
             |chunk_length, content_length| {
                 downloaded_bytes = downloaded_bytes.saturating_add(chunk_length as u64);
                 if content_length.is_some() {
@@ -488,14 +512,15 @@ pub async fn install_available_update_impl(
                     );
                 }
             },
-            || {
-                state.emit_ui_event(UPDATE_PROGRESS_EVENT, &UpdateProgressEvent::Installing);
-            },
+            || {},
         )
         .await;
 
     match download_result {
-        Ok(()) => {
+        Ok(bytes) => {
+            if let Ok(mut guard) = state.staged_update.lock() {
+                *guard = Some(StagedUpdate { update, bytes });
+            }
             state.emit_ui_event(
                 UPDATE_PROGRESS_EVENT,
                 &UpdateProgressEvent::Installed {
@@ -511,7 +536,7 @@ pub async fn install_available_update_impl(
             })
         }
         Err(err) => {
-            let message = format!("Failed to download and install update: {err}");
+            let message = format!("Failed to download update: {err}");
             state.emit_ui_event(
                 UPDATE_PROGRESS_EVENT,
                 &UpdateProgressEvent::Error {
@@ -524,12 +549,46 @@ pub async fn install_available_update_impl(
 }
 
 pub async fn relaunch_app_impl(app: &AppHandle, state: &AppState) -> Result<(), String> {
+    let staged = state
+        .staged_update
+        .lock()
+        .ok()
+        .and_then(|mut guard| guard.take());
+    if staged.is_some() {
+        state.emit_ui_event(UPDATE_PROGRESS_EVENT, &UpdateProgressEvent::Installing);
+    }
+
     state.quitting.store(true, Ordering::SeqCst);
     state.scheduler_cancel.cancel();
     state.trajectories.shutdown().await;
     state.acp.shutdown().await;
     state.lsp.shutdown_all().await;
     state.browser.shutdown_all().await;
+
+    if let Some(staged) = staged {
+        let install_outcome = tokio::task::spawn_blocking(move || {
+            let res = staged.update.install(&staged.bytes);
+            (staged, res)
+        })
+        .await
+        .map_err(|err| format!("Update installer task failed: {err}"))?;
+
+        if let (staged, Err(err)) = install_outcome {
+            state.quitting.store(false, Ordering::SeqCst);
+            if let Ok(mut guard) = state.staged_update.lock() {
+                *guard = Some(staged);
+            }
+            let message = format!("Failed to install update: {err}");
+            state.emit_ui_event(
+                UPDATE_PROGRESS_EVENT,
+                &UpdateProgressEvent::Error {
+                    message: message.clone(),
+                },
+            );
+            return Err(message);
+        }
+    }
+
     app.restart();
 }
 
