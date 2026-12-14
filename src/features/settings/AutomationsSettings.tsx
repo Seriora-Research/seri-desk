@@ -11,6 +11,7 @@ import {
   RefreshCw,
   Shield,
   Trash2,
+  Zap,
 } from "lucide-react";
 import { type FormEvent, useEffect, useState } from "react";
 import type {
@@ -68,6 +69,7 @@ export function AutomationsSettings() {
   const schedules = useAppSelector((s) => s.schedules);
   const schedulesLoading = useAppSelector((s) => s.schedulesLoading);
   const scheduleRunsById = useAppSelector((s) => s.scheduleRunsById);
+  const reflexesCount = useAppSelector((s) => s.reflexes.length);
 
   const loadSchedules = useAppSelector((s) => s.loadSchedules);
   const createSchedule = useAppSelector((s) => s.createSchedule);
@@ -76,6 +78,8 @@ export function AutomationsSettings() {
   const resumeSchedule = useAppSelector((s) => s.resumeSchedule);
   const runScheduleNow = useAppSelector((s) => s.runScheduleNow);
   const loadScheduleRuns = useAppSelector((s) => s.loadScheduleRuns);
+  const openReflexes = useAppSelector((s) => s.openReflexes);
+  const closeSettings = useAppSelector((s) => s.closeSettings);
 
   const [name, setName] = useState("");
   const [prompt, setPrompt] = useState("");
@@ -194,6 +198,39 @@ export function AutomationsSettings() {
           <span>{localError}</span>
         </div>
       )}
+
+      <div
+        data-testid="automations-reflexes-card"
+        className="ds-border flex flex-wrap items-center justify-between gap-3 rounded-[12px] bg-[var(--ds-bg-canvas)] px-4 py-3"
+      >
+        <div className="flex min-w-0 items-center gap-2.5">
+          <Zap className="h-3.5 w-3.5 shrink-0 text-[var(--ds-text-muted)]" strokeWidth={1.6} />
+          <div className="min-w-0">
+            <div className="flex items-center gap-2">
+              <span className="text-[13px] font-semibold tracking-[-0.015em] text-[var(--ds-text-primary)]">
+                Compiled Reflexes
+              </span>
+              <Badge variant="muted">0-token</Badge>
+              {reflexesCount > 0 && <Badge variant="subtle">{reflexesCount} saved</Badge>}
+            </div>
+            <p className="mt-0.5 text-[11.5px] text-[var(--ds-text-secondary)]">
+              Run deterministic compiled procedures locally without spending tokens.
+            </p>
+          </div>
+        </div>
+        <Button
+          variant="secondary"
+          size="sm"
+          data-testid="automations-open-reflexes-btn"
+          onClick={() => {
+            closeSettings();
+            openReflexes();
+          }}
+        >
+          <Zap className="h-3 w-3" strokeWidth={1.6} />
+          <span>Manage Reflexes</span>
+        </Button>
+      </div>
 
       <form
         onSubmit={(event) => void handleCreate(event)}

@@ -1,6 +1,7 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "../../App";
+import { GENERAL_PROJECT_ID } from "../../lib/ipc";
 import { createPreviewClient } from "../../lib/previewClient";
 import { createAppStore } from "../../stores/appStore";
 import { parseSessionMailBlocks } from "./sessionMail";
@@ -45,8 +46,10 @@ describe("Phase 8 Multi-Session, Mailbox, Worktree & Split View UI", () => {
       await store.getState().selectSession(leadSession.id, project.id);
     });
 
-    // 1. Open New Agent Session modal and create @reviewer with isolated git worktree.
-    fireEvent.click(screen.getByTestId("new-agent-session-btn"));
+    // 1. Open New Agent Session modal via /agent slash command and create @reviewer with isolated git worktree.
+    const initialComposer = screen.getByTestId("chat-input");
+    fireEvent.change(initialComposer, { target: { value: "/agent" } });
+    fireEvent.keyDown(initialComposer, { key: "Enter" });
     const modal = await screen.findByTestId("new-agent-modal");
     expect(modal).toBeTruthy();
 
@@ -150,5 +153,126 @@ describe("Phase 8 Multi-Session, Mailbox, Worktree & Split View UI", () => {
       });
       expect(screen.getByTestId("chat-transcript").getAttribute("data-empty")).toBe("false");
     }
+  });
+
+  it("lists normal chats (Project and General) in @ autocomplete, excludes Swarm workers, targets peer.id, and edits Role & Handle in ChatHeader", async () => {
+    const baseClient = createPreviewClient();
+    const sendMailSpy = vi.spyOn(baseClient, "sendSessionMail");
+
+    const project = await baseClient.createProject({
+      name: "UnifiedCollab",
+      roots: ["/workspace/unified"],
+    });
+    const activeProjChat = await baseClient.createSession({
+      projectId: project.id,
+      title: "Frontend Polish",
+    });
+    const peerProjChat = await baseClient.createSession({
+      projectId: project.id,
+      title: "Backend API Notes",
+    });
+    const swarmParent = await baseClient.createSession({
+      projectId: project.id,
+      title: "Swarm · Parallel refactor",
+    });
+    const swarmWorker = await baseClient.createAgentSession({
+      projectId: project.id,
+      agentName: "worker-api",
+      title: "Worker API",
+      parentSessionId: swarmParent.id,
+    });
+    const generalChatA = await baseClient.createSession({
+      projectId: GENERAL_PROJECT_ID,
+      title: "Daily Brainstorm",
+    });
+    const generalChatB = await baseClient.createSession({
+      projectId: GENERAL_PROJECT_ID,
+      title: "Paper Outline",
+    });
+
+    const store = createAppStore(baseClient);
+    render(<App store={store} />);
+
+    await waitFor(() => {
+      expect(store.getState().projects.length).toBeGreaterThanOrEqual(2);
+    });
+
+    // Inside a Project: typing @ lists normal sibling chat and excludes internal Swarm worker.
+    await act(async () => {
+      await store.getState().selectSession(activeProjChat.id, project.id);
+    });
+
+    const composer = screen.getByTestId("chat-input");
+    fireEvent.change(composer, { target: { value: "@" } });
+    const menu = await screen.findByTestId("agent-mention-menu");
+    expect(within(menu).getByTestId(`mention-option-${peerProjChat.id}`)).toHaveTextContent(
+      "Backend API Notes",
+    );
+    expect(within(menu).queryByTestId(`mention-option-${swarmWorker.id}`)).not.toBeInTheDocument();
+
+    // Select normal chat without agentName -> shows target chip and sends mail targeting peer.id.
+    fireEvent.click(within(menu).getByTestId(`mention-option-${peerProjChat.id}`));
+    expect(await screen.findByTestId("composer-mention-chip")).toHaveTextContent(
+      "To: Backend API Notes",
+    );
+
+    fireEvent.change(composer, { target: { value: "Share the schema changes" } });
+    fireEvent.keyDown(composer, { key: "Enter" });
+
+    expect(await screen.findByTestId("composer-mail-sent-notice")).toHaveTextContent(
+      "Sent to Backend API Notes",
+    );
+    expect(sendMailSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        projectId: project.id,
+        fromSessionId: activeProjChat.id,
+        target: peerProjChat.id,
+        body: "Share the schema changes",
+      }),
+    );
+
+    // Assign an optional @handle & Role Prompt to this existing normal chat via ChatHeader menu.
+    fireEvent.click(screen.getByTestId("session-actions-menu-btn"));
+    fireEvent.click(await screen.findByTestId("session-agent-config-btn"));
+    const configModal = await screen.findByTestId("session-agent-config-modal");
+    fireEvent.change(within(configModal).getByTestId("session-config-handle-input"), {
+      target: { value: "frontend" },
+    });
+    fireEvent.change(within(configModal).getByTestId("session-config-prompt-input"), {
+      target: { value: "Focus on minimalist Geist UI tokens." },
+    });
+    fireEvent.click(within(configModal).getByTestId("session-config-save-btn"));
+
+    await waitFor(() => {
+      expect(screen.queryByTestId("session-agent-config-modal")).not.toBeInTheDocument();
+      expect(screen.getByTestId("active-session-handle")).toHaveTextContent("@frontend");
+    });
+
+    // Inside General: typing @ lists sibling normal chats in General and targets peer.id.
+    await act(async () => {
+      await store.getState().selectSession(generalChatA.id, GENERAL_PROJECT_ID);
+    });
+    fireEvent.change(screen.getByTestId("chat-input"), { target: { value: "@Paper" } });
+    const generalMenu = await screen.findByTestId("agent-mention-menu");
+    expect(within(generalMenu).getByTestId(`mention-option-${generalChatB.id}`)).toHaveTextContent(
+      "Paper Outline",
+    );
+    fireEvent.click(within(generalMenu).getByTestId(`mention-option-${generalChatB.id}`));
+    fireEvent.change(screen.getByTestId("chat-input"), {
+      target: { value: "Add methodology section" },
+    });
+    fireEvent.keyDown(screen.getByTestId("chat-input"), { key: "Enter" });
+
+    expect(await screen.findByTestId("composer-mail-sent-notice")).toHaveTextContent(
+      "Sent to Paper Outline",
+    );
+    expect(sendMailSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        projectId: GENERAL_PROJECT_ID,
+        fromSessionId: generalChatA.id,
+        target: generalChatB.id,
+        body: "Add methodology section",
+      }),
+    );
   });
 });

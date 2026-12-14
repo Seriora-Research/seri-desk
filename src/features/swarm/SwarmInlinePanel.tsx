@@ -156,7 +156,7 @@ export const SwarmInlinePanel = memo(function SwarmInlinePanel({
               <button
                 type="button"
                 data-testid="swarm-defaults-btn"
-                onClick={() => openSwarm(run.prompt)}
+                onClick={() => openSwarm("", { defaultsOnly: true })}
                 className="ds-focus-ring inline-flex cursor-pointer items-center gap-1 rounded-[6px] px-1.5 py-0.5 text-[11.5px] text-[var(--ds-text-muted)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
               >
                 <SlidersHorizontal className="h-3 w-3" strokeWidth={1.6} />

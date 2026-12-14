@@ -1,14 +1,12 @@
 import {
-  Blocks,
-  Bot,
   ChevronDown,
   ChevronRight,
-  Clock,
   Columns2,
   Folder,
   FolderOpen,
   FolderPlus,
   GitBranch,
+  GitPullRequest,
   Globe,
   Infinity as InfinityIcon,
   Moon,
@@ -72,7 +70,6 @@ export const Sidebar = memo(function Sidebar() {
   const openReflexes = useAppSelector((s) => s.openReflexes);
   const openArena = useAppSelector((s) => s.openArena);
   const setNewProjectModalOpen = useAppSelector((s) => s.setNewProjectModalOpen);
-  const setNewAgentModalOpen = useAppSelector((s) => s.setNewAgentModalOpen);
   const installAvailableUpdate = useAppSelector((s) => s.installAvailableUpdate);
   const relaunchApp = useAppSelector((s) => s.relaunchApp);
   const dismissUpdateBanner = useAppSelector((s) => s.dismissUpdateBanner);
@@ -135,28 +132,6 @@ export const Sidebar = memo(function Sidebar() {
 
         <button
           type="button"
-          data-testid={!sidebarOpen ? "new-agent-session-btn" : undefined}
-          aria-label="New agent session"
-          title="New Agent Session"
-          onClick={() => setNewAgentModalOpen(true)}
-          className="ds-focus-ring inline-flex h-8 w-8 items-center justify-center rounded-[6px] text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
-        >
-          <Bot className="h-4 w-4" strokeWidth={1.5} />
-        </button>
-
-        <button
-          type="button"
-          data-testid={!sidebarOpen ? "sidebar-reflexes-btn" : undefined}
-          aria-label="Reflexes"
-          title="Reflexes (0-token procedures)"
-          onClick={openReflexes}
-          className="ds-focus-ring inline-flex h-8 w-8 items-center justify-center rounded-[6px] text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
-        >
-          <Zap className="h-4 w-4" strokeWidth={1.5} />
-        </button>
-
-        <button
-          type="button"
           data-testid={!sidebarOpen ? "sidebar-arena-btn" : undefined}
           aria-label="Arena"
           title="Multi-Model Arena (/arena)"
@@ -168,24 +143,13 @@ export const Sidebar = memo(function Sidebar() {
 
         <button
           type="button"
-          data-testid={!sidebarOpen ? "sidebar-automations-btn" : undefined}
-          aria-label="Automations"
-          title="Automations"
-          onClick={() => openSettings("automations")}
+          data-testid={!sidebarOpen ? "sidebar-reflexes-btn" : undefined}
+          aria-label="Reflexes"
+          title="Reflexes (0-token procedures)"
+          onClick={openReflexes}
           className="ds-focus-ring inline-flex h-8 w-8 items-center justify-center rounded-[6px] text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
         >
-          <Clock className="h-4 w-4" strokeWidth={1.5} />
-        </button>
-
-        <button
-          type="button"
-          data-testid={!sidebarOpen ? "sidebar-plugins-btn" : undefined}
-          aria-label="Plugins"
-          title="Plugins"
-          onClick={() => openSettings("plugins")}
-          className="ds-focus-ring inline-flex h-8 w-8 items-center justify-center rounded-[6px] text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
-        >
-          <Blocks className="h-4 w-4" strokeWidth={1.5} />
+          <Zap className="h-4 w-4" strokeWidth={1.5} />
         </button>
 
         <div className="my-2 h-px w-4 bg-[var(--ds-border-color)]" aria-hidden="true" />
@@ -245,6 +209,23 @@ export const Sidebar = memo(function Sidebar() {
       </div>
 
       <div className="flex flex-col items-center gap-1">
+        {pendingReviewCount > 0 && (
+          <button
+            type="button"
+            data-testid={!sidebarOpen ? "sidebar-review-pill-btn" : undefined}
+            aria-label={`Review (${pendingReviewCount})`}
+            title={`Review (${pendingReviewCount})`}
+            onClick={() => openSettings("review")}
+            className="ds-focus-ring relative inline-flex h-8 w-8 items-center justify-center rounded-[6px] text-[var(--ds-accent)] transition-colors hover:bg-[var(--ds-bg-hover)]"
+          >
+            <GitPullRequest className="h-4 w-4" strokeWidth={1.5} />
+            <span
+              data-testid={!sidebarOpen ? "settings-pending-badge" : undefined}
+              className="absolute top-1.5 right-1.5 h-2 w-2 rounded-full bg-[var(--ds-accent)]"
+            />
+          </button>
+        )}
+
         <button
           type="button"
           data-testid={!sidebarOpen ? "theme-toggle-btn" : undefined}
@@ -265,16 +246,10 @@ export const Sidebar = memo(function Sidebar() {
           data-testid={!sidebarOpen ? "settings-btn" : undefined}
           aria-label="Settings"
           title="Settings (Ctrl+,)"
-          onClick={() => openSettings(pendingReviewCount > 0 ? "review" : "projects")}
+          onClick={() => openSettings("general")}
           className="ds-focus-ring relative inline-flex h-8 w-8 items-center justify-center rounded-[6px] text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
         >
           <Settings className="h-4 w-4" strokeWidth={1.5} />
-          {pendingReviewCount > 0 && (
-            <span
-              data-testid={!sidebarOpen ? "settings-pending-badge" : undefined}
-              className="absolute top-1.5 right-1.5 h-2 w-2 rounded-full bg-[var(--ds-accent)]"
-            />
-          )}
         </button>
       </div>
     </div>
@@ -522,44 +497,22 @@ export const Sidebar = memo(function Sidebar() {
         <div className="flex h-full w-[248px] flex-col px-2 pt-2 pb-2">
           {/* Primary actions */}
           <div className="flex flex-col gap-0.5">
-            <div className="mb-1.5 flex items-center gap-1">
-              <button
-                type="button"
-                data-testid={sidebarOpen ? "new-session-btn" : undefined}
-                onClick={() => void startNewConversation()}
-                className="ds-focus-ring ds-border group flex h-8 min-w-0 flex-1 items-center justify-between rounded-[6px] bg-[var(--ds-bg-elevated)] px-2.5 text-[12.5px] font-medium text-[var(--ds-text-primary)] transition-colors hover:bg-[var(--ds-bg-hover)]"
-              >
-                <span className="flex items-center gap-2 truncate">
-                  <Plus
-                    className="h-3.5 w-3.5 shrink-0 text-[var(--ds-text-secondary)] group-hover:text-[var(--ds-text-primary)]"
-                    strokeWidth={1.75}
-                  />
-                  <span className="truncate">New Conversation</span>
-                </span>
-                <span className="shrink-0 rounded-[4px] bg-[var(--ds-bg-recessed)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--ds-text-muted)]">
-                  Ctrl+N
-                </span>
-              </button>
-              <button
-                type="button"
-                data-testid={sidebarOpen ? "new-agent-session-btn" : undefined}
-                aria-label="New agent session"
-                title="New Agent Session (role, model & worktree)"
-                onClick={() => setNewAgentModalOpen(true)}
-                className="ds-focus-ring ds-border inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-[6px] bg-[var(--ds-bg-elevated)] text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
-              >
-                <Bot className="h-3.5 w-3.5" strokeWidth={1.6} />
-              </button>
-            </div>
-
             <button
               type="button"
-              data-testid={sidebarOpen ? "sidebar-reflexes-btn" : undefined}
-              onClick={openReflexes}
-              className="ds-focus-ring flex h-7 w-full items-center gap-2 rounded-[6px] px-2.5 text-[12.5px] font-normal text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
+              data-testid={sidebarOpen ? "new-session-btn" : undefined}
+              onClick={() => void startNewConversation()}
+              className="ds-focus-ring ds-border group mb-1.5 flex h-8 w-full min-w-0 items-center justify-between rounded-[6px] bg-[var(--ds-bg-elevated)] px-2.5 text-[12.5px] font-medium text-[var(--ds-text-primary)] transition-colors hover:bg-[var(--ds-bg-hover)]"
             >
-              <Zap className="h-3.5 w-3.5 text-[var(--ds-text-muted)]" strokeWidth={1.5} />
-              <span>Reflexes</span>
+              <span className="flex items-center gap-2 truncate">
+                <Plus
+                  className="h-3.5 w-3.5 shrink-0 text-[var(--ds-text-secondary)] group-hover:text-[var(--ds-text-primary)]"
+                  strokeWidth={1.75}
+                />
+                <span className="truncate">New Conversation</span>
+              </span>
+              <span className="shrink-0 rounded-[4px] bg-[var(--ds-bg-recessed)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--ds-text-muted)]">
+                Ctrl+N
+              </span>
             </button>
 
             <button
@@ -574,22 +527,12 @@ export const Sidebar = memo(function Sidebar() {
 
             <button
               type="button"
-              data-testid={sidebarOpen ? "sidebar-automations-btn" : undefined}
-              onClick={() => openSettings("automations")}
+              data-testid={sidebarOpen ? "sidebar-reflexes-btn" : undefined}
+              onClick={openReflexes}
               className="ds-focus-ring flex h-7 w-full items-center gap-2 rounded-[6px] px-2.5 text-[12.5px] font-normal text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
             >
-              <Clock className="h-3.5 w-3.5 text-[var(--ds-text-muted)]" strokeWidth={1.5} />
-              <span>Automations</span>
-            </button>
-
-            <button
-              type="button"
-              data-testid={sidebarOpen ? "sidebar-plugins-btn" : undefined}
-              onClick={() => openSettings("plugins")}
-              className="ds-focus-ring flex h-7 w-full items-center gap-2 rounded-[6px] px-2.5 text-[12.5px] font-normal text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
-            >
-              <Blocks className="h-3.5 w-3.5 text-[var(--ds-text-muted)]" strokeWidth={1.5} />
-              <span>Plugins</span>
+              <Zap className="h-3.5 w-3.5 text-[var(--ds-text-muted)]" strokeWidth={1.5} />
+              <span>Reflexes</span>
             </button>
           </div>
 
@@ -850,46 +793,58 @@ export const Sidebar = memo(function Sidebar() {
             </div>
           )}
 
-          {/* Bottom Settings & Theme controls */}
-          <div className="mt-2 flex items-center gap-1 pt-1">
-            <button
-              type="button"
-              data-testid={sidebarOpen ? "settings-btn" : undefined}
-              title="Settings (Ctrl+,)"
-              onClick={() => openSettings(pendingReviewCount > 0 ? "review" : "projects")}
-              className="ds-focus-ring flex h-8 min-w-0 flex-1 items-center justify-between rounded-[6px] px-2.5 text-[12.5px] font-normal text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
-            >
-              <span className="flex items-center gap-2">
-                <Settings className="h-3.5 w-3.5 text-[var(--ds-text-muted)]" strokeWidth={1.5} />
-                <span>Settings</span>
-              </span>
-              {pendingReviewCount > 0 && (
+          {/* Bottom Settings, Review Pill & Theme controls */}
+          <div className="mt-2 flex flex-col gap-1 pt-1">
+            {pendingReviewCount > 0 && (
+              <button
+                type="button"
+                data-testid={sidebarOpen ? "sidebar-review-pill-btn" : undefined}
+                title={`${pendingReviewCount} pending review proposals`}
+                onClick={() => openSettings("review")}
+                className="ds-focus-ring flex h-7 w-full items-center justify-between rounded-[6px] bg-[var(--ds-accent-soft)] px-2.5 text-[11.5px] font-medium text-[var(--ds-accent)] transition-colors hover:bg-[var(--ds-bg-hover)]"
+              >
+                <span className="flex items-center gap-1.5 truncate">
+                  <GitPullRequest className="h-3 w-3 shrink-0" strokeWidth={1.6} />
+                  <span className="truncate">Review ({pendingReviewCount})</span>
+                </span>
                 <span
                   data-testid={sidebarOpen ? "settings-pending-badge" : undefined}
-                  title={`${pendingReviewCount} pending review proposals`}
-                  className="inline-flex min-w-[16px] items-center justify-center rounded-full bg-[var(--ds-accent-soft)] px-1.5 font-mono text-[10px] leading-4 font-medium text-[var(--ds-accent)]"
+                  className="font-mono text-[10px]"
                 >
                   {pendingReviewCount}
                 </span>
-              )}
-            </button>
+              </button>
+            )}
 
-            <button
-              type="button"
-              data-testid={sidebarOpen ? "theme-toggle-btn" : undefined}
-              aria-label={
-                resolvedTheme === "light" ? "Switch to dark theme" : "Switch to light theme"
-              }
-              title={resolvedTheme === "light" ? "Switch to Dark theme" : "Switch to Light theme"}
-              onClick={toggleTheme}
-              className="ds-focus-ring inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-[6px] text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
-            >
-              {resolvedTheme === "light" ? (
-                <Moon className="h-3.5 w-3.5" strokeWidth={1.5} />
-              ) : (
-                <Sun className="h-3.5 w-3.5" strokeWidth={1.5} />
-              )}
-            </button>
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                data-testid={sidebarOpen ? "settings-btn" : undefined}
+                title="Settings (Ctrl+,)"
+                onClick={() => openSettings("general")}
+                className="ds-focus-ring flex h-8 min-w-0 flex-1 items-center gap-2 rounded-[6px] px-2.5 text-[12.5px] font-normal text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
+              >
+                <Settings className="h-3.5 w-3.5 text-[var(--ds-text-muted)]" strokeWidth={1.5} />
+                <span>Settings</span>
+              </button>
+
+              <button
+                type="button"
+                data-testid={sidebarOpen ? "theme-toggle-btn" : undefined}
+                aria-label={
+                  resolvedTheme === "light" ? "Switch to dark theme" : "Switch to light theme"
+                }
+                title={resolvedTheme === "light" ? "Switch to Dark theme" : "Switch to Light theme"}
+                onClick={toggleTheme}
+                className="ds-focus-ring inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-[6px] text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
+              >
+                {resolvedTheme === "light" ? (
+                  <Moon className="h-3.5 w-3.5" strokeWidth={1.5} />
+                ) : (
+                  <Sun className="h-3.5 w-3.5" strokeWidth={1.5} />
+                )}
+              </button>
+            </div>
           </div>
         </div>
       )}

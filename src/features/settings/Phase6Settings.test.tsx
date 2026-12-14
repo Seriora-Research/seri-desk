@@ -113,6 +113,7 @@ describe("Phase 6 Settings: Automations, Hooks Trust Review, and Diagnostics", (
 
     await waitFor(() => {
       expect(within(modal).getByTestId("automations-settings")).toBeInTheDocument();
+      expect(within(modal).getByTestId("automations-open-reflexes-btn")).toBeInTheDocument();
       expect(within(modal).getByTestId("schedule-card-sched-existing")).toBeInTheDocument();
     });
 
@@ -225,9 +226,9 @@ describe("Phase 6 Settings: Automations, Hooks Trust Review, and Diagnostics", (
 
     fireEvent.click(screen.getByTestId("settings-btn"));
     const modal = await screen.findByTestId("settings-modal");
-    const pluginsNav = within(modal).getByTestId("settings-nav-plugins");
-    expect(pluginsNav).toHaveTextContent("Plugins & Hooks");
-    fireEvent.click(pluginsNav);
+    const extensionsNav = within(modal).getByTestId("settings-nav-extensions");
+    expect(extensionsNav).toHaveTextContent("Extensions & Tools");
+    fireEvent.click(extensionsNav);
 
     const hooksSection = await within(modal).findByTestId("hooks-trust-section");
     await waitFor(() => {
@@ -331,8 +332,10 @@ describe("Phase 6 Settings: Automations, Hooks Trust Review, and Diagnostics", (
       );
     });
 
-    // Toggle Desktop Polish preferences.
-    const polishCard = within(diag).getByTestId("desktop-polish-card");
+    // Switch to General for Desktop preferences & App updates.
+    fireEvent.click(within(modal).getByTestId("settings-nav-general"));
+    const generalSection = await within(modal).findByTestId("general-settings");
+    const polishCard = within(generalSection).getByTestId("desktop-polish-card");
     const notifToggle = within(polishCard).getByTestId("pref-notifications-toggle");
     const trayToggle = within(polishCard).getByTestId("pref-tray-toggle");
     expect(notifToggle).toHaveAttribute("aria-pressed", "true");
@@ -470,7 +473,6 @@ describe("Phase 6 Settings: Automations, Hooks Trust Review, and Diagnostics", (
 
     fireEvent.click(screen.getByTestId("settings-btn"));
     const modal = await screen.findByTestId("settings-modal");
-    fireEvent.click(within(modal).getByTestId("settings-nav-diagnostics"));
 
     const polishCard = await within(modal).findByTestId("desktop-polish-card");
     const checkBtn = within(polishCard).getByTestId("check-updates-btn");
@@ -499,7 +501,7 @@ describe("Phase 6 Settings: Automations, Hooks Trust Review, and Diagnostics", (
       expect(within(polishCard).getByTestId("updates-header-new-badge")).toHaveTextContent(
         "New version",
       );
-      expect(within(modal).getByTestId("settings-nav-diagnostics-update-badge")).toHaveTextContent(
+      expect(within(modal).getByTestId("settings-nav-general-update-badge")).toHaveTextContent(
         "New",
       );
       expect(within(polishCard).getByTestId("install-update-btn")).toHaveTextContent(
@@ -603,7 +605,6 @@ describe("Phase 6 Settings: Automations, Hooks Trust Review, and Diagnostics", (
 
     fireEvent.click(screen.getByTestId("settings-btn"));
     const modal = await screen.findByTestId("settings-modal");
-    fireEvent.click(within(modal).getByTestId("settings-nav-diagnostics"));
 
     const polishCard = await within(modal).findByTestId("desktop-polish-card");
     fireEvent.click(within(polishCard).getByTestId("check-updates-btn"));

@@ -10,6 +10,7 @@ export type SlashCommandIcon =
   | "compact"
   | "undo"
   | "new"
+  | "agent"
   | "evolve"
   | "reflex"
   | "arena"
@@ -109,6 +110,16 @@ export const BUILTIN_SLASH_COMMANDS: readonly SlashCommandDef[] = [
     accent: "violet",
     colorClass: "text-[var(--ds-status-purple)]",
     icon: "new",
+    kind: "builtin",
+  },
+  {
+    name: "agent",
+    command: "/agent",
+    description: "Create a specialist agent session with custom role, model, or Git worktree.",
+    takesArgs: false,
+    accent: "sky",
+    colorClass: "text-[var(--ds-accent)]",
+    icon: "agent",
     kind: "builtin",
   },
   {

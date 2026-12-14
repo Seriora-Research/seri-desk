@@ -192,14 +192,14 @@ export function ModelsSettings() {
             <Button
               size="sm"
               variant="primary"
-              onClick={() => setActiveSettingsSection("subscriptions")}
+              onClick={() => setActiveSettingsSection("models", "accounts")}
             >
               Connect Subscription
             </Button>
             <Button
               size="sm"
               variant="secondary"
-              onClick={() => setActiveSettingsSection("providers")}
+              onClick={() => setActiveSettingsSection("models", "accounts")}
             >
               Add API Key
             </Button>

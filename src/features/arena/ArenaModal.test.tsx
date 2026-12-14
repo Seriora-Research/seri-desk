@@ -116,6 +116,13 @@ describe("Phase 13 Multi-Model Arena — Autonomous Inline Flow & Defaults", () 
     expect(defaults.contenders.length).toBe(2);
     expect(defaults.autoGraft).toBe(true);
     expect(defaults.defaultVerifyCommand).toBe("pnpm test");
+
+    // Clicking Defaults from ArenaInlinePanel opens defaults-only mode (no prompt or launch button).
+    fireEvent.click(screen.getByTestId("arena-inline-configure-btn"));
+    expect(await screen.findByTestId("arena-modal")).toBeInTheDocument();
+    expect(screen.queryByTestId("arena-prompt-input")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("arena-launch-btn")).not.toBeInTheDocument();
+    expect(screen.getByTestId("arena-save-defaults-btn")).toBeInTheDocument();
   });
 
   it("launches /arena <prompt> directly into a dedicated inline Arena chat with zero modal friction", async () => {

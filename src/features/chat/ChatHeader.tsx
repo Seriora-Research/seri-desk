@@ -2,6 +2,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   ArrowLeft,
   ArrowRight,
+  AtSign,
   Check,
   Columns2,
   Copy,
@@ -20,8 +21,9 @@ import {
   X,
   Zap,
 } from "lucide-react";
-import { memo, useEffect, useRef, useState } from "react";
+import { type FormEvent, memo, useEffect, useRef, useState } from "react";
 import { SeriLogo } from "../../components/SeriLogo";
+import { Modal } from "../../components/ui";
 import { useAppSelector } from "../../stores/appStore";
 import { effectiveContextWindow, formatTokenCount } from "./chatModels";
 
@@ -76,6 +78,7 @@ export const ChatHeader = memo(function ChatHeader() {
   const discardSessionWorktree = useAppSelector((s) => s.discardSessionWorktree);
   const closeSessionBrowser = useAppSelector((s) => s.closeSessionBrowser);
   const compileSessionToReflex = useAppSelector((s) => s.compileSessionToReflex);
+  const updateSessionAgentConfig = useAppSelector((s) => s.updateSessionAgentConfig);
 
   const activeProject = projects.find((project) => project.id === activeProjectId) ?? projects[0];
   const projectSessions = sessions ?? [];
@@ -88,6 +91,11 @@ export const ChatHeader = memo(function ChatHeader() {
   const [worktreeNotice, setWorktreeNotice] = useState<string | null>(null);
   const [worktreeBusy, setWorktreeBusy] = useState(false);
   const [actionsMenuOpen, setActionsMenuOpen] = useState(false);
+  const [roleModalOpen, setRoleModalOpen] = useState(false);
+  const [roleHandleDraft, setRoleHandleDraft] = useState("");
+  const [rolePromptDraft, setRolePromptDraft] = useState("");
+  const [roleSaving, setRoleSaving] = useState(false);
+  const [roleError, setRoleError] = useState<string | null>(null);
   const [isMaximized, setIsMaximized] = useState(false);
   const headerRef = useRef<HTMLElement>(null);
   const titleInputRef = useRef<HTMLInputElement>(null);
@@ -102,6 +110,7 @@ export const ChatHeader = memo(function ChatHeader() {
       setCompactStatus(null);
       setWorktreeNotice(null);
       setActionsMenuOpen(false);
+      setRoleModalOpen(false);
     }
   }, [activeSessionId]);
 
@@ -349,6 +358,40 @@ export const ChatHeader = memo(function ChatHeader() {
     }
   };
 
+  const openRoleConfigModal = () => {
+    setActionsMenuOpen(false);
+    if (!activeSession) return;
+    setRoleHandleDraft(activeSession.agentName ?? "");
+    setRolePromptDraft(activeSession.systemPromptOverride ?? "");
+    setRoleError(null);
+    setRoleModalOpen(true);
+  };
+
+  const handleSaveRoleConfig = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!activeSession || roleSaving) return;
+    const rawHandle = roleHandleDraft.trim().replace(/^@/, "").toLowerCase();
+    if (rawHandle.length > 0 && !/^[a-z0-9][a-z0-9_-]{0,31}$/.test(rawHandle)) {
+      setRoleError("Handle must use a-z, 0-9, '-' or '_' (max 32 chars).");
+      return;
+    }
+    setRoleSaving(true);
+    setRoleError(null);
+    try {
+      const updated = await updateSessionAgentConfig({
+        sessionId: activeSession.id,
+        agentName: rawHandle.length > 0 ? rawHandle : null,
+        systemPromptOverride: rolePromptDraft.trim().length > 0 ? rolePromptDraft.trim() : null,
+        credentialId: activeSession.credentialId ?? null,
+      });
+      if (updated) {
+        setRoleModalOpen(false);
+      }
+    } finally {
+      setRoleSaving(false);
+    }
+  };
+
   const splitCandidate = projectSessions.find((s) => s.id !== activeSessionId) ?? null;
 
   const estimatedTokens = transcript?.estimatedWindowTokens ?? 0;
@@ -462,6 +505,14 @@ export const ChatHeader = memo(function ChatHeader() {
                     strokeWidth={1.5}
                     aria-label="Forked session"
                   />
+                )}
+                {activeSession.agentName && (
+                  <span
+                    data-testid="active-session-handle"
+                    className="shrink-0 font-mono text-[11px] text-[var(--ds-accent)]"
+                  >
+                    @{activeSession.agentName}
+                  </span>
                 )}
                 <span className="truncate">{activeSession.title}</span>
               </button>
@@ -676,6 +727,17 @@ export const ChatHeader = memo(function ChatHeader() {
                   <button
                     type="button"
                     role="menuitem"
+                    data-testid="session-agent-config-btn"
+                    onClick={openRoleConfigModal}
+                    className="flex w-full items-center gap-2 rounded-[6px] px-2.5 py-1.5 text-left text-[12px] text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
+                  >
+                    <AtSign className="h-3.5 w-3.5 text-[var(--ds-text-muted)]" strokeWidth={1.5} />
+                    <span>Session Role &amp; Handle</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    role="menuitem"
                     data-testid="compile-reflex-btn"
                     disabled={isStreaming || messageCount === 0}
                     onClick={() => {
@@ -786,6 +848,82 @@ export const ChatHeader = memo(function ChatHeader() {
           <X className="h-3.5 w-3.5" strokeWidth={1.6} />
         </button>
       </div>
+
+      <Modal
+        open={roleModalOpen && Boolean(activeSession)}
+        onClose={() => setRoleModalOpen(false)}
+        ariaLabel="Session role and handle"
+        testId="session-agent-config-modal"
+        portal
+        className="max-w-md"
+      >
+        <form onSubmit={(e) => void handleSaveRoleConfig(e)} className="flex flex-col gap-4 p-5">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <AtSign className="h-4 w-4 text-[var(--ds-text-secondary)]" strokeWidth={1.6} />
+              <h2 className="text-[14px] font-medium tracking-[-0.02em] text-[var(--ds-text-primary)]">
+                Session Role &amp; Handle
+              </h2>
+            </div>
+            <button
+              type="button"
+              aria-label="Close"
+              onClick={() => setRoleModalOpen(false)}
+              className="ds-focus-ring inline-flex h-6 w-6 items-center justify-center rounded-[6px] text-[var(--ds-text-muted)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
+            >
+              <X className="h-3.5 w-3.5" strokeWidth={1.6} />
+            </button>
+          </div>
+
+          <label className="flex flex-col gap-1">
+            <span className="text-[11px] font-normal text-[var(--ds-text-secondary)]">
+              Handle (optional)
+            </span>
+            <input
+              type="text"
+              data-testid="session-config-handle-input"
+              placeholder="reviewer (leave blank for none)"
+              value={roleHandleDraft}
+              onChange={(e) => setRoleHandleDraft(e.target.value)}
+              className="ds-input h-8 px-2.5 font-mono text-[12.5px]"
+            />
+          </label>
+
+          <label className="flex flex-col gap-1">
+            <span className="text-[11px] font-normal text-[var(--ds-text-secondary)]">
+              Role Prompt (optional)
+            </span>
+            <textarea
+              rows={3}
+              data-testid="session-config-prompt-input"
+              placeholder="Persistent instructions applied to turns in this chat..."
+              value={rolePromptDraft}
+              onChange={(e) => setRolePromptDraft(e.target.value)}
+              className="ds-input px-2.5 py-2 text-[12.5px]"
+            />
+          </label>
+
+          {roleError && <p className="text-[11.5px] text-[var(--ds-danger-text)]">{roleError}</p>}
+
+          <div className="flex items-center justify-end gap-2 pt-1">
+            <button
+              type="button"
+              onClick={() => setRoleModalOpen(false)}
+              className="ds-focus-ring h-8 rounded-[6px] px-3 text-[12px] text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={roleSaving}
+              data-testid="session-config-save-btn"
+              className="ds-focus-ring h-8 rounded-[6px] bg-[var(--ds-bg-inverted)] px-3.5 text-[12px] font-medium text-[var(--ds-text-inverted)] transition-colors hover:bg-[var(--ds-bg-inverted-hover)] disabled:opacity-45"
+            >
+              {roleSaving ? "Saving..." : "Save"}
+            </button>
+          </div>
+        </form>
+      </Modal>
     </header>
   );
 });

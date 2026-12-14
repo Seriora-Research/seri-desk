@@ -111,6 +111,7 @@ import type {
   UpdateProgressEvent,
   UpdateProjectInput_Deserialize,
   UpdateScheduleInput_Deserialize,
+  UpdateSessionAgentConfigRequest_Deserialize,
   UpsertLocalModelOverrideInput_Deserialize,
   WebSearchConfigView_Serialize,
   WorktreeApplyOutcome,
@@ -169,18 +170,22 @@ export interface ActiveModeRunningIds {
 }
 
 export type SettingsSection =
+  | "general"
+  | "projects"
   | "models"
-  | "providers"
-  | "subscriptions"
-  | "local"
   | "permissions"
+  | "review"
+  | "automations"
+  | "extensions"
+  | "diagnostics";
+
+export type SettingsSubTab =
+  | "accounts"
+  | "catalog"
+  | "plugins"
   | "lsp"
   | "browser"
-  | "projects"
-  | "automations"
-  | "review"
-  | "plugins"
-  | "diagnostics";
+  | "search-routing";
 
 export type SearchModalCategory = "all" | "conversations" | "projects" | "commands" | "settings";
 
@@ -272,6 +277,7 @@ export interface AppState {
   sidebarOpen: boolean;
   settingsOpen: boolean;
   activeSettingsSection: SettingsSection;
+  activeSettingsSubTab: SettingsSubTab | null;
   newProjectModalOpen: boolean;
   newAgentModalOpen: boolean;
   splitSessionId: string | null;
@@ -364,6 +370,7 @@ export interface AppState {
   reflexRunsById: Record<string, ReflexRunRecord_Serialize[]>;
   liveReflexRun: LiveReflexRunState | null;
   arenaOpen: boolean;
+  arenaDefaultsOnly: boolean;
   arenaInitialPrompt: string;
   arenaDefaults: ArenaDefaultsConfig_Serialize | null;
   arenaRunning: boolean;
@@ -376,12 +383,14 @@ export interface AppState {
   arenaAppliedNoticeBySession: Record<string, { label: string; files: string[] } | null>;
   arenaPanelDismissedBySession: Record<string, boolean>;
   persistentOpen: boolean;
+  persistentDefaultsOnly: boolean;
   persistentInitialGoal: string;
   persistentDefaults: PersistentDefaultsConfig_Serialize | null;
   persistentRunsBySession: Record<string, PersistentRunView_Serialize>;
   persistentApplying: boolean;
   persistentAppliedNoticeBySession: Record<string, { files: string[] } | null>;
   swarmOpen: boolean;
+  swarmDefaultsOnly: boolean;
   swarmInitialPrompt: string;
   swarmDefaults: SwarmDefaultsConfig_Serialize | null;
   swarmRunsBySession: Record<string, SwarmRunView_Serialize>;
@@ -406,9 +415,9 @@ export interface AppActions {
   deleteSession: (id: string) => Promise<boolean>;
   pickFolders: () => Promise<string[]>;
   toggleSidebar: () => void;
-  openSettings: (section?: SettingsSection) => void;
+  openSettings: (section?: SettingsSection, subTab?: SettingsSubTab | null) => void;
   closeSettings: () => void;
-  setActiveSettingsSection: (section: SettingsSection) => void;
+  setActiveSettingsSection: (section: SettingsSection, subTab?: SettingsSubTab | null) => void;
   setNewProjectModalOpen: (open: boolean) => void;
   clearError: () => void;
   refreshProviderStatuses: () => Promise<void>;
@@ -645,6 +654,9 @@ export interface AppActions {
     input: CreateAgentSessionRequest_Deserialize,
     selectCreated?: boolean,
   ) => Promise<SessionSummary_Serialize | null>;
+  updateSessionAgentConfig: (
+    input: UpdateSessionAgentConfigRequest_Deserialize,
+  ) => Promise<SessionSummary_Serialize | null>;
   sendSessionMail: (
     input: SendSessionMailRequest_Deserialize,
   ) => Promise<SendSessionMailResponse_Serialize | null>;
@@ -672,7 +684,7 @@ export interface AppActions {
   cancelReflexRun: (runId: string) => Promise<boolean>;
   loadReflexRuns: (reflexId: string, limit?: number) => Promise<void>;
   handleReflexRunEvent: (event: ReflexRunEvent_Deserialize) => void;
-  openArena: (initialPrompt?: string) => void;
+  openArena: (initialPrompt?: string, options?: { defaultsOnly?: boolean }) => void;
   closeArena: () => void;
   loadArenaDefaults: (projectId?: string | null) => Promise<ArenaDefaultsConfig_Serialize | null>;
   saveArenaDefaults: (
@@ -703,7 +715,7 @@ export interface AppActions {
     sessionId?: string,
   ) => Promise<ArenaRunView_Serialize | null>;
   applyArenaGraft: (sessionId?: string) => Promise<ApplyArenaOutcome_Serialize | null>;
-  openPersistent: (initialGoal?: string) => void;
+  openPersistent: (initialGoal?: string, options?: { defaultsOnly?: boolean }) => void;
   closePersistent: () => void;
   loadPersistentDefaults: (
     projectId?: string | null,
@@ -740,7 +752,7 @@ export interface AppActions {
   cancelPersistentRun: (sessionId?: string) => Promise<PersistentRunView_Serialize | null>;
   applyPersistentRun: (sessionId?: string) => Promise<ApplyPersistentOutcome_Serialize | null>;
   discardPersistentRun: (sessionId?: string) => Promise<void>;
-  openSwarm: (initialPrompt?: string) => void;
+  openSwarm: (initialPrompt?: string, options?: { defaultsOnly?: boolean }) => void;
   closeSwarm: () => void;
   loadSwarmDefaults: (projectId?: string | null) => Promise<SwarmDefaultsConfig_Serialize | null>;
   saveSwarmDefaults: (
@@ -1024,7 +1036,8 @@ function createInitialAppState(runtime: RuntimeMode): AppState {
     activeSessionId: null,
     sidebarOpen: true,
     settingsOpen: false,
-    activeSettingsSection: "projects",
+    activeSettingsSection: "general",
+    activeSettingsSubTab: null,
     newProjectModalOpen: false,
     newAgentModalOpen: false,
     splitSessionId: null,
@@ -1117,6 +1130,7 @@ function createInitialAppState(runtime: RuntimeMode): AppState {
     reflexRunsById: {},
     liveReflexRun: null,
     arenaOpen: false,
+    arenaDefaultsOnly: false,
     arenaInitialPrompt: "",
     arenaDefaults: null,
     arenaRunning: false,
@@ -1129,12 +1143,14 @@ function createInitialAppState(runtime: RuntimeMode): AppState {
     arenaAppliedNoticeBySession: {},
     arenaPanelDismissedBySession: {},
     persistentOpen: false,
+    persistentDefaultsOnly: false,
     persistentInitialGoal: "",
     persistentDefaults: null,
     persistentRunsBySession: {},
     persistentApplying: false,
     persistentAppliedNoticeBySession: {},
     swarmOpen: false,
+    swarmDefaultsOnly: false,
     swarmInitialPrompt: "",
     swarmDefaults: null,
     swarmRunsBySession: {},
@@ -2372,19 +2388,29 @@ export function createAppStore(
         set((state) => ({ sidebarOpen: !state.sidebarOpen }));
       },
 
-      openSettings(section) {
-        set((state) => ({
-          settingsOpen: true,
-          activeSettingsSection: section ?? state.activeSettingsSection,
-        }));
+      openSettings(section, subTab) {
+        set((state) => {
+          const nextSection = section ?? state.activeSettingsSection;
+          const nextSubTab =
+            subTab !== undefined
+              ? subTab
+              : section && section !== state.activeSettingsSection
+                ? null
+                : state.activeSettingsSubTab;
+          return {
+            settingsOpen: true,
+            activeSettingsSection: nextSection,
+            activeSettingsSubTab: nextSubTab,
+          };
+        });
       },
 
       closeSettings() {
         set({ settingsOpen: false });
       },
 
-      setActiveSettingsSection(section) {
-        set({ activeSettingsSection: section });
+      setActiveSettingsSection(section, subTab) {
+        set({ activeSettingsSection: section, activeSettingsSubTab: subTab ?? null });
       },
 
       setNewProjectModalOpen(open) {
@@ -4316,6 +4342,33 @@ export function createAppStore(
         }
       },
 
+      async updateSessionAgentConfig(input) {
+        set({ error: null });
+        try {
+          const updated = await client.updateSessionAgentConfig(input);
+          set((state) => {
+            const existing = state.sessionsByProject[updated.projectId] ?? [];
+            const nextList = existing.some((s) => s.id === updated.id)
+              ? existing.map((s) => (s.id === updated.id ? updated : s))
+              : [updated, ...existing];
+            return {
+              sessionsByProject: {
+                ...state.sessionsByProject,
+                [updated.projectId]: nextList,
+              },
+              sessionsById: {
+                ...state.sessionsById,
+                [updated.id]: updated,
+              },
+            };
+          });
+          return updated;
+        } catch (err) {
+          set({ error: formatError(err) });
+          return null;
+        }
+      },
+
       async sendSessionMail(input) {
         set({ error: null });
         try {
@@ -4985,9 +5038,10 @@ export function createAppStore(
         });
       },
 
-      openArena(initialPrompt) {
+      openArena(initialPrompt, options) {
         set((state) => ({
           arenaOpen: true,
+          arenaDefaultsOnly: Boolean(options?.defaultsOnly),
           arenaInitialPrompt:
             initialPrompt !== undefined ? initialPrompt : state.arenaInitialPrompt,
         }));
@@ -4995,7 +5049,7 @@ export function createAppStore(
       },
 
       closeArena() {
-        set({ arenaOpen: false });
+        set({ arenaOpen: false, arenaDefaultsOnly: false });
       },
 
       async loadArenaDefaults(projectId) {
@@ -5364,13 +5418,18 @@ export function createAppStore(
         }
       },
 
-      openPersistent(initialGoal = "") {
-        set({ persistentOpen: true, persistentInitialGoal: initialGoal, error: null });
+      openPersistent(initialGoal = "", options) {
+        set({
+          persistentOpen: true,
+          persistentDefaultsOnly: Boolean(options?.defaultsOnly),
+          persistentInitialGoal: initialGoal,
+          error: null,
+        });
         void get().loadPersistentDefaults();
       },
 
       closePersistent() {
-        set({ persistentOpen: false });
+        set({ persistentOpen: false, persistentDefaultsOnly: false });
       },
 
       async loadPersistentDefaults(projectId) {
@@ -5695,13 +5754,18 @@ export function createAppStore(
         }
       },
 
-      openSwarm(initialPrompt = "") {
-        set({ swarmOpen: true, swarmInitialPrompt: initialPrompt, error: null });
+      openSwarm(initialPrompt = "", options) {
+        set({
+          swarmOpen: true,
+          swarmDefaultsOnly: Boolean(options?.defaultsOnly),
+          swarmInitialPrompt: initialPrompt,
+          error: null,
+        });
         void get().loadSwarmDefaults();
       },
 
       closeSwarm() {
-        set({ swarmOpen: false });
+        set({ swarmOpen: false, swarmDefaultsOnly: false });
       },
 
       async loadSwarmDefaults(projectId) {

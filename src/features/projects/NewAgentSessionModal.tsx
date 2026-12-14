@@ -1,16 +1,14 @@
 import { Bot, GitBranch, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { SessionWorkspaceMode } from "../../bindings/tauri";
-import { InfoTooltip } from "../../components/ui";
+import { InfoTooltip, Modal } from "../../components/ui";
 import { useAppSelector } from "../../stores/appStore";
-import {
-  formatAccountRoutePill,
-  getAvailableCatalogModels,
-  getVisibleCatalogModels,
-  modelKey,
-} from "../chat/chatModels";
+import { catalogModelKey } from "../arena/arenaModels";
+import { SearchableModelPicker } from "../arena/SearchableModelPicker";
+import { getAvailableCatalogModels, getVisibleCatalogModels } from "../chat/chatModels";
 
 export function NewAgentSessionModal() {
+  const newAgentModalOpen = useAppSelector((s) => s.newAgentModalOpen);
   const activeProjectId = useAppSelector((s) => s.activeProjectId);
   const activeSessionId = useAppSelector((s) => s.activeSessionId);
   const projects = useAppSelector((s) => s.projects);
@@ -49,9 +47,9 @@ export function NewAgentSessionModal() {
   ]);
 
   const defaultModelKey = selectedModel
-    ? modelKey(selectedModel)
+    ? catalogModelKey(selectedModel)
     : availableModels[0]
-      ? modelKey(availableModels[0])
+      ? catalogModelKey(availableModels[0])
       : "";
 
   const [agentName, setAgentName] = useState("");
@@ -65,17 +63,12 @@ export function NewAgentSessionModal() {
   const handleInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    handleInputRef.current?.focus();
-    const handleKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        setNewAgentModalOpen(false);
-      }
-    };
-    window.addEventListener("keydown", handleKey);
-    return () => window.removeEventListener("keydown", handleKey);
-  }, [setNewAgentModalOpen]);
+    if (newAgentModalOpen) {
+      handleInputRef.current?.focus();
+    }
+  }, [newAgentModalOpen]);
 
-  const chosenModel = availableModels.find((m) => modelKey(m) === chosenModelKey);
+  const chosenModel = availableModels.find((m) => catalogModelKey(m) === chosenModelKey);
 
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -117,17 +110,14 @@ export function NewAgentSessionModal() {
   };
 
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-label="New agent session"
-      data-testid="new-agent-modal"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-[var(--ds-backdrop)] p-4 backdrop-blur-[2px]"
+    <Modal
+      open={newAgentModalOpen}
+      onClose={() => setNewAgentModalOpen(false)}
+      ariaLabel="New agent session"
+      testId="new-agent-modal"
+      className="max-w-md overflow-visible"
     >
-      <form
-        onSubmit={(e) => void handleSubmit(e)}
-        className="ds-modal ds-animate-modal flex w-full max-w-md flex-col gap-4 rounded-[12px] bg-[var(--ds-bg-elevated)] p-5 text-[var(--ds-text-primary)]"
-      >
+      <form onSubmit={(e) => void handleSubmit(e)} className="flex flex-col gap-4 p-5">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
             <Bot className="h-4 w-4 text-[var(--ds-text-secondary)]" strokeWidth={1.6} />
@@ -174,31 +164,18 @@ export function NewAgentSessionModal() {
         </div>
 
         {availableModels.length > 0 && (
-          <label className="flex flex-col gap-1">
+          <div className="flex flex-col gap-1">
             <span className="text-[11px] font-normal text-[var(--ds-text-secondary)]">
               Model &amp; Account
             </span>
-            <select
-              data-testid="new-agent-model-select"
+            <SearchableModelPicker
+              models={availableModels}
               value={chosenModelKey}
-              onChange={(e) => setChosenModelKey(e.target.value)}
-              className="ds-input h-8 px-2.5 text-[12px]"
-            >
-              {availableModels.map((m) => {
-                const key = modelKey(m);
-                const route = formatAccountRoutePill(m);
-                return (
-                  <option
-                    key={key}
-                    value={key}
-                    className="bg-[var(--ds-bg-elevated)] text-[var(--ds-text-primary)]"
-                  >
-                    {m.displayName} · {route}
-                  </option>
-                );
-              })}
-            </select>
-          </label>
+              onChange={setChosenModelKey}
+              ariaLabel="Agent model"
+              testId="new-agent-model-picker"
+            />
+          </div>
         )}
 
         <label className="flex flex-col gap-1">
@@ -287,6 +264,6 @@ export function NewAgentSessionModal() {
           </button>
         </div>
       </form>
-    </div>
+    </Modal>
   );
 }

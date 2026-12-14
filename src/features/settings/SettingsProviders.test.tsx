@@ -6,7 +6,7 @@ import { createPreviewClient, type PreviewSeed } from "../../lib/previewClient";
 import { createAppStore } from "../../stores/appStore";
 
 async function openSettingsSection(
-  section: "providers" | "subscriptions" | "local",
+  section: "providers" | "subscriptions" | "local" | "search-routing",
   seed: PreviewSeed = {},
 ) {
   const client = createPreviewClient(seed);
@@ -19,7 +19,17 @@ async function openSettingsSection(
 
   fireEvent.click(screen.getByTestId("settings-btn"));
   const modal = await screen.findByTestId("settings-modal");
-  fireEvent.click(within(modal).getByTestId(`settings-nav-${section}`));
+
+  if (section === "search-routing") {
+    fireEvent.click(within(modal).getByTestId("settings-nav-extensions"));
+    fireEvent.click(await within(modal).findByTestId("extensions-subtab-search-routing"));
+    await waitFor(() => {
+      expect(within(modal).getByTestId("web-search-settings")).toBeInTheDocument();
+    });
+    return { modal, client, store };
+  }
+
+  fireEvent.click(within(modal).getByTestId("settings-nav-models"));
 
   if (section === "providers") {
     await waitFor(() => {
@@ -185,7 +195,7 @@ describe("Settings: Providers, Subscriptions & Local Models", () => {
     });
   });
 
-  it("connects multiple ChatGPT and Grok subscriptions via selector, switches active, renames, reconnects, disconnects one, and updates advanced OAuth config", async () => {
+  it("connects multiple ChatGPT and Grok subscriptions via selector, switches active, renames, reconnects, disconnects one, and hides raw OAuth config fields", async () => {
     let resolveGrokPoll: ((status: SubscriptionStatus_Serialize) => void) | undefined;
 
     const { modal, store } = await openSettingsSection("subscriptions", {
@@ -317,20 +327,11 @@ describe("Settings: Providers, Subscriptions & Local Models", () => {
       );
     });
 
-    fireEvent.change(serviceSelect, { target: { value: "xai" } });
-    fireEvent.click(within(addCard).getByTestId("subscription-advanced-toggle"));
-    expect(within(addCard).getByTestId("subscription-borrowed-warning")).toHaveTextContent(
-      /Grok Build's OAuth client id/i,
-    );
-    fireEvent.change(within(addCard).getByLabelText("Grok client version"), {
-      target: { value: "2.1.0" },
-    });
-    fireEvent.click(within(addCard).getByTestId("subscription-config-save"));
-    await waitFor(() => {
-      expect(within(addCard).getByTestId("subscription-feedback")).toHaveTextContent(
-        "Grok OAuth config updated.",
-      );
-    });
+    // Raw OAuth client/issuer/version config inputs are removed from the GUI.
+    expect(within(addCard).queryByTestId("subscription-advanced-toggle")).not.toBeInTheDocument();
+    expect(within(addCard).queryByLabelText("Grok client version")).not.toBeInTheDocument();
+    expect(within(addCard).queryByLabelText("ChatGPT client ID")).not.toBeInTheDocument();
+    expect(within(addCard).queryByTestId("subscription-config-save")).not.toBeInTheDocument();
   });
 
   it("adds Ollama preset and custom endpoint, renders discovery metadata, and saves & resets model overrides", async () => {
@@ -438,8 +439,8 @@ describe("Settings: Providers, Subscriptions & Local Models", () => {
     expect(endpoints).toHaveLength(2);
   });
 
-  it("configures web search providers and subagent per-role model routing", async () => {
-    const { modal, client } = await openSettingsSection("providers");
+  it("configures web search providers and subagent per-role model routing under Extensions & Tools", async () => {
+    const { modal, client } = await openSettingsSection("search-routing");
 
     const webSearchCard = await within(modal).findByTestId("web-search-settings");
     const providerSelect = within(webSearchCard).getByTestId("web-search-provider-select");

@@ -1174,7 +1174,7 @@ describe("Minimalist Chat UI", () => {
 
     fireEvent.click(within(popover).getByTestId("manage-models-settings-btn"));
     const settingsModal = await screen.findByTestId("settings-modal");
-    const searchInput = within(settingsModal).getByTestId("settings-models-search");
+    const searchInput = await within(settingsModal).findByTestId("settings-models-search");
     expect(searchInput).toBeInTheDocument();
 
     fireEvent.change(searchInput, { target: { value: "5.6 luna" } });

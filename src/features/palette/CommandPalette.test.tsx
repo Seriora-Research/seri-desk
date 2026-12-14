@@ -155,11 +155,12 @@ describe("CommandPalette (Ctrl+K)", () => {
       expect(screen.getByTestId("workspace-project-name")).toHaveTextContent("Seri Core");
     });
 
-    // Open Automations settings section via palette using ArrowDown + Enter.
+    // Open Automations & Reflexes settings section via palette using single canonical Settings entry.
     fireEvent.keyDown(window, { key: "k", ctrlKey: true });
     palette = await screen.findByTestId("command-palette");
     const input = within(palette).getByTestId("command-palette-input");
-    fireEvent.change(input, { target: { value: "Open Automations" } });
+    fireEvent.change(input, { target: { value: "Automations" } });
+    expect(within(palette).getAllByRole("option")).toHaveLength(1);
     fireEvent.keyDown(input, { key: "Enter" });
 
     const modal = await screen.findByTestId("settings-modal");
@@ -327,13 +328,61 @@ describe("CommandPalette (Ctrl+K)", () => {
     expect(convRow).toHaveTextContent("halo-competition");
     expect(convRow).toHaveTextContent("3d");
 
-    // Switch category dropdown to Settings and open Plugins & MCP.
+    // Switch category dropdown to Settings and verify all 8 sections appear once.
     fireEvent.click(within(palette).getByTestId("search-category-trigger"));
     fireEvent.click(within(palette).getByTestId("search-category-option-settings"));
     expect(within(palette).getByTestId("search-category-trigger")).toHaveTextContent("Settings");
-    fireEvent.click(within(palette).getByTestId("command-palette-item-settings-plugins"));
+    expect(within(palette).getAllByRole("option")).toHaveLength(8);
+    fireEvent.click(within(palette).getByTestId("command-palette-item-settings-extensions"));
 
     const modal = await screen.findByTestId("settings-modal");
     expect(await within(modal).findByTestId("plugins-settings")).toBeInTheDocument();
+  });
+
+  it("enforces monotony across modes, actions, and all 8 settings sections without duplicates", async () => {
+    const client = createPreviewClient();
+    const store = createAppStore(client);
+    render(<App store={store} />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("workspace-project-name")).toBeInTheDocument();
+    });
+
+    // Sidebar trims top action list to New Conversation, Arena, and Reflexes.
+    expect(screen.getByTestId("new-session-btn")).toBeInTheDocument();
+    expect(screen.getByTestId("sidebar-arena-btn")).toBeInTheDocument();
+    expect(screen.getByTestId("sidebar-reflexes-btn")).toBeInTheDocument();
+    expect(screen.queryByTestId("new-agent-session-btn")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("sidebar-automations-btn")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("sidebar-plugins-btn")).not.toBeInTheDocument();
+
+    fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+    const palette = await screen.findByTestId("command-palette");
+
+    // Every mode and action appears once.
+    for (const id of [
+      "action-new-agent-session",
+      "action-open-arena",
+      "action-open-persistent",
+      "action-open-swarm",
+      "action-open-reflexes",
+      "action-open-evolve",
+      "settings-general",
+      "settings-projects",
+      "settings-models",
+      "settings-permissions",
+      "settings-review",
+      "settings-automations",
+      "settings-extensions",
+      "settings-diagnostics",
+    ]) {
+      expect(within(palette).getAllByTestId(`command-palette-item-${id}`)).toHaveLength(1);
+    }
+    expect(
+      within(palette).queryByTestId("command-palette-item-action-open-automations"),
+    ).not.toBeInTheDocument();
+    expect(
+      within(palette).queryByTestId("command-palette-item-action-open-plugins"),
+    ).not.toBeInTheDocument();
   });
 });
