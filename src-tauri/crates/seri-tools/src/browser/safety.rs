@@ -1,10 +1,50 @@
+use std::collections::HashMap;
 use std::net::IpAddr;
+use std::sync::{LazyLock, RwLock};
 
 use tokio_util::sync::CancellationToken;
 use url::Url;
 
 use crate::error::ToolError;
 use crate::tools::web::is_blocked_ip;
+
+static ACTIVE_CDP_PORTS: LazyLock<RwLock<HashMap<u16, usize>>> =
+    LazyLock::new(|| RwLock::new(HashMap::new()));
+
+/// RAII guard keeping an ephemeral Chromium CDP debugging port registered as blocked
+/// from browser navigation/subresource requests regardless of `allow_localhost`.
+#[derive(Debug)]
+pub struct ActiveCdpPortGuard {
+    port: u16,
+}
+
+impl Drop for ActiveCdpPortGuard {
+    fn drop(&mut self) {
+        if let Ok(mut guard) = ACTIVE_CDP_PORTS.write() {
+            if let Some(count) = guard.get_mut(&self.port) {
+                if *count <= 1 {
+                    guard.remove(&self.port);
+                } else {
+                    *count -= 1;
+                }
+            }
+        }
+    }
+}
+
+pub fn register_active_cdp_port(port: u16) -> ActiveCdpPortGuard {
+    if let Ok(mut guard) = ACTIVE_CDP_PORTS.write() {
+        *guard.entry(port).or_insert(0) += 1;
+    }
+    ActiveCdpPortGuard { port }
+}
+
+pub fn is_active_cdp_port(port: u16) -> bool {
+    ACTIVE_CDP_PORTS
+        .read()
+        .map(|guard| guard.contains_key(&port))
+        .unwrap_or(false)
+}
 
 const BLOCKED_METADATA_HOSTS: &[&str] = &[
     "metadata.google.internal",
@@ -173,8 +213,19 @@ pub async fn validate_browser_url(
         .port_or_known_default()
         .ok_or_else(|| ToolError::InvalidInput("URL has no known port".to_string()))?;
 
+    if is_localhost_url(&parsed) && is_active_cdp_port(port) {
+        return Err(ToolError::Containment(format!(
+            "Browser SSRF blocked: loopback port {port} is an active CDP debugging endpoint"
+        )));
+    }
+
     let lookup_host = host.trim_start_matches('[').trim_end_matches(']');
     if let Ok(ip) = lookup_host.parse::<IpAddr>() {
+        if ip.is_loopback() && is_active_cdp_port(port) {
+            return Err(ToolError::Containment(format!(
+                "Browser SSRF blocked: loopback port {port} is an active CDP debugging endpoint"
+            )));
+        }
         if !is_ip_allowed_for_browser(ip, allow_localhost) {
             return Err(ToolError::Containment(format!(
                 "Browser SSRF blocked: target IP {ip} is not allowed (allow_localhost={allow_localhost})"
@@ -199,6 +250,11 @@ pub async fn validate_browser_url(
     }
 
     for addr in &resolved {
+        if addr.ip().is_loopback() && is_active_cdp_port(port) {
+            return Err(ToolError::Containment(format!(
+                "Browser SSRF blocked: \"{host}\" resolved to loopback port {port} (active CDP debugging endpoint)"
+            )));
+        }
         if !is_ip_allowed_for_browser(addr.ip(), allow_localhost) {
             return Err(ToolError::Containment(format!(
                 "Browser SSRF blocked: \"{host}\" resolved to restricted IP {} (allow_localhost={allow_localhost})",

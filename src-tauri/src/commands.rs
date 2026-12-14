@@ -974,8 +974,12 @@ pub async fn undo_to_message(
 
 const BLOCKED_OS_OPEN_EXTENSIONS: &[&str] = &[
     "exe", "bat", "cmd", "ps1", "psm1", "psd1", "vbs", "vbe", "js", "jse", "wsf", "wsh", "msi",
-    "msp", "com", "scr", "pif", "cpl", "hta", "lnk", "sh", "bash", "zsh", "command", "app",
+    "msp", "msix", "appx", "com", "scr", "pif", "cpl", "hta", "lnk", "url", "scf", "jar", "py",
+    "pyw", "reg", "msc", "chm", "iso", "vhd", "vhdx", "sh", "bash", "zsh", "command", "app",
+    "desktop", "appimage", "workflow", "scpt", "pkg", "dmg",
 ];
+
+const ALLOWED_DATA_DIR_OS_OPEN_SUBDIRS: &[&str] = &["memories", "artifacts", "exports"];
 
 pub(crate) fn validate_open_path_in_os(
     state: &AppState,
@@ -1005,10 +1009,15 @@ pub(crate) fn validate_open_path_in_os(
     }
 
     let mut allowed_roots: Vec<std::path::PathBuf> = Vec::new();
-    if let Ok(canon_data) = std::fs::canonicalize(&state.data_dir) {
-        allowed_roots.push(canon_data);
-    } else {
-        allowed_roots.push(state.data_dir.clone());
+    let base_data_dir =
+        std::fs::canonicalize(&state.data_dir).unwrap_or_else(|_| state.data_dir.clone());
+    for subdir in ALLOWED_DATA_DIR_OS_OPEN_SUBDIRS {
+        let sub = base_data_dir.join(subdir);
+        if let Ok(canon) = std::fs::canonicalize(&sub) {
+            allowed_roots.push(canon);
+        } else {
+            allowed_roots.push(sub);
+        }
     }
     if let Ok(projects) = state.db.list_projects(true) {
         for project in projects {
@@ -2625,5 +2634,61 @@ mod tests {
 
         let reloaded = list_catalog_models_impl(&state, false).await.unwrap();
         assert_eq!(reloaded.len(), cold.len());
+    }
+
+    #[test]
+    fn validate_open_path_in_os_blocks_expanded_extensions_and_narrows_data_dir() {
+        let (dir, state) = test_state();
+        let project_dir = tempdir().unwrap();
+        state
+            .db
+            .create_project(seri_storage::models::CreateProjectInput {
+                name: "OpenPathTest".to_string(),
+                roots: vec![project_dir.path().to_string_lossy().to_string()],
+            })
+            .unwrap();
+
+        // All newly blocked launcher/script/disk-image extensions (plus mixed case) must be refused.
+        for ext in [
+            "url", "URL", "scf", "msix", "appx", "jar", "py", "PY", "pyw", "reg", "msc", "chm",
+            "iso", "vhd", "vhdx", "desktop", "appimage", "AppImage", "workflow", "scpt", "pkg",
+            "dmg", "DMG",
+        ] {
+            let candidate = project_dir.path().join(format!("payload.{ext}"));
+            std::fs::write(&candidate, "test").unwrap();
+            let err = validate_open_path_in_os(&state, &candidate.to_string_lossy())
+                .expect_err(&format!("expected extension '.{ext}' to be blocked"));
+            assert!(
+                err.contains("executable file type"),
+                "unexpected error for '.{ext}': {err}"
+            );
+        }
+
+        // Direct files in data_dir (seri.db, config.json) must be refused.
+        let db_path = dir.path().join("seri.db");
+        assert!(db_path.exists());
+        assert!(validate_open_path_in_os(&state, &db_path.to_string_lossy())
+            .unwrap_err()
+            .contains("outside authorized"));
+
+        let cfg_path = dir.path().join("config.json");
+        std::fs::write(&cfg_path, "{}").unwrap();
+        assert!(
+            validate_open_path_in_os(&state, &cfg_path.to_string_lossy())
+                .unwrap_err()
+                .contains("outside authorized")
+        );
+
+        // Safe viewer files inside memories/, artifacts/, and exports/ must be allowed.
+        for subdir in ["memories", "artifacts", "exports"] {
+            let sub = dir.path().join(subdir);
+            std::fs::create_dir_all(&sub).unwrap();
+            let safe_file = sub.join("report.txt");
+            std::fs::write(&safe_file, "ok").unwrap();
+            assert!(
+                validate_open_path_in_os(&state, &safe_file.to_string_lossy()).is_ok(),
+                "expected data_dir/{subdir}/report.txt to be allowed"
+            );
+        }
     }
 }
