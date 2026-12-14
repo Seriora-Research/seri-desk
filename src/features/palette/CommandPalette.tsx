@@ -655,16 +655,16 @@ export function CommandPalette() {
         aria-label="Close command palette"
         tabIndex={-1}
         onClick={() => setCommandPaletteOpen(false)}
-        className="fixed inset-0 cursor-default bg-black/65 backdrop-blur-[2px]"
+        className="fixed inset-0 cursor-default bg-[var(--ds-backdrop)] backdrop-blur-[2px]"
       />
       <div
         role="dialog"
         aria-modal="true"
         aria-label="Search and command palette"
         data-testid="command-palette"
-        className="relative z-10 flex w-full max-w-[600px] flex-col overflow-visible rounded-2xl bg-[#141418] text-[#FAFAFA] shadow-2xl ring-1 ring-white/[0.08]"
+        className="ds-modal ds-animate-modal relative z-10 flex w-full max-w-[600px] flex-col overflow-visible rounded-[12px] bg-[var(--ds-bg-elevated)] text-[var(--ds-text-primary)]"
       >
-        <div className="flex items-center gap-2.5 border-b border-white/[0.06] px-3 py-2.5">
+        <div className="flex items-center gap-2.5 border-b border-[var(--ds-border-color)] px-3 py-2.5">
           <div ref={categoryMenuRef} className="relative shrink-0">
             <button
               type="button"
@@ -672,17 +672,17 @@ export function CommandPalette() {
               aria-haspopup="menu"
               aria-expanded={categoryMenuOpen}
               onClick={() => setCategoryMenuOpen((prev) => !prev)}
-              className="inline-flex h-7 items-center gap-1.5 rounded-full bg-white/[0.07] px-3 text-[12px] font-medium text-[#EAEAEF] transition-colors hover:bg-white/[0.11]"
+              className="ds-focus-ring inline-flex h-7 items-center gap-1.5 rounded-full bg-[var(--ds-bg-recessed)] px-3 text-[12px] font-medium text-[var(--ds-text-primary)] transition-colors hover:bg-[var(--ds-bg-hover)]"
             >
               <span>{activeCategoryMeta?.label ?? "All"}</span>
-              <ChevronDown className="h-3 w-3 text-[#8E8E99]" strokeWidth={1.75} />
+              <ChevronDown className="h-3 w-3 text-[var(--ds-text-muted)]" strokeWidth={1.75} />
             </button>
 
             {categoryMenuOpen && (
               <div
                 role="menu"
                 data-testid="search-category-menu"
-                className="absolute top-9 left-0 z-30 w-40 rounded-xl bg-[#19191E] p-1 shadow-2xl ring-1 ring-white/[0.08]"
+                className="ds-menu ds-animate-popover absolute top-9 left-0 z-30 w-40 rounded-[12px] bg-[var(--ds-bg-elevated)] p-1"
               >
                 {CATEGORY_OPTIONS.map((opt) => {
                   const selected = opt.id === category;
@@ -698,15 +698,18 @@ export function CommandPalette() {
                         setCategoryMenuOpen(false);
                         inputRef.current?.focus();
                       }}
-                      className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-[12.5px] transition-colors ${
+                      className={`flex w-full items-center justify-between rounded-[6px] px-2.5 py-1.5 text-left text-[12.5px] transition-colors ${
                         selected
-                          ? "bg-white/[0.08] font-medium text-[#FAFAFA]"
-                          : "text-[#B4B4BE] hover:bg-white/[0.05] hover:text-[#FAFAFA]"
+                          ? "bg-[var(--ds-bg-hover)] font-medium text-[var(--ds-text-primary)]"
+                          : "text-[var(--ds-text-secondary)] hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
                       }`}
                     >
                       <span>{opt.label}</span>
                       {selected && (
-                        <Check className="h-3.5 w-3.5 text-[#FAFAFA]" strokeWidth={1.75} />
+                        <Check
+                          className="h-3.5 w-3.5 text-[var(--ds-text-primary)]"
+                          strokeWidth={1.75}
+                        />
                       )}
                     </button>
                   );
@@ -727,10 +730,10 @@ export function CommandPalette() {
               setSelectedIndex(0);
             }}
             onKeyDown={handleInputKeyDown}
-            className="h-7 min-w-0 flex-1 bg-transparent text-[13px] text-[#FAFAFA] placeholder:text-[#63636E] focus:outline-none"
+            className="h-7 min-w-0 flex-1 bg-transparent text-[13px] text-[var(--ds-text-primary)] placeholder:text-[var(--ds-text-muted)] focus:outline-none"
           />
 
-          <kbd className="rounded bg-white/[0.05] px-1.5 py-0.5 font-mono text-[10px] text-[#71717A]">
+          <kbd className="rounded-[4px] bg-[var(--ds-bg-recessed)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--ds-text-muted)]">
             ESC
           </kbd>
         </div>
@@ -741,7 +744,7 @@ export function CommandPalette() {
           className="max-h-[380px] overflow-y-auto p-1.5"
         >
           {grouped.length === 0 ? (
-            <div className="px-3 py-8 text-center text-xs text-[#71717A]">
+            <div className="px-3 py-8 text-center text-xs text-[var(--ds-text-muted)]">
               {historyLoading ? "Searching..." : "No matching results."}
             </div>
           ) : (
@@ -750,11 +753,13 @@ export function CommandPalette() {
                 <div key={group} className="flex flex-col gap-0.5">
                   {showGroupHeaders && (
                     <div className="flex items-center justify-between px-2.5 py-1">
-                      <span className="text-[10.5px] font-medium text-[#71717A]">
+                      <span className="text-[10.5px] font-medium text-[var(--ds-text-muted)]">
                         {group === "History" ? "Messages" : group}
                       </span>
                       {group === "History" && historyLoading && (
-                        <span className="font-mono text-[10px] text-[#71717A]">Searching…</span>
+                        <span className="font-mono text-[10px] text-[var(--ds-text-muted)]">
+                          Searching…
+                        </span>
                       )}
                     </div>
                   )}
@@ -771,29 +776,32 @@ export function CommandPalette() {
                         aria-selected={isSelected}
                         onMouseEnter={() => setSelectedIndex(idx)}
                         onClick={() => runItem(item)}
-                        className={`flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left transition-colors ${
+                        className={`flex w-full items-center gap-2.5 rounded-[6px] px-2.5 py-2 text-left transition-colors ${
                           isSelected
-                            ? "bg-white/[0.07] text-[#FAFAFA]"
-                            : "text-[#B4B4BE] hover:bg-white/[0.04] hover:text-[#FAFAFA]"
+                            ? "bg-[var(--ds-bg-hover)] text-[var(--ds-text-primary)]"
+                            : "text-[var(--ds-text-secondary)] hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
                         }`}
                       >
                         {!showCompactRow && (
-                          <Icon className="h-3.5 w-3.5 shrink-0 text-[#71717A]" strokeWidth={1.5} />
+                          <Icon
+                            className="h-3.5 w-3.5 shrink-0 text-[var(--ds-text-muted)]"
+                            strokeWidth={1.5}
+                          />
                         )}
                         <div className="min-w-0 flex-1">
                           <div className="flex items-center gap-2">
-                            <span className="truncate text-[13px] font-medium text-[#FAFAFA]">
+                            <span className="truncate text-[13px] font-medium text-[var(--ds-text-primary)]">
                               {item.label}
                             </span>
                             {item.projectLabel && (
-                              <span className="inline-flex shrink-0 items-center gap-1 text-[11.5px] text-[#71717A]">
+                              <span className="inline-flex shrink-0 items-center gap-1 text-[11.5px] text-[var(--ds-text-muted)]">
                                 <Folder className="h-3 w-3" strokeWidth={1.5} />
                                 <span className="max-w-[140px] truncate">{item.projectLabel}</span>
                               </span>
                             )}
                           </div>
                           {item.subtitle && (
-                            <div className="truncate text-[11.5px] text-[#71717A]">
+                            <div className="truncate text-[11.5px] text-[var(--ds-text-muted)]">
                               {item.subtitle}
                             </div>
                           )}
@@ -801,27 +809,27 @@ export function CommandPalette() {
                         <div className="flex shrink-0 items-center gap-2">
                           {item.routePill && (
                             <span
-                              className={`rounded px-1.5 py-0.5 font-mono text-[10px] ${item.routePill.className}`}
+                              className={`rounded-full px-1.5 py-0.5 font-mono text-[10px] ${item.routePill.className}`}
                             >
                               {item.routePill.label}
                             </span>
                           )}
                           {item.badge && (
-                            <span className="rounded bg-white/[0.06] px-1.5 py-0.5 font-mono text-[10px] text-[#A1A1AA]">
+                            <span className="rounded-full bg-[var(--ds-bg-recessed)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--ds-text-secondary)]">
                               {item.badge}
                             </span>
                           )}
                           {item.isWaitingApproval ? (
                             <Terminal
-                              className="h-3.5 w-3.5 animate-pulse text-[#fcd34d]"
+                              className="h-3.5 w-3.5 animate-pulse text-[var(--ds-status-orange)]"
                               strokeWidth={1.6}
                             />
                           ) : item.isWorking ? (
-                            <span className="h-2 w-2 animate-pulse rounded-full bg-[#A1A1AA]" />
+                            <span className="h-2 w-2 animate-pulse rounded-full bg-[var(--ds-accent)]" />
                           ) : item.timestampMs ? (
                             <span
                               title={formatExactLocalTime(item.timestampMs)}
-                              className="text-[11.5px] tabular-nums text-[#71717A]"
+                              className="text-[11.5px] tabular-nums text-[var(--ds-text-muted)]"
                             >
                               {formatRelativeCompact(item.timestampMs, nowMs)}
                             </span>

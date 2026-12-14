@@ -194,11 +194,11 @@ export function EvolveModal() {
           <div>
             <h2
               id="evolve-modal-title"
-              className="text-[15px] font-semibold tracking-[-0.015em] text-[#FAFAFA]"
+              className="text-[15px] font-semibold tracking-[-0.02em] text-[var(--ds-text-primary)]"
             >
               Evolve Harness Policy
             </h2>
-            <p className="mt-0.5 text-xs text-[#71717A]">
+            <p className="mt-0.5 text-xs text-[var(--ds-text-secondary)]">
               Analyze past sessions and propose global harness rules for manual review.
             </p>
           </div>
@@ -206,14 +206,16 @@ export function EvolveModal() {
             type="button"
             aria-label="Close"
             onClick={closeEvolveModal}
-            className="rounded-md p-1 text-[#71717A] transition-colors hover:bg-white/[0.06] hover:text-[#FAFAFA]"
+            className="ds-focus-ring rounded-[6px] p-1 text-[var(--ds-text-muted)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
           >
             <X className="h-4 w-4" strokeWidth={1.5} />
           </button>
         </div>
         <div className="flex flex-col gap-2">
-          <span className="text-[11px] font-medium text-[#A1A1AA]">Target executor tier</span>
-          <div className="grid grid-cols-3 gap-1.5 rounded-lg bg-white/[0.03] p-1">
+          <span className="text-[11px] font-medium text-[var(--ds-text-secondary)]">
+            Target executor tier
+          </span>
+          <div className="grid grid-cols-3 gap-1.5 rounded-[6px] bg-[var(--ds-bg-recessed)] p-1">
             {TIER_OPTIONS.map((opt) => {
               const active = targetTier === opt.id;
               return (
@@ -223,10 +225,10 @@ export function EvolveModal() {
                   disabled={running}
                   data-testid={`evolve-tier-${opt.id}`}
                   onClick={() => setTargetTier(opt.id)}
-                  className={`rounded-md px-2.5 py-1.5 text-left transition-colors ${
+                  className={`ds-focus-ring rounded-[6px] px-2.5 py-1.5 text-left transition-colors ${
                     active
-                      ? "bg-white/[0.1] text-[#FAFAFA]"
-                      : "text-[#8E8E99] hover:bg-white/[0.04] hover:text-[#FAFAFA]"
+                      ? "ds-border-small bg-[var(--ds-bg-elevated)] text-[var(--ds-text-primary)]"
+                      : "text-[var(--ds-text-secondary)] hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
                   }`}
                 >
                   <div className="text-xs font-medium">{opt.label}</div>
@@ -234,7 +236,7 @@ export function EvolveModal() {
               );
             })}
           </div>
-          <p className="text-[11px] text-[#71717A]">
+          <p className="text-[11px] text-[var(--ds-text-muted)]">
             {TIER_OPTIONS.find((t) => t.id === targetTier)?.hint}. Trajectories from weaker tiers
             are never promoted into stronger tiers.
           </p>
@@ -244,11 +246,13 @@ export function EvolveModal() {
           <div className="flex items-center justify-between gap-2">
             <label
               htmlFor="evolve-analyzer-select"
-              className="text-[11px] font-medium text-[#A1A1AA]"
+              className="text-[11px] font-medium text-[var(--ds-text-secondary)]"
             >
               Analyzer model
             </label>
-            <span className="text-[10.5px] text-[#71717A]">Frontier model recommended</span>
+            <span className="text-[10.5px] text-[var(--ds-text-muted)]">
+              Frontier model recommended
+            </span>
           </div>
           {availableModels.length > 0 ? (
             <select
@@ -257,19 +261,23 @@ export function EvolveModal() {
               value={analyzerKey}
               disabled={running}
               onChange={(e) => setAnalyzerKey(e.target.value)}
-              className="w-full rounded-lg bg-white/[0.045] px-3 py-2 text-xs text-[#FAFAFA] focus:bg-white/[0.07] focus:outline-none focus:ring-1 focus:ring-white/[0.14]"
+              className="ds-input h-8 w-full px-2.5 text-xs transition-shadow disabled:opacity-50"
             >
               {availableModels.map((m) => {
                 const key = `${m.credentialKind}:${m.providerId}:${m.modelId}`;
                 return (
-                  <option key={key} value={key} className="bg-[#111114] text-[#FAFAFA]">
+                  <option
+                    key={key}
+                    value={key}
+                    className="bg-[var(--ds-bg-elevated)] text-[var(--ds-text-primary)]"
+                  >
                     {m.displayName} ({m.providerId})
                   </option>
                 );
               })}
             </select>
           ) : (
-            <p className="text-xs text-[#fca5a5]">
+            <p className="text-xs text-[var(--ds-danger-text)]">
               Connect an API key, subscription, or local model first in Settings.
             </p>
           )}
@@ -278,7 +286,7 @@ export function EvolveModal() {
         {preview?.weakAnalyzerWarning && (
           <div
             data-testid="evolve-weak-warning"
-            className="flex items-start gap-2 rounded-lg bg-[#1f1910] px-3 py-2.5 text-[11.5px] text-[#fcd34d]"
+            className="flex items-start gap-2 rounded-[6px] bg-[var(--ds-warning-bg)] px-3 py-2.5 text-[11.5px] text-[var(--ds-warning-text)]"
           >
             <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" strokeWidth={1.5} />
             <span>{preview.weakAnalyzerWarning}</span>
@@ -288,28 +296,28 @@ export function EvolveModal() {
         {preview && (
           <div
             data-testid="evolve-preview-stats"
-            className="grid grid-cols-3 gap-3 rounded-xl bg-white/[0.025] px-3.5 py-3 text-xs"
+            className="ds-border grid grid-cols-3 gap-3 rounded-[12px] bg-[var(--ds-bg-canvas)] px-3.5 py-3 text-xs"
           >
             <div>
-              <div className="text-[10.5px] text-[#71717A]">Eligible sessions</div>
-              <div className="mt-0.5 font-mono text-[13px] font-medium text-[#FAFAFA]">
+              <div className="text-[10.5px] text-[var(--ds-text-muted)]">Eligible sessions</div>
+              <div className="mt-0.5 font-mono text-[13px] font-medium text-[var(--ds-text-primary)]">
                 {preview.eligibleCompactedSessions + preview.pendingUncompactedSessions}
                 {preview.pendingUncompactedSessions > 0 && (
-                  <span className="ml-1 text-[10.5px] text-[#71717A]">
+                  <span className="ml-1 text-[10.5px] text-[var(--ds-text-muted)]">
                     ({preview.pendingUncompactedSessions} new)
                   </span>
                 )}
               </div>
             </div>
             <div>
-              <div className="text-[10.5px] text-[#71717A]">Contexts</div>
-              <div className="mt-0.5 font-mono text-[13px] font-medium text-[#FAFAFA]">
+              <div className="text-[10.5px] text-[var(--ds-text-muted)]">Contexts</div>
+              <div className="mt-0.5 font-mono text-[13px] font-medium text-[var(--ds-text-primary)]">
                 {preview.distinctProjects}
               </div>
             </div>
             <div>
-              <div className="text-[10.5px] text-[#71717A]">Est. cost</div>
-              <div className="mt-0.5 font-mono text-[13px] font-medium text-[#FAFAFA]">
+              <div className="text-[10.5px] text-[var(--ds-text-muted)]">Est. cost</div>
+              <div className="mt-0.5 font-mono text-[13px] font-medium text-[var(--ds-text-primary)]">
                 {formatUsdEstimate(preview.estimatedCostUsd)}
               </div>
             </div>
@@ -317,21 +325,25 @@ export function EvolveModal() {
         )}
 
         {preview?.blockedReason && (
-          <p data-testid="evolve-blocked-reason" className="text-xs text-[#A1A1AA]">
+          <p
+            data-testid="evolve-blocked-reason"
+            className="text-xs text-[var(--ds-text-secondary)]"
+          >
             {preview.blockedReason}
           </p>
         )}
 
-        <p className="text-[11px] leading-relaxed text-[#71717A]">
+        <p className="text-[11px] leading-relaxed text-[var(--ds-text-muted)]">
           Only secret-redacted, summarized tool traces (never raw file bodies) are sent to the
           selected model. Every proposed change lands in{" "}
-          <strong className="text-[#D4D4D8]">Pending Review</strong> for manual approval.
+          <strong className="font-medium text-[var(--ds-text-primary)]">Pending Review</strong> for
+          manual approval.
         </p>
 
         {localError && (
           <div
             role="alert"
-            className="flex items-center gap-2 rounded-lg bg-[#241316] px-3 py-2 text-xs text-[#fca5a5]"
+            className="flex items-center gap-2 rounded-[6px] bg-[var(--ds-danger-bg)] px-3 py-2 text-xs text-[var(--ds-danger-text)]"
           >
             <AlertCircle className="h-3.5 w-3.5 shrink-0" strokeWidth={1.5} />
             <span>{localError}</span>
@@ -341,13 +353,13 @@ export function EvolveModal() {
         {report && (
           <div
             data-testid="evolve-result-banner"
-            className="flex flex-col gap-2 rounded-xl bg-[#102018] px-3.5 py-3 text-xs text-[#86efac]"
+            className="flex flex-col gap-2 rounded-[12px] bg-[var(--ds-success-bg)] px-3.5 py-3 text-xs text-[var(--ds-success-text)]"
           >
             <div className="flex items-center gap-2 font-medium">
               <CheckCircle2 className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} />
               <span>{report.summary}</span>
             </div>
-            <div className="flex flex-wrap items-center gap-2 text-[11px] text-[#A1A1AA]">
+            <div className="flex flex-wrap items-center gap-2 text-[11px] text-[var(--ds-text-secondary)]">
               <Badge variant="muted">{report.sessionsAnalyzed} sessions</Badge>
               <Badge variant="muted">{report.operationsAccepted} accepted</Badge>
               {report.operationsDropped > 0 && (
@@ -376,19 +388,19 @@ export function EvolveModal() {
         {running && progress ? (
           <div
             data-testid="evolve-progress"
-            className="flex flex-col gap-3 rounded-xl bg-white/[0.03] px-4 py-3.5"
+            className="ds-border flex flex-col gap-3 rounded-[12px] bg-[var(--ds-bg-canvas)] px-4 py-3.5"
           >
             <div className="flex items-center justify-between gap-3">
               <div className="flex min-w-0 items-center gap-2">
                 <Loader2
-                  className="h-3.5 w-3.5 shrink-0 animate-spin text-[#FAFAFA]"
+                  className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--ds-accent)]"
                   strokeWidth={1.75}
                 />
-                <span className="truncate text-xs font-medium text-[#FAFAFA]">
+                <span className="truncate text-xs font-medium text-[var(--ds-text-primary)]">
                   {progress.message}
                 </span>
               </div>
-              <span className="shrink-0 font-mono text-[11px] text-[#8E8E99]">
+              <span className="shrink-0 font-mono text-[11px] text-[var(--ds-text-muted)]">
                 {Math.min(100, Math.max(0, progress.percent))}%
               </span>
             </div>
@@ -398,10 +410,10 @@ export function EvolveModal() {
               aria-valuemin={0}
               aria-valuemax={100}
               aria-valuenow={Math.min(100, Math.max(0, progress.percent))}
-              className="h-1 w-full overflow-hidden rounded-full bg-white/[0.08]"
+              className="h-1 w-full overflow-hidden rounded-full bg-[var(--ds-bg-active)]"
             >
               <div
-                className="h-full rounded-full bg-[#FAFAFA] transition-all duration-300 ease-out"
+                className="h-full rounded-full bg-[var(--ds-accent)] transition-all duration-300 ease-out"
                 style={{ width: `${Math.min(100, Math.max(4, progress.percent))}%` }}
               />
             </div>
@@ -422,16 +434,23 @@ export function EvolveModal() {
                     data-testid={`evolve-step-${step.id}`}
                     data-state={isDone ? "done" : isActive ? "active" : "pending"}
                     className={`flex items-center gap-2 text-[11.5px] transition-colors ${
-                      isActive ? "text-[#FAFAFA]" : isDone ? "text-[#8E8E99]" : "text-[#52525B]"
+                      isActive
+                        ? "font-medium text-[var(--ds-text-primary)]"
+                        : isDone
+                          ? "text-[var(--ds-text-secondary)]"
+                          : "text-[var(--ds-text-muted)]"
                     }`}
                   >
                     <span className="flex h-3.5 w-3.5 shrink-0 items-center justify-center">
                       {isDone ? (
-                        <Check className="h-3 w-3 text-[#86efac]" strokeWidth={2} />
+                        <Check
+                          className="h-3 w-3 text-[var(--ds-status-green-mid)]"
+                          strokeWidth={2}
+                        />
                       ) : isActive ? (
-                        <span className="h-1.5 w-1.5 rounded-full bg-[#FAFAFA]" />
+                        <span className="h-1.5 w-1.5 rounded-full bg-[var(--ds-accent)]" />
                       ) : (
-                        <span className="h-1 w-1 rounded-full bg-[#3F3F46]" />
+                        <span className="h-1 w-1 rounded-full bg-[var(--ds-text-muted)]" />
                       )}
                     </span>
                     <span>

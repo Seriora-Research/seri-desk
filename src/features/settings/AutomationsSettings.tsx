@@ -44,18 +44,18 @@ function formatTimestamp(ms: number | null): string {
   return new Date(ms).toLocaleString();
 }
 
-function runStatusBadgeClass(status: ScheduleRunStatus): string {
+function runStatusDotColor(status: ScheduleRunStatus): string {
   switch (status) {
     case "ok":
-      return "bg-[#102018] text-[#86efac]";
+      return "var(--ds-status-green-mid)";
     case "running":
     case "claimed":
-      return "bg-[#141e33] text-[#93c5fd]";
+      return "var(--ds-status-blue)";
     case "paused":
     case "timed-out":
-      return "bg-[#1f1910] text-[#fcd34d]";
+      return "var(--ds-status-orange)";
     case "failed":
-      return "bg-[#241316] text-[#fca5a5]";
+      return "var(--ds-status-red)";
   }
 }
 
@@ -188,7 +188,7 @@ export function AutomationsSettings() {
       {localError && (
         <div
           role="alert"
-          className="flex items-center gap-2 rounded-lg bg-[#241316] px-3 py-2 text-xs text-[#fca5a5]"
+          className="flex items-center gap-2 rounded-[6px] bg-[var(--ds-danger-bg)] px-3 py-2 text-xs text-[var(--ds-danger-text)]"
         >
           <AlertCircle className="h-3.5 w-3.5 shrink-0" strokeWidth={1.5} />
           <span>{localError}</span>
@@ -197,25 +197,25 @@ export function AutomationsSettings() {
 
       <form
         onSubmit={(event) => void handleCreate(event)}
-        className="flex flex-col gap-3 rounded-xl bg-white/[0.025] p-4"
+        className="ds-border flex flex-col gap-3 rounded-[12px] bg-[var(--ds-bg-canvas)] p-4"
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
-            <Clock className="h-3.5 w-3.5 text-[#8E8E99]" strokeWidth={1.5} />
-            <h4 className="text-[13px] font-semibold tracking-[-0.01em] text-[#FAFAFA]">
+            <Clock className="h-3.5 w-3.5 text-[var(--ds-text-muted)]" strokeWidth={1.5} />
+            <h4 className="text-[13px] font-semibold tracking-[-0.015em] text-[var(--ds-text-primary)]">
               New Scheduled Task
             </h4>
-            <Badge className="bg-[#102018] text-[#86efac]">
+            <Badge dotColor="var(--ds-status-green-mid)">
               <Shield className="h-2.5 w-2.5" strokeWidth={1.75} />
               <span>Read-Only Sandbox</span>
             </Badge>
           </div>
-          <span className="font-mono text-[10.5px] text-[#71717A]">
+          <span className="font-mono text-[10.5px] text-[var(--ds-text-muted)]">
             Project: {activeProject?.name ?? activeProjectId}
           </span>
         </div>
 
-        <p className="text-[11.5px] leading-relaxed text-[#71717A]">
+        <p className="text-[11.5px] leading-relaxed text-[var(--ds-text-secondary)]">
           Unattended runs strictly execute in read-only mode (no file writes or shell commands).
           Missed slots during sleep are skipped without stampedes, and 3 consecutive failures
           auto-pause the schedule.
@@ -223,7 +223,10 @@ export function AutomationsSettings() {
 
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <div className="flex flex-col gap-1">
-            <label htmlFor="schedule-name-input" className="text-[11px] text-[#A1A1AA]">
+            <label
+              htmlFor="schedule-name-input"
+              className="text-[11px] text-[var(--ds-text-secondary)]"
+            >
               Name
             </label>
             <Input
@@ -238,7 +241,7 @@ export function AutomationsSettings() {
 
           <div className="grid grid-cols-2 gap-2">
             <label className="flex flex-col gap-1">
-              <span className="text-[11px] text-[#A1A1AA]">Cadence</span>
+              <span className="text-[11px] text-[var(--ds-text-secondary)]">Cadence</span>
               <select
                 value={cadenceKind}
                 data-testid="schedule-cadence-kind"
@@ -246,22 +249,34 @@ export function AutomationsSettings() {
                 onChange={(event) =>
                   handleCadenceKindChange(event.target.value as ScheduleCadenceKind)
                 }
-                className="h-8 rounded-lg bg-white/[0.045] px-2 text-xs text-[#FAFAFA] focus:bg-white/[0.07] focus:outline-none focus:ring-1 focus:ring-white/[0.16]"
+                className="ds-input h-8 px-2 text-xs transition-shadow disabled:opacity-50"
               >
-                <option value="cron" className="bg-[#131317]">
+                <option
+                  value="cron"
+                  className="bg-[var(--ds-bg-elevated)] text-[var(--ds-text-primary)]"
+                >
                   Cron
                 </option>
-                <option value="interval" className="bg-[#131317]">
+                <option
+                  value="interval"
+                  className="bg-[var(--ds-bg-elevated)] text-[var(--ds-text-primary)]"
+                >
                   Interval (sec)
                 </option>
-                <option value="once" className="bg-[#131317]">
+                <option
+                  value="once"
+                  className="bg-[var(--ds-bg-elevated)] text-[var(--ds-text-primary)]"
+                >
                   Once (ISO)
                 </option>
               </select>
             </label>
 
             <div className="flex flex-col gap-1">
-              <label htmlFor="schedule-cadence-value" className="text-[11px] text-[#A1A1AA]">
+              <label
+                htmlFor="schedule-cadence-value"
+                className="text-[11px] text-[var(--ds-text-secondary)]"
+              >
                 Value
               </label>
               <Input
@@ -279,21 +294,30 @@ export function AutomationsSettings() {
 
         <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
           <label className="flex flex-col gap-1">
-            <span className="text-[11px] text-[#A1A1AA]">Timezone</span>
+            <span className="text-[11px] text-[var(--ds-text-secondary)]">Timezone</span>
             <select
               value={timezoneMode}
               data-testid="schedule-timezone-select"
               disabled={busyKey === "create"}
               onChange={(event) => setTimezoneMode(event.target.value as ScheduleTimezoneMode)}
-              className="h-8 rounded-lg bg-white/[0.045] px-2 text-xs text-[#FAFAFA] focus:bg-white/[0.07] focus:outline-none focus:ring-1 focus:ring-white/[0.16]"
+              className="ds-input h-8 px-2 text-xs transition-shadow disabled:opacity-50"
             >
-              <option value="local" className="bg-[#131317]">
+              <option
+                value="local"
+                className="bg-[var(--ds-bg-elevated)] text-[var(--ds-text-primary)]"
+              >
                 Local OS timezone
               </option>
-              <option value="UTC" className="bg-[#131317]">
+              <option
+                value="UTC"
+                className="bg-[var(--ds-bg-elevated)] text-[var(--ds-text-primary)]"
+              >
                 UTC
               </option>
-              <option value="custom" className="bg-[#131317]">
+              <option
+                value="custom"
+                className="bg-[var(--ds-bg-elevated)] text-[var(--ds-text-primary)]"
+              >
                 Custom offset (e.g. -03:00)
               </option>
             </select>
@@ -301,7 +325,10 @@ export function AutomationsSettings() {
 
           {timezoneMode === "custom" && (
             <div className="flex flex-col gap-1">
-              <label htmlFor="schedule-timezone-offset" className="text-[11px] text-[#A1A1AA]">
+              <label
+                htmlFor="schedule-timezone-offset"
+                className="text-[11px] text-[var(--ds-text-secondary)]"
+              >
                 Fixed Offset
               </label>
               <Input
@@ -317,10 +344,10 @@ export function AutomationsSettings() {
           )}
         </div>
 
-        <p className="text-[11px] text-[#71717A]">{cadenceMeta.hint}</p>
+        <p className="text-[11px] text-[var(--ds-text-muted)]">{cadenceMeta.hint}</p>
 
         <label className="flex flex-col gap-1">
-          <span className="text-[11px] text-[#A1A1AA]">Prompt</span>
+          <span className="text-[11px] text-[var(--ds-text-secondary)]">Prompt</span>
           <textarea
             rows={3}
             value={prompt}
@@ -328,7 +355,7 @@ export function AutomationsSettings() {
             placeholder="Summarize open TODOs and recent git status without modifying files..."
             disabled={busyKey === "create"}
             onChange={(event) => setPrompt(event.target.value)}
-            className="w-full resize-y rounded-lg bg-white/[0.045] px-2.5 py-2 text-xs text-[#FAFAFA] placeholder:text-[#63636E] focus:bg-white/[0.07] focus:outline-none focus:ring-1 focus:ring-white/[0.16]"
+            className="ds-input w-full resize-y px-2.5 py-2 text-xs"
           />
         </label>
 
@@ -339,10 +366,10 @@ export function AutomationsSettings() {
             aria-pressed={allowWebTools}
             disabled={busyKey === "create"}
             onClick={() => setAllowWebTools((prev) => !prev)}
-            className={`inline-flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-[11.5px] font-medium transition-colors ${
+            className={`ds-focus-ring inline-flex items-center gap-2 rounded-[6px] px-2.5 py-1.5 text-[11.5px] font-medium transition-colors ${
               allowWebTools
-                ? "bg-[#141e33] text-[#93c5fd]"
-                : "bg-white/[0.04] text-[#8E8E99] hover:text-[#FAFAFA]"
+                ? "bg-[var(--ds-accent-soft)] text-[var(--ds-accent)]"
+                : "bg-[var(--ds-bg-recessed)] text-[var(--ds-text-secondary)] hover:text-[var(--ds-text-primary)]"
             }`}
           >
             <Globe className="h-3.5 w-3.5" strokeWidth={1.5} />
@@ -368,13 +395,13 @@ export function AutomationsSettings() {
         </div>
       </form>
 
-      <div className="flex flex-col gap-3 border-t border-white/[0.06] pt-6">
+      <div className="flex flex-col gap-3 border-t border-[var(--ds-border-color)] pt-6">
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-baseline gap-2">
-            <h4 className="text-[13px] font-semibold tracking-[-0.01em] text-[#FAFAFA]">
+            <h4 className="text-[13px] font-semibold tracking-[-0.015em] text-[var(--ds-text-primary)]">
               Schedules
             </h4>
-            <span className="text-[11px] text-[#71717A]">{schedules.length}</span>
+            <span className="text-[11px] text-[var(--ds-text-muted)]">{schedules.length}</span>
           </div>
           <Button
             variant="ghost"
@@ -388,11 +415,11 @@ export function AutomationsSettings() {
         </div>
 
         {schedules.length === 0 ? (
-          <p className="py-2 text-xs text-[#71717A]">
+          <p className="py-2 text-xs text-[var(--ds-text-muted)]">
             No scheduled tasks configured for this project yet.
           </p>
         ) : (
-          <div className="divide-y divide-white/[0.06]">
+          <div className="divide-y divide-[var(--ds-border-color)]">
             {schedules.map((schedule) => {
               const runs = scheduleRunsById[schedule.id] ?? [];
               const isExpanded = Boolean(expandedRuns[schedule.id]);
@@ -405,7 +432,7 @@ export function AutomationsSettings() {
                   <div className="flex flex-wrap items-start justify-between gap-2">
                     <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="text-[13px] font-semibold text-[#FAFAFA]">
+                        <span className="text-[13px] font-semibold text-[var(--ds-text-primary)]">
                           {schedule.name}
                         </span>
                         <Badge variant="default">
@@ -415,19 +442,19 @@ export function AutomationsSettings() {
                           {schedule.allowWebTools ? "Read-only + Web" : "Read-only"}
                         </Badge>
                         <Badge
-                          className={
+                          dotColor={
                             schedule.enabled
-                              ? "bg-[#102018] text-[#86efac]"
-                              : "bg-[#1f1910] text-[#fcd34d]"
+                              ? "var(--ds-status-green-mid)"
+                              : "var(--ds-status-orange)"
                           }
                         >
                           {schedule.enabled ? "Active" : "Paused"}
                         </Badge>
                       </div>
-                      <p className="mt-1.5 line-clamp-2 text-xs text-[#A1A1AA]">
+                      <p className="mt-1.5 line-clamp-2 text-xs text-[var(--ds-text-secondary)]">
                         {schedule.prompt}
                       </p>
-                      <div className="mt-1.5 flex flex-wrap items-center gap-3 font-mono text-[10.5px] text-[#71717A]">
+                      <div className="mt-1.5 flex flex-wrap items-center gap-3 font-mono text-[10.5px] text-[var(--ds-text-muted)]">
                         <span>Next: {formatTimestamp(schedule.nextRunAtMs)}</span>
                         <span>Last: {formatTimestamp(schedule.lastRunAtMs)}</span>
                         <span>TZ: {schedule.timezone}</span>
@@ -473,7 +500,7 @@ export function AutomationsSettings() {
                         aria-label={`Delete ${schedule.name}`}
                         disabled={busyKey === `delete:${schedule.id}`}
                         onClick={() => void handleDelete(schedule.id)}
-                        className="text-[#71717A] hover:text-[#fca5a5]"
+                        className="text-[var(--ds-text-muted)] hover:bg-[var(--ds-danger-bg)] hover:text-[var(--ds-danger-text)]"
                       >
                         <Trash2 className="h-3.5 w-3.5" strokeWidth={1.5} />
                       </Button>
@@ -483,7 +510,7 @@ export function AutomationsSettings() {
                   {schedule.pauseReason && (
                     <div
                       role="status"
-                      className="flex items-center gap-2 rounded-lg bg-[#1f1910] px-3 py-2 text-[11px] text-[#fcd34d]"
+                      className="flex items-center gap-2 rounded-[6px] bg-[var(--ds-warning-bg)] px-3 py-2 text-[11px] text-[var(--ds-warning-text)]"
                     >
                       <AlertTriangle className="h-3.5 w-3.5 shrink-0" strokeWidth={1.5} />
                       <span>{schedule.pauseReason}</span>
@@ -495,7 +522,7 @@ export function AutomationsSettings() {
                       type="button"
                       data-testid={`schedule-history-toggle-${schedule.id}`}
                       onClick={() => void handleToggleHistory(schedule.id)}
-                      className="inline-flex items-center gap-1.5 text-[11.5px] text-[#8E8E99] transition-colors hover:text-[#FAFAFA]"
+                      className="ds-focus-ring inline-flex items-center gap-1.5 rounded-[6px] text-[11.5px] text-[var(--ds-text-secondary)] transition-colors hover:text-[var(--ds-text-primary)]"
                     >
                       {isExpanded ? (
                         <ChevronDown className="h-3.5 w-3.5" strokeWidth={1.5} />
@@ -506,9 +533,11 @@ export function AutomationsSettings() {
                     </button>
 
                     {isExpanded && (
-                      <div className="mt-2 ml-1 flex flex-col gap-2 border-l border-white/[0.08] pl-3">
+                      <div className="mt-2 ml-1 flex flex-col gap-2 border-l border-[var(--ds-border-color)] pl-3">
                         {runs.length === 0 ? (
-                          <p className="text-[11px] text-[#71717A]">No runs recorded yet.</p>
+                          <p className="text-[11px] text-[var(--ds-text-muted)]">
+                            No runs recorded yet.
+                          </p>
                         ) : (
                           runs.map((run) => (
                             <div
@@ -517,18 +546,20 @@ export function AutomationsSettings() {
                               className="flex flex-col gap-1 py-1"
                             >
                               <div className="flex flex-wrap items-center justify-between gap-2">
-                                <Badge className={runStatusBadgeClass(run.status)}>
-                                  {run.status}
-                                </Badge>
-                                <span className="font-mono text-[10px] text-[#71717A]">
+                                <Badge dotColor={runStatusDotColor(run.status)}>{run.status}</Badge>
+                                <span className="font-mono text-[10px] text-[var(--ds-text-muted)]">
                                   {formatTimestamp(run.startedAtMs)}
                                 </span>
                               </div>
                               {run.summary && (
-                                <p className="text-[11px] text-[#A1A1AA]">{run.summary}</p>
+                                <p className="text-[11px] text-[var(--ds-text-secondary)]">
+                                  {run.summary}
+                                </p>
                               )}
                               {run.error && (
-                                <p className="font-mono text-[11px] text-[#fca5a5]">{run.error}</p>
+                                <p className="font-mono text-[11px] text-[var(--ds-danger-text)]">
+                                  {run.error}
+                                </p>
                               )}
                             </div>
                           ))

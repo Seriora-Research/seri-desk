@@ -11,9 +11,11 @@ import {
   GitBranch,
   Globe,
   Infinity as InfinityIcon,
+  Moon,
   Network,
   Plus,
   Settings,
+  Sun,
   Swords,
   Terminal,
   Trash2,
@@ -27,13 +29,14 @@ import {
   formatRelativeCompact,
   useRelativeTimeNow,
 } from "../../lib/relativeTime";
+import { useTheme } from "../../lib/theme";
 import { useAppSelector } from "../../stores/appStore";
 
 function WorkingDotsIcon() {
   return (
     <span
       aria-hidden="true"
-      className="inline-grid h-3 w-3 shrink-0 grid-cols-2 gap-[2px] text-[#A1A1AA]"
+      className="inline-grid h-3 w-3 shrink-0 grid-cols-2 gap-[2px] text-[var(--ds-accent)]"
     >
       <span className="h-[4px] w-[4px] animate-pulse rounded-full bg-current [animation-delay:0ms]" />
       <span className="h-[4px] w-[4px] animate-pulse rounded-full bg-current [animation-delay:220ms]" />
@@ -110,6 +113,7 @@ export function Sidebar() {
   );
   const pendingReviewCount = useAppSelector((s) => s.pendingReviews.length);
   const nowMs = useRelativeTimeNow();
+  const { resolved: resolvedTheme, toggle: toggleTheme } = useTheme();
 
   const selectProject = useAppSelector((s) => s.selectProject);
   const selectSession = useAppSelector((s) => s.selectSession);
@@ -166,7 +170,7 @@ export function Sidebar() {
           aria-label="New conversation"
           title="New Conversation (Ctrl+N)"
           onClick={() => void startNewConversation()}
-          className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-[#1A1A20] text-[#E4E4E7] transition-colors hover:bg-[#23232B] hover:text-[#FAFAFA]"
+          className="ds-focus-ring ds-border inline-flex h-8 w-8 items-center justify-center rounded-[6px] bg-[var(--ds-bg-elevated)] text-[var(--ds-text-primary)] transition-colors hover:bg-[var(--ds-bg-hover)]"
         >
           <Plus className="h-4 w-4" strokeWidth={1.75} />
         </button>
@@ -177,7 +181,7 @@ export function Sidebar() {
           aria-label="New agent session"
           title="New Agent Session"
           onClick={() => setNewAgentModalOpen(true)}
-          className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-[#8E8E99] transition-colors hover:bg-white/[0.06] hover:text-[#FAFAFA]"
+          className="ds-focus-ring inline-flex h-8 w-8 items-center justify-center rounded-[6px] text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
         >
           <Bot className="h-4 w-4" strokeWidth={1.5} />
         </button>
@@ -188,7 +192,7 @@ export function Sidebar() {
           aria-label="Reflexes"
           title="Reflexes (0-token procedures)"
           onClick={openReflexes}
-          className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-[#8E8E99] transition-colors hover:bg-white/[0.06] hover:text-[#FAFAFA]"
+          className="ds-focus-ring inline-flex h-8 w-8 items-center justify-center rounded-[6px] text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
         >
           <Zap className="h-4 w-4" strokeWidth={1.5} />
         </button>
@@ -199,7 +203,7 @@ export function Sidebar() {
           aria-label="Arena"
           title="Multi-Model Arena (/arena)"
           onClick={() => openArena()}
-          className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-[#8E8E99] transition-colors hover:bg-white/[0.06] hover:text-[#FAFAFA]"
+          className="ds-focus-ring inline-flex h-8 w-8 items-center justify-center rounded-[6px] text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
         >
           <Swords className="h-4 w-4" strokeWidth={1.5} />
         </button>
@@ -210,7 +214,7 @@ export function Sidebar() {
           aria-label="Automations"
           title="Automations"
           onClick={() => openSettings("automations")}
-          className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-[#8E8E99] transition-colors hover:bg-white/[0.06] hover:text-[#FAFAFA]"
+          className="ds-focus-ring inline-flex h-8 w-8 items-center justify-center rounded-[6px] text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
         >
           <Clock className="h-4 w-4" strokeWidth={1.5} />
         </button>
@@ -221,23 +225,23 @@ export function Sidebar() {
           aria-label="Plugins"
           title="Plugins"
           onClick={() => openSettings("plugins")}
-          className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-[#8E8E99] transition-colors hover:bg-white/[0.06] hover:text-[#FAFAFA]"
+          className="ds-focus-ring inline-flex h-8 w-8 items-center justify-center rounded-[6px] text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
         >
           <Blocks className="h-4 w-4" strokeWidth={1.5} />
         </button>
 
-        <div className="my-1.5 h-px w-5 bg-white/[0.06]" aria-hidden="true" />
+        <div className="my-2 h-px w-4 bg-[var(--ds-border-color)]" aria-hidden="true" />
 
-        <div className="flex max-h-[calc(100vh-220px)] w-full flex-col items-center gap-1 overflow-y-auto px-1">
+        <div className="flex max-h-[calc(100vh-240px)] w-full flex-col items-center gap-1 overflow-y-auto px-1">
           <button
             type="button"
             aria-label="General"
             title="General"
             onClick={() => void selectProject(GENERAL_PROJECT_ID)}
-            className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg transition-colors ${
+            className={`ds-focus-ring inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-[6px] transition-colors ${
               activeProjectId === GENERAL_PROJECT_ID
-                ? "bg-white/[0.08] text-[#FAFAFA]"
-                : "text-[#71717A] hover:bg-white/[0.05] hover:text-[#D4D4D8]"
+                ? "bg-[var(--ds-bg-hover)] text-[var(--ds-text-primary)]"
+                : "text-[var(--ds-text-muted)] hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
             }`}
           >
             <Globe className="h-4 w-4" strokeWidth={1.5} />
@@ -255,15 +259,15 @@ export function Sidebar() {
                 aria-label={project.name}
                 title={project.name}
                 onClick={() => void selectProject(project.id)}
-                className={`relative inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg transition-colors ${
+                className={`ds-focus-ring relative inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-[6px] transition-colors ${
                   isActive
-                    ? "bg-white/[0.08] text-[#FAFAFA]"
-                    : "text-[#71717A] hover:bg-white/[0.05] hover:text-[#D4D4D8]"
+                    ? "bg-[var(--ds-bg-hover)] text-[var(--ds-text-primary)]"
+                    : "text-[var(--ds-text-muted)] hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
                 }`}
               >
                 <Folder className="h-4 w-4" strokeWidth={1.5} />
                 {isWorking && (
-                  <span className="absolute top-1.5 right-1.5 h-1.5 w-1.5 animate-pulse rounded-full bg-[#A1A1AA]" />
+                  <span className="absolute top-1.5 right-1.5 h-2 w-2 animate-pulse rounded-full bg-[var(--ds-accent)]" />
                 )}
               </button>
             );
@@ -275,29 +279,46 @@ export function Sidebar() {
             aria-label="New project"
             title="New Project"
             onClick={() => setNewProjectModalOpen(true)}
-            className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[#71717A] transition-colors hover:bg-white/[0.05] hover:text-[#FAFAFA]"
+            className="ds-focus-ring inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-[6px] text-[var(--ds-text-muted)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
           >
             <FolderPlus className="h-4 w-4" strokeWidth={1.5} />
           </button>
         </div>
       </div>
 
-      <button
-        type="button"
-        data-testid={!sidebarOpen ? "settings-btn" : undefined}
-        aria-label="Settings"
-        title="Settings (Ctrl+,)"
-        onClick={() => openSettings(pendingReviewCount > 0 ? "review" : "projects")}
-        className="relative inline-flex h-8 w-8 items-center justify-center rounded-lg text-[#8E8E99] transition-colors hover:bg-white/[0.06] hover:text-[#FAFAFA]"
-      >
-        <Settings className="h-4 w-4" strokeWidth={1.5} />
-        {pendingReviewCount > 0 && (
-          <span
-            data-testid={!sidebarOpen ? "settings-pending-badge" : undefined}
-            className="absolute top-1.5 right-1.5 h-1.5 w-1.5 rounded-full bg-[#93c5fd]"
-          />
-        )}
-      </button>
+      <div className="flex flex-col items-center gap-1">
+        <button
+          type="button"
+          data-testid={!sidebarOpen ? "theme-toggle-btn" : undefined}
+          aria-label={resolvedTheme === "light" ? "Switch to dark theme" : "Switch to light theme"}
+          title={resolvedTheme === "light" ? "Switch to Dark theme" : "Switch to Light theme"}
+          onClick={toggleTheme}
+          className="ds-focus-ring inline-flex h-8 w-8 items-center justify-center rounded-[6px] text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
+        >
+          {resolvedTheme === "light" ? (
+            <Moon className="h-4 w-4" strokeWidth={1.5} />
+          ) : (
+            <Sun className="h-4 w-4" strokeWidth={1.5} />
+          )}
+        </button>
+
+        <button
+          type="button"
+          data-testid={!sidebarOpen ? "settings-btn" : undefined}
+          aria-label="Settings"
+          title="Settings (Ctrl+,)"
+          onClick={() => openSettings(pendingReviewCount > 0 ? "review" : "projects")}
+          className="ds-focus-ring relative inline-flex h-8 w-8 items-center justify-center rounded-[6px] text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
+        >
+          <Settings className="h-4 w-4" strokeWidth={1.5} />
+          {pendingReviewCount > 0 && (
+            <span
+              data-testid={!sidebarOpen ? "settings-pending-badge" : undefined}
+              className="absolute top-1.5 right-1.5 h-2 w-2 rounded-full bg-[var(--ds-accent)]"
+            />
+          )}
+        </button>
+      </div>
     </div>
   );
 
@@ -327,42 +348,42 @@ export function Sidebar() {
           aria-label={session.title}
           data-testid={`session-item-${session.id}`}
           onClick={() => void selectSession(session.id, session.projectId)}
-          className={`flex w-full min-w-0 items-center justify-between gap-2 rounded-lg py-1.5 pr-2.5 text-left text-[12.5px] transition-colors duration-150 ${
+          className={`ds-focus-ring flex w-full min-w-0 items-center justify-between gap-2 rounded-[6px] py-1.5 pr-2.5 text-left text-[12.5px] transition-colors duration-150 ${
             indented ? "pl-6" : "pl-2.5"
           } ${
             selected
-              ? "bg-white/[0.07] font-medium text-[#FAFAFA]"
+              ? "bg-[var(--ds-bg-hover)] font-medium text-[var(--ds-text-primary)]"
               : isPinnedSplit
-                ? "bg-white/[0.04] text-[#E4E4E7]"
-                : "text-[#B4B4BE] hover:bg-white/[0.04] hover:text-[#FAFAFA]"
+                ? "bg-[var(--ds-bg-recessed)] text-[var(--ds-text-primary)]"
+                : "text-[var(--ds-text-secondary)] hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
           }`}
         >
           <span className="flex min-w-0 items-center gap-1.5 truncate">
             {isArenaSession && (
               <Swords
                 aria-label="Arena session"
-                className="h-3 w-3 shrink-0 text-[#8E8E99]"
+                className="h-3 w-3 shrink-0 text-[var(--ds-text-muted)]"
                 strokeWidth={1.65}
               />
             )}
             {isPersistentSession && (
               <InfinityIcon
                 aria-label="Persistent session"
-                className="h-3 w-3 shrink-0 text-[#8E8E99]"
+                className="h-3 w-3 shrink-0 text-[var(--ds-text-muted)]"
                 strokeWidth={1.65}
               />
             )}
             {isSwarmSession && (
               <Network
                 aria-label="Swarm session"
-                className="h-3 w-3 shrink-0 text-[#8E8E99]"
+                className="h-3 w-3 shrink-0 text-[var(--ds-text-muted)]"
                 strokeWidth={1.65}
               />
             )}
             {session.agentName && (
               <span
                 data-testid={`session-handle-${session.id}`}
-                className="shrink-0 font-mono text-[10.5px] text-[#93c5fd]"
+                className="shrink-0 font-mono text-[10.5px] text-[var(--ds-accent)]"
               >
                 @{session.agentName}
               </span>
@@ -376,15 +397,16 @@ export function Sidebar() {
               <span
                 data-testid={`session-acp-${session.id}`}
                 title="Google Antigravity (ACP) session"
-                className="rounded bg-[#141e33] px-1 py-0.5 font-mono text-[9px] font-medium text-[#93c5fd]"
+                className="inline-flex items-center gap-1 rounded-full bg-[var(--ds-bg-recessed)] px-1.5 py-0.5 font-mono text-[9px] font-medium text-[var(--ds-text-secondary)]"
               >
+                <span className="h-1.5 w-1.5 rounded-full bg-[var(--ds-status-blue)]" />
                 ACP
               </span>
             )}
             {session.workspaceMode === "worktree" && (
               <GitBranch
                 aria-label="Isolated worktree"
-                className="h-3 w-3 shrink-0 text-[#71717A]"
+                className="h-3 w-3 shrink-0 text-[var(--ds-text-muted)]"
                 strokeWidth={1.6}
               />
             )}
@@ -392,7 +414,7 @@ export function Sidebar() {
               <span
                 data-testid={`session-unread-mail-${session.id}`}
                 title={`${unreadMail} unread mailbox message(s)`}
-                className="inline-flex min-w-[15px] items-center justify-center rounded-full bg-white/[0.09] px-1 font-mono text-[10px] leading-4 text-[#93c5fd]"
+                className="inline-flex min-w-[16px] items-center justify-center rounded-full bg-[var(--ds-accent-soft)] px-1.5 font-mono text-[10px] leading-4 font-medium text-[var(--ds-accent)]"
               >
                 {unreadMail}
               </span>
@@ -401,7 +423,7 @@ export function Sidebar() {
               <span
                 data-testid={`session-waiting-${session.id}`}
                 title="Waiting for human approval"
-                className="inline-flex items-center text-[#fcd34d]"
+                className="inline-flex items-center text-[var(--ds-status-orange)]"
               >
                 <Terminal className="h-3 w-3 animate-pulse" strokeWidth={1.75} />
               </span>
@@ -417,13 +439,13 @@ export function Sidebar() {
               <span
                 data-testid={`session-error-${session.id}`}
                 title="Last background run failed"
-                className="h-1.5 w-1.5 rounded-full bg-[#fca5a5]"
+                className="h-2 w-2 rounded-full bg-[var(--ds-status-red)]"
               />
             ) : (
               <span
                 data-testid={`session-age-${session.id}`}
                 title={exactTime}
-                className="text-[11px] tabular-nums text-[#71717A]"
+                className="text-[11px] tabular-nums text-[var(--ds-text-muted)]"
               >
                 {ageLabel}
               </span>
@@ -431,10 +453,8 @@ export function Sidebar() {
           </span>
         </button>
         <div
-          className={`pointer-events-none absolute top-0.5 right-1 bottom-0.5 flex items-center gap-0.5 rounded-r-lg bg-gradient-to-l pl-3 opacity-0 transition-opacity duration-150 focus-within:pointer-events-auto focus-within:opacity-100 group-hover:pointer-events-auto group-hover:opacity-100 ${
-            selected
-              ? "from-[#1d1d22] via-[#1d1d22]/95 to-transparent"
-              : "from-[#17171b] via-[#17171b]/95 to-transparent"
+          className={`pointer-events-none absolute top-0.5 right-1 bottom-0.5 flex items-center gap-0.5 rounded-r-[6px] pl-2 opacity-0 transition-opacity duration-150 focus-within:pointer-events-auto focus-within:opacity-100 group-hover:pointer-events-auto group-hover:opacity-100 ${
+            selected ? "bg-[var(--ds-bg-hover)]" : "bg-[var(--ds-bg-hover)]"
           }`}
         >
           {!selected && (
@@ -447,8 +467,10 @@ export function Sidebar() {
                 event.stopPropagation();
                 void setSplitSessionId(isPinnedSplit ? null : session.id);
               }}
-              className={`rounded p-1 transition-colors hover:bg-white/[0.08] ${
-                isPinnedSplit ? "text-[#93c5fd]" : "text-[#71717A] hover:text-[#FAFAFA]"
+              className={`ds-focus-ring rounded-[4px] p-1 transition-colors hover:bg-[var(--ds-bg-active)] ${
+                isPinnedSplit
+                  ? "text-[var(--ds-accent)]"
+                  : "text-[var(--ds-text-muted)] hover:text-[var(--ds-text-primary)]"
               }`}
             >
               <Columns2 className="h-3 w-3" strokeWidth={1.6} />
@@ -461,7 +483,7 @@ export function Sidebar() {
               event.stopPropagation();
               void deleteSession(session.id);
             }}
-            className="rounded p-1 text-[#71717A] transition-colors hover:bg-white/[0.08] hover:text-[#fca5a5]"
+            className="ds-focus-ring rounded-[4px] p-1 text-[var(--ds-text-muted)] transition-colors hover:bg-[var(--ds-danger-bg)] hover:text-[var(--ds-danger-text)]"
           >
             <Trash2 className="h-3 w-3" strokeWidth={1.5} />
           </button>
@@ -503,7 +525,7 @@ export function Sidebar() {
               onClick={() =>
                 setExpandedSwarms((prev) => ({ ...prev, [session.id]: !prev[session.id] }))
               }
-              className="mt-0.5 flex cursor-pointer items-center gap-1 rounded px-1.5 py-0.5 text-[10.5px] text-[#52525B] transition-colors hover:text-[#A1A1AA]"
+              className="mt-0.5 flex cursor-pointer items-center gap-1 rounded-[4px] px-1.5 py-0.5 text-[10.5px] text-[var(--ds-text-muted)] transition-colors hover:text-[var(--ds-text-primary)]"
             >
               {isExpanded ? (
                 <ChevronDown className="h-2.5 w-2.5" strokeWidth={1.8} />
@@ -517,7 +539,7 @@ export function Sidebar() {
             {isExpanded && (
               <ul
                 data-testid={`swarm-workers-list-${session.id}`}
-                className="mt-0.5 ml-1.5 flex flex-col gap-0.5 border-l border-white/[0.06] pl-2"
+                className="mt-0.5 ml-1.5 flex flex-col gap-0.5 border-l border-[var(--ds-border-color)] pl-2"
               >
                 {children.map((child) => renderSessionRow(child, false))}
               </ul>
@@ -533,16 +555,17 @@ export function Sidebar() {
       aria-label={sidebarOpen ? "Workspace sidebar" : "Workspace icon rail"}
       data-testid={sidebarOpen ? "workspace-sidebar" : "sidebar-icon-rail"}
       data-state={sidebarOpen ? "open" : "collapsed"}
-      className={`relative flex h-full shrink-0 flex-col overflow-hidden bg-[var(--bg-surface)] transition-[width] duration-250 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none ${
+      className={`relative flex h-full shrink-0 flex-col overflow-hidden bg-[var(--ds-bg-canvas)] transition-[width] duration-250 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none ${
         sidebarOpen ? "w-[248px]" : "w-[50px]"
       }`}
+      style={{ boxShadow: "inset -1px 0 0 0 var(--ds-border-color)" }}
     >
       {iconRail}
 
       <div
         aria-hidden={!sidebarOpen}
         inert={!sidebarOpen}
-        className={`absolute inset-y-0 left-0 flex h-full w-[248px] flex-col px-2 pt-1.5 pb-2 transition-[opacity,transform] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none ${
+        className={`absolute inset-y-0 left-0 flex h-full w-[248px] flex-col px-2 pt-2 pb-2 transition-[opacity,transform] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none ${
           sidebarOpen
             ? "translate-x-0 opacity-100 delay-50"
             : "pointer-events-none -translate-x-2 opacity-0"
@@ -550,21 +573,21 @@ export function Sidebar() {
       >
         {/* Primary actions */}
         <div className="flex flex-col gap-0.5">
-          <div className="mb-1 flex items-center gap-1">
+          <div className="mb-1.5 flex items-center gap-1">
             <button
               type="button"
               data-testid={sidebarOpen ? "new-session-btn" : undefined}
               onClick={() => void startNewConversation()}
-              className="group flex h-8 min-w-0 flex-1 items-center justify-between rounded-lg bg-[#1A1A20] px-2.5 text-[12.5px] font-medium text-[#EAEAEF] transition-colors hover:bg-[#22222A] hover:text-[#FAFAFA]"
+              className="ds-focus-ring ds-border group flex h-8 min-w-0 flex-1 items-center justify-between rounded-[6px] bg-[var(--ds-bg-elevated)] px-2.5 text-[12.5px] font-medium text-[var(--ds-text-primary)] transition-colors hover:bg-[var(--ds-bg-hover)]"
             >
               <span className="flex items-center gap-2 truncate">
                 <Plus
-                  className="h-3.5 w-3.5 shrink-0 text-[#A1A1AA] group-hover:text-[#FAFAFA]"
+                  className="h-3.5 w-3.5 shrink-0 text-[var(--ds-text-secondary)] group-hover:text-[var(--ds-text-primary)]"
                   strokeWidth={1.75}
                 />
                 <span className="truncate">New Conversation</span>
               </span>
-              <span className="shrink-0 rounded bg-white/[0.05] px-1.5 py-0.5 font-mono text-[10px] text-[#71717A]">
+              <span className="shrink-0 rounded-[4px] bg-[var(--ds-bg-recessed)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--ds-text-muted)]">
                 Ctrl+N
               </span>
             </button>
@@ -574,7 +597,7 @@ export function Sidebar() {
               aria-label="New agent session"
               title="New Agent Session (role, model & worktree)"
               onClick={() => setNewAgentModalOpen(true)}
-              className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#1A1A20] text-[#A1A1AA] transition-colors hover:bg-[#22222A] hover:text-[#FAFAFA]"
+              className="ds-focus-ring ds-border inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-[6px] bg-[var(--ds-bg-elevated)] text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
             >
               <Bot className="h-3.5 w-3.5" strokeWidth={1.6} />
             </button>
@@ -584,9 +607,9 @@ export function Sidebar() {
             type="button"
             data-testid={sidebarOpen ? "sidebar-reflexes-btn" : undefined}
             onClick={openReflexes}
-            className="flex h-7 w-full items-center gap-2 rounded-lg px-2.5 text-[12.5px] font-medium text-[#B4B4BE] transition-colors hover:bg-white/[0.04] hover:text-[#FAFAFA]"
+            className="ds-focus-ring flex h-7 w-full items-center gap-2 rounded-[6px] px-2.5 text-[12.5px] font-normal text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
           >
-            <Zap className="h-3.5 w-3.5 text-[#8E8E99]" strokeWidth={1.5} />
+            <Zap className="h-3.5 w-3.5 text-[var(--ds-text-muted)]" strokeWidth={1.5} />
             <span>Reflexes</span>
           </button>
 
@@ -594,9 +617,9 @@ export function Sidebar() {
             type="button"
             data-testid={sidebarOpen ? "sidebar-arena-btn" : undefined}
             onClick={() => openArena()}
-            className="flex h-7 w-full items-center gap-2 rounded-lg px-2.5 text-[12.5px] font-medium text-[#B4B4BE] transition-colors hover:bg-white/[0.04] hover:text-[#FAFAFA]"
+            className="ds-focus-ring flex h-7 w-full items-center gap-2 rounded-[6px] px-2.5 text-[12.5px] font-normal text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
           >
-            <Swords className="h-3.5 w-3.5 text-[#8E8E99]" strokeWidth={1.5} />
+            <Swords className="h-3.5 w-3.5 text-[var(--ds-text-muted)]" strokeWidth={1.5} />
             <span>Arena</span>
           </button>
 
@@ -604,9 +627,9 @@ export function Sidebar() {
             type="button"
             data-testid={sidebarOpen ? "sidebar-automations-btn" : undefined}
             onClick={() => openSettings("automations")}
-            className="flex h-7 w-full items-center gap-2 rounded-lg px-2.5 text-[12.5px] font-medium text-[#B4B4BE] transition-colors hover:bg-white/[0.04] hover:text-[#FAFAFA]"
+            className="ds-focus-ring flex h-7 w-full items-center gap-2 rounded-[6px] px-2.5 text-[12.5px] font-normal text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
           >
-            <Clock className="h-3.5 w-3.5 text-[#8E8E99]" strokeWidth={1.5} />
+            <Clock className="h-3.5 w-3.5 text-[var(--ds-text-muted)]" strokeWidth={1.5} />
             <span>Automations</span>
           </button>
 
@@ -614,9 +637,9 @@ export function Sidebar() {
             type="button"
             data-testid={sidebarOpen ? "sidebar-plugins-btn" : undefined}
             onClick={() => openSettings("plugins")}
-            className="flex h-7 w-full items-center gap-2 rounded-lg px-2.5 text-[12.5px] font-medium text-[#B4B4BE] transition-colors hover:bg-white/[0.04] hover:text-[#FAFAFA]"
+            className="ds-focus-ring flex h-7 w-full items-center gap-2 rounded-[6px] px-2.5 text-[12.5px] font-normal text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
           >
-            <Blocks className="h-3.5 w-3.5 text-[#8E8E99]" strokeWidth={1.5} />
+            <Blocks className="h-3.5 w-3.5 text-[var(--ds-text-muted)]" strokeWidth={1.5} />
             <span>Plugins</span>
           </button>
         </div>
@@ -631,7 +654,7 @@ export function Sidebar() {
                 data-testid="sidebar-projects-toggle"
                 aria-expanded={projectsSectionOpen}
                 onClick={() => setProjectsSectionOpen((prev) => !prev)}
-                className="flex items-center gap-1 text-[11px] font-medium text-[#71717A] transition-colors hover:text-[#D4D4D8]"
+                className="flex items-center gap-1 text-[11px] font-medium text-[var(--ds-text-muted)] transition-colors hover:text-[var(--ds-text-primary)]"
               >
                 <span>Projects</span>
                 {projectsSectionOpen ? (
@@ -646,7 +669,7 @@ export function Sidebar() {
                 aria-label="New project"
                 title="New Project"
                 onClick={() => setNewProjectModalOpen(true)}
-                className="inline-flex h-5 w-5 items-center justify-center rounded text-[#71717A] transition-colors hover:bg-white/[0.06] hover:text-[#FAFAFA]"
+                className="ds-focus-ring inline-flex h-5 w-5 items-center justify-center rounded-[4px] text-[var(--ds-text-muted)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
               >
                 <Plus className="h-3 w-3" strokeWidth={1.75} />
               </button>
@@ -658,7 +681,7 @@ export function Sidebar() {
                   <button
                     type="button"
                     onClick={() => setNewProjectModalOpen(true)}
-                    className="px-2.5 py-1.5 text-left text-[11.5px] text-[#52525B] transition-colors hover:text-[#A1A1AA]"
+                    className="px-2.5 py-1.5 text-left text-[11.5px] text-[var(--ds-text-muted)] transition-colors hover:text-[var(--ds-text-primary)]"
                   >
                     Add a project folder…
                   </button>
@@ -669,7 +692,7 @@ export function Sidebar() {
                     const isActiveProject = project.id === activeProjectId;
                     return (
                       <div key={project.id} className="flex flex-col gap-0.5">
-                        <div className="group flex items-center justify-between rounded-lg pr-1 hover:bg-white/[0.03]">
+                        <div className="group flex items-center justify-between rounded-[6px] pr-1 hover:bg-[var(--ds-bg-hover)]">
                           <button
                             type="button"
                             data-testid={`sidebar-project-${project.id}`}
@@ -677,18 +700,18 @@ export function Sidebar() {
                             onClick={() => handleProjectHeaderClick(project.id)}
                             className={`flex min-w-0 flex-1 items-center gap-2 px-2 py-1 text-left text-[12px] transition-colors ${
                               isActiveProject
-                                ? "font-medium text-[#E4E4E7]"
-                                : "text-[#8E8E99] hover:text-[#D4D4D8]"
+                                ? "font-medium text-[var(--ds-text-primary)]"
+                                : "text-[var(--ds-text-secondary)] hover:text-[var(--ds-text-primary)]"
                             }`}
                           >
                             {expanded ? (
                               <FolderOpen
-                                className="h-3.5 w-3.5 shrink-0 text-[#71717A]"
+                                className="h-3.5 w-3.5 shrink-0 text-[var(--ds-text-muted)]"
                                 strokeWidth={1.5}
                               />
                             ) : (
                               <Folder
-                                className="h-3.5 w-3.5 shrink-0 text-[#71717A]"
+                                className="h-3.5 w-3.5 shrink-0 text-[var(--ds-text-muted)]"
                                 strokeWidth={1.5}
                               />
                             )}
@@ -704,7 +727,7 @@ export function Sidebar() {
                               setCollapsedProjects((prev) => ({ ...prev, [project.id]: false }));
                               void startNewConversation(project.id);
                             }}
-                            className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-[#71717A] opacity-0 transition-opacity hover:bg-white/[0.08] hover:text-[#FAFAFA] focus:opacity-100 group-hover:opacity-100"
+                            className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-[4px] text-[var(--ds-text-muted)] opacity-0 transition-opacity hover:bg-[var(--ds-bg-active)] hover:text-[var(--ds-text-primary)] focus:opacity-100 group-hover:opacity-100"
                           >
                             <Plus className="h-3 w-3" strokeWidth={1.75} />
                           </button>
@@ -742,8 +765,8 @@ export function Sidebar() {
                 }}
                 className={`flex items-center gap-1 text-[11px] font-medium transition-colors ${
                   activeProjectId === GENERAL_PROJECT_ID
-                    ? "text-[#A1A1AA] hover:text-[#FAFAFA]"
-                    : "text-[#71717A] hover:text-[#D4D4D8]"
+                    ? "text-[var(--ds-text-secondary)] hover:text-[var(--ds-text-primary)]"
+                    : "text-[var(--ds-text-muted)] hover:text-[var(--ds-text-primary)]"
                 }`}
               >
                 <span>Conversations</span>
@@ -762,7 +785,7 @@ export function Sidebar() {
                   setConversationsSectionOpen(true);
                   void startNewConversation(GENERAL_PROJECT_ID);
                 }}
-                className="inline-flex h-5 w-5 items-center justify-center rounded text-[#71717A] transition-colors hover:bg-white/[0.06] hover:text-[#FAFAFA]"
+                className="ds-focus-ring inline-flex h-5 w-5 items-center justify-center rounded-[4px] text-[var(--ds-text-muted)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
               >
                 <Plus className="h-3 w-3" strokeWidth={1.75} />
               </button>
@@ -771,7 +794,7 @@ export function Sidebar() {
             {conversationsSectionOpen && (
               <div data-testid="session-list">
                 {generalSessions.length === 0 ? (
-                  <p className="px-2.5 py-1.5 text-[11.5px] text-[#52525B]">
+                  <p className="px-2.5 py-1.5 text-[11.5px] text-[var(--ds-text-muted)]">
                     No conversations yet.
                   </p>
                 ) : (
@@ -784,27 +807,44 @@ export function Sidebar() {
           </div>
         </div>
 
-        {/* Bottom Settings link */}
-        <div className="mt-2 pt-1">
+        {/* Bottom Settings & Theme controls */}
+        <div className="mt-2 flex items-center gap-1 pt-1">
           <button
             type="button"
             data-testid={sidebarOpen ? "settings-btn" : undefined}
             title="Settings (Ctrl+,)"
             onClick={() => openSettings(pendingReviewCount > 0 ? "review" : "projects")}
-            className="flex h-8 w-full items-center justify-between rounded-lg px-2.5 text-[12.5px] font-medium text-[#B4B4BE] transition-colors hover:bg-white/[0.04] hover:text-[#FAFAFA]"
+            className="ds-focus-ring flex h-8 min-w-0 flex-1 items-center justify-between rounded-[6px] px-2.5 text-[12.5px] font-normal text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
           >
             <span className="flex items-center gap-2">
-              <Settings className="h-3.5 w-3.5 text-[#8E8E99]" strokeWidth={1.5} />
+              <Settings className="h-3.5 w-3.5 text-[var(--ds-text-muted)]" strokeWidth={1.5} />
               <span>Settings</span>
             </span>
             {pendingReviewCount > 0 && (
               <span
                 data-testid={sidebarOpen ? "settings-pending-badge" : undefined}
                 title={`${pendingReviewCount} pending review proposals`}
-                className="inline-flex min-w-[16px] items-center justify-center rounded-full bg-white/[0.08] px-1.5 font-mono text-[10px] leading-4 font-medium text-[#93c5fd]"
+                className="inline-flex min-w-[16px] items-center justify-center rounded-full bg-[var(--ds-accent-soft)] px-1.5 font-mono text-[10px] leading-4 font-medium text-[var(--ds-accent)]"
               >
                 {pendingReviewCount}
               </span>
+            )}
+          </button>
+
+          <button
+            type="button"
+            data-testid={sidebarOpen ? "theme-toggle-btn" : undefined}
+            aria-label={
+              resolvedTheme === "light" ? "Switch to dark theme" : "Switch to light theme"
+            }
+            title={resolvedTheme === "light" ? "Switch to Dark theme" : "Switch to Light theme"}
+            onClick={toggleTheme}
+            className="ds-focus-ring inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-[6px] text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
+          >
+            {resolvedTheme === "light" ? (
+              <Moon className="h-3.5 w-3.5" strokeWidth={1.5} />
+            ) : (
+              <Sun className="h-3.5 w-3.5" strokeWidth={1.5} />
             )}
           </button>
         </div>

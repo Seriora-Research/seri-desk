@@ -56,12 +56,13 @@ const EXPIRING_SOON_MS = 15 * 60 * 1000;
 
 function subscriptionExpiryBadge(account: SubscriptionAccountView_Serialize): {
   label: string;
-  className: string;
+  dotColor?: string;
+  variant?: "default" | "muted" | "subtle";
 } {
   if (!account.connected) {
     return {
       label: "Disconnected",
-      className: "bg-white/[0.04] text-[#71717A]",
+      variant: "muted",
     };
   }
   if (account.expiresAtMs !== null) {
@@ -69,19 +70,19 @@ function subscriptionExpiryBadge(account: SubscriptionAccountView_Serialize): {
     if (remaining <= 0) {
       return {
         label: "Expired",
-        className: "bg-[#241316] text-[#fca5a5]",
+        dotColor: "var(--ds-status-red)",
       };
     }
     if (remaining <= EXPIRING_SOON_MS) {
       return {
         label: "Expiring soon",
-        className: "bg-[#1f1910] text-[#fcd34d]",
+        dotColor: "var(--ds-status-orange)",
       };
     }
   }
   return {
     label: "Connected",
-    className: "bg-[#102018] text-[#86efac]",
+    dotColor: "var(--ds-status-green-mid)",
   };
 }
 
@@ -420,36 +421,41 @@ export function SubscriptionsSettings() {
   return (
     <div className="flex flex-col gap-5" data-testid="subscriptions-settings">
       <div>
-        <h3 className="text-sm font-medium text-[var(--text-primary)]">Consumer Subscriptions</h3>
-        <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
+        <h3 className="text-[13px] font-semibold tracking-[-0.015em] text-[var(--ds-text-primary)]">
+          Consumer Subscriptions
+        </h3>
+        <p className="mt-0.5 text-xs text-[var(--ds-text-secondary)]">
           Connect one or more ChatGPT or Grok subscriptions via OAuth. Subscription requests never
           silently fall back to a metered API key.
         </p>
       </div>
 
       {loadError && (
-        <div role="alert" className="rounded-lg bg-[#241316] px-3 py-2 text-xs text-[#fca5a5]">
+        <div
+          role="alert"
+          className="rounded-[6px] bg-[var(--ds-danger-bg)] px-3 py-2 text-xs text-[var(--ds-danger-text)]"
+        >
           {loadError}
         </div>
       )}
 
       <section
         data-testid="add-subscription-card"
-        className="flex flex-col gap-3.5 rounded-xl bg-white/[0.025] p-4"
+        className="ds-border flex flex-col gap-3.5 rounded-[12px] bg-[var(--ds-bg-canvas)] p-4"
       >
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2">
-            <Sparkles className="h-3.5 w-3.5 text-[#93c5fd]" strokeWidth={1.5} />
-            <h4 className="text-[13px] font-semibold tracking-[-0.01em] text-[#FAFAFA]">
+            <Sparkles className="h-3.5 w-3.5 text-[var(--ds-accent)]" strokeWidth={1.5} />
+            <h4 className="text-[13px] font-semibold tracking-[-0.015em] text-[var(--ds-text-primary)]">
               Connect a Subscription
             </h4>
           </div>
-          <Badge className="bg-[#141e33] text-[#93c5fd]">OAuth Sub</Badge>
+          <Badge dotColor="var(--ds-status-blue)">OAuth Sub</Badge>
         </div>
 
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <label className="flex flex-col gap-1.5">
-            <span className="text-xs font-medium text-[#A1A1AA]">Service</span>
+            <span className="text-xs font-normal text-[var(--ds-text-secondary)]">Service</span>
             <select
               value={selectedService}
               data-testid="subscription-service-select"
@@ -458,12 +464,18 @@ export function SubscriptionsSettings() {
                 setSelectedService(event.target.value as SubscriptionServiceId);
                 setFeedback(null);
               }}
-              className="h-8 rounded-lg bg-white/[0.045] px-2.5 text-xs text-[#FAFAFA] focus:bg-white/[0.07] focus:outline-none focus:ring-1 focus:ring-white/[0.16] disabled:opacity-50"
+              className="ds-input h-8 px-2.5 text-xs transition-shadow disabled:opacity-50"
             >
-              <option value="openai" className="bg-[#131317]">
+              <option
+                value="openai"
+                className="bg-[var(--ds-bg-elevated)] text-[var(--ds-text-primary)]"
+              >
                 ChatGPT (OpenAI / Codex)
               </option>
-              <option value="xai" className="bg-[#131317]">
+              <option
+                value="xai"
+                className="bg-[var(--ds-bg-elevated)] text-[var(--ds-text-primary)]"
+              >
                 Grok (xAI)
               </option>
             </select>
@@ -526,8 +538,8 @@ export function SubscriptionsSettings() {
         </div>
 
         {connectingService === "openai" && (
-          <div className="flex items-center gap-2 rounded-lg bg-white/[0.04] px-3 py-2 text-xs text-[#A1A1AA]">
-            <Loader2 className="h-3.5 w-3.5 animate-spin text-[#FAFAFA]" />
+          <div className="flex items-center gap-2 rounded-[6px] bg-[var(--ds-bg-recessed)] px-3 py-2 text-xs text-[var(--ds-text-secondary)]">
+            <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--ds-accent)]" />
             <span>Complete ChatGPT sign-in in your browser. Waiting for loopback callback...</span>
           </div>
         )}
@@ -535,11 +547,11 @@ export function SubscriptionsSettings() {
         {challenge && (
           <div
             data-testid="grok-device-challenge"
-            className="flex flex-col gap-2.5 rounded-lg bg-white/[0.04] p-3"
+            className="ds-border flex flex-col gap-2.5 rounded-[12px] bg-[var(--ds-bg-elevated)] p-3"
           >
             <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2 text-xs text-[#A1A1AA]">
-                <Loader2 className="h-3.5 w-3.5 animate-spin text-[#FAFAFA]" />
+              <div className="flex items-center gap-2 text-xs text-[var(--ds-text-secondary)]">
+                <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--ds-accent)]" />
                 <span>Enter this code in your browser to authorize Seri:</span>
               </div>
               <Button variant="ghost" size="sm" onClick={() => void handleCopyCode()}>
@@ -560,7 +572,7 @@ export function SubscriptionsSettings() {
             <div className="flex flex-wrap items-center justify-between gap-2">
               <code
                 data-testid="grok-user-code"
-                className="rounded-md bg-white/[0.06] px-3 py-1.5 font-mono text-sm font-medium tracking-widest text-[#FAFAFA]"
+                className="rounded-[6px] bg-[var(--ds-bg-recessed)] px-3 py-1.5 font-mono text-sm font-medium tracking-widest text-[var(--ds-text-primary)]"
               >
                 {challenge.userCode}
               </code>
@@ -569,7 +581,7 @@ export function SubscriptionsSettings() {
                 target="_blank"
                 rel="noreferrer"
                 data-testid="grok-verification-link"
-                className="inline-flex items-center gap-1.5 text-xs text-[#FAFAFA] underline decoration-[#52525B] underline-offset-4 hover:decoration-[#FAFAFA]"
+                className="inline-flex items-center gap-1.5 text-xs text-[var(--ds-accent)] hover:text-[var(--ds-accent-hover)] hover:underline"
               >
                 <span>Open verification page</span>
                 <ExternalLink className="h-3 w-3" strokeWidth={1.5} />
@@ -582,23 +594,23 @@ export function SubscriptionsSettings() {
           <div
             data-testid="subscription-feedback"
             role={feedback.tone === "error" ? "alert" : "status"}
-            className={`rounded-lg px-2.5 py-2 text-xs ${
+            className={`rounded-[6px] px-2.5 py-2 text-xs ${
               feedback.tone === "error"
-                ? "bg-[#241316] text-[#fca5a5]"
-                : "bg-[#102018] text-[#86efac]"
+                ? "bg-[var(--ds-danger-bg)] text-[var(--ds-danger-text)]"
+                : "bg-[var(--ds-success-bg)] text-[var(--ds-success-text)]"
             }`}
           >
             {feedback.message}
           </div>
         )}
 
-        <div className="border-t border-white/[0.06] pt-2.5">
+        <div className="border-t border-[var(--ds-border-color)] pt-2.5">
           <button
             type="button"
             data-testid="subscription-advanced-toggle"
             aria-expanded={advancedOpen}
             onClick={() => setAdvancedOpen((prev) => !prev)}
-            className="flex items-center gap-1.5 text-xs text-[#8E8E99] transition-colors hover:text-[#FAFAFA]"
+            className="ds-focus-ring flex items-center gap-1.5 rounded-[6px] text-xs text-[var(--ds-text-secondary)] transition-colors hover:text-[var(--ds-text-primary)]"
           >
             {advancedOpen ? (
               <ChevronDown className="h-3.5 w-3.5" strokeWidth={1.5} />
@@ -612,12 +624,9 @@ export function SubscriptionsSettings() {
             <div className="mt-3 flex flex-col gap-3">
               <div
                 data-testid="subscription-borrowed-warning"
-                className="flex items-start gap-2 rounded-lg bg-[#1f1910] px-3 py-2 text-[11px] leading-relaxed text-[#e4c47a]"
+                className="flex items-start gap-2 rounded-[6px] bg-[var(--ds-warning-bg)] px-3 py-2 text-[11px] leading-relaxed text-[var(--ds-warning-text)]"
               >
-                <AlertTriangle
-                  className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#fbbf24]"
-                  strokeWidth={1.5}
-                />
+                <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" strokeWidth={1.5} />
                 <span>{activeBorrowedWarning}</span>
               </div>
 
@@ -740,21 +749,21 @@ export function SubscriptionsSettings() {
       </section>
 
       <section
-        className="flex flex-col gap-2 border-t border-white/[0.06] pt-6"
+        className="flex flex-col gap-2 border-t border-[var(--ds-border-color)] pt-6"
         data-testid="connected-subscriptions-list"
       >
-        <h4 className="text-[13px] font-semibold tracking-[-0.01em] text-[#FAFAFA]">
+        <h4 className="text-[13px] font-semibold tracking-[-0.015em] text-[var(--ds-text-primary)]">
           Connected Subscriptions ({subscriptions.length})
         </h4>
 
         {subscriptionsLoading && !credentialAccounts ? (
-          <p className="py-2 text-xs text-[#71717A]">Loading subscriptions...</p>
+          <p className="py-2 text-xs text-[var(--ds-text-muted)]">Loading subscriptions...</p>
         ) : subscriptions.length === 0 ? (
-          <p className="py-2 text-xs text-[#71717A]">
+          <p className="py-2 text-xs text-[var(--ds-text-muted)]">
             No subscriptions connected yet. Choose ChatGPT or Grok above to add an account.
           </p>
         ) : (
-          <div className="divide-y divide-white/[0.06]">
+          <div className="divide-y divide-[var(--ds-border-color)]">
             {subscriptions.map((account) => {
               const expiry = subscriptionExpiryBadge(account);
               const isBusy = busyAccountId === account.id || reconnectingId === account.id;
@@ -766,9 +775,11 @@ export function SubscriptionsSettings() {
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex min-w-0 flex-wrap items-center gap-2">
-                      <Badge className="bg-[#141e33] text-[#93c5fd]">Sub</Badge>
-                      <span className="text-xs text-[#A1A1AA]">{account.serviceDisplayName}</span>
-                      <span aria-hidden="true" className="text-xs text-[#52525B]">
+                      <Badge dotColor="var(--ds-status-blue)">Sub</Badge>
+                      <span className="text-xs text-[var(--ds-text-secondary)]">
+                        {account.serviceDisplayName}
+                      </span>
+                      <span aria-hidden="true" className="text-xs text-[var(--ds-text-muted)]">
                         ·
                       </span>
                       <AccountLabelEditor
@@ -777,12 +788,14 @@ export function SubscriptionsSettings() {
                         disabled={isBusy}
                         onRename={(nextLabel) => handleRename(account.id, nextLabel)}
                       />
-                      <Badge className={expiry.className}>{expiry.label}</Badge>
+                      <Badge variant={expiry.variant} dotColor={expiry.dotColor}>
+                        {expiry.label}
+                      </Badge>
                       {account.planType && <Badge variant="subtle">{account.planType}</Badge>}
                       {account.isDefault && (
                         <Badge
                           data-testid={`default-account-badge-${account.id}`}
-                          className="bg-[#141e33] text-[#93c5fd]"
+                          dotColor="var(--ds-status-blue)"
                         >
                           Active
                         </Badge>
@@ -830,7 +843,7 @@ export function SubscriptionsSettings() {
                   </div>
 
                   {account.accountId && (
-                    <p className="font-mono text-[11px] text-[var(--text-muted)]">
+                    <p className="font-mono text-[11px] text-[var(--ds-text-muted)]">
                       Account ID: {account.accountId}
                     </p>
                   )}
@@ -842,7 +855,7 @@ export function SubscriptionsSettings() {
       </section>
 
       <section
-        className="flex flex-col gap-3 border-t border-white/[0.06] pt-6"
+        className="flex flex-col gap-3 border-t border-[var(--ds-border-color)] pt-6"
         data-testid="antigravity-acp-section"
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -852,22 +865,22 @@ export function SubscriptionsSettings() {
               credentialKind="subscription"
               className="h-4 w-4 shrink-0"
             />
-            <h4 className="text-[13px] font-semibold tracking-[-0.01em] text-[#FAFAFA]">
+            <h4 className="text-[13px] font-semibold tracking-[-0.015em] text-[var(--ds-text-primary)]">
               Google Antigravity
             </h4>
-            <Badge className="bg-[#141e33] text-[#93c5fd]">ACP</Badge>
+            <Badge dotColor="var(--ds-status-blue)">ACP</Badge>
             {acpStatus?.binaryFound ? (
               acpStatus.authenticated ? (
-                <Badge data-testid="acp-status-badge" className="bg-[#102018] text-[#86efac]">
+                <Badge data-testid="acp-status-badge" dotColor="var(--ds-status-green-mid)">
                   Connected
                 </Badge>
               ) : (
-                <Badge data-testid="acp-status-badge" className="bg-[#1f1910] text-[#fcd34d]">
+                <Badge data-testid="acp-status-badge" dotColor="var(--ds-status-orange)">
                   Sign in required
                 </Badge>
               )
             ) : (
-              <Badge data-testid="acp-status-badge" className="bg-white/[0.04] text-[#71717A]">
+              <Badge data-testid="acp-status-badge" variant="muted">
                 {acpLoading && !acpStatus ? "Checking..." : "CLI not found"}
               </Badge>
             )}
@@ -948,14 +961,14 @@ export function SubscriptionsSettings() {
           </div>
         </div>
 
-        <p className="text-xs text-[#A1A1AA]">
-          Uses the official <code className="font-mono text-[#D4D4D8]">agy acp</code> runtime with
-          your Google AI Ultra / Antigravity limits. Seri never extracts or stores Google OAuth
-          tokens.
+        <p className="text-xs text-[var(--ds-text-secondary)]">
+          Uses the official <code className="font-mono text-[var(--ds-text-primary)]">agy acp</code>{" "}
+          runtime with your Google AI Ultra / Antigravity limits. Seri never extracts or stores
+          Google OAuth tokens.
         </p>
 
         {acpStatus?.binaryFound ? (
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-[#71717A]">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-[var(--ds-text-muted)]">
             {acpStatus.binaryPath && (
               <span className="truncate font-mono" title={acpStatus.binaryPath}>
                 {acpStatus.binaryPath}
@@ -969,14 +982,17 @@ export function SubscriptionsSettings() {
           </div>
         ) : (
           acpStatus && (
-            <p className="text-[11.5px] text-[#A1A1AA]" data-testid="acp-install-hint">
+            <p
+              className="text-[11.5px] text-[var(--ds-text-secondary)]"
+              data-testid="acp-install-hint"
+            >
               {acpStatus.installHint}
             </p>
           )
         )}
 
         {acpStatus?.lastError && !acpFeedback && (
-          <p className="text-[11.5px] text-[#fca5a5]" data-testid="acp-last-error">
+          <p className="text-[11.5px] text-[var(--ds-danger-text)]" data-testid="acp-last-error">
             {acpStatus.lastError}
           </p>
         )}
@@ -985,7 +1001,9 @@ export function SubscriptionsSettings() {
           <p
             data-testid="acp-feedback"
             className={`text-[11.5px] ${
-              acpFeedback.tone === "success" ? "text-[#86efac]" : "text-[#fca5a5]"
+              acpFeedback.tone === "success"
+                ? "text-[var(--ds-success-text)]"
+                : "text-[var(--ds-danger-text)]"
             }`}
           >
             {acpFeedback.message}
@@ -997,7 +1015,7 @@ export function SubscriptionsSettings() {
             type="button"
             data-testid="acp-binary-path-toggle"
             onClick={() => setAcpPathOpen((prev) => !prev)}
-            className="inline-flex w-fit items-center gap-1 text-[11.5px] text-[#71717A] transition-colors hover:text-[#D4D4D8]"
+            className="ds-focus-ring inline-flex w-fit items-center gap-1 rounded-[6px] text-[11.5px] text-[var(--ds-text-muted)] transition-colors hover:text-[var(--ds-text-primary)]"
           >
             {acpPathOpen ? (
               <ChevronDown className="h-3 w-3" strokeWidth={1.6} />

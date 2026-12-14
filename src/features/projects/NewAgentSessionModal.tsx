@@ -121,22 +121,24 @@ export function NewAgentSessionModal() {
       aria-modal="true"
       aria-label="New agent session"
       data-testid="new-agent-modal"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-[var(--ds-backdrop)] p-4 backdrop-blur-[2px]"
     >
       <form
         onSubmit={(e) => void handleSubmit(e)}
-        className="flex w-full max-w-md flex-col gap-4 rounded-xl bg-[#111114] p-5 shadow-2xl ring-1 ring-white/[0.08]"
+        className="ds-modal ds-animate-modal flex w-full max-w-md flex-col gap-4 rounded-[12px] bg-[var(--ds-bg-elevated)] p-5 text-[var(--ds-text-primary)]"
       >
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
-            <Bot className="h-4 w-4 text-[#A1A1AA]" strokeWidth={1.6} />
-            <h2 className="text-[14px] font-semibold text-[#FAFAFA]">New Agent Session</h2>
+            <Bot className="h-4 w-4 text-[var(--ds-text-secondary)]" strokeWidth={1.6} />
+            <h2 className="text-[14px] font-medium tracking-[-0.02em] text-[var(--ds-text-primary)]">
+              New Agent Session
+            </h2>
           </div>
           <button
             type="button"
             aria-label="Close"
             onClick={() => setNewAgentModalOpen(false)}
-            className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[#71717A] transition-colors hover:bg-white/[0.06] hover:text-[#FAFAFA]"
+            className="ds-focus-ring inline-flex h-6 w-6 items-center justify-center rounded-[6px] text-[var(--ds-text-muted)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
           >
             <X className="h-3.5 w-3.5" strokeWidth={1.6} />
           </button>
@@ -144,7 +146,7 @@ export function NewAgentSessionModal() {
 
         <div className="grid grid-cols-2 gap-3">
           <label className="flex flex-col gap-1">
-            <span className="text-[11px] font-medium text-[#A1A1AA]">Handle</span>
+            <span className="text-[11px] font-normal text-[var(--ds-text-secondary)]">Handle</span>
             <input
               ref={handleInputRef}
               type="text"
@@ -152,36 +154,44 @@ export function NewAgentSessionModal() {
               placeholder="reviewer"
               value={agentName}
               onChange={(e) => setAgentName(e.target.value)}
-              className="h-8 rounded-lg bg-white/[0.04] px-2.5 text-[12.5px] text-[#FAFAFA] placeholder:text-[#52525B] focus:outline-none focus:ring-1 focus:ring-white/20"
+              className="ds-input h-8 px-2.5 text-[12.5px]"
             />
           </label>
           <label className="flex flex-col gap-1">
-            <span className="text-[11px] font-medium text-[#A1A1AA]">Title (optional)</span>
+            <span className="text-[11px] font-normal text-[var(--ds-text-secondary)]">
+              Title (optional)
+            </span>
             <input
               type="text"
               data-testid="new-agent-title-input"
               placeholder="Security Reviewer"
               value={title}
               onChange={(e) => setTitle(e.target.value)}
-              className="h-8 rounded-lg bg-white/[0.04] px-2.5 text-[12.5px] text-[#FAFAFA] placeholder:text-[#52525B] focus:outline-none focus:ring-1 focus:ring-white/20"
+              className="ds-input h-8 px-2.5 text-[12.5px]"
             />
           </label>
         </div>
 
         {availableModels.length > 0 && (
           <label className="flex flex-col gap-1">
-            <span className="text-[11px] font-medium text-[#A1A1AA]">Model &amp; Account</span>
+            <span className="text-[11px] font-normal text-[var(--ds-text-secondary)]">
+              Model &amp; Account
+            </span>
             <select
               data-testid="new-agent-model-select"
               value={chosenModelKey}
               onChange={(e) => setChosenModelKey(e.target.value)}
-              className="h-8 rounded-lg bg-[#18181d] px-2.5 text-[12px] text-[#FAFAFA] focus:outline-none focus:ring-1 focus:ring-white/20"
+              className="ds-input h-8 px-2.5 text-[12px]"
             >
               {availableModels.map((m) => {
                 const key = modelKey(m);
                 const route = formatAccountRoutePill(m);
                 return (
-                  <option key={key} value={key} className="bg-[#18181d] text-[#FAFAFA]">
+                  <option
+                    key={key}
+                    value={key}
+                    className="bg-[var(--ds-bg-elevated)] text-[var(--ds-text-primary)]"
+                  >
                     {m.displayName} · {route}
                   </option>
                 );
@@ -191,19 +201,21 @@ export function NewAgentSessionModal() {
         )}
 
         <label className="flex flex-col gap-1">
-          <span className="text-[11px] font-medium text-[#A1A1AA]">Role Prompt</span>
+          <span className="text-[11px] font-normal text-[var(--ds-text-secondary)]">
+            Role Prompt
+          </span>
           <textarea
             rows={3}
             data-testid="new-agent-prompt-input"
             placeholder="Persistent instructions for this session (e.g. review diffs skeptically for race conditions and missing error handling)..."
             value={systemPrompt}
             onChange={(e) => setSystemPrompt(e.target.value)}
-            className="rounded-lg bg-white/[0.04] px-2.5 py-2 text-[12.5px] text-[#FAFAFA] placeholder:text-[#52525B] focus:outline-none focus:ring-1 focus:ring-white/20"
+            className="ds-input px-2.5 py-2 text-[12.5px]"
           />
         </label>
 
         <label className="flex flex-col gap-1">
-          <span className="text-[11px] font-medium text-[#A1A1AA]">
+          <span className="text-[11px] font-normal text-[var(--ds-text-secondary)]">
             Initial Mailbox Task (optional)
           </span>
           <input
@@ -212,16 +224,18 @@ export function NewAgentSessionModal() {
             placeholder="Leave empty to create idle, or enter an opening task..."
             value={initialTask}
             onChange={(e) => setInitialTask(e.target.value)}
-            className="h-8 rounded-lg bg-white/[0.04] px-2.5 text-[12.5px] text-[#FAFAFA] placeholder:text-[#52525B] focus:outline-none focus:ring-1 focus:ring-white/20"
+            className="ds-input h-8 px-2.5 text-[12.5px]"
           />
         </label>
 
-        <div className="flex items-center justify-between rounded-lg bg-white/[0.03] px-3 py-2">
+        <div className="flex items-center justify-between rounded-[6px] bg-[var(--ds-bg-recessed)] px-3 py-2">
           <div className="flex items-center gap-2">
-            <GitBranch className="h-3.5 w-3.5 text-[#8E8E99]" strokeWidth={1.6} />
+            <GitBranch className="h-3.5 w-3.5 text-[var(--ds-text-secondary)]" strokeWidth={1.6} />
             <div className="flex flex-col">
-              <span className="text-[12px] font-medium text-[#E4E4E7]">Isolated Git Worktree</span>
-              <span className="text-[10.5px] text-[#71717A]">
+              <span className="text-[12px] font-medium text-[var(--ds-text-primary)]">
+                Isolated Git Worktree
+              </span>
+              <span className="text-[10.5px] text-[var(--ds-text-muted)]">
                 {canUseWorktree
                   ? chosenModel?.providerId === "antigravity-acp"
                     ? "Recommended for Google Antigravity (ACP) sessions for guaranteed git rollback."
@@ -237,8 +251,8 @@ export function NewAgentSessionModal() {
             disabled={!canUseWorktree}
             data-testid="new-agent-worktree-toggle"
             onClick={() => setWorktreeEnabled((prev) => !prev)}
-            className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors disabled:opacity-35 ${
-              worktreeEnabled ? "bg-[#22c55e]/80" : "bg-white/[0.12]"
+            className={`ds-focus-ring relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors disabled:opacity-35 ${
+              worktreeEnabled ? "bg-[var(--ds-accent)]" : "bg-[var(--ds-border-strong)]"
             }`}
           >
             <span
@@ -249,13 +263,13 @@ export function NewAgentSessionModal() {
           </button>
         </div>
 
-        {localError && <p className="text-[11.5px] text-[#fca5a5]">{localError}</p>}
+        {localError && <p className="text-[11.5px] text-[var(--ds-danger-text)]">{localError}</p>}
 
         <div className="flex items-center justify-end gap-2 pt-1">
           <button
             type="button"
             onClick={() => setNewAgentModalOpen(false)}
-            className="h-8 rounded-lg px-3 text-[12px] text-[#A1A1AA] transition-colors hover:bg-white/[0.05] hover:text-[#FAFAFA]"
+            className="ds-focus-ring h-8 rounded-[6px] px-3 text-[12px] text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
           >
             Cancel
           </button>
@@ -263,7 +277,7 @@ export function NewAgentSessionModal() {
             type="submit"
             disabled={submitting}
             data-testid="new-agent-submit-btn"
-            className="h-8 rounded-lg bg-[#FAFAFA] px-3.5 text-[12px] font-medium text-[#09090B] transition-opacity hover:opacity-90 disabled:opacity-45"
+            className="ds-focus-ring h-8 rounded-[6px] bg-[var(--ds-bg-inverted)] px-3.5 text-[12px] font-medium text-[var(--ds-text-inverted)] transition-colors hover:bg-[var(--ds-bg-inverted-hover)] disabled:opacity-45"
           >
             {submitting ? "Creating..." : "Create Agent"}
           </button>

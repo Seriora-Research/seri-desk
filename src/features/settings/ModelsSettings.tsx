@@ -185,31 +185,33 @@ export function ModelsSettings() {
     <div className="flex h-full flex-col gap-4">
       <div className="flex items-start justify-between gap-3">
         <div>
-          <h3 className="text-[13px] font-semibold tracking-[-0.01em] text-[#FAFAFA]">Models</h3>
-          <p className="mt-0.5 text-xs text-[#71717A]">
+          <h3 className="text-[13px] font-semibold tracking-[-0.015em] text-[var(--ds-text-primary)]">
+            Models
+          </h3>
+          <p className="mt-0.5 text-xs text-[var(--ds-text-secondary)]">
             Choose which models appear in the chat model selector. All tool-capable models remain
             searchable here.
           </p>
         </div>
-        <button
-          type="button"
+        <Button
+          variant="secondary"
+          size="sm"
           disabled={catalogLoading}
           onClick={() => void refreshCatalog(true)}
           aria-label="Refresh model catalog"
           title="Refresh model catalog"
-          className="inline-flex h-7 items-center gap-1.5 rounded-md bg-white/[0.045] px-2.5 text-xs text-[#A1A1AA] transition-colors hover:bg-white/[0.09] hover:text-[#FAFAFA] disabled:opacity-45"
         >
           <RefreshCw
             className={`h-3 w-3 ${catalogLoading ? "animate-spin" : ""}`}
             strokeWidth={1.6}
           />
           <span>Refresh</span>
-        </button>
+        </Button>
       </div>
 
       {curatableModels.length === 0 ? (
-        <div className="flex flex-col items-start gap-3 rounded-xl bg-white/[0.025] p-5">
-          <p className="text-xs leading-relaxed text-[#A1A1AA]">
+        <div className="ds-border flex flex-col items-start gap-3 rounded-[12px] bg-[var(--ds-bg-canvas)] p-5">
+          <p className="text-xs leading-relaxed text-[var(--ds-text-secondary)]">
             No subscriptions, API keys, or local endpoints are connected yet. Connect a service to
             choose which models appear in your chat switcher.
           </p>
@@ -232,8 +234,11 @@ export function ModelsSettings() {
         </div>
       ) : (
         <>
-          <div className="flex items-center gap-2 rounded-lg bg-white/[0.045] px-3 py-2 transition-colors focus-within:bg-white/[0.07] focus-within:ring-1 focus-within:ring-white/[0.16]">
-            <Search className="h-3.5 w-3.5 shrink-0 text-[#71717A]" strokeWidth={1.6} />
+          <div className="ds-input flex items-center gap-2 px-3 py-2 transition-shadow focus-within:shadow-[var(--ds-focus-input)]">
+            <Search
+              className="h-3.5 w-3.5 shrink-0 text-[var(--ds-text-muted)]"
+              strokeWidth={1.6}
+            />
             <input
               ref={searchInputRef}
               type="text"
@@ -242,14 +247,14 @@ export function ModelsSettings() {
               placeholder="Search models, providers, or services..."
               aria-label="Search models"
               data-testid="settings-models-search"
-              className="w-full bg-transparent text-xs text-[#FAFAFA] placeholder:text-[#71717A] focus:outline-none"
+              className="w-full bg-transparent text-xs text-[var(--ds-text-primary)] placeholder:text-[var(--ds-text-muted)] focus:outline-none"
             />
             {query.length > 0 && (
               <button
                 type="button"
                 aria-label="Clear search"
                 onClick={() => setQuery("")}
-                className="rounded p-0.5 text-[#71717A] transition-colors hover:text-[#FAFAFA]"
+                className="ds-focus-ring rounded-[6px] p-0.5 text-[var(--ds-text-muted)] transition-colors hover:text-[var(--ds-text-primary)]"
               >
                 <X className="h-3.5 w-3.5" strokeWidth={1.75} />
               </button>
@@ -257,7 +262,7 @@ export function ModelsSettings() {
           </div>
 
           <div
-            className="flex flex-wrap items-center gap-1.5"
+            className="flex flex-wrap items-center gap-1 rounded-[6px] bg-[var(--ds-bg-recessed)] p-0.5"
             role="tablist"
             aria-label="Filter models"
           >
@@ -267,10 +272,10 @@ export function ModelsSettings() {
               aria-selected={activeFilter === "all"}
               data-testid="models-filter-all"
               onClick={() => setActiveFilter("all")}
-              className={`rounded-md px-2.5 py-1 text-[11.5px] transition-colors ${
+              className={`ds-focus-ring rounded-[6px] px-2.5 py-1 text-[11.5px] transition-colors ${
                 activeFilter === "all"
-                  ? "bg-white/[0.1] font-medium text-[#FAFAFA]"
-                  : "text-[#8E8E99] hover:bg-white/[0.04] hover:text-[#FAFAFA]"
+                  ? "ds-border-small bg-[var(--ds-bg-elevated)] font-medium text-[var(--ds-text-primary)]"
+                  : "text-[var(--ds-text-secondary)] hover:text-[var(--ds-text-primary)]"
               }`}
             >
               All ({curatableModels.length})
@@ -281,10 +286,10 @@ export function ModelsSettings() {
               aria-selected={activeFilter === "enabled"}
               data-testid="models-filter-enabled"
               onClick={() => setActiveFilter("enabled")}
-              className={`rounded-md px-2.5 py-1 text-[11.5px] transition-colors ${
+              className={`ds-focus-ring rounded-[6px] px-2.5 py-1 text-[11.5px] transition-colors ${
                 activeFilter === "enabled"
-                  ? "bg-white/[0.1] font-medium text-[#FAFAFA]"
-                  : "text-[#8E8E99] hover:bg-white/[0.04] hover:text-[#FAFAFA]"
+                  ? "ds-border-small bg-[var(--ds-bg-elevated)] font-medium text-[var(--ds-text-primary)]"
+                  : "text-[var(--ds-text-secondary)] hover:text-[var(--ds-text-primary)]"
               }`}
             >
               Enabled ({enabledCount})
@@ -297,10 +302,10 @@ export function ModelsSettings() {
                 aria-selected={activeFilter === group.id}
                 data-testid={`models-filter-${group.id}`}
                 onClick={() => setActiveFilter(group.id)}
-                className={`rounded-md px-2.5 py-1 text-[11.5px] transition-colors ${
+                className={`ds-focus-ring rounded-[6px] px-2.5 py-1 text-[11.5px] transition-colors ${
                   activeFilter === group.id
-                    ? "bg-white/[0.1] font-medium text-[#FAFAFA]"
-                    : "text-[#8E8E99] hover:bg-white/[0.04] hover:text-[#FAFAFA]"
+                    ? "ds-border-small bg-[var(--ds-bg-elevated)] font-medium text-[var(--ds-text-primary)]"
+                    : "text-[var(--ds-text-secondary)] hover:text-[var(--ds-text-primary)]"
                 }`}
               >
                 {group.label} ({group.items.length})
@@ -310,7 +315,7 @@ export function ModelsSettings() {
 
           <div className="min-h-0 flex-1 space-y-5 overflow-y-auto pr-1">
             {filteredGroups.length === 0 ? (
-              <p className="py-10 text-center text-xs text-[var(--text-muted)]">
+              <p className="py-10 text-center text-xs text-[var(--ds-text-muted)]">
                 No matching models.
               </p>
             ) : (
@@ -325,17 +330,19 @@ export function ModelsSettings() {
                   <section key={group.id} className="space-y-1.5">
                     <div className="flex items-center justify-between gap-2 px-1">
                       <div className="flex items-center gap-2">
-                        <span className="text-[11.5px] font-medium text-[#8E8E99]">
+                        <span className="text-[11.5px] font-medium text-[var(--ds-text-secondary)]">
                           {group.label}
                         </span>
-                        <span className="text-[10.5px] text-[#52525B]">{group.kindTag}</span>
+                        <span className="text-[10.5px] text-[var(--ds-text-muted)]">
+                          {group.kindTag}
+                        </span>
                       </div>
-                      <span className="text-[11px] text-[#71717A]">
+                      <span className="text-[11px] text-[var(--ds-text-muted)]">
                         {enabledInGroup} / {group.items.length} enabled
                       </span>
                     </div>
 
-                    <div className="divide-y divide-white/[0.05]">
+                    <div className="divide-y divide-[var(--ds-border-color)]">
                       {visibleItems.map((entry) => {
                         const { model } = entry;
                         const showSlug = model.modelId !== model.displayName;
@@ -343,7 +350,7 @@ export function ModelsSettings() {
                           <div
                             key={entry.key}
                             data-testid={`settings-model-row-${entry.key}`}
-                            className="flex items-center justify-between gap-3 rounded-lg px-2 py-2 transition-colors hover:bg-white/[0.03]"
+                            className="flex items-center justify-between gap-3 rounded-[6px] px-2 py-2 transition-colors hover:bg-[var(--ds-bg-hover)]"
                           >
                             <div className="flex min-w-0 items-center gap-2.5">
                               <ProviderLogo
@@ -353,15 +360,15 @@ export function ModelsSettings() {
                               />
                               <div className="min-w-0">
                                 <div className="flex items-center gap-2">
-                                  <span className="truncate text-[13px] font-semibold tracking-[-0.01em] text-[#FAFAFA]">
+                                  <span className="truncate text-[13px] font-semibold tracking-[-0.015em] text-[var(--ds-text-primary)]">
                                     {model.displayName}
                                   </span>
-                                  <span className="shrink-0 text-[11px] text-[#71717A]">
+                                  <span className="shrink-0 text-[11px] text-[var(--ds-text-muted)]">
                                     {formatTokenCount(model.contextWindow)}
                                   </span>
                                 </div>
                                 {showSlug && (
-                                  <div className="truncate font-mono text-[11px] text-[#71717A]">
+                                  <div className="truncate font-mono text-[11px] text-[var(--ds-text-muted)]">
                                     {model.modelId}
                                   </div>
                                 )}
@@ -377,16 +384,14 @@ export function ModelsSettings() {
                               onClick={() =>
                                 void setModelVisibility({ [entry.key]: !entry.enabled })
                               }
-                              className={`relative inline-flex h-[18px] w-[32px] shrink-0 cursor-pointer items-center rounded-full transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-white/40 ${
-                                entry.enabled ? "bg-[#FAFAFA]" : "bg-white/[0.16]"
+                              className={`ds-focus-ring relative inline-flex h-[18px] w-[32px] shrink-0 cursor-pointer items-center rounded-full transition-colors ${
+                                entry.enabled ? "bg-[var(--ds-accent)]" : "bg-[var(--ds-bg-active)]"
                               }`}
                             >
                               <span
                                 aria-hidden="true"
-                                className={`pointer-events-none block h-[14px] w-[14px] rounded-full transition-transform ${
-                                  entry.enabled
-                                    ? "translate-x-[16px] bg-[#09090B]"
-                                    : "translate-x-[2px] bg-[#A1A1AA]"
+                                className={`pointer-events-none block h-[14px] w-[14px] rounded-full bg-white shadow-sm transition-transform ${
+                                  entry.enabled ? "translate-x-[16px]" : "translate-x-[2px]"
                                 }`}
                               />
                             </button>
@@ -399,7 +404,7 @@ export function ModelsSettings() {
                       <button
                         type="button"
                         onClick={() => setExpandedGroups((prev) => ({ ...prev, [group.id]: true }))}
-                        className="w-full rounded-lg bg-white/[0.03] py-1.5 text-center text-[11.5px] text-[#8E8E99] transition-colors hover:bg-white/[0.06] hover:text-[#FAFAFA]"
+                        className="ds-focus-ring w-full rounded-[6px] bg-[var(--ds-bg-subtle)] py-1.5 text-center text-[11.5px] text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
                       >
                         Show {hiddenCount} more models in {group.label}
                       </button>

@@ -31,15 +31,19 @@ function isSwarmActiveStatus(status: SwarmRunStatus): boolean {
 
 function WorkerGlyph({ status }: { status: SwarmWorkerStatus }) {
   if (status === "running") {
-    return <SubagentDotsSpinner className="h-3 w-3 shrink-0 text-[#FAFAFA]" />;
+    return <SubagentDotsSpinner className="h-3 w-3 shrink-0 text-[var(--ds-text-primary)]" />;
   }
   if (status === "succeeded") {
-    return <Check className="h-3.5 w-3.5 shrink-0 text-[#4ade80]" strokeWidth={1.9} />;
+    return (
+      <Check className="h-3.5 w-3.5 shrink-0 text-[var(--ds-status-green-mid)]" strokeWidth={1.9} />
+    );
   }
   if (status === "failed") {
-    return <XCircle className="h-3.5 w-3.5 shrink-0 text-[#fca5a5]" strokeWidth={1.8} />;
+    return (
+      <XCircle className="h-3.5 w-3.5 shrink-0 text-[var(--ds-status-red)]" strokeWidth={1.8} />
+    );
   }
-  return <Circle className="h-3 w-3 shrink-0 text-[#3F3F46]" strokeWidth={1.5} />;
+  return <Circle className="h-3 w-3 shrink-0 text-[var(--ds-text-muted)]" strokeWidth={1.5} />;
 }
 
 export interface SwarmInlinePanelProps {
@@ -100,18 +104,21 @@ export function SwarmInlinePanel({ sessionId }: SwarmInlinePanelProps) {
     <section
       data-testid="swarm-inline-panel"
       aria-label="Agent Swarm"
-      className="flex flex-col gap-3.5 py-1"
+      className="flex flex-col gap-3.5 py-1 text-[var(--ds-text-primary)]"
     >
       {/* Quiet borderless header */}
       <div className="flex flex-wrap items-center justify-between gap-2 text-[11.5px]">
-        <div className="flex min-w-0 items-center gap-2 text-[#71717A]">
-          <Network className="h-3.5 w-3.5 shrink-0 text-[#A1A1AA]" strokeWidth={1.6} />
-          <span className="font-medium text-[#D4D4D8]">Swarm</span>
-          <span className="text-[#3F3F46]">·</span>
+        <div className="flex min-w-0 items-center gap-2 text-[var(--ds-text-muted)]">
+          <Network
+            className="h-3.5 w-3.5 shrink-0 text-[var(--ds-text-secondary)]"
+            strokeWidth={1.6}
+          />
+          <span className="font-medium text-[var(--ds-text-primary)]">Swarm</span>
+          <span className="text-[var(--ds-text-muted)] opacity-60">·</span>
           <span>{isolationLabel}</span>
           {run.workers.length > 0 && (
             <>
-              <span className="text-[#3F3F46]">·</span>
+              <span className="text-[var(--ds-text-muted)] opacity-60">·</span>
               <span className="tabular-nums">
                 {doneWorkers}/{run.workers.length} workers
               </span>
@@ -119,8 +126,10 @@ export function SwarmInlinePanel({ sessionId }: SwarmInlinePanelProps) {
           )}
           {run.conflictFiles.length > 0 && (
             <>
-              <span className="text-[#3F3F46]">·</span>
-              <span className="text-[#A1A1AA]">{run.conflictFiles.length} overlap grafted</span>
+              <span className="text-[var(--ds-text-muted)] opacity-60">·</span>
+              <span className="text-[var(--ds-text-secondary)]">
+                {run.conflictFiles.length} overlap grafted
+              </span>
             </>
           )}
         </div>
@@ -132,9 +141,12 @@ export function SwarmInlinePanel({ sessionId }: SwarmInlinePanelProps) {
               data-testid="swarm-stop-btn"
               disabled={stopping}
               onClick={handleStop}
-              className="inline-flex cursor-pointer items-center gap-1.5 rounded-md bg-white/[0.04] px-2 py-0.5 text-[11.5px] text-[#A1A1AA] transition-colors hover:bg-white/[0.08] hover:text-[#FAFAFA] disabled:cursor-default disabled:opacity-60"
+              className="ds-border ds-focus-ring inline-flex cursor-pointer items-center gap-1.5 rounded-[6px] bg-[var(--ds-bg-elevated)] px-2 py-0.5 text-[11.5px] text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-danger-bg)] hover:text-[var(--ds-danger-text)] disabled:cursor-default disabled:opacity-60"
             >
-              <Square className="h-2.5 w-2.5 fill-[#f87171]/25 text-[#f87171]" strokeWidth={1.8} />
+              <Square
+                className="h-2.5 w-2.5 fill-[var(--ds-danger-bg-hover)] text-[var(--ds-danger-text)]"
+                strokeWidth={1.8}
+              />
               <span>{stopping ? "Stopping…" : "Stop"}</span>
             </button>
           ) : (
@@ -143,7 +155,7 @@ export function SwarmInlinePanel({ sessionId }: SwarmInlinePanelProps) {
                 type="button"
                 data-testid="swarm-defaults-btn"
                 onClick={() => openSwarm(run.prompt)}
-                className="inline-flex cursor-pointer items-center gap-1 text-[11.5px] text-[#71717A] transition-colors hover:text-[#D4D4D8]"
+                className="ds-focus-ring inline-flex cursor-pointer items-center gap-1 rounded-[6px] px-1.5 py-0.5 text-[11.5px] text-[var(--ds-text-muted)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
               >
                 <SlidersHorizontal className="h-3 w-3" strokeWidth={1.6} />
                 <span>Defaults</span>
@@ -152,7 +164,7 @@ export function SwarmInlinePanel({ sessionId }: SwarmInlinePanelProps) {
                 type="button"
                 data-testid="swarm-discard-btn"
                 onClick={() => void discardSwarmRun(sessionId)}
-                className="inline-flex cursor-pointer items-center gap-1 text-[11.5px] text-[#71717A] transition-colors hover:text-[#D4D4D8]"
+                className="ds-focus-ring inline-flex cursor-pointer items-center gap-1 rounded-[6px] px-1.5 py-0.5 text-[11.5px] text-[var(--ds-text-muted)] transition-colors hover:bg-[var(--ds-danger-bg)] hover:text-[var(--ds-danger-text)]"
               >
                 <Trash2 className="h-3 w-3" strokeWidth={1.6} />
                 <span>Discard</span>
@@ -165,25 +177,28 @@ export function SwarmInlinePanel({ sessionId }: SwarmInlinePanelProps) {
       {/* Step 1: Plan */}
       <div className="flex items-start gap-2.5">
         {run.status === "planning" ? (
-          <SubagentDotsSpinner className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#FAFAFA]" />
+          <SubagentDotsSpinner className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--ds-text-primary)]" />
         ) : (
-          <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#4ade80]" strokeWidth={2} />
+          <Check
+            className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--ds-status-green-mid)]"
+            strokeWidth={2}
+          />
         )}
         <div className="min-w-0 flex-1">
-          <div className="text-[12.5px] font-medium text-[#E4E4E7]">
+          <div className="text-[12.5px] font-medium text-[var(--ds-text-primary)]">
             {run.status === "planning"
               ? "Planning workstreams…"
               : `Planned ${run.workers.length} workstream${run.workers.length === 1 ? "" : "s"}`}
           </div>
           {run.planSummary && (
-            <p className="mt-0.5 text-[11.5px] text-[#71717A]">{run.planSummary}</p>
+            <p className="mt-0.5 text-[11.5px] text-[var(--ds-text-muted)]">{run.planSummary}</p>
           )}
         </div>
       </div>
 
       {/* Step 2: Workers along subtle vertical hairline */}
       {run.workers.length > 0 && (
-        <div className="ml-1.5 flex flex-col gap-1 border-l border-white/[0.06] pl-4">
+        <div className="ml-1.5 flex flex-col gap-1 border-l border-[var(--ds-border-color)] pl-4">
           {run.workers.map((worker) => {
             const expanded = expandedWorkerId === worker.id;
             const liveLane = live?.lanes.find((l) => l.laneId === worker.id);
@@ -197,29 +212,33 @@ export function SwarmInlinePanel({ sessionId }: SwarmInlinePanelProps) {
             const totalTok = worker.inputTokens + worker.outputTokens;
             return (
               <div key={worker.id} className="flex flex-col">
-                <div className="group flex items-center justify-between gap-2 rounded-md py-1 transition-colors hover:bg-white/[0.025]">
+                <div className="group flex items-center justify-between gap-2 rounded-[6px] px-1.5 py-1 transition-colors hover:bg-[var(--ds-bg-subtle)]">
                   <button
                     type="button"
                     data-testid={`swarm-worker-row-${worker.handle}`}
                     onClick={() => setExpandedWorkerId(expanded ? null : worker.id)}
-                    className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-left"
+                    className="ds-focus-ring flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-[6px] text-left"
                   >
                     <WorkerGlyph status={worker.status} />
-                    <span className="shrink-0 font-mono text-[11.5px] font-medium text-[#E4E4E7]">
+                    <span className="shrink-0 font-mono text-[11.5px] font-medium text-[var(--ds-accent)]">
                       @{worker.handle}
                     </span>
-                    <span className="shrink-0 text-[11px] text-[#52525B]">
+                    <span className="shrink-0 text-[11px] text-[var(--ds-text-muted)]">
                       {worker.modelLabel || worker.modelId}
                     </span>
-                    <span className="truncate text-[11.5px] text-[#8E8E99]">{activity}</span>
+                    <span className="truncate text-[11.5px] text-[var(--ds-text-secondary)]">
+                      {activity}
+                    </span>
                   </button>
 
-                  <div className="flex shrink-0 items-center gap-2.5 text-[11px] tabular-nums text-[#52525B]">
+                  <div className="flex shrink-0 items-center gap-2.5 text-[11px] tabular-nums text-[var(--ds-text-muted)]">
                     {worker.filesTouched > 0 && (
                       <span>
                         {worker.filesTouched}f{" "}
-                        <span className="text-[#4ade80]/80">+{worker.addedLines}</span>{" "}
-                        <span className="text-[#fca5a5]/80">-{worker.removedLines}</span>
+                        <span className="text-[var(--ds-diff-add-text)]">+{worker.addedLines}</span>{" "}
+                        <span className="text-[var(--ds-diff-del-text)]">
+                          -{worker.removedLines}
+                        </span>
                       </span>
                     )}
                     {worker.elapsedMs > 0 && <span>{formatDurationMs(worker.elapsedMs)}</span>}
@@ -229,7 +248,7 @@ export function SwarmInlinePanel({ sessionId }: SwarmInlinePanelProps) {
                       title={`Inspect @${worker.handle} in Split View`}
                       aria-label={`Open @${worker.handle} in Split View`}
                       onClick={() => setSplitSessionId(worker.sessionId)}
-                      className="inline-flex h-5 w-5 cursor-pointer items-center justify-center rounded text-[#52525B] transition-colors hover:bg-white/[0.06] hover:text-[#FAFAFA]"
+                      className="ds-focus-ring inline-flex h-5 w-5 cursor-pointer items-center justify-center rounded-[6px] text-[var(--ds-text-muted)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
                     >
                       <Columns2 className="h-3 w-3" strokeWidth={1.6} />
                     </button>
@@ -237,15 +256,15 @@ export function SwarmInlinePanel({ sessionId }: SwarmInlinePanelProps) {
                 </div>
 
                 {expanded && (
-                  <div className="ml-5 mt-1 mb-2 flex flex-col gap-1 text-[11.5px] text-[#A1A1AA]">
+                  <div className="ml-5 mt-1 mb-2 flex flex-col gap-1 text-[11.5px] text-[var(--ds-text-secondary)]">
                     <p className="leading-relaxed">{worker.brief}</p>
                     {worker.ownedPaths.length > 0 && (
-                      <div className="font-mono text-[10.5px] text-[#52525B]">
+                      <div className="font-mono text-[10.5px] text-[var(--ds-text-muted)]">
                         owns: {worker.ownedPaths.join(", ")}
                       </div>
                     )}
                     {totalTok > 0 && (
-                      <div className="text-[10.5px] text-[#52525B] tabular-nums">
+                      <div className="text-[10.5px] text-[var(--ds-text-muted)] tabular-nums">
                         {formatTokens(worker.inputTokens, worker.outputTokens)}
                       </div>
                     )}
@@ -261,15 +280,15 @@ export function SwarmInlinePanel({ sessionId }: SwarmInlinePanelProps) {
       {run.boardMessages.length > 0 && (
         <div
           data-testid="swarm-coordination-feed"
-          className="ml-1.5 flex flex-col gap-1 border-l border-white/[0.06] pl-4"
+          className="ml-1.5 flex flex-col gap-1 border-l border-[var(--ds-border-color)] pl-4"
         >
-          <div className="flex items-center justify-between text-[11px] text-[#52525B]">
+          <div className="flex items-center justify-between text-[11px] text-[var(--ds-text-muted)]">
             <span>Coordination feed</span>
             {hiddenMailCount > 0 && (
               <button
                 type="button"
                 onClick={() => setShowAllMail((prev) => !prev)}
-                className="cursor-pointer text-[#71717A] transition-colors hover:text-[#D4D4D8]"
+                className="ds-focus-ring cursor-pointer rounded-[6px] text-[var(--ds-text-secondary)] transition-colors hover:text-[var(--ds-text-primary)]"
               >
                 {showAllMail ? "Show recent" : `Show all (${run.boardMessages.length})`}
               </button>
@@ -278,13 +297,13 @@ export function SwarmInlinePanel({ sessionId }: SwarmInlinePanelProps) {
           {visibleMessages.map((msg) => (
             <div
               key={msg.id}
-              className="flex items-baseline gap-1.5 text-[11.5px] leading-relaxed text-[#8E8E99]"
+              className="flex items-baseline gap-1.5 text-[11.5px] leading-relaxed text-[var(--ds-text-secondary)]"
             >
-              <span className="shrink-0 font-mono text-[10.5px] text-[#A1A1AA]">
+              <span className="shrink-0 font-mono text-[10.5px] text-[var(--ds-accent)]">
                 @{msg.fromHandle}
               </span>
-              <ArrowRight className="h-2.5 w-2.5 shrink-0 text-[#52525B]" />
-              <span className="shrink-0 font-mono text-[10.5px] text-[#A1A1AA]">
+              <ArrowRight className="h-2.5 w-2.5 shrink-0 text-[var(--ds-text-muted)]" />
+              <span className="shrink-0 font-mono text-[10.5px] text-[var(--ds-accent)]">
                 @{msg.toHandle}
               </span>
               <span className="truncate">{msg.body}</span>
@@ -295,17 +314,17 @@ export function SwarmInlinePanel({ sessionId }: SwarmInlinePanelProps) {
 
       {/* Steering hint while active */}
       {isActive && (
-        <p className="pl-5 text-[11px] text-[#52525B]">
-          Send <code className="font-mono text-[#71717A]">@worker &lt;note&gt;</code> below to steer
-          a specific worker mid-run.
+        <p className="pl-5 text-[11px] text-[var(--ds-text-muted)]">
+          Send <code className="font-mono text-[var(--ds-accent)]">@worker &lt;note&gt;</code> below
+          to steer a specific worker mid-run.
         </p>
       )}
 
-      {/* Step 4: Integration & Calm Dark Apply Bar */}
+      {/* Step 4: Integration & High-Contrast Apply Bar */}
       {(run.status === "integrating" || run.status === "verifying") && (
         <div className="flex items-center gap-2.5">
-          <SubagentDotsSpinner className="h-3.5 w-3.5 shrink-0 text-[#FAFAFA]" />
-          <span className="text-[12.5px] font-medium text-[#E4E4E7]">
+          <SubagentDotsSpinner className="h-3.5 w-3.5 shrink-0 text-[var(--ds-text-primary)]" />
+          <span className="text-[12.5px] font-medium text-[var(--ds-text-primary)]">
             {run.status === "integrating"
               ? "Integrating worker overlays…"
               : "Verifying integrated Swarm…"}
@@ -317,11 +336,17 @@ export function SwarmInlinePanel({ sessionId }: SwarmInlinePanelProps) {
         <div className="flex flex-col gap-2.5">
           <div className="flex items-center gap-2.5">
             {run.status === "failed" ? (
-              <XCircle className="h-3.5 w-3.5 shrink-0 text-[#fca5a5]" strokeWidth={1.8} />
+              <XCircle
+                className="h-3.5 w-3.5 shrink-0 text-[var(--ds-status-red)]"
+                strokeWidth={1.8}
+              />
             ) : (
-              <Check className="h-3.5 w-3.5 shrink-0 text-[#4ade80]" strokeWidth={2} />
+              <Check
+                className="h-3.5 w-3.5 shrink-0 text-[var(--ds-status-green-mid)]"
+                strokeWidth={2}
+              />
             )}
-            <span className="text-[12.5px] font-medium text-[#E4E4E7]">
+            <span className="text-[12.5px] font-medium text-[var(--ds-text-primary)]">
               {run.status === "failed"
                 ? "Swarm failed"
                 : run.verifyOutcome
@@ -332,12 +357,12 @@ export function SwarmInlinePanel({ sessionId }: SwarmInlinePanelProps) {
             </span>
           </div>
 
-          <p className="ml-1.5 border-l border-white/[0.06] pl-4 text-[12px] leading-relaxed text-[#A1A1AA]">
+          <p className="ml-1.5 border-l border-[var(--ds-border-color)] pl-4 text-[12px] leading-relaxed text-[var(--ds-text-secondary)]">
             {run.integrationSummary}
           </p>
 
           {(appliedNotice || run.applied) && (
-            <div className="ml-1.5 flex flex-wrap items-center gap-2 border-l border-[#4ade80]/30 pl-4 text-[11.5px] text-[#86efac]">
+            <div className="ml-1.5 flex flex-wrap items-center gap-2 border-l border-[var(--ds-status-green-mid)] pl-4 text-[11.5px] text-[var(--ds-success-text)]">
               <CheckCircle2 className="h-3.5 w-3.5 shrink-0" strokeWidth={1.8} />
               <span>
                 Applied{" "}
@@ -346,7 +371,7 @@ export function SwarmInlinePanel({ sessionId }: SwarmInlinePanelProps) {
                   : "Swarm changes"}
                 .
               </span>
-              <span className="inline-flex items-center gap-1 text-[#71717A]">
+              <span className="inline-flex items-center gap-1 text-[var(--ds-text-muted)]">
                 <Undo2 className="h-3 w-3" />
                 <span>Type /undo anytime to revert.</span>
               </span>
@@ -354,14 +379,14 @@ export function SwarmInlinePanel({ sessionId }: SwarmInlinePanelProps) {
           )}
 
           {run.mergedDiffs.length > 0 && !run.applied && (
-            <div className="ml-1.5 flex flex-col gap-2.5 border-l border-white/[0.06] pl-4">
+            <div className="ml-1.5 flex flex-col gap-2.5 border-l border-[var(--ds-border-color)] pl-4">
               <div className="flex flex-wrap items-center gap-3">
                 <button
                   type="button"
                   data-testid="swarm-apply-btn"
                   disabled={applying || !run.canApply}
                   onClick={() => void applySwarmRun(sessionId)}
-                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-white/[0.1] px-3 py-1.5 text-[12px] font-medium text-[#FAFAFA] transition-colors hover:bg-white/[0.16] disabled:cursor-default disabled:opacity-50"
+                  className="ds-focus-ring inline-flex cursor-pointer items-center gap-1.5 rounded-[6px] bg-[var(--ds-bg-inverted)] px-3 py-1.5 text-[12px] font-medium text-[var(--ds-text-inverted)] transition-colors hover:bg-[var(--ds-bg-inverted-hover)] disabled:cursor-default disabled:opacity-50"
                 >
                   <Check className="h-3.5 w-3.5" strokeWidth={2} />
                   <span>{applying ? "Applying…" : "Apply Swarm"}</span>
@@ -370,7 +395,7 @@ export function SwarmInlinePanel({ sessionId }: SwarmInlinePanelProps) {
                   type="button"
                   data-testid="swarm-inspect-diff-btn"
                   onClick={() => setDiffOpen((prev) => !prev)}
-                  className="inline-flex cursor-pointer items-center gap-1 text-[11.5px] text-[#8E8E99] transition-colors hover:text-[#FAFAFA]"
+                  className="ds-focus-ring inline-flex cursor-pointer items-center gap-1 rounded-[6px] px-2 py-1 text-[11.5px] text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
                 >
                   {diffOpen ? (
                     <ChevronDown className="h-3.5 w-3.5" />
@@ -379,8 +404,8 @@ export function SwarmInlinePanel({ sessionId }: SwarmInlinePanelProps) {
                   )}
                   <span>
                     Inspect diff ({run.filesTouched} file{run.filesTouched === 1 ? "" : "s"} ·{" "}
-                    <span className="text-[#4ade80]/80">+{run.addedLines}</span>{" "}
-                    <span className="text-[#fca5a5]/80">-{run.removedLines}</span>)
+                    <span className="text-[var(--ds-diff-add-text)]">+{run.addedLines}</span>{" "}
+                    <span className="text-[var(--ds-diff-del-text)]">-{run.removedLines}</span>)
                   </span>
                 </button>
               </div>

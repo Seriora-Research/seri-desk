@@ -12,24 +12,29 @@ export interface PlanArtifactCardProps {
   onDecline: (plan: PlanRecord_Serialize) => Promise<void>;
 }
 
-const STATUS_META: Record<PlanStatus, { label: string; className: string }> = {
-  pending: {
-    label: "Pending",
-    className: "border-[#2c3a5e] bg-[#111726] text-[#93c5fd]",
-  },
-  approved: {
-    label: "Approved",
-    className: "border-[#254434] bg-[#102018] text-[#86efac]",
-  },
-  declined: {
-    label: "Declined",
-    className: "border-[#3f2226] bg-[#1a1113] text-[#fca5a5]",
-  },
-  superseded: {
-    label: "Superseded",
-    className: "border-[var(--border-hairline)] bg-transparent text-[var(--text-muted)]",
-  },
-};
+const STATUS_META: Record<PlanStatus, { label: string; dotClassName: string; className: string }> =
+  {
+    pending: {
+      label: "Pending",
+      dotClassName: "bg-[var(--ds-status-blue)]",
+      className: "bg-[var(--ds-bg-recessed)] text-[var(--ds-text-secondary)]",
+    },
+    approved: {
+      label: "Approved",
+      dotClassName: "bg-[var(--ds-status-green-mid)]",
+      className: "bg-[var(--ds-success-bg)] text-[var(--ds-success-text)]",
+    },
+    declined: {
+      label: "Declined",
+      dotClassName: "bg-[var(--ds-status-red)]",
+      className: "bg-[var(--ds-danger-bg)] text-[var(--ds-danger-text)]",
+    },
+    superseded: {
+      label: "Superseded",
+      dotClassName: "bg-[var(--ds-text-muted)]",
+      className: "bg-[var(--ds-bg-recessed)] text-[var(--ds-text-muted)]",
+    },
+  };
 
 export function PlanArtifactCard({
   plan,
@@ -86,30 +91,33 @@ export function PlanArtifactCard({
       data-plan-id={plan.id}
       data-plan-status={plan.status}
       aria-label={`Plan artifact: ${plan.title}`}
-      className="w-full overflow-hidden rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)]"
+      className="ds-border w-full overflow-hidden rounded-[12px] bg-[var(--ds-bg-elevated)]"
     >
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-hairline)] bg-[var(--bg-elevated)]/60 px-4 py-2.5">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--ds-border-color)] bg-[var(--ds-bg-recessed)] px-4 py-2.5">
         <button
           type="button"
           onClick={() => setExpanded((prev) => !prev)}
           aria-expanded={expanded}
-          className="flex min-w-0 flex-1 items-center gap-2 text-left"
+          className="ds-focus-ring flex min-w-0 flex-1 items-center gap-2 rounded-[6px] text-left"
         >
           {expanded ? (
-            <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
+            <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[var(--ds-text-muted)]" />
           ) : (
-            <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
+            <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[var(--ds-text-muted)]" />
           )}
-          <FileText className="h-3.5 w-3.5 shrink-0 text-[#93c5fd]" strokeWidth={1.5} />
-          <span className="shrink-0 font-mono text-[10px] tracking-wide text-[var(--text-muted)] uppercase">
+          <FileText className="h-3.5 w-3.5 shrink-0 text-[var(--ds-accent)]" strokeWidth={1.5} />
+          <span className="shrink-0 font-mono text-[10px] tracking-wide text-[var(--ds-text-muted)] uppercase">
             Plan Artifact
           </span>
-          <span className="truncate text-xs font-medium text-[var(--text-primary)]">
+          <span className="truncate text-xs font-medium text-[var(--ds-text-primary)]">
             {plan.title}
           </span>
         </button>
 
-        <Badge className={statusMeta.className}>{statusMeta.label}</Badge>
+        <Badge className={statusMeta.className}>
+          <span aria-hidden="true" className={`h-2 w-2 rounded-full ${statusMeta.dotClassName}`} />
+          <span>{statusMeta.label}</span>
+        </Badge>
       </div>
 
       {expanded && (
@@ -119,8 +127,8 @@ export function PlanArtifactCard({
       )}
 
       {plan.feedback && (
-        <div className="border-t border-[var(--border-hairline)] bg-[var(--bg-primary)]/60 px-4 py-2 text-xs text-[var(--text-secondary)]">
-          <span className="font-mono text-[10px] text-[var(--text-muted)] uppercase">
+        <div className="border-t border-[var(--ds-border-color)] bg-[var(--ds-bg-canvas)] px-4 py-2 text-xs text-[var(--ds-text-secondary)]">
+          <span className="font-mono text-[10px] text-[var(--ds-text-muted)] uppercase">
             Feedback:{" "}
           </span>
           <span>{plan.feedback}</span>
@@ -128,7 +136,7 @@ export function PlanArtifactCard({
       )}
 
       {isPending && (
-        <div className="border-t border-[var(--border-hairline)] bg-[var(--bg-primary)]/40 px-4 py-3">
+        <div className="border-t border-[var(--ds-border-color)] bg-[var(--ds-bg-canvas)] px-4 py-3">
           {requestingChanges && (
             <div className="mb-3 flex flex-col gap-2">
               <textarea
@@ -139,7 +147,7 @@ export function PlanArtifactCard({
                 placeholder="Describe what should change in this plan..."
                 disabled={disabled || submitting}
                 onChange={(e) => setFeedback(e.target.value)}
-                className="w-full resize-y rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-primary)] px-3 py-2 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[#3f3f4a] focus:outline-none"
+                className="ds-input w-full resize-y px-3 py-2 text-xs"
               />
               <div className="flex items-center justify-end gap-2">
                 <Button

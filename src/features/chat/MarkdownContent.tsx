@@ -87,11 +87,11 @@ interface CodeToken {
 }
 
 const TOKEN_COLORS: Record<CodeToken["kind"], string> = {
-  plain: "text-[#e4e4e7]",
-  comment: "text-[#63636e] italic",
-  string: "text-[#86efac]",
-  keyword: "text-[#93c5fd]",
-  number: "text-[#fcd34d]",
+  plain: "text-[var(--ds-text-primary)]",
+  comment: "text-[var(--ds-text-muted)] italic",
+  string: "text-[var(--ds-success-text)]",
+  keyword: "text-[var(--ds-status-blue)]",
+  number: "text-[var(--ds-warning-text)]",
 };
 
 function tokenizeLine(line: string, lang: string): CodeToken[] {
@@ -163,20 +163,20 @@ const CodeBlock = memo(function CodeBlock({ language, code }: { language: string
   const lines = useMemo(() => buildCodeLines(code, language), [code, language]);
 
   return (
-    <div className="my-3 w-full max-w-full overflow-hidden rounded-lg border border-[var(--border-hairline)] bg-[#0d0d10]">
-      <div className="flex items-center justify-between border-b border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 py-1.5">
-        <span className="truncate font-mono text-[11px] text-[var(--text-muted)]">
+    <div className="ds-border my-3 w-full max-w-full overflow-hidden rounded-[12px] bg-[var(--ds-bg-recessed)]">
+      <div className="flex items-center justify-between border-b border-[var(--ds-border-color)] bg-[var(--ds-bg-elevated)] px-3 py-1.5">
+        <span className="truncate font-mono text-[11px] text-[var(--ds-text-muted)]">
           {language || "text"}
         </span>
         <button
           type="button"
           onClick={() => void handleCopy()}
           aria-label="Copy code"
-          className="inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
+          className="ds-focus-ring inline-flex shrink-0 items-center gap-1 rounded-[6px] px-1.5 py-0.5 text-[11px] text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
         >
           {copied ? (
             <>
-              <Check className="h-3 w-3 text-[#86efac]" strokeWidth={1.75} />
+              <Check className="h-3 w-3 text-[var(--ds-success-text)]" strokeWidth={1.75} />
               <span>Copied</span>
             </>
           ) : (
@@ -232,7 +232,7 @@ const MARKDOWN_COMPONENTS: Components = {
   code({ className, children, ...rest }) {
     return (
       <code
-        className={`break-words rounded border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-1.5 py-0.5 font-mono text-[12.5px] text-[var(--text-primary)] ${className ?? ""}`}
+        className={`ds-border break-words rounded-[6px] bg-[var(--ds-bg-recessed)] px-1.5 py-0.5 font-mono text-[12.5px] text-[var(--ds-text-primary)] ${className ?? ""}`}
         {...rest}
       >
         {children}
@@ -244,21 +244,21 @@ const MARKDOWN_COMPONENTS: Components = {
   },
   h1({ children }) {
     return (
-      <h1 className="mt-5 mb-2 text-lg font-semibold tracking-[-0.014em] text-[var(--text-primary)] first:mt-0">
+      <h1 className="mt-5 mb-2 text-lg font-semibold tracking-[-0.025em] text-[var(--ds-text-primary)] first:mt-0">
         {children}
       </h1>
     );
   },
   h2({ children }) {
     return (
-      <h2 className="mt-4 mb-2 text-base font-semibold tracking-[-0.014em] text-[var(--text-primary)] first:mt-0">
+      <h2 className="mt-4 mb-2 text-base font-semibold tracking-[-0.02em] text-[var(--ds-text-primary)] first:mt-0">
         {children}
       </h2>
     );
   },
   h3({ children }) {
     return (
-      <h3 className="mt-3 mb-1.5 text-[14.5px] font-semibold tracking-[-0.014em] text-[var(--text-primary)] first:mt-0">
+      <h3 className="mt-3 mb-1.5 text-[14.5px] font-semibold tracking-[-0.014em] text-[var(--ds-text-primary)] first:mt-0">
         {children}
       </h3>
     );
@@ -274,7 +274,7 @@ const MARKDOWN_COMPONENTS: Components = {
   },
   blockquote({ children }) {
     return (
-      <blockquote className="my-3 border-l-2 border-[#32323a] pl-3 text-[var(--text-secondary)]">
+      <blockquote className="my-3 border-l-2 border-[var(--ds-border-strong)] pl-3 text-[var(--ds-text-secondary)]">
         {children}
       </blockquote>
     );
@@ -285,25 +285,25 @@ const MARKDOWN_COMPONENTS: Components = {
         href={href}
         target="_blank"
         rel="noreferrer noopener"
-        className="text-[var(--text-primary)] underline decoration-[#52525b] underline-offset-4 transition-colors hover:decoration-[var(--text-primary)]"
+        className="text-[var(--ds-accent)] underline decoration-[var(--ds-accent)]/40 underline-offset-4 transition-colors hover:text-[var(--ds-accent-hover)] hover:decoration-[var(--ds-accent-hover)]"
       >
         {children}
       </a>
     );
   },
   hr() {
-    return <hr className="my-4 border-t border-[var(--border-hairline)]" />;
+    return <hr className="my-4 border-t border-[var(--ds-border-color)]" />;
   },
   table({ children }) {
     return (
-      <div className="my-3 w-full max-w-full overflow-x-auto rounded-lg border border-[var(--border-hairline)]">
+      <div className="ds-border my-3 w-full max-w-full overflow-x-auto rounded-[12px] bg-[var(--ds-bg-elevated)]">
         <table className="w-full border-collapse text-left text-xs">{children}</table>
       </div>
     );
   },
   thead({ children }) {
     return (
-      <thead className="border-b border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--text-secondary)]">
+      <thead className="border-b border-[var(--ds-border-color)] bg-[var(--ds-bg-recessed)] text-[var(--ds-text-secondary)]">
         {children}
       </thead>
     );
@@ -313,7 +313,7 @@ const MARKDOWN_COMPONENTS: Components = {
   },
   td({ children }) {
     return (
-      <td className="border-t border-[var(--border-hairline)] px-3 py-2 text-[#e4e4e7]">
+      <td className="border-t border-[var(--ds-border-color)] px-3 py-2 text-[var(--ds-text-primary)]">
         {children}
       </td>
     );
@@ -418,9 +418,12 @@ export const MarkdownContent = memo(function MarkdownContent({ content }: Markdo
               type="button"
               data-testid="markdown-artifact-link"
               onClick={() => setPreviewArtifact({ url: href, title })}
-              className="inline-flex cursor-pointer items-center gap-1 rounded px-1 py-0.5 text-left text-[var(--text-primary)] underline decoration-[#52525b] underline-offset-4 transition-colors hover:bg-white/[0.06] hover:decoration-[var(--text-primary)]"
+              className="ds-focus-ring inline-flex cursor-pointer items-center gap-1 rounded-[6px] px-1 py-0.5 text-left text-[var(--ds-accent)] underline decoration-[var(--ds-accent)]/40 underline-offset-4 transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-accent-hover)]"
             >
-              <ImageIcon className="h-3.5 w-3.5 shrink-0 text-[#A1A1AA]" strokeWidth={1.6} />
+              <ImageIcon
+                className="h-3.5 w-3.5 shrink-0 text-[var(--ds-accent)]"
+                strokeWidth={1.6}
+              />
               <span>{children}</span>
             </button>
           );
@@ -430,7 +433,7 @@ export const MarkdownContent = memo(function MarkdownContent({ content }: Markdo
             href={href}
             target="_blank"
             rel="noreferrer noopener"
-            className="text-[var(--text-primary)] underline decoration-[#52525b] underline-offset-4 transition-colors hover:decoration-[var(--text-primary)]"
+            className="text-[var(--ds-accent)] underline decoration-[var(--ds-accent)]/40 underline-offset-4 transition-colors hover:text-[var(--ds-accent-hover)] hover:decoration-[var(--ds-accent-hover)]"
           >
             {children}
           </a>
@@ -445,13 +448,13 @@ export const MarkdownContent = memo(function MarkdownContent({ content }: Markdo
             type="button"
             data-testid="markdown-image-preview"
             onClick={() => setPreviewArtifact({ url: src, title: alt || undefined })}
-            className="my-2 block max-w-full cursor-pointer overflow-hidden rounded-lg bg-[#0d0d10] transition-opacity hover:opacity-95"
+            className="ds-border ds-focus-ring my-2 block max-w-full cursor-pointer overflow-hidden rounded-[12px] bg-[var(--ds-bg-recessed)] transition-opacity hover:opacity-95"
             title="Click to enlarge"
           >
             <img
               src={src}
               alt={alt || "Image"}
-              className="max-h-72 max-w-full rounded-lg object-contain"
+              className="max-h-72 max-w-full rounded-[12px] object-contain"
             />
           </button>
         );
@@ -463,7 +466,7 @@ export const MarkdownContent = memo(function MarkdownContent({ content }: Markdo
   const blocks = useMemo(() => splitMarkdownBlockEntries(content), [content]);
 
   return (
-    <div className="w-full min-w-0 max-w-full break-words text-[14.5px] leading-[1.68] tracking-[-0.006em] text-[#e4e4e7]">
+    <div className="w-full min-w-0 max-w-full break-words text-[14.5px] leading-[1.68] tracking-[-0.006em] text-[var(--ds-text-primary)]">
       {blocks.map((entry) => (
         <MarkdownBlock key={entry.key} block={entry.text} components={components} />
       ))}

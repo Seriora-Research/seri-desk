@@ -6,25 +6,116 @@ body,
 #root {
   height: 100%;
   margin: 0;
-  background-color: var(--bg-primary);
-  color: var(--text-primary);
+  background-color: var(--ds-bg-canvas);
+  color: var(--ds-text-primary);
   font-family: var(--font-sans);
-  letter-spacing: -0.006em;
+  font-feature-settings: "liga" 1;
   text-rendering: optimizeLegibility;
-  font-feature-settings: "cv02", "cv03", "cv04", "cv11";
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
 }
 
-h1,
+code,
+pre,
+kbd,
+samp {
+  font-family: var(--font-mono);
+  font-feature-settings: "liga" 1;
+}
+
+h1 {
+  font-weight: 600;
+  letter-spacing: -0.045em;
+}
+
 h2,
 h3 {
-  letter-spacing: -0.014em;
+  font-weight: 600;
+  letter-spacing: -0.025em;
+}
+
+/* Enforce Three-Weight Rule (400 / 500 / 600 — no heavy 700 bold) */
+strong,
+b {
+  font-weight: 600;
 }
 
 * {
   box-sizing: border-box;
-  border-color: var(--border-hairline);
+  border-color: var(--ds-border-color);
+}
+
+/* Vercel Shadow-as-Border & Elevation Utilities */
+.ds-border {
+  box-shadow: var(--ds-shadow-border);
+}
+
+.ds-border-small {
+  box-shadow: var(--ds-shadow-border-small);
+}
+
+.ds-border-medium {
+  box-shadow: var(--ds-shadow-border-medium);
+}
+
+.ds-border-large {
+  box-shadow: var(--ds-shadow-border-large);
+}
+
+.ds-tooltip {
+  box-shadow: var(--ds-shadow-tooltip);
+}
+
+.ds-menu {
+  box-shadow: var(--ds-shadow-menu);
+}
+
+.ds-modal {
+  box-shadow: var(--ds-shadow-modal);
+}
+
+.ds-header-shadow {
+  box-shadow: var(--ds-header-border);
+}
+
+.ds-focus-ring:focus-visible {
+  outline: none;
+  box-shadow: var(--ds-focus-ring);
+}
+
+.ds-input {
+  background-color: var(--ds-bg-elevated);
+  color: var(--ds-text-primary);
+  box-shadow: var(--ds-shadow-border);
+  border-radius: var(--ds-radius-control);
+}
+
+.ds-input::placeholder {
+  color: var(--ds-text-muted);
+}
+
+.ds-input:focus {
+  outline: none;
+  box-shadow: var(--ds-focus-input);
+}
+
+@keyframes ds-overlay-in {
+  from {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.ds-animate-popover {
+  animation: ds-overlay-in 0.2s var(--ds-motion-timing-swift);
+}
+
+.ds-animate-modal {
+  animation: ds-overlay-in 0.24s var(--ds-motion-timing-swift);
 }
 
 @layer base {
@@ -68,12 +159,12 @@ h3 {
 }
 
 ::-webkit-scrollbar-thumb {
-  background-color: #27272f;
+  background-color: var(--ds-scrollbar-thumb);
   border-radius: 9999px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background-color: #363641;
+  background-color: var(--ds-scrollbar-thumb-hover);
 }
 
 @keyframes seri-dot-pulse {

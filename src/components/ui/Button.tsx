@@ -9,10 +9,14 @@ export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
 }
 
 const VARIANT_CLASSES: Record<ButtonVariant, string> = {
-  primary: "bg-[#FAFAFA] text-[#09090B] hover:bg-[#E4E4E7]",
-  secondary: "bg-white/[0.06] text-[#E4E4E7] hover:bg-white/[0.11] hover:text-[#FAFAFA]",
-  ghost: "bg-transparent text-[#8E8E99] hover:bg-white/[0.06] hover:text-[#FAFAFA]",
-  danger: "bg-[#241316] text-[#fca5a5] hover:bg-[#32171c] hover:text-[#fecaca]",
+  primary:
+    "bg-[var(--ds-bg-inverted)] text-[var(--ds-text-inverted)] hover:bg-[var(--ds-bg-inverted-hover)]",
+  secondary:
+    "bg-[var(--ds-bg-elevated)] text-[var(--ds-text-primary)] ds-border hover:bg-[var(--ds-bg-hover)]",
+  ghost:
+    "bg-transparent text-[var(--ds-text-secondary)] hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]",
+  danger:
+    "bg-[var(--ds-danger-bg)] text-[var(--ds-danger-text)] hover:bg-[var(--ds-danger-bg-hover)]",
 };
 
 const SIZE_CLASSES: Record<ButtonSize, string> = {
@@ -31,7 +35,7 @@ export function Button({
   return (
     <button
       type={type}
-      className={`inline-flex shrink-0 items-center rounded-md font-medium transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--text-secondary)] disabled:pointer-events-none disabled:opacity-45 ${VARIANT_CLASSES[variant]} ${SIZE_CLASSES[size]} ${className}`}
+      className={`ds-focus-ring inline-flex shrink-0 items-center rounded-[6px] font-medium transition-colors disabled:pointer-events-none disabled:opacity-45 ${VARIANT_CLASSES[variant]} ${SIZE_CLASSES[size]} ${className}`}
       {...rest}
     />
   );

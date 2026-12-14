@@ -86,10 +86,10 @@ export function PermissionSwitcher({ disabled = false }: PermissionSwitcherProps
 
   const iconTone =
     activeMode === "auto"
-      ? "text-[#4ADE80]"
+      ? "text-[var(--ds-status-green-mid)]"
       : activeMode === "read-only"
-        ? "text-[#FCD34D]"
-        : "text-[#A1A1AA]";
+        ? "text-[var(--ds-status-orange)]"
+        : "text-[var(--ds-text-secondary)]";
 
   return (
     <div ref={containerRef} className="relative">
@@ -102,11 +102,11 @@ export function PermissionSwitcher({ disabled = false }: PermissionSwitcherProps
         aria-haspopup="listbox"
         title={`Permission mode: ${activeSpec.label}`}
         onClick={() => setOpen((prev) => !prev)}
-        className="inline-flex h-7 items-center gap-1.5 rounded-lg px-2 text-[12px] font-medium text-[#A1A1AA] transition-colors hover:bg-white/[0.05] hover:text-[#FAFAFA] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-white/30 disabled:pointer-events-none disabled:opacity-45"
+        className="ds-focus-ring inline-flex h-7 items-center gap-1.5 rounded-[6px] px-2 text-[12px] font-medium text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)] disabled:pointer-events-none disabled:opacity-45"
       >
         <ActiveIcon className={`h-3.5 w-3.5 shrink-0 ${iconTone}`} strokeWidth={1.65} />
         <span>{activeSpec.label}</span>
-        <ChevronDown className="h-3 w-3 shrink-0 text-[#71717A]" strokeWidth={1.75} />
+        <ChevronDown className="h-3 w-3 shrink-0 text-[var(--ds-text-muted)]" strokeWidth={1.75} />
       </button>
 
       {open && (
@@ -114,9 +114,9 @@ export function PermissionSwitcher({ disabled = false }: PermissionSwitcherProps
           role="dialog"
           aria-label="Select permission mode"
           data-testid="permission-switcher-popover"
-          className="absolute right-0 bottom-full z-40 mb-2 w-[310px] overflow-hidden rounded-xl border border-white/[0.08] bg-[#141418] shadow-2xl"
+          className="ds-menu ds-animate-popover absolute right-0 bottom-full z-40 mb-2 w-[310px] overflow-hidden rounded-[12px] bg-[var(--ds-bg-elevated)]"
         >
-          <div className="px-3 pt-2.5 pb-1 text-[11px] font-medium text-[#71717A]">
+          <div className="px-3 pt-2.5 pb-1 text-[11px] font-medium text-[var(--ds-text-muted)]">
             This Project
           </div>
 
@@ -136,47 +136,50 @@ export function PermissionSwitcher({ disabled = false }: PermissionSwitcherProps
                     setOpen(false);
                     void setActiveProjectPermissionMode(option.id);
                   }}
-                  className={`flex w-full items-start gap-2.5 rounded-lg px-2.5 py-2 text-left transition-colors ${
-                    selected ? "bg-white/[0.08]" : "hover:bg-white/[0.04]"
+                  className={`ds-focus-ring flex w-full items-start gap-2.5 rounded-[6px] px-2.5 py-2 text-left transition-colors ${
+                    selected ? "bg-[var(--ds-bg-active)]" : "hover:bg-[var(--ds-bg-hover)]"
                   }`}
                 >
                   <Icon
                     className={`mt-0.5 h-4 w-4 shrink-0 ${
                       option.id === "auto"
-                        ? "text-[#4ADE80]"
+                        ? "text-[var(--ds-status-green-mid)]"
                         : option.id === "read-only"
-                          ? "text-[#FCD34D]"
-                          : "text-[#A1A1AA]"
+                          ? "text-[var(--ds-status-orange)]"
+                          : "text-[var(--ds-text-secondary)]"
                     }`}
                     strokeWidth={1.65}
                   />
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-1.5">
-                      <span className="text-[13px] font-semibold tracking-[-0.01em] text-[#FAFAFA]">
+                      <span className="text-[13px] font-medium tracking-[-0.01em] text-[var(--ds-text-primary)]">
                         {option.label}
                       </span>
                       {isFromSettings && (
                         <span
                           data-testid={`perm-from-settings-${option.id}`}
-                          className="rounded-md bg-white/[0.07] px-1.5 py-0.5 text-[10.5px] font-normal text-[#A1A1AA]"
+                          className="rounded-full bg-[var(--ds-bg-recessed)] px-1.5 py-0.5 text-[10.5px] font-normal text-[var(--ds-text-secondary)]"
                         >
                           From settings
                         </span>
                       )}
                     </div>
-                    <p className="mt-0.5 text-[11.5px] leading-snug text-[#8E8E99]">
+                    <p className="mt-0.5 text-[11.5px] leading-snug text-[var(--ds-text-secondary)]">
                       {option.description}
                     </p>
                   </div>
                   {selected && (
-                    <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#FAFAFA]" strokeWidth={2} />
+                    <Check
+                      className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--ds-accent)]"
+                      strokeWidth={2}
+                    />
                   )}
                 </button>
               );
             })}
           </div>
 
-          <div className="flex items-center justify-between border-t border-white/[0.06] bg-[#101014] px-3 py-1.5">
+          <div className="flex items-center justify-between border-t border-[var(--ds-border-color)] bg-[var(--ds-bg-canvas)] px-3 py-1.5">
             <button
               type="button"
               data-testid="perm-switcher-settings-btn"
@@ -184,7 +187,7 @@ export function PermissionSwitcher({ disabled = false }: PermissionSwitcherProps
                 setOpen(false);
                 openSettings("permissions");
               }}
-              className="inline-flex items-center gap-1.5 text-[11px] text-[#8E8E99] transition-colors hover:text-[#FAFAFA]"
+              className="ds-focus-ring inline-flex items-center gap-1.5 rounded-[6px] text-[11px] text-[var(--ds-text-secondary)] transition-colors hover:text-[var(--ds-text-primary)]"
             >
               <SlidersHorizontal className="h-3 w-3" strokeWidth={1.5} />
               <span>Permission rules</span>

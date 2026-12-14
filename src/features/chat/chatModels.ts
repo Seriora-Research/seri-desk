@@ -763,12 +763,12 @@ export function resolveSelectedModelForSession(
 
 export function routePillClassName(credentialKind: CredentialKind): string {
   if (credentialKind === "subscription") {
-    return "border border-[#2c3a5e] bg-[#111726] text-[#93c5fd]";
+    return "ds-border bg-[var(--ds-accent-soft)] text-[var(--ds-accent)]";
   }
   if (credentialKind === "apiKey") {
-    return "border border-[#254434] bg-[#102018] text-[#86efac]";
+    return "ds-border bg-[var(--ds-success-bg)] text-[var(--ds-success-text)]";
   }
-  return "border border-[#32323a] bg-[#1a1a20] text-[#d4d4d8]";
+  return "ds-border bg-[var(--ds-bg-recessed)] text-[var(--ds-text-secondary)]";
 }
 
 export function formatAccountTriggerLabel(model: {

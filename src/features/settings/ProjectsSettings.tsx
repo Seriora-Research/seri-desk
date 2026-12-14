@@ -103,9 +103,9 @@ function ProjectRow({ project }: ProjectRowProps) {
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex min-w-0 flex-1 items-center gap-2">
           {isGeneral ? (
-            <Globe className="h-4 w-4 shrink-0 text-[#8E8E99]" strokeWidth={1.5} />
+            <Globe className="h-4 w-4 shrink-0 text-[var(--ds-text-muted)]" strokeWidth={1.5} />
           ) : (
-            <Folder className="h-4 w-4 shrink-0 text-[#8E8E99]" strokeWidth={1.5} />
+            <Folder className="h-4 w-4 shrink-0 text-[var(--ds-text-muted)]" strokeWidth={1.5} />
           )}
 
           {editingName ? (
@@ -151,7 +151,7 @@ function ProjectRow({ project }: ProjectRowProps) {
             </div>
           ) : (
             <div className="flex min-w-0 items-center gap-2">
-              <span className="truncate text-[13px] font-semibold text-[#FAFAFA]">
+              <span className="truncate text-[13px] font-semibold text-[var(--ds-text-primary)]">
                 {project.name}
               </span>
               <Badge variant={isGeneral ? "subtle" : "default"}>
@@ -237,14 +237,16 @@ function ProjectRow({ project }: ProjectRowProps) {
       </div>
 
       {isGeneral ? (
-        <p className="text-xs text-[#71717A]">
+        <p className="text-xs text-[var(--ds-text-muted)]">
           Always available for general conversations. Folder roots, archiving, and deletion are
           disabled on General.
         </p>
       ) : (
-        <div className="ml-1 flex flex-col gap-2 border-l border-white/[0.06] pl-3">
+        <div className="ml-1 flex flex-col gap-2 border-l border-[var(--ds-border-color)] pl-3">
           <div className="flex items-center justify-between gap-2">
-            <span className="text-[11px] font-medium text-[#8E8E99]">Mounted folder roots</span>
+            <span className="text-[11px] font-medium text-[var(--ds-text-secondary)]">
+              Mounted folder roots
+            </span>
             <Button
               variant="ghost"
               size="sm"
@@ -261,7 +263,7 @@ function ProjectRow({ project }: ProjectRowProps) {
               {project.roots.map((root) => (
                 <li
                   key={root}
-                  className="flex max-w-full items-center gap-1.5 rounded-md bg-white/[0.045] px-2 py-1 font-mono text-[11px] text-[#A1A1AA]"
+                  className="flex max-w-full items-center gap-1.5 rounded-[6px] bg-[var(--ds-bg-recessed)] px-2 py-1 font-mono text-[11px] text-[var(--ds-text-secondary)]"
                 >
                   <span className="truncate">{root}</span>
                   <button
@@ -269,7 +271,7 @@ function ProjectRow({ project }: ProjectRowProps) {
                     aria-label={`Remove root ${root}`}
                     disabled={busy}
                     onClick={() => void handleRemoveRoot(root)}
-                    className="shrink-0 text-[#71717A] transition-colors hover:text-[#FAFAFA]"
+                    className="ds-focus-ring shrink-0 rounded-[4px] text-[var(--ds-text-muted)] transition-colors hover:text-[var(--ds-text-primary)]"
                   >
                     <X className="h-3 w-3" strokeWidth={1.5} />
                   </button>
@@ -277,7 +279,7 @@ function ProjectRow({ project }: ProjectRowProps) {
               ))}
             </ul>
           ) : (
-            <p className="text-[11px] text-[#71717A]">No folder roots attached.</p>
+            <p className="text-[11px] text-[var(--ds-text-muted)]">No folder roots attached.</p>
           )}
 
           <div className="flex items-center gap-2 pt-0.5">
@@ -321,22 +323,22 @@ export function ProjectsSettings() {
     <div className="flex flex-col gap-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h3 className="text-[13px] font-semibold tracking-[-0.01em] text-[#FAFAFA]">
+          <h3 className="text-[13px] font-semibold tracking-[-0.015em] text-[var(--ds-text-primary)]">
             Local Projects
           </h3>
-          <p className="mt-0.5 text-xs text-[#71717A]">
+          <p className="mt-0.5 text-xs text-[var(--ds-text-secondary)]">
             Manage workspace folder roots, rename projects, or archive unused workspaces.
           </p>
         </div>
 
         <div className="flex items-center gap-3">
-          <label className="flex cursor-pointer items-center gap-2 text-xs text-[#8E8E99]">
+          <label className="flex cursor-pointer items-center gap-2 text-xs text-[var(--ds-text-secondary)]">
             <input
               type="checkbox"
               checked={includeArchived}
               onChange={(event) => void setIncludeArchived(event.target.checked)}
               data-testid="show-archived-toggle"
-              className="h-3.5 w-3.5 rounded bg-white/[0.06] accent-[#fafafa]"
+              className="h-3.5 w-3.5 rounded-[4px] accent-[var(--ds-accent)]"
             />
             <span>Show archived</span>
           </label>
@@ -354,7 +356,7 @@ export function ProjectsSettings() {
         </div>
       </div>
 
-      <div className="divide-y divide-white/[0.06] border-t border-white/[0.06] pt-2">
+      <div className="divide-y divide-[var(--ds-border-color)] border-t border-[var(--ds-border-color)] pt-2">
         {projects.map((project) => (
           <ProjectRow key={project.id} project={project} />
         ))}
