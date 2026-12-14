@@ -792,6 +792,7 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
         notificationsEnabled: true,
         trayEnabled: false,
         quickLauncherShortcut: null,
+        autoUpdateOnStartup: true,
       };
   let webSearchConfig: WebSearchConfigView_Serialize = seed.webSearchConfig
     ? { ...seed.webSearchConfig }
@@ -3698,6 +3699,8 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
         notificationsEnabled: preferences.notificationsEnabled,
         trayEnabled: preferences.trayEnabled,
         quickLauncherShortcut: preferences.quickLauncherShortcut ?? null,
+        autoUpdateOnStartup:
+          preferences.autoUpdateOnStartup ?? desktopPreferences.autoUpdateOnStartup,
       };
       return { ...desktopPreferences };
     },

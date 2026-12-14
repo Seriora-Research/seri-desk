@@ -812,12 +812,14 @@ export type DesktopPreferences_Deserialize = {
 	notificationsEnabled: boolean,
 	trayEnabled: boolean,
 	quickLauncherShortcut?: string | null,
+	autoUpdateOnStartup?: boolean,
 };
 
 export type DesktopPreferences_Serialize = {
 	notificationsEnabled: boolean,
 	trayEnabled: boolean,
 	quickLauncherShortcut: string | null,
+	autoUpdateOnStartup: boolean,
 };
 
 export type DeviceFlowChallenge = {

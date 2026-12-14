@@ -103,6 +103,7 @@ export function GeneralSettings() {
     notificationsEnabled: true,
     trayEnabled: false,
     quickLauncherShortcut: null,
+    autoUpdateOnStartup: true,
   });
 
   if (desktopPreferences) {
@@ -117,7 +118,9 @@ export function GeneralSettings() {
     void loadDesktopPreferences().catch(() => {});
   }, [loadDesktopPreferences]);
 
-  const handleTogglePreference = async (field: "notificationsEnabled" | "trayEnabled") => {
+  const handleTogglePreference = async (
+    field: "notificationsEnabled" | "trayEnabled" | "autoUpdateOnStartup",
+  ) => {
     const next: DesktopPreferences_Serialize = {
       ...latestPrefsRef.current,
       [field]: !latestPrefsRef.current[field],
@@ -176,6 +179,7 @@ export function GeneralSettings() {
 
   const notificationsEnabled = desktopPreferences?.notificationsEnabled ?? true;
   const trayEnabled = desktopPreferences?.trayEnabled ?? false;
+  const autoUpdateOnStartup = desktopPreferences?.autoUpdateOnStartup ?? true;
   const isUpdating =
     updateInstalling ||
     updateProgress?.stage === "downloading" ||
@@ -386,6 +390,36 @@ export function GeneralSettings() {
                 {shortcutFeedback}
               </p>
             )}
+          </div>
+
+          <div className="flex items-center justify-between gap-3 py-3">
+            <div className="flex min-w-0 items-center gap-2">
+              <RefreshCw
+                className="h-3.5 w-3.5 shrink-0 text-[var(--ds-text-muted)]"
+                strokeWidth={1.5}
+              />
+              <span className="text-xs font-medium text-[var(--ds-text-primary)]">
+                Auto-update on startup
+              </span>
+              <InfoTooltip
+                label="Auto-update on startup"
+                text="Check and install updates automatically in the startup window before opening Seri."
+              />
+            </div>
+            <button
+              type="button"
+              data-testid="general-auto-update-toggle"
+              aria-pressed={autoUpdateOnStartup}
+              disabled={busyKey === "pref:autoUpdateOnStartup"}
+              onClick={() => void handleTogglePreference("autoUpdateOnStartup")}
+              className={`ds-focus-ring shrink-0 rounded-[6px] px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                autoUpdateOnStartup
+                  ? "bg-[var(--ds-success-bg)] text-[var(--ds-success-text)]"
+                  : "bg-[var(--ds-bg-recessed)] text-[var(--ds-text-muted)] hover:text-[var(--ds-text-primary)]"
+              }`}
+            >
+              {autoUpdateOnStartup ? "ON" : "OFF"}
+            </button>
           </div>
 
           <div className="flex flex-col gap-2.5 pt-3">

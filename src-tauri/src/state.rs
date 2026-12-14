@@ -2,6 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, RwLock};
+use std::time::Instant;
 
 use serde::Serialize;
 use seri_core::{
@@ -105,6 +106,70 @@ pub struct StagedUpdate {
     pub bytes: Vec<u8>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GateTransition {
+    RevealNow,
+    WaitingForPeer,
+    NoOp,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct StartupGateState {
+    pub ui_ready: bool,
+    pub update_gate_done: bool,
+    pub revealed: bool,
+}
+
+impl StartupGateState {
+    pub fn mark_ui_ready(&mut self) -> bool {
+        self.ui_ready = true;
+        self.try_reveal()
+    }
+
+    pub fn mark_update_gate_done(&mut self) -> GateTransition {
+        if self.update_gate_done {
+            return GateTransition::NoOp;
+        }
+        self.update_gate_done = true;
+        if self.try_reveal() {
+            GateTransition::RevealNow
+        } else if !self.revealed {
+            GateTransition::WaitingForPeer
+        } else {
+            GateTransition::NoOp
+        }
+    }
+
+    pub fn force_reveal_if_gate_done(&mut self) -> bool {
+        if self.update_gate_done && !self.revealed {
+            self.revealed = true;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn force_reveal(&mut self) -> bool {
+        self.ui_ready = true;
+        self.update_gate_done = true;
+        if !self.revealed {
+            self.revealed = true;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn try_reveal(&mut self) -> bool {
+        if self.ui_ready && self.update_gate_done && !self.revealed {
+            self.revealed = true;
+            true
+        } else {
+            false
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct CatalogMemoryCache {
     entries: RwLock<Option<(u64, Arc<Vec<CatalogModel>>)>>,
@@ -182,6 +247,8 @@ pub struct AppState {
     pub quitting: Arc<AtomicBool>,
     pub update_in_progress: Arc<AtomicBool>,
     pub staged_update: Arc<Mutex<Option<StagedUpdate>>>,
+    pub startup_gate: Arc<Mutex<StartupGateState>>,
+    pub last_background_update_check: Arc<Mutex<Option<Instant>>>,
 }
 
 impl AppState {
@@ -273,6 +340,8 @@ impl AppState {
             quitting: Arc::new(AtomicBool::new(false)),
             update_in_progress: Arc::new(AtomicBool::new(false)),
             staged_update: Arc::new(Mutex::new(None)),
+            startup_gate: Arc::new(Mutex::new(StartupGateState::default())),
+            last_background_update_check: Arc::new(Mutex::new(None)),
         })
     }
 
