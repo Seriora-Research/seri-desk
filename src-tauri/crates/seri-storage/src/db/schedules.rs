@@ -4,8 +4,8 @@ use uuid::Uuid;
 use crate::error::StorageError;
 use crate::models::{
     CreateScheduleInput, NewScheduleRunInput, ScheduleCadenceKind, SchedulePhase, ScheduleRecord,
-    ScheduleRunRecord, ScheduleRunStatus, ScheduleRuntimeState, UpdateScheduleInput,
-    UpdateScheduleRunInput,
+    ScheduleRunRecord, ScheduleRunStatus, ScheduleRuntimeState, ScheduleTargetKind,
+    UpdateScheduleInput, UpdateScheduleRunInput,
 };
 use crate::redact::redact_text;
 
@@ -25,7 +25,7 @@ impl Database {
                     "SELECT id, project_id, name, prompt, cadence_kind, cadence_value, timezone,
                             allow_web_tools, retention_days, max_duration_seconds, enabled, phase,
                             next_run_at_ms, last_run_at_ms, consecutive_failures, backoff_until_ms,
-                            pause_reason, created_at_ms, updated_at_ms
+                            pause_reason, created_at_ms, updated_at_ms, target_kind, reflex_id
                      FROM schedules
                      WHERE project_id = ?1
                      ORDER BY created_at_ms DESC, rowid DESC",
@@ -40,7 +40,7 @@ impl Database {
                     "SELECT id, project_id, name, prompt, cadence_kind, cadence_value, timezone,
                             allow_web_tools, retention_days, max_duration_seconds, enabled, phase,
                             next_run_at_ms, last_run_at_ms, consecutive_failures, backoff_until_ms,
-                            pause_reason, created_at_ms, updated_at_ms
+                            pause_reason, created_at_ms, updated_at_ms, target_kind, reflex_id
                      FROM schedules
                      ORDER BY created_at_ms DESC, rowid DESC",
                 )?;
@@ -74,12 +74,39 @@ impl Database {
                 "schedule name must not be empty".to_string(),
             ));
         }
+        let target_kind = input.target_kind;
         let prompt = input.prompt.trim();
-        if prompt.is_empty() {
-            return Err(StorageError::InvalidInput(
-                "schedule prompt must not be empty".to_string(),
-            ));
+        let reflex_id = input
+            .reflex_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .map(str::to_string);
+        match target_kind {
+            ScheduleTargetKind::Prompt => {
+                if prompt.is_empty() {
+                    return Err(StorageError::InvalidInput(
+                        "schedule prompt must not be empty".to_string(),
+                    ));
+                }
+            }
+            ScheduleTargetKind::Reflex => {
+                if reflex_id.is_none() {
+                    return Err(StorageError::InvalidInput(
+                        "schedule reflex_id must not be empty when target_kind is 'reflex'"
+                            .to_string(),
+                    ));
+                }
+            }
         }
+        let normalized_reflex_id = match target_kind {
+            ScheduleTargetKind::Prompt => None,
+            ScheduleTargetKind::Reflex => reflex_id,
+        };
+        let allow_web_tools = match target_kind {
+            ScheduleTargetKind::Prompt => input.allow_web_tools,
+            ScheduleTargetKind::Reflex => false,
+        };
         let cadence_value = input.cadence_value.trim();
         if cadence_value.is_empty() {
             return Err(StorageError::InvalidInput(
@@ -107,7 +134,11 @@ impl Database {
         }
         let enabled = input.enabled.unwrap_or(true);
         let redacted_name = redact_text(name).text;
-        let redacted_prompt = redact_text(prompt).text;
+        let redacted_prompt = if prompt.is_empty() {
+            String::new()
+        } else {
+            redact_text(prompt).text
+        };
 
         let conn = self.lock()?;
         if get_project_tx(&conn, project_id)?.is_none() {
@@ -121,9 +152,9 @@ impl Database {
                  id, project_id, name, prompt, cadence_kind, cadence_value, timezone,
                  allow_web_tools, retention_days, max_duration_seconds, enabled, phase,
                  next_run_at_ms, last_run_at_ms, consecutive_failures, backoff_until_ms,
-                 pause_reason, created_at_ms, updated_at_ms
+                 pause_reason, created_at_ms, updated_at_ms, target_kind, reflex_id
              )
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, NULL, 0, NULL, NULL, ?14, ?14)",
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, NULL, 0, NULL, NULL, ?14, ?14, ?15, ?16)",
             params![
                 id,
                 project_id,
@@ -132,13 +163,15 @@ impl Database {
                 input.cadence_kind.as_str(),
                 cadence_value,
                 timezone,
-                i64::from(input.allow_web_tools),
+                i64::from(allow_web_tools),
                 i64::from(retention_days),
                 i64::from(max_duration_seconds),
                 i64::from(enabled),
                 SchedulePhase::Idle.as_str(),
                 input.next_run_at_ms,
                 now,
+                target_kind.as_str(),
+                normalized_reflex_id,
             ],
         )?;
 
@@ -147,10 +180,12 @@ impl Database {
             project_id: project_id.to_string(),
             name: redacted_name,
             prompt: redacted_prompt,
+            target_kind,
+            reflex_id: normalized_reflex_id,
             cadence_kind: input.cadence_kind,
             cadence_value: cadence_value.to_string(),
             timezone,
-            allow_web_tools: input.allow_web_tools,
+            allow_web_tools,
             retention_days,
             max_duration_seconds,
             enabled,
@@ -186,18 +221,49 @@ impl Database {
             }
             None => existing.name,
         };
+        let target_kind = input.target_kind.unwrap_or(existing.target_kind);
         let prompt = match input.prompt {
             Some(raw) => {
                 let trimmed = raw.trim();
                 if trimmed.is_empty() {
+                    String::new()
+                } else {
+                    redact_text(trimmed).text
+                }
+            }
+            None => existing.prompt,
+        };
+        let reflex_id = match target_kind {
+            ScheduleTargetKind::Prompt => None,
+            ScheduleTargetKind::Reflex => match input.reflex_id {
+                Some(raw) => {
+                    let trimmed = raw.trim();
+                    if trimmed.is_empty() {
+                        None
+                    } else {
+                        Some(trimmed.to_string())
+                    }
+                }
+                None => existing.reflex_id,
+            },
+        };
+        match target_kind {
+            ScheduleTargetKind::Prompt => {
+                if prompt.trim().is_empty() {
                     return Err(StorageError::InvalidInput(
                         "schedule prompt must not be empty".to_string(),
                     ));
                 }
-                redact_text(trimmed).text
             }
-            None => existing.prompt,
-        };
+            ScheduleTargetKind::Reflex => {
+                if reflex_id.is_none() {
+                    return Err(StorageError::InvalidInput(
+                        "schedule reflex_id must not be empty when target_kind is 'reflex'"
+                            .to_string(),
+                    ));
+                }
+            }
+        }
         let cadence_kind = input.cadence_kind.unwrap_or(existing.cadence_kind);
         let cadence_value = match input.cadence_value {
             Some(raw) => {
@@ -223,7 +289,10 @@ impl Database {
             }
             None => existing.timezone,
         };
-        let allow_web_tools = input.allow_web_tools.unwrap_or(existing.allow_web_tools);
+        let allow_web_tools = match target_kind {
+            ScheduleTargetKind::Prompt => input.allow_web_tools.unwrap_or(existing.allow_web_tools),
+            ScheduleTargetKind::Reflex => false,
+        };
         let retention_days = input.retention_days.unwrap_or(existing.retention_days);
         if retention_days == 0 {
             return Err(StorageError::InvalidInput(
@@ -254,8 +323,10 @@ impl Database {
                  max_duration_seconds = ?8,
                  enabled = ?9,
                  next_run_at_ms = ?10,
-                 updated_at_ms = ?11
-             WHERE id = ?12",
+                 updated_at_ms = ?11,
+                 target_kind = ?12,
+                 reflex_id = ?13
+             WHERE id = ?14",
             params![
                 name,
                 prompt,
@@ -268,6 +339,8 @@ impl Database {
                 i64::from(enabled),
                 next_run_at_ms,
                 now,
+                target_kind.as_str(),
+                reflex_id,
                 id,
             ],
         )?;
@@ -332,7 +405,7 @@ impl Database {
                 "SELECT id, project_id, name, prompt, cadence_kind, cadence_value, timezone,
                         allow_web_tools, retention_days, max_duration_seconds, enabled, phase,
                         next_run_at_ms, last_run_at_ms, consecutive_failures, backoff_until_ms,
-                        pause_reason, created_at_ms, updated_at_ms
+                        pause_reason, created_at_ms, updated_at_ms, target_kind, reflex_id
                  FROM schedules
                  WHERE enabled = 1
                    AND pause_reason IS NULL
@@ -642,7 +715,7 @@ fn get_schedule_tx(conn: &Connection, id: &str) -> Result<Option<ScheduleRecord>
         "SELECT id, project_id, name, prompt, cadence_kind, cadence_value, timezone,
                 allow_web_tools, retention_days, max_duration_seconds, enabled, phase,
                 next_run_at_ms, last_run_at_ms, consecutive_failures, backoff_until_ms,
-                pause_reason, created_at_ms, updated_at_ms
+                pause_reason, created_at_ms, updated_at_ms, target_kind, reflex_id
          FROM schedules
          WHERE id = ?1",
         params![id],
@@ -688,6 +761,18 @@ fn map_schedule_row(row: &Row<'_>) -> rusqlite::Result<ScheduleRecord> {
         )
     })?;
 
+    let target_kind_str: String = row.get(19)?;
+    let target_kind = ScheduleTargetKind::from_db_str(&target_kind_str).ok_or_else(|| {
+        rusqlite::Error::FromSqlConversionFailure(
+            19,
+            rusqlite::types::Type::Text,
+            Box::new(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("unknown schedule target_kind '{target_kind_str}'"),
+            )),
+        )
+    })?;
+
     let allow_web_int: i64 = row.get(7)?;
     let enabled_int: i64 = row.get(10)?;
 
@@ -696,6 +781,8 @@ fn map_schedule_row(row: &Row<'_>) -> rusqlite::Result<ScheduleRecord> {
         project_id: row.get(1)?,
         name: row.get(2)?,
         prompt: row.get(3)?,
+        target_kind,
+        reflex_id: row.get(20)?,
         cadence_kind,
         cadence_value: row.get(5)?,
         timezone: row.get(6)?,

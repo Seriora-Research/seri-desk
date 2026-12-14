@@ -818,7 +818,7 @@ impl<T: ToolExecutor> ToolExecutor for ScheduledToolExecutor<T> {
 mod tests {
     use chrono::Datelike;
     use serde_json::json;
-    use seri_storage::models::{CreateProjectInput, NewScheduleRunInput};
+    use seri_storage::models::{CreateProjectInput, NewScheduleRunInput, ScheduleTargetKind};
 
     use super::*;
 
@@ -954,6 +954,8 @@ mod tests {
                 project_id,
                 name: "One-off report".to_string(),
                 prompt: "Summarize README".to_string(),
+                target_kind: ScheduleTargetKind::Prompt,
+                reflex_id: None,
                 cadence_kind: ScheduleCadenceKind::Once,
                 cadence_value: "2026-06-12T08:05:00Z".to_string(),
                 timezone: Some("UTC".to_string()),
@@ -1016,6 +1018,8 @@ mod tests {
                 project_id: project_id.clone(),
                 name: "Every 60s".to_string(),
                 prompt: "Check status".to_string(),
+                target_kind: ScheduleTargetKind::Prompt,
+                reflex_id: None,
                 cadence_kind: ScheduleCadenceKind::Interval,
                 cadence_value: "60".to_string(),
                 timezone: Some("UTC".to_string()),
@@ -1035,6 +1039,8 @@ mod tests {
                 project_id: project_id.clone(),
                 name: "Was mid-flight".to_string(),
                 prompt: "Mid-flight check".to_string(),
+                target_kind: ScheduleTargetKind::Prompt,
+                reflex_id: None,
                 cadence_kind: ScheduleCadenceKind::Interval,
                 cadence_value: "120".to_string(),
                 timezone: Some("UTC".to_string()),
@@ -1103,6 +1109,8 @@ mod tests {
                 project_id,
                 name: "Flaky check".to_string(),
                 prompt: "Inspect logs".to_string(),
+                target_kind: ScheduleTargetKind::Prompt,
+                reflex_id: None,
                 cadence_kind: ScheduleCadenceKind::Interval,
                 cadence_value: "30".to_string(),
                 timezone: Some("UTC".to_string()),
@@ -1207,6 +1215,8 @@ mod tests {
                 project_id: project_id.clone(),
                 name: "Retention test".to_string(),
                 prompt: "Check repo".to_string(),
+                target_kind: ScheduleTargetKind::Prompt,
+                reflex_id: None,
                 cadence_kind: ScheduleCadenceKind::Interval,
                 cadence_value: "3600".to_string(),
                 timezone: Some("UTC".to_string()),
@@ -1262,6 +1272,8 @@ mod tests {
                 project_id,
                 name: "Manual check".to_string(),
                 prompt: "Inspect workspace".to_string(),
+                target_kind: ScheduleTargetKind::Prompt,
+                reflex_id: None,
                 cadence_kind: ScheduleCadenceKind::Interval,
                 cadence_value: "300".to_string(),
                 timezone: Some("UTC".to_string()),

@@ -220,6 +220,7 @@ export interface PreviewSeed {
     serverName: string,
   ) => McpToolDescriptor[] | Promise<McpToolDescriptor[]>;
   schedules?: ScheduleRecord_Serialize[];
+  reflexes?: ReflexRecord_Serialize[];
   scheduleRunsById?: Record<string, ScheduleRunRecord_Serialize[]>;
   projectHooksByProject?: Record<string, HooksTrustStatusView_Serialize[]>;
   diagnosticsReport?: DiagnosticsReport_Serialize;
@@ -1342,7 +1343,11 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
     ...(seed.lspStatus ?? {}),
   };
 
-  const previewReflexes: ReflexRecord_Serialize[] = [];
+  const previewReflexes: ReflexRecord_Serialize[] = (seed.reflexes ?? []).map((r) => ({
+    ...r,
+    params: [...r.params],
+    steps: r.steps.map((s) => ({ ...s, assertions: s.assertions.map((a) => ({ ...a })) })),
+  }));
   const previewReflexRuns: Record<string, ReflexRunRecord_Serialize[]> = {};
   const previewArenaRuns = new Map<string, ArenaRunView_Serialize>();
   let previewGlobalArenaDefaults: ArenaDefaultsConfig_Serialize = {
@@ -3231,13 +3236,18 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
     },
     async createSchedule(input) {
       const name = input.name.trim();
-      const prompt = input.prompt.trim();
+      const targetKind = input.targetKind ?? "prompt";
+      const prompt = (input.prompt ?? "").trim();
+      const reflexId = input.reflexId?.trim() || null;
       const cadenceValue = input.cadenceValue.trim();
       if (!name) {
         throw new Error("Schedule name cannot be empty.");
       }
-      if (!prompt) {
+      if (targetKind === "prompt" && !prompt) {
         throw new Error("Schedule prompt cannot be empty.");
+      }
+      if (targetKind === "reflex" && !reflexId) {
+        throw new Error("Select a saved Reflex for a 0-token Reflex schedule.");
       }
       if (!cadenceValue) {
         throw new Error("Cadence value cannot be empty.");
@@ -3253,11 +3263,13 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
         id: nextId("sched"),
         projectId: input.projectId,
         name,
-        prompt,
+        prompt: targetKind === "reflex" ? prompt : prompt,
+        targetKind,
+        reflexId: targetKind === "reflex" ? reflexId : null,
         cadenceKind: input.cadenceKind,
         cadenceValue,
         timezone: input.timezone?.trim() || "UTC",
-        allowWebTools: input.allowWebTools,
+        allowWebTools: targetKind === "reflex" ? false : input.allowWebTools,
         retentionDays: input.retentionDays ?? 30,
         maxDurationSeconds: input.maxDurationSeconds ?? 300,
         enabled: input.enabled ?? true,
@@ -3278,15 +3290,25 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
       if (!existing) {
         throw new Error(`Schedule '${id}' not found.`);
       }
+      const nextTargetKind = input.targetKind ?? existing.targetKind;
+      const nextReflexId =
+        nextTargetKind === "reflex"
+          ? input.reflexId !== undefined
+            ? input.reflexId?.trim() || null
+            : existing.reflexId
+          : null;
       const updated: ScheduleRecord_Serialize = {
         ...existing,
         name: input.name != null ? input.name.trim() : existing.name,
         prompt: input.prompt != null ? input.prompt.trim() : existing.prompt,
+        targetKind: nextTargetKind,
+        reflexId: nextReflexId,
         cadenceKind: input.cadenceKind ?? existing.cadenceKind,
         cadenceValue:
           input.cadenceValue != null ? input.cadenceValue.trim() : existing.cadenceValue,
         timezone: input.timezone != null ? input.timezone.trim() : existing.timezone,
-        allowWebTools: input.allowWebTools ?? existing.allowWebTools,
+        allowWebTools:
+          nextTargetKind === "reflex" ? false : (input.allowWebTools ?? existing.allowWebTools),
         retentionDays: input.retentionDays ?? existing.retentionDays,
         maxDurationSeconds: input.maxDurationSeconds ?? existing.maxDurationSeconds,
         enabled: input.enabled ?? existing.enabled,
@@ -3337,6 +3359,14 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
       if (!existing) {
         throw new Error(`Schedule '${id}' not found.`);
       }
+      const targetReflex =
+        existing.targetKind === "reflex" && existing.reflexId
+          ? previewReflexes.find((r) => r.id === existing.reflexId)
+          : undefined;
+      const defaultSummary =
+        existing.targetKind === "reflex"
+          ? `Reflex "${targetReflex?.name ?? existing.name}" completed (${targetReflex?.steps.length ?? 1}/${targetReflex?.steps.length ?? 1} steps, 0 tokens).`
+          : `Completed read-only run for "${existing.name}".`;
       const run = seed.onRunScheduleNow
         ? await seed.onRunScheduleNow(id)
         : {
@@ -3347,7 +3377,7 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
             status: "ok" as const,
             startedAtMs: nextTimestamp(),
             finishedAtMs: nextTimestamp(),
-            summary: `Completed read-only run for "${existing.name}".`,
+            summary: defaultSummary,
             error: null,
             createdAtMs: nextTimestamp(),
           };

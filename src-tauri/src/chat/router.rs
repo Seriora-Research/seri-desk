@@ -836,6 +836,10 @@ impl ToolExecutor for AgentToolRouter {
         }
     }
 
+    fn definitions_version(&self) -> u64 {
+        self.base.definitions_version()
+    }
+
     fn is_read_only(&self, name: &str) -> bool {
         self.base.is_read_only(name)
             || is_plan_mode_tool(name)

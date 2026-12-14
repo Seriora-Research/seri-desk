@@ -21,8 +21,8 @@ use seri_providers::{
     ReasoningEffort, StallConfig, StreamRequest, CODEX_PROVIDER_ID, GROK_PROVIDER_ID,
 };
 use seri_storage::models::{
-    CreateScheduleInput, CreateSessionInput, CredentialAccountKind, ScheduleRecord,
-    ScheduleRunRecord, UpdateScheduleInput,
+    CreateScheduleInput, CreateSessionInput, CredentialAccountKind, ReflexRunStatus,
+    ScheduleRecord, ScheduleRunRecord, ScheduleTargetKind, UpdateScheduleInput,
 };
 use seri_tools::{
     CategoryAction, PermissionMode, PermissionPolicy, PostToolHook, PreToolHook, ToolSuite,
@@ -148,8 +148,25 @@ pub fn list_schedules_impl(
 
 pub fn create_schedule_impl(
     state: &AppState,
-    input: CreateScheduleInput,
+    mut input: CreateScheduleInput,
 ) -> Result<ScheduleRecord, String> {
+    if input.target_kind == ScheduleTargetKind::Reflex {
+        let reflex_id = input
+            .reflex_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| "Select a saved Reflex for a 0-token Reflex schedule.".to_string())?;
+        if state
+            .db
+            .get_reflex(reflex_id)
+            .map_err(|err| err.to_string())?
+            .is_none()
+        {
+            return Err(format!("Reflex '{reflex_id}' not found."));
+        }
+        input.allow_web_tools = false;
+    }
     create_validated_schedule(&state.db, input, now_ms()).map_err(|err| err.to_string())
 }
 
@@ -454,6 +471,19 @@ pub async fn execute_claimed_schedule_run(
     let schedule = claimed.schedule;
     let run = claimed.run;
 
+    if schedule.target_kind == ScheduleTargetKind::Reflex {
+        if let Err(err) = mark_run_firing(&state.db, &schedule.id, &run.id, None, now_ms()) {
+            let outcome = RunOutcome::Failed {
+                error: format!("Failed to start scheduled Reflex run: {err}"),
+            };
+            return record_run_outcome(&state.db, &schedule.id, &run.id, outcome, now_ms())
+                .map_err(|e| e.to_string());
+        }
+        let outcome = run_scheduled_reflex_inner(state, &schedule).await;
+        return record_run_outcome(&state.db, &schedule.id, &run.id, outcome, now_ms())
+            .map_err(|err| err.to_string());
+    }
+
     let session = match state.db.create_session(CreateSessionInput {
         project_id: schedule.project_id.clone(),
         title: Some(format!("[Scheduled] {}", schedule.name)),
@@ -485,6 +515,71 @@ pub async fn execute_claimed_schedule_run(
     let outcome = run_scheduled_turn_inner(state, &schedule, &session.id).await;
     record_run_outcome(&state.db, &schedule.id, &run.id, outcome, now_ms())
         .map_err(|err| err.to_string())
+}
+
+async fn run_scheduled_reflex_inner(state: &AppState, schedule: &ScheduleRecord) -> RunOutcome {
+    let Some(reflex_id) = schedule
+        .reflex_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return RunOutcome::Failed {
+            error: "Scheduled Reflex is missing a target reflexId.".to_string(),
+        };
+    };
+
+    match crate::reflex::run_reflex_scheduled_impl(state, reflex_id, schedule.max_duration_seconds)
+        .await
+    {
+        Ok(crate::reflex::ScheduledReflexOutcome::TimedOut { reflex_name }) => {
+            RunOutcome::TimedOut {
+                error: format!(
+                    "Scheduled Reflex \"{reflex_name}\" exceeded max duration of {}s.",
+                    schedule.max_duration_seconds
+                ),
+            }
+        }
+        Ok(crate::reflex::ScheduledReflexOutcome::Finished { reflex_name, run }) => {
+            let total_steps = run.step_results.len();
+            let passed_steps = run
+                .step_results
+                .iter()
+                .filter(|s| {
+                    matches!(
+                        s.status,
+                        seri_storage::models::ReflexStepStatus::Passed
+                            | seri_storage::models::ReflexStepStatus::Healed
+                    )
+                })
+                .count();
+            match run.status {
+                ReflexRunStatus::Succeeded | ReflexRunStatus::Healed => RunOutcome::Ok {
+                    summary: format!(
+                        "Reflex \"{reflex_name}\" completed ({passed_steps}/{total_steps} steps, {} tokens).",
+                        run.total_tokens
+                    ),
+                },
+                ReflexRunStatus::Cancelled => RunOutcome::Failed {
+                    error: format!("Scheduled Reflex \"{reflex_name}\" was cancelled."),
+                },
+                ReflexRunStatus::Failed | ReflexRunStatus::Running => {
+                    let detail = run
+                        .step_results
+                        .iter()
+                        .find_map(|s| s.error.as_deref())
+                        .unwrap_or("One or more Reflex steps failed.");
+                    RunOutcome::Failed {
+                        error: format!(
+                            "Reflex \"{reflex_name}\" failed ({passed_steps}/{total_steps} steps, {} tokens): {detail}",
+                            run.total_tokens
+                        ),
+                    }
+                }
+            }
+        }
+        Err(error) => RunOutcome::Failed { error },
+    }
 }
 
 async fn run_scheduled_turn_inner(
@@ -895,6 +990,8 @@ mod tests {
                 project_id: GENERAL_PROJECT_ID.to_string(),
                 name: "Daily summary".to_string(),
                 prompt: "Summarize workspace status".to_string(),
+                target_kind: ScheduleTargetKind::Prompt,
+                reflex_id: None,
                 cadence_kind: ScheduleCadenceKind::Interval,
                 cadence_value: "3600".to_string(),
                 timezone: Some("UTC".to_string()),
@@ -1092,5 +1189,95 @@ mod tests {
         let route = resolve_scheduled_model_route(&state, &project.id).unwrap();
         assert_eq!(route.provider_id, GROK_PROVIDER_ID);
         assert_eq!(route.credential_kind, CredentialKind::Subscription);
+    }
+
+    #[tokio::test]
+    async fn scheduled_reflex_runs_at_zero_tokens_and_records_schedule_run() {
+        use seri_storage::models::{
+            ReflexAssertion, ReflexAssertionKind, ReflexStep, SaveReflexInput,
+        };
+
+        let (dir, state) = test_state();
+        let workspace = dir.path().join("reflex-ws");
+        fs::create_dir_all(&workspace).unwrap();
+        fs::write(workspace.join("VERSION"), "2.4.0\n").unwrap();
+
+        let project = state
+            .db
+            .create_project(CreateProjectInput {
+                name: "Reflex Auto Project".to_string(),
+                roots: vec![workspace.to_string_lossy().into_owned()],
+            })
+            .unwrap();
+
+        let reflex = state
+            .db
+            .save_reflex(SaveReflexInput {
+                id: None,
+                project_id: project.id.clone(),
+                name: "Check Version File".to_string(),
+                description: "Reads VERSION deterministically".to_string(),
+                source_session_id: None,
+                params: Vec::new(),
+                steps: vec![ReflexStep {
+                    id: "step-1".to_string(),
+                    label: "Read VERSION".to_string(),
+                    tool_name: "read_file".to_string(),
+                    arguments_json: serde_json::json!({ "path": "VERSION" }).to_string(),
+                    assertions: vec![ReflexAssertion {
+                        kind: ReflexAssertionKind::OutputContains,
+                        value: Some("2.4.0".to_string()),
+                    }],
+                    continue_on_error: false,
+                }],
+                allow_self_heal: true,
+            })
+            .unwrap();
+
+        let schedule = create_schedule_impl(
+            &state,
+            CreateScheduleInput {
+                project_id: project.id.clone(),
+                name: "Hourly Version Reflex".to_string(),
+                prompt: String::new(),
+                target_kind: ScheduleTargetKind::Reflex,
+                reflex_id: Some(reflex.id.clone()),
+                cadence_kind: ScheduleCadenceKind::Interval,
+                cadence_value: "3600".to_string(),
+                timezone: Some("UTC".to_string()),
+                allow_web_tools: false,
+                retention_days: Some(14),
+                max_duration_seconds: Some(60),
+                enabled: Some(true),
+                next_run_at_ms: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(schedule.target_kind, ScheduleTargetKind::Reflex);
+        assert_eq!(schedule.reflex_id.as_deref(), Some(reflex.id.as_str()));
+
+        // No model route configured at all -> 0-token Reflex still succeeds cleanly!
+        let run = run_schedule_now_impl(&state, &schedule.id).await.unwrap();
+        assert_eq!(run.status, ScheduleRunStatus::Ok);
+        assert!(run.session_id.is_none());
+        let summary = run.summary.as_deref().unwrap_or_default();
+        assert!(
+            summary.contains("1/1 steps") && summary.contains("0 tokens"),
+            "unexpected scheduled Reflex summary: {summary}"
+        );
+
+        let recorded_runs = list_schedule_runs_impl(&state, &schedule.id, Some(10)).unwrap();
+        assert_eq!(recorded_runs.len(), 1);
+        assert_eq!(recorded_runs[0].status, ScheduleRunStatus::Ok);
+
+        // If the workspace file changes so the assertion fails, the schedule run records Failed (still 0 tokens).
+        fs::write(workspace.join("VERSION"), "9.9.9\n").unwrap();
+        let failed_run = run_schedule_now_impl(&state, &schedule.id).await.unwrap();
+        assert_eq!(failed_run.status, ScheduleRunStatus::Failed);
+        assert!(failed_run
+            .error
+            .as_deref()
+            .unwrap_or_default()
+            .contains("0 tokens"));
     }
 }

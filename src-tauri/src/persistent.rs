@@ -31,26 +31,26 @@ use seri_storage::models::{
     PersistentRunStatus, RecordPersistentCycleInput, UpdatePersistentRunPatch, WorkingLedger,
 };
 use seri_tools::{
-    capture_directory_changes_into_overlay, sync_workspace_into_slot, FileDiff, LspSeverity,
-    ToolSuite, VerifySlot, VerifySlotOutcome, WorkspaceOverlay,
+    capture_directory_changes_into_overlay, FileDiff, LspSeverity, ToolSuite, VerifySlot,
+    VerifySlotOutcome, WorkspaceOverlay,
 };
 use specta_typescript::Number;
 use tauri::AppHandle;
 use tokio_util::sync::CancellationToken;
 
 use crate::acp::{format_acp_error, AcpSessionEvent};
-use crate::arena::{
-    append_arena_session_message, arena_permission_policy, arena_tool_definitions,
-    ensure_overlay_contained, evict_lru_inactive, extract_last_assistant_text, format_acp_activity,
-    format_rel_display, format_tool_activity, is_acp_provider_id, is_readonly_acp_request,
-    is_safe_isolated_acp_request, next_lru_seq, post_tool_status_phrase, run_acp_single_prompt,
-    select_acp_permission_outcome, summarize_diffs, tool_may_mutate_overlay, truncate_chars,
-    ArenaContenderSpec,
-};
 use crate::chat::resolve_turn_target;
 use crate::desktop::notify_if_unfocused;
+use crate::mode_runner::{
+    append_mode_session_message, emit_mode_progress, ensure_overlay_contained, evict_lru_inactive,
+    extract_last_assistant_text, format_acp_activity, format_rel_display, format_tool_activity,
+    is_acp_provider_id, is_readonly_acp_request, is_safe_isolated_acp_request,
+    mode_permission_policy, mode_tool_definitions, next_lru_seq, post_tool_status_phrase,
+    run_acp_single_prompt, select_acp_permission_outcome, summarize_diffs,
+    sync_workspace_into_slot, tool_may_mutate_overlay, truncate_chars, ArenaContenderSpec,
+};
 use crate::permissions::resolve_effective_policy;
-use crate::state::{AppState, MODE_PROGRESS_EVENT};
+use crate::state::AppState;
 
 pub const PERSISTENT_DEFAULTS_SETTING_KEY: &str = "persistent.defaults";
 const PERSISTENT_CYCLE_MAX_ITERATIONS: u32 = 24;
@@ -538,7 +538,7 @@ pub async fn start_persistent_run_impl(
         .map_err(|e| e.to_string())?;
     let run_id = record.id.clone();
 
-    append_arena_session_message(state, &input.session_id, MessageRole::User, &goal);
+    append_mode_session_message(state, &input.session_id, MessageRole::User, &goal);
 
     let overlay = Arc::new(WorkspaceOverlay::new());
     let verify_slot = Arc::new(VerifySlot::new(
@@ -868,7 +868,7 @@ pub fn apply_persistent_run_impl(
         "**Persistent Changes Applied**\n\nUpdated {} file(s): {files_list}\n\nUse `/undo` anytime to revert.",
         applied_files.len()
     );
-    append_arena_session_message(state, &updated.session_id, MessageRole::Assistant, &msg);
+    append_mode_session_message(state, &updated.session_id, MessageRole::Assistant, &msg);
 
     let view = build_run_view(state, updated);
     Ok(ApplyPersistentOutcome {
@@ -1533,7 +1533,7 @@ async fn run_http_persistent_cycle(
         isolation,
         cycle_overlay_prompt,
     );
-    let tools = arena_tool_definitions(isolation);
+    let tools = mode_tool_definitions(isolation);
     let base_request = StreamRequest {
         provider_id: target.provider_id.clone(),
         model_id: target.model_id.clone(),
@@ -1564,7 +1564,7 @@ async fn run_http_persistent_cycle(
         base_request.clone(),
     );
     let project_policy = resolve_effective_policy(&state.db, &run.project_id)?;
-    let policy = arena_permission_policy(isolation, &project_policy);
+    let policy = mode_permission_policy(isolation, &project_policy);
     let mut suite = ToolSuite::new(
         workspace_roots.to_vec(),
         policy,
@@ -2096,7 +2096,7 @@ fn persist_final_report_and_notify(
     reason: Option<&str>,
 ) {
     let md = format_persistent_report_markdown(state, record, reason);
-    append_arena_session_message(state, &record.session_id, MessageRole::Assistant, &md);
+    append_mode_session_message(state, &record.session_id, MessageRole::Assistant, &md);
 
     if let Some(handle) = app {
         let title = match record.status {
@@ -2223,8 +2223,8 @@ fn emit_persistent_progress(
     };
     let isolation = str_to_isolation(&record.isolation);
     let label = model_label_for(state, record);
-    state.emit_ui_event(
-        MODE_PROGRESS_EVENT,
+    emit_mode_progress(
+        state,
         &ModeProgressEvent {
             mode_id: "persistent".to_string(),
             run_id: record.id.clone(),

@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::net::TcpListener;
 use std::path::PathBuf;
 use std::process::Stdio;
@@ -232,6 +232,8 @@ impl ManagedBrowserSession {
 struct BrowserManagerInner {
     config: RwLock<BrowserConfig>,
     sessions: AsyncMutex<HashMap<String, Arc<ManagedBrowserSession>>>,
+    active_session_ids: RwLock<HashSet<String>>,
+    session_state_version: AtomicU64,
     reaper_started: AtomicBool,
 }
 
@@ -252,8 +254,68 @@ impl BrowserManager {
             inner: Arc::new(BrowserManagerInner {
                 config: RwLock::new(config),
                 sessions: AsyncMutex::new(HashMap::new()),
+                active_session_ids: RwLock::new(HashSet::new()),
+                session_state_version: AtomicU64::new(0),
                 reaper_started: AtomicBool::new(false),
             }),
+        }
+    }
+
+    pub fn has_session(&self, session_id: &str) -> bool {
+        self.inner
+            .active_session_ids
+            .read()
+            .map(|ids| ids.contains(session_id))
+            .unwrap_or(false)
+    }
+
+    pub fn session_state_version(&self) -> u64 {
+        self.inner.session_state_version.load(Ordering::SeqCst)
+    }
+
+    fn mark_session_active(&self, session_id: &str) {
+        let inserted = self
+            .inner
+            .active_session_ids
+            .write()
+            .map(|mut ids| ids.insert(session_id.to_string()))
+            .unwrap_or(false);
+        if inserted {
+            self.inner
+                .session_state_version
+                .fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    fn mark_session_inactive(&self, session_id: &str) {
+        let removed = self
+            .inner
+            .active_session_ids
+            .write()
+            .map(|mut ids| ids.remove(session_id))
+            .unwrap_or(false);
+        if removed {
+            self.inner
+                .session_state_version
+                .fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    fn clear_active_sessions(&self) {
+        let had_any = self
+            .inner
+            .active_session_ids
+            .write()
+            .map(|mut ids| {
+                let any = !ids.is_empty();
+                ids.clear();
+                any
+            })
+            .unwrap_or(false);
+        if had_any {
+            self.inner
+                .session_state_version
+                .fetch_add(1, Ordering::SeqCst);
         }
     }
 
@@ -478,6 +540,7 @@ impl BrowserManager {
             map.remove(session_id)
         };
         if let Some(session) = removed {
+            self.mark_session_inactive(session_id);
             session.close().await;
             true
         } else {
@@ -490,6 +553,7 @@ impl BrowserManager {
             let mut map = self.inner.sessions.lock().await;
             map.drain().map(|(_, s)| s).collect()
         };
+        self.clear_active_sessions();
         for session in drained {
             session.close().await;
         }
@@ -518,6 +582,7 @@ impl BrowserManager {
             .lock()
             .await
             .insert(session_id.to_string(), entry);
+        self.mark_session_active(session_id);
     }
 
     async fn require_session(
@@ -549,6 +614,7 @@ impl BrowserManager {
                     return Ok(Arc::clone(existing));
                 }
                 map.remove(session_id);
+                self.mark_session_inactive(session_id);
             }
             let alive_count = map.values().filter(|s| s.client.is_alive()).count();
             if alive_count >= MAX_CONCURRENT_BROWSER_SESSIONS {
@@ -666,6 +732,7 @@ impl BrowserManager {
             let mut map = self.inner.sessions.lock().await;
             map.insert(session_id.to_string(), Arc::clone(&entry));
         }
+        self.mark_session_active(session_id);
         self.ensure_reaper_started();
         Ok(entry)
     }
@@ -696,6 +763,7 @@ impl BrowserManager {
                         .collect();
                     for key in stale_keys {
                         if let Some(session) = map.remove(&key) {
+                            manager.mark_session_inactive(&key);
                             expired.push(session);
                         }
                     }

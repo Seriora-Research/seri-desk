@@ -365,7 +365,7 @@ pub(crate) fn update_archivist_config_impl(
     mut config: ArchivistConfig,
 ) -> Result<ArchivistConfig, String> {
     if let Some(ref route) = config.curator_model {
-        if crate::arena::is_acp_provider_id(&route.provider_id) {
+        if crate::mode_runner::is_acp_provider_id(&route.provider_id) {
             return Err(
                 "Google Antigravity (ACP) runtimes cannot be used as the background Archivist curator model. Choose an HTTP or local model instead."
                     .to_string(),
@@ -582,7 +582,7 @@ pub(crate) async fn consolidate_memory_impl(
         .map(|proj| proj.roots.into_iter().map(PathBuf::from).collect())
         .unwrap_or_default();
     let workspace_context =
-        load_agents_md(&workspace_roots).map(|txt| crate::arena::truncate_chars(&txt, 3_000));
+        load_agents_md(&workspace_roots).map(|txt| crate::mode_runner::truncate_chars(&txt, 3_000));
 
     let mut model_ctx = ArchivistModelContext::new(
         base_request,

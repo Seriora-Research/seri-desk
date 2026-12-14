@@ -37,21 +37,14 @@ pub const MAX_CHILD_ITERATIONS: u32 = 25;
 pub const BUILTIN_EXPLORE_ROLE: &str = "explore";
 pub const BUILTIN_PLAN_ROLE: &str = "plan";
 
-pub const READ_ONLY_BUILTIN_TOOLS: &[&str] = &[
-    "read_file",
-    "grep",
-    "glob",
-    "lsp_diagnostics",
-    "lsp_definition",
-    "lsp_references",
-    "lsp_hover",
-];
+pub const READ_ONLY_BUILTIN_TOOLS: &[&str] = &["read_file", "grep", "glob", "lsp"];
 pub const KNOWN_WORKSPACE_TOOLS: &[&str] = &[
     "read_file",
     "write_file",
     "edit",
     "grep",
     "glob",
+    "lsp",
     "lsp_diagnostics",
     "lsp_definition",
     "lsp_references",
@@ -2378,9 +2371,7 @@ mod tests {
         assert!(composed.contains("# Runtime context"));
         assert!(!composed.contains("# Asking the user"));
         assert!(!composed.contains("# Plan Mode (Read-Only)"));
-        assert!(composed.contains(
-            "Allowed tools for this role: read_file, grep, glob, lsp_diagnostics, lsp_definition, lsp_references, lsp_hover."
-        ));
+        assert!(composed.contains("Allowed tools for this role: read_file, grep, glob, lsp."));
         for forbidden in FORBIDDEN_CHILD_TOOLS {
             assert!(
                 composed.contains(forbidden),

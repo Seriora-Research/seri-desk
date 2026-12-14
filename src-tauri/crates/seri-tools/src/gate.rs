@@ -189,8 +189,8 @@ enum ToolKind {
 fn classify_tool(tool_name: &str) -> ToolKind {
     let lower = tool_name.trim().to_ascii_lowercase();
     match lower.as_str() {
-        "read_file" | "glob" | "grep" | "lsp_diagnostics" | "lsp_definition" | "lsp_references"
-        | "lsp_hover" => ToolKind::FsRead,
+        "read_file" | "glob" | "grep" | "lsp" | "lsp_diagnostics" | "lsp_definition"
+        | "lsp_references" | "lsp_hover" => ToolKind::FsRead,
         "write_file" | "edit" => ToolKind::FsWrite,
         "web_fetch" | "browser_open" | "browser_snapshot" | "browser_click" | "browser_type"
         | "browser_scroll" | "browser_screenshot" | "browser_close" => ToolKind::WebFetch,
@@ -204,7 +204,7 @@ fn classify_tool(tool_name: &str) -> ToolKind {
 fn path_from_args(args_json: &Value) -> Option<&str> {
     args_json
         .as_object()
-        .and_then(|obj| obj.get("path"))
+        .and_then(|obj| obj.get("path").or_else(|| obj.get("file_path")))
         .and_then(Value::as_str)
         .filter(|s| !s.trim().is_empty())
 }
