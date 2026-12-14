@@ -33,7 +33,6 @@ import {
   type DesktopPreferences_Serialize,
   type DeviceFlowChallenge,
   type DiagnosticsReport_Serialize,
-  type ExecutionModeSpec,
   type GenerateSessionTitleInput_Deserialize,
   type GraftArenaInput_Deserialize,
   type GrokOAuthConfig,
@@ -96,7 +95,6 @@ import {
   type StorageGcReport,
   type SubagentRoleRoutesView,
   type SubscriptionAccountView_Serialize,
-  type SubscriptionStatus_Serialize,
   type SubscriptionsOverview_Serialize,
   type SwarmDefaultsConfig_Deserialize,
   type SwarmDefaultsConfig_Serialize,
@@ -188,24 +186,10 @@ export interface DesktopClient {
   ): Promise<MessageSearchHit[]>;
   pickFolders(): Promise<string[]>;
   listProviderStatuses(): Promise<ProviderStatusView_Serialize[]>;
-  saveProviderApiKey(
-    providerId: string,
-    apiKey: string,
-    skipValidation: boolean,
-  ): Promise<KeyValidationResult_Serialize>;
-  deleteProviderApiKey(providerId: string): Promise<void>;
   listSubscriptionsOverview(): Promise<SubscriptionsOverview_Serialize>;
   updateGrokOauthConfig(config: GrokOAuthConfig): Promise<GrokOAuthConfig>;
   updateCodexOauthConfig(config: CodexOAuthConfig): Promise<CodexOAuthConfig>;
   startGrokDeviceFlow(): Promise<DeviceFlowChallenge>;
-  completeGrokDeviceFlow(
-    deviceCode: string,
-    intervalSecs: number,
-    expiresInSecs: number,
-  ): Promise<SubscriptionStatus_Serialize>;
-  connectCodexSubscription(): Promise<SubscriptionStatus_Serialize>;
-  importExternalCodexAuth(): Promise<SubscriptionStatus_Serialize>;
-  disconnectSubscription(providerId: string): Promise<SubscriptionStatus_Serialize>;
   cancelSubscriptionConnect(providerId: string): Promise<void>;
   listCredentialAccounts(): Promise<CredentialAccountsOverview_Serialize>;
   addApiKeyAccount(
@@ -376,7 +360,6 @@ export interface DesktopClient {
   runReflex(input: RunReflexInput_Deserialize): Promise<ReflexRunRecord_Serialize>;
   cancelReflexRun(runId: string): Promise<boolean>;
   listReflexRuns(reflexId: string, limit?: number | null): Promise<ReflexRunRecord_Serialize[]>;
-  listExecutionModes(): Promise<ExecutionModeSpec[]>;
   getArenaDefaults(projectId?: string | null): Promise<ArenaDefaultsConfig_Serialize>;
   saveArenaDefaults(
     projectId: string | null,
@@ -511,20 +494,10 @@ export function createTauriClient(): DesktopClient {
       return Array.isArray(selected) ? selected : [selected];
     },
     listProviderStatuses: () => commands.listProviderStatuses(),
-    saveProviderApiKey: (providerId, apiKey, skipValidation) =>
-      commands.saveProviderApiKey(providerId, apiKey, skipValidation),
-    deleteProviderApiKey: async (providerId) => {
-      await commands.deleteProviderApiKey(providerId);
-    },
     listSubscriptionsOverview: () => commands.listSubscriptionsOverview(),
     updateGrokOauthConfig: (config) => commands.updateGrokOauthConfig(config),
     updateCodexOauthConfig: (config) => commands.updateCodexOauthConfig(config),
     startGrokDeviceFlow: () => commands.startGrokDeviceFlow(),
-    completeGrokDeviceFlow: (deviceCode, intervalSecs, expiresInSecs) =>
-      commands.completeGrokDeviceFlow(deviceCode, intervalSecs, expiresInSecs),
-    connectCodexSubscription: () => commands.connectCodexSubscription(),
-    importExternalCodexAuth: () => commands.importExternalCodexAuth(),
-    disconnectSubscription: (providerId) => commands.disconnectSubscription(providerId),
     cancelSubscriptionConnect: async (providerId) => {
       await commands.cancelSubscriptionConnect(providerId);
     },
@@ -687,7 +660,6 @@ export function createTauriClient(): DesktopClient {
     runReflex: (input) => commands.runReflex(input),
     cancelReflexRun: (runId) => commands.cancelReflexRun(runId),
     listReflexRuns: (reflexId, limit) => commands.listReflexRuns(reflexId, limit ?? null),
-    listExecutionModes: () => commands.listExecutionModes(),
     getArenaDefaults: (projectId) => commands.getArenaDefaults(projectId ?? null),
     saveArenaDefaults: (projectId, config) => commands.saveArenaDefaults(projectId, config),
     runArena: (input) => commands.runArena(input),

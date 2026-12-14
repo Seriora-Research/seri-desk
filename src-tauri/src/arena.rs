@@ -1824,7 +1824,7 @@ async fn run_single_acp_lane(
     let primary_root = workspace_roots.first().cloned();
     let mut shadow_dir: Option<PathBuf> = None;
     let effective_cwd = match (isolation, primary_root.as_deref()) {
-        (IsolationLevel::OverlayCow | IsolationLevel::GitWorktree, Some(root)) => {
+        (IsolationLevel::OverlayCow, Some(root)) => {
             let dir = state
                 .data_dir
                 .join("arena-acp-shadows")
@@ -1914,7 +1914,7 @@ async fn run_single_acp_lane(
 
     let desired_mode = match isolation {
         IsolationLevel::SharedReadOnly => "default",
-        IsolationLevel::OverlayCow | IsolationLevel::GitWorktree => "auto",
+        IsolationLevel::OverlayCow => "auto",
     };
     let _ = client
         .session_set_mode(
@@ -1928,7 +1928,7 @@ async fn run_single_acp_lane(
         IsolationLevel::SharedReadOnly => format!(
             "{prompt}\n\n[Arena Read-Only Mode: Do not modify files; provide a concise, evidence-backed answer.]"
         ),
-        IsolationLevel::OverlayCow | IsolationLevel::GitWorktree => format!(
+        IsolationLevel::OverlayCow => format!(
             "{prompt}\n\n[Arena Isolated Overlay Mode: Your working directory ({}) is a full isolated copy of the repository. Inspect files and apply all edits directly inside this working directory, then summarize your changes clearly.]",
             effective_cwd.display()
         ),
@@ -2252,7 +2252,7 @@ pub(crate) fn arena_permission_policy(
             project_allowed_tools: Vec::new(),
             deny_rules,
         },
-        IsolationLevel::OverlayCow | IsolationLevel::GitWorktree => PermissionPolicy {
+        IsolationLevel::OverlayCow => PermissionPolicy {
             // Preserve the user's mode ceiling so web_fetch/web_search clamped to Ask
             // are not silently auto-approved when the user is in Ask or ReadOnly mode.
             mode: if project_policy.mode == PermissionMode::Auto {
@@ -2279,7 +2279,7 @@ pub(crate) fn arena_permission_policy(
 pub(crate) fn arena_tool_definitions(isolation: IsolationLevel) -> Vec<ToolDefinition> {
     let allowed: &[&str] = match isolation {
         IsolationLevel::SharedReadOnly => &["read_file", "glob", "grep", "web_fetch", "web_search"],
-        IsolationLevel::OverlayCow | IsolationLevel::GitWorktree => &[
+        IsolationLevel::OverlayCow => &[
             "read_file",
             "edit",
             "write_file",
@@ -2305,11 +2305,11 @@ fn build_arena_system_prompt(
     let local_date = current_local_date();
     let mode = match isolation {
         IsolationLevel::SharedReadOnly => PromptMode::ReadOnly,
-        IsolationLevel::OverlayCow | IsolationLevel::GitWorktree => PromptMode::Interactive,
+        IsolationLevel::OverlayCow => PromptMode::Interactive,
     };
     let overlay_block = match isolation {
         IsolationLevel::SharedReadOnly => ARENA_CONTENDER_READONLY_PROMPT,
-        IsolationLevel::OverlayCow | IsolationLevel::GitWorktree => ARENA_CONTENDER_OVERLAY_PROMPT,
+        IsolationLevel::OverlayCow => ARENA_CONTENDER_OVERLAY_PROMPT,
     };
     let ctx = RuntimePromptContext {
         model_display_name,
@@ -2321,7 +2321,7 @@ fn build_arena_system_prompt(
         git_branch: git_branch.as_deref(),
         permission_mode: Some(match isolation {
             IsolationLevel::SharedReadOnly => "read-only",
-            IsolationLevel::OverlayCow | IsolationLevel::GitWorktree => "auto",
+            IsolationLevel::OverlayCow => "auto",
         }),
         memory: agents_md.as_deref(),
         policy: None,
@@ -3446,7 +3446,6 @@ fn format_arena_decision_markdown(view: &ArenaRunView) -> String {
     let isolation_label = match view.isolation {
         IsolationLevel::OverlayCow => "Isolated Overlay (CoW)",
         IsolationLevel::SharedReadOnly => "Read-Only Analysis",
-        IsolationLevel::GitWorktree => "Git Worktree",
     };
 
     let mut md = String::new();

@@ -9,18 +9,21 @@ use seri_providers::{ChatMessage, ContentPart};
 use seri_storage::models::{ReflexAssertion, ReflexAssertionKind, ReflexParam, ReflexStep};
 use seri_storage::redact::redact_text;
 
+use crate::coordinator::{
+    LIST_PROJECT_SESSIONS_TOOL_NAME, READ_SESSION_SUMMARY_TOOL_NAME,
+    SEND_SESSION_MESSAGE_TOOL_NAME, SPAWN_AGENT_SESSION_TOOL_NAME,
+};
 use crate::error::CoreError;
 
 const NON_REPLAYABLE_TOOLS: &[&str] = &[
     "todo",
     "ask_user",
-    "ask_plan_questions",
     "submit_plan",
     "dispatch_subagents",
-    "list_project_sessions",
-    "read_session_summary",
-    "create_agent_session",
-    "send_session_mail",
+    LIST_PROJECT_SESSIONS_TOOL_NAME,
+    READ_SESSION_SUMMARY_TOOL_NAME,
+    SPAWN_AGENT_SESSION_TOOL_NAME,
+    SEND_SESSION_MESSAGE_TOOL_NAME,
     "skill",
 ];
 
@@ -543,5 +546,14 @@ mod tests {
         );
         assert!(!failed_exit.passed);
         assert!(failed_exit.summary.contains("got 1"));
+    }
+
+    #[test]
+    fn non_replayable_tools_rejects_actual_coordinator_tools() {
+        assert!(!is_replayable_reflex_tool(SPAWN_AGENT_SESSION_TOOL_NAME));
+        assert!(!is_replayable_reflex_tool(SEND_SESSION_MESSAGE_TOOL_NAME));
+        assert!(!is_replayable_reflex_tool(LIST_PROJECT_SESSIONS_TOOL_NAME));
+        assert!(!is_replayable_reflex_tool(READ_SESSION_SUMMARY_TOOL_NAME));
+        assert!(is_replayable_reflex_tool("shell"));
     }
 }

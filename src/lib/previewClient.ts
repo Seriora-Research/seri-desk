@@ -18,7 +18,6 @@ import type {
   DesktopPreferences_Serialize,
   DeviceFlowChallenge,
   DiagnosticsReport_Serialize,
-  ExecutionModeSpec,
   GenerateSessionTitleInput_Deserialize,
   GrokOAuthConfig,
   HooksTrustStatusView_Serialize,
@@ -1363,7 +1362,6 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
     isolation: "overlay-cow",
     defaultVerifyCommand: null,
     enableSelfAudit: true,
-    enableNativeGpt63: true,
   };
   const previewProjectPersistentDefaults = new Map<string, PersistentDefaultsConfig_Serialize>();
   const previewSwarmRuns = new Map<string, SwarmRunView_Serialize>();
@@ -2067,82 +2065,6 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
         };
       });
     },
-    async saveProviderApiKey(providerId, apiKey, skipValidation) {
-      const trimmed = apiKey.trim();
-      if (trimmed.length === 0) {
-        return {
-          ok: false,
-          checked: true,
-          warning: null,
-          error: "API key cannot be empty.",
-        };
-      }
-      if (!providerMetaById.has(providerId)) {
-        localEndpointKeys.set(providerId, trimmed);
-        return { ok: true, checked: !skipValidation, warning: null, error: null };
-      }
-      if (!skipValidation && seed.validateProviderKey) {
-        const res = await seed.validateProviderKey(providerId, trimmed);
-        if (!res.ok) {
-          return res;
-        }
-        const existingDefault = Array.from(apiKeySlots.values()).find(
-          (slot) => slot.providerId === providerId && slot.isDefault,
-        );
-        if (existingDefault) {
-          existingDefault.apiKey = trimmed;
-          existingDefault.updatedAtMs = nextTimestamp();
-        } else {
-          const now = nextTimestamp();
-          const id = nextId(`acc-api-${providerId}`);
-          apiKeySlots.set(id, {
-            id,
-            providerId,
-            label: nextAutoLabel("api-key", providerId),
-            apiKey: trimmed,
-            isDefault: true,
-            createdAtMs: now,
-            updatedAtMs: now,
-          });
-        }
-        return res;
-      }
-      const existingDefault = Array.from(apiKeySlots.values()).find(
-        (slot) => slot.providerId === providerId && slot.isDefault,
-      );
-      if (existingDefault) {
-        existingDefault.apiKey = trimmed;
-        existingDefault.updatedAtMs = nextTimestamp();
-      } else {
-        const now = nextTimestamp();
-        const id = nextId(`acc-api-${providerId}`);
-        apiKeySlots.set(id, {
-          id,
-          providerId,
-          label: nextAutoLabel("api-key", providerId),
-          apiKey: trimmed,
-          isDefault: true,
-          createdAtMs: now,
-          updatedAtMs: now,
-        });
-      }
-      return {
-        ok: true,
-        checked: !skipValidation,
-        warning: null,
-        error: null,
-      };
-    },
-    async deleteProviderApiKey(providerId) {
-      localEndpointKeys.delete(providerId);
-      const existingDefault = Array.from(apiKeySlots.values()).find(
-        (slot) => slot.providerId === providerId && slot.isDefault,
-      );
-      if (existingDefault) {
-        apiKeySlots.delete(existingDefault.id);
-        ensureDefaultApiKeyForProvider(providerId);
-      }
-    },
     async listSubscriptionsOverview() {
       return {
         grok: buildLegacySubscriptionStatus("xai"),
@@ -2202,44 +2124,6 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
         }
       );
     },
-    async completeGrokDeviceFlow(deviceCode, intervalSecs, expiresInSecs) {
-      await this.completeGrokDeviceFlowAccount(
-        deviceCode,
-        intervalSecs,
-        expiresInSecs,
-        null,
-        Array.from(subscriptionSlots.values()).find(
-          (slot) => slot.providerId === "xai" && slot.isDefault,
-        )?.id ?? null,
-      );
-      return buildLegacySubscriptionStatus("xai");
-    },
-    async connectCodexSubscription() {
-      await this.connectCodexSubscriptionAccount(
-        null,
-        Array.from(subscriptionSlots.values()).find(
-          (slot) => slot.providerId === "openai" && slot.isDefault,
-        )?.id ?? null,
-      );
-      return buildLegacySubscriptionStatus("openai");
-    },
-    async importExternalCodexAuth() {
-      await this.importExternalCodexAuthAccount(null);
-      return buildLegacySubscriptionStatus("openai");
-    },
-    async disconnectSubscription(providerId) {
-      if (providerId !== "xai" && providerId !== "openai") {
-        throw new Error(`Provider '${providerId}' does not support consumer subscriptions.`);
-      }
-      const existingDefault = Array.from(subscriptionSlots.values()).find(
-        (slot) => slot.providerId === providerId && slot.isDefault,
-      );
-      if (existingDefault) {
-        subscriptionSlots.delete(existingDefault.id);
-        ensureDefaultSubscriptionForProvider(providerId);
-      }
-      return buildLegacySubscriptionStatus(providerId);
-    },
     async cancelSubscriptionConnect(providerId) {
       cancelledProviders.add(providerId);
     },
@@ -2261,6 +2145,18 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
         };
       }
       if (!providerMetaById.has(normalizedProvider)) {
+        if (localEndpoints.has(providerId.trim())) {
+          localEndpointKeys.set(providerId.trim(), trimmedKey);
+          return {
+            validation: {
+              ok: true,
+              checked: !skipValidation,
+              warning: null,
+              error: null,
+            },
+            account: null,
+          };
+        }
         throw new Error(`Unknown provider '${normalizedProvider}'.`);
       }
 
@@ -4093,43 +3989,6 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
       const list = previewReflexRuns[reflexId] ?? [];
       return list.slice(0, limit ?? 20);
     },
-    async listExecutionModes(): Promise<ExecutionModeSpec[]> {
-      return [
-        {
-          id: "arena",
-          slashCommand: "/arena",
-          title: "Multi-Model Arena",
-          description:
-            "Race 2–3 models in isolated overlays, verify objectively, and apply or graft the best parts.",
-          defaultIsolation: "overlay-cow",
-          supportsMultiModel: true,
-          supportsVerification: true,
-          maxLanes: 3,
-        },
-        {
-          id: "persistent",
-          slashCommand: "/persistent",
-          title: "Persistent Mode",
-          description:
-            "Autonomous multi-cycle execution with working ledger, objective verification, and self-audit.",
-          defaultIsolation: "overlay-cow",
-          supportsMultiModel: false,
-          supportsVerification: true,
-          maxLanes: 1,
-        },
-        {
-          id: "swarm",
-          slashCommand: "/swarm",
-          title: "Agent Swarm",
-          description:
-            "Decompose a complex task into 2–5 coordinated parallel workers sharing progress over the mailbox.",
-          defaultIsolation: "overlay-cow",
-          supportsMultiModel: true,
-          supportsVerification: true,
-          maxLanes: 5,
-        },
-      ];
-    },
     async getArenaDefaults(projectId) {
       if (projectId && previewProjectArenaDefaults.has(projectId)) {
         const stored = previewProjectArenaDefaults.get(projectId);
@@ -4333,7 +4192,7 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
         projectId: input.projectId,
         sessionId: input.sessionId,
         prompt: input.prompt,
-        isolation: input.isolation,
+        isolation: input.isolation === "shared-read-only" ? "shared-read-only" : "overlay-cow",
         verifyCommand: verifyCmd,
         lanes,
         consensusSummary: `${lanes.length}/${lanes.length} contenders finished${verifyCmd ? ` · ${lanes.length}/${lanes.length} passed verify` : ""}`,
@@ -4514,10 +4373,9 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
         tokenBudget: config.tokenBudget && config.tokenBudget > 0 ? config.tokenBudget : null,
         costBudgetUsd:
           config.costBudgetUsd && config.costBudgetUsd > 0 ? config.costBudgetUsd : null,
-        isolation: config.isolation ?? "overlay-cow",
+        isolation: config.isolation === "shared-read-only" ? "shared-read-only" : "overlay-cow",
         defaultVerifyCommand: config.defaultVerifyCommand?.trim() || null,
         enableSelfAudit: config.enableSelfAudit ?? true,
-        enableNativeGpt63: config.enableNativeGpt63 ?? true,
       };
       previewGlobalPersistentDefaults = normalized;
       if (projectId?.trim()) {
@@ -4577,7 +4435,7 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
         goal: input.goal,
         doneCriteria: input.doneCriteria ?? [],
         status: "completed",
-        isolation: input.isolation,
+        isolation: input.isolation === "shared-read-only" ? "shared-read-only" : "overlay-cow",
         modelProvider: input.model.providerId,
         modelId: input.model.modelId,
         modelLabel: input.model.label || input.model.modelId,
@@ -4618,10 +4476,6 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
         },
         pendingSteerNote: null,
         applied: false,
-        nativeGpt63Active:
-          input.model.providerId === "openai" &&
-          input.model.modelId.toLowerCase().includes("gpt-6.3-astra") &&
-          input.model.credentialKind === "apiKey",
         startedAtMs: now,
         elapsedActiveMs: 4200,
         finishedAtMs: now + 4200,
@@ -4783,7 +4637,7 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
           : null,
         useRoleRoutes: config.useRoleRoutes ?? false,
         maxWorkers: Math.max(2, Math.min(5, config.maxWorkers ?? 3)),
-        isolation: config.isolation ?? "overlay-cow",
+        isolation: config.isolation === "shared-read-only" ? "shared-read-only" : "overlay-cow",
         defaultVerifyCommand: config.defaultVerifyCommand?.trim() || null,
       };
       previewGlobalSwarmDefaults = normalized;
@@ -4920,7 +4774,7 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
         sessionId: input.sessionId,
         prompt: input.prompt,
         status: "ready",
-        isolation: input.isolation,
+        isolation: input.isolation === "shared-read-only" ? "shared-read-only" : "overlay-cow",
         verifyCommand: input.verifyCommand ?? null,
         planSummary: `Split into ${workers.length} coordinated workstreams across disjoint paths.`,
         ownershipWarnings: [],

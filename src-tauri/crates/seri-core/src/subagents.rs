@@ -27,7 +27,7 @@ use crate::loop_engine::{
     run_ephemeral_loop, ModelStreamer, ToolCallContext, ToolExecutionOutcome, ToolExecutor,
     ToolUsageRollup, TurnConfig, TurnContext,
 };
-use crate::plan::{ASK_PLAN_QUESTIONS_TOOL_NAME, ASK_USER_TOOL_NAME, SUBMIT_PLAN_TOOL_NAME};
+use crate::plan::{ASK_USER_TOOL_NAME, SUBMIT_PLAN_TOOL_NAME};
 use crate::todo::TODO_TOOL_NAME;
 
 pub const DISPATCH_SUBAGENTS_TOOL_NAME: &str = "dispatch_subagents";
@@ -71,7 +71,6 @@ pub const FORBIDDEN_CHILD_TOOLS: &[&str] = &[
     DISPATCH_SUBAGENTS_TOOL_NAME,
     TODO_TOOL_NAME,
     ASK_USER_TOOL_NAME,
-    ASK_PLAN_QUESTIONS_TOOL_NAME,
     SUBMIT_PLAN_TOOL_NAME,
     SPAWN_AGENT_SESSION_TOOL_NAME,
     SEND_SESSION_MESSAGE_TOOL_NAME,
@@ -1785,7 +1784,6 @@ mod tests {
                 DISPATCH_SUBAGENTS_TOOL_NAME,
                 TODO_TOOL_NAME,
                 ASK_USER_TOOL_NAME,
-                ASK_PLAN_QUESTIONS_TOOL_NAME,
                 SUBMIT_PLAN_TOOL_NAME,
             ]
             .into_iter()

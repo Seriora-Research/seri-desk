@@ -33,7 +33,6 @@ import type {
   DeviceFlowChallenge,
   DiagnosticsReport_Serialize,
   DoneReason,
-  ExecutionModeSpec,
   GrokOAuthConfig,
   HooksTrustStatusView_Serialize,
   InterruptRequest_Deserialize,
@@ -96,7 +95,6 @@ import type {
   StorageGcReport,
   SubagentRoleRoutesView,
   SubscriptionAccountView_Serialize,
-  SubscriptionStatus_Serialize,
   SubscriptionsOverview_Serialize,
   SwarmDefaultsConfig_Deserialize,
   SwarmDefaultsConfig_Serialize,
@@ -271,10 +269,6 @@ export interface AppState {
   sessionsByProject: Record<string, SessionSummary[]>;
   sessionsById: Record<string, SessionSummary>;
   activeSessionId: string | null;
-  searchQuery: string;
-  searchAllProjects: boolean;
-  searchHits: MessageSearchHit[];
-  isSearching: boolean;
   sidebarOpen: boolean;
   settingsOpen: boolean;
   activeSettingsSection: SettingsSection;
@@ -371,18 +365,14 @@ export interface AppState {
   liveReflexRun: LiveReflexRunState | null;
   arenaOpen: boolean;
   arenaInitialPrompt: string;
-  executionModes: ExecutionModeSpec[];
   arenaDefaults: ArenaDefaultsConfig_Serialize | null;
   arenaRunning: boolean;
   arenaRunningSessionId: string | null;
   arenaCancellingSessionId: string | null;
   arenaGrafting: boolean;
-  arenaGraftStatus: string | null;
   arenaGraftStatusBySession: Record<string, string | null>;
   arenaApplying: boolean;
-  arenaRun: ArenaRunView_Serialize | null;
   arenaRunsBySession: Record<string, ArenaRunView_Serialize>;
-  arenaAppliedNotice: { label: string; files: string[] } | null;
   arenaAppliedNoticeBySession: Record<string, { label: string; files: string[] } | null>;
   arenaPanelDismissedBySession: Record<string, boolean>;
   persistentOpen: boolean;
@@ -414,8 +404,6 @@ export interface AppActions {
   startNewConversation: (projectId?: string) => Promise<void>;
   createSession: (title?: string | null, projectId?: string) => Promise<SessionSummary | null>;
   deleteSession: (id: string) => Promise<boolean>;
-  setSearchQuery: (query: string) => Promise<void>;
-  setSearchAllProjects: (all: boolean) => Promise<void>;
   pickFolders: () => Promise<string[]>;
   toggleSidebar: () => void;
   openSettings: (section?: SettingsSection) => void;
@@ -424,12 +412,6 @@ export interface AppActions {
   setNewProjectModalOpen: (open: boolean) => void;
   clearError: () => void;
   refreshProviderStatuses: () => Promise<void>;
-  saveProviderApiKey: (
-    providerId: string,
-    apiKey: string,
-    skipValidation: boolean,
-  ) => Promise<KeyValidationResult_Serialize>;
-  deleteProviderApiKey: (providerId: string) => Promise<void>;
   refreshSubscriptionsOverview: () => Promise<void>;
   refreshAcpStatus: () => Promise<AcpRuntimeStatus | null>;
   refreshAcpModels: () => Promise<CatalogModel_Serialize[]>;
@@ -446,14 +428,6 @@ export interface AppActions {
   updateGrokOauthConfig: (config: GrokOAuthConfig) => Promise<GrokOAuthConfig>;
   updateCodexOauthConfig: (config: CodexOAuthConfig) => Promise<CodexOAuthConfig>;
   startGrokDeviceFlow: () => Promise<DeviceFlowChallenge>;
-  completeGrokDeviceFlow: (
-    deviceCode: string,
-    intervalSecs: number,
-    expiresInSecs: number,
-  ) => Promise<SubscriptionStatus_Serialize>;
-  connectCodexSubscription: () => Promise<SubscriptionStatus_Serialize>;
-  importExternalCodexAuth: () => Promise<SubscriptionStatus_Serialize>;
-  disconnectSubscription: (providerId: string) => Promise<SubscriptionStatus_Serialize>;
   cancelSubscriptionConnect: (providerId: string) => Promise<void>;
   refreshCredentialAccounts: () => Promise<CredentialAccountsOverview_Serialize>;
   addApiKeyAccount: (
@@ -700,7 +674,6 @@ export interface AppActions {
   handleReflexRunEvent: (event: ReflexRunEvent_Deserialize) => void;
   openArena: (initialPrompt?: string) => void;
   closeArena: () => void;
-  loadExecutionModes: () => Promise<void>;
   loadArenaDefaults: (projectId?: string | null) => Promise<ArenaDefaultsConfig_Serialize | null>;
   saveArenaDefaults: (
     config: ArenaDefaultsConfig_Deserialize,
@@ -752,7 +725,6 @@ export interface AppActions {
     tokenBudget?: number | null;
     costBudgetUsd?: number | null;
     enableSelfAudit?: boolean | null;
-    enableNativeGpt63?: boolean | null;
     saveAsDefaults?: boolean;
     targetSessionId?: string;
   }) => Promise<PersistentRunView_Serialize | null>;
@@ -1050,10 +1022,6 @@ function createInitialAppState(runtime: RuntimeMode): AppState {
     sessionsByProject: {},
     sessionsById: {},
     activeSessionId: null,
-    searchQuery: "",
-    searchAllProjects: false,
-    searchHits: [],
-    isSearching: false,
     sidebarOpen: true,
     settingsOpen: false,
     activeSettingsSection: "projects",
@@ -1150,18 +1118,14 @@ function createInitialAppState(runtime: RuntimeMode): AppState {
     liveReflexRun: null,
     arenaOpen: false,
     arenaInitialPrompt: "",
-    executionModes: [],
     arenaDefaults: null,
     arenaRunning: false,
     arenaRunningSessionId: null,
     arenaCancellingSessionId: null,
     arenaGrafting: false,
-    arenaGraftStatus: null,
     arenaGraftStatusBySession: {},
     arenaApplying: false,
-    arenaRun: null,
     arenaRunsBySession: {},
-    arenaAppliedNotice: null,
     arenaAppliedNoticeBySession: {},
     arenaPanelDismissedBySession: {},
     persistentOpen: false,
@@ -1193,7 +1157,6 @@ export function createAppStore(
   client: DesktopClient,
   liveStreamStore: LiveStreamStoreHook = createLiveStreamStore(),
 ): AppStoreHook {
-  let searchSeq = 0;
   let globalPolicySeq = 0;
   let desktopPrefsSeq = 0;
   const projectPolicySeq = new Map<string, number>();
@@ -1762,28 +1725,6 @@ export function createAppStore(
         });
       }
     };
-    const runSearch = async (query: string, projectId: string | null) => {
-      const trimmed = query.trim();
-      searchSeq += 1;
-      const currentSeq = searchSeq;
-
-      if (trimmed.length === 0) {
-        set({ searchHits: [], isSearching: false });
-        return;
-      }
-
-      set({ isSearching: true });
-      try {
-        const hits = await client.searchMessages(projectId, trimmed, 50);
-        if (currentSeq === searchSeq) {
-          set({ searchHits: hits, isSearching: false });
-        }
-      } catch (err) {
-        if (currentSeq === searchSeq) {
-          set({ searchHits: [], isSearching: false, error: formatError(err) });
-        }
-      }
-    };
 
     const reconcileSelectedModel = () => {
       const state = get();
@@ -2146,10 +2087,6 @@ export function createAppStore(
           ]);
           set({ activeSkills });
           recordNavEntry(projectId, get().activeSessionId);
-          const { searchQuery, searchAllProjects } = get();
-          if (searchQuery.trim().length > 0 && !searchAllProjects) {
-            await runSearch(searchQuery, projectId);
-          }
         } catch (err) {
           set({ error: formatError(err) });
         }
@@ -2170,10 +2107,6 @@ export function createAppStore(
             activeSessionId: null,
             newProjectModalOpen: false,
           }));
-          const { searchQuery, searchAllProjects } = get();
-          if (searchQuery.trim().length > 0 && !searchAllProjects) {
-            await runSearch(searchQuery, created.id);
-          }
           return created;
         } catch (err) {
           set({ error: formatError(err) });
@@ -2234,7 +2167,6 @@ export function createAppStore(
                 state.splitSessionId && removedIds.has(state.splitSessionId)
                   ? null
                   : state.splitSessionId,
-              searchHits: state.searchHits.filter((hit) => hit.projectId !== id),
             };
           });
 
@@ -2404,10 +2336,8 @@ export function createAppStore(
                 state.arenaRunningSessionId === id ? null : state.arenaRunningSessionId,
               arenaCancellingSessionId:
                 state.arenaCancellingSessionId === id ? null : state.arenaCancellingSessionId,
-              arenaRun: state.arenaRun?.sessionId === id ? null : state.arenaRun,
               composerDraftRequest:
                 state.composerDraftRequest?.sessionId === id ? null : state.composerDraftRequest,
-              searchHits: state.searchHits.filter((hit) => hit.sessionId !== id),
             };
           });
           if (nextActiveId) {
@@ -2426,20 +2356,6 @@ export function createAppStore(
         } catch (err) {
           set({ error: formatError(err) });
           return false;
-        }
-      },
-
-      async setSearchQuery(query) {
-        set({ searchQuery: query });
-        const { searchAllProjects, activeProjectId } = get();
-        await runSearch(query, searchAllProjects ? null : activeProjectId);
-      },
-
-      async setSearchAllProjects(all) {
-        set({ searchAllProjects: all });
-        const { searchQuery, activeProjectId } = get();
-        if (searchQuery.trim().length > 0) {
-          await runSearch(searchQuery, all ? null : activeProjectId);
         }
       },
 
@@ -2496,19 +2412,6 @@ export function createAppStore(
           set({ providersLoading: false, credentialAccountsLoading: false });
           throw err;
         }
-      },
-
-      async saveProviderApiKey(providerId, apiKey, skipValidation) {
-        const result = await client.saveProviderApiKey(providerId, apiKey, skipValidation);
-        if (result.ok) {
-          await syncSubscriptionsAndProviders();
-        }
-        return result;
-      },
-
-      async deleteProviderApiKey(providerId) {
-        await client.deleteProviderApiKey(providerId);
-        await syncSubscriptionsAndProviders();
       },
 
       async refreshSubscriptionsOverview() {
@@ -2689,30 +2592,6 @@ export function createAppStore(
         return client.startGrokDeviceFlow();
       },
 
-      async completeGrokDeviceFlow(deviceCode, intervalSecs, expiresInSecs) {
-        const status = await client.completeGrokDeviceFlow(deviceCode, intervalSecs, expiresInSecs);
-        await syncSubscriptionsAndProviders();
-        return status;
-      },
-
-      async connectCodexSubscription() {
-        const status = await client.connectCodexSubscription();
-        await syncSubscriptionsAndProviders();
-        return status;
-      },
-
-      async importExternalCodexAuth() {
-        const status = await client.importExternalCodexAuth();
-        await syncSubscriptionsAndProviders();
-        return status;
-      },
-
-      async disconnectSubscription(providerId) {
-        const status = await client.disconnectSubscription(providerId);
-        await syncSubscriptionsAndProviders();
-        return status;
-      },
-
       async cancelSubscriptionConnect(providerId) {
         await client.cancelSubscriptionConnect(providerId);
       },
@@ -2821,7 +2700,7 @@ export function createAppStore(
         const created = await client.createLocalEndpoint(input);
         const trimmedKey = apiKey?.trim() ?? "";
         if (trimmedKey.length > 0) {
-          await client.saveProviderApiKey(created.id, trimmedKey, true);
+          await client.addApiKeyAccount(created.id, null, trimmedKey, true);
         }
         const localDiscoveries = await client.discoverLocalEndpoints();
         set({ localDiscoveries });
@@ -5112,23 +4991,11 @@ export function createAppStore(
           arenaInitialPrompt:
             initialPrompt !== undefined ? initialPrompt : state.arenaInitialPrompt,
         }));
-        if (get().executionModes.length === 0) {
-          void get().loadExecutionModes();
-        }
         void get().loadArenaDefaults(get().activeProjectId);
       },
 
       closeArena() {
         set({ arenaOpen: false });
-      },
-
-      async loadExecutionModes() {
-        try {
-          const modes = await client.listExecutionModes();
-          set({ executionModes: modes });
-        } catch (err) {
-          set({ error: formatError(err) });
-        }
       },
 
       async loadArenaDefaults(projectId) {
@@ -5254,9 +5121,6 @@ export function createAppStore(
           arenaRunning: true,
           arenaRunningSessionId: sessionId,
           arenaCancellingSessionId: null,
-          arenaRun: null,
-          arenaAppliedNotice: null,
-          arenaGraftStatus: null,
           error: null,
           arenaGraftStatusBySession: {
             ...state.arenaGraftStatusBySession,
@@ -5289,12 +5153,10 @@ export function createAppStore(
               state.arenaRunningSessionId === sessionId ? null : state.arenaRunningSessionId,
             arenaCancellingSessionId:
               state.arenaCancellingSessionId === sessionId ? null : state.arenaCancellingSessionId,
-            arenaGraftStatus: null,
             arenaGraftStatusBySession: {
               ...state.arenaGraftStatusBySession,
               [sessionId]: null,
             },
-            arenaRun: run,
             arenaRunsBySession: {
               ...state.arenaRunsBySession,
               [sessionId]: run,
@@ -5309,7 +5171,6 @@ export function createAppStore(
               state.arenaRunningSessionId === sessionId ? null : state.arenaRunningSessionId,
             arenaCancellingSessionId:
               state.arenaCancellingSessionId === sessionId ? null : state.arenaCancellingSessionId,
-            arenaGraftStatus: null,
             arenaGraftStatusBySession: {
               ...state.arenaGraftStatusBySession,
               [sessionId]: null,
@@ -5326,8 +5187,7 @@ export function createAppStore(
         const runId =
           (targetSid ? liveState.arenaLiveProgressBySession[targetSid]?.runId : undefined) ||
           (targetSid ? get().arenaRunsBySession[targetSid]?.runId : undefined) ||
-          liveState.arenaLiveProgress?.runId ||
-          get().arenaRun?.runId;
+          liveState.arenaLiveProgress?.runId;
         if (!runId) return false;
         // Keep arenaRunningSessionId active until runArena resolves so the empty chat state never flashes.
         if (targetSid) {
@@ -5346,8 +5206,7 @@ export function createAppStore(
 
       async discardArenaRun(sessionId) {
         const targetSid = sessionId ?? get().activeSessionId;
-        const targetRun =
-          (targetSid ? get().arenaRunsBySession[targetSid] : undefined) ?? get().arenaRun;
+        const targetRun = targetSid ? get().arenaRunsBySession[targetSid] : undefined;
         const liveState = liveStreamStore.getState();
         const runId =
           targetRun?.runId ||
@@ -5374,10 +5233,7 @@ export function createAppStore(
                 ? null
                 : state.arenaRunningSessionId,
             arenaGrafting: false,
-            arenaGraftStatus: null,
             arenaApplying: false,
-            arenaRun: null,
-            arenaAppliedNotice: null,
             arenaRunsBySession: nextRuns,
             arenaGraftStatusBySession: nextGraft,
             arenaAppliedNoticeBySession: nextApplied,
@@ -5399,7 +5255,7 @@ export function createAppStore(
 
       async applyArenaLane(laneId, sessionId) {
         const targetSid = sessionId ?? get().activeSessionId;
-        const run = (targetSid ? get().arenaRunsBySession[targetSid] : undefined) ?? get().arenaRun;
+        const run = targetSid ? get().arenaRunsBySession[targetSid] : undefined;
         if (!run) return null;
         set({ arenaApplying: true, error: null });
         try {
@@ -5411,8 +5267,6 @@ export function createAppStore(
           };
           set((state) => ({
             arenaApplying: false,
-            arenaRun: outcome.run,
-            arenaAppliedNotice: notice,
             arenaRunsBySession: {
               ...state.arenaRunsBySession,
               [run.sessionId]: outcome.run,
@@ -5435,12 +5289,11 @@ export function createAppStore(
 
       async graftArenaLanes(judge, instructions, sessionId) {
         const targetSid = sessionId ?? get().activeSessionId;
-        const run = (targetSid ? get().arenaRunsBySession[targetSid] : undefined) ?? get().arenaRun;
+        const run = targetSid ? get().arenaRunsBySession[targetSid] : undefined;
         if (!run) return null;
         const statusMsg = `Preparing diffs for ${judge.label || judge.modelId}…`;
         set((state) => ({
           arenaGrafting: true,
-          arenaGraftStatus: statusMsg,
           arenaGraftStatusBySession: {
             ...state.arenaGraftStatusBySession,
             [run.sessionId]: statusMsg,
@@ -5455,8 +5308,6 @@ export function createAppStore(
           });
           set((state) => ({
             arenaGrafting: false,
-            arenaGraftStatus: null,
-            arenaRun: updated,
             arenaRunsBySession: {
               ...state.arenaRunsBySession,
               [run.sessionId]: updated,
@@ -5470,7 +5321,6 @@ export function createAppStore(
         } catch (err) {
           set((state) => ({
             arenaGrafting: false,
-            arenaGraftStatus: null,
             arenaGraftStatusBySession: {
               ...state.arenaGraftStatusBySession,
               [run.sessionId]: null,
@@ -5483,7 +5333,7 @@ export function createAppStore(
 
       async applyArenaGraft(sessionId) {
         const targetSid = sessionId ?? get().activeSessionId;
-        const run = (targetSid ? get().arenaRunsBySession[targetSid] : undefined) ?? get().arenaRun;
+        const run = targetSid ? get().arenaRunsBySession[targetSid] : undefined;
         if (!run) return null;
         set({ arenaApplying: true, error: null });
         try {
@@ -5494,8 +5344,6 @@ export function createAppStore(
           };
           set((state) => ({
             arenaApplying: false,
-            arenaRun: outcome.run,
-            arenaAppliedNotice: notice,
             arenaRunsBySession: {
               ...state.arenaRunsBySession,
               [run.sessionId]: outcome.run,
@@ -5652,7 +5500,6 @@ export function createAppStore(
           tokenBudget: defaults?.tokenBudget ?? null,
           costBudgetUsd: defaults?.costBudgetUsd ?? null,
           enableSelfAudit: defaults?.enableSelfAudit ?? true,
-          enableNativeGpt63: defaults?.enableNativeGpt63 ?? true,
           saveAsDefaults: false,
           targetSessionId: dedicated.id,
         });
@@ -5681,7 +5528,6 @@ export function createAppStore(
               isolation: input.isolation,
               defaultVerifyCommand: input.verifyCommand ?? null,
               enableSelfAudit: input.enableSelfAudit ?? true,
-              enableNativeGpt63: input.enableNativeGpt63 ?? true,
             },
             projectId,
           );
@@ -5702,7 +5548,6 @@ export function createAppStore(
             tokenBudget: input.tokenBudget ?? null,
             costBudgetUsd: input.costBudgetUsd ?? null,
             enableSelfAudit: input.enableSelfAudit ?? null,
-            enableNativeGpt63: input.enableNativeGpt63 ?? null,
           });
           set((state) => ({
             persistentRunsBySession: {
@@ -6238,20 +6083,12 @@ export function createAppStore(
             ...event,
             phase: "grafting",
           });
-          if (
-            state.arenaGraftStatus !== statusMsg ||
-            (targetSid && state.arenaGraftStatusBySession[targetSid] !== statusMsg)
-          ) {
+          if (targetSid && state.arenaGraftStatusBySession[targetSid] !== statusMsg) {
             set((prev) => ({
-              arenaGraftStatus: statusMsg,
-              ...(targetSid
-                ? {
-                    arenaGraftStatusBySession: {
-                      ...prev.arenaGraftStatusBySession,
-                      [targetSid]: statusMsg,
-                    },
-                  }
-                : {}),
+              arenaGraftStatusBySession: {
+                ...prev.arenaGraftStatusBySession,
+                [targetSid]: statusMsg,
+              },
             }));
           }
           return;

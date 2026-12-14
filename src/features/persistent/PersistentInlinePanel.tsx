@@ -186,12 +186,6 @@ export const PersistentInlinePanel = memo(function PersistentInlinePanel({
               </span>
             </>
           )}
-          {run.nativeGpt63Active && (
-            <>
-              <span className="text-[var(--ds-text-muted)] opacity-60">·</span>
-              <span className="text-[var(--ds-text-secondary)]">native clock</span>
-            </>
-          )}
         </div>
 
         <div className="flex items-center gap-2.5">
