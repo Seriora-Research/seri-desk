@@ -10,7 +10,6 @@ body,
   color: var(--ds-text-primary);
   font-family: var(--font-sans);
   font-feature-settings: "liga" 1;
-  text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
 }
@@ -188,4 +187,10 @@ b {
 }
 .seri-dot-4 {
   animation: seri-dot-pulse 1.2s ease-in-out infinite 600ms;
+}
+
+/* Disable historical message actions via container attribute so turn start/end avoids O(N) prop churn. */
+[data-streaming="true"] [data-stream-guarded="true"] {
+  pointer-events: none;
+  opacity: 0.45;
 }

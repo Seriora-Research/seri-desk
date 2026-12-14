@@ -64,13 +64,132 @@ function extractToolActivitiesFromMessages(
   return items;
 }
 
+function partsEqual(
+  a: readonly MessagePartView_Serialize[],
+  b: readonly MessagePartView_Serialize[],
+): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    const pa = a[i];
+    const pb = b[i];
+    if (!pa || !pb || pa.type !== pb.type) return false;
+    if (pa.type === "text" && pb.type === "text") {
+      if (pa.text !== pb.text) return false;
+    } else if (pa.type === "artifactImage" && pb.type === "artifactImage") {
+      if (pa.sha256 !== pb.sha256 || pa.url !== pb.url || pa.mime !== pb.mime) return false;
+    } else if (pa.type === "toolCall" && pb.type === "toolCall") {
+      if (pa.id !== pb.id || pa.name !== pb.name || pa.argumentsJson !== pb.argumentsJson) {
+        return false;
+      }
+    } else if (pa.type === "toolResult" && pb.type === "toolResult") {
+      if (
+        pa.toolCallId !== pb.toolCallId ||
+        pa.isError !== pb.isError ||
+        pa.content !== pb.content ||
+        pa.diff?.path !== pb.diff?.path ||
+        pa.diff?.added !== pb.diff?.added ||
+        pa.diff?.removed !== pb.diff?.removed ||
+        pa.diff?.hunks.length !== pb.diff?.hunks.length
+      ) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+function messagesEqual(a: ChatMessageView_Serialize, b: ChatMessageView_Serialize): boolean {
+  if (a === b) return true;
+  return (
+    a.seq === b.seq &&
+    a.role === b.role &&
+    a.createdAtMs === b.createdAtMs &&
+    partsEqual(a.parts, b.parts)
+  );
+}
+
+function imagesEqual(
+  a: readonly { sha256: string; mime: string; url: string }[],
+  b: readonly { sha256: string; mime: string; url: string }[],
+): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    const ia = a[i];
+    const ib = b[i];
+    if (!ia || !ib || ia.sha256 !== ib.sha256 || ia.url !== ib.url || ia.mime !== ib.mime) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function toolActivitiesEqual(
+  a: readonly ToolActivityItem[],
+  b: readonly ToolActivityItem[],
+): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    const ta = a[i];
+    const tb = b[i];
+    if (
+      !ta ||
+      !tb ||
+      ta.callId !== tb.callId ||
+      ta.name !== tb.name ||
+      ta.argumentsJson !== tb.argumentsJson ||
+      ta.status !== tb.status ||
+      ta.outputPreview !== tb.outputPreview ||
+      ta.outputContent !== tb.outputContent ||
+      ta.denialKind !== tb.denialKind ||
+      ta.denialReason !== tb.denialReason ||
+      ta.diff?.path !== tb.diff?.path ||
+      ta.diff?.added !== tb.diff?.added ||
+      ta.diff?.removed !== tb.diff?.removed ||
+      ta.diff?.hunks.length !== tb.diff?.hunks.length
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function turnMetaEqual(a: TurnMetadata | undefined, b: TurnMetadata | undefined): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return (
+    a.modelId === b.modelId &&
+    a.modelDisplayName === b.modelDisplayName &&
+    a.providerId === b.providerId &&
+    a.credentialKind === b.credentialKind &&
+    a.credentialId === b.credentialId &&
+    a.accountLabel === b.accountLabel &&
+    a.servedProvider === b.servedProvider &&
+    a.latencyMs === b.latencyMs &&
+    a.reasoning === b.reasoning &&
+    a.doneReason === b.doneReason &&
+    a.usage?.inputTokens === b.usage?.inputTokens &&
+    a.usage?.outputTokens === b.usage?.outputTokens &&
+    a.cost?.amountUsd === b.cost?.amountUsd &&
+    a.cost?.status === b.cost?.status
+  );
+}
+
 export function buildMergedTranscriptItems(
   messages: readonly ChatMessageView_Serialize[],
   sessionTurnMeta: Readonly<Record<number, TurnMetadata>>,
+  previousItems?: readonly TranscriptRenderItem[],
 ): {
   visibleMessages: ChatMessageView_Serialize[];
   transcriptItems: TranscriptRenderItem[];
 } {
+  const prevByKey =
+    previousItems && previousItems.length > 0
+      ? new Map(previousItems.map((item) => [item.key, item]))
+      : null;
+
   const pairedCallIds = new Set<string>();
   const toolResultsByCallId = new Map<
     string,
@@ -140,18 +259,38 @@ export function buildMergedTranscriptItems(
     const wallSpanMs = last.createdAtMs > startMs ? last.createdAtMs - startMs : 0;
     const metaLatencyMs = mergedMeta?.latencyMs ?? 0;
     const workDurationMs = Math.max(wallSpanMs, metaLatencyMs) || null;
+    const key = `turn-${first.seq}-${last.seq}`;
+    const mergedText = textChunks.join("\n\n");
+    const mergedToolActivities = extractToolActivitiesFromMessages(
+      pendingAssistantRun,
+      toolResultsByCallId,
+    );
+
+    const prev = prevByKey?.get(key);
+    if (
+      prev &&
+      prev.kind === "assistant-turn" &&
+      prev.firstSeq === first.seq &&
+      messagesEqual(prev.primaryMessage, last) &&
+      prev.mergedText === mergedText &&
+      prev.workDurationMs === workDurationMs &&
+      turnMetaEqual(prev.turnMeta, mergedMeta) &&
+      imagesEqual(prev.mergedImages, images) &&
+      toolActivitiesEqual(prev.mergedToolActivities, mergedToolActivities)
+    ) {
+      out.push(prev);
+      pendingAssistantRun = [];
+      return;
+    }
 
     out.push({
       kind: "assistant-turn",
-      key: `turn-${first.seq}-${last.seq}`,
+      key,
       firstSeq: first.seq,
       primaryMessage: last,
-      mergedText: textChunks.join("\n\n"),
+      mergedText,
       mergedImages: images,
-      mergedToolActivities: extractToolActivitiesFromMessages(
-        pendingAssistantRun,
-        toolResultsByCallId,
-      ),
+      mergedToolActivities,
       turnMeta: mergedMeta,
       workDurationMs,
     });
@@ -162,12 +301,18 @@ export function buildMergedTranscriptItems(
     if (msg.role === "user") {
       flushAssistantRun();
       prevUserTimestampMs = msg.createdAtMs;
-      out.push({
-        kind: "user",
-        key: `user-${msg.seq}`,
-        firstSeq: msg.seq,
-        message: msg,
-      });
+      const key = `user-${msg.seq}`;
+      const prev = prevByKey?.get(key);
+      if (prev && prev.kind === "user" && messagesEqual(prev.message, msg)) {
+        out.push(prev);
+      } else {
+        out.push({
+          kind: "user",
+          key,
+          firstSeq: msg.seq,
+          message: msg,
+        });
+      }
     } else {
       pendingAssistantRun.push(msg);
     }

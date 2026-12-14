@@ -21,14 +21,10 @@ import {
   Trash2,
   Zap,
 } from "lucide-react";
-import { useMemo, useState } from "react";
+import { memo, useState } from "react";
 import type { SessionSummary } from "../../bindings/tauri";
 import { GENERAL_PROJECT_ID } from "../../lib/ipc";
-import {
-  formatExactLocalTime,
-  formatRelativeCompact,
-  useRelativeTimeNow,
-} from "../../lib/relativeTime";
+import { RelativeTime } from "../../lib/relativeTime";
 import { useTheme } from "../../lib/theme";
 import { useAppSelector } from "../../stores/appStore";
 
@@ -46,73 +42,19 @@ function WorkingDotsIcon() {
   );
 }
 
-export function Sidebar() {
+export const Sidebar = memo(function Sidebar() {
   const sidebarOpen = useAppSelector((s) => s.sidebarOpen);
   const projects = useAppSelector((s) => s.projects);
   const activeProjectId = useAppSelector((s) => s.activeProjectId);
   const sessionsByProject = useAppSelector((s) => s.sessionsByProject);
   const activeSessionId = useAppSelector((s) => s.activeSessionId);
   const splitSessionId = useAppSelector((s) => s.splitSessionId);
-  const arenaRunningSessionId = useAppSelector((s) => s.arenaRunningSessionId);
-  const persistentActiveKey = useAppSelector((s) =>
-    Object.entries(s.persistentRunsBySession)
-      .filter(
-        ([, run]) =>
-          run.status === "planning" ||
-          run.status === "working" ||
-          run.status === "verifying" ||
-          run.status === "auditing" ||
-          run.status === "resting",
-      )
-      .map(([id]) => id)
-      .sort()
-      .join(","),
-  );
-  const persistentActiveIds = useMemo(
-    () => new Set(persistentActiveKey ? persistentActiveKey.split(",") : []),
-    [persistentActiveKey],
-  );
-  const swarmActiveKey = useAppSelector((s) =>
-    Object.entries(s.swarmRunsBySession)
-      .filter(
-        ([, run]) =>
-          run.status === "planning" ||
-          run.status === "running" ||
-          run.status === "integrating" ||
-          run.status === "verifying",
-      )
-      .map(([id]) => id)
-      .sort()
-      .join(","),
-  );
-  const swarmActiveIds = useMemo(
-    () => new Set(swarmActiveKey ? swarmActiveKey.split(",") : []),
-    [swarmActiveKey],
-  );
-  const activeStreamingKey = useAppSelector((s) =>
-    Object.entries(s.streamingBySession)
-      .filter(([, value]) => value.turnActive)
-      .map(([id]) => id)
-      .sort()
-      .join(","),
-  );
-  const pendingInterruptKey = useAppSelector((s) =>
-    Object.entries(s.pendingInterruptBySession)
-      .filter(([, value]) => value !== null)
-      .map(([id]) => id)
-      .sort()
-      .join(","),
-  );
-  const activeStreamingIds = useMemo(
-    () => new Set(activeStreamingKey ? activeStreamingKey.split(",") : []),
-    [activeStreamingKey],
-  );
-  const pendingInterruptIds = useMemo(
-    () => new Set(pendingInterruptKey ? pendingInterruptKey.split(",") : []),
-    [pendingInterruptKey],
+  const activeStreamingSessionIds = useAppSelector((s) => s.activeStreamingSessionIds);
+  const activeModeRunningIds = useAppSelector((s) => s.activeModeRunningIds);
+  const activePendingInterruptSessionIds = useAppSelector(
+    (s) => s.activePendingInterruptSessionIds,
   );
   const pendingReviewCount = useAppSelector((s) => s.pendingReviews.length);
-  const nowMs = useRelativeTimeNow();
   const { resolved: resolvedTheme, toggle: toggleTheme } = useTheme();
 
   const selectProject = useAppSelector((s) => s.selectProject);
@@ -250,7 +192,7 @@ export function Sidebar() {
           {workspaceProjects.map((project) => {
             const isActive = project.id === activeProjectId;
             const isWorking = (sessionsByProject[project.id] ?? []).some((s) =>
-              activeStreamingIds.has(s.id),
+              Boolean(activeStreamingSessionIds[s.id]),
             );
             return (
               <button
@@ -326,20 +268,19 @@ export function Sidebar() {
     const selected = session.id === activeSessionId;
     const isPinnedSplit = session.id === splitSessionId;
     const isWorking =
-      activeStreamingIds.has(session.id) ||
+      Boolean(activeStreamingSessionIds[session.id]) ||
       session.agentState === "working" ||
-      arenaRunningSessionId === session.id ||
-      persistentActiveIds.has(session.id) ||
-      swarmActiveIds.has(session.id);
+      Boolean(activeModeRunningIds.arena[session.id]) ||
+      Boolean(activeModeRunningIds.persistent[session.id]) ||
+      Boolean(activeModeRunningIds.swarm[session.id]);
     const isArenaSession = session.title.startsWith("Arena · ");
     const isPersistentSession = session.title.startsWith("Persistent · ");
     const isSwarmSession = session.title.startsWith("Swarm · ");
     const isWaitingApproval =
-      pendingInterruptIds.has(session.id) || session.agentState === "waiting-human";
+      Boolean(activePendingInterruptSessionIds[session.id]) ||
+      session.agentState === "waiting-human";
     const isError = session.agentState === "error";
     const unreadMail = session.unreadMailCount ?? 0;
-    const ageLabel = formatRelativeCompact(session.updatedAtMs, nowMs);
-    const exactTime = formatExactLocalTime(session.updatedAtMs);
 
     return (
       <li key={session.id} className="group relative flex items-center">
@@ -442,13 +383,12 @@ export function Sidebar() {
                 className="h-2 w-2 rounded-full bg-[var(--ds-status-red)]"
               />
             ) : (
-              <span
+              <RelativeTime
+                timestampMs={session.updatedAtMs}
+                variant="compact"
                 data-testid={`session-age-${session.id}`}
-                title={exactTime}
                 className="text-[11px] tabular-nums text-[var(--ds-text-muted)]"
-              >
-                {ageLabel}
-              </span>
+              />
             )}
           </span>
         </button>
@@ -851,4 +791,4 @@ export function Sidebar() {
       </div>
     </aside>
   );
-}
+});

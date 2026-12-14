@@ -35,6 +35,7 @@ const BUSY_TIMEOUT_MS: i64 = 5_000;
 const READER_POOL_SIZE: usize = 4;
 const SQLITE_MMAP_SIZE_BYTES: i64 = 64 * 1024 * 1024;
 const SQLITE_CACHE_SIZE_KIB: i64 = -16_000;
+const PREPARED_STMT_CACHE_CAPACITY: usize = 128;
 pub const MAX_CREDENTIAL_LABEL_CHARS: usize = 80;
 
 struct ReadPool {
@@ -132,6 +133,7 @@ impl fmt::Debug for Database {
 }
 
 fn configure_common_pragmas(conn: &Connection, is_file_backed: bool) -> Result<(), StorageError> {
+    conn.set_prepared_statement_cache_capacity(PREPARED_STMT_CACHE_CAPACITY);
     conn.pragma_update(None, "busy_timeout", BUSY_TIMEOUT_MS)?;
     conn.pragma_update(None, "foreign_keys", "ON")?;
     conn.pragma_update(None, "temp_store", "MEMORY")?;

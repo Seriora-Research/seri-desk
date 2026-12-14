@@ -1,5 +1,5 @@
 import { Check, ChevronDown, ChevronRight, Circle } from "lucide-react";
-import { useEffect, useState } from "react";
+import { memo, useEffect, useState } from "react";
 import type { TodoItem } from "../../bindings/tauri";
 import { SubagentDotsSpinner } from "./SubagentCard";
 
@@ -7,7 +7,7 @@ export interface TodoBlockProps {
   items: readonly TodoItem[];
 }
 
-export function TodoBlock({ items }: TodoBlockProps) {
+export const TodoBlock = memo(function TodoBlock({ items }: TodoBlockProps) {
   const doneCount = items.filter((item) => item.status === "done").length;
   const allDone = items.length > 0 && doneCount === items.length;
   const [collapsed, setCollapsed] = useState(allDone);
@@ -96,4 +96,4 @@ export function TodoBlock({ items }: TodoBlockProps) {
       </ul>
     </section>
   );
-}
+});

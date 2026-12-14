@@ -8,10 +8,11 @@ import {
   Undo2,
   X,
 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import type { CheckpointRecord, RestoreOutcome, RestorePlan } from "../../bindings/tauri";
 import { Badge, Button } from "../../components/ui";
 import { formatError } from "../../lib/ipc";
+import { RelativeTime } from "../../lib/relativeTime";
 import { useAppSelector } from "../../stores/appStore";
 
 export interface CheckpointPanelProps {
@@ -21,13 +22,7 @@ export interface CheckpointPanelProps {
   onClose: () => void;
 }
 
-function formatRelativeTime(createdAtMs: number): string {
-  const diffSec = Math.max(0, Math.floor((Date.now() - createdAtMs) / 1000));
-  if (diffSec < 60) return "just now";
-  if (diffSec < 3600) return `${Math.floor(diffSec / 60)}m ago`;
-  if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}h ago`;
-  return new Date(createdAtMs).toLocaleDateString();
-}
+const EMPTY_CHECKPOINTS: readonly CheckpointRecord[] = [];
 
 function formatOutcomeSummary(outcome: RestoreOutcome): string {
   const parts: string[] = [];
@@ -37,13 +32,13 @@ function formatOutcomeSummary(outcome: RestoreOutcome): string {
   return parts.length > 0 ? parts.join(" · ") : "Workspace already matched checkpoint";
 }
 
-export function CheckpointPanel({
+export const CheckpointPanel = memo(function CheckpointPanel({
   sessionId,
   open,
   disabled = false,
   onClose,
 }: CheckpointPanelProps) {
-  const checkpointsBySession = useAppSelector((s) => s.checkpointsBySession);
+  const checkpoints = useAppSelector((s) => s.checkpointsBySession[sessionId]) ?? EMPTY_CHECKPOINTS;
   const loadCheckpoints = useAppSelector((s) => s.loadCheckpoints);
   const previewRestore = useAppSelector((s) => s.previewRestore);
   const restoreCheckpoint = useAppSelector((s) => s.restoreCheckpoint);
@@ -56,9 +51,11 @@ export function CheckpointPanel({
   const [lastOutcome, setLastOutcome] = useState<RestoreOutcome | null>(null);
   const lastSessionIdRef = useRef(sessionId);
 
-  const checkpoints = checkpointsBySession[sessionId] ?? [];
-  const ordered = [...checkpoints].sort((a, b) => b.seq - a.seq);
-  const hasMutation = checkpoints.some((cp) => cp.kind === "mutation");
+  const ordered = useMemo(() => [...checkpoints].sort((a, b) => b.seq - a.seq), [checkpoints]);
+  const hasMutation = useMemo(
+    () => checkpoints.some((cp) => cp.kind === "mutation"),
+    [checkpoints],
+  );
 
   useEffect(() => {
     if (!open) return;
@@ -287,9 +284,10 @@ export function CheckpointPanel({
                   <span className="truncate font-mono text-xs text-[var(--ds-text-primary)]">
                     {cp.summary}
                   </span>
-                  <span className="shrink-0 font-mono text-[10px] text-[var(--ds-text-muted)]">
-                    {formatRelativeTime(cp.createdAtMs)}
-                  </span>
+                  <RelativeTime
+                    timestampMs={cp.createdAtMs}
+                    className="shrink-0 font-mono text-[10px] text-[var(--ds-text-muted)]"
+                  />
                 </div>
 
                 {cp.kind !== "barrier" && (
@@ -311,4 +309,4 @@ export function CheckpointPanel({
       </div>
     </aside>
   );
-}
+});

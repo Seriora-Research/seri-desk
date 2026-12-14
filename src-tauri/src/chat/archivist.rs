@@ -266,6 +266,7 @@ impl ArchivistJob {
             &report.cost,
             report.staged.len() + report.applied_direct.len(),
         );
+        self.trajectories.flush().await;
         if !report.direct_memory_writes.is_empty() {
             let _ = record_memory_auto_writes_impl(
                 &self.state,

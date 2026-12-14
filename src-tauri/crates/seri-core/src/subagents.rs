@@ -872,6 +872,10 @@ impl ToolExecutor for ChildToolExecutor {
             .collect()
     }
 
+    fn definitions_version(&self) -> u64 {
+        self.inner.definitions_version()
+    }
+
     fn is_read_only(&self, name: &str) -> bool {
         self.is_tool_permitted(name) && self.inner.is_read_only(name)
     }

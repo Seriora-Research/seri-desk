@@ -18,11 +18,7 @@ import type {
   MessagePartView_Serialize,
 } from "../../bindings/tauri";
 import { ArtifactPreviewModal } from "../../components/ArtifactPreviewModal";
-import {
-  formatExactLocalTime,
-  formatRelativeAgo,
-  useRelativeTimeNow,
-} from "../../lib/relativeTime";
+import { RelativeTime } from "../../lib/relativeTime";
 import { useAppSelector } from "../../stores/appStore";
 import {
   type ActiveStreamState,
@@ -49,11 +45,9 @@ function SessionMailDisclosure({ block }: { block: ParsedSessionMailBlock }) {
     if (block.from.startsWith("@") || block.from === "user") {
       return block.from;
     }
-    for (const list of Object.values(s.sessionsByProject)) {
-      const hit = list.find((item) => item.id === block.from);
-      if (hit) {
-        return hit.agentName ? `@${hit.agentName}` : hit.title;
-      }
+    const hit = s.sessionsById[block.from];
+    if (hit) {
+      return hit.agentName ? `@${hit.agentName}` : hit.title;
     }
     return block.from;
   });
@@ -243,7 +237,6 @@ function TurnFooter({
   responseText,
   createdAtMs,
   seq,
-  nowMs,
   disabled,
   onFork,
 }: {
@@ -251,18 +244,18 @@ function TurnFooter({
   responseText: string;
   createdAtMs: number;
   seq: number;
-  nowMs: number;
   disabled?: boolean;
   onFork: (upToSeq: number) => void;
 }) {
   const [copied, setCopied] = useState(false);
   const [forwardOpen, setForwardOpen] = useState(false);
-  const peerCount = useAppSelector((s) => {
-    const list = s.sessionsByProject[s.activeProjectId] ?? [];
-    return list.filter((item) => item.id !== s.activeSessionId).length;
+  const hasPeers = useAppSelector((s) => {
+    const list = s.sessionsByProject[s.activeProjectId];
+    if (!list || list.length === 0) return false;
+    if (list.length > 1) return true;
+    return list[0]?.id !== s.activeSessionId;
   });
-  const relativeTime = createdAtMs > 0 ? formatRelativeAgo(createdAtMs, nowMs) : "";
-  const exactTime = createdAtMs > 0 ? formatExactLocalTime(createdAtMs) : "";
+  const hasTimestamp = createdAtMs > 0;
 
   const primaryItems: { id: string; text: string }[] = [];
   const secondaryItems: { id: string; text: string }[] = [];
@@ -310,7 +303,7 @@ function TurnFooter({
     }
   };
 
-  if (primaryItems.length === 0 && responseText.length === 0 && relativeTime.length === 0) {
+  if (primaryItems.length === 0 && responseText.length === 0 && !hasTimestamp) {
     return null;
   }
 
@@ -335,6 +328,7 @@ function TurnFooter({
         <button
           type="button"
           disabled={disabled}
+          data-stream-guarded="true"
           data-testid="fork-msg-btn"
           aria-label="Fork conversation from here"
           title="Fork conversation from here"
@@ -343,11 +337,12 @@ function TurnFooter({
         >
           <GitFork className="h-3.5 w-3.5" strokeWidth={1.5} />
         </button>
-        {peerCount > 0 && responseText.length > 0 && (
+        {hasPeers && responseText.length > 0 && (
           <div className="relative">
             <button
               type="button"
               disabled={disabled}
+              data-stream-guarded="true"
               data-testid="send-context-msg-btn"
               aria-label="Send context to another session"
               title="Send context to another session"
@@ -361,21 +356,19 @@ function TurnFooter({
             )}
           </div>
         )}
-        {relativeTime.length > 0 && (
-          <time
+        {hasTimestamp && (
+          <RelativeTime
+            timestampMs={createdAtMs}
             data-testid={`message-time-${seq}`}
-            title={exactTime}
             className="ml-0.5 text-[11px] tabular-nums text-[var(--ds-text-muted)]"
-          >
-            {relativeTime}
-          </time>
+          />
         )}
         {primaryItems.length > 0 && (
           <div
             data-testid="turn-metadata"
             className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] text-[var(--ds-text-muted)]"
           >
-            {relativeTime.length > 0 && <span aria-hidden="true">·</span>}
+            {hasTimestamp && <span aria-hidden="true">·</span>}
             {primaryItems.map((item, idx) => (
               <span key={item.id} className="inline-flex items-center gap-1.5">
                 {idx > 0 && <span aria-hidden="true">·</span>}
@@ -562,7 +555,6 @@ export const MessageBubble = memo(function MessageBubble({
   const [undoConfirmOpen, setUndoConfirmOpen] = useState(false);
   const [userCopied, setUserCopied] = useState(false);
   const undoConfirmRef = useRef<HTMLDivElement>(null);
-  const nowMs = useRelativeTimeNow();
 
   useEffect(() => {
     if (!undoConfirmOpen) {
@@ -659,8 +651,7 @@ export const MessageBubble = memo(function MessageBubble({
   }, [mergedToolActivities, orphanToolResults, toolCallParts, toolResultsByCallId]);
 
   if (message.role === "user") {
-    const userAge = message.createdAtMs > 0 ? formatRelativeAgo(message.createdAtMs, nowMs) : "";
-    const userExact = message.createdAtMs > 0 ? formatExactLocalTime(message.createdAtMs) : "";
+    const hasUserTimestamp = message.createdAtMs > 0;
     const handleCopyUser = async () => {
       if (!fullText) return;
       try {
@@ -685,14 +676,12 @@ export const MessageBubble = memo(function MessageBubble({
               block={block}
             />
           ))}
-          {userAge.length > 0 && (
-            <time
+          {hasUserTimestamp && (
+            <RelativeTime
+              timestampMs={message.createdAtMs}
               data-testid={`message-time-${message.seq}`}
-              title={userExact}
               className="text-[11px] tabular-nums text-[var(--ds-text-muted)] opacity-0 transition-opacity group-hover:opacity-100"
-            >
-              {userAge}
-            </time>
+            />
           )}
         </div>
       );
@@ -714,14 +703,12 @@ export const MessageBubble = memo(function MessageBubble({
               : "opacity-0 focus-within:opacity-100 group-hover:opacity-100"
           }`}
         >
-          {userAge.length > 0 && (
-            <time
+          {hasUserTimestamp && (
+            <RelativeTime
+              timestampMs={message.createdAtMs}
               data-testid={`message-time-${message.seq}`}
-              title={userExact}
               className="mr-1 text-[11px] tabular-nums text-[var(--ds-text-muted)]"
-            >
-              {userAge}
-            </time>
+            />
           )}
           {fullText.length > 0 && (
             <button
@@ -745,6 +732,7 @@ export const MessageBubble = memo(function MessageBubble({
                 <button
                   type="button"
                   data-testid="undo-msg-confirm-btn"
+                  data-stream-guarded="true"
                   disabled={disabled}
                   onClick={() => {
                     setUndoConfirmOpen(false);
@@ -758,6 +746,7 @@ export const MessageBubble = memo(function MessageBubble({
               <button
                 type="button"
                 disabled={disabled}
+                data-stream-guarded="true"
                 data-testid="undo-msg-btn"
                 aria-label="Undo to this point"
                 title="Undo to this point"
@@ -775,6 +764,7 @@ export const MessageBubble = memo(function MessageBubble({
           <button
             type="button"
             disabled={disabled}
+            data-stream-guarded="true"
             data-testid="rerun-msg-btn"
             aria-label="Re-run with another model"
             title="Re-run with another model"
@@ -818,7 +808,6 @@ export const MessageBubble = memo(function MessageBubble({
         responseText={fullText}
         createdAtMs={message.createdAtMs}
         seq={message.seq}
-        nowMs={nowMs}
         disabled={disabled}
         onFork={onFork}
       />
@@ -859,26 +848,11 @@ const LiveTurnWorkDisclosure = memo(function LiveTurnWorkDisclosure({
   turnActive: boolean;
   onOpenFile?: (path: string) => void;
 }) {
-  const [nowMs, setNowMs] = useState<number>(() => Date.now());
-
-  useEffect(() => {
-    if (!turnActive) {
-      return;
-    }
-    setNowMs(Date.now());
-    const interval = window.setInterval(() => {
-      setNowMs(Date.now());
-    }, 1_000);
-    return () => window.clearInterval(interval);
-  }, [turnActive]);
-
-  const elapsedMs = Math.max(0, nowMs - startedAtMs);
-
   return (
     <TurnWorkDisclosure
       items={items}
       reasoning={reasoning}
-      durationMs={elapsedMs}
+      startedAtMs={startedAtMs}
       streaming={turnActive}
       onOpenFile={onOpenFile}
     />

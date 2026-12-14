@@ -189,7 +189,6 @@ impl AppState {
         secrets: Arc<dyn SecretStore>,
     ) -> Result<Self, String> {
         let db = Database::open(&data_dir.join("seri.db")).map_err(|err| err.to_string())?;
-        let _ = db.mark_interrupted_persistent_runs_paused();
         let artifacts = ArtifactStore::new(data_dir.join("artifacts"));
         let checkpoints = Arc::new(CheckpointStore::new(
             db.clone(),
@@ -290,29 +289,35 @@ impl AppState {
         agent_state: SessionAgentState,
     ) {
         let _ = self.db.update_session_agent_state(session_id, agent_state);
-        let unread_mail_count = self.db.count_unread_mail(session_id).unwrap_or(0);
-        let updated_at_ms = self
-            .db
-            .get_session(session_id)
+        let emitter = self
+            .ui_events
+            .read()
             .ok()
-            .flatten()
-            .map(|session| session.updated_at_ms)
-            .unwrap_or_else(|| {
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.as_millis() as i64)
-                    .unwrap_or(0)
-            });
-        self.emit_ui_event(
-            SESSION_STATE_CHANGED_EVENT,
-            &SessionStateChangedPayload {
-                session_id: session_id.to_string(),
-                project_id: project_id.to_string(),
-                agent_state,
-                unread_mail_count,
-                updated_at_ms,
-            },
-        );
+            .and_then(|guard| guard.as_ref().cloned());
+        let Some(emit) = emitter else {
+            return;
+        };
+        let (unread_mail_count, updated_at_ms) =
+            match self.db.get_session(session_id).ok().flatten() {
+                Some(session) => (session.unread_mail_count, session.updated_at_ms),
+                None => (
+                    0,
+                    std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_millis() as i64)
+                        .unwrap_or(0),
+                ),
+            };
+        let payload = SessionStateChangedPayload {
+            session_id: session_id.to_string(),
+            project_id: project_id.to_string(),
+            agent_state,
+            unread_mail_count,
+            updated_at_ms,
+        };
+        if let Ok(value) = serde_json::to_value(&payload) {
+            emit(SESSION_STATE_CHANGED_EVENT, value);
+        }
     }
 
     pub fn emit_background_turn_event(&self, session_id: &str, project_id: &str, event: TurnEvent) {
@@ -551,6 +556,10 @@ pub fn handle_artifact_request(state: &AppState, uri: &str) -> Response<Vec<u8>>
         }
         Err(_) => text_response(StatusCode::INTERNAL_SERVER_ERROR, "failed to read artifact"),
     }
+}
+
+pub fn artifact_error_response(status: StatusCode, body: &str) -> Response<Vec<u8>> {
+    text_response(status, body)
 }
 
 fn text_response(status: StatusCode, body: &str) -> Response<Vec<u8>> {

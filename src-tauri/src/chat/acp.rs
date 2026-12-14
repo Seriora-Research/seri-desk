@@ -1,15 +1,14 @@
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
 
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine;
 use seri_core::{
     AcpError, AcpPermissionOption, AcpPermissionOutcome, AcpPermissionRequest, AcpPromptBlock,
-    AcpSessionNewParams, AcpSessionUpdate, ConversationArchive, DoneReason, InterruptRequest,
-    InterruptResponse, PermissionDecisionKind, SessionTurnGuard, TodoItem, TodoStatus, TurnEvent,
-    DEFAULT_ACP_REQUEST_TIMEOUT,
+    AcpSessionNewParams, AcpSessionUpdate, ConversationArchive, DeltaCoalescerHandle, DoneReason,
+    InterruptRequest, InterruptResponse, PermissionDecisionKind, SessionTurnGuard, TodoItem,
+    TodoStatus, TurnEvent, DEFAULT_ACP_REQUEST_TIMEOUT,
 };
 use seri_providers::{ChatMessage, ContentPart, CostReport, CostStatus, MessageRole, TokenUsage};
 use seri_storage::models::{
@@ -27,8 +26,8 @@ use crate::state::{AppState, SessionInterruptPayload, SESSION_INTERRUPT_REQUESTE
 
 use super::routing::credential_kind_to_str;
 use super::{
-    build_user_message_parts, derive_session_title, load_session_transcript_impl, SendChatInput,
-    SessionStateGuard, SessionTranscriptView, TurnOriginMeta, DEFAULT_SESSION_TITLE,
+    build_transcript_view_from_archive, build_user_message_parts, derive_session_title,
+    SendChatInput, SessionStateGuard, SessionTranscriptView, TurnOriginMeta, DEFAULT_SESSION_TITLE,
 };
 
 const ACP_PROMPT_DEFAULT_TIMEOUT: Duration = Duration::from_secs(15 * 60);
@@ -112,7 +111,7 @@ pub(super) async fn execute_acp_turn_impl<F>(
     project: Project,
     input: SendChatInput,
     origin: TurnOriginMeta,
-    on_event: F,
+    on_event: DeltaCoalescerHandle<F>,
 ) -> Result<SessionTranscriptView, String>
 where
     F: FnMut(TurnEvent) + Send + 'static,
@@ -249,12 +248,11 @@ where
         .map(|secs| Duration::from_secs(u64::from(secs)))
         .unwrap_or(ACP_PROMPT_DEFAULT_TIMEOUT);
 
-    let shared_on_event = Arc::new(StdMutex::new(on_event));
     let state_for_pump = state.clone();
     let session_id_for_pump = session_id.clone();
     let project_id_for_pump = session.project_id.clone();
     let cancel_for_pump = cancel.clone();
-    let emit_for_pump = Arc::clone(&shared_on_event);
+    let emit_for_pump = on_event.clone();
     let is_bg = origin.is_background_mailbox;
     let is_readonly_mode = effective_policy.mode == PermissionMode::ReadOnly;
 
@@ -271,12 +269,12 @@ where
                     AcpSessionUpdate::AgentMessageChunk { text } => {
                         if !text.is_empty() {
                             assistant_text.push_str(&text);
-                            emit_event(&emit_for_pump, TurnEvent::TextDelta { text });
+                            emit_for_pump.push(TurnEvent::TextDelta { text });
                         }
                     }
                     AcpSessionUpdate::AgentThoughtChunk { text } => {
                         if !text.is_empty() {
-                            emit_event(&emit_for_pump, TurnEvent::ReasoningDelta { text });
+                            emit_for_pump.push(TurnEvent::ReasoningDelta { text });
                         }
                     }
                     AcpSessionUpdate::ToolCall {
@@ -297,14 +295,11 @@ where
                         if !tool_names.contains_key(&call_id) {
                             tool_names.insert(call_id.clone(), title.clone());
                             tool_calls.push((call_id.clone(), title.clone(), args_json.clone()));
-                            emit_event(
-                                &emit_for_pump,
-                                TurnEvent::ToolCall {
-                                    call_id,
-                                    name: title,
-                                    arguments_json: args_json,
-                                },
-                            );
+                            emit_for_pump.push(TurnEvent::ToolCall {
+                                call_id,
+                                name: title,
+                                arguments_json: args_json,
+                            });
                         }
                     }
                     AcpSessionUpdate::ToolCallUpdate {
@@ -334,15 +329,12 @@ where
                                 .take(ACP_TOOL_PREVIEW_MAX_CHARS)
                                 .collect();
                             tool_results.push((tool_call_id.clone(), preview.clone(), is_error));
-                            emit_event(
-                                &emit_for_pump,
-                                TurnEvent::ToolResult {
-                                    call_id: tool_call_id,
-                                    name,
-                                    output_preview: preview,
-                                    is_error,
-                                },
-                            );
+                            emit_for_pump.push(TurnEvent::ToolResult {
+                                call_id: tool_call_id,
+                                name,
+                                output_preview: preview,
+                                is_error,
+                            });
                         }
                     }
                     AcpSessionUpdate::Plan { entries } => {
@@ -359,7 +351,7 @@ where
                                 },
                             })
                             .collect();
-                        emit_event(&emit_for_pump, TurnEvent::TodoUpdated { items });
+                        emit_for_pump.push(TurnEvent::TodoUpdated { items });
                     }
                     AcpSessionUpdate::CurrentModeUpdate { .. }
                     | AcpSessionUpdate::ConfigOptionsUpdate { .. }
@@ -373,15 +365,12 @@ where
                             &request.options,
                             is_shell,
                         );
-                        emit_event(
-                            &emit_for_pump,
-                            TurnEvent::Warning {
-                                message: format!(
-                                    "Auto-rejected non-read ACP permission '{}' in ReadOnly mode.",
-                                    request.title
-                                ),
-                            },
-                        );
+                        emit_for_pump.push(TurnEvent::Warning {
+                            message: format!(
+                                "Auto-rejected non-read ACP permission '{}' in ReadOnly mode.",
+                                request.title
+                            ),
+                        });
                         let _ = responder.respond(reject);
                         continue;
                     }
@@ -393,12 +382,9 @@ where
                         &project_id_for_pump,
                         SessionAgentState::WaitingHuman,
                     );
-                    emit_event(
-                        &emit_for_pump,
-                        TurnEvent::InterruptRequested {
-                            request: interrupt_req.clone(),
-                        },
-                    );
+                    emit_for_pump.push(TurnEvent::InterruptRequested {
+                        request: interrupt_req.clone(),
+                    });
                     if is_bg {
                         state_for_pump.emit_ui_event(
                             SESSION_INTERRUPT_REQUESTED_EVENT,
@@ -426,10 +412,7 @@ where
                         &project_id_for_pump,
                         SessionAgentState::Working,
                     );
-                    emit_event(
-                        &emit_for_pump,
-                        TurnEvent::InterruptResolved { interrupt_id },
-                    );
+                    emit_for_pump.push(TurnEvent::InterruptResolved { interrupt_id });
                     let _ = responder.respond(outcome);
                 }
                 AcpSessionEvent::TransportClosed { stderr_tail, .. } => {
@@ -438,7 +421,7 @@ where
                     } else {
                         format!("Google Antigravity ACP runtime disconnected: {stderr_tail}")
                     };
-                    emit_event(&emit_for_pump, TurnEvent::Error { message: msg });
+                    emit_for_pump.push(TurnEvent::Error { message: msg });
                     break;
                 }
             }
@@ -482,23 +465,17 @@ where
                 "refusal" => DoneReason::ModelRefusal,
                 _ => DoneReason::NoToolCall,
             };
-            emit_event(
-                &shared_on_event,
-                TurnEvent::Usage {
-                    usage: TokenUsage::default(),
-                    cost: cost.clone(),
-                    served_provider: ANTIGRAVITY_ACP_PROVIDER_ID.to_string(),
-                    latency_ms,
-                },
-            );
-            emit_event(
-                &shared_on_event,
-                TurnEvent::Done {
-                    reason,
-                    total_usage: TokenUsage::default(),
-                    total_cost: cost,
-                },
-            );
+            on_event.push(TurnEvent::Usage {
+                usage: TokenUsage::default(),
+                cost: cost.clone(),
+                served_provider: ANTIGRAVITY_ACP_PROVIDER_ID.to_string(),
+                latency_ms,
+            });
+            on_event.push(TurnEvent::Done {
+                reason,
+                total_usage: TokenUsage::default(),
+                total_cost: cost,
+            });
             state_guard.set_final(SessionAgentState::Idle);
             drop(state_guard);
             drop(turn_guard);
@@ -513,42 +490,30 @@ where
                     true,
                 );
             }
-            load_session_transcript_impl(state, &session_id)
+            build_transcript_view_from_archive(state, &session_id, archive)
         }
         Err(AcpError::Cancelled) => {
-            emit_event(
-                &shared_on_event,
-                TurnEvent::Done {
-                    reason: DoneReason::Aborted,
-                    total_usage: TokenUsage::default(),
-                    total_cost: cost,
-                },
-            );
+            on_event.push(TurnEvent::Done {
+                reason: DoneReason::Aborted,
+                total_usage: TokenUsage::default(),
+                total_cost: cost,
+            });
             state_guard.set_final(SessionAgentState::Idle);
             drop(state_guard);
             drop(turn_guard);
-            load_session_transcript_impl(state, &session_id)
+            build_transcript_view_from_archive(state, &session_id, archive)
         }
         Err(err) => {
             let msg = format_acp_error("session/prompt", &err, &client.stderr_tail());
             state.acp.set_last_error(Some(msg.clone()));
-            emit_event(
-                &shared_on_event,
-                TurnEvent::Error {
-                    message: msg.clone(),
-                },
-            );
+            on_event.push(TurnEvent::Error {
+                message: msg.clone(),
+            });
             state_guard.set_final(SessionAgentState::Error);
             drop(state_guard);
             drop(turn_guard);
             Err(msg)
         }
-    }
-}
-
-fn emit_event<F: FnMut(TurnEvent)>(slot: &Arc<StdMutex<F>>, event: TurnEvent) {
-    if let Ok(mut cb) = slot.lock() {
-        cb(event);
     }
 }
 

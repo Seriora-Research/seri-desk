@@ -15,10 +15,11 @@ import {
   X,
   XCircle,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import type { ModeLaneState } from "../../bindings/tauri";
 import { Button } from "../../components/ui";
-import { useAppSelector } from "../../stores/appStore";
+import { ElapsedClock } from "../../lib/relativeTime";
+import { useAppSelector, useLiveStreamSelector } from "../../stores/appStore";
 import { DiffViewer } from "../artifacts/DiffViewer";
 import {
   type AvailableModelOption,
@@ -76,13 +77,22 @@ function StepPhaseGlyph({ state }: { state: "pending" | "active" | "done" | "err
   return <Circle className="h-3.5 w-3.5 shrink-0 text-[var(--ds-text-muted)]" strokeWidth={1.5} />;
 }
 
+function formatGraftElapsed(elapsedMs: number): string {
+  const secs = Math.floor(elapsedMs / 1000);
+  return secs > 0 ? `${secs}s` : "";
+}
+
 export interface ArenaInlinePanelProps {
   sessionId: string;
 }
 
-export function ArenaInlinePanel({ sessionId }: ArenaInlinePanelProps) {
+export const ArenaInlinePanel = memo(function ArenaInlinePanel({
+  sessionId,
+}: ArenaInlinePanelProps) {
   const run = useAppSelector((s) => s.arenaRunsBySession[sessionId] ?? null);
-  const liveProgress = useAppSelector((s) => s.arenaLiveProgressBySession[sessionId] ?? null);
+  const liveProgress = useLiveStreamSelector(
+    (s) => s.arenaLiveProgressBySession[sessionId] ?? null,
+  );
   const isRunning = useAppSelector((s) => s.arenaRunningSessionId === sessionId);
   const isCancelling = useAppSelector((s) => s.arenaCancellingSessionId === sessionId);
   const graftStatus = useAppSelector((s) => s.arenaGraftStatusBySession[sessionId] ?? null);
@@ -142,7 +152,7 @@ export function ArenaInlinePanel({ sessionId }: ArenaInlinePanelProps) {
   const [traceOpen, setTraceOpen] = useState(false);
   const [judgeModelKey, setJudgeModelKey] = useState<string>("");
   const [graftInstructions, setGraftInstructions] = useState("");
-  const [graftElapsedSec, setGraftElapsedSec] = useState(0);
+  const [graftStartedAtMs, setGraftStartedAtMs] = useState<number | null>(null);
 
   const customGraftRef = useRef<HTMLDivElement>(null);
   const graftDiffRef = useRef<HTMLDivElement>(null);
@@ -153,14 +163,10 @@ export function ArenaInlinePanel({ sessionId }: ArenaInlinePanelProps) {
 
   useEffect(() => {
     if (!isGraftPhaseActive) {
-      setGraftElapsedSec(0);
+      setGraftStartedAtMs(null);
       return;
     }
-    const startedAt = Date.now();
-    const timer = window.setInterval(() => {
-      setGraftElapsedSec(Math.floor((Date.now() - startedAt) / 1000));
-    }, 500);
-    return () => window.clearInterval(timer);
+    setGraftStartedAtMs((prev) => prev ?? Date.now());
   }, [isGraftPhaseActive]);
 
   useEffect(() => {
@@ -664,10 +670,13 @@ export function ArenaInlinePanel({ sessionId }: ArenaInlinePanelProps) {
                     · {run.graftPreview.judgeLabel}
                   </span>
                 )}
-                {isGraftPhaseActive && graftElapsedSec > 0 && (
-                  <span className="font-mono text-[11px] text-[var(--ds-text-muted)]">
-                    {graftElapsedSec}s
-                  </span>
+                {isGraftPhaseActive && graftStartedAtMs !== null && (
+                  <ElapsedClock
+                    startedAtMs={graftStartedAtMs}
+                    active={isGraftPhaseActive}
+                    format={formatGraftElapsed}
+                    className="font-mono text-[11px] text-[var(--ds-text-muted)]"
+                  />
                 )}
               </div>
 
@@ -861,10 +870,13 @@ export function ArenaInlinePanel({ sessionId }: ArenaInlinePanelProps) {
                               <span className="truncate">
                                 {graftStatus ?? "Synthesizing combined patch…"}
                               </span>
-                              {graftElapsedSec > 0 && (
-                                <span className="shrink-0 font-mono text-[10.5px] text-[var(--ds-text-muted)]">
-                                  {graftElapsedSec}s
-                                </span>
+                              {graftStartedAtMs !== null && (
+                                <ElapsedClock
+                                  startedAtMs={graftStartedAtMs}
+                                  active={isGraftPhaseActive}
+                                  format={formatGraftElapsed}
+                                  className="shrink-0 font-mono text-[10.5px] text-[var(--ds-text-muted)]"
+                                />
                               )}
                             </div>
                           )}
@@ -880,4 +892,4 @@ export function ArenaInlinePanel({ sessionId }: ArenaInlinePanelProps) {
       </ol>
     </section>
   );
-}
+});

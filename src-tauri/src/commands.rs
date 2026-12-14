@@ -139,6 +139,17 @@ pub struct SubscriptionsOverview {
     pub codex_config: CodexOAuthConfig,
 }
 
+async fn run_blocking<T, F>(state: &State<'_, AppState>, f: F) -> Result<T, String>
+where
+    T: Send + 'static,
+    F: FnOnce(AppState) -> Result<T, String> + Send + 'static,
+{
+    let app_state = state.inner().clone();
+    tokio::task::spawn_blocking(move || f(app_state))
+        .await
+        .map_err(|err| format!("Background task failed: {err}"))?
+}
+
 #[tauri::command]
 #[specta::specta]
 pub fn app_info() -> AppInfo {
@@ -151,88 +162,117 @@ pub fn app_info() -> AppInfo {
 
 #[tauri::command]
 #[specta::specta]
-pub fn list_projects(
+pub async fn list_projects(
     state: State<'_, AppState>,
     include_archived: bool,
 ) -> Result<Vec<Project>, String> {
-    state
-        .db
-        .list_projects(include_archived)
-        .map_err(|err| err.to_string())
+    run_blocking(&state, move |state| {
+        state
+            .db
+            .list_projects(include_archived)
+            .map_err(|err| err.to_string())
+    })
+    .await
 }
 
 #[tauri::command]
 #[specta::specta]
-pub fn create_project(
+pub async fn create_project(
     state: State<'_, AppState>,
     input: CreateProjectInput,
 ) -> Result<Project, String> {
-    state
-        .db
-        .create_project(input)
-        .map_err(|err| err.to_string())
+    run_blocking(&state, move |state| {
+        state
+            .db
+            .create_project(input)
+            .map_err(|err| err.to_string())
+    })
+    .await
 }
 
 #[tauri::command]
 #[specta::specta]
-pub fn update_project(
+pub async fn update_project(
     state: State<'_, AppState>,
     id: String,
     input: UpdateProjectInput,
 ) -> Result<Project, String> {
-    state
-        .db
-        .update_project(&id, input)
-        .map_err(|err| err.to_string())
+    run_blocking(&state, move |state| {
+        state
+            .db
+            .update_project(&id, input)
+            .map_err(|err| err.to_string())
+    })
+    .await
 }
 
 #[tauri::command]
 #[specta::specta]
 pub async fn delete_project(state: State<'_, AppState>, id: String) -> Result<(), String> {
-    if let Ok(project_sessions) = state.db.list_sessions(&id) {
-        for session in project_sessions {
-            cleanup_session_worktree_best_effort(&state, &session.id);
+    let deleted_sessions = run_blocking(&state, move |state| {
+        if let Ok(project_sessions) = state.db.list_sessions(&id) {
+            for session in project_sessions {
+                cleanup_session_worktree_best_effort(&state, &session.id);
+            }
         }
-    }
-    let deleted_sessions = state
-        .db
-        .delete_project(&id)
-        .map_err(|err| err.to_string())?;
-    let _ = delete_project_policy_override(&state.db, &id);
-    for session_id in deleted_sessions {
-        state.turns.cancel_session(&session_id);
-        state.interrupts.cancel_session(&session_id).await;
-        state.set_compaction_hold(&session_id, None);
-        state
-            .artifacts
-            .delete_session_artifacts(&session_id)
+        let deleted = state
+            .db
+            .delete_project(&id)
             .map_err(|err| err.to_string())?;
+        let _ = delete_project_policy_override(&state.db, &id);
+        Ok(deleted)
+    })
+    .await?;
+
+    for session_id in &deleted_sessions {
+        state.turns.cancel_session(session_id);
+        state.interrupts.cancel_session(session_id).await;
+        state.set_compaction_hold(session_id, None);
+    }
+
+    if !deleted_sessions.is_empty() {
+        run_blocking(&state, move |state| {
+            for session_id in deleted_sessions {
+                state
+                    .artifacts
+                    .delete_session_artifacts(&session_id)
+                    .map_err(|err| err.to_string())?;
+            }
+            Ok(())
+        })
+        .await?;
     }
     Ok(())
 }
 
 #[tauri::command]
 #[specta::specta]
-pub fn list_sessions(
+pub async fn list_sessions(
     state: State<'_, AppState>,
     project_id: String,
 ) -> Result<Vec<SessionSummary>, String> {
-    state
-        .db
-        .list_sessions(&project_id)
-        .map_err(|err| err.to_string())
+    run_blocking(&state, move |state| {
+        state
+            .db
+            .list_sessions(&project_id)
+            .map_err(|err| err.to_string())
+    })
+    .await
 }
 
 #[tauri::command]
 #[specta::specta]
-pub fn create_session(
+pub async fn create_session(
     state: State<'_, AppState>,
     input: CreateSessionInput,
 ) -> Result<SessionSummary, String> {
-    state
-        .db
-        .create_session(input)
-        .map_err(|err| err.to_string())
+    run_blocking(&state, move |state| {
+        state
+            .db
+            .create_session(input)
+            .map_err(|err| err.to_string())
+    })
+    .await
 }
 
 #[tauri::command]
@@ -241,7 +281,10 @@ pub async fn create_agent_session(
     state: State<'_, AppState>,
     input: CreateAgentSessionRequest,
 ) -> Result<SessionSummary, String> {
-    create_agent_session_impl(&state, input)
+    run_blocking(&state, move |state| {
+        create_agent_session_impl(&state, input)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -250,60 +293,75 @@ pub async fn send_session_mail(
     state: State<'_, AppState>,
     input: SendSessionMailRequest,
 ) -> Result<SendSessionMailResponse, String> {
-    send_session_mail_impl(&state, input)
+    run_blocking(&state, move |state| send_session_mail_impl(&state, input)).await
 }
 
 #[tauri::command]
 #[specta::specta]
-pub fn list_session_mail(
+pub async fn list_session_mail(
     state: State<'_, AppState>,
     session_id: String,
     status: Option<MailboxMessageStatus>,
     limit: Option<u32>,
 ) -> Result<Vec<SessionMailRecord>, String> {
-    list_session_mail_impl(&state, &session_id, status, limit)
+    run_blocking(&state, move |state| {
+        list_session_mail_impl(&state, &session_id, status, limit)
+    })
+    .await
 }
 
 #[tauri::command]
 #[specta::specta]
-pub fn update_session_agent_config(
+pub async fn update_session_agent_config(
     state: State<'_, AppState>,
     input: UpdateSessionAgentConfigRequest,
 ) -> Result<SessionSummary, String> {
-    update_session_agent_config_impl(&state, input)
+    run_blocking(&state, move |state| {
+        update_session_agent_config_impl(&state, input)
+    })
+    .await
 }
 
 #[tauri::command]
 #[specta::specta]
-pub fn get_session_worktree_status(
+pub async fn get_session_worktree_status(
     state: State<'_, AppState>,
     session_id: String,
 ) -> Result<WorktreeStatusView, String> {
-    get_session_worktree_status_impl(&state, &session_id)
+    run_blocking(&state, move |state| {
+        get_session_worktree_status_impl(&state, &session_id)
+    })
+    .await
 }
 
 #[tauri::command]
 #[specta::specta]
-pub fn apply_session_worktree(
+pub async fn apply_session_worktree(
     state: State<'_, AppState>,
     session_id: String,
 ) -> Result<WorktreeApplyOutcome, String> {
-    apply_session_worktree_impl(&state, &session_id)
+    run_blocking(&state, move |state| {
+        apply_session_worktree_impl(&state, &session_id)
+    })
+    .await
 }
 
 #[tauri::command]
 #[specta::specta]
-pub fn discard_session_worktree(
+pub async fn discard_session_worktree(
     state: State<'_, AppState>,
     session_id: String,
 ) -> Result<SessionSummary, String> {
-    discard_session_worktree_impl(&state, &session_id)
+    run_blocking(&state, move |state| {
+        discard_session_worktree_impl(&state, &session_id)
+    })
+    .await
 }
 
 #[tauri::command]
 #[specta::specta]
-pub fn prune_orphan_worktrees(state: State<'_, AppState>) -> Result<u32, String> {
-    prune_orphan_worktrees_impl(&state)
+pub async fn prune_orphan_worktrees(state: State<'_, AppState>) -> Result<u32, String> {
+    run_blocking(&state, move |state| prune_orphan_worktrees_impl(&state)).await
 }
 
 #[tauri::command]
@@ -313,27 +371,33 @@ pub async fn delete_session(state: State<'_, AppState>, id: String) -> Result<()
     state.interrupts.cancel_session(&id).await;
     state.set_compaction_hold(&id, None);
     state.browser.close_session(&id).await;
-    cleanup_session_worktree_best_effort(&state, &id);
-    if state
-        .db
-        .delete_session(&id)
-        .map_err(|err| err.to_string())?
-    {
-        state
-            .artifacts
-            .delete_session_artifacts(&id)
-            .map_err(|err| err.to_string())?;
-    }
-    Ok(())
+    run_blocking(&state, move |state| {
+        cleanup_session_worktree_best_effort(&state, &id);
+        if state
+            .db
+            .delete_session(&id)
+            .map_err(|err| err.to_string())?
+        {
+            state
+                .artifacts
+                .delete_session_artifacts(&id)
+                .map_err(|err| err.to_string())?;
+        }
+        Ok(())
+    })
+    .await
 }
 
 #[tauri::command]
 #[specta::specta]
-pub fn load_session_transcript(
+pub async fn load_session_transcript(
     state: State<'_, AppState>,
     session_id: String,
 ) -> Result<SessionTranscriptView, String> {
-    load_session_transcript_impl(&state, &session_id)
+    run_blocking(&state, move |state| {
+        load_session_transcript_impl(&state, &session_id)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -389,23 +453,29 @@ pub async fn compact_session(
 
 #[tauri::command]
 #[specta::specta]
-pub fn fork_session(
+pub async fn fork_session(
     state: State<'_, AppState>,
     session_id: String,
     up_to_seq: u32,
     new_title: Option<String>,
 ) -> Result<SessionSummary, String> {
-    fork_session_impl(&state, &session_id, up_to_seq, new_title)
+    run_blocking(&state, move |state| {
+        fork_session_impl(&state, &session_id, up_to_seq, new_title)
+    })
+    .await
 }
 
 #[tauri::command]
 #[specta::specta]
-pub fn update_session_title(
+pub async fn update_session_title(
     state: State<'_, AppState>,
     session_id: String,
     title: String,
 ) -> Result<SessionSummary, String> {
-    update_session_title_impl(&state, &session_id, title)
+    run_blocking(&state, move |state| {
+        update_session_title_impl(&state, &session_id, title)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -419,43 +489,52 @@ pub async fn generate_session_title(
 
 #[tauri::command]
 #[specta::specta]
-pub fn attach_session_image(
+pub async fn attach_session_image(
     state: State<'_, AppState>,
     session_id: String,
     bytes_base64: String,
 ) -> Result<AttachedImageView, String> {
-    attach_session_image_impl(&state, &session_id, bytes_base64)
+    run_blocking(&state, move |state| {
+        attach_session_image_impl(&state, &session_id, bytes_base64)
+    })
+    .await
 }
 
 #[tauri::command]
 #[specta::specta]
-pub fn export_session_markdown(
+pub async fn export_session_markdown(
     state: State<'_, AppState>,
     session_id: String,
 ) -> Result<String, String> {
-    export_session_markdown_impl(&state, &session_id)
+    run_blocking(&state, move |state| {
+        export_session_markdown_impl(&state, &session_id)
+    })
+    .await
 }
 
 #[tauri::command]
 #[specta::specta]
-pub fn search_messages(
+pub async fn search_messages(
     state: State<'_, AppState>,
     project_id: Option<String>,
     query: String,
     limit: Option<u32>,
 ) -> Result<Vec<MessageSearchHit>, String> {
-    state
-        .db
-        .search_messages(project_id.as_deref(), &query, limit.unwrap_or(0))
-        .map_err(|err| err.to_string())
+    run_blocking(&state, move |state| {
+        state
+            .db
+            .search_messages(project_id.as_deref(), &query, limit.unwrap_or(0))
+            .map_err(|err| err.to_string())
+    })
+    .await
 }
 
 #[tauri::command]
 #[specta::specta]
-pub fn list_provider_statuses(
+pub async fn list_provider_statuses(
     state: State<'_, AppState>,
 ) -> Result<Vec<ProviderStatusView>, String> {
-    list_provider_statuses_impl(&state)
+    run_blocking(&state, move |state| list_provider_statuses_impl(&state)).await
 }
 
 #[tauri::command]
@@ -471,37 +550,49 @@ pub async fn save_provider_api_key(
 
 #[tauri::command]
 #[specta::specta]
-pub fn delete_provider_api_key(
+pub async fn delete_provider_api_key(
     state: State<'_, AppState>,
     provider_id: String,
 ) -> Result<(), String> {
-    delete_provider_api_key_impl(&state, &provider_id)
+    run_blocking(&state, move |state| {
+        delete_provider_api_key_impl(&state, &provider_id)
+    })
+    .await
 }
 
 #[tauri::command]
 #[specta::specta]
-pub fn list_subscriptions_overview(
+pub async fn list_subscriptions_overview(
     state: State<'_, AppState>,
 ) -> Result<SubscriptionsOverview, String> {
-    list_subscriptions_overview_impl(&state)
+    run_blocking(&state, move |state| {
+        list_subscriptions_overview_impl(&state)
+    })
+    .await
 }
 
 #[tauri::command]
 #[specta::specta]
-pub fn update_grok_oauth_config(
+pub async fn update_grok_oauth_config(
     state: State<'_, AppState>,
     config: GrokOAuthConfig,
 ) -> Result<GrokOAuthConfig, String> {
-    update_grok_oauth_config_impl(&state, config)
+    run_blocking(&state, move |state| {
+        update_grok_oauth_config_impl(&state, config)
+    })
+    .await
 }
 
 #[tauri::command]
 #[specta::specta]
-pub fn update_codex_oauth_config(
+pub async fn update_codex_oauth_config(
     state: State<'_, AppState>,
     config: CodexOAuthConfig,
 ) -> Result<CodexOAuthConfig, String> {
-    update_codex_oauth_config_impl(&state, config)
+    run_blocking(&state, move |state| {
+        update_codex_oauth_config_impl(&state, config)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -553,27 +644,33 @@ pub async fn connect_codex_subscription(
 
 #[tauri::command]
 #[specta::specta]
-pub fn import_external_codex_auth(
+pub async fn import_external_codex_auth(
     state: State<'_, AppState>,
 ) -> Result<SubscriptionStatus, String> {
-    let res = import_external_codex_auth_impl(&state, None);
-    if res.is_ok() {
-        state.catalog_cache.invalidate();
-    }
-    res
+    run_blocking(&state, move |state| {
+        let res = import_external_codex_auth_impl(&state, None);
+        if res.is_ok() {
+            state.catalog_cache.invalidate();
+        }
+        res
+    })
+    .await
 }
 
 #[tauri::command]
 #[specta::specta]
-pub fn disconnect_subscription(
+pub async fn disconnect_subscription(
     state: State<'_, AppState>,
     provider_id: String,
 ) -> Result<SubscriptionStatus, String> {
-    let res = disconnect_subscription_impl(&state, &provider_id);
-    if res.is_ok() {
-        state.catalog_cache.invalidate();
-    }
-    res
+    run_blocking(&state, move |state| {
+        let res = disconnect_subscription_impl(&state, &provider_id);
+        if res.is_ok() {
+            state.catalog_cache.invalidate();
+        }
+        res
+    })
+    .await
 }
 
 #[tauri::command]
@@ -588,10 +685,10 @@ pub fn cancel_subscription_connect(
 
 #[tauri::command]
 #[specta::specta]
-pub fn list_credential_accounts(
+pub async fn list_credential_accounts(
     state: State<'_, AppState>,
 ) -> Result<CredentialAccountsOverview, String> {
-    list_credential_accounts_impl(&state)
+    run_blocking(&state, move |state| list_credential_accounts_impl(&state)).await
 }
 
 #[tauri::command]
@@ -624,34 +721,43 @@ pub async fn test_api_key_account(
 
 #[tauri::command]
 #[specta::specta]
-pub fn rename_credential_account(
+pub async fn rename_credential_account(
     state: State<'_, AppState>,
     account_id: String,
     label: String,
 ) -> Result<CredentialAccountRecord, String> {
-    rename_credential_account_impl(&state, &account_id, &label)
+    run_blocking(&state, move |state| {
+        rename_credential_account_impl(&state, &account_id, &label)
+    })
+    .await
 }
 
 #[tauri::command]
 #[specta::specta]
-pub fn set_default_credential_account(
+pub async fn set_default_credential_account(
     state: State<'_, AppState>,
     account_id: String,
 ) -> Result<CredentialAccountsOverview, String> {
-    set_default_credential_account_impl(&state, &account_id)
+    run_blocking(&state, move |state| {
+        set_default_credential_account_impl(&state, &account_id)
+    })
+    .await
 }
 
 #[tauri::command]
 #[specta::specta]
-pub fn delete_credential_account(
+pub async fn delete_credential_account(
     state: State<'_, AppState>,
     account_id: String,
 ) -> Result<CredentialAccountsOverview, String> {
-    let res = delete_credential_account_impl(&state, &account_id);
-    if res.is_ok() {
-        state.catalog_cache.invalidate();
-    }
-    res
+    run_blocking(&state, move |state| {
+        let res = delete_credential_account_impl(&state, &account_id);
+        if res.is_ok() {
+            state.catalog_cache.invalidate();
+        }
+        res
+    })
+    .await
 }
 
 #[tauri::command]
@@ -702,61 +808,73 @@ pub async fn connect_codex_subscription_account(
 
 #[tauri::command]
 #[specta::specta]
-pub fn import_external_codex_auth_account(
+pub async fn import_external_codex_auth_account(
     state: State<'_, AppState>,
     label: Option<String>,
 ) -> Result<SubscriptionAccountView, String> {
-    let res = import_codex_cli_auth_account_impl(&state, label.as_deref(), None);
-    if res.is_ok() {
-        state.catalog_cache.invalidate();
-    }
-    res
+    run_blocking(&state, move |state| {
+        let res = import_codex_cli_auth_account_impl(&state, label.as_deref(), None);
+        if res.is_ok() {
+            state.catalog_cache.invalidate();
+        }
+        res
+    })
+    .await
 }
 
 #[tauri::command]
 #[specta::specta]
-pub fn list_local_endpoints(
+pub async fn list_local_endpoints(
     state: State<'_, AppState>,
 ) -> Result<Vec<LocalEndpointRecord>, String> {
-    state
-        .db
-        .list_local_endpoints()
-        .map_err(|err| err.to_string())
+    run_blocking(&state, move |state| {
+        state
+            .db
+            .list_local_endpoints()
+            .map_err(|err| err.to_string())
+    })
+    .await
 }
 
 #[tauri::command]
 #[specta::specta]
-pub fn create_local_endpoint(
+pub async fn create_local_endpoint(
     state: State<'_, AppState>,
     input: CreateLocalEndpointInput,
 ) -> Result<LocalEndpointRecord, String> {
-    let rec = state
-        .db
-        .create_local_endpoint(input)
-        .map_err(|err| err.to_string())?;
-    state.catalog_cache.invalidate();
-    Ok(rec)
+    run_blocking(&state, move |state| {
+        let rec = state
+            .db
+            .create_local_endpoint(input)
+            .map_err(|err| err.to_string())?;
+        state.catalog_cache.invalidate();
+        Ok(rec)
+    })
+    .await
 }
 
 #[tauri::command]
 #[specta::specta]
-pub fn update_local_endpoint(
+pub async fn update_local_endpoint(
     state: State<'_, AppState>,
     id: String,
     input: UpdateLocalEndpointInput,
 ) -> Result<LocalEndpointRecord, String> {
-    let rec = state
-        .db
-        .update_local_endpoint(&id, input)
-        .map_err(|err| err.to_string())?;
-    state.catalog_cache.invalidate();
-    Ok(rec)
+    run_blocking(&state, move |state| {
+        let rec = state
+            .db
+            .update_local_endpoint(&id, input)
+            .map_err(|err| err.to_string())?;
+        state.catalog_cache.invalidate();
+        Ok(rec)
+    })
+    .await
 }
 
 #[tauri::command]
 #[specta::specta]
-pub fn delete_local_endpoint(state: State<'_, AppState>, id: String) -> Result<(), String> {
-    delete_local_endpoint_impl(&state, &id)
+pub async fn delete_local_endpoint(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    run_blocking(&state, move |state| delete_local_endpoint_impl(&state, &id)).await
 }
 
 #[tauri::command]
@@ -775,31 +893,37 @@ pub async fn discover_local_endpoints(
 
 #[tauri::command]
 #[specta::specta]
-pub fn upsert_local_model_override(
+pub async fn upsert_local_model_override(
     state: State<'_, AppState>,
     input: UpsertLocalModelOverrideInput,
 ) -> Result<LocalModelOverrideRecord, String> {
-    let rec = state
-        .db
-        .upsert_local_model_override(input)
-        .map_err(|err| err.to_string())?;
-    state.catalog_cache.invalidate();
-    Ok(rec)
+    run_blocking(&state, move |state| {
+        let rec = state
+            .db
+            .upsert_local_model_override(input)
+            .map_err(|err| err.to_string())?;
+        state.catalog_cache.invalidate();
+        Ok(rec)
+    })
+    .await
 }
 
 #[tauri::command]
 #[specta::specta]
-pub fn delete_local_model_override(
+pub async fn delete_local_model_override(
     state: State<'_, AppState>,
     endpoint_id: String,
     model_id: String,
 ) -> Result<(), String> {
-    state
-        .db
-        .delete_local_model_override(&endpoint_id, &model_id)
-        .map_err(|err| err.to_string())?;
-    state.catalog_cache.invalidate();
-    Ok(())
+    run_blocking(&state, move |state| {
+        state
+            .db
+            .delete_local_model_override(&endpoint_id, &model_id)
+            .map_err(|err| err.to_string())?;
+        state.catalog_cache.invalidate();
+        Ok(())
+    })
+    .await
 }
 
 #[tauri::command]
@@ -813,45 +937,59 @@ pub async fn list_catalog_models(
 
 #[tauri::command]
 #[specta::specta]
-pub fn get_model_visibility(state: State<'_, AppState>) -> Result<BTreeMap<String, bool>, String> {
-    get_model_visibility_impl(&state)
+pub async fn get_model_visibility(
+    state: State<'_, AppState>,
+) -> Result<BTreeMap<String, bool>, String> {
+    run_blocking(&state, move |state| get_model_visibility_impl(&state)).await
 }
 
 #[tauri::command]
 #[specta::specta]
-pub fn update_model_visibility(
+pub async fn update_model_visibility(
     state: State<'_, AppState>,
     updates: BTreeMap<String, bool>,
 ) -> Result<BTreeMap<String, bool>, String> {
-    update_model_visibility_impl(&state, updates)
+    run_blocking(&state, move |state| {
+        update_model_visibility_impl(&state, updates)
+    })
+    .await
 }
 
 #[tauri::command]
 #[specta::specta]
-pub fn get_permission_policy(
+pub async fn get_permission_policy(
     state: State<'_, AppState>,
     project_id: Option<String>,
 ) -> Result<PermissionPolicy, String> {
-    get_permission_policy_impl(&state, project_id.as_deref())
+    run_blocking(&state, move |state| {
+        get_permission_policy_impl(&state, project_id.as_deref())
+    })
+    .await
 }
 
 #[tauri::command]
 #[specta::specta]
-pub fn update_permission_policy(
+pub async fn update_permission_policy(
     state: State<'_, AppState>,
     project_id: Option<String>,
     policy: PermissionPolicy,
 ) -> Result<PermissionPolicy, String> {
-    update_permission_policy_impl(&state, project_id.as_deref(), policy)
+    run_blocking(&state, move |state| {
+        update_permission_policy_impl(&state, project_id.as_deref(), policy)
+    })
+    .await
 }
 
 #[tauri::command]
 #[specta::specta]
-pub fn reset_project_permission_policy(
+pub async fn reset_project_permission_policy(
     state: State<'_, AppState>,
     project_id: String,
 ) -> Result<PermissionPolicy, String> {
-    reset_project_permission_policy_impl(&state, &project_id)
+    run_blocking(&state, move |state| {
+        reset_project_permission_policy_impl(&state, &project_id)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -867,11 +1005,14 @@ pub async fn resolve_interrupt(
 
 #[tauri::command]
 #[specta::specta]
-pub fn list_checkpoints(
+pub async fn list_checkpoints(
     state: State<'_, AppState>,
     session_id: String,
 ) -> Result<Vec<CheckpointRecord>, String> {
-    list_checkpoints_impl(&state, &session_id)
+    run_blocking(&state, move |state| {
+        list_checkpoints_impl(&state, &session_id)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -946,25 +1087,23 @@ pub async fn undo_to_message(
     else {
         return Err("Cannot undo while a turn is running in this session.".to_string());
     };
-    let db = state.db.clone();
-    let checkpoints = std::sync::Arc::clone(&state.checkpoints);
-    let eol_cache = std::sync::Arc::clone(&state.eol_cache);
-    let trajectories = state.trajectories.clone();
     let sid = trimmed.clone();
-    let (restored_prompt, file_restore) = tokio::task::spawn_blocking(move || {
-        undo_to_message_with_store(
-            &db,
-            &checkpoints,
-            &eol_cache,
-            &trajectories,
+    let app_state = state.inner().clone();
+    let (transcript, restored_prompt, file_restore) = tokio::task::spawn_blocking(move || {
+        let (restored_prompt, file_restore) = undo_to_message_with_store(
+            &app_state.db,
+            &app_state.checkpoints,
+            &app_state.eol_cache,
+            &app_state.trajectories,
             &sid,
             message_seq,
-        )
+        )?;
+        let transcript = load_session_transcript_impl(&app_state, &sid)?;
+        Ok::<_, String>((transcript, restored_prompt, file_restore))
     })
     .await
     .map_err(|err| format!("Failed to undo to message: {err}"))??;
 
-    let transcript = load_session_transcript_impl(&state, &trimmed)?;
     Ok(UndoToMessageOutcome {
         transcript,
         restored_prompt,
@@ -1044,12 +1183,13 @@ pub(crate) fn validate_open_path_in_os(
 
 #[tauri::command]
 #[specta::specta]
-pub fn open_path_in_os(
+pub async fn open_path_in_os(
     app: AppHandle,
     state: State<'_, AppState>,
     path: String,
 ) -> Result<(), String> {
-    let canonical = validate_open_path_in_os(&state, &path)?;
+    let canonical =
+        run_blocking(&state, move |state| validate_open_path_in_os(&state, &path)).await?;
     let disabled = std::env::var("SERI_DISABLE_BROWSER_OPEN")
         .map(|v| {
             let t = v.trim();
@@ -1066,97 +1206,123 @@ pub fn open_path_in_os(
 
 #[tauri::command]
 #[specta::specta]
-pub fn list_session_plans(
+pub async fn list_session_plans(
     state: State<'_, AppState>,
     session_id: String,
 ) -> Result<Vec<PlanRecord>, String> {
-    list_session_plans_impl(&state, &session_id)
+    run_blocking(&state, move |state| {
+        list_session_plans_impl(&state, &session_id)
+    })
+    .await
 }
 
 #[tauri::command]
 #[specta::specta]
-pub fn decide_plan(
+pub async fn decide_plan(
     state: State<'_, AppState>,
     plan_id: String,
     status: PlanStatus,
     feedback: Option<String>,
 ) -> Result<PlanRecord, String> {
-    decide_plan_impl(&state, &plan_id, status, feedback)
+    run_blocking(&state, move |state| {
+        decide_plan_impl(&state, &plan_id, status, feedback)
+    })
+    .await
 }
 
 #[tauri::command]
 #[specta::specta]
-pub fn list_pending_reviews(state: State<'_, AppState>) -> Result<Vec<ReviewProposalView>, String> {
-    list_pending_reviews_impl(&state)
+pub async fn list_pending_reviews(
+    state: State<'_, AppState>,
+) -> Result<Vec<ReviewProposalView>, String> {
+    run_blocking(&state, move |state| list_pending_reviews_impl(&state)).await
 }
 
 #[tauri::command]
 #[specta::specta]
-pub fn approve_review_proposal(
+pub async fn approve_review_proposal(
     state: State<'_, AppState>,
     id: String,
     edited_content: Option<String>,
     expected_base_sha256: Option<String>,
 ) -> Result<(), String> {
-    approve_review_proposal_impl(&state, &id, edited_content, expected_base_sha256)
+    run_blocking(&state, move |state| {
+        approve_review_proposal_impl(&state, &id, edited_content, expected_base_sha256)
+    })
+    .await
 }
 
 #[tauri::command]
 #[specta::specta]
-pub fn reject_review_proposal(state: State<'_, AppState>, id: String) -> Result<(), String> {
-    reject_review_proposal_impl(&state, &id)
+pub async fn reject_review_proposal(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    run_blocking(&state, move |state| {
+        reject_review_proposal_impl(&state, &id)
+    })
+    .await
 }
 
 #[tauri::command]
 #[specta::specta]
-pub fn get_memory_contents(
+pub async fn get_memory_contents(
     state: State<'_, AppState>,
     project_id: Option<String>,
 ) -> Result<MemoryContentsView, String> {
-    get_memory_contents_impl(&state, project_id.as_deref())
+    run_blocking(&state, move |state| {
+        get_memory_contents_impl(&state, project_id.as_deref())
+    })
+    .await
 }
 
 #[tauri::command]
 #[specta::specta]
-pub fn save_memory_content(
+pub async fn save_memory_content(
     state: State<'_, AppState>,
     scope: String,
     project_id: Option<String>,
     content: String,
 ) -> Result<(), String> {
-    save_memory_content_impl(&state, &scope, project_id.as_deref(), &content)
+    run_blocking(&state, move |state| {
+        save_memory_content_impl(&state, &scope, project_id.as_deref(), &content)
+    })
+    .await
 }
 
 #[tauri::command]
 #[specta::specta]
-pub fn get_archivist_config(state: State<'_, AppState>) -> Result<ArchivistConfig, String> {
-    get_archivist_config_impl(&state)
+pub async fn get_archivist_config(state: State<'_, AppState>) -> Result<ArchivistConfig, String> {
+    run_blocking(&state, move |state| get_archivist_config_impl(&state)).await
 }
 
 #[tauri::command]
 #[specta::specta]
-pub fn update_archivist_config(
+pub async fn update_archivist_config(
     state: State<'_, AppState>,
     config: ArchivistConfig,
 ) -> Result<ArchivistConfig, String> {
-    update_archivist_config_impl(&state, config)
+    run_blocking(&state, move |state| {
+        update_archivist_config_impl(&state, config)
+    })
+    .await
 }
 
 #[tauri::command]
 #[specta::specta]
-pub fn list_memory_auto_writes(
+pub async fn list_memory_auto_writes(
     state: State<'_, AppState>,
 ) -> Result<Vec<MemoryAutoWriteRecord>, String> {
-    list_memory_auto_writes_impl(&state)
+    run_blocking(&state, move |state| list_memory_auto_writes_impl(&state)).await
 }
 
 #[tauri::command]
 #[specta::specta]
-pub fn undo_memory_auto_write(
+pub async fn undo_memory_auto_write(
     state: State<'_, AppState>,
     id: String,
 ) -> Result<Vec<MemoryAutoWriteRecord>, String> {
-    undo_memory_auto_write_impl(&state, &id)
+    run_blocking(&state, move |state| {
+        undo_memory_auto_write_impl(&state, &id)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -1170,32 +1336,38 @@ pub async fn consolidate_memory(
 
 #[tauri::command]
 #[specta::specta]
-pub fn get_policy_overview(
+pub async fn get_policy_overview(
     state: State<'_, AppState>,
     tier: ModelTier,
 ) -> Result<PolicyOverviewView, String> {
-    get_policy_overview_impl(&state, tier)
+    run_blocking(&state, move |state| get_policy_overview_impl(&state, tier)).await
 }
 
 #[tauri::command]
 #[specta::specta]
-pub fn save_policy_content(
+pub async fn save_policy_content(
     state: State<'_, AppState>,
     tier: ModelTier,
     content: String,
     note: Option<String>,
 ) -> Result<PolicyOverviewView, String> {
-    save_policy_content_impl(&state, tier, &content, note.as_deref())
+    run_blocking(&state, move |state| {
+        save_policy_content_impl(&state, tier, &content, note.as_deref())
+    })
+    .await
 }
 
 #[tauri::command]
 #[specta::specta]
-pub fn rollback_policy_version(
+pub async fn rollback_policy_version(
     state: State<'_, AppState>,
     tier: ModelTier,
     version: u32,
 ) -> Result<PolicyOverviewView, String> {
-    rollback_policy_version_impl(&state, tier, version)
+    run_blocking(&state, move |state| {
+        rollback_policy_version_impl(&state, tier, version)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -1222,29 +1394,38 @@ pub async fn run_policy_evolve(
 
 #[tauri::command]
 #[specta::specta]
-pub fn list_active_skills(
+pub async fn list_active_skills(
     state: State<'_, AppState>,
     project_id: String,
 ) -> Result<Vec<SkillSummaryView>, String> {
-    list_active_skills_impl(&state, &project_id)
+    run_blocking(&state, move |state| {
+        list_active_skills_impl(&state, &project_id)
+    })
+    .await
 }
 
 #[tauri::command]
 #[specta::specta]
-pub fn list_plugins(
+pub async fn list_plugins(
     state: State<'_, AppState>,
     project_id: Option<String>,
 ) -> Result<Vec<PluginSummary>, String> {
-    list_plugins_impl(&state, project_id.as_deref())
+    run_blocking(&state, move |state| {
+        list_plugins_impl(&state, project_id.as_deref())
+    })
+    .await
 }
 
 #[tauri::command]
 #[specta::specta]
-pub fn install_plugin_from_folder(
+pub async fn install_plugin_from_folder(
     state: State<'_, AppState>,
     source_dir: String,
 ) -> Result<PluginSummary, String> {
-    install_plugin_from_folder_impl(&state, &source_dir)
+    run_blocking(&state, move |state| {
+        install_plugin_from_folder_impl(&state, &source_dir)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -1258,38 +1439,50 @@ pub async fn install_plugin_from_github(
 
 #[tauri::command]
 #[specta::specta]
-pub fn set_plugin_enabled(
+pub async fn set_plugin_enabled(
     state: State<'_, AppState>,
     plugin_id: String,
     scope_key: String,
     enabled: bool,
 ) -> Result<PluginSummary, String> {
-    set_plugin_enabled_impl(&state, &plugin_id, &scope_key, enabled)
+    run_blocking(&state, move |state| {
+        set_plugin_enabled_impl(&state, &plugin_id, &scope_key, enabled)
+    })
+    .await
 }
 
 #[tauri::command]
 #[specta::specta]
-pub fn uninstall_plugin(state: State<'_, AppState>, plugin_id: String) -> Result<(), String> {
-    uninstall_plugin_impl(&state, &plugin_id)
+pub async fn uninstall_plugin(state: State<'_, AppState>, plugin_id: String) -> Result<(), String> {
+    run_blocking(&state, move |state| {
+        uninstall_plugin_impl(&state, &plugin_id)
+    })
+    .await
 }
 
 #[tauri::command]
 #[specta::specta]
-pub fn list_mcp_servers(
+pub async fn list_mcp_servers(
     state: State<'_, AppState>,
     project_id: String,
 ) -> Result<Vec<McpServerStatusView>, String> {
-    list_mcp_servers_impl(&state, &project_id)
+    run_blocking(&state, move |state| {
+        list_mcp_servers_impl(&state, &project_id)
+    })
+    .await
 }
 
 #[tauri::command]
 #[specta::specta]
-pub fn approve_mcp_stdio_server(
+pub async fn approve_mcp_stdio_server(
     state: State<'_, AppState>,
     project_id: String,
     server_name: String,
 ) -> Result<(), String> {
-    approve_mcp_stdio_server_impl(&state, &project_id, &server_name)
+    run_blocking(&state, move |state| {
+        approve_mcp_stdio_server_impl(&state, &project_id, &server_name)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -1304,32 +1497,41 @@ pub async fn refresh_mcp_server_tools(
 
 #[tauri::command]
 #[specta::specta]
-pub fn save_user_mcp_server(
+pub async fn save_user_mcp_server(
     state: State<'_, AppState>,
     input: SaveUserMcpServerInput,
 ) -> Result<McpServerStatusView, String> {
-    save_user_mcp_server_impl(&state, input)
+    run_blocking(&state, move |state| {
+        save_user_mcp_server_impl(&state, input)
+    })
+    .await
 }
 
 #[tauri::command]
 #[specta::specta]
-pub fn set_user_mcp_server_enabled(
+pub async fn set_user_mcp_server_enabled(
     state: State<'_, AppState>,
     project_id: String,
     server_name: String,
     enabled: bool,
 ) -> Result<Vec<McpServerStatusView>, String> {
-    set_user_mcp_server_enabled_impl(&state, &project_id, &server_name, enabled)
+    run_blocking(&state, move |state| {
+        set_user_mcp_server_enabled_impl(&state, &project_id, &server_name, enabled)
+    })
+    .await
 }
 
 #[tauri::command]
 #[specta::specta]
-pub fn delete_user_mcp_server(
+pub async fn delete_user_mcp_server(
     state: State<'_, AppState>,
     project_id: String,
     server_name: String,
 ) -> Result<Vec<McpServerStatusView>, String> {
-    delete_user_mcp_server_impl(&state, &project_id, &server_name)
+    run_blocking(&state, move |state| {
+        delete_user_mcp_server_impl(&state, &project_id, &server_name)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -1344,52 +1546,64 @@ pub async fn search_mcp_registry(
 
 #[tauri::command]
 #[specta::specta]
-pub fn list_schedules(
+pub async fn list_schedules(
     state: State<'_, AppState>,
     project_id: Option<String>,
 ) -> Result<Vec<ScheduleRecord>, String> {
-    list_schedules_impl(&state, project_id.as_deref())
+    run_blocking(&state, move |state| {
+        list_schedules_impl(&state, project_id.as_deref())
+    })
+    .await
 }
 
 #[tauri::command]
 #[specta::specta]
-pub fn create_schedule(
+pub async fn create_schedule(
     state: State<'_, AppState>,
     input: CreateScheduleInput,
 ) -> Result<ScheduleRecord, String> {
-    create_schedule_impl(&state, input)
+    run_blocking(&state, move |state| create_schedule_impl(&state, input)).await
 }
 
 #[tauri::command]
 #[specta::specta]
-pub fn update_schedule(
+pub async fn update_schedule(
     state: State<'_, AppState>,
     id: String,
     input: UpdateScheduleInput,
 ) -> Result<ScheduleRecord, String> {
-    update_schedule_impl(&state, &id, input)
+    run_blocking(&state, move |state| {
+        update_schedule_impl(&state, &id, input)
+    })
+    .await
 }
 
 #[tauri::command]
 #[specta::specta]
-pub fn delete_schedule(state: State<'_, AppState>, id: String) -> Result<bool, String> {
-    delete_schedule_impl(&state, &id)
+pub async fn delete_schedule(state: State<'_, AppState>, id: String) -> Result<bool, String> {
+    run_blocking(&state, move |state| delete_schedule_impl(&state, &id)).await
 }
 
 #[tauri::command]
 #[specta::specta]
-pub fn pause_schedule(
+pub async fn pause_schedule(
     state: State<'_, AppState>,
     id: String,
     reason: Option<String>,
 ) -> Result<ScheduleRecord, String> {
-    pause_schedule_impl(&state, &id, reason.as_deref())
+    run_blocking(&state, move |state| {
+        pause_schedule_impl(&state, &id, reason.as_deref())
+    })
+    .await
 }
 
 #[tauri::command]
 #[specta::specta]
-pub fn resume_schedule(state: State<'_, AppState>, id: String) -> Result<ScheduleRecord, String> {
-    resume_schedule_impl(&state, &id)
+pub async fn resume_schedule(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<ScheduleRecord, String> {
+    run_blocking(&state, move |state| resume_schedule_impl(&state, &id)).await
 }
 
 #[tauri::command]
@@ -1420,41 +1634,53 @@ pub async fn run_schedule_now(
 
 #[tauri::command]
 #[specta::specta]
-pub fn list_schedule_runs(
+pub async fn list_schedule_runs(
     state: State<'_, AppState>,
     schedule_id: String,
     limit: Option<u32>,
 ) -> Result<Vec<ScheduleRunRecord>, String> {
-    list_schedule_runs_impl(&state, &schedule_id, limit)
+    run_blocking(&state, move |state| {
+        list_schedule_runs_impl(&state, &schedule_id, limit)
+    })
+    .await
 }
 
 #[tauri::command]
 #[specta::specta]
-pub fn list_project_hooks(
+pub async fn list_project_hooks(
     state: State<'_, AppState>,
     project_id: String,
 ) -> Result<Vec<HooksTrustStatusView>, String> {
-    list_project_hooks_impl(&state, &project_id)
+    run_blocking(&state, move |state| {
+        list_project_hooks_impl(&state, &project_id)
+    })
+    .await
 }
 
 #[tauri::command]
 #[specta::specta]
-pub fn approve_hooks_dir(
+pub async fn approve_hooks_dir(
     state: State<'_, AppState>,
     project_id: String,
     dir_path: String,
 ) -> Result<HooksTrustStatusView, String> {
-    approve_hooks_dir_impl(&state, &project_id, &dir_path)
+    run_blocking(&state, move |state| {
+        approve_hooks_dir_impl(&state, &project_id, &dir_path)
+    })
+    .await
 }
 
 #[tauri::command]
 #[specta::specta]
-pub fn revoke_hooks_dir(
+pub async fn revoke_hooks_dir(
     state: State<'_, AppState>,
     project_id: String,
     dir_path: String,
 ) -> Result<bool, String> {
-    revoke_hooks_dir_impl(&state, &project_id, &dir_path)
+    run_blocking(&state, move |state| {
+        revoke_hooks_dir_impl(&state, &project_id, &dir_path)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -1469,55 +1695,64 @@ pub async fn run_diagnostics(
 #[tauri::command]
 #[specta::specta]
 pub async fn run_storage_gc(state: State<'_, AppState>) -> Result<StorageGcReport, String> {
-    run_storage_gc_impl(&state)
+    state.trajectories.flush().await;
+    run_blocking(&state, move |state| run_storage_gc_impl(&state)).await
 }
 
 #[tauri::command]
 #[specta::specta]
 pub async fn run_secret_scrub(state: State<'_, AppState>) -> Result<SecretScrubReport, String> {
-    run_secret_scrub_impl(&state)
+    run_blocking(&state, move |state| run_secret_scrub_impl(&state)).await
 }
 
 #[tauri::command]
 #[specta::specta]
-pub fn get_trajectory_config(state: State<'_, AppState>) -> Result<TrajectoryConfig, String> {
-    Ok(get_trajectory_config_impl(&state))
+pub async fn get_trajectory_config(state: State<'_, AppState>) -> Result<TrajectoryConfig, String> {
+    run_blocking(&state, move |state| Ok(get_trajectory_config_impl(&state))).await
 }
 
 #[tauri::command]
 #[specta::specta]
-pub fn set_trajectory_config(
+pub async fn set_trajectory_config(
     state: State<'_, AppState>,
     config: TrajectoryConfig,
 ) -> Result<TrajectoryConfig, String> {
-    set_trajectory_config_impl(&state, config)
+    run_blocking(&state, move |state| {
+        set_trajectory_config_impl(&state, config)
+    })
+    .await
 }
 
 #[tauri::command]
 #[specta::specta]
-pub fn get_trajectory_stats(state: State<'_, AppState>) -> Result<TrajectoryStats, String> {
-    get_trajectory_stats_impl(&state)
+pub async fn get_trajectory_stats(state: State<'_, AppState>) -> Result<TrajectoryStats, String> {
+    run_blocking(&state, move |state| get_trajectory_stats_impl(&state)).await
 }
 
 #[tauri::command]
 #[specta::specta]
-pub fn export_trajectories_jsonl(
+pub async fn export_trajectories_jsonl(
     state: State<'_, AppState>,
     project_id: Option<String>,
 ) -> Result<String, String> {
-    export_trajectories_jsonl_impl(&state, project_id.as_deref())
+    run_blocking(&state, move |state| {
+        export_trajectories_jsonl_impl(&state, project_id.as_deref())
+    })
+    .await
 }
 
 #[tauri::command]
 #[specta::specta]
-pub fn clear_trajectories(state: State<'_, AppState>) -> Result<u32, String> {
-    clear_trajectories_impl(&state)
+pub async fn clear_trajectories(state: State<'_, AppState>) -> Result<u32, String> {
+    run_blocking(&state, move |state| clear_trajectories_impl(&state)).await
 }
 
 #[tauri::command]
 #[specta::specta]
-pub fn get_desktop_preferences(state: State<'_, AppState>) -> Result<DesktopPreferences, String> {
-    get_desktop_preferences_impl(&state)
+pub async fn get_desktop_preferences(
+    state: State<'_, AppState>,
+) -> Result<DesktopPreferences, String> {
+    run_blocking(&state, move |state| get_desktop_preferences_impl(&state)).await
 }
 
 #[tauri::command]
@@ -1542,34 +1777,42 @@ pub async fn check_for_updates(app: AppHandle) -> Result<UpdateCheckResult, Stri
 
 #[tauri::command]
 #[specta::specta]
-pub fn get_web_search_config(state: State<'_, AppState>) -> Result<WebSearchConfigView, String> {
-    get_web_search_config_impl(&state)
+pub async fn get_web_search_config(
+    state: State<'_, AppState>,
+) -> Result<WebSearchConfigView, String> {
+    run_blocking(&state, move |state| get_web_search_config_impl(&state)).await
 }
 
 #[tauri::command]
 #[specta::specta]
-pub fn save_web_search_config(
+pub async fn save_web_search_config(
     state: State<'_, AppState>,
     input: SaveWebSearchConfigInput,
 ) -> Result<WebSearchConfigView, String> {
-    save_web_search_config_impl(&state, input)
+    run_blocking(&state, move |state| {
+        save_web_search_config_impl(&state, input)
+    })
+    .await
 }
 
 #[tauri::command]
 #[specta::specta]
-pub fn get_subagent_role_routes(
+pub async fn get_subagent_role_routes(
     state: State<'_, AppState>,
 ) -> Result<SubagentRoleRoutesView, String> {
-    get_subagent_role_routes_impl(&state)
+    run_blocking(&state, move |state| get_subagent_role_routes_impl(&state)).await
 }
 
 #[tauri::command]
 #[specta::specta]
-pub fn save_subagent_role_routes(
+pub async fn save_subagent_role_routes(
     state: State<'_, AppState>,
     input: SaveSubagentRoleRoutesInput,
 ) -> Result<SubagentRoleRoutesView, String> {
-    save_subagent_role_routes_impl(&state, input)
+    run_blocking(&state, move |state| {
+        save_subagent_role_routes_impl(&state, input)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -1730,7 +1973,10 @@ pub async fn compile_reflex_from_session(
     state: State<'_, AppState>,
     session_id: String,
 ) -> Result<seri_core::CompiledReflexDraft, String> {
-    crate::reflex::compile_reflex_from_session_impl(&state, &session_id)
+    run_blocking(&state, move |state| {
+        crate::reflex::compile_reflex_from_session_impl(&state, &session_id)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -1739,7 +1985,10 @@ pub async fn list_reflexes(
     state: State<'_, AppState>,
     project_id: Option<String>,
 ) -> Result<Vec<seri_storage::models::ReflexRecord>, String> {
-    crate::reflex::list_reflexes_impl(&state, project_id.as_deref())
+    run_blocking(&state, move |state| {
+        crate::reflex::list_reflexes_impl(&state, project_id.as_deref())
+    })
+    .await
 }
 
 #[tauri::command]
@@ -1748,13 +1997,19 @@ pub async fn save_reflex(
     state: State<'_, AppState>,
     input: seri_storage::models::SaveReflexInput,
 ) -> Result<seri_storage::models::ReflexRecord, String> {
-    crate::reflex::save_reflex_impl(&state, input)
+    run_blocking(&state, move |state| {
+        crate::reflex::save_reflex_impl(&state, input)
+    })
+    .await
 }
 
 #[tauri::command]
 #[specta::specta]
 pub async fn delete_reflex(state: State<'_, AppState>, id: String) -> Result<bool, String> {
-    crate::reflex::delete_reflex_impl(&state, &id)
+    run_blocking(&state, move |state| {
+        crate::reflex::delete_reflex_impl(&state, &id)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -1779,7 +2034,10 @@ pub async fn list_reflex_runs(
     reflex_id: String,
     limit: Option<u32>,
 ) -> Result<Vec<seri_storage::models::ReflexRunRecord>, String> {
-    crate::reflex::list_reflex_runs_impl(&state, &reflex_id, limit)
+    run_blocking(&state, move |state| {
+        crate::reflex::list_reflex_runs_impl(&state, &reflex_id, limit)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -1794,7 +2052,10 @@ pub async fn get_arena_defaults(
     state: State<'_, AppState>,
     project_id: Option<String>,
 ) -> Result<crate::arena::ArenaDefaultsConfig, String> {
-    crate::arena::get_arena_defaults_impl(&state, project_id.as_deref())
+    run_blocking(&state, move |state| {
+        crate::arena::get_arena_defaults_impl(&state, project_id.as_deref())
+    })
+    .await
 }
 
 #[tauri::command]
@@ -1804,7 +2065,10 @@ pub async fn save_arena_defaults(
     project_id: Option<String>,
     config: crate::arena::ArenaDefaultsConfig,
 ) -> Result<crate::arena::ArenaDefaultsConfig, String> {
-    crate::arena::save_arena_defaults_impl(&state, project_id.as_deref(), config)
+    run_blocking(&state, move |state| {
+        crate::arena::save_arena_defaults_impl(&state, project_id.as_deref(), config)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -1822,7 +2086,10 @@ pub async fn get_arena_run(
     state: State<'_, AppState>,
     run_id: String,
 ) -> Result<Option<crate::arena::ArenaRunView>, String> {
-    Ok(crate::arena::get_arena_run_impl(&state, &run_id))
+    run_blocking(&state, move |state| {
+        Ok(crate::arena::get_arena_run_impl(&state, &run_id))
+    })
+    .await
 }
 
 #[tauri::command]
@@ -1834,7 +2101,10 @@ pub async fn cancel_arena_run(state: State<'_, AppState>, run_id: String) -> Res
 #[tauri::command]
 #[specta::specta]
 pub async fn discard_arena_run(state: State<'_, AppState>, run_id: String) -> Result<bool, String> {
-    Ok(crate::arena::discard_arena_run_impl(&state, &run_id))
+    run_blocking(&state, move |state| {
+        Ok(crate::arena::discard_arena_run_impl(&state, &run_id))
+    })
+    .await
 }
 
 #[tauri::command]
@@ -1844,7 +2114,10 @@ pub async fn apply_arena_lane(
     run_id: String,
     lane_id: String,
 ) -> Result<crate::arena::ApplyArenaOutcome, String> {
-    crate::arena::apply_arena_lane_impl(&state, &run_id, &lane_id)
+    run_blocking(&state, move |state| {
+        crate::arena::apply_arena_lane_impl(&state, &run_id, &lane_id)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -1862,7 +2135,10 @@ pub async fn apply_arena_graft(
     state: State<'_, AppState>,
     run_id: String,
 ) -> Result<crate::arena::ApplyArenaOutcome, String> {
-    crate::arena::apply_arena_graft_impl(&state, &run_id)
+    run_blocking(&state, move |state| {
+        crate::arena::apply_arena_graft_impl(&state, &run_id)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -1871,7 +2147,10 @@ pub async fn get_persistent_defaults(
     state: State<'_, AppState>,
     project_id: Option<String>,
 ) -> Result<crate::persistent::PersistentDefaultsConfig, String> {
-    crate::persistent::get_persistent_defaults_impl(&state, project_id.as_deref())
+    run_blocking(&state, move |state| {
+        crate::persistent::get_persistent_defaults_impl(&state, project_id.as_deref())
+    })
+    .await
 }
 
 #[tauri::command]
@@ -1881,7 +2160,10 @@ pub async fn save_persistent_defaults(
     project_id: Option<String>,
     config: crate::persistent::PersistentDefaultsConfig,
 ) -> Result<crate::persistent::PersistentDefaultsConfig, String> {
-    crate::persistent::save_persistent_defaults_impl(&state, project_id.as_deref(), config)
+    run_blocking(&state, move |state| {
+        crate::persistent::save_persistent_defaults_impl(&state, project_id.as_deref(), config)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -1911,7 +2193,10 @@ pub async fn pause_persistent_run(
     state: State<'_, AppState>,
     run_id: String,
 ) -> Result<crate::persistent::PersistentRunView, String> {
-    crate::persistent::pause_persistent_run_impl(&state, &run_id)
+    run_blocking(&state, move |state| {
+        crate::persistent::pause_persistent_run_impl(&state, &run_id)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -1921,7 +2206,10 @@ pub async fn steer_persistent_run(
     run_id: String,
     message: String,
 ) -> Result<crate::persistent::PersistentRunView, String> {
-    crate::persistent::steer_persistent_run_impl(&state, &run_id, &message)
+    run_blocking(&state, move |state| {
+        crate::persistent::steer_persistent_run_impl(&state, &run_id, &message)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -1930,7 +2218,10 @@ pub async fn cancel_persistent_run(
     state: State<'_, AppState>,
     run_id: String,
 ) -> Result<crate::persistent::PersistentRunView, String> {
-    crate::persistent::cancel_persistent_run_impl(&state, &run_id)
+    run_blocking(&state, move |state| {
+        crate::persistent::cancel_persistent_run_impl(&state, &run_id)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -1939,7 +2230,10 @@ pub async fn apply_persistent_run(
     state: State<'_, AppState>,
     run_id: String,
 ) -> Result<crate::persistent::ApplyPersistentOutcome, String> {
-    crate::persistent::apply_persistent_run_impl(&state, &run_id)
+    run_blocking(&state, move |state| {
+        crate::persistent::apply_persistent_run_impl(&state, &run_id)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -1948,7 +2242,10 @@ pub async fn discard_persistent_run(
     state: State<'_, AppState>,
     run_id: String,
 ) -> Result<bool, String> {
-    crate::persistent::discard_persistent_run_impl(&state, &run_id)
+    run_blocking(&state, move |state| {
+        crate::persistent::discard_persistent_run_impl(&state, &run_id)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -1957,7 +2254,10 @@ pub async fn get_persistent_run_by_session(
     state: State<'_, AppState>,
     session_id: String,
 ) -> Result<Option<crate::persistent::PersistentRunView>, String> {
-    crate::persistent::get_persistent_run_by_session_impl(&state, &session_id)
+    run_blocking(&state, move |state| {
+        crate::persistent::get_persistent_run_by_session_impl(&state, &session_id)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -1966,7 +2266,10 @@ pub async fn get_swarm_defaults(
     state: State<'_, AppState>,
     project_id: Option<String>,
 ) -> Result<crate::swarm::SwarmDefaultsConfig, String> {
-    crate::swarm::get_swarm_defaults_impl(&state, project_id.as_deref())
+    run_blocking(&state, move |state| {
+        crate::swarm::get_swarm_defaults_impl(&state, project_id.as_deref())
+    })
+    .await
 }
 
 #[tauri::command]
@@ -1976,7 +2279,10 @@ pub async fn save_swarm_defaults(
     project_id: Option<String>,
     config: crate::swarm::SwarmDefaultsConfig,
 ) -> Result<crate::swarm::SwarmDefaultsConfig, String> {
-    crate::swarm::save_swarm_defaults_impl(&state, project_id.as_deref(), config)
+    run_blocking(&state, move |state| {
+        crate::swarm::save_swarm_defaults_impl(&state, project_id.as_deref(), config)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -1995,7 +2301,10 @@ pub async fn cancel_swarm_run(
     state: State<'_, AppState>,
     run_id: String,
 ) -> Result<crate::swarm::SwarmRunView, String> {
-    crate::swarm::cancel_swarm_run_impl(&state, &run_id)
+    run_blocking(&state, move |state| {
+        crate::swarm::cancel_swarm_run_impl(&state, &run_id)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -2005,7 +2314,10 @@ pub async fn cancel_swarm_worker(
     run_id: String,
     worker_id: String,
 ) -> Result<crate::swarm::SwarmRunView, String> {
-    crate::swarm::cancel_swarm_worker_impl(&state, &run_id, &worker_id)
+    run_blocking(&state, move |state| {
+        crate::swarm::cancel_swarm_worker_impl(&state, &run_id, &worker_id)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -2016,7 +2328,10 @@ pub async fn send_swarm_message(
     target_handle: String,
     body: String,
 ) -> Result<crate::swarm::SwarmRunView, String> {
-    crate::swarm::send_swarm_message_impl(&state, &run_id, &target_handle, &body)
+    run_blocking(&state, move |state| {
+        crate::swarm::send_swarm_message_impl(&state, &run_id, &target_handle, &body)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -2025,13 +2340,19 @@ pub async fn apply_swarm_run(
     state: State<'_, AppState>,
     run_id: String,
 ) -> Result<crate::swarm::ApplySwarmOutcome, String> {
-    crate::swarm::apply_swarm_run_impl(&state, &run_id)
+    run_blocking(&state, move |state| {
+        crate::swarm::apply_swarm_run_impl(&state, &run_id)
+    })
+    .await
 }
 
 #[tauri::command]
 #[specta::specta]
 pub async fn discard_swarm_run(state: State<'_, AppState>, run_id: String) -> Result<bool, String> {
-    crate::swarm::discard_swarm_run_impl(&state, &run_id)
+    run_blocking(&state, move |state| {
+        crate::swarm::discard_swarm_run_impl(&state, &run_id)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -2040,7 +2361,10 @@ pub async fn get_swarm_run_by_session(
     state: State<'_, AppState>,
     session_id: String,
 ) -> Result<Option<crate::swarm::SwarmRunView>, String> {
-    crate::swarm::get_swarm_run_by_session_impl(&state, &session_id)
+    run_blocking(&state, move |state| {
+        crate::swarm::get_swarm_run_by_session_impl(&state, &session_id)
+    })
+    .await
 }
 
 fn now_ms() -> i64 {

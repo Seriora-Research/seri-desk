@@ -30,11 +30,7 @@ import {
 } from "react";
 import type { MessageSearchHit } from "../../bindings/tauri";
 import { GENERAL_PROJECT_ID } from "../../lib/ipc";
-import {
-  formatExactLocalTime,
-  formatRelativeCompact,
-  useRelativeTimeNow,
-} from "../../lib/relativeTime";
+import { RelativeTime } from "../../lib/relativeTime";
 import { type SearchModalCategory, useAppSelector } from "../../stores/appStore";
 import {
   formatAccountRoutePill,
@@ -125,8 +121,10 @@ export function CommandPalette() {
   const category = useAppSelector((s) => s.commandPaletteCategory);
   const projects = useAppSelector((s) => s.projects);
   const sessionsByProject = useAppSelector((s) => s.sessionsByProject);
-  const streamingBySession = useAppSelector((s) => s.streamingBySession);
-  const pendingInterruptBySession = useAppSelector((s) => s.pendingInterruptBySession);
+  const activeStreamingSessionIds = useAppSelector((s) => s.activeStreamingSessionIds);
+  const activePendingInterruptSessionIds = useAppSelector(
+    (s) => s.activePendingInterruptSessionIds,
+  );
   const activeProjectId = useAppSelector((s) => s.activeProjectId);
   const activeSessionId = useAppSelector((s) => s.activeSessionId);
   const checkpointsBySession = useAppSelector((s) => s.checkpointsBySession);
@@ -160,7 +158,6 @@ export function CommandPalette() {
   const inputRef = useRef<HTMLInputElement>(null);
   const categoryMenuRef = useRef<HTMLDivElement>(null);
   const searchSeqRef = useRef(0);
-  const nowMs = useRelativeTimeNow();
 
   useEffect(() => {
     if (!open) {
@@ -255,17 +252,23 @@ export function CommandPalette() {
     };
   }, [category, open, query, searchSessions]);
 
-  const availableModels = useMemo(
-    () =>
-      getAvailableCatalogModels(
-        catalogModels,
-        providerStatuses,
-        subscriptionsOverview,
-        credentialAccounts,
-        localDiscoveries,
-      ),
-    [catalogModels, providerStatuses, subscriptionsOverview, credentialAccounts, localDiscoveries],
-  );
+  const availableModels = useMemo(() => {
+    if (!open) return [];
+    return getAvailableCatalogModels(
+      catalogModels,
+      providerStatuses,
+      subscriptionsOverview,
+      credentialAccounts,
+      localDiscoveries,
+    );
+  }, [
+    open,
+    catalogModels,
+    providerStatuses,
+    subscriptionsOverview,
+    credentialAccounts,
+    localDiscoveries,
+  ]);
 
   const projectNamesById = useMemo(() => new Map(projects.map((p) => [p.id, p.name])), [projects]);
 
@@ -273,6 +276,7 @@ export function CommandPalette() {
   const hasUndoableCheckpoint = activeCheckpoints.some((cp) => cp.kind === "mutation");
 
   const flatItems = useMemo(() => {
+    if (!open) return [];
     const normalized = query.trim().toLowerCase();
 
     const allSessions = Object.values(sessionsByProject)
@@ -288,8 +292,8 @@ export function CommandPalette() {
         label: session.title,
         projectLabel: isWorkspace ? projectName : undefined,
         timestampMs: session.updatedAtMs,
-        isWorking: Boolean(streamingBySession[session.id]?.turnActive),
-        isWaitingApproval: Boolean(pendingInterruptBySession[session.id]),
+        isWorking: Boolean(activeStreamingSessionIds[session.id]),
+        isWaitingApproval: Boolean(activePendingInterruptSessionIds[session.id]),
         keywords: `conversation chat session ${session.title} ${projectName ?? ""}`,
         icon: MessageSquare,
         onSelect: () => {
@@ -589,8 +593,9 @@ export function CommandPalette() {
     startNewConversation,
     hasUndoableCheckpoint,
     historyHits,
+    open,
     openSettings,
-    pendingInterruptBySession,
+    activePendingInterruptSessionIds,
     pendingReviewCount,
     planMode,
     projectNamesById,
@@ -601,7 +606,7 @@ export function CommandPalette() {
     selectedModel,
     sessionsByProject,
     setSelectedModel,
-    streamingBySession,
+    activeStreamingSessionIds,
     togglePlanMode,
     undoLastCheckpoint,
   ]);
@@ -827,12 +832,11 @@ export function CommandPalette() {
                           ) : item.isWorking ? (
                             <span className="h-2 w-2 animate-pulse rounded-full bg-[var(--ds-accent)]" />
                           ) : item.timestampMs ? (
-                            <span
-                              title={formatExactLocalTime(item.timestampMs)}
+                            <RelativeTime
+                              timestampMs={item.timestampMs}
+                              variant="compact"
                               className="text-[11.5px] tabular-nums text-[var(--ds-text-muted)]"
-                            >
-                              {formatRelativeCompact(item.timestampMs, nowMs)}
-                            </span>
+                            />
                           ) : null}
                         </div>
                       </button>

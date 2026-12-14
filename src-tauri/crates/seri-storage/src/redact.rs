@@ -1,8 +1,9 @@
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashSet};
 use std::fmt;
 use std::sync::OnceLock;
 
-use regex::Regex;
+use regex::{Regex, RegexSet, SetMatches};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -68,12 +69,25 @@ pub struct RedactOutcome {
     pub counts: BTreeMap<SecretKind, usize>,
 }
 
+struct SecretShapeSpec {
+    kind: SecretKind,
+    pattern: &'static str,
+    tail: bool,
+    uses_capture: bool,
+    accept: Option<fn(&str) -> bool>,
+}
+
 struct SecretShape {
     kind: SecretKind,
     pattern: Regex,
     tail: bool,
     uses_capture: bool,
     accept: Option<fn(&str) -> bool>,
+}
+
+struct CompiledSecrets {
+    set: RegexSet,
+    shapes: Vec<SecretShape>,
 }
 
 struct Hit {
@@ -85,6 +99,114 @@ struct Hit {
     rank: usize,
 }
 
+const SECRET_SHAPE_SPECS: &[SecretShapeSpec] = &[
+    SecretShapeSpec {
+        kind: SecretKind::GithubPat,
+        pattern: r"\b(?:ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})",
+        tail: true,
+        uses_capture: false,
+        accept: None,
+    },
+    SecretShapeSpec {
+        kind: SecretKind::GithubToken,
+        pattern: r"\bgh[ousr]_[A-Za-z0-9]{20,}",
+        tail: true,
+        uses_capture: false,
+        accept: None,
+    },
+    SecretShapeSpec {
+        kind: SecretKind::AwsAccessKey,
+        pattern: r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b",
+        tail: true,
+        uses_capture: false,
+        accept: None,
+    },
+    SecretShapeSpec {
+        kind: SecretKind::AnthropicKey,
+        pattern: r"\bsk-ant-[A-Za-z0-9_-]{20,}",
+        tail: true,
+        uses_capture: false,
+        accept: None,
+    },
+    SecretShapeSpec {
+        kind: SecretKind::SkKey,
+        pattern: r"\bsk-[A-Za-z0-9_-]{20,}",
+        tail: true,
+        uses_capture: false,
+        accept: Some(has_letter_and_digit),
+    },
+    SecretShapeSpec {
+        kind: SecretKind::GroqKey,
+        pattern: r"\bgsk_[A-Za-z0-9]{20,}",
+        tail: true,
+        uses_capture: false,
+        accept: None,
+    },
+    SecretShapeSpec {
+        kind: SecretKind::XaiKey,
+        pattern: r"\bxai-[A-Za-z0-9]{20,}",
+        tail: true,
+        uses_capture: false,
+        accept: None,
+    },
+    SecretShapeSpec {
+        kind: SecretKind::GoogleApiKey,
+        pattern: r"\bAIza[0-9A-Za-z_-]{35}",
+        tail: true,
+        uses_capture: false,
+        accept: None,
+    },
+    SecretShapeSpec {
+        kind: SecretKind::SlackToken,
+        pattern: r"\bxox[baprs]-[A-Za-z0-9-]{20,}",
+        tail: true,
+        uses_capture: false,
+        accept: None,
+    },
+    SecretShapeSpec {
+        kind: SecretKind::GitlabPat,
+        pattern: r"\bglpat-[A-Za-z0-9_-]{20,}",
+        tail: true,
+        uses_capture: false,
+        accept: None,
+    },
+    SecretShapeSpec {
+        kind: SecretKind::Jwt,
+        pattern: r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}",
+        tail: false,
+        uses_capture: false,
+        accept: None,
+    },
+    SecretShapeSpec {
+        kind: SecretKind::PrivateKey,
+        pattern: r"(?s)-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----.*?(?:-----END (?:[A-Z0-9]+ )*PRIVATE KEY-----|$)",
+        tail: false,
+        uses_capture: false,
+        accept: None,
+    },
+    SecretShapeSpec {
+        kind: SecretKind::Bearer,
+        pattern: r"\b[Bb]earer\s+([A-Za-z0-9._~+/-]{20,}=*)",
+        tail: false,
+        uses_capture: true,
+        accept: None,
+    },
+    SecretShapeSpec {
+        kind: SecretKind::UrlCredential,
+        pattern: r"\b[A-Za-z][A-Za-z0-9+.-]*://[^\s:/@]+:([^\s/@]+)@",
+        tail: false,
+        uses_capture: true,
+        accept: Some(is_literal_value),
+    },
+    SecretShapeSpec {
+        kind: SecretKind::EnvSecret,
+        pattern: r#"(?m)(?:^|\s)[A-Z0-9_]*(?:SECRET|TOKEN|PASSWORD|KEY)[A-Za-z0-9_]*=(?:"([^"\n]+)"|'([^'\n]+)'|([^\s"']\S*))"#,
+        tail: false,
+        uses_capture: true,
+        accept: Some(is_literal_value),
+    },
+];
+
 fn marker_regex() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
@@ -93,132 +215,22 @@ fn marker_regex() -> &'static Regex {
     })
 }
 
-fn secret_shapes() -> &'static [SecretShape] {
-    static SHAPES: OnceLock<Vec<SecretShape>> = OnceLock::new();
-    SHAPES.get_or_init(|| {
-        vec![
-            SecretShape {
-                kind: SecretKind::GithubPat,
-                pattern: Regex::new(r"\b(?:ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})")
-                    .expect("valid github-pat regex"),
-                tail: true,
-                uses_capture: false,
-                accept: None,
-            },
-            SecretShape {
-                kind: SecretKind::GithubToken,
-                pattern: Regex::new(r"\bgh[ousr]_[A-Za-z0-9]{20,}")
-                    .expect("valid github-token regex"),
-                tail: true,
-                uses_capture: false,
-                accept: None,
-            },
-            SecretShape {
-                kind: SecretKind::AwsAccessKey,
-                pattern: Regex::new(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b")
-                    .expect("valid aws-access-key regex"),
-                tail: true,
-                uses_capture: false,
-                accept: None,
-            },
-            SecretShape {
-                kind: SecretKind::AnthropicKey,
-                pattern: Regex::new(r"\bsk-ant-[A-Za-z0-9_-]{20,}")
-                    .expect("valid anthropic-key regex"),
-                tail: true,
-                uses_capture: false,
-                accept: None,
-            },
-            SecretShape {
-                kind: SecretKind::SkKey,
-                pattern: Regex::new(r"\bsk-[A-Za-z0-9_-]{20,}").expect("valid sk-key regex"),
-                tail: true,
-                uses_capture: false,
-                accept: Some(has_letter_and_digit),
-            },
-            SecretShape {
-                kind: SecretKind::GroqKey,
-                pattern: Regex::new(r"\bgsk_[A-Za-z0-9]{20,}").expect("valid groq-key regex"),
-                tail: true,
-                uses_capture: false,
-                accept: None,
-            },
-            SecretShape {
-                kind: SecretKind::XaiKey,
-                pattern: Regex::new(r"\bxai-[A-Za-z0-9]{20,}").expect("valid xai-key regex"),
-                tail: true,
-                uses_capture: false,
-                accept: None,
-            },
-            SecretShape {
-                kind: SecretKind::GoogleApiKey,
-                pattern: Regex::new(r"\bAIza[0-9A-Za-z_-]{35}")
-                    .expect("valid google-api-key regex"),
-                tail: true,
-                uses_capture: false,
-                accept: None,
-            },
-            SecretShape {
-                kind: SecretKind::SlackToken,
-                pattern: Regex::new(r"\bxox[baprs]-[A-Za-z0-9-]{20,}")
-                    .expect("valid slack-token regex"),
-                tail: true,
-                uses_capture: false,
-                accept: None,
-            },
-            SecretShape {
-                kind: SecretKind::GitlabPat,
-                pattern: Regex::new(r"\bglpat-[A-Za-z0-9_-]{20,}")
-                    .expect("valid gitlab-pat regex"),
-                tail: true,
-                uses_capture: false,
-                accept: None,
-            },
-            SecretShape {
-                kind: SecretKind::Jwt,
-                pattern: Regex::new(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}")
-                    .expect("valid jwt regex"),
-                tail: false,
-                uses_capture: false,
-                accept: None,
-            },
-            SecretShape {
-                kind: SecretKind::PrivateKey,
-                pattern: Regex::new(
-                    r"(?s)-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----.*?(?:-----END (?:[A-Z0-9]+ )*PRIVATE KEY-----|$)",
-                )
-                .expect("valid private-key regex"),
-                tail: false,
-                uses_capture: false,
-                accept: None,
-            },
-            SecretShape {
-                kind: SecretKind::Bearer,
-                pattern: Regex::new(r"\b[Bb]earer\s+([A-Za-z0-9._~+/-]{20,}=*)")
-                    .expect("valid bearer regex"),
-                tail: false,
-                uses_capture: true,
-                accept: None,
-            },
-            SecretShape {
-                kind: SecretKind::UrlCredential,
-                pattern: Regex::new(r"\b[A-Za-z][A-Za-z0-9+.-]*://[^\s:/@]+:([^\s/@]+)@")
-                    .expect("valid url-credential regex"),
-                tail: false,
-                uses_capture: true,
-                accept: Some(is_literal_value),
-            },
-            SecretShape {
-                kind: SecretKind::EnvSecret,
-                pattern: Regex::new(
-                    r#"(?m)(?:^|\s)[A-Z0-9_]*(?:SECRET|TOKEN|PASSWORD|KEY)[A-Za-z0-9_]*=(?:"([^"\n]+)"|'([^'\n]+)'|([^\s"']\S*))"#,
-                )
-                .expect("valid env-secret regex"),
-                tail: false,
-                uses_capture: true,
-                accept: Some(is_literal_value),
-            },
-        ]
+fn compiled_secrets() -> &'static CompiledSecrets {
+    static COMPILED: OnceLock<CompiledSecrets> = OnceLock::new();
+    COMPILED.get_or_init(|| {
+        let set = RegexSet::new(SECRET_SHAPE_SPECS.iter().map(|spec| spec.pattern))
+            .expect("valid secret regex set");
+        let shapes = SECRET_SHAPE_SPECS
+            .iter()
+            .map(|spec| SecretShape {
+                kind: spec.kind,
+                pattern: Regex::new(spec.pattern).expect("valid secret regex"),
+                tail: spec.tail,
+                uses_capture: spec.uses_capture,
+                accept: spec.accept,
+            })
+            .collect();
+        CompiledSecrets { set, shapes }
     })
 }
 
@@ -276,9 +288,15 @@ fn marker_for(kind: SecretKind, secret: &str, tailed: bool) -> String {
     }
 }
 
-fn collect_hits(text: &str, protected: &[(usize, usize)]) -> Vec<Hit> {
+fn collect_hits_for_matches(
+    text: &str,
+    protected: &[(usize, usize)],
+    shapes: &[SecretShape],
+    matches: &SetMatches,
+) -> Vec<Hit> {
     let mut hits = Vec::new();
-    for (rank, shape) in secret_shapes().iter().enumerate() {
+    for rank in matches.iter() {
+        let shape = &shapes[rank];
         if shape.uses_capture {
             for captures in shape.pattern.captures_iter(text) {
                 let Some(matched) = captures.iter().skip(1).flatten().next() else {
@@ -358,13 +376,27 @@ fn merge_hits(mut hits: Vec<Hit>) -> Vec<Hit> {
     kept
 }
 
-pub fn redact_text(input: &str) -> RedactOutcome {
+pub fn redact_text_cow(input: &str) -> (Cow<'_, str>, BTreeMap<SecretKind, usize>) {
+    let compiled = compiled_secrets();
+    if !compiled.set.is_match(input) {
+        return (Cow::Borrowed(input), BTreeMap::new());
+    }
+
     let mut counts: BTreeMap<SecretKind, usize> = BTreeMap::new();
-    let mut current = input.to_string();
+    let mut current: Cow<'_, str> = Cow::Borrowed(input);
 
     for _ in 0..MAX_REDACT_PASSES {
+        let matches = compiled.set.matches(&current);
+        if !matches.matched_any() {
+            break;
+        }
         let protected = marker_spans(&current);
-        let hits = merge_hits(collect_hits(&current, &protected));
+        let hits = merge_hits(collect_hits_for_matches(
+            &current,
+            &protected,
+            &compiled.shapes,
+            &matches,
+        ));
         if hits.is_empty() {
             break;
         }
@@ -379,20 +411,25 @@ pub fn redact_text(input: &str) -> RedactOutcome {
         }
         rebuilt.push_str(&current[cursor..]);
 
-        if rebuilt == current {
+        if rebuilt == current.as_ref() {
             break;
         }
-        current = rebuilt;
+        current = Cow::Owned(rebuilt);
     }
 
+    (current, counts)
+}
+
+pub fn redact_text(input: &str) -> RedactOutcome {
+    let (text, counts) = redact_text_cow(input);
     RedactOutcome {
-        text: current,
+        text: text.into_owned(),
         counts,
     }
 }
 
 pub fn scan_text(input: &str) -> BTreeMap<SecretKind, usize> {
-    redact_text(input).counts
+    redact_text_cow(input).1
 }
 
 pub fn contains_secret(input: &str) -> bool {
@@ -446,43 +483,18 @@ fn is_withheld_tool_call(map: &Map<String, Value>, withheld_ids: &HashSet<String
         .is_some_and(|id| withheld_ids.contains(id))
 }
 
-fn redact_value(
-    value: &Value,
-    withheld_ids: &HashSet<String>,
-    mode: LeafMode,
-) -> (Value, BTreeMap<SecretKind, usize>) {
+fn value_may_need_redaction(value: &Value, withheld_ids: &HashSet<String>, mode: LeafMode) -> bool {
     match value {
         Value::String(text) => match mode {
-            LeafMode::Pattern => {
-                let outcome = redact_text(text);
-                (Value::String(outcome.text), outcome.counts)
-            }
-            LeafMode::Withhold => {
-                if text == WITHHELD_MARKER {
-                    (Value::String(text.clone()), BTreeMap::new())
-                } else {
-                    (
-                        Value::String(WITHHELD_MARKER.to_string()),
-                        BTreeMap::from([(SecretKind::Withheld, 1)]),
-                    )
-                }
-            }
+            LeafMode::Pattern => compiled_secrets().set.is_match(text),
+            LeafMode::Withhold => text != WITHHELD_MARKER,
         },
-        Value::Array(items) => {
-            let mut counts = BTreeMap::new();
-            let mut next = Vec::with_capacity(items.len());
-            for item in items {
-                let (mapped, item_counts) = redact_value(item, withheld_ids, mode);
-                merge_counts(&mut counts, item_counts);
-                next.push(mapped);
-            }
-            (Value::Array(next), counts)
-        }
+        Value::Array(items) => items
+            .iter()
+            .any(|item| value_may_need_redaction(item, withheld_ids, mode)),
         Value::Object(map) => {
             let skip_binary_fields = is_image_node(map) || is_artifact_node(map);
             let withhold_call = is_withheld_tool_call(map, withheld_ids);
-            let mut counts = BTreeMap::new();
-            let mut next = Map::with_capacity(map.len());
             for (key, entry) in map {
                 if skip_binary_fields
                     && matches!(
@@ -490,7 +502,6 @@ fn redact_value(
                         "data" | "base64" | "base64_data" | "base64Data" | "sha256" | "url"
                     )
                 {
-                    next.insert(key.clone(), entry.clone());
                     continue;
                 }
                 let child_mode = if mode == LeafMode::Withhold
@@ -500,13 +511,97 @@ fn redact_value(
                 } else {
                     LeafMode::Pattern
                 };
-                let (mapped, entry_counts) = redact_value(entry, withheld_ids, child_mode);
-                merge_counts(&mut counts, entry_counts);
-                next.insert(key.clone(), mapped);
+                if value_may_need_redaction(entry, withheld_ids, child_mode) {
+                    return true;
+                }
             }
-            (Value::Object(next), counts)
+            false
         }
-        Value::Null | Value::Bool(_) | Value::Number(_) => (value.clone(), BTreeMap::new()),
+        Value::Null | Value::Bool(_) | Value::Number(_) => false,
+    }
+}
+
+fn redact_value_in_place_inner(
+    value: &mut Value,
+    withheld_ids: &HashSet<String>,
+    mode: LeafMode,
+    counts: &mut BTreeMap<SecretKind, usize>,
+) {
+    match value {
+        Value::String(text) => match mode {
+            LeafMode::Pattern => {
+                let (redacted, item_counts) = redact_text_cow(text);
+                if let Cow::Owned(owned) = redacted {
+                    *text = owned;
+                }
+                merge_counts(counts, item_counts);
+            }
+            LeafMode::Withhold => {
+                if text != WITHHELD_MARKER {
+                    text.clear();
+                    text.push_str(WITHHELD_MARKER);
+                    *counts.entry(SecretKind::Withheld).or_insert(0) += 1;
+                }
+            }
+        },
+        Value::Array(items) => {
+            for item in items {
+                redact_value_in_place_inner(item, withheld_ids, mode, counts);
+            }
+        }
+        Value::Object(map) => {
+            let skip_binary_fields = is_image_node(map) || is_artifact_node(map);
+            let withhold_call = is_withheld_tool_call(map, withheld_ids);
+            for (key, entry) in map.iter_mut() {
+                if skip_binary_fields
+                    && matches!(
+                        key.as_str(),
+                        "data" | "base64" | "base64_data" | "base64Data" | "sha256" | "url"
+                    )
+                {
+                    continue;
+                }
+                let child_mode = if mode == LeafMode::Withhold
+                    || (withhold_call && (key == "input" || key == "args" || key == "arguments"))
+                {
+                    LeafMode::Withhold
+                } else {
+                    LeafMode::Pattern
+                };
+                redact_value_in_place_inner(entry, withheld_ids, child_mode, counts);
+            }
+        }
+        Value::Null | Value::Bool(_) | Value::Number(_) => {}
+    }
+}
+
+pub fn redact_value_in_place(
+    value: &mut Value,
+    withheld_tool_call_ids: &HashSet<String>,
+) -> BTreeMap<SecretKind, usize> {
+    let mut counts = BTreeMap::new();
+    redact_value_in_place_inner(
+        value,
+        withheld_tool_call_ids,
+        LeafMode::Pattern,
+        &mut counts,
+    );
+    counts
+}
+
+pub fn redact_json_cow<'a>(
+    value: &'a Value,
+    withheld_tool_call_ids: &HashSet<String>,
+) -> (Cow<'a, Value>, BTreeMap<SecretKind, usize>) {
+    if !value_may_need_redaction(value, withheld_tool_call_ids, LeafMode::Pattern) {
+        return (Cow::Borrowed(value), BTreeMap::new());
+    }
+    let mut cloned = value.clone();
+    let counts = redact_value_in_place(&mut cloned, withheld_tool_call_ids);
+    if counts.is_empty() {
+        (Cow::Borrowed(value), counts)
+    } else {
+        (Cow::Owned(cloned), counts)
     }
 }
 
@@ -514,7 +609,9 @@ pub fn redact_json(
     value: &Value,
     withheld_tool_call_ids: &HashSet<String>,
 ) -> (Value, BTreeMap<SecretKind, usize>) {
-    redact_value(value, withheld_tool_call_ids, LeafMode::Pattern)
+    let mut cloned = value.clone();
+    let counts = redact_value_in_place(&mut cloned, withheld_tool_call_ids);
+    (cloned, counts)
 }
 
 #[cfg(test)]
@@ -903,5 +1000,286 @@ mod tests {
         assert_eq!(out["base64_data"], "ghp_1234567890abcdefghijWXYZ");
         assert_eq!(out["caption"], "Token leaked: [redacted:github-pat:WXYZ]");
         assert_eq!(counts.get(&SecretKind::GithubPat), Some(&1));
+    }
+
+    fn reference_redact_text(input: &str) -> RedactOutcome {
+        let compiled = compiled_secrets();
+        let mut counts: BTreeMap<SecretKind, usize> = BTreeMap::new();
+        let mut current = input.to_string();
+
+        for _ in 0..MAX_REDACT_PASSES {
+            let protected = marker_spans(&current);
+            let mut hits = Vec::new();
+            for (rank, shape) in compiled.shapes.iter().enumerate() {
+                if shape.uses_capture {
+                    for captures in shape.pattern.captures_iter(&current) {
+                        let Some(matched) = captures.iter().skip(1).flatten().next() else {
+                            continue;
+                        };
+                        maybe_push_hit(
+                            &mut hits,
+                            shape,
+                            rank,
+                            matched.start(),
+                            matched.end(),
+                            matched.as_str(),
+                            &protected,
+                        );
+                    }
+                } else {
+                    for matched in shape.pattern.find_iter(&current) {
+                        maybe_push_hit(
+                            &mut hits,
+                            shape,
+                            rank,
+                            matched.start(),
+                            matched.end(),
+                            matched.as_str(),
+                            &protected,
+                        );
+                    }
+                }
+            }
+            let hits = merge_hits(hits);
+            if hits.is_empty() {
+                break;
+            }
+            let mut rebuilt = String::with_capacity(current.len());
+            let mut cursor = 0;
+            for hit in hits {
+                rebuilt.push_str(&current[cursor..hit.start]);
+                rebuilt.push_str(&marker_for(hit.kind, &hit.secret, hit.tailed));
+                *counts.entry(hit.kind).or_insert(0) += 1;
+                cursor = hit.end;
+            }
+            rebuilt.push_str(&current[cursor..]);
+            if rebuilt == current {
+                break;
+            }
+            current = rebuilt;
+        }
+
+        RedactOutcome {
+            text: current,
+            counts,
+        }
+    }
+
+    fn reference_redact_value(
+        value: &Value,
+        withheld_ids: &HashSet<String>,
+        mode: LeafMode,
+    ) -> (Value, BTreeMap<SecretKind, usize>) {
+        match value {
+            Value::String(text) => match mode {
+                LeafMode::Pattern => {
+                    let outcome = reference_redact_text(text);
+                    (Value::String(outcome.text), outcome.counts)
+                }
+                LeafMode::Withhold => {
+                    if text == WITHHELD_MARKER {
+                        (Value::String(text.clone()), BTreeMap::new())
+                    } else {
+                        (
+                            Value::String(WITHHELD_MARKER.to_string()),
+                            BTreeMap::from([(SecretKind::Withheld, 1)]),
+                        )
+                    }
+                }
+            },
+            Value::Array(items) => {
+                let mut counts = BTreeMap::new();
+                let mut next = Vec::with_capacity(items.len());
+                for item in items {
+                    let (mapped, item_counts) = reference_redact_value(item, withheld_ids, mode);
+                    merge_counts(&mut counts, item_counts);
+                    next.push(mapped);
+                }
+                (Value::Array(next), counts)
+            }
+            Value::Object(map) => {
+                let skip_binary_fields = is_image_node(map) || is_artifact_node(map);
+                let withhold_call = is_withheld_tool_call(map, withheld_ids);
+                let mut counts = BTreeMap::new();
+                let mut next = Map::with_capacity(map.len());
+                for (key, entry) in map {
+                    if skip_binary_fields
+                        && matches!(
+                            key.as_str(),
+                            "data" | "base64" | "base64_data" | "base64Data" | "sha256" | "url"
+                        )
+                    {
+                        next.insert(key.clone(), entry.clone());
+                        continue;
+                    }
+                    let child_mode = if mode == LeafMode::Withhold
+                        || (withhold_call
+                            && (key == "input" || key == "args" || key == "arguments"))
+                    {
+                        LeafMode::Withhold
+                    } else {
+                        LeafMode::Pattern
+                    };
+                    let (mapped, entry_counts) =
+                        reference_redact_value(entry, withheld_ids, child_mode);
+                    merge_counts(&mut counts, entry_counts);
+                    next.insert(key.clone(), mapped);
+                }
+                (Value::Object(next), counts)
+            }
+            Value::Null | Value::Bool(_) | Value::Number(_) => (value.clone(), BTreeMap::new()),
+        }
+    }
+
+    #[test]
+    fn differential_parity_across_all_16_secret_kinds_multipass_withheld_and_clean_inputs() {
+        let text_corpus = [
+            // Clean strings (must borrow without allocation)
+            "",
+            "Hello world, just normal Rust and TypeScript prose with numbers 12345.",
+            "fn main() { println!(\"no secrets here: foo=bar\"); }",
+            "unicode: 日本語 🚀 café naïve",
+            // Already-redacted markers
+            "already [redacted:github-pat:WXYZ] and [redacted:withheld] and [redacted:jwt]",
+            "OPENAI_API_KEY=[redacted:sk-key:1234] Authorization: Bearer [redacted:bearer]",
+            // Non-literal placeholders rejected by accept predicates
+            "API_KEY=$OPENAI_API_KEY PASSWORD=<replace-me-123> sk-onlyletterswithoutanydigitsatall",
+            // All 15 text SecretKind variants (including patterns without `=` or `:`)
+            "ghp_1234567890abcdefghijWXYZ",
+            "github_pat_1234567890_abcdefghij9876",
+            "gho_1234567890abcdefghijABCD",
+            "ghu_1234567890abcdefghij1111 ghs_1234567890abcdefghij2222 ghr_1234567890abcdefghij3333",
+            "AKIAIOSFODNN7EXAMPLE",
+            "ASIAIOSFODNN7EXAMPL2",
+            "sk-ant-api03-1234567890abcdefghij4321",
+            "sk-proj-1234567890abcdefghij7890",
+            "gsk_1234567890abcdefghij5678",
+            "xai-1234567890abcdefghij9012",
+            "AIzaSyA1234567890abcdefghij123456789012",
+            "xoxb-1234567890-1234567890-abcdef1234 xoxp-1234567890-1234567890-abcdef5678",
+            "glpat-1234567890abcdefghij_56_78",
+            "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3OCJ9.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c",
+            "-----BEGIN EC PRIVATE KEY-----\nMHcCAQEEIPtestkeymaterial\n-----END EC PRIVATE KEY-----",
+            "-----BEGIN PRIVATE KEY-----\nunclosed_payload_1234567890",
+            "Bearer abcdef1234567890abcdef123456==",
+            "bearer abcdef1234567890abcdef123456",
+            "postgres://admin:SuperSecretPass99@db.internal:5432/seri",
+            "DATABASE_PASSWORD=mySecretPass1234",
+            r#"export SERVICE_TOKEN="tok_value_987654321""#,
+            "APP_SECRET='single_quoted_12345'",
+            // Multi-pass & nested/overlapping secrets
+            "Authorization: Bearer sk-ant-api03-1234567890abcdefghij9999\nOPENAI_API_KEY=\"sk-proj-1234567890abcdefghij8888\"\nURL=https://user:ghp_1234567890abcdefghij7777@example.com/?k=AIzaSyA1234567890abcdefghij123456789012",
+            "SECRET=\"prefix ghp_1234567890abcdefghij1234 suffix\" BEARER_TOKEN=Bearer",
+            "MY_API_KEY=gho_1234567890abcdefghijAAAA MY_OTHER_SECRET=xoxb-1234567890-1234567890-abcdef1234",
+            "https://u:AKIAIOSFODNN7EXAMPLE@host/path?jwt=eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3OCJ9.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c",
+        ];
+
+        let mut seen_kinds: HashSet<SecretKind> = HashSet::new();
+        for input in text_corpus {
+            let expected = reference_redact_text(input);
+            let actual = redact_text(input);
+            let (cow, cow_counts) = redact_text_cow(input);
+
+            assert_eq!(actual, expected, "redact_text parity failed for: {input}");
+            assert_eq!(
+                cow.as_ref(),
+                expected.text.as_str(),
+                "redact_text_cow text parity failed for: {input}"
+            );
+            assert_eq!(
+                cow_counts, expected.counts,
+                "redact_text_cow counts parity failed for: {input}"
+            );
+            if expected.counts.is_empty() {
+                assert!(
+                    matches!(cow, Cow::Borrowed(_)),
+                    "expected zero-alloc Cow::Borrowed for clean input: {input}"
+                );
+            }
+            for kind in expected.counts.keys() {
+                seen_kinds.insert(*kind);
+            }
+        }
+
+        // Verify JSON parity including SecretKind::Withheld (the 16th variant)
+        let json_cases = vec![
+            (
+                json!({
+                    "role": "user",
+                    "parts": [{ "type": "text", "text": "Completely clean message with no secrets." }]
+                }),
+                HashSet::new(),
+                true,
+            ),
+            (
+                json!({
+                    "role": "assistant",
+                    "parts": [
+                        { "type": "text", "text": "AWS AKIAIOSFODNN7EXAMPLE and AIzaSyA1234567890abcdefghij123456789012" },
+                        {
+                            "type": "toolCall",
+                            "id": "call-w1",
+                            "name": "shell",
+                            "arguments": {
+                                "command": "plain clean text must still be withheld",
+                                "empty": "",
+                                "already": "[redacted:withheld]",
+                                "nested": ["a", 42, true, null, { "k": "v" }]
+                            }
+                        },
+                        {
+                            "type": "tool-call",
+                            "toolCallId": "call-w2",
+                            "input": { "path": "/tmp/file", "body": "xoxb-1234567890-1234567890-abcdef1234" }
+                        },
+                        {
+                            "type": "image",
+                            "mediaType": "image/png",
+                            "data": "ghp_1234567890abcdefghijWXYZ",
+                            "alt": "Bearer abcdef1234567890abcdef123456=="
+                        },
+                        {
+                            "type": "artifact",
+                            "id": "a1",
+                            "bytes": 64,
+                            "sha256": "deadbeef",
+                            "note": "glpat-1234567890abcdefghij_56_78"
+                        }
+                    ]
+                }),
+                HashSet::from(["call-w1".to_string(), "call-w2".to_string()]),
+                false,
+            ),
+        ];
+
+        for (payload, withheld, expect_borrowed) in json_cases {
+            let (expected_val, expected_counts) =
+                reference_redact_value(&payload, &withheld, LeafMode::Pattern);
+
+            let (actual_val, actual_counts) = redact_json(&payload, &withheld);
+            assert_eq!(actual_val, expected_val);
+            assert_eq!(actual_counts, expected_counts);
+
+            let mut in_place = payload.clone();
+            let in_place_counts = redact_value_in_place(&mut in_place, &withheld);
+            assert_eq!(in_place, expected_val);
+            assert_eq!(in_place_counts, expected_counts);
+
+            let (cow_val, cow_counts) = redact_json_cow(&payload, &withheld);
+            assert_eq!(cow_val.as_ref(), &expected_val);
+            assert_eq!(cow_counts, expected_counts);
+            assert_eq!(matches!(cow_val, Cow::Borrowed(_)), expect_borrowed);
+
+            for kind in expected_counts.keys() {
+                seen_kinds.insert(*kind);
+            }
+        }
+
+        // Confirm all 16 SecretKind variants were exercised in differential parity testing.
+        assert_eq!(
+            seen_kinds.len(),
+            16,
+            "expected all 16 SecretKind variants, got {seen_kinds:?}"
+        );
     }
 }

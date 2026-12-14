@@ -10,21 +10,48 @@ use crate::models::{
     Project, ProjectKind, ScrubReport, SessionAgentState, SessionCompactState, SessionRuntimeKind,
     SessionSummary, SessionWorkspaceMode, StoredMessage, UpdateProjectInput, GENERAL_PROJECT_ID,
 };
-use crate::redact::{redact_json, redact_text, SecretKind};
+use crate::redact::{
+    redact_json_cow, redact_text, redact_text_cow, redact_value_in_place, SecretKind,
+};
 
 use super::{now_ms, Database};
 
 const DEFAULT_SEARCH_LIMIT: u32 = 20;
 const MAX_SEARCH_LIMIT: u32 = 200;
-pub(super) const SESSION_SELECT_SQL: &str =
-    "SELECT s.id, s.project_id, s.parent_session_id, s.fork_from_seq, s.title,
-            s.model_provider, s.model_id, s.credential_kind, s.reasoning_effort,
-            s.agent_name, s.system_prompt_override, s.credential_id,
-            s.workspace_mode, s.worktree_path, s.worktree_branch, s.agent_state,
-            (SELECT COUNT(*) FROM session_mailbox m WHERE m.to_session_id = s.id AND m.status = 'unread') AS unread_mail_count,
-            s.created_at_ms, s.updated_at_ms,
-            s.runtime_kind, s.acp_agent_id, s.acp_session_id
-     FROM sessions s";
+
+macro_rules! session_select_sql {
+    () => {
+        "SELECT s.id, s.project_id, s.parent_session_id, s.fork_from_seq, s.title,
+                s.model_provider, s.model_id, s.credential_kind, s.reasoning_effort,
+                s.agent_name, s.system_prompt_override, s.credential_id,
+                s.workspace_mode, s.worktree_path, s.worktree_branch, s.agent_state,
+                COALESCE(u.unread_count, 0) AS unread_mail_count,
+                s.created_at_ms, s.updated_at_ms,
+                s.runtime_kind, s.acp_agent_id, s.acp_session_id
+         FROM sessions s
+         LEFT JOIN (
+             SELECT to_session_id, COUNT(*) AS unread_count
+             FROM session_mailbox
+             WHERE status = 'unread'
+             GROUP BY to_session_id
+         ) u ON u.to_session_id = s.id"
+    };
+}
+
+const LIST_SESSIONS_SQL: &str = concat!(
+    session_select_sql!(),
+    " WHERE s.project_id = ?1
+      ORDER BY s.updated_at_ms DESC, s.created_at_ms DESC"
+);
+
+const GET_SESSION_BY_ID_SQL: &str = concat!(session_select_sql!(), " WHERE s.id = ?1");
+
+pub(super) const FIND_SESSION_BY_REF_SQL: &str = concat!(
+    session_select_sql!(),
+    " WHERE s.project_id = ?1
+        AND (s.id = ?2 OR LOWER(s.agent_name) = ?3)
+      LIMIT 1"
+);
 
 pub(super) const DEFAULT_SESSION_TITLE: &str = "New session";
 
@@ -75,7 +102,7 @@ impl Database {
                       created_at_ms DESC"
         };
 
-        let mut stmt = conn.prepare(sql)?;
+        let mut stmt = conn.prepare_cached(sql)?;
         let rows = stmt.query_map([], map_project_row)?;
         let mut projects = Vec::new();
         for row in rows {
@@ -202,12 +229,7 @@ impl Database {
 
     pub fn list_sessions(&self, project_id: &str) -> Result<Vec<SessionSummary>, StorageError> {
         let conn = self.read_lock()?;
-        let sql = format!(
-            "{SESSION_SELECT_SQL}
-             WHERE s.project_id = ?1
-             ORDER BY s.updated_at_ms DESC, s.created_at_ms DESC"
-        );
-        let mut stmt = conn.prepare(&sql)?;
+        let mut stmt = conn.prepare_cached(LIST_SESSIONS_SQL)?;
         let rows = stmt.query_map(params![project_id], map_session_row)?;
         let mut sessions = Vec::new();
         for row in rows {
@@ -218,20 +240,14 @@ impl Database {
 
     pub fn get_session(&self, id: &str) -> Result<Option<SessionSummary>, StorageError> {
         let conn = self.read_lock()?;
-        let sql = format!("{SESSION_SELECT_SQL} WHERE s.id = ?1");
-        conn.query_row(&sql, params![id], map_session_row)
-            .optional()
-            .map_err(StorageError::from)
+        get_session_tx(&conn, id)
     }
 
     pub fn session_exists(&self, session_id: &str) -> Result<bool, StorageError> {
         let conn = self.read_lock()?;
         let exists: Option<i64> = conn
-            .query_row(
-                "SELECT 1 FROM sessions WHERE id = ?1",
-                params![session_id],
-                |row| row.get(0),
-            )
+            .prepare_cached("SELECT 1 FROM sessions WHERE id = ?1")?
+            .query_row(params![session_id], |row| row.get(0))
             .optional()?;
         Ok(exists.is_some())
     }
@@ -584,14 +600,13 @@ impl Database {
         session_id: &str,
     ) -> Result<SessionCompactState, StorageError> {
         let conn = self.read_lock()?;
-        let row: Option<(i64, Option<String>)> = conn
-            .query_row(
-                "SELECT compact_window_start, compact_recap_json
-                 FROM sessions
-                 WHERE id = ?1",
-                params![session_id],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
+        let mut stmt = conn.prepare_cached(
+            "SELECT compact_window_start, compact_recap_json
+             FROM sessions
+             WHERE id = ?1",
+        )?;
+        let row: Option<(i64, Option<String>)> = stmt
+            .query_row(params![session_id], |row| Ok((row.get(0)?, row.get(1)?)))
             .optional()?;
         let Some((raw_start, raw_recap)) = row else {
             return Err(StorageError::NotFound(format!("session '{session_id}'")));
@@ -624,12 +639,18 @@ impl Database {
         })?;
         let redacted_json = serialize_redacted_recap(recap)?;
         let conn = self.lock()?;
-        let changed = conn.execute(
-            "UPDATE sessions
-             SET compact_window_start = ?1, compact_recap_json = ?2, updated_at_ms = ?3
-             WHERE id = ?4",
-            params![window_start_i64, redacted_json, now_ms(), session_id],
-        )?;
+        let changed = conn
+            .prepare_cached(
+                "UPDATE sessions
+                 SET compact_window_start = ?1, compact_recap_json = ?2, updated_at_ms = ?3
+                 WHERE id = ?4",
+            )?
+            .execute(params![
+                window_start_i64,
+                redacted_json,
+                now_ms(),
+                session_id
+            ])?;
         if changed == 0 {
             return Err(StorageError::NotFound(format!("session '{session_id}'")));
         }
@@ -644,10 +665,11 @@ impl Database {
         let redacted_json = serialize_redacted_recap(recap)?;
 
         let conn = self.lock()?;
-        let changed = conn.execute(
-            "UPDATE sessions SET compact_recap_json = ?1, updated_at_ms = ?2 WHERE id = ?3",
-            params![redacted_json, now_ms(), session_id],
-        )?;
+        let changed = conn
+            .prepare_cached(
+                "UPDATE sessions SET compact_recap_json = ?1, updated_at_ms = ?2 WHERE id = ?3",
+            )?
+            .execute(params![redacted_json, now_ms(), session_id])?;
         if changed == 0 {
             return Err(StorageError::NotFound(format!("session '{session_id}'")));
         }
@@ -659,7 +681,7 @@ impl Database {
         session_id: &str,
     ) -> Result<Vec<StoredMessage>, StorageError> {
         let conn = self.read_lock()?;
-        let mut stmt = conn.prepare(
+        let mut stmt = conn.prepare_cached(
             "SELECT seq, role, json, search_text, created_at_ms
              FROM messages
              WHERE session_id = ?1
@@ -691,6 +713,132 @@ impl Database {
         Ok(messages)
     }
 
+    pub fn get_latest_assistant_message(
+        &self,
+        session_id: &str,
+    ) -> Result<(usize, Option<StoredMessage>), StorageError> {
+        let conn = self.read_lock()?;
+        let mut stmt = conn.prepare_cached(
+            "SELECT
+                 (SELECT COUNT(*) FROM messages WHERE session_id = ?1) AS total_count,
+                 m.seq,
+                 m.role,
+                 m.json,
+                 m.search_text,
+                 m.created_at_ms
+             FROM (SELECT 1) AS _anchor
+             LEFT JOIN (
+                 SELECT seq, role, json, search_text, created_at_ms
+                 FROM messages
+                 WHERE session_id = ?1 AND role = 'assistant'
+                 ORDER BY seq DESC
+                 LIMIT 1
+             ) m ON 1 = 1",
+        )?;
+        struct LatestAssistantRow {
+            total_count: i64,
+            seq: Option<i64>,
+            role: Option<String>,
+            json_str: Option<String>,
+            search_text: Option<String>,
+            created_at_ms: Option<i64>,
+        }
+
+        let row = stmt.query_row(params![session_id], |row| {
+            Ok(LatestAssistantRow {
+                total_count: row.get(0)?,
+                seq: row.get(1)?,
+                role: row.get(2)?,
+                json_str: row.get(3)?,
+                search_text: row.get(4)?,
+                created_at_ms: row.get(5)?,
+            })
+        })?;
+
+        let total_count = usize::try_from(row.total_count.max(0)).unwrap_or(usize::MAX);
+        let latest = match (
+            row.seq,
+            row.role,
+            row.json_str,
+            row.search_text,
+            row.created_at_ms,
+        ) {
+            (Some(seq), Some(role), Some(json_str), Some(search_text), Some(created_at_ms)) => {
+                let json: Value = serde_json::from_str(&json_str)?;
+                Some(StoredMessage {
+                    seq,
+                    role,
+                    json,
+                    search_text,
+                    created_at_ms,
+                })
+            }
+            _ => None,
+        };
+        Ok((total_count, latest))
+    }
+
+    pub fn append_session_message(
+        &self,
+        session_id: &str,
+        role: &str,
+        json: &Value,
+        search_text: &str,
+        created_at_ms: i64,
+    ) -> Result<StoredMessage, StorageError> {
+        let role = role.trim();
+        if role.is_empty() {
+            return Err(StorageError::InvalidInput(
+                "message role must not be empty".to_string(),
+            ));
+        }
+
+        // Redact and serialize completely off-lock before acquiring the SQLite writer mutex.
+        let (redacted_json, _) = redact_json_cow(json, &HashSet::new());
+        let json_str = serde_json::to_string(redacted_json.as_ref())?;
+        let (redacted_search, _) = redact_text_cow(search_text);
+
+        let mut conn = self.lock()?;
+        let tx = conn.transaction()?;
+
+        let exists: Option<i64> = tx
+            .prepare_cached("SELECT 1 FROM sessions WHERE id = ?1")?
+            .query_row(params![session_id], |row| row.get(0))
+            .optional()?;
+        if exists.is_none() {
+            return Err(StorageError::NotFound(format!("session '{session_id}'")));
+        }
+
+        let next_seq: i64 = tx
+            .prepare_cached("SELECT COALESCE(MAX(seq) + 1, 0) FROM messages WHERE session_id = ?1")?
+            .query_row(params![session_id], |row| row.get(0))?;
+
+        tx.prepare_cached(
+            "INSERT INTO messages (session_id, seq, role, json, search_text, created_at_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        )?
+        .execute(params![
+            session_id,
+            next_seq,
+            role,
+            json_str,
+            redacted_search.as_ref(),
+            created_at_ms,
+        ])?;
+
+        tx.prepare_cached("UPDATE sessions SET updated_at_ms = ?1 WHERE id = ?2")?
+            .execute(params![now_ms(), session_id])?;
+
+        tx.commit()?;
+        Ok(StoredMessage {
+            seq: next_seq,
+            role: role.to_string(),
+            json: redacted_json.into_owned(),
+            search_text: redacted_search.into_owned(),
+            created_at_ms,
+        })
+    }
+
     pub fn replace_session_messages(
         &self,
         session_id: &str,
@@ -704,10 +852,8 @@ impl Database {
 
         let changed = replace_session_messages_tx(&tx, session_id, &prepared)?;
         if changed {
-            tx.execute(
-                "UPDATE sessions SET updated_at_ms = ?1 WHERE id = ?2",
-                params![now_ms(), session_id],
-            )?;
+            tx.prepare_cached("UPDATE sessions SET updated_at_ms = ?1 WHERE id = ?2")?
+                .execute(params![now_ms(), session_id])?;
         }
 
         tx.commit()?;
@@ -727,25 +873,132 @@ impl Database {
                 "compact_window_start {compact_window_start} exceeds SQLite integer range"
             ))
         })?;
+        // Redact all messages and compact recap off-lock before acquiring the writer mutex.
         let redacted_recap = serialize_redacted_recap(compact_recap)?;
+        let prepared = prepare_message_rows(messages, withheld_tool_call_ids)?;
 
         let mut conn = self.lock()?;
         let tx = conn.transaction()?;
 
         let existing = load_existing_messages_tx(&tx, session_id)?;
-        let prepared =
-            prepare_message_rows_with_existing(messages, withheld_tool_call_ids, &existing)?;
-
         replace_session_messages_with_existing_tx(&tx, session_id, &existing, &prepared)?;
-        tx.execute(
+        tx.prepare_cached(
             "UPDATE sessions
              SET compact_window_start = ?1, compact_recap_json = ?2, updated_at_ms = ?3
              WHERE id = ?4",
-            params![window_start_i64, redacted_recap, now_ms(), session_id],
-        )?;
+        )?
+        .execute(params![
+            window_start_i64,
+            redacted_recap,
+            now_ms(),
+            session_id
+        ])?;
 
         tx.commit()?;
         Ok(())
+    }
+
+    pub fn save_session_turn_state_incremental(
+        &self,
+        session_id: &str,
+        new_rows: &[StoredMessage],
+        dirty_from: usize,
+        compact_window_start: usize,
+        compact_recap_json: Option<&Value>,
+        withheld_tool_call_ids: &HashSet<String>,
+    ) -> Result<bool, StorageError> {
+        let window_start_i64 = i64::try_from(compact_window_start).map_err(|_| {
+            StorageError::InvalidInput(format!(
+                "compact_window_start {compact_window_start} exceeds SQLite integer range"
+            ))
+        })?;
+        let Ok(dirty_from_i64) = i64::try_from(dirty_from) else {
+            return Ok(false);
+        };
+        // Withheld tool call IDs may target an earlier message (seq < dirty_from); fall back
+        // to full rewrite whenever prior rows exist so retroactive redaction is guaranteed.
+        if dirty_from > 0 && !withheld_tool_call_ids.is_empty() {
+            return Ok(false);
+        }
+
+        // Redact new rows and compact recap off-lock before acquiring the SQLite writer mutex.
+        let prepared = prepare_message_rows(new_rows, withheld_tool_call_ids)?;
+        for (offset, row) in prepared.iter().enumerate() {
+            let expected = i64::try_from(offset)
+                .ok()
+                .and_then(|off| dirty_from_i64.checked_add(off));
+            if expected != Some(row.seq) {
+                return Ok(false);
+            }
+        }
+        let Some(total_after_i64) = i64::try_from(prepared.len())
+            .ok()
+            .and_then(|len| dirty_from_i64.checked_add(len))
+        else {
+            return Ok(false);
+        };
+        if window_start_i64 > total_after_i64 {
+            return Ok(false);
+        }
+        let redacted_recap = serialize_redacted_recap(compact_recap_json)?;
+
+        let mut conn = self.lock()?;
+        let tx = conn.transaction()?;
+
+        let existing_window_start: Option<i64> = tx
+            .prepare_cached("SELECT compact_window_start FROM sessions WHERE id = ?1")?
+            .query_row(params![session_id], |row| row.get(0))
+            .optional()?;
+        let Some(existing_window_start) = existing_window_start else {
+            return Err(StorageError::NotFound(format!("session '{session_id}'")));
+        };
+        if dirty_from > 0 && existing_window_start != window_start_i64 {
+            return Ok(false);
+        }
+
+        let (db_count, db_max_seq): (i64, Option<i64>) = tx
+            .prepare_cached("SELECT COUNT(*), MAX(seq) FROM messages WHERE session_id = ?1")?
+            .query_row(params![session_id], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        let precondition_ok = if dirty_from_i64 == 0 {
+            db_count == 0 && db_max_seq.is_none()
+        } else {
+            db_count == dirty_from_i64 && db_max_seq == Some(dirty_from_i64 - 1)
+        };
+        if !precondition_ok {
+            return Ok(false);
+        }
+
+        if !prepared.is_empty() {
+            let mut insert_stmt = tx.prepare_cached(
+                "INSERT INTO messages (session_id, seq, role, json, search_text, created_at_ms)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            )?;
+            for row in &prepared {
+                insert_stmt.execute(params![
+                    session_id,
+                    row.seq,
+                    row.role,
+                    row.json_str,
+                    row.search_text,
+                    row.created_at_ms,
+                ])?;
+            }
+        }
+
+        tx.prepare_cached(
+            "UPDATE sessions
+             SET compact_window_start = ?1, compact_recap_json = ?2, updated_at_ms = ?3
+             WHERE id = ?4",
+        )?
+        .execute(params![
+            window_start_i64,
+            redacted_recap,
+            now_ms(),
+            session_id
+        ])?;
+
+        tx.commit()?;
+        Ok(true)
     }
 
     pub fn search_messages(
@@ -764,7 +1017,7 @@ impl Database {
         };
 
         let conn = self.read_lock()?;
-        let mut stmt = conn.prepare(
+        let mut stmt = conn.prepare_cached(
             "SELECT m.session_id,
                     s.project_id,
                     s.title,
@@ -804,11 +1057,8 @@ impl Database {
     pub fn get_setting(&self, key: &str) -> Result<Option<Value>, StorageError> {
         let conn = self.read_lock()?;
         let raw: Option<String> = conn
-            .query_row(
-                "SELECT value_json FROM app_settings WHERE key = ?1",
-                params![key],
-                |row| row.get(0),
-            )
+            .prepare_cached("SELECT value_json FROM app_settings WHERE key = ?1")?
+            .query_row(params![key], |row| row.get(0))
             .optional()?;
         match raw {
             Some(json) => Ok(Some(serde_json::from_str(&json)?)),
@@ -825,14 +1075,14 @@ impl Database {
         }
         let value_json = serde_json::to_string(value)?;
         let conn = self.lock()?;
-        conn.execute(
+        conn.prepare_cached(
             "INSERT INTO app_settings (key, value_json, updated_at_ms)
              VALUES (?1, ?2, ?3)
              ON CONFLICT(key) DO UPDATE SET
                  value_json = excluded.value_json,
                  updated_at_ms = excluded.updated_at_ms",
-            params![key, value_json, now_ms()],
-        )?;
+        )?
+        .execute(params![key, value_json, now_ms()])?;
         if key.starts_with("catalog.") {
             self.bump_catalog_generation();
         }
@@ -845,7 +1095,9 @@ impl Database {
             return Ok(false);
         }
         let conn = self.lock()?;
-        let affected = conn.execute("DELETE FROM app_settings WHERE key = ?1", params![key])?;
+        let affected = conn
+            .prepare_cached("DELETE FROM app_settings WHERE key = ?1")?
+            .execute(params![key])?;
         if affected > 0 && key.starts_with("catalog.") {
             self.bump_catalog_generation();
         }
@@ -855,11 +1107,8 @@ impl Database {
     pub fn get_archivist_cursor(&self, session_id: &str) -> Result<usize, StorageError> {
         let conn = self.read_lock()?;
         let cursor: Option<i64> = conn
-            .query_row(
-                "SELECT archivist_cursor FROM sessions WHERE id = ?1",
-                params![session_id],
-                |row| row.get(0),
-            )
+            .prepare_cached("SELECT archivist_cursor FROM sessions WHERE id = ?1")?
+            .query_row(params![session_id], |row| row.get(0))
             .optional()?;
         Ok(usize::try_from(cursor.unwrap_or(0).max(0)).unwrap_or(0))
     }
@@ -871,10 +1120,10 @@ impl Database {
     ) -> Result<(), StorageError> {
         let cursor_i64 = i64::try_from(cursor).unwrap_or(i64::MAX);
         let conn = self.lock()?;
-        conn.execute(
+        conn.prepare_cached(
             "UPDATE sessions SET archivist_cursor = MAX(archivist_cursor, ?1) WHERE id = ?2",
-            params![cursor_i64, session_id],
-        )?;
+        )?
+        .execute(params![cursor_i64, session_id])?;
         Ok(())
     }
 
@@ -1071,15 +1320,15 @@ impl Database {
         sha256: &str,
     ) -> Result<Option<ArtifactRecord>, StorageError> {
         let conn = self.read_lock()?;
-        conn.query_row(
+        let mut stmt = conn.prepare_cached(
             "SELECT id, session_id, sha256, mime, bytes, rel_path, created_at_ms
              FROM artifacts
              WHERE session_id = ?1 AND sha256 = ?2",
-            params![session_id, sha256],
-            map_artifact_row,
-        )
-        .optional()
-        .map_err(StorageError::from)
+        )?;
+        let record = stmt
+            .query_row(params![session_id, sha256], map_artifact_row)
+            .optional()?;
+        Ok(record)
     }
 
     pub fn list_session_artifacts(
@@ -1087,7 +1336,7 @@ impl Database {
         session_id: &str,
     ) -> Result<Vec<ArtifactRecord>, StorageError> {
         let conn = self.read_lock()?;
-        let mut stmt = conn.prepare(
+        let mut stmt = conn.prepare_cached(
             "SELECT id, session_id, sha256, mime, bytes, rel_path, created_at_ms
              FROM artifacts
              WHERE session_id = ?1
@@ -1137,13 +1386,12 @@ pub fn build_fts5_query(raw: &str) -> Option<String> {
 }
 
 pub(super) fn get_project_tx(conn: &Connection, id: &str) -> Result<Option<Project>, StorageError> {
-    conn.query_row(
+    conn.prepare_cached(
         "SELECT id, name, kind, roots_json, archived, created_at_ms, updated_at_ms
          FROM projects
          WHERE id = ?1",
-        params![id],
-        map_project_row,
-    )
+    )?
+    .query_row(params![id], map_project_row)
     .optional()
     .map_err(StorageError::from)
 }
@@ -1152,8 +1400,8 @@ pub(super) fn get_session_tx(
     conn: &Connection,
     id: &str,
 ) -> Result<Option<SessionSummary>, StorageError> {
-    let sql = format!("{SESSION_SELECT_SQL} WHERE s.id = ?1");
-    conn.query_row(&sql, params![id], map_session_row)
+    conn.prepare_cached(GET_SESSION_BY_ID_SQL)?
+        .query_row(params![id], map_session_row)
         .optional()
         .map_err(StorageError::from)
 }
@@ -1419,8 +1667,8 @@ fn normalize_roots(roots: Vec<String>) -> Vec<String> {
 fn serialize_redacted_recap(recap: Option<&Value>) -> Result<Option<String>, StorageError> {
     match recap {
         Some(value) => {
-            let (redacted, _) = redact_json(value, &HashSet::new());
-            Ok(Some(serde_json::to_string(&redacted)?))
+            let (redacted, _) = redact_json_cow(value, &HashSet::new());
+            Ok(Some(serde_json::to_string(redacted.as_ref())?))
         }
         None => Ok(None),
     }
@@ -1429,14 +1677,6 @@ fn serialize_redacted_recap(recap: Option<&Value>) -> Result<Option<String>, Sto
 fn prepare_message_rows(
     messages: &[StoredMessage],
     withheld_tool_call_ids: &HashSet<String>,
-) -> Result<Vec<PreparedMessageRow>, StorageError> {
-    prepare_message_rows_with_existing(messages, withheld_tool_call_ids, &[])
-}
-
-fn prepare_message_rows_with_existing(
-    messages: &[StoredMessage],
-    withheld_tool_call_ids: &HashSet<String>,
-    existing: &[ExistingMessageRow],
 ) -> Result<Vec<PreparedMessageRow>, StorageError> {
     let mut ordered: Vec<&StoredMessage> = Vec::with_capacity(messages.len());
     let mut seen_seqs = HashSet::with_capacity(messages.len());
@@ -1459,40 +1699,15 @@ fn prepare_message_rows_with_existing(
     ordered.sort_by_key(|msg| msg.seq);
 
     let mut prepared = Vec::with_capacity(ordered.len());
-    let mut matching_prefix = withheld_tool_call_ids.is_empty();
-
-    for (idx, msg) in ordered.iter().enumerate() {
-        if matching_prefix {
-            if let Some(old) = existing.get(idx) {
-                if old.seq == msg.seq
-                    && old.role == msg.role
-                    && old.created_at_ms == msg.created_at_ms
-                    && old.search_text == msg.search_text
-                {
-                    let raw_json_str = serde_json::to_string(&msg.json)?;
-                    if raw_json_str == old.json_str {
-                        prepared.push(PreparedMessageRow {
-                            seq: old.seq,
-                            role: old.role.clone(),
-                            json_str: raw_json_str,
-                            search_text: old.search_text.clone(),
-                            created_at_ms: old.created_at_ms,
-                        });
-                        continue;
-                    }
-                }
-            }
-            matching_prefix = false;
-        }
-
-        let (redacted_json, _) = redact_json(&msg.json, withheld_tool_call_ids);
-        let json_str = serde_json::to_string(&redacted_json)?;
-        let search_text = redact_text(&msg.search_text).text;
+    for msg in ordered {
+        let (redacted_json, _) = redact_json_cow(&msg.json, withheld_tool_call_ids);
+        let json_str = serde_json::to_string(redacted_json.as_ref())?;
+        let (search_text, _) = redact_text_cow(&msg.search_text);
         prepared.push(PreparedMessageRow {
             seq: msg.seq,
             role: msg.role.clone(),
             json_str,
-            search_text,
+            search_text: search_text.into_owned(),
             created_at_ms: msg.created_at_ms,
         });
     }
@@ -1504,17 +1719,14 @@ fn load_existing_messages_tx(
     session_id: &str,
 ) -> Result<Vec<ExistingMessageRow>, StorageError> {
     let exists: Option<i64> = tx
-        .query_row(
-            "SELECT 1 FROM sessions WHERE id = ?1",
-            params![session_id],
-            |row| row.get(0),
-        )
+        .prepare_cached("SELECT 1 FROM sessions WHERE id = ?1")?
+        .query_row(params![session_id], |row| row.get(0))
         .optional()?;
     if exists.is_none() {
         return Err(StorageError::NotFound(format!("session '{session_id}'")));
     }
 
-    let mut stmt = tx.prepare(
+    let mut stmt = tx.prepare_cached(
         "SELECT id, seq, role, json, search_text, created_at_ms
          FROM messages
          WHERE session_id = ?1
@@ -1580,7 +1792,7 @@ fn replace_session_messages_with_existing_tx(
     let new_mid_end = prepared.len() - suffix_len;
 
     if prefix_len < old_mid_end {
-        let mut delete_stmt = tx.prepare("DELETE FROM messages WHERE id = ?1")?;
+        let mut delete_stmt = tx.prepare_cached("DELETE FROM messages WHERE id = ?1")?;
         for row in &existing[prefix_len..old_mid_end] {
             delete_stmt.execute(params![row.id])?;
         }
@@ -1595,12 +1807,14 @@ fn replace_session_messages_with_existing_tx(
             .collect();
 
         if !shifted.is_empty() {
-            let mut temp_shift_stmt = tx.prepare("UPDATE messages SET seq = -id WHERE id = ?1")?;
+            let mut temp_shift_stmt =
+                tx.prepare_cached("UPDATE messages SET seq = -id WHERE id = ?1")?;
             for &(row_id, _) in &shifted {
                 temp_shift_stmt.execute(params![row_id])?;
             }
 
-            let mut final_shift_stmt = tx.prepare("UPDATE messages SET seq = ?1 WHERE id = ?2")?;
+            let mut final_shift_stmt =
+                tx.prepare_cached("UPDATE messages SET seq = ?1 WHERE id = ?2")?;
             for &(row_id, target_seq) in &shifted {
                 final_shift_stmt.execute(params![target_seq, row_id])?;
             }
@@ -1608,7 +1822,7 @@ fn replace_session_messages_with_existing_tx(
     }
 
     if prefix_len < new_mid_end {
-        let mut insert_stmt = tx.prepare(
+        let mut insert_stmt = tx.prepare_cached(
             "INSERT INTO messages (session_id, seq, role, json, search_text, created_at_ms)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
         )?;
@@ -1646,12 +1860,12 @@ fn redact_serialized_json(
     raw: &str,
 ) -> Result<(String, BTreeMap<SecretKind, usize>), StorageError> {
     match serde_json::from_str::<Value>(raw) {
-        Ok(value) => {
-            let (redacted, counts) = redact_json(&value, &HashSet::new());
+        Ok(mut value) => {
+            let counts = redact_value_in_place(&mut value, &HashSet::new());
             if counts.is_empty() {
                 Ok((raw.to_string(), counts))
             } else {
-                Ok((serde_json::to_string(&redacted)?, counts))
+                Ok((serde_json::to_string(&value)?, counts))
             }
         }
         Err(_) => {

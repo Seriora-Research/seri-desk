@@ -2836,3 +2836,156 @@ async fn send_session_mail_wakes_worker_even_when_invoked_from_non_tokio_thread(
 
     server_task.abort();
 }
+
+#[tokio::test]
+async fn hydrating_model_streamer_caches_images_in_turn_without_rereading_disk() {
+    let (data_dir, state) = test_state();
+    let session = state
+        .db
+        .create_session(CreateSessionInput {
+            project_id: GENERAL_PROJECT_ID.to_string(),
+            title: Some("Hydration cache test".to_string()),
+        })
+        .unwrap();
+
+    let png_bytes = b"\x89PNG\r\n\x1a\ncached-hydration-payload";
+    let expected_b64 = BASE64_STANDARD.encode(png_bytes);
+    let attached = attach_session_image_impl(&state, &session.id, expected_b64.clone()).unwrap();
+
+    let streamer = HydratingModelStreamer::new(
+        ProviderModelStreamer::new(
+            state.provider_client.clone(),
+            ProtocolAdapterKind::OpenAiChatCompat,
+        ),
+        state.db.clone(),
+        state.artifacts.clone(),
+        session.id.clone(),
+    );
+
+    let make_artifact_msg = || ChatMessage {
+        role: MessageRole::User,
+        parts: vec![ContentPart::Artifact {
+            sha256: attached.sha256.clone(),
+            mime: attached.mime.clone(),
+            bytes: u64::from(attached.bytes),
+        }],
+    };
+
+    // First hydration reads from disk via spawn_blocking and caches (mime, base64).
+    let mut step1 = vec![make_artifact_msg()];
+    streamer.hydrate_messages(&mut step1).await.unwrap();
+    assert_eq!(
+        step1[0].parts[0],
+        ContentPart::Image {
+            media_type: "image/png".to_string(),
+            base64_data: expected_b64.clone(),
+        }
+    );
+
+    // Delete the on-disk artifacts directory so any uncached disk read would fail.
+    std::fs::remove_dir_all(data_dir.path().join("artifacts")).unwrap();
+
+    // Second hydration in the same turn must hit the in-memory cache without touching disk.
+    let mut step2 = vec![make_artifact_msg(), make_artifact_msg()];
+    streamer.hydrate_messages(&mut step2).await.unwrap();
+    for msg in &step2 {
+        assert_eq!(
+            msg.parts[0],
+            ContentPart::Image {
+                media_type: "image/png".to_string(),
+                base64_data: expected_b64.clone(),
+            }
+        );
+    }
+}
+
+#[test]
+fn execute_read_session_summary_uses_latest_assistant_message_and_compact_recap() {
+    use seri_core::ToolCallContext;
+
+    let (_data_dir, state) = test_state();
+    let caller = state
+        .db
+        .create_session(CreateSessionInput {
+            project_id: GENERAL_PROJECT_ID.to_string(),
+            title: Some("Caller".to_string()),
+        })
+        .unwrap();
+    let target = create_agent_session_impl(
+        &state,
+        CreateAgentSessionRequest {
+            project_id: GENERAL_PROJECT_ID.to_string(),
+            agent_name: Some("worker".to_string()),
+            title: Some("Worker".to_string()),
+            system_prompt_override: None,
+            parent_session_id: Some(caller.id.clone()),
+            model_provider: None,
+            model_id: None,
+            credential_kind: None,
+            credential_id: None,
+            reasoning_effort: None,
+            workspace_mode: SessionWorkspaceMode::Inherit,
+            initial_task: None,
+            wake: false,
+        },
+    )
+    .unwrap();
+
+    let mut archive = ConversationArchive::from_messages(vec![
+        ChatMessage {
+            role: MessageRole::User,
+            parts: vec![ContentPart::Text {
+                text: "Step 1".to_string(),
+            }],
+        },
+        ChatMessage {
+            role: MessageRole::Assistant,
+            parts: vec![ContentPart::Text {
+                text: "Old assistant reply".to_string(),
+            }],
+        },
+        ChatMessage {
+            role: MessageRole::User,
+            parts: vec![ContentPart::Text {
+                text: "Step 2".to_string(),
+            }],
+        },
+        ChatMessage {
+            role: MessageRole::Assistant,
+            parts: vec![ContentPart::Text {
+                text: "Latest assistant summary".to_string(),
+            }],
+        },
+    ]);
+    archive.compact.window_start = 2;
+    archive.compact.recap_json = Some(serde_json::json!({
+        "role": "user",
+        "parts": [{ "type": "text", "text": "[Compacted history — earlier summary]" }]
+    }));
+    archive
+        .persist_to_db(&state.db, &target.id, &HashSet::new())
+        .unwrap();
+
+    let ctx = ToolCallContext {
+        tool_call_id: "call-summary-1".to_string(),
+        project_id: GENERAL_PROJECT_ID.to_string(),
+        session_id: caller.id,
+        workspace_roots: Vec::new(),
+    };
+    let outcome = coordinator::execute_read_session_summary(
+        &state,
+        &ctx,
+        &serde_json::json!({ "target": "@worker" }),
+    );
+    let output = match outcome {
+        seri_core::ToolExecutionOutcome::Ok { output, .. } => output,
+        other => panic!("expected Ok summary outcome, got {other:?}"),
+    };
+    let parsed: serde_json::Value = serde_json::from_str(&output).unwrap();
+    assert_eq!(parsed["sessionId"], target.id);
+    assert_eq!(parsed["messageCount"], 4);
+    assert_eq!(parsed["latestAssistantReply"], "Latest assistant summary");
+    assert!(parsed["recap"]
+        .as_str()
+        .is_some_and(|s| s.contains("Compacted history")));
+}

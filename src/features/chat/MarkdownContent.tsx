@@ -1,5 +1,5 @@
 import { Check, Copy, Image as ImageIcon } from "lucide-react";
-import { isValidElement, memo, type ReactNode, useMemo, useState } from "react";
+import { isValidElement, memo, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import ReactMarkdown, { type Components, defaultUrlTransform } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { ArtifactPreviewModal, isSeriArtifactUrl } from "../../components/ArtifactPreviewModal";
@@ -80,7 +80,7 @@ const HIGHLIGHTABLE_LANGS = new Set([
   "css",
 ]);
 
-interface CodeToken {
+export interface CodeToken {
   kind: "plain" | "comment" | "string" | "keyword" | "number";
   text: string;
   offset: number;
@@ -94,73 +94,203 @@ const TOKEN_COLORS: Record<CodeToken["kind"], string> = {
   number: "text-[var(--ds-warning-text)]",
 };
 
-function tokenizeLine(line: string, lang: string): CodeToken[] {
-  if (!HIGHLIGHTABLE_LANGS.has(lang.toLowerCase())) {
-    return [{ kind: "plain", text: line, offset: 0 }];
+const EMPTY_TOKENS: readonly CodeToken[] = [];
+const TOKENIZE_CACHE_MAX = 2_000;
+const TOKENIZE_CACHE_MAX_LINE_LENGTH = 4_096;
+const tokenizeLineCache = new Map<string, readonly CodeToken[]>();
+
+export function __clearTokenizeLineCacheForTests(): void {
+  tokenizeLineCache.clear();
+}
+
+export function __getTokenizeLineCacheSizeForTests(): number {
+  return tokenizeLineCache.size;
+}
+
+function pushToken(
+  tokens: CodeToken[],
+  kind: CodeToken["kind"],
+  text: string,
+  offset: number,
+): void {
+  if (kind === "plain" && tokens.length > 0) {
+    const prev = tokens[tokens.length - 1];
+    if (prev && prev.kind === "plain") {
+      prev.text += text;
+      return;
+    }
+  }
+  tokens.push({ kind, text, offset });
+}
+
+export function tokenizeLine(line: string, lang: string): readonly CodeToken[] {
+  if (line.length === 0) {
+    return EMPTY_TOKENS;
   }
 
-  const tokens: CodeToken[] = [];
-  const pattern =
-    /(\/\/.*$|#.*$|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|\b\d+(?:\.\d+)?\b|\b[A-Za-z_][A-Za-z0-9_]*\b)/g;
+  const normalizedLang = lang.toLowerCase();
+  const canCache = line.length <= TOKENIZE_CACHE_MAX_LINE_LENGTH;
+  const cacheKey = canCache ? `${normalizedLang}\0${line}` : "";
 
-  let lastIndex = 0;
-  let match: RegExpExecArray | null = pattern.exec(line);
-  while (match !== null) {
-    if (match.index > lastIndex) {
-      tokens.push({ kind: "plain", text: line.slice(lastIndex, match.index), offset: lastIndex });
+  if (canCache) {
+    const cached = tokenizeLineCache.get(cacheKey);
+    if (cached !== undefined) {
+      tokenizeLineCache.delete(cacheKey);
+      tokenizeLineCache.set(cacheKey, cached);
+      return cached;
     }
-    const raw = match[0];
-    if (
-      raw.startsWith("//") ||
-      (raw.startsWith("#") &&
-        (lang === "py" || lang === "python" || lang === "sh" || lang === "bash" || lang === "zsh"))
-    ) {
-      tokens.push({ kind: "comment", text: raw, offset: match.index });
-    } else if (raw.startsWith('"') || raw.startsWith("'") || raw.startsWith("`")) {
-      tokens.push({ kind: "string", text: raw, offset: match.index });
-    } else if (/^\d/.test(raw)) {
-      tokens.push({ kind: "number", text: raw, offset: match.index });
-    } else if (KEYWORD_SET.has(raw)) {
-      tokens.push({ kind: "keyword", text: raw, offset: match.index });
-    } else {
-      tokens.push({ kind: "plain", text: raw, offset: match.index });
+  }
+
+  let tokens: CodeToken[];
+  if (!HIGHLIGHTABLE_LANGS.has(normalizedLang)) {
+    tokens = [{ kind: "plain", text: line, offset: 0 }];
+  } else {
+    tokens = [];
+    const pattern =
+      /(\/\/.*$|#.*$|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|\b\d+(?:\.\d+)?\b|\b[A-Za-z_][A-Za-z0-9_]*\b)/g;
+
+    let lastIndex = 0;
+    let match: RegExpExecArray | null = pattern.exec(line);
+    while (match !== null) {
+      if (match.index > lastIndex) {
+        pushToken(tokens, "plain", line.slice(lastIndex, match.index), lastIndex);
+      }
+      const raw = match[0];
+      if (
+        raw.startsWith("//") ||
+        (raw.startsWith("#") &&
+          (normalizedLang === "py" ||
+            normalizedLang === "python" ||
+            normalizedLang === "sh" ||
+            normalizedLang === "bash" ||
+            normalizedLang === "zsh"))
+      ) {
+        pushToken(tokens, "comment", raw, match.index);
+      } else if (raw.startsWith('"') || raw.startsWith("'") || raw.startsWith("`")) {
+        pushToken(tokens, "string", raw, match.index);
+      } else if (/^\d/.test(raw)) {
+        pushToken(tokens, "number", raw, match.index);
+      } else if (KEYWORD_SET.has(raw)) {
+        pushToken(tokens, "keyword", raw, match.index);
+      } else {
+        pushToken(tokens, "plain", raw, match.index);
+      }
+      lastIndex = match.index + raw.length;
+      match = pattern.exec(line);
     }
-    lastIndex = match.index + raw.length;
-    match = pattern.exec(line);
+    if (lastIndex < line.length) {
+      pushToken(tokens, "plain", line.slice(lastIndex), lastIndex);
+    }
   }
-  if (lastIndex < line.length) {
-    tokens.push({ kind: "plain", text: line.slice(lastIndex), offset: lastIndex });
+
+  if (canCache) {
+    if (tokenizeLineCache.size >= TOKENIZE_CACHE_MAX) {
+      const oldestKey = tokenizeLineCache.keys().next().value;
+      if (oldestKey !== undefined) {
+        tokenizeLineCache.delete(oldestKey);
+      }
+    }
+    tokenizeLineCache.set(cacheKey, tokens);
   }
+
   return tokens;
 }
 
-function buildCodeLines(code: string, language: string) {
-  const rawLines = code.replace(/\n$/, "").split("\n");
-  let offset = 0;
-  return rawLines.map((text) => {
-    const lineOffset = offset;
-    offset += text.length + 1;
-    return {
-      offset: lineOffset,
-      tokens: tokenizeLine(text, language),
-    };
-  });
-}
+const HighlightedCodeLine = memo(function HighlightedCodeLine({
+  text,
+  language,
+}: {
+  text: string;
+  language: string;
+}) {
+  const tokens = useMemo(() => tokenizeLine(text, language), [text, language]);
+  return (
+    <span className="block">
+      {tokens.length === 0
+        ? "\u00A0"
+        : tokens.map((token) =>
+            token.kind === "plain" ? (
+              token.text
+            ) : (
+              <span key={token.offset} className={TOKEN_COLORS[token.kind]}>
+                {token.text}
+              </span>
+            ),
+          )}
+    </span>
+  );
+});
 
-const CodeBlock = memo(function CodeBlock({ language, code }: { language: string; code: string }) {
+const CompletedCodeLines = memo(function CompletedCodeLines({
+  code,
+  language,
+}: {
+  code: string;
+  language: string;
+}) {
+  const rawLines = useMemo(() => code.split("\n"), [code]);
+  return (
+    <>
+      {rawLines.map((text, idx) => (
+        // Line index keys stay stable as completed lines append monotonically during streaming.
+        // biome-ignore lint/suspicious/noArrayIndexKey: monotonic line positions in code blocks
+        <HighlightedCodeLine key={idx} text={text} language={language} />
+      ))}
+    </>
+  );
+});
+
+const CodeBlock = memo(function CodeBlock({
+  language,
+  code,
+  streaming = false,
+}: {
+  language: string;
+  code: string;
+  streaming?: boolean;
+}) {
   const [copied, setCopied] = useState(false);
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null && typeof window !== "undefined") {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
 
   const handleCopy = async () => {
     try {
       await navigator.clipboard?.writeText(code);
       setCopied(true);
-      window.setTimeout(() => setCopied(false), 1500);
+      if (copyTimerRef.current !== null && typeof window !== "undefined") {
+        window.clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = window.setTimeout(() => {
+        copyTimerRef.current = null;
+        setCopied(false);
+      }, 1500);
     } catch {
       setCopied(false);
     }
   };
 
-  const lines = useMemo(() => buildCodeLines(code, language), [code, language]);
+  let completedCode: string | null = null;
+  let trailingLine: string | null = null;
+
+  if (streaming) {
+    const lastNewline = code.lastIndexOf("\n");
+    if (lastNewline >= 0) {
+      completedCode = code.slice(0, lastNewline);
+      const tail = code.slice(lastNewline + 1);
+      trailingLine = tail.length > 0 ? tail : null;
+    } else {
+      trailingLine = code;
+    }
+  } else {
+    completedCode = code.replace(/\n$/, "");
+  }
 
   return (
     <div className="ds-border my-3 w-full max-w-full overflow-hidden rounded-[12px] bg-[var(--ds-bg-recessed)]">
@@ -188,17 +318,15 @@ const CodeBlock = memo(function CodeBlock({ language, code }: { language: string
         </button>
       </div>
       <pre className="m-0 max-w-full overflow-x-auto p-3 font-mono text-[12.5px] leading-relaxed">
-        <code>
-          {lines.map((line) => (
-            <span key={line.offset} className="block">
-              {line.tokens.length === 0 ? "\u00A0" : null}
-              {line.tokens.map((token) => (
-                <span key={token.offset} className={TOKEN_COLORS[token.kind]}>
-                  {token.text}
-                </span>
-              ))}
+        <code className="text-[var(--ds-text-primary)]">
+          {completedCode !== null && (
+            <CompletedCodeLines code={completedCode} language={language} />
+          )}
+          {trailingLine !== null && (
+            <span data-testid="streaming-code-tail" className="block">
+              {trailingLine.length > 0 ? trailingLine : "\u00A0"}
             </span>
-          ))}
+          )}
         </code>
       </pre>
     </div>
@@ -384,6 +512,33 @@ function splitMarkdownBlockEntries(content: string): MarkdownBlockEntry[] {
   });
 }
 
+const OPEN_FENCE_RE = /^ {0,3}(`{3,}|~{3,})([^\n]*)(?:\n([\s\S]*))?$/;
+
+function parseOpenCodeFence(block: string): { language: string; code: string } | null {
+  const match = OPEN_FENCE_RE.exec(block);
+  if (!match) {
+    return null;
+  }
+  const fence = match[1] ?? "";
+  const infoString = match[2] ?? "";
+  const body = match[3] ?? "";
+
+  if (fence.startsWith("`") && infoString.includes("`")) {
+    return null;
+  }
+
+  if (body.length > 0) {
+    const fenceChar = fence[0] ?? "`";
+    const closingFenceRe = new RegExp(`^ {0,3}${fenceChar}{${fence.length},}[ \\t]*$`, "m");
+    if (closingFenceRe.test(body)) {
+      return null;
+    }
+  }
+
+  const language = infoString.trim().split(/\s+/)[0] ?? "";
+  return { language, code: body };
+}
+
 const MarkdownBlock = memo(function MarkdownBlock({
   block,
   components,
@@ -391,6 +546,10 @@ const MarkdownBlock = memo(function MarkdownBlock({
   block: string;
   components: Components;
 }) {
+  const openFence = parseOpenCodeFence(block);
+  if (openFence !== null) {
+    return <CodeBlock language={openFence.language} code={openFence.code} streaming />;
+  }
   return (
     <ReactMarkdown
       remarkPlugins={REMARK_PLUGINS}

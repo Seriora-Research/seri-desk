@@ -216,10 +216,13 @@ pub fn sync_system_tray(app: &AppHandle, enabled: bool) {
                 let state = app.state::<AppState>();
                 state.quitting.store(true, Ordering::SeqCst);
                 state.scheduler_cancel.cancel();
+                state.trajectories.flush_blocking_if_outside_runtime();
                 let acp = state.acp.clone();
                 let lsp = state.lsp.clone();
                 let browser = state.browser.clone();
+                let trajectories = state.trajectories.clone();
                 tauri::async_runtime::spawn(async move {
+                    trajectories.shutdown().await;
                     acp.shutdown().await;
                     lsp.shutdown_all().await;
                     browser.shutdown_all().await;
