@@ -1,5 +1,6 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
+use std::sync::{Mutex, OnceLock};
 
 use serde::{Deserialize, Serialize};
 use seri_providers::{
@@ -24,6 +25,87 @@ use crate::commands::{
 use crate::state::AppState;
 
 const LEGACY_ADOPTED_LABEL: &str = "Default";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum LegacySyncKind {
+    ApiKey,
+    OauthSub,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct LegacySyncKey {
+    scope: String,
+    kind: LegacySyncKind,
+    provider_id: String,
+}
+
+static LEGACY_SYNC_REVISIONS: OnceLock<Mutex<HashMap<LegacySyncKey, String>>> = OnceLock::new();
+
+fn legacy_sync_cache() -> &'static Mutex<HashMap<LegacySyncKey, String>> {
+    LEGACY_SYNC_REVISIONS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn state_sync_scope(state: &AppState) -> String {
+    state.data_dir.to_string_lossy().into_owned()
+}
+
+fn has_synced_legacy_revision(scope: &str, kind: LegacySyncKind, provider_id: &str) -> bool {
+    let key = LegacySyncKey {
+        scope: scope.to_string(),
+        kind,
+        provider_id: provider_id.to_string(),
+    };
+    legacy_sync_cache()
+        .lock()
+        .map(|g| g.contains_key(&key))
+        .unwrap_or(false)
+}
+
+fn record_synced_legacy_revision(
+    scope: &str,
+    kind: LegacySyncKind,
+    provider_id: &str,
+    revision: String,
+) {
+    let key = LegacySyncKey {
+        scope: scope.to_string(),
+        kind,
+        provider_id: provider_id.to_string(),
+    };
+    if let Ok(mut guard) = legacy_sync_cache().lock() {
+        guard.insert(key, revision);
+    }
+}
+
+fn invalidate_legacy_sync_for_account(
+    scope: &str,
+    kind: CredentialAccountKind,
+    provider_id: &str,
+    account_id: Option<&str>,
+) {
+    let sync_kind = match kind {
+        CredentialAccountKind::ApiKey => LegacySyncKind::ApiKey,
+        CredentialAccountKind::OauthSub => LegacySyncKind::OauthSub,
+    };
+    let normalized = provider_id.trim().to_ascii_lowercase();
+    if normalized.is_empty() {
+        return;
+    }
+    if let Ok(mut guard) = legacy_sync_cache().lock() {
+        guard.remove(&LegacySyncKey {
+            scope: scope.to_string(),
+            kind: sync_kind,
+            provider_id: normalized.clone(),
+        });
+        if let Some(acct_id) = account_id {
+            guard.remove(&LegacySyncKey {
+                scope: format!("acct:{acct_id}"),
+                kind: sync_kind,
+                provider_id: normalized,
+            });
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
@@ -88,7 +170,8 @@ pub(crate) fn provider_display_name(registry: &ProviderRegistry, provider_id: &s
         .unwrap_or_else(|| provider_id.to_string())
 }
 
-pub(crate) fn sync_legacy_api_key_for_provider(
+fn sync_legacy_api_key_in_scope(
+    scope: Option<&str>,
     db: &Database,
     secrets: &dyn SecretStore,
     provider_id: &str,
@@ -97,12 +180,35 @@ pub(crate) fn sync_legacy_api_key_for_provider(
     if provider_id.is_empty() {
         return Ok(());
     }
-    if db
+    if let Some(scope_key) = scope {
+        if has_synced_legacy_revision(scope_key, LegacySyncKind::ApiKey, &provider_id) {
+            return Ok(());
+        }
+    }
+    if let Some(existing) = db
         .get_credential_account_by_secret_id(&provider_id)
         .map_err(|err| err.to_string())?
-        .is_some()
     {
+        if let Some(scope_key) = scope {
+            record_synced_legacy_revision(
+                scope_key,
+                LegacySyncKind::ApiKey,
+                &provider_id,
+                format!("adopted:{}:{}", existing.id, existing.secret_id),
+            );
+        }
         return Ok(());
+    }
+    let default_existing = db
+        .get_default_credential_account(CredentialAccountKind::ApiKey, &provider_id)
+        .map_err(|err| err.to_string())?;
+    if scope.is_none() {
+        if let Some(ref rec) = default_existing {
+            let acct_scope = format!("acct:{}", rec.id);
+            if has_synced_legacy_revision(&acct_scope, LegacySyncKind::ApiKey, &provider_id) {
+                return Ok(());
+            }
+        }
     }
     let key = SecretKey::provider_api_key(&provider_id).map_err(|err| err.to_string())?;
     let Some(secret) = secrets
@@ -111,21 +217,55 @@ pub(crate) fn sync_legacy_api_key_for_provider(
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
     else {
+        if let Some(rec) = default_existing {
+            let revision = format!("active:{}:{}", rec.id, rec.secret_id);
+            if let Some(scope_key) = scope {
+                record_synced_legacy_revision(
+                    scope_key,
+                    LegacySyncKind::ApiKey,
+                    &provider_id,
+                    revision.clone(),
+                );
+            }
+            record_synced_legacy_revision(
+                &format!("acct:{}", rec.id),
+                LegacySyncKind::ApiKey,
+                &provider_id,
+                revision,
+            );
+        }
         return Ok(());
     };
-    let _ = db.create_credential_account(CreateCredentialAccountInput {
+    let masked = mask_secret(&secret);
+    let created = db.create_credential_account(CreateCredentialAccountInput {
         id: None,
         kind: CredentialAccountKind::ApiKey,
         provider_id: provider_id.clone(),
         label: LEGACY_ADOPTED_LABEL.to_string(),
-        secret_id: provider_id,
-        masked_hint: Some(mask_secret(&secret)),
+        secret_id: provider_id.clone(),
+        masked_hint: Some(masked.clone()),
         is_default: false,
     });
+    if let Some(scope_key) = scope {
+        let revision = match created {
+            Ok(rec) => format!("adopted:{}:{}", rec.id, rec.secret_id),
+            Err(_) => format!("adopted:{provider_id}:{masked}"),
+        };
+        record_synced_legacy_revision(scope_key, LegacySyncKind::ApiKey, &provider_id, revision);
+    }
     Ok(())
 }
 
-pub(crate) fn sync_legacy_subscription_for_provider(
+pub(crate) fn sync_legacy_api_key_for_provider(
+    db: &Database,
+    secrets: &dyn SecretStore,
+    provider_id: &str,
+) -> Result<(), String> {
+    sync_legacy_api_key_in_scope(None, db, secrets, provider_id)
+}
+
+fn sync_legacy_subscription_in_scope(
+    scope: Option<&str>,
     db: &Database,
     oauth: &OAuthSessionManager,
     provider_id: &str,
@@ -134,48 +274,111 @@ pub(crate) fn sync_legacy_subscription_for_provider(
     if !matches!(provider_id.as_str(), GROK_PROVIDER_ID | CODEX_PROVIDER_ID) {
         return Ok(());
     }
-    if db
+    if let Some(scope_key) = scope {
+        if has_synced_legacy_revision(scope_key, LegacySyncKind::OauthSub, &provider_id) {
+            return Ok(());
+        }
+    }
+    if let Some(existing) = db
         .get_credential_account_by_secret_id(&provider_id)
         .map_err(|err| err.to_string())?
-        .is_some()
     {
+        if let Some(scope_key) = scope {
+            record_synced_legacy_revision(
+                scope_key,
+                LegacySyncKind::OauthSub,
+                &provider_id,
+                format!("adopted:{}:{}", existing.id, existing.secret_id),
+            );
+        }
         return Ok(());
+    }
+    let default_existing = db
+        .get_default_credential_account(CredentialAccountKind::OauthSub, &provider_id)
+        .map_err(|err| err.to_string())?;
+    if scope.is_none() {
+        if let Some(ref rec) = default_existing {
+            let acct_scope = format!("acct:{}", rec.id);
+            if has_synced_legacy_revision(&acct_scope, LegacySyncKind::OauthSub, &provider_id) {
+                return Ok(());
+            }
+        }
     }
     let Some(grant) = oauth
         .load_grant_for_slot(&provider_id)
         .map_err(|err| err.to_string())?
     else {
+        if let Some(rec) = default_existing {
+            let revision = format!("active:{}:{}", rec.id, rec.secret_id);
+            if let Some(scope_key) = scope {
+                record_synced_legacy_revision(
+                    scope_key,
+                    LegacySyncKind::OauthSub,
+                    &provider_id,
+                    revision.clone(),
+                );
+            }
+            record_synced_legacy_revision(
+                &format!("acct:{}", rec.id),
+                LegacySyncKind::OauthSub,
+                &provider_id,
+                revision,
+            );
+        }
         return Ok(());
     };
-    let _ = db.create_credential_account(CreateCredentialAccountInput {
+    let account_hint = grant.account_id.clone();
+    let created = db.create_credential_account(CreateCredentialAccountInput {
         id: None,
         kind: CredentialAccountKind::OauthSub,
         provider_id: provider_id.clone(),
         label: LEGACY_ADOPTED_LABEL.to_string(),
-        secret_id: provider_id,
-        masked_hint: grant.account_id,
+        secret_id: provider_id.clone(),
+        masked_hint: account_hint.clone(),
         is_default: false,
     });
+    if let Some(scope_key) = scope {
+        let revision = match created {
+            Ok(rec) => format!("adopted:{}:{}", rec.id, rec.secret_id),
+            Err(_) => format!("adopted:{provider_id}:{}", account_hint.unwrap_or_default()),
+        };
+        record_synced_legacy_revision(scope_key, LegacySyncKind::OauthSub, &provider_id, revision);
+    }
     Ok(())
 }
 
-pub(crate) fn sync_legacy_credentials_with(
+pub(crate) fn sync_legacy_subscription_for_provider(
+    db: &Database,
+    oauth: &OAuthSessionManager,
+    provider_id: &str,
+) -> Result<(), String> {
+    sync_legacy_subscription_in_scope(None, db, oauth, provider_id)
+}
+
+fn sync_legacy_credentials_in_scope(
+    scope: Option<&str>,
     db: &Database,
     secrets: &dyn SecretStore,
     oauth: &OAuthSessionManager,
 ) -> Result<(), String> {
     let registry = ProviderRegistry::with_builtins();
     for desc in registry.list() {
-        sync_legacy_api_key_for_provider(db, secrets, &desc.id)?;
+        sync_legacy_api_key_in_scope(scope, db, secrets, &desc.id)?;
     }
     for sub_provider in [GROK_PROVIDER_ID, CODEX_PROVIDER_ID] {
-        sync_legacy_subscription_for_provider(db, oauth, sub_provider)?;
+        sync_legacy_subscription_in_scope(scope, db, oauth, sub_provider)?;
     }
     Ok(())
 }
 
 pub(crate) fn sync_legacy_credentials(state: &AppState) -> Result<(), String> {
-    sync_legacy_credentials_with(&state.db, state.secrets.as_ref(), &state.oauth)
+    let scope = state_sync_scope(state);
+    sync_legacy_credentials_in_scope(
+        Some(&scope),
+        &state.db,
+        state.secrets.as_ref(),
+        &state.oauth,
+    )
 }
 
 fn normalize_or_auto_label(
@@ -296,6 +499,24 @@ fn build_api_key_view(
     })
 }
 
+fn has_active_subscription_without_sync(
+    db: &Database,
+    oauth: &OAuthSessionManager,
+    provider_id: &str,
+) -> bool {
+    db.list_credential_accounts(Some(CredentialAccountKind::OauthSub), Some(provider_id))
+        .ok()
+        .is_some_and(|rows| {
+            rows.iter().any(|row| {
+                oauth
+                    .load_grant_for_slot(&row.secret_id)
+                    .ok()
+                    .flatten()
+                    .is_some()
+            })
+        })
+}
+
 pub(crate) fn has_active_subscription_with(
     db: &Database,
     oauth: &OAuthSessionManager,
@@ -305,16 +526,26 @@ pub(crate) fn has_active_subscription_with(
     if !matches!(provider_id.as_str(), GROK_PROVIDER_ID | CODEX_PROVIDER_ID) {
         return false;
     }
+    if has_active_subscription_without_sync(db, oauth, &provider_id) {
+        return true;
+    }
     let _ = sync_legacy_subscription_for_provider(db, oauth, &provider_id);
-    db.list_credential_accounts(Some(CredentialAccountKind::OauthSub), Some(&provider_id))
+    has_active_subscription_without_sync(db, oauth, &provider_id)
+}
+
+fn has_active_api_key_without_sync(
+    db: &Database,
+    secrets: &dyn SecretStore,
+    provider_id: &str,
+) -> bool {
+    db.list_credential_accounts(Some(CredentialAccountKind::ApiKey), Some(provider_id))
         .ok()
         .is_some_and(|rows| {
             rows.iter().any(|row| {
-                oauth
-                    .load_grant_for_slot(&row.secret_id)
+                SecretKey::provider_api_key(&row.secret_id)
                     .ok()
-                    .flatten()
-                    .is_some()
+                    .and_then(|key| secrets.get(&key).ok().flatten())
+                    .is_some_and(|val| !val.trim().is_empty())
             })
         })
 }
@@ -328,17 +559,11 @@ pub(crate) fn has_active_api_key_with(
     if provider_id.is_empty() {
         return false;
     }
+    if has_active_api_key_without_sync(db, secrets, &provider_id) {
+        return true;
+    }
     let _ = sync_legacy_api_key_for_provider(db, secrets, &provider_id);
-    db.list_credential_accounts(Some(CredentialAccountKind::ApiKey), Some(&provider_id))
-        .ok()
-        .is_some_and(|rows| {
-            rows.iter().any(|row| {
-                SecretKey::provider_api_key(&row.secret_id)
-                    .ok()
-                    .and_then(|key| secrets.get(&key).ok().flatten())
-                    .is_some_and(|val| !val.trim().is_empty())
-            })
-        })
+    has_active_api_key_without_sync(db, secrets, &provider_id)
 }
 
 pub(crate) fn resolve_api_key_credential_with(
@@ -352,14 +577,20 @@ pub(crate) fn resolve_api_key_credential_with(
         return Err("Provider ID cannot be empty.".to_string());
     }
 
-    sync_legacy_api_key_for_provider(db, secrets, &provider_id)?;
-
     let account = match credential_id.map(str::trim).filter(|s| !s.is_empty()) {
         Some(id) => {
-            let rec = db
+            let rec = match db
                 .get_credential_account(id)
                 .map_err(|err| err.to_string())?
-                .ok_or_else(|| format!("API key account '{id}' not found."))?;
+            {
+                Some(rec) => rec,
+                None => {
+                    sync_legacy_api_key_for_provider(db, secrets, &provider_id)?;
+                    db.get_credential_account(id)
+                        .map_err(|err| err.to_string())?
+                        .ok_or_else(|| format!("API key account '{id}' not found."))?
+                }
+            };
             if rec.kind != CredentialAccountKind::ApiKey {
                 return Err(format!(
                     "Credential account '{}' ({}) is not an API key account.",
@@ -374,12 +605,20 @@ pub(crate) fn resolve_api_key_credential_with(
             }
             rec
         }
-        None => db
+        None => match db
             .get_default_credential_account(CredentialAccountKind::ApiKey, &provider_id)
             .map_err(|err| err.to_string())?
-            .ok_or_else(|| {
-                format!("No API key configured for provider '{provider_id}'. Add one in Settings.")
-            })?,
+        {
+            Some(rec) => rec,
+            None => {
+                sync_legacy_api_key_for_provider(db, secrets, &provider_id)?;
+                db.get_default_credential_account(CredentialAccountKind::ApiKey, &provider_id)
+                    .map_err(|err| err.to_string())?
+                    .ok_or_else(|| {
+                        format!("No API key configured for provider '{provider_id}'. Add one in Settings.")
+                    })?
+            }
+        },
     };
 
     let key = SecretKey::provider_api_key(&account.secret_id).map_err(|err| err.to_string())?;
@@ -411,14 +650,20 @@ pub(crate) fn resolve_subscription_account_with(
         ));
     }
 
-    sync_legacy_subscription_for_provider(db, oauth, &provider_id)?;
-
     let account = match credential_id.map(str::trim).filter(|s| !s.is_empty()) {
         Some(id) => {
-            let rec = db
+            let rec = match db
                 .get_credential_account(id)
                 .map_err(|err| err.to_string())?
-                .ok_or_else(|| format!("Consumer subscription account '{id}' not found."))?;
+            {
+                Some(rec) => rec,
+                None => {
+                    sync_legacy_subscription_for_provider(db, oauth, &provider_id)?;
+                    db.get_credential_account(id)
+                        .map_err(|err| err.to_string())?
+                        .ok_or_else(|| format!("Consumer subscription account '{id}' not found."))?
+                }
+            };
             if rec.kind != CredentialAccountKind::OauthSub {
                 return Err(format!(
                     "Credential account '{}' ({}) is not a consumer subscription account.",
@@ -433,14 +678,22 @@ pub(crate) fn resolve_subscription_account_with(
             }
             rec
         }
-        None => db
+        None => match db
             .get_default_credential_account(CredentialAccountKind::OauthSub, &provider_id)
             .map_err(|err| err.to_string())?
-            .ok_or_else(|| {
-                format!(
-                    "No active consumer subscription connected for provider '{provider_id}'. Connect it in Settings."
-                )
-            })?,
+        {
+            Some(rec) => rec,
+            None => {
+                sync_legacy_subscription_for_provider(db, oauth, &provider_id)?;
+                db.get_default_credential_account(CredentialAccountKind::OauthSub, &provider_id)
+                    .map_err(|err| err.to_string())?
+                    .ok_or_else(|| {
+                        format!(
+                            "No active consumer subscription connected for provider '{provider_id}'. Connect it in Settings."
+                        )
+                    })?
+            }
+        },
     };
 
     if oauth
@@ -529,7 +782,13 @@ pub(crate) async fn add_api_key_account_impl(
         .get(&provider_id)
         .ok_or_else(|| format!("Unknown provider '{provider_id}'."))?;
 
-    sync_legacy_api_key_for_provider(&state.db, state.secrets.as_ref(), &provider_id)?;
+    let scope = state_sync_scope(state);
+    sync_legacy_api_key_in_scope(
+        Some(&scope),
+        &state.db,
+        state.secrets.as_ref(),
+        &provider_id,
+    )?;
     let resolved_label = normalize_or_auto_label(
         &state.db,
         CredentialAccountKind::ApiKey,
@@ -582,6 +841,12 @@ pub(crate) async fn add_api_key_account_impl(
         }
     };
 
+    invalidate_legacy_sync_for_account(
+        &scope,
+        CredentialAccountKind::ApiKey,
+        &provider_id,
+        Some(&record.id),
+    );
     let mut connected_sub_providers = HashSet::new();
     if has_active_subscription_with(&state.db, &state.oauth, &provider_id) {
         connected_sub_providers.insert(provider_id);
@@ -673,10 +938,17 @@ pub(crate) fn set_default_credential_account_impl(
     if account_id.is_empty() {
         return Err("Account ID cannot be empty.".to_string());
     }
-    state
+    let updated = state
         .db
         .set_default_credential_account(account_id)
         .map_err(|err| err.to_string())?;
+    let scope = state_sync_scope(state);
+    invalidate_legacy_sync_for_account(
+        &scope,
+        updated.kind,
+        &updated.provider_id,
+        Some(&updated.id),
+    );
     state.catalog_cache.invalidate();
     list_credential_accounts_impl(state)
 }
@@ -717,6 +989,13 @@ pub(crate) fn delete_credential_account_impl(
         .db
         .delete_credential_account(account_id)
         .map_err(|err| err.to_string())?;
+    let scope = state_sync_scope(state);
+    invalidate_legacy_sync_for_account(
+        &scope,
+        existing.kind,
+        &existing.provider_id,
+        Some(&existing.id),
+    );
 
     if existing.kind == CredentialAccountKind::OauthSub && existing.provider_id == CODEX_PROVIDER_ID
     {
@@ -836,6 +1115,13 @@ fn commit_subscription_slot_record(
         }
     };
 
+    let scope = state_sync_scope(state);
+    invalidate_legacy_sync_for_account(
+        &scope,
+        CredentialAccountKind::OauthSub,
+        provider_id,
+        Some(&record.id),
+    );
     state.catalog_cache.invalidate();
 
     build_subscription_view(&state.oauth, &record)
@@ -854,7 +1140,8 @@ pub(crate) async fn complete_grok_device_flow_account_impl(
         return Err("Device code cannot be empty.".to_string());
     }
 
-    sync_legacy_subscription_for_provider(&state.db, &state.oauth, GROK_PROVIDER_ID)?;
+    let scope = state_sync_scope(state);
+    sync_legacy_subscription_in_scope(Some(&scope), &state.db, &state.oauth, GROK_PROVIDER_ID)?;
     let target =
         prepare_subscription_slot_target(&state.db, GROK_PROVIDER_ID, label, existing_account_id)?;
     let slot_secret_id = match &target {
@@ -911,7 +1198,8 @@ pub(crate) async fn connect_codex_pkce_account_with<F>(
 where
     F: FnOnce(&str),
 {
-    sync_legacy_subscription_for_provider(&state.db, &state.oauth, CODEX_PROVIDER_ID)?;
+    let scope = state_sync_scope(state);
+    sync_legacy_subscription_in_scope(Some(&scope), &state.db, &state.oauth, CODEX_PROVIDER_ID)?;
     let target =
         prepare_subscription_slot_target(&state.db, CODEX_PROVIDER_ID, label, existing_account_id)?;
     let slot_secret_id = match &target {
@@ -958,7 +1246,8 @@ pub(crate) fn import_codex_cli_auth_account_impl(
     label: Option<&str>,
     codex_home_override: Option<&Path>,
 ) -> Result<SubscriptionAccountView, String> {
-    sync_legacy_subscription_for_provider(&state.db, &state.oauth, CODEX_PROVIDER_ID)?;
+    let scope = state_sync_scope(state);
+    sync_legacy_subscription_in_scope(Some(&scope), &state.db, &state.oauth, CODEX_PROVIDER_ID)?;
     reconnect_external_codex(&state.db).map_err(|err| err.to_string())?;
 
     let target = prepare_subscription_slot_target(&state.db, CODEX_PROVIDER_ID, label, None)?;
@@ -1019,7 +1308,7 @@ pub(crate) fn list_provider_statuses_impl(
         let configured = stored_secret.is_some();
         let masked_key = stored_secret.as_deref().map(mask_secret);
         let subscription_connected = if desc.supports_subscription {
-            has_active_subscription_with(&state.db, &state.oauth, &desc.id)
+            has_active_subscription_without_sync(&state.db, &state.oauth, &desc.id)
         } else {
             false
         };
@@ -1060,7 +1349,13 @@ pub(crate) async fn save_provider_api_key_impl(
     let normalized_builtin = provider_id_trimmed.to_ascii_lowercase();
 
     if let Some(descriptor) = registry.get(&normalized_builtin) {
-        sync_legacy_api_key_for_provider(&state.db, state.secrets.as_ref(), &normalized_builtin)?;
+        let scope = state_sync_scope(state);
+        sync_legacy_api_key_in_scope(
+            Some(&scope),
+            &state.db,
+            state.secrets.as_ref(),
+            &normalized_builtin,
+        )?;
 
         if let Some(existing) = state
             .db
@@ -1094,6 +1389,12 @@ pub(crate) async fn save_provider_api_key_impl(
                 .db
                 .update_credential_account_hint(&existing.id, Some(&masked))
                 .map_err(|err| err.to_string())?;
+            invalidate_legacy_sync_for_account(
+                &scope,
+                CredentialAccountKind::ApiKey,
+                &normalized_builtin,
+                Some(&existing.id),
+            );
             return Ok(validation);
         }
 
@@ -1140,7 +1441,8 @@ pub(crate) fn delete_provider_api_key_impl(
     let normalized = trimmed.to_ascii_lowercase();
 
     if registry.get(&normalized).is_some() {
-        sync_legacy_api_key_for_provider(&state.db, state.secrets.as_ref(), &normalized)?;
+        let scope = state_sync_scope(state);
+        sync_legacy_api_key_in_scope(Some(&scope), &state.db, state.secrets.as_ref(), &normalized)?;
         if let Some(default_acc) = state
             .db
             .get_default_credential_account(CredentialAccountKind::ApiKey, &normalized)
@@ -1150,6 +1452,12 @@ pub(crate) fn delete_provider_api_key_impl(
         }
         let legacy_key = SecretKey::provider_api_key(&normalized).map_err(|err| err.to_string())?;
         let _ = state.secrets.delete(&legacy_key);
+        invalidate_legacy_sync_for_account(
+            &scope,
+            CredentialAccountKind::ApiKey,
+            &normalized,
+            None,
+        );
         return Ok(());
     }
 
@@ -1161,7 +1469,8 @@ fn default_subscription_status_for_provider(
     state: &AppState,
     provider_id: &str,
 ) -> Result<SubscriptionStatus, String> {
-    sync_legacy_subscription_for_provider(&state.db, &state.oauth, provider_id)?;
+    let scope = state_sync_scope(state);
+    sync_legacy_subscription_in_scope(Some(&scope), &state.db, &state.oauth, provider_id)?;
     let Some(default_acc) = state
         .db
         .get_default_credential_account(CredentialAccountKind::OauthSub, provider_id)
@@ -1195,7 +1504,8 @@ pub(crate) async fn complete_grok_device_flow_legacy_impl(
     interval_secs: u32,
     expires_in_secs: u32,
 ) -> Result<SubscriptionStatus, String> {
-    sync_legacy_subscription_for_provider(&state.db, &state.oauth, GROK_PROVIDER_ID)?;
+    let scope = state_sync_scope(state);
+    sync_legacy_subscription_in_scope(Some(&scope), &state.db, &state.oauth, GROK_PROVIDER_ID)?;
     let existing_id = state
         .db
         .get_default_credential_account(CredentialAccountKind::OauthSub, GROK_PROVIDER_ID)
@@ -1220,7 +1530,8 @@ pub(crate) async fn connect_codex_pkce_legacy_with<F>(
 where
     F: FnOnce(&str),
 {
-    sync_legacy_subscription_for_provider(&state.db, &state.oauth, CODEX_PROVIDER_ID)?;
+    let scope = state_sync_scope(state);
+    sync_legacy_subscription_in_scope(Some(&scope), &state.db, &state.oauth, CODEX_PROVIDER_ID)?;
     let existing_id = state
         .db
         .get_default_credential_account(CredentialAccountKind::OauthSub, CODEX_PROVIDER_ID)
@@ -1251,7 +1562,8 @@ pub(crate) fn disconnect_subscription_impl(
     }
 
     state.cancel_oauth_connect(&provider_id);
-    sync_legacy_subscription_for_provider(&state.db, &state.oauth, &provider_id)?;
+    let scope = state_sync_scope(state);
+    sync_legacy_subscription_in_scope(Some(&scope), &state.db, &state.oauth, &provider_id)?;
 
     if let Some(default_acc) = state
         .db
@@ -1269,6 +1581,7 @@ pub(crate) fn disconnect_subscription_impl(
         }
     }
 
+    invalidate_legacy_sync_for_account(&scope, CredentialAccountKind::OauthSub, &provider_id, None);
     state.catalog_cache.invalidate();
     default_subscription_status_for_provider(state, &provider_id)
 }
@@ -1581,5 +1894,120 @@ mod tests {
         assert!(imported.is_default);
         assert_eq!(imported.label, "CLI Work");
         assert_eq!(imported.account_id.as_deref(), Some("acct_cli_import"));
+    }
+
+    #[tokio::test]
+    async fn legacy_credential_sync_deduplicates_identical_revisions_and_invalidates_on_change() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct CountingSecretStore {
+            inner: MemorySecretStore,
+            get_calls: AtomicUsize,
+        }
+
+        impl SecretStore for CountingSecretStore {
+            fn get(&self, key: &SecretKey) -> Result<Option<String>, seri_storage::StorageError> {
+                self.get_calls.fetch_add(1, Ordering::SeqCst);
+                self.inner.get(key)
+            }
+
+            fn set(&self, key: &SecretKey, value: &str) -> Result<(), seri_storage::StorageError> {
+                self.inner.set(key, value)
+            }
+
+            fn delete(&self, key: &SecretKey) -> Result<(), seri_storage::StorageError> {
+                self.inner.delete(key)
+            }
+        }
+
+        let dir = tempdir().unwrap();
+        let store = Arc::new(CountingSecretStore {
+            inner: MemorySecretStore::new(),
+            get_calls: AtomicUsize::new(0),
+        });
+        let state = AppState::init_with_secrets(dir.path().to_path_buf(), store.clone()).unwrap();
+
+        // Seed a legacy key for anthropic and sync repeatedly.
+        let legacy_key = SecretKey::provider_api_key("anthropic").unwrap();
+        state
+            .secrets
+            .set(&legacy_key, "sk-ant-legacy-dedup-11111111")
+            .unwrap();
+
+        let scope = state_sync_scope(&state);
+        sync_legacy_api_key_in_scope(Some(&scope), &state.db, state.secrets.as_ref(), "anthropic")
+            .unwrap();
+        let after_first = store.get_calls.load(Ordering::SeqCst);
+        assert_eq!(after_first, 1);
+
+        // Repeated syncs on the same unchanged revision must skip Keychain reads completely.
+        for _ in 0..5 {
+            sync_legacy_api_key_in_scope(
+                Some(&scope),
+                &state.db,
+                state.secrets.as_ref(),
+                "anthropic",
+            )
+            .unwrap();
+        }
+        assert_eq!(store.get_calls.load(Ordering::SeqCst), after_first);
+
+        // Multi-account modern provider also deduplicates legacy probes.
+        let added = add_api_key_account_impl(
+            &state,
+            "openrouter",
+            Some("Work"),
+            "sk-or-v1-modern-key-99999999",
+            true,
+        )
+        .await
+        .unwrap();
+        assert!(added.validation.ok);
+
+        let before_modern_sync = store.get_calls.load(Ordering::SeqCst);
+        sync_legacy_api_key_in_scope(
+            Some(&scope),
+            &state.db,
+            state.secrets.as_ref(),
+            "openrouter",
+        )
+        .unwrap();
+        let after_first_modern_sync = store.get_calls.load(Ordering::SeqCst);
+        assert_eq!(after_first_modern_sync, before_modern_sync + 1);
+
+        for _ in 0..5 {
+            sync_legacy_api_key_in_scope(
+                Some(&scope),
+                &state.db,
+                state.secrets.as_ref(),
+                "openrouter",
+            )
+            .unwrap();
+        }
+        assert_eq!(
+            store.get_calls.load(Ordering::SeqCst),
+            after_first_modern_sync
+        );
+
+        // Resolving an existing modern account must NOT probe the legacy slot at all (only reads the account's own secret).
+        let before_resolve = store.get_calls.load(Ordering::SeqCst);
+        let (resolved, _) =
+            resolve_api_key_credential_with(&state.db, state.secrets.as_ref(), "openrouter", None)
+                .unwrap();
+        assert_eq!(resolved, "sk-or-v1-modern-key-99999999");
+        assert_eq!(store.get_calls.load(Ordering::SeqCst), before_resolve + 1);
+
+        // Deleting the adopted legacy account invalidates the cache so a newly written legacy key is picked up.
+        delete_provider_api_key_impl(&state, "anthropic").unwrap();
+        state
+            .secrets
+            .set(&legacy_key, "sk-ant-legacy-dedup-22222222")
+            .unwrap();
+        sync_legacy_api_key_in_scope(Some(&scope), &state.db, state.secrets.as_ref(), "anthropic")
+            .unwrap();
+        let (re_adopted, _) =
+            resolve_api_key_credential_with(&state.db, state.secrets.as_ref(), "anthropic", None)
+                .unwrap();
+        assert_eq!(re_adopted, "sk-ant-legacy-dedup-22222222");
     }
 }
