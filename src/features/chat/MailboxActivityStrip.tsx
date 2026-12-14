@@ -3,6 +3,8 @@ import { memo, useState } from "react";
 import type { MailboxMessageStatus, SessionMailRecord_Serialize } from "../../bindings/tauri";
 import { RelativeTime } from "../../lib/relativeTime";
 
+const DEFAULT_VISIBLE_ITEMS = 2;
+
 export interface MailboxActivityStripProps {
   activeSessionId: string;
   items: readonly SessionMailRecord_Serialize[];
@@ -20,23 +22,23 @@ function presentMailStatus(status: MailboxMessageStatus, outgoing: boolean): Sta
     case "unread":
       return {
         label: outgoing ? "Queued" : "Unread",
-        className: "bg-[var(--ds-accent-soft)] text-[var(--ds-accent)]",
+        className: "text-[var(--ds-accent)]",
       };
     case "delivered":
       return {
         label: "Working",
-        className: "bg-[var(--ds-accent-soft)] text-[var(--ds-status-blue)]",
+        className: "text-[var(--ds-status-blue)]",
         pulse: true,
       };
     case "processed":
       return {
         label: outgoing ? "Delivered" : "Processed",
-        className: "bg-[var(--ds-success-bg)] text-[var(--ds-success-text)]",
+        className: "text-[var(--ds-text-muted)]",
       };
     case "dropped":
       return {
         label: "Failed",
-        className: "bg-[var(--ds-danger-bg)] text-[var(--ds-danger-text)]",
+        className: "text-[var(--ds-danger-text)]",
       };
   }
 }
@@ -68,6 +70,7 @@ export const MailboxActivityStrip = memo(function MailboxActivityStrip({
   onOpenSession,
 }: MailboxActivityStripProps) {
   const [expanded, setExpanded] = useState(true);
+  const [showAll, setShowAll] = useState(false);
 
   if (items.length === 0) {
     return null;
@@ -77,51 +80,57 @@ export const MailboxActivityStrip = memo(function MailboxActivityStrip({
     (item) => item.status === "unread" || item.status === "delivered",
   ).length;
   const hasWorking = items.some((item) => item.status === "delivered");
+  const hasOverflow = items.length > DEFAULT_VISIBLE_ITEMS;
+  const visibleItems =
+    showAll || !hasOverflow ? items : items.slice(items.length - DEFAULT_VISIBLE_ITEMS);
 
   return (
     <section
       data-testid="chat-mailbox-strip"
       aria-label="Session mailbox activity"
-      className="overflow-hidden rounded-[10px] border border-[var(--ds-border-color)] bg-[var(--ds-bg-subtle)]"
+      className="flex flex-col gap-1.5 border-t border-[var(--ds-border-color)]/50 pt-3"
     >
-      <button
-        type="button"
-        data-testid="chat-mailbox-toggle"
-        aria-expanded={expanded}
-        onClick={() => setExpanded((prev) => !prev)}
-        className="ds-focus-ring flex w-full items-center justify-between gap-2 px-3 py-1.5 text-[11.5px] font-medium text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
-      >
-        <span className="flex min-w-0 items-center gap-2">
-          <Mail className="h-3.5 w-3.5 shrink-0 text-[var(--ds-text-muted)]" strokeWidth={1.6} />
-          <span className="text-[var(--ds-text-primary)]">Mailbox · {items.length}</span>
+      <div className="flex items-center justify-between gap-2">
+        <button
+          type="button"
+          data-testid="chat-mailbox-toggle"
+          aria-expanded={expanded}
+          onClick={() => setExpanded((prev) => !prev)}
+          className="ds-focus-ring inline-flex items-center gap-1.5 rounded-[5px] py-0.5 text-[11.5px] font-medium text-[var(--ds-text-muted)] transition-colors hover:text-[var(--ds-text-primary)]"
+        >
+          <Mail className="h-3 w-3 shrink-0 opacity-80" strokeWidth={1.6} />
+          <span>Mailbox · {items.length}</span>
           {activeCount > 0 && (
-            <span className="inline-flex items-center gap-1 rounded-full bg-[var(--ds-accent-soft)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--ds-accent)]">
+            <span className="inline-flex items-center gap-1 text-[10.5px] font-medium text-[var(--ds-status-blue)]">
               <span
                 aria-hidden="true"
-                className={`h-1.5 w-1.5 rounded-full bg-[var(--ds-status-blue)] ${
-                  hasWorking ? "animate-pulse" : ""
-                }`}
+                className={`h-1.5 w-1.5 rounded-full bg-current ${hasWorking ? "animate-pulse" : ""}`}
               />
               <span>{hasWorking ? "Working" : `${activeCount} pending`}</span>
             </span>
           )}
-        </span>
-        {expanded ? (
-          <ChevronDown
-            className="h-3.5 w-3.5 shrink-0 text-[var(--ds-text-muted)]"
-            strokeWidth={1.6}
-          />
-        ) : (
-          <ChevronRight
-            className="h-3.5 w-3.5 shrink-0 text-[var(--ds-text-muted)]"
-            strokeWidth={1.6}
-          />
+          {expanded ? (
+            <ChevronDown className="h-3 w-3 shrink-0 opacity-70" strokeWidth={1.6} />
+          ) : (
+            <ChevronRight className="h-3 w-3 shrink-0 opacity-70" strokeWidth={1.6} />
+          )}
+        </button>
+
+        {expanded && hasOverflow && (
+          <button
+            type="button"
+            data-testid="chat-mailbox-show-all"
+            onClick={() => setShowAll((prev) => !prev)}
+            className="ds-focus-ring rounded-[5px] px-1.5 py-0.5 text-[11px] text-[var(--ds-text-muted)] transition-colors hover:text-[var(--ds-text-primary)]"
+          >
+            {showAll ? "Show less" : `Show all (${items.length})`}
+          </button>
         )}
-      </button>
+      </div>
 
       {expanded && (
-        <div className="divide-y divide-[var(--ds-border-color)] border-t border-[var(--ds-border-color)]">
-          {items.map((item) => {
+        <div className="flex flex-col gap-1">
+          {visibleItems.map((item) => {
             const outgoing = item.fromSessionId === activeSessionId;
             const peerLabel = outgoing
               ? formatPeerLabel(item.toAgentName, item.toSessionTitle, item.toSessionId)
@@ -135,7 +144,7 @@ export const MailboxActivityStrip = memo(function MailboxActivityStrip({
               <div
                 key={item.id}
                 data-testid={`chat-mailbox-item-${item.id}`}
-                className="flex min-w-0 items-center gap-2.5 px-3 py-1.5 text-[12px]"
+                className="flex min-w-0 items-center gap-2 rounded-[6px] px-1.5 py-1 text-[12px] transition-colors hover:bg-[var(--ds-bg-subtle)]"
               >
                 {peerSessionId ? (
                   <button
@@ -143,12 +152,12 @@ export const MailboxActivityStrip = memo(function MailboxActivityStrip({
                     data-testid={`chat-mailbox-jump-${item.id}`}
                     onClick={() => onOpenSession(peerSessionId, item.projectId)}
                     title={`Open ${peerLabel}`}
-                    className="ds-focus-ring shrink-0 rounded-[5px] px-1 py-0.5 font-mono text-[11px] font-medium text-[var(--ds-text-primary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-accent)]"
+                    className="ds-focus-ring shrink-0 rounded-[4px] font-mono text-[11px] font-medium text-[var(--ds-accent)] transition-opacity hover:opacity-80"
                   >
                     {directionLabel}
                   </button>
                 ) : (
-                  <span className="shrink-0 font-mono text-[11px] font-medium text-[var(--ds-text-primary)]">
+                  <span className="shrink-0 font-mono text-[11px] font-medium text-[var(--ds-text-secondary)]">
                     {directionLabel}
                   </span>
                 )}
@@ -169,7 +178,7 @@ export const MailboxActivityStrip = memo(function MailboxActivityStrip({
 
                 <span
                   data-testid={`chat-mailbox-status-${item.id}`}
-                  className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[10.5px] font-medium ${badge.className}`}
+                  className={`inline-flex shrink-0 items-center gap-1 text-[10.5px] font-medium ${badge.className}`}
                 >
                   {badge.pulse && (
                     <span

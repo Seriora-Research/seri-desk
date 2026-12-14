@@ -442,4 +442,53 @@ describe("Phase 8 Multi-Session, Mailbox, Worktree & Split View UI", () => {
     });
     expect(await screen.findByTestId("chat-mailbox-strip")).toHaveTextContent("From Main Thread");
   });
+
+  it("auto-creates a sender conversation when sending @mention from a new draft chat and caps MailboxActivityStrip to 2 items by default", async () => {
+    const client = createPreviewClient({
+      providerKeys: { anthropic: "sk-ant-test-key" },
+    });
+    const project = await client.createProject({
+      name: "DraftMentionRepo",
+      roots: ["/workspace/draft-mention"],
+    });
+    await client.createAgentSession({
+      projectId: project.id,
+      agentName: "auditor",
+      title: "Audit Target",
+    });
+
+    const store = createAppStore(client);
+    render(<App store={store} />);
+
+    await waitFor(() => {
+      expect(store.getState().selectedModel).not.toBeNull();
+    });
+
+    await act(async () => {
+      await store.getState().selectProject(project.id);
+      store.getState().startNewConversation();
+    });
+    expect(store.getState().activeSessionId).toBeNull();
+
+    const composer = screen.getByTestId("chat-input");
+    fireEvent.change(composer, { target: { value: "@auditor Check overlay recovery" } });
+    fireEvent.keyDown(composer, { key: "Enter" });
+
+    expect(await screen.findByTestId("chat-mailbox-strip")).toHaveTextContent("Sent -> @auditor");
+    const createdSenderId = store.getState().activeSessionId;
+    expect(createdSenderId).not.toBeNull();
+
+    // Send 2 more messages so there are 3 total -> only 2 shown by default until Show all is clicked.
+    fireEvent.change(composer, { target: { value: "@auditor Second check" } });
+    fireEvent.keyDown(composer, { key: "Enter" });
+    fireEvent.change(composer, { target: { value: "@auditor Third check" } });
+    fireEvent.keyDown(composer, { key: "Enter" });
+
+    const showAllBtn = await screen.findByTestId("chat-mailbox-show-all");
+    expect(showAllBtn).toHaveTextContent("Show all (3)");
+    expect(screen.getAllByTestId(/^chat-mailbox-item-/)).toHaveLength(2);
+
+    fireEvent.click(showAllBtn);
+    expect(screen.getAllByTestId(/^chat-mailbox-item-/)).toHaveLength(3);
+  });
 });

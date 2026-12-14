@@ -1,6 +1,10 @@
 import { AlertCircle, Folder, Globe } from "lucide-react";
 import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef } from "react";
-import type { InterruptResponse_Deserialize, SessionAgentState } from "../../bindings/tauri";
+import type {
+  InterruptResponse_Deserialize,
+  SessionAgentState,
+  SessionMailRecord_Serialize,
+} from "../../bindings/tauri";
 import { SeriLogo } from "../../components/SeriLogo";
 import {
   useActiveLiveStreamStore,
@@ -322,7 +326,33 @@ export function ChatView() {
     };
   }, []);
 
-  const scrollTriggerKey = `${activeSessionId ?? ""}:${visibleMessages.length}:${turnActive ? 1 : 0}:${pendingInterrupt?.interruptId ?? ""}:${sessionPlans.length}:${sessionTodos.length}:${sessionSubagents.length}:${sessionMail.length}:${hasInlineArena ? 1 : 0}:${activeArenaRun?.runId ?? ""}:${activeArenaRun?.graftPreview ? 1 : 0}:${activeArenaRun?.appliedLaneId ?? ""}:${hasInlinePersistent ? 1 : 0}:${activePersistentRun?.status ?? ""}:${activePersistentRun?.cycles.length ?? 0}:${hasInlineSwarm ? 1 : 0}:${activeSwarmRun?.status ?? ""}:${activeSwarmRun?.boardMessages.length ?? 0}`;
+  const visibleSessionMail = useMemo(() => {
+    if (!activeSession || sessionMail.length === 0) {
+      return EMPTY_ARRAY as readonly SessionMailRecord_Serialize[];
+    }
+    const swarmWorkerIds = new Set<string>();
+    if (activeSwarmRun) {
+      for (const worker of activeSwarmRun.workers) {
+        swarmWorkerIds.add(worker.sessionId);
+      }
+    }
+    const isSwarmHost = Boolean(activeSwarmRun) || activeSession.title.startsWith("Swarm · ");
+    if (isSwarmHost) {
+      for (const child of childAgentSessions) {
+        swarmWorkerIds.add(child.id);
+      }
+    }
+    if (swarmWorkerIds.size === 0) {
+      return sessionMail;
+    }
+    return sessionMail.filter((mail) => {
+      const peerId =
+        mail.fromSessionId === activeSession.id ? mail.toSessionId : mail.fromSessionId;
+      return !peerId || !swarmWorkerIds.has(peerId);
+    });
+  }, [activeSession, activeSwarmRun, childAgentSessions, sessionMail]);
+
+  const scrollTriggerKey = `${activeSessionId ?? ""}:${visibleMessages.length}:${turnActive ? 1 : 0}:${pendingInterrupt?.interruptId ?? ""}:${sessionPlans.length}:${sessionTodos.length}:${sessionSubagents.length}:${visibleSessionMail.length}:${hasInlineArena ? 1 : 0}:${activeArenaRun?.runId ?? ""}:${activeArenaRun?.graftPreview ? 1 : 0}:${activeArenaRun?.appliedLaneId ?? ""}:${hasInlinePersistent ? 1 : 0}:${activePersistentRun?.status ?? ""}:${activePersistentRun?.cycles.length ?? 0}:${hasInlineSwarm ? 1 : 0}:${activeSwarmRun?.status ?? ""}:${activeSwarmRun?.boardMessages.length ?? 0}`;
   const prevScrollKeyRef = useRef<string | null>(null);
   useEffect(() => {
     if (lastSessionIdRef.current !== activeSessionId) {
@@ -343,7 +373,7 @@ export function ChatView() {
       activeSession.agentState !== "working" &&
       activeSession.agentState !== "waiting-human" &&
       activeSession.unreadMailCount === 0 &&
-      sessionMail.length === 0 &&
+      visibleSessionMail.length === 0 &&
       !pendingInterrupt &&
       sessionPlans.length === 0 &&
       sessionTodos.length === 0 &&
@@ -480,14 +510,6 @@ export function ChatView() {
               />
             )}
 
-            {activeSession && sessionMail.length > 0 && (
-              <MailboxActivityStrip
-                activeSessionId={activeSession.id}
-                items={sessionMail}
-                onOpenSession={handleOpenChildSession}
-              />
-            )}
-
             {(sessionSubagents.length > 0 || childAgentSessions.length > 0) && (
               <SubagentActivityBar
                 subagents={sessionSubagents}
@@ -536,6 +558,14 @@ export function ChatView() {
               <Suspense fallback={null}>
                 <SwarmInlinePanel sessionId={activeSession.id} />
               </Suspense>
+            )}
+
+            {activeSession && visibleSessionMail.length > 0 && (
+              <MailboxActivityStrip
+                activeSessionId={activeSession.id}
+                items={visibleSessionMail}
+                onOpenSession={handleOpenChildSession}
+              />
             )}
           </div>
         )}
