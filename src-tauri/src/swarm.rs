@@ -31,8 +31,8 @@ use seri_storage::models::{
     SwarmWorkerStatus, UpdateSwarmRunPatch, UpdateSwarmWorkerPatch,
 };
 use seri_tools::{
-    capture_directory_changes_into_overlay, sync_workspace_into_slot, FileDiff, ToolSuite,
-    VerifySlot, VerifySlotOutcome, WorkspaceOverlay,
+    capture_directory_changes_into_overlay, FileDiff, ToolSuite, VerifySlot, VerifySlotOutcome,
+    WorkspaceOverlay,
 };
 use specta_typescript::Number;
 use tauri::AppHandle;
@@ -40,20 +40,20 @@ use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
 use crate::acp::{format_acp_error, AcpSessionEvent};
-use crate::arena::{
-    append_arena_session_message, arena_permission_policy, arena_tool_definitions,
-    ensure_overlay_contained, evict_lru_inactive, extract_last_assistant_text,
-    extract_outermost_json_object, format_acp_activity, format_rel_display, format_tool_activity,
-    is_acp_provider_id, is_readonly_acp_request, is_safe_isolated_acp_request, next_lru_seq,
-    post_tool_status_phrase, resolve_safe_relative_path, run_acp_single_prompt,
-    select_acp_permission_outcome, summarize_diffs, tool_may_mutate_overlay, truncate_chars,
-    ArenaContenderSpec,
-};
 use crate::chat::{resolve_turn_target, validate_mail_payload};
 use crate::desktop::notify_if_unfocused;
+use crate::mode_runner::{
+    append_mode_session_message, emit_mode_progress, ensure_overlay_contained, evict_lru_inactive,
+    extract_last_assistant_text, extract_outermost_json_object, format_acp_activity,
+    format_rel_display, format_tool_activity, is_acp_provider_id, is_readonly_acp_request,
+    is_safe_isolated_acp_request, mode_permission_policy, mode_tool_definitions, next_lru_seq,
+    post_tool_status_phrase, resolve_safe_relative_path, run_acp_single_prompt,
+    select_acp_permission_outcome, summarize_diffs, sync_workspace_into_slot,
+    tool_may_mutate_overlay, truncate_chars, ArenaContenderSpec,
+};
 use crate::permissions::resolve_effective_policy;
 use crate::settings::load_subagent_role_route_table;
-use crate::state::{AppState, MODE_PROGRESS_EVENT};
+use crate::state::AppState;
 
 pub const SWARM_DEFAULTS_SETTING_KEY: &str = "swarm.defaults";
 const SWARM_WORKER_MAX_ITERATIONS: u32 = 24;
@@ -257,7 +257,7 @@ impl SwarmProgressTracker {
                 summary: Some(summary),
             }
         };
-        state.emit_ui_event(MODE_PROGRESS_EVENT, &event);
+        emit_mode_progress(state, &event);
         true
     }
 
@@ -287,7 +287,7 @@ impl SwarmProgressTracker {
                 summary: Some(summary),
             }
         };
-        state.emit_ui_event(MODE_PROGRESS_EVENT, &event);
+        emit_mode_progress(state, &event);
     }
 
     fn transition_wave_running_and_flush(
@@ -319,7 +319,7 @@ impl SwarmProgressTracker {
                 summary: Some(summary),
             }
         };
-        state.emit_ui_event(MODE_PROGRESS_EVENT, &event);
+        emit_mode_progress(state, &event);
     }
 
     fn transition_worker_and_flush<F>(
@@ -352,7 +352,7 @@ impl SwarmProgressTracker {
                 summary: Some(summary),
             }
         };
-        state.emit_ui_event(MODE_PROGRESS_EVENT, &event);
+        emit_mode_progress(state, &event);
     }
 
     fn transition_phase_and_flush(&self, state: &AppState, phase: &str, summary: String) {
@@ -371,7 +371,7 @@ impl SwarmProgressTracker {
                 summary: Some(summary),
             }
         };
-        state.emit_ui_event(MODE_PROGRESS_EVENT, &event);
+        emit_mode_progress(state, &event);
     }
 }
 
@@ -705,7 +705,7 @@ pub async fn run_swarm_impl(
         .map_err(|e| e.to_string())?;
     let run_id = record.id.clone();
 
-    append_arena_session_message(state, &input.session_id, MessageRole::User, &prompt);
+    append_mode_session_message(state, &input.session_id, MessageRole::User, &prompt);
 
     let verify_slot = Arc::new(VerifySlot::new(state.data_dir.join("swarm-verify-slots")));
     register_swarm_run(
@@ -972,7 +972,7 @@ pub fn apply_swarm_run_impl(state: &AppState, run_id: &str) -> Result<ApplySwarm
         "**Swarm Changes Applied**\n\nUpdated {} file(s): {files_list}\n\nUse `/undo` anytime to revert.",
         applied_files.len()
     );
-    append_arena_session_message(state, &updated.session_id, MessageRole::Assistant, &msg);
+    append_mode_session_message(state, &updated.session_id, MessageRole::Assistant, &msg);
 
     Ok(ApplySwarmOutcome {
         run: build_swarm_view(state, updated),
@@ -1137,7 +1137,7 @@ async fn execute_swarm_pipeline_inner(
             wp,
             &resolved_spec,
         )?;
-        append_arena_session_message(
+        append_mode_session_message(
             state,
             &child_session.id,
             MessageRole::User,
@@ -1317,7 +1317,7 @@ async fn execute_swarm_pipeline_inner(
                             ..Default::default()
                         },
                     );
-                    append_arena_session_message(
+                    append_mode_session_message(
                         state,
                         &worker.session_id,
                         MessageRole::Assistant,
@@ -1415,7 +1415,7 @@ async fn execute_swarm_pipeline_inner(
                             ..Default::default()
                         },
                     );
-                    append_arena_session_message(
+                    append_mode_session_message(
                         state,
                         &worker.session_id,
                         MessageRole::Assistant,
@@ -1599,7 +1599,7 @@ async fn execute_swarm_pipeline_inner(
 
     let final_view = build_swarm_view(state, final_record.clone());
     let md = format_swarm_report_markdown(&final_view);
-    append_arena_session_message(state, &final_record.session_id, MessageRole::Assistant, &md);
+    append_mode_session_message(state, &final_record.session_id, MessageRole::Assistant, &md);
 
     crate::chat::maybe_spawn_archivist_for_session_completion(
         state,
@@ -1994,7 +1994,7 @@ impl SwarmWorkerToolExecutor {
 
 impl ToolExecutor for SwarmWorkerToolExecutor {
     fn definitions(&self) -> Vec<ToolDefinition> {
-        let mut defs = arena_tool_definitions(self.isolation);
+        let mut defs = mode_tool_definitions(self.isolation);
         if let Some(send_def) = coordinator_tool_definitions()
             .into_iter()
             .find(|def| def.name == SEND_SESSION_MESSAGE_TOOL_NAME)
@@ -2123,7 +2123,7 @@ async fn run_http_swarm_worker(
     .await?;
 
     let project_policy = resolve_effective_policy(&state.db, project_id)?;
-    let policy = arena_permission_policy(isolation, &project_policy);
+    let policy = mode_permission_policy(isolation, &project_policy);
     let mut suite = ToolSuite::new(
         workspace_roots.to_vec(),
         policy,
@@ -2749,8 +2749,8 @@ fn worker_record_to_lane(w: &SwarmWorkerRecord) -> ModeLaneStatus {
 fn emit_swarm_progress(state: &AppState, record: &SwarmRunRecord, phase: &str, summary: &str) {
     let lanes: Vec<ModeLaneStatus> = record.workers.iter().map(worker_record_to_lane).collect();
 
-    state.emit_ui_event(
-        MODE_PROGRESS_EVENT,
+    emit_mode_progress(
+        state,
         &ModeProgressEvent {
             mode_id: "swarm".to_string(),
             run_id: record.id.clone(),
@@ -3375,7 +3375,7 @@ mod tests {
 
         let suite = ToolSuite::new(
             vec![ws_dir.path().to_path_buf()],
-            arena_permission_policy(
+            mode_permission_policy(
                 IsolationLevel::OverlayCow,
                 &seri_tools::PermissionPolicy::default(),
             ),
@@ -3530,7 +3530,7 @@ mod tests {
 
         let suite = ToolSuite::new(
             vec![ws_dir.path().to_path_buf()],
-            arena_permission_policy(
+            mode_permission_policy(
                 IsolationLevel::OverlayCow,
                 &seri_tools::PermissionPolicy::default(),
             ),
@@ -3625,7 +3625,7 @@ mod tests {
         let emitted: Arc<StdMutex<Vec<serde_json::Value>>> = Arc::new(StdMutex::new(Vec::new()));
         let emitted_cb = Arc::clone(&emitted);
         state.set_ui_event_emitter(Arc::new(move |event_name, payload| {
-            if event_name == MODE_PROGRESS_EVENT {
+            if event_name == crate::state::MODE_PROGRESS_EVENT {
                 emitted_cb.lock().unwrap().push(payload);
             }
         }));

@@ -1,0 +1,1022 @@
+import type { SessionSummary } from "../../bindings/tauri";
+import { formatError, GENERAL_PROJECT_ID } from "../../lib/ipc";
+import {
+  type AppState,
+  createInitialAppState,
+  evictSessionData,
+  resolveFallbackProjectId,
+  type SliceCreator,
+  setFlagInRecord,
+  type WorkspaceSlice,
+} from "./types";
+
+export const createWorkspaceSlice: SliceCreator<WorkspaceSlice> = (ctx) => {
+  const {
+    client,
+    liveStreamStore,
+    set,
+    get,
+    foregroundCompletedAt,
+    foregroundActiveSessions,
+    backgroundStreamBuffers,
+    checkedNoPersistentSessions,
+    checkedNoSwarmSessions,
+    inFlightCheckpoints,
+    getOrCreateBackgroundStreamBuffer,
+    disposeBackgroundStreamBuffer,
+    clearAllSwarmProgressCoalescers,
+    cleanupSessionSideEffects,
+    applyTranscriptLru,
+    touchTranscriptLru,
+    applyNonDeltaTurnEvent,
+    reconcileSelectedModel,
+    upsertSessionInList,
+    recordNavEntry,
+    reconcileCachedSessionModel,
+    isTranscriptFresh,
+    activateSession,
+    loadSessionsForProject,
+  } = ctx;
+
+  return {
+    async bootstrap() {
+      set({ loading: true, error: null });
+      try {
+        // Launch Stage 1 (appInfo, listProjects) and all 7 project-independent global IPCs concurrently at T=0.
+        const appInfoPromise = client.appInfo();
+        const projectsPromise = client.listProjects(get().includeArchived);
+        const globalDataPromise = Promise.all([
+          client.listProviderStatuses().catch(() => get().providerStatuses),
+          client.listSubscriptionsOverview().catch(() => get().subscriptionsOverview),
+          client.listCredentialAccounts().catch(() => get().credentialAccounts),
+          client.listCatalogModels(false).catch(() => get().catalogModels),
+          client.getModelVisibility().catch(() => get().modelVisibility),
+          client.getPermissionPolicy(null).catch(() => get().globalPermissionPolicy),
+          client.listPendingReviews().catch(() => get().pendingReviews),
+        ]).then(
+          ([
+            providerStatuses,
+            subscriptionsOverview,
+            credentialAccounts,
+            catalogModels,
+            modelVisibility,
+            globalPolicy,
+            pendingReviews,
+          ]) => {
+            set({
+              providerStatuses,
+              subscriptionsOverview,
+              credentialAccounts,
+              catalogModels,
+              modelVisibility,
+              pendingReviews,
+              globalPermissionPolicy: globalPolicy,
+            });
+            reconcileSelectedModel();
+          },
+        );
+
+        const [appInfo, projects] = await Promise.all([appInfoPromise, projectsPromise]);
+        const activeProjectId = resolveFallbackProjectId(projects, get().activeProjectId);
+
+        // Load active project's sessions first while fetching other projects' sessions and project metadata concurrently.
+        const activeSessionsPromise = client.listSessions(activeProjectId).catch(() => []);
+        const projectScopedPromise = Promise.all([
+          client.getPermissionPolicy(activeProjectId).catch(() => null),
+          client.listActiveSkills(activeProjectId).catch(() => get().activeSkills),
+        ]).then(([projectPolicy, activeSkills]) => {
+          set((state) => ({
+            activeSkills,
+            projectPermissionPolicyByProject: projectPolicy
+              ? { ...state.projectPermissionPolicyByProject, [activeProjectId]: projectPolicy }
+              : state.projectPermissionPolicyByProject,
+          }));
+        });
+
+        const otherProjects = projects.filter((project) => project.id !== activeProjectId);
+        const otherSessionsPromise =
+          otherProjects.length > 0
+            ? Promise.all(
+                otherProjects.map(async (project) => {
+                  const list = await client.listSessions(project.id).catch(() => []);
+                  return [project.id, list] as const;
+                }),
+              ).then((entries) => {
+                set((state) => {
+                  const nextByProject = { ...state.sessionsByProject };
+                  for (const [pid, list] of entries) {
+                    nextByProject[pid] = list;
+                  }
+                  return { sessionsByProject: nextByProject };
+                });
+              })
+            : Promise.resolve();
+
+        const activeSessions = await activeSessionsPromise;
+        const nextSessionId = activeSessions.some((session) => session.id === get().activeSessionId)
+          ? get().activeSessionId
+          : (activeSessions[0]?.id ?? null);
+
+        set((state) => ({
+          appInfo,
+          projects,
+          activeProjectId,
+          sessionsByProject: {
+            ...state.sessionsByProject,
+            [activeProjectId]: activeSessions,
+          },
+          activeSessionId: nextSessionId,
+          navHistory: [{ projectId: activeProjectId, sessionId: nextSessionId }],
+          navIndex: 0,
+          loading: false,
+        }));
+
+        // Immediately start loading the active transcript; defer checkpoints until CheckpointPanel opens.
+        const transcriptPromise = nextSessionId
+          ? get().loadTranscript(nextSessionId)
+          : Promise.resolve(null);
+
+        await Promise.all([
+          transcriptPromise,
+          globalDataPromise,
+          projectScopedPromise,
+          otherSessionsPromise,
+        ]);
+      } catch (err) {
+        set({ loading: false, error: formatError(err) });
+      }
+    },
+
+    async selectProject(projectId) {
+      set({ activeProjectId: projectId, error: null });
+      try {
+        const [, , activeSkills] = await Promise.all([
+          loadSessionsForProject(projectId),
+          get().loadPermissionPolicy(projectId),
+          client.listActiveSkills(projectId).catch(() => []),
+        ]);
+        set({ activeSkills });
+        recordNavEntry(projectId, get().activeSessionId);
+      } catch (err) {
+        set({ error: formatError(err) });
+      }
+    },
+
+    async createProject(input) {
+      set({ error: null });
+      try {
+        const created = await client.createProject(input);
+        const projects = await client.listProjects(get().includeArchived);
+        set((state) => ({
+          projects,
+          activeProjectId: created.id,
+          sessionsByProject: {
+            ...state.sessionsByProject,
+            [created.id]: [],
+          },
+          activeSessionId: null,
+          newProjectModalOpen: false,
+        }));
+        return created;
+      } catch (err) {
+        set({ error: formatError(err) });
+        return null;
+      }
+    },
+
+    async updateProject(id, input) {
+      set({ error: null });
+      try {
+        const updated = await client.updateProject(id, input);
+        const projects = await client.listProjects(get().includeArchived);
+        const previousActiveId = get().activeProjectId;
+        const nextActiveId = resolveFallbackProjectId(projects, previousActiveId);
+        set({ projects, activeProjectId: nextActiveId });
+        if (nextActiveId !== previousActiveId) {
+          await loadSessionsForProject(nextActiveId);
+        }
+        return updated;
+      } catch (err) {
+        set({ error: formatError(err) });
+        return null;
+      }
+    },
+
+    async deleteProject(id) {
+      set({ error: null });
+      try {
+        await client.deleteProject(id);
+        const projects = await client.listProjects(get().includeArchived);
+        const wasActive = get().activeProjectId === id;
+        const nextActiveId = resolveFallbackProjectId(
+          projects,
+          wasActive ? GENERAL_PROJECT_ID : get().activeProjectId,
+        );
+        const removedSessions = get().sessionsByProject[id] ?? [];
+        for (const session of removedSessions) {
+          foregroundActiveSessions.delete(session.id);
+          cleanupSessionSideEffects(session.id);
+        }
+
+        set((state) => {
+          const { [id]: _removed, ...remainingSessions } = state.sessionsByProject;
+          let working: AppState = state;
+          const evictedPatch: Partial<AppState> = {};
+          for (const session of removedSessions) {
+            const patch = evictSessionData(working, session.id);
+            working = { ...working, ...patch };
+            Object.assign(evictedPatch, patch);
+          }
+          const removedIds = new Set(removedSessions.map((s) => s.id));
+          return {
+            ...evictedPatch,
+            projects,
+            activeProjectId: nextActiveId,
+            sessionsByProject: remainingSessions,
+            splitSessionId:
+              state.splitSessionId && removedIds.has(state.splitSessionId)
+                ? null
+                : state.splitSessionId,
+          };
+        });
+
+        if (wasActive) {
+          await loadSessionsForProject(nextActiveId);
+        }
+        return true;
+      } catch (err) {
+        set({ error: formatError(err) });
+        return false;
+      }
+    },
+
+    async setIncludeArchived(include) {
+      set({ includeArchived: include, error: null });
+      try {
+        const projects = await client.listProjects(include);
+        const previousActiveId = get().activeProjectId;
+        const nextActiveId = resolveFallbackProjectId(projects, previousActiveId);
+        set({ projects, activeProjectId: nextActiveId });
+        if (nextActiveId !== previousActiveId) {
+          await loadSessionsForProject(nextActiveId);
+        }
+      } catch (err) {
+        set({ error: formatError(err) });
+      }
+    },
+
+    async selectSession(sessionId, projectId) {
+      const targetProjectId = projectId ?? get().activeProjectId;
+      await activateSession(targetProjectId, sessionId, "record");
+    },
+
+    async goBackSession() {
+      const { navHistory, navIndex } = get();
+      if (navIndex <= 0) {
+        return;
+      }
+      const nextIndex = navIndex - 1;
+      const target = navHistory[nextIndex];
+      if (!target) {
+        return;
+      }
+      await activateSession(target.projectId, target.sessionId, nextIndex);
+    },
+
+    async goForwardSession() {
+      const { navHistory, navIndex } = get();
+      if (navIndex < 0 || navIndex >= navHistory.length - 1) {
+        return;
+      }
+      const nextIndex = navIndex + 1;
+      const target = navHistory[nextIndex];
+      if (!target) {
+        return;
+      }
+      await activateSession(target.projectId, target.sessionId, nextIndex);
+    },
+
+    setCheckpointsOpen(open) {
+      const wasOpen = get().checkpointsOpen;
+      set({ checkpointsOpen: open });
+      if (open && !wasOpen) {
+        const sid = get().activeSessionId;
+        if (sid) {
+          void get().loadCheckpoints(sid);
+        }
+      }
+    },
+
+    toggleCheckpointsOpen() {
+      const nextOpen = !get().checkpointsOpen;
+      set({ checkpointsOpen: nextOpen });
+      if (nextOpen) {
+        const sid = get().activeSessionId;
+        if (sid) {
+          void get().loadCheckpoints(sid);
+        }
+      }
+    },
+
+    async startNewConversation(targetProjectId) {
+      const projectId = targetProjectId ?? get().activeProjectId;
+      const switchingProject = projectId !== get().activeProjectId;
+      set({
+        activeProjectId: projectId,
+        activeSessionId: null,
+        checkpointsOpen: false,
+        error: null,
+      });
+      recordNavEntry(projectId, null);
+      if (switchingProject) {
+        try {
+          const [sessions, , activeSkills] = await Promise.all([
+            client.listSessions(projectId),
+            get().loadPermissionPolicy(projectId),
+            client.listActiveSkills(projectId).catch(() => []),
+          ]);
+          set((state) => ({
+            sessionsByProject: {
+              ...state.sessionsByProject,
+              [projectId]: sessions,
+            },
+            activeSkills,
+          }));
+        } catch (err) {
+          set({ error: formatError(err) });
+        }
+      }
+    },
+
+    async createSession(title, targetProjectId) {
+      const projectId = targetProjectId ?? get().activeProjectId;
+      set({ error: null });
+      try {
+        const created = await client.createSession({ projectId, title: title ?? null });
+        set((state) => {
+          const existing = state.sessionsByProject[projectId] ?? [];
+          return {
+            activeProjectId: projectId,
+            sessionsByProject: {
+              ...state.sessionsByProject,
+              [projectId]: [created, ...existing],
+            },
+            activeSessionId: created.id,
+            checkpointsOpen: false,
+          };
+        });
+        recordNavEntry(projectId, created.id);
+        await get().loadTranscript(created.id);
+        return created;
+      } catch (err) {
+        set({ error: formatError(err) });
+        return null;
+      }
+    },
+
+    async deleteSession(id) {
+      set({ error: null });
+      try {
+        await client.deleteSession(id);
+        foregroundActiveSessions.delete(id);
+        cleanupSessionSideEffects(id);
+        let nextActiveId: string | null = null;
+        set((state) => {
+          const updatedByProject: Record<string, SessionSummary[]> = {};
+          for (const [projectId, list] of Object.entries(state.sessionsByProject)) {
+            updatedByProject[projectId] = list.filter((session) => session.id !== id);
+          }
+          const activeList = updatedByProject[state.activeProjectId] ?? [];
+          nextActiveId =
+            state.activeSessionId === id ? (activeList[0]?.id ?? null) : state.activeSessionId;
+
+          const evicted = evictSessionData(state, id);
+
+          return {
+            ...evicted,
+            sessionsByProject: updatedByProject,
+            activeSessionId: nextActiveId,
+            splitSessionId: state.splitSessionId === id ? null : state.splitSessionId,
+            activeStreamingSessionIds: setFlagInRecord(state.activeStreamingSessionIds, id, false),
+            arenaRunningSessionId:
+              state.arenaRunningSessionId === id ? null : state.arenaRunningSessionId,
+            arenaCancellingSessionId:
+              state.arenaCancellingSessionId === id ? null : state.arenaCancellingSessionId,
+            composerDraftRequest:
+              state.composerDraftRequest?.sessionId === id ? null : state.composerDraftRequest,
+          };
+        });
+        if (nextActiveId) {
+          const state = get();
+          if (isTranscriptFresh(state, nextActiveId)) {
+            touchTranscriptLru(nextActiveId, { activeSessionId: nextActiveId });
+            const cached = state.transcriptsBySession[nextActiveId];
+            if (cached) {
+              reconcileCachedSessionModel(cached.session);
+            }
+          } else {
+            await get().loadTranscript(nextActiveId);
+          }
+        }
+        return true;
+      } catch (err) {
+        set({ error: formatError(err) });
+        return false;
+      }
+    },
+
+    async pickFolders() {
+      try {
+        return await client.pickFolders();
+      } catch (err) {
+        set({ error: formatError(err) });
+        return [];
+      }
+    },
+
+    toggleSidebar() {
+      set((state) => ({ sidebarOpen: !state.sidebarOpen }));
+    },
+
+    openSettings(section, subTab) {
+      set((state) => {
+        const nextSection = section ?? state.activeSettingsSection;
+        const nextSubTab =
+          subTab !== undefined
+            ? subTab
+            : section && section !== state.activeSettingsSection
+              ? null
+              : state.activeSettingsSubTab;
+        return {
+          settingsOpen: true,
+          activeSettingsSection: nextSection,
+          activeSettingsSubTab: nextSubTab,
+        };
+      });
+    },
+
+    closeSettings() {
+      set({ settingsOpen: false });
+    },
+
+    setActiveSettingsSection(section, subTab) {
+      set({ activeSettingsSection: section, activeSettingsSubTab: subTab ?? null });
+    },
+
+    setNewProjectModalOpen(open) {
+      set({ newProjectModalOpen: open });
+    },
+
+    clearError() {
+      set({ error: null });
+    },
+
+    async renameSession(sessionId, title) {
+      const trimmed = title.trim();
+      if (trimmed.length === 0) {
+        return null;
+      }
+      set({ error: null });
+      try {
+        const updated = await client.updateSessionTitle(sessionId, trimmed);
+        upsertSessionInList(updated);
+        set((state) => {
+          const existing = state.transcriptsBySession[sessionId];
+          if (!existing) {
+            return {};
+          }
+          return {
+            transcriptsBySession: {
+              ...state.transcriptsBySession,
+              [sessionId]: { ...existing, session: updated },
+            },
+          };
+        });
+        return updated;
+      } catch (err) {
+        set({ error: formatError(err) });
+        return null;
+      }
+    },
+
+    async openPathInOs(path) {
+      try {
+        await client.openPathInOs(path);
+      } catch (err) {
+        set({ error: formatError(err) });
+      }
+    },
+
+    setCommandPaletteOpen(open, category) {
+      set((state) => ({
+        commandPaletteOpen: open,
+        commandPaletteCategory: category ?? (open ? state.commandPaletteCategory : "all"),
+      }));
+      if (open) {
+        const state = get();
+        if (state.activeSessionId && !(state.activeSessionId in state.checkpointsBySession)) {
+          void get().loadCheckpoints(state.activeSessionId);
+        }
+      }
+    },
+
+    setCommandPaletteCategory(category) {
+      set({ commandPaletteCategory: category });
+    },
+
+    toggleCommandPalette(category) {
+      let opened = false;
+      set((state) => {
+        const nextOpen = !state.commandPaletteOpen;
+        opened = nextOpen;
+        return {
+          commandPaletteOpen: nextOpen,
+          commandPaletteCategory: nextOpen ? (category ?? "all") : "all",
+        };
+      });
+      if (opened) {
+        const state = get();
+        if (state.activeSessionId && !(state.activeSessionId in state.checkpointsBySession)) {
+          void get().loadCheckpoints(state.activeSessionId);
+        }
+      }
+    },
+
+    async searchSessions(query, projectId = null, limit = 15) {
+      const trimmed = query.trim();
+      if (trimmed.length === 0) {
+        return [];
+      }
+      return client.searchMessages(projectId ?? null, trimmed, limit ?? 15);
+    },
+
+    setNewAgentModalOpen(open) {
+      set({ newAgentModalOpen: open });
+    },
+
+    async setSplitSessionId(sessionId) {
+      if (!sessionId || sessionId === get().activeSessionId) {
+        set({ splitSessionId: null });
+        return;
+      }
+      set({ splitSessionId: sessionId });
+      if (!get().transcriptsBySession[sessionId]) {
+        try {
+          const transcript = await client.loadSessionTranscript(sessionId);
+          const evicted: string[] = [];
+          set((state) => {
+            const { patch, evictedIds } = applyTranscriptLru(state, sessionId, transcript, {
+              splitSessionId: sessionId,
+            });
+            evicted.push(...evictedIds);
+            return {
+              ...patch,
+              plansBySession: {
+                ...(patch.plansBySession ?? state.plansBySession),
+                [sessionId]: transcript.plans,
+              },
+              todosBySession: {
+                ...(patch.todosBySession ?? state.todosBySession),
+                [sessionId]: transcript.todos,
+              },
+            };
+          });
+          for (const id of evicted) {
+            cleanupSessionSideEffects(id);
+          }
+        } catch {
+          // Keep split pane resilient if transcript load fails transiently.
+        }
+      } else {
+        touchTranscriptLru(sessionId, { splitSessionId: sessionId });
+      }
+    },
+
+    async createAgentSession(input, selectCreated = true) {
+      set({ error: null });
+      try {
+        const created = await client.createAgentSession(input);
+        const list = await client.listSessions(created.projectId);
+        set((state) => ({
+          sessionsByProject: {
+            ...state.sessionsByProject,
+            [created.projectId]: list,
+          },
+          newAgentModalOpen: false,
+        }));
+        if (created.workspaceMode === "worktree") {
+          void get().refreshWorktreeStatus(created.id);
+        }
+        if (selectCreated) {
+          await get().selectSession(created.id, created.projectId);
+        }
+        return created;
+      } catch (err) {
+        set({ error: formatError(err) });
+        return null;
+      }
+    },
+
+    async updateSessionAgentConfig(input) {
+      set({ error: null });
+      try {
+        const updated = await client.updateSessionAgentConfig(input);
+        set((state) => {
+          const existing = state.sessionsByProject[updated.projectId] ?? [];
+          const nextList = existing.some((s) => s.id === updated.id)
+            ? existing.map((s) => (s.id === updated.id ? updated : s))
+            : [updated, ...existing];
+          return {
+            sessionsByProject: {
+              ...state.sessionsByProject,
+              [updated.projectId]: nextList,
+            },
+            sessionsById: {
+              ...state.sessionsById,
+              [updated.id]: updated,
+            },
+          };
+        });
+        return updated;
+      } catch (err) {
+        set({ error: formatError(err) });
+        return null;
+      }
+    },
+
+    async sendSessionMail(input) {
+      set({ error: null });
+      try {
+        const response = await client.sendSessionMail(input);
+        const list = await client.listSessions(input.projectId).catch(() => null);
+        if (list) {
+          set((state) => ({
+            sessionsByProject: {
+              ...state.sessionsByProject,
+              [input.projectId]: list,
+            },
+          }));
+        }
+        return response;
+      } catch (err) {
+        set({ error: formatError(err) });
+        return null;
+      }
+    },
+
+    async refreshWorktreeStatus(sessionId) {
+      try {
+        const status = await client.getSessionWorktreeStatus(sessionId);
+        set((state) => ({
+          worktreeStatusBySession: {
+            ...state.worktreeStatusBySession,
+            [sessionId]: status,
+          },
+        }));
+        return status;
+      } catch {
+        set((state) => ({
+          worktreeStatusBySession: {
+            ...state.worktreeStatusBySession,
+            [sessionId]: null,
+          },
+        }));
+        return null;
+      }
+    },
+
+    async applySessionWorktree(sessionId) {
+      set({ error: null });
+      try {
+        const outcome = await client.applySessionWorktree(sessionId);
+        void get().refreshWorktreeStatus(sessionId);
+        return outcome;
+      } catch (err) {
+        set({ error: formatError(err) });
+        return null;
+      }
+    },
+
+    async discardSessionWorktree(sessionId) {
+      set({ error: null });
+      try {
+        const updated = await client.discardSessionWorktree(sessionId);
+        set((state) => {
+          const list = state.sessionsByProject[updated.projectId] ?? [];
+          return {
+            sessionsByProject: {
+              ...state.sessionsByProject,
+              [updated.projectId]: list.map((s) => (s.id === updated.id ? updated : s)),
+            },
+            worktreeStatusBySession: {
+              ...state.worktreeStatusBySession,
+              [sessionId]: null,
+            },
+          };
+        });
+        return updated;
+      } catch (err) {
+        set({ error: formatError(err) });
+        return null;
+      }
+    },
+
+    async pruneOrphanWorktrees() {
+      set({ error: null });
+      const removed = await client.pruneOrphanWorktrees();
+      await get().runDiagnostics(get().activeProjectId);
+      return removed;
+    },
+
+    handleBackgroundTurnEvent(payload) {
+      const { sessionId, event } = payload;
+      if (foregroundActiveSessions.has(sessionId)) {
+        return;
+      }
+
+      if (!liveStreamStore.getState().streamingBySession[sessionId]?.turnActive) {
+        liveStreamStore.getState().patchSessionStream(sessionId, (current) => ({
+          ...current,
+          turnActive: true,
+          startedAtMs: current.startedAtMs ?? Date.now(),
+          errorMessage: null,
+        }));
+        set((state) => {
+          const nextActive = setFlagInRecord(state.activeStreamingSessionIds, sessionId, true);
+          const hasErr = Boolean(state.streamErrorBySession[sessionId]);
+          if (nextActive === state.activeStreamingSessionIds && !hasErr) {
+            return {};
+          }
+          return {
+            activeStreamingSessionIds: nextActive,
+            ...(hasErr
+              ? {
+                  streamErrorBySession: {
+                    ...state.streamErrorBySession,
+                    [sessionId]: null,
+                  },
+                }
+              : {}),
+          };
+        });
+      }
+
+      if (event.type === "text-delta") {
+        getOrCreateBackgroundStreamBuffer(sessionId).pushText(event.text);
+        return;
+      }
+      if (event.type === "reasoning-delta") {
+        getOrCreateBackgroundStreamBuffer(sessionId).pushReasoning(event.text);
+        return;
+      }
+
+      backgroundStreamBuffers.get(sessionId)?.flush();
+      applyNonDeltaTurnEvent(sessionId, event);
+    },
+
+    handleSessionStateChanged(payload) {
+      const { sessionId, projectId, agentState, unreadMailCount, updatedAtMs } = payload;
+      const isForeground = foregroundActiveSessions.has(sessionId);
+      const list = get().sessionsByProject[projectId] ?? [];
+      const existingSession = list.find((s) => s.id === sessionId);
+
+      if (!existingSession) {
+        void client
+          .listSessions(projectId)
+          .then((fresh) => {
+            set((state) => ({
+              sessionsByProject: {
+                ...state.sessionsByProject,
+                [projectId]: fresh,
+              },
+            }));
+          })
+          .catch(() => {});
+      } else {
+        set((state) => ({
+          sessionsByProject: {
+            ...state.sessionsByProject,
+            [projectId]: (state.sessionsByProject[projectId] ?? []).map((s) =>
+              s.id === sessionId
+                ? {
+                    ...s,
+                    agentState,
+                    unreadMailCount,
+                    ...(updatedAtMs !== undefined ? { updatedAtMs } : {}),
+                  }
+                : s,
+            ),
+          },
+          pendingInterruptBySession:
+            agentState !== "waiting-human" && state.pendingInterruptBySession[sessionId]
+              ? { ...state.pendingInterruptBySession, [sessionId]: null }
+              : state.pendingInterruptBySession,
+        }));
+      }
+
+      if (isForeground) {
+        return;
+      }
+
+      if (agentState === "working") {
+        const alreadyStreaming = Boolean(
+          liveStreamStore.getState().streamingBySession[sessionId]?.turnActive,
+        );
+        if (!alreadyStreaming) {
+          liveStreamStore.getState().startSessionStream(sessionId);
+          set((state) => ({
+            subagentsBySession: {
+              ...state.subagentsBySession,
+              [sessionId]: [],
+            },
+            activeStreamingSessionIds: setFlagInRecord(
+              state.activeStreamingSessionIds,
+              sessionId,
+              true,
+            ),
+            ...(state.streamErrorBySession[sessionId]
+              ? {
+                  streamErrorBySession: {
+                    ...state.streamErrorBySession,
+                    [sessionId]: null,
+                  },
+                }
+              : {}),
+          }));
+        }
+        return;
+      }
+
+      if (agentState === "idle" || agentState === "error") {
+        disposeBackgroundStreamBuffer(sessionId);
+        const recentlyCompletedForeground =
+          Date.now() - (foregroundCompletedAt.get(sessionId) ?? 0) < 2_000;
+        const isVisible = get().activeSessionId === sessionId || get().splitSessionId === sessionId;
+
+        if (isVisible && !recentlyCompletedForeground) {
+          void client
+            .loadSessionTranscript(sessionId)
+            .then((transcript) => {
+              const prevError =
+                agentState === "error"
+                  ? (liveStreamStore.getState().streamingBySession[sessionId]?.errorMessage ?? null)
+                  : null;
+              liveStreamStore.getState().clearSessionLiveState(sessionId, {
+                preserveErrorMessage: prevError,
+              });
+              const evictedAfterBg: string[] = [];
+              set((state) => {
+                const { patch, evictedIds } = applyTranscriptLru(state, sessionId, transcript);
+                evictedAfterBg.push(...evictedIds);
+                const baseErrors = patch.streamErrorBySession ?? state.streamErrorBySession;
+                return {
+                  ...patch,
+                  plansBySession: {
+                    ...(patch.plansBySession ?? state.plansBySession),
+                    [sessionId]: transcript.plans,
+                  },
+                  todosBySession: {
+                    ...(patch.todosBySession ?? state.todosBySession),
+                    [sessionId]: transcript.todos,
+                  },
+                  activeStreamingSessionIds: setFlagInRecord(
+                    state.activeStreamingSessionIds,
+                    sessionId,
+                    false,
+                  ),
+                  ...(prevError !== (baseErrors[sessionId] ?? null)
+                    ? {
+                        streamErrorBySession: {
+                          ...baseErrors,
+                          [sessionId]: prevError,
+                        },
+                      }
+                    : {}),
+                };
+              });
+              for (const id of evictedAfterBg) {
+                cleanupSessionSideEffects(id);
+              }
+            })
+            .catch(() => {
+              liveStreamStore.getState().patchSessionStream(sessionId, (current) => ({
+                ...current,
+                turnActive: false,
+                startedAtMs: null,
+              }));
+              set((state) => ({
+                activeStreamingSessionIds: setFlagInRecord(
+                  state.activeStreamingSessionIds,
+                  sessionId,
+                  false,
+                ),
+              }));
+            });
+        } else if (!recentlyCompletedForeground) {
+          const prevError =
+            agentState === "error"
+              ? (liveStreamStore.getState().streamingBySession[sessionId]?.errorMessage ?? null)
+              : null;
+          liveStreamStore.getState().clearSessionLiveState(sessionId, {
+            preserveErrorMessage: prevError,
+          });
+          set((state) => {
+            const nextTranscripts = { ...state.transcriptsBySession };
+            delete nextTranscripts[sessionId];
+            return {
+              transcriptsBySession: nextTranscripts,
+              transcriptLruOrder: state.transcriptLruOrder.filter((id) => id !== sessionId),
+              activeStreamingSessionIds: setFlagInRecord(
+                state.activeStreamingSessionIds,
+                sessionId,
+                false,
+              ),
+              ...(prevError !== (state.streamErrorBySession[sessionId] ?? null)
+                ? {
+                    streamErrorBySession: {
+                      ...state.streamErrorBySession,
+                      [sessionId]: prevError,
+                    },
+                  }
+                : {}),
+            };
+          });
+        }
+      }
+    },
+
+    handleMailboxUpdated(payload) {
+      const { projectId, toSessionId, unreadMailCount } = payload;
+      set((state) => ({
+        sessionsByProject: {
+          ...state.sessionsByProject,
+          [projectId]: (state.sessionsByProject[projectId] ?? []).map((s) =>
+            s.id === toSessionId ? { ...s, unreadMailCount } : s,
+          ),
+        },
+      }));
+    },
+
+    handleSessionInterruptRequested(payload) {
+      const { sessionId, projectId, request } = payload;
+      set((state) => ({
+        pendingInterruptBySession: {
+          ...state.pendingInterruptBySession,
+          [sessionId]: request,
+        },
+        sessionsByProject: {
+          ...state.sessionsByProject,
+          [projectId]: (state.sessionsByProject[projectId] ?? []).map((s) =>
+            s.id === sessionId ? { ...s, agentState: "waiting-human" } : s,
+          ),
+        },
+      }));
+    },
+
+    clearSessionLiveState(sessionId, options) {
+      disposeBackgroundStreamBuffer(sessionId);
+      liveStreamStore.getState().clearSessionLiveState(sessionId, options);
+      const preserveError = options?.removeEntry ? null : (options?.preserveErrorMessage ?? null);
+      set((state) => {
+        const nextActive = setFlagInRecord(state.activeStreamingSessionIds, sessionId, false);
+        if (options?.removeEntry) {
+          const { [sessionId]: _err, ...remainingErrors } = state.streamErrorBySession;
+          return {
+            activeStreamingSessionIds: nextActive,
+            streamErrorBySession: remainingErrors,
+          };
+        }
+        const prevErr = state.streamErrorBySession[sessionId] ?? null;
+        if (nextActive === state.activeStreamingSessionIds && prevErr === preserveError) {
+          return {};
+        }
+        return {
+          activeStreamingSessionIds: nextActive,
+          ...(prevErr !== preserveError
+            ? {
+                streamErrorBySession: {
+                  ...state.streamErrorBySession,
+                  [sessionId]: preserveError,
+                },
+              }
+            : {}),
+        };
+      });
+    },
+
+    reset() {
+      for (const buffer of backgroundStreamBuffers.values()) {
+        buffer.dispose();
+      }
+      backgroundStreamBuffers.clear();
+      clearAllSwarmProgressCoalescers();
+      foregroundActiveSessions.clear();
+      foregroundCompletedAt.clear();
+      checkedNoPersistentSessions.clear();
+      checkedNoSwarmSessions.clear();
+      inFlightCheckpoints.clear();
+      liveStreamStore.getState().reset();
+      set(createInitialAppState(client.mode));
+    },
+  };
+};

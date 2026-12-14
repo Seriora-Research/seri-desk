@@ -133,7 +133,7 @@ async fn resolve_archivist_execution_target(
     cancel: &CancellationToken,
 ) -> Option<ResolvedArchivistTarget> {
     if let Some(ref curator) = config.curator_model {
-        if crate::arena::is_acp_provider_id(&curator.provider_id) {
+        if crate::mode_runner::is_acp_provider_id(&curator.provider_id) {
             return None;
         }
         match resolve_turn_target(

@@ -6,13 +6,13 @@ use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use seri_core::{
     compile_reflex_from_messages, evaluate_assertions, render_step_arguments, CompiledReflexDraft,
-    ConversationArchive, ProviderSummaryGenerator, SummaryGenerator, SummaryRequest,
+    ConversationArchive, InterruptGate, ProviderSummaryGenerator, SummaryGenerator, SummaryRequest,
     ToolCallContext, ToolExecutionOutcome, ToolExecutor,
 };
 use seri_extensions::{
@@ -24,7 +24,9 @@ use seri_storage::models::{
     ReflexStep, ReflexStepResult, ReflexStepStatus, ReviewProposalKind, SaveReflexInput,
 };
 use seri_storage::redact::redact_text;
-use seri_tools::{PostToolHook, PreToolHook, ToolSuite};
+use seri_tools::{
+    CategoryAction, PermissionMode, PermissionPolicy, PostToolHook, PreToolHook, ToolSuite,
+};
 use tokio_util::sync::CancellationToken;
 
 use crate::chat::routing::resolve_turn_target;
@@ -422,6 +424,110 @@ pub(crate) async fn run_reflex_impl(
         },
     )
     .await
+}
+
+fn headless_reflex_policy(mut policy: PermissionPolicy) -> PermissionPolicy {
+    if policy.mode != PermissionMode::Auto {
+        let clamp_ask = |action: CategoryAction| match action {
+            CategoryAction::Ask => CategoryAction::Deny,
+            other => other,
+        };
+        policy.outside_project_read = clamp_ask(policy.outside_project_read);
+        policy.project_write = clamp_ask(policy.project_write);
+        policy.outside_project_write = clamp_ask(policy.outside_project_write);
+        policy.shell = clamp_ask(policy.shell);
+        policy.web_fetch = clamp_ask(policy.web_fetch);
+        policy.web_search = clamp_ask(policy.web_search);
+        policy.mcp = clamp_ask(policy.mcp);
+    } else if policy.outside_project_write == CategoryAction::Ask {
+        policy.outside_project_write = CategoryAction::Deny;
+    }
+    policy
+}
+
+#[derive(Debug)]
+pub(crate) enum ScheduledReflexOutcome {
+    Finished {
+        reflex_name: String,
+        run: ReflexRunRecord,
+    },
+    TimedOut {
+        reflex_name: String,
+    },
+}
+
+pub(crate) async fn run_reflex_scheduled_impl(
+    state: &AppState,
+    reflex_id: &str,
+    max_duration_seconds: u32,
+) -> Result<ScheduledReflexOutcome, String> {
+    let trimmed = reflex_id.trim();
+    if trimmed.is_empty() {
+        return Err("Scheduled Reflex ID cannot be empty.".to_string());
+    }
+    let reflex = state
+        .db
+        .get_reflex(trimmed)
+        .map_err(|err| err.to_string())?
+        .ok_or_else(|| format!("Scheduled Reflex '{trimmed}' not found."))?;
+    let reflex_name = reflex.name.clone();
+
+    let project = state
+        .db
+        .get_project(&reflex.project_id)
+        .map_err(|err| err.to_string())?
+        .ok_or_else(|| format!("Project '{}' not found.", reflex.project_id))?;
+
+    let workspace_roots: Vec<PathBuf> = project.roots.iter().map(PathBuf::from).collect();
+    let effective_policy =
+        headless_reflex_policy(resolve_effective_policy(&state.db, &project.id)?);
+    let effective_extensions = state
+        .plugins
+        .resolve_effective_extensions(&state.db, &project.id, &workspace_roots)
+        .unwrap_or_default();
+    let hook_runner = Arc::new(HookRunner::new(
+        state.db.clone(),
+        project.id.clone(),
+        workspace_roots.clone(),
+        effective_extensions.hook_dirs.clone(),
+    ));
+
+    let tool_suite = Arc::new(
+        ToolSuite::new(
+            workspace_roots.clone(),
+            effective_policy,
+            InterruptGate::new(),
+        )
+        .map_err(|err| err.to_string())?
+        .with_http_client(state.web_http_client.clone())
+        .with_eol_cache(Arc::clone(&state.eol_cache))
+        .with_lsp_manager(Arc::clone(&state.lsp))
+        .with_browser_manager(Arc::clone(&state.browser))
+        .with_web_search_config(resolve_web_search_config(state))
+        .with_checkpoint_store(Arc::clone(&state.checkpoints))
+        .with_pre_tool_hook(Arc::clone(&hook_runner) as Arc<dyn PreToolHook>)
+        .with_post_tool_hook(hook_runner as Arc<dyn PostToolHook>),
+    );
+
+    let ui_state = state.clone();
+    let timeout_dur = Duration::from_secs(u64::from(max_duration_seconds.max(1)));
+    let exec_fut = execute_reflex_with_deps(
+        state,
+        &reflex,
+        workspace_roots,
+        BTreeMap::new(),
+        tool_suite as Arc<dyn ToolExecutor>,
+        None,
+        move |event| {
+            ui_state.emit_ui_event(REFLEX_RUN_EVENT, &event);
+        },
+    );
+
+    match tokio::time::timeout(timeout_dur, exec_fut).await {
+        Ok(Ok(run)) => Ok(ScheduledReflexOutcome::Finished { reflex_name, run }),
+        Ok(Err(err)) => Err(err),
+        Err(_) => Ok(ScheduledReflexOutcome::TimedOut { reflex_name }),
+    }
 }
 
 fn resolve_reflex_execution_session_id(

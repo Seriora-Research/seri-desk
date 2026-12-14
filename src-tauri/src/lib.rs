@@ -18,6 +18,7 @@ pub mod credentials;
 pub mod desktop;
 pub mod diagnostics;
 pub mod extensions;
+pub mod mode_runner;
 pub mod permissions;
 pub mod persistent;
 pub mod reflex;

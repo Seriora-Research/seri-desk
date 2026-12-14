@@ -896,6 +896,33 @@ impl ScheduleRunStatus {
     }
 }
 
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, specta::Type,
+)]
+#[serde(rename_all = "kebab-case")]
+pub enum ScheduleTargetKind {
+    #[default]
+    Prompt,
+    Reflex,
+}
+
+impl ScheduleTargetKind {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Prompt => "prompt",
+            Self::Reflex => "reflex",
+        }
+    }
+
+    pub fn from_db_str(value: &str) -> Option<Self> {
+        match value {
+            "prompt" => Some(Self::Prompt),
+            "reflex" => Some(Self::Reflex),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ScheduleRecord {
@@ -903,6 +930,10 @@ pub struct ScheduleRecord {
     pub project_id: String,
     pub name: String,
     pub prompt: String,
+    #[serde(default)]
+    pub target_kind: ScheduleTargetKind,
+    #[serde(default)]
+    pub reflex_id: Option<String>,
     pub cadence_kind: ScheduleCadenceKind,
     pub cadence_value: String,
     pub timezone: String,
@@ -930,7 +961,12 @@ pub struct ScheduleRecord {
 pub struct CreateScheduleInput {
     pub project_id: String,
     pub name: String,
+    #[serde(default)]
     pub prompt: String,
+    #[serde(default)]
+    pub target_kind: ScheduleTargetKind,
+    #[serde(default)]
+    pub reflex_id: Option<String>,
     pub cadence_kind: ScheduleCadenceKind,
     pub cadence_value: String,
     pub timezone: Option<String>,
@@ -947,6 +983,8 @@ pub struct CreateScheduleInput {
 pub struct UpdateScheduleInput {
     pub name: Option<String>,
     pub prompt: Option<String>,
+    pub target_kind: Option<ScheduleTargetKind>,
+    pub reflex_id: Option<String>,
     pub cadence_kind: Option<ScheduleCadenceKind>,
     pub cadence_value: Option<String>,
     pub timezone: Option<String>,

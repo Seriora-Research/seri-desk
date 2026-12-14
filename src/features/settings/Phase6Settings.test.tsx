@@ -16,6 +16,8 @@ const SAMPLE_SCHEDULE: ScheduleRecord_Serialize = {
   projectId: GENERAL_PROJECT_ID,
   name: "Nightly audit",
   prompt: "Check workspace status and report anomalies.",
+  targetKind: "prompt",
+  reflexId: null,
   cadenceKind: "cron",
   cadenceValue: "0 2 * * *",
   timezone: "UTC",
@@ -208,6 +210,96 @@ describe("Phase 6 Settings: Automations, Hooks Trust Review, and Diagnostics", (
     await waitFor(() => {
       expect(within(modal).getByText("Buenos Aires digest")).toBeInTheDocument();
       expect(within(modal).getByText("TZ: -03:00")).toBeInTheDocument();
+    });
+  });
+
+  it("creates and runs a 0-Token Reflex schedule in Automations without a prompt", async () => {
+    const client = createPreviewClient({
+      reflexes: [
+        {
+          id: "rfx-lint",
+          projectId: GENERAL_PROJECT_ID,
+          name: "Workspace Lint Check",
+          description: "Runs deterministic workspace lint verification.",
+          sourceSessionId: null,
+          params: [],
+          steps: [
+            {
+              id: "step-1",
+              label: "Read package.json",
+              toolName: "read_file",
+              argumentsJson: '{"path":"package.json"}',
+              assertions: [],
+              continueOnError: false,
+            },
+          ],
+          allowSelfHeal: false,
+          version: 1,
+          runCount: 2,
+          lastRunAtMs: 1_700_000_000_000,
+          lastStatus: "succeeded",
+          createdAtMs: 1_700_000_000_000,
+          updatedAtMs: 1_700_000_000_000,
+        },
+      ],
+    });
+    const store = createAppStore(client);
+    render(<App store={store} />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("settings-btn")).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByTestId("settings-btn"));
+    const modal = await screen.findByTestId("settings-modal");
+    fireEvent.click(within(modal).getByTestId("settings-nav-automations"));
+
+    await waitFor(() => {
+      expect(within(modal).getByTestId("automations-settings")).toBeInTheDocument();
+      expect(within(modal).getByTestId("schedule-target-reflex")).toBeInTheDocument();
+    });
+
+    // Switch action type to 0-Token Reflex -> hides Prompt textarea and web toggle, shows Reflex selector.
+    fireEvent.click(within(modal).getByTestId("schedule-target-reflex"));
+    await waitFor(() => {
+      expect(within(modal).getByTestId("schedule-reflex-select")).toBeInTheDocument();
+      expect(within(modal).queryByTestId("schedule-prompt-input")).not.toBeInTheDocument();
+      expect(within(modal).queryByTestId("schedule-allow-web-toggle")).not.toBeInTheDocument();
+    });
+
+    fireEvent.change(within(modal).getByTestId("schedule-name-input"), {
+      target: { value: "Hourly Lint Reflex" },
+    });
+    fireEvent.change(within(modal).getByTestId("schedule-cadence-kind"), {
+      target: { value: "interval" },
+    });
+    fireEvent.change(within(modal).getByTestId("schedule-cadence-value"), {
+      target: { value: "3600" },
+    });
+    fireEvent.change(within(modal).getByTestId("schedule-reflex-select"), {
+      target: { value: "rfx-lint" },
+    });
+
+    fireEvent.click(within(modal).getByTestId("schedule-create-submit"));
+
+    await waitFor(() => {
+      expect(within(modal).getByText("Hourly Lint Reflex")).toBeInTheDocument();
+      expect(within(modal).getByText("Reflex: Workspace Lint Check")).toBeInTheDocument();
+    });
+
+    const createdCard = within(modal)
+      .getByText("Hourly Lint Reflex")
+      .closest("article") as HTMLElement;
+    expect(createdCard).toHaveTextContent("0-token Reflex");
+
+    const scheduleId = createdCard.getAttribute("data-testid")?.replace("schedule-card-", "") ?? "";
+    expect(scheduleId).not.toBe("");
+
+    fireEvent.click(within(createdCard).getByTestId(`schedule-run-${scheduleId}`));
+    await waitFor(() => {
+      expect(within(modal).getByTestId(`schedule-card-${scheduleId}`)).toHaveTextContent(
+        'Reflex "Workspace Lint Check" completed (1/1 steps, 0 tokens).',
+      );
     });
   });
 

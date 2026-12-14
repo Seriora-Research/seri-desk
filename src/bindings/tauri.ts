@@ -712,7 +712,9 @@ export type CreateScheduleInput = CreateScheduleInput_Serialize | CreateSchedule
 export type CreateScheduleInput_Deserialize = {
 	projectId: string,
 	name: string,
-	prompt: string,
+	prompt?: string,
+	targetKind?: ScheduleTargetKind,
+	reflexId?: string | null,
 	cadenceKind: ScheduleCadenceKind,
 	cadenceValue: string,
 	timezone?: string | null,
@@ -727,6 +729,8 @@ export type CreateScheduleInput_Serialize = {
 	projectId: string,
 	name: string,
 	prompt: string,
+	targetKind: ScheduleTargetKind,
+	reflexId: string | null,
 	cadenceKind: ScheduleCadenceKind,
 	cadenceValue: string,
 	timezone: string | null,
@@ -2270,6 +2274,8 @@ export type ScheduleRecord_Deserialize = {
 	projectId: string,
 	name: string,
 	prompt: string,
+	targetKind?: ScheduleTargetKind,
+	reflexId?: string | null,
 	cadenceKind: ScheduleCadenceKind,
 	cadenceValue: string,
 	timezone: string,
@@ -2292,6 +2298,8 @@ export type ScheduleRecord_Serialize = {
 	projectId: string,
 	name: string,
 	prompt: string,
+	targetKind: ScheduleTargetKind,
+	reflexId: string | null,
 	cadenceKind: ScheduleCadenceKind,
 	cadenceValue: string,
 	timezone: string,
@@ -2338,6 +2346,8 @@ export type ScheduleRunRecord_Serialize = {
 };
 
 export type ScheduleRunStatus = "claimed" | "running" | "ok" | "timed-out" | "failed" | "paused";
+
+export type ScheduleTargetKind = "prompt" | "reflex";
 
 export type SecretKind = "github-pat" | "github-token" | "aws-access-key" | "anthropic-key" | "sk-key" | "groq-key" | "xai-key" | "google-api-key" | "slack-token" | "gitlab-pat" | "jwt" | "private-key" | "bearer" | "url-credential" | "env-secret" | "withheld";
 
@@ -2964,6 +2974,8 @@ export type UpdateScheduleInput = UpdateScheduleInput_Serialize | UpdateSchedule
 export type UpdateScheduleInput_Deserialize = {
 	name?: string | null,
 	prompt?: string | null,
+	targetKind?: ScheduleTargetKind | null,
+	reflexId?: string | null,
 	cadenceKind?: ScheduleCadenceKind | null,
 	cadenceValue?: string | null,
 	timezone?: string | null,
@@ -2977,6 +2989,8 @@ export type UpdateScheduleInput_Deserialize = {
 export type UpdateScheduleInput_Serialize = {
 	name: string | null,
 	prompt: string | null,
+	targetKind: ScheduleTargetKind | null,
+	reflexId: string | null,
 	cadenceKind: ScheduleCadenceKind | null,
 	cadenceValue: string | null,
 	timezone: string | null,
