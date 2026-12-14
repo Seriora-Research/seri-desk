@@ -124,6 +124,8 @@ export const commands = {
 	getDesktopPreferences: (options?: InvokeOptions) => __TAURI_INVOKE<DesktopPreferences_Serialize>("get_desktop_preferences", undefined, options),
 	updateDesktopPreferences: (preferences: DesktopPreferences_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<DesktopPreferences_Serialize>("update_desktop_preferences", { preferences }, options),
 	checkForUpdates: (options?: InvokeOptions) => __TAURI_INVOKE<UpdateCheckResult_Serialize>("check_for_updates", undefined, options),
+	installAvailableUpdate: (options?: InvokeOptions) => __TAURI_INVOKE<UpdateInstallResult_Serialize>("install_available_update", undefined, options),
+	relaunchApp: (options?: InvokeOptions) => __TAURI_INVOKE<null>("relaunch_app", undefined, options),
 	getWebSearchConfig: (options?: InvokeOptions) => __TAURI_INVOKE<WebSearchConfigView_Serialize>("get_web_search_config", undefined, options),
 	saveWebSearchConfig: (input: SaveWebSearchConfigInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<WebSearchConfigView_Serialize>("save_web_search_config", { input }, options),
 	getSubagentRoleRoutes: (options?: InvokeOptions) => __TAURI_INVOKE<SubagentRoleRoutesView>("get_subagent_role_routes", undefined, options),
@@ -2897,6 +2899,22 @@ export type UpdateCheckResult_Serialize = {
 	notes: string | null,
 };
 
+export type UpdateInstallResult = UpdateInstallResult_Serialize | UpdateInstallResult_Deserialize;
+
+export type UpdateInstallResult_Deserialize = {
+	installed: boolean,
+	version?: string | null,
+	restartRequired: boolean,
+	message?: string | null,
+};
+
+export type UpdateInstallResult_Serialize = {
+	installed: boolean,
+	version: string | null,
+	restartRequired: boolean,
+	message: string | null,
+};
+
 export type UpdateLocalEndpointInput = UpdateLocalEndpointInput_Serialize | UpdateLocalEndpointInput_Deserialize;
 
 export type UpdateLocalEndpointInput_Deserialize = {
@@ -2910,6 +2928,12 @@ export type UpdateLocalEndpointInput_Serialize = {
 	baseUrl: string | null,
 	enabled: boolean | null,
 };
+
+export type UpdateProgressEvent = UpdateProgressEvent_Serialize | UpdateProgressEvent_Deserialize;
+
+export type UpdateProgressEvent_Deserialize = { stage: "downloading"; downloadedBytes: number; totalBytes?: number | null; percent?: number | null } | { stage: "installing" } | { stage: "installed"; version: string; restartRequired: boolean } | { stage: "error"; message: string };
+
+export type UpdateProgressEvent_Serialize = { stage: "downloading"; downloadedBytes: number; totalBytes: number | null; percent: number | null } | { stage: "installing" } | { stage: "installed"; version: string; restartRequired: boolean } | { stage: "error"; message: string };
 
 export type UpdateProjectInput = UpdateProjectInput_Serialize | UpdateProjectInput_Deserialize;
 

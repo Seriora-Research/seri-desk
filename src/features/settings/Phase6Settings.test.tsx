@@ -1,10 +1,11 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
 import { App } from "../../App";
 import type {
   DiagnosticsReport_Serialize,
   HooksTrustStatusView_Serialize,
   ScheduleRecord_Serialize,
+  UpdateInstallResult_Serialize,
 } from "../../bindings/tauri";
 import { GENERAL_PROJECT_ID } from "../../lib/ipc";
 import { createPreviewClient } from "../../lib/previewClient";
@@ -427,6 +428,164 @@ describe("Phase 6 Settings: Automations, Hooks Trust Review, and Diagnostics", (
       expect(within(trajSection).getByTestId("trajectory-feedback")).toHaveTextContent(
         "Cleared 14 recorded trajectory event(s).",
       );
+    });
+  });
+
+  it("streams in-client auto-updater progress from available to downloading, installing, and relaunch", async () => {
+    let resolveInstall: ((value: UpdateInstallResult_Serialize) => void) | null = null;
+    const relaunchSpy = vi.fn();
+
+    const client = createPreviewClient({
+      appInfo: { name: "Seri", version: "0.1.0-beta.1", platform: "windows" },
+      diagnosticsReport: SAMPLE_DIAGNOSTICS,
+      updateCheckResult: {
+        status: "available",
+        currentVersion: "0.1.0-beta.1",
+        latestVersion: "0.1.0-beta.2",
+        notes: "In-client auto-updater and beta release polish.",
+      },
+      onInstallAvailableUpdate: () =>
+        new Promise<UpdateInstallResult_Serialize>((resolve) => {
+          resolveInstall = resolve;
+        }),
+      onRelaunchApp: relaunchSpy,
+    });
+    const store = createAppStore(client);
+    render(<App store={store} />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("settings-btn")).toBeInTheDocument();
+    });
+    expect(screen.queryByTestId("sidebar-update-pill")).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId("settings-btn"));
+    const modal = await screen.findByTestId("settings-modal");
+    fireEvent.click(within(modal).getByTestId("settings-nav-diagnostics"));
+
+    const polishCard = await within(modal).findByTestId("desktop-polish-card");
+    fireEvent.click(within(polishCard).getByTestId("check-updates-btn"));
+
+    await waitFor(() => {
+      expect(within(polishCard).getByTestId("install-update-btn")).toHaveTextContent(
+        "Download & Install",
+      );
+      expect(screen.getByTestId("sidebar-update-pill")).toHaveTextContent("Update v0.1.0-beta.2");
+      expect(screen.getByTestId("sidebar-update-install-btn")).toHaveTextContent("Install");
+    });
+
+    // Trigger Download & Install and stream seri:update-progress lifecycle events.
+    fireEvent.click(within(polishCard).getByTestId("install-update-btn"));
+
+    await waitFor(() => {
+      expect(within(polishCard).getByTestId("update-progress-bar")).toBeInTheDocument();
+    });
+
+    act(() => {
+      store.getState().handleUpdateProgressEvent({
+        stage: "downloading",
+        downloadedBytes: 4_200_000,
+        totalBytes: 10_000_000,
+        percent: 42,
+      });
+    });
+
+    await waitFor(() => {
+      const progressBar = within(polishCard).getByTestId("update-progress-bar");
+      expect(progressBar).toHaveTextContent("Downloading 42%");
+      expect(progressBar).toHaveTextContent("4.0 MB / 9.5 MB");
+      expect(screen.getByTestId("sidebar-update-pill")).toHaveTextContent("Downloading 42%...");
+    });
+
+    act(() => {
+      store.getState().handleUpdateProgressEvent({ stage: "installing" });
+    });
+
+    await waitFor(() => {
+      expect(within(polishCard).getByTestId("update-progress-bar")).toHaveTextContent(
+        "Installing update...",
+      );
+      expect(screen.getByTestId("sidebar-update-pill")).toHaveTextContent("Installing...");
+    });
+
+    act(() => {
+      store.getState().handleUpdateProgressEvent({
+        stage: "installed",
+        version: "0.1.0-beta.2",
+        restartRequired: true,
+      });
+      resolveInstall?.({
+        installed: true,
+        version: "0.1.0-beta.2",
+        restartRequired: true,
+        message: null,
+      });
+    });
+
+    await waitFor(() => {
+      expect(within(polishCard).getByTestId("relaunch-update-btn")).toHaveTextContent(
+        "Restart to Apply",
+      );
+      expect(within(polishCard).queryByTestId("update-progress-bar")).not.toBeInTheDocument();
+      expect(screen.getByTestId("sidebar-update-pill")).toHaveTextContent("v0.1.0-beta.2 ready");
+      expect(screen.getByTestId("sidebar-update-restart-btn")).toHaveTextContent("Restart");
+    });
+
+    fireEvent.click(within(polishCard).getByTestId("relaunch-update-btn"));
+    await waitFor(() => {
+      expect(relaunchSpy).toHaveBeenCalledTimes(1);
+    });
+
+    fireEvent.click(screen.getByTestId("sidebar-update-restart-btn"));
+    await waitFor(() => {
+      expect(relaunchSpy).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  it("dismisses the Sidebar update pill for that version without affecting Diagnostics and surfaces install errors inline", async () => {
+    const client = createPreviewClient({
+      appInfo: { name: "Seri", version: "0.1.0-beta.1", platform: "windows" },
+      diagnosticsReport: SAMPLE_DIAGNOSTICS,
+      updateCheckResult: {
+        status: "available",
+        currentVersion: "0.1.0-beta.1",
+        latestVersion: "0.1.0-beta.3",
+        notes: "Security and performance fixes.",
+      },
+      onInstallAvailableUpdate: () => Promise.reject(new Error("Signature verification failed.")),
+    });
+    const store = createAppStore(client);
+    render(<App store={store} />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("settings-btn")).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByTestId("settings-btn"));
+    const modal = await screen.findByTestId("settings-modal");
+    fireEvent.click(within(modal).getByTestId("settings-nav-diagnostics"));
+
+    const polishCard = await within(modal).findByTestId("desktop-polish-card");
+    fireEvent.click(within(polishCard).getByTestId("check-updates-btn"));
+
+    await waitFor(() => {
+      expect(screen.getByTestId("sidebar-update-pill")).toHaveTextContent("Update v0.1.0-beta.3");
+      expect(within(polishCard).getByTestId("install-update-btn")).toBeInTheDocument();
+    });
+
+    // Dismissing the Sidebar pill hides it for v0.1.0-beta.3 while leaving Diagnostics intact.
+    fireEvent.click(screen.getByTestId("sidebar-update-dismiss-btn"));
+    await waitFor(() => {
+      expect(screen.queryByTestId("sidebar-update-pill")).not.toBeInTheDocument();
+      expect(within(polishCard).getByTestId("install-update-btn")).toBeInTheDocument();
+    });
+
+    // Install error appears inline cleanly without crashing the settings view.
+    fireEvent.click(within(polishCard).getByTestId("install-update-btn"));
+    await waitFor(() => {
+      expect(within(polishCard).getByTestId("update-install-error")).toHaveTextContent(
+        "Signature verification failed.",
+      );
+      expect(within(polishCard).getByTestId("install-update-btn")).not.toBeDisabled();
     });
   });
 });

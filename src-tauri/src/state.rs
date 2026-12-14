@@ -36,6 +36,7 @@ pub const BACKGROUND_TURN_EVENT: &str = "background-turn-event";
 pub const REFLEX_RUN_EVENT: &str = "reflex-run-event";
 pub const MODE_PROGRESS_EVENT: &str = "mode-progress-event";
 pub const MEMORY_UPDATED_EVENT: &str = "memory-updated";
+pub const UPDATE_PROGRESS_EVENT: &str = "seri:update-progress";
 
 pub type UiEventEmitter = Arc<dyn Fn(&str, serde_json::Value) + Send + Sync>;
 
@@ -172,6 +173,7 @@ pub struct AppState {
     pub grok_pending_endpoints: Arc<Mutex<HashMap<String, GrokOidcEndpoints>>>,
     pub scheduler_cancel: CancellationToken,
     pub quitting: Arc<AtomicBool>,
+    pub update_in_progress: Arc<AtomicBool>,
 }
 
 impl AppState {
@@ -260,6 +262,7 @@ impl AppState {
             grok_pending_endpoints: Arc::new(Mutex::new(HashMap::new())),
             scheduler_cancel: CancellationToken::new(),
             quitting: Arc::new(AtomicBool::new(false)),
+            update_in_progress: Arc::new(AtomicBool::new(false)),
         })
     }
 

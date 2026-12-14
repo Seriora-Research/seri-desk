@@ -106,6 +106,7 @@ import {
   type TurnEvent_Deserialize,
   type UndoToMessageOutcome_Serialize,
   type UpdateCheckResult_Serialize,
+  type UpdateInstallResult_Serialize,
   type UpdateLocalEndpointInput_Deserialize,
   type UpdateProjectInput_Deserialize,
   type UpdateScheduleInput_Deserialize,
@@ -350,6 +351,8 @@ export interface DesktopClient {
     preferences: DesktopPreferences_Deserialize,
   ): Promise<DesktopPreferences_Serialize>;
   checkForUpdates(): Promise<UpdateCheckResult_Serialize>;
+  installAvailableUpdate(): Promise<UpdateInstallResult_Serialize>;
+  relaunchApp(): Promise<void>;
   getWebSearchConfig(): Promise<WebSearchConfigView_Serialize>;
   saveWebSearchConfig(
     input: SaveWebSearchConfigInput_Deserialize,
@@ -656,6 +659,10 @@ export function createTauriClient(): DesktopClient {
     getDesktopPreferences: () => commands.getDesktopPreferences(),
     updateDesktopPreferences: (preferences) => commands.updateDesktopPreferences(preferences),
     checkForUpdates: () => commands.checkForUpdates(),
+    installAvailableUpdate: () => commands.installAvailableUpdate(),
+    relaunchApp: async () => {
+      await commands.relaunchApp();
+    },
     getWebSearchConfig: () => commands.getWebSearchConfig(),
     saveWebSearchConfig: (input) => commands.saveWebSearchConfig(input),
     getSubagentRoleRoutes: () => commands.getSubagentRoleRoutes(),

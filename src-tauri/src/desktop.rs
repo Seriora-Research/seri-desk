@@ -1,7 +1,10 @@
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use specta_typescript::Number;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager};
@@ -9,7 +12,7 @@ use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut};
 use tauri_plugin_notification::NotificationExt;
 use tauri_plugin_updater::UpdaterExt;
 
-use crate::state::AppState;
+use crate::state::{AppState, UPDATE_PROGRESS_EVENT};
 
 pub const DESKTOP_PREFERENCES_SETTING_KEY: &str = "desktop.preferences";
 pub const SERI_DISABLE_NOTIFICATIONS_ENV: &str = "SERI_DISABLE_NOTIFICATIONS";
@@ -18,6 +21,8 @@ const TRAY_ID: &str = "seri-tray";
 const TRAY_MENU_SHOW_ID: &str = "show-seri";
 const TRAY_MENU_QUIT_ID: &str = "quit-seri";
 const MAX_SHORTCUT_LEN: usize = 64;
+const UPDATE_PROGRESS_THROTTLE: Duration = Duration::from_millis(100);
+const UPDATE_PROGRESS_MIN_PERCENT_DELTA: u8 = 2;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
@@ -53,6 +58,65 @@ pub struct UpdateCheckResult {
     pub current_version: String,
     pub latest_version: Option<String>,
     pub notes: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(
+    tag = "stage",
+    rename_all = "kebab-case",
+    rename_all_fields = "camelCase"
+)]
+pub enum UpdateProgressEvent {
+    Downloading {
+        #[specta(type = Number)]
+        downloaded_bytes: u64,
+        #[specta(type = Option<Number>)]
+        total_bytes: Option<u64>,
+        percent: Option<u8>,
+    },
+    Installing,
+    Installed {
+        version: String,
+        restart_required: bool,
+    },
+    Error {
+        message: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateInstallResult {
+    pub installed: bool,
+    pub version: Option<String>,
+    pub restart_required: bool,
+    pub message: Option<String>,
+}
+
+struct UpdateInProgressGuard {
+    flag: Arc<AtomicBool>,
+}
+
+impl UpdateInProgressGuard {
+    fn try_acquire(flag: &Arc<AtomicBool>) -> Option<Self> {
+        flag.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .ok()
+            .map(|_| Self {
+                flag: Arc::clone(flag),
+            })
+    }
+}
+
+impl Drop for UpdateInProgressGuard {
+    fn drop(&mut self) {
+        self.flag.store(false, Ordering::SeqCst);
+    }
+}
+
+pub fn compute_update_percent(downloaded_bytes: u64, total_bytes: Option<u64>) -> Option<u8> {
+    let total = total_bytes.filter(|&total| total > 0)?;
+    let scaled = u128::from(downloaded_bytes).saturating_mul(100) / u128::from(total);
+    Some(scaled.min(100) as u8)
 }
 
 fn normalize_shortcut(raw: Option<String>) -> Result<Option<String>, String> {
@@ -327,6 +391,148 @@ pub async fn check_for_updates_impl(app: &AppHandle) -> UpdateCheckResult {
     }
 }
 
+pub async fn install_available_update_impl(
+    app: &AppHandle,
+    state: &AppState,
+) -> Result<UpdateInstallResult, String> {
+    if !is_updater_configured(app) {
+        return Err(
+            "Auto-updater signing key and release endpoints are not configured in this build."
+                .to_string(),
+        );
+    }
+
+    let _guard = UpdateInProgressGuard::try_acquire(&state.update_in_progress)
+        .ok_or_else(|| "An update installation is already in progress.".to_string())?;
+
+    let updater = match app.updater() {
+        Ok(updater) => updater,
+        Err(err) => {
+            let message = format!("Failed to initialize updater: {err}");
+            state.emit_ui_event(
+                UPDATE_PROGRESS_EVENT,
+                &UpdateProgressEvent::Error {
+                    message: message.clone(),
+                },
+            );
+            return Err(message);
+        }
+    };
+
+    let update = match updater.check().await {
+        Ok(Some(update)) => update,
+        Ok(None) => {
+            return Ok(UpdateInstallResult {
+                installed: false,
+                version: None,
+                restart_required: false,
+                message: Some("Seri is already up to date.".to_string()),
+            });
+        }
+        Err(err) => {
+            let message = format!("Failed to check for updates: {err}");
+            state.emit_ui_event(
+                UPDATE_PROGRESS_EVENT,
+                &UpdateProgressEvent::Error {
+                    message: message.clone(),
+                },
+            );
+            return Err(message);
+        }
+    };
+
+    let target_version = update.version.clone();
+    state.emit_ui_event(
+        UPDATE_PROGRESS_EVENT,
+        &UpdateProgressEvent::Downloading {
+            downloaded_bytes: 0,
+            total_bytes: None,
+            percent: None,
+        },
+    );
+
+    let mut downloaded_bytes: u64 = 0;
+    let mut total_bytes_seen: Option<u64> = None;
+    let mut last_emitted_at = Instant::now();
+    let mut last_emitted_percent: Option<u8> = None;
+
+    let download_result = update
+        .download_and_install(
+            |chunk_length, content_length| {
+                downloaded_bytes = downloaded_bytes.saturating_add(chunk_length as u64);
+                if content_length.is_some() {
+                    total_bytes_seen = content_length;
+                }
+                let total_bytes = content_length.or(total_bytes_seen);
+                let percent = compute_update_percent(downloaded_bytes, total_bytes);
+                let now = Instant::now();
+                let time_elapsed = now.duration_since(last_emitted_at) >= UPDATE_PROGRESS_THROTTLE;
+                let percent_changed = match (percent, last_emitted_percent) {
+                    (Some(curr), Some(prev)) => {
+                        curr.saturating_sub(prev) >= UPDATE_PROGRESS_MIN_PERCENT_DELTA
+                            || (curr == 100 && prev < 100)
+                    }
+                    (Some(_), None) => true,
+                    _ => false,
+                };
+                if time_elapsed || percent_changed {
+                    last_emitted_at = now;
+                    last_emitted_percent = percent;
+                    state.emit_ui_event(
+                        UPDATE_PROGRESS_EVENT,
+                        &UpdateProgressEvent::Downloading {
+                            downloaded_bytes,
+                            total_bytes,
+                            percent,
+                        },
+                    );
+                }
+            },
+            || {
+                state.emit_ui_event(UPDATE_PROGRESS_EVENT, &UpdateProgressEvent::Installing);
+            },
+        )
+        .await;
+
+    match download_result {
+        Ok(()) => {
+            state.emit_ui_event(
+                UPDATE_PROGRESS_EVENT,
+                &UpdateProgressEvent::Installed {
+                    version: target_version.clone(),
+                    restart_required: true,
+                },
+            );
+            Ok(UpdateInstallResult {
+                installed: true,
+                version: Some(target_version),
+                restart_required: true,
+                message: None,
+            })
+        }
+        Err(err) => {
+            let message = format!("Failed to download and install update: {err}");
+            state.emit_ui_event(
+                UPDATE_PROGRESS_EVENT,
+                &UpdateProgressEvent::Error {
+                    message: message.clone(),
+                },
+            );
+            Err(message)
+        }
+    }
+}
+
+pub async fn relaunch_app_impl(app: &AppHandle, state: &AppState) -> Result<(), String> {
+    state.quitting.store(true, Ordering::SeqCst);
+    state.scheduler_cancel.cancel();
+    state.trajectories.shutdown().await;
+    state.acp.shutdown().await;
+    state.lsp.shutdown_all().await;
+    state.browser.shutdown_all().await;
+    app.restart();
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
@@ -447,5 +653,119 @@ mod tests {
             "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6...",
             "endpoints": ["https://github.com/Seriora-Research/seri-desk/releases/latest/download/latest.json"]
         }))));
+    }
+
+    #[test]
+    fn update_progress_event_and_install_result_serialize_cleanly() {
+        let downloading = UpdateProgressEvent::Downloading {
+            downloaded_bytes: 2_048,
+            total_bytes: Some(4_096),
+            percent: Some(50),
+        };
+        let downloading_json = serde_json::to_value(&downloading).unwrap();
+        assert_eq!(
+            downloading_json,
+            json!({
+                "stage": "downloading",
+                "downloadedBytes": 2048,
+                "totalBytes": 4096,
+                "percent": 50
+            })
+        );
+        assert_eq!(
+            serde_json::from_value::<UpdateProgressEvent>(downloading_json).unwrap(),
+            downloading
+        );
+
+        let installing_json = serde_json::to_value(UpdateProgressEvent::Installing).unwrap();
+        assert_eq!(installing_json, json!({ "stage": "installing" }));
+
+        let installed = UpdateProgressEvent::Installed {
+            version: "0.1.0-beta.2".to_string(),
+            restart_required: true,
+        };
+        let installed_json = serde_json::to_value(&installed).unwrap();
+        assert_eq!(
+            installed_json,
+            json!({
+                "stage": "installed",
+                "version": "0.1.0-beta.2",
+                "restartRequired": true
+            })
+        );
+        assert_eq!(
+            serde_json::from_value::<UpdateProgressEvent>(installed_json).unwrap(),
+            installed
+        );
+
+        let err_event = UpdateProgressEvent::Error {
+            message: "network timeout".to_string(),
+        };
+        let err_json = serde_json::to_value(&err_event).unwrap();
+        assert_eq!(
+            err_json,
+            json!({
+                "stage": "error",
+                "message": "network timeout"
+            })
+        );
+
+        let result = UpdateInstallResult {
+            installed: true,
+            version: Some("0.1.0-beta.2".to_string()),
+            restart_required: true,
+            message: None,
+        };
+        let result_json = serde_json::to_value(&result).unwrap();
+        assert_eq!(
+            result_json,
+            json!({
+                "installed": true,
+                "version": "0.1.0-beta.2",
+                "restartRequired": true,
+                "message": null
+            })
+        );
+        assert_eq!(
+            serde_json::from_value::<UpdateInstallResult>(result_json).unwrap(),
+            result
+        );
+    }
+
+    #[test]
+    fn compute_update_percent_handles_zero_none_normal_and_overflow() {
+        assert_eq!(compute_update_percent(100, None), None);
+        assert_eq!(compute_update_percent(100, Some(0)), None);
+        assert_eq!(compute_update_percent(0, Some(100)), Some(0));
+        assert_eq!(compute_update_percent(25, Some(100)), Some(25));
+        assert_eq!(compute_update_percent(100, Some(100)), Some(100));
+        assert_eq!(compute_update_percent(250, Some(100)), Some(100));
+        assert_eq!(compute_update_percent(u64::MAX, Some(u64::MAX)), Some(100));
+        assert_eq!(compute_update_percent(u64::MAX, Some(1)), Some(100));
+    }
+
+    #[test]
+    fn update_in_progress_guard_rejects_concurrent_and_resets_on_drop() {
+        let (_dir, state) = test_state();
+        assert!(!state.update_in_progress.load(Ordering::SeqCst));
+
+        {
+            let guard = UpdateInProgressGuard::try_acquire(&state.update_in_progress);
+            assert!(guard.is_some());
+            assert!(state.update_in_progress.load(Ordering::SeqCst));
+            assert!(UpdateInProgressGuard::try_acquire(&state.update_in_progress).is_none());
+        }
+
+        assert!(!state.update_in_progress.load(Ordering::SeqCst));
+
+        let panic_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = UpdateInProgressGuard::try_acquire(&state.update_in_progress)
+                .expect("guard should acquire after previous drop");
+            assert!(state.update_in_progress.load(Ordering::SeqCst));
+            panic!("simulated failure while updating");
+        }));
+        assert!(panic_result.is_err());
+        assert!(!state.update_in_progress.load(Ordering::SeqCst));
+        assert!(UpdateInProgressGuard::try_acquire(&state.update_in_progress).is_some());
     }
 }

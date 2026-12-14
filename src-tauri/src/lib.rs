@@ -149,6 +149,8 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             commands::get_desktop_preferences,
             commands::update_desktop_preferences,
             commands::check_for_updates,
+            commands::install_available_update,
+            commands::relaunch_app,
             commands::get_web_search_config,
             commands::save_web_search_config,
             commands::get_subagent_role_routes,
@@ -201,6 +203,7 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
         ])
         .typ::<crate::reflex::ReflexRunEvent>()
         .typ::<seri_core::ModeProgressEvent>()
+        .typ::<desktop::UpdateProgressEvent>()
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -382,7 +385,9 @@ mod tests {
         );
         let _ = std::fs::remove_file(&temp_path);
 
-        if std::env::var_os("UPDATE_BINDINGS").is_some() {
+        if std::env::var_os("UPDATE_BINDINGS").is_some()
+            || std::env::var_os("REGENERATE_BINDINGS").is_some()
+        {
             if let Some(parent) = bindings_path.parent() {
                 std::fs::create_dir_all(parent).expect("failed to create bindings directory");
             }
