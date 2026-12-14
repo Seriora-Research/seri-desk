@@ -380,7 +380,7 @@ export const ModelSwitcher = memo(function ModelSwitcher({
               {availableModels.length === 0 ? (
                 <div className="flex flex-col items-start gap-2.5 p-3">
                   <p className="text-xs leading-relaxed text-[var(--ds-text-secondary)]">
-                    No subscriptions, local endpoints, or API keys are configured yet.
+                    No models configured yet.
                   </p>
                   <button
                     type="button"
@@ -398,7 +398,7 @@ export const ModelSwitcher = memo(function ModelSwitcher({
               ) : visibleGroups.length === 0 ? (
                 <div className="flex flex-col items-start gap-2.5 p-3">
                   <p className="text-xs leading-relaxed text-[var(--ds-text-secondary)]">
-                    No models are enabled for the switcher yet.
+                    No models enabled.
                   </p>
                   <button
                     type="button"

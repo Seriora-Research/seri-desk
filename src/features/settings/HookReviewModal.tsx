@@ -101,9 +101,7 @@ export function HookReviewModal({ hook, busy = false, onApprove, onClose }: Hook
 
         <div className="flex-1 overflow-y-auto p-5">
           <p className="mb-4 text-xs leading-relaxed text-[var(--ds-text-secondary)]">
-            Hooks run locally during tool calls (<code className="font-mono">PreToolUse</code> /{" "}
-            <code className="font-mono">PostToolUse</code>). Inspect every file below before
-            approving. Any future 1-byte modification invalidates trust automatically.
+            Review every script before trusting. Any file change revokes trust automatically.
           </p>
 
           <div className="flex flex-col gap-4">

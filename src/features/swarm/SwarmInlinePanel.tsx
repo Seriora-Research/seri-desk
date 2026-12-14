@@ -314,14 +314,6 @@ export const SwarmInlinePanel = memo(function SwarmInlinePanel({
         </div>
       )}
 
-      {/* Steering hint while active */}
-      {isActive && (
-        <p className="pl-5 text-[11px] text-[var(--ds-text-muted)]">
-          Send <code className="font-mono text-[var(--ds-accent)]">@worker &lt;note&gt;</code> below
-          to steer a specific worker mid-run.
-        </p>
-      )}
-
       {/* Step 4: Integration & High-Contrast Apply Bar */}
       {(run.status === "integrating" || run.status === "verifying") && (
         <div className="flex items-center gap-2.5">
@@ -375,7 +367,7 @@ export const SwarmInlinePanel = memo(function SwarmInlinePanel({
               </span>
               <span className="inline-flex items-center gap-1 text-[var(--ds-text-muted)]">
                 <Undo2 className="h-3 w-3" />
-                <span>Type /undo anytime to revert.</span>
+                <span>/undo ready</span>
               </span>
             </div>
           )}

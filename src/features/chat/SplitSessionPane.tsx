@@ -356,7 +356,7 @@ export function SplitSessionPane({ sessionId }: { sessionId: string }) {
         session.agentState !== "waiting-human" &&
         !pendingInterrupt ? (
           <p className="py-8 text-center text-[12px] text-[var(--ds-text-muted)]">
-            No messages yet. Send a mailbox task below to wake this session.
+            No messages yet.
           </p>
         ) : (
           <div className="flex min-w-0 flex-col gap-5">

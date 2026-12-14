@@ -66,4 +66,30 @@ describe("SettingsModal categorized navigation & instant search", () => {
     expect(document.documentElement.dataset.theme).toBe("light");
     expect(window.localStorage.getItem("seri.theme")).toBe("light");
   });
+
+  it("keeps Settings panels decluttered and exposes technical details via InfoTooltip", async () => {
+    const client = createPreviewClient();
+    const store = createAppStore(client);
+    render(<App store={store} />);
+
+    fireEvent.click(await screen.findByTestId("settings-btn"));
+    const modal = await screen.findByTestId("settings-modal");
+
+    // Settings header no longer renders redundant section subtitles
+    expect(
+      within(modal).queryByText("Curate which catalog models appear in the switcher."),
+    ).not.toBeInTheDocument();
+
+    // Diagnostics toggles expose concise explanations via InfoTooltip instead of inline prose
+    fireEvent.click(within(modal).getByTestId("settings-nav-diagnostics"));
+    const trayInfoBtn = await within(modal).findByRole("button", {
+      name: "Info about System tray icon",
+    });
+    expect(
+      within(modal).queryByText("Choose Light, Dark, or match your operating system theme."),
+    ).not.toBeInTheDocument();
+
+    fireEvent.mouseEnter(trayInfoBtn);
+    expect(screen.getByRole("tooltip")).toHaveTextContent(/system tray/i);
+  });
 });

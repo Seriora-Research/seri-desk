@@ -16,7 +16,7 @@ import type {
   PermissionMode,
   PermissionPolicy_Serialize,
 } from "../../bindings/tauri";
-import { Badge, Button, Input } from "../../components/ui";
+import { Badge, Button, InfoTooltip, Input } from "../../components/ui";
 import { formatError } from "../../lib/ipc";
 import { useAppSelector } from "../../stores/appStore";
 
@@ -63,52 +63,16 @@ interface CategoryRowSpec {
   id: string;
   field: PolicyCategoryField;
   label: string;
-  hint: string;
 }
 
 const CATEGORY_ROWS: readonly CategoryRowSpec[] = [
-  {
-    id: "outside-project-read",
-    field: "outsideProjectRead",
-    label: "Outside project read",
-    hint: "Reading files outside mounted project roots",
-  },
-  {
-    id: "project-write",
-    field: "projectWrite",
-    label: "Project write",
-    hint: "Creating or editing files inside project roots",
-  },
-  {
-    id: "outside-project-write",
-    field: "outsideProjectWrite",
-    label: "Outside project write",
-    hint: "Writing files outside mounted project roots",
-  },
-  {
-    id: "shell",
-    field: "shell",
-    label: "Shell commands",
-    hint: "Executing commands inside the project workspace",
-  },
-  {
-    id: "web-fetch",
-    field: "webFetch",
-    label: "Web fetch",
-    hint: "Fetching external HTTP(S) URLs",
-  },
-  {
-    id: "web-search",
-    field: "webSearch",
-    label: "Web search",
-    hint: "Running web search queries",
-  },
-  {
-    id: "mcp",
-    field: "mcp",
-    label: "MCP tools",
-    hint: "Invoking tools exposed by MCP servers",
-  },
+  { id: "outside-project-read", field: "outsideProjectRead", label: "Outside project read" },
+  { id: "project-write", field: "projectWrite", label: "Project write" },
+  { id: "outside-project-write", field: "outsideProjectWrite", label: "Outside project write" },
+  { id: "shell", field: "shell", label: "Shell commands" },
+  { id: "web-fetch", field: "webFetch", label: "Web fetch" },
+  { id: "web-search", field: "webSearch", label: "Web search" },
+  { id: "mcp", field: "mcp", label: "MCP tools" },
 ];
 
 const ACTIONS: readonly { id: CategoryAction; label: string }[] = [
@@ -369,14 +333,14 @@ export function PermissionsSettings() {
       )}
 
       <section className="flex flex-col gap-2.5">
-        <div>
+        <div className="flex items-center gap-1.5">
           <h4 className="text-[13px] font-semibold tracking-[-0.015em] text-[var(--ds-text-primary)]">
             Permission mode
           </h4>
-          <p className="mt-0.5 text-xs text-[var(--ds-text-secondary)]">
-            Catastrophic shell blocks, SSRF/IMDS containment, and symlink escape rails stay
-            non-bypassable in every mode.
-          </p>
+          <InfoTooltip
+            label="Permission mode"
+            text="Catastrophic shell blocks, SSRF/IMDS containment, and symlink escape rails stay non-bypassable in every mode."
+          />
         </div>
         <div className="flex flex-col gap-1.5">
           {MODES.map((mode) => {
@@ -445,9 +409,6 @@ export function PermissionsSettings() {
             <span className="text-[13px] font-semibold tracking-[-0.015em] text-[var(--ds-text-primary)]">
               Advanced rules
             </span>
-            <span className="text-[11px] text-[var(--ds-text-muted)]">
-              Categories, shell prefix allowlist, deny globs
-            </span>
           </div>
           {customRuleCount > 0 && <Badge variant="muted">{customRuleCount} custom</Badge>}
         </button>
@@ -455,13 +416,14 @@ export function PermissionsSettings() {
         {showAdvanced && (
           <div className="flex flex-col gap-6 pl-1">
             <section className="flex flex-col gap-3">
-              <div className="flex items-center justify-between">
+              <div className="flex items-center gap-1.5">
                 <h4 className="text-[13px] font-semibold tracking-[-0.015em] text-[var(--ds-text-primary)]">
                   Category rules
                 </h4>
-                <span className="font-mono text-[10.5px] text-[var(--ds-text-muted)]">
-                  Evaluated after catastrophic &amp; deny rails
-                </span>
+                <InfoTooltip
+                  label="Category rules"
+                  text="Evaluated after non-bypassable catastrophic blocks and explicit deny rules."
+                />
               </div>
 
               <div className="divide-y divide-[var(--ds-border-color)]">
@@ -472,11 +434,8 @@ export function PermissionsSettings() {
                       key={row.id}
                       className="flex flex-wrap items-center justify-between gap-2 py-2.5 first:pt-0 last:pb-0"
                     >
-                      <div className="min-w-0">
-                        <div className="text-xs font-medium text-[var(--ds-text-primary)]">
-                          {row.label}
-                        </div>
-                        <div className="text-[11px] text-[var(--ds-text-muted)]">{row.hint}</div>
+                      <div className="min-w-0 text-xs font-medium text-[var(--ds-text-primary)]">
+                        {row.label}
                       </div>
                       <div className="inline-flex rounded-[6px] bg-[var(--ds-bg-recessed)] p-0.5">
                         {ACTIONS.map((action) => {
@@ -510,18 +469,15 @@ export function PermissionsSettings() {
             </section>
 
             <section className="border-t border-[var(--ds-border-color)] pt-5">
-              <div className="flex items-start justify-between gap-3">
-                <div>
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex items-center gap-1.5">
                   <h4 className="text-[13px] font-semibold tracking-[-0.015em] text-[var(--ds-text-primary)]">
                     Shell prefix allowlist
                   </h4>
-                  <p className="mt-0.5 text-xs text-[var(--ds-text-secondary)]">
-                    Allow specific safe command prefixes (for example{" "}
-                    <code className="font-mono text-[var(--ds-text-primary)]">cargo test</code> or{" "}
-                    <code className="font-mono text-[var(--ds-text-primary)]">git status</code>).
-                    Unrestricted permanent &ldquo;always&rdquo; approval on generic shell execution
-                    is disabled by design.
-                  </p>
+                  <InfoTooltip
+                    label="Shell prefix allowlist"
+                    text="Allow specific safe command prefixes (e.g. cargo test, git status). Unrestricted permanent approval for generic shell execution is disabled."
+                  />
                 </div>
                 <Badge variant="muted">Prefix only</Badge>
               </div>
@@ -550,7 +506,7 @@ export function PermissionsSettings() {
                 </Button>
               </form>
 
-              {activePolicy.shellPrefixAllowlist.length > 0 ? (
+              {activePolicy.shellPrefixAllowlist.length > 0 && (
                 <div className="mt-3 flex flex-wrap gap-1.5">
                   {activePolicy.shellPrefixAllowlist.map((prefix) => (
                     <span
@@ -570,28 +526,19 @@ export function PermissionsSettings() {
                     </span>
                   ))}
                 </div>
-              ) : (
-                <p className="mt-2.5 text-[11px] text-[var(--ds-text-muted)]">
-                  No shell command prefixes allowlisted.
-                </p>
               )}
             </section>
 
             <section className="border-t border-[var(--ds-border-color)] pt-5">
-              <div className="flex items-start justify-between gap-3">
-                <div>
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex items-center gap-1.5">
                   <h4 className="text-[13px] font-semibold tracking-[-0.015em] text-[var(--ds-text-primary)]">
                     Deny glob rules
                   </h4>
-                  <p className="mt-0.5 text-xs text-[var(--ds-text-secondary)]">
-                    Block matching tool targets unconditionally using{" "}
-                    <code className="font-mono text-[var(--ds-text-primary)]">tool(glob)</code>{" "}
-                    syntax (for example{" "}
-                    <code className="font-mono text-[var(--ds-text-primary)]">
-                      read_file(**/.env*)
-                    </code>
-                    ).
-                  </p>
+                  <InfoTooltip
+                    label="Deny glob rules"
+                    text="Block matching tool targets unconditionally using tool(glob) syntax, e.g. read_file(**/.env*)."
+                  />
                 </div>
                 <Badge variant="muted">Hard deny</Badge>
               </div>
@@ -620,7 +567,7 @@ export function PermissionsSettings() {
                 </Button>
               </form>
 
-              {activePolicy.denyRules.length > 0 ? (
+              {activePolicy.denyRules.length > 0 && (
                 <div className="mt-3 flex flex-wrap gap-1.5">
                   {activePolicy.denyRules.map((rule) => (
                     <span
@@ -640,10 +587,6 @@ export function PermissionsSettings() {
                     </span>
                   ))}
                 </div>
-              ) : (
-                <p className="mt-2.5 text-[11px] text-[var(--ds-text-muted)]">
-                  No custom deny rules set.
-                </p>
               )}
             </section>
 

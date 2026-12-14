@@ -1,6 +1,7 @@
 import { Bot, GitBranch, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { SessionWorkspaceMode } from "../../bindings/tauri";
+import { InfoTooltip } from "../../components/ui";
 import { useAppSelector } from "../../stores/appStore";
 import {
   formatAccountRoutePill,
@@ -231,17 +232,20 @@ export function NewAgentSessionModal() {
         <div className="flex items-center justify-between rounded-[6px] bg-[var(--ds-bg-recessed)] px-3 py-2">
           <div className="flex items-center gap-2">
             <GitBranch className="h-3.5 w-3.5 text-[var(--ds-text-secondary)]" strokeWidth={1.6} />
-            <div className="flex flex-col">
+            <div className="flex items-center gap-1.5">
               <span className="text-[12px] font-medium text-[var(--ds-text-primary)]">
                 Isolated Git Worktree
               </span>
-              <span className="text-[10.5px] text-[var(--ds-text-muted)]">
-                {canUseWorktree
-                  ? chosenModel?.providerId === "antigravity-acp"
-                    ? "Recommended for Google Antigravity (ACP) sessions for guaranteed git rollback."
-                    : "Edits a dedicated branch without touching the base working tree."
-                  : "Attach a git folder to this project to enable worktrees."}
-              </span>
+              <InfoTooltip
+                label="Isolated Git Worktree"
+                text={
+                  canUseWorktree
+                    ? chosenModel?.providerId === "antigravity-acp"
+                      ? "Recommended for Google Antigravity (ACP) sessions for guaranteed git rollback."
+                      : "Edits a dedicated branch without touching the base working tree."
+                    : "Attach a git folder to this project to enable worktrees."
+                }
+              />
             </div>
           </div>
           <button
