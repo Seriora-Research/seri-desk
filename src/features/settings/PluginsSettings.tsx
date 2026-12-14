@@ -29,14 +29,30 @@ interface KeyValueDraft {
   isSecret: boolean;
 }
 
-function hookStatusMeta(status: HooksTrustStatus): { label: string; className: string } {
+function hookStatusMeta(status: HooksTrustStatus): {
+  label: string;
+  dotColor: string;
+  className: string;
+} {
   switch (status) {
     case "trusted":
-      return { label: "Trusted", className: "text-[#86efac]" };
+      return {
+        label: "Trusted",
+        dotColor: "var(--ds-status-green-mid)",
+        className: "text-[var(--ds-success-text)]",
+      };
     case "modified":
-      return { label: "Modified", className: "text-[#fcd34d]" };
+      return {
+        label: "Modified",
+        dotColor: "var(--ds-status-orange)",
+        className: "text-[var(--ds-warning-text)]",
+      };
     case "untrusted":
-      return { label: "Untrusted", className: "text-[#fca5a5]" };
+      return {
+        label: "Untrusted",
+        dotColor: "var(--ds-status-red)",
+        className: "text-[var(--ds-danger-text)]",
+      };
   }
 }
 
@@ -336,35 +352,40 @@ export function PluginsSettings() {
 
   return (
     <section data-testid="plugins-settings" className="flex flex-col gap-6">
-      <div className="flex items-center gap-1 border-b border-white/[0.06] pb-3" role="tablist">
-        <button
-          type="button"
-          role="tab"
-          aria-selected={activeTab === "installed"}
-          data-testid="plugins-tab-installed"
-          onClick={() => setActiveTab("installed")}
-          className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
-            activeTab === "installed"
-              ? "bg-white/[0.1] text-[#FAFAFA]"
-              : "text-[#8E8E99] hover:text-[#FAFAFA]"
-          }`}
+      <div className="flex items-center border-b border-[var(--ds-border-color)] pb-3">
+        <div
+          className="inline-flex items-center gap-1 rounded-[6px] bg-[var(--ds-bg-recessed)] p-0.5"
+          role="tablist"
         >
-          Installed
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={activeTab === "registry"}
-          data-testid="plugins-tab-registry"
-          onClick={() => setActiveTab("registry")}
-          className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
-            activeTab === "registry"
-              ? "bg-white/[0.1] text-[#FAFAFA]"
-              : "text-[#8E8E99] hover:text-[#FAFAFA]"
-          }`}
-        >
-          MCP Registry
-        </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === "installed"}
+            data-testid="plugins-tab-installed"
+            onClick={() => setActiveTab("installed")}
+            className={`ds-focus-ring rounded-[6px] px-2.5 py-1 text-xs font-medium transition-colors ${
+              activeTab === "installed"
+                ? "ds-border-small bg-[var(--ds-bg-elevated)] text-[var(--ds-text-primary)]"
+                : "text-[var(--ds-text-secondary)] hover:text-[var(--ds-text-primary)]"
+            }`}
+          >
+            Installed
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === "registry"}
+            data-testid="plugins-tab-registry"
+            onClick={() => setActiveTab("registry")}
+            className={`ds-focus-ring rounded-[6px] px-2.5 py-1 text-xs font-medium transition-colors ${
+              activeTab === "registry"
+                ? "ds-border-small bg-[var(--ds-bg-elevated)] text-[var(--ds-text-primary)]"
+                : "text-[var(--ds-text-secondary)] hover:text-[var(--ds-text-primary)]"
+            }`}
+          >
+            MCP Registry
+          </button>
+        </div>
       </div>
 
       {activeTab === "registry" ? (
@@ -374,7 +395,7 @@ export function PluginsSettings() {
           {localError && (
             <div
               role="alert"
-              className="flex items-center gap-2 rounded-lg bg-[#1a1113] px-3 py-2 text-xs text-[#fca5a5]"
+              className="flex items-center gap-2 rounded-[6px] bg-[var(--ds-danger-bg)] px-3 py-2 text-xs text-[var(--ds-danger-text)]"
             >
               <AlertCircle className="h-3.5 w-3.5 shrink-0" strokeWidth={1.5} />
               <span>{localError}</span>
@@ -385,17 +406,18 @@ export function PluginsSettings() {
           <div className="flex flex-col gap-3">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-baseline gap-2">
-                <h4 className="text-[13px] font-semibold tracking-[-0.01em] text-[#FAFAFA]">
+                <h4 className="text-[13px] font-semibold tracking-[-0.015em] text-[var(--ds-text-primary)]">
                   MCP Servers
                 </h4>
-                <span className="text-[11px] text-[#71717A]">{mcpServers.length}</span>
+                <span className="text-[11px] text-[var(--ds-text-muted)]">{mcpServers.length}</span>
               </div>
               <div className="flex items-center gap-1.5">
-                <button
+                <Button
                   type="button"
+                  variant="secondary"
+                  size="sm"
                   data-testid="mcp-add-toggle"
                   onClick={() => setAddMcpOpen((prev) => !prev)}
-                  className="inline-flex h-7 items-center gap-1 rounded-md bg-white/[0.06] px-2.5 text-[11.5px] font-medium text-[#FAFAFA] transition-colors hover:bg-white/[0.1]"
                 >
                   {addMcpOpen ? (
                     <>
@@ -408,9 +430,11 @@ export function PluginsSettings() {
                       <span>Add MCP</span>
                     </>
                   )}
-                </button>
-                <button
+                </Button>
+                <Button
                   type="button"
+                  variant="ghost"
+                  size="icon"
                   disabled={pluginsLoading || mcpLoading || hooksLoading}
                   aria-label="Refresh extensions"
                   title="Refresh"
@@ -418,13 +442,12 @@ export function PluginsSettings() {
                     void loadPluginsAndMcp(activeProjectId);
                     void loadProjectHooks(activeProjectId);
                   }}
-                  className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[#71717A] transition-colors hover:bg-white/[0.06] hover:text-[#FAFAFA] disabled:opacity-45"
                 >
                   <RefreshCw
                     className={`h-3.5 w-3.5 ${mcpLoading ? "animate-spin" : ""}`}
                     strokeWidth={1.5}
                   />
-                </button>
+                </Button>
               </div>
             </div>
 
@@ -432,18 +455,18 @@ export function PluginsSettings() {
               <form
                 data-testid="mcp-add-form"
                 onSubmit={(e) => void handleSaveMcp(e)}
-                className="flex flex-col gap-3 rounded-lg bg-white/[0.025] p-3.5"
+                className="ds-border flex flex-col gap-3 rounded-[12px] bg-[var(--ds-bg-canvas)] p-3.5"
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="inline-flex rounded-md bg-white/[0.04] p-0.5">
+                  <div className="inline-flex rounded-[6px] bg-[var(--ds-bg-recessed)] p-0.5">
                     <button
                       type="button"
                       data-testid="mcp-transport-http"
                       onClick={() => setMcpTransport("http")}
-                      className={`rounded px-2.5 py-1 text-[11.5px] font-medium transition-colors ${
+                      className={`ds-focus-ring rounded-[6px] px-2.5 py-1 text-[11.5px] font-medium transition-colors ${
                         mcpTransport === "http"
-                          ? "bg-[#FAFAFA] text-[#09090B]"
-                          : "text-[#8E8E99] hover:text-[#FAFAFA]"
+                          ? "ds-border-small bg-[var(--ds-bg-elevated)] text-[var(--ds-text-primary)]"
+                          : "text-[var(--ds-text-secondary)] hover:text-[var(--ds-text-primary)]"
                       }`}
                     >
                       HTTP
@@ -452,16 +475,16 @@ export function PluginsSettings() {
                       type="button"
                       data-testid="mcp-transport-stdio"
                       onClick={() => setMcpTransport("stdio")}
-                      className={`rounded px-2.5 py-1 text-[11.5px] font-medium transition-colors ${
+                      className={`ds-focus-ring rounded-[6px] px-2.5 py-1 text-[11.5px] font-medium transition-colors ${
                         mcpTransport === "stdio"
-                          ? "bg-[#FAFAFA] text-[#09090B]"
-                          : "text-[#8E8E99] hover:text-[#FAFAFA]"
+                          ? "ds-border-small bg-[var(--ds-bg-elevated)] text-[var(--ds-text-primary)]"
+                          : "text-[var(--ds-text-secondary)] hover:text-[var(--ds-text-primary)]"
                       }`}
                     >
                       Stdio
                     </button>
                   </div>
-                  <span className="text-[11px] text-[#71717A]">
+                  <span className="text-[11px] text-[var(--ds-text-muted)]">
                     Secrets are stored in the OS Keychain
                   </span>
                 </div>
@@ -533,10 +556,10 @@ export function PluginsSettings() {
                               : "Stored as plain config"
                           }
                           onClick={() => updateKvRow(row.id, { isSecret: !row.isSecret })}
-                          className={`inline-flex h-7 items-center gap-1 rounded px-2 text-[11px] transition-colors ${
+                          className={`ds-focus-ring inline-flex h-7 items-center gap-1 rounded-[6px] px-2 text-[11px] transition-colors ${
                             row.isSecret
-                              ? "bg-white/[0.08] text-[#FAFAFA]"
-                              : "text-[#71717A] hover:text-[#FAFAFA]"
+                              ? "bg-[var(--ds-accent-soft)] font-medium text-[var(--ds-accent)]"
+                              : "text-[var(--ds-text-muted)] hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
                           }`}
                         >
                           <Lock className="h-3 w-3" strokeWidth={1.6} />
@@ -546,7 +569,7 @@ export function PluginsSettings() {
                           type="button"
                           aria-label="Remove entry"
                           onClick={() => removeKvRow(row.id)}
-                          className="inline-flex h-7 w-7 items-center justify-center rounded text-[#71717A] hover:text-[#fca5a5]"
+                          className="ds-focus-ring inline-flex h-7 w-7 items-center justify-center rounded-[6px] text-[var(--ds-text-muted)] transition-colors hover:bg-[var(--ds-danger-bg)] hover:text-[var(--ds-danger-text)]"
                         >
                           <X className="h-3.5 w-3.5" strokeWidth={1.6} />
                         </button>
@@ -560,7 +583,7 @@ export function PluginsSettings() {
                     type="button"
                     data-testid="mcp-add-kv-btn"
                     onClick={addKvRow}
-                    className="inline-flex items-center gap-1 text-[11.5px] text-[#8E8E99] transition-colors hover:text-[#FAFAFA]"
+                    className="ds-focus-ring inline-flex items-center gap-1 rounded-[6px] text-[11.5px] text-[var(--ds-text-secondary)] transition-colors hover:text-[var(--ds-text-primary)]"
                   >
                     <Plus className="h-3 w-3" strokeWidth={1.75} />
                     <span>{mcpTransport === "http" ? "Add header" : "Add env var"}</span>
@@ -584,12 +607,13 @@ export function PluginsSettings() {
             )}
 
             {mcpServers.length === 0 ? (
-              <p className="py-3 text-xs text-[#71717A]">
-                No MCP servers configured yet. Click <span className="text-[#D4D4D8]">Add MCP</span>{" "}
-                or add manifests in <code className="font-mono">.seri/mcp/</code>.
+              <p className="py-3 text-xs text-[var(--ds-text-muted)]">
+                No MCP servers configured yet. Click{" "}
+                <span className="font-medium text-[var(--ds-text-primary)]">Add MCP</span> or add
+                manifests in <code className="font-mono">.seri/mcp/</code>.
               </p>
             ) : (
-              <div className="divide-y divide-white/[0.06]">
+              <div className="divide-y divide-[var(--ds-border-color)]">
                 {mcpServers.map((server) => (
                   <article
                     key={server.name}
@@ -599,23 +623,23 @@ export function PluginsSettings() {
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="min-w-0 flex-1">
                         <div className="flex flex-wrap items-center gap-2">
-                          <span className="font-mono text-[13px] font-semibold text-[#FAFAFA]">
+                          <span className="font-mono text-[13px] font-semibold text-[var(--ds-text-primary)]">
                             {server.name}
                           </span>
-                          <span className="text-[11px] text-[#71717A]">
+                          <span className="text-[11px] text-[var(--ds-text-muted)]">
                             {server.transportKind === "stdio" ? "stdio" : "HTTP"}
                           </span>
-                          <span className="text-[11px] text-[#71717A]">
+                          <span className="text-[11px] text-[var(--ds-text-muted)]">
                             · {server.toolCount} tools
                           </span>
                           {server.transportKind === "stdio" && server.approvedStdio && (
-                            <span className="inline-flex items-center gap-0.5 text-[11px] text-[#86efac]">
+                            <span className="inline-flex items-center gap-0.5 text-[11px] text-[var(--ds-success-text)]">
                               <Check className="h-3 w-3" strokeWidth={2} />
                               <span>Approved</span>
                             </span>
                           )}
                         </div>
-                        <p className="mt-0.5 truncate font-mono text-[11px] text-[#71717A]">
+                        <p className="mt-0.5 truncate font-mono text-[11px] text-[var(--ds-text-muted)]">
                           {server.displayTarget}
                         </p>
                       </div>
@@ -641,7 +665,7 @@ export function PluginsSettings() {
                           aria-label={`Refresh tools for ${server.name}`}
                           title="Refresh tools"
                           onClick={() => void handleRefreshTools(server.name)}
-                          className="inline-flex h-7 items-center gap-1 rounded-md px-2 text-[11.5px] text-[#8E8E99] transition-colors hover:bg-white/[0.05] hover:text-[#FAFAFA] disabled:opacity-45"
+                          className="ds-focus-ring inline-flex h-7 items-center gap-1 rounded-[6px] px-2 text-[11.5px] text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)] disabled:opacity-45"
                         >
                           <RefreshCw className="h-3 w-3" strokeWidth={1.6} />
                           <span>Refresh</span>
@@ -657,16 +681,16 @@ export function PluginsSettings() {
                               data-testid={`mcp-toggle-${server.name}`}
                               disabled={busyKey === `mcp-toggle:${server.name}`}
                               onClick={() => void handleToggleMcp(server.name, !server.enabled)}
-                              className={`relative inline-flex h-[18px] w-[32px] shrink-0 cursor-pointer items-center rounded-full transition-colors ${
-                                server.enabled ? "bg-[#FAFAFA]" : "bg-white/[0.16]"
+                              className={`ds-focus-ring relative inline-flex h-[18px] w-[32px] shrink-0 cursor-pointer items-center rounded-full transition-colors ${
+                                server.enabled
+                                  ? "bg-[var(--ds-accent)]"
+                                  : "bg-[var(--ds-bg-active)]"
                               }`}
                             >
                               <span
                                 aria-hidden="true"
-                                className={`pointer-events-none block h-[14px] w-[14px] rounded-full transition-transform ${
-                                  server.enabled
-                                    ? "translate-x-[16px] bg-[#09090B]"
-                                    : "translate-x-[2px] bg-[#A1A1AA]"
+                                className={`pointer-events-none block h-[14px] w-[14px] rounded-full bg-white shadow-sm transition-transform ${
+                                  server.enabled ? "translate-x-[16px]" : "translate-x-[2px]"
                                 }`}
                               />
                             </button>
@@ -676,7 +700,7 @@ export function PluginsSettings() {
                               aria-label={`Delete ${server.name}`}
                               disabled={busyKey === `mcp-delete:${server.name}`}
                               onClick={() => void handleDeleteMcp(server.name)}
-                              className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[#71717A] transition-colors hover:bg-white/[0.05] hover:text-[#fca5a5] disabled:opacity-45"
+                              className="ds-focus-ring inline-flex h-7 w-7 items-center justify-center rounded-[6px] text-[var(--ds-text-muted)] transition-colors hover:bg-[var(--ds-danger-bg)] hover:text-[var(--ds-danger-text)] disabled:opacity-45"
                             >
                               <Trash2 className="h-3.5 w-3.5" strokeWidth={1.5} />
                             </button>
@@ -686,24 +710,26 @@ export function PluginsSettings() {
                     </div>
 
                     {server.tools.length > 0 && (
-                      <ul className="ml-1 flex flex-col gap-1 border-l border-white/[0.06] pl-3">
+                      <ul className="ml-1 flex flex-col gap-1 border-l border-[var(--ds-border-color)] pl-3">
                         {server.tools.map((tool) => (
                           <li
                             key={`${server.name}:${tool.name}`}
                             className="flex flex-wrap items-center justify-between gap-2 py-0.5 text-[11.5px]"
                           >
                             <div className="flex min-w-0 flex-1 items-baseline gap-2">
-                              <span className="shrink-0 font-mono font-medium text-[#D4D4D8]">
+                              <span className="shrink-0 font-mono font-medium text-[var(--ds-text-primary)]">
                                 {tool.name}
                               </span>
                               {tool.description && (
-                                <span className="truncate text-[#71717A]">{tool.description}</span>
+                                <span className="truncate text-[var(--ds-text-secondary)]">
+                                  {tool.description}
+                                </span>
                               )}
                             </div>
                             <span
                               data-testid={`mcp-tool-fp-${tool.name}`}
                               title={`Tool fingerprint: ${tool.fingerprint}`}
-                              className="shrink-0 font-mono text-[10.5px] text-[#52525B]"
+                              className="shrink-0 font-mono text-[10.5px] text-[var(--ds-text-muted)]"
                             >
                               {tool.fingerprint}
                             </span>
@@ -718,15 +744,15 @@ export function PluginsSettings() {
           </div>
 
           {/* Plugins */}
-          <div className="flex flex-col gap-3 border-t border-white/[0.06] pt-6">
+          <div className="flex flex-col gap-3 border-t border-[var(--ds-border-color)] pt-6">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-baseline gap-2">
-                <h4 className="text-[13px] font-semibold tracking-[-0.01em] text-[#FAFAFA]">
+                <h4 className="text-[13px] font-semibold tracking-[-0.015em] text-[var(--ds-text-primary)]">
                   Plugins
                 </h4>
-                <span className="text-[11px] text-[#71717A]">{plugins.length}</span>
+                <span className="text-[11px] text-[var(--ds-text-muted)]">{plugins.length}</span>
               </div>
-              <span className="font-mono text-[10.5px] text-[#71717A]">
+              <span className="font-mono text-[10.5px] text-[var(--ds-text-muted)]">
                 Scope: {activeProject?.name ?? activeProjectId}
               </span>
             </div>
@@ -766,9 +792,9 @@ export function PluginsSettings() {
             </form>
 
             {plugins.length === 0 ? (
-              <p className="py-2 text-xs text-[#71717A]">No plugins installed yet.</p>
+              <p className="py-2 text-xs text-[var(--ds-text-muted)]">No plugins installed yet.</p>
             ) : (
-              <div className="divide-y divide-white/[0.06]">
+              <div className="divide-y divide-[var(--ds-border-color)]">
                 {plugins.map((plugin) => {
                   const effectiveProjectEnabled = plugin.projectEnabled ?? plugin.globalEnabled;
                   const projectScopeKey = `project:${activeProjectId}`;
@@ -781,16 +807,16 @@ export function PluginsSettings() {
                       <div className="flex flex-wrap items-start justify-between gap-2">
                         <div className="min-w-0 flex-1">
                           <div className="flex flex-wrap items-center gap-2">
-                            <span className="text-[13px] font-semibold text-[#FAFAFA]">
+                            <span className="text-[13px] font-semibold text-[var(--ds-text-primary)]">
                               {plugin.name}
                             </span>
-                            <span className="font-mono text-[11px] text-[#71717A]">
+                            <span className="font-mono text-[11px] text-[var(--ds-text-muted)]">
                               v{plugin.version}
                             </span>
                             {plugin.requiresTrustReview && (
                               <span
                                 data-testid={`plugin-trust-warning-${plugin.id}`}
-                                className="inline-flex items-center gap-1 text-[11px] text-[#fcd34d]"
+                                className="inline-flex items-center gap-1 text-[11px] text-[var(--ds-warning-text)]"
                               >
                                 <AlertTriangle className="h-3 w-3" strokeWidth={1.75} />
                                 <span>Trust review</span>
@@ -798,9 +824,11 @@ export function PluginsSettings() {
                             )}
                           </div>
                           {plugin.description && (
-                            <p className="mt-0.5 text-xs text-[#8E8E99]">{plugin.description}</p>
+                            <p className="mt-0.5 text-xs text-[var(--ds-text-secondary)]">
+                              {plugin.description}
+                            </p>
                           )}
-                          <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px] text-[#71717A]">
+                          <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px] text-[var(--ds-text-muted)]">
                             <span>{plugin.skillCount} skills</span>
                             <span>· {plugin.ruleCount} rules</span>
                             <span>· {plugin.agentCount} agents</span>
@@ -810,7 +838,7 @@ export function PluginsSettings() {
                               <span
                                 data-testid={`plugin-source-${plugin.id}`}
                                 title={plugin.sourceUrl}
-                                className="truncate font-mono text-[#71717A]"
+                                className="truncate font-mono text-[var(--ds-text-muted)]"
                               >
                                 · {formatPluginSourceLabel(plugin.sourceUrl)}
                               </span>
@@ -827,10 +855,10 @@ export function PluginsSettings() {
                             onClick={() =>
                               void handleTogglePlugin(plugin.id, "global", !plugin.globalEnabled)
                             }
-                            className={`rounded-md px-2 py-1 text-[11px] font-medium transition-colors ${
+                            className={`ds-focus-ring rounded-[6px] px-2 py-1 text-[11px] font-medium transition-colors ${
                               plugin.globalEnabled
-                                ? "bg-white/[0.1] text-[#86efac]"
-                                : "bg-white/[0.03] text-[#71717A] hover:text-[#FAFAFA]"
+                                ? "bg-[var(--ds-success-bg)] text-[var(--ds-success-text)]"
+                                : "bg-[var(--ds-bg-recessed)] text-[var(--ds-text-muted)] hover:text-[var(--ds-text-primary)]"
                             }`}
                           >
                             Global: {plugin.globalEnabled ? "ON" : "OFF"}
@@ -848,10 +876,10 @@ export function PluginsSettings() {
                                 !effectiveProjectEnabled,
                               )
                             }
-                            className={`rounded-md px-2 py-1 text-[11px] font-medium transition-colors ${
+                            className={`ds-focus-ring rounded-[6px] px-2 py-1 text-[11px] font-medium transition-colors ${
                               effectiveProjectEnabled
-                                ? "bg-white/[0.1] text-[#93c5fd]"
-                                : "bg-white/[0.03] text-[#71717A] hover:text-[#FAFAFA]"
+                                ? "bg-[var(--ds-accent-soft)] text-[var(--ds-accent)]"
+                                : "bg-[var(--ds-bg-recessed)] text-[var(--ds-text-muted)] hover:text-[var(--ds-text-primary)]"
                             }`}
                           >
                             Project: {effectiveProjectEnabled ? "ON" : "OFF"}
@@ -863,7 +891,7 @@ export function PluginsSettings() {
                             aria-label={`Uninstall ${plugin.name}`}
                             disabled={busyKey === `uninstall:${plugin.id}`}
                             onClick={() => void handleUninstall(plugin.id)}
-                            className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[#71717A] transition-colors hover:bg-white/[0.05] hover:text-[#fca5a5]"
+                            className="ds-focus-ring inline-flex h-7 w-7 items-center justify-center rounded-[6px] text-[var(--ds-text-muted)] transition-colors hover:bg-[var(--ds-danger-bg)] hover:text-[var(--ds-danger-text)]"
                           >
                             <Trash2 className="h-3.5 w-3.5" strokeWidth={1.5} />
                           </button>
@@ -879,25 +907,29 @@ export function PluginsSettings() {
           {/* Hooks Trust */}
           <div
             data-testid="hooks-trust-section"
-            className="flex flex-col gap-3 border-t border-white/[0.06] pt-6"
+            className="flex flex-col gap-3 border-t border-[var(--ds-border-color)] pt-6"
           >
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-baseline gap-2">
-                <h4 className="text-[13px] font-semibold tracking-[-0.01em] text-[#FAFAFA]">
+                <h4 className="text-[13px] font-semibold tracking-[-0.015em] text-[var(--ds-text-primary)]">
                   Hooks Trust
                 </h4>
-                <span className="text-[11px] text-[#71717A]">{projectHooks.length}</span>
+                <span className="text-[11px] text-[var(--ds-text-muted)]">
+                  {projectHooks.length}
+                </span>
               </div>
-              <span className="font-mono text-[10.5px] text-[#71717A]">SHA-256 content-pinned</span>
+              <span className="font-mono text-[10.5px] text-[var(--ds-text-muted)]">
+                SHA-256 content-pinned
+              </span>
             </div>
 
             {projectHooks.length === 0 ? (
-              <p className="py-2 text-xs text-[#71717A]">
+              <p className="py-2 text-xs text-[var(--ds-text-muted)]">
                 No hook directories discovered in <code className="font-mono">.seri/hooks/</code> or
                 enabled plugins.
               </p>
             ) : (
-              <div className="divide-y divide-white/[0.06]">
+              <div className="divide-y divide-[var(--ds-border-color)]">
                 {projectHooks.map((hook, index) => {
                   const status = hookStatusMeta(hook.status);
                   return (
@@ -908,19 +940,28 @@ export function PluginsSettings() {
                     >
                       <div className="min-w-0 flex-1">
                         <div className="flex flex-wrap items-center gap-2 text-[11.5px]">
-                          <span className={`font-medium ${status.className}`}>{status.label}</span>
-                          <span className="text-[#8E8E99]">{hook.source}</span>
-                          <span className="text-[#71717A]">
+                          <span
+                            className={`inline-flex items-center gap-1.5 font-medium ${status.className}`}
+                          >
+                            <span
+                              aria-hidden="true"
+                              className="h-2 w-2 rounded-full"
+                              style={{ backgroundColor: status.dotColor }}
+                            />
+                            <span>{status.label}</span>
+                          </span>
+                          <span className="text-[var(--ds-text-secondary)]">{hook.source}</span>
+                          <span className="text-[var(--ds-text-muted)]">
                             · {hook.files.length} file{hook.files.length === 1 ? "" : "s"}
                           </span>
                           <span
                             title={hook.currentAggregateSha256}
-                            className="font-mono text-[10.5px] text-[#52525B]"
+                            className="font-mono text-[10.5px] text-[var(--ds-text-muted)]"
                           >
                             {truncateSha(hook.currentAggregateSha256)}
                           </span>
                         </div>
-                        <p className="mt-0.5 truncate font-mono text-[11px] text-[#71717A]">
+                        <p className="mt-0.5 truncate font-mono text-[11px] text-[var(--ds-text-muted)]">
                           {hook.dirPath}
                         </p>
                       </div>
@@ -938,12 +979,11 @@ export function PluginsSettings() {
 
                         {hook.status === "trusted" && (
                           <Button
-                            variant="ghost"
+                            variant="danger"
                             size="sm"
                             data-testid={`hooks-revoke-btn-${index}`}
                             disabled={busyKey === `hooks-revoke:${hook.dirPath}`}
                             onClick={() => void handleRevokeHooks(hook.dirPath)}
-                            className="text-[#71717A] hover:text-[#fca5a5]"
                           >
                             <span>Revoke</span>
                           </Button>

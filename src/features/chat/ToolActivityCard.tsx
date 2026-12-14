@@ -522,24 +522,24 @@ export function ToolActivityCard({ item, defaultExpanded, onOpenFile }: ToolActi
         aria-expanded={expanded}
         title={rowLabel.tooltip ?? undefined}
         onClick={() => hasDetails && setExpanded((prev) => !prev)}
-        className={`group/tool flex w-full items-center gap-2 rounded-md py-1 text-left text-[12.5px] transition-colors hover:text-[#FAFAFA] ${hasDetails ? "" : "cursor-default"}`}
+        className={`ds-focus-ring group/tool flex w-full items-center gap-2 rounded-[6px] py-1 text-left text-[12.5px] transition-colors hover:text-[var(--ds-text-primary)] ${hasDetails ? "" : "cursor-default"}`}
       >
-        <span className="shrink-0 text-[#71717A]">{rowLabel.verb}</span>
-        <Icon className="h-3.5 w-3.5 shrink-0 text-[#71717A]" strokeWidth={1.5} />
+        <span className="shrink-0 text-[var(--ds-text-muted)]">{rowLabel.verb}</span>
+        <Icon className="h-3.5 w-3.5 shrink-0 text-[var(--ds-text-muted)]" strokeWidth={1.5} />
         {rowLabel.target && (
-          <span className="min-w-0 truncate text-[#D4D4D8] group-hover/tool:text-[#FAFAFA]">
+          <span className="min-w-0 truncate text-[var(--ds-text-secondary)] group-hover/tool:text-[var(--ds-text-primary)]">
             {rowLabel.target}
           </span>
         )}
         {item.diff && item.status === "ok" && (
           <span className="shrink-0 font-mono text-[11px]">
-            <span className="text-[#86efac]">+{item.diff.added}</span>{" "}
-            <span className="text-[#fca5a5]">-{item.diff.removed}</span>
+            <span className="text-[var(--ds-diff-add-text)]">+{item.diff.added}</span>{" "}
+            <span className="text-[var(--ds-diff-del-text)]">-{item.diff.removed}</span>
           </span>
         )}
         {item.status === "running" && (
           <Loader2
-            className="h-3 w-3 shrink-0 animate-spin text-[#71717A]"
+            className="h-3 w-3 shrink-0 animate-spin text-[var(--ds-text-muted)]"
             strokeWidth={1.6}
             aria-label="Running"
           />
@@ -547,32 +547,34 @@ export function ToolActivityCard({ item, defaultExpanded, onOpenFile }: ToolActi
         {item.status === "denied" && (
           <span
             data-testid="tool-denied-badge"
-            className="shrink-0 text-[11px] font-medium text-[#fca5a5]"
+            className="shrink-0 text-[11px] font-medium text-[var(--ds-danger-text)]"
           >
             Denied
           </span>
         )}
         {item.status === "error" && (
-          <span className="shrink-0 text-[11px] font-medium text-[#fca5a5]">Error</span>
+          <span className="shrink-0 text-[11px] font-medium text-[var(--ds-danger-text)]">
+            Error
+          </span>
         )}
         {hasDetails &&
           (expanded ? (
             <ChevronDown
-              className="h-3 w-3 shrink-0 text-[#52525B] transition-colors group-hover/tool:text-[#A1A1AA]"
+              className="h-3 w-3 shrink-0 text-[var(--ds-text-muted)] transition-colors group-hover/tool:text-[var(--ds-text-secondary)]"
               strokeWidth={1.75}
             />
           ) : (
             <ChevronRight
-              className="h-3 w-3 shrink-0 text-[#52525B] opacity-70 transition-all group-hover/tool:text-[#A1A1AA] group-hover/tool:opacity-100"
+              className="h-3 w-3 shrink-0 text-[var(--ds-text-muted)] opacity-70 transition-all group-hover/tool:text-[var(--ds-text-secondary)] group-hover/tool:opacity-100"
               strokeWidth={1.75}
             />
           ))}
       </button>
 
       {expanded && hasDetails && (
-        <div className="mt-1 mb-2 ml-2 flex flex-col gap-1.5 border-l border-white/[0.06] pl-3">
+        <div className="mt-1 mb-2 ml-2 flex flex-col gap-1.5 border-l border-[var(--ds-border-color)] pl-3">
           {item.status === "denied" && item.denialReason && (
-            <div className="text-xs text-[#fca5a5]">
+            <div className="text-xs text-[var(--ds-danger-text)]">
               {item.denialKind && (
                 <span className="mr-1.5 font-mono text-[10px] uppercase opacity-75">
                   [{item.denialKind}]
@@ -590,17 +592,17 @@ export function ToolActivityCard({ item, defaultExpanded, onOpenFile }: ToolActi
                 type="button"
                 data-testid="browser-screenshot-thumbnail"
                 onClick={() => setScreenshotZoomed(true)}
-                className="group relative w-fit cursor-pointer overflow-hidden rounded-md bg-white/[0.03] transition-opacity hover:opacity-95"
+                className="ds-border ds-focus-ring group relative w-fit cursor-pointer overflow-hidden rounded-[6px] bg-[var(--ds-bg-recessed)] transition-opacity hover:opacity-95"
                 title="Click to inspect full screenshot"
               >
                 <img
                   src={screenshotPayload.artifactUri}
                   alt={screenshotPayload.title || screenshotPayload.url || "Browser screenshot"}
-                  className="max-h-40 max-w-[280px] rounded-md object-cover"
+                  className="max-h-40 max-w-[280px] rounded-[6px] object-cover"
                 />
               </button>
               {screenshotPayload.url && (
-                <span className="truncate font-mono text-[10.5px] text-[#71717A]">
+                <span className="truncate font-mono text-[10.5px] text-[var(--ds-text-muted)]">
                   {screenshotPayload.url}
                 </span>
               )}
@@ -615,13 +617,13 @@ export function ToolActivityCard({ item, defaultExpanded, onOpenFile }: ToolActi
           )}
 
           {!item.diff && !screenshotPayload && bodyOutput && item.status !== "denied" && (
-            <pre className="max-h-40 overflow-auto py-0.5 font-mono text-[11px] leading-relaxed whitespace-pre-wrap break-words text-[#8E8E99]">
+            <pre className="max-h-40 overflow-auto py-0.5 font-mono text-[11px] leading-relaxed whitespace-pre-wrap break-words text-[var(--ds-text-secondary)]">
               {bodyOutput}
             </pre>
           )}
 
           {!item.diff && hasRawArgs && !hideArgsByDefault && (
-            <pre className="max-h-32 overflow-auto py-0.5 font-mono text-[11px] leading-relaxed whitespace-pre-wrap break-words text-[#71717A]">
+            <pre className="max-h-32 overflow-auto py-0.5 font-mono text-[11px] leading-relaxed whitespace-pre-wrap break-words text-[var(--ds-text-muted)]">
               {prettyArgs}
             </pre>
           )}
@@ -632,12 +634,12 @@ export function ToolActivityCard({ item, defaultExpanded, onOpenFile }: ToolActi
                 type="button"
                 data-testid="tool-raw-input-toggle"
                 onClick={() => setShowRawInput((prev) => !prev)}
-                className="w-fit text-[10.5px] text-[#52525B] transition-colors hover:text-[#A1A1AA]"
+                className="ds-focus-ring w-fit rounded-[6px] text-[10.5px] text-[var(--ds-text-muted)] transition-colors hover:text-[var(--ds-text-secondary)]"
               >
                 {showRawInput ? "Hide input" : "Show input"}
               </button>
               {showRawInput && (
-                <pre className="max-h-32 overflow-auto py-0.5 font-mono text-[10.5px] leading-relaxed whitespace-pre-wrap break-words text-[#71717A]">
+                <pre className="max-h-32 overflow-auto py-0.5 font-mono text-[10.5px] leading-relaxed whitespace-pre-wrap break-words text-[var(--ds-text-muted)]">
                   {prettyArgs}
                 </pre>
               )}
@@ -713,23 +715,23 @@ export function TurnWorkDisclosure({
         data-testid="turn-work-toggle"
         aria-expanded={workExpanded}
         onClick={() => setWorkExpanded((prev) => !prev)}
-        className="inline-flex max-w-full items-center gap-1.5 py-0.5 text-[12.5px] font-medium text-[#71717A] transition-colors hover:text-[#E4E4E7]"
+        className="ds-focus-ring inline-flex max-w-full items-center gap-1.5 rounded-[6px] py-0.5 text-[12.5px] font-medium text-[var(--ds-text-muted)] transition-colors hover:text-[var(--ds-text-primary)]"
       >
         {streaming && <Loader2 className="h-3 w-3 shrink-0 animate-spin" strokeWidth={1.6} />}
         <span className="shrink-0">{headerLabel}</span>
         {!workExpanded && activeRunningLabel && (
-          <span className="min-w-0 truncate text-[12px] font-normal text-[#52525B]">
+          <span className="min-w-0 truncate text-[12px] font-normal text-[var(--ds-text-muted)]">
             · {activeRunningLabel.verb}
             {activeRunningLabel.target ? ` ${activeRunningLabel.target}` : ""}
           </span>
         )}
         {!workExpanded && deniedCount > 0 && (
-          <span className="shrink-0 text-[11px] font-normal text-[#fca5a5]">
+          <span className="shrink-0 text-[11px] font-normal text-[var(--ds-danger-text)]">
             · {deniedCount} denied
           </span>
         )}
         {!workExpanded && errorCount > 0 && (
-          <span className="shrink-0 text-[11px] font-normal text-[#fca5a5]">
+          <span className="shrink-0 text-[11px] font-normal text-[var(--ds-danger-text)]">
             · {errorCount} {errorCount === 1 ? "error" : "errors"}
           </span>
         )}
@@ -743,7 +745,7 @@ export function TurnWorkDisclosure({
       {workExpanded && (
         <div
           data-testid="turn-work-body"
-          className="mt-1 ml-1.5 flex flex-col gap-1 border-l border-white/[0.06] pl-3"
+          className="mt-1 ml-1.5 flex flex-col gap-1 border-l border-[var(--ds-border-color)] pl-3"
         >
           {hasReasoning && (
             <div>
@@ -752,7 +754,7 @@ export function TurnWorkDisclosure({
                 data-testid="reasoning-toggle"
                 aria-expanded={reasoningExpanded}
                 onClick={() => setReasoningExpanded((prev) => !prev)}
-                className="inline-flex items-center gap-1.5 py-0.5 text-[12px] font-medium text-[#8E8E99] transition-colors hover:text-[#FAFAFA]"
+                className="ds-focus-ring inline-flex items-center gap-1.5 rounded-[6px] py-0.5 text-[12px] font-medium text-[var(--ds-text-secondary)] transition-colors hover:text-[var(--ds-text-primary)]"
               >
                 <span>{streaming ? "Thinking..." : "Reasoning"}</span>
                 {reasoningExpanded ? (
@@ -764,7 +766,7 @@ export function TurnWorkDisclosure({
               {reasoningExpanded && (
                 <div
                   data-testid="reasoning-content"
-                  className="mt-1 ml-1.5 border-l border-white/[0.06] pl-3 text-[12px] leading-relaxed whitespace-pre-wrap text-[var(--text-secondary)]"
+                  className="mt-1 ml-1.5 border-l border-[var(--ds-border-color)] pl-3 text-[12px] leading-relaxed whitespace-pre-wrap text-[var(--ds-text-secondary)]"
                 >
                   {reasoning}
                 </div>
@@ -812,15 +814,17 @@ export function ToolActivityGroup({
         data-testid="tool-activity-group-toggle"
         aria-expanded={expanded}
         onClick={() => setExpanded((prev) => !prev)}
-        className="inline-flex items-center gap-1.5 py-0.5 text-[12.5px] font-medium text-[#8E8E99] transition-colors hover:text-[#FAFAFA]"
+        className="ds-focus-ring inline-flex items-center gap-1.5 rounded-[6px] py-0.5 text-[12.5px] font-medium text-[var(--ds-text-secondary)] transition-colors hover:text-[var(--ds-text-primary)]"
       >
         {hasRunning && <Loader2 className="h-3 w-3 shrink-0 animate-spin" strokeWidth={1.6} />}
         <span>{summary}</span>
         {deniedCount > 0 && (
-          <span className="text-[11px] font-normal text-[#fca5a5]">· {deniedCount} denied</span>
+          <span className="text-[11px] font-normal text-[var(--ds-danger-text)]">
+            · {deniedCount} denied
+          </span>
         )}
         {errorCount > 0 && (
-          <span className="text-[11px] font-normal text-[#fca5a5]">
+          <span className="text-[11px] font-normal text-[var(--ds-danger-text)]">
             · {errorCount} {errorCount === 1 ? "error" : "errors"}
           </span>
         )}
@@ -834,7 +838,7 @@ export function ToolActivityGroup({
       {expanded && (
         <div
           data-testid="tool-activity-group-list"
-          className="mt-1 ml-1.5 flex flex-col gap-0.5 border-l border-white/[0.06] pl-3"
+          className="mt-1 ml-1.5 flex flex-col gap-0.5 border-l border-[var(--ds-border-color)] pl-3"
         >
           {items.map((item) => (
             <ToolActivityCard

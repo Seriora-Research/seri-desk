@@ -186,24 +186,28 @@ export function PersistentModal() {
       aria-modal="true"
       aria-label="Persistent Mode defaults"
       data-testid="persistent-modal"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-[var(--ds-backdrop)] p-4 backdrop-blur-[2px]"
       onMouseDown={(event) => {
         if (event.target === event.currentTarget) closePersistent();
       }}
     >
-      <div className="flex max-h-[88vh] w-full max-w-xl flex-col overflow-hidden rounded-2xl bg-[#111115] shadow-2xl ring-1 ring-white/[0.06]">
+      <div className="ds-modal ds-animate-modal flex max-h-[88vh] w-full max-w-xl flex-col overflow-hidden rounded-[12px] bg-[var(--ds-bg-elevated)] text-[var(--ds-text-primary)]">
         {/* Header */}
-        <div className="flex items-start justify-between gap-3 px-5 pt-5 pb-3">
+        <div className="flex items-start justify-between gap-3 border-b border-[var(--ds-border-color)] px-5 pt-5 pb-3.5">
           <div className="flex items-center gap-2.5">
-            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-white/[0.05] text-[#D4D4D8]">
+            <div className="flex h-8 w-8 items-center justify-center rounded-[6px] bg-[var(--ds-bg-recessed)] text-[var(--ds-text-primary)]">
               <InfinityIcon className="h-4 w-4" strokeWidth={1.6} />
             </div>
             <div>
-              <h2 className="text-[14px] font-medium text-[#FAFAFA]">Persistent Mode</h2>
-              <p className="text-[11.5px] text-[#71717A]">
+              <h2 className="text-[14.5px] font-semibold tracking-[-0.02em] text-[var(--ds-text-primary)]">
+                Persistent Mode
+              </h2>
+              <p className="text-[11.5px] text-[var(--ds-text-muted)]">
                 Configure defaults once — then run{" "}
-                <code className="font-mono text-[#A1A1AA]">/persistent &lt;goal&gt;</code> from any
-                chat.
+                <code className="font-mono text-[var(--ds-text-secondary)]">
+                  /persistent &lt;goal&gt;
+                </code>{" "}
+                from any chat.
               </p>
             </div>
           </div>
@@ -211,22 +215,24 @@ export function PersistentModal() {
             type="button"
             aria-label="Close Persistent modal"
             onClick={closePersistent}
-            className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg text-[#71717A] transition-colors hover:bg-white/[0.06] hover:text-[#FAFAFA]"
+            className="ds-focus-ring inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-[6px] text-[var(--ds-text-muted)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
           >
             <X className="h-4 w-4" strokeWidth={1.6} />
           </button>
         </div>
 
         {/* Body */}
-        <div className="flex flex-1 flex-col gap-4 overflow-y-auto px-5 py-2">
+        <div className="flex flex-1 flex-col gap-4 overflow-y-auto px-5 py-4">
           <div className="flex flex-col gap-1.5">
             <div className="flex items-center gap-1.5">
               <label
                 htmlFor="persistent-goal-input"
-                className="text-[11.5px] font-medium text-[#A1A1AA]"
+                className="text-[11.5px] font-medium text-[var(--ds-text-secondary)]"
               >
                 Goal{" "}
-                <span className="font-normal text-[#52525B]">(leave blank to save defaults)</span>
+                <span className="font-normal text-[var(--ds-text-muted)]">
+                  (leave blank to save defaults)
+                </span>
               </label>
               <InfoTooltip
                 label="Goal"
@@ -240,14 +246,16 @@ export function PersistentModal() {
               value={goal}
               onChange={(e) => setGoal(e.target.value)}
               placeholder="Describe the long-horizon engineering or research goal…"
-              className="w-full resize-none rounded-xl bg-white/[0.03] px-3.5 py-2.5 text-[12.5px] text-[#FAFAFA] placeholder:text-[#52525B] focus:bg-white/[0.05] focus:outline-none"
+              className="ds-input w-full resize-none px-3.5 py-2.5 text-[12.5px] leading-relaxed"
             />
           </div>
 
           {/* Model selector */}
           <div className="flex flex-col gap-1.5">
             <div className="flex items-center gap-1.5">
-              <span className="text-[11.5px] font-medium text-[#A1A1AA]">Model</span>
+              <span className="text-[11.5px] font-medium text-[var(--ds-text-secondary)]">
+                Model
+              </span>
               <InfoTooltip
                 label="Model"
                 text="The AI model used to execute each autonomous cycle and self-audit progress."
@@ -266,23 +274,25 @@ export function PersistentModal() {
           <div className="grid grid-cols-2 gap-4">
             <div className="flex flex-col gap-1.5">
               <div className="flex items-center gap-1.5">
-                <span className="text-[11.5px] font-medium text-[#A1A1AA]">Time Horizon</span>
+                <span className="text-[11.5px] font-medium text-[var(--ds-text-secondary)]">
+                  Time Horizon
+                </span>
                 <InfoTooltip
                   label="Time Horizon"
                   text="Hard time limit for the run. The agent paces its work against this clock and stops cleanly when reached."
                 />
               </div>
-              <div className="grid grid-cols-4 gap-1 rounded-xl bg-white/[0.03] p-1">
+              <div className="grid grid-cols-4 gap-1 rounded-[6px] bg-[var(--ds-bg-recessed)] p-1">
                 {HORIZON_PRESETS.map((preset) => (
                   <button
                     key={preset.label}
                     type="button"
                     data-testid={`persistent-horizon-${preset.label}`}
                     onClick={() => setDeadlineSecs(preset.secs)}
-                    className={`cursor-pointer rounded-lg py-1.5 text-[11.5px] font-medium transition-colors ${
+                    className={`ds-focus-ring cursor-pointer rounded-[6px] py-1.5 text-[11.5px] font-medium transition-colors ${
                       deadlineSecs === preset.secs
-                        ? "bg-white/[0.1] text-[#FAFAFA]"
-                        : "text-[#71717A] hover:text-[#D4D4D8]"
+                        ? "ds-border-small bg-[var(--ds-bg-elevated)] text-[var(--ds-text-primary)]"
+                        : "text-[var(--ds-text-secondary)] hover:text-[var(--ds-text-primary)]"
                     }`}
                   >
                     {preset.label}
@@ -293,23 +303,25 @@ export function PersistentModal() {
 
             <div className="flex flex-col gap-1.5">
               <div className="flex items-center gap-1.5">
-                <span className="text-[11.5px] font-medium text-[#A1A1AA]">Max Cycles</span>
+                <span className="text-[11.5px] font-medium text-[var(--ds-text-secondary)]">
+                  Max Cycles
+                </span>
                 <InfoTooltip
                   label="Max Cycles"
                   text="Maximum number of work-verify-audit iterations before pausing automatically."
                 />
               </div>
-              <div className="grid grid-cols-3 gap-1 rounded-xl bg-white/[0.03] p-1">
+              <div className="grid grid-cols-3 gap-1 rounded-[6px] bg-[var(--ds-bg-recessed)] p-1">
                 {CYCLE_PRESETS.map((count) => (
                   <button
                     key={count}
                     type="button"
                     data-testid={`persistent-cycles-${count}`}
                     onClick={() => setMaxCycles(count)}
-                    className={`cursor-pointer rounded-lg py-1.5 text-[11.5px] font-medium tabular-nums transition-colors ${
+                    className={`ds-focus-ring cursor-pointer rounded-[6px] py-1.5 text-[11.5px] font-medium tabular-nums transition-colors ${
                       maxCycles === count
-                        ? "bg-white/[0.1] text-[#FAFAFA]"
-                        : "text-[#71717A] hover:text-[#D4D4D8]"
+                        ? "ds-border-small bg-[var(--ds-bg-elevated)] text-[var(--ds-text-primary)]"
+                        : "text-[var(--ds-text-secondary)] hover:text-[var(--ds-text-primary)]"
                     }`}
                   >
                     {count}
@@ -325,9 +337,10 @@ export function PersistentModal() {
               <div className="flex items-center gap-1.5">
                 <label
                   htmlFor="persistent-token-cap"
-                  className="text-[11.5px] font-medium text-[#A1A1AA]"
+                  className="text-[11.5px] font-medium text-[var(--ds-text-secondary)]"
                 >
-                  Token Cap <span className="font-normal text-[#52525B]">(optional)</span>
+                  Token Cap{" "}
+                  <span className="font-normal text-[var(--ds-text-muted)]">(optional)</span>
                 </label>
                 <InfoTooltip
                   label="Token Cap"
@@ -342,7 +355,7 @@ export function PersistentModal() {
                 value={tokenBudget}
                 onChange={(e) => setTokenBudget(e.target.value)}
                 placeholder="e.g. 500000"
-                className="h-9 rounded-xl bg-white/[0.03] px-3 text-[12px] text-[#FAFAFA] placeholder:text-[#52525B] focus:bg-white/[0.05] focus:outline-none"
+                className="ds-input h-9 px-3 text-[12px]"
               />
             </div>
 
@@ -350,9 +363,10 @@ export function PersistentModal() {
               <div className="flex items-center gap-1.5">
                 <label
                   htmlFor="persistent-cost-cap"
-                  className="text-[11.5px] font-medium text-[#A1A1AA]"
+                  className="text-[11.5px] font-medium text-[var(--ds-text-secondary)]"
                 >
-                  Cost Cap USD <span className="font-normal text-[#52525B]">(optional)</span>
+                  Cost Cap USD{" "}
+                  <span className="font-normal text-[var(--ds-text-muted)]">(optional)</span>
                 </label>
                 <InfoTooltip
                   label="Cost Cap USD"
@@ -367,7 +381,7 @@ export function PersistentModal() {
                 value={costBudget}
                 onChange={(e) => setCostBudget(e.target.value)}
                 placeholder="e.g. 5.00"
-                className="h-9 rounded-xl bg-white/[0.03] px-3 text-[12px] text-[#FAFAFA] placeholder:text-[#52525B] focus:bg-white/[0.05] focus:outline-none"
+                className="ds-input h-9 px-3 text-[12px]"
               />
             </div>
           </div>
@@ -376,21 +390,23 @@ export function PersistentModal() {
           <div className="grid grid-cols-2 gap-4">
             <div className="flex flex-col gap-1.5">
               <div className="flex items-center gap-1.5">
-                <span className="text-[11.5px] font-medium text-[#A1A1AA]">Isolation</span>
+                <span className="text-[11.5px] font-medium text-[var(--ds-text-secondary)]">
+                  Isolation
+                </span>
                 <InfoTooltip
                   label="Isolation"
                   text="Overlay CoW stages edits safely in memory until you click Apply; Read-Only inspects without editing files."
                 />
               </div>
-              <div className="grid grid-cols-2 gap-1 rounded-xl bg-white/[0.03] p-1">
+              <div className="grid grid-cols-2 gap-1 rounded-[6px] bg-[var(--ds-bg-recessed)] p-1">
                 <button
                   type="button"
                   disabled={!hasWorkspace}
                   onClick={() => setIsolation("overlay-cow")}
-                  className={`inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-lg py-1.5 text-[11.5px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
+                  className={`ds-focus-ring inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-[6px] py-1.5 text-[11.5px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
                     isolation === "overlay-cow"
-                      ? "bg-white/[0.1] text-[#FAFAFA]"
-                      : "text-[#71717A] hover:text-[#D4D4D8]"
+                      ? "ds-border-small bg-[var(--ds-bg-elevated)] text-[var(--ds-text-primary)]"
+                      : "text-[var(--ds-text-secondary)] hover:text-[var(--ds-text-primary)]"
                   }`}
                 >
                   <Layers className="h-3 w-3" />
@@ -399,10 +415,10 @@ export function PersistentModal() {
                 <button
                   type="button"
                   onClick={() => setIsolation("shared-read-only")}
-                  className={`inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-lg py-1.5 text-[11.5px] font-medium transition-colors ${
+                  className={`ds-focus-ring inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-[6px] py-1.5 text-[11.5px] font-medium transition-colors ${
                     isolation === "shared-read-only"
-                      ? "bg-white/[0.1] text-[#FAFAFA]"
-                      : "text-[#71717A] hover:text-[#D4D4D8]"
+                      ? "ds-border-small bg-[var(--ds-bg-elevated)] text-[var(--ds-text-primary)]"
+                      : "text-[var(--ds-text-secondary)] hover:text-[var(--ds-text-primary)]"
                   }`}
                 >
                   <ShieldCheck className="h-3 w-3" />
@@ -415,9 +431,10 @@ export function PersistentModal() {
               <div className="flex items-center gap-1.5">
                 <label
                   htmlFor="persistent-verify-cmd"
-                  className="text-[11.5px] font-medium text-[#A1A1AA]"
+                  className="text-[11.5px] font-medium text-[var(--ds-text-secondary)]"
                 >
-                  Verify Command <span className="font-normal text-[#52525B]">(optional)</span>
+                  Verify Command{" "}
+                  <span className="font-normal text-[var(--ds-text-muted)]">(optional)</span>
                 </label>
                 <InfoTooltip
                   label="Verify Command"
@@ -431,7 +448,7 @@ export function PersistentModal() {
                 value={verifyCommand}
                 onChange={(e) => setVerifyCommand(e.target.value)}
                 placeholder="cargo test or pnpm test"
-                className="h-9 rounded-xl bg-white/[0.03] px-3 font-mono text-[11.5px] text-[#FAFAFA] placeholder:text-[#52525B] focus:bg-white/[0.05] focus:outline-none"
+                className="ds-input h-9 px-3 font-mono text-[11.5px]"
               />
             </div>
           </div>
@@ -441,10 +458,12 @@ export function PersistentModal() {
             <div className="flex items-center gap-1.5">
               <label
                 htmlFor="persistent-criteria-input"
-                className="text-[11.5px] font-medium text-[#A1A1AA]"
+                className="text-[11.5px] font-medium text-[var(--ds-text-secondary)]"
               >
                 Done Criteria{" "}
-                <span className="font-normal text-[#52525B]">(optional, 1 per line)</span>
+                <span className="font-normal text-[var(--ds-text-muted)]">
+                  (optional, 1 per line)
+                </span>
               </label>
               <InfoTooltip
                 label="Done Criteria"
@@ -457,20 +476,20 @@ export function PersistentModal() {
               value={criteriaText}
               onChange={(e) => setCriteriaText(e.target.value)}
               placeholder="All tests pass&#10;Zero new clippy warnings"
-              className="w-full resize-none rounded-xl bg-white/[0.03] px-3.5 py-2 text-[12px] text-[#FAFAFA] placeholder:text-[#52525B] focus:bg-white/[0.05] focus:outline-none"
+              className="ds-input w-full resize-none px-3.5 py-2 text-[12px]"
             />
           </div>
 
-          <div className="flex items-center justify-between rounded-xl bg-white/[0.025] px-3.5 py-2.5">
+          <div className="flex items-center justify-between rounded-[12px] bg-[var(--ds-bg-recessed)] px-3.5 py-2.5">
             <div>
-              <div className="flex items-center gap-1.5 text-[12px] font-medium text-[#E4E4E7]">
+              <div className="flex items-center gap-1.5 text-[12px] font-medium text-[var(--ds-text-primary)]">
                 <span>Self-Audit Critic</span>
                 <InfoTooltip
                   label="Self-Audit Critic"
                   text="Audits real diff and test evidence after each cycle to prevent premature completion or infinite loops."
                 />
               </div>
-              <div className="text-[11px] text-[#71717A]">
+              <div className="text-[11px] text-[var(--ds-text-muted)]">
                 Verifies concrete diff &amp; test evidence before accepting completion.
               </div>
             </div>
@@ -479,13 +498,15 @@ export function PersistentModal() {
               role="switch"
               aria-checked={enableSelfAudit}
               onClick={() => setEnableSelfAudit((prev) => !prev)}
-              className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full transition-colors ${
-                enableSelfAudit ? "bg-[#FAFAFA]" : "bg-white/[0.12]"
+              className={`ds-focus-ring relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full transition-colors ${
+                enableSelfAudit ? "bg-[var(--ds-accent)]" : "bg-[var(--ds-bg-active)]"
               }`}
             >
               <span
                 className={`inline-block h-3.5 w-3.5 rounded-full transition-transform ${
-                  enableSelfAudit ? "translate-x-4.5 bg-[#09090B]" : "translate-x-1 bg-[#A1A1AA]"
+                  enableSelfAudit
+                    ? "translate-x-4.5 bg-white"
+                    : "ds-border-small translate-x-1 bg-[var(--ds-bg-elevated)]"
                 }`}
               />
             </button>
@@ -493,8 +514,8 @@ export function PersistentModal() {
         </div>
 
         {/* Footer */}
-        <div className="flex items-center justify-between gap-3 px-5 py-4">
-          <span className="text-[11px] text-[#52525B]">
+        <div className="flex items-center justify-between gap-3 border-t border-[var(--ds-border-color)] bg-[var(--ds-bg-subtle)] px-5 py-3.5">
+          <span className="text-[11px] text-[var(--ds-text-muted)]">
             Persisted in SQLite — survives restarts cleanly.
           </span>
           <div className="flex items-center gap-2">
@@ -502,9 +523,9 @@ export function PersistentModal() {
               type="button"
               data-testid="persistent-save-defaults-btn"
               onClick={() => void handleSaveDefaults()}
-              className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1.5 text-[12px] font-medium text-[#A1A1AA] transition-colors hover:bg-white/[0.06] hover:text-[#FAFAFA]"
+              className="ds-focus-ring inline-flex cursor-pointer items-center gap-1.5 rounded-[6px] px-3 py-1.5 text-[12px] font-medium text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
             >
-              {savedNotice && <Check className="h-3.5 w-3.5 text-[#4ade80]" />}
+              {savedNotice && <Check className="h-3.5 w-3.5 text-[var(--ds-status-green-mid)]" />}
               <span>{savedNotice ? "Saved" : "Save Defaults"}</span>
             </button>
             <button
@@ -512,7 +533,7 @@ export function PersistentModal() {
               data-testid="persistent-start-btn"
               disabled={!goal.trim() || !chosenModel}
               onClick={() => void handleStart()}
-              className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-white/[0.12] px-3.5 py-1.5 text-[12px] font-medium text-[#FAFAFA] transition-colors hover:bg-white/[0.18] disabled:cursor-not-allowed disabled:opacity-40"
+              className="ds-focus-ring inline-flex cursor-pointer items-center gap-1.5 rounded-[6px] bg-[var(--ds-bg-inverted)] px-3.5 py-1.5 text-[12px] font-medium text-[var(--ds-text-inverted)] transition-colors hover:bg-[var(--ds-bg-inverted-hover)] disabled:cursor-not-allowed disabled:opacity-45"
             >
               <Play className="h-3 w-3 fill-current" strokeWidth={1.6} />
               <span>Start Persistent</span>

@@ -184,9 +184,11 @@ function ApiKeyAccountCard({ account, providerMeta }: ApiKeyAccountCardProps) {
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex min-w-0 flex-wrap items-center gap-2">
-          <Badge className="bg-[#102018] text-[#86efac]">API</Badge>
-          <span className="text-xs text-[#A1A1AA]">{account.providerDisplayName}</span>
-          <span aria-hidden="true" className="text-xs text-[#52525B]">
+          <Badge dotColor="var(--ds-status-green-mid)">API</Badge>
+          <span className="text-xs text-[var(--ds-text-secondary)]">
+            {account.providerDisplayName}
+          </span>
+          <span aria-hidden="true" className="text-xs text-[var(--ds-text-muted)]">
             ·
           </span>
           <AccountLabelEditor
@@ -203,14 +205,14 @@ function ApiKeyAccountCard({ account, providerMeta }: ApiKeyAccountCardProps) {
           {account.isDefault && (
             <Badge
               data-testid={`default-account-badge-${account.id}`}
-              className="bg-[#102018] text-[#86efac]"
+              dotColor="var(--ds-status-green-mid)"
             >
               Active
             </Badge>
           )}
           <span
             data-testid={`api-key-masked-${account.id}`}
-            className="rounded-md bg-white/[0.045] px-2 py-0.5 font-mono text-[11px] text-[#A1A1AA]"
+            className="rounded-[6px] bg-[var(--ds-bg-recessed)] px-2 py-0.5 font-mono text-[11px] text-[var(--ds-text-secondary)]"
           >
             {account.maskedKey}
           </span>
@@ -258,12 +260,12 @@ function ApiKeyAccountCard({ account, providerMeta }: ApiKeyAccountCardProps) {
         <div
           data-testid={`api-key-feedback-${account.id}`}
           role={feedback.tone === "error" ? "alert" : "status"}
-          className={`flex items-start gap-2 rounded-lg px-2.5 py-2 text-xs ${
+          className={`flex items-start gap-2 rounded-[6px] px-2.5 py-2 text-xs ${
             feedback.tone === "error"
-              ? "bg-[#241316] text-[#fca5a5]"
+              ? "bg-[var(--ds-danger-bg)] text-[var(--ds-danger-text)]"
               : feedback.tone === "warning"
-                ? "bg-[#1f1910] text-[#fcd34d]"
-                : "bg-[#102018] text-[#86efac]"
+                ? "bg-[var(--ds-warning-bg)] text-[var(--ds-warning-text)]"
+                : "bg-[var(--ds-success-bg)] text-[var(--ds-success-text)]"
           }`}
         >
           {feedback.tone !== "success" && (
@@ -340,26 +342,26 @@ function WebSearchSettingsCard() {
   return (
     <article
       data-testid="web-search-settings"
-      className="flex flex-col gap-3 border-t border-white/[0.06] pt-6"
+      className="flex flex-col gap-3 border-t border-[var(--ds-border-color)] pt-6"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
-          <Globe className="h-3.5 w-3.5 text-[#8E8E99]" strokeWidth={1.5} />
-          <h4 className="text-[13px] font-semibold tracking-[-0.01em] text-[#FAFAFA]">
+          <Globe className="h-3.5 w-3.5 text-[var(--ds-text-muted)]" strokeWidth={1.5} />
+          <h4 className="text-[13px] font-semibold tracking-[-0.015em] text-[var(--ds-text-primary)]">
             Web Search Provider
           </h4>
         </div>
         <Badge variant="muted">{provider}</Badge>
       </div>
 
-      <p className="text-xs leading-relaxed text-[#71717A]">
+      <p className="text-xs leading-relaxed text-[var(--ds-text-secondary)]">
         Choose the search backend used by the built-in <span className="font-mono">web_search</span>{" "}
         tool in chat and web-enabled automations. API keys are stored in your OS Keychain.
       </p>
 
       <div className="flex flex-col gap-2.5">
         <label className="flex flex-col gap-1">
-          <span className="text-[11px] text-[#8E8E99]">Provider</span>
+          <span className="text-[11px] text-[var(--ds-text-secondary)]">Provider</span>
           <select
             value={provider}
             data-testid="web-search-provider-select"
@@ -369,18 +371,30 @@ function WebSearchSettingsCard() {
               setApiKeyDraft("");
               setFeedback(null);
             }}
-            className="h-8 rounded-lg bg-white/[0.045] px-2.5 text-xs text-[#FAFAFA] transition-colors focus:bg-white/[0.07] focus:outline-none focus:ring-1 focus:ring-white/[0.16] disabled:opacity-50"
+            className="ds-input h-8 px-2.5 text-xs transition-shadow disabled:opacity-50"
           >
-            <option value="duckduckgo" className="bg-[#131317]">
+            <option
+              value="duckduckgo"
+              className="bg-[var(--ds-bg-elevated)] text-[var(--ds-text-primary)]"
+            >
               DuckDuckGo (Default, no key required)
             </option>
-            <option value="tavily" className="bg-[#131317]">
+            <option
+              value="tavily"
+              className="bg-[var(--ds-bg-elevated)] text-[var(--ds-text-primary)]"
+            >
               Tavily Search API
             </option>
-            <option value="brave" className="bg-[#131317]">
+            <option
+              value="brave"
+              className="bg-[var(--ds-bg-elevated)] text-[var(--ds-text-primary)]"
+            >
               Brave Search API
             </option>
-            <option value="searxng" className="bg-[#131317]">
+            <option
+              value="searxng"
+              className="bg-[var(--ds-bg-elevated)] text-[var(--ds-text-primary)]"
+            >
               SearXNG (Self-hosted)
             </option>
           </select>
@@ -389,7 +403,10 @@ function WebSearchSettingsCard() {
         {needsKey && (
           <div className="flex flex-col gap-1">
             <div className="flex items-center justify-between gap-2">
-              <label htmlFor="web-search-key-input" className="text-[11px] text-[#8E8E99]">
+              <label
+                htmlFor="web-search-key-input"
+                className="text-[11px] text-[var(--ds-text-secondary)]"
+              >
                 {provider === "tavily" ? "Tavily API Key" : "Brave Search API Key"}
               </label>
               {activeKeyConfigured && <Badge variant="default">Key stored in Keychain</Badge>}
@@ -413,7 +430,10 @@ function WebSearchSettingsCard() {
 
         {provider === "searxng" && (
           <div className="flex flex-col gap-1">
-            <label htmlFor="web-search-searxng-input" className="text-[11px] text-[#8E8E99]">
+            <label
+              htmlFor="web-search-searxng-input"
+              className="text-[11px] text-[var(--ds-text-secondary)]"
+            >
               SearXNG Base URL
             </label>
             <Input
@@ -459,10 +479,10 @@ function WebSearchSettingsCard() {
         <div
           data-testid="web-search-feedback"
           role={feedback.tone === "error" ? "alert" : "status"}
-          className={`flex items-start gap-2 rounded-lg px-2.5 py-2 text-xs ${
+          className={`flex items-start gap-2 rounded-[6px] px-2.5 py-2 text-xs ${
             feedback.tone === "error"
-              ? "bg-[#241316] text-[#fca5a5]"
-              : "bg-[#102018] text-[#86efac]"
+              ? "bg-[var(--ds-danger-bg)] text-[var(--ds-danger-text)]"
+              : "bg-[var(--ds-success-bg)] text-[var(--ds-success-text)]"
           }`}
         >
           <span>{feedback.message}</span>
@@ -538,23 +558,23 @@ function SubagentRoleRoutesCard() {
   return (
     <article
       data-testid="subagent-routes-settings"
-      className="flex flex-col gap-3 border-t border-white/[0.06] pt-6"
+      className="flex flex-col gap-3 border-t border-[var(--ds-border-color)] pt-6"
     >
       <div className="flex items-center gap-2">
-        <GitBranch className="h-3.5 w-3.5 text-[#8E8E99]" strokeWidth={1.5} />
-        <h4 className="text-[13px] font-semibold tracking-[-0.01em] text-[#FAFAFA]">
+        <GitBranch className="h-3.5 w-3.5 text-[var(--ds-text-muted)]" strokeWidth={1.5} />
+        <h4 className="text-[13px] font-semibold tracking-[-0.015em] text-[var(--ds-text-primary)]">
           Subagent Role Routing
         </h4>
       </div>
 
-      <p className="text-xs leading-relaxed text-[#71717A]">
+      <p className="text-xs leading-relaxed text-[var(--ds-text-secondary)]">
         Optionally assign dedicated models to built-in subagent roles. Unset roles inherit the
         active chat model.
       </p>
 
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <label className="flex flex-col gap-1">
-          <span className="text-[11px] text-[#8E8E99]">Explore subagent</span>
+          <span className="text-[11px] text-[var(--ds-text-secondary)]">Explore subagent</span>
           <select
             value={exploreSpec}
             data-testid="subagent-route-explore"
@@ -563,13 +583,17 @@ function SubagentRoleRoutesCard() {
               setExploreSpec(event.target.value);
               setFeedback(null);
             }}
-            className="h-8 rounded-lg bg-white/[0.045] px-2.5 text-xs text-[#FAFAFA] transition-colors focus:bg-white/[0.07] focus:outline-none focus:ring-1 focus:ring-white/[0.16] disabled:opacity-50"
+            className="ds-input h-8 px-2.5 text-xs transition-shadow disabled:opacity-50"
           >
-            <option value="" className="bg-[#131317]">
+            <option value="" className="bg-[var(--ds-bg-elevated)] text-[var(--ds-text-primary)]">
               Inherit active model
             </option>
             {modelOptions.map((opt) => (
-              <option key={opt.value} value={opt.value} className="bg-[#131317]">
+              <option
+                key={opt.value}
+                value={opt.value}
+                className="bg-[var(--ds-bg-elevated)] text-[var(--ds-text-primary)]"
+              >
                 {opt.label}
               </option>
             ))}
@@ -577,7 +601,7 @@ function SubagentRoleRoutesCard() {
         </label>
 
         <label className="flex flex-col gap-1">
-          <span className="text-[11px] text-[#8E8E99]">Plan subagent</span>
+          <span className="text-[11px] text-[var(--ds-text-secondary)]">Plan subagent</span>
           <select
             value={planSpec}
             data-testid="subagent-route-plan"
@@ -586,13 +610,17 @@ function SubagentRoleRoutesCard() {
               setPlanSpec(event.target.value);
               setFeedback(null);
             }}
-            className="h-8 rounded-lg bg-white/[0.045] px-2.5 text-xs text-[#FAFAFA] transition-colors focus:bg-white/[0.07] focus:outline-none focus:ring-1 focus:ring-white/[0.16] disabled:opacity-50"
+            className="ds-input h-8 px-2.5 text-xs transition-shadow disabled:opacity-50"
           >
-            <option value="" className="bg-[#131317]">
+            <option value="" className="bg-[var(--ds-bg-elevated)] text-[var(--ds-text-primary)]">
               Inherit active model
             </option>
             {modelOptions.map((opt) => (
-              <option key={opt.value} value={opt.value} className="bg-[#131317]">
+              <option
+                key={opt.value}
+                value={opt.value}
+                className="bg-[var(--ds-bg-elevated)] text-[var(--ds-text-primary)]"
+              >
                 {opt.label}
               </option>
             ))}
@@ -617,10 +645,10 @@ function SubagentRoleRoutesCard() {
         <div
           data-testid="subagent-routes-feedback"
           role={feedback.tone === "error" ? "alert" : "status"}
-          className={`flex items-start gap-2 rounded-lg px-2.5 py-2 text-xs ${
+          className={`flex items-start gap-2 rounded-[6px] px-2.5 py-2 text-xs ${
             feedback.tone === "error"
-              ? "bg-[#241316] text-[#fca5a5]"
-              : "bg-[#102018] text-[#86efac]"
+              ? "bg-[var(--ds-danger-bg)] text-[var(--ds-danger-text)]"
+              : "bg-[var(--ds-success-bg)] text-[var(--ds-success-text)]"
           }`}
         >
           <span>{feedback.message}</span>
@@ -708,38 +736,41 @@ export function ProvidersSettings() {
   return (
     <div className="flex flex-col gap-6" data-testid="providers-settings">
       <div>
-        <h3 className="text-[13px] font-semibold tracking-[-0.01em] text-[#FAFAFA]">
+        <h3 className="text-[13px] font-semibold tracking-[-0.015em] text-[var(--ds-text-primary)]">
           API Keys &amp; Aggregators
         </h3>
-        <p className="mt-0.5 text-xs text-[#71717A]">
+        <p className="mt-0.5 text-xs text-[var(--ds-text-secondary)]">
           Add one or more API keys per provider or aggregator. Secrets are stored in your OS
           Keychain, never in plaintext config files.
         </p>
       </div>
 
       {loadError && (
-        <div role="alert" className="rounded-lg bg-[#241316] px-3 py-2 text-xs text-[#fca5a5]">
+        <div
+          role="alert"
+          className="rounded-[6px] bg-[var(--ds-danger-bg)] px-3 py-2 text-xs text-[var(--ds-danger-text)]"
+        >
           {loadError}
         </div>
       )}
 
       <section
         data-testid="add-api-key-card"
-        className="flex flex-col gap-3.5 rounded-xl bg-white/[0.025] p-4"
+        className="ds-border flex flex-col gap-3.5 rounded-[12px] bg-[var(--ds-bg-canvas)] p-4"
       >
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2">
-            <KeyRound className="h-3.5 w-3.5 text-[#86efac]" strokeWidth={1.5} />
-            <h4 className="text-[13px] font-semibold tracking-[-0.01em] text-[#FAFAFA]">
+            <KeyRound className="h-3.5 w-3.5 text-[var(--ds-text-muted)]" strokeWidth={1.5} />
+            <h4 className="text-[13px] font-semibold tracking-[-0.015em] text-[var(--ds-text-primary)]">
               Add API Key
             </h4>
           </div>
-          <Badge className="bg-[#102018] text-[#86efac]">API Key</Badge>
+          <Badge dotColor="var(--ds-status-green-mid)">API Key</Badge>
         </div>
 
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          <label className="flex flex-col gap-1">
-            <span className="text-[11px] text-[#8E8E99]">Provider</span>
+          <label className="flex flex-col gap-1.5">
+            <span className="text-xs font-normal text-[var(--ds-text-secondary)]">Provider</span>
             <select
               value={selectedProviderId}
               data-testid="api-key-provider-select"
@@ -748,10 +779,14 @@ export function ProvidersSettings() {
                 setSelectedProviderId(event.target.value);
                 setFeedback(null);
               }}
-              className="h-8 rounded-lg bg-white/[0.045] px-2.5 text-xs text-[#FAFAFA] transition-colors focus:bg-white/[0.07] focus:outline-none focus:ring-1 focus:ring-white/[0.16] disabled:opacity-50"
+              className="ds-input h-8 px-2.5 text-xs transition-shadow disabled:opacity-50"
             >
               {providerOptions.map((provider) => (
-                <option key={provider.id} value={provider.id} className="bg-[#131317]">
+                <option
+                  key={provider.id}
+                  value={provider.id}
+                  className="bg-[var(--ds-bg-elevated)] text-[var(--ds-text-primary)]"
+                >
                   {provider.displayName} ({provider.kind === "aggregator" ? "Aggregator" : "Native"}
                   )
                 </option>
@@ -777,14 +812,14 @@ export function ProvidersSettings() {
             </Badge>
             <span
               data-testid="api-key-provider-base-url"
-              className="font-mono text-[11px] text-[#71717A]"
+              className="font-mono text-[11px] text-[var(--ds-text-muted)]"
             >
               {activeProvider.defaultBaseUrl}
             </span>
             {activeProvider.shadowedBySubscription && (
               <Badge
                 data-testid={`provider-shadowed-${activeProvider.id}`}
-                className="bg-[#141e33] text-[#93c5fd]"
+                dotColor="var(--ds-status-blue)"
               >
                 <ShieldCheck className="h-2.5 w-2.5" strokeWidth={1.75} />
                 <span>Subscription also connected</span>
@@ -839,12 +874,12 @@ export function ProvidersSettings() {
           <div
             data-testid="add-api-key-feedback"
             role={feedback.tone === "error" ? "alert" : "status"}
-            className={`flex items-start gap-2 rounded-lg px-2.5 py-2 text-xs ${
+            className={`flex items-start gap-2 rounded-[6px] px-2.5 py-2 text-xs ${
               feedback.tone === "error"
-                ? "bg-[#241316] text-[#fca5a5]"
+                ? "bg-[var(--ds-danger-bg)] text-[var(--ds-danger-text)]"
                 : feedback.tone === "warning"
-                  ? "bg-[#1f1910] text-[#fcd34d]"
-                  : "bg-[#102018] text-[#86efac]"
+                  ? "bg-[var(--ds-warning-bg)] text-[var(--ds-warning-text)]"
+                  : "bg-[var(--ds-success-bg)] text-[var(--ds-success-text)]"
             }`}
           >
             {feedback.tone !== "success" && (
@@ -856,21 +891,21 @@ export function ProvidersSettings() {
       </section>
 
       <section
-        className="flex flex-col gap-3 border-t border-white/[0.06] pt-6"
+        className="flex flex-col gap-3 border-t border-[var(--ds-border-color)] pt-6"
         data-testid="connected-api-keys-list"
       >
-        <h4 className="text-[13px] font-semibold tracking-[-0.01em] text-[#FAFAFA]">
+        <h4 className="text-[13px] font-semibold tracking-[-0.015em] text-[var(--ds-text-primary)]">
           Connected API Keys ({apiKeys.length})
         </h4>
 
         {providersLoading && !credentialAccounts ? (
-          <p className="py-2 text-xs text-[#71717A]">Loading API keys...</p>
+          <p className="py-2 text-xs text-[var(--ds-text-muted)]">Loading API keys...</p>
         ) : apiKeys.length === 0 ? (
-          <p className="py-2 text-xs text-[#71717A]">
+          <p className="py-2 text-xs text-[var(--ds-text-muted)]">
             No API keys configured yet. Choose a provider above to add one or more keys.
           </p>
         ) : (
-          <div className="divide-y divide-white/[0.06]">
+          <div className="divide-y divide-[var(--ds-border-color)]">
             {apiKeys.map((account) => (
               <ApiKeyAccountCard
                 key={account.id}

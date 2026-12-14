@@ -180,31 +180,33 @@ export function ArenaModal() {
       open={arenaOpen}
       onClose={closeArena}
       ariaLabel="Multi-Model Arena"
-      className="max-w-3xl border-0 bg-transparent p-0 shadow-none"
+      className="max-w-3xl"
     >
       <div
         data-testid="arena-modal"
-        className="flex max-h-[85vh] flex-col overflow-hidden rounded-2xl bg-[#101014] text-[#FAFAFA] shadow-[0_24px_80px_rgba(0,0,0,0.72)] ring-1 ring-white/[0.06]"
+        className="flex max-h-[85vh] flex-col overflow-hidden bg-[var(--ds-bg-elevated)] text-[var(--ds-text-primary)]"
       >
         {/* Minimalist header */}
-        <div className="flex items-center justify-between px-6 pt-5 pb-3.5">
+        <div className="flex items-center justify-between border-b border-[var(--ds-border-color)] px-6 pt-5 pb-3.5">
           <div className="flex items-center gap-3">
-            <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-white/[0.05]">
-              <Swords className="h-4 w-4 text-[#EAEAEF]" strokeWidth={1.7} />
+            <div className="flex h-8 w-8 items-center justify-center rounded-[6px] bg-[var(--ds-bg-recessed)] text-[var(--ds-text-primary)]">
+              <Swords className="h-4 w-4" strokeWidth={1.7} />
             </div>
             <div>
               <div className="flex items-center gap-2">
-                <h2 className="text-[14.5px] font-semibold tracking-[-0.015em] text-[#FAFAFA]">
+                <h2 className="text-[14.5px] font-semibold tracking-[-0.02em] text-[var(--ds-text-primary)]">
                   Arena
                 </h2>
-                <span className="rounded-full bg-white/[0.05] px-2 py-0.5 font-mono text-[10px] text-[#A1A1AA]">
+                <span className="rounded-full bg-[var(--ds-bg-recessed)] px-2 py-0.5 font-mono text-[10px] text-[var(--ds-text-secondary)]">
                   {isolation === "overlay-cow" ? "Overlay CoW" : "Read-Only"}
                 </span>
               </div>
-              <p className="text-[11.5px] text-[#71717A]">
+              <p className="text-[11.5px] text-[var(--ds-text-muted)]">
                 Configure default contenders once — then run{" "}
-                <span className="font-mono text-[#A1A1AA]">/arena &lt;task&gt;</span> from any chat
-                to race inline in a dedicated conversation.
+                <span className="font-mono text-[var(--ds-text-secondary)]">
+                  /arena &lt;task&gt;
+                </span>{" "}
+                from any chat to race inline in a dedicated conversation.
               </p>
             </div>
           </div>
@@ -213,42 +215,44 @@ export function ArenaModal() {
             type="button"
             aria-label="Close Arena"
             onClick={closeArena}
-            className="cursor-pointer rounded-xl p-1.5 text-[#71717A] transition-colors duration-150 hover:bg-white/[0.06] hover:text-[#FAFAFA]"
+            className="ds-focus-ring cursor-pointer rounded-[6px] p-1.5 text-[var(--ds-text-muted)] transition-colors duration-150 hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
           >
             <X className="h-4 w-4" strokeWidth={1.6} />
           </button>
         </div>
 
         {/* Body */}
-        <div className="flex-1 overflow-y-auto px-6 py-2">
+        <div className="flex-1 overflow-y-auto px-6 py-4">
           {appError && (
             <div
               role="alert"
               data-testid="arena-error-banner"
-              className="mb-3 flex items-start justify-between gap-3 rounded-xl bg-[#241316] px-3.5 py-2.5 text-[12px] text-[#fca5a5]"
+              className="mb-3 flex items-start justify-between gap-3 rounded-[12px] bg-[var(--ds-danger-bg)] px-3.5 py-2.5 text-[12px] text-[var(--ds-danger-text)]"
             >
               <span className="leading-relaxed">{appError}</span>
               <button
                 type="button"
                 aria-label="Dismiss error"
                 onClick={clearError}
-                className="shrink-0 cursor-pointer rounded-md p-0.5 text-[#fca5a5]/70 transition-colors hover:text-[#fecaca]"
+                className="ds-focus-ring shrink-0 cursor-pointer rounded-[6px] p-0.5 text-[var(--ds-danger-text)] opacity-75 transition-opacity hover:opacity-100"
               >
                 <X className="h-3.5 w-3.5" strokeWidth={1.6} />
               </button>
             </div>
           )}
 
-          <div data-testid="arena-launcher" className="space-y-5 pb-3">
+          <div data-testid="arena-launcher" className="space-y-5 pb-2">
             {/* Prompt */}
             <div className="space-y-2">
               <div className="flex items-center gap-1.5">
                 <label
                   htmlFor="arena-prompt-input"
-                  className="block text-[11.5px] font-medium text-[#8E8E99]"
+                  className="block text-[11.5px] font-medium text-[var(--ds-text-secondary)]"
                 >
                   Task Prompt{" "}
-                  <span className="text-[#52525B]">(or leave blank to save defaults)</span>
+                  <span className="font-normal text-[var(--ds-text-muted)]">
+                    (or leave blank to save defaults)
+                  </span>
                 </label>
                 <InfoTooltip
                   label="Task Prompt"
@@ -262,7 +266,7 @@ export function ArenaModal() {
                 value={prompt}
                 onChange={(e) => setPrompt(e.target.value)}
                 placeholder="Describe the feature, refactor, bug fix, or analysis to race across models…"
-                className="w-full resize-none rounded-xl bg-white/[0.035] px-3.5 py-2.5 text-[13px] leading-relaxed text-[#FAFAFA] placeholder:text-[#52525B] transition-colors duration-150 focus:bg-white/[0.055] focus:outline-none focus:ring-1 focus:ring-white/[0.12]"
+                className="ds-input w-full resize-none px-3.5 py-2.5 text-[13px] leading-relaxed"
               />
             </div>
 
@@ -270,7 +274,7 @@ export function ArenaModal() {
             <div className="space-y-2.5">
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-1.5">
-                  <span className="text-[11.5px] font-medium text-[#8E8E99]">
+                  <span className="text-[11.5px] font-medium text-[var(--ds-text-secondary)]">
                     Default Contenders · {slots.length}/3
                   </span>
                   <InfoTooltip
@@ -283,7 +287,7 @@ export function ArenaModal() {
                     type="button"
                     data-testid="arena-add-contender-btn"
                     onClick={handleAddSlot}
-                    className="inline-flex cursor-pointer items-center gap-1 rounded-lg px-2 py-1 text-[11.5px] font-medium text-[#D4D4D8] transition-colors duration-150 hover:bg-white/[0.06] hover:text-[#FAFAFA]"
+                    className="ds-focus-ring inline-flex cursor-pointer items-center gap-1 rounded-[6px] px-2 py-1 text-[11.5px] font-medium text-[var(--ds-text-secondary)] transition-colors duration-150 hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
                   >
                     <Plus className="h-3 w-3" strokeWidth={1.8} />
                     Add 3rd model
@@ -292,7 +296,7 @@ export function ArenaModal() {
               </div>
 
               {selectableModels.length === 0 ? (
-                <div className="rounded-xl bg-white/[0.03] px-4 py-3 text-[12px] text-[#71717A]">
+                <div className="rounded-[12px] bg-[var(--ds-bg-recessed)] px-4 py-3 text-[12px] text-[var(--ds-text-muted)]">
                   Configure at least one provider, subscription, or local endpoint in Settings to
                   race models.
                 </div>
@@ -319,7 +323,7 @@ export function ArenaModal() {
                           type="button"
                           aria-label={`Remove contender ${idx + 1}`}
                           onClick={() => handleRemoveSlot(slot.key)}
-                          className="cursor-pointer rounded-xl p-2 text-[#63636E] transition-colors duration-150 hover:bg-white/[0.05] hover:text-[#fca5a5]"
+                          className="ds-focus-ring cursor-pointer rounded-[6px] p-2 text-[var(--ds-text-muted)] transition-colors duration-150 hover:bg-[var(--ds-danger-bg)] hover:text-[var(--ds-danger-text)]"
                         >
                           <Trash2 className="h-3.5 w-3.5" strokeWidth={1.6} />
                         </button>
@@ -332,17 +336,17 @@ export function ArenaModal() {
 
             {/* Auto-Combine (Semantic Graft) */}
             {isolation === "overlay-cow" && selectableModels.length > 0 && (
-              <div className="space-y-2.5 rounded-xl bg-white/[0.03] p-3.5">
+              <div className="space-y-2.5 rounded-[12px] bg-[var(--ds-bg-recessed)] p-3.5">
                 <div className="flex items-center justify-between gap-3">
                   <div>
-                    <div className="flex items-center gap-1.5 text-[12px] font-medium text-[#FAFAFA]">
+                    <div className="flex items-center gap-1.5 text-[12px] font-medium text-[var(--ds-text-primary)]">
                       <span>Auto-combine best parts</span>
                       <InfoTooltip
                         label="Auto-combine best parts"
                         text="Uses the Judge model to synthesize the strongest ideas from every contender into one reviewable patch."
                       />
                     </div>
-                    <p className="text-[11px] text-[#71717A]">
+                    <p className="text-[11px] text-[var(--ds-text-muted)]">
                       Automatically synthesize a combined patch preview after models finish — you
                       still approve before any file is written.
                     </p>
@@ -354,15 +358,15 @@ export function ArenaModal() {
                     aria-label="Auto-combine best parts"
                     data-testid="arena-auto-graft-toggle"
                     onClick={() => setAutoGraft((prev) => !prev)}
-                    className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full transition-colors duration-150 ${
-                      autoGraft ? "bg-[#FAFAFA]" : "bg-white/[0.12]"
+                    className={`ds-focus-ring relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full transition-colors duration-150 ${
+                      autoGraft ? "bg-[var(--ds-accent)]" : "bg-[var(--ds-bg-active)]"
                     }`}
                   >
                     <span
                       className={`inline-block h-3.5 w-3.5 transform rounded-full transition-transform duration-150 ${
                         autoGraft
-                          ? "translate-x-[18px] bg-[#09090B]"
-                          : "translate-x-[3px] bg-[#A1A1AA]"
+                          ? "translate-x-[18px] bg-white"
+                          : "ds-border-small translate-x-[3px] bg-[var(--ds-bg-elevated)]"
                       }`}
                     />
                   </button>
@@ -385,23 +389,25 @@ export function ArenaModal() {
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <div className="space-y-2">
                 <div className="flex items-center gap-1.5">
-                  <span className="block text-[11.5px] font-medium text-[#8E8E99]">Isolation</span>
+                  <span className="block text-[11.5px] font-medium text-[var(--ds-text-secondary)]">
+                    Isolation
+                  </span>
                   <InfoTooltip
                     label="Isolation"
                     text="Overlay CoW gives each contender an isolated copy until you Apply; Read-Only compares answers without editing files."
                   />
                 </div>
-                <div className="inline-flex w-full rounded-xl bg-white/[0.035] p-1">
+                <div className="inline-flex w-full gap-1 rounded-[6px] bg-[var(--ds-bg-recessed)] p-1">
                   <button
                     type="button"
                     data-testid="arena-isolation-cow"
                     disabled={!hasWorkspaceRoots}
                     onClick={() => setIsolation("overlay-cow")}
-                    className={`flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 text-[12px] font-medium transition-all duration-150 ${
+                    className={`ds-focus-ring flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-[6px] px-3 py-1.5 text-[12px] font-medium transition-all duration-150 ${
                       isolation === "overlay-cow"
-                        ? "bg-white/[0.1] text-[#FAFAFA] shadow-sm"
-                        : "text-[#8E8E99] hover:text-[#FAFAFA]"
-                    } disabled:cursor-not-allowed disabled:opacity-35`}
+                        ? "ds-border-small bg-[var(--ds-bg-elevated)] text-[var(--ds-text-primary)]"
+                        : "text-[var(--ds-text-secondary)] hover:text-[var(--ds-text-primary)]"
+                    } disabled:cursor-not-allowed disabled:opacity-40`}
                   >
                     <Layers className="h-3.5 w-3.5" strokeWidth={1.6} />
                     <span>Overlay CoW</span>
@@ -410,17 +416,17 @@ export function ArenaModal() {
                     type="button"
                     data-testid="arena-isolation-readonly"
                     onClick={() => setIsolation("shared-read-only")}
-                    className={`flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 text-[12px] font-medium transition-all duration-150 ${
+                    className={`ds-focus-ring flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-[6px] px-3 py-1.5 text-[12px] font-medium transition-all duration-150 ${
                       isolation === "shared-read-only"
-                        ? "bg-white/[0.1] text-[#FAFAFA] shadow-sm"
-                        : "text-[#8E8E99] hover:text-[#FAFAFA]"
+                        ? "ds-border-small bg-[var(--ds-bg-elevated)] text-[var(--ds-text-primary)]"
+                        : "text-[var(--ds-text-secondary)] hover:text-[var(--ds-text-primary)]"
                     }`}
                   >
                     <ShieldCheck className="h-3.5 w-3.5" strokeWidth={1.6} />
                     <span>Read-Only</span>
                   </button>
                 </div>
-                <p className="text-[11px] leading-relaxed text-[#63636E]">
+                <p className="text-[11px] leading-relaxed text-[var(--ds-text-muted)]">
                   {isolation === "overlay-cow"
                     ? "Copy-on-Write overlay per model. Real files stay untouched until Apply."
                     : "Zero-copy read-only analysis across models."}
@@ -432,9 +438,10 @@ export function ArenaModal() {
                   <div className="flex items-center gap-1.5">
                     <label
                       htmlFor="arena-verify-cmd"
-                      className="block text-[11.5px] font-medium text-[#8E8E99]"
+                      className="block text-[11.5px] font-medium text-[var(--ds-text-secondary)]"
                     >
-                      Verify Command <span className="text-[#52525B]">(optional)</span>
+                      Verify Command{" "}
+                      <span className="font-normal text-[var(--ds-text-muted)]">(optional)</span>
                     </label>
                     <InfoTooltip
                       label="Verify Command"
@@ -448,9 +455,9 @@ export function ArenaModal() {
                     value={verifyCommand}
                     onChange={(e) => setVerifyCommand(e.target.value)}
                     placeholder="cargo test  or  pnpm test"
-                    className="w-full rounded-xl bg-white/[0.035] px-3.5 py-2 font-mono text-[12px] text-[#FAFAFA] placeholder:text-[#52525B] transition-colors duration-150 focus:bg-white/[0.055] focus:outline-none focus:ring-1 focus:ring-white/[0.12]"
+                    className="ds-input w-full px-3.5 py-2 font-mono text-[12px]"
                   />
-                  <p className="text-[11px] leading-relaxed text-[#63636E]">
+                  <p className="text-[11px] leading-relaxed text-[var(--ds-text-muted)]">
                     Runs in a warm shadow slot (inherits Cargo target &amp; links node_modules).
                   </p>
                 </div>
@@ -460,8 +467,8 @@ export function ArenaModal() {
         </div>
 
         {/* Soft footer */}
-        <div className="flex flex-wrap items-center justify-between gap-2 bg-white/[0.02] px-6 py-3.5">
-          <span className="text-[11.5px] text-[#63636E]">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--ds-border-color)] bg-[var(--ds-bg-subtle)] px-6 py-3.5">
+          <span className="text-[11.5px] text-[var(--ds-text-muted)]">
             Creates a dedicated Arena conversation with a full decision audit trail.
           </span>
           <div className="flex items-center gap-2">
@@ -474,7 +481,10 @@ export function ArenaModal() {
             >
               {savedFeedback ? (
                 <>
-                  <Check className="mr-1.5 h-3.5 w-3.5 text-[#4ade80]" strokeWidth={1.9} />
+                  <Check
+                    className="mr-1.5 h-3.5 w-3.5 text-[var(--ds-status-green-mid)]"
+                    strokeWidth={1.9}
+                  />
                   Defaults Saved
                 </>
               ) : (

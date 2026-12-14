@@ -7,23 +7,24 @@ import { useAppSelector } from "../../stores/appStore";
 
 function serverStatusBadge(server: LspServerStatusView_Serialize): {
   label: string;
-  className: string;
+  dotColor?: string;
+  variant?: "default" | "muted" | "subtle";
 } {
   if (server.activeInstances > 0) {
     return {
       label: `Running (${server.activeInstances})`,
-      className: "bg-[#102018] text-[#86efac]",
+      dotColor: "var(--ds-status-green-mid)",
     };
   }
   if (server.binaryFound) {
     return {
       label: "Detected",
-      className: "bg-[#102018]/75 text-[#86efac]",
+      dotColor: "var(--ds-status-green)",
     };
   }
   return {
     label: "Not installed",
-    className: "bg-white/[0.05] text-[#71717A]",
+    variant: "muted",
   };
 }
 
@@ -140,11 +141,11 @@ export function LspSettings() {
     <div data-testid="lsp-settings" className="flex flex-col gap-6">
       <div className="flex items-start justify-between gap-4">
         <div className="space-y-1">
-          <p className="text-[12.5px] leading-relaxed text-[#A1A1AA]">
+          <p className="text-[12.5px] leading-relaxed text-[var(--ds-text-secondary)]">
             Attach lazily to local language servers for compiler diagnostics and semantic symbol
             navigation. Zero background processes start at boot; idle servers stop after 10 minutes.
           </p>
-          <div className="flex items-center gap-2 pt-1 text-[11.5px] text-[#71717A]">
+          <div className="flex items-center gap-2 pt-1 text-[11.5px] text-[var(--ds-text-muted)]">
             <span>
               {detectedCount}/{totalCount} detected
             </span>
@@ -173,7 +174,7 @@ export function LspSettings() {
       {error && (
         <div
           role="alert"
-          className="flex items-center gap-2 rounded-lg bg-[#241316] px-3 py-2 text-[12px] text-[#fca5a5]"
+          className="flex items-center gap-2 rounded-[6px] bg-[var(--ds-danger-bg)] px-3 py-2 text-[12px] text-[var(--ds-danger-text)]"
         >
           <AlertCircle className="h-3.5 w-3.5 shrink-0" strokeWidth={1.5} />
           <span className="min-w-0 flex-1">{error}</span>
@@ -181,17 +182,19 @@ export function LspSettings() {
       )}
 
       {notice && (
-        <div className="flex items-center gap-2 rounded-lg bg-[#102018] px-3 py-2 text-[12px] text-[#86efac]">
+        <div className="flex items-center gap-2 rounded-[6px] bg-[var(--ds-success-bg)] px-3 py-2 text-[12px] text-[var(--ds-success-text)]">
           <Check className="h-3.5 w-3.5 shrink-0" strokeWidth={1.5} />
           <span>{notice}</span>
         </div>
       )}
 
-      <section className="divide-y divide-white/[0.06]">
+      <section className="divide-y divide-[var(--ds-border-color)]">
         <div className="flex items-center justify-between gap-4 py-3">
           <div className="min-w-0 space-y-0.5">
-            <div className="text-[13px] font-medium text-[#FAFAFA]">Enable LSP Intelligence</div>
-            <p className="text-[12px] text-[#71717A]">
+            <div className="text-[13px] font-medium text-[var(--ds-text-primary)]">
+              Enable LSP Intelligence
+            </div>
+            <p className="text-[12px] text-[var(--ds-text-secondary)]">
               Allow read-only semantic tools (diagnostics, definition, references, hover).
             </p>
           </div>
@@ -203,16 +206,14 @@ export function LspSettings() {
             data-testid="lsp-enabled-toggle"
             disabled={!lspStatus || saving}
             onClick={handleToggleEnabled}
-            className={`relative inline-flex h-[18px] w-[32px] shrink-0 cursor-pointer items-center rounded-full transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-white/40 disabled:cursor-not-allowed disabled:opacity-50 ${
-              (lspStatus?.enabled ?? true) ? "bg-[#FAFAFA]" : "bg-white/[0.16]"
+            className={`ds-focus-ring relative inline-flex h-[18px] w-[32px] shrink-0 cursor-pointer items-center rounded-full transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
+              (lspStatus?.enabled ?? true) ? "bg-[var(--ds-accent)]" : "bg-[var(--ds-bg-active)]"
             }`}
           >
             <span
               aria-hidden="true"
-              className={`pointer-events-none block h-[14px] w-[14px] rounded-full transition-transform ${
-                (lspStatus?.enabled ?? true)
-                  ? "translate-x-[16px] bg-[#09090B]"
-                  : "translate-x-[2px] bg-[#A1A1AA]"
+              className={`pointer-events-none block h-[14px] w-[14px] rounded-full bg-white shadow-sm transition-transform ${
+                (lspStatus?.enabled ?? true) ? "translate-x-[16px]" : "translate-x-[2px]"
               }`}
             />
           </button>
@@ -220,10 +221,10 @@ export function LspSettings() {
 
         <div className="flex items-center justify-between gap-4 py-3">
           <div className="min-w-0 space-y-0.5">
-            <div className="text-[13px] font-medium text-[#FAFAFA]">
+            <div className="text-[13px] font-medium text-[var(--ds-text-primary)]">
               Auto-diagnostics after edits
             </div>
-            <p className="text-[12px] text-[#71717A]">
+            <p className="text-[12px] text-[var(--ds-text-secondary)]">
               Attach compiler errors and warnings directly to edit and write_file results (bounded
               600 ms).
             </p>
@@ -236,18 +237,18 @@ export function LspSettings() {
             data-testid="lsp-auto-diagnostics-toggle"
             disabled={!lspStatus?.enabled || saving}
             onClick={handleToggleAutoDiagnostics}
-            className={`relative inline-flex h-[18px] w-[32px] shrink-0 cursor-pointer items-center rounded-full transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-white/40 disabled:cursor-not-allowed disabled:opacity-40 ${
+            className={`ds-focus-ring relative inline-flex h-[18px] w-[32px] shrink-0 cursor-pointer items-center rounded-full transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
               (lspStatus?.autoDiagnostics ?? true) && (lspStatus?.enabled ?? true)
-                ? "bg-[#FAFAFA]"
-                : "bg-white/[0.16]"
+                ? "bg-[var(--ds-accent)]"
+                : "bg-[var(--ds-bg-active)]"
             }`}
           >
             <span
               aria-hidden="true"
-              className={`pointer-events-none block h-[14px] w-[14px] rounded-full transition-transform ${
+              className={`pointer-events-none block h-[14px] w-[14px] rounded-full bg-white shadow-sm transition-transform ${
                 (lspStatus?.autoDiagnostics ?? true) && (lspStatus?.enabled ?? true)
-                  ? "translate-x-[16px] bg-[#09090B]"
-                  : "translate-x-[2px] bg-[#A1A1AA]"
+                  ? "translate-x-[16px]"
+                  : "translate-x-[2px]"
               }`}
             />
           </button>
@@ -255,12 +256,12 @@ export function LspSettings() {
       </section>
 
       <section className="space-y-2">
-        <div className="flex items-center gap-2 text-[11px] font-medium tracking-wider text-[#63636E] uppercase">
+        <div className="flex items-center gap-2 text-[11px] font-medium tracking-wider text-[var(--ds-text-muted)] uppercase">
           <Code2 className="h-3.5 w-3.5" strokeWidth={1.5} />
           <span>Language Servers</span>
         </div>
 
-        <div className="divide-y divide-white/[0.05]">
+        <div className="divide-y divide-[var(--ds-border-color)]">
           {(lspStatus?.servers ?? []).map((server) => {
             const badge = serverStatusBadge(server);
             const isEditing = editingLang === server.language;
@@ -273,17 +274,19 @@ export function LspSettings() {
                 <div className="flex items-center justify-between gap-3">
                   <div className="min-w-0 flex-1 space-y-0.5">
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-[13px] font-medium text-[#FAFAFA]">
+                      <span className="text-[13px] font-medium text-[var(--ds-text-primary)]">
                         {server.displayName}
                       </span>
-                      <Badge className={badge.className}>{badge.label}</Badge>
+                      <Badge variant={badge.variant} dotColor={badge.dotColor}>
+                        {badge.label}
+                      </Badge>
                       {server.version && (
-                        <span className="truncate font-mono text-[11px] text-[#71717A]">
+                        <span className="truncate font-mono text-[11px] text-[var(--ds-text-muted)]">
                           {server.version}
                         </span>
                       )}
                     </div>
-                    <p className="truncate font-mono text-[11px] text-[#71717A]">
+                    <p className="truncate font-mono text-[11px] text-[var(--ds-text-muted)]">
                       {server.binaryPath
                         ? server.binaryPath
                         : server.customBinaryPath
@@ -296,7 +299,7 @@ export function LspSettings() {
                     type="button"
                     data-testid={`lsp-override-btn-${server.language}`}
                     onClick={() => (isEditing ? setEditingLang(null) : openPathEditor(server))}
-                    className="shrink-0 cursor-pointer rounded-md px-2 py-1 text-[11.5px] text-[#8E8E99] transition-colors hover:bg-white/[0.06] hover:text-[#FAFAFA]"
+                    className="ds-focus-ring shrink-0 cursor-pointer rounded-[6px] px-2 py-1 text-[11.5px] text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
                   >
                     {isEditing ? "Cancel" : server.customBinaryPath ? "Edit path" : "Custom path"}
                   </button>

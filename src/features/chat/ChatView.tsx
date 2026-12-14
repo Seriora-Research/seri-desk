@@ -203,7 +203,7 @@ export function ChatView() {
       : -1;
 
   return (
-    <main className="flex min-w-0 flex-1 flex-col overflow-hidden rounded-tl-xl bg-[var(--bg-primary)]">
+    <main className="flex min-w-0 flex-1 flex-col overflow-hidden rounded-tl-[12px] bg-[var(--ds-bg-canvas)]">
       {activeSession && (
         <CheckpointPanel
           sessionId={activeSession.id}
@@ -229,9 +229,13 @@ export function ChatView() {
             data-testid="chat-empty-state"
             className="mx-auto flex w-full max-w-3xl flex-col items-center text-center"
           >
-            <SeriLogo width={96} height={20} className="mb-4 text-white/25" />
+            <SeriLogo
+              width={96}
+              height={20}
+              className="mb-4 text-[var(--ds-text-muted)] opacity-45"
+            />
 
-            <h1 className="text-[22px] font-semibold tracking-[-0.024em] text-[#FAFAFA]">
+            <h1 className="text-[22px] font-semibold tracking-[-0.025em] text-[var(--ds-text-primary)]">
               {activeSession && activeSession.title !== "New session"
                 ? activeSession.title
                 : "Where should we pick up?"}
@@ -240,12 +244,12 @@ export function ChatView() {
             <div className="mt-2.5 flex flex-wrap items-center justify-center gap-1.5">
               <span
                 data-testid={!activeSession ? "workspace-project-name" : undefined}
-                className="inline-flex items-center gap-1.5 rounded-full bg-white/[0.045] px-2.5 py-0.5 text-[11.5px] font-medium text-[#A1A1AA]"
+                className="inline-flex items-center gap-1.5 rounded-full bg-[var(--ds-bg-recessed)] px-2.5 py-0.5 text-[11.5px] font-medium text-[var(--ds-text-secondary)]"
               >
                 {activeProject?.kind === "workspace" ? (
-                  <Folder className="h-3 w-3 text-[#71717A]" strokeWidth={1.6} />
+                  <Folder className="h-3 w-3 text-[var(--ds-text-muted)]" strokeWidth={1.6} />
                 ) : (
-                  <Globe className="h-3 w-3 text-[#71717A]" strokeWidth={1.6} />
+                  <Globe className="h-3 w-3 text-[var(--ds-text-muted)]" strokeWidth={1.6} />
                 )}
                 <span>{activeProject?.name ?? "General"}</span>
               </span>
@@ -254,7 +258,7 @@ export function ChatView() {
                 activeProject.roots.map((root) => (
                   <span
                     key={root}
-                    className="max-w-xs truncate rounded-full bg-white/[0.03] px-2.5 py-0.5 font-mono text-[10.5px] text-[#71717A]"
+                    className="max-w-xs truncate rounded-full bg-[var(--ds-bg-subtle)] px-2.5 py-0.5 font-mono text-[10.5px] text-[var(--ds-text-muted)]"
                   >
                     {root}
                   </span>
@@ -264,7 +268,7 @@ export function ChatView() {
                 <button
                   type="button"
                   onClick={() => openSettings("projects")}
-                  className="px-1.5 py-0.5 text-[11px] text-[#71717A] transition-colors hover:text-[#D4D4D8]"
+                  className="ds-focus-ring rounded-[6px] px-1.5 py-0.5 text-[11px] text-[var(--ds-text-muted)] transition-colors hover:text-[var(--ds-text-primary)]"
                 >
                   Manage in Settings
                 </button>
@@ -276,10 +280,10 @@ export function ChatView() {
             {transcriptItems.map((item, idx) => (
               <div key={item.key} className="flex min-w-0 flex-col gap-6">
                 {idx === firstActiveWindowIdx && firstActiveWindowIdx > 0 && (
-                  <div className="flex items-center gap-3 text-[11px] text-[var(--text-muted)]">
-                    <div className="h-px flex-1 bg-[var(--border-hairline)]" />
+                  <div className="flex items-center gap-3 text-[11px] text-[var(--ds-text-muted)]">
+                    <div className="h-px flex-1 bg-[var(--ds-border-color)]" />
                     <span className="font-mono">Compacted earlier messages</span>
-                    <div className="h-px flex-1 bg-[var(--border-hairline)]" />
+                    <div className="h-px flex-1 bg-[var(--ds-border-color)]" />
                   </div>
                 )}
                 {item.kind === "user" ? (
@@ -326,9 +330,9 @@ export function ChatView() {
             {!streamState?.turnActive && activeSession?.agentState === "working" && (
               <div
                 data-testid="chat-background-working"
-                className="inline-flex items-center gap-2 py-1 text-[12px] text-[#8E8E99]"
+                className="inline-flex items-center gap-2 py-1 text-[12px] text-[var(--ds-text-secondary)]"
               >
-                <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-[#93c5fd]" />
+                <span className="h-2 w-2 animate-pulse rounded-full bg-[var(--ds-status-blue)]" />
                 <span>Working on mailbox task…</span>
               </div>
             )}
@@ -377,7 +381,7 @@ export function ChatView() {
             {!streamState?.turnActive && streamState?.errorMessage && (
               <div
                 role="alert"
-                className="flex items-center gap-2 rounded-lg bg-[#241316] px-3 py-2 text-xs text-[#fca5a5]"
+                className="ds-border flex items-center gap-2 rounded-[6px] bg-[var(--ds-danger-bg)] px-3 py-2 text-xs text-[var(--ds-danger-text)]"
               >
                 <AlertCircle className="h-3.5 w-3.5 shrink-0" strokeWidth={1.5} />
                 <span>{streamState.errorMessage}</span>
@@ -391,7 +395,9 @@ export function ChatView() {
         <div className="mx-auto flex w-full max-w-3xl flex-col gap-2.5">
           {!isEmptyConversation && sessionTodos.length > 0 && <TodoBlock items={sessionTodos} />}
           {loading && !activeSession ? (
-            <p className="py-3 text-center text-xs text-[#71717A]">Loading workspace...</p>
+            <p className="py-3 text-center text-xs text-[var(--ds-text-muted)]">
+              Loading workspace...
+            </p>
           ) : (
             <ChatComposer />
           )}

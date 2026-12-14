@@ -130,13 +130,13 @@ export function CheckpointPanel({
     <aside
       data-testid="checkpoint-panel"
       aria-label="Session checkpoints"
-      className="border-b border-[var(--border-hairline)] bg-[var(--bg-surface)] px-4 py-3"
+      className="border-b border-[var(--ds-border-color)] bg-[var(--ds-bg-elevated)] px-4 py-3"
     >
       <div className="mx-auto flex w-full max-w-3xl flex-col gap-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
-            <History className="h-3.5 w-3.5 text-[var(--text-secondary)]" strokeWidth={1.5} />
-            <h3 className="text-xs font-medium text-[var(--text-primary)]">Checkpoints</h3>
+            <History className="h-3.5 w-3.5 text-[var(--ds-text-secondary)]" strokeWidth={1.5} />
+            <h3 className="text-xs font-medium text-[var(--ds-text-primary)]">Checkpoints</h3>
             <Badge variant="muted">{ordered.length}</Badge>
           </div>
 
@@ -166,7 +166,7 @@ export function CheckpointPanel({
         {localError && (
           <div
             role="alert"
-            className="flex items-center gap-2 rounded-lg border border-[#3f2226] bg-[#1a1113] px-3 py-2 text-xs text-[#fca5a5]"
+            className="ds-border flex items-center gap-2 rounded-[6px] bg-[var(--ds-danger-bg)] px-3 py-2 text-xs text-[var(--ds-danger-text)]"
           >
             <AlertCircle className="h-3.5 w-3.5 shrink-0" strokeWidth={1.5} />
             <span>{localError}</span>
@@ -176,7 +176,7 @@ export function CheckpointPanel({
         {lastOutcome && (
           <div
             data-testid="checkpoint-outcome"
-            className="flex items-center gap-2 rounded-lg border border-[#223d2d] bg-[#0f1c14] px-3 py-2 text-xs text-[#86efac]"
+            className="ds-border flex items-center gap-2 rounded-[6px] bg-[var(--ds-success-bg)] px-3 py-2 text-xs text-[var(--ds-success-text)]"
           >
             <Check className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} />
             <span>{formatOutcomeSummary(lastOutcome)}</span>
@@ -186,14 +186,14 @@ export function CheckpointPanel({
         {plan && selectedCheckpoint && (
           <div
             data-testid="checkpoint-restore-preview"
-            className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-primary)] p-3"
+            className="ds-border rounded-[12px] bg-[var(--ds-bg-canvas)] p-3"
           >
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="min-w-0">
-                <div className="text-xs font-medium text-[var(--text-primary)]">
+                <div className="text-xs font-medium text-[var(--ds-text-primary)]">
                   Restore preview: {selectedCheckpoint.summary}
                 </div>
-                <div className="text-[11px] text-[var(--text-muted)]">
+                <div className="text-[11px] text-[var(--ds-text-muted)]">
                   A pre-undo checkpoint will be saved before modifying disk files.
                 </div>
               </div>
@@ -223,7 +223,7 @@ export function CheckpointPanel({
             </div>
 
             {plan.entries.length === 0 ? (
-              <p className="mt-2.5 text-xs text-[var(--text-muted)]">
+              <p className="mt-2.5 text-xs text-[var(--ds-text-muted)]">
                 No file changes are required to match this checkpoint.
               </p>
             ) : (
@@ -231,17 +231,17 @@ export function CheckpointPanel({
                 {plan.entries.map((entry) => {
                   const badge =
                     entry.action === "restore" ? (
-                      <Badge className="border-[#244232] bg-[#102018] text-[#86efac]">
+                      <Badge className="bg-[var(--ds-success-bg)] text-[var(--ds-success-text)]">
                         <RotateCcw className="h-2.5 w-2.5" strokeWidth={1.5} />
                         <span>Restore</span>
                       </Badge>
                     ) : entry.action === "delete" ? (
-                      <Badge className="border-[#5a242b] bg-[#241114] text-[#fca5a5]">
+                      <Badge className="bg-[var(--ds-danger-bg)] text-[var(--ds-danger-text)]">
                         <Trash2 className="h-2.5 w-2.5" strokeWidth={1.5} />
                         <span>Delete</span>
                       </Badge>
                     ) : (
-                      <Badge className="border-[#524322] bg-[#211a0e] text-[#fcd34d]">
+                      <Badge className="bg-[var(--ds-warning-bg)] text-[var(--ds-warning-text)]">
                         <ShieldCheck className="h-2.5 w-2.5" strokeWidth={1.5} />
                         <span>Preserve</span>
                       </Badge>
@@ -251,15 +251,17 @@ export function CheckpointPanel({
                     <li
                       key={`${entry.action}:${entry.path}`}
                       data-testid={`restore-entry-${entry.action}`}
-                      className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5 py-1.5"
+                      className="ds-border flex flex-wrap items-center justify-between gap-2 rounded-[6px] bg-[var(--ds-bg-elevated)] px-2.5 py-1.5"
                     >
                       <div className="flex min-w-0 items-center gap-2">
                         {badge}
-                        <span className="truncate font-mono text-[11px] text-[var(--text-primary)]">
+                        <span className="truncate font-mono text-[11px] text-[var(--ds-text-primary)]">
                           {entry.path}
                         </span>
                       </div>
-                      <span className="text-[11px] text-[var(--text-muted)]">{entry.reason}</span>
+                      <span className="text-[11px] text-[var(--ds-text-muted)]">
+                        {entry.reason}
+                      </span>
                     </li>
                   );
                 })}
@@ -269,7 +271,7 @@ export function CheckpointPanel({
         )}
 
         {ordered.length === 0 ? (
-          <p className="py-1 text-xs text-[var(--text-muted)]">
+          <p className="py-1 text-xs text-[var(--ds-text-muted)]">
             No file checkpoints recorded in this session yet.
           </p>
         ) : (
@@ -278,14 +280,14 @@ export function CheckpointPanel({
               <li
                 key={cp.id}
                 data-testid="checkpoint-item"
-                className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-primary)] px-3 py-2"
+                className="ds-border flex flex-wrap items-center justify-between gap-2 rounded-[6px] bg-[var(--ds-bg-canvas)] px-3 py-2"
               >
                 <div className="flex min-w-0 items-center gap-2">
                   <Badge variant={cp.kind === "pre-undo" ? "muted" : "default"}>{cp.kind}</Badge>
-                  <span className="truncate font-mono text-xs text-[var(--text-primary)]">
+                  <span className="truncate font-mono text-xs text-[var(--ds-text-primary)]">
                     {cp.summary}
                   </span>
-                  <span className="shrink-0 font-mono text-[10px] text-[var(--text-muted)]">
+                  <span className="shrink-0 font-mono text-[10px] text-[var(--ds-text-muted)]">
                     {formatRelativeTime(cp.createdAtMs)}
                   </span>
                 </div>

@@ -74,11 +74,11 @@ export function NewProjectModal() {
           <div>
             <h2
               id="new-project-title"
-              className="text-[14px] font-semibold tracking-[-0.014em] text-[#FAFAFA]"
+              className="text-[14px] font-medium tracking-[-0.02em] text-[var(--ds-text-primary)]"
             >
               New Project
             </h2>
-            <p className="mt-0.5 text-xs text-[#71717A]">
+            <p className="mt-0.5 text-xs text-[var(--ds-text-muted)]">
               Attach one or more local workspace folders.
             </p>
           </div>
@@ -100,7 +100,9 @@ export function NewProjectModal() {
 
           <div className="flex flex-col gap-2">
             <div className="flex items-center justify-between">
-              <span className="text-[11.5px] font-medium text-[#8E8E99]">Workspace folders</span>
+              <span className="text-xs font-normal text-[var(--ds-text-secondary)]">
+                Workspace folders
+              </span>
               <Button variant="ghost" size="sm" onClick={() => void handlePickFolders()}>
                 <FolderPlus className="h-3.5 w-3.5" strokeWidth={1.5} />
                 <span>Add Folder</span>
@@ -137,14 +139,14 @@ export function NewProjectModal() {
                 {roots.map((root) => (
                   <li
                     key={root}
-                    className="flex max-w-full items-center gap-1.5 rounded-md bg-white/[0.045] px-2 py-1 font-mono text-[11px] text-[#A1A1AA]"
+                    className="flex max-w-full items-center gap-1.5 rounded-[6px] bg-[var(--ds-bg-recessed)] px-2 py-1 font-mono text-[11px] text-[var(--ds-text-secondary)]"
                   >
                     <span className="truncate">{root}</span>
                     <button
                       type="button"
                       aria-label={`Remove ${root}`}
                       onClick={() => setRoots((prev) => prev.filter((item) => item !== root))}
-                      className="shrink-0 text-[#71717A] transition-colors hover:text-[#FAFAFA]"
+                      className="shrink-0 text-[var(--ds-text-muted)] transition-colors hover:text-[var(--ds-text-primary)]"
                     >
                       <X className="h-3 w-3" strokeWidth={1.5} />
                     </button>
@@ -152,7 +154,7 @@ export function NewProjectModal() {
                 ))}
               </ul>
             ) : (
-              <p className="text-[11px] text-[#63636E]">
+              <p className="text-[11px] text-[var(--ds-text-muted)]">
                 No folders selected yet. You can add or edit roots later in Settings.
               </p>
             )}

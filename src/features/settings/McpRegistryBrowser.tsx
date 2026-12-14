@@ -101,15 +101,20 @@ export function McpRegistryBrowser({ onInstalled }: McpRegistryBrowserProps) {
   return (
     <div data-testid="mcp-registry-browser" className="flex flex-col gap-4">
       <div className="flex flex-col gap-2">
-        <p className="text-xs text-[#8E8E99]">
+        <p className="text-xs text-[var(--ds-text-secondary)]">
           Search the Official MCP Registry (
-          <code className="font-mono">registry.modelcontextprotocol.io</code>). HTTP servers connect
-          immediately; stdio servers still require explicit approval.
+          <code className="font-mono text-[var(--ds-text-primary)]">
+            registry.modelcontextprotocol.io
+          </code>
+          ). HTTP servers connect immediately; stdio servers still require explicit approval.
         </p>
 
         <form onSubmit={handleSearchSubmit} className="flex items-center gap-2">
-          <div className="flex flex-1 items-center gap-2 rounded-lg border border-white/[0.08] bg-white/[0.025] px-3 py-1.5 focus-within:border-white/[0.18]">
-            <Search className="h-3.5 w-3.5 shrink-0 text-[#71717A]" strokeWidth={1.6} />
+          <div className="ds-input flex flex-1 items-center gap-2 px-3 py-1.5 transition-shadow focus-within:shadow-[var(--ds-focus-input)]">
+            <Search
+              className="h-3.5 w-3.5 shrink-0 text-[var(--ds-text-muted)]"
+              strokeWidth={1.6}
+            />
             <input
               ref={searchInputRef}
               type="text"
@@ -118,7 +123,7 @@ export function McpRegistryBrowser({ onInstalled }: McpRegistryBrowserProps) {
               placeholder="Search MCP servers (e.g. context7, stripe, github, supabase)..."
               aria-label="Search MCP registry"
               data-testid="mcp-registry-search"
-              className="w-full bg-transparent text-xs text-[#FAFAFA] placeholder:text-[#71717A] focus:outline-none"
+              className="w-full bg-transparent text-xs text-[var(--ds-text-primary)] placeholder:text-[var(--ds-text-muted)] focus:outline-none"
             />
             {query.length > 0 && (
               <button
@@ -128,7 +133,7 @@ export function McpRegistryBrowser({ onInstalled }: McpRegistryBrowserProps) {
                   setQuery("");
                   void runSearch("");
                 }}
-                className="text-[#71717A] hover:text-[#FAFAFA]"
+                className="ds-focus-ring rounded-[6px] text-[var(--ds-text-muted)] transition-colors hover:text-[var(--ds-text-primary)]"
               >
                 <X className="h-3.5 w-3.5" strokeWidth={1.6} />
               </button>
@@ -143,7 +148,7 @@ export function McpRegistryBrowser({ onInstalled }: McpRegistryBrowserProps) {
       {error && (
         <div
           role="alert"
-          className="flex items-center gap-2 rounded-lg bg-[#1a1113] px-3 py-2 text-xs text-[#fca5a5]"
+          className="flex items-center gap-2 rounded-[6px] bg-[var(--ds-danger-bg)] px-3 py-2 text-xs text-[var(--ds-danger-text)]"
         >
           <AlertCircle className="h-3.5 w-3.5 shrink-0" strokeWidth={1.5} />
           <span>{error}</span>
@@ -151,14 +156,16 @@ export function McpRegistryBrowser({ onInstalled }: McpRegistryBrowserProps) {
       )}
 
       {loading && entries.length === 0 ? (
-        <div className="flex items-center gap-2 py-8 text-xs text-[#71717A]">
+        <div className="flex items-center gap-2 py-8 text-xs text-[var(--ds-text-muted)]">
           <Loader2 className="h-3.5 w-3.5 animate-spin" strokeWidth={1.6} />
           <span>Searching registry...</span>
         </div>
       ) : entries.length === 0 ? (
-        <p className="py-8 text-center text-xs text-[#71717A]">No matching MCP servers found.</p>
+        <p className="py-8 text-center text-xs text-[var(--ds-text-muted)]">
+          No matching MCP servers found.
+        </p>
       ) : (
-        <div className="divide-y divide-white/[0.06]">
+        <div className="divide-y divide-[var(--ds-border-color)]">
           {entries.map((entry) => {
             const isInstalled = installedNames.has(entry.suggestedName);
             const isConfiguring = configuringName === entry.registryName;
@@ -177,26 +184,28 @@ export function McpRegistryBrowser({ onInstalled }: McpRegistryBrowserProps) {
                 <div className="flex items-start justify-between gap-3">
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-[13px] font-semibold tracking-[-0.01em] text-[#FAFAFA]">
+                      <span className="text-[13px] font-semibold tracking-[-0.015em] text-[var(--ds-text-primary)]">
                         {entry.title}
                       </span>
-                      <span className="text-[11px] text-[#71717A]">
+                      <span className="text-[11px] text-[var(--ds-text-muted)]">
                         {entry.transportKind === "http" ? "HTTP" : "stdio"}
                       </span>
-                      <span className="font-mono text-[10.5px] text-[#52525B]">
+                      <span className="font-mono text-[10.5px] text-[var(--ds-text-muted)]">
                         v{entry.version}
                       </span>
                     </div>
                     {entry.description && (
-                      <p className="mt-0.5 line-clamp-2 text-xs text-[#8E8E99]">
+                      <p className="mt-0.5 line-clamp-2 text-xs text-[var(--ds-text-secondary)]">
                         {entry.description}
                       </p>
                     )}
-                    <p className="mt-1 truncate font-mono text-[11px] text-[#52525B]">{target}</p>
+                    <p className="mt-1 truncate font-mono text-[11px] text-[var(--ds-text-muted)]">
+                      {target}
+                    </p>
                   </div>
 
                   {isInstalled ? (
-                    <span className="inline-flex h-7 shrink-0 items-center gap-1 px-2 text-[11.5px] text-[#86efac]">
+                    <span className="inline-flex h-7 shrink-0 items-center gap-1 px-2 text-[11.5px] text-[var(--ds-success-text)]">
                       <Check className="h-3.5 w-3.5" strokeWidth={2} />
                       <span>Installed</span>
                     </span>
@@ -226,7 +235,7 @@ export function McpRegistryBrowser({ onInstalled }: McpRegistryBrowserProps) {
                       e.preventDefault();
                       void installEntry(entry, fieldValues);
                     }}
-                    className="ml-1 flex flex-col gap-2 border-l border-white/[0.08] pl-3"
+                    className="ml-1 flex flex-col gap-2 border-l border-[var(--ds-border-color)] pl-3"
                   >
                     {entry.fields.map((field) => {
                       const inputId = `mcp-reg-${entry.suggestedName}-${field.name}`;
@@ -234,14 +243,16 @@ export function McpRegistryBrowser({ onInstalled }: McpRegistryBrowserProps) {
                         <div key={field.name} className="flex flex-col gap-1">
                           <label
                             htmlFor={inputId}
-                            className="flex items-center gap-1.5 text-[11px] text-[#A1A1AA]"
+                            className="flex items-center gap-1.5 text-[11px] text-[var(--ds-text-secondary)]"
                           >
-                            {field.isSecret && <Lock className="h-3 w-3 text-[#71717A]" />}
+                            {field.isSecret && (
+                              <Lock className="h-3 w-3 text-[var(--ds-text-muted)]" />
+                            )}
                             <span className="font-mono">{field.name}</span>
                             {field.isRequired ? (
-                              <span className="text-[#fca5a5]">*</span>
+                              <span className="text-[var(--ds-danger-text)]">*</span>
                             ) : (
-                              <span className="text-[#52525B]">(optional)</span>
+                              <span className="text-[var(--ds-text-muted)]">(optional)</span>
                             )}
                           </label>
                           <Input

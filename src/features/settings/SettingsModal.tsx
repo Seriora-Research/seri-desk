@@ -301,24 +301,27 @@ export function SettingsModal() {
       testId="settings-modal"
       className="max-w-4xl border-0 bg-transparent p-0 shadow-none"
     >
-      <div className="flex h-[640px] max-h-[86vh] overflow-hidden rounded-2xl bg-[#101014] text-[#FAFAFA] shadow-[0_24px_80px_rgba(0,0,0,0.72)] ring-1 ring-white/[0.06]">
+      <div className="ds-modal flex h-[640px] max-h-[86vh] overflow-hidden rounded-[12px] bg-[var(--ds-bg-elevated)] text-[var(--ds-text-primary)]">
         {/* Categorized left navigation */}
         <nav
           aria-label="Settings navigation"
-          className="flex w-60 shrink-0 flex-col bg-[#0C0C0F] p-3"
+          className="flex w-60 shrink-0 flex-col border-r border-[var(--ds-border-color)] bg-[var(--ds-bg-canvas)] p-3"
         >
           <div className="px-2 pt-1 pb-2.5">
             <h2
               id="settings-modal-title"
-              className="text-[11px] font-medium tracking-[0.08em] text-[#63636E] uppercase"
+              className="text-[11px] font-medium tracking-[0.06em] text-[var(--ds-text-muted)] uppercase"
             >
               Settings
             </h2>
           </div>
 
           {/* Quick filter */}
-          <div className="mb-3 flex items-center gap-2 rounded-xl bg-white/[0.04] px-2.5 py-1.5 transition-colors focus-within:bg-white/[0.065] focus-within:ring-1 focus-within:ring-white/[0.1]">
-            <Search className="h-3.5 w-3.5 shrink-0 text-[#63636E]" strokeWidth={1.6} />
+          <div className="ds-input mb-3 flex items-center gap-2 px-2.5 py-1.5 transition-shadow focus-within:shadow-[var(--ds-focus-input)]">
+            <Search
+              className="h-3.5 w-3.5 shrink-0 text-[var(--ds-text-muted)]"
+              strokeWidth={1.6}
+            />
             <input
               type="text"
               data-testid="settings-search-input"
@@ -335,14 +338,14 @@ export function SettingsModal() {
                 }
               }}
               placeholder="Find a setting…"
-              className="min-w-0 flex-1 bg-transparent text-[12px] text-[#FAFAFA] placeholder:text-[#52525B] focus:outline-none"
+              className="min-w-0 flex-1 bg-transparent text-[12px] text-[var(--ds-text-primary)] placeholder:text-[var(--ds-text-muted)] focus:outline-none"
             />
             {query && (
               <button
                 type="button"
                 aria-label="Clear settings filter"
                 onClick={() => setQuery("")}
-                className="cursor-pointer rounded p-0.5 text-[#71717A] transition-colors hover:text-[#FAFAFA]"
+                className="ds-focus-ring cursor-pointer rounded-[6px] p-0.5 text-[var(--ds-text-muted)] transition-colors hover:text-[var(--ds-text-primary)]"
               >
                 <X className="h-3 w-3" strokeWidth={1.7} />
               </button>
@@ -353,7 +356,7 @@ export function SettingsModal() {
             {filteredCategories.length === 0 ? (
               <div
                 data-testid="settings-search-empty"
-                className="px-2.5 py-6 text-center text-[11.5px] text-[#63636E]"
+                className="px-2.5 py-6 text-center text-[11.5px] text-[var(--ds-text-muted)]"
               >
                 No settings match "{query}"
               </div>
@@ -364,7 +367,7 @@ export function SettingsModal() {
                   data-testid={`settings-category-${category.id}`}
                   className="space-y-1"
                 >
-                  <div className="px-2.5 pb-0.5 text-[10px] font-medium tracking-[0.06em] text-[#52525B] uppercase">
+                  <div className="px-2.5 pb-0.5 text-[10px] font-medium tracking-[0.06em] text-[var(--ds-text-muted)] uppercase">
                     {category.label}
                   </div>
                   <ul className="flex flex-col gap-0.5">
@@ -378,21 +381,23 @@ export function SettingsModal() {
                             data-testid={`settings-nav-${item.id}`}
                             aria-current={isActive ? "page" : undefined}
                             onClick={() => setActiveSettingsSection(item.id)}
-                            className={`flex w-full cursor-pointer items-center gap-2.5 rounded-xl px-2.5 py-1.5 text-left text-[12.5px] transition-colors duration-150 ${
+                            className={`ds-focus-ring flex w-full cursor-pointer items-center gap-2.5 rounded-[6px] px-2.5 py-1.5 text-left text-[12.5px] transition-colors duration-150 ${
                               isActive
-                                ? "bg-white/[0.08] font-medium text-[#FAFAFA]"
-                                : "text-[#8E8E99] hover:bg-white/[0.04] hover:text-[#E4E4E7]"
+                                ? "bg-[var(--ds-bg-hover)] font-medium text-[var(--ds-text-primary)]"
+                                : "font-normal text-[var(--ds-text-secondary)] hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
                             }`}
                           >
                             <Icon
                               className={`h-3.5 w-3.5 shrink-0 ${
-                                isActive ? "text-[#FAFAFA]" : "text-[#71717A]"
+                                isActive
+                                  ? "text-[var(--ds-text-primary)]"
+                                  : "text-[var(--ds-text-muted)]"
                               }`}
                               strokeWidth={1.6}
                             />
                             <span className="min-w-0 flex-1 truncate">{item.label}</span>
                             {item.id === "review" && pendingReviewCount > 0 && (
-                              <span className="inline-flex min-w-[18px] items-center justify-center rounded-full bg-white/[0.12] px-1.5 py-0.5 font-mono text-[10px] font-medium text-[#FAFAFA]">
+                              <span className="inline-flex min-w-[18px] items-center justify-center rounded-full bg-[var(--ds-accent-soft)] px-1.5 py-0.5 font-mono text-[10px] font-medium text-[var(--ds-accent)]">
                                 {pendingReviewCount}
                               </span>
                             )}
@@ -408,17 +413,19 @@ export function SettingsModal() {
         </nav>
 
         {/* Right section content */}
-        <div className="flex min-w-0 flex-1 flex-col bg-[#121216]">
-          <div className="flex shrink-0 items-start justify-between gap-4 px-6 pt-5 pb-3.5">
+        <div className="flex min-w-0 flex-1 flex-col bg-[var(--ds-bg-elevated)]">
+          <div className="flex shrink-0 items-start justify-between gap-4 border-b border-[var(--ds-border-color)] px-6 pt-5 pb-3.5">
             <div className="min-w-0">
-              <div className="text-[10.5px] font-medium tracking-[0.04em] text-[#63636E]">
+              <div className="text-[10.5px] font-medium tracking-[0.04em] text-[var(--ds-text-muted)]">
                 {currentSpec?.categoryLabel ?? "Settings"}
               </div>
-              <h3 className="mt-0.5 text-[15px] font-semibold tracking-[-0.015em] text-[#FAFAFA]">
+              <h3 className="mt-0.5 text-[15px] font-semibold tracking-[-0.02em] text-[var(--ds-text-primary)]">
                 {currentSpec?.label ?? "Settings"}
               </h3>
               {currentSpec?.subtitle && (
-                <p className="mt-0.5 text-[11.5px] text-[#71717A]">{currentSpec.subtitle}</p>
+                <p className="mt-0.5 text-[11.5px] text-[var(--ds-text-secondary)]">
+                  {currentSpec.subtitle}
+                </p>
               )}
             </div>
 
@@ -426,16 +433,18 @@ export function SettingsModal() {
               type="button"
               aria-label="Close settings"
               onClick={closeSettings}
-              className="cursor-pointer rounded-xl p-1.5 text-[#71717A] transition-colors duration-150 hover:bg-white/[0.06] hover:text-[#FAFAFA]"
+              className="ds-focus-ring cursor-pointer rounded-[6px] p-1.5 text-[var(--ds-text-muted)] transition-colors duration-150 hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
             >
               <X className="h-4 w-4" strokeWidth={1.6} />
             </button>
           </div>
 
-          <div className="flex-1 overflow-y-auto px-6 pt-1 pb-6">
+          <div className="flex-1 overflow-y-auto px-6 pt-4 pb-6">
             <Suspense
               fallback={
-                <div className="py-8 text-center text-xs text-[#71717A]">Loading section…</div>
+                <div className="py-8 text-center text-xs text-[var(--ds-text-muted)]">
+                  Loading section…
+                </div>
               }
             >
               {renderSettingsSection(activeSection)}

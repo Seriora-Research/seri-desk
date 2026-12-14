@@ -10,9 +10,11 @@ import {
   Info,
   Keyboard,
   Monitor,
+  Moon,
   RefreshCw,
   ShieldAlert,
   Sparkles,
+  Sun,
   Trash2,
   XCircle,
 } from "lucide-react";
@@ -24,6 +26,7 @@ import type {
 } from "../../bindings/tauri";
 import { Badge, Button, Input } from "../../components/ui";
 import { formatError } from "../../lib/ipc";
+import { type ThemePreference, useTheme } from "../../lib/theme";
 import { useAppSelector } from "../../stores/appStore";
 
 function formatBytes(bytes: number): string {
@@ -43,61 +46,75 @@ function formatBytes(bytes: number): string {
 
 function statusBadgeMeta(status: DiagnosticStatus): {
   label: string;
-  className: string;
+  dotColor: string;
   Icon: typeof CheckCircle2;
 } {
   switch (status) {
     case "ok":
       return {
         label: "ok",
-        className: "bg-[#102018] text-[#86efac]",
+        dotColor: "var(--ds-status-green-mid)",
         Icon: CheckCircle2,
       };
     case "warn":
       return {
         label: "warn",
-        className: "bg-[#1f1910] text-[#fcd34d]",
+        dotColor: "var(--ds-status-orange)",
         Icon: AlertTriangle,
       };
     case "fail":
       return {
         label: "fail",
-        className: "bg-[#241316] text-[#fca5a5]",
+        dotColor: "var(--ds-status-red)",
         Icon: XCircle,
       };
     case "info":
       return {
         label: "info",
-        className: "bg-[#141e33] text-[#93c5fd]",
+        dotColor: "var(--ds-status-blue)",
         Icon: Info,
       };
   }
 }
 
-function updateStatusMeta(status: UpdateStatusKind): { label: string; className: string } {
+function updateStatusMeta(status: UpdateStatusKind): {
+  label: string;
+  dotColor?: string;
+  variant?: "default" | "muted" | "subtle";
+} {
   switch (status) {
     case "up-to-date":
       return {
         label: "Up to date",
-        className: "bg-[#102018] text-[#86efac]",
+        dotColor: "var(--ds-status-green-mid)",
       };
     case "available":
       return {
         label: "Update available",
-        className: "bg-[#141e33] text-[#93c5fd]",
+        dotColor: "var(--ds-status-blue)",
       };
     case "unconfigured":
       return {
         label: "Not configured",
-        className: "bg-white/[0.05] text-[#71717A]",
+        variant: "muted",
       };
     case "error":
       return {
         label: "Check failed",
-        className: "bg-[#241316] text-[#fca5a5]",
+        dotColor: "var(--ds-status-red)",
       };
   }
 }
+
+const APPEARANCE_OPTIONS: readonly {
+  id: ThemePreference;
+  label: string;
+  Icon: typeof Sun;
+}[] = [
+  { id: "light", label: "Light", Icon: Sun },
+  { id: "dark", label: "Dark", Icon: Moon },
+  { id: "system", label: "System", Icon: Monitor },
+];
 
 export function DiagnosticsSettings() {
   const activeProjectId = useAppSelector((s) => s.activeProjectId);
@@ -122,6 +139,7 @@ export function DiagnosticsSettings() {
   const loadDesktopPreferences = useAppSelector((s) => s.loadDesktopPreferences);
   const updateDesktopPreferences = useAppSelector((s) => s.updateDesktopPreferences);
   const checkForUpdates = useAppSelector((s) => s.checkForUpdates);
+  const { preference: themePreference, setPreference: setThemePreference } = useTheme();
 
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [localError, setLocalError] = useState<string | null>(null);
@@ -348,7 +366,7 @@ export function DiagnosticsSettings() {
       {localError && (
         <div
           role="alert"
-          className="flex items-center gap-2 rounded-lg bg-[#241316] px-3 py-2 text-xs text-[#fca5a5]"
+          className="flex items-center gap-2 rounded-[6px] bg-[var(--ds-danger-bg)] px-3 py-2 text-xs text-[var(--ds-danger-text)]"
         >
           <AlertCircle className="h-3.5 w-3.5 shrink-0" strokeWidth={1.5} />
           <span>{localError}</span>
@@ -358,12 +376,12 @@ export function DiagnosticsSettings() {
       <div className="flex flex-col gap-3">
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2">
-            <Activity className="h-3.5 w-3.5 text-[#8E8E99]" strokeWidth={1.5} />
-            <h4 className="text-[13px] font-semibold tracking-[-0.01em] text-[#FAFAFA]">
+            <Activity className="h-3.5 w-3.5 text-[var(--ds-text-muted)]" strokeWidth={1.5} />
+            <h4 className="text-[13px] font-semibold tracking-[-0.015em] text-[var(--ds-text-primary)]">
               System Health Checks
             </h4>
             {diagnosticsReport && (
-              <span className="font-mono text-[10.5px] text-[#71717A]">
+              <span className="font-mono text-[10.5px] text-[var(--ds-text-muted)]">
                 Checked {new Date(diagnosticsReport.checkedAtMs).toLocaleTimeString()}
               </span>
             )}
@@ -381,11 +399,11 @@ export function DiagnosticsSettings() {
         </div>
 
         {!diagnosticsReport ? (
-          <p className="py-3 text-xs text-[#71717A]">
+          <p className="py-3 text-xs text-[var(--ds-text-muted)]">
             {diagnosticsLoading ? "Running diagnostics..." : "No diagnostics data loaded yet."}
           </p>
         ) : (
-          <div className="divide-y divide-white/[0.06]">
+          <div className="divide-y divide-[var(--ds-border-color)]">
             {diagnosticsReport.checks.map((check) => {
               const meta = statusBadgeMeta(check.status);
               const StatusIcon = meta.Icon;
@@ -397,11 +415,13 @@ export function DiagnosticsSettings() {
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-2">
-                      <Badge className={meta.className}>
+                      <Badge dotColor={meta.dotColor}>
                         <StatusIcon className="h-2.5 w-2.5" strokeWidth={2} />
                         <span>{meta.label}</span>
                       </Badge>
-                      <span className="text-[13px] font-medium text-[#FAFAFA]">{check.title}</span>
+                      <span className="text-[13px] font-medium text-[var(--ds-text-primary)]">
+                        {check.title}
+                      </span>
                     </div>
                     <div className="flex items-center gap-2">
                       {check.id === "worktrees" && check.status === "warn" && (
@@ -416,15 +436,15 @@ export function DiagnosticsSettings() {
                         </Button>
                       )}
                       {check.actionHint && (
-                        <span className="font-mono text-[10.5px] text-[#fcd34d]">
+                        <span className="font-mono text-[10.5px] text-[var(--ds-warning-text)]">
                           {check.actionHint}
                         </span>
                       )}
                     </div>
                   </div>
-                  <p className="text-xs text-[#A1A1AA]">{check.summary}</p>
+                  <p className="text-xs text-[var(--ds-text-secondary)]">{check.summary}</p>
                   {check.details.length > 0 && (
-                    <ul className="mt-1 flex flex-col gap-0.5 border-l border-white/[0.08] pl-3 font-mono text-[11px] text-[#71717A]">
+                    <ul className="mt-1 flex flex-col gap-0.5 border-l border-[var(--ds-border-color)] pl-3 font-mono text-[11px] text-[var(--ds-text-muted)]">
                       {check.details.map((detail) => (
                         <li key={detail}>{detail}</li>
                       ))}
@@ -437,33 +457,33 @@ export function DiagnosticsSettings() {
         )}
       </div>
 
-      <div className="grid grid-cols-1 gap-6 border-t border-white/[0.06] pt-6 sm:grid-cols-2">
-        <div className="flex flex-col justify-between gap-3 rounded-xl bg-white/[0.025] p-4">
+      <div className="grid grid-cols-1 gap-6 border-t border-[var(--ds-border-color)] pt-6 sm:grid-cols-2">
+        <div className="ds-border flex flex-col justify-between gap-3 rounded-[12px] bg-[var(--ds-bg-canvas)] p-4">
           <div className="flex flex-col gap-2.5">
             <div className="flex items-center gap-2">
-              <HardDrive className="h-3.5 w-3.5 text-[#8E8E99]" strokeWidth={1.5} />
-              <h4 className="text-[13px] font-semibold tracking-[-0.01em] text-[#FAFAFA]">
+              <HardDrive className="h-3.5 w-3.5 text-[var(--ds-text-muted)]" strokeWidth={1.5} />
+              <h4 className="text-[13px] font-semibold tracking-[-0.015em] text-[var(--ds-text-primary)]">
                 Storage &amp; GC
               </h4>
             </div>
 
             <dl className="grid grid-cols-2 gap-y-1.5 text-xs">
-              <dt className="font-mono text-[#71717A]">seri.db</dt>
-              <dd className="text-right font-mono text-[#E4E4E7]">
+              <dt className="font-mono text-[var(--ds-text-muted)]">seri.db</dt>
+              <dd className="text-right font-mono text-[var(--ds-text-primary)]">
                 {storage ? formatBytes(storage.dbBytes) : "—"}
               </dd>
-              <dt className="font-mono text-[#71717A]">artifacts/</dt>
-              <dd className="text-right font-mono text-[#E4E4E7]">
+              <dt className="font-mono text-[var(--ds-text-muted)]">artifacts/</dt>
+              <dd className="text-right font-mono text-[var(--ds-text-primary)]">
                 {storage ? formatBytes(storage.artifactsBytes) : "—"}
               </dd>
-              <dt className="font-mono text-[#71717A]">checkpoints/blobs/</dt>
-              <dd className="text-right font-mono text-[#E4E4E7]">
+              <dt className="font-mono text-[var(--ds-text-muted)]">checkpoints/blobs/</dt>
+              <dd className="text-right font-mono text-[var(--ds-text-primary)]">
                 {storage ? formatBytes(storage.checkpointsBytes) : "—"}
               </dd>
-              <dt className="border-t border-white/[0.06] pt-1.5 font-medium text-[#A1A1AA]">
+              <dt className="border-t border-[var(--ds-border-color)] pt-1.5 font-medium text-[var(--ds-text-secondary)]">
                 Total
               </dt>
-              <dd className="border-t border-white/[0.06] pt-1.5 text-right font-mono font-medium text-[#FAFAFA]">
+              <dd className="border-t border-[var(--ds-border-color)] pt-1.5 text-right font-mono font-medium text-[var(--ds-text-primary)]">
                 {storage ? formatBytes(storage.totalBytes) : "—"}
               </dd>
             </dl>
@@ -471,7 +491,7 @@ export function DiagnosticsSettings() {
             {lastGcReport && (
               <div
                 data-testid="diagnostics-gc-result"
-                className="rounded-lg bg-[#102018] px-2.5 py-2 text-[11px] text-[#86efac]"
+                className="rounded-[6px] bg-[var(--ds-success-bg)] px-2.5 py-2 text-[11px] text-[var(--ds-success-text)]"
               >
                 Reclaimed {formatBytes(lastGcReport.reclaimedBytes)} · {lastGcReport.deletedBlobs}{" "}
                 blobs, {lastGcReport.deletedArtifacts} artifacts, {lastGcReport.deletedScheduleRuns}{" "}
@@ -493,21 +513,24 @@ export function DiagnosticsSettings() {
           </Button>
         </div>
 
-        <div className="flex flex-col justify-between gap-3 rounded-xl bg-white/[0.025] p-4">
+        <div className="ds-border flex flex-col justify-between gap-3 rounded-[12px] bg-[var(--ds-bg-canvas)] p-4">
           <div className="flex flex-col gap-2.5">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
-                <ShieldAlert className="h-3.5 w-3.5 text-[#8E8E99]" strokeWidth={1.5} />
-                <h4 className="text-[13px] font-semibold tracking-[-0.01em] text-[#FAFAFA]">
+                <ShieldAlert
+                  className="h-3.5 w-3.5 text-[var(--ds-text-muted)]"
+                  strokeWidth={1.5}
+                />
+                <h4 className="text-[13px] font-semibold tracking-[-0.015em] text-[var(--ds-text-primary)]">
                   Secret Scrub
                 </h4>
               </div>
               {secretScan && (
                 <Badge
-                  className={
+                  dotColor={
                     secretScan.totalHits > 0
-                      ? "bg-[#1f1910] text-[#fcd34d]"
-                      : "bg-[#102018] text-[#86efac]"
+                      ? "var(--ds-status-orange)"
+                      : "var(--ds-status-green-mid)"
                   }
                 >
                   {secretScan.totalHits} hits
@@ -516,16 +539,16 @@ export function DiagnosticsSettings() {
             </div>
 
             <dl className="grid grid-cols-2 gap-y-1.5 text-xs">
-              <dt className="text-[#71717A]">DB messages</dt>
-              <dd className="text-right font-mono text-[#E4E4E7]">
+              <dt className="text-[var(--ds-text-muted)]">DB messages</dt>
+              <dd className="text-right font-mono text-[var(--ds-text-primary)]">
                 {secretScan ? secretScan.dbMessagesAffected : "—"}
               </dd>
-              <dt className="text-[#71717A]">DB recaps</dt>
-              <dd className="text-right font-mono text-[#E4E4E7]">
+              <dt className="text-[var(--ds-text-muted)]">DB recaps</dt>
+              <dd className="text-right font-mono text-[var(--ds-text-primary)]">
                 {secretScan ? secretScan.dbRecapsAffected : "—"}
               </dd>
-              <dt className="text-[#71717A]">Memory files</dt>
-              <dd className="text-right font-mono text-[#E4E4E7]">
+              <dt className="text-[var(--ds-text-muted)]">Memory files</dt>
+              <dd className="text-right font-mono text-[var(--ds-text-primary)]">
                 {secretScan ? secretScan.memoryFilesAffected : "—"}
               </dd>
             </dl>
@@ -533,7 +556,7 @@ export function DiagnosticsSettings() {
             {lastScrubReport && (
               <div
                 data-testid="diagnostics-scrub-result"
-                className="rounded-lg bg-[#102018] px-2.5 py-2 text-[11px] text-[#86efac]"
+                className="rounded-[6px] bg-[var(--ds-success-bg)] px-2.5 py-2 text-[11px] text-[var(--ds-success-text)]"
               >
                 Scrubbed {lastScrubReport.totalHitsCleaned} hit(s) across{" "}
                 {lastScrubReport.messagesScrubbed} messages, {lastScrubReport.recapsScrubbed}{" "}
@@ -558,18 +581,18 @@ export function DiagnosticsSettings() {
 
       <div
         data-testid="trajectory-telemetry-section"
-        className="flex flex-col gap-3 border-t border-white/[0.06] pt-6"
+        className="flex flex-col gap-3 border-t border-[var(--ds-border-color)] pt-6"
       >
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2">
-            <DatabaseIcon className="h-3.5 w-3.5 text-[#8E8E99]" strokeWidth={1.5} />
-            <h4 className="text-[13px] font-semibold tracking-[-0.01em] text-[#FAFAFA]">
+            <DatabaseIcon className="h-3.5 w-3.5 text-[var(--ds-text-muted)]" strokeWidth={1.5} />
+            <h4 className="text-[13px] font-semibold tracking-[-0.015em] text-[var(--ds-text-primary)]">
               Trajectory Telemetry
             </h4>
           </div>
           <span
             data-testid="trajectory-stats-summary"
-            className="font-mono text-[11px] text-[#71717A]"
+            className="font-mono text-[11px] text-[var(--ds-text-muted)]"
           >
             {trajectoryStats
               ? `${trajectoryStats.sessionCount} session(s) · ${trajectoryStats.eventCount} event(s)`
@@ -577,7 +600,7 @@ export function DiagnosticsSettings() {
           </span>
         </div>
 
-        <p className="text-[11px] text-[#71717A]">
+        <p className="text-[11px] text-[var(--ds-text-secondary)]">
           Records local, secret-redacted tool/turn metrics (never file bodies) to power offline
           harness policy evolution.
         </p>
@@ -590,16 +613,16 @@ export function DiagnosticsSettings() {
               aria-pressed={trajectoryEnabled}
               disabled={busyKey === "traj:toggle"}
               onClick={() => void handleToggleTrajectory()}
-              className={`shrink-0 rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors ${
+              className={`ds-focus-ring shrink-0 rounded-[6px] px-2.5 py-1 text-[11px] font-medium transition-colors ${
                 trajectoryEnabled
-                  ? "bg-[#102018] text-[#86efac]"
-                  : "bg-white/[0.04] text-[#71717A] hover:text-[#FAFAFA]"
+                  ? "bg-[var(--ds-success-bg)] text-[var(--ds-success-text)]"
+                  : "bg-[var(--ds-bg-recessed)] text-[var(--ds-text-muted)] hover:text-[var(--ds-text-primary)]"
               }`}
             >
               {trajectoryEnabled ? "Recording ON" : "Recording OFF"}
             </button>
 
-            <div className="flex items-center gap-1 rounded-md bg-white/[0.03] p-0.5">
+            <div className="flex items-center gap-0.5 rounded-[6px] bg-[var(--ds-bg-recessed)] p-0.5">
               {[7, 14, 30, 90].map((days) => {
                 const active = trajectoryRetentionDays === days;
                 return (
@@ -609,10 +632,10 @@ export function DiagnosticsSettings() {
                     data-testid={`trajectory-retention-${days}`}
                     disabled={busyKey === `traj:ret:${days}`}
                     onClick={() => void handleSetRetentionDays(days)}
-                    className={`rounded px-2 py-0.5 font-mono text-[11px] transition-colors ${
+                    className={`ds-focus-ring rounded-[6px] px-2 py-0.5 font-mono text-[11px] transition-colors ${
                       active
-                        ? "bg-white/[0.1] text-[#FAFAFA]"
-                        : "text-[#71717A] hover:text-[#D4D4D8]"
+                        ? "ds-border-small bg-[var(--ds-bg-elevated)] font-medium text-[var(--ds-text-primary)]"
+                        : "text-[var(--ds-text-secondary)] hover:text-[var(--ds-text-primary)]"
                     }`}
                   >
                     {days}d
@@ -657,7 +680,10 @@ export function DiagnosticsSettings() {
         )}
 
         {trajectoryFeedback && (
-          <p data-testid="trajectory-feedback" className="text-[11px] text-[#86efac]">
+          <p
+            data-testid="trajectory-feedback"
+            className="text-[11px] text-[var(--ds-success-text)]"
+          >
             {trajectoryFeedback}
           </p>
         )}
@@ -665,12 +691,12 @@ export function DiagnosticsSettings() {
 
       <div
         data-testid="desktop-polish-card"
-        className="flex flex-col gap-3 border-t border-white/[0.06] pt-6"
+        className="flex flex-col gap-3 border-t border-[var(--ds-border-color)] pt-6"
       >
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2">
-            <Monitor className="h-3.5 w-3.5 text-[#8E8E99]" strokeWidth={1.5} />
-            <h4 className="text-[13px] font-semibold tracking-[-0.01em] text-[#FAFAFA]">
+            <Monitor className="h-3.5 w-3.5 text-[var(--ds-text-muted)]" strokeWidth={1.5} />
+            <h4 className="text-[13px] font-semibold tracking-[-0.015em] text-[var(--ds-text-primary)]">
               Desktop Polish &amp; Updates
             </h4>
           </div>
@@ -679,15 +705,55 @@ export function DiagnosticsSettings() {
           </Badge>
         </div>
 
-        <div className="divide-y divide-white/[0.06]">
-          <div className="flex items-center justify-between gap-3 py-3 first:pt-1">
+        <div className="divide-y divide-[var(--ds-border-color)]">
+          <div className="flex flex-wrap items-center justify-between gap-3 py-3 first:pt-1">
             <div className="flex min-w-0 items-center gap-2.5">
-              <Bell className="h-3.5 w-3.5 shrink-0 text-[#71717A]" strokeWidth={1.5} />
+              <Sun className="h-3.5 w-3.5 shrink-0 text-[var(--ds-text-muted)]" strokeWidth={1.5} />
               <div className="min-w-0">
-                <div className="text-xs font-medium text-[#FAFAFA]">
+                <div className="text-xs font-medium text-[var(--ds-text-primary)]">Appearance</div>
+                <p className="text-[11px] text-[var(--ds-text-secondary)]">
+                  Choose Light, Dark, or match your operating system theme.
+                </p>
+              </div>
+            </div>
+            <fieldset
+              aria-label="Appearance theme"
+              className="m-0 inline-flex shrink-0 items-center gap-0.5 rounded-[6px] border-0 bg-[var(--ds-bg-recessed)] p-0.5"
+            >
+              {APPEARANCE_OPTIONS.map(({ id, label, Icon }) => {
+                const active = themePreference === id;
+                return (
+                  <button
+                    key={id}
+                    type="button"
+                    data-testid={`theme-pref-${id}`}
+                    aria-pressed={active}
+                    onClick={() => setThemePreference(id)}
+                    className={`ds-focus-ring inline-flex items-center gap-1.5 rounded-[6px] px-2.5 py-1 text-[11px] transition-colors ${
+                      active
+                        ? "ds-border-small bg-[var(--ds-bg-elevated)] font-medium text-[var(--ds-text-primary)]"
+                        : "font-normal text-[var(--ds-text-secondary)] hover:text-[var(--ds-text-primary)]"
+                    }`}
+                  >
+                    <Icon className="h-3 w-3" strokeWidth={1.6} />
+                    <span>{label}</span>
+                  </button>
+                );
+              })}
+            </fieldset>
+          </div>
+
+          <div className="flex items-center justify-between gap-3 py-3">
+            <div className="flex min-w-0 items-center gap-2.5">
+              <Bell
+                className="h-3.5 w-3.5 shrink-0 text-[var(--ds-text-muted)]"
+                strokeWidth={1.5}
+              />
+              <div className="min-w-0">
+                <div className="text-xs font-medium text-[var(--ds-text-primary)]">
                   Background OS notifications
                 </div>
-                <p className="text-[11px] text-[#71717A]">
+                <p className="text-[11px] text-[var(--ds-text-secondary)]">
                   Notify when an unfocused turn, approval gate, or scheduled run needs attention.
                 </p>
               </div>
@@ -698,10 +764,10 @@ export function DiagnosticsSettings() {
               aria-pressed={notificationsEnabled}
               disabled={busyKey === "pref:notificationsEnabled"}
               onClick={() => void handleTogglePreference("notificationsEnabled")}
-              className={`shrink-0 rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors ${
+              className={`ds-focus-ring shrink-0 rounded-[6px] px-2.5 py-1 text-[11px] font-medium transition-colors ${
                 notificationsEnabled
-                  ? "bg-[#102018] text-[#86efac]"
-                  : "bg-white/[0.04] text-[#71717A] hover:text-[#FAFAFA]"
+                  ? "bg-[var(--ds-success-bg)] text-[var(--ds-success-text)]"
+                  : "bg-[var(--ds-bg-recessed)] text-[var(--ds-text-muted)] hover:text-[var(--ds-text-primary)]"
               }`}
             >
               {notificationsEnabled ? "ON" : "OFF"}
@@ -710,12 +776,15 @@ export function DiagnosticsSettings() {
 
           <div className="flex items-center justify-between gap-3 py-3">
             <div className="flex min-w-0 items-center gap-2.5">
-              <Monitor className="h-3.5 w-3.5 shrink-0 text-[#71717A]" strokeWidth={1.5} />
+              <Monitor
+                className="h-3.5 w-3.5 shrink-0 text-[var(--ds-text-muted)]"
+                strokeWidth={1.5}
+              />
               <div className="min-w-0">
-                <div className="text-xs font-medium text-[#FAFAFA]">
+                <div className="text-xs font-medium text-[var(--ds-text-primary)]">
                   System tray icon (keep Scheduler alive)
                 </div>
-                <p className="text-[11px] text-[#71717A]">
+                <p className="text-[11px] text-[var(--ds-text-secondary)]">
                   Keep Seri running in the system tray so scheduled tasks stay active when the
                   window is closed.
                 </p>
@@ -727,10 +796,10 @@ export function DiagnosticsSettings() {
               aria-pressed={trayEnabled}
               disabled={busyKey === "pref:trayEnabled"}
               onClick={() => void handleTogglePreference("trayEnabled")}
-              className={`shrink-0 rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors ${
+              className={`ds-focus-ring shrink-0 rounded-[6px] px-2.5 py-1 text-[11px] font-medium transition-colors ${
                 trayEnabled
-                  ? "bg-[#102018] text-[#86efac]"
-                  : "bg-white/[0.04] text-[#71717A] hover:text-[#FAFAFA]"
+                  ? "bg-[var(--ds-success-bg)] text-[var(--ds-success-text)]"
+                  : "bg-[var(--ds-bg-recessed)] text-[var(--ds-text-muted)] hover:text-[var(--ds-text-primary)]"
               }`}
             >
               {trayEnabled ? "ON" : "OFF"}
@@ -739,10 +808,15 @@ export function DiagnosticsSettings() {
 
           <div className="flex flex-col gap-2.5 py-3">
             <div className="flex min-w-0 items-center gap-2.5">
-              <Keyboard className="h-3.5 w-3.5 shrink-0 text-[#71717A]" strokeWidth={1.5} />
+              <Keyboard
+                className="h-3.5 w-3.5 shrink-0 text-[var(--ds-text-muted)]"
+                strokeWidth={1.5}
+              />
               <div className="min-w-0">
-                <div className="text-xs font-medium text-[#FAFAFA]">Quick launcher shortcut</div>
-                <p className="text-[11px] text-[#71717A]">
+                <div className="text-xs font-medium text-[var(--ds-text-primary)]">
+                  Quick launcher shortcut
+                </div>
+                <p className="text-[11px] text-[var(--ds-text-secondary)]">
                   Global OS hotkey to reveal and focus Seri from anywhere (e.g. Alt+Space or
                   Ctrl+Shift+Space).
                 </p>
@@ -790,7 +864,10 @@ export function DiagnosticsSettings() {
             </div>
 
             {shortcutFeedback && (
-              <p data-testid="pref-shortcut-feedback" className="text-[11px] text-[#86efac]">
+              <p
+                data-testid="pref-shortcut-feedback"
+                className="text-[11px] text-[var(--ds-success-text)]"
+              >
                 {shortcutFeedback}
               </p>
             )}
@@ -799,22 +876,29 @@ export function DiagnosticsSettings() {
           <div className="flex flex-wrap items-center justify-between gap-3 pt-3">
             <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
               {updateCheckResult ? (
-                <>
-                  <Badge className={updateStatusMeta(updateCheckResult.status).className}>
-                    {updateStatusMeta(updateCheckResult.status).label}
-                  </Badge>
-                  {updateCheckResult.latestVersion &&
-                    updateCheckResult.latestVersion !== updateCheckResult.currentVersion && (
-                      <span className="font-mono text-[11px] text-[#FAFAFA]">
-                        v{updateCheckResult.currentVersion} → v{updateCheckResult.latestVersion}
-                      </span>
-                    )}
-                  {updateCheckResult.notes && (
-                    <span className="text-[11px] text-[#A1A1AA]">{updateCheckResult.notes}</span>
-                  )}
-                </>
+                (() => {
+                  const statusMeta = updateStatusMeta(updateCheckResult.status);
+                  return (
+                    <>
+                      <Badge variant={statusMeta.variant} dotColor={statusMeta.dotColor}>
+                        {statusMeta.label}
+                      </Badge>
+                      {updateCheckResult.latestVersion &&
+                        updateCheckResult.latestVersion !== updateCheckResult.currentVersion && (
+                          <span className="font-mono text-[11px] text-[var(--ds-text-primary)]">
+                            v{updateCheckResult.currentVersion} → v{updateCheckResult.latestVersion}
+                          </span>
+                        )}
+                      {updateCheckResult.notes && (
+                        <span className="text-[11px] text-[var(--ds-text-secondary)]">
+                          {updateCheckResult.notes}
+                        </span>
+                      )}
+                    </>
+                  );
+                })()
               ) : (
-                <span className="text-[11px] text-[#71717A]">
+                <span className="text-[11px] text-[var(--ds-text-muted)]">
                   Signed updates via GitHub Releases (Tauri Updater).
                 </span>
               )}
