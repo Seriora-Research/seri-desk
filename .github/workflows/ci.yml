@@ -23,8 +23,6 @@ jobs:
         run: |
           test -f AGENTS.md
           test -f README.md
-          test -f docs/00-architecture.md
-          test -f docs/ROADMAP.md
 
   frontend:
     name: Frontend (${{ matrix.os }})

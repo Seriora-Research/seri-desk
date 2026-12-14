@@ -8,7 +8,7 @@ El repositorio está en **Beta (`0.1.0-beta.1`)**. Algunas funciones necesitan u
 
 Los instaladores precompilados para Windows (`.exe`), macOS (`.dmg`) y Linux (`.deb` / `.AppImage`) se publican en [GitHub Releases](https://github.com/Seriora-Research/seri-desk/releases).
 
-> Nota: Las compilaciones beta aún no cuentan con firma OS (Windows Authenticode / Apple Developer ID), por lo que SmartScreen o Gatekeeper pueden mostrar una advertencia en el primer inicio. Para generar compilaciones firmadas con auto-updater, consulta [`docs/RELEASING.md`](./docs/RELEASING.md).
+> Nota: Las compilaciones beta aún no cuentan con firma OS (Windows Authenticode / Apple Developer ID), por lo que SmartScreen o Gatekeeper pueden mostrar una advertencia en el primer inicio.
 
 ## Capacidades principales
 
@@ -121,12 +121,9 @@ pnpm build
 - `/undo` usa checkpoints y un Write Ledger para evitar borrar cambios externos al registro de Seri.
 - Revisa las solicitudes de permisos, las propuestas de memoria/skills, los hooks, plugins y servidores MCP antes de aprobarlos.
 
-## Estructura y documentación
+## Estructura del proyecto
 
 - `src/`: interfaz React/TypeScript y tipos generados en `src/bindings/tauri.ts`.
 - `src-tauri/`: aplicación Tauri y crates Rust (`seri-core`, `seri-providers`, `seri-tools`, `seri-storage` y `seri-extensions`).
-- `docs/00-architecture.md`: arquitectura y reglas de diseño.
-- `docs/ROADMAP.md`: fases previstas y su alcance.
-- `docs/RELEASING.md`: configuración de claves de firma y publicación de releases.
 
 Los bindings de `src/bindings/tauri.ts` son generados desde Rust; no deben editarse manualmente.
