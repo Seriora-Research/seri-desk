@@ -186,12 +186,6 @@ export const PersistentInlinePanel = memo(function PersistentInlinePanel({
               </span>
             </>
           )}
-          {run.nativeGpt63Active && (
-            <>
-              <span className="text-[var(--ds-text-muted)] opacity-60">·</span>
-              <span className="text-[var(--ds-text-secondary)]">native clock</span>
-            </>
-          )}
         </div>
 
         <div className="flex items-center gap-2.5">
@@ -236,7 +230,7 @@ export const PersistentInlinePanel = memo(function PersistentInlinePanel({
               <button
                 type="button"
                 data-testid="persistent-defaults-btn"
-                onClick={() => openPersistent(run.goal)}
+                onClick={() => openPersistent("", { defaultsOnly: true })}
                 className="ds-focus-ring inline-flex cursor-pointer items-center gap-1 rounded-[6px] px-1.5 py-0.5 text-[11.5px] text-[var(--ds-text-muted)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
               >
                 <SlidersHorizontal className="h-3 w-3" strokeWidth={1.6} />

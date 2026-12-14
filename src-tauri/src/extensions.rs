@@ -12,8 +12,8 @@ use seri_extensions::{
     ArchivistDirectMemoryWrite, ArchivistModelContext, ArchivistTrigger, EffectiveExtensions,
     McpServerSpec, McpToolDescriptor, McpTransportConfig, MemoryScope, PluginSummary,
     PolicyEvolvePreview, PolicyEvolveProgress, PolicyEvolveReport, PolicyRegressionStatus,
-    ReviewProposalView, GLOBAL_MEMORY_CAP, POLICY_CHAR_CAP, POLICY_MAX_RULES, PROJECT_MEMORY_CAP,
-    USER_MEMORY_CAP,
+    PolicyVerificationSummary, ReviewProposalView, GLOBAL_MEMORY_CAP, POLICY_CHAR_CAP,
+    POLICY_MAX_RULES, PROJECT_MEMORY_CAP, USER_MEMORY_CAP,
 };
 use seri_providers::{
     classify_model_tier, CredentialKind, ModelTier, StallConfig, StreamRequest,
@@ -169,6 +169,8 @@ pub struct PolicyOverviewView {
     pub active_version: Option<u32>,
     pub versions: Vec<PolicyVersionRecord>,
     pub regression: Option<PolicyRegressionStatus>,
+    #[serde(default)]
+    pub verification: Option<PolicyVerificationSummary>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
@@ -365,7 +367,7 @@ pub(crate) fn update_archivist_config_impl(
     mut config: ArchivistConfig,
 ) -> Result<ArchivistConfig, String> {
     if let Some(ref route) = config.curator_model {
-        if crate::arena::is_acp_provider_id(&route.provider_id) {
+        if crate::mode_runner::is_acp_provider_id(&route.provider_id) {
             return Err(
                 "Google Antigravity (ACP) runtimes cannot be used as the background Archivist curator model. Choose an HTTP or local model instead."
                     .to_string(),
@@ -582,7 +584,7 @@ pub(crate) async fn consolidate_memory_impl(
         .map(|proj| proj.roots.into_iter().map(PathBuf::from).collect())
         .unwrap_or_default();
     let workspace_context =
-        load_agents_md(&workspace_roots).map(|txt| crate::arena::truncate_chars(&txt, 3_000));
+        load_agents_md(&workspace_roots).map(|txt| crate::mode_runner::truncate_chars(&txt, 3_000));
 
     let mut model_ctx = ArchivistModelContext::new(
         base_request,
@@ -667,6 +669,10 @@ pub(crate) fn get_policy_overview_impl(
         .policies
         .compute_regression_status(&state.db, tier)
         .map_err(|err| err.to_string())?;
+    let verification = state
+        .policies
+        .compute_policy_verification(&state.db, tier)
+        .map_err(|err| err.to_string())?;
     let char_count = u32::try_from(content.chars().count()).unwrap_or(u32::MAX);
     let rule_count = u32::try_from(count_policy_rules(&content)).unwrap_or(u32::MAX);
 
@@ -680,6 +686,7 @@ pub(crate) fn get_policy_overview_impl(
         active_version,
         versions,
         regression,
+        verification,
     })
 }
 

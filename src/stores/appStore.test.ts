@@ -3,7 +3,6 @@ import type {
   ArenaRunView_Serialize,
   CatalogModel_Serialize,
   CheckpointRecord,
-  MessageSearchHit,
   ModeProgressEvent_Deserialize,
   PersistentRunView_Serialize,
   Project,
@@ -235,67 +234,18 @@ describe("appStore", () => {
     const store = createAppStore(client);
     await store.getState().bootstrap();
 
-    await store.getState().setSearchQuery("sqlite");
-    expect(store.getState().searchHits.map((h) => h.sessionId)).toEqual(["s-gen"]);
+    const scopedHits = await store.getState().searchSessions("sqlite", GENERAL_PROJECT_ID);
+    expect(scopedHits.map((h) => h.sessionId)).toEqual(["s-gen"]);
 
-    await store.getState().setSearchAllProjects(true);
-    expect(
-      store
-        .getState()
-        .searchHits.map((h) => h.sessionId)
-        .sort(),
-    ).toEqual(["s-gen", "s-rust"]);
+    const allHits = await store.getState().searchSessions("sqlite", null);
+    expect(allHits.map((h) => h.sessionId).sort()).toEqual(["s-gen", "s-rust"]);
 
     await store.getState().selectSession("s-rust", "proj-rust");
     expect(store.getState().activeProjectId).toBe("proj-rust");
     expect(store.getState().activeSessionId).toBe("s-rust");
 
-    await store.getState().setSearchQuery("   ");
-    expect(store.getState().searchHits).toEqual([]);
-    expect(store.getState().isSearching).toBe(false);
-  });
-
-  it("discards stale out-of-order search responses", async () => {
-    const deferred: { resolve?: (hits: MessageSearchHit[]) => void } = {};
-    const baseClient = createPreviewClient();
-    const slowHit: MessageSearchHit = {
-      sessionId: "old",
-      projectId: GENERAL_PROJECT_ID,
-      sessionTitle: "Stale",
-      seq: 1,
-      snippet: "stale snippet",
-      createdAtMs: 1,
-    };
-    const fastHit: MessageSearchHit = {
-      sessionId: "new",
-      projectId: GENERAL_PROJECT_ID,
-      sessionTitle: "Fresh",
-      seq: 2,
-      snippet: "fresh snippet",
-      createdAtMs: 2,
-    };
-    const racingClient: DesktopClient = {
-      ...baseClient,
-      searchMessages: (_projectId, query) => {
-        if (query === "first") {
-          return new Promise<MessageSearchHit[]>((resolve) => {
-            deferred.resolve = resolve;
-          });
-        }
-        return Promise.resolve([fastHit]);
-      },
-    };
-
-    const store = createAppStore(racingClient);
-    const firstPromise = store.getState().setSearchQuery("first");
-    const secondPromise = store.getState().setSearchQuery("second");
-
-    await secondPromise;
-    expect(store.getState().searchHits).toEqual([fastHit]);
-
-    deferred.resolve?.([slowHit]);
-    await firstPromise;
-    expect(store.getState().searchHits).toEqual([fastHit]);
+    const emptyHits = await store.getState().searchSessions("   ", null);
+    expect(emptyHits).toEqual([]);
   });
 
   it("toggles sidebar, settings modal, and section navigation", () => {
@@ -796,7 +746,6 @@ describe("appStore", () => {
         ...prev.arenaRunsBySession,
         [id]: { runId: "ar-1", sessionId: id } as unknown as ArenaRunView_Serialize,
       },
-      arenaRun: { runId: "ar-1", sessionId: id } as unknown as ArenaRunView_Serialize,
       arenaAppliedNoticeBySession: {
         ...prev.arenaAppliedNoticeBySession,
         [id]: { label: "Lane 1", files: ["a.ts"] },
@@ -823,16 +772,6 @@ describe("appStore", () => {
         [id]: { files: ["c.ts"] },
       },
       composerDraftRequest: { sessionId: id, text: "draft", nonce: 1 },
-      searchHits: [
-        {
-          sessionId: id,
-          projectId: GENERAL_PROJECT_ID,
-          sessionTitle: "Doomed",
-          seq: 1,
-          snippet: "hit",
-          createdAtMs: 1,
-        },
-      ],
     }));
 
     const deleted = await store.getState().deleteSession(id);
@@ -864,9 +803,7 @@ describe("appStore", () => {
     expect(state.splitSessionId).toBeNull();
     expect(state.arenaRunningSessionId).toBeNull();
     expect(state.arenaCancellingSessionId).toBeNull();
-    expect(state.arenaRun).toBeNull();
     expect(state.composerDraftRequest).toBeNull();
-    expect(state.searchHits).toEqual([]);
     expect(id in liveStore.getState().streamingBySession).toBe(false);
     expect(id in liveStore.getState().toolEventsBySession).toBe(false);
     expect(id in liveStore.getState().swarmLiveBySession).toBe(false);

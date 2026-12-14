@@ -10,15 +10,14 @@ use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine;
 use serde_json::Value;
 use seri_core::{
-    ask_plan_questions_tool_definition, ask_user_tool_definition, coordinator_tool_definitions,
-    dispatch_subagents_tool_definition, execute_ask_plan_questions, execute_ask_user,
-    execute_dispatch_subagents, execute_submit_plan, execute_todo_tool, format_todo_tool_output,
-    is_coordinator_read_only_tool, is_plan_mode_tool, strip_mutating_tool_definitions,
-    submit_plan_tool_definition, todo_tool_definition, AgentRegistry, CoreError, DenialKind,
-    InterruptGate, ModelStreamer, ProviderModelStreamer, ResolvedChildRoute, RoleRouteOverride,
-    RoleRouteTable, StreamFuture, SubagentDispatchContext, SubagentRouteResolver, SummaryGenerator,
-    ToolCallContext, ToolExecutionOutcome, ToolExecutor, TurnConfig, TurnEvent,
-    ASK_PLAN_QUESTIONS_TOOL_NAME, ASK_USER_TOOL_NAME, DISPATCH_SUBAGENTS_TOOL_NAME,
+    ask_user_tool_definition, coordinator_tool_definitions, dispatch_subagents_tool_definition,
+    execute_ask_user, execute_dispatch_subagents, execute_submit_plan, execute_todo_tool,
+    format_todo_tool_output, is_coordinator_read_only_tool, is_plan_mode_tool,
+    strip_mutating_tool_definitions, submit_plan_tool_definition, todo_tool_definition,
+    AgentRegistry, CoreError, DenialKind, InterruptGate, ModelStreamer, ProviderModelStreamer,
+    ResolvedChildRoute, RoleRouteOverride, RoleRouteTable, StreamFuture, SubagentDispatchContext,
+    SubagentRouteResolver, SummaryGenerator, ToolCallContext, ToolExecutionOutcome, ToolExecutor,
+    TurnConfig, TurnEvent, ASK_USER_TOOL_NAME, DISPATCH_SUBAGENTS_TOOL_NAME,
     LIST_PROJECT_SESSIONS_TOOL_NAME, READ_SESSION_SUMMARY_TOOL_NAME,
     SEND_SESSION_MESSAGE_TOOL_NAME, SPAWN_AGENT_SESSION_TOOL_NAME, SUBMIT_PLAN_TOOL_NAME,
     TODO_TOOL_NAME,
@@ -824,7 +823,6 @@ impl ToolExecutor for AgentToolRouter {
         }
         defs.extend(coordinator_tool_definitions());
         if self.plan_mode {
-            defs.push(ask_plan_questions_tool_definition());
             defs.push(submit_plan_tool_definition());
             strip_mutating_tool_definitions(defs, |name| {
                 self.is_read_only(name) && !name.starts_with("browser_")
@@ -836,6 +834,10 @@ impl ToolExecutor for AgentToolRouter {
             }
             defs
         }
+    }
+
+    fn definitions_version(&self) -> u64 {
+        self.base.definitions_version()
     }
 
     fn is_read_only(&self, name: &str) -> bool {
@@ -857,23 +859,6 @@ impl ToolExecutor for AgentToolRouter {
                 let emit = Arc::clone(&self.emit_event);
                 let mut on_ev = move |event: TurnEvent| emit(event);
                 execute_ask_user(
-                    &self.interrupts,
-                    &ctx.session_id,
-                    arguments,
-                    &mut on_ev,
-                    cancel,
-                )
-                .await
-            }),
-            ASK_PLAN_QUESTIONS_TOOL_NAME => Box::pin(async move {
-                if !self.plan_mode {
-                    return ToolExecutionOutcome::Error {
-                        message: "ask_plan_questions is only available in Plan Mode.".to_string(),
-                    };
-                }
-                let emit = Arc::clone(&self.emit_event);
-                let mut on_ev = move |event: TurnEvent| emit(event);
-                execute_ask_plan_questions(
                     &self.interrupts,
                     &ctx.session_id,
                     arguments,

@@ -136,6 +136,7 @@ pub struct ToolSuite {
     web_search_config: Arc<RwLock<WebSearchConfig>>,
     lsp_manager: Option<Arc<LspManager>>,
     browser_manager: Option<Arc<BrowserManager>>,
+    session_id: Option<String>,
     browser_screenshot_saver: Option<BrowserScreenshotSaver>,
     browser_text_sanitizer: Option<BrowserTextSanitizer>,
     on_browser_changed: Option<BrowserStateCallback>,
@@ -167,6 +168,7 @@ impl ToolSuite {
             web_search_config: Arc::new(RwLock::new(WebSearchConfig::default())),
             lsp_manager: None,
             browser_manager: None,
+            session_id: None,
             browser_screenshot_saver: None,
             browser_text_sanitizer: None,
             on_browser_changed: None,
@@ -194,6 +196,11 @@ impl ToolSuite {
 
     pub fn with_browser_manager(mut self, browser_manager: Arc<BrowserManager>) -> Self {
         self.browser_manager = Some(browser_manager);
+        self
+    }
+
+    pub fn with_session_id(mut self, session_id: impl Into<String>) -> Self {
+        self.session_id = Some(session_id.into());
         self
     }
 
@@ -577,6 +584,7 @@ impl ToolSuite {
             "write_file" => self.exec_write_file(arguments, &roots, &ctx, &cancel).await,
             "glob" => self.exec_glob(arguments, &roots, cancel.clone()).await,
             "grep" => self.exec_grep(arguments, &roots, cancel.clone()).await,
+            "lsp" => self.exec_lsp(arguments, &roots, &cancel).await,
             "lsp_diagnostics" => self.exec_lsp_diagnostics(arguments, &roots, &cancel).await,
             "lsp_definition" => self.exec_lsp_definition(arguments, &roots).await,
             "lsp_references" => self.exec_lsp_references(arguments, &roots).await,
@@ -984,6 +992,28 @@ impl ToolSuite {
         format_diagnostics_block(&display, &server_name, &diags, MAX_DIAGNOSTICS_PER_FILE)
     }
 
+    async fn exec_lsp(
+        &self,
+        args: &Value,
+        roots: &[PathBuf],
+        cancel: &CancellationToken,
+    ) -> ToolExecutionOutcome {
+        let Some(action) = str_arg(args, "action") else {
+            return invalid_arg(
+                "lsp requires an \"action\" string: \"diagnostics\", \"definition\", \"references\", or \"hover\"",
+            );
+        };
+        match action {
+            "diagnostics" => self.exec_lsp_diagnostics(args, roots, cancel).await,
+            "definition" => self.exec_lsp_definition(args, roots).await,
+            "references" => self.exec_lsp_references(args, roots).await,
+            "hover" => self.exec_lsp_hover(args, roots).await,
+            other => invalid_arg(&format!(
+                "lsp unknown action \"{other}\": expected \"diagnostics\", \"definition\", \"references\", or \"hover\""
+            )),
+        }
+    }
+
     async fn exec_lsp_diagnostics(
         &self,
         args: &Value,
@@ -995,8 +1025,10 @@ impl ToolSuite {
                 message: "LSP Code Intelligence is not configured for this session.".to_string(),
             };
         };
-        let Some(raw_path) = str_arg(args, "path") else {
-            return invalid_arg("lsp_diagnostics requires a non-empty \"path\" string");
+        let Some(raw_path) = lsp_path_arg(args) else {
+            return invalid_arg(
+                "lsp diagnostics requires a non-empty \"file_path\" (or \"path\") string",
+            );
         };
         let path = resolve_tool_path(raw_path, roots);
         let Some(root) = workspace_root_for_path(&path, roots) else {
@@ -1966,28 +1998,29 @@ impl ToolSuite {
 
 impl ToolExecutor for ToolSuite {
     fn definitions(&self) -> Vec<ToolDefinition> {
-        let lsp_active = self.has_workspace_roots
+        let lsp_enabled = self.has_workspace_roots
             && self
                 .lsp_manager
                 .as_ref()
                 .is_some_and(|mgr| mgr.config().enabled);
-        let browser_active = self
+        let browser_enabled = self
             .browser_manager
             .as_ref()
             .is_some_and(|mgr| mgr.config().enabled);
+        let browser_active = browser_enabled
+            && self
+                .browser_manager
+                .as_ref()
+                .zip(self.session_id.as_deref())
+                .is_some_and(|(mgr, sid)| mgr.has_session(sid));
 
-        builtin_tool_definitions()
-            .into_iter()
-            .filter(|def| {
-                if def.name.starts_with("lsp_") {
-                    return lsp_active;
-                }
-                if def.name.starts_with("browser_") {
-                    return browser_active;
-                }
-                true
-            })
-            .collect()
+        builtin_tool_definitions_for_session(lsp_enabled, browser_enabled, browser_active)
+    }
+
+    fn definitions_version(&self) -> u64 {
+        self.browser_manager
+            .as_ref()
+            .map_or(0, |mgr| mgr.session_state_version())
     }
 
     fn is_read_only(&self, name: &str) -> bool {
@@ -1996,6 +2029,7 @@ impl ToolExecutor for ToolSuite {
             "read_file"
                 | "glob"
                 | "grep"
+                | "lsp"
                 | "lsp_diagnostics"
                 | "lsp_definition"
                 | "lsp_references"
@@ -2015,6 +2049,28 @@ impl ToolExecutor for ToolSuite {
     ) -> Pin<Box<dyn Future<Output = ToolExecutionOutcome> + Send + 'a>> {
         Box::pin(self.execute_inner(name, arguments, ctx, cancel))
     }
+}
+
+pub fn builtin_tool_definitions_for_session(
+    lsp_enabled: bool,
+    browser_enabled: bool,
+    browser_active: bool,
+) -> Vec<ToolDefinition> {
+    builtin_tool_definitions()
+        .into_iter()
+        .filter(|def| {
+            if def.name == "lsp" {
+                return lsp_enabled;
+            }
+            if def.name == "browser_open" {
+                return browser_enabled;
+            }
+            if def.name.starts_with("browser_") {
+                return browser_enabled && browser_active;
+            }
+            true
+        })
+        .collect()
 }
 
 pub fn builtin_tool_definitions() -> Vec<ToolDefinition> {
@@ -2097,61 +2153,37 @@ pub fn builtin_tool_definitions() -> Vec<ToolDefinition> {
             }),
         },
         ToolDefinition {
-            name: "lsp_diagnostics".to_string(),
-            description: "Query compiler/type diagnostics (errors and warnings) for a source file using the local LSP server."
+            name: "lsp".to_string(),
+            description: "Query local LSP code intelligence for a source file: compiler diagnostics, go-to-definition, workspace references (capped at 50), or symbol hover info."
                 .to_string(),
             parameters: json!({
                 "type": "object",
                 "properties": {
-                    "path": { "type": "string", "description": "Source file path relative to workspace root or absolute." }
+                    "action": {
+                        "type": "string",
+                        "enum": ["diagnostics", "definition", "references", "hover"],
+                        "description": "LSP query to run."
+                    },
+                    "file_path": {
+                        "type": "string",
+                        "description": "Source file path relative to workspace root or absolute."
+                    },
+                    "line": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "1-based line number (required for definition, references, hover)."
+                    },
+                    "character": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "1-based column/character offset (required for definition, references, hover)."
+                    },
+                    "include_declaration": {
+                        "type": "boolean",
+                        "description": "For references: include the symbol declaration itself (default true)."
+                    }
                 },
-                "required": ["path"],
-                "additionalProperties": false
-            }),
-        },
-        ToolDefinition {
-            name: "lsp_definition".to_string(),
-            description: "Resolve the definition location(s) of the symbol at a 1-based line and character position using the local LSP server."
-                .to_string(),
-            parameters: json!({
-                "type": "object",
-                "properties": {
-                    "path": { "type": "string", "description": "Source file path." },
-                    "line": { "type": "integer", "minimum": 1, "description": "1-based line number." },
-                    "character": { "type": "integer", "minimum": 1, "description": "1-based column/character offset." }
-                },
-                "required": ["path", "line", "character"],
-                "additionalProperties": false
-            }),
-        },
-        ToolDefinition {
-            name: "lsp_references".to_string(),
-            description: "Find workspace references to the symbol at a 1-based line and character position using the local LSP server (capped at 50 results)."
-                .to_string(),
-            parameters: json!({
-                "type": "object",
-                "properties": {
-                    "path": { "type": "string", "description": "Source file path." },
-                    "line": { "type": "integer", "minimum": 1, "description": "1-based line number." },
-                    "character": { "type": "integer", "minimum": 1, "description": "1-based column/character offset." },
-                    "include_declaration": { "type": "boolean", "description": "Include the symbol declaration itself (default true)." }
-                },
-                "required": ["path", "line", "character"],
-                "additionalProperties": false
-            }),
-        },
-        ToolDefinition {
-            name: "lsp_hover".to_string(),
-            description: "Retrieve type signature and documentation for the symbol at a 1-based line and character position using the local LSP server."
-                .to_string(),
-            parameters: json!({
-                "type": "object",
-                "properties": {
-                    "path": { "type": "string", "description": "Source file path." },
-                    "line": { "type": "integer", "minimum": 1, "description": "1-based line number." },
-                    "character": { "type": "integer", "minimum": 1, "description": "1-based column/character offset." }
-                },
-                "required": ["path", "line", "character"],
+                "required": ["action", "file_path"],
                 "additionalProperties": false
             }),
         },
@@ -2292,6 +2324,7 @@ fn is_builtin_tool_name(name: &str) -> bool {
             | "write_file"
             | "glob"
             | "grep"
+            | "lsp"
             | "lsp_diagnostics"
             | "lsp_definition"
             | "lsp_references"
@@ -2344,12 +2377,16 @@ fn format_display_path(path: &Path, roots: &[PathBuf]) -> String {
     path.to_string_lossy().replace('\\', "/")
 }
 
+fn lsp_path_arg(args: &Value) -> Option<&str> {
+    str_arg(args, "file_path").or_else(|| str_arg(args, "path"))
+}
+
 fn parse_lsp_position_args(
     _tool_name: &str,
     args: &Value,
     roots: &[PathBuf],
 ) -> Option<(PathBuf, PathBuf, u32, u32)> {
-    let raw_path = str_arg(args, "path")?;
+    let raw_path = lsp_path_arg(args)?;
     let line = u32_pos_arg(args, "line")?;
     let character = u32_pos_arg(args, "character")?;
     let path = resolve_tool_path(raw_path, roots);
@@ -2563,8 +2600,9 @@ mod tests {
     }
 
     #[test]
-    fn exposes_all_builtin_tool_schemas_and_marks_read_only_subset() {
+    fn exposes_compact_lsp_and_ondemand_browser_tool_schemas() {
         let dir = TempDir::new().unwrap();
+        let browser = Arc::new(BrowserManager::default());
         let suite = ToolSuite::new(
             vec![dir.path().to_path_buf()],
             PermissionPolicy::default(),
@@ -2572,8 +2610,10 @@ mod tests {
         )
         .unwrap()
         .with_lsp_manager(Arc::new(LspManager::default()))
-        .with_browser_manager(Arc::new(BrowserManager::default()));
+        .with_browser_manager(Arc::clone(&browser))
+        .with_session_id("sess-schema-test");
 
+        // Before browser_open: only compact `lsp` (1 schema instead of 4) and `browser_open` (1 instead of 7).
         let defs = suite.definitions();
         let names: Vec<&str> = defs.iter().map(|d| d.name.as_str()).collect();
         assert_eq!(
@@ -2584,10 +2624,28 @@ mod tests {
                 "write_file",
                 "glob",
                 "grep",
-                "lsp_diagnostics",
-                "lsp_definition",
-                "lsp_references",
-                "lsp_hover",
+                "lsp",
+                "shell",
+                "web_fetch",
+                "web_search",
+                "browser_open",
+            ]
+        );
+
+        // When browser session becomes active, the 6 follow-up browser tools appear on-demand.
+        let active_names: Vec<String> = builtin_tool_definitions_for_session(true, true, true)
+            .into_iter()
+            .map(|d| d.name)
+            .collect();
+        assert_eq!(
+            active_names,
+            vec![
+                "read_file",
+                "edit",
+                "write_file",
+                "glob",
+                "grep",
+                "lsp",
                 "shell",
                 "web_fetch",
                 "web_search",
@@ -2604,6 +2662,7 @@ mod tests {
         assert!(suite.is_read_only("read_file"));
         assert!(suite.is_read_only("glob"));
         assert!(suite.is_read_only("grep"));
+        assert!(suite.is_read_only("lsp"));
         assert!(suite.is_read_only("lsp_diagnostics"));
         assert!(suite.is_read_only("lsp_definition"));
         assert!(suite.is_read_only("lsp_references"));
@@ -3164,7 +3223,33 @@ mod tests {
             other => panic!("expected Ok edit with diagnostics, got {other:?}"),
         }
 
-        // 2. lsp_diagnostics returns the error directly.
+        // 2a. Compact unified `lsp` tool handles all 4 actions via `action` + `file_path`.
+        let unified_diag = suite
+            .execute(
+                "lsp",
+                &json!({ "action": "diagnostics", "file_path": "src/lib.rs" }),
+                call_ctx(dir.path(), "call-lsp-unified-diag"),
+                CancellationToken::new(),
+            )
+            .await;
+        assert!(
+            matches!(unified_diag, ToolExecutionOutcome::Ok { ref output, .. } if output.contains("cannot find value `broken`")),
+            "expected unified lsp diagnostics ok, got {unified_diag:?}"
+        );
+        let unified_hover = suite
+            .execute(
+                "lsp",
+                &json!({ "action": "hover", "file_path": "src/lib.rs", "line": 1, "character": 8 }),
+                call_ctx(dir.path(), "call-lsp-unified-hover"),
+                CancellationToken::new(),
+            )
+            .await;
+        assert!(
+            matches!(unified_hover, ToolExecutionOutcome::Ok { ref output, .. } if output.contains("pub fn add")),
+            "expected unified lsp hover ok, got {unified_hover:?}"
+        );
+
+        // 2b. Legacy lsp_diagnostics still executes for backwards compatibility with saved Reflexes.
         let diag_out = suite
             .execute(
                 "lsp_diagnostics",
@@ -3251,6 +3336,18 @@ mod tests {
             .await;
         assert!(matches!(
             blocked_outside,
+            ToolExecutionOutcome::Denied { .. }
+        ));
+        let blocked_unified_outside = ro_suite
+            .execute(
+                "lsp",
+                &json!({ "action": "diagnostics", "file_path": outside_rs.to_string_lossy().to_string() }),
+                call_ctx(dir.path(), "call-lsp-unified-outside"),
+                CancellationToken::new(),
+            )
+            .await;
+        assert!(matches!(
+            blocked_unified_outside,
             ToolExecutionOutcome::Denied { .. }
         ));
 
@@ -3348,10 +3445,6 @@ mod tests {
             .await
             .unwrap();
         let manager = Arc::new(BrowserManager::default());
-        manager
-            .register_session_for_test("sess-1", client, None)
-            .await;
-
         let gate = InterruptGate::new();
         let policy = PermissionPolicy {
             mode: crate::policy::PermissionMode::Auto,
@@ -3361,10 +3454,28 @@ mod tests {
             ToolSuite::new(vec![dir.path().to_path_buf()], policy, gate.clone())
                 .unwrap()
                 .with_browser_manager(Arc::clone(&manager))
+                .with_session_id("sess-1")
                 .with_browser_screenshot_saver(Arc::new(|ctx, _bytes| {
                     Ok(format!("seri-artifact://{}/abc123", ctx.session_id))
                 })),
         );
+
+        // 0. On-demand browser schemas: only browser_open is exposed before a browser session opens.
+        assert!(!manager.has_session("sess-1"));
+        let v0 = suite.definitions_version();
+        let before_names: Vec<String> = suite.definitions().into_iter().map(|d| d.name).collect();
+        assert!(before_names.contains(&"browser_open".to_string()));
+        assert!(!before_names.contains(&"browser_snapshot".to_string()));
+
+        manager
+            .register_session_for_test("sess-1", client, None)
+            .await;
+        assert!(manager.has_session("sess-1"));
+        assert!(suite.definitions_version() > v0);
+        let after_names: Vec<String> = suite.definitions().into_iter().map(|d| d.name).collect();
+        assert!(after_names.contains(&"browser_open".to_string()));
+        assert!(after_names.contains(&"browser_snapshot".to_string()));
+        assert!(after_names.contains(&"browser_close".to_string()));
 
         // 1. Fail-closed containment blocks IMDS & file:// even in Auto mode.
         let imds = suite

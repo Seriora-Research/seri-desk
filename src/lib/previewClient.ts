@@ -18,7 +18,6 @@ import type {
   DesktopPreferences_Serialize,
   DeviceFlowChallenge,
   DiagnosticsReport_Serialize,
-  ExecutionModeSpec,
   GenerateSessionTitleInput_Deserialize,
   GrokOAuthConfig,
   HooksTrustStatusView_Serialize,
@@ -50,8 +49,10 @@ import type {
   PolicyOverviewView_Serialize,
   Project,
   ProviderKind,
+  ReflexOverlaySummary,
   ReflexRecord_Serialize,
   ReflexRunRecord_Serialize,
+  ReflexSuggestion,
   RestoreOutcome,
   RestorePlan,
   ReviewProposalView_Serialize,
@@ -185,6 +186,7 @@ export interface PreviewSeed {
   onOpenPathInOs?: (path: string) => void | Promise<void>;
   plansBySession?: Record<string, PlanRecord_Serialize[]>;
   todosBySession?: Record<string, TodoItem[]>;
+  sessionMail?: SessionMailRecord_Serialize[];
   pendingReviews?: ReviewProposalView_Serialize[];
   memoryContents?: {
     user?: string;
@@ -221,6 +223,9 @@ export interface PreviewSeed {
     serverName: string,
   ) => McpToolDescriptor[] | Promise<McpToolDescriptor[]>;
   schedules?: ScheduleRecord_Serialize[];
+  reflexes?: ReflexRecord_Serialize[];
+  reflexSuggestions?: ReflexSuggestion[];
+  reflexCowOverlayPreview?: ReflexOverlaySummary;
   scheduleRunsById?: Record<string, ScheduleRunRecord_Serialize[]>;
   projectHooksByProject?: Record<string, HooksTrustStatusView_Serialize[]>;
   diagnosticsReport?: DiagnosticsReport_Serialize;
@@ -671,6 +676,12 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
       list.map((t) => ({ ...t })),
     );
   }
+  const sessionMailRecords: SessionMailRecord_Serialize[] = (seed.sessionMail ?? []).map(
+    (mail) => ({
+      ...mail,
+      contextRefs: mail.contextRefs.map((ref) => ({ ...ref })),
+    }),
+  );
   let pendingReviews: ReviewProposalView_Serialize[] = (seed.pendingReviews ?? []).map((item) => ({
     ...item,
     proposal: { ...item.proposal },
@@ -771,6 +782,7 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
             activeVersion: null,
             versions: [],
             regression: null,
+            verification: null,
           },
     );
   }
@@ -1343,8 +1355,17 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
     ...(seed.lspStatus ?? {}),
   };
 
-  const previewReflexes: ReflexRecord_Serialize[] = [];
+  const previewReflexes: ReflexRecord_Serialize[] = (seed.reflexes ?? []).map((r) => ({
+    ...r,
+    params: [...r.params],
+    steps: r.steps.map((s) => ({ ...s, assertions: s.assertions.map((a) => ({ ...a })) })),
+  }));
   const previewReflexRuns: Record<string, ReflexRunRecord_Serialize[]> = {};
+  const previewReflexSuggestions: ReflexSuggestion[] = (seed.reflexSuggestions ?? []).map((s) => ({
+    ...s,
+    toolNames: [...s.toolNames],
+  }));
+  const dismissedSuggestionsByProject = new Map<string, Set<string>>();
   const previewArenaRuns = new Map<string, ArenaRunView_Serialize>();
   let previewGlobalArenaDefaults: ArenaDefaultsConfig_Serialize = {
     contenders: [],
@@ -1363,7 +1384,6 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
     isolation: "overlay-cow",
     defaultVerifyCommand: null,
     enableSelfAudit: true,
-    enableNativeGpt63: true,
   };
   const previewProjectPersistentDefaults = new Map<string, PersistentDefaultsConfig_Serialize>();
   const previewSwarmRuns = new Map<string, SwarmRunView_Serialize>();
@@ -1595,15 +1615,38 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
       if (!target) {
         throw new Error(`Target session '${input.target}' not found.`);
       }
+      const sender = input.fromSessionId ? (sessions.get(input.fromSessionId) ?? null) : null;
+      if (!target.modelProvider || !target.modelId) {
+        if (input.fallbackProviderId && input.fallbackModelId && input.fallbackCredentialKind) {
+          target.modelProvider = input.fallbackProviderId;
+          target.modelId = input.fallbackModelId;
+          target.credentialKind = input.fallbackCredentialKind;
+          if (!target.credentialId && input.fallbackCredentialId) {
+            target.credentialId = input.fallbackCredentialId;
+          }
+          if (input.fallbackReasoningEffort) {
+            target.reasoningEffort = input.fallbackReasoningEffort;
+          }
+        } else if (sender?.modelProvider && sender?.modelId && sender?.credentialKind) {
+          target.modelProvider = sender.modelProvider;
+          target.modelId = sender.modelId;
+          target.credentialKind = sender.credentialKind;
+          if (!target.credentialId && sender.credentialId) {
+            target.credentialId = sender.credentialId;
+          }
+          target.reasoningEffort = sender.reasoningEffort;
+        }
+      }
       const now = nextTimestamp();
       const mail: SessionMailRecord_Serialize = {
         id: nextId("mail"),
         projectId: input.projectId,
         fromSessionId: input.fromSessionId ?? null,
-        fromAgentName: input.fromSessionId
-          ? (sessions.get(input.fromSessionId)?.agentName ?? null)
-          : null,
+        fromAgentName: sender?.agentName ?? null,
+        fromSessionTitle: sender?.title ?? null,
         toSessionId: target.id,
+        toAgentName: target.agentName ?? null,
+        toSessionTitle: target.title,
         kind: input.kind ?? "task",
         hopDepth: 0,
         correlationId: nextId("corr"),
@@ -1614,12 +1657,33 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
         deliveredAtMs: null,
         processedAtMs: null,
       };
+      sessionMailRecords.push(mail);
       target.unreadMailCount += 1;
       target.updatedAtMs = now;
-      return { mail, woken: Boolean(input.wake ?? true), pauseNotice: null };
+      if (input.recordInSenderTranscript && sender) {
+        const targetDisplay = target.agentName ? `@${target.agentName}` : target.title;
+        const trimmedBody = input.body.trim();
+        if (trimmedBody.length > 0) {
+          appendPreviewArenaMessage(sender.id, "user", `${targetDisplay} ${trimmedBody}`);
+        }
+      }
+      return { mail: { ...mail }, woken: Boolean(input.wake ?? true), pauseNotice: null };
     },
-    async listSessionMail() {
-      return [];
+    async listSessionMail(sessionId, status = null, limit = 50) {
+      const cap = Math.max(1, Math.min(200, limit ?? 50));
+      return sessionMailRecords
+        .filter((m) => m.toSessionId === sessionId && (!status || m.status === status))
+        .sort((a, b) => a.createdAtMs - b.createdAtMs)
+        .slice(0, cap)
+        .map((m) => ({ ...m }));
+    },
+    async listSessionMailActivity(sessionId, limit = 50) {
+      const cap = Math.max(1, Math.min(200, limit ?? 50));
+      return sessionMailRecords
+        .filter((m) => m.toSessionId === sessionId || m.fromSessionId === sessionId)
+        .sort((a, b) => a.createdAtMs - b.createdAtMs)
+        .slice(0, cap)
+        .map((m) => ({ ...m }));
     },
     async updateSessionAgentConfig(input) {
       const existing = sessions.get(input.sessionId);
@@ -2067,82 +2131,6 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
         };
       });
     },
-    async saveProviderApiKey(providerId, apiKey, skipValidation) {
-      const trimmed = apiKey.trim();
-      if (trimmed.length === 0) {
-        return {
-          ok: false,
-          checked: true,
-          warning: null,
-          error: "API key cannot be empty.",
-        };
-      }
-      if (!providerMetaById.has(providerId)) {
-        localEndpointKeys.set(providerId, trimmed);
-        return { ok: true, checked: !skipValidation, warning: null, error: null };
-      }
-      if (!skipValidation && seed.validateProviderKey) {
-        const res = await seed.validateProviderKey(providerId, trimmed);
-        if (!res.ok) {
-          return res;
-        }
-        const existingDefault = Array.from(apiKeySlots.values()).find(
-          (slot) => slot.providerId === providerId && slot.isDefault,
-        );
-        if (existingDefault) {
-          existingDefault.apiKey = trimmed;
-          existingDefault.updatedAtMs = nextTimestamp();
-        } else {
-          const now = nextTimestamp();
-          const id = nextId(`acc-api-${providerId}`);
-          apiKeySlots.set(id, {
-            id,
-            providerId,
-            label: nextAutoLabel("api-key", providerId),
-            apiKey: trimmed,
-            isDefault: true,
-            createdAtMs: now,
-            updatedAtMs: now,
-          });
-        }
-        return res;
-      }
-      const existingDefault = Array.from(apiKeySlots.values()).find(
-        (slot) => slot.providerId === providerId && slot.isDefault,
-      );
-      if (existingDefault) {
-        existingDefault.apiKey = trimmed;
-        existingDefault.updatedAtMs = nextTimestamp();
-      } else {
-        const now = nextTimestamp();
-        const id = nextId(`acc-api-${providerId}`);
-        apiKeySlots.set(id, {
-          id,
-          providerId,
-          label: nextAutoLabel("api-key", providerId),
-          apiKey: trimmed,
-          isDefault: true,
-          createdAtMs: now,
-          updatedAtMs: now,
-        });
-      }
-      return {
-        ok: true,
-        checked: !skipValidation,
-        warning: null,
-        error: null,
-      };
-    },
-    async deleteProviderApiKey(providerId) {
-      localEndpointKeys.delete(providerId);
-      const existingDefault = Array.from(apiKeySlots.values()).find(
-        (slot) => slot.providerId === providerId && slot.isDefault,
-      );
-      if (existingDefault) {
-        apiKeySlots.delete(existingDefault.id);
-        ensureDefaultApiKeyForProvider(providerId);
-      }
-    },
     async listSubscriptionsOverview() {
       return {
         grok: buildLegacySubscriptionStatus("xai"),
@@ -2202,44 +2190,6 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
         }
       );
     },
-    async completeGrokDeviceFlow(deviceCode, intervalSecs, expiresInSecs) {
-      await this.completeGrokDeviceFlowAccount(
-        deviceCode,
-        intervalSecs,
-        expiresInSecs,
-        null,
-        Array.from(subscriptionSlots.values()).find(
-          (slot) => slot.providerId === "xai" && slot.isDefault,
-        )?.id ?? null,
-      );
-      return buildLegacySubscriptionStatus("xai");
-    },
-    async connectCodexSubscription() {
-      await this.connectCodexSubscriptionAccount(
-        null,
-        Array.from(subscriptionSlots.values()).find(
-          (slot) => slot.providerId === "openai" && slot.isDefault,
-        )?.id ?? null,
-      );
-      return buildLegacySubscriptionStatus("openai");
-    },
-    async importExternalCodexAuth() {
-      await this.importExternalCodexAuthAccount(null);
-      return buildLegacySubscriptionStatus("openai");
-    },
-    async disconnectSubscription(providerId) {
-      if (providerId !== "xai" && providerId !== "openai") {
-        throw new Error(`Provider '${providerId}' does not support consumer subscriptions.`);
-      }
-      const existingDefault = Array.from(subscriptionSlots.values()).find(
-        (slot) => slot.providerId === providerId && slot.isDefault,
-      );
-      if (existingDefault) {
-        subscriptionSlots.delete(existingDefault.id);
-        ensureDefaultSubscriptionForProvider(providerId);
-      }
-      return buildLegacySubscriptionStatus(providerId);
-    },
     async cancelSubscriptionConnect(providerId) {
       cancelledProviders.add(providerId);
     },
@@ -2261,6 +2211,18 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
         };
       }
       if (!providerMetaById.has(normalizedProvider)) {
+        if (localEndpoints.has(providerId.trim())) {
+          localEndpointKeys.set(providerId.trim(), trimmedKey);
+          return {
+            validation: {
+              ok: true,
+              checked: !skipValidation,
+              warning: null,
+              error: null,
+            },
+            account: null,
+          };
+        }
         throw new Error(`Unknown provider '${normalizedProvider}'.`);
       }
 
@@ -2943,6 +2905,7 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
         activeVersion: null,
         versions: [],
         regression: null,
+        verification: null,
       };
       return { ...current, versions: current.versions.map((v) => ({ ...v })) };
     },
@@ -2957,6 +2920,7 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
         activeVersion: null,
         versions: [],
         regression: null,
+        verification: null,
       };
       const nextVer = (current.versions[0]?.version ?? 0) + 1;
       const ruleCount = content
@@ -3335,13 +3299,18 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
     },
     async createSchedule(input) {
       const name = input.name.trim();
-      const prompt = input.prompt.trim();
+      const targetKind = input.targetKind ?? "prompt";
+      const prompt = (input.prompt ?? "").trim();
+      const reflexId = input.reflexId?.trim() || null;
       const cadenceValue = input.cadenceValue.trim();
       if (!name) {
         throw new Error("Schedule name cannot be empty.");
       }
-      if (!prompt) {
+      if (targetKind === "prompt" && !prompt) {
         throw new Error("Schedule prompt cannot be empty.");
+      }
+      if (targetKind === "reflex" && !reflexId) {
+        throw new Error("Select a saved Reflex for a 0-token Reflex schedule.");
       }
       if (!cadenceValue) {
         throw new Error("Cadence value cannot be empty.");
@@ -3357,11 +3326,13 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
         id: nextId("sched"),
         projectId: input.projectId,
         name,
-        prompt,
+        prompt: targetKind === "reflex" ? prompt : prompt,
+        targetKind,
+        reflexId: targetKind === "reflex" ? reflexId : null,
         cadenceKind: input.cadenceKind,
         cadenceValue,
         timezone: input.timezone?.trim() || "UTC",
-        allowWebTools: input.allowWebTools,
+        allowWebTools: targetKind === "reflex" ? false : input.allowWebTools,
         retentionDays: input.retentionDays ?? 30,
         maxDurationSeconds: input.maxDurationSeconds ?? 300,
         enabled: input.enabled ?? true,
@@ -3382,15 +3353,25 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
       if (!existing) {
         throw new Error(`Schedule '${id}' not found.`);
       }
+      const nextTargetKind = input.targetKind ?? existing.targetKind;
+      const nextReflexId =
+        nextTargetKind === "reflex"
+          ? input.reflexId !== undefined
+            ? input.reflexId?.trim() || null
+            : existing.reflexId
+          : null;
       const updated: ScheduleRecord_Serialize = {
         ...existing,
         name: input.name != null ? input.name.trim() : existing.name,
         prompt: input.prompt != null ? input.prompt.trim() : existing.prompt,
+        targetKind: nextTargetKind,
+        reflexId: nextReflexId,
         cadenceKind: input.cadenceKind ?? existing.cadenceKind,
         cadenceValue:
           input.cadenceValue != null ? input.cadenceValue.trim() : existing.cadenceValue,
         timezone: input.timezone != null ? input.timezone.trim() : existing.timezone,
-        allowWebTools: input.allowWebTools ?? existing.allowWebTools,
+        allowWebTools:
+          nextTargetKind === "reflex" ? false : (input.allowWebTools ?? existing.allowWebTools),
         retentionDays: input.retentionDays ?? existing.retentionDays,
         maxDurationSeconds: input.maxDurationSeconds ?? existing.maxDurationSeconds,
         enabled: input.enabled ?? existing.enabled,
@@ -3441,6 +3422,14 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
       if (!existing) {
         throw new Error(`Schedule '${id}' not found.`);
       }
+      const targetReflex =
+        existing.targetKind === "reflex" && existing.reflexId
+          ? previewReflexes.find((r) => r.id === existing.reflexId)
+          : undefined;
+      const defaultSummary =
+        existing.targetKind === "reflex"
+          ? `Reflex "${targetReflex?.name ?? existing.name}" completed (${targetReflex?.steps.length ?? 1}/${targetReflex?.steps.length ?? 1} steps, 0 tokens).`
+          : `Completed read-only run for "${existing.name}".`;
       const run = seed.onRunScheduleNow
         ? await seed.onRunScheduleNow(id)
         : {
@@ -3451,7 +3440,7 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
             status: "ok" as const,
             startedAtMs: nextTimestamp(),
             finishedAtMs: nextTimestamp(),
-            summary: `Completed read-only run for "${existing.name}".`,
+            summary: defaultSummary,
             error: null,
             createdAtMs: nextTimestamp(),
           };
@@ -4066,6 +4055,29 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
         outputPreview: "ok",
         error: null,
       }));
+      const isCow = input.isolation === "overlay-cow";
+      const overlay: ReflexOverlaySummary | null = isCow
+        ? seed.reflexCowOverlayPreview
+          ? {
+              ...seed.reflexCowOverlayPreview,
+              files: seed.reflexCowOverlayPreview.files.map((f) => ({ ...f })),
+            }
+          : {
+              status: "pending",
+              filesChanged: 1,
+              additions: 2,
+              deletions: 1,
+              files: [
+                {
+                  path: "README.md",
+                  additions: 2,
+                  deletions: 1,
+                  unifiedDiff:
+                    "--- README.md\n+++ README.md\n@@ -1,1 +1,2 @@\n-# Old\n+# Updated\n+Preview change\n",
+                },
+              ],
+            }
+        : null;
       const run: ReflexRunRecord_Serialize = {
         id: nextId("reflex-run"),
         reflexId: reflex.id,
@@ -4077,6 +4089,7 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
         totalTokens: 0,
         healedSteps: 0,
         patchProposalId: null,
+        overlay,
         startedAtMs: now,
         finishedAtMs: now + stepResults.length * 18,
       };
@@ -4093,42 +4106,54 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
       const list = previewReflexRuns[reflexId] ?? [];
       return list.slice(0, limit ?? 20);
     },
-    async listExecutionModes(): Promise<ExecutionModeSpec[]> {
-      return [
-        {
-          id: "arena",
-          slashCommand: "/arena",
-          title: "Multi-Model Arena",
-          description:
-            "Race 2–3 models in isolated overlays, verify objectively, and apply or graft the best parts.",
-          defaultIsolation: "overlay-cow",
-          supportsMultiModel: true,
-          supportsVerification: true,
-          maxLanes: 3,
-        },
-        {
-          id: "persistent",
-          slashCommand: "/persistent",
-          title: "Persistent Mode",
-          description:
-            "Autonomous multi-cycle execution with working ledger, objective verification, and self-audit.",
-          defaultIsolation: "overlay-cow",
-          supportsMultiModel: false,
-          supportsVerification: true,
-          maxLanes: 1,
-        },
-        {
-          id: "swarm",
-          slashCommand: "/swarm",
-          title: "Agent Swarm",
-          description:
-            "Decompose a complex task into 2–5 coordinated parallel workers sharing progress over the mailbox.",
-          defaultIsolation: "overlay-cow",
-          supportsMultiModel: true,
-          supportsVerification: true,
-          maxLanes: 5,
-        },
-      ];
+    async listReflexSuggestions(projectId) {
+      const dismissed = dismissedSuggestionsByProject.get(projectId) ?? new Set<string>();
+      return previewReflexSuggestions
+        .filter((s) => !dismissed.has(s.signature))
+        .map((s) => ({ ...s, toolNames: [...s.toolNames] }));
+    },
+    async dismissReflexSuggestion(projectId, signature) {
+      const set = dismissedSuggestionsByProject.get(projectId) ?? new Set<string>();
+      const added = !set.has(signature);
+      set.add(signature);
+      dismissedSuggestionsByProject.set(projectId, set);
+      return added;
+    },
+    async applyReflexOverlay(runId) {
+      for (const runs of Object.values(previewReflexRuns)) {
+        const idx = runs.findIndex((r) => r.id === runId);
+        if (idx >= 0) {
+          const target = runs[idx];
+          if (!target?.overlay) {
+            throw new Error(`Reflex run '${runId}' has no CoW overlay changes.`);
+          }
+          const updated: ReflexRunRecord_Serialize = {
+            ...target,
+            overlay: { ...target.overlay, status: "applied" },
+          };
+          runs[idx] = updated;
+          return updated;
+        }
+      }
+      throw new Error(`Reflex run '${runId}' not found.`);
+    },
+    async discardReflexOverlay(runId) {
+      for (const runs of Object.values(previewReflexRuns)) {
+        const idx = runs.findIndex((r) => r.id === runId);
+        if (idx >= 0) {
+          const target = runs[idx];
+          if (!target?.overlay) {
+            throw new Error(`Reflex run '${runId}' has no CoW overlay changes.`);
+          }
+          const updated: ReflexRunRecord_Serialize = {
+            ...target,
+            overlay: { ...target.overlay, status: "discarded" },
+          };
+          runs[idx] = updated;
+          return updated;
+        }
+      }
+      throw new Error(`Reflex run '${runId}' not found.`);
     },
     async getArenaDefaults(projectId) {
       if (projectId && previewProjectArenaDefaults.has(projectId)) {
@@ -4333,7 +4358,7 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
         projectId: input.projectId,
         sessionId: input.sessionId,
         prompt: input.prompt,
-        isolation: input.isolation,
+        isolation: input.isolation === "shared-read-only" ? "shared-read-only" : "overlay-cow",
         verifyCommand: verifyCmd,
         lanes,
         consensusSummary: `${lanes.length}/${lanes.length} contenders finished${verifyCmd ? ` · ${lanes.length}/${lanes.length} passed verify` : ""}`,
@@ -4514,10 +4539,9 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
         tokenBudget: config.tokenBudget && config.tokenBudget > 0 ? config.tokenBudget : null,
         costBudgetUsd:
           config.costBudgetUsd && config.costBudgetUsd > 0 ? config.costBudgetUsd : null,
-        isolation: config.isolation ?? "overlay-cow",
+        isolation: config.isolation === "shared-read-only" ? "shared-read-only" : "overlay-cow",
         defaultVerifyCommand: config.defaultVerifyCommand?.trim() || null,
         enableSelfAudit: config.enableSelfAudit ?? true,
-        enableNativeGpt63: config.enableNativeGpt63 ?? true,
       };
       previewGlobalPersistentDefaults = normalized;
       if (projectId?.trim()) {
@@ -4577,7 +4601,7 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
         goal: input.goal,
         doneCriteria: input.doneCriteria ?? [],
         status: "completed",
-        isolation: input.isolation,
+        isolation: input.isolation === "shared-read-only" ? "shared-read-only" : "overlay-cow",
         modelProvider: input.model.providerId,
         modelId: input.model.modelId,
         modelLabel: input.model.label || input.model.modelId,
@@ -4618,10 +4642,6 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
         },
         pendingSteerNote: null,
         applied: false,
-        nativeGpt63Active:
-          input.model.providerId === "openai" &&
-          input.model.modelId.toLowerCase().includes("gpt-6.3-astra") &&
-          input.model.credentialKind === "apiKey",
         startedAtMs: now,
         elapsedActiveMs: 4200,
         finishedAtMs: now + 4200,
@@ -4783,7 +4803,7 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
           : null,
         useRoleRoutes: config.useRoleRoutes ?? false,
         maxWorkers: Math.max(2, Math.min(5, config.maxWorkers ?? 3)),
-        isolation: config.isolation ?? "overlay-cow",
+        isolation: config.isolation === "shared-read-only" ? "shared-read-only" : "overlay-cow",
         defaultVerifyCommand: config.defaultVerifyCommand?.trim() || null,
       };
       previewGlobalSwarmDefaults = normalized;
@@ -4920,7 +4940,7 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
         sessionId: input.sessionId,
         prompt: input.prompt,
         status: "ready",
-        isolation: input.isolation,
+        isolation: input.isolation === "shared-read-only" ? "shared-read-only" : "overlay-cow",
         verifyCommand: input.verifyCommand ?? null,
         planSummary: `Split into ${workers.length} coordinated workstreams across disjoint paths.`,
         ownershipWarnings: [],

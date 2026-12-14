@@ -68,9 +68,9 @@ use coordinator::SessionRouteSnapshot;
 pub(crate) use coordinator::{
     apply_session_worktree_impl, cleanup_session_worktree_best_effort,
     collect_active_worktree_paths_and_roots, create_agent_session_impl,
-    discard_session_worktree_impl, get_session_worktree_status_impl, list_session_mail_impl,
-    prune_orphan_worktrees_impl, send_session_mail_impl, update_session_agent_config_impl,
-    validate_mail_payload,
+    discard_session_worktree_impl, get_session_worktree_status_impl,
+    list_session_mail_activity_impl, list_session_mail_impl, prune_orphan_worktrees_impl,
+    send_session_mail_impl, update_session_agent_config_impl, validate_mail_payload,
 };
 pub use coordinator::{
     CreateAgentSessionRequest, SendSessionMailRequest, SendSessionMailResponse,
@@ -615,6 +615,7 @@ where
         model_id: target.model_id.clone(),
         model_tier: target.model_tier,
         credential_kind: target.credential_kind,
+        mode: Some("chat".to_string()),
     };
     let speed_mode_str = match input.speed_mode.unwrap_or_default() {
         SpeedMode::Standard => "standard",
@@ -694,6 +695,7 @@ where
         .with_eol_cache(Arc::clone(&state.eol_cache))
         .with_lsp_manager(Arc::clone(&state.lsp))
         .with_browser_manager(Arc::clone(&state.browser))
+        .with_session_id(session_id.to_string())
         .with_browser_screenshot_saver(Arc::new(move |call_ctx, png_bytes| {
             let record = browser_artifacts
                 .store_bytes(&browser_db, &call_ctx.session_id, "image/png", png_bytes)

@@ -161,13 +161,19 @@ describe("Phase 5 Settings: Pending Review (Memory & Skills) and Plugins & MCP",
     const store = createAppStore(client);
     render(<App store={store} />);
 
-    // Badge appears immediately on Settings button after bootstrap.
+    // Dedicated quiet Review pill appears in Sidebar footer after bootstrap, while Settings still opens General.
     await waitFor(() => {
+      expect(screen.getByTestId("sidebar-review-pill-btn")).toHaveTextContent("Review (2)");
       expect(screen.getByTestId("settings-pending-badge")).toHaveTextContent("2");
     });
 
-    // Clicking Settings opens Pending Review directly when items are pending.
     fireEvent.click(screen.getByTestId("settings-btn"));
+    const generalModal = await screen.findByTestId("settings-modal");
+    expect(await within(generalModal).findByTestId("general-settings")).toBeInTheDocument();
+    fireEvent.click(within(generalModal).getByRole("button", { name: "Close settings" }));
+
+    // Clicking the dedicated Review pill opens Self-Evolve directly.
+    fireEvent.click(screen.getByTestId("sidebar-review-pill-btn"));
     const modal = await screen.findByTestId("settings-modal");
     await waitFor(() => {
       expect(within(modal).getByTestId("review-inbox-settings")).toBeInTheDocument();
@@ -291,7 +297,7 @@ describe("Phase 5 Settings: Pending Review (Memory & Skills) and Plugins & MCP",
 
     fireEvent.click(screen.getByTestId("settings-btn"));
     const modal = await screen.findByTestId("settings-modal");
-    fireEvent.click(within(modal).getByTestId("settings-nav-plugins"));
+    fireEvent.click(within(modal).getByTestId("settings-nav-extensions"));
 
     await waitFor(() => {
       expect(within(modal).getByTestId("plugins-settings")).toBeInTheDocument();
@@ -454,6 +460,7 @@ describe("Phase 5 Settings: Pending Review (Memory & Skills) and Plugins & MCP",
             previousVersion: 1,
             summary: "Friction rose from 0.25 to 1.50 incidents/session after v2 (4 sessions).",
           },
+          verification: null,
         },
       },
     });
@@ -461,10 +468,10 @@ describe("Phase 5 Settings: Pending Review (Memory & Skills) and Plugins & MCP",
     render(<App store={store} />);
 
     await waitFor(() => {
-      expect(screen.getByTestId("settings-btn")).toBeInTheDocument();
+      expect(screen.getByTestId("sidebar-review-pill-btn")).toBeInTheDocument();
     });
 
-    fireEvent.click(screen.getByTestId("settings-btn"));
+    fireEvent.click(screen.getByTestId("sidebar-review-pill-btn"));
     const modal = await screen.findByTestId("settings-modal");
     await waitFor(() => {
       expect(within(modal).getByTestId("review-filter-memory")).toBeInTheDocument();
@@ -666,5 +673,138 @@ describe("Phase 5 Settings: Pending Review (Memory & Skills) and Plugins & MCP",
       );
       expect(within(modal).getByText("Reverted")).toBeInTheDocument();
     });
+  });
+
+  it("displays measured Policy health metrics, regression alert rollback, and quiet empty state", async () => {
+    const client = createPreviewClient({
+      policyOverviews: {
+        frontier: {
+          tier: "frontier",
+          content: "- Always run tests after edits.\n",
+          charCount: 32,
+          capChars: 2200,
+          ruleCount: 1,
+          maxRules: 12,
+          activeVersion: 2,
+          versions: [
+            {
+              id: "pv-f2",
+              tier: "frontier",
+              version: 2,
+              sha256: "sha-f2",
+              content: "- Always run tests after edits.\n",
+              note: "v2",
+              active: true,
+              promotedAtMs: 2_000,
+            },
+            {
+              id: "pv-f1",
+              tier: "frontier",
+              version: 1,
+              sha256: "sha-f1",
+              content: "- Keep edits minimal.\n",
+              note: "v1",
+              active: false,
+              promotedAtMs: 1_000,
+            },
+          ],
+          regression: null,
+          verification: {
+            activeMetrics: {
+              version: 2,
+              turnCount: 4,
+              toolCallCount: 10,
+              toolErrorCount: 3,
+              toolErrorRate: 0.3,
+              retryCount: 2,
+              avgTokens: 1_450,
+              totalTokens: 5_800,
+            },
+            previousMetrics: {
+              version: 1,
+              turnCount: 5,
+              toolCallCount: 10,
+              toolErrorCount: 1,
+              toolErrorRate: 0.1,
+              retryCount: 0,
+              avgTokens: 1_200,
+              totalTokens: 6_000,
+            },
+            deltaErrorRate: 0.2,
+            regressionFlagged: true,
+            regressionReason:
+              "Tool error rate rose from 10.0% (v1) to 30.0% (v2) across 4 turns (+20.0 pp).",
+          },
+        },
+        standard: {
+          tier: "standard",
+          content: "",
+          charCount: 0,
+          capChars: 2200,
+          ruleCount: 0,
+          maxRules: 12,
+          activeVersion: 1,
+          versions: [
+            {
+              id: "pv-s1",
+              tier: "standard",
+              version: 1,
+              sha256: "sha-s1",
+              content: "",
+              note: "v1",
+              active: true,
+              promotedAtMs: 1_000,
+            },
+          ],
+          regression: null,
+          verification: {
+            activeMetrics: {
+              version: 1,
+              turnCount: 0,
+              toolCallCount: 0,
+              toolErrorCount: 0,
+              toolErrorRate: 0,
+              retryCount: 0,
+              avgTokens: 0,
+              totalTokens: 0,
+            },
+            previousMetrics: null,
+            deltaErrorRate: null,
+            regressionFlagged: false,
+            regressionReason: null,
+          },
+        },
+      },
+    });
+    const store = createAppStore(client);
+    render(<App store={store} />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("settings-btn")).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByTestId("settings-btn"));
+    const modal = await screen.findByTestId("settings-modal");
+    fireEvent.click(within(modal).getByTestId("settings-nav-review"));
+    fireEvent.click(await within(modal).findByTestId("review-tab-policy"));
+
+    const metricsStrip = await within(modal).findByTestId("policy-health-metrics");
+    expect(metricsStrip).toHaveTextContent("4");
+    expect(metricsStrip).toHaveTextContent("30.0%");
+    expect(within(metricsStrip).getByTestId("policy-error-delta")).toHaveTextContent("+20.0 pp");
+    expect(metricsStrip).toHaveTextContent("1,450");
+
+    // Regression alert surfaces from verification.regressionFlagged and 1-click rollback restores v1.
+    const banner = within(modal).getByTestId("policy-regression-banner");
+    expect(banner).toHaveTextContent("Tool error rate rose from 10.0% (v1) to 30.0% (v2)");
+    fireEvent.click(within(modal).getByTestId("policy-regression-rollback"));
+    await waitFor(() => {
+      expect(within(modal).getByTestId("policy-editor")).toHaveValue("- Keep edits minimal.\n");
+    });
+
+    // Switch to Standard tier with 0 active turns -> quiet empty state appears.
+    fireEvent.click(within(modal).getByTestId("policy-tier-standard"));
+    expect(await within(modal).findByTestId("policy-metrics-empty")).toHaveTextContent(
+      "No turns recorded under the active policy yet.",
+    );
   });
 });

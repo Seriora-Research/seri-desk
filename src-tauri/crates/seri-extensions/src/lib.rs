@@ -75,9 +75,10 @@ pub use plugins::{
     PLUGIN_MANIFEST_FILENAME,
 };
 pub use policy::{
-    count_policy_rules, parse_policy_rules, parse_policy_scope_tier, policy_scope_for_tier,
-    render_policy_for_prompt, render_policy_rules, validate_policy_content, PolicyRegressionStatus,
-    PolicyRule, PolicyStore, POLICY_CHAR_CAP, POLICY_MAX_RULES,
+    compute_policy_health_metrics, count_policy_rules, evaluate_policy_verification,
+    parse_policy_rules, parse_policy_scope_tier, policy_scope_for_tier, render_policy_for_prompt,
+    render_policy_rules, validate_policy_content, PolicyHealthMetrics, PolicyRegressionStatus,
+    PolicyRule, PolicyStore, PolicyVerificationSummary, POLICY_CHAR_CAP, POLICY_MAX_RULES,
 };
 pub use review::{
     approve_proposal, format_reflex_steps_canonical, hash_file_on_disk, list_pending_views,

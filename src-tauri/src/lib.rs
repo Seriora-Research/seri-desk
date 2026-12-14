@@ -18,6 +18,7 @@ pub mod credentials;
 pub mod desktop;
 pub mod diagnostics;
 pub mod extensions;
+pub mod mode_runner;
 pub mod permissions;
 pub mod persistent;
 pub mod reflex;
@@ -40,6 +41,7 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             commands::create_agent_session,
             commands::send_session_mail,
             commands::list_session_mail,
+            commands::list_session_mail_activity,
             commands::update_session_agent_config,
             commands::get_session_worktree_status,
             commands::apply_session_worktree,
@@ -57,16 +59,10 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             commands::export_session_markdown,
             commands::search_messages,
             commands::list_provider_statuses,
-            commands::save_provider_api_key,
-            commands::delete_provider_api_key,
             commands::list_subscriptions_overview,
             commands::update_grok_oauth_config,
             commands::update_codex_oauth_config,
             commands::start_grok_device_flow,
-            commands::complete_grok_device_flow,
-            commands::connect_codex_subscription,
-            commands::import_external_codex_auth,
-            commands::disconnect_subscription,
             commands::cancel_subscription_connect,
             commands::list_credential_accounts,
             commands::add_api_key_account,
@@ -172,6 +168,10 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             commands::run_reflex,
             commands::cancel_reflex_run,
             commands::list_reflex_runs,
+            commands::list_reflex_suggestions,
+            commands::dismiss_reflex_suggestion,
+            commands::apply_reflex_overlay,
+            commands::discard_reflex_overlay,
             commands::list_execution_modes,
             commands::get_arena_defaults,
             commands::save_arena_defaults,

@@ -27,7 +27,7 @@ use crate::loop_engine::{
     run_ephemeral_loop, ModelStreamer, ToolCallContext, ToolExecutionOutcome, ToolExecutor,
     ToolUsageRollup, TurnConfig, TurnContext,
 };
-use crate::plan::{ASK_PLAN_QUESTIONS_TOOL_NAME, ASK_USER_TOOL_NAME, SUBMIT_PLAN_TOOL_NAME};
+use crate::plan::{ASK_USER_TOOL_NAME, SUBMIT_PLAN_TOOL_NAME};
 use crate::todo::TODO_TOOL_NAME;
 
 pub const DISPATCH_SUBAGENTS_TOOL_NAME: &str = "dispatch_subagents";
@@ -37,21 +37,14 @@ pub const MAX_CHILD_ITERATIONS: u32 = 25;
 pub const BUILTIN_EXPLORE_ROLE: &str = "explore";
 pub const BUILTIN_PLAN_ROLE: &str = "plan";
 
-pub const READ_ONLY_BUILTIN_TOOLS: &[&str] = &[
-    "read_file",
-    "grep",
-    "glob",
-    "lsp_diagnostics",
-    "lsp_definition",
-    "lsp_references",
-    "lsp_hover",
-];
+pub const READ_ONLY_BUILTIN_TOOLS: &[&str] = &["read_file", "grep", "glob", "lsp"];
 pub const KNOWN_WORKSPACE_TOOLS: &[&str] = &[
     "read_file",
     "write_file",
     "edit",
     "grep",
     "glob",
+    "lsp",
     "lsp_diagnostics",
     "lsp_definition",
     "lsp_references",
@@ -71,7 +64,6 @@ pub const FORBIDDEN_CHILD_TOOLS: &[&str] = &[
     DISPATCH_SUBAGENTS_TOOL_NAME,
     TODO_TOOL_NAME,
     ASK_USER_TOOL_NAME,
-    ASK_PLAN_QUESTIONS_TOOL_NAME,
     SUBMIT_PLAN_TOOL_NAME,
     SPAWN_AGENT_SESSION_TOOL_NAME,
     SEND_SESSION_MESSAGE_TOOL_NAME,
@@ -1785,7 +1777,6 @@ mod tests {
                 DISPATCH_SUBAGENTS_TOOL_NAME,
                 TODO_TOOL_NAME,
                 ASK_USER_TOOL_NAME,
-                ASK_PLAN_QUESTIONS_TOOL_NAME,
                 SUBMIT_PLAN_TOOL_NAME,
             ]
             .into_iter()
@@ -2380,9 +2371,7 @@ mod tests {
         assert!(composed.contains("# Runtime context"));
         assert!(!composed.contains("# Asking the user"));
         assert!(!composed.contains("# Plan Mode (Read-Only)"));
-        assert!(composed.contains(
-            "Allowed tools for this role: read_file, grep, glob, lsp_diagnostics, lsp_definition, lsp_references, lsp_hover."
-        ));
+        assert!(composed.contains("Allowed tools for this role: read_file, grep, glob, lsp."));
         for forbidden in FORBIDDEN_CHILD_TOOLS {
             assert!(
                 composed.contains(forbidden),

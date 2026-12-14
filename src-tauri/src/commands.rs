@@ -45,24 +45,22 @@ use crate::chat::{
     cleanup_session_worktree_best_effort, compact_session_impl, create_agent_session_impl,
     discard_session_worktree_impl, export_session_markdown_impl, fork_session_impl,
     generate_session_title_impl, get_session_worktree_status_impl, list_checkpoints_impl,
-    list_session_mail_impl, load_session_transcript_impl, preview_restore_checkpoint_with_store,
-    prune_orphan_worktrees_impl, resolve_interrupt_impl, restore_checkpoint_with_store,
-    send_chat_message_impl, send_session_mail_impl, undo_last_checkpoint_with_store,
-    undo_to_message_with_store, update_session_agent_config_impl, update_session_title_impl,
-    AttachedImageView, CompactionOutcomeView, CreateAgentSessionRequest, GenerateSessionTitleInput,
-    SendChatInput, SendSessionMailRequest, SendSessionMailResponse, SessionTranscriptView,
-    UndoToMessageOutcome, UpdateSessionAgentConfigRequest,
+    list_session_mail_activity_impl, list_session_mail_impl, load_session_transcript_impl,
+    preview_restore_checkpoint_with_store, prune_orphan_worktrees_impl, resolve_interrupt_impl,
+    restore_checkpoint_with_store, send_chat_message_impl, send_session_mail_impl,
+    undo_last_checkpoint_with_store, undo_to_message_with_store, update_session_agent_config_impl,
+    update_session_title_impl, AttachedImageView, CompactionOutcomeView, CreateAgentSessionRequest,
+    GenerateSessionTitleInput, SendChatInput, SendSessionMailRequest, SendSessionMailResponse,
+    SessionTranscriptView, UndoToMessageOutcome, UpdateSessionAgentConfigRequest,
 };
 use crate::credentials::{
     add_api_key_account_impl, complete_grok_device_flow_account_impl,
-    complete_grok_device_flow_legacy_impl, connect_codex_pkce_account_with,
-    connect_codex_pkce_legacy_with, delete_credential_account_impl, delete_provider_api_key_impl,
-    disconnect_subscription_impl, import_codex_cli_auth_account_impl,
-    import_external_codex_auth_impl, list_credential_accounts_impl, list_provider_statuses_impl,
+    connect_codex_pkce_account_with, delete_credential_account_impl,
+    import_codex_cli_auth_account_impl, list_credential_accounts_impl, list_provider_statuses_impl,
     list_subscriptions_overview_impl, rename_credential_account_impl,
-    resolve_subscription_account_with, save_provider_api_key_impl,
-    set_default_credential_account_impl, test_api_key_account_impl, AddApiKeyAccountResult,
-    CredentialAccountsOverview, SubscriptionAccountView,
+    resolve_subscription_account_with, set_default_credential_account_impl,
+    test_api_key_account_impl, AddApiKeyAccountResult, CredentialAccountsOverview,
+    SubscriptionAccountView,
 };
 use crate::desktop::{
     check_for_updates_impl, finish_startup_impl, get_desktop_preferences_impl,
@@ -315,6 +313,19 @@ pub async fn list_session_mail(
 
 #[tauri::command]
 #[specta::specta]
+pub async fn list_session_mail_activity(
+    state: State<'_, AppState>,
+    session_id: String,
+    limit: Option<u32>,
+) -> Result<Vec<SessionMailRecord>, String> {
+    run_blocking(&state, move |state| {
+        list_session_mail_activity_impl(&state, &session_id, limit)
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
 pub async fn update_session_agent_config(
     state: State<'_, AppState>,
     input: UpdateSessionAgentConfigRequest,
@@ -542,29 +553,6 @@ pub async fn list_provider_statuses(
 
 #[tauri::command]
 #[specta::specta]
-pub async fn save_provider_api_key(
-    state: State<'_, AppState>,
-    provider_id: String,
-    api_key: String,
-    skip_validation: bool,
-) -> Result<KeyValidationResult, String> {
-    save_provider_api_key_impl(&state, &provider_id, &api_key, skip_validation).await
-}
-
-#[tauri::command]
-#[specta::specta]
-pub async fn delete_provider_api_key(
-    state: State<'_, AppState>,
-    provider_id: String,
-) -> Result<(), String> {
-    run_blocking(&state, move |state| {
-        delete_provider_api_key_impl(&state, &provider_id)
-    })
-    .await
-}
-
-#[tauri::command]
-#[specta::specta]
 pub async fn list_subscriptions_overview(
     state: State<'_, AppState>,
 ) -> Result<SubscriptionsOverview, String> {
@@ -613,67 +601,6 @@ pub async fn start_grok_device_flow(
     state.store_grok_endpoints(challenge.device_code.clone(), endpoints);
     try_open_browser_url(&app, &challenge.verification_uri_complete);
     Ok(challenge)
-}
-
-#[tauri::command]
-#[specta::specta]
-pub async fn complete_grok_device_flow(
-    state: State<'_, AppState>,
-    device_code: String,
-    interval_secs: u32,
-    expires_in_secs: u32,
-) -> Result<SubscriptionStatus, String> {
-    let res =
-        complete_grok_device_flow_legacy_impl(&state, &device_code, interval_secs, expires_in_secs)
-            .await;
-    if res.is_ok() {
-        state.catalog_cache.invalidate();
-    }
-    res
-}
-
-#[tauri::command]
-#[specta::specta]
-pub async fn connect_codex_subscription(
-    app: AppHandle,
-    state: State<'_, AppState>,
-) -> Result<SubscriptionStatus, String> {
-    let res = connect_codex_pkce_legacy_with(&state, |url| try_open_browser_url(&app, url)).await;
-    if res.is_ok() {
-        state.catalog_cache.invalidate();
-    }
-    res
-}
-
-#[tauri::command]
-#[specta::specta]
-pub async fn import_external_codex_auth(
-    state: State<'_, AppState>,
-) -> Result<SubscriptionStatus, String> {
-    run_blocking(&state, move |state| {
-        let res = import_external_codex_auth_impl(&state, None);
-        if res.is_ok() {
-            state.catalog_cache.invalidate();
-        }
-        res
-    })
-    .await
-}
-
-#[tauri::command]
-#[specta::specta]
-pub async fn disconnect_subscription(
-    state: State<'_, AppState>,
-    provider_id: String,
-) -> Result<SubscriptionStatus, String> {
-    run_blocking(&state, move |state| {
-        let res = disconnect_subscription_impl(&state, &provider_id);
-        if res.is_ok() {
-            state.catalog_cache.invalidate();
-        }
-        res
-    })
-    .await
 }
 
 #[tauri::command]
@@ -1345,6 +1272,7 @@ pub async fn get_policy_overview(
     state: State<'_, AppState>,
     tier: ModelTier,
 ) -> Result<PolicyOverviewView, String> {
+    state.trajectories.flush().await;
     run_blocking(&state, move |state| get_policy_overview_impl(&state, tier)).await
 }
 
@@ -2063,6 +1991,55 @@ pub async fn list_reflex_runs(
 ) -> Result<Vec<seri_storage::models::ReflexRunRecord>, String> {
     run_blocking(&state, move |state| {
         crate::reflex::list_reflex_runs_impl(&state, &reflex_id, limit)
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn list_reflex_suggestions(
+    state: State<'_, AppState>,
+    project_id: String,
+) -> Result<Vec<seri_core::ReflexSuggestion>, String> {
+    run_blocking(&state, move |state| {
+        crate::reflex::list_reflex_suggestions_impl(&state, &project_id)
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn dismiss_reflex_suggestion(
+    state: State<'_, AppState>,
+    project_id: String,
+    signature: String,
+) -> Result<bool, String> {
+    run_blocking(&state, move |state| {
+        crate::reflex::dismiss_reflex_suggestion_impl(&state, &project_id, &signature)
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn apply_reflex_overlay(
+    state: State<'_, AppState>,
+    run_id: String,
+) -> Result<seri_storage::models::ReflexRunRecord, String> {
+    run_blocking(&state, move |state| {
+        crate::reflex::apply_reflex_overlay_impl(&state, &run_id)
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn discard_reflex_overlay(
+    state: State<'_, AppState>,
+    run_id: String,
+) -> Result<seri_storage::models::ReflexRunRecord, String> {
+    run_blocking(&state, move |state| {
+        crate::reflex::discard_reflex_overlay_impl(&state, &run_id)
     })
     .await
 }
@@ -2892,11 +2869,12 @@ mod tests {
             .iter()
             .all(|p| !p.configured && p.masked_key.is_none()));
 
-        let saved = save_provider_api_key_impl(&state, "xai", "xai-secret-key-12345678", true)
+        let saved = add_api_key_account_impl(&state, "xai", None, "xai-secret-key-12345678", true)
             .await
             .unwrap();
-        assert!(saved.ok);
-        assert!(!saved.checked);
+        assert!(saved.validation.ok);
+        assert!(!saved.validation.checked);
+        let account_id = saved.account.expect("created api key account").id;
 
         state
             .oauth
@@ -2920,7 +2898,7 @@ mod tests {
         assert_eq!(xai.masked_key.as_deref(), Some("xai-...5678"));
         assert!(xai.shadowed_by_subscription);
 
-        delete_provider_api_key_impl(&state, "xai").unwrap();
+        delete_credential_account_impl(&state, &account_id).unwrap();
         let after_delete = list_provider_statuses_impl(&state).unwrap();
         let xai_after = after_delete.iter().find(|p| p.id == "xai").unwrap();
         assert!(!xai_after.configured);
@@ -2990,10 +2968,10 @@ mod tests {
             })
             .unwrap();
 
-        let res = save_provider_api_key_impl(&state, &ep.id, "local-secret-12345", true)
+        let res = add_api_key_account_impl(&state, &ep.id, None, "local-secret-12345", true)
             .await
             .unwrap();
-        assert!(res.ok);
+        assert!(res.validation.ok);
 
         let key = SecretKey::provider_api_key(&ep.id).unwrap();
         assert!(state.secrets.has(&key).unwrap());
@@ -3056,7 +3034,13 @@ mod tests {
         assert!(grok.speed_tiers.is_empty());
 
         // Disconnecting the subscription removes subscription models cleanly.
-        disconnect_subscription_impl(&state, GROK_PROVIDER_ID).unwrap();
+        let overview = list_credential_accounts_impl(&state).unwrap();
+        let grok_acc = overview
+            .subscriptions
+            .iter()
+            .find(|acc| acc.provider_id == GROK_PROVIDER_ID)
+            .expect("adopted grok subscription account");
+        delete_credential_account_impl(&state, &grok_acc.id).unwrap();
         let after_disconnect = list_catalog_models_impl(&state, false).await.unwrap();
         assert!(
             !after_disconnect

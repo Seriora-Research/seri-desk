@@ -15,14 +15,15 @@ use seri_core::{
     build_stable_tier, build_system_prompt, build_volatile_tier, coordinator_tool_definitions,
     current_local_date, detect_git_branch, load_agents_md, parse_send_session_message_args,
     run_ephemeral_loop, AcpPromptBlock, AcpSessionNewParams, AcpSessionUpdate, ConversationArchive,
-    IsolationLevel, ModeLaneState, ModeLaneStatus, ModeProgressEvent, PromptMode, PromptTiers,
-    ProviderModelStreamer, ProviderSummaryGenerator, RuntimePromptContext, SummaryGenerator,
-    SummaryRequest, ToolCallContext, ToolExecutionOutcome, ToolExecutor, TurnConfig, TurnContext,
-    TurnEvent, DEFAULT_ACP_REQUEST_TIMEOUT, SEND_SESSION_MESSAGE_TOOL_NAME,
+    DoneReason, IsolationLevel, ModeLaneState, ModeLaneStatus, ModeProgressEvent, PromptMode,
+    PromptTiers, ProviderModelStreamer, ProviderSummaryGenerator, RoleRouteOverride,
+    RoleRouteTable, RuntimePromptContext, SummaryGenerator, SummaryRequest, ToolCallContext,
+    ToolExecutionOutcome, ToolExecutor, TrajectoryTurnMeta, TurnConfig, TurnContext, TurnEvent,
+    DEFAULT_ACP_REQUEST_TIMEOUT, SEND_SESSION_MESSAGE_TOOL_NAME,
 };
 use seri_providers::{
-    ChatMessage, ContentPart, MessageRole, StallConfig, StreamRequest, ToolDefinition,
-    TurnExecutionOptions,
+    classify_model_tier, ChatMessage, ContentPart, CostReport, CostStatus, CredentialKind,
+    MessageRole, StallConfig, StreamRequest, TokenUsage, ToolDefinition, TurnExecutionOptions,
 };
 use seri_storage::models::{
     CreateAgentSessionInput, CreateSwarmRunInput, CreateSwarmWorkerInput, MailboxMessageKind,
@@ -30,8 +31,8 @@ use seri_storage::models::{
     SwarmWorkerStatus, UpdateSwarmRunPatch, UpdateSwarmWorkerPatch,
 };
 use seri_tools::{
-    capture_directory_changes_into_overlay, sync_workspace_into_slot, FileDiff, ToolSuite,
-    VerifySlot, VerifySlotOutcome, WorkspaceOverlay,
+    capture_directory_changes_into_overlay, FileDiff, ToolSuite, VerifySlot, VerifySlotOutcome,
+    WorkspaceOverlay,
 };
 use specta_typescript::Number;
 use tauri::AppHandle;
@@ -39,19 +40,20 @@ use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
 use crate::acp::{format_acp_error, AcpSessionEvent};
-use crate::arena::{
-    append_arena_session_message, arena_permission_policy, arena_tool_definitions,
-    ensure_overlay_contained, evict_lru_inactive, extract_last_assistant_text,
-    extract_outermost_json_object, format_acp_activity, format_rel_display, format_tool_activity,
-    is_acp_provider_id, is_readonly_acp_request, is_safe_isolated_acp_request, next_lru_seq,
-    post_tool_status_phrase, resolve_safe_relative_path, run_acp_single_prompt,
-    select_acp_permission_outcome, summarize_diffs, tool_may_mutate_overlay, truncate_chars,
-    ArenaContenderSpec,
-};
 use crate::chat::{resolve_turn_target, validate_mail_payload};
 use crate::desktop::notify_if_unfocused;
+use crate::mode_runner::{
+    append_mode_session_message, emit_mode_progress, ensure_overlay_contained, evict_lru_inactive,
+    extract_last_assistant_text, extract_outermost_json_object, format_acp_activity,
+    format_rel_display, format_tool_activity, is_acp_provider_id, is_readonly_acp_request,
+    is_safe_isolated_acp_request, mode_permission_policy, mode_tool_definitions, next_lru_seq,
+    post_tool_status_phrase, resolve_safe_relative_path, run_acp_single_prompt,
+    select_acp_permission_outcome, summarize_diffs, sync_workspace_into_slot,
+    tool_may_mutate_overlay, truncate_chars, ArenaContenderSpec,
+};
 use crate::permissions::resolve_effective_policy;
-use crate::state::{AppState, MODE_PROGRESS_EVENT};
+use crate::settings::load_subagent_role_route_table;
+use crate::state::AppState;
 
 pub const SWARM_DEFAULTS_SETTING_KEY: &str = "swarm.defaults";
 const SWARM_WORKER_MAX_ITERATIONS: u32 = 24;
@@ -255,7 +257,7 @@ impl SwarmProgressTracker {
                 summary: Some(summary),
             }
         };
-        state.emit_ui_event(MODE_PROGRESS_EVENT, &event);
+        emit_mode_progress(state, &event);
         true
     }
 
@@ -285,7 +287,7 @@ impl SwarmProgressTracker {
                 summary: Some(summary),
             }
         };
-        state.emit_ui_event(MODE_PROGRESS_EVENT, &event);
+        emit_mode_progress(state, &event);
     }
 
     fn transition_wave_running_and_flush(
@@ -317,7 +319,7 @@ impl SwarmProgressTracker {
                 summary: Some(summary),
             }
         };
-        state.emit_ui_event(MODE_PROGRESS_EVENT, &event);
+        emit_mode_progress(state, &event);
     }
 
     fn transition_worker_and_flush<F>(
@@ -350,7 +352,7 @@ impl SwarmProgressTracker {
                 summary: Some(summary),
             }
         };
-        state.emit_ui_event(MODE_PROGRESS_EVENT, &event);
+        emit_mode_progress(state, &event);
     }
 
     fn transition_phase_and_flush(&self, state: &AppState, phase: &str, summary: String) {
@@ -369,7 +371,7 @@ impl SwarmProgressTracker {
                 summary: Some(summary),
             }
         };
-        state.emit_ui_event(MODE_PROGRESS_EVENT, &event);
+        emit_mode_progress(state, &event);
     }
 }
 
@@ -703,7 +705,7 @@ pub async fn run_swarm_impl(
         .map_err(|e| e.to_string())?;
     let run_id = record.id.clone();
 
-    append_arena_session_message(state, &input.session_id, MessageRole::User, &prompt);
+    append_mode_session_message(state, &input.session_id, MessageRole::User, &prompt);
 
     let verify_slot = Arc::new(VerifySlot::new(state.data_dir.join("swarm-verify-slots")));
     register_swarm_run(
@@ -739,6 +741,7 @@ pub async fn run_swarm_impl(
         .worker_model
         .clone()
         .unwrap_or_else(|| input.coordinator.clone());
+    let use_role_routes = defaults.use_role_routes;
     tokio::spawn(async move {
         let planner = ProviderSwarmPlanner;
         let worker_runner: Arc<dyn SwarmWorkerRunner> = Arc::new(ProviderSwarmWorkerRunner);
@@ -749,6 +752,7 @@ pub async fn run_swarm_impl(
             &run_id,
             &coordinator_spec,
             &worker_spec,
+            use_role_routes,
             max_workers,
             effective_isolation,
             &workspace_roots,
@@ -911,6 +915,7 @@ pub fn apply_swarm_run_impl(state: &AppState, run_id: &str) -> Result<ApplySwarm
     if record.status.is_active() {
         return Err("Wait for Swarm workers to finish integrating before applying.".to_string());
     }
+    let _ = ensure_swarm_overlay_registered_from_record(state, &record)?;
     let (overlay, roots) = {
         let mut guard = state
             .swarm_runs
@@ -918,7 +923,7 @@ pub fn apply_swarm_run_impl(state: &AppState, run_id: &str) -> Result<ApplySwarm
             .map_err(|_| "Swarm runs lock poisoned.".to_string())?;
         let stored = guard
             .get_mut(run_id)
-            .ok_or_else(|| format!("Swarm overlay for '{run_id}' not found in memory."))?;
+            .ok_or_else(|| format!("Swarm overlay for '{run_id}' not found."))?;
         stored.last_accessed_seq = next_lru_seq();
         let overlay = stored
             .merged_overlay
@@ -938,6 +943,7 @@ pub fn apply_swarm_run_impl(state: &AppState, run_id: &str) -> Result<ApplySwarm
             &record.session_id,
         )))
         .map_err(|err| err.to_string())?;
+    delete_swarm_overlay_snapshot(state, run_id);
 
     let display_root = roots.first().map(PathBuf::as_path);
     let applied_files: Vec<String> = applied_paths
@@ -966,7 +972,7 @@ pub fn apply_swarm_run_impl(state: &AppState, run_id: &str) -> Result<ApplySwarm
         "**Swarm Changes Applied**\n\nUpdated {} file(s): {files_list}\n\nUse `/undo` anytime to revert.",
         applied_files.len()
     );
-    append_arena_session_message(state, &updated.session_id, MessageRole::Assistant, &msg);
+    append_mode_session_message(state, &updated.session_id, MessageRole::Assistant, &msg);
 
     Ok(ApplySwarmOutcome {
         run: build_swarm_view(state, updated),
@@ -986,7 +992,8 @@ pub fn discard_swarm_run_impl(state: &AppState, run_id: &str) -> Result<bool, St
         .ok()
         .and_then(|mut g| g.remove(run_id))
         .is_some();
-    if let Ok(Some(_)) = state.db.get_swarm_run(run_id) {
+    let removed_snapshot = delete_swarm_overlay_snapshot(state, run_id);
+    if let Ok(Some(record)) = state.db.get_swarm_run(run_id) {
         let _ = state.db.update_swarm_run(
             run_id,
             UpdateSwarmRunPatch {
@@ -995,8 +1002,14 @@ pub fn discard_swarm_run_impl(state: &AppState, run_id: &str) -> Result<bool, St
                 ..Default::default()
             },
         );
+        for worker in &record.workers {
+            if worker.session_id != record.session_id {
+                let _ = state.db.delete_session(&worker.session_id);
+                let _ = state.artifacts.delete_session_artifacts(&worker.session_id);
+            }
+        }
     }
-    Ok(removed)
+    Ok(removed || removed_snapshot)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1006,6 +1019,7 @@ async fn execute_swarm_pipeline(
     run_id: &str,
     coordinator_spec: &ArenaContenderSpec,
     worker_spec: &ArenaContenderSpec,
+    use_role_routes: bool,
     max_workers: usize,
     isolation: IsolationLevel,
     workspace_roots: &[PathBuf],
@@ -1020,6 +1034,7 @@ async fn execute_swarm_pipeline(
         run_id,
         coordinator_spec,
         worker_spec,
+        use_role_routes,
         max_workers,
         isolation,
         workspace_roots,
@@ -1043,6 +1058,7 @@ async fn execute_swarm_pipeline_inner(
     run_id: &str,
     coordinator_spec: &ArenaContenderSpec,
     worker_spec: &ArenaContenderSpec,
+    use_role_routes: bool,
     max_workers: usize,
     isolation: IsolationLevel,
     workspace_roots: &[PathBuf],
@@ -1103,17 +1119,25 @@ async fn execute_swarm_pipeline_inner(
     let plan_json = serde_json::to_string(&plan).unwrap_or_else(|_| "{}".to_string());
     let waves = compute_execution_waves(&plan)?;
 
+    let role_routes = if use_role_routes {
+        Some(load_subagent_role_route_table(state))
+    } else {
+        None
+    };
+
     // Create real child sessions + swarm_workers rows for every planned worker!
     let mut workers: Vec<SwarmWorkerRecord> = Vec::with_capacity(plan.workers.len());
+    let mut worker_specs: Vec<ArenaContenderSpec> = Vec::with_capacity(plan.workers.len());
     for wp in &plan.workers {
+        let resolved_spec = resolve_swarm_worker_spec(state, wp, worker_spec, role_routes.as_ref());
         let child_session = create_swarm_worker_session(
             state,
             &record.project_id,
             &record.session_id,
             wp,
-            worker_spec,
+            &resolved_spec,
         )?;
-        append_arena_session_message(
+        append_mode_session_message(
             state,
             &child_session.id,
             MessageRole::User,
@@ -1138,16 +1162,17 @@ async fn execute_swarm_pipeline_inner(
                 brief: wp.brief.clone(),
                 owned_paths: wp.owned_paths.clone(),
                 depends_on: wp.depends_on.clone(),
-                provider_id: worker_spec.provider_id.clone(),
-                model_id: worker_spec.model_id.clone(),
-                model_label: if worker_spec.label.trim().is_empty() {
-                    worker_spec.model_id.clone()
+                provider_id: resolved_spec.provider_id.clone(),
+                model_id: resolved_spec.model_id.clone(),
+                model_label: if resolved_spec.label.trim().is_empty() {
+                    resolved_spec.model_id.clone()
                 } else {
-                    worker_spec.label.clone()
+                    resolved_spec.label.clone()
                 },
             })
             .map_err(|e| e.to_string())?;
         workers.push(worker_rec);
+        worker_specs.push(resolved_spec);
     }
 
     record = state
@@ -1225,7 +1250,7 @@ async fn execute_swarm_pipeline_inner(
             let state_cl = state.clone();
             let run_id_cl = run_id.to_string();
             let project_id_cl = record.project_id.clone();
-            let spec_cl = worker_spec.clone();
+            let spec_cl = worker_specs[idx].clone();
             let roots_cl = workspace_roots.to_vec();
             let overlay_cl = Arc::clone(&overlay);
             let runner_cl = Arc::clone(&worker_runner);
@@ -1292,7 +1317,7 @@ async fn execute_swarm_pipeline_inner(
                             ..Default::default()
                         },
                     );
-                    append_arena_session_message(
+                    append_mode_session_message(
                         state,
                         &worker.session_id,
                         MessageRole::Assistant,
@@ -1390,7 +1415,7 @@ async fn execute_swarm_pipeline_inner(
                             ..Default::default()
                         },
                     );
-                    append_arena_session_message(
+                    append_mode_session_message(
                         state,
                         &worker.session_id,
                         MessageRole::Assistant,
@@ -1543,6 +1568,8 @@ async fn execute_swarm_pipeline_inner(
     }
     let integration_summary = summary_parts.join(" ");
 
+    persist_swarm_overlay_snapshot(state, run_id, &merged_overlay);
+
     register_swarm_run(
         state,
         run_id,
@@ -1572,7 +1599,7 @@ async fn execute_swarm_pipeline_inner(
 
     let final_view = build_swarm_view(state, final_record.clone());
     let md = format_swarm_report_markdown(&final_view);
-    append_arena_session_message(state, &final_record.session_id, MessageRole::Assistant, &md);
+    append_mode_session_message(state, &final_record.session_id, MessageRole::Assistant, &md);
 
     crate::chat::maybe_spawn_archivist_for_session_completion(
         state,
@@ -1733,7 +1760,7 @@ fn create_swarm_worker_session(
             model_id: Some(spec.model_id.clone()),
             credential_kind: None,
             credential_id: spec.credential_id.clone(),
-            reasoning_effort: None,
+            reasoning_effort: spec.reasoning_effort.map(|e| e.as_str().to_string()),
             workspace_mode: SessionWorkspaceMode::default(),
             worktree_path: None,
             worktree_branch: None,
@@ -1967,7 +1994,7 @@ impl SwarmWorkerToolExecutor {
 
 impl ToolExecutor for SwarmWorkerToolExecutor {
     fn definitions(&self) -> Vec<ToolDefinition> {
-        let mut defs = arena_tool_definitions(self.isolation);
+        let mut defs = mode_tool_definitions(self.isolation);
         if let Some(send_def) = coordinator_tool_definitions()
             .into_iter()
             .find(|def| def.name == SEND_SESSION_MESSAGE_TOOL_NAME)
@@ -2096,7 +2123,7 @@ async fn run_http_swarm_worker(
     .await?;
 
     let project_policy = resolve_effective_policy(&state.db, project_id)?;
-    let policy = arena_permission_policy(isolation, &project_policy);
+    let policy = mode_permission_policy(isolation, &project_policy);
     let mut suite = ToolSuite::new(
         workspace_roots.to_vec(),
         policy,
@@ -2193,6 +2220,25 @@ async fn run_http_swarm_worker(
         compaction_hold: None,
     };
 
+    state.trajectories.ensure_background_writer();
+    let trajectory_meta = TrajectoryTurnMeta {
+        session_id: worker.session_id.clone(),
+        project_id: project_id.to_string(),
+        provider_id: target.provider_id.clone(),
+        model_id: target.model_id.clone(),
+        model_tier: target.model_tier,
+        credential_kind: target.credential_kind,
+        mode: Some("swarm".to_string()),
+    };
+    state.trajectories.record_turn_start(
+        &trajectory_meta,
+        false,
+        spec.reasoning_effort.map(|e| e.as_str()),
+        "standard",
+    );
+    let trajectory_recorder = state.trajectories.clone();
+    let trajectory_meta_ev = trajectory_meta.clone();
+
     let final_text = Arc::new(StdMutex::new(String::new()));
     let final_text_ev = Arc::clone(&final_text);
     let state_ev = state.clone();
@@ -2202,62 +2248,66 @@ async fn run_http_swarm_worker(
     let overlay_ev = Arc::clone(&overlay);
     let primary_root_ev = workspace_roots.first().cloned();
 
-    let turn = run_ephemeral_loop(
+    let turn_res = run_ephemeral_loop(
         ctx,
         &mut archive,
         &streamer,
         &summarizer,
         &executor,
         cancel,
-        move |event| match event {
-            TurnEvent::TextDelta { text } => {
-                if let Ok(mut buf) = final_text_ev.lock() {
-                    buf.push_str(&text);
+        move |event| {
+            trajectory_recorder.record_turn_event(&trajectory_meta_ev, &event);
+            match event {
+                TurnEvent::TextDelta { text } => {
+                    if let Ok(mut buf) = final_text_ev.lock() {
+                        buf.push_str(&text);
+                    }
                 }
-            }
-            TurnEvent::ToolCall {
-                name,
-                arguments_json,
-                ..
-            } => {
-                let activity = format_tool_activity(&name, &arguments_json);
-                if let Some(tracker) = &live_progress_ev {
-                    let summary = format!("@{handle_ev} · {activity}");
-                    tracker.update_worker_activity_throttled(
-                        &state_ev,
-                        &worker_id_ev,
-                        activity,
-                        None,
-                        summary,
-                        Instant::now(),
-                    );
+                TurnEvent::ToolCall {
+                    name,
+                    arguments_json,
+                    ..
+                } => {
+                    let activity = format_tool_activity(&name, &arguments_json);
+                    if let Some(tracker) = &live_progress_ev {
+                        let summary = format!("@{handle_ev} · {activity}");
+                        tracker.update_worker_activity_throttled(
+                            &state_ev,
+                            &worker_id_ev,
+                            activity,
+                            None,
+                            summary,
+                            Instant::now(),
+                        );
+                    }
                 }
-            }
-            TurnEvent::ToolResult { name, .. } => {
-                let activity = post_tool_status_phrase(&name);
-                if let Some(tracker) = &live_progress_ev {
-                    let diff_stats = if tool_may_mutate_overlay(&name) {
-                        let diffs = overlay_ev.compute_diffs(primary_root_ev.as_deref());
-                        Some(summarize_diffs(&diffs))
-                    } else {
-                        None
-                    };
-                    let summary = format!("@{handle_ev} · {activity}");
-                    tracker.update_worker_activity_throttled(
-                        &state_ev,
-                        &worker_id_ev,
-                        activity,
-                        diff_stats,
-                        summary,
-                        Instant::now(),
-                    );
+                TurnEvent::ToolResult { name, .. } => {
+                    let activity = post_tool_status_phrase(&name);
+                    if let Some(tracker) = &live_progress_ev {
+                        let diff_stats = if tool_may_mutate_overlay(&name) {
+                            let diffs = overlay_ev.compute_diffs(primary_root_ev.as_deref());
+                            Some(summarize_diffs(&diffs))
+                        } else {
+                            None
+                        };
+                        let summary = format!("@{handle_ev} · {activity}");
+                        tracker.update_worker_activity_throttled(
+                            &state_ev,
+                            &worker_id_ev,
+                            activity,
+                            diff_stats,
+                            summary,
+                            Instant::now(),
+                        );
+                    }
                 }
+                _ => {}
             }
-            _ => {}
         },
     )
-    .await
-    .map_err(|err| err.to_string())?;
+    .await;
+    state.trajectories.flush().await;
+    let turn = turn_res.map_err(|err| err.to_string())?;
 
     let captured = final_text
         .lock()
@@ -2295,7 +2345,7 @@ async fn run_acp_swarm_worker(
     let primary_root = workspace_roots.first().cloned();
     let mut shadow_dir: Option<PathBuf> = None;
     let effective_cwd = match (isolation, primary_root.as_deref()) {
-        (IsolationLevel::OverlayCow | IsolationLevel::GitWorktree, Some(root)) => {
+        (IsolationLevel::OverlayCow, Some(root)) => {
             let dir = state
                 .data_dir
                 .join("swarm-acp-shadows")
@@ -2355,7 +2405,7 @@ async fn run_acp_swarm_worker(
         }
         let desired_mode = match isolation {
             IsolationLevel::SharedReadOnly => "default",
-            IsolationLevel::OverlayCow | IsolationLevel::GitWorktree => "auto",
+            IsolationLevel::OverlayCow => "auto",
         };
         let _ = client
             .session_set_mode(
@@ -2373,6 +2423,29 @@ async fn run_acp_swarm_worker(
             brief = worker.brief,
             cwd = effective_cwd.display()
         );
+        state.trajectories.ensure_background_writer();
+        let trajectory_meta = TrajectoryTurnMeta {
+            session_id: worker.session_id.clone(),
+            project_id: project_id.to_string(),
+            provider_id: spec.provider_id.clone(),
+            model_id: spec.model_id.clone(),
+            model_tier: classify_model_tier(
+                &spec.provider_id,
+                &spec.model_id,
+                spec.credential_kind,
+            ),
+            credential_kind: spec.credential_kind,
+            mode: Some("swarm".to_string()),
+        };
+        state.trajectories.record_turn_start(
+            &trajectory_meta,
+            false,
+            spec.reasoning_effort.map(|e| e.as_str()),
+            "standard",
+        );
+        let traj_pump = state.trajectories.clone();
+        let traj_meta_pump = trajectory_meta.clone();
+
         let (_reg, mut rx) = state.acp.register_turn_listener(&created.session_id);
         let state_ev = state.clone();
         let live_progress_ev = get_swarm_progress_tracker(state, run_id);
@@ -2388,17 +2461,37 @@ async fn run_acp_swarm_worker(
 
         let pump = tokio::spawn(async move {
             let mut text = String::new();
+            let mut tool_names: HashMap<String, String> = HashMap::new();
             while let Some(ev) = rx.recv().await {
                 match ev {
                     AcpSessionEvent::SessionUpdate(AcpSessionUpdate::AgentMessageChunk {
                         text: chunk,
                     }) => text.push_str(&chunk),
                     AcpSessionEvent::SessionUpdate(AcpSessionUpdate::ToolCall {
+                        tool_call_id,
                         title,
                         kind,
                         raw_input,
                         ..
                     }) => {
+                        let call_id = if tool_call_id.is_empty() {
+                            format!("swarm-acp-{}", uuid::Uuid::new_v4())
+                        } else {
+                            tool_call_id
+                        };
+                        let args_json = raw_input
+                            .as_ref()
+                            .and_then(|v| serde_json::to_string(v).ok())
+                            .unwrap_or_else(|| "{}".to_string());
+                        tool_names.insert(call_id.clone(), title.clone());
+                        traj_pump.record_turn_event(
+                            &traj_meta_pump,
+                            &TurnEvent::ToolCall {
+                                call_id,
+                                name: title.clone(),
+                                arguments_json: args_json,
+                            },
+                        );
                         let activity =
                             format_acp_activity(&title, kind.as_deref(), raw_input.as_ref());
                         if let Some(tracker) = &live_progress_ev {
@@ -2410,6 +2503,37 @@ async fn run_acp_swarm_worker(
                                 None,
                                 summary,
                                 Instant::now(),
+                            );
+                        }
+                    }
+                    AcpSessionEvent::SessionUpdate(AcpSessionUpdate::ToolCallUpdate {
+                        tool_call_id,
+                        title,
+                        status,
+                        content,
+                        raw_output,
+                        is_error,
+                    }) => {
+                        if matches!(
+                            status.as_deref(),
+                            Some("completed" | "failed" | "error" | "rejected")
+                        ) {
+                            let name = title
+                                .or_else(|| tool_names.get(&tool_call_id).cloned())
+                                .unwrap_or_else(|| "ACP tool".to_string());
+                            let preview = content
+                                .or_else(|| raw_output.and_then(|v| serde_json::to_string(&v).ok()))
+                                .unwrap_or_else(|| {
+                                    status.clone().unwrap_or_else(|| "completed".to_string())
+                                });
+                            traj_pump.record_turn_event(
+                                &traj_meta_pump,
+                                &TurnEvent::ToolResult {
+                                    call_id: tool_call_id,
+                                    name,
+                                    output_preview: preview,
+                                    is_error,
+                                },
                             );
                         }
                     }
@@ -2433,7 +2557,7 @@ async fn run_acp_swarm_worker(
             text
         });
 
-        let prompt_res = client
+        let prompt_res = match client
             .session_prompt(
                 &created.session_id,
                 vec![AcpPromptBlock::Text { text: prompt_text }],
@@ -2441,16 +2565,58 @@ async fn run_acp_swarm_worker(
                 SWARM_ACP_TURN_TIMEOUT,
             )
             .await
-            .map_err(|err| format_acp_error("session/prompt", &err, &client.stderr_tail()))?;
+        {
+            Ok(res) => res,
+            Err(err) => {
+                let msg = format_acp_error("session/prompt", &err, &client.stderr_tail());
+                state.trajectories.record_turn_event(
+                    &trajectory_meta,
+                    &TurnEvent::Error {
+                        message: msg.clone(),
+                    },
+                );
+                state.trajectories.flush().await;
+                return Err(msg);
+            }
+        };
         tokio::time::sleep(Duration::from_millis(150)).await;
         drop(_reg);
         let summary = pump.await.unwrap_or_default().trim().to_string();
+        let elapsed_ms = started.elapsed().as_millis() as u64;
+        let usage = TokenUsage {
+            input_tokens: prompt_res.input_tokens,
+            output_tokens: prompt_res.output_tokens,
+            ..Default::default()
+        };
+        let cost = CostReport {
+            amount_usd: None,
+            status: CostStatus::Included,
+            source: spec.provider_id.clone(),
+        };
+        state.trajectories.record_turn_event(
+            &trajectory_meta,
+            &TurnEvent::Usage {
+                usage,
+                cost: cost.clone(),
+                served_provider: spec.provider_id.clone(),
+                latency_ms: u32::try_from(elapsed_ms).unwrap_or(u32::MAX),
+            },
+        );
+        state.trajectories.record_turn_event(
+            &trajectory_meta,
+            &TurnEvent::Done {
+                reason: DoneReason::NoToolCall,
+                total_usage: usage,
+                total_cost: cost,
+            },
+        );
+        state.trajectories.flush().await;
         Ok(WorkerTurnOutcome {
             summary,
             input_tokens: prompt_res.input_tokens,
             output_tokens: prompt_res.output_tokens,
             cost_usd: None,
-            elapsed_ms: started.elapsed().as_millis() as u64,
+            elapsed_ms,
         })
     }
     .await;
@@ -2477,7 +2643,7 @@ fn build_swarm_worker_system_prompt(
     let local_date = current_local_date();
     let mode = match isolation {
         IsolationLevel::SharedReadOnly => PromptMode::ReadOnly,
-        IsolationLevel::OverlayCow | IsolationLevel::GitWorktree => PromptMode::Interactive,
+        IsolationLevel::OverlayCow => PromptMode::Interactive,
     };
     let ctx = RuntimePromptContext {
         model_display_name,
@@ -2489,7 +2655,7 @@ fn build_swarm_worker_system_prompt(
         git_branch: git_branch.as_deref(),
         permission_mode: Some(match isolation {
             IsolationLevel::SharedReadOnly => "read-only",
-            IsolationLevel::OverlayCow | IsolationLevel::GitWorktree => "auto",
+            IsolationLevel::OverlayCow => "auto",
         }),
         memory: agents_md.as_deref(),
         policy: None,
@@ -2601,6 +2767,20 @@ fn build_swarm_view(state: &AppState, record: SwarmRunRecord) -> SwarmRunView {
         })
         .collect();
 
+    let has_in_memory_overlay = state
+        .swarm_runs
+        .lock()
+        .ok()
+        .and_then(|g| g.get(&record.id).map(|s| s.merged_overlay.is_some()))
+        .unwrap_or(false);
+    if !has_in_memory_overlay
+        && record.status != SwarmRunStatus::Applied
+        && record.status != SwarmRunStatus::Discarded
+        && swarm_overlay_snapshot_path(state, &record.id).is_file()
+    {
+        let _ = ensure_swarm_overlay_registered_from_record(state, &record);
+    }
+
     let stored_snapshot = state.swarm_runs.lock().ok().and_then(|mut g| {
         g.get_mut(&record.id).map(|stored| {
             stored.last_accessed_seq = next_lru_seq();
@@ -2708,8 +2888,8 @@ fn worker_record_to_lane(w: &SwarmWorkerRecord) -> ModeLaneStatus {
 fn emit_swarm_progress(state: &AppState, record: &SwarmRunRecord, phase: &str, summary: &str) {
     let lanes: Vec<ModeLaneStatus> = record.workers.iter().map(worker_record_to_lane).collect();
 
-    state.emit_ui_event(
-        MODE_PROGRESS_EVENT,
+    emit_mode_progress(
+        state,
         &ModeProgressEvent {
             mode_id: "swarm".to_string(),
             run_id: record.id.clone(),
@@ -2768,18 +2948,166 @@ fn format_swarm_report_markdown(view: &SwarmRunView) -> String {
     md
 }
 
+fn swarm_overlay_snapshot_path(state: &AppState, run_id: &str) -> PathBuf {
+    state
+        .data_dir
+        .join("overlays")
+        .join(format!("swarm-{run_id}.json"))
+}
+
+fn persist_swarm_overlay_snapshot(state: &AppState, run_id: &str, overlay: &WorkspaceOverlay) {
+    let path = swarm_overlay_snapshot_path(state, run_id);
+    if overlay.is_empty() {
+        let _ = std::fs::remove_file(path);
+    } else {
+        let _ = overlay.save_snapshot(&path);
+    }
+}
+
+fn delete_swarm_overlay_snapshot(state: &AppState, run_id: &str) -> bool {
+    std::fs::remove_file(swarm_overlay_snapshot_path(state, run_id)).is_ok()
+}
+
+fn ensure_swarm_overlay_registered_from_record(
+    state: &AppState,
+    record: &SwarmRunRecord,
+) -> Result<bool, String> {
+    let has_overlay = state
+        .swarm_runs
+        .lock()
+        .ok()
+        .and_then(|g| g.get(&record.id).map(|s| s.merged_overlay.is_some()))
+        .unwrap_or(false);
+    if has_overlay {
+        return Ok(true);
+    }
+    let snapshot_path = swarm_overlay_snapshot_path(state, &record.id);
+    if !snapshot_path.is_file() {
+        return Ok(false);
+    }
+    let overlay = WorkspaceOverlay::load_snapshot(&snapshot_path).map_err(|e| e.to_string())?;
+    let project = state
+        .db
+        .get_project(&record.project_id)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| format!("Project '{}' not found.", record.project_id))?;
+    let workspace_roots: Vec<PathBuf> = project.roots.iter().map(PathBuf::from).collect();
+    let verify_slot = Arc::new(VerifySlot::new(state.data_dir.join("swarm-verify-slots")));
+    register_swarm_run(
+        state,
+        &record.id,
+        StoredSwarmRun {
+            workspace_roots,
+            merged_overlay: Some(Arc::new(overlay)),
+            verify_outcome: None,
+            conflict_files: Vec::new(),
+            verify_slot,
+            live_progress: None,
+            last_accessed_seq: next_lru_seq(),
+        },
+    );
+    Ok(true)
+}
+
+fn lookup_swarm_role_route<'a>(
+    wp: &SwarmWorkerPlan,
+    role_routes: &'a RoleRouteTable,
+) -> Option<&'a RoleRouteOverride> {
+    if role_routes.is_empty() {
+        return None;
+    }
+    let role_lower = wp.role.trim().to_ascii_lowercase();
+    let handle_lower = wp.handle.trim().to_ascii_lowercase();
+    if let Some(ov) = role_routes
+        .get(&role_lower)
+        .or_else(|| role_routes.get(&handle_lower))
+    {
+        return Some(ov);
+    }
+    let combined = format!("{role_lower} {handle_lower}");
+    if combined.contains("explore")
+        || combined.contains("audit")
+        || combined.contains("research")
+        || combined.contains("inspect")
+        || combined.contains("review")
+    {
+        if let Some(ov) = role_routes.get("explore") {
+            return Some(ov);
+        }
+    }
+    if combined.contains("plan")
+        || combined.contains("architect")
+        || combined.contains("design")
+        || combined.contains("spec")
+    {
+        if let Some(ov) = role_routes.get("plan") {
+            return Some(ov);
+        }
+    }
+    None
+}
+
+fn resolve_swarm_worker_spec(
+    state: &AppState,
+    wp: &SwarmWorkerPlan,
+    default_worker_spec: &ArenaContenderSpec,
+    role_routes: Option<&RoleRouteTable>,
+) -> ArenaContenderSpec {
+    let Some(table) = role_routes else {
+        return default_worker_spec.clone();
+    };
+    let Some(override_spec) = lookup_swarm_role_route(wp, table) else {
+        return default_worker_spec.clone();
+    };
+    let mut resolved = default_worker_spec.clone();
+    if let Some(provider_id) = override_spec
+        .provider_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if !provider_id.eq_ignore_ascii_case(&resolved.provider_id) {
+            resolved.provider_id = provider_id.to_string();
+            resolved.credential_id = None;
+            resolved.credential_kind = if state
+                .db
+                .get_local_endpoint(provider_id)
+                .ok()
+                .flatten()
+                .is_some()
+                || is_acp_provider_id(provider_id)
+            {
+                CredentialKind::Local
+            } else {
+                CredentialKind::ApiKey
+            };
+        }
+    }
+    if let Some(model_id) = override_spec
+        .model_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        resolved.model_id = model_id.to_string();
+        resolved.label = model_id.to_string();
+    }
+    if let Some(effort) = override_spec.effort {
+        resolved.reasoning_effort = Some(effort);
+    }
+    resolved
+}
+
 fn isolation_to_str(level: IsolationLevel) -> &'static str {
     match level {
         IsolationLevel::SharedReadOnly => "shared-read-only",
         IsolationLevel::OverlayCow => "overlay-cow",
-        IsolationLevel::GitWorktree => "git-worktree",
     }
 }
 
 fn str_to_isolation(raw: &str) -> IsolationLevel {
     match raw {
         "shared-read-only" => IsolationLevel::SharedReadOnly,
-        "git-worktree" => IsolationLevel::GitWorktree,
         _ => IsolationLevel::OverlayCow,
     }
 }
@@ -2994,6 +3322,7 @@ mod tests {
             &run.id,
             &spec,
             &spec,
+            false,
             3,
             IsolationLevel::OverlayCow,
             &[ws_dir.path().to_path_buf()],
@@ -3096,6 +3425,7 @@ mod tests {
             &run.id,
             &spec,
             &spec,
+            false,
             2,
             IsolationLevel::OverlayCow,
             &[ws_dir.path().to_path_buf()],
@@ -3184,7 +3514,7 @@ mod tests {
 
         let suite = ToolSuite::new(
             vec![ws_dir.path().to_path_buf()],
-            arena_permission_policy(
+            mode_permission_policy(
                 IsolationLevel::OverlayCow,
                 &seri_tools::PermissionPolicy::default(),
             ),
@@ -3339,7 +3669,7 @@ mod tests {
 
         let suite = ToolSuite::new(
             vec![ws_dir.path().to_path_buf()],
-            arena_permission_policy(
+            mode_permission_policy(
                 IsolationLevel::OverlayCow,
                 &seri_tools::PermissionPolicy::default(),
             ),
@@ -3434,7 +3764,7 @@ mod tests {
         let emitted: Arc<StdMutex<Vec<serde_json::Value>>> = Arc::new(StdMutex::new(Vec::new()));
         let emitted_cb = Arc::clone(&emitted);
         state.set_ui_event_emitter(Arc::new(move |event_name, payload| {
-            if event_name == MODE_PROGRESS_EVENT {
+            if event_name == crate::state::MODE_PROGRESS_EVENT {
                 emitted_cb.lock().unwrap().push(payload);
             }
         }));
@@ -3560,5 +3890,307 @@ mod tests {
         assert!(!guard.contains_key("swarm-done-1"));
         assert!(guard.contains_key("swarm-incoming"));
         assert_eq!(guard.len(), SWARM_MAX_STORED_RUNS);
+    }
+
+    #[tokio::test]
+    async fn swarm_overlay_survives_simulated_restart_and_applies_cleanly() {
+        let (_data, ws_dir, state, project_id, session_id) = setup_swarm_env();
+        let run = state
+            .db
+            .insert_swarm_run(CreateSwarmRunInput {
+                project_id: project_id.clone(),
+                session_id: session_id.clone(),
+                prompt: "Persist merged swarm overlay across restart".to_string(),
+                isolation: "overlay-cow".to_string(),
+                coordinator_model_json: "{}".to_string(),
+                verify_command: None,
+            })
+            .unwrap();
+        let planner = ScriptedPlanner {
+            plan: SwarmPlan {
+                summary: "Two disjoint workers".to_string(),
+                workers: vec![
+                    SwarmWorkerPlan {
+                        handle: "backend".to_string(),
+                        role: "backend".to_string(),
+                        brief: "Write backend".to_string(),
+                        owned_paths: vec!["backend.ts".to_string()],
+                        depends_on: Vec::new(),
+                    },
+                    SwarmWorkerPlan {
+                        handle: "ui".to_string(),
+                        role: "frontend".to_string(),
+                        brief: "Write UI".to_string(),
+                        owned_paths: vec!["ui.ts".to_string()],
+                        depends_on: Vec::new(),
+                    },
+                ],
+                ownership_warnings: Vec::new(),
+            },
+        };
+        let runner: Arc<dyn SwarmWorkerRunner> = Arc::new(ScriptedWorkerRunner {
+            seen_inboxes: Arc::new(StdMutex::new(HashMap::new())),
+            write_conflict: false,
+        });
+        let control = SwarmRunControl {
+            cancel: CancellationToken::new(),
+            worker_cancels: Arc::new(StdMutex::new(HashMap::new())),
+        };
+        let spec = sample_spec();
+
+        let view = execute_swarm_pipeline(
+            &state,
+            None,
+            &run.id,
+            &spec,
+            &spec,
+            false,
+            2,
+            IsolationLevel::OverlayCow,
+            &[ws_dir.path().to_path_buf()],
+            control,
+            &planner,
+            runner,
+            &ScriptedConflictMerger,
+        )
+        .await
+        .unwrap();
+        assert_eq!(view.status, SwarmRunStatus::Ready);
+        let snapshot_path = swarm_overlay_snapshot_path(&state, &run.id);
+        assert!(
+            snapshot_path.is_file(),
+            "merged swarm overlay snapshot must be persisted after integration"
+        );
+
+        // Simulate app restart by clearing RAM swarm_runs map.
+        state.swarm_runs.lock().unwrap().clear();
+        assert!(state.swarm_runs.lock().unwrap().is_empty());
+
+        // Reading session view after restart rehydrates diffs and can_apply from disk.
+        let restored = get_swarm_run_by_session_impl(&state, &session_id)
+            .unwrap()
+            .unwrap();
+        assert!(restored.can_apply);
+        assert_eq!(restored.files_touched, 2);
+
+        // Simulate restart again right before Apply.
+        state.swarm_runs.lock().unwrap().clear();
+        assert!(!ws_dir.path().join("backend.ts").exists());
+        assert!(!ws_dir.path().join("ui.ts").exists());
+
+        let applied = apply_swarm_run_impl(&state, &run.id).unwrap();
+        assert_eq!(applied.applied_files.len(), 2);
+        assert!(ws_dir.path().join("backend.ts").exists());
+        assert!(ws_dir.path().join("ui.ts").exists());
+        assert!(
+            !snapshot_path.exists(),
+            "merged swarm overlay snapshot must be deleted after apply"
+        );
+    }
+
+    #[tokio::test]
+    async fn discard_swarm_run_deletes_worker_sessions_and_overlay_snapshot() {
+        let (_data, ws_dir, state, project_id, session_id) = setup_swarm_env();
+        let run = state
+            .db
+            .insert_swarm_run(CreateSwarmRunInput {
+                project_id: project_id.clone(),
+                session_id: session_id.clone(),
+                prompt: "Discardable swarm".to_string(),
+                isolation: "overlay-cow".to_string(),
+                coordinator_model_json: "{}".to_string(),
+                verify_command: None,
+            })
+            .unwrap();
+        let planner = ScriptedPlanner {
+            plan: SwarmPlan {
+                summary: "Two workers".to_string(),
+                workers: vec![
+                    SwarmWorkerPlan {
+                        handle: "backend".to_string(),
+                        role: "backend".to_string(),
+                        brief: "Write backend".to_string(),
+                        owned_paths: vec!["backend.ts".to_string()],
+                        depends_on: Vec::new(),
+                    },
+                    SwarmWorkerPlan {
+                        handle: "ui".to_string(),
+                        role: "frontend".to_string(),
+                        brief: "Write UI".to_string(),
+                        owned_paths: vec!["ui.ts".to_string()],
+                        depends_on: Vec::new(),
+                    },
+                ],
+                ownership_warnings: Vec::new(),
+            },
+        };
+        let runner: Arc<dyn SwarmWorkerRunner> = Arc::new(ScriptedWorkerRunner {
+            seen_inboxes: Arc::new(StdMutex::new(HashMap::new())),
+            write_conflict: false,
+        });
+        let control = SwarmRunControl {
+            cancel: CancellationToken::new(),
+            worker_cancels: Arc::new(StdMutex::new(HashMap::new())),
+        };
+        let spec = sample_spec();
+
+        let view = execute_swarm_pipeline(
+            &state,
+            None,
+            &run.id,
+            &spec,
+            &spec,
+            false,
+            2,
+            IsolationLevel::OverlayCow,
+            &[ws_dir.path().to_path_buf()],
+            control,
+            &planner,
+            runner,
+            &ScriptedConflictMerger,
+        )
+        .await
+        .unwrap();
+        assert_eq!(view.workers.len(), 2);
+        let worker_session_ids: Vec<String> =
+            view.workers.iter().map(|w| w.session_id.clone()).collect();
+        let snapshot_path = swarm_overlay_snapshot_path(&state, &run.id);
+        assert!(snapshot_path.is_file());
+
+        let before_children = state
+            .db
+            .list_sessions(&project_id)
+            .unwrap()
+            .into_iter()
+            .filter(|s| s.parent_session_id.as_deref() == Some(session_id.as_str()))
+            .count();
+        assert_eq!(before_children, 2);
+
+        assert!(discard_swarm_run_impl(&state, &run.id).unwrap());
+        assert!(!snapshot_path.exists());
+
+        let after_sessions = state.db.list_sessions(&project_id).unwrap();
+        for wsid in &worker_session_ids {
+            assert!(
+                !after_sessions.iter().any(|s| &s.id == wsid),
+                "discarded swarm worker session '{wsid}' must be deleted from SQLite"
+            );
+        }
+        assert!(
+            after_sessions.iter().any(|s| s.id == session_id),
+            "parent session must remain intact"
+        );
+    }
+
+    #[tokio::test]
+    async fn swarm_use_role_routes_resolves_explore_and_plan_worker_models() {
+        use crate::settings::{
+            save_subagent_role_routes_impl, SaveSubagentRoleRoutesInput, SubagentRoleRouteEntry,
+        };
+
+        let (_data, ws_dir, state, project_id, session_id) = setup_swarm_env();
+        save_subagent_role_routes_impl(
+            &state,
+            SaveSubagentRoleRoutesInput {
+                routes: vec![
+                    SubagentRoleRouteEntry {
+                        role: "explore".to_string(),
+                        model_spec: "anthropic/claude-haiku-4-5".to_string(),
+                    },
+                    SubagentRoleRouteEntry {
+                        role: "plan".to_string(),
+                        model_spec: "openai/o3[high]".to_string(),
+                    },
+                ],
+            },
+        )
+        .unwrap();
+
+        let run = state
+            .db
+            .insert_swarm_run(CreateSwarmRunInput {
+                project_id: project_id.clone(),
+                session_id: session_id.clone(),
+                prompt: "Route workers by role".to_string(),
+                isolation: "overlay-cow".to_string(),
+                coordinator_model_json: "{}".to_string(),
+                verify_command: None,
+            })
+            .unwrap();
+        let planner = ScriptedPlanner {
+            plan: SwarmPlan {
+                summary: "Explore, plan, and implement".to_string(),
+                workers: vec![
+                    SwarmWorkerPlan {
+                        handle: "auditor".to_string(),
+                        role: "explore".to_string(),
+                        brief: "Explore codebase".to_string(),
+                        owned_paths: vec!["backend.ts".to_string()],
+                        depends_on: Vec::new(),
+                    },
+                    SwarmWorkerPlan {
+                        handle: "architect".to_string(),
+                        role: "plan".to_string(),
+                        brief: "Design schema".to_string(),
+                        owned_paths: vec!["ui.ts".to_string()],
+                        depends_on: Vec::new(),
+                    },
+                    SwarmWorkerPlan {
+                        handle: "builder".to_string(),
+                        role: "backend".to_string(),
+                        brief: "Implement fallback".to_string(),
+                        owned_paths: vec!["tests.ts".to_string()],
+                        depends_on: Vec::new(),
+                    },
+                ],
+                ownership_warnings: Vec::new(),
+            },
+        };
+        let runner: Arc<dyn SwarmWorkerRunner> = Arc::new(ScriptedWorkerRunner {
+            seen_inboxes: Arc::new(StdMutex::new(HashMap::new())),
+            write_conflict: false,
+        });
+        let control = SwarmRunControl {
+            cancel: CancellationToken::new(),
+            worker_cancels: Arc::new(StdMutex::new(HashMap::new())),
+        };
+        let default_spec = sample_spec();
+
+        let view = execute_swarm_pipeline(
+            &state,
+            None,
+            &run.id,
+            &default_spec,
+            &default_spec,
+            true,
+            3,
+            IsolationLevel::OverlayCow,
+            &[ws_dir.path().to_path_buf()],
+            control,
+            &planner,
+            runner,
+            &ScriptedConflictMerger,
+        )
+        .await
+        .unwrap();
+
+        let by_handle: HashMap<&str, &SwarmWorkerRecord> = view
+            .workers
+            .iter()
+            .map(|w| (w.handle.as_str(), w))
+            .collect();
+        assert_eq!(by_handle["auditor"].provider_id, "anthropic");
+        assert_eq!(by_handle["auditor"].model_id, "claude-haiku-4-5");
+        assert_eq!(by_handle["architect"].provider_id, "openai");
+        assert_eq!(by_handle["architect"].model_id, "o3");
+        let architect_session = state
+            .db
+            .get_session(&by_handle["architect"].session_id)
+            .unwrap()
+            .expect("architect child session");
+        assert_eq!(architect_session.reasoning_effort.as_deref(), Some("high"));
+        // Unmatched role falls back to default swarm worker model.
+        assert_eq!(by_handle["builder"].provider_id, default_spec.provider_id);
+        assert_eq!(by_handle["builder"].model_id, default_spec.model_id);
     }
 }

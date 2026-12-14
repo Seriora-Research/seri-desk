@@ -1,18 +1,14 @@
 import {
   Activity,
   Clock,
-  Code2,
-  Cpu,
   FolderKanban,
   GitPullRequest,
-  Globe,
-  KeyRound,
   Layers,
   type LucideIcon,
   Plug,
   Search,
   Shield,
-  Sparkles,
+  SlidersHorizontal,
   X,
 } from "lucide-react";
 import { lazy, Suspense, useEffect, useMemo, useState } from "react";
@@ -22,36 +18,26 @@ import { type SettingsSection, useAppSelector } from "../../stores/appStore";
 const AutomationsSettings = lazy(() =>
   import("./AutomationsSettings").then((m) => ({ default: m.AutomationsSettings })),
 );
-const BrowserSettings = lazy(() =>
-  import("./BrowserSettings").then((m) => ({ default: m.BrowserSettings })),
-);
 const DiagnosticsSettings = lazy(() =>
   import("./DiagnosticsSettings").then((m) => ({ default: m.DiagnosticsSettings })),
 );
-const LocalModelsSettings = lazy(() =>
-  import("./LocalModelsSettings").then((m) => ({ default: m.LocalModelsSettings })),
+const ExtensionsSettings = lazy(() =>
+  import("./ExtensionsSettings").then((m) => ({ default: m.ExtensionsSettings })),
 );
-const LspSettings = lazy(() => import("./LspSettings").then((m) => ({ default: m.LspSettings })));
-const ModelsSettings = lazy(() =>
-  import("./ModelsSettings").then((m) => ({ default: m.ModelsSettings })),
+const GeneralSettings = lazy(() =>
+  import("./GeneralSettings").then((m) => ({ default: m.GeneralSettings })),
+);
+const ModelsAndAccountsSettings = lazy(() =>
+  import("./ModelsAndAccountsSettings").then((m) => ({ default: m.ModelsAndAccountsSettings })),
 );
 const PermissionsSettings = lazy(() =>
   import("./PermissionsSettings").then((m) => ({ default: m.PermissionsSettings })),
 );
-const PluginsSettings = lazy(() =>
-  import("./PluginsSettings").then((m) => ({ default: m.PluginsSettings })),
-);
 const ProjectsSettings = lazy(() =>
   import("./ProjectsSettings").then((m) => ({ default: m.ProjectsSettings })),
 );
-const ProvidersSettings = lazy(() =>
-  import("./ProvidersSettings").then((m) => ({ default: m.ProvidersSettings })),
-);
 const ReviewInboxSettings = lazy(() =>
   import("./ReviewInboxSettings").then((m) => ({ default: m.ReviewInboxSettings })),
-);
-const SubscriptionsSettings = lazy(() =>
-  import("./SubscriptionsSettings").then((m) => ({ default: m.SubscriptionsSettings })),
 );
 
 interface SettingsSectionSpec {
@@ -70,56 +56,32 @@ interface SettingsCategorySpec {
 
 const SETTINGS_CATEGORIES: readonly SettingsCategorySpec[] = [
   {
-    id: "models-accounts",
-    label: "Models & Accounts",
+    id: "workspace",
+    label: "Workspace",
     sections: [
       {
-        id: "models",
-        label: "Models",
-        subtitle: "Curate which catalog models appear in the switcher.",
-        icon: Layers,
-        keywords: ["catalog", "visibility", "switcher", "curate", "hide", "show"],
-      },
-      {
-        id: "subscriptions",
-        label: "Subscriptions",
-        subtitle: "ChatGPT, Grok & Google Antigravity (ACP) plans.",
-        icon: Sparkles,
-        keywords: ["oauth", "chatgpt", "codex", "grok", "antigravity", "acp", "google", "plan"],
-      },
-      {
-        id: "providers",
-        label: "Providers",
-        subtitle: "API keys, web search engines & subagent routing.",
-        icon: KeyRound,
+        id: "general",
+        label: "General",
+        subtitle: "Appearance, desktop behavior, shortcuts & app updates.",
+        icon: SlidersHorizontal,
         keywords: [
-          "api",
-          "key",
-          "openai",
-          "anthropic",
-          "openrouter",
-          "xai",
-          "web search",
-          "tavily",
-          "brave",
-          "searxng",
-          "subagents",
-          "routing",
+          "appearance",
+          "theme",
+          "light",
+          "dark",
+          "system",
+          "desktop",
+          "tray",
+          "shortcut",
+          "hotkey",
+          "notifications",
+          "update",
+          "updates",
+          "upgrade",
+          "version",
+          "release",
         ],
       },
-      {
-        id: "local",
-        label: "Local Models",
-        subtitle: "Ollama, LM Studio, llama.cpp & custom endpoints.",
-        icon: Cpu,
-        keywords: ["ollama", "lm studio", "llama", "endpoint", "offline", "override", "context"],
-      },
-    ],
-  },
-  {
-    id: "workspace-safety",
-    label: "Workspace & Safety",
-    sections: [
       {
         id: "projects",
         label: "Projects",
@@ -128,24 +90,82 @@ const SETTINGS_CATEGORIES: readonly SettingsCategorySpec[] = [
         keywords: ["folders", "roots", "workspace", "archive", "general"],
       },
       {
+        id: "models",
+        label: "Models & Accounts",
+        subtitle: "API keys, subscriptions, local endpoints & model catalog.",
+        icon: Layers,
+        keywords: [
+          "api",
+          "key",
+          "openai",
+          "anthropic",
+          "openrouter",
+          "xai",
+          "groq",
+          "vercel",
+          "providers",
+          "subscriptions",
+          "oauth",
+          "chatgpt",
+          "codex",
+          "grok",
+          "antigravity",
+          "acp",
+          "google",
+          "plan",
+          "local",
+          "ollama",
+          "lm studio",
+          "llama",
+          "endpoint",
+          "offline",
+          "override",
+          "context",
+          "catalog",
+          "visibility",
+          "switcher",
+          "curate",
+          "hide",
+          "show",
+        ],
+      },
+    ],
+  },
+  {
+    id: "safety-learning",
+    label: "Safety & Learning",
+    sections: [
+      {
         id: "permissions",
         label: "Permissions",
-        subtitle: "Approval modes, shell allowlist & deny rules.",
+        subtitle: "Approval modes, category rules, shell allowlist & deny rules.",
         icon: Shield,
-        keywords: ["security", "ask", "auto", "read-only", "shell", "deny", "safety", "policy"],
+        keywords: [
+          "security",
+          "ask",
+          "auto",
+          "read-only",
+          "shell",
+          "deny",
+          "safety",
+          "policy",
+          "rules",
+          "allowlist",
+        ],
       },
       {
         id: "review",
-        label: "Pending Review",
-        subtitle: "Approve memory, skills, harness policy & reflex patches.",
+        label: "Self-Evolve",
+        subtitle: "Pending review inbox, policy versions, memory & skills.",
         icon: GitPullRequest,
         keywords: [
+          "pending",
+          "review",
           "memory",
           "skills",
           "policy",
           "evolve",
           "archivist",
-          "reflex",
           "approve",
           "inbox",
         ],
@@ -153,70 +173,81 @@ const SETTINGS_CATEGORIES: readonly SettingsCategorySpec[] = [
     ],
   },
   {
-    id: "capabilities",
-    label: "Capabilities",
+    id: "tools-system",
+    label: "Tools & System",
     sections: [
       {
-        id: "lsp",
-        label: "Code Intelligence",
-        subtitle: "Native LSP servers, symbols & post-edit diagnostics.",
-        icon: Code2,
+        id: "automations",
+        label: "Automations & Reflexes",
+        subtitle: "Scheduled background tasks & 0-token compiled Reflexes.",
+        icon: Clock,
         keywords: [
+          "cron",
+          "schedule",
+          "timer",
+          "background",
+          "recurring",
+          "reflex",
+          "reflexes",
+          "0-token",
+          "procedure",
+        ],
+      },
+      {
+        id: "extensions",
+        label: "Extensions & Tools",
+        subtitle: "Plugins, MCP, Code Intelligence (LSP), Browser & search routing.",
+        icon: Plug,
+        keywords: [
+          "plugins",
+          "mcp",
+          "hooks",
+          "extensions",
+          "stdio",
+          "registry",
+          "github",
+          "trust",
           "lsp",
+          "code intelligence",
           "rust-analyzer",
           "typescript",
           "pyright",
           "gopls",
           "clangd",
           "symbols",
-          "diagnostics",
+          "browser",
+          "cdp",
+          "chrome",
+          "edge",
+          "brave",
+          "headless",
+          "localhost",
+          "web",
+          "web search",
+          "tavily",
+          "searxng",
+          "duckduckgo",
+          "subagents",
+          "routing",
         ],
       },
       {
-        id: "browser",
-        label: "Browser",
-        subtitle: "Native Chrome / Edge CDP automation & headless toggle.",
-        icon: Globe,
-        keywords: ["cdp", "chrome", "edge", "brave", "headless", "localhost", "web"],
-      },
-      {
-        id: "plugins",
-        label: "Plugins & Hooks",
-        subtitle: "Plugins, MCP servers, registry & SHA-256 project hooks.",
-        icon: Plug,
-        keywords: ["mcp", "hooks", "extensions", "stdio", "registry", "github", "trust"],
-      },
-      {
-        id: "automations",
-        label: "Automations",
-        subtitle: "Scheduled background tasks & cron cadences.",
-        icon: Clock,
-        keywords: ["cron", "schedule", "timer", "background", "recurring"],
-      },
-    ],
-  },
-  {
-    id: "system",
-    label: "System",
-    sections: [
-      {
         id: "diagnostics",
-        label: "Diagnostics",
-        subtitle: "Desktop tray, shortcuts, updates, storage & telemetry.",
+        label: "Diagnostics & Data",
+        subtitle: "System health checks, storage GC, secret scrub & telemetry.",
         icon: Activity,
         keywords: [
-          "desktop",
-          "tray",
-          "shortcut",
-          "hotkey",
-          "notifications",
-          "updates",
+          "health",
+          "doctor",
           "gc",
           "storage",
+          "sqlite",
           "scrub",
+          "vacuum",
+          "secrets",
           "trajectories",
           "telemetry",
-          "health",
+          "worktrees",
         ],
       },
     ],
@@ -232,28 +263,20 @@ const ALL_SECTIONS = SETTINGS_CATEGORIES.flatMap((category) =>
 
 function renderSettingsSection(activeSection: SettingsSection) {
   switch (activeSection) {
-    case "models":
-      return <ModelsSettings />;
-    case "providers":
-      return <ProvidersSettings />;
-    case "subscriptions":
-      return <SubscriptionsSettings />;
-    case "local":
-      return <LocalModelsSettings />;
-    case "permissions":
-      return <PermissionsSettings />;
-    case "lsp":
-      return <LspSettings />;
-    case "browser":
-      return <BrowserSettings />;
+    case "general":
+      return <GeneralSettings />;
     case "projects":
       return <ProjectsSettings />;
-    case "automations":
-      return <AutomationsSettings />;
+    case "models":
+      return <ModelsAndAccountsSettings />;
+    case "permissions":
+      return <PermissionsSettings />;
     case "review":
       return <ReviewInboxSettings />;
-    case "plugins":
-      return <PluginsSettings />;
+    case "automations":
+      return <AutomationsSettings />;
+    case "extensions":
+      return <ExtensionsSettings />;
     case "diagnostics":
       return <DiagnosticsSettings />;
   }
@@ -306,7 +329,6 @@ export function SettingsModal() {
       className="max-w-4xl border-0 bg-transparent p-0 shadow-none"
     >
       <div className="ds-modal flex h-[640px] max-h-[86vh] overflow-hidden rounded-[12px] bg-[var(--ds-bg-elevated)] text-[var(--ds-text-primary)]">
-        {/* Categorized left navigation */}
         <nav
           aria-label="Settings navigation"
           className="flex w-60 shrink-0 flex-col border-r border-[var(--ds-border-color)] bg-[var(--ds-bg-canvas)] p-3"
@@ -320,7 +342,6 @@ export function SettingsModal() {
             </h2>
           </div>
 
-          {/* Quick filter */}
           <div className="ds-input mb-3 flex items-center gap-2 px-2.5 py-1.5 transition-shadow focus-within:shadow-[var(--ds-focus-input)]">
             <Search
               className="h-3.5 w-3.5 shrink-0 text-[var(--ds-text-muted)]"
@@ -405,9 +426,9 @@ export function SettingsModal() {
                                 {pendingReviewCount}
                               </span>
                             )}
-                            {item.id === "diagnostics" && hasUpdateAvailable && (
+                            {item.id === "general" && hasUpdateAvailable && (
                               <span
-                                data-testid="settings-nav-diagnostics-update-badge"
+                                data-testid="settings-nav-general-update-badge"
                                 className="inline-flex items-center justify-center rounded-full bg-[var(--ds-accent-soft)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--ds-accent)]"
                               >
                                 New
@@ -424,7 +445,6 @@ export function SettingsModal() {
           </div>
         </nav>
 
-        {/* Right section content */}
         <div className="flex min-w-0 flex-1 flex-col bg-[var(--ds-bg-elevated)]">
           <div className="flex shrink-0 items-center justify-between gap-4 border-b border-[var(--ds-border-color)] px-6 py-4">
             <div className="min-w-0">

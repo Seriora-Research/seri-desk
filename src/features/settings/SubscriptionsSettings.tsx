@@ -1,5 +1,4 @@
 import {
-  AlertTriangle,
   Check,
   ChevronDown,
   ChevronRight,
@@ -13,12 +12,7 @@ import {
   X,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import type {
-  CodexOAuthConfig,
-  DeviceFlowChallenge,
-  GrokOAuthConfig,
-  SubscriptionAccountView_Serialize,
-} from "../../bindings/tauri";
+import type { DeviceFlowChallenge, SubscriptionAccountView_Serialize } from "../../bindings/tauri";
 import { ProviderLogo } from "../../components/ProviderLogo";
 import { Badge, Button, InfoTooltip, Input } from "../../components/ui";
 import { formatError } from "../../lib/ipc";
@@ -31,26 +25,6 @@ interface CardFeedback {
   tone: "success" | "error";
   message: string;
 }
-
-const DEFAULT_GROK_CONFIG: GrokOAuthConfig = {
-  issuer: "https://auth.x.ai",
-  clientId: "b1a00492-073a-47ea-816f-4c329264a828",
-  proxyBaseUrl: "https://cli-chat-proxy.grok.com/v1",
-  clientVersion: "1.0.44",
-};
-
-const DEFAULT_CODEX_CONFIG: CodexOAuthConfig = {
-  issuer: "https://auth.openai.com",
-  clientId: "app_EMoamEEZ73f0CkXaXp7hrann",
-  backendBaseUrl: "https://chatgpt.com/backend-api/codex",
-  clientVersion: "0.148.0",
-};
-
-const GROK_NOTICE =
-  "This uses Grok Build's OAuth client id, which seri does not own. Traffic from the connected account is attributed to that id. If xAI rate-limits, revokes, or rotates it, this subscription stops working, and every other harness using the same id breaks at the same moment.";
-
-const CODEX_NOTICE =
-  "This uses Codex CLI's OAuth client id, which seri does not own. Traffic from the connected account is attributed to that id. If OpenAI rate-limits, revokes, or rotates it, this subscription stops working, and every other harness using the same id breaks at the same moment.";
 
 const EXPIRING_SOON_MS = 15 * 60 * 1000;
 
@@ -88,7 +62,6 @@ function subscriptionExpiryBadge(account: SubscriptionAccountView_Serialize): {
 
 export function SubscriptionsSettings() {
   const credentialAccounts = useAppSelector((s) => s.credentialAccounts);
-  const overview = useAppSelector((s) => s.subscriptionsOverview);
   const subscriptionsLoading = useAppSelector((s) => s.subscriptionsLoading);
   const refreshSubscriptionsOverview = useAppSelector((s) => s.refreshSubscriptionsOverview);
   const startGrokDeviceFlow = useAppSelector((s) => s.startGrokDeviceFlow);
@@ -99,8 +72,6 @@ export function SubscriptionsSettings() {
   const renameCredentialAccount = useAppSelector((s) => s.renameCredentialAccount);
   const setDefaultCredentialAccount = useAppSelector((s) => s.setDefaultCredentialAccount);
   const disconnectSubscriptionAccount = useAppSelector((s) => s.disconnectSubscriptionAccount);
-  const updateGrokOauthConfig = useAppSelector((s) => s.updateGrokOauthConfig);
-  const updateCodexOauthConfig = useAppSelector((s) => s.updateCodexOauthConfig);
   const acpStatus = useAppSelector((s) => s.acpStatus);
   const acpLoading = useAppSelector((s) => s.acpLoading);
   const refreshAcpStatus = useAppSelector((s) => s.refreshAcpStatus);
@@ -126,15 +97,6 @@ export function SubscriptionsSettings() {
   const [challenge, setChallenge] = useState<DeviceFlowChallenge | null>(null);
   const [copied, setCopied] = useState(false);
   const [feedback, setFeedback] = useState<CardFeedback | null>(null);
-
-  const [advancedOpen, setAdvancedOpen] = useState(false);
-  const [grokDraft, setGrokDraft] = useState<GrokOAuthConfig>(
-    credentialAccounts?.grokConfig ?? overview?.grokConfig ?? DEFAULT_GROK_CONFIG,
-  );
-  const [codexDraft, setCodexDraft] = useState<CodexOAuthConfig>(
-    credentialAccounts?.codexConfig ?? overview?.codexConfig ?? DEFAULT_CODEX_CONFIG,
-  );
-  const [savingConfig, setSavingConfig] = useState(false);
   const [acpPathOpen, setAcpPathOpen] = useState(false);
   const [acpPathDraft, setAcpPathDraft] = useState(acpStatus?.customBinaryPath ?? "");
   const [acpBusy, setAcpBusy] = useState<"login" | "refresh" | "path" | null>(null);
@@ -158,19 +120,6 @@ export function SubscriptionsSettings() {
   useEffect(() => {
     setAcpPathDraft(acpStatus?.customBinaryPath ?? "");
   }, [acpStatus?.customBinaryPath]);
-
-  const effectiveGrokConfig =
-    credentialAccounts?.grokConfig ?? overview?.grokConfig ?? DEFAULT_GROK_CONFIG;
-  const effectiveCodexConfig =
-    credentialAccounts?.codexConfig ?? overview?.codexConfig ?? DEFAULT_CODEX_CONFIG;
-
-  useEffect(() => {
-    setGrokDraft(effectiveGrokConfig);
-  }, [effectiveGrokConfig]);
-
-  useEffect(() => {
-    setCodexDraft(effectiveCodexConfig);
-  }, [effectiveCodexConfig]);
 
   const subscriptions = credentialAccounts?.subscriptions ?? [];
   const connecting = connectingService !== null;
@@ -387,37 +336,6 @@ export function SubscriptionsSettings() {
     }
   };
 
-  const handleSaveConfig = async () => {
-    setSavingConfig(true);
-    setFeedback(null);
-    try {
-      if (selectedService === "xai") {
-        await updateGrokOauthConfig(grokDraft);
-        if (mountedRef.current) {
-          setFeedback({ tone: "success", message: "Grok OAuth config updated." });
-        }
-      } else {
-        await updateCodexOauthConfig(codexDraft);
-        if (mountedRef.current) {
-          setFeedback({ tone: "success", message: "ChatGPT OAuth config updated." });
-        }
-      }
-    } catch (err) {
-      if (mountedRef.current) {
-        setFeedback({ tone: "error", message: formatError(err) });
-      }
-    } finally {
-      if (mountedRef.current) {
-        setSavingConfig(false);
-      }
-    }
-  };
-
-  const activeBorrowedWarning =
-    selectedService === "xai"
-      ? (overview?.grok.borrowedClientWarning ?? GROK_NOTICE)
-      : (overview?.codex.borrowedClientWarning ?? CODEX_NOTICE);
-
   return (
     <div className="flex flex-col gap-5" data-testid="subscriptions-settings">
       {loadError && (
@@ -597,149 +515,6 @@ export function SubscriptionsSettings() {
             {feedback.message}
           </div>
         )}
-
-        <div className="border-t border-[var(--ds-border-color)] pt-2.5">
-          <button
-            type="button"
-            data-testid="subscription-advanced-toggle"
-            aria-expanded={advancedOpen}
-            onClick={() => setAdvancedOpen((prev) => !prev)}
-            className="ds-focus-ring flex items-center gap-1.5 rounded-[6px] text-xs text-[var(--ds-text-secondary)] transition-colors hover:text-[var(--ds-text-primary)]"
-          >
-            {advancedOpen ? (
-              <ChevronDown className="h-3.5 w-3.5" strokeWidth={1.5} />
-            ) : (
-              <ChevronRight className="h-3.5 w-3.5" strokeWidth={1.5} />
-            )}
-            <span>Advanced OAuth config &amp; notice</span>
-          </button>
-
-          {advancedOpen && (
-            <div className="mt-3 flex flex-col gap-3">
-              <div
-                data-testid="subscription-borrowed-warning"
-                className="flex items-start gap-2 rounded-[6px] bg-[var(--ds-warning-bg)] px-3 py-2 text-[11px] leading-relaxed text-[var(--ds-warning-text)]"
-              >
-                <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" strokeWidth={1.5} />
-                <span>{activeBorrowedWarning}</span>
-              </div>
-
-              {selectedService === "xai" ? (
-                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                  <Input
-                    label="OIDC Issuer"
-                    value={grokDraft.issuer}
-                    onChange={(event) =>
-                      setGrokDraft((prev) => ({ ...prev, issuer: event.target.value }))
-                    }
-                    aria-label="Grok OIDC issuer"
-                    className="font-mono text-[11px]"
-                    disabled={savingConfig}
-                  />
-                  <Input
-                    label="Client ID"
-                    value={grokDraft.clientId}
-                    onChange={(event) =>
-                      setGrokDraft((prev) => ({ ...prev, clientId: event.target.value }))
-                    }
-                    aria-label="Grok client ID"
-                    className="font-mono text-[11px]"
-                    disabled={savingConfig}
-                  />
-                  <Input
-                    label="Proxy Base URL"
-                    value={grokDraft.proxyBaseUrl}
-                    onChange={(event) =>
-                      setGrokDraft((prev) => ({ ...prev, proxyBaseUrl: event.target.value }))
-                    }
-                    aria-label="Grok proxy base URL"
-                    className="font-mono text-[11px]"
-                    disabled={savingConfig}
-                  />
-                  <Input
-                    label="Client Version"
-                    value={grokDraft.clientVersion}
-                    onChange={(event) =>
-                      setGrokDraft((prev) => ({ ...prev, clientVersion: event.target.value }))
-                    }
-                    aria-label="Grok client version"
-                    className="font-mono text-[11px]"
-                    disabled={savingConfig}
-                  />
-                </div>
-              ) : (
-                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                  <Input
-                    label="OAuth Issuer"
-                    value={codexDraft.issuer}
-                    onChange={(event) =>
-                      setCodexDraft((prev) => ({ ...prev, issuer: event.target.value }))
-                    }
-                    aria-label="ChatGPT OAuth issuer"
-                    className="font-mono text-[11px]"
-                    disabled={savingConfig}
-                  />
-                  <Input
-                    label="Client ID"
-                    value={codexDraft.clientId}
-                    onChange={(event) =>
-                      setCodexDraft((prev) => ({ ...prev, clientId: event.target.value }))
-                    }
-                    aria-label="ChatGPT client ID"
-                    className="font-mono text-[11px]"
-                    disabled={savingConfig}
-                  />
-                  <Input
-                    label="Backend Base URL"
-                    value={codexDraft.backendBaseUrl}
-                    onChange={(event) =>
-                      setCodexDraft((prev) => ({ ...prev, backendBaseUrl: event.target.value }))
-                    }
-                    aria-label="ChatGPT backend base URL"
-                    className="font-mono text-[11px]"
-                    disabled={savingConfig}
-                  />
-                  <Input
-                    label="Client Version"
-                    value={codexDraft.clientVersion}
-                    onChange={(event) =>
-                      setCodexDraft((prev) => ({ ...prev, clientVersion: event.target.value }))
-                    }
-                    aria-label="ChatGPT client version"
-                    className="font-mono text-[11px]"
-                    disabled={savingConfig}
-                  />
-                </div>
-              )}
-
-              <div className="flex items-center gap-2">
-                <Button
-                  variant="primary"
-                  size="sm"
-                  data-testid="subscription-config-save"
-                  disabled={savingConfig}
-                  onClick={() => void handleSaveConfig()}
-                >
-                  {savingConfig ? "Saving..." : "Save config"}
-                </Button>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  disabled={savingConfig}
-                  onClick={() => {
-                    if (selectedService === "xai") {
-                      setGrokDraft({ ...DEFAULT_GROK_CONFIG });
-                    } else {
-                      setCodexDraft({ ...DEFAULT_CODEX_CONFIG });
-                    }
-                  }}
-                >
-                  Reset defaults
-                </Button>
-              </div>
-            </div>
-          )}
-        </div>
       </section>
 
       <section

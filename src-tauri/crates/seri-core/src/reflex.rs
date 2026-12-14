@@ -5,22 +5,28 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use seri_providers::{ChatMessage, ContentPart};
-use seri_storage::models::{ReflexAssertion, ReflexAssertionKind, ReflexParam, ReflexStep};
+use seri_providers::{ChatMessage, ContentPart, MessageRole};
+use seri_storage::models::{
+    ReflexAssertion, ReflexAssertionKind, ReflexParam, ReflexRecord, ReflexStep,
+};
 use seri_storage::redact::redact_text;
+use specta_typescript::Number;
 
+use crate::coordinator::{
+    LIST_PROJECT_SESSIONS_TOOL_NAME, READ_SESSION_SUMMARY_TOOL_NAME,
+    SEND_SESSION_MESSAGE_TOOL_NAME, SPAWN_AGENT_SESSION_TOOL_NAME,
+};
 use crate::error::CoreError;
 
 const NON_REPLAYABLE_TOOLS: &[&str] = &[
     "todo",
     "ask_user",
-    "ask_plan_questions",
     "submit_plan",
     "dispatch_subagents",
-    "list_project_sessions",
-    "read_session_summary",
-    "create_agent_session",
-    "send_session_mail",
+    LIST_PROJECT_SESSIONS_TOOL_NAME,
+    READ_SESSION_SUMMARY_TOOL_NAME,
+    SPAWN_AGENT_SESSION_TOOL_NAME,
+    SEND_SESSION_MESSAGE_TOOL_NAME,
     "skill",
 ];
 
@@ -37,6 +43,32 @@ pub struct CompiledReflexDraft {
     pub allow_self_heal: bool,
 }
 
+const MAX_HOT_TRACE_SUGGESTIONS: usize = 8;
+const MIN_HOT_TRACE_STEPS: usize = 2;
+const MIN_HOT_TRACE_OCCURRENCES: u32 = 2;
+
+#[derive(Debug, Clone)]
+pub struct HotTraceSessionInput {
+    pub session_id: String,
+    pub session_title: String,
+    pub updated_at_ms: i64,
+    pub messages: Vec<ChatMessage>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ReflexSuggestion {
+    pub signature: String,
+    pub suggested_name: String,
+    pub step_count: u32,
+    pub occurrence_count: u32,
+    pub tool_names: Vec<String>,
+    pub sample_session_id: String,
+    pub sample_session_title: String,
+    #[specta(type = Number)]
+    pub last_seen_ms: i64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AssertionReport {
     pub passed: bool,
@@ -46,6 +78,282 @@ pub struct AssertionReport {
 pub fn is_replayable_reflex_tool(tool_name: &str) -> bool {
     let trimmed = tool_name.trim();
     !trimmed.is_empty() && !NON_REPLAYABLE_TOOLS.contains(&trimmed)
+}
+
+fn fnv1a_64_hex(input: &str) -> String {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for byte in input.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    format!("rx_{hash:016x}")
+}
+
+fn normalize_shell_head(command: &str) -> String {
+    let mut tokens: Vec<String> = Vec::new();
+    for raw in command.split_whitespace() {
+        let token = raw.trim_matches(|c| c == '"' || c == '\'' || c == ';');
+        if token.is_empty() {
+            continue;
+        }
+        // Skip leading inline environment assignments (e.g. RUST_LOG=debug)
+        if tokens.is_empty()
+            && token.contains('=')
+            && !token.starts_with('-')
+            && token.split_once('=').is_some_and(|(k, _)| {
+                !k.is_empty() && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+            })
+        {
+            continue;
+        }
+        if matches!(token, "&&" | "||" | "|" | ";") {
+            break;
+        }
+        if !tokens.is_empty() && token.starts_with('-') {
+            break;
+        }
+        let lowered = token.to_ascii_lowercase();
+        tokens.push(lowered);
+        if tokens.len() >= 2 {
+            break;
+        }
+    }
+    if tokens.is_empty() {
+        "cmd".to_string()
+    } else {
+        tokens.join(" ")
+    }
+}
+
+fn canonical_step_shape(tool_name: &str, args: &Value) -> String {
+    let trimmed = tool_name.trim();
+    if trimmed == "shell" {
+        let cmd = args
+            .get("command")
+            .or_else(|| args.get("cmd"))
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        return format!("shell:{}", normalize_shell_head(cmd));
+    }
+    let Some(obj) = args.as_object() else {
+        return trimmed.to_string();
+    };
+    let mut keys: Vec<&str> = obj
+        .iter()
+        .filter_map(|(k, v)| {
+            let empty_str = v.as_str().is_some_and(|s| s.trim().is_empty());
+            if v.is_null() || empty_str {
+                None
+            } else {
+                Some(k.as_str())
+            }
+        })
+        .collect();
+    keys.sort_unstable();
+    if keys.is_empty() {
+        trimmed.to_string()
+    } else {
+        format!("{trimmed}({})", keys.join(","))
+    }
+}
+
+pub fn compute_step_sequence_signature(steps: &[(String, Value)]) -> String {
+    let canonical = steps
+        .iter()
+        .map(|(name, args)| canonical_step_shape(name, args))
+        .collect::<Vec<_>>()
+        .join(" -> ");
+    fnv1a_64_hex(&canonical)
+}
+
+pub fn compute_reflex_signature(steps: &[ReflexStep]) -> Option<String> {
+    let pairs: Vec<(String, Value)> = steps
+        .iter()
+        .filter(|s| is_replayable_reflex_tool(&s.tool_name))
+        .map(|s| {
+            let args = serde_json::from_str::<Value>(&s.arguments_json).unwrap_or(Value::Null);
+            (s.tool_name.clone(), args)
+        })
+        .collect();
+    if pairs.len() < MIN_HOT_TRACE_STEPS {
+        return None;
+    }
+    Some(compute_step_sequence_signature(&pairs))
+}
+
+fn extract_turn_tool_sequences(messages: &[ChatMessage]) -> Vec<Vec<(String, Value)>> {
+    let mut sequences: Vec<Vec<(String, Value)>> = Vec::new();
+    let mut current_meta: HashMap<String, (String, Value)> = HashMap::new();
+    let mut current_steps: Vec<(String, Value)> = Vec::new();
+
+    for msg in messages {
+        if msg.role == MessageRole::User {
+            if current_steps.len() >= MIN_HOT_TRACE_STEPS {
+                sequences.push(std::mem::take(&mut current_steps));
+            } else {
+                current_steps.clear();
+            }
+            current_meta.clear();
+            continue;
+        }
+        for part in &msg.parts {
+            match part {
+                ContentPart::ToolCall {
+                    id,
+                    name,
+                    arguments,
+                } => {
+                    current_meta.insert(id.clone(), (name.clone(), arguments.clone()));
+                }
+                ContentPart::ToolResult {
+                    tool_call_id,
+                    is_error,
+                    ..
+                } => {
+                    let Some((name, arguments)) = current_meta.remove(tool_call_id) else {
+                        continue;
+                    };
+                    if *is_error || !is_replayable_reflex_tool(&name) {
+                        continue;
+                    }
+                    current_steps.push((name, arguments));
+                }
+                _ => {}
+            }
+        }
+    }
+
+    if current_steps.len() >= MIN_HOT_TRACE_STEPS {
+        sequences.push(current_steps);
+    }
+
+    sequences
+}
+
+fn synthesize_suggestion_name(session_title: &str, steps: &[(String, Value)]) -> String {
+    let cleaned_title = session_title.trim();
+    if !cleaned_title.is_empty() && !cleaned_title.eq_ignore_ascii_case("New Conversation") {
+        let truncated: String = cleaned_title.chars().take(64).collect();
+        return redact_text(&truncated).text;
+    }
+    let mut labels: Vec<String> = Vec::new();
+    for (name, args) in steps.iter().take(3) {
+        let label = match name.as_str() {
+            "shell" => {
+                let cmd = args
+                    .get("command")
+                    .or_else(|| args.get("cmd"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                format!("Run {}", normalize_shell_head(cmd))
+            }
+            "read_file" => "Read".to_string(),
+            "edit" => "Edit".to_string(),
+            "write_file" => "Write".to_string(),
+            "grep" => "Search".to_string(),
+            "glob" => "Scan files".to_string(),
+            "web_fetch" => "Fetch page".to_string(),
+            "web_search" => "Search web".to_string(),
+            other => other.replace('_', " "),
+        };
+        if labels.last().map(String::as_str) != Some(label.as_str()) {
+            labels.push(label);
+        }
+    }
+    let base = labels.join(" → ");
+    if base.is_empty() {
+        format!("Workflow ({} steps)", steps.len())
+    } else {
+        redact_text(&base).text
+    }
+}
+
+/// Pure, deterministic hot-trace detector: scans recent sessions/turns for
+/// multi-step replayable tool sequences that succeeded >= 2 times and are not
+/// already covered by an existing compiled Reflex or dismissed by the user.
+pub fn detect_hot_reflex_suggestions(
+    sessions: &[HotTraceSessionInput],
+    existing_reflexes: &[ReflexRecord],
+    dismissed_signatures: &HashSet<String>,
+) -> Vec<ReflexSuggestion> {
+    let compiled_signatures: HashSet<String> = existing_reflexes
+        .iter()
+        .filter_map(|reflex| compute_reflex_signature(&reflex.steps))
+        .collect();
+
+    struct Bucket {
+        occurrence_count: u32,
+        step_count: u32,
+        tool_names: Vec<String>,
+        sample_session_id: String,
+        sample_session_title: String,
+        sample_steps: Vec<(String, Value)>,
+        last_seen_ms: i64,
+    }
+
+    let mut buckets: HashMap<String, Bucket> = HashMap::new();
+
+    for session in sessions {
+        let sequences = extract_turn_tool_sequences(&session.messages);
+        for seq in sequences {
+            let signature = compute_step_sequence_signature(&seq);
+            if compiled_signatures.contains(&signature) || dismissed_signatures.contains(&signature)
+            {
+                continue;
+            }
+            let tool_names: Vec<String> = seq.iter().map(|(name, _)| name.clone()).collect();
+            let step_count = u32::try_from(seq.len()).unwrap_or(u32::MAX);
+            match buckets.get_mut(&signature) {
+                Some(entry) => {
+                    entry.occurrence_count = entry.occurrence_count.saturating_add(1);
+                    if session.updated_at_ms >= entry.last_seen_ms {
+                        entry.last_seen_ms = session.updated_at_ms;
+                        entry.sample_session_id = session.session_id.clone();
+                        entry.sample_session_title = session.session_title.clone();
+                        entry.sample_steps = seq;
+                    }
+                }
+                None => {
+                    buckets.insert(
+                        signature,
+                        Bucket {
+                            occurrence_count: 1,
+                            step_count,
+                            tool_names,
+                            sample_session_id: session.session_id.clone(),
+                            sample_session_title: session.session_title.clone(),
+                            sample_steps: seq,
+                            last_seen_ms: session.updated_at_ms,
+                        },
+                    );
+                }
+            }
+        }
+    }
+
+    let mut suggestions: Vec<ReflexSuggestion> = buckets
+        .into_iter()
+        .filter(|(_, b)| b.occurrence_count >= MIN_HOT_TRACE_OCCURRENCES)
+        .map(|(signature, b)| ReflexSuggestion {
+            signature,
+            suggested_name: synthesize_suggestion_name(&b.sample_session_title, &b.sample_steps),
+            step_count: b.step_count,
+            occurrence_count: b.occurrence_count,
+            tool_names: b.tool_names,
+            sample_session_id: b.sample_session_id,
+            sample_session_title: redact_text(&b.sample_session_title).text,
+            last_seen_ms: b.last_seen_ms,
+        })
+        .collect();
+
+    suggestions.sort_by(|a, b| {
+        b.occurrence_count
+            .cmp(&a.occurrence_count)
+            .then_with(|| b.last_seen_ms.cmp(&a.last_seen_ms))
+            .then_with(|| a.signature.cmp(&b.signature))
+    });
+    suggestions.truncate(MAX_HOT_TRACE_SUGGESTIONS);
+    suggestions
 }
 
 pub fn compile_reflex_from_messages(
@@ -543,5 +851,152 @@ mod tests {
         );
         assert!(!failed_exit.passed);
         assert!(failed_exit.summary.contains("got 1"));
+    }
+
+    #[test]
+    fn non_replayable_tools_rejects_actual_coordinator_tools() {
+        assert!(!is_replayable_reflex_tool(SPAWN_AGENT_SESSION_TOOL_NAME));
+        assert!(!is_replayable_reflex_tool(SEND_SESSION_MESSAGE_TOOL_NAME));
+        assert!(!is_replayable_reflex_tool(LIST_PROJECT_SESSIONS_TOOL_NAME));
+        assert!(!is_replayable_reflex_tool(READ_SESSION_SUMMARY_TOOL_NAME));
+        assert!(is_replayable_reflex_tool("shell"));
+    }
+
+    fn turn_with_tools(steps: &[(&str, Value, bool)]) -> Vec<ChatMessage> {
+        let mut tool_calls = Vec::new();
+        let mut tool_results = Vec::new();
+        for (idx, (name, args, is_err)) in steps.iter().enumerate() {
+            let call_id = format!("c-{idx}");
+            tool_calls.push(ContentPart::ToolCall {
+                id: call_id.clone(),
+                name: (*name).to_string(),
+                arguments: args.clone(),
+            });
+            tool_results.push(ContentPart::ToolResult {
+                tool_call_id: call_id,
+                content: if *is_err { "boom" } else { "exit_code: 0\nok" }.to_string(),
+                is_error: *is_err,
+            });
+        }
+        vec![
+            ChatMessage {
+                role: MessageRole::User,
+                parts: vec![ContentPart::Text {
+                    text: "run workflow".to_string(),
+                }],
+            },
+            ChatMessage {
+                role: MessageRole::Assistant,
+                parts: tool_calls,
+            },
+            ChatMessage {
+                role: MessageRole::Tool,
+                parts: tool_results,
+            },
+        ]
+    }
+
+    #[test]
+    fn hot_trace_detector_surfaces_repeated_sequences_filters_non_replayable_and_deduplicates_compiled(
+    ) {
+        let s1 = HotTraceSessionInput {
+            session_id: "sess-1".to_string(),
+            session_title: "Verify Rust workspace".to_string(),
+            updated_at_ms: 1_000,
+            messages: turn_with_tools(&[
+                ("todo", json!({"items": []}), false),
+                ("read_file", json!({"path": "src/a.rs"}), false),
+                ("shell", json!({"command": "cargo test --workspace"}), false),
+            ]),
+        };
+        let s2 = HotTraceSessionInput {
+            session_id: "sess-2".to_string(),
+            session_title: "Check workspace tests".to_string(),
+            updated_at_ms: 2_000,
+            messages: turn_with_tools(&[
+                ("read_file", json!({"path": "src/b.rs"}), false),
+                ("shell", json!({"command": "cargo test --lib"}), false),
+            ]),
+        };
+        // Single-step sequence and failed-step sequence must not trigger suggestions.
+        let s3 = HotTraceSessionInput {
+            session_id: "sess-3".to_string(),
+            session_title: "Failed attempt".to_string(),
+            updated_at_ms: 3_000,
+            messages: turn_with_tools(&[
+                ("read_file", json!({"path": "src/c.rs"}), false),
+                ("shell", json!({"command": "cargo test"}), true),
+            ]),
+        };
+        // Non-replayable-only sequence must be ignored.
+        let s4 = HotTraceSessionInput {
+            session_id: "sess-4".to_string(),
+            session_title: "Meta only".to_string(),
+            updated_at_ms: 4_000,
+            messages: [
+                turn_with_tools(&[
+                    ("todo", json!({"items": []}), false),
+                    (SPAWN_AGENT_SESSION_TOOL_NAME, json!({"name": "a"}), false),
+                ]),
+                turn_with_tools(&[
+                    ("todo", json!({"items": []}), false),
+                    (SPAWN_AGENT_SESSION_TOOL_NAME, json!({"name": "b"}), false),
+                ]),
+            ]
+            .concat(),
+        };
+
+        let found =
+            detect_hot_reflex_suggestions(&[s1.clone(), s2.clone(), s3, s4], &[], &HashSet::new());
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].occurrence_count, 2);
+        assert_eq!(found[0].step_count, 2);
+        assert_eq!(found[0].tool_names, vec!["read_file", "shell"]);
+        assert_eq!(found[0].sample_session_id, "sess-2");
+        assert_eq!(found[0].suggested_name, "Check workspace tests");
+        assert_eq!(found[0].last_seen_ms, 2_000);
+
+        // Dismissing the signature suppresses it.
+        let mut dismissed = HashSet::new();
+        dismissed.insert(found[0].signature.clone());
+        assert!(
+            detect_hot_reflex_suggestions(&[s1.clone(), s2.clone()], &[], &dismissed).is_empty()
+        );
+
+        // An already-compiled Reflex with the same normalized sequence suppresses the suggestion.
+        let compiled = ReflexRecord {
+            id: "rx-1".to_string(),
+            project_id: "proj-1".to_string(),
+            name: "Existing Reflex".to_string(),
+            description: String::new(),
+            source_session_id: Some("sess-1".to_string()),
+            params: Vec::new(),
+            steps: vec![
+                ReflexStep {
+                    id: "step-1".to_string(),
+                    label: "Read file".to_string(),
+                    tool_name: "read_file".to_string(),
+                    arguments_json: r#"{"path":"src/lib.rs"}"#.to_string(),
+                    assertions: Vec::new(),
+                    continue_on_error: false,
+                },
+                ReflexStep {
+                    id: "step-2".to_string(),
+                    label: "Run tests".to_string(),
+                    tool_name: "shell".to_string(),
+                    arguments_json: r#"{"command":"cargo test --all"}"#.to_string(),
+                    assertions: Vec::new(),
+                    continue_on_error: false,
+                },
+            ],
+            allow_self_heal: true,
+            version: 1,
+            run_count: 1,
+            last_run_at_ms: None,
+            last_status: None,
+            created_at_ms: 1,
+            updated_at_ms: 1,
+        };
+        assert!(detect_hot_reflex_suggestions(&[s1, s2], &[compiled], &HashSet::new()).is_empty());
     }
 }

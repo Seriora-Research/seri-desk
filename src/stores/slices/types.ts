@@ -1,0 +1,1462 @@
+import type { StoreApi, UseBoundStore } from "zustand";
+import type {
+  AcpLoginOutcome,
+  AcpRuntimeStatus,
+  AddApiKeyAccountResult_Serialize,
+  AppInfo,
+  ApplyArenaOutcome_Serialize,
+  ApplyPersistentOutcome_Serialize,
+  ApplySwarmOutcome_Serialize,
+  ArchivistConfig_Deserialize,
+  ArchivistConfig_Serialize,
+  ArenaContenderSpec_Deserialize,
+  ArenaDefaultsConfig_Deserialize,
+  ArenaDefaultsConfig_Serialize,
+  ArenaRunView_Serialize,
+  AttachedImageView,
+  BrowserConfig_Deserialize,
+  BrowserRuntimeStatus_Serialize,
+  CatalogModel_Serialize,
+  CheckpointRecord,
+  CodexOAuthConfig,
+  CompactionOutcomeView,
+  CompiledReflexDraft_Serialize,
+  CreateAgentSessionRequest_Deserialize,
+  CreateLocalEndpointInput,
+  CreateProjectInput,
+  CreateScheduleInput_Deserialize,
+  CredentialAccountRecord_Serialize,
+  CredentialAccountsOverview_Serialize,
+  DesktopPreferences_Deserialize,
+  DesktopPreferences_Serialize,
+  DeviceFlowChallenge,
+  DiagnosticsReport_Serialize,
+  GrokOAuthConfig,
+  HooksTrustStatusView_Serialize,
+  InterruptRequest_Deserialize,
+  InterruptResponse_Deserialize,
+  IsolationLevel,
+  KeyValidationResult_Serialize,
+  LocalEndpointDiscovery_Serialize,
+  LocalEndpointRecord,
+  LocalModelOverrideRecord_Serialize,
+  LspConfig_Deserialize,
+  LspStatusOverview_Serialize,
+  McpRegistryServerEntry,
+  McpServerStatusView,
+  McpToolDescriptor,
+  MemoryAutoWriteRecord_Serialize,
+  MemoryConsolidateOutcome,
+  MemoryContentsView_Serialize,
+  MessageSearchHit,
+  ModelTier,
+  ModeProgressEvent_Deserialize,
+  PermissionMode,
+  PermissionPolicy_Deserialize,
+  PermissionPolicy_Serialize,
+  PersistentDefaultsConfig_Deserialize,
+  PersistentDefaultsConfig_Serialize,
+  PersistentRunView_Serialize,
+  PlanRecord_Serialize,
+  PlanStatus,
+  PluginSummary_Serialize,
+  PolicyEvolvePreview_Serialize,
+  PolicyEvolveProgress,
+  PolicyEvolveReport_Serialize,
+  PolicyOverviewView_Serialize,
+  Project,
+  ProviderStatusView_Serialize,
+  ReasoningEffort,
+  ReflexIsolationMode,
+  ReflexRecord_Serialize,
+  ReflexRunEvent_Deserialize,
+  ReflexRunRecord_Serialize,
+  ReflexSuggestion,
+  RestoreOutcome,
+  RestorePlan,
+  ReviewProposalView_Serialize,
+  RunPolicyEvolveInput_Deserialize,
+  SaveReflexInput_Deserialize,
+  SaveSubagentRoleRoutesInput,
+  SaveUserMcpServerInput_Deserialize,
+  SaveWebSearchConfigInput_Deserialize,
+  ScheduleRecord_Serialize,
+  ScheduleRunRecord_Serialize,
+  SecretScrubReport,
+  SendSessionMailRequest_Deserialize,
+  SendSessionMailResponse_Serialize,
+  SessionAgentState,
+  SessionMailRecord_Serialize,
+  SessionSummary,
+  SessionSummary_Serialize,
+  SessionTranscriptView_Serialize,
+  SkillSummaryView_Serialize,
+  SpeedMode,
+  StorageGcReport,
+  SubagentRoleRoutesView,
+  SubscriptionAccountView_Serialize,
+  SubscriptionsOverview_Serialize,
+  SwarmDefaultsConfig_Deserialize,
+  SwarmDefaultsConfig_Serialize,
+  SwarmRunView_Serialize,
+  TodoItem,
+  TrajectoryConfig,
+  TrajectoryStats_Serialize,
+  TurnEvent_Deserialize,
+  UndoToMessageOutcome_Serialize,
+  UpdateCheckResult_Serialize,
+  UpdateInstallResult_Serialize,
+  UpdateLocalEndpointInput_Deserialize,
+  UpdateProgressEvent,
+  UpdateProjectInput_Deserialize,
+  UpdateScheduleInput_Deserialize,
+  UpdateSessionAgentConfigRequest_Deserialize,
+  UpsertLocalModelOverrideInput_Deserialize,
+  WebSearchConfigView_Serialize,
+  WorktreeApplyOutcome,
+  WorktreeStatusView,
+} from "../../bindings/tauri";
+import type {
+  ModelExecutionPrefs,
+  SelectedModel,
+  SubagentActivityItem,
+  TurnMetadata,
+} from "../../features/chat/chatModels";
+import {
+  DEFAULT_PERMISSION_POLICY,
+  type DesktopClient,
+  GENERAL_PROJECT_ID,
+  type RuntimeMode,
+} from "../../lib/ipc";
+import type { createStreamBuffer } from "../../lib/streamBuffer";
+import type { ClearSessionLiveStateOptions, LiveStreamStoreHook } from "../liveStreamStore";
+
+export interface ActiveModeRunningIds {
+  arena: Record<string, boolean>;
+  persistent: Record<string, boolean>;
+  swarm: Record<string, boolean>;
+}
+
+export type SettingsSection =
+  | "general"
+  | "projects"
+  | "models"
+  | "permissions"
+  | "review"
+  | "automations"
+  | "extensions"
+  | "diagnostics";
+
+export type SettingsSubTab =
+  | "accounts"
+  | "catalog"
+  | "plugins"
+  | "lsp"
+  | "browser"
+  | "search-routing";
+
+export type SearchModalCategory = "all" | "conversations" | "projects" | "commands" | "settings";
+
+export interface ComposerDraftRequest {
+  sessionId: string;
+  text: string;
+  nonce: number;
+}
+
+export interface NavHistoryEntry {
+  projectId: string;
+  sessionId: string | null;
+}
+
+export interface SessionStateChangedEvent {
+  sessionId: string;
+  projectId: string;
+  agentState: SessionAgentState;
+  unreadMailCount: number;
+  updatedAtMs?: number;
+}
+
+export interface BackgroundTurnEvent {
+  sessionId: string;
+  projectId: string;
+  event: TurnEvent_Deserialize;
+}
+
+export interface MailboxUpdatedEvent {
+  projectId: string;
+  toSessionId: string;
+  fromSessionId: string | null;
+  unreadMailCount: number;
+}
+
+export interface SessionInterruptEvent {
+  sessionId: string;
+  projectId: string;
+  request: InterruptRequest_Deserialize;
+}
+
+export interface BrowserStateChangedEvent {
+  sessionId: string;
+  active: boolean;
+  currentUrl: string | null;
+}
+
+export interface MemoryUpdatedEvent {
+  projectId: string | null;
+  autoSavedCount: number;
+  stagedCount: number;
+  curatorModel: string;
+  summary: string | null;
+}
+
+export interface LiveReflexStepProgress {
+  stepId: string;
+  label: string;
+  toolName: string;
+  status: "pending" | "running" | "passed" | "healing" | "healed" | "failed" | "skipped";
+  durationMs: number;
+  tokensUsed: number;
+  healed: boolean;
+  healReason: string | null;
+  assertionSummary: string;
+  outputPreview: string;
+  error: string | null;
+}
+
+export interface LiveReflexRunState {
+  runId: string | null;
+  reflexId: string;
+  reflexName: string;
+  running: boolean;
+  totalSteps: number;
+  steps: LiveReflexStepProgress[];
+  completedRun: ReflexRunRecord_Serialize | null;
+}
+
+export interface AppState {
+  runtime: RuntimeMode;
+  appInfo: AppInfo | null;
+  projects: Project[];
+  activeProjectId: string;
+  includeArchived: boolean;
+  sessionsByProject: Record<string, SessionSummary[]>;
+  sessionsById: Record<string, SessionSummary>;
+  activeSessionId: string | null;
+  sidebarOpen: boolean;
+  settingsOpen: boolean;
+  activeSettingsSection: SettingsSection;
+  activeSettingsSubTab: SettingsSubTab | null;
+  newProjectModalOpen: boolean;
+  newAgentModalOpen: boolean;
+  splitSessionId: string | null;
+  worktreeStatusBySession: Record<string, WorktreeStatusView | null>;
+  loading: boolean;
+  error: string | null;
+  providerStatuses: ProviderStatusView_Serialize[];
+  providersLoading: boolean;
+  subscriptionsOverview: SubscriptionsOverview_Serialize | null;
+  subscriptionsLoading: boolean;
+  acpStatus: AcpRuntimeStatus | null;
+  acpLoading: boolean;
+  lspStatus: LspStatusOverview_Serialize | null;
+  lspLoading: boolean;
+  browserStatus: BrowserRuntimeStatus_Serialize | null;
+  browserLoading: boolean;
+  activeBrowserUrlBySession: Record<string, string>;
+  credentialAccounts: CredentialAccountsOverview_Serialize | null;
+  credentialAccountsLoading: boolean;
+  localDiscoveries: LocalEndpointDiscovery_Serialize[];
+  localLoading: boolean;
+  transcriptsBySession: Record<string, SessionTranscriptView_Serialize>;
+  transcriptLruOrder: string[];
+  activeStreamingSessionIds: Record<string, boolean>;
+  activePendingInterruptSessionIds: Record<string, boolean>;
+  activeModeRunningIds: ActiveModeRunningIds;
+  streamErrorBySession: Record<string, string | null>;
+  turnMetaBySession: Record<string, Record<number, TurnMetadata>>;
+  compactingBySession: Record<string, boolean>;
+  selectedModel: SelectedModel | null;
+  selectedEffort: ReasoningEffort;
+  selectedContextWindow: number | null;
+  selectedSpeedMode: SpeedMode;
+  modelPrefsByKey: Record<string, ModelExecutionPrefs>;
+  catalogModels: CatalogModel_Serialize[];
+  modelVisibility: Record<string, boolean>;
+  catalogLoading: boolean;
+  pendingInterruptBySession: Record<string, InterruptRequest_Deserialize | null>;
+  checkpointsBySession: Record<string, CheckpointRecord[]>;
+  globalPermissionPolicy: PermissionPolicy_Serialize;
+  projectPermissionPolicyByProject: Record<string, PermissionPolicy_Serialize>;
+  permissionPolicyLoading: boolean;
+  planMode: boolean;
+  plansBySession: Record<string, PlanRecord_Serialize[]>;
+  todosBySession: Record<string, TodoItem[]>;
+  subagentsBySession: Record<string, SubagentActivityItem[]>;
+  sessionMailBySession: Record<string, SessionMailRecord_Serialize[]>;
+  pendingReviews: ReviewProposalView_Serialize[];
+  reviewInboxLoading: boolean;
+  memoryContents: MemoryContentsView_Serialize | null;
+  archivistConfig: ArchivistConfig_Serialize | null;
+  memoryAutoWrites: MemoryAutoWriteRecord_Serialize[];
+  activeSkills: SkillSummaryView_Serialize[];
+  plugins: PluginSummary_Serialize[];
+  pluginsLoading: boolean;
+  mcpServers: McpServerStatusView[];
+  mcpLoading: boolean;
+  schedules: ScheduleRecord_Serialize[];
+  schedulesLoading: boolean;
+  scheduleRunsById: Record<string, ScheduleRunRecord_Serialize[]>;
+  projectHooks: HooksTrustStatusView_Serialize[];
+  hooksLoading: boolean;
+  diagnosticsReport: DiagnosticsReport_Serialize | null;
+  diagnosticsLoading: boolean;
+  lastGcReport: StorageGcReport | null;
+  lastScrubReport: SecretScrubReport | null;
+  trajectoryConfig: TrajectoryConfig | null;
+  trajectoryStats: TrajectoryStats_Serialize | null;
+  policyTier: ModelTier;
+  policyOverview: PolicyOverviewView_Serialize | null;
+  evolveModalOpen: boolean;
+  desktopPreferences: DesktopPreferences_Serialize | null;
+  updateCheckResult: UpdateCheckResult_Serialize | null;
+  updateProgress: UpdateProgressEvent | null;
+  updateInstalling: boolean;
+  updateInstalledVersion: string | null;
+  updateDismissedVersion: string | null;
+  updateInstallError: string | null;
+  webSearchConfig: WebSearchConfigView_Serialize | null;
+  subagentRoleRoutes: SubagentRoleRoutesView | null;
+  commandPaletteOpen: boolean;
+  commandPaletteCategory: SearchModalCategory;
+  checkpointsOpen: boolean;
+  composerDraftRequest: ComposerDraftRequest | null;
+  navHistory: NavHistoryEntry[];
+  navIndex: number;
+  reflexes: ReflexRecord_Serialize[];
+  reflexesLoading: boolean;
+  reflexesOpen: boolean;
+  reflexCompileDraft: CompiledReflexDraft_Serialize | null;
+  reflexRunsById: Record<string, ReflexRunRecord_Serialize[]>;
+  liveReflexRun: LiveReflexRunState | null;
+  reflexSuggestions: ReflexSuggestion[];
+  reflexSuggestionsLoading: boolean;
+  reflexOverlayBusy: boolean;
+  arenaOpen: boolean;
+  arenaDefaultsOnly: boolean;
+  arenaInitialPrompt: string;
+  arenaDefaults: ArenaDefaultsConfig_Serialize | null;
+  arenaRunning: boolean;
+  arenaRunningSessionId: string | null;
+  arenaCancellingSessionId: string | null;
+  arenaGrafting: boolean;
+  arenaGraftStatusBySession: Record<string, string | null>;
+  arenaApplying: boolean;
+  arenaRunsBySession: Record<string, ArenaRunView_Serialize>;
+  arenaAppliedNoticeBySession: Record<string, { label: string; files: string[] } | null>;
+  arenaPanelDismissedBySession: Record<string, boolean>;
+  persistentOpen: boolean;
+  persistentDefaultsOnly: boolean;
+  persistentInitialGoal: string;
+  persistentDefaults: PersistentDefaultsConfig_Serialize | null;
+  persistentRunsBySession: Record<string, PersistentRunView_Serialize>;
+  persistentApplying: boolean;
+  persistentAppliedNoticeBySession: Record<string, { files: string[] } | null>;
+  swarmOpen: boolean;
+  swarmDefaultsOnly: boolean;
+  swarmInitialPrompt: string;
+  swarmDefaults: SwarmDefaultsConfig_Serialize | null;
+  swarmRunsBySession: Record<string, SwarmRunView_Serialize>;
+  swarmApplying: boolean;
+  swarmAppliedNoticeBySession: Record<string, { files: string[] } | null>;
+}
+
+export interface AppActions {
+  bootstrap: () => Promise<void>;
+  selectProject: (projectId: string) => Promise<void>;
+  createProject: (input: CreateProjectInput) => Promise<Project | null>;
+  updateProject: (id: string, input: UpdateProjectInput_Deserialize) => Promise<Project | null>;
+  deleteProject: (id: string) => Promise<boolean>;
+  setIncludeArchived: (include: boolean) => Promise<void>;
+  selectSession: (sessionId: string | null, projectId?: string) => Promise<void>;
+  goBackSession: () => Promise<void>;
+  goForwardSession: () => Promise<void>;
+  setCheckpointsOpen: (open: boolean) => void;
+  toggleCheckpointsOpen: () => void;
+  startNewConversation: (projectId?: string) => Promise<void>;
+  createSession: (title?: string | null, projectId?: string) => Promise<SessionSummary | null>;
+  deleteSession: (id: string) => Promise<boolean>;
+  pickFolders: () => Promise<string[]>;
+  toggleSidebar: () => void;
+  openSettings: (section?: SettingsSection, subTab?: SettingsSubTab | null) => void;
+  closeSettings: () => void;
+  setActiveSettingsSection: (section: SettingsSection, subTab?: SettingsSubTab | null) => void;
+  setNewProjectModalOpen: (open: boolean) => void;
+  clearError: () => void;
+  refreshProviderStatuses: () => Promise<void>;
+  refreshSubscriptionsOverview: () => Promise<void>;
+  refreshAcpStatus: () => Promise<AcpRuntimeStatus | null>;
+  refreshAcpModels: () => Promise<CatalogModel_Serialize[]>;
+  startAcpLogin: () => Promise<AcpLoginOutcome>;
+  setAcpBinaryPath: (path: string | null) => Promise<AcpRuntimeStatus>;
+  refreshLspStatus: () => Promise<LspStatusOverview_Serialize | null>;
+  updateLspConfig: (config: LspConfig_Deserialize) => Promise<LspStatusOverview_Serialize>;
+  refreshBrowserStatus: () => Promise<BrowserRuntimeStatus_Serialize | null>;
+  updateBrowserConfig: (
+    config: BrowserConfig_Deserialize,
+  ) => Promise<BrowserRuntimeStatus_Serialize>;
+  closeSessionBrowser: (sessionId: string) => Promise<BrowserRuntimeStatus_Serialize>;
+  handleBrowserStateChanged: (event: BrowserStateChangedEvent) => void;
+  updateGrokOauthConfig: (config: GrokOAuthConfig) => Promise<GrokOAuthConfig>;
+  updateCodexOauthConfig: (config: CodexOAuthConfig) => Promise<CodexOAuthConfig>;
+  startGrokDeviceFlow: () => Promise<DeviceFlowChallenge>;
+  cancelSubscriptionConnect: (providerId: string) => Promise<void>;
+  refreshCredentialAccounts: () => Promise<CredentialAccountsOverview_Serialize>;
+  addApiKeyAccount: (
+    providerId: string,
+    label: string | null,
+    apiKey: string,
+    skipValidation: boolean,
+  ) => Promise<AddApiKeyAccountResult_Serialize>;
+  testApiKeyAccount: (accountId: string) => Promise<KeyValidationResult_Serialize>;
+  renameCredentialAccount: (
+    accountId: string,
+    label: string,
+  ) => Promise<CredentialAccountRecord_Serialize>;
+  setDefaultCredentialAccount: (accountId: string) => Promise<CredentialAccountsOverview_Serialize>;
+  deleteCredentialAccount: (accountId: string) => Promise<CredentialAccountsOverview_Serialize>;
+  completeGrokDeviceFlowAccount: (
+    deviceCode: string,
+    intervalSecs: number,
+    expiresInSecs: number,
+    label: string | null,
+    existingAccountId?: string | null,
+  ) => Promise<SubscriptionAccountView_Serialize>;
+  connectCodexSubscriptionAccount: (
+    label: string | null,
+    existingAccountId?: string | null,
+  ) => Promise<SubscriptionAccountView_Serialize>;
+  importExternalCodexAuthAccount: (
+    label: string | null,
+  ) => Promise<SubscriptionAccountView_Serialize>;
+  disconnectSubscriptionAccount: (
+    accountId: string,
+  ) => Promise<CredentialAccountsOverview_Serialize>;
+  discoverLocalEndpoints: () => Promise<void>;
+  createLocalEndpoint: (
+    input: CreateLocalEndpointInput,
+    apiKey?: string,
+  ) => Promise<LocalEndpointRecord>;
+  updateLocalEndpoint: (
+    id: string,
+    input: UpdateLocalEndpointInput_Deserialize,
+  ) => Promise<LocalEndpointRecord>;
+  deleteLocalEndpoint: (id: string) => Promise<void>;
+  upsertLocalModelOverride: (
+    input: UpsertLocalModelOverrideInput_Deserialize,
+  ) => Promise<LocalModelOverrideRecord_Serialize>;
+  deleteLocalModelOverride: (endpointId: string, modelId: string) => Promise<void>;
+  loadTranscript: (sessionId: string) => Promise<SessionTranscriptView_Serialize | null>;
+  sendMessage: (
+    text: string,
+    attachmentShas?: string[],
+    optimisticAttachments?: AttachedImageView[],
+    pendingFiles?: File[],
+  ) => Promise<void>;
+  cancelActiveTurn: (sessionId?: string) => Promise<void>;
+  compactActiveSession: (instructions?: string | null) => Promise<CompactionOutcomeView | null>;
+  forkFromMessage: (
+    sessionId: string,
+    upToSeq: number,
+    reRunWithModel?: SelectedModel | null,
+  ) => Promise<SessionSummary_Serialize | null>;
+  renameSession: (sessionId: string, title: string) => Promise<SessionSummary_Serialize | null>;
+  attachImage: (sessionId: string, file: File) => Promise<AttachedImageView | null>;
+  exportMarkdown: (sessionId: string) => Promise<string | null>;
+  setSelectedModel: (model: SelectedModel | null) => void;
+  selectModelWithPrefs: (model: SelectedModel, patch: ModelExecutionPrefs) => void;
+  setSelectedEffort: (effort: ReasoningEffort) => void;
+  setSelectedContextWindow: (tokens: number | null) => void;
+  setSelectedSpeedMode: (mode: SpeedMode) => void;
+  setModelVisibility: (updates: Record<string, boolean>) => Promise<void>;
+  refreshCatalog: (refreshRemote?: boolean) => Promise<void>;
+  handleCatalogUpdated: (payload?: unknown) => Promise<void>;
+  loadPermissionPolicy: (projectId?: string | null) => Promise<PermissionPolicy_Serialize | null>;
+  savePermissionPolicy: (
+    projectId: string | null,
+    policy: PermissionPolicy_Deserialize,
+  ) => Promise<PermissionPolicy_Serialize>;
+  resetProjectPermissionPolicy: (projectId: string) => Promise<PermissionPolicy_Serialize>;
+  setActiveProjectPermissionMode: (
+    mode: PermissionMode,
+  ) => Promise<PermissionPolicy_Serialize | null>;
+  resolveInterrupt: (
+    sessionId: string,
+    interruptId: string,
+    response: InterruptResponse_Deserialize,
+  ) => Promise<void>;
+  loadCheckpoints: (sessionId: string) => Promise<CheckpointRecord[]>;
+  previewRestore: (sessionId: string, checkpointId: string) => Promise<RestorePlan>;
+  restoreCheckpoint: (sessionId: string, checkpointId: string) => Promise<RestoreOutcome>;
+  undoLastCheckpoint: (sessionId: string) => Promise<RestoreOutcome>;
+  undoToMessage: (
+    sessionId: string,
+    messageSeq: number,
+  ) => Promise<UndoToMessageOutcome_Serialize | null>;
+  clearComposerDraftRequest: () => void;
+  openPathInOs: (path: string) => Promise<void>;
+  setPlanMode: (enabled: boolean) => void;
+  togglePlanMode: () => void;
+  loadSessionPlans: (sessionId: string) => Promise<PlanRecord_Serialize[]>;
+  loadSessionMail: (sessionId: string) => Promise<SessionMailRecord_Serialize[]>;
+  decidePlan: (
+    planId: string,
+    status: PlanStatus,
+    feedback?: string | null,
+  ) => Promise<PlanRecord_Serialize>;
+  approveAndExecutePlan: (plan: PlanRecord_Serialize) => Promise<void>;
+  requestPlanChanges: (plan: PlanRecord_Serialize, feedback: string) => Promise<void>;
+  declinePlan: (plan: PlanRecord_Serialize) => Promise<void>;
+  loadPendingReviews: () => Promise<ReviewProposalView_Serialize[]>;
+  approveReviewProposal: (
+    id: string,
+    editedContent?: string | null,
+    expectedBaseSha256?: string | null,
+  ) => Promise<void>;
+  rejectReviewProposal: (id: string) => Promise<void>;
+  loadMemoryAndSkills: (projectId?: string | null) => Promise<void>;
+  saveMemoryContent: (scope: string, projectId: string | null, content: string) => Promise<void>;
+  updateArchivistConfig: (
+    config: ArchivistConfig_Deserialize,
+  ) => Promise<ArchivistConfig_Serialize>;
+  undoMemoryAutoWrite: (id: string) => Promise<MemoryAutoWriteRecord_Serialize[]>;
+  consolidateMemory: (projectId?: string | null) => Promise<MemoryConsolidateOutcome>;
+  handleMemoryUpdated: (payload: MemoryUpdatedEvent) => void;
+  openEvolveModal: () => void;
+  closeEvolveModal: () => void;
+  loadPolicyOverview: (tier?: ModelTier) => Promise<PolicyOverviewView_Serialize>;
+  savePolicyContent: (
+    tier: ModelTier,
+    content: string,
+    note?: string | null,
+  ) => Promise<PolicyOverviewView_Serialize>;
+  rollbackPolicyVersion: (
+    tier: ModelTier,
+    version: number,
+  ) => Promise<PolicyOverviewView_Serialize>;
+  previewPolicyEvolve: (
+    input: RunPolicyEvolveInput_Deserialize,
+  ) => Promise<PolicyEvolvePreview_Serialize>;
+  runPolicyEvolve: (
+    input: RunPolicyEvolveInput_Deserialize,
+    onProgress?: (event: PolicyEvolveProgress) => void,
+  ) => Promise<PolicyEvolveReport_Serialize>;
+  loadPluginsAndMcp: (projectId?: string | null) => Promise<void>;
+  installPluginFromFolder: (sourceDir: string) => Promise<PluginSummary_Serialize>;
+  installPluginFromGithub: (source: string) => Promise<PluginSummary_Serialize>;
+  setPluginEnabled: (
+    pluginId: string,
+    scopeKey: string,
+    enabled: boolean,
+  ) => Promise<PluginSummary_Serialize>;
+  uninstallPlugin: (pluginId: string) => Promise<void>;
+  approveMcpStdioServer: (projectId: string, serverName: string) => Promise<void>;
+  refreshMcpServerTools: (projectId: string, serverName: string) => Promise<McpToolDescriptor[]>;
+  saveUserMcpServer: (
+    projectId: string,
+    input: SaveUserMcpServerInput_Deserialize,
+  ) => Promise<McpServerStatusView>;
+  setUserMcpServerEnabled: (
+    projectId: string,
+    serverName: string,
+    enabled: boolean,
+  ) => Promise<void>;
+  deleteUserMcpServer: (projectId: string, serverName: string) => Promise<void>;
+  searchMcpRegistry: (query: string, limit?: number | null) => Promise<McpRegistryServerEntry[]>;
+  setCommandPaletteOpen: (open: boolean, category?: SearchModalCategory) => void;
+  setCommandPaletteCategory: (category: SearchModalCategory) => void;
+  toggleCommandPalette: (category?: SearchModalCategory) => void;
+  searchSessions: (
+    query: string,
+    projectId?: string | null,
+    limit?: number | null,
+  ) => Promise<MessageSearchHit[]>;
+  loadSchedules: (projectId?: string | null) => Promise<ScheduleRecord_Serialize[]>;
+  createSchedule: (input: CreateScheduleInput_Deserialize) => Promise<ScheduleRecord_Serialize>;
+  updateSchedule: (
+    id: string,
+    input: UpdateScheduleInput_Deserialize,
+  ) => Promise<ScheduleRecord_Serialize>;
+  deleteSchedule: (id: string) => Promise<boolean>;
+  pauseSchedule: (id: string, reason?: string | null) => Promise<ScheduleRecord_Serialize>;
+  resumeSchedule: (id: string) => Promise<ScheduleRecord_Serialize>;
+  runScheduleNow: (id: string) => Promise<ScheduleRunRecord_Serialize>;
+  loadScheduleRuns: (
+    scheduleId: string,
+    limit?: number | null,
+  ) => Promise<ScheduleRunRecord_Serialize[]>;
+  loadProjectHooks: (projectId?: string) => Promise<HooksTrustStatusView_Serialize[]>;
+  approveHooksDir: (projectId: string, dirPath: string) => Promise<HooksTrustStatusView_Serialize>;
+  revokeHooksDir: (projectId: string, dirPath: string) => Promise<boolean>;
+  runDiagnostics: (projectId?: string | null) => Promise<DiagnosticsReport_Serialize>;
+  runStorageGc: () => Promise<StorageGcReport>;
+  runSecretScrub: () => Promise<SecretScrubReport>;
+  loadTrajectoryTelemetry: () => Promise<void>;
+  updateTrajectoryConfig: (config: TrajectoryConfig) => Promise<TrajectoryConfig>;
+  exportTrajectoriesJsonl: (projectId?: string | null) => Promise<string>;
+  clearTrajectories: () => Promise<number>;
+  loadDesktopPreferences: () => Promise<DesktopPreferences_Serialize>;
+  updateDesktopPreferences: (
+    preferences: DesktopPreferences_Deserialize,
+  ) => Promise<DesktopPreferences_Serialize>;
+  checkForUpdates: () => Promise<UpdateCheckResult_Serialize>;
+  checkForUpdatesSilent: () => Promise<UpdateCheckResult_Serialize | null>;
+  handleUpdateProgressEvent: (event: UpdateProgressEvent) => void;
+  installAvailableUpdate: () => Promise<UpdateInstallResult_Serialize | null>;
+  relaunchApp: () => Promise<void>;
+  finishStartup: () => Promise<void>;
+  dismissUpdateBanner: (version: string) => void;
+  loadWebSearchConfig: () => Promise<WebSearchConfigView_Serialize>;
+  saveWebSearchConfig: (
+    input: SaveWebSearchConfigInput_Deserialize,
+  ) => Promise<WebSearchConfigView_Serialize>;
+  loadSubagentRoleRoutes: () => Promise<SubagentRoleRoutesView>;
+  saveSubagentRoleRoutes: (input: SaveSubagentRoleRoutesInput) => Promise<SubagentRoleRoutesView>;
+  setNewAgentModalOpen: (open: boolean) => void;
+  setSplitSessionId: (sessionId: string | null) => Promise<void>;
+  createAgentSession: (
+    input: CreateAgentSessionRequest_Deserialize,
+    selectCreated?: boolean,
+  ) => Promise<SessionSummary_Serialize | null>;
+  updateSessionAgentConfig: (
+    input: UpdateSessionAgentConfigRequest_Deserialize,
+  ) => Promise<SessionSummary_Serialize | null>;
+  sendSessionMail: (
+    input: SendSessionMailRequest_Deserialize,
+  ) => Promise<SendSessionMailResponse_Serialize | null>;
+  refreshWorktreeStatus: (sessionId: string) => Promise<WorktreeStatusView | null>;
+  applySessionWorktree: (sessionId: string) => Promise<WorktreeApplyOutcome | null>;
+  discardSessionWorktree: (sessionId: string) => Promise<SessionSummary_Serialize | null>;
+  pruneOrphanWorktrees: () => Promise<number>;
+  handleSessionStateChanged: (payload: SessionStateChangedEvent) => void;
+  handleBackgroundTurnEvent: (payload: BackgroundTurnEvent) => void;
+  handleMailboxUpdated: (payload: MailboxUpdatedEvent) => void;
+  handleSessionInterruptRequested: (payload: SessionInterruptEvent) => void;
+  openReflexes: () => void;
+  closeReflexes: () => void;
+  loadReflexes: (projectId?: string | null) => Promise<void>;
+  compileSessionToReflex: (
+    sessionId?: string | null,
+  ) => Promise<CompiledReflexDraft_Serialize | null>;
+  dismissReflexCompileDraft: () => void;
+  saveReflex: (input: SaveReflexInput_Deserialize) => Promise<ReflexRecord_Serialize | null>;
+  deleteReflex: (id: string) => Promise<boolean>;
+  runReflex: (
+    reflexId: string,
+    paramValues?: Record<string, string>,
+    isolation?: ReflexIsolationMode,
+  ) => Promise<ReflexRunRecord_Serialize | null>;
+  cancelReflexRun: (runId: string) => Promise<boolean>;
+  loadReflexRuns: (reflexId: string, limit?: number) => Promise<void>;
+  loadReflexSuggestions: (projectId?: string | null) => Promise<void>;
+  dismissReflexSuggestion: (signature: string, projectId?: string | null) => Promise<boolean>;
+  applyReflexOverlay: (runId: string) => Promise<ReflexRunRecord_Serialize | null>;
+  discardReflexOverlay: (runId: string) => Promise<ReflexRunRecord_Serialize | null>;
+  handleReflexRunEvent: (event: ReflexRunEvent_Deserialize) => void;
+  openArena: (initialPrompt?: string, options?: { defaultsOnly?: boolean }) => void;
+  closeArena: () => void;
+  loadArenaDefaults: (projectId?: string | null) => Promise<ArenaDefaultsConfig_Serialize | null>;
+  saveArenaDefaults: (
+    config: ArenaDefaultsConfig_Deserialize,
+    projectId?: string | null,
+  ) => Promise<ArenaDefaultsConfig_Serialize | null>;
+  launchQuickArena: (prompt: string) => Promise<ArenaRunView_Serialize | null>;
+  runArena: (input: {
+    prompt: string;
+    isolation: IsolationLevel;
+    contenders: ArenaContenderSpec_Deserialize[];
+    verifyCommand?: string | null;
+    autoGraft?: boolean;
+    judge?: ArenaContenderSpec_Deserialize | null;
+    saveAsDefaults?: boolean;
+    targetSessionId?: string;
+  }) => Promise<ArenaRunView_Serialize | null>;
+  cancelArenaRun: (sessionId?: string) => Promise<boolean>;
+  discardArenaRun: (sessionId?: string) => Promise<void>;
+  dismissInlineArenaPanel: (sessionId: string) => void;
+  applyArenaLane: (
+    laneId: string,
+    sessionId?: string,
+  ) => Promise<ApplyArenaOutcome_Serialize | null>;
+  graftArenaLanes: (
+    judge: ArenaContenderSpec_Deserialize,
+    instructions?: string | null,
+    sessionId?: string,
+  ) => Promise<ArenaRunView_Serialize | null>;
+  applyArenaGraft: (sessionId?: string) => Promise<ApplyArenaOutcome_Serialize | null>;
+  openPersistent: (initialGoal?: string, options?: { defaultsOnly?: boolean }) => void;
+  closePersistent: () => void;
+  loadPersistentDefaults: (
+    projectId?: string | null,
+  ) => Promise<PersistentDefaultsConfig_Serialize | null>;
+  savePersistentDefaults: (
+    config: PersistentDefaultsConfig_Deserialize,
+    projectId?: string | null,
+  ) => Promise<PersistentDefaultsConfig_Serialize | null>;
+  loadPersistentRunForSession: (sessionId: string) => Promise<PersistentRunView_Serialize | null>;
+  launchQuickPersistent: (goal: string) => Promise<PersistentRunView_Serialize | null>;
+  startPersistentRun: (input: {
+    goal: string;
+    doneCriteria?: string[];
+    isolation: IsolationLevel;
+    model: ArenaContenderSpec_Deserialize;
+    verifyCommand?: string | null;
+    deadlineSecs?: number | null;
+    maxCycles?: number | null;
+    tokenBudget?: number | null;
+    costBudgetUsd?: number | null;
+    enableSelfAudit?: boolean | null;
+    saveAsDefaults?: boolean;
+    targetSessionId?: string;
+  }) => Promise<PersistentRunView_Serialize | null>;
+  pausePersistentRun: (sessionId?: string) => Promise<PersistentRunView_Serialize | null>;
+  resumePersistentRun: (
+    sessionId?: string,
+    steerNote?: string | null,
+  ) => Promise<PersistentRunView_Serialize | null>;
+  steerPersistentRun: (
+    message: string,
+    sessionId?: string,
+  ) => Promise<PersistentRunView_Serialize | null>;
+  cancelPersistentRun: (sessionId?: string) => Promise<PersistentRunView_Serialize | null>;
+  applyPersistentRun: (sessionId?: string) => Promise<ApplyPersistentOutcome_Serialize | null>;
+  discardPersistentRun: (sessionId?: string) => Promise<void>;
+  openSwarm: (initialPrompt?: string, options?: { defaultsOnly?: boolean }) => void;
+  closeSwarm: () => void;
+  loadSwarmDefaults: (projectId?: string | null) => Promise<SwarmDefaultsConfig_Serialize | null>;
+  saveSwarmDefaults: (
+    config: SwarmDefaultsConfig_Deserialize,
+    projectId?: string | null,
+  ) => Promise<SwarmDefaultsConfig_Serialize | null>;
+  loadSwarmRunForSession: (sessionId: string) => Promise<SwarmRunView_Serialize | null>;
+  launchQuickSwarm: (prompt: string) => Promise<SwarmRunView_Serialize | null>;
+  runSwarm: (input: {
+    prompt: string;
+    isolation: IsolationLevel;
+    coordinator: ArenaContenderSpec_Deserialize;
+    workerModel?: ArenaContenderSpec_Deserialize | null;
+    maxWorkers?: number | null;
+    verifyCommand?: string | null;
+    saveAsDefaults?: boolean;
+    targetSessionId?: string;
+  }) => Promise<SwarmRunView_Serialize | null>;
+  cancelSwarmRun: (sessionId?: string) => Promise<SwarmRunView_Serialize | null>;
+  cancelSwarmWorker: (
+    workerId: string,
+    sessionId?: string,
+  ) => Promise<SwarmRunView_Serialize | null>;
+  sendSwarmMessage: (
+    targetHandle: string,
+    body: string,
+    sessionId?: string,
+  ) => Promise<SwarmRunView_Serialize | null>;
+  applySwarmRun: (sessionId?: string) => Promise<ApplySwarmOutcome_Serialize | null>;
+  discardSwarmRun: (sessionId?: string) => Promise<void>;
+  handleModeProgressEvent: (event: ModeProgressEvent_Deserialize) => void;
+  clearSessionLiveState: (sessionId: string, options?: ClearSessionLiveStateOptions) => void;
+  reset: () => void;
+}
+
+export type AppStore = AppState & AppActions;
+export type AppStoreHook = UseBoundStore<StoreApi<AppStore>>;
+
+export const MAX_CACHED_TRANSCRIPTS = 15;
+
+export function omitKey<T>(record: Record<string, T>, key: string): Record<string, T> {
+  if (!(key in record)) {
+    return record;
+  }
+  const next = { ...record };
+  delete next[key];
+  return next;
+}
+
+export function evictSessionData(state: AppState, sessionId: string): Partial<AppState> {
+  const nextLruOrder = state.transcriptLruOrder.includes(sessionId)
+    ? state.transcriptLruOrder.filter((id) => id !== sessionId)
+    : state.transcriptLruOrder;
+
+  return {
+    transcriptsBySession: omitKey(state.transcriptsBySession, sessionId),
+    transcriptLruOrder: nextLruOrder,
+    turnMetaBySession: omitKey(state.turnMetaBySession, sessionId),
+    checkpointsBySession: omitKey(state.checkpointsBySession, sessionId),
+    plansBySession: omitKey(state.plansBySession, sessionId),
+    todosBySession: omitKey(state.todosBySession, sessionId),
+    subagentsBySession: omitKey(state.subagentsBySession, sessionId),
+    sessionMailBySession: omitKey(state.sessionMailBySession, sessionId),
+    activeBrowserUrlBySession: omitKey(state.activeBrowserUrlBySession, sessionId),
+    worktreeStatusBySession: omitKey(state.worktreeStatusBySession, sessionId),
+    compactingBySession: omitKey(state.compactingBySession, sessionId),
+    pendingInterruptBySession: omitKey(state.pendingInterruptBySession, sessionId),
+    streamErrorBySession: omitKey(state.streamErrorBySession, sessionId),
+    arenaGraftStatusBySession: omitKey(state.arenaGraftStatusBySession, sessionId),
+    arenaRunsBySession: omitKey(state.arenaRunsBySession, sessionId),
+    arenaAppliedNoticeBySession: omitKey(state.arenaAppliedNoticeBySession, sessionId),
+    arenaPanelDismissedBySession: omitKey(state.arenaPanelDismissedBySession, sessionId),
+    persistentRunsBySession: omitKey(state.persistentRunsBySession, sessionId),
+    persistentAppliedNoticeBySession: omitKey(state.persistentAppliedNoticeBySession, sessionId),
+    swarmRunsBySession: omitKey(state.swarmRunsBySession, sessionId),
+    swarmAppliedNoticeBySession: omitKey(state.swarmAppliedNoticeBySession, sessionId),
+  };
+}
+
+export function buildSessionsById(
+  sessionsByProject: Record<string, SessionSummary[]>,
+): Record<string, SessionSummary> {
+  const byId: Record<string, SessionSummary> = {};
+  for (const list of Object.values(sessionsByProject)) {
+    for (const session of list) {
+      byId[session.id] = session;
+    }
+  }
+  return byId;
+}
+
+export function setFlagInRecord(
+  prev: Record<string, boolean>,
+  key: string,
+  active: boolean,
+): Record<string, boolean> {
+  const current = Boolean(prev[key]);
+  if (current === active) {
+    return prev;
+  }
+  if (active) {
+    return { ...prev, [key]: true };
+  }
+  const next = { ...prev };
+  delete next[key];
+  return next;
+}
+
+export function booleanRecordsEqual(
+  a: Readonly<Record<string, boolean>>,
+  b: Readonly<Record<string, boolean>>,
+): boolean {
+  const keysA = Object.keys(a);
+  const keysB = Object.keys(b);
+  if (keysA.length !== keysB.length) {
+    return false;
+  }
+  for (const key of keysA) {
+    if (a[key] !== b[key]) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export function isPersistentStatusActive(status: PersistentRunView_Serialize["status"]): boolean {
+  return (
+    status === "planning" ||
+    status === "working" ||
+    status === "verifying" ||
+    status === "auditing" ||
+    status === "resting"
+  );
+}
+
+export function isSwarmStatusActive(status: SwarmRunView_Serialize["status"]): boolean {
+  return (
+    status === "planning" ||
+    status === "running" ||
+    status === "integrating" ||
+    status === "verifying"
+  );
+}
+
+export const SWARM_PROGRESS_COALESCE_MS = 300;
+export const SWARM_TERMINAL_PHASES = new Set<string>([
+  "ready",
+  "applied",
+  "discarded",
+  "failed",
+  "cancelled",
+]);
+
+export interface SwarmProgressCoalesceEntry {
+  timer: ReturnType<typeof globalThis.setTimeout> | null;
+  runInFlight: boolean;
+  sessionsInFlight: boolean;
+  pendingRun: boolean;
+  pendingRunImmediate: boolean;
+  pendingSessionsProjectId: string | null;
+  pendingSessionsImmediate: boolean;
+  lastRunId: string | null;
+  lastPhase: string | null;
+  disposed: boolean;
+}
+
+export function syncPendingInterruptIds(
+  prev: Record<string, boolean>,
+  pendingBySession: Record<string, InterruptRequest_Deserialize | null>,
+): Record<string, boolean> {
+  const next: Record<string, boolean> = {};
+  for (const [id, request] of Object.entries(pendingBySession)) {
+    if (request !== null) {
+      next[id] = true;
+    }
+  }
+  return booleanRecordsEqual(prev, next) ? prev : next;
+}
+
+export function syncModeRunningIds(
+  prev: ActiveModeRunningIds,
+  arenaRunningSessionId: string | null,
+  persistentRunsBySession: Record<string, PersistentRunView_Serialize>,
+  swarmRunsBySession: Record<string, SwarmRunView_Serialize>,
+): ActiveModeRunningIds {
+  const nextArena: Record<string, boolean> = arenaRunningSessionId
+    ? { [arenaRunningSessionId]: true }
+    : {};
+  const nextPersistent: Record<string, boolean> = {};
+  for (const [id, run] of Object.entries(persistentRunsBySession)) {
+    if (isPersistentStatusActive(run.status)) {
+      nextPersistent[id] = true;
+    }
+  }
+  const nextSwarm: Record<string, boolean> = {};
+  for (const [id, run] of Object.entries(swarmRunsBySession)) {
+    if (isSwarmStatusActive(run.status)) {
+      nextSwarm[id] = true;
+    }
+  }
+  const arenaSame = booleanRecordsEqual(prev.arena, nextArena);
+  const persistentSame = booleanRecordsEqual(prev.persistent, nextPersistent);
+  const swarmSame = booleanRecordsEqual(prev.swarm, nextSwarm);
+  if (arenaSame && persistentSame && swarmSame) {
+    return prev;
+  }
+  return {
+    arena: arenaSame ? prev.arena : nextArena,
+    persistent: persistentSame ? prev.persistent : nextPersistent,
+    swarm: swarmSame ? prev.swarm : nextSwarm,
+  };
+}
+
+export function enrichDerivedAppStatePatch(
+  state: AppStore,
+  patch: AppStore | Partial<AppStore>,
+): AppStore | Partial<AppStore> {
+  if (!patch || patch === state) {
+    return patch;
+  }
+  let extra: Partial<AppState> | null = null;
+  if (
+    "sessionsByProject" in patch &&
+    patch.sessionsByProject !== undefined &&
+    !("sessionsById" in patch)
+  ) {
+    extra = { sessionsById: buildSessionsById(patch.sessionsByProject) };
+  }
+  if (
+    "pendingInterruptBySession" in patch &&
+    patch.pendingInterruptBySession !== undefined &&
+    !("activePendingInterruptSessionIds" in patch)
+  ) {
+    const nextInterruptIds = syncPendingInterruptIds(
+      state.activePendingInterruptSessionIds,
+      patch.pendingInterruptBySession,
+    );
+    if (nextInterruptIds !== state.activePendingInterruptSessionIds) {
+      extra = { ...(extra ?? {}), activePendingInterruptSessionIds: nextInterruptIds };
+    }
+  }
+  if (
+    ("arenaRunningSessionId" in patch ||
+      "persistentRunsBySession" in patch ||
+      "swarmRunsBySession" in patch) &&
+    !("activeModeRunningIds" in patch)
+  ) {
+    const nextArenaId =
+      "arenaRunningSessionId" in patch
+        ? (patch.arenaRunningSessionId ?? null)
+        : state.arenaRunningSessionId;
+    const nextPersistent =
+      "persistentRunsBySession" in patch && patch.persistentRunsBySession !== undefined
+        ? patch.persistentRunsBySession
+        : state.persistentRunsBySession;
+    const nextSwarm =
+      "swarmRunsBySession" in patch && patch.swarmRunsBySession !== undefined
+        ? patch.swarmRunsBySession
+        : state.swarmRunsBySession;
+    const nextModeIds = syncModeRunningIds(
+      state.activeModeRunningIds,
+      nextArenaId,
+      nextPersistent,
+      nextSwarm,
+    );
+    if (nextModeIds !== state.activeModeRunningIds) {
+      extra = { ...(extra ?? {}), activeModeRunningIds: nextModeIds };
+    }
+  }
+  return extra ? { ...patch, ...extra } : patch;
+}
+
+export function createInitialAppState(runtime: RuntimeMode): AppState {
+  return {
+    runtime,
+    appInfo: null,
+    projects: [],
+    activeProjectId: GENERAL_PROJECT_ID,
+    includeArchived: false,
+    sessionsByProject: {},
+    sessionsById: {},
+    activeSessionId: null,
+    sidebarOpen: true,
+    settingsOpen: false,
+    activeSettingsSection: "general",
+    activeSettingsSubTab: null,
+    newProjectModalOpen: false,
+    newAgentModalOpen: false,
+    splitSessionId: null,
+    worktreeStatusBySession: {},
+    loading: false,
+    error: null,
+    providerStatuses: [],
+    providersLoading: false,
+    subscriptionsOverview: null,
+    subscriptionsLoading: false,
+    acpStatus: null,
+    acpLoading: false,
+    lspStatus: null,
+    lspLoading: false,
+    browserStatus: null,
+    browserLoading: false,
+    activeBrowserUrlBySession: {},
+    credentialAccounts: null,
+    credentialAccountsLoading: false,
+    localDiscoveries: [],
+    localLoading: false,
+    transcriptsBySession: {},
+    transcriptLruOrder: [],
+    activeStreamingSessionIds: {},
+    activePendingInterruptSessionIds: {},
+    activeModeRunningIds: { arena: {}, persistent: {}, swarm: {} },
+    streamErrorBySession: {},
+    turnMetaBySession: {},
+    compactingBySession: {},
+    selectedModel: null,
+    selectedEffort: "medium",
+    selectedContextWindow: null,
+    selectedSpeedMode: "standard",
+    modelPrefsByKey: {},
+    catalogModels: [],
+    modelVisibility: {},
+    catalogLoading: false,
+    pendingInterruptBySession: {},
+    checkpointsBySession: {},
+    globalPermissionPolicy: { ...DEFAULT_PERMISSION_POLICY },
+    projectPermissionPolicyByProject: {},
+    permissionPolicyLoading: false,
+    planMode: false,
+    plansBySession: {},
+    todosBySession: {},
+    subagentsBySession: {},
+    sessionMailBySession: {},
+    pendingReviews: [],
+    reviewInboxLoading: false,
+    memoryContents: null,
+    archivistConfig: null,
+    memoryAutoWrites: [],
+    activeSkills: [],
+    plugins: [],
+    pluginsLoading: false,
+    mcpServers: [],
+    mcpLoading: false,
+    schedules: [],
+    schedulesLoading: false,
+    scheduleRunsById: {},
+    projectHooks: [],
+    hooksLoading: false,
+    diagnosticsReport: null,
+    diagnosticsLoading: false,
+    lastGcReport: null,
+    lastScrubReport: null,
+    trajectoryConfig: null,
+    trajectoryStats: null,
+    policyTier: "frontier",
+    policyOverview: null,
+    evolveModalOpen: false,
+    desktopPreferences: null,
+    updateCheckResult: null,
+    updateProgress: null,
+    updateInstalling: false,
+    updateInstalledVersion: null,
+    updateDismissedVersion: null,
+    updateInstallError: null,
+    webSearchConfig: null,
+    subagentRoleRoutes: null,
+    commandPaletteOpen: false,
+    commandPaletteCategory: "all",
+    checkpointsOpen: false,
+    composerDraftRequest: null,
+    navHistory: [],
+    navIndex: -1,
+    reflexes: [],
+    reflexesLoading: false,
+    reflexesOpen: false,
+    reflexCompileDraft: null,
+    reflexRunsById: {},
+    liveReflexRun: null,
+    reflexSuggestions: [],
+    reflexSuggestionsLoading: false,
+    reflexOverlayBusy: false,
+    arenaOpen: false,
+    arenaDefaultsOnly: false,
+    arenaInitialPrompt: "",
+    arenaDefaults: null,
+    arenaRunning: false,
+    arenaRunningSessionId: null,
+    arenaCancellingSessionId: null,
+    arenaGrafting: false,
+    arenaGraftStatusBySession: {},
+    arenaApplying: false,
+    arenaRunsBySession: {},
+    arenaAppliedNoticeBySession: {},
+    arenaPanelDismissedBySession: {},
+    persistentOpen: false,
+    persistentDefaultsOnly: false,
+    persistentInitialGoal: "",
+    persistentDefaults: null,
+    persistentRunsBySession: {},
+    persistentApplying: false,
+    persistentAppliedNoticeBySession: {},
+    swarmOpen: false,
+    swarmDefaultsOnly: false,
+    swarmInitialPrompt: "",
+    swarmDefaults: null,
+    swarmRunsBySession: {},
+    swarmApplying: false,
+    swarmAppliedNoticeBySession: {},
+  };
+}
+
+export function resolveFallbackProjectId(
+  projects: readonly Project[],
+  preferredId: string,
+): string {
+  if (projects.some((project) => project.id === preferredId)) {
+    return preferredId;
+  }
+  if (projects.some((project) => project.id === GENERAL_PROJECT_ID)) {
+    return GENERAL_PROJECT_ID;
+  }
+  return projects[0]?.id ?? GENERAL_PROJECT_ID;
+}
+
+export type StoreSet = StoreApi<AppStore>["setState"];
+export type StoreGet = StoreApi<AppStore>["getState"];
+
+export interface StoreSliceContext {
+  client: DesktopClient;
+  liveStreamStore: LiveStreamStoreHook;
+  set: StoreSet;
+  get: StoreGet;
+  nextPolicySeq: (pid: string | null) => number;
+  isPolicySeqCurrent: (pid: string | null, seq: number) => boolean;
+  nextDesktopPrefsSeq: () => number;
+  isDesktopPrefsSeqCurrent: (seq: number) => boolean;
+  foregroundCompletedAt: Map<string, number>;
+  foregroundActiveSessions: Set<string>;
+  backgroundStreamBuffers: Map<string, ReturnType<typeof createStreamBuffer>>;
+  checkedNoPersistentSessions: Set<string>;
+  checkedNoSwarmSessions: Set<string>;
+  inFlightCheckpoints: Map<string, Promise<CheckpointRecord[]>>;
+  getOrCreateBackgroundStreamBuffer: (sessionId: string) => ReturnType<typeof createStreamBuffer>;
+  disposeBackgroundStreamBuffer: (sessionId: string) => void;
+  clearSwarmProgressCoalescer: (sessionId: string) => void;
+  clearAllSwarmProgressCoalescers: () => void;
+  cleanupSessionSideEffects: (sessionId: string) => void;
+  applyTranscriptLru: (
+    state: AppState,
+    sessionId: string,
+    transcript?: SessionTranscriptView_Serialize,
+    options?: { activeSessionId?: string | null; splitSessionId?: string | null },
+  ) => { patch: Partial<AppState>; evictedIds: string[] };
+  touchTranscriptLru: (
+    sessionId: string,
+    options?: { activeSessionId?: string | null; splitSessionId?: string | null },
+  ) => void;
+  scheduleSwarmProgressSync: (
+    sessionId: string,
+    event: ModeProgressEvent_Deserialize,
+    projectId: string | null,
+    loadedRun: SwarmRunView_Serialize | null,
+  ) => void;
+  applyNonDeltaTurnEvent: (sessionId: string, event: TurnEvent_Deserialize) => void;
+  reconcileSelectedModel: () => void;
+  upsertSessionInList: (session: SessionSummary_Serialize) => void;
+  recordNavEntry: (projectId: string, sessionId: string | null) => void;
+  reconcileCachedSessionModel: (session: SessionSummary) => void;
+  isTranscriptFresh: (state: AppState, sessionId: string) => boolean;
+  shouldLoadPersistentForSession: (
+    state: AppState,
+    sessionId: string,
+    transcriptFresh: boolean,
+  ) => boolean;
+  shouldLoadSwarmForSession: (
+    state: AppState,
+    sessionId: string,
+    transcriptFresh: boolean,
+  ) => boolean;
+  activateSession: (
+    targetProjectId: string,
+    sessionId: string | null,
+    navUpdate: "record" | number,
+  ) => Promise<void>;
+  loadSessionsForProject: (projectId: string, preferredSessionId?: string | null) => Promise<void>;
+  syncCatalogAndSelection: (refreshRemote?: boolean) => Promise<void>;
+  syncSubscriptionsAndProviders: () => Promise<CredentialAccountsOverview_Serialize>;
+}
+
+export type SliceCreator<TSlice> = (ctx: StoreSliceContext) => TSlice;
+
+export type WorkspaceSlice = Pick<
+  AppActions,
+  | "bootstrap"
+  | "selectProject"
+  | "createProject"
+  | "updateProject"
+  | "deleteProject"
+  | "setIncludeArchived"
+  | "selectSession"
+  | "goBackSession"
+  | "goForwardSession"
+  | "setCheckpointsOpen"
+  | "toggleCheckpointsOpen"
+  | "startNewConversation"
+  | "createSession"
+  | "deleteSession"
+  | "pickFolders"
+  | "toggleSidebar"
+  | "openSettings"
+  | "closeSettings"
+  | "setActiveSettingsSection"
+  | "setNewProjectModalOpen"
+  | "clearError"
+  | "renameSession"
+  | "openPathInOs"
+  | "setCommandPaletteOpen"
+  | "setCommandPaletteCategory"
+  | "toggleCommandPalette"
+  | "searchSessions"
+  | "setNewAgentModalOpen"
+  | "setSplitSessionId"
+  | "createAgentSession"
+  | "updateSessionAgentConfig"
+  | "sendSessionMail"
+  | "refreshWorktreeStatus"
+  | "applySessionWorktree"
+  | "discardSessionWorktree"
+  | "pruneOrphanWorktrees"
+  | "handleBackgroundTurnEvent"
+  | "handleSessionStateChanged"
+  | "handleMailboxUpdated"
+  | "handleSessionInterruptRequested"
+  | "clearSessionLiveState"
+  | "reset"
+>;
+
+export type ChatSlice = Pick<
+  AppActions,
+  | "loadTranscript"
+  | "sendMessage"
+  | "cancelActiveTurn"
+  | "compactActiveSession"
+  | "forkFromMessage"
+  | "attachImage"
+  | "exportMarkdown"
+  | "resolveInterrupt"
+  | "loadCheckpoints"
+  | "previewRestore"
+  | "restoreCheckpoint"
+  | "undoLastCheckpoint"
+  | "undoToMessage"
+  | "clearComposerDraftRequest"
+  | "setPlanMode"
+  | "togglePlanMode"
+  | "loadSessionPlans"
+  | "loadSessionMail"
+  | "decidePlan"
+  | "approveAndExecutePlan"
+  | "requestPlanChanges"
+  | "declinePlan"
+>;
+
+export type ModelsSlice = Pick<
+  AppActions,
+  | "refreshProviderStatuses"
+  | "refreshSubscriptionsOverview"
+  | "refreshAcpStatus"
+  | "refreshAcpModels"
+  | "startAcpLogin"
+  | "setAcpBinaryPath"
+  | "updateGrokOauthConfig"
+  | "updateCodexOauthConfig"
+  | "startGrokDeviceFlow"
+  | "cancelSubscriptionConnect"
+  | "refreshCredentialAccounts"
+  | "addApiKeyAccount"
+  | "testApiKeyAccount"
+  | "renameCredentialAccount"
+  | "setDefaultCredentialAccount"
+  | "deleteCredentialAccount"
+  | "completeGrokDeviceFlowAccount"
+  | "connectCodexSubscriptionAccount"
+  | "importExternalCodexAuthAccount"
+  | "disconnectSubscriptionAccount"
+  | "discoverLocalEndpoints"
+  | "createLocalEndpoint"
+  | "updateLocalEndpoint"
+  | "deleteLocalEndpoint"
+  | "upsertLocalModelOverride"
+  | "deleteLocalModelOverride"
+  | "setSelectedModel"
+  | "selectModelWithPrefs"
+  | "setSelectedEffort"
+  | "setSelectedContextWindow"
+  | "setSelectedSpeedMode"
+  | "setModelVisibility"
+  | "refreshCatalog"
+  | "handleCatalogUpdated"
+  | "loadWebSearchConfig"
+  | "saveWebSearchConfig"
+  | "loadSubagentRoleRoutes"
+  | "saveSubagentRoleRoutes"
+>;
+
+export type ExtensionsSlice = Pick<
+  AppActions,
+  | "refreshLspStatus"
+  | "updateLspConfig"
+  | "refreshBrowserStatus"
+  | "updateBrowserConfig"
+  | "closeSessionBrowser"
+  | "handleBrowserStateChanged"
+  | "loadPermissionPolicy"
+  | "savePermissionPolicy"
+  | "resetProjectPermissionPolicy"
+  | "setActiveProjectPermissionMode"
+  | "loadPendingReviews"
+  | "approveReviewProposal"
+  | "rejectReviewProposal"
+  | "loadMemoryAndSkills"
+  | "saveMemoryContent"
+  | "updateArchivistConfig"
+  | "undoMemoryAutoWrite"
+  | "consolidateMemory"
+  | "handleMemoryUpdated"
+  | "openEvolveModal"
+  | "closeEvolveModal"
+  | "loadPolicyOverview"
+  | "savePolicyContent"
+  | "rollbackPolicyVersion"
+  | "previewPolicyEvolve"
+  | "runPolicyEvolve"
+  | "loadPluginsAndMcp"
+  | "installPluginFromFolder"
+  | "installPluginFromGithub"
+  | "setPluginEnabled"
+  | "uninstallPlugin"
+  | "approveMcpStdioServer"
+  | "refreshMcpServerTools"
+  | "saveUserMcpServer"
+  | "setUserMcpServerEnabled"
+  | "deleteUserMcpServer"
+  | "searchMcpRegistry"
+  | "loadSchedules"
+  | "createSchedule"
+  | "updateSchedule"
+  | "deleteSchedule"
+  | "pauseSchedule"
+  | "resumeSchedule"
+  | "runScheduleNow"
+  | "loadScheduleRuns"
+  | "loadProjectHooks"
+  | "approveHooksDir"
+  | "revokeHooksDir"
+  | "runDiagnostics"
+  | "runStorageGc"
+  | "runSecretScrub"
+  | "loadTrajectoryTelemetry"
+  | "updateTrajectoryConfig"
+  | "exportTrajectoriesJsonl"
+  | "clearTrajectories"
+  | "loadDesktopPreferences"
+  | "updateDesktopPreferences"
+  | "checkForUpdates"
+  | "checkForUpdatesSilent"
+  | "handleUpdateProgressEvent"
+  | "installAvailableUpdate"
+  | "relaunchApp"
+  | "finishStartup"
+  | "dismissUpdateBanner"
+>;
+
+export type ModesSlice = Pick<
+  AppActions,
+  | "openReflexes"
+  | "closeReflexes"
+  | "loadReflexes"
+  | "compileSessionToReflex"
+  | "dismissReflexCompileDraft"
+  | "saveReflex"
+  | "deleteReflex"
+  | "runReflex"
+  | "cancelReflexRun"
+  | "loadReflexRuns"
+  | "loadReflexSuggestions"
+  | "dismissReflexSuggestion"
+  | "applyReflexOverlay"
+  | "discardReflexOverlay"
+  | "handleReflexRunEvent"
+  | "openArena"
+  | "closeArena"
+  | "loadArenaDefaults"
+  | "saveArenaDefaults"
+  | "launchQuickArena"
+  | "runArena"
+  | "cancelArenaRun"
+  | "discardArenaRun"
+  | "dismissInlineArenaPanel"
+  | "applyArenaLane"
+  | "graftArenaLanes"
+  | "applyArenaGraft"
+  | "openPersistent"
+  | "closePersistent"
+  | "loadPersistentDefaults"
+  | "savePersistentDefaults"
+  | "loadPersistentRunForSession"
+  | "launchQuickPersistent"
+  | "startPersistentRun"
+  | "pausePersistentRun"
+  | "resumePersistentRun"
+  | "steerPersistentRun"
+  | "cancelPersistentRun"
+  | "applyPersistentRun"
+  | "discardPersistentRun"
+  | "openSwarm"
+  | "closeSwarm"
+  | "loadSwarmDefaults"
+  | "saveSwarmDefaults"
+  | "loadSwarmRunForSession"
+  | "launchQuickSwarm"
+  | "runSwarm"
+  | "cancelSwarmRun"
+  | "cancelSwarmWorker"
+  | "sendSwarmMessage"
+  | "applySwarmRun"
+  | "discardSwarmRun"
+  | "handleModeProgressEvent"
+>;

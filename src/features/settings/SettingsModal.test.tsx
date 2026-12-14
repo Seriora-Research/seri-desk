@@ -4,8 +4,8 @@ import { App } from "../../App";
 import { createPreviewClient } from "../../lib/previewClient";
 import { createAppStore } from "../../stores/appStore";
 
-describe("SettingsModal categorized navigation & instant search", () => {
-  it("groups all settings into 4 clear categories and filters by feature keywords", async () => {
+describe("SettingsModal 8-section navigation & instant search", () => {
+  it("groups all 8 settings into 3 clear categories and filters by sub-feature keywords", async () => {
     const client = createPreviewClient();
     const store = createAppStore(client);
     render(<App store={store} />);
@@ -14,28 +14,52 @@ describe("SettingsModal categorized navigation & instant search", () => {
     fireEvent.click(settingsBtn);
 
     const modal = await screen.findByTestId("settings-modal");
-    expect(within(modal).getByTestId("settings-category-models-accounts")).toBeInTheDocument();
-    expect(within(modal).getByTestId("settings-category-workspace-safety")).toBeInTheDocument();
-    expect(within(modal).getByTestId("settings-category-capabilities")).toBeInTheDocument();
-    expect(within(modal).getByTestId("settings-category-system")).toBeInTheDocument();
+    expect(within(modal).getByTestId("settings-category-workspace")).toBeInTheDocument();
+    expect(within(modal).getByTestId("settings-category-safety-learning")).toBeInTheDocument();
+    expect(within(modal).getByTestId("settings-category-tools-system")).toBeInTheDocument();
+
+    const expectedSections = [
+      "general",
+      "projects",
+      "models",
+      "permissions",
+      "review",
+      "automations",
+      "extensions",
+      "diagnostics",
+    ] as const;
+    for (const id of expectedSections) {
+      expect(within(modal).getByTestId(`settings-nav-${id}`)).toBeInTheDocument();
+    }
+    expect(within(modal).queryByTestId("settings-nav-providers")).not.toBeInTheDocument();
+    expect(within(modal).queryByTestId("settings-nav-subscriptions")).not.toBeInTheDocument();
+    expect(within(modal).queryByTestId("settings-nav-local")).not.toBeInTheDocument();
+    expect(within(modal).queryByTestId("settings-nav-lsp")).not.toBeInTheDocument();
+    expect(within(modal).queryByTestId("settings-nav-browser")).not.toBeInTheDocument();
+    expect(within(modal).queryByTestId("settings-nav-plugins")).not.toBeInTheDocument();
 
     const searchInput = within(modal).getByTestId("settings-search-input");
 
-    // Searching by hidden feature keyword ("tray") jumps straight to Diagnostics
+    // Searching "tray" or "theme" jumps straight to General
     fireEvent.change(searchInput, { target: { value: "tray" } });
-    expect(within(modal).getByTestId("settings-nav-diagnostics")).toBeInTheDocument();
+    expect(within(modal).getByTestId("settings-nav-general")).toBeInTheDocument();
     expect(within(modal).queryByTestId("settings-nav-models")).not.toBeInTheDocument();
 
-    // Pressing Enter opens the top matching section
     fireEvent.keyDown(searchInput, { key: "Enter" });
     await waitFor(() => {
-      expect(store.getState().activeSettingsSection).toBe("diagnostics");
+      expect(store.getState().activeSettingsSection).toBe("general");
     });
 
-    // Searching by "web search" surfaces Providers
+    // Searching "web search" or "lsp" surfaces Extensions & Tools
     fireEvent.change(searchInput, { target: { value: "web search" } });
-    expect(within(modal).getByTestId("settings-nav-providers")).toBeInTheDocument();
-    expect(within(modal).queryByTestId("settings-nav-diagnostics")).not.toBeInTheDocument();
+    expect(within(modal).getByTestId("settings-nav-extensions")).toBeInTheDocument();
+    expect(within(modal).queryByTestId("settings-nav-general")).not.toBeInTheDocument();
+
+    fireEvent.change(searchInput, { target: { value: "ollama" } });
+    expect(within(modal).getByTestId("settings-nav-models")).toBeInTheDocument();
+
+    fireEvent.change(searchInput, { target: { value: "reflex" } });
+    expect(within(modal).getByTestId("settings-nav-automations")).toBeInTheDocument();
 
     // Pressing Escape clears the filter without closing Settings
     fireEvent.keyDown(searchInput, { key: "Escape" });
@@ -44,7 +68,7 @@ describe("SettingsModal categorized navigation & instant search", () => {
     expect(within(modal).getByTestId("settings-nav-models")).toBeInTheDocument();
   });
 
-  it("toggles Light and Dark Vercel Geist themes from Sidebar and Diagnostics Settings", async () => {
+  it("toggles Light and Dark Vercel Geist themes from Sidebar and General Settings", async () => {
     window.localStorage.removeItem("seri.theme");
     const client = createPreviewClient();
     const store = createAppStore(client);
@@ -59,7 +83,6 @@ describe("SettingsModal categorized navigation & instant search", () => {
 
     fireEvent.click(screen.getByTestId("settings-btn"));
     const modal = await screen.findByTestId("settings-modal");
-    fireEvent.click(within(modal).getByTestId("settings-nav-diagnostics"));
 
     const lightPref = await within(modal).findByTestId("theme-pref-light");
     fireEvent.click(lightPref);
@@ -75,13 +98,10 @@ describe("SettingsModal categorized navigation & instant search", () => {
     fireEvent.click(await screen.findByTestId("settings-btn"));
     const modal = await screen.findByTestId("settings-modal");
 
-    // Settings header no longer renders redundant section subtitles
     expect(
-      within(modal).queryByText("Curate which catalog models appear in the switcher."),
+      within(modal).queryByText("Appearance, desktop behavior, shortcuts & app updates."),
     ).not.toBeInTheDocument();
 
-    // Diagnostics toggles expose concise explanations via InfoTooltip instead of inline prose
-    fireEvent.click(within(modal).getByTestId("settings-nav-diagnostics"));
     const trayInfoBtn = await within(modal).findByRole("button", {
       name: "Info about System tray icon",
     });

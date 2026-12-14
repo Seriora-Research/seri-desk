@@ -1778,6 +1778,8 @@ fn migrates_v4_to_v5_and_exercises_schedules_runs_hooks_trust_and_cascades() {
             project_id: proj.id.clone(),
             name: "Nightly audit ghp_1234567890abcdefghijWXYZ".to_string(),
             prompt: "Check repo with sk-ant-api03-abcdefghijklmnopqrstuvwxyz123456".to_string(),
+            target_kind: ScheduleTargetKind::Prompt,
+            reflex_id: None,
             cadence_kind: ScheduleCadenceKind::Cron,
             cadence_value: "0 9 * * 1-5".to_string(),
             timezone: Some("UTC".to_string()),
@@ -2423,6 +2425,60 @@ fn migration_v10_agent_sessions_and_mailbox_enforce_isolation_and_redaction() {
         .list_session_mail(&researcher.id, Some(MailboxMessageStatus::Processed), 20)
         .unwrap();
     assert_eq!(processed.len(), 1);
+    assert_eq!(processed[0].from_agent_name.as_deref(), Some("lead"));
+    assert_eq!(
+        processed[0].from_session_title.as_deref(),
+        Some("Coordinator")
+    );
+    assert_eq!(processed[0].to_agent_name.as_deref(), Some("researcher"));
+    assert_eq!(
+        processed[0].to_session_title.as_deref(),
+        Some("@researcher")
+    );
+
+    // Reply back from researcher -> lead and verify bidirectional activity query for both peers.
+    let reply = db
+        .insert_session_mail(NewSessionMailInput {
+            project_id: proj_a.id.clone(),
+            from_session_id: Some(researcher.id.clone()),
+            to_session_id: lead.id.clone(),
+            kind: MailboxMessageKind::Reply,
+            hop_depth: 1,
+            correlation_id: sent.correlation_id.clone(),
+            body: "Done reviewing the spec.".to_string(),
+            context_refs: Vec::new(),
+        })
+        .unwrap();
+
+    let lead_activity = db.list_session_mail_activity(&lead.id, 20).unwrap();
+    assert_eq!(lead_activity.len(), 2);
+    assert_eq!(lead_activity[0].id, sent.id);
+    assert_eq!(
+        lead_activity[0].to_agent_name.as_deref(),
+        Some("researcher")
+    );
+    assert_eq!(
+        lead_activity[0].to_session_title.as_deref(),
+        Some("@researcher")
+    );
+    assert_eq!(lead_activity[1].id, reply.id);
+    assert_eq!(
+        lead_activity[1].from_agent_name.as_deref(),
+        Some("researcher")
+    );
+    assert_eq!(
+        lead_activity[1].from_session_title.as_deref(),
+        Some("@researcher")
+    );
+    assert_eq!(
+        lead_activity[1].to_session_title.as_deref(),
+        Some("Coordinator")
+    );
+
+    let researcher_activity = db.list_session_mail_activity(&researcher.id, 20).unwrap();
+    assert_eq!(researcher_activity.len(), 2);
+    assert_eq!(researcher_activity[0].id, sent.id);
+    assert_eq!(researcher_activity[1].id, reply.id);
 }
 
 #[test]
@@ -2726,7 +2782,7 @@ fn migration_v15_creates_four_missing_indexes_and_upgrades_from_v14() {
     let version: i64 = conn
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 15);
+    assert!(version >= 15);
     assert_eq!(version, LATEST_SCHEMA_VERSION);
 
     let expected_indexes = [
@@ -3261,4 +3317,122 @@ fn list_persistent_runs_batches_cycles_and_preserves_ordering() {
     assert_eq!(sess_a_loaded.unread_mail_count, 2);
     let sess_b_loaded = db.get_session(&sess_b.id).unwrap().unwrap();
     assert_eq!(sess_b_loaded.unread_mail_count, 0);
+}
+
+#[test]
+fn migration_v16_upgrades_v15_schedules_and_persists_reflex_schedule() {
+    let dir = tempdir().unwrap();
+    let db_path = dir.path().join("upgrade-v15-to-v16.db");
+
+    {
+        let mut conn = Connection::open(&db_path).unwrap();
+        let all_v15 = [
+            (1i64, MIGRATION_V1_SQL),
+            (2, MIGRATION_V2_SQL),
+            (3, MIGRATION_V3_SQL),
+            (4, MIGRATION_V4_SQL),
+            (5, MIGRATION_V5_SQL),
+            (6, MIGRATION_V6_SQL),
+            (7, MIGRATION_V7_SQL),
+            (8, MIGRATION_V8_SQL),
+            (9, MIGRATION_V9_SQL),
+            (10, MIGRATION_V10_SQL),
+            (11, MIGRATION_V11_SQL),
+            (12, MIGRATION_V12_SQL),
+            (13, MIGRATION_V13_SQL),
+            (14, MIGRATION_V14_SQL),
+            (15, MIGRATION_V15_SQL),
+        ];
+        for (ver, sql) in all_v15 {
+            let tx = conn.transaction().unwrap();
+            tx.execute_batch(sql).unwrap();
+            tx.pragma_update(None, "user_version", ver).unwrap();
+            tx.commit().unwrap();
+        }
+        // Seed a pre-v16 prompt schedule row before upgrading.
+        conn.execute(
+            "INSERT INTO projects (id, name, kind, roots_json, settings_json, archived, created_at_ms, updated_at_ms)
+             VALUES ('general', 'General', 'general', '[]', '{}', 0, 1000, 1000)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO schedules (
+                 id, project_id, name, prompt, cadence_kind, cadence_value, timezone,
+                 allow_web_tools, retention_days, max_duration_seconds, enabled, phase,
+                 next_run_at_ms, last_run_at_ms, consecutive_failures, backoff_until_ms,
+                 pause_reason, created_at_ms, updated_at_ms
+             )
+             VALUES ('sched-legacy', 'general', 'Legacy Digest', 'Summarize git status', 'cron',
+                     '0 9 * * *', 'UTC', 0, 30, 300, 1, 'idle', 2000, NULL, 0, NULL, NULL, 1000, 1000)",
+            [],
+        )
+        .unwrap();
+    }
+
+    let db = Database::open(&db_path).unwrap();
+    {
+        let conn = db.lock().unwrap();
+        let version: i64 = conn
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        assert!(version >= 16);
+        assert_eq!(version, LATEST_SCHEMA_VERSION);
+    }
+
+    let legacy = db.get_schedule("sched-legacy").unwrap().unwrap();
+    assert_eq!(legacy.target_kind, ScheduleTargetKind::Prompt);
+    assert_eq!(legacy.reflex_id, None);
+    assert_eq!(legacy.prompt, "Summarize git status");
+
+    // Reflex schedule rejects empty reflex_id.
+    let err = db
+        .create_schedule(CreateScheduleInput {
+            project_id: GENERAL_PROJECT_ID.to_string(),
+            name: "Bad Reflex".to_string(),
+            prompt: String::new(),
+            target_kind: ScheduleTargetKind::Reflex,
+            reflex_id: None,
+            cadence_kind: ScheduleCadenceKind::Interval,
+            cadence_value: "600".to_string(),
+            timezone: Some("UTC".to_string()),
+            allow_web_tools: true,
+            retention_days: None,
+            max_duration_seconds: None,
+            enabled: Some(true),
+            next_run_at_ms: Some(5_000),
+        })
+        .unwrap_err();
+    assert!(matches!(err, StorageError::InvalidInput(_)));
+
+    // Valid Reflex schedule allows empty prompt and clears allow_web_tools.
+    let reflex_sched = db
+        .create_schedule(CreateScheduleInput {
+            project_id: GENERAL_PROJECT_ID.to_string(),
+            name: "Zero-Token Lint Check".to_string(),
+            prompt: String::new(),
+            target_kind: ScheduleTargetKind::Reflex,
+            reflex_id: Some("rfx-123".to_string()),
+            cadence_kind: ScheduleCadenceKind::Interval,
+            cadence_value: "900".to_string(),
+            timezone: Some("UTC".to_string()),
+            allow_web_tools: true,
+            retention_days: Some(14),
+            max_duration_seconds: Some(120),
+            enabled: Some(true),
+            next_run_at_ms: Some(6_000),
+        })
+        .unwrap();
+    assert_eq!(reflex_sched.target_kind, ScheduleTargetKind::Reflex);
+    assert_eq!(reflex_sched.reflex_id.as_deref(), Some("rfx-123"));
+    assert_eq!(reflex_sched.prompt, "");
+    assert!(!reflex_sched.allow_web_tools);
+
+    // Survives database reopen.
+    drop(db);
+    let reopened = Database::open(&db_path).unwrap();
+    let loaded = reopened.get_schedule(&reflex_sched.id).unwrap().unwrap();
+    assert_eq!(loaded.target_kind, ScheduleTargetKind::Reflex);
+    assert_eq!(loaded.reflex_id.as_deref(), Some("rfx-123"));
+    assert_eq!(loaded.prompt, "");
 }

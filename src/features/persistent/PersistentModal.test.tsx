@@ -39,6 +39,14 @@ describe("Phase 14 Persistent Mode — 1-step slash, defaults modal, inline time
     fireEvent.click(screen.getByTestId("chat-send-btn"));
 
     expect(await screen.findByTestId("persistent-modal")).toBeInTheDocument();
+    // Progressive disclosure: only Goal + Model appear upfront until Budget & verification is expanded.
+    expect(screen.getByTestId("persistent-goal-input")).toBeInTheDocument();
+    expect(screen.getByTestId("persistent-model-picker")).toBeInTheDocument();
+    expect(screen.queryByTestId("persistent-horizon-4h")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("persistent-verify-input")).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId("persistent-advanced-toggle"));
+
     // Hovering an info icon reveals a concise plain-language tooltip for the field.
     const horizonInfoBtn = screen.getByRole("button", { name: "Info about Time Horizon" });
     fireEvent.mouseEnter(horizonInfoBtn);
@@ -77,6 +85,13 @@ describe("Phase 14 Persistent Mode — 1-step slash, defaults modal, inline time
       expect(sid).not.toBeNull();
       expect(sid && store.getState().persistentRunsBySession[sid]?.applied).toBe(true);
     });
+
+    // Clicking Defaults from PersistentInlinePanel opens defaults-only mode (no Goal or Start button).
+    fireEvent.click(screen.getByTestId("persistent-defaults-btn"));
+    expect(await screen.findByTestId("persistent-modal")).toBeInTheDocument();
+    expect(screen.queryByTestId("persistent-goal-input")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("persistent-start-btn")).not.toBeInTheDocument();
+    expect(screen.getByTestId("persistent-save-defaults-btn")).toBeInTheDocument();
   });
 
   it("launches 1-step via /persistent <goal> and supports mid-run steering via composer", async () => {

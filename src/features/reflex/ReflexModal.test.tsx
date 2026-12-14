@@ -178,4 +178,153 @@ describe("Phase 12 Seri Reflex UI", () => {
     );
     expect(screen.getByTestId("reflex-live-run")).toHaveTextContent("Review patch");
   });
+
+  it("surfaces hot workflow suggestions with compile + dismiss and supports CoW Preview apply and discard", async () => {
+    const client = createPreviewClient({
+      sessions: [
+        {
+          id: "sess-hot-1",
+          projectId: GENERAL_PROJECT_ID,
+          parentSessionId: null,
+          forkFromSeq: null,
+          title: "Run repo checks",
+          modelProvider: null,
+          modelId: null,
+          credentialKind: null,
+          credentialId: null,
+          reasoningEffort: null,
+          agentName: null,
+          systemPromptOverride: null,
+          workspaceMode: "inherit",
+          worktreePath: null,
+          worktreeBranch: null,
+          agentState: "idle",
+          unreadMailCount: 0,
+          createdAtMs: 1,
+          updatedAtMs: 2,
+        },
+      ],
+      messages: [
+        {
+          sessionId: "sess-hot-1",
+          projectId: GENERAL_PROJECT_ID,
+          seq: 1,
+          role: "user",
+          text: "Check files and run tests",
+        },
+        {
+          sessionId: "sess-hot-1",
+          projectId: GENERAL_PROJECT_ID,
+          seq: 2,
+          role: "assistant",
+          text: "Done.",
+          parts: [
+            {
+              type: "toolCall",
+              id: "tc-a",
+              name: "read_file",
+              argumentsJson: JSON.stringify({ path: "README.md" }),
+            },
+            {
+              type: "toolResult",
+              toolCallId: "tc-a",
+              content: "# README",
+              isError: false,
+              diff: null,
+            },
+            {
+              type: "toolCall",
+              id: "tc-b",
+              name: "write_file",
+              argumentsJson: JSON.stringify({ path: "README.md", content: "# Updated" }),
+            },
+            {
+              type: "toolResult",
+              toolCallId: "tc-b",
+              content: "ok",
+              isError: false,
+              diff: null,
+            },
+          ],
+        },
+      ],
+      reflexSuggestions: [
+        {
+          signature: "rx_hot_1",
+          suggestedName: "Run repo checks",
+          stepCount: 2,
+          occurrenceCount: 3,
+          toolNames: ["read_file", "write_file"],
+          sampleSessionId: "sess-hot-1",
+          sampleSessionTitle: "Run repo checks",
+          lastSeenMs: 2_000,
+        },
+        {
+          signature: "rx_hot_2",
+          suggestedName: "Format & test",
+          stepCount: 2,
+          occurrenceCount: 2,
+          toolNames: ["shell", "shell"],
+          sampleSessionId: "sess-hot-1",
+          sampleSessionTitle: "Format & test",
+          lastSeenMs: 1_500,
+        },
+      ],
+    });
+    const store = createAppStore(client);
+    render(<App store={store} />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("sidebar-reflexes-btn")).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByTestId("sidebar-reflexes-btn"));
+    expect(await screen.findByTestId("reflex-suggestions-card")).toBeInTheDocument();
+    expect(screen.getByTestId("reflex-suggestion-rx_hot_1")).toHaveTextContent("3× seen");
+    expect(screen.getByTestId("reflex-suggestion-rx_hot_2")).toHaveTextContent("Format & test");
+
+    // Dismiss the second suggestion
+    fireEvent.click(screen.getByTestId("reflex-suggestion-dismiss-rx_hot_2"));
+    await waitFor(() => {
+      expect(screen.queryByTestId("reflex-suggestion-rx_hot_2")).not.toBeInTheDocument();
+    });
+
+    // 1-click Compile from the remaining suggestion -> opens compile draft & saves Reflex
+    fireEvent.click(screen.getByTestId("reflex-suggestion-compile-rx_hot_1"));
+    expect(await screen.findByTestId("reflex-compile-view")).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId("reflex-save-btn"));
+    expect(await screen.findByTestId("reflex-isolation-cow")).toBeInTheDocument();
+
+    // Switch to CoW Preview and run -> diff summary bar appears with Apply & Discard
+    fireEvent.click(screen.getByTestId("reflex-isolation-cow"));
+    fireEvent.click(screen.getByTestId("reflex-run-btn"));
+
+    const summary = await screen.findByTestId("reflex-overlay-summary");
+    expect(summary).toHaveTextContent("1 file");
+    expect(summary).toHaveTextContent("+2");
+    expect(summary).toHaveTextContent("-1");
+    expect(screen.getByTestId("reflex-overlay-status")).toHaveTextContent("pending");
+
+    // Expand unified diff preview
+    fireEvent.click(screen.getByTestId("reflex-overlay-diff-toggle"));
+    expect(screen.getByTestId("reflex-overlay-diff-preview")).toHaveTextContent("README.md");
+
+    // Discard transitions status to discarded and hides action buttons
+    fireEvent.click(screen.getByTestId("reflex-overlay-discard-btn"));
+    await waitFor(() => {
+      expect(screen.getByTestId("reflex-overlay-status")).toHaveTextContent("discarded");
+      expect(screen.queryByTestId("reflex-overlay-apply-btn")).not.toBeInTheDocument();
+    });
+
+    // Run CoW Preview again and Apply Changes -> status transitions to applied
+    fireEvent.click(screen.getByTestId("reflex-run-btn"));
+    await waitFor(() => {
+      expect(screen.getByTestId("reflex-overlay-status")).toHaveTextContent("pending");
+    });
+    fireEvent.click(screen.getByTestId("reflex-overlay-apply-btn"));
+    await waitFor(() => {
+      expect(screen.getByTestId("reflex-overlay-status")).toHaveTextContent("applied");
+      expect(screen.queryByTestId("reflex-overlay-apply-btn")).not.toBeInTheDocument();
+    });
+  });
 });

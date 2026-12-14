@@ -1,5 +1,6 @@
 import {
   Activity,
+  Bot,
   Check,
   ChevronDown,
   Clock,
@@ -9,17 +10,21 @@ import {
   GitPullRequest,
   Globe,
   History,
-  KeyRound,
+  Infinity as InfinityIcon,
+  Layers,
   type LucideIcon,
   MessageSquare,
   MessageSquarePlus,
+  Network,
   Plug,
   RotateCcw,
   Settings,
   Shield,
   SlidersHorizontal,
   Sparkles,
+  Swords,
   Terminal,
+  Zap,
 } from "lucide-react";
 import {
   type KeyboardEvent as ReactKeyboardEvent,
@@ -104,7 +109,7 @@ function matchesQuery(item: PaletteItem, normalizedQuery: string): boolean {
 function groupAllowedInCategory(group: PaletteGroup, category: SearchModalCategory): boolean {
   switch (category) {
     case "all":
-      return group !== "Settings";
+      return true;
     case "conversations":
       return group === "Conversations" || group === "History";
     case "projects":
@@ -140,9 +145,15 @@ export function CommandPalette() {
   const setCommandPaletteOpen = useAppSelector((s) => s.setCommandPaletteOpen);
   const setCommandPaletteCategory = useAppSelector((s) => s.setCommandPaletteCategory);
   const startNewConversation = useAppSelector((s) => s.startNewConversation);
+  const setNewAgentModalOpen = useAppSelector((s) => s.setNewAgentModalOpen);
   const togglePlanMode = useAppSelector((s) => s.togglePlanMode);
   const undoLastCheckpoint = useAppSelector((s) => s.undoLastCheckpoint);
   const openSettings = useAppSelector((s) => s.openSettings);
+  const openArena = useAppSelector((s) => s.openArena);
+  const openPersistent = useAppSelector((s) => s.openPersistent);
+  const openSwarm = useAppSelector((s) => s.openSwarm);
+  const openReflexes = useAppSelector((s) => s.openReflexes);
+  const openEvolveModal = useAppSelector((s) => s.openEvolveModal);
   const checkForUpdates = useAppSelector((s) => s.checkForUpdates);
   const selectProject = useAppSelector((s) => s.selectProject);
   const selectSession = useAppSelector((s) => s.selectSession);
@@ -315,6 +326,72 @@ export function CommandPalette() {
         },
       },
       {
+        id: "action-new-agent-session",
+        group: "Actions",
+        label: "New Agent Session",
+        subtitle: "Create a specialist chat with custom handle, role prompt, or Git worktree",
+        keywords: "agent session handle role worktree specialist",
+        icon: Bot,
+        onSelect: () => {
+          setNewAgentModalOpen(true);
+        },
+      },
+      {
+        id: "action-open-arena",
+        group: "Actions",
+        label: "Arena",
+        subtitle: "Race multiple models in parallel and combine the best diff",
+        keywords: "arena race compare models bakeoff graft",
+        icon: Swords,
+        onSelect: () => {
+          openArena("");
+        },
+      },
+      {
+        id: "action-open-persistent",
+        group: "Actions",
+        label: "Persistent",
+        subtitle: "Run an autonomous multi-cycle goal with verification and self-audit",
+        keywords: "persistent autonomous cycles long horizon loop",
+        icon: InfinityIcon,
+        onSelect: () => {
+          openPersistent("");
+        },
+      },
+      {
+        id: "action-open-swarm",
+        group: "Actions",
+        label: "Swarm",
+        subtitle: "Split a multi-part task across parallel coordinated workers",
+        keywords: "swarm parallel workers coordinator multi-agent",
+        icon: Network,
+        onSelect: () => {
+          openSwarm("");
+        },
+      },
+      {
+        id: "action-open-reflexes",
+        group: "Actions",
+        label: "Reflexes",
+        subtitle: "Open and run compiled 0-token deterministic procedures",
+        keywords: "reflex reflexes 0-token procedure macro",
+        icon: Zap,
+        onSelect: () => {
+          openReflexes();
+        },
+      },
+      {
+        id: "action-open-evolve",
+        group: "Actions",
+        label: "Evolve",
+        subtitle: "Evolve global harness policy from past session trajectories",
+        keywords: "evolve self-evolve policy harness optimize",
+        icon: Sparkles,
+        onSelect: () => {
+          openEvolveModal();
+        },
+      },
+      {
         id: "action-toggle-plan-mode",
         group: "Actions",
         label: "Toggle Plan Mode",
@@ -342,59 +419,14 @@ export function CommandPalette() {
           ]
         : []),
       {
-        id: "action-open-automations",
-        group: "Actions",
-        label: "Open Automations",
-        subtitle: "Manage scheduled read-only tasks and run history",
-        keywords: "automations schedules cron interval timer",
-        icon: Clock,
-        onSelect: () => {
-          openSettings("automations");
-        },
-      },
-      {
-        id: "action-open-review",
-        group: "Actions",
-        label: "Open Pending Review",
-        subtitle: "Inspect proposed memory and skill updates",
-        badge: pendingReviewCount > 0 ? String(pendingReviewCount) : undefined,
-        keywords: "pending review inbox memory skills archivist",
-        icon: GitPullRequest,
-        onSelect: () => {
-          openSettings("review");
-        },
-      },
-      {
-        id: "action-open-plugins",
-        group: "Actions",
-        label: "Open Plugins & Hooks",
-        subtitle: "Manage plugins, MCP servers, and SHA-256 hook trust",
-        keywords: "plugins hooks mcp extensions trust",
-        icon: Plug,
-        onSelect: () => {
-          openSettings("plugins");
-        },
-      },
-      {
-        id: "action-open-diagnostics",
-        group: "Actions",
-        label: "Open Diagnostics",
-        subtitle: "Health checks, storage GC, secret scrub, and desktop preferences",
-        keywords: "diagnostics doctor health gc scrub vacuum sqlite",
-        icon: Activity,
-        onSelect: () => {
-          openSettings("diagnostics");
-        },
-      },
-      {
         id: "action-open-settings",
         group: "Actions",
         label: "Open Settings",
-        subtitle: "Configure providers, permissions, and projects",
+        subtitle: "Configure appearance, models, permissions, and extensions",
         keywords: "settings preferences configuration",
         icon: Settings,
         onSelect: () => {
-          openSettings();
+          openSettings("general");
         },
       },
       {
@@ -405,13 +437,22 @@ export function CommandPalette() {
         keywords: "update upgrade version release",
         icon: Download,
         onSelect: () => {
-          openSettings("diagnostics");
+          openSettings("general");
           void checkForUpdates();
         },
       },
     ];
 
     const settingsItems: PaletteItem[] = [
+      {
+        id: "settings-general",
+        group: "Settings",
+        label: "General",
+        subtitle: "Appearance, notifications, tray, shortcut, and updates",
+        keywords: "settings general theme appearance tray shortcut updates",
+        icon: SlidersHorizontal,
+        onSelect: () => openSettings("general"),
+      },
       {
         id: "settings-projects",
         group: "Settings",
@@ -422,66 +463,57 @@ export function CommandPalette() {
         onSelect: () => openSettings("projects"),
       },
       {
-        id: "settings-providers",
-        group: "Settings",
-        label: "Providers & Subscriptions",
-        subtitle: "API keys, ChatGPT & Grok OAuth, and local endpoints",
-        keywords: "settings providers api keys subscriptions oauth local",
-        icon: KeyRound,
-        onSelect: () => openSettings("providers"),
-      },
-      {
         id: "settings-models",
         group: "Settings",
-        label: "Models",
-        subtitle: "Enable or hide models shown in the chat switcher",
-        keywords: "settings models catalog curation",
-        icon: SlidersHorizontal,
+        label: "Models & Accounts",
+        subtitle: "API keys, subscriptions, local endpoints, and model catalog",
+        keywords: "settings models providers api keys subscriptions oauth local ollama catalog",
+        icon: Layers,
         onSelect: () => openSettings("models"),
       },
       {
         id: "settings-permissions",
         group: "Settings",
         label: "Permissions",
-        subtitle: "Review, Auto, and Turbo execution policies",
-        keywords: "settings permissions security policy",
+        subtitle: "Approval modes, category rules, shell allowlist, and deny globs",
+        keywords: "settings permissions security policy ask auto read-only",
         icon: Shield,
         onSelect: () => openSettings("permissions"),
       },
       {
-        id: "settings-plugins",
-        group: "Settings",
-        label: "Plugins & MCP",
-        subtitle: "MCP Registry, manual MCP servers, GitHub plugins, and hooks",
-        keywords: "settings plugins mcp hooks registry",
-        icon: Plug,
-        onSelect: () => openSettings("plugins"),
-      },
-      {
-        id: "settings-automations",
-        group: "Settings",
-        label: "Automations",
-        subtitle: "Scheduled tasks and run history",
-        keywords: "settings automations schedules cron",
-        icon: Clock,
-        onSelect: () => openSettings("automations"),
-      },
-      {
         id: "settings-review",
         group: "Settings",
-        label: "Pending Review",
-        subtitle: "Memory & skill proposals awaiting approval",
+        label: "Self-Evolve",
+        subtitle: "Pending review inbox, policy versions, memory, and skills",
         badge: pendingReviewCount > 0 ? String(pendingReviewCount) : undefined,
-        keywords: "settings review memory skills",
+        keywords: "settings self-evolve pending review memory skills policy archivist",
         icon: GitPullRequest,
         onSelect: () => openSettings("review"),
       },
       {
+        id: "settings-automations",
+        group: "Settings",
+        label: "Automations & Reflexes",
+        subtitle: "Scheduled tasks, run history, and compiled 0-token Reflexes",
+        keywords: "settings automations schedules cron interval reflexes",
+        icon: Clock,
+        onSelect: () => openSettings("automations"),
+      },
+      {
+        id: "settings-extensions",
+        group: "Settings",
+        label: "Extensions & Tools",
+        subtitle: "Plugins, MCP, Code Intelligence (LSP), Browser, and search routing",
+        keywords: "settings extensions plugins mcp hooks lsp browser cdp web search routing",
+        icon: Plug,
+        onSelect: () => openSettings("extensions"),
+      },
+      {
         id: "settings-diagnostics",
         group: "Settings",
-        label: "Diagnostics",
-        subtitle: "Health checks, storage GC, and desktop preferences",
-        keywords: "settings diagnostics health updates",
+        label: "Diagnostics & Data",
+        subtitle: "Health checks, storage GC, secret scrub, and trajectory telemetry",
+        keywords: "settings diagnostics doctor health gc scrub vacuum sqlite telemetry",
         icon: Activity,
         onSelect: () => openSettings("diagnostics"),
       },
@@ -594,7 +626,12 @@ export function CommandPalette() {
     hasUndoableCheckpoint,
     historyHits,
     open,
+    openArena,
+    openEvolveModal,
+    openPersistent,
+    openReflexes,
     openSettings,
+    openSwarm,
     activePendingInterruptSessionIds,
     pendingReviewCount,
     planMode,
@@ -605,6 +642,7 @@ export function CommandPalette() {
     selectSession,
     selectedModel,
     sessionsByProject,
+    setNewAgentModalOpen,
     setSelectedModel,
     activeStreamingSessionIds,
     togglePlanMode,

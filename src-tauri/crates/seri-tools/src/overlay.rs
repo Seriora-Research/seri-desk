@@ -11,6 +11,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use seri_storage::fs::atomic_write;
 use tokio::sync::Mutex as AsyncMutex;
@@ -65,6 +66,15 @@ struct OverlayInner {
     /// Per-file cached diffs keyed by lookup key, invalidated on mutation and validated against
     /// current base file `(len, mtime_ns)` on disk plus `display_root`.
     diff_cache: BTreeMap<PathBuf, CachedFileDiff>,
+}
+
+const OVERLAY_SNAPSHOT_VERSION: u32 = 1;
+
+#[derive(Debug, Serialize, Deserialize)]
+struct PersistedOverlaySnapshot {
+    version: u32,
+    written: Vec<(String, String)>,
+    deleted: Vec<String>,
 }
 
 /// Thread-safe Copy-on-Write file overlay layered in front of real workspace roots.
@@ -238,6 +248,68 @@ impl WorkspaceOverlay {
             .read()
             .map(|g| g.deleted.values().map(|(p, _)| p.clone()).collect())
             .unwrap_or_default()
+    }
+
+    pub fn save_snapshot(&self, path: &Path) -> Result<(), ToolError> {
+        let (written, deleted) = {
+            let guard = self
+                .inner
+                .read()
+                .map_err(|_| ToolError::Execution("WorkspaceOverlay lock poisoned".to_string()))?;
+            let written: Vec<(String, String)> = guard
+                .written
+                .values()
+                .map(|(p, bytes, _)| {
+                    (
+                        p.to_string_lossy().into_owned(),
+                        base64::engine::general_purpose::STANDARD.encode(bytes),
+                    )
+                })
+                .collect();
+            let deleted: Vec<String> = guard
+                .deleted
+                .values()
+                .map(|(p, _)| p.to_string_lossy().into_owned())
+                .collect();
+            (written, deleted)
+        };
+        let snapshot = PersistedOverlaySnapshot {
+            version: OVERLAY_SNAPSHOT_VERSION,
+            written,
+            deleted,
+        };
+        let bytes = serde_json::to_vec(&snapshot).map_err(|err| {
+            ToolError::Execution(format!("failed serializing overlay snapshot: {err}"))
+        })?;
+        atomic_write(path, &bytes)
+            .map_err(|err| ToolError::Execution(format!("failed writing overlay snapshot: {err}")))
+    }
+
+    pub fn load_snapshot(path: &Path) -> Result<Self, ToolError> {
+        let bytes = fs::read(path).map_err(|err| {
+            ToolError::Execution(format!("failed reading overlay snapshot: {err}"))
+        })?;
+        let snapshot: PersistedOverlaySnapshot = serde_json::from_slice(&bytes)
+            .map_err(|err| ToolError::Execution(format!("invalid overlay snapshot JSON: {err}")))?;
+        if snapshot.version != OVERLAY_SNAPSHOT_VERSION {
+            return Err(ToolError::Execution(format!(
+                "unsupported overlay snapshot version: {}",
+                snapshot.version
+            )));
+        }
+        let overlay = Self::new();
+        for (raw_path, encoded) in snapshot.written {
+            let decoded = base64::engine::general_purpose::STANDARD
+                .decode(encoded.as_bytes())
+                .map_err(|err| {
+                    ToolError::Execution(format!("invalid base64 in overlay snapshot: {err}"))
+                })?;
+            overlay.write_bytes(Path::new(&raw_path), decoded);
+        }
+        for raw_path in snapshot.deleted {
+            overlay.delete_path(Path::new(&raw_path));
+        }
+        Ok(overlay)
     }
 
     pub fn compute_diffs(&self, display_root: Option<&Path>) -> Vec<FileDiff> {
@@ -545,28 +617,37 @@ impl VerifySlot {
         self.slot_root.join("workspace")
     }
 
-    pub async fn verify_overlay(
+    /// Maps an absolute workspace file path into its corresponding materialized path inside
+    /// `slot_dir`, returning `None` if `abs_path` is outside `workspace_root` or unsafe.
+    pub fn map_overlay_path(
+        abs_path: &Path,
+        workspace_root: &Path,
+        slot_dir: &Path,
+    ) -> Option<PathBuf> {
+        let rel = strip_root_prefix(abs_path, workspace_root)?;
+        if !is_safe_relative_path(&rel) {
+            return None;
+        }
+        Some(slot_dir.join(rel))
+    }
+
+    /// Materializes `overlay` on top of `workspace_root` inside `self.workspace_dir()` without
+    /// mutating the real workspace on disk, returning the materialized slot directory.
+    pub async fn materialize_overlay(
         &self,
         workspace_root: &Path,
         overlay: &WorkspaceOverlay,
-        command: &str,
-        timeout_secs: u64,
-        cancel: CancellationToken,
-    ) -> Result<VerifySlotOutcome, ToolError> {
-        let shell_args = serde_json::json!({ "command": command });
-        if let Err(hit) = screen_containment("shell", &shell_args) {
-            return Err(ToolError::Containment(hit.deny_reason("shell")));
-        }
-        let analysis = analyze_shell_command(command, &[workspace_root.to_path_buf()]);
-        if let Some(hit) = &analysis.catastrophic_hit {
-            return Err(ToolError::PermissionDenied(catastrophic_deny_reason(
-                "shell", hit,
-            )));
-        }
-
+    ) -> Result<PathBuf, ToolError> {
         let _guard = self.lock.lock().await;
-        let started = Instant::now();
+        self.materialize_overlay_locked(workspace_root, overlay)
+            .await
+    }
 
+    async fn materialize_overlay_locked(
+        &self,
+        workspace_root: &Path,
+        overlay: &WorkspaceOverlay,
+    ) -> Result<PathBuf, ToolError> {
         let slot_dir = self.workspace_dir();
         let isolated_target_dir = self.isolated_target_dir();
         let workspace_root_owned = workspace_root.to_path_buf();
@@ -574,7 +655,7 @@ impl VerifySlot {
         let deleted_snapshot = overlay.deleted_snapshot();
         let last_overlay_rel_paths = Arc::clone(&self.last_overlay_rel_paths);
         let slot_dir_prep = slot_dir.clone();
-        let target_dir_prep = isolated_target_dir.clone();
+        let target_dir_prep = isolated_target_dir;
 
         tokio::task::spawn_blocking(move || -> Result<(), ToolError> {
             fs::create_dir_all(&slot_dir_prep)
@@ -596,7 +677,6 @@ impl VerifySlot {
 
             let mut next_overlay_rels = BTreeSet::new();
 
-            // Apply contender overlay files on top of the clean shadow slot.
             for (abs_path, bytes) in entries_snapshot {
                 if let Some(rel) = strip_root_prefix(&abs_path, &workspace_root_owned) {
                     if !is_safe_relative_path(&rel) {
@@ -631,6 +711,36 @@ impl VerifySlot {
         })
         .await
         .map_err(|err| ToolError::Execution(format!("verify slot sync task failed: {err}")))??;
+
+        Ok(slot_dir)
+    }
+
+    pub async fn verify_overlay(
+        &self,
+        workspace_root: &Path,
+        overlay: &WorkspaceOverlay,
+        command: &str,
+        timeout_secs: u64,
+        cancel: CancellationToken,
+    ) -> Result<VerifySlotOutcome, ToolError> {
+        let shell_args = serde_json::json!({ "command": command });
+        if let Err(hit) = screen_containment("shell", &shell_args) {
+            return Err(ToolError::Containment(hit.deny_reason("shell")));
+        }
+        let analysis = analyze_shell_command(command, &[workspace_root.to_path_buf()]);
+        if let Some(hit) = &analysis.catastrophic_hit {
+            return Err(ToolError::PermissionDenied(catastrophic_deny_reason(
+                "shell", hit,
+            )));
+        }
+
+        let _guard = self.lock.lock().await;
+        let started = Instant::now();
+
+        let slot_dir = self
+            .materialize_overlay_locked(workspace_root, overlay)
+            .await?;
+        let isolated_target_dir = self.isolated_target_dir();
 
         // Always isolate CARGO_TARGET_DIR inside the slot root so warm Rust incremental builds
         // never touch or poison the real workspace's target/ directory.
@@ -1693,5 +1803,38 @@ mod tests {
             outcome.preserved,
             vec![normalize_checkpoint_path(&created_user_edited)]
         );
+    }
+
+    #[test]
+    fn overlay_snapshot_roundtrip_preserves_written_binary_and_deleted_entries() {
+        let dir = tempdir().unwrap();
+        let workspace = dir.path().join("ws");
+        fs::create_dir_all(&workspace).unwrap();
+        let snapshot_path = dir.path().join("overlays").join("test-run.json");
+
+        let modified = workspace.join("src").join("lib.rs");
+        let binary = workspace.join("assets").join("icon.bin");
+        let deleted = workspace.join("obsolete.txt");
+
+        let overlay = WorkspaceOverlay::new();
+        overlay.write_bytes(&modified, b"pub fn answer() -> u32 { 42 }\n".to_vec());
+        overlay.write_bytes(&binary, vec![0u8, 1, 2, 255, 254, 128]);
+        overlay.delete_path(&deleted);
+
+        overlay.save_snapshot(&snapshot_path).unwrap();
+        assert!(snapshot_path.exists());
+
+        let restored = WorkspaceOverlay::load_snapshot(&snapshot_path).unwrap();
+        assert_eq!(
+            restored.read_bytes(&modified),
+            Some(b"pub fn answer() -> u32 { 42 }\n".to_vec())
+        );
+        assert_eq!(
+            restored.read_bytes(&binary),
+            Some(vec![0u8, 1, 2, 255, 254, 128])
+        );
+        assert!(restored.is_deleted(&deleted));
+        assert!(!restored.is_deleted(&modified));
+        assert_eq!(restored.touched_paths().len(), 3);
     }
 }

@@ -1,0 +1,701 @@
+import { formatError } from "../../lib/ipc";
+import type { ExtensionsSlice, SliceCreator } from "./types";
+
+export const createExtensionsSlice: SliceCreator<ExtensionsSlice> = (ctx) => {
+  const {
+    client,
+    set,
+    get,
+    nextPolicySeq,
+    isPolicySeqCurrent,
+    nextDesktopPrefsSeq,
+    isDesktopPrefsSeqCurrent,
+  } = ctx;
+
+  return {
+    async refreshLspStatus() {
+      set({ lspLoading: true });
+      try {
+        const lspStatus = await client.getLspStatus();
+        set({ lspStatus, lspLoading: false });
+        return lspStatus;
+      } catch (err) {
+        set({ lspLoading: false });
+        throw err;
+      }
+    },
+
+    async updateLspConfig(config) {
+      set({ lspLoading: true });
+      try {
+        const lspStatus = await client.updateLspConfig(config);
+        set({ lspStatus, lspLoading: false });
+        return lspStatus;
+      } catch (err) {
+        set({ lspLoading: false });
+        throw err;
+      }
+    },
+
+    async refreshBrowserStatus() {
+      set({ browserLoading: true });
+      try {
+        const browserStatus = await client.getBrowserRuntimeStatus();
+        const activeBrowserUrlBySession: Record<string, string> = {};
+        for (const entry of browserStatus.activeSessions) {
+          activeBrowserUrlBySession[entry.sessionId] = entry.currentUrl || "about:blank";
+        }
+        set({ browserStatus, browserLoading: false, activeBrowserUrlBySession });
+        return browserStatus;
+      } catch (err) {
+        set({ browserLoading: false });
+        throw err;
+      }
+    },
+
+    async updateBrowserConfig(config) {
+      set({ browserLoading: true });
+      try {
+        const browserStatus = await client.updateBrowserConfig(config);
+        const activeBrowserUrlBySession: Record<string, string> = {};
+        for (const entry of browserStatus.activeSessions) {
+          activeBrowserUrlBySession[entry.sessionId] = entry.currentUrl || "about:blank";
+        }
+        set({ browserStatus, browserLoading: false, activeBrowserUrlBySession });
+        return browserStatus;
+      } catch (err) {
+        set({ browserLoading: false });
+        throw err;
+      }
+    },
+
+    async closeSessionBrowser(sessionId) {
+      const browserStatus = await client.closeSessionBrowser(sessionId);
+      const activeBrowserUrlBySession: Record<string, string> = {};
+      for (const entry of browserStatus.activeSessions) {
+        activeBrowserUrlBySession[entry.sessionId] = entry.currentUrl || "about:blank";
+      }
+      set({ browserStatus, activeBrowserUrlBySession });
+      return browserStatus;
+    },
+
+    handleBrowserStateChanged(event) {
+      set((state) => {
+        const next = { ...state.activeBrowserUrlBySession };
+        if (event.active) {
+          next[event.sessionId] = event.currentUrl || "about:blank";
+        } else {
+          delete next[event.sessionId];
+        }
+        return { activeBrowserUrlBySession: next };
+      });
+    },
+
+    async loadPermissionPolicy(projectId = null) {
+      const pid = projectId?.trim() || null;
+      const seq = nextPolicySeq(pid);
+      set({ permissionPolicyLoading: true });
+      try {
+        const policy = await client.getPermissionPolicy(pid);
+        if (!isPolicySeqCurrent(pid, seq)) {
+          set({ permissionPolicyLoading: false });
+          return pid
+            ? (get().projectPermissionPolicyByProject[pid] ?? get().globalPermissionPolicy)
+            : get().globalPermissionPolicy;
+        }
+        set((state) =>
+          pid
+            ? {
+                projectPermissionPolicyByProject: {
+                  ...state.projectPermissionPolicyByProject,
+                  [pid]: policy,
+                },
+                permissionPolicyLoading: false,
+              }
+            : {
+                globalPermissionPolicy: policy,
+                permissionPolicyLoading: false,
+              },
+        );
+        return policy;
+      } catch (err) {
+        set({ permissionPolicyLoading: false, error: formatError(err) });
+        return null;
+      }
+    },
+
+    async savePermissionPolicy(projectId, policy) {
+      const pid = projectId?.trim() || null;
+      const seq = nextPolicySeq(pid);
+      set({ error: null });
+      const saved = await client.updatePermissionPolicy(pid, policy);
+      if (isPolicySeqCurrent(pid, seq)) {
+        set((state) => {
+          if (pid) {
+            return {
+              projectPermissionPolicyByProject: {
+                ...state.projectPermissionPolicyByProject,
+                [pid]: saved,
+              },
+            };
+          }
+          return { globalPermissionPolicy: saved };
+        });
+      }
+      if (!pid) {
+        const activePid = get().activeProjectId;
+        if (activePid) {
+          void get().loadPermissionPolicy(activePid);
+        }
+      }
+      return saved;
+    },
+
+    async resetProjectPermissionPolicy(projectId) {
+      const pid = projectId.trim();
+      const seq = nextPolicySeq(pid);
+      set({ error: null });
+      const reset = await client.resetProjectPermissionPolicy(pid);
+      if (isPolicySeqCurrent(pid, seq)) {
+        set((state) => ({
+          projectPermissionPolicyByProject: {
+            ...state.projectPermissionPolicyByProject,
+            [pid]: reset,
+          },
+        }));
+      }
+      return reset;
+    },
+
+    async setActiveProjectPermissionMode(mode) {
+      const projectId = get().activeProjectId;
+      const current =
+        get().projectPermissionPolicyByProject[projectId] ?? get().globalPermissionPolicy;
+      try {
+        return await get().savePermissionPolicy(projectId, {
+          ...current,
+          mode,
+        });
+      } catch (err) {
+        set({ error: formatError(err) });
+        return null;
+      }
+    },
+
+    async loadPendingReviews() {
+      set({ reviewInboxLoading: true });
+      try {
+        const pendingReviews = await client.listPendingReviews();
+        set({ pendingReviews, reviewInboxLoading: false });
+        return pendingReviews;
+      } catch (err) {
+        set({ reviewInboxLoading: false, error: formatError(err) });
+        return get().pendingReviews;
+      }
+    },
+
+    async approveReviewProposal(id, editedContent = null, expectedBaseSha256 = null) {
+      set({ error: null });
+      await client.approveReviewProposal(id, editedContent ?? null, expectedBaseSha256 ?? null);
+      await get().loadPendingReviews();
+      void get().loadMemoryAndSkills(get().activeProjectId);
+    },
+
+    async rejectReviewProposal(id) {
+      set({ error: null });
+      await client.rejectReviewProposal(id);
+      await get().loadPendingReviews();
+    },
+
+    async loadMemoryAndSkills(projectId) {
+      const pid = projectId !== undefined ? projectId : get().activeProjectId;
+      try {
+        const [memoryContents, archivistConfig, memoryAutoWrites, activeSkills] = await Promise.all(
+          [
+            client.getMemoryContents(pid),
+            client.getArchivistConfig(),
+            client.listMemoryAutoWrites(),
+            pid ? client.listActiveSkills(pid) : Promise.resolve([]),
+          ],
+        );
+        set({ memoryContents, archivistConfig, memoryAutoWrites, activeSkills });
+      } catch (err) {
+        set({ error: formatError(err) });
+      }
+    },
+
+    async saveMemoryContent(scope, projectId, content) {
+      set({ error: null });
+      await client.saveMemoryContent(scope, projectId, content);
+      const memoryContents = await client.getMemoryContents(projectId ?? get().activeProjectId);
+      set({ memoryContents });
+    },
+
+    async updateArchivistConfig(config) {
+      set({ error: null });
+      const updated = await client.updateArchivistConfig(config);
+      set({ archivistConfig: updated });
+      return updated;
+    },
+
+    async undoMemoryAutoWrite(id) {
+      set({ error: null });
+      const updated = await client.undoMemoryAutoWrite(id);
+      const memoryContents = await client.getMemoryContents(get().activeProjectId);
+      set({ memoryAutoWrites: updated, memoryContents });
+      return updated;
+    },
+
+    async consolidateMemory(projectId) {
+      set({ error: null });
+      const pid = projectId !== undefined ? projectId : get().activeProjectId;
+      const outcome = await client.consolidateMemory(pid);
+      await Promise.all([get().loadMemoryAndSkills(pid), get().loadPendingReviews()]);
+      return outcome;
+    },
+
+    handleMemoryUpdated(payload) {
+      void get().loadMemoryAndSkills(payload.projectId ?? get().activeProjectId);
+      if (payload.stagedCount > 0) {
+        void get().loadPendingReviews();
+      }
+    },
+
+    openEvolveModal() {
+      set({ evolveModalOpen: true });
+    },
+
+    closeEvolveModal() {
+      set({ evolveModalOpen: false });
+    },
+
+    async loadPolicyOverview(tier) {
+      const targetTier = tier ?? get().policyTier;
+      const overview = await client.getPolicyOverview(targetTier);
+      set({ policyTier: targetTier, policyOverview: overview });
+      return overview;
+    },
+
+    async savePolicyContent(tier, content, note = null) {
+      set({ error: null });
+      const overview = await client.savePolicyContent(tier, content, note);
+      set({ policyTier: tier, policyOverview: overview });
+      return overview;
+    },
+
+    async rollbackPolicyVersion(tier, version) {
+      set({ error: null });
+      const overview = await client.rollbackPolicyVersion(tier, version);
+      set({ policyTier: tier, policyOverview: overview });
+      return overview;
+    },
+
+    async previewPolicyEvolve(input) {
+      return client.previewPolicyEvolve(input);
+    },
+
+    async runPolicyEvolve(input, onProgress) {
+      set({ error: null });
+      const report = await client.runPolicyEvolve(input, onProgress);
+      await get().loadPendingReviews();
+      return report;
+    },
+
+    async loadPluginsAndMcp(projectId) {
+      const pid = projectId !== undefined ? projectId : get().activeProjectId;
+      set({ pluginsLoading: true, mcpLoading: true });
+      try {
+        const [plugins, mcpServers] = await Promise.all([
+          client.listPlugins(pid),
+          pid ? client.listMcpServers(pid) : Promise.resolve([]),
+        ]);
+        set({ plugins, mcpServers, pluginsLoading: false, mcpLoading: false });
+      } catch (err) {
+        set({ pluginsLoading: false, mcpLoading: false, error: formatError(err) });
+      }
+    },
+
+    async installPluginFromFolder(sourceDir) {
+      set({ error: null });
+      const installed = await client.installPluginFromFolder(sourceDir);
+      await get().loadPluginsAndMcp(get().activeProjectId);
+      return installed;
+    },
+
+    async installPluginFromGithub(source) {
+      set({ error: null });
+      const installed = await client.installPluginFromGithub(source);
+      await get().loadPluginsAndMcp(get().activeProjectId);
+      return installed;
+    },
+
+    async setPluginEnabled(pluginId, scopeKey, enabled) {
+      set({ error: null });
+      const updated = await client.setPluginEnabled(pluginId, scopeKey, enabled);
+      await get().loadPluginsAndMcp(get().activeProjectId);
+      return updated;
+    },
+
+    async uninstallPlugin(pluginId) {
+      set({ error: null });
+      await client.uninstallPlugin(pluginId);
+      await get().loadPluginsAndMcp(get().activeProjectId);
+    },
+
+    async approveMcpStdioServer(projectId, serverName) {
+      set({ error: null });
+      await client.approveMcpStdioServer(projectId, serverName);
+      await get().loadPluginsAndMcp(projectId);
+    },
+
+    async refreshMcpServerTools(projectId, serverName) {
+      set({ error: null });
+      const tools = await client.refreshMcpServerTools(projectId, serverName);
+      await get().loadPluginsAndMcp(projectId);
+      return tools;
+    },
+
+    async saveUserMcpServer(projectId, input) {
+      set({ error: null });
+      const saved = await client.saveUserMcpServer(input);
+      await get().loadPluginsAndMcp(projectId);
+      return saved;
+    },
+
+    async setUserMcpServerEnabled(projectId, serverName, enabled) {
+      set({ error: null });
+      const updated = await client.setUserMcpServerEnabled(projectId, serverName, enabled);
+      set({ mcpServers: updated });
+    },
+
+    async deleteUserMcpServer(projectId, serverName) {
+      set({ error: null });
+      const updated = await client.deleteUserMcpServer(projectId, serverName);
+      set({ mcpServers: updated });
+    },
+
+    async searchMcpRegistry(query, limit = null) {
+      return client.searchMcpRegistry(query, limit);
+    },
+
+    async loadSchedules(projectId) {
+      const pid = projectId !== undefined ? projectId : get().activeProjectId;
+      set({ schedulesLoading: true });
+      try {
+        const schedules = await client.listSchedules(pid);
+        set({ schedules, schedulesLoading: false });
+        return schedules;
+      } catch (err) {
+        set({ schedulesLoading: false, error: formatError(err) });
+        return get().schedules;
+      }
+    },
+
+    async createSchedule(input) {
+      set({ error: null });
+      const created = await client.createSchedule(input);
+      set((state) => ({
+        schedules: [created, ...state.schedules.filter((s) => s.id !== created.id)],
+      }));
+      return created;
+    },
+
+    async updateSchedule(id, input) {
+      set({ error: null });
+      const updated = await client.updateSchedule(id, input);
+      set((state) => ({
+        schedules: state.schedules.map((s) => (s.id === id ? updated : s)),
+      }));
+      return updated;
+    },
+
+    async deleteSchedule(id) {
+      set({ error: null });
+      const deleted = await client.deleteSchedule(id);
+      if (deleted) {
+        set((state) => {
+          const { [id]: _removed, ...restRuns } = state.scheduleRunsById;
+          return {
+            schedules: state.schedules.filter((s) => s.id !== id),
+            scheduleRunsById: restRuns,
+          };
+        });
+      }
+      return deleted;
+    },
+
+    async pauseSchedule(id, reason = null) {
+      set({ error: null });
+      const updated = await client.pauseSchedule(id, reason ?? null);
+      set((state) => ({
+        schedules: state.schedules.map((s) => (s.id === id ? updated : s)),
+      }));
+      return updated;
+    },
+
+    async resumeSchedule(id) {
+      set({ error: null });
+      const updated = await client.resumeSchedule(id);
+      set((state) => ({
+        schedules: state.schedules.map((s) => (s.id === id ? updated : s)),
+      }));
+      return updated;
+    },
+
+    async runScheduleNow(id) {
+      set({ error: null });
+      const run = await client.runScheduleNow(id);
+      set((state) => {
+        const prev = state.scheduleRunsById[id] ?? [];
+        return {
+          scheduleRunsById: {
+            ...state.scheduleRunsById,
+            [id]: [run, ...prev.filter((r) => r.id !== run.id)],
+          },
+        };
+      });
+      await get().loadSchedules(get().activeProjectId);
+      return run;
+    },
+
+    async loadScheduleRuns(scheduleId, limit = 50) {
+      try {
+        const runs = await client.listScheduleRuns(scheduleId, limit ?? 50);
+        set((state) => ({
+          scheduleRunsById: {
+            ...state.scheduleRunsById,
+            [scheduleId]: runs,
+          },
+        }));
+        return runs;
+      } catch (err) {
+        set({ error: formatError(err) });
+        return get().scheduleRunsById[scheduleId] ?? [];
+      }
+    },
+
+    async loadProjectHooks(projectId) {
+      const pid = projectId ?? get().activeProjectId;
+      set({ hooksLoading: true });
+      try {
+        const projectHooks = await client.listProjectHooks(pid);
+        set({ projectHooks, hooksLoading: false });
+        return projectHooks;
+      } catch (err) {
+        set({ hooksLoading: false, error: formatError(err) });
+        return get().projectHooks;
+      }
+    },
+
+    async approveHooksDir(projectId, dirPath) {
+      set({ error: null });
+      const updated = await client.approveHooksDir(projectId, dirPath);
+      set((state) => ({
+        projectHooks: state.projectHooks.map((h) => (h.dirPath === dirPath ? updated : h)),
+      }));
+      return updated;
+    },
+
+    async revokeHooksDir(projectId, dirPath) {
+      set({ error: null });
+      const revoked = await client.revokeHooksDir(projectId, dirPath);
+      await get().loadProjectHooks(projectId);
+      return revoked;
+    },
+
+    async runDiagnostics(projectId) {
+      const pid = projectId !== undefined ? projectId : get().activeProjectId;
+      set({ diagnosticsLoading: true, error: null });
+      try {
+        const diagnosticsReport = await client.runDiagnostics(pid);
+        set({ diagnosticsReport, diagnosticsLoading: false });
+        return diagnosticsReport;
+      } catch (err) {
+        set({ diagnosticsLoading: false, error: formatError(err) });
+        throw err;
+      }
+    },
+
+    async runStorageGc() {
+      set({ error: null });
+      const report = await client.runStorageGc();
+      set({ lastGcReport: report });
+      await get().runDiagnostics(get().activeProjectId);
+      return report;
+    },
+
+    async runSecretScrub() {
+      set({ error: null });
+      const report = await client.runSecretScrub();
+      set({ lastScrubReport: report });
+      await get().runDiagnostics(get().activeProjectId);
+      return report;
+    },
+
+    async loadTrajectoryTelemetry() {
+      const [trajectoryConfig, trajectoryStats] = await Promise.all([
+        client.getTrajectoryConfig(),
+        client.getTrajectoryStats(),
+      ]);
+      set({ trajectoryConfig, trajectoryStats });
+    },
+
+    async updateTrajectoryConfig(config) {
+      const updated = await client.setTrajectoryConfig(config);
+      set({ trajectoryConfig: updated });
+      return updated;
+    },
+
+    async exportTrajectoriesJsonl(projectId = null) {
+      return client.exportTrajectoriesJsonl(projectId);
+    },
+
+    async clearTrajectories() {
+      const deleted = await client.clearTrajectories();
+      const trajectoryStats = await client.getTrajectoryStats();
+      set({ trajectoryStats });
+      return deleted;
+    },
+
+    async loadDesktopPreferences() {
+      const seq = nextDesktopPrefsSeq();
+      const desktopPreferences = await client.getDesktopPreferences();
+      if (isDesktopPrefsSeqCurrent(seq)) {
+        set({ desktopPreferences });
+      }
+      return desktopPreferences;
+    },
+
+    async updateDesktopPreferences(preferences) {
+      const seq = nextDesktopPrefsSeq();
+      set({
+        error: null,
+        desktopPreferences: {
+          notificationsEnabled: preferences.notificationsEnabled,
+          trayEnabled: preferences.trayEnabled,
+          quickLauncherShortcut: preferences.quickLauncherShortcut ?? null,
+        },
+      });
+      const updated = await client.updateDesktopPreferences(preferences);
+      if (isDesktopPrefsSeqCurrent(seq)) {
+        set({ desktopPreferences: updated });
+      }
+      return updated;
+    },
+
+    async checkForUpdates() {
+      set({ error: null, updateInstallError: null });
+      const result = await client.checkForUpdates();
+      set({ updateCheckResult: result });
+      return result;
+    },
+
+    async checkForUpdatesSilent() {
+      try {
+        const result = await client.checkForUpdates();
+        if (result.status === "available") {
+          set({ updateCheckResult: result });
+        }
+        return result;
+      } catch {
+        return null;
+      }
+    },
+
+    handleUpdateProgressEvent(event) {
+      if (event.stage === "downloading" || event.stage === "installing") {
+        set({
+          updateProgress: event,
+          updateInstalling: true,
+          updateInstallError: null,
+        });
+        return;
+      }
+      if (event.stage === "installed") {
+        set({
+          updateProgress: event,
+          updateInstalling: false,
+          updateInstalledVersion: event.version,
+          updateInstallError: null,
+        });
+        return;
+      }
+      if (event.stage === "error") {
+        set({
+          updateProgress: event,
+          updateInstalling: false,
+          updateInstallError: event.message,
+        });
+      }
+    },
+
+    async installAvailableUpdate() {
+      if (get().updateInstalling) {
+        return null;
+      }
+      set({
+        updateInstalling: true,
+        updateInstallError: null,
+        updateProgress: {
+          stage: "downloading",
+          downloadedBytes: 0,
+          totalBytes: null,
+          percent: null,
+        },
+      });
+      try {
+        const result = await client.installAvailableUpdate();
+        if (result.installed) {
+          const installedVersion = result.version ?? get().updateCheckResult?.latestVersion ?? null;
+          set({
+            updateInstalling: false,
+            updateInstalledVersion: installedVersion,
+            updateInstallError: null,
+            updateProgress: installedVersion
+              ? {
+                  stage: "installed",
+                  version: installedVersion,
+                  restartRequired: result.restartRequired,
+                }
+              : null,
+          });
+        } else {
+          set({
+            updateInstalling: false,
+            updateProgress: null,
+            updateInstallError: result.message ?? null,
+          });
+        }
+        return result;
+      } catch (err) {
+        const message = formatError(err);
+        set({
+          updateInstalling: false,
+          updateInstallError: message,
+          updateProgress: { stage: "error", message },
+        });
+        return null;
+      }
+    },
+
+    async relaunchApp() {
+      try {
+        await client.relaunchApp();
+      } catch (err) {
+        set({ updateInstallError: formatError(err) });
+      }
+    },
+
+    async finishStartup() {
+      try {
+        await client.finishStartup();
+      } catch {
+        // Startup reveal also has a Rust-side fallback timer.
+      }
+    },
+
+    dismissUpdateBanner(version) {
+      set({ updateDismissedVersion: version });
+    },
+  };
+};

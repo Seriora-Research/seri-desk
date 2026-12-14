@@ -763,7 +763,8 @@ pub(crate) async fn add_api_key_account_impl(
     api_key: &str,
     skip_validation: bool,
 ) -> Result<AddApiKeyAccountResult, String> {
-    let provider_id = provider_id.trim().to_ascii_lowercase();
+    let provider_id_trimmed = provider_id.trim();
+    let provider_id = provider_id_trimmed.to_ascii_lowercase();
     let trimmed_key = api_key.trim();
     if trimmed_key.is_empty() {
         return Ok(AddApiKeyAccountResult {
@@ -778,9 +779,31 @@ pub(crate) async fn add_api_key_account_impl(
     }
 
     let registry = ProviderRegistry::with_builtins();
-    let descriptor = registry
-        .get(&provider_id)
-        .ok_or_else(|| format!("Unknown provider '{provider_id}'."))?;
+    let Some(descriptor) = registry.get(&provider_id) else {
+        let is_local = state
+            .db
+            .get_local_endpoint(provider_id_trimmed)
+            .map_err(|err| err.to_string())?
+            .is_some();
+        if is_local {
+            let secret_key =
+                SecretKey::provider_api_key(provider_id_trimmed).map_err(|err| err.to_string())?;
+            state
+                .secrets
+                .set(&secret_key, trimmed_key)
+                .map_err(|err| err.to_string())?;
+            return Ok(AddApiKeyAccountResult {
+                validation: KeyValidationResult {
+                    ok: true,
+                    checked: false,
+                    warning: None,
+                    error: None,
+                },
+                account: None,
+            });
+        }
+        return Err(format!("Unknown provider '{provider_id_trimmed}'."));
+    };
 
     let scope = state_sync_scope(state);
     sync_legacy_api_key_in_scope(
@@ -1328,143 +1351,6 @@ pub(crate) fn list_provider_statuses_impl(
     Ok(views)
 }
 
-pub(crate) async fn save_provider_api_key_impl(
-    state: &AppState,
-    provider_id: &str,
-    api_key: &str,
-    skip_validation: bool,
-) -> Result<KeyValidationResult, String> {
-    let provider_id_trimmed = provider_id.trim();
-    let trimmed_key = api_key.trim();
-    if trimmed_key.is_empty() {
-        return Ok(KeyValidationResult {
-            ok: false,
-            checked: true,
-            warning: None,
-            error: Some("API key cannot be empty.".to_string()),
-        });
-    }
-
-    let registry = ProviderRegistry::with_builtins();
-    let normalized_builtin = provider_id_trimmed.to_ascii_lowercase();
-
-    if let Some(descriptor) = registry.get(&normalized_builtin) {
-        let scope = state_sync_scope(state);
-        sync_legacy_api_key_in_scope(
-            Some(&scope),
-            &state.db,
-            state.secrets.as_ref(),
-            &normalized_builtin,
-        )?;
-
-        if let Some(existing) = state
-            .db
-            .get_default_credential_account(CredentialAccountKind::ApiKey, &normalized_builtin)
-            .map_err(|err| err.to_string())?
-        {
-            let validation = if skip_validation {
-                KeyValidationResult {
-                    ok: true,
-                    checked: false,
-                    warning: None,
-                    error: None,
-                }
-            } else {
-                let result =
-                    validate_api_key(&state.provider_client, descriptor, trimmed_key, None).await;
-                if !result.ok {
-                    return Ok(result);
-                }
-                result
-            };
-
-            let secret_key =
-                SecretKey::provider_api_key(&existing.secret_id).map_err(|err| err.to_string())?;
-            state
-                .secrets
-                .set(&secret_key, trimmed_key)
-                .map_err(|err| err.to_string())?;
-            let masked = mask_secret(trimmed_key);
-            state
-                .db
-                .update_credential_account_hint(&existing.id, Some(&masked))
-                .map_err(|err| err.to_string())?;
-            invalidate_legacy_sync_for_account(
-                &scope,
-                CredentialAccountKind::ApiKey,
-                &normalized_builtin,
-                Some(&existing.id),
-            );
-            return Ok(validation);
-        }
-
-        let added = add_api_key_account_impl(
-            state,
-            &normalized_builtin,
-            None,
-            trimmed_key,
-            skip_validation,
-        )
-        .await?;
-        return Ok(added.validation);
-    }
-
-    let is_local = state
-        .db
-        .get_local_endpoint(provider_id_trimmed)
-        .map_err(|err| err.to_string())?
-        .is_some();
-    if is_local {
-        let secret_key =
-            SecretKey::provider_api_key(provider_id_trimmed).map_err(|err| err.to_string())?;
-        state
-            .secrets
-            .set(&secret_key, trimmed_key)
-            .map_err(|err| err.to_string())?;
-        return Ok(KeyValidationResult {
-            ok: true,
-            checked: false,
-            warning: None,
-            error: None,
-        });
-    }
-
-    Err(format!("Unknown provider '{provider_id_trimmed}'."))
-}
-
-pub(crate) fn delete_provider_api_key_impl(
-    state: &AppState,
-    provider_id: &str,
-) -> Result<(), String> {
-    let trimmed = provider_id.trim();
-    let registry = ProviderRegistry::with_builtins();
-    let normalized = trimmed.to_ascii_lowercase();
-
-    if registry.get(&normalized).is_some() {
-        let scope = state_sync_scope(state);
-        sync_legacy_api_key_in_scope(Some(&scope), &state.db, state.secrets.as_ref(), &normalized)?;
-        if let Some(default_acc) = state
-            .db
-            .get_default_credential_account(CredentialAccountKind::ApiKey, &normalized)
-            .map_err(|err| err.to_string())?
-        {
-            let _ = delete_credential_account_impl(state, &default_acc.id)?;
-        }
-        let legacy_key = SecretKey::provider_api_key(&normalized).map_err(|err| err.to_string())?;
-        let _ = state.secrets.delete(&legacy_key);
-        invalidate_legacy_sync_for_account(
-            &scope,
-            CredentialAccountKind::ApiKey,
-            &normalized,
-            None,
-        );
-        return Ok(());
-    }
-
-    let key = SecretKey::provider_api_key(trimmed).map_err(|err| err.to_string())?;
-    state.secrets.delete(&key).map_err(|err| err.to_string())
-}
-
 fn default_subscription_status_for_provider(
     state: &AppState,
     provider_id: &str,
@@ -1496,94 +1382,6 @@ pub(crate) fn list_subscriptions_overview_impl(
         grok_config,
         codex_config,
     })
-}
-
-pub(crate) async fn complete_grok_device_flow_legacy_impl(
-    state: &AppState,
-    device_code: &str,
-    interval_secs: u32,
-    expires_in_secs: u32,
-) -> Result<SubscriptionStatus, String> {
-    let scope = state_sync_scope(state);
-    sync_legacy_subscription_in_scope(Some(&scope), &state.db, &state.oauth, GROK_PROVIDER_ID)?;
-    let existing_id = state
-        .db
-        .get_default_credential_account(CredentialAccountKind::OauthSub, GROK_PROVIDER_ID)
-        .map_err(|err| err.to_string())?
-        .map(|rec| rec.id);
-    let view = complete_grok_device_flow_account_impl(
-        state,
-        device_code,
-        interval_secs,
-        expires_in_secs,
-        None,
-        existing_id.as_deref(),
-    )
-    .await?;
-    Ok(subscription_view_to_legacy_status(&view))
-}
-
-pub(crate) async fn connect_codex_pkce_legacy_with<F>(
-    state: &AppState,
-    open_browser: F,
-) -> Result<SubscriptionStatus, String>
-where
-    F: FnOnce(&str),
-{
-    let scope = state_sync_scope(state);
-    sync_legacy_subscription_in_scope(Some(&scope), &state.db, &state.oauth, CODEX_PROVIDER_ID)?;
-    let existing_id = state
-        .db
-        .get_default_credential_account(CredentialAccountKind::OauthSub, CODEX_PROVIDER_ID)
-        .map_err(|err| err.to_string())?
-        .map(|rec| rec.id);
-    let view =
-        connect_codex_pkce_account_with(state, None, existing_id.as_deref(), open_browser).await?;
-    Ok(subscription_view_to_legacy_status(&view))
-}
-
-pub(crate) fn import_external_codex_auth_impl(
-    state: &AppState,
-    codex_home_override: Option<&Path>,
-) -> Result<SubscriptionStatus, String> {
-    let view = import_codex_cli_auth_account_impl(state, None, codex_home_override)?;
-    Ok(subscription_view_to_legacy_status(&view))
-}
-
-pub(crate) fn disconnect_subscription_impl(
-    state: &AppState,
-    provider_id: &str,
-) -> Result<SubscriptionStatus, String> {
-    let provider_id = provider_id.trim().to_ascii_lowercase();
-    if !matches!(provider_id.as_str(), GROK_PROVIDER_ID | CODEX_PROVIDER_ID) {
-        return Err(format!(
-            "Provider '{provider_id}' does not support consumer subscriptions."
-        ));
-    }
-
-    state.cancel_oauth_connect(&provider_id);
-    let scope = state_sync_scope(state);
-    sync_legacy_subscription_in_scope(Some(&scope), &state.db, &state.oauth, &provider_id)?;
-
-    if let Some(default_acc) = state
-        .db
-        .get_default_credential_account(CredentialAccountKind::OauthSub, &provider_id)
-        .map_err(|err| err.to_string())?
-    {
-        let _ = delete_credential_account_impl(state, &default_acc.id)?;
-    } else {
-        state
-            .oauth
-            .disconnect_for_slot(&provider_id)
-            .map_err(|err| err.to_string())?;
-        if provider_id == CODEX_PROVIDER_ID {
-            set_codex_ignore(&state.db, true).map_err(|err| err.to_string())?;
-        }
-    }
-
-    invalidate_legacy_sync_for_account(&scope, CredentialAccountKind::OauthSub, &provider_id, None);
-    state.catalog_cache.invalidate();
-    default_subscription_status_for_provider(state, &provider_id)
 }
 
 #[cfg(test)]
@@ -1998,7 +1796,12 @@ mod tests {
         assert_eq!(store.get_calls.load(Ordering::SeqCst), before_resolve + 1);
 
         // Deleting the adopted legacy account invalidates the cache so a newly written legacy key is picked up.
-        delete_provider_api_key_impl(&state, "anthropic").unwrap();
+        let adopted_anthropic = state
+            .db
+            .get_default_credential_account(CredentialAccountKind::ApiKey, "anthropic")
+            .unwrap()
+            .expect("adopted legacy anthropic account");
+        delete_credential_account_impl(&state, &adopted_anthropic.id).unwrap();
         state
             .secrets
             .set(&legacy_key, "sk-ant-legacy-dedup-22222222")
