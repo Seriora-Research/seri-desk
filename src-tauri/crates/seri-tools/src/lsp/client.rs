@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
 use seri_core::{AcpProcessTreeGuard, StderrRingBuffer};
@@ -50,6 +50,44 @@ struct DiagnosticEntry {
     diagnostics: Vec<LspDiagnostic>,
 }
 
+const RACY_MTIME_WINDOW_NS: u128 = 2_000_000_000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct FileDiskStamp {
+    pub(crate) mtime_ns: Option<u128>,
+    pub(crate) len: u64,
+}
+
+impl FileDiskStamp {
+    pub(crate) fn from_metadata(meta: &std::fs::Metadata) -> Self {
+        let mtime_ns = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map(|d| d.as_nanos());
+        Self {
+            mtime_ns,
+            len: meta.len(),
+        }
+    }
+
+    pub(crate) fn is_outside_racy_window(&self) -> bool {
+        let Some(mtime_ns) = self.mtime_ns else {
+            return false;
+        };
+        let Ok(now) = SystemTime::now().duration_since(UNIX_EPOCH) else {
+            return false;
+        };
+        now.as_nanos().saturating_sub(mtime_ns) >= RACY_MTIME_WINDOW_NS
+    }
+}
+
+struct SyncedDocument {
+    version: i32,
+    content_hash: [u8; 32],
+    disk_stamp: Option<FileDiskStamp>,
+}
+
 struct LspClientInner {
     language: LspLanguage,
     server_name: String,
@@ -58,7 +96,7 @@ struct LspClientInner {
     alive: AtomicBool,
     write_tx: mpsc::UnboundedSender<String>,
     pending: Mutex<HashMap<u64, oneshot::Sender<Result<Value, String>>>>,
-    opened_docs: Mutex<HashMap<String, i32>>,
+    opened_docs: Mutex<HashMap<String, SyncedDocument>>,
     diagnostics: Mutex<HashMap<String, DiagnosticEntry>>,
     diag_gen_counter: AtomicU64,
     diag_notify: Notify,
@@ -317,53 +355,108 @@ impl LspClient {
     }
 
     pub fn sync_document(&self, path: &Path, text: &str) -> Result<String, ToolError> {
+        let (uri, _) = self.sync_document_with_stamp(path, text, None)?;
+        Ok(uri)
+    }
+
+    pub(crate) fn is_disk_stamp_synced(&self, path: &Path, stamp: FileDiskStamp) -> bool {
+        if !stamp.is_outside_racy_window() {
+            return false;
+        }
+        let Ok(uri) = path_to_file_uri(path) else {
+            return false;
+        };
+        let key = normalize_uri_key(&uri);
+        self.inner
+            .opened_docs
+            .lock()
+            .expect("lsp opened_docs lock")
+            .get(&key)
+            .and_then(|doc| doc.disk_stamp)
+            == Some(stamp)
+    }
+
+    pub(crate) fn sync_document_with_stamp(
+        &self,
+        path: &Path,
+        text: &str,
+        disk_stamp: Option<FileDiskStamp>,
+    ) -> Result<(String, bool), ToolError> {
         let uri = path_to_file_uri(path)?;
         let key = normalize_uri_key(&uri);
-        let next_version = {
+        let content_hash = *blake3::hash(text.as_bytes()).as_bytes();
+
+        enum SyncAction {
+            Open,
+            Change(i32),
+            Unchanged,
+        }
+
+        let action = {
             let mut opened = self.inner.opened_docs.lock().expect("lsp opened_docs lock");
-            if let Some(ver) = opened.get_mut(&key) {
-                *ver += 1;
-                Some(*ver)
+            if let Some(doc) = opened.get_mut(&key) {
+                if doc.content_hash == content_hash {
+                    if disk_stamp.is_some() {
+                        doc.disk_stamp = disk_stamp;
+                    }
+                    SyncAction::Unchanged
+                } else {
+                    doc.version += 1;
+                    doc.content_hash = content_hash;
+                    doc.disk_stamp = disk_stamp;
+                    SyncAction::Change(doc.version)
+                }
             } else {
-                opened.insert(key, 1);
-                None
+                opened.insert(
+                    key,
+                    SyncedDocument {
+                        version: 1,
+                        content_hash,
+                        disk_stamp,
+                    },
+                );
+                SyncAction::Open
             }
         };
 
-        if let Some(version) = next_version {
-            self.notify(
-                "textDocument/didChange",
-                json!({
-                    "textDocument": {
-                        "uri": uri,
-                        "version": version,
-                    },
-                    "contentChanges": [{ "text": text }],
-                }),
-            )?;
-            self.notify(
-                "textDocument/didSave",
-                json!({
-                    "textDocument": { "uri": uri },
-                    "text": text,
-                }),
-            )?;
-        } else {
-            let lang_id = self.inner.language.lsp_language_id(path);
-            self.notify(
-                "textDocument/didOpen",
-                json!({
-                    "textDocument": {
-                        "uri": uri,
-                        "languageId": lang_id,
-                        "version": 1,
+        match action {
+            SyncAction::Unchanged => Ok((uri, false)),
+            SyncAction::Change(version) => {
+                self.notify(
+                    "textDocument/didChange",
+                    json!({
+                        "textDocument": {
+                            "uri": uri,
+                            "version": version,
+                        },
+                        "contentChanges": [{ "text": text }],
+                    }),
+                )?;
+                self.notify(
+                    "textDocument/didSave",
+                    json!({
+                        "textDocument": { "uri": uri },
                         "text": text,
-                    }
-                }),
-            )?;
+                    }),
+                )?;
+                Ok((uri, true))
+            }
+            SyncAction::Open => {
+                let lang_id = self.inner.language.lsp_language_id(path);
+                self.notify(
+                    "textDocument/didOpen",
+                    json!({
+                        "textDocument": {
+                            "uri": uri,
+                            "languageId": lang_id,
+                            "version": 1,
+                            "text": text,
+                        }
+                    }),
+                )?;
+                Ok((uri, true))
+            }
         }
-
-        Ok(uri)
     }
 
     pub fn cached_diagnostics(&self, uri: &str) -> Vec<LspDiagnostic> {
@@ -384,6 +477,18 @@ impl LspClient {
         wait_timeout: Duration,
         cancel: &CancellationToken,
     ) -> Result<Vec<LspDiagnostic>, ToolError> {
+        self.sync_and_wait_diagnostics_with_stamp(path, text, None, wait_timeout, cancel)
+            .await
+    }
+
+    pub(crate) async fn sync_and_wait_diagnostics_with_stamp(
+        &self,
+        path: &Path,
+        text: &str,
+        disk_stamp: Option<FileDiskStamp>,
+        wait_timeout: Duration,
+        cancel: &CancellationToken,
+    ) -> Result<Vec<LspDiagnostic>, ToolError> {
         let uri = path_to_file_uri(path)?;
         let key = normalize_uri_key(&uri);
         let gen_before = self
@@ -399,7 +504,10 @@ impl LspClient {
         tokio::pin!(notified);
         notified.as_mut().enable();
 
-        self.sync_document(path, text)?;
+        let (_, changed) = self.sync_document_with_stamp(path, text, disk_stamp)?;
+        if !changed && gen_before > 0 {
+            return Ok(self.cached_diagnostics(&uri));
+        }
 
         let deadline = tokio::time::sleep(wait_timeout);
         tokio::pin!(deadline);

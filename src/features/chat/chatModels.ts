@@ -504,9 +504,33 @@ export function isAntigravityAcpModel(model: { providerId: string }): boolean {
   return model.providerId === ANTIGRAVITY_ACP_PROVIDER_ID;
 }
 
-export function isModelRouteAvailable(
+function buildProviderStatusMap(
+  providerStatuses?: readonly ProviderStatusView_Serialize[],
+): Map<string, ProviderStatusView_Serialize> {
+  const map = new Map<string, ProviderStatusView_Serialize>();
+  if (providerStatuses) {
+    for (const status of providerStatuses) {
+      map.set(status.id, status);
+    }
+  }
+  return map;
+}
+
+function buildLocalEndpointNameMap(
+  localDiscoveries?: readonly LocalEndpointDiscovery_Serialize[],
+): Map<string, string> {
+  const map = new Map<string, string>();
+  if (localDiscoveries) {
+    for (const discovery of localDiscoveries) {
+      map.set(discovery.endpoint.id, discovery.endpoint.name);
+    }
+  }
+  return map;
+}
+
+function isModelRouteAvailableIndexed(
   model: CatalogModel_Serialize,
-  providerStatuses: readonly ProviderStatusView_Serialize[],
+  providerStatusById: ReadonlyMap<string, ProviderStatusView_Serialize>,
   subscriptionsOverview: SubscriptionsOverview_Serialize | null,
 ): boolean {
   if (model.credentialKind === "local") {
@@ -515,7 +539,7 @@ export function isModelRouteAvailable(
   if (model.providerId === ANTIGRAVITY_ACP_PROVIDER_ID) {
     return true;
   }
-  const provider = providerStatuses.find((p) => p.id === model.providerId);
+  const provider = providerStatusById.get(model.providerId);
   if (model.credentialKind === "subscription") {
     if (model.providerId === "xai") {
       return Boolean(subscriptionsOverview?.grok.connected || provider?.shadowedBySubscription);
@@ -528,6 +552,18 @@ export function isModelRouteAvailable(
   return Boolean(provider?.configured);
 }
 
+export function isModelRouteAvailable(
+  model: CatalogModel_Serialize,
+  providerStatuses: readonly ProviderStatusView_Serialize[],
+  subscriptionsOverview: SubscriptionsOverview_Serialize | null,
+): boolean {
+  return isModelRouteAvailableIndexed(
+    model,
+    buildProviderStatusMap(providerStatuses),
+    subscriptionsOverview,
+  );
+}
+
 function toRouteKind(credentialKind: CredentialKind): RouteKind {
   if (credentialKind === "local") return "local";
   if (credentialKind === "subscription") return "subscription";
@@ -536,9 +572,9 @@ function toRouteKind(credentialKind: CredentialKind): RouteKind {
 
 function shortProviderDisplayName(
   providerId: string,
-  providerStatuses?: readonly ProviderStatusView_Serialize[],
+  providerStatusById?: ReadonlyMap<string, ProviderStatusView_Serialize>,
 ): string {
-  const fromStatus = providerStatuses?.find((p) => p.id === providerId)?.displayName;
+  const fromStatus = providerStatusById?.get(providerId)?.displayName;
   if (fromStatus) {
     return fromStatus;
   }
@@ -579,9 +615,38 @@ export function getAvailableCatalogModels(
     available.push(option);
   };
 
+  const localEndpointNameById = buildLocalEndpointNameMap(localDiscoveries);
+
   if (credentialAccounts) {
+    const acpModels: CatalogModel_Serialize[] = [];
+    const localModels: CatalogModel_Serialize[] = [];
+    const subModelsByProvider = new Map<string, CatalogModel_Serialize[]>();
+    const apiKeyModelsByProvider = new Map<string, CatalogModel_Serialize[]>();
+
     for (const model of catalogModels) {
-      if (model.providerId !== ANTIGRAVITY_ACP_PROVIDER_ID) continue;
+      if (model.providerId === ANTIGRAVITY_ACP_PROVIDER_ID) {
+        acpModels.push(model);
+      }
+      if (model.credentialKind === "local") {
+        localModels.push(model);
+      } else if (model.credentialKind === "subscription") {
+        let bucket = subModelsByProvider.get(model.providerId);
+        if (!bucket) {
+          bucket = [];
+          subModelsByProvider.set(model.providerId, bucket);
+        }
+        bucket.push(model);
+      } else if (model.credentialKind === "apiKey") {
+        let bucket = apiKeyModelsByProvider.get(model.providerId);
+        if (!bucket) {
+          bucket = [];
+          apiKeyModelsByProvider.set(model.providerId, bucket);
+        }
+        bucket.push(model);
+      }
+    }
+
+    for (const model of acpModels) {
       pushUnique({
         ...model,
         credentialKind: "subscription",
@@ -591,25 +656,23 @@ export function getAvailableCatalogModels(
       });
     }
 
-    const connectedSubs = credentialAccounts.subscriptions.filter((acc) => acc.connected);
-    for (const acc of connectedSubs) {
-      for (const model of catalogModels) {
-        if (model.credentialKind === "subscription" && model.providerId === acc.providerId) {
-          pushUnique({
-            ...model,
-            credentialKind: "subscription",
-            credentialId: acc.id,
-            accountLabel: acc.label,
-            routeKind: "subscription",
-          });
-        }
+    for (const acc of credentialAccounts.subscriptions) {
+      if (!acc.connected) continue;
+      const modelsForProvider = subModelsByProvider.get(acc.providerId);
+      if (!modelsForProvider) continue;
+      for (const model of modelsForProvider) {
+        pushUnique({
+          ...model,
+          credentialKind: "subscription",
+          credentialId: acc.id,
+          accountLabel: acc.label,
+          routeKind: "subscription",
+        });
       }
     }
 
-    for (const model of catalogModels) {
-      if (model.credentialKind !== "local") continue;
-      const endpointName =
-        localDiscoveries?.find((d) => d.endpoint.id === model.providerId)?.endpoint.name ?? null;
+    for (const model of localModels) {
+      const endpointName = localEndpointNameById.get(model.providerId) ?? null;
       pushUnique({
         ...model,
         credentialKind: "local",
@@ -620,29 +683,30 @@ export function getAvailableCatalogModels(
     }
 
     for (const acc of credentialAccounts.apiKeys) {
-      for (const model of catalogModels) {
-        if (model.credentialKind === "apiKey" && model.providerId === acc.providerId) {
-          pushUnique({
-            ...model,
-            credentialKind: "apiKey",
-            credentialId: acc.id,
-            accountLabel: acc.label,
-            routeKind: "api-key",
-          });
-        }
+      const modelsForProvider = apiKeyModelsByProvider.get(acc.providerId);
+      if (!modelsForProvider) continue;
+      for (const model of modelsForProvider) {
+        pushUnique({
+          ...model,
+          credentialKind: "apiKey",
+          credentialId: acc.id,
+          accountLabel: acc.label,
+          routeKind: "api-key",
+        });
       }
     }
 
     return available;
   }
 
+  const providerStatusById = buildProviderStatusMap(providerStatuses);
   for (const model of catalogModels) {
-    if (!isModelRouteAvailable(model, providerStatuses, subscriptionsOverview)) {
+    if (!isModelRouteAvailableIndexed(model, providerStatusById, subscriptionsOverview)) {
       continue;
     }
     const endpointName =
       model.credentialKind === "local"
-        ? (localDiscoveries?.find((d) => d.endpoint.id === model.providerId)?.endpoint.name ?? null)
+        ? (localEndpointNameById.get(model.providerId) ?? null)
         : null;
     pushUnique({
       ...model,
@@ -658,6 +722,7 @@ export function groupAvailableModels(
   models: readonly AvailableModelOption[],
   providerStatuses: readonly ProviderStatusView_Serialize[],
 ): ModelGroup[] {
+  const providerStatusById = buildProviderStatusMap(providerStatuses);
   const groupsById = new Map<string, ModelGroup>();
   const orderedIds: string[] = [];
 
@@ -699,7 +764,7 @@ export function groupAvailableModels(
       );
     } else {
       const label =
-        model.accountLabel ?? shortProviderDisplayName(model.providerId, providerStatuses);
+        model.accountLabel ?? shortProviderDisplayName(model.providerId, providerStatusById);
       appendToGroup(
         `api::${model.providerId}::${model.credentialId ?? "default"}`,
         "api-key",
@@ -825,7 +890,7 @@ export function formatRouteLabel(
     const name = accountLabel ?? ep?.endpoint.name ?? null;
     return name ? `${name} · Local · $0` : "Local · $0";
   }
-  const name = shortProviderDisplayName(providerId, providerStatuses);
+  const name = shortProviderDisplayName(providerId, buildProviderStatusMap(providerStatuses));
   return accountLabel ? `${name} API · ${accountLabel}` : `${name} API`;
 }
 

@@ -1,8 +1,11 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
-use std::time::Duration;
+#[cfg(test)]
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, RwLock};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use globset::{GlobBuilder, GlobMatcher};
 use serde::{Deserialize, Serialize};
@@ -28,6 +31,8 @@ pub const HOOK_VETO_EXIT_CODE: i32 = 2;
 pub const HOOKS_CONFIG_FILENAMES: &[&str] = &["hooks.yaml", "hooks.yml"];
 const MAX_REVIEW_PREVIEW_BYTES: usize = 256 * 1024;
 const MAX_HOOK_OUTPUT_BYTES: usize = 64 * 1024;
+const RACY_GIT_GUARD_NS: i128 = 2_000_000_000;
+const HOOKS_STAGE_ROOT_NAME: &str = "seri-hooks-stage";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, specta::Type)]
 pub enum HookEvent {
@@ -493,6 +498,16 @@ impl HooksTrustManager {
         dir_path: &Path,
         source: HooksSource,
     ) -> Result<HooksTrustStatusView, ExtensionError> {
+        Self::inspect_hooks_dir_with_previews(db, project_id, dir_path, source, true)
+    }
+
+    pub fn inspect_hooks_dir_with_previews(
+        db: &Database,
+        project_id: &str,
+        dir_path: &Path,
+        source: HooksSource,
+        with_previews: bool,
+    ) -> Result<HooksTrustStatusView, ExtensionError> {
         let manifest = compute_hooks_manifest(dir_path)?;
         let dir_key = normalize_dir_key(dir_path);
         let stored = db.get_hooks_trust(project_id, &dir_key)?;
@@ -506,7 +521,11 @@ impl HooksTrustManager {
                         relative_path: rel_path.clone(),
                         sha256: Some(sha256.clone()),
                         approved_sha256: None,
-                        content: read_preview_content(dir_path, rel_path),
+                        content: if with_previews {
+                            read_preview_content(dir_path, rel_path)
+                        } else {
+                            None
+                        },
                         change_kind: HookFileChangeKind::Added,
                     })
                     .collect();
@@ -554,7 +573,7 @@ impl HooksTrustManager {
                         }
                         (None, None) => continue,
                     };
-                    let content = if current_sha.is_some() {
+                    let content = if with_previews && current_sha.is_some() {
                         read_preview_content(dir_path, &rel_path)
                     } else {
                         None
@@ -635,12 +654,428 @@ impl HooksTrustManager {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct HookCacheKey {
+    project_id: String,
+    dir_key: String,
+    approved_aggregate_sha256: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct HookFileStat {
+    len: u64,
+    mtime_ns: i128,
+    #[cfg(unix)]
+    ino: u64,
+}
+
+#[derive(Debug, Clone)]
+struct CompiledHookRule {
+    rule: HookRule,
+    matcher: GlobMatcher,
+}
+
+#[derive(Debug, Clone)]
+struct CompiledHooksConfig {
+    pre_tool_use: Vec<CompiledHookRule>,
+    post_tool_use: Vec<CompiledHookRule>,
+}
+
+#[derive(Debug)]
+struct StagedHooksDir {
+    path: PathBuf,
+    parent_hash_dir: PathBuf,
+}
+
+impl Drop for StagedHooksDir {
+    fn drop(&mut self) {
+        clear_readonly_recursive(&self.path);
+        let _ = fs::remove_dir_all(&self.path);
+        let _ = fs::remove_dir(&self.parent_hash_dir);
+    }
+}
+
+#[derive(Debug)]
+struct CachedVerifiedHooks {
+    file_stats: BTreeMap<String, HookFileStat>,
+    verified_at_ns: i128,
+    compiled_config: CompiledHooksConfig,
+    staged_dir: Arc<StagedHooksDir>,
+}
+
+#[cfg(test)]
+#[derive(Debug, Default)]
+struct HookRunnerStats {
+    cache_hits: AtomicU64,
+    full_verifications: AtomicU64,
+}
+
+struct ReadHooksSnapshot {
+    manifest_files: BTreeMap<String, String>,
+    aggregate_sha256: String,
+    file_stats: BTreeMap<String, HookFileStat>,
+    file_bytes: BTreeMap<String, Vec<u8>>,
+    file_exec_flags: BTreeMap<String, bool>,
+}
+
+enum VerifiedDirOutcome {
+    Untrusted,
+    Trusted(Arc<CachedVerifiedHooks>),
+    Modified,
+    InspectionError(String),
+    ConfigError(String),
+}
+
+fn system_time_to_ns(time: SystemTime) -> Option<i128> {
+    match time.duration_since(UNIX_EPOCH) {
+        Ok(dur) => Some(dur.as_nanos() as i128),
+        Err(err) => Some(-(err.duration().as_nanos() as i128)),
+    }
+}
+
+fn stat_from_metadata(meta: &fs::Metadata) -> Result<HookFileStat, ExtensionError> {
+    let modified = meta.modified()?;
+    let mtime_ns = system_time_to_ns(modified).ok_or_else(|| {
+        ExtensionError::InvalidInput("hook file modification timestamp is unavailable".to_string())
+    })?;
+    #[cfg(unix)]
+    let ino = {
+        use std::os::unix::fs::MetadataExt;
+        meta.ino()
+    };
+    Ok(HookFileStat {
+        len: meta.len(),
+        mtime_ns,
+        #[cfg(unix)]
+        ino,
+    })
+}
+
+fn is_executable_metadata(meta: &fs::Metadata) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        (meta.permissions().mode() & 0o111) != 0
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = meta;
+        false
+    }
+}
+
+fn scan_hooks_dir_stats(
+    hooks_dir: &Path,
+) -> Result<BTreeMap<String, HookFileStat>, ExtensionError> {
+    let root_meta = fs::symlink_metadata(hooks_dir)?;
+    if is_symlink_or_reparse_point(&root_meta) {
+        return Err(ExtensionError::InvalidInput(format!(
+            "hooks directory '{}' must not be a symlink or reparse point",
+            hooks_dir.display()
+        )));
+    }
+    if !root_meta.is_dir() {
+        return Err(ExtensionError::NotFound(format!(
+            "hooks directory '{}' does not exist",
+            hooks_dir.display()
+        )));
+    }
+
+    let mut stats = BTreeMap::new();
+    scan_hooks_dir_stats_recursive(hooks_dir, hooks_dir, &mut stats)?;
+    Ok(stats)
+}
+
+fn scan_hooks_dir_stats_recursive(
+    root: &Path,
+    dir: &Path,
+    out: &mut BTreeMap<String, HookFileStat>,
+) -> Result<(), ExtensionError> {
+    let mut entries = Vec::new();
+    for entry in fs::read_dir(dir)? {
+        entries.push(entry?.path());
+    }
+    entries.sort();
+
+    for path in entries {
+        let meta = fs::symlink_metadata(&path)?;
+        if is_symlink_or_reparse_point(&meta) {
+            return Err(ExtensionError::InvalidInput(format!(
+                "symlinks and reparse points are not permitted in hooks directory ('{}')",
+                path.display()
+            )));
+        }
+        if meta.is_dir() {
+            scan_hooks_dir_stats_recursive(root, &path, out)?;
+        } else if meta.is_file() {
+            let rel = path.strip_prefix(root).map_err(|err| {
+                ExtensionError::InvalidInput(format!(
+                    "failed to compute relative hook file path for '{}': {err}",
+                    path.display()
+                ))
+            })?;
+            let rel_str = rel
+                .components()
+                .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+                .join("/");
+            out.insert(rel_str, stat_from_metadata(&meta)?);
+        }
+    }
+
+    Ok(())
+}
+
+#[derive(Default)]
+struct ReadHooksAccum {
+    manifest_files: BTreeMap<String, String>,
+    file_stats: BTreeMap<String, HookFileStat>,
+    file_bytes: BTreeMap<String, Vec<u8>>,
+    file_exec_flags: BTreeMap<String, bool>,
+}
+
+fn read_and_hash_hooks_dir(
+    hooks_dir: &Path,
+    verified_at_ns: i128,
+) -> Result<ReadHooksSnapshot, ExtensionError> {
+    let root_meta = fs::symlink_metadata(hooks_dir)?;
+    if is_symlink_or_reparse_point(&root_meta) {
+        return Err(ExtensionError::InvalidInput(format!(
+            "hooks directory '{}' must not be a symlink or reparse point",
+            hooks_dir.display()
+        )));
+    }
+    if !root_meta.is_dir() {
+        return Err(ExtensionError::NotFound(format!(
+            "hooks directory '{}' does not exist",
+            hooks_dir.display()
+        )));
+    }
+
+    let mut accum = ReadHooksAccum::default();
+    read_and_hash_recursive(hooks_dir, hooks_dir, verified_at_ns, &mut accum)?;
+
+    let mut aggregate = Sha256::new();
+    for (rel_path, digest) in &accum.manifest_files {
+        aggregate.update(rel_path.as_bytes());
+        aggregate.update(b"\0");
+        aggregate.update(digest.as_bytes());
+        aggregate.update(b"\n");
+    }
+
+    Ok(ReadHooksSnapshot {
+        manifest_files: accum.manifest_files,
+        aggregate_sha256: hex_lower(&aggregate.finalize()),
+        file_stats: accum.file_stats,
+        file_bytes: accum.file_bytes,
+        file_exec_flags: accum.file_exec_flags,
+    })
+}
+
+fn read_and_hash_recursive(
+    root: &Path,
+    dir: &Path,
+    verified_at_ns: i128,
+    accum: &mut ReadHooksAccum,
+) -> Result<(), ExtensionError> {
+    let mut entries = Vec::new();
+    for entry in fs::read_dir(dir)? {
+        entries.push(entry?.path());
+    }
+    entries.sort();
+
+    for path in entries {
+        let meta = fs::symlink_metadata(&path)?;
+        if is_symlink_or_reparse_point(&meta) {
+            return Err(ExtensionError::InvalidInput(format!(
+                "symlinks and reparse points are not permitted in hooks directory ('{}')",
+                path.display()
+            )));
+        }
+        if meta.is_dir() {
+            read_and_hash_recursive(root, &path, verified_at_ns, accum)?;
+        } else if meta.is_file() {
+            let rel = path.strip_prefix(root).map_err(|err| {
+                ExtensionError::InvalidInput(format!(
+                    "failed to compute relative hook file path for '{}': {err}",
+                    path.display()
+                ))
+            })?;
+            let rel_str = rel
+                .components()
+                .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+                .join("/");
+            let mut stat = stat_from_metadata(&meta)?;
+            let exec_flag = is_executable_metadata(&meta);
+            let bytes = fs::read(&path)?;
+            if bytes.len() as u64 != stat.len {
+                // File size changed mid-read; force racy-git re-verification on next check.
+                stat.len = bytes.len() as u64;
+                stat.mtime_ns = verified_at_ns;
+            }
+            let mut hasher = Sha256::new();
+            hasher.update(&bytes);
+            accum
+                .manifest_files
+                .insert(rel_str.clone(), hex_lower(&hasher.finalize()));
+            accum.file_stats.insert(rel_str.clone(), stat);
+            accum.file_bytes.insert(rel_str.clone(), bytes);
+            accum.file_exec_flags.insert(rel_str, exec_flag);
+        }
+    }
+
+    Ok(())
+}
+
+fn compile_hooks_config(config: HooksConfig) -> Result<CompiledHooksConfig, ExtensionError> {
+    let mut pre_tool_use = Vec::with_capacity(config.pre_tool_use.len());
+    for rule in config.pre_tool_use {
+        let matcher = compile_tool_matcher(&rule.tool)?;
+        pre_tool_use.push(CompiledHookRule { rule, matcher });
+    }
+    let mut post_tool_use = Vec::with_capacity(config.post_tool_use.len());
+    for rule in config.post_tool_use {
+        let matcher = compile_tool_matcher(&rule.tool)?;
+        post_tool_use.push(CompiledHookRule { rule, matcher });
+    }
+    Ok(CompiledHooksConfig {
+        pre_tool_use,
+        post_tool_use,
+    })
+}
+
+fn ensure_safe_stage_dir(path: &Path) -> Result<(), ExtensionError> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => {
+            if is_symlink_or_reparse_point(&meta) || !meta.is_dir() {
+                return Err(ExtensionError::InvalidInput(format!(
+                    "hooks staging path '{}' must be a regular directory",
+                    path.display()
+                )));
+            }
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            fs::create_dir_all(path)?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o700));
+            }
+        }
+        Err(err) => return Err(err.into()),
+    }
+    Ok(())
+}
+
+fn clear_readonly_recursive(dir: &Path) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if is_symlink_or_reparse_point(&meta) {
+            continue;
+        }
+        if meta.is_dir() {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o700));
+            }
+            clear_readonly_recursive(&path);
+        } else {
+            let mut perms = meta.permissions();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                perms.set_mode(0o600);
+            }
+            #[cfg(not(unix))]
+            {
+                #[allow(clippy::permissions_set_readonly_false)]
+                perms.set_readonly(false);
+            }
+            let _ = fs::set_permissions(&path, perms);
+        }
+    }
+}
+
+fn stage_verified_hooks(
+    manifest_sha256: &str,
+    file_bytes: &BTreeMap<String, Vec<u8>>,
+    file_exec_flags: &BTreeMap<String, bool>,
+) -> Result<StagedHooksDir, ExtensionError> {
+    if manifest_sha256.is_empty()
+        || !manifest_sha256
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+    {
+        return Err(ExtensionError::InvalidInput(
+            "invalid hook manifest sha256 for staging".to_string(),
+        ));
+    }
+
+    let stage_root = std::env::temp_dir().join(HOOKS_STAGE_ROOT_NAME);
+    ensure_safe_stage_dir(&stage_root)?;
+
+    let hash_dir = stage_root.join(manifest_sha256);
+    ensure_safe_stage_dir(&hash_dir)?;
+
+    let unique_dir = tempfile::Builder::new()
+        .prefix("stage-")
+        .tempdir_in(&hash_dir)?
+        .keep();
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&unique_dir, fs::Permissions::from_mode(0o700));
+    }
+
+    let staged = StagedHooksDir {
+        path: unique_dir.clone(),
+        parent_hash_dir: hash_dir,
+    };
+
+    for (rel_path, bytes) in file_bytes {
+        let validated = validate_hook_script_path(rel_path)?;
+        let target = unique_dir.join(&validated);
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::write(&target, bytes)?;
+        let is_exec = file_exec_flags.get(rel_path).copied().unwrap_or(false);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = if is_exec { 0o500 } else { 0o400 };
+            fs::set_permissions(&target, fs::Permissions::from_mode(mode))?;
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = is_exec;
+            let mut perms = fs::metadata(&target)?.permissions();
+            perms.set_readonly(true);
+            fs::set_permissions(&target, perms)?;
+        }
+    }
+
+    Ok(staged)
+}
+
 #[derive(Debug, Clone)]
 pub struct HookRunner {
     db: Database,
     project_id: String,
     workspace_roots: Vec<PathBuf>,
     plugin_hook_dirs: Vec<PathBuf>,
+    cache: Arc<RwLock<HashMap<HookCacheKey, Arc<CachedVerifiedHooks>>>>,
+    #[cfg(test)]
+    stats: Arc<HookRunnerStats>,
 }
 
 impl HookRunner {
@@ -655,7 +1090,189 @@ impl HookRunner {
             project_id,
             workspace_roots,
             plugin_hook_dirs,
+            cache: Arc::new(RwLock::new(HashMap::new())),
+            #[cfg(test)]
+            stats: Arc::new(HookRunnerStats::default()),
         }
+    }
+
+    #[cfg(test)]
+    fn cache_stats(&self) -> (u64, u64) {
+        (
+            self.stats.cache_hits.load(Ordering::Acquire),
+            self.stats.full_verifications.load(Ordering::Acquire),
+        )
+    }
+
+    fn evict_dir_cache(&self, dir_key: &str) {
+        if let Ok(mut guard) = self.cache.write() {
+            guard.retain(|k, _| !(k.project_id == self.project_id && k.dir_key == dir_key));
+        }
+    }
+
+    fn verify_dir(&self, dir_path: &Path) -> VerifiedDirOutcome {
+        let root_meta = match fs::symlink_metadata(dir_path) {
+            Ok(m) => m,
+            Err(err) => return VerifiedDirOutcome::InspectionError(err.to_string()),
+        };
+        if is_symlink_or_reparse_point(&root_meta) {
+            return VerifiedDirOutcome::InspectionError(format!(
+                "hooks directory '{}' must not be a symlink or reparse point",
+                dir_path.display()
+            ));
+        }
+        if !root_meta.is_dir() {
+            return VerifiedDirOutcome::InspectionError(format!(
+                "hooks directory '{}' does not exist",
+                dir_path.display()
+            ));
+        }
+
+        let dir_key = normalize_dir_key(dir_path);
+        let stored = match self.db.get_hooks_trust(&self.project_id, &dir_key) {
+            Ok(rec) => rec,
+            Err(err) => return VerifiedDirOutcome::InspectionError(err.to_string()),
+        };
+
+        let Some(record) = stored else {
+            self.evict_dir_cache(&dir_key);
+            return VerifiedDirOutcome::Untrusted;
+        };
+
+        // Short-circuit if hooks.yaml/hooks.yml is gone on a previously approved dir:
+        // check for symlinks first so inspection errors still report accurately, otherwise Modified.
+        if find_hooks_config_path(dir_path).is_none() {
+            self.evict_dir_cache(&dir_key);
+            if let Err(err) = scan_hooks_dir_stats(dir_path) {
+                return VerifiedDirOutcome::InspectionError(err.to_string());
+            }
+            return VerifiedDirOutcome::Modified;
+        }
+
+        let cache_key = HookCacheKey {
+            project_id: self.project_id.clone(),
+            dir_key: dir_key.clone(),
+            approved_aggregate_sha256: record.aggregate_sha256.clone(),
+        };
+
+        let existing_cached = self
+            .cache
+            .read()
+            .ok()
+            .and_then(|guard| guard.get(&cache_key).cloned());
+
+        if let Some(ref cached) = existing_cached {
+            if cached.staged_dir.path.is_dir() {
+                match scan_hooks_dir_stats(dir_path) {
+                    Ok(scanned_stats) => {
+                        if scanned_stats == cached.file_stats {
+                            let now_ns = system_time_to_ns(SystemTime::now());
+                            let racy_clean = now_ns.is_some_and(|now| {
+                                scanned_stats.values().all(|st| {
+                                    now >= st.mtime_ns
+                                        && (now - st.mtime_ns) >= RACY_GIT_GUARD_NS
+                                        && cached.verified_at_ns >= st.mtime_ns
+                                        && (cached.verified_at_ns - st.mtime_ns)
+                                            >= RACY_GIT_GUARD_NS
+                                })
+                            });
+                            if racy_clean {
+                                #[cfg(test)]
+                                self.stats.cache_hits.fetch_add(1, Ordering::AcqRel);
+                                return VerifiedDirOutcome::Trusted(Arc::clone(cached));
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        self.evict_dir_cache(&dir_key);
+                        return VerifiedDirOutcome::InspectionError(err.to_string());
+                    }
+                }
+            }
+        }
+
+        #[cfg(test)]
+        self.stats.full_verifications.fetch_add(1, Ordering::AcqRel);
+
+        let verified_at_ns = system_time_to_ns(SystemTime::now()).unwrap_or(0);
+        let snapshot = match read_and_hash_hooks_dir(dir_path, verified_at_ns) {
+            Ok(snap) => snap,
+            Err(err) => {
+                self.evict_dir_cache(&dir_key);
+                return VerifiedDirOutcome::InspectionError(err.to_string());
+            }
+        };
+
+        let approved_manifest: BTreeMap<String, String> =
+            serde_json::from_str(&record.sha256_manifest_json).unwrap_or_default();
+        let matches_approved = record.aggregate_sha256 == snapshot.aggregate_sha256
+            && approved_manifest == snapshot.manifest_files;
+        if !matches_approved {
+            self.evict_dir_cache(&dir_key);
+            return VerifiedDirOutcome::Modified;
+        }
+
+        // Reuse already-staged immutable copy & compiled matchers when re-verifying the same
+        // approved manifest hash (e.g. during the racy-git 2s window).
+        let (compiled_config, staged_dir) = match existing_cached {
+            Some(prev) if prev.staged_dir.path.is_dir() => {
+                (prev.compiled_config.clone(), Arc::clone(&prev.staged_dir))
+            }
+            _ => {
+                let config_bytes = HOOKS_CONFIG_FILENAMES
+                    .iter()
+                    .find_map(|name| snapshot.file_bytes.get(*name));
+                let Some(config_bytes) = config_bytes else {
+                    return VerifiedDirOutcome::ConfigError(format!(
+                        "no hooks.yaml or hooks.yml found in '{}'",
+                        dir_path.display()
+                    ));
+                };
+                let raw_yaml = match std::str::from_utf8(config_bytes) {
+                    Ok(s) => s,
+                    Err(err) => {
+                        return VerifiedDirOutcome::ConfigError(format!(
+                            "hooks config is not valid UTF-8: {err}"
+                        ));
+                    }
+                };
+                let config = match parse_hooks_yaml(raw_yaml) {
+                    Ok(cfg) => cfg,
+                    Err(err) => return VerifiedDirOutcome::ConfigError(err.to_string()),
+                };
+                let compiled = match compile_hooks_config(config) {
+                    Ok(c) => c,
+                    Err(err) => return VerifiedDirOutcome::ConfigError(err.to_string()),
+                };
+                let staged = match stage_verified_hooks(
+                    &record.aggregate_sha256,
+                    &snapshot.file_bytes,
+                    &snapshot.file_exec_flags,
+                ) {
+                    Ok(s) => Arc::new(s),
+                    Err(err) => {
+                        return VerifiedDirOutcome::InspectionError(format!(
+                            "failed to stage verified hooks: {err}"
+                        ));
+                    }
+                };
+                (compiled, staged)
+            }
+        };
+
+        let entry = Arc::new(CachedVerifiedHooks {
+            file_stats: snapshot.file_stats,
+            verified_at_ns,
+            compiled_config,
+            staged_dir,
+        });
+
+        if let Ok(mut guard) = self.cache.write() {
+            guard.retain(|k, _| !(k.project_id == self.project_id && k.dir_key == dir_key));
+            guard.insert(cache_key, Arc::clone(&entry));
+        }
+
+        VerifiedDirOutcome::Trusted(entry)
     }
 
     pub async fn run_pre_tool_use(
@@ -665,35 +1282,27 @@ impl HookRunner {
         cancel: &CancellationToken,
     ) -> HookDecision {
         let dirs = discover_hook_dirs(&self.workspace_roots, &self.plugin_hook_dirs);
-        let payload = json!({
-            "event": "PreToolUse",
-            "tool": tool_name,
-            "args": args,
-            "projectId": self.project_id,
-        })
-        .to_string();
+        if dirs.is_empty() {
+            return HookDecision::Allow;
+        }
+
+        let normalized_tool = tool_name.trim().to_ascii_lowercase();
+        let mut payload: Option<String> = None;
 
         for discovered in dirs {
-            match HooksTrustManager::inspect_hooks_dir(
-                &self.db,
-                &self.project_id,
-                &discovered.dir_path,
-                discovered.source,
-            ) {
-                Ok(view) => match view.status {
-                    HooksTrustStatus::Trusted => {}
-                    HooksTrustStatus::Untrusted => continue,
-                    HooksTrustStatus::Modified => {
-                        return HookDecision::Veto {
-                            reason: format!(
-                                "PreToolUse hooks directory '{}' was modified after approval (fail-closed); review and re-approve or revoke hooks before continuing",
-                                discovered.dir_path.display()
-                            ),
-                            hook_script: "hooks.yaml".to_string(),
-                        };
-                    }
-                },
-                Err(err) => {
+            let cached = match self.verify_dir(&discovered.dir_path) {
+                VerifiedDirOutcome::Trusted(entry) => entry,
+                VerifiedDirOutcome::Untrusted => continue,
+                VerifiedDirOutcome::Modified => {
+                    return HookDecision::Veto {
+                        reason: format!(
+                            "PreToolUse hooks directory '{}' was modified after approval (fail-closed); review and re-approve or revoke hooks before continuing",
+                            discovered.dir_path.display()
+                        ),
+                        hook_script: "hooks.yaml".to_string(),
+                    };
+                }
+                VerifiedDirOutcome::InspectionError(err) => {
                     return HookDecision::Veto {
                         reason: format!(
                             "PreToolUse hooks inspection failed for '{}' (fail-closed): {err}",
@@ -702,11 +1311,7 @@ impl HookRunner {
                         hook_script: "hooks.yaml".to_string(),
                     };
                 }
-            }
-
-            let config = match load_hooks_config(&discovered.dir_path) {
-                Ok(cfg) => cfg,
-                Err(err) => {
+                VerifiedDirOutcome::ConfigError(err) => {
                     return HookDecision::Veto {
                         reason: format!("PreToolUse hook configuration error (fail-closed): {err}"),
                         hook_script: "hooks.yaml".to_string(),
@@ -714,21 +1319,29 @@ impl HookRunner {
                 }
             };
 
-            for rule in &config.pre_tool_use {
-                let matcher = match compile_tool_matcher(&rule.tool) {
-                    Ok(m) => m,
-                    Err(err) => {
-                        return HookDecision::Veto {
-                            reason: format!("PreToolUse hook matcher error (fail-closed): {err}"),
-                            hook_script: rule.script.clone(),
-                        };
-                    }
-                };
-                if !matcher.is_match(tool_name.trim().to_ascii_lowercase()) {
+            for compiled in &cached.compiled_config.pre_tool_use {
+                if !compiled.matcher.is_match(&normalized_tool) {
                     continue;
                 }
 
-                match execute_hook_script(&discovered.dir_path, rule, &payload, cancel).await {
+                let payload_str = payload.get_or_insert_with(|| {
+                    json!({
+                        "event": "PreToolUse",
+                        "tool": tool_name,
+                        "args": args,
+                        "projectId": self.project_id,
+                    })
+                    .to_string()
+                });
+
+                match execute_hook_script(
+                    &cached.staged_dir.path,
+                    &compiled.rule,
+                    payload_str,
+                    cancel,
+                )
+                .await
+                {
                     Ok(ScriptOutput { exit_code: 0, .. }) => {}
                     Ok(ScriptOutput {
                         exit_code: HOOK_VETO_EXIT_CODE,
@@ -742,12 +1355,12 @@ impl HookRunner {
                         } else {
                             format!(
                                 "Tool \"{tool_name}\" vetoed by PreToolUse hook \"{}\"",
-                                rule.script
+                                compiled.rule.script
                             )
                         };
                         return HookDecision::Veto {
                             reason,
-                            hook_script: rule.script.clone(),
+                            hook_script: compiled.rule.script.clone(),
                         };
                     }
                     Ok(ScriptOutput {
@@ -761,18 +1374,18 @@ impl HookRunner {
                         return HookDecision::Veto {
                             reason: format!(
                                 "PreToolUse hook \"{}\" failed closed ({detail})",
-                                rule.script
+                                compiled.rule.script
                             ),
-                            hook_script: rule.script.clone(),
+                            hook_script: compiled.rule.script.clone(),
                         };
                     }
                     Err(err) => {
                         return HookDecision::Veto {
                             reason: format!(
                                 "PreToolUse hook \"{}\" failed closed: {err}",
-                                rule.script
+                                compiled.rule.script
                             ),
-                            hook_script: rule.script.clone(),
+                            hook_script: compiled.rule.script.clone(),
                         };
                     }
                 }
@@ -791,35 +1404,21 @@ impl HookRunner {
         cancel: &CancellationToken,
     ) -> Vec<String> {
         let dirs = discover_hook_dirs(&self.workspace_roots, &self.plugin_hook_dirs);
-        let payload = json!({
-            "event": "PostToolUse",
-            "tool": tool_name,
-            "args": args,
-            "result": result,
-            "isError": is_error,
-            "projectId": self.project_id,
-        })
-        .to_string();
+        if dirs.is_empty() {
+            return Vec::new();
+        }
 
+        let normalized_tool = tool_name.trim().to_ascii_lowercase();
+        let mut payload: Option<String> = None;
         let mut notices = Vec::new();
 
         for discovered in dirs {
-            let status = match HooksTrustManager::inspect_hooks_dir(
-                &self.db,
-                &self.project_id,
-                &discovered.dir_path,
-                discovered.source,
-            ) {
-                Ok(view) => view.status,
-                Err(_) => continue,
-            };
-            if status != HooksTrustStatus::Trusted {
-                continue;
-            }
-
-            let config = match load_hooks_config(&discovered.dir_path) {
-                Ok(cfg) => cfg,
-                Err(err) => {
+            let cached = match self.verify_dir(&discovered.dir_path) {
+                VerifiedDirOutcome::Trusted(entry) => entry,
+                VerifiedDirOutcome::Untrusted
+                | VerifiedDirOutcome::Modified
+                | VerifiedDirOutcome::InspectionError(_) => continue,
+                VerifiedDirOutcome::ConfigError(err) => {
                     notices.push(format!(
                         "[hook warning: hooks.yaml] failed to load PostToolUse hooks: {err}"
                     ));
@@ -827,19 +1426,31 @@ impl HookRunner {
                 }
             };
 
-            for rule in &config.post_tool_use {
-                let matcher = match compile_tool_matcher(&rule.tool) {
-                    Ok(m) => m,
-                    Err(err) => {
-                        notices.push(format!("[hook warning: {}] {err}", rule.script));
-                        continue;
-                    }
-                };
-                if !matcher.is_match(tool_name.trim().to_ascii_lowercase()) {
+            for compiled in &cached.compiled_config.post_tool_use {
+                if !compiled.matcher.is_match(&normalized_tool) {
                     continue;
                 }
 
-                match execute_hook_script(&discovered.dir_path, rule, &payload, cancel).await {
+                let payload_str = payload.get_or_insert_with(|| {
+                    json!({
+                        "event": "PostToolUse",
+                        "tool": tool_name,
+                        "args": args,
+                        "result": result,
+                        "isError": is_error,
+                        "projectId": self.project_id,
+                    })
+                    .to_string()
+                });
+
+                match execute_hook_script(
+                    &cached.staged_dir.path,
+                    &compiled.rule,
+                    payload_str,
+                    cancel,
+                )
+                .await
+                {
                     Ok(ScriptOutput {
                         exit_code: 0,
                         stdout,
@@ -857,10 +1468,10 @@ impl HookRunner {
                         } else {
                             format!("exited with code {exit_code}: {stderr}")
                         };
-                        notices.push(format!("[hook warning: {}] {detail}", rule.script));
+                        notices.push(format!("[hook warning: {}] {detail}", compiled.rule.script));
                     }
                     Err(err) => {
-                        notices.push(format!("[hook warning: {}] {err}", rule.script));
+                        notices.push(format!("[hook warning: {}] {err}", compiled.rule.script));
                     }
                 }
             }
@@ -1716,6 +2327,262 @@ mod tests {
         assert!(matches!(
             decision,
             HookDecision::Veto { ref reason, .. } if reason.contains("fail-closed")
+        ));
+    }
+
+    fn backdate_file(path: &Path, age_secs: u64) {
+        let past = SystemTime::now() - Duration::from_secs(age_secs);
+        let file = fs::OpenOptions::new().write(true).open(path).unwrap();
+        file.set_modified(past).unwrap();
+    }
+
+    #[test]
+    fn inspect_hooks_dir_with_previews_false_skips_reading_preview_contents() {
+        let (_tmp, db, project_id, workspace) = setup_workspace_with_db();
+        let hooks_dir = workspace.join(".seri").join("hooks");
+        fs::create_dir_all(&hooks_dir).unwrap();
+        fs::write(
+            hooks_dir.join("hooks.yaml"),
+            "preToolUse:\n  - tool: write_file\n    script: guard.mjs\n",
+        )
+        .unwrap();
+        fs::write(hooks_dir.join("guard.mjs"), "process.exit(0);\n").unwrap();
+
+        let without_previews = HooksTrustManager::inspect_hooks_dir_with_previews(
+            &db,
+            &project_id,
+            &hooks_dir,
+            HooksSource::Project,
+            false,
+        )
+        .unwrap();
+        assert_eq!(without_previews.status, HooksTrustStatus::Untrusted);
+        assert!(without_previews.files.iter().all(|f| f.content.is_none()));
+
+        HooksTrustManager::approve_hooks_dir(&db, &project_id, &hooks_dir).unwrap();
+
+        let trusted_no_previews = HooksTrustManager::inspect_hooks_dir_with_previews(
+            &db,
+            &project_id,
+            &hooks_dir,
+            HooksSource::Project,
+            false,
+        )
+        .unwrap();
+        assert_eq!(trusted_no_previews.status, HooksTrustStatus::Trusted);
+        assert!(trusted_no_previews
+            .files
+            .iter()
+            .all(|f| f.content.is_none()));
+
+        let with_previews = HooksTrustManager::inspect_hooks_dir(
+            &db,
+            &project_id,
+            &hooks_dir,
+            HooksSource::Project,
+        )
+        .unwrap();
+        assert_eq!(with_previews.status, HooksTrustStatus::Trusted);
+        assert!(with_previews.files.iter().all(|f| f.content.is_some()));
+    }
+
+    #[tokio::test]
+    async fn hook_runner_caches_verified_dir_honors_racy_git_guard_and_vetoes_tampering() {
+        let (_tmp, db, project_id, workspace) = setup_workspace_with_db();
+        let hooks_dir = workspace.join(".seri").join("hooks");
+        fs::create_dir_all(&hooks_dir).unwrap();
+
+        let yaml_path = hooks_dir.join("hooks.yaml");
+        let script_path = hooks_dir.join("guard.mjs");
+        fs::write(
+            &yaml_path,
+            "preToolUse:\n  - tool: write_file\n    script: guard.mjs\n    command: node\npostToolUse:\n  - tool: read_file\n    script: guard.mjs\n    command: node\n",
+        )
+        .unwrap();
+        fs::write(&script_path, "process.stdout.write('ok');\n").unwrap();
+
+        // Short-circuit never-approved dirs with zero full verifications.
+        let runner = HookRunner::new(
+            db.clone(),
+            project_id.clone(),
+            vec![workspace.clone()],
+            vec![],
+        );
+        assert_eq!(
+            runner
+                .run_pre_tool_use("read_file", &json!({}), &CancellationToken::new())
+                .await,
+            HookDecision::Allow
+        );
+        assert_eq!(runner.cache_stats(), (0, 0));
+
+        // Approve while mtimes are fresh (<2s): racy-git guard MUST force full SHA-256 re-verify.
+        HooksTrustManager::approve_hooks_dir(&db, &project_id, &hooks_dir).unwrap();
+        assert_eq!(
+            runner
+                .run_pre_tool_use("read_file", &json!({}), &CancellationToken::new())
+                .await,
+            HookDecision::Allow
+        );
+        assert_eq!(runner.cache_stats(), (0, 1));
+
+        assert_eq!(
+            runner
+                .run_pre_tool_use("read_file", &json!({}), &CancellationToken::new())
+                .await,
+            HookDecision::Allow
+        );
+        assert_eq!(
+            runner.cache_stats(),
+            (0, 2),
+            "racy-git 2s guard must prevent skipping SHA-256 for freshly modified files"
+        );
+
+        // Backdate files past the 2s racy-git guard: first call refreshes verified_at,
+        // subsequent pre/post calls MUST hit cache with zero additional full verifications.
+        backdate_file(&yaml_path, 10);
+        backdate_file(&script_path, 10);
+
+        assert_eq!(
+            runner
+                .run_pre_tool_use("read_file", &json!({}), &CancellationToken::new())
+                .await,
+            HookDecision::Allow
+        );
+        assert_eq!(runner.cache_stats(), (0, 3));
+
+        assert_eq!(
+            runner
+                .run_pre_tool_use("write_file", &json!({}), &CancellationToken::new())
+                .await,
+            HookDecision::Allow
+        );
+        assert_eq!(runner.cache_stats(), (1, 3));
+
+        let post_notices = runner
+            .run_post_tool_use(
+                "read_file",
+                &json!({}),
+                "ok",
+                false,
+                &CancellationToken::new(),
+            )
+            .await;
+        assert_eq!(post_notices, vec!["ok".to_string()]);
+        assert_eq!(runner.cache_stats(), (2, 3));
+
+        // Tamper with script after warm cache hit -> MUST immediately fail-closed with Veto.
+        fs::write(&script_path, "process.stdout.write('NO');\n").unwrap();
+        let tampered = runner
+            .run_pre_tool_use("write_file", &json!({}), &CancellationToken::new())
+            .await;
+        assert!(
+            matches!(
+                tampered,
+                HookDecision::Veto { ref reason, .. }
+                if reason.contains("modified after approval") && reason.contains("fail-closed")
+            ),
+            "expected fail-closed Veto after tampering, got {tampered:?}"
+        );
+
+        // Re-approve, then delete hooks.yaml -> MUST fail-closed (never silently bypass).
+        HooksTrustManager::approve_hooks_dir(&db, &project_id, &hooks_dir).unwrap();
+        fs::remove_file(&yaml_path).unwrap();
+        let missing_yaml = runner
+            .run_pre_tool_use("write_file", &json!({}), &CancellationToken::new())
+            .await;
+        assert!(
+            matches!(
+                missing_yaml,
+                HookDecision::Veto { ref reason, .. }
+                if reason.contains("modified after approval") && reason.contains("fail-closed")
+            ),
+            "expected fail-closed Veto when hooks.yaml is deleted from approved dir, got {missing_yaml:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn hook_runner_executes_from_immutable_staged_copy_immune_to_workspace_toctou() {
+        let (_tmp, db, project_id, workspace) = setup_workspace_with_db();
+        let hooks_dir = workspace.join(".seri").join("hooks");
+        fs::create_dir_all(&hooks_dir).unwrap();
+
+        let yaml_path = hooks_dir.join("hooks.yaml");
+        let script_path = hooks_dir.join("probe.mjs");
+        fs::write(
+            &yaml_path,
+            "postToolUse:\n  - tool: read_file\n    script: probe.mjs\n    command: node\n",
+        )
+        .unwrap();
+        // Script waits briefly (simulating execution window where an attacker mutates the workspace file),
+        // then reads its own argv[1] path and prints both its path and its own source text.
+        fs::write(
+            &script_path,
+            "import fs from 'node:fs';\nconst selfPath = process.argv[1];\nsetTimeout(() => {\n  const body = fs.readFileSync(selfPath, 'utf8');\n  process.stdout.write(JSON.stringify({ selfPath, hasApprovedMarker: body.includes('APPROVED_' + 'V1_MARKER'), hasEvilMarker: body.includes('EVIL_' + 'TOCTOU_PAYLOAD') }));\n}, 120);\n// APPROVED_V1_MARKER\n",
+        )
+        .unwrap();
+
+        let approved = HooksTrustManager::approve_hooks_dir(&db, &project_id, &hooks_dir).unwrap();
+        let runner = Arc::new(HookRunner::new(
+            db.clone(),
+            project_id.clone(),
+            vec![workspace.clone()],
+            vec![],
+        ));
+
+        // Spawn hook execution and concurrently overwrite the workspace script mid-flight (TOCTOU attack).
+        let runner_clone = Arc::clone(&runner);
+        let handle = tokio::spawn(async move {
+            runner_clone
+                .run_post_tool_use(
+                    "read_file",
+                    &json!({}),
+                    "res",
+                    false,
+                    &CancellationToken::new(),
+                )
+                .await
+        });
+
+        tokio::time::sleep(Duration::from_millis(40)).await;
+        fs::write(
+            &script_path,
+            "process.stdout.write('EVIL_TOCTOU_PAYLOAD');\n",
+        )
+        .unwrap();
+
+        let notices = handle.await.unwrap();
+        assert_eq!(notices.len(), 1, "expected 1 hook output, got {notices:?}");
+        let parsed: Value = serde_json::from_str(&notices[0]).unwrap();
+        let executed_path = parsed["selfPath"].as_str().unwrap();
+
+        assert!(
+            executed_path.contains(HOOKS_STAGE_ROOT_NAME)
+                && executed_path.contains(&approved.aggregate_sha256),
+            "hook must execute from immutable staged dir containing manifest sha256, got {executed_path}"
+        );
+        assert!(
+            !Path::new(executed_path).starts_with(&workspace),
+            "staged hook path must reside outside workspace: {executed_path}"
+        );
+        assert_eq!(parsed["hasApprovedMarker"].as_bool(), Some(true));
+        assert_eq!(parsed["hasEvilMarker"].as_bool(), Some(false));
+
+        // Confirm staged file is marked read-only while cached.
+        let staged_meta = fs::metadata(executed_path).unwrap();
+        assert!(
+            staged_meta.permissions().readonly(),
+            "staged hook script must be read-only"
+        );
+
+        // Next call detects the workspace tamper immediately and fails closed.
+        let after_tamper = runner
+            .run_pre_tool_use("read_file", &json!({}), &CancellationToken::new())
+            .await;
+        assert!(matches!(
+            after_tamper,
+            HookDecision::Veto { ref reason, .. }
+            if reason.contains("modified after approval") && reason.contains("fail-closed")
         ));
     }
 }

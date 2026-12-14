@@ -610,4 +610,32 @@ describe("Phase 4 Tools, Interrupts, DiffViewer, and Checkpoints UI", () => {
     render(<StreamingAssistantBubble stream={stream} toolEvents={tools} />);
     expect(screen.getByTestId("turn-work-toggle")).toHaveTextContent("Working for 25s");
   });
+
+  it("window-virtualizes large DiffViewer diffs (>120 lines) while preserving stats and hunk headers", () => {
+    const largeLines = Array.from({ length: 240 }, (_, i) => ({
+      kind: (i % 3 === 0 ? "add" : i % 3 === 1 ? "del" : "context") as "add" | "del" | "context",
+      oldLine: i % 3 === 0 ? null : i + 1,
+      newLine: i % 3 === 1 ? null : i + 1,
+      text: `const line_${i} = ${i};`,
+    }));
+    const largeDiff: FileDiff_Serialize = {
+      path: "/workspace/alpha/src/large.ts",
+      added: 80,
+      removed: 80,
+      hunks: [{ header: "@@ -1,160 +1,160 @@", lines: largeLines }],
+    };
+
+    render(<DiffViewer diff={largeDiff} />);
+
+    expect(screen.getByTestId("diff-stats")).toHaveTextContent("+80-80");
+    const scroller = screen.getByTestId("diff-virtual-scroll");
+    expect(scroller).toBeInTheDocument();
+    expect(screen.getByTestId("diff-hunk")).toHaveTextContent("@@ -1,160 +1,160 @@");
+    const initialRows = within(scroller).getAllByTestId("diff-row");
+    // Only the visible viewport + overscan slice is mounted (far fewer than all 240 lines).
+    expect(initialRows.length).toBeGreaterThan(0);
+    expect(initialRows.length).toBeLessThan(100);
+    expect(scroller).toHaveTextContent("const line_0 = 0;");
+    expect(scroller).not.toHaveTextContent("const line_239 = 239;");
+  });
 });

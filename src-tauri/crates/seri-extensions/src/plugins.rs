@@ -1,6 +1,9 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, RwLock};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
 use serde::{Deserialize, Serialize};
@@ -18,6 +21,7 @@ pub const PLUGIN_MANIFEST_FILENAME: &str = "plugin.json";
 pub const GLOBAL_SCOPE_KEY: &str = "global";
 const PROJECT_SCOPE_PREFIX: &str = "project:";
 const MAX_PLUGIN_ID_LEN: usize = 128;
+const MAX_EXTENSION_CACHE_ENTRIES: usize = 64;
 
 pub fn project_scope_key(project_id: &str) -> String {
     format!("{PROJECT_SCOPE_PREFIX}{project_id}")
@@ -79,14 +83,48 @@ pub struct EffectiveExtensions {
     pub warnings: Vec<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct EffectiveExtensionsCacheKey {
+    project_id: String,
+    normalized_roots: Vec<String>,
+    discover_cursor_rules: bool,
+}
+
+#[derive(Debug, Clone)]
+struct CachedEffectiveExtensions {
+    generation: u64,
+    states_fingerprint: [u8; 32],
+    dir_fingerprint: [u8; 32],
+    effective: EffectiveExtensions,
+}
+
+#[cfg(test)]
+#[derive(Debug, Default)]
+struct PluginCacheStats {
+    hits: AtomicU64,
+    misses: AtomicU64,
+}
+
+type PluginTierEntry = (String, PathBuf, Option<String>);
+
 #[derive(Debug, Clone)]
 pub struct PluginManager {
     plugins_dir: PathBuf,
+    generation: Arc<AtomicU64>,
+    cache: Arc<RwLock<HashMap<EffectiveExtensionsCacheKey, CachedEffectiveExtensions>>>,
+    #[cfg(test)]
+    cache_stats: Arc<PluginCacheStats>,
 }
 
 impl PluginManager {
     pub fn new(plugins_dir: PathBuf) -> Self {
-        Self { plugins_dir }
+        Self {
+            plugins_dir,
+            generation: Arc::new(AtomicU64::new(0)),
+            cache: Arc::new(RwLock::new(HashMap::new())),
+            #[cfg(test)]
+            cache_stats: Arc::new(PluginCacheStats::default()),
+        }
     }
 
     pub fn from_data_dir(data_dir: &Path) -> Self {
@@ -95,6 +133,29 @@ impl PluginManager {
 
     pub fn plugins_dir(&self) -> &Path {
         &self.plugins_dir
+    }
+
+    pub fn cache_generation(&self) -> u64 {
+        self.generation.load(Ordering::Acquire)
+    }
+
+    pub fn invalidate_cache(&self) {
+        self.bump_generation();
+    }
+
+    fn bump_generation(&self) {
+        self.generation.fetch_add(1, Ordering::AcqRel);
+        if let Ok(mut guard) = self.cache.write() {
+            guard.clear();
+        }
+    }
+
+    #[cfg(test)]
+    fn cache_stats(&self) -> (u64, u64) {
+        (
+            self.cache_stats.hits.load(Ordering::Acquire),
+            self.cache_stats.misses.load(Ordering::Acquire),
+        )
     }
 
     pub fn install_from_folder(
@@ -141,6 +202,7 @@ impl PluginManager {
             source_url: source_url.clone(),
             trusted_digest: Some(digest),
         })?;
+        self.bump_generation();
 
         Ok(PluginSummary {
             id: manifest.id,
@@ -179,14 +241,16 @@ impl PluginManager {
                 ExtensionError::NotFound(format!("plugin '{plugin_id}' is not installed"))
             })?;
 
-        Ok(db.upsert_plugin_state(UpsertPluginStateInput {
+        let updated = db.upsert_plugin_state(UpsertPluginStateInput {
             plugin_id: plugin_id.to_string(),
             scope_key: scope_key.to_string(),
             enabled,
             install_path: anchor.install_path.clone(),
             source_url: anchor.source_url.clone(),
             trusted_digest: anchor.trusted_digest.clone(),
-        })?)
+        })?;
+        self.bump_generation();
+        Ok(updated)
     }
 
     pub fn list_plugins(
@@ -273,6 +337,7 @@ impl PluginManager {
         }
 
         let deleted = db.delete_plugin_state(plugin_id, None)?;
+        self.bump_generation();
         Ok(deleted > 0)
     }
 
@@ -282,13 +347,66 @@ impl PluginManager {
         project_id: &str,
         workspace_roots: &[PathBuf],
     ) -> Result<EffectiveExtensions, ExtensionError> {
-        self.resolve_effective_extensions_with_options(
-            db,
-            project_id,
+        let generation = self.generation.load(Ordering::Acquire);
+        let all_states = db.list_plugin_states(None)?;
+        let (global_tier, project_tier) = partition_plugin_tiers(all_states, project_id);
+
+        let states_fingerprint = compute_plugin_states_fingerprint(&global_tier, &project_tier);
+        let dir_fingerprint = compute_extensions_dir_fingerprint(
+            &self.plugins_dir,
+            &global_tier,
+            &project_tier,
             workspace_roots,
             true,
-            &|k| std::env::var(k).ok(),
-        )
+        );
+        let cache_key = EffectiveExtensionsCacheKey {
+            project_id: project_id.to_string(),
+            normalized_roots: workspace_roots
+                .iter()
+                .map(|root| normalize_root_key(root))
+                .collect(),
+            discover_cursor_rules: true,
+        };
+
+        if let Ok(guard) = self.cache.read() {
+            if let Some(cached) = guard.get(&cache_key) {
+                if cached.generation == generation
+                    && cached.states_fingerprint == states_fingerprint
+                    && cached.dir_fingerprint == dir_fingerprint
+                {
+                    #[cfg(test)]
+                    self.cache_stats.hits.fetch_add(1, Ordering::AcqRel);
+                    return Ok(cached.effective.clone());
+                }
+            }
+        }
+
+        #[cfg(test)]
+        self.cache_stats.misses.fetch_add(1, Ordering::AcqRel);
+
+        let effective =
+            resolve_from_tiers(global_tier, project_tier, workspace_roots, true, &|k| {
+                std::env::var(k).ok()
+            });
+
+        if self.generation.load(Ordering::Acquire) == generation {
+            if let Ok(mut guard) = self.cache.write() {
+                if guard.len() >= MAX_EXTENSION_CACHE_ENTRIES && !guard.contains_key(&cache_key) {
+                    guard.clear();
+                }
+                guard.insert(
+                    cache_key,
+                    CachedEffectiveExtensions {
+                        generation,
+                        states_fingerprint,
+                        dir_fingerprint,
+                        effective: effective.clone(),
+                    },
+                );
+            }
+        }
+
+        Ok(effective)
     }
 
     pub fn resolve_effective_extensions_with_options(
@@ -300,65 +418,325 @@ impl PluginManager {
         env_lookup: &dyn Fn(&str) -> Option<String>,
     ) -> Result<EffectiveExtensions, ExtensionError> {
         let all_states = db.list_plugin_states(None)?;
-        let grouped = group_plugin_states(all_states);
-        let proj_key = project_scope_key(project_id);
+        let (global_tier, project_tier) = partition_plugin_tiers(all_states, project_id);
+        Ok(resolve_from_tiers(
+            global_tier,
+            project_tier,
+            workspace_roots,
+            discover_cursor_rules,
+            env_lookup,
+        ))
+    }
+}
 
-        let mut global_tier: Vec<(String, PathBuf, Option<String>)> = Vec::new();
-        let mut project_tier: Vec<(String, PathBuf, Option<String>)> = Vec::new();
+fn partition_plugin_tiers(
+    all_states: Vec<PluginStateRecord>,
+    project_id: &str,
+) -> (Vec<PluginTierEntry>, Vec<PluginTierEntry>) {
+    let grouped = group_plugin_states(all_states);
+    let proj_key = project_scope_key(project_id);
 
-        for (plugin_id, states) in grouped {
-            let global_row = states.iter().find(|r| r.scope_key == GLOBAL_SCOPE_KEY);
-            let project_row = states.iter().find(|r| r.scope_key == proj_key);
+    let mut global_tier: Vec<PluginTierEntry> = Vec::new();
+    let mut project_tier: Vec<PluginTierEntry> = Vec::new();
 
-            let Some(anchor) = project_row.or(global_row) else {
-                continue;
-            };
-            let install_dir = PathBuf::from(&anchor.install_path);
-            let trusted_digest = anchor.trusted_digest.clone();
+    for (plugin_id, states) in grouped {
+        let global_row = states.iter().find(|r| r.scope_key == GLOBAL_SCOPE_KEY);
+        let project_row = states.iter().find(|r| r.scope_key == proj_key);
 
-            match project_row {
-                Some(row) if row.enabled => {
-                    project_tier.push((plugin_id, install_dir, trusted_digest));
-                }
-                Some(_) => {
-                    // Explicitly disabled for this project; overrides global enablement.
-                }
-                None => {
-                    if global_row.is_some_and(|r| r.enabled) {
-                        global_tier.push((plugin_id, install_dir, trusted_digest));
-                    }
+        let Some(anchor) = project_row.or(global_row) else {
+            continue;
+        };
+        let install_dir = PathBuf::from(&anchor.install_path);
+        let trusted_digest = anchor.trusted_digest.clone();
+
+        match project_row {
+            Some(row) if row.enabled => {
+                project_tier.push((plugin_id, install_dir, trusted_digest));
+            }
+            Some(_) => {
+                // Explicitly disabled for this project; overrides global enablement.
+            }
+            None => {
+                if global_row.is_some_and(|r| r.enabled) {
+                    global_tier.push((plugin_id, install_dir, trusted_digest));
                 }
             }
         }
+    }
 
-        let mut acc = ExtensionAccumulator::default();
+    (global_tier, project_tier)
+}
 
-        for (plugin_id, install_dir, trusted_digest) in global_tier {
-            if !verify_plugin_digest(
-                &plugin_id,
-                &install_dir,
-                trusted_digest.as_deref(),
-                &mut acc.warnings,
-            ) {
-                continue;
-            }
-            acc.merge_plugin(&plugin_id, &install_dir, env_lookup);
+fn resolve_from_tiers(
+    global_tier: Vec<PluginTierEntry>,
+    project_tier: Vec<PluginTierEntry>,
+    workspace_roots: &[PathBuf],
+    discover_cursor_rules: bool,
+    env_lookup: &dyn Fn(&str) -> Option<String>,
+) -> EffectiveExtensions {
+    let mut acc = ExtensionAccumulator::default();
+
+    for (plugin_id, install_dir, trusted_digest) in global_tier {
+        if !verify_plugin_digest(
+            &plugin_id,
+            &install_dir,
+            trusted_digest.as_deref(),
+            &mut acc.warnings,
+        ) {
+            continue;
         }
-        for (plugin_id, install_dir, trusted_digest) in project_tier {
-            if !verify_plugin_digest(
-                &plugin_id,
-                &install_dir,
-                trusted_digest.as_deref(),
-                &mut acc.warnings,
-            ) {
-                continue;
-            }
-            acc.merge_plugin(&plugin_id, &install_dir, env_lookup);
+        acc.merge_plugin(&plugin_id, &install_dir, env_lookup);
+    }
+    for (plugin_id, install_dir, trusted_digest) in project_tier {
+        if !verify_plugin_digest(
+            &plugin_id,
+            &install_dir,
+            trusted_digest.as_deref(),
+            &mut acc.warnings,
+        ) {
+            continue;
         }
+        acc.merge_plugin(&plugin_id, &install_dir, env_lookup);
+    }
 
-        acc.merge_workspace_roots(workspace_roots, discover_cursor_rules, env_lookup);
+    acc.merge_workspace_roots(workspace_roots, discover_cursor_rules, env_lookup);
 
-        Ok(acc.into_effective())
+    acc.into_effective()
+}
+
+fn normalize_root_key(path: &Path) -> String {
+    let resolved = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    #[cfg(windows)]
+    {
+        let raw = resolved.to_string_lossy();
+        if let Some(stripped) = raw.strip_prefix(r"\\?\") {
+            if !stripped.starts_with("UNC\\") {
+                return stripped.to_string();
+            }
+        }
+        raw.into_owned()
+    }
+    #[cfg(not(windows))]
+    {
+        resolved.to_string_lossy().into_owned()
+    }
+}
+
+fn metadata_mtime_ns(meta: &fs::Metadata) -> i128 {
+    meta.modified()
+        .ok()
+        .map(|t| match t.duration_since(UNIX_EPOCH) {
+            Ok(d) => d.as_nanos() as i128,
+            Err(err) => -(err.duration().as_nanos() as i128),
+        })
+        .unwrap_or_else(|| {
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_nanos() as i128)
+                .unwrap_or(0)
+        })
+}
+
+fn is_symlink_or_reparse_point(meta: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        meta.file_type().is_symlink()
+            || (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
+    }
+    #[cfg(not(windows))]
+    {
+        meta.file_type().is_symlink()
+    }
+}
+
+fn compute_plugin_states_fingerprint(
+    global_tier: &[PluginTierEntry],
+    project_tier: &[PluginTierEntry],
+) -> [u8; 32] {
+    let mut hasher = Sha256::new();
+    for (tag, tier) in [(b"G" as &[u8], global_tier), (b"P" as &[u8], project_tier)] {
+        hasher.update(tag);
+        hasher.update((tier.len() as u64).to_le_bytes());
+        for (plugin_id, install_dir, trusted_digest) in tier {
+            hasher.update(plugin_id.as_bytes());
+            hasher.update([0u8]);
+            hasher.update(install_dir.to_string_lossy().as_bytes());
+            hasher.update([0u8]);
+            hasher.update(trusted_digest.as_deref().unwrap_or("").as_bytes());
+            hasher.update(b"\n");
+        }
+    }
+    hasher.finalize().into()
+}
+
+fn compute_extensions_dir_fingerprint(
+    plugins_dir: &Path,
+    global_tier: &[PluginTierEntry],
+    project_tier: &[PluginTierEntry],
+    workspace_roots: &[PathBuf],
+    discover_cursor_rules: bool,
+) -> [u8; 32] {
+    let mut hasher = Sha256::new();
+    hash_dir_header(&mut hasher, b"plugins_dir", plugins_dir);
+
+    for (plugin_id, install_dir, _) in global_tier.iter().chain(project_tier.iter()) {
+        hasher.update(b"plugin_tree\0");
+        hasher.update(plugin_id.as_bytes());
+        hasher.update([0u8]);
+        hash_tree_metadata(&mut hasher, install_dir);
+    }
+
+    for root in workspace_roots {
+        hasher.update(b"ws_root\0");
+        hasher.update(root.to_string_lossy().as_bytes());
+        hasher.update([0u8]);
+        let seri_dir = root.join(".seri");
+        hash_dir_header(&mut hasher, b".seri", &seri_dir);
+        hash_tree_metadata(&mut hasher, &seri_dir.join("skills"));
+        hash_tree_metadata(&mut hasher, &seri_dir.join("rules"));
+        if discover_cursor_rules {
+            hash_tree_metadata(&mut hasher, &root.join(".cursor").join("rules"));
+        }
+        hash_shallow_dir_metadata(&mut hasher, b"agents", &seri_dir.join("agents"));
+        hash_shallow_dir_metadata(&mut hasher, b"mcp_dir", &seri_dir.join("mcp"));
+        hash_file_metadata(&mut hasher, b"mcp_json", &seri_dir.join("mcp.json"));
+        hash_dir_header(&mut hasher, b"hooks_dir", &seri_dir.join("hooks"));
+    }
+
+    hasher.finalize().into()
+}
+
+fn hash_dir_header(hasher: &mut Sha256, tag: &[u8], dir: &Path) {
+    hasher.update(tag);
+    hasher.update([0u8]);
+    let Ok(meta) = fs::symlink_metadata(dir) else {
+        hasher.update(b"absent\n");
+        return;
+    };
+    if is_symlink_or_reparse_point(&meta) {
+        hasher.update(b"link\n");
+        return;
+    }
+    if !meta.is_dir() {
+        hasher.update(b"not_dir\n");
+        return;
+    }
+    let entry_count = fs::read_dir(dir)
+        .map(|rd| rd.count() as u64)
+        .unwrap_or(u64::MAX);
+    hasher.update(b"dir\0");
+    hasher.update(metadata_mtime_ns(&meta).to_le_bytes());
+    hasher.update(entry_count.to_le_bytes());
+    hasher.update(b"\n");
+}
+
+fn hash_file_metadata(hasher: &mut Sha256, tag: &[u8], path: &Path) {
+    hasher.update(tag);
+    hasher.update([0u8]);
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        hasher.update(b"absent\n");
+        return;
+    };
+    if is_symlink_or_reparse_point(&meta) {
+        hasher.update(b"link\n");
+        return;
+    }
+    if !meta.is_file() {
+        hasher.update(b"not_file\n");
+        return;
+    }
+    hasher.update(b"file\0");
+    hasher.update(meta.len().to_le_bytes());
+    hasher.update(metadata_mtime_ns(&meta).to_le_bytes());
+    hasher.update(b"\n");
+}
+
+fn hash_shallow_dir_metadata(hasher: &mut Sha256, tag: &[u8], dir: &Path) {
+    hasher.update(tag);
+    hasher.update([0u8]);
+    let Ok(meta) = fs::symlink_metadata(dir) else {
+        hasher.update(b"absent\n");
+        return;
+    };
+    if is_symlink_or_reparse_point(&meta) || !meta.is_dir() {
+        hasher.update(b"invalid\n");
+        return;
+    }
+    let Ok(rd) = fs::read_dir(dir) else {
+        hasher.update(b"unreadable\n");
+        return;
+    };
+    let mut entries: Vec<_> = rd.flatten().collect();
+    entries.sort_by_key(|e| e.file_name());
+    hasher.update(b"sdir\0");
+    hasher.update(metadata_mtime_ns(&meta).to_le_bytes());
+    hasher.update((entries.len() as u64).to_le_bytes());
+    for entry in entries {
+        let name = entry.file_name();
+        hasher.update(name.to_string_lossy().as_bytes());
+        hasher.update([0u8]);
+        if let Ok(em) = fs::symlink_metadata(entry.path()) {
+            if is_symlink_or_reparse_point(&em) {
+                hasher.update(b"L");
+            } else if em.is_file() {
+                hasher.update(b"F");
+                hasher.update(em.len().to_le_bytes());
+                hasher.update(metadata_mtime_ns(&em).to_le_bytes());
+            } else if em.is_dir() {
+                hasher.update(b"D");
+                hasher.update(metadata_mtime_ns(&em).to_le_bytes());
+            }
+        }
+        hasher.update(b"\n");
+    }
+}
+
+fn hash_tree_metadata(hasher: &mut Sha256, root: &Path) {
+    let Ok(meta) = fs::symlink_metadata(root) else {
+        hasher.update(b"tree:absent\n");
+        return;
+    };
+    if is_symlink_or_reparse_point(&meta) || !meta.is_dir() {
+        hasher.update(b"tree:invalid\n");
+        return;
+    }
+    hasher.update(b"tree:root\0");
+    hasher.update(metadata_mtime_ns(&meta).to_le_bytes());
+    hash_tree_metadata_rec(hasher, root, root);
+}
+
+fn hash_tree_metadata_rec(hasher: &mut Sha256, root: &Path, current: &Path) {
+    let Ok(rd) = fs::read_dir(current) else {
+        hasher.update(b"err\n");
+        return;
+    };
+    let mut entries: Vec<_> = rd.flatten().collect();
+    entries.sort_by_key(|e| e.file_name());
+    hasher.update((entries.len() as u64).to_le_bytes());
+
+    for entry in entries {
+        let path = entry.path();
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if let Ok(rel) = path.strip_prefix(root) {
+            hasher.update(rel.to_string_lossy().as_bytes());
+            hasher.update([0u8]);
+        }
+        if is_symlink_or_reparse_point(&meta) {
+            hasher.update(b"L\n");
+        } else if meta.is_dir() {
+            hasher.update(b"D");
+            hasher.update(metadata_mtime_ns(&meta).to_le_bytes());
+            hash_tree_metadata_rec(hasher, root, &path);
+        } else if meta.is_file() {
+            hasher.update(b"F");
+            hasher.update(meta.len().to_le_bytes());
+            hasher.update(metadata_mtime_ns(&meta).to_le_bytes());
+            hasher.update(b"\n");
+        }
     }
 }
 
@@ -1273,6 +1651,117 @@ mod tests {
                 .any(|w| w.contains("SUPER_SECRET_HOST_VAR")),
             "expected missing env warning, got {:?}",
             eff.warnings
+        );
+    }
+
+    #[test]
+    fn resolve_effective_extensions_caches_unchanged_state_and_invalidates_on_toggle_or_edit() {
+        let data_dir = tempdir().unwrap();
+        let manager = PluginManager::from_data_dir(data_dir.path());
+        let cloned_manager = manager.clone();
+        let db = Database::open_in_memory().unwrap();
+
+        let safe_src = tempdir().unwrap();
+        build_sample_plugin(safe_src.path(), "acme/cache-kit", false);
+        let gen_before_install = manager.cache_generation();
+        let summary = manager.install_from_folder(&db, safe_src.path()).unwrap();
+        assert!(manager.cache_generation() > gen_before_install);
+
+        let project_root = tempdir().unwrap();
+        let roots = vec![project_root.path().to_path_buf()];
+
+        // First resolution is a cache miss.
+        let eff1 = manager
+            .resolve_effective_extensions(&db, "proj-cache", &roots)
+            .unwrap();
+        assert_eq!(manager.cache_stats(), (0, 1));
+        assert_eq!(eff1.skills.len(), 1);
+        assert!(eff1.skills[0].body.contains("acme/cache-kit"));
+
+        // Second resolution on unchanged state (including via cloned PluginManager) hits cache.
+        let eff2 = cloned_manager
+            .resolve_effective_extensions(&db, "proj-cache", &roots)
+            .unwrap();
+        assert_eq!(manager.cache_stats(), (1, 1));
+        assert_eq!(eff1, eff2);
+
+        // Workspace .seri/ skill edit invalidates cache via dir stat fingerprint.
+        write_file(
+            &project_root.path().join(".seri/skills/deploy/SKILL.md"),
+            "---\nname: deploy\ndescription: Workspace override v1\n---\nWorkspace body v1.",
+        );
+        let eff3 = manager
+            .resolve_effective_extensions(&db, "proj-cache", &roots)
+            .unwrap();
+        assert_eq!(manager.cache_stats(), (1, 2));
+        assert_eq!(eff3.skills[0].body, "Workspace body v1.");
+
+        // Consecutive read after workspace edit hits cache again.
+        let eff4 = manager
+            .resolve_effective_extensions(&db, "proj-cache", &roots)
+            .unwrap();
+        assert_eq!(manager.cache_stats(), (2, 2));
+        assert_eq!(eff3, eff4);
+
+        // Editing the existing workspace skill file invalidates cache again.
+        write_file(
+            &project_root.path().join(".seri/skills/deploy/SKILL.md"),
+            "---\nname: deploy\ndescription: Workspace override v2\n---\nWorkspace body v2 updated.",
+        );
+        let eff5 = manager
+            .resolve_effective_extensions(&db, "proj-cache", &roots)
+            .unwrap();
+        assert_eq!(manager.cache_stats(), (2, 3));
+        assert_eq!(eff5.skills[0].body, "Workspace body v2 updated.");
+
+        // Toggling plugin enablement bumps generation and invalidates cache.
+        let gen_before_toggle = manager.cache_generation();
+        manager
+            .set_plugin_enabled(
+                &db,
+                "acme/cache-kit",
+                &project_scope_key("proj-cache"),
+                false,
+            )
+            .unwrap();
+        assert!(manager.cache_generation() > gen_before_toggle);
+        let eff6 = manager
+            .resolve_effective_extensions(&db, "proj-cache", &roots)
+            .unwrap();
+        assert_eq!(manager.cache_stats(), (2, 4));
+        assert!(eff6.mcp_servers.is_empty());
+
+        // Re-enabling plugin, warming cache, then tampering on disk inside plugin install_dir
+        // MUST invalidate cache and trigger trusted_digest mismatch warning.
+        manager
+            .set_plugin_enabled(
+                &db,
+                "acme/cache-kit",
+                &project_scope_key("proj-cache"),
+                true,
+            )
+            .unwrap();
+        let eff7 = manager
+            .resolve_effective_extensions(&db, "proj-cache", &roots)
+            .unwrap();
+        assert_eq!(manager.cache_stats(), (2, 5));
+        assert_eq!(eff7.mcp_servers.len(), 1);
+
+        write_file(
+            &PathBuf::from(&summary.install_path).join("tampered.txt"),
+            "unexpected file",
+        );
+        let eff8 = manager
+            .resolve_effective_extensions(&db, "proj-cache", &roots)
+            .unwrap();
+        assert_eq!(manager.cache_stats(), (2, 6));
+        assert!(eff8.mcp_servers.is_empty());
+        assert!(
+            eff8.warnings
+                .iter()
+                .any(|w| w.contains("do not match trusted install digest")),
+            "expected trusted digest mismatch warning, got {:?}",
+            eff8.warnings
         );
     }
 }

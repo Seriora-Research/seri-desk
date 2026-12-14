@@ -109,6 +109,16 @@ impl CdpClient {
         params: Value,
         timeout: Duration,
     ) -> Result<Value, ToolError> {
+        self.call_with_session(None, method, params, timeout).await
+    }
+
+    pub(crate) async fn call_with_session(
+        &self,
+        session_id: Option<&str>,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+    ) -> Result<Value, ToolError> {
         if !self.is_alive() {
             return Err(ToolError::Execution(
                 "CDP session is not running".to_string(),
@@ -122,12 +132,21 @@ impl CdpClient {
             guard.insert(id, tx);
         }
 
-        let body = json!({
-            "id": id,
-            "method": method,
-            "params": params,
-        })
-        .to_string();
+        let body = match session_id {
+            Some(sid) => json!({
+                "id": id,
+                "sessionId": sid,
+                "method": method,
+                "params": params,
+            })
+            .to_string(),
+            None => json!({
+                "id": id,
+                "method": method,
+                "params": params,
+            })
+            .to_string(),
+        };
 
         if self.inner.write_tx.send(body).is_err() {
             let mut guard = self.inner.pending.lock().expect("cdp pending lock");
@@ -170,25 +189,39 @@ impl CdpClient {
 
     pub async fn enable_domains(&self, allow_localhost: bool) -> Result<(), ToolError> {
         self.set_allow_localhost(allow_localhost);
-        for method in [
-            "Page.enable",
-            "DOM.enable",
-            "Accessibility.enable",
-            "Runtime.enable",
-        ] {
-            let _ = self
-                .call(method, json!({}), DEFAULT_CDP_REQUEST_TIMEOUT)
-                .await?;
-        }
-        let _ = self
-            .call(
-                "Fetch.enable",
-                json!({
-                    "patterns": [{ "urlPattern": "*", "requestStage": "Request" }]
-                }),
-                DEFAULT_CDP_REQUEST_TIMEOUT,
-            )
-            .await?;
+        // Network-level SSRF and DNS-rebinding rails are enforced process-wide by the local
+        // IP-pinned HTTP/CONNECT proxy; keep Fetch.enable scoped strictly to Document
+        // navigations (eliminating 50-200x per-subresource CDP round-trips while still
+        // catching non-HTTP schemes and recording Document redirect blocks) and auto-attach
+        // child targets for defense-in-depth.
+        let fetch_params = document_fetch_enable_params();
+        let auto_attach_params = json!({
+            "autoAttach": true,
+            "waitForDebuggerOnStart": false,
+            "flatten": true,
+        });
+        let (page_res, dom_res, ax_res, runtime_res, fetch_res, auto_attach_res) = tokio::join!(
+            self.call("Page.enable", json!({}), DEFAULT_CDP_REQUEST_TIMEOUT),
+            self.call("DOM.enable", json!({}), DEFAULT_CDP_REQUEST_TIMEOUT),
+            self.call(
+                "Accessibility.enable",
+                json!({}),
+                DEFAULT_CDP_REQUEST_TIMEOUT
+            ),
+            self.call("Runtime.enable", json!({}), DEFAULT_CDP_REQUEST_TIMEOUT),
+            self.call("Fetch.enable", fetch_params, DEFAULT_CDP_REQUEST_TIMEOUT),
+            self.call(
+                "Target.setAutoAttach",
+                auto_attach_params,
+                DEFAULT_CDP_REQUEST_TIMEOUT
+            ),
+        );
+        let _ = page_res?;
+        let _ = dom_res?;
+        let _ = ax_res?;
+        let _ = runtime_res?;
+        let _ = fetch_res?;
+        let _ = auto_attach_res?;
         Ok(())
     }
 
@@ -479,6 +512,33 @@ fn handle_cdp_message(inner: &Arc<CdpClientInner>, msg: Value) {
         if method == "Page.loadEventFired" {
             inner.load_gen.fetch_add(1, Ordering::SeqCst);
             inner.load_notify.notify_waiters();
+        } else if method == "Target.attachedToTarget" {
+            let Some(child_session_id) = msg
+                .pointer("/params/sessionId")
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned)
+            else {
+                return;
+            };
+            let target_type = msg
+                .pointer("/params/targetInfo/type")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            if target_type == "page" || target_type == "iframe" {
+                let client = CdpClient {
+                    inner: Arc::clone(inner),
+                };
+                tokio::spawn(async move {
+                    let _ = client
+                        .call_with_session(
+                            Some(&child_session_id),
+                            "Fetch.enable",
+                            document_fetch_enable_params(),
+                            Duration::from_secs(5),
+                        )
+                        .await;
+                });
+            }
         } else if method == "Fetch.requestPaused" {
             let Some(request_id) = msg
                 .pointer("/params/requestId")
@@ -487,6 +547,10 @@ fn handle_cdp_message(inner: &Arc<CdpClientInner>, msg: Value) {
             else {
                 return;
             };
+            let child_session_id = msg
+                .get("sessionId")
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned);
             let req_url = msg
                 .pointer("/params/request/url")
                 .and_then(Value::as_str)
@@ -513,7 +577,8 @@ fn handle_cdp_message(inner: &Arc<CdpClientInner>, msg: Value) {
                 {
                     Ok(()) => {
                         let _ = client
-                            .call(
+                            .call_with_session(
+                                child_session_id.as_deref(),
                                 "Fetch.continueRequest",
                                 json!({ "requestId": request_id }),
                                 Duration::from_secs(5),
@@ -527,7 +592,8 @@ fn handle_cdp_message(inner: &Arc<CdpClientInner>, msg: Value) {
                             }
                         }
                         let _ = client
-                            .call(
+                            .call_with_session(
+                                child_session_id.as_deref(),
                                 "Fetch.failRequest",
                                 json!({
                                     "requestId": request_id,
@@ -541,6 +607,16 @@ fn handle_cdp_message(inner: &Arc<CdpClientInner>, msg: Value) {
             });
         }
     }
+}
+
+fn document_fetch_enable_params() -> Value {
+    json!({
+        "patterns": [{
+            "urlPattern": "*",
+            "resourceType": "Document",
+            "requestStage": "Request"
+        }]
+    })
 }
 
 fn extract_box_center(box_res: &Value) -> Option<(f64, f64)> {

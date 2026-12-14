@@ -311,4 +311,254 @@ mod tests {
             Some("main.rs")
         );
     }
+
+    #[tokio::test]
+    async fn lsp_singleflight_deduplicates_concurrent_spawns_per_root_and_language() {
+        use std::path::PathBuf;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        let dir = tempdir().unwrap();
+        let manager = LspManager::default();
+        let spawn_count = Arc::new(AtomicUsize::new(0));
+        let server_handles = Arc::new(std::sync::Mutex::new(Vec::new()));
+
+        let mut futs = Vec::new();
+        for _ in 0..8 {
+            let mgr = manager.clone();
+            let root = dir.path().to_path_buf();
+            let counter = Arc::clone(&spawn_count);
+            let handles = Arc::clone(&server_handles);
+            futs.push(async move {
+                mgr.get_or_spawn_client_with(
+                    &root,
+                    LspLanguage::Rust,
+                    || Some(PathBuf::from("rust-analyzer-mock")),
+                    move |workspace_root, language, _bin| async move {
+                        let idx = counter.fetch_add(1, Ordering::SeqCst);
+                        tokio::time::sleep(Duration::from_millis(50)).await;
+                        let (client_read, server_write) = tokio::io::duplex(4096);
+                        let (server_read, client_write) = tokio::io::duplex(4096);
+                        handles.lock().unwrap().push((server_read, server_write));
+                        Ok(LspClient::from_io(
+                            client_read,
+                            client_write,
+                            workspace_root,
+                            language,
+                            format!("mock-ra-{idx}"),
+                        ))
+                    },
+                )
+                .await
+            });
+        }
+
+        let results = futures_util::future::join_all(futs).await;
+        assert_eq!(
+            spawn_count.load(Ordering::SeqCst),
+            1,
+            "concurrent callers for the same (root, language) must share one spawn"
+        );
+        assert_eq!(manager.active_server_count().await, 1);
+
+        for res in results {
+            let client = res.expect("spawn ok").expect("client some");
+            assert_eq!(client.server_name(), "mock-ra-0");
+            assert!(client.is_alive());
+        }
+
+        manager.shutdown_all().await;
+    }
+
+    #[tokio::test]
+    async fn lsp_negative_path_cache_avoids_repeated_probes_and_invalidates_on_config_change() {
+        use std::collections::BTreeMap;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        let dir = tempdir().unwrap();
+        let fake_bin = dir.path().join("custom-gopls.exe");
+        std::fs::write(&fake_bin, b"mock").unwrap();
+
+        let manager = LspManager::default();
+        let probe_calls = Arc::new(AtomicUsize::new(0));
+
+        // First lookup misses and caches negative result.
+        let c1 = Arc::clone(&probe_calls);
+        let first = manager.resolve_binary_cached_with(LspLanguage::Go, None, move |_, _| {
+            c1.fetch_add(1, Ordering::SeqCst);
+            None
+        });
+        assert!(first.is_none());
+
+        // Second lookup within 60s TTL hits the negative cache without invoking resolver.
+        let c2 = Arc::clone(&probe_calls);
+        let second = manager.resolve_binary_cached_with(LspLanguage::Go, None, move |_, _| {
+            c2.fetch_add(1, Ordering::SeqCst);
+            None
+        });
+        assert!(second.is_none());
+        assert_eq!(
+            probe_calls.load(Ordering::SeqCst),
+            1,
+            "second missing-binary lookup must hit negative cache"
+        );
+
+        // Updating config with a custom binary override invalidates probe caches immediately.
+        let mut overrides = BTreeMap::new();
+        overrides.insert(LspLanguage::Go, fake_bin.to_string_lossy().to_string());
+        manager
+            .set_config(LspConfig {
+                enabled: true,
+                auto_diagnostics: true,
+                binary_overrides: overrides,
+            })
+            .await;
+
+        let resolved_custom = manager
+            .resolve_binary_cached(LspLanguage::Go, Some(fake_bin.to_string_lossy().as_ref()));
+        assert_eq!(resolved_custom.as_deref(), Some(fake_bin.as_path()));
+
+        // Clearing overrides via set_config invalidates caches again so default probe runs anew.
+        manager.set_config(LspConfig::default()).await;
+        let c3 = Arc::clone(&probe_calls);
+        let after_reset = manager.resolve_binary_cached_with(LspLanguage::Go, None, move |_, _| {
+            c3.fetch_add(1, Ordering::SeqCst);
+            None
+        });
+        assert!(after_reset.is_none());
+        assert_eq!(
+            probe_calls.load(Ordering::SeqCst),
+            2,
+            "set_config must invalidate negative PATH cache"
+        );
+    }
+
+    #[tokio::test]
+    async fn lsp_sync_document_skips_unchanged_did_change_and_syncs_immediately_when_modified() {
+        use std::sync::{Arc, Mutex};
+
+        let dir = tempdir().unwrap();
+        let file_path = dir.path().join("main.rs");
+        let initial = "fn main() {}\n";
+        let modified = "fn main() { let _x = 42; }\n";
+        std::fs::write(&file_path, initial).unwrap();
+
+        let (client_read, mut server_write) = tokio::io::duplex(64 * 1024);
+        let (server_read, client_write) = tokio::io::duplex(64 * 1024);
+        let client = LspClient::from_io(
+            client_read,
+            client_write,
+            dir.path().to_path_buf(),
+            LspLanguage::Rust,
+            "rust-analyzer-sync-test",
+        );
+
+        let methods: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let methods_clone = Arc::clone(&methods);
+        let server = tokio::spawn(async move {
+            let mut reader = BufReader::new(server_read);
+            while let Ok(Some(msg)) = read_lsp_frame(&mut reader).await {
+                let method = msg
+                    .get("method")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let id = msg.get("id").cloned();
+                methods_clone.lock().unwrap().push(method.clone());
+
+                match method.as_str() {
+                    "initialize" => {
+                        write_frame(
+                            &mut server_write,
+                            &json!({ "jsonrpc": "2.0", "id": id, "result": { "capabilities": {} } }),
+                        )
+                        .await;
+                    }
+                    "textDocument/hover" => {
+                        write_frame(
+                            &mut server_write,
+                            &json!({
+                                "jsonrpc": "2.0",
+                                "id": id,
+                                "result": { "contents": "fn main()" }
+                            }),
+                        )
+                        .await;
+                    }
+                    "exit" => break,
+                    _ => {}
+                }
+            }
+        });
+
+        client.initialize(Duration::from_secs(5)).await.unwrap();
+
+        let manager = LspManager::default();
+        manager
+            .register_client_for_test(dir.path(), LspLanguage::Rust, client.clone())
+            .await;
+
+        // First hover triggers didOpen; second and third hovers on unchanged file must NOT send didChange/didSave.
+        let _ = manager.hover(dir.path(), &file_path, 1, 4).await.unwrap();
+        let _ = manager.hover(dir.path(), &file_path, 1, 4).await.unwrap();
+        let _ = client.sync_document(&file_path, initial).unwrap();
+        let _ = manager.hover(dir.path(), &file_path, 1, 4).await.unwrap();
+
+        {
+            let recorded = methods.lock().unwrap();
+            assert_eq!(
+                recorded
+                    .iter()
+                    .filter(|m| m.as_str() == "textDocument/didOpen")
+                    .count(),
+                1
+            );
+            assert_eq!(
+                recorded
+                    .iter()
+                    .filter(|m| m.as_str() == "textDocument/didChange")
+                    .count(),
+                0,
+                "unchanged file must not send didChange: {recorded:?}"
+            );
+            assert_eq!(
+                recorded
+                    .iter()
+                    .filter(|m| m.as_str() == "textDocument/didSave")
+                    .count(),
+                0,
+                "unchanged file must not send didSave: {recorded:?}"
+            );
+        }
+
+        // Modify file on disk; next hover must immediately emit didChange + didSave.
+        std::fs::write(&file_path, modified).unwrap();
+        let _ = manager.hover(dir.path(), &file_path, 1, 4).await.unwrap();
+        // Repeating hover on the newly synced unchanged content must not emit another didChange/didSave.
+        let _ = manager.hover(dir.path(), &file_path, 1, 4).await.unwrap();
+
+        {
+            let recorded = methods.lock().unwrap();
+            assert_eq!(
+                recorded
+                    .iter()
+                    .filter(|m| m.as_str() == "textDocument/didChange")
+                    .count(),
+                1,
+                "modified file must emit exactly one didChange: {recorded:?}"
+            );
+            assert_eq!(
+                recorded
+                    .iter()
+                    .filter(|m| m.as_str() == "textDocument/didSave")
+                    .count(),
+                1,
+                "modified file must emit exactly one didSave: {recorded:?}"
+            );
+        }
+
+        client.shutdown();
+        let _ = tokio::time::timeout(Duration::from_secs(2), server).await;
+    }
 }
