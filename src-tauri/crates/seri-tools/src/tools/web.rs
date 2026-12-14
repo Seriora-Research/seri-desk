@@ -144,6 +144,7 @@ fn build_pinned_client_with_timeout(
         .trim_end_matches('.')
         .to_ascii_lowercase();
     Client::builder()
+        .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(Duration::from_secs(15))
         .timeout(timeout)
@@ -1062,5 +1063,51 @@ mod tests {
         .await
         .unwrap_err();
         assert!(matches!(err, ToolError::Containment(_)));
+    }
+
+    #[tokio::test]
+    async fn pinned_client_ignores_http_proxy_env_so_dns_pinning_cannot_be_bypassed() {
+        let body = "direct pinned ok";
+        let resp = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            if let Ok((mut stream, _)) = listener.accept().await {
+                let mut buf = [0u8; 4096];
+                let _ = stream.read(&mut buf).await;
+                let _ = stream.write_all(resp.as_bytes()).await;
+                let _ = stream.shutdown().await;
+            }
+        });
+
+        // Build pinned client while HTTP_PROXY points at an unreachable proxy; .no_proxy() must bypass it.
+        let prev_http_proxy = std::env::var_os("HTTP_PROXY");
+        let prev_http_proxy_lower = std::env::var_os("http_proxy");
+        std::env::set_var("HTTP_PROXY", "http://127.0.0.1:1");
+        std::env::set_var("http_proxy", "http://127.0.0.1:1");
+        let pinned_client = build_pinned_client_with_timeout(
+            "noproxy.seri.invalid",
+            &[addr],
+            Duration::from_secs(5),
+        )
+        .unwrap();
+        match prev_http_proxy {
+            Some(v) => std::env::set_var("HTTP_PROXY", v),
+            None => std::env::remove_var("HTTP_PROXY"),
+        }
+        match prev_http_proxy_lower {
+            Some(v) => std::env::set_var("http_proxy", v),
+            None => std::env::remove_var("http_proxy"),
+        }
+
+        let url = format!("http://noproxy.seri.invalid:{}/check", addr.port());
+        let response = pinned_client.get(&url).send().await.unwrap();
+        assert_eq!(response.status(), reqwest::StatusCode::OK);
+        assert_eq!(response.text().await.unwrap(), body);
+        server.await.unwrap();
     }
 }

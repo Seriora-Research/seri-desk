@@ -15,7 +15,8 @@ use seri_providers::{ChatMessage, ContentPart, CostReport, CostStatus, MessageRo
 use seri_storage::models::{
     Project, SessionAgentState, SessionRuntimeKind, SessionSummary, SessionWorkspaceMode,
 };
-use seri_tools::PermissionMode;
+use seri_storage::redact::redact_text;
+use seri_tools::{is_shell_tool, PermissionMode};
 use uuid::Uuid;
 
 use crate::acp::{
@@ -37,6 +38,51 @@ pub(super) fn is_acp_provider(provider_id: &str) -> bool {
     provider_id
         .trim()
         .eq_ignore_ascii_case(ANTIGRAVITY_ACP_PROVIDER_ID)
+}
+
+fn is_shell_acp_permission(request: &AcpPermissionRequest) -> bool {
+    let kind = request
+        .kind
+        .as_deref()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    if matches!(
+        kind.as_str(),
+        "execute"
+            | "shell"
+            | "terminal"
+            | "bash"
+            | "sh"
+            | "powershell"
+            | "pwsh"
+            | "cmd"
+            | "command"
+            | "run_command"
+    ) || is_shell_tool(&kind)
+    {
+        return true;
+    }
+    let title = request.title.trim().to_ascii_lowercase();
+    if is_shell_tool(&title)
+        || matches!(
+            title.as_str(),
+            "execute" | "terminal" | "run_command" | "run_terminal_command"
+        )
+    {
+        return true;
+    }
+    request
+        .raw_input
+        .as_ref()
+        .and_then(serde_json::Value::as_object)
+        .is_some_and(|obj| {
+            obj.get("CommandLine")
+                .or_else(|| obj.get("command"))
+                .or_else(|| obj.get("cmd"))
+                .and_then(serde_json::Value::as_str)
+                .is_some()
+        })
 }
 
 fn is_readonly_acp_permission(request: &AcpPermissionRequest) -> bool {
@@ -244,9 +290,10 @@ where
                         } else {
                             tool_call_id
                         };
-                        let args_json = raw_input
+                        let raw_args_json = raw_input
                             .and_then(|v| serde_json::to_string(&v).ok())
                             .unwrap_or_else(|| "{}".to_string());
+                        let args_json = redact_text(&raw_args_json).text;
                         if !tool_names.contains_key(&call_id) {
                             tool_names.insert(call_id.clone(), title.clone());
                             tool_calls.push((call_id.clone(), title.clone(), args_json.clone()));
@@ -281,7 +328,8 @@ where
                                 .unwrap_or_else(|| {
                                     status.clone().unwrap_or_else(|| "completed".to_string())
                                 });
-                            let preview: String = raw_preview
+                            let redacted_preview = redact_text(&raw_preview).text;
+                            let preview: String = redacted_preview
                                 .chars()
                                 .take(ACP_TOOL_PREVIEW_MAX_CHARS)
                                 .collect();
@@ -318,10 +366,12 @@ where
                     | AcpSessionUpdate::Other { .. } => {}
                 },
                 AcpSessionEvent::PermissionRequest { request, responder } => {
+                    let is_shell = is_shell_acp_permission(&request);
                     if is_readonly_mode && !is_readonly_acp_permission(&request) {
                         let reject = map_decision_to_acp_outcome(
                             PermissionDecisionKind::Deny,
                             &request.options,
+                            is_shell,
                         );
                         emit_event(
                             &emit_for_pump,
@@ -366,7 +416,7 @@ where
                         .await
                     {
                         Ok(InterruptResponse::PermissionDecision { decision, .. }) => {
-                            map_decision_to_acp_outcome(decision, &request.options)
+                            map_decision_to_acp_outcome(decision, &request.options, is_shell)
                         }
                         _ => AcpPermissionOutcome::Cancelled,
                     };
@@ -562,15 +612,17 @@ fn build_interrupt_from_acp_permission(
     interrupt_id: &str,
     req: &AcpPermissionRequest,
 ) -> InterruptRequest {
-    let allow_project_grant = req
-        .options
-        .iter()
-        .any(|opt| matches!(opt.kind.as_deref(), Some("allow_always" | "allowAlways")));
-    let detail = req
+    let allow_project_grant = !is_shell_acp_permission(req)
+        && req
+            .options
+            .iter()
+            .any(|opt| matches!(opt.kind.as_deref(), Some("allow_always" | "allowAlways")));
+    let raw_detail = req
         .raw_input
         .as_ref()
         .and_then(|v| serde_json::to_string_pretty(v).ok())
         .unwrap_or_else(|| req.title.clone());
+    let detail = redact_text(&raw_detail).text;
     InterruptRequest::PermissionApproval {
         interrupt_id: interrupt_id.to_string(),
         call_id: req
@@ -589,25 +641,36 @@ fn build_interrupt_from_acp_permission(
     }
 }
 
+fn is_always_allow_option(opt: &AcpPermissionOption) -> bool {
+    opt.kind
+        .as_deref()
+        .is_some_and(|k| matches!(k, "allow_always" | "allowAlways"))
+        || opt.option_id.to_ascii_lowercase().contains("always")
+}
+
 pub(super) fn map_decision_to_acp_outcome(
     decision: PermissionDecisionKind,
     options: &[AcpPermissionOption],
+    is_shell: bool,
 ) -> AcpPermissionOutcome {
-    let find_by_kinds = |kinds: &[&str]| -> Option<String> {
+    let find_by_kinds = |kinds: &[&str], forbid_always: bool| -> Option<String> {
         options
             .iter()
-            .find(|opt| opt.kind.as_deref().is_some_and(|k| kinds.contains(&k)))
+            .find(|opt| {
+                (!forbid_always || !is_always_allow_option(opt))
+                    && opt.kind.as_deref().is_some_and(|k| kinds.contains(&k))
+            })
             .map(|opt| opt.option_id.clone())
     };
 
     match decision {
         PermissionDecisionKind::AllowOnce => {
-            if let Some(id) = find_by_kinds(&["allow_once", "allowOnce", "allow"]) {
+            if let Some(id) = find_by_kinds(&["allow_once", "allowOnce", "allow"], is_shell) {
                 AcpPermissionOutcome::Selected { option_id: id }
-            } else if let Some(first_allow) = options
-                .iter()
-                .find(|opt| opt.option_id.to_ascii_lowercase().contains("allow"))
-            {
+            } else if let Some(first_allow) = options.iter().find(|opt| {
+                (!is_shell || !is_always_allow_option(opt))
+                    && opt.option_id.to_ascii_lowercase().contains("allow")
+            }) {
                 AcpPermissionOutcome::Selected {
                     option_id: first_allow.option_id.clone(),
                 }
@@ -616,14 +679,17 @@ pub(super) fn map_decision_to_acp_outcome(
             }
         }
         PermissionDecisionKind::AllowProject | PermissionDecisionKind::AllowPrefix => {
-            if let Some(id) =
-                find_by_kinds(&["allow_always", "allowAlways", "allow_once", "allowOnce"])
-            {
+            let preferred: &[&str] = if is_shell {
+                &["allow_once", "allowOnce", "allow"]
+            } else {
+                &["allow_always", "allowAlways", "allow_once", "allowOnce"]
+            };
+            if let Some(id) = find_by_kinds(preferred, is_shell) {
                 AcpPermissionOutcome::Selected { option_id: id }
-            } else if let Some(first_allow) = options
-                .iter()
-                .find(|opt| opt.option_id.to_ascii_lowercase().contains("allow"))
-            {
+            } else if let Some(first_allow) = options.iter().find(|opt| {
+                (!is_shell || !is_always_allow_option(opt))
+                    && opt.option_id.to_ascii_lowercase().contains("allow")
+            }) {
                 AcpPermissionOutcome::Selected {
                     option_id: first_allow.option_id.clone(),
                 }
@@ -632,9 +698,10 @@ pub(super) fn map_decision_to_acp_outcome(
             }
         }
         PermissionDecisionKind::Deny => {
-            if let Some(id) =
-                find_by_kinds(&["reject_once", "rejectOnce", "reject_always", "reject"])
-            {
+            if let Some(id) = find_by_kinds(
+                &["reject_once", "rejectOnce", "reject_always", "reject"],
+                false,
+            ) {
                 AcpPermissionOutcome::Selected { option_id: id }
             } else if let Some(first_reject) = options.iter().find(|opt| {
                 let lower = opt.option_id.to_ascii_lowercase();
@@ -1121,5 +1188,283 @@ mod tests {
         );
         assert!(!state.acp.is_running());
         assert!(AcpRuntimeManager::load_cached_models(&state.db).is_empty());
+    }
+
+    #[test]
+    fn acp_shell_permissions_never_allow_project_grant_or_always_option() {
+        let options_with_both = vec![
+            AcpPermissionOption {
+                option_id: "allow_always".to_string(),
+                name: "Always Allow".to_string(),
+                kind: Some("allow_always".to_string()),
+            },
+            AcpPermissionOption {
+                option_id: "allow_once".to_string(),
+                name: "Allow Once".to_string(),
+                kind: Some("allow_once".to_string()),
+            },
+            AcpPermissionOption {
+                option_id: "reject_once".to_string(),
+                name: "Reject".to_string(),
+                kind: Some("reject_once".to_string()),
+            },
+        ];
+
+        for (kind, title, raw_input) in [
+            (
+                Some("execute"),
+                "Run tests",
+                Some(json!({ "cmd": "cargo test" })),
+            ),
+            (Some("shell"), "bash", Some(json!({ "command": "ls -la" }))),
+            (
+                Some("terminal"),
+                "Terminal",
+                Some(json!({ "CommandLine": "git status" })),
+            ),
+            (None, "bash", Some(json!({ "command": "echo hi" }))),
+        ] {
+            let req = AcpPermissionRequest {
+                rpc_id: Value::from(1),
+                session_id: "s1".to_string(),
+                tool_call_id: Some("tc-shell".to_string()),
+                title: title.to_string(),
+                kind: kind.map(str::to_string),
+                raw_input,
+                options: options_with_both.clone(),
+            };
+            assert!(is_shell_acp_permission(&req));
+            let interrupt = build_interrupt_from_acp_permission("int-1", &req);
+            match interrupt {
+                InterruptRequest::PermissionApproval {
+                    allow_project_grant,
+                    ..
+                } => assert!(
+                    !allow_project_grant,
+                    "shell ACP request '{title}' must never expose allow_project_grant"
+                ),
+                other => panic!("unexpected interrupt variant: {other:?}"),
+            }
+        }
+
+        // Non-shell edit request may still expose allow_project_grant when allow_always is offered.
+        let edit_req = AcpPermissionRequest {
+            rpc_id: Value::from(2),
+            session_id: "s1".to_string(),
+            tool_call_id: Some("tc-edit".to_string()),
+            title: "write_file".to_string(),
+            kind: Some("edit".to_string()),
+            raw_input: Some(json!({ "path": "README.md" })),
+            options: options_with_both.clone(),
+        };
+        assert!(!is_shell_acp_permission(&edit_req));
+        match build_interrupt_from_acp_permission("int-2", &edit_req) {
+            InterruptRequest::PermissionApproval {
+                allow_project_grant,
+                ..
+            } => assert!(allow_project_grant),
+            other => panic!("unexpected interrupt variant: {other:?}"),
+        }
+
+        // Mapping AllowProject/AllowPrefix for a shell request must downgrade to allow_once (never allow_always).
+        assert_eq!(
+            map_decision_to_acp_outcome(
+                PermissionDecisionKind::AllowProject,
+                &options_with_both,
+                true,
+            ),
+            AcpPermissionOutcome::Selected {
+                option_id: "allow_once".to_string()
+            }
+        );
+        // When ONLY allow_always is offered for shell, fail closed with Cancelled.
+        let always_only = vec![AcpPermissionOption {
+            option_id: "allow_always".to_string(),
+            name: "Always Allow".to_string(),
+            kind: Some("allow_always".to_string()),
+        }];
+        assert_eq!(
+            map_decision_to_acp_outcome(PermissionDecisionKind::AllowProject, &always_only, true),
+            AcpPermissionOutcome::Cancelled
+        );
+        assert_eq!(
+            map_decision_to_acp_outcome(PermissionDecisionKind::AllowOnce, &always_only, true),
+            AcpPermissionOutcome::Cancelled
+        );
+    }
+
+    #[tokio::test]
+    async fn acp_live_turn_events_redact_secrets_in_tool_args_and_previews() {
+        let (_dir, state) = make_test_state();
+        let leaked_openai_key = "sk-proj-abcdefghijklmnopqrstuvwxyz1234567890ABCDEF";
+        let leaked_github_pat = "ghp_1234567890abcdefghijklmnopqrstuvwxyz1234";
+
+        let (client_read, mut server_write) = tokio::io::duplex(64 * 1024);
+        let (server_read, client_write) = tokio::io::duplex(64 * 1024);
+
+        let openai_for_srv = leaked_openai_key.to_string();
+        let gh_for_srv = leaked_github_pat.to_string();
+        let server_task = tokio::spawn(async move {
+            let mut lines = BufReader::new(server_read).lines();
+            while let Ok(Some(raw)) = lines.next_line().await {
+                let msg: Value = serde_json::from_str(&raw).unwrap();
+                let method = msg.get("method").and_then(Value::as_str).unwrap_or("");
+                let id = msg.get("id").cloned();
+                match method {
+                    "initialize" => {
+                        send_mock_line(
+                            &mut server_write,
+                            &json!({
+                                "jsonrpc": "2.0",
+                                "id": id,
+                                "result": {
+                                    "protocolVersion": 1,
+                                    "agentInfo": { "name": "antigravity-mock", "version": "1.0" },
+                                    "authMethods": []
+                                }
+                            }),
+                        )
+                        .await;
+                    }
+                    "session/new" => {
+                        send_mock_line(
+                            &mut server_write,
+                            &json!({
+                                "jsonrpc": "2.0",
+                                "id": id,
+                                "result": { "sessionId": "acp-redact-1" }
+                            }),
+                        )
+                        .await;
+                    }
+                    "session/set_config_option" | "session/set_model" | "session/set_mode" => {
+                        send_mock_line(
+                            &mut server_write,
+                            &json!({ "jsonrpc": "2.0", "id": id, "result": {} }),
+                        )
+                        .await;
+                    }
+                    "session/prompt" => {
+                        let sid = msg["params"]["sessionId"].as_str().unwrap().to_string();
+                        send_mock_line(
+                            &mut server_write,
+                            &json!({
+                                "jsonrpc": "2.0",
+                                "method": "session/update",
+                                "params": {
+                                    "sessionId": sid,
+                                    "update": {
+                                        "sessionUpdate": "tool_call",
+                                        "toolCallId": "tc-secret-1",
+                                        "title": "read_file",
+                                        "kind": "read",
+                                        "rawInput": { "token": openai_for_srv }
+                                    }
+                                }
+                            }),
+                        )
+                        .await;
+                        send_mock_line(
+                            &mut server_write,
+                            &json!({
+                                "jsonrpc": "2.0",
+                                "method": "session/update",
+                                "params": {
+                                    "sessionId": sid,
+                                    "update": {
+                                        "sessionUpdate": "tool_call_update",
+                                        "toolCallId": "tc-secret-1",
+                                        "status": "completed",
+                                        "content": { "type": "text", "text": format!("GITHUB_TOKEN={gh_for_srv}") }
+                                    }
+                                }
+                            }),
+                        )
+                        .await;
+                        send_mock_line(
+                            &mut server_write,
+                            &json!({
+                                "jsonrpc": "2.0",
+                                "id": id,
+                                "result": { "stopReason": "end_turn" }
+                            }),
+                        )
+                        .await;
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+        });
+
+        let client_cell = Arc::new(StdMutex::new(Some((client_read, client_write))));
+        state.acp.set_test_connector(Arc::new(move || {
+            let (r, w) = client_cell.lock().unwrap().take().unwrap();
+            Ok(AcpClient::from_io(r, w, StderrRingBuffer::default()))
+        }));
+
+        let session = state
+            .db
+            .create_session(CreateSessionInput {
+                project_id: GENERAL_PROJECT_ID.to_string(),
+                title: None,
+            })
+            .unwrap();
+
+        let events = Arc::new(StdMutex::new(Vec::<TurnEvent>::new()));
+        let events_cb = Arc::clone(&events);
+        execute_session_turn_impl(
+            &state,
+            SendChatInput {
+                session_id: session.id.clone(),
+                text: "Check config".to_string(),
+                provider_id: ANTIGRAVITY_ACP_PROVIDER_ID.to_string(),
+                model_id: "gemini-3.1-pro".to_string(),
+                credential_kind: CredentialKind::Subscription,
+                credential_id: None,
+                reasoning_effort: None,
+                context_window: None,
+                speed_mode: None,
+                attachment_shas: Vec::new(),
+                plan_mode: false,
+                max_duration_secs: Some(30),
+            },
+            TurnOriginMeta::default(),
+            move |ev| {
+                events_cb.lock().unwrap().push(ev);
+            },
+        )
+        .await
+        .expect("ACP turn should succeed");
+
+        {
+            let captured = events.lock().unwrap();
+            let tool_call = captured
+                .iter()
+                .find_map(|e| match e {
+                    TurnEvent::ToolCall { arguments_json, .. } => Some(arguments_json.as_str()),
+                    _ => None,
+                })
+                .expect("expected ToolCall event");
+            assert!(
+                !tool_call.contains(leaked_openai_key),
+                "live ToolCall arguments_json leaked secret: {tool_call}"
+            );
+
+            let tool_result = captured
+                .iter()
+                .find_map(|e| match e {
+                    TurnEvent::ToolResult { output_preview, .. } => Some(output_preview.as_str()),
+                    _ => None,
+                })
+                .expect("expected ToolResult event");
+            assert!(
+                !tool_result.contains(leaked_github_pat),
+                "live ToolResult output_preview leaked secret: {tool_result}"
+            );
+        }
+
+        server_task.await.unwrap();
+        state.acp.shutdown().await;
     }
 }

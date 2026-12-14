@@ -47,6 +47,7 @@ use crate::arena::{
 };
 use crate::chat::resolve_turn_target;
 use crate::desktop::notify_if_unfocused;
+use crate::permissions::resolve_effective_policy;
 use crate::state::{AppState, MODE_PROGRESS_EVENT};
 
 pub const PERSISTENT_DEFAULTS_SETTING_KEY: &str = "persistent.defaults";
@@ -1545,7 +1546,8 @@ async fn run_http_persistent_cycle(
         target.adapter,
         base_request.clone(),
     );
-    let policy = arena_permission_policy(isolation);
+    let project_policy = resolve_effective_policy(&state.db, &run.project_id)?;
+    let policy = arena_permission_policy(isolation, &project_policy);
     let mut suite = ToolSuite::new(
         workspace_roots.to_vec(),
         policy,
@@ -1758,6 +1760,12 @@ async fn run_acp_persistent_cycle(
         let state_ev = state.clone();
         let run_ev = run.clone();
         let is_readonly = isolation == IsolationLevel::SharedReadOnly;
+        let project_policy = resolve_effective_policy(&state.db, &run.project_id)?;
+        let acp_allowed_roots: Vec<PathBuf> = if let Some(ref dir) = shadow_dir {
+            vec![dir.clone()]
+        } else {
+            workspace_roots.to_vec()
+        };
 
         let pump = tokio::spawn(async move {
             let mut text = String::new();
@@ -1788,9 +1796,13 @@ async fn run_acp_persistent_cycle(
                     }
                     AcpSessionEvent::PermissionRequest { request, responder } => {
                         let allow = if is_readonly {
-                            is_readonly_acp_request(&request)
+                            is_readonly_acp_request(&request, &acp_allowed_roots, &project_policy)
                         } else {
-                            is_safe_isolated_acp_request(&request)
+                            is_safe_isolated_acp_request(
+                                &request,
+                                &acp_allowed_roots,
+                                &project_policy,
+                            )
                         };
                         let outcome = select_acp_permission_outcome(allow, &request.options);
                         let _ = responder.respond(outcome);

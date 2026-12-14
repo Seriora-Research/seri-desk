@@ -69,6 +69,7 @@ pub(crate) use coordinator::{
     collect_active_worktree_paths_and_roots, create_agent_session_impl,
     discard_session_worktree_impl, get_session_worktree_status_impl, list_session_mail_impl,
     prune_orphan_worktrees_impl, send_session_mail_impl, update_session_agent_config_impl,
+    validate_mail_payload,
 };
 pub use coordinator::{
     CreateAgentSessionRequest, SendSessionMailRequest, SendSessionMailResponse,
