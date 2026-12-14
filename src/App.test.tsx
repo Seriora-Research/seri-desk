@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
-import { App } from "./App";
+import { App, handleTrayCheckForUpdates } from "./App";
 import type { Project, SessionSummary } from "./bindings/tauri";
 import { type DesktopClient, GENERAL_PROJECT_ID } from "./lib/ipc";
 import { createPreviewClient } from "./lib/previewClient";
@@ -438,6 +438,27 @@ describe("App desktop shell", () => {
     await waitFor(() => {
       expect(screen.getByTestId("session-working-sess-live")).toBeInTheDocument();
       expect(screen.queryByTestId("session-age-sess-live")).not.toBeInTheDocument();
+    });
+  });
+
+  it("opens Settings General and checks for updates when triggered from the system tray", async () => {
+    const client = createPreviewClient();
+    const checkSpy = vi.spyOn(client, "checkForUpdates");
+    const store = createAppStore(client);
+    render(<App store={store} />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("settings-btn")).toBeInTheDocument();
+    });
+
+    act(() => {
+      handleTrayCheckForUpdates(store);
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId("settings-modal")).toBeInTheDocument();
+      expect(store.getState().activeSettingsSection).toBe("general");
+      expect(checkSpy).toHaveBeenCalledTimes(1);
     });
   });
 });
