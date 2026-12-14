@@ -377,6 +377,7 @@ describe("Phase 6 Settings: Automations, Hooks Trust Review, and Diagnostics", (
         notificationsEnabled: true,
         trayEnabled: false,
         quickLauncherShortcut: null,
+        autoUpdateOnStartup: true,
       },
       updateCheckResult: {
         status: "available",
@@ -430,13 +431,16 @@ describe("Phase 6 Settings: Automations, Hooks Trust Review, and Diagnostics", (
     const polishCard = within(generalSection).getByTestId("desktop-polish-card");
     const notifToggle = within(polishCard).getByTestId("pref-notifications-toggle");
     const trayToggle = within(polishCard).getByTestId("pref-tray-toggle");
+    const autoUpdateToggle = within(polishCard).getByTestId("general-auto-update-toggle");
     expect(notifToggle).toHaveAttribute("aria-pressed", "true");
     expect(trayToggle).toHaveAttribute("aria-pressed", "false");
+    expect(autoUpdateToggle).toHaveAttribute("aria-pressed", "true");
 
     fireEvent.click(notifToggle);
     fireEvent.click(trayToggle);
+    fireEvent.click(autoUpdateToggle);
 
-    await waitFor(() => {
+    await waitFor(async () => {
       expect(within(polishCard).getByTestId("pref-notifications-toggle")).toHaveAttribute(
         "aria-pressed",
         "false",
@@ -445,6 +449,11 @@ describe("Phase 6 Settings: Automations, Hooks Trust Review, and Diagnostics", (
         "aria-pressed",
         "true",
       );
+      expect(within(polishCard).getByTestId("general-auto-update-toggle")).toHaveAttribute(
+        "aria-pressed",
+        "false",
+      );
+      expect((await client.getDesktopPreferences()).autoUpdateOnStartup).toBe(false);
     });
 
     // Save and clear quick launcher shortcut.
@@ -720,6 +729,40 @@ describe("Phase 6 Settings: Automations, Hooks Trust Review, and Diagnostics", (
         "Signature verification failed.",
       );
       expect(within(polishCard).getByTestId("install-update-btn")).not.toBeDisabled();
+    });
+  });
+
+  it("surfaces the Sidebar Restart pill immediately when a silent background update finishes while chatting", async () => {
+    const relaunchSpy = vi.fn();
+    const client = createPreviewClient({
+      appInfo: { name: "Seri", version: "0.1.0-beta.5", platform: "windows" },
+      onRelaunchApp: relaunchSpy,
+    });
+    const store = createAppStore(client);
+    render(<App store={store} />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("settings-btn")).toBeInTheDocument();
+    });
+    expect(screen.queryByTestId("settings-modal")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("sidebar-update-pill")).not.toBeInTheDocument();
+
+    act(() => {
+      store.getState().handleUpdateProgressEvent({
+        stage: "installed",
+        version: "0.1.0-beta.6",
+        restartRequired: true,
+      });
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId("sidebar-update-pill")).toHaveTextContent("v0.1.0-beta.6 ready");
+      expect(screen.getByTestId("sidebar-update-restart-btn")).toHaveTextContent("Restart");
+    });
+
+    fireEvent.click(screen.getByTestId("sidebar-update-restart-btn"));
+    await waitFor(() => {
+      expect(relaunchSpy).toHaveBeenCalledTimes(1);
     });
   });
 });

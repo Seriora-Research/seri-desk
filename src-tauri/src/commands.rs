@@ -1725,8 +1725,8 @@ pub async fn relaunch_app(app: AppHandle, state: State<'_, AppState>) -> Result<
 
 #[tauri::command]
 #[specta::specta]
-pub fn finish_startup(app: AppHandle) -> Result<(), String> {
-    finish_startup_impl(&app);
+pub fn finish_startup(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    finish_startup_impl(&app, &state);
     Ok(())
 }
 

@@ -77,6 +77,24 @@
         background: var(--bar);
         animation: glide 1.35s cubic-bezier(0.4, 0, 0.2, 1) infinite;
       }
+      .bar.determinate {
+        animation: none;
+        transform: none;
+        width: 0%;
+        transition: width 180ms ease-out;
+      }
+      .status {
+        min-height: 16px;
+        max-width: 256px;
+        font-size: 11px;
+        font-weight: 400;
+        letter-spacing: -0.01em;
+        color: var(--muted);
+        text-align: center;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
       @keyframes glide {
         0% {
           transform: translateX(-110%);
@@ -86,7 +104,7 @@
         }
       }
       @media (prefers-reduced-motion: reduce) {
-        .bar {
+        .bar:not(.determinate) {
           width: 60%;
           transform: translateX(33%);
           animation: none;
@@ -108,9 +126,10 @@
         <path d="M0 121Q310 115 622 121Q310 128 0 121Z" />
       </svg>
       <div class="title">Seri</div>
-      <div class="track" role="progressbar" aria-label="Loading Seri">
-        <div class="bar"></div>
+      <div id="splash-track" class="track" role="progressbar" aria-label="Loading Seri">
+        <div id="splash-bar" class="bar"></div>
       </div>
+      <div id="splash-status" class="status" aria-live="polite"></div>
     </div>
   </body>
 </html>
