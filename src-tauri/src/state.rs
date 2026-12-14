@@ -99,6 +99,11 @@ pub struct ArchivistSessionState {
     pub in_flight: bool,
 }
 
+pub struct StagedUpdate {
+    pub update: tauri_plugin_updater::Update,
+    pub bytes: Vec<u8>,
+}
+
 #[derive(Debug, Default)]
 pub struct CatalogMemoryCache {
     entries: RwLock<Option<(u64, Arc<Vec<CatalogModel>>)>>,
@@ -174,6 +179,7 @@ pub struct AppState {
     pub scheduler_cancel: CancellationToken,
     pub quitting: Arc<AtomicBool>,
     pub update_in_progress: Arc<AtomicBool>,
+    pub staged_update: Arc<Mutex<Option<StagedUpdate>>>,
 }
 
 impl AppState {
@@ -263,6 +269,7 @@ impl AppState {
             scheduler_cancel: CancellationToken::new(),
             quitting: Arc::new(AtomicBool::new(false)),
             update_in_progress: Arc::new(AtomicBool::new(false)),
+            staged_update: Arc::new(Mutex::new(None)),
         })
     }
 

@@ -9,6 +9,7 @@ import {
   HardDrive,
   Info,
   Keyboard,
+  Loader2,
   Monitor,
   Moon,
   RefreshCw,
@@ -91,8 +92,8 @@ function updateStatusMeta(status: UpdateStatusKind): {
       };
     case "available":
       return {
-        label: "Update available",
-        dotColor: "var(--ds-status-blue)",
+        label: "New version",
+        dotColor: "var(--ds-accent)",
       };
     case "unconfigured":
       return {
@@ -713,9 +714,30 @@ export function DiagnosticsSettings() {
               Desktop Polish &amp; Updates
             </h4>
           </div>
-          <Badge variant="muted">
-            v{updateCheckResult?.currentVersion ?? appInfo?.version ?? "0.1.0"}
-          </Badge>
+          <div className="flex items-center gap-1.5">
+            {updateInstalledVersion ? (
+              <Badge
+                data-testid="updates-header-new-badge"
+                dotColor="var(--ds-status-green-mid)"
+                className="bg-[var(--ds-success-bg)] text-[var(--ds-success-text)]"
+              >
+                Ready to update
+              </Badge>
+            ) : (
+              updateCheckResult?.status === "available" && (
+                <Badge
+                  data-testid="updates-header-new-badge"
+                  dotColor="var(--ds-accent)"
+                  className="bg-[var(--ds-accent-soft)] text-[var(--ds-accent)]"
+                >
+                  New version
+                </Badge>
+              )
+            )}
+            <Badge variant="muted">
+              v{updateCheckResult?.currentVersion ?? appInfo?.version ?? "0.1.0"}
+            </Badge>
+          </div>
         </div>
 
         <div className="divide-y divide-[var(--ds-border-color)]">
@@ -879,12 +901,36 @@ export function DiagnosticsSettings() {
           <div className="flex flex-col gap-2.5 pt-3">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
-                {updateCheckResult ? (
+                {updateInstalledVersion ? (
+                  <>
+                    <Badge
+                      data-testid="update-ready-badge"
+                      dotColor="var(--ds-status-green-mid)"
+                      className="bg-[var(--ds-success-bg)] text-[var(--ds-success-text)]"
+                    >
+                      Ready to update
+                    </Badge>
+                    <span className="font-mono text-[11px] text-[var(--ds-text-primary)]">
+                      v{updateCheckResult?.currentVersion ?? appInfo?.version ?? "0.1.0"} → v
+                      {updateInstalledVersion}
+                    </span>
+                  </>
+                ) : updateCheckResult ? (
                   (() => {
                     const statusMeta = updateStatusMeta(updateCheckResult.status);
+                    const isNewVersion = updateCheckResult.status === "available";
                     return (
                       <>
-                        <Badge variant={statusMeta.variant} dotColor={statusMeta.dotColor}>
+                        <Badge
+                          data-testid={isNewVersion ? "update-new-version-badge" : undefined}
+                          variant={statusMeta.variant}
+                          dotColor={statusMeta.dotColor}
+                          className={
+                            isNewVersion
+                              ? "bg-[var(--ds-accent-soft)] text-[var(--ds-accent)]"
+                              : undefined
+                          }
+                        >
                           {statusMeta.label}
                         </Badge>
                         {updateCheckResult.latestVersion &&
@@ -909,7 +955,7 @@ export function DiagnosticsSettings() {
                     </span>
                     <InfoTooltip
                       label="App updates"
-                      text="Checks GitHub Releases for signed updates and installs them in place."
+                      text="Checks GitHub Releases for signed updates and downloads them in the background until you restart."
                     />
                   </div>
                 )}
@@ -924,7 +970,7 @@ export function DiagnosticsSettings() {
                     onClick={() => void relaunchApp()}
                   >
                     <RotateCw className="h-3.5 w-3.5" strokeWidth={1.5} />
-                    <span>Restart to Apply</span>
+                    <span>Restart to Update</span>
                   </Button>
                 ) : (
                   updateCheckResult?.status === "available" && (
@@ -932,11 +978,27 @@ export function DiagnosticsSettings() {
                       variant="primary"
                       size="sm"
                       data-testid="install-update-btn"
+                      aria-busy={isUpdating}
                       disabled={isUpdating}
                       onClick={() => void installAvailableUpdate()}
                     >
-                      <Download className="h-3.5 w-3.5" strokeWidth={1.5} />
-                      <span>{isUpdating ? "Updating..." : "Download & Install"}</span>
+                      <span className="inline-grid place-items-center">
+                        <span
+                          className={`col-start-1 row-start-1 inline-flex items-center gap-1.5 ${
+                            isUpdating ? "invisible" : ""
+                          }`}
+                        >
+                          <Download className="h-3.5 w-3.5" strokeWidth={1.5} />
+                          <span>Download Update</span>
+                        </span>
+                        {isUpdating && (
+                          <Loader2
+                            aria-hidden="true"
+                            className="col-start-1 row-start-1 h-3.5 w-3.5 animate-spin"
+                            strokeWidth={1.75}
+                          />
+                        )}
+                      </span>
                     </Button>
                   )
                 )}
@@ -945,11 +1007,28 @@ export function DiagnosticsSettings() {
                   variant="secondary"
                   size="sm"
                   data-testid="check-updates-btn"
+                  aria-busy={busyKey === "updates"}
                   disabled={busyKey === "updates" || isUpdating}
                   onClick={() => void handleCheckUpdates()}
                 >
-                  <Download className="h-3.5 w-3.5" strokeWidth={1.5} />
-                  <span>Check for Updates</span>
+                  <span className="inline-grid place-items-center">
+                    <span
+                      className={`col-start-1 row-start-1 inline-flex items-center gap-1.5 ${
+                        busyKey === "updates" ? "invisible" : ""
+                      }`}
+                    >
+                      <RefreshCw className="h-3.5 w-3.5" strokeWidth={1.5} />
+                      <span>Check for Updates</span>
+                    </span>
+                    {busyKey === "updates" && (
+                      <Loader2
+                        data-testid="check-updates-spinner"
+                        aria-hidden="true"
+                        className="col-start-1 row-start-1 h-3.5 w-3.5 animate-spin"
+                        strokeWidth={1.75}
+                      />
+                    )}
+                  </span>
                 </Button>
               </div>
             </div>
@@ -1000,8 +1079,7 @@ export function DiagnosticsSettings() {
                 data-testid="update-installed-notice"
                 className="text-[11px] text-[var(--ds-success-text)]"
               >
-                Version v{updateInstalledVersion} is installed and ready. Restart Seri to finish
-                applying the update.
+                Version v{updateInstalledVersion} is downloaded and ready. Click Restart to Update.
               </p>
             )}
 

@@ -263,6 +263,10 @@ export function SettingsModal() {
   const settingsOpen = useAppSelector((s) => s.settingsOpen);
   const activeSection = useAppSelector((s) => s.activeSettingsSection);
   const pendingReviewCount = useAppSelector((s) => s.pendingReviews.length);
+  const updateCheckResult = useAppSelector((s) => s.updateCheckResult);
+  const updateInstalledVersion = useAppSelector((s) => s.updateInstalledVersion);
+  const hasUpdateAvailable =
+    updateInstalledVersion != null || updateCheckResult?.status === "available";
   const closeSettings = useAppSelector((s) => s.closeSettings);
   const setActiveSettingsSection = useAppSelector((s) => s.setActiveSettingsSection);
 
@@ -399,6 +403,14 @@ export function SettingsModal() {
                             {item.id === "review" && pendingReviewCount > 0 && (
                               <span className="inline-flex min-w-[18px] items-center justify-center rounded-full bg-[var(--ds-accent-soft)] px-1.5 py-0.5 font-mono text-[10px] font-medium text-[var(--ds-accent)]">
                                 {pendingReviewCount}
+                              </span>
+                            )}
+                            {item.id === "diagnostics" && hasUpdateAvailable && (
+                              <span
+                                data-testid="settings-nav-diagnostics-update-badge"
+                                className="inline-flex items-center justify-center rounded-full bg-[var(--ds-accent-soft)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--ds-accent)]"
+                              >
+                                New
                               </span>
                             )}
                           </button>

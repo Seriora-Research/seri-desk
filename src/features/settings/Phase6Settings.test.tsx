@@ -375,7 +375,7 @@ describe("Phase 6 Settings: Automations, Hooks Trust Review, and Diagnostics", (
     // Check for Updates.
     fireEvent.click(within(polishCard).getByTestId("check-updates-btn"));
     await waitFor(() => {
-      expect(polishCard).toHaveTextContent("Update available");
+      expect(polishCard).toHaveTextContent("New version");
       expect(polishCard).toHaveTextContent("v1.0.0 → v1.1.0");
       expect(polishCard).toHaveTextContent("Includes faster scheduler wake recovery.");
     });
@@ -432,18 +432,24 @@ describe("Phase 6 Settings: Automations, Hooks Trust Review, and Diagnostics", (
   });
 
   it("streams in-client auto-updater progress from available to downloading, installing, and relaunch", async () => {
+    let resolveCheck:
+      | ((value: {
+          status: "available";
+          currentVersion: string;
+          latestVersion: string;
+          notes: string;
+        }) => void)
+      | null = null;
     let resolveInstall: ((value: UpdateInstallResult_Serialize) => void) | null = null;
     const relaunchSpy = vi.fn();
 
     const client = createPreviewClient({
       appInfo: { name: "Seri", version: "0.1.0-beta.1", platform: "windows" },
       diagnosticsReport: SAMPLE_DIAGNOSTICS,
-      updateCheckResult: {
-        status: "available",
-        currentVersion: "0.1.0-beta.1",
-        latestVersion: "0.1.0-beta.2",
-        notes: "In-client auto-updater and beta release polish.",
-      },
+      onCheckForUpdates: () =>
+        new Promise((resolve) => {
+          resolveCheck = resolve;
+        }),
       onInstallAvailableUpdate: () =>
         new Promise<UpdateInstallResult_Serialize>((resolve) => {
           resolveInstall = resolve;
@@ -463,17 +469,43 @@ describe("Phase 6 Settings: Automations, Hooks Trust Review, and Diagnostics", (
     fireEvent.click(within(modal).getByTestId("settings-nav-diagnostics"));
 
     const polishCard = await within(modal).findByTestId("desktop-polish-card");
-    fireEvent.click(within(polishCard).getByTestId("check-updates-btn"));
+    const checkBtn = within(polishCard).getByTestId("check-updates-btn");
+    fireEvent.click(checkBtn);
+
+    // Fixed-size spinner appears inside Check for Updates while checking
+    await waitFor(() => {
+      expect(within(checkBtn).getByTestId("check-updates-spinner")).toBeInTheDocument();
+      expect(checkBtn).toHaveAttribute("aria-busy", "true");
+    });
+
+    act(() => {
+      resolveCheck?.({
+        status: "available",
+        currentVersion: "0.1.0-beta.1",
+        latestVersion: "0.1.0-beta.2",
+        notes: "In-client auto-updater and beta release polish.",
+      });
+    });
 
     await waitFor(() => {
+      expect(within(checkBtn).queryByTestId("check-updates-spinner")).not.toBeInTheDocument();
+      expect(within(polishCard).getByTestId("update-new-version-badge")).toHaveTextContent(
+        "New version",
+      );
+      expect(within(polishCard).getByTestId("updates-header-new-badge")).toHaveTextContent(
+        "New version",
+      );
+      expect(within(modal).getByTestId("settings-nav-diagnostics-update-badge")).toHaveTextContent(
+        "New",
+      );
       expect(within(polishCard).getByTestId("install-update-btn")).toHaveTextContent(
-        "Download & Install",
+        "Download Update",
       );
       expect(screen.getByTestId("sidebar-update-pill")).toHaveTextContent("Update v0.1.0-beta.2");
       expect(screen.getByTestId("sidebar-update-install-btn")).toHaveTextContent("Install");
     });
 
-    // Trigger Download & Install and stream seri:update-progress lifecycle events.
+    // Trigger Download Update and stream seri:update-progress lifecycle events.
     fireEvent.click(within(polishCard).getByTestId("install-update-btn"));
 
     await waitFor(() => {
@@ -523,7 +555,7 @@ describe("Phase 6 Settings: Automations, Hooks Trust Review, and Diagnostics", (
 
     await waitFor(() => {
       expect(within(polishCard).getByTestId("relaunch-update-btn")).toHaveTextContent(
-        "Restart to Apply",
+        "Restart to Update",
       );
       expect(within(polishCard).queryByTestId("update-progress-bar")).not.toBeInTheDocument();
       expect(screen.getByTestId("sidebar-update-pill")).toHaveTextContent("v0.1.0-beta.2 ready");
