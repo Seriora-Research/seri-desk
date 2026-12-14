@@ -2,11 +2,10 @@
 
 Working rules and engineering invariants for AI agents and contributors in `Seriora-Research/seri-desk`.
 
-## Architecture and roadmap
+## Architecture
 
 Seri Desktop is a local-first desktop AI agent built with Tauri v2 (Rust) and React (TypeScript).
-Read [docs/00-architecture.md](./docs/00-architecture.md) for the crate layout and invariants, and [docs/ROADMAP.md](./docs/ROADMAP.md) for active phases.
-Do not restate design docs here. Update the owning doc when architecture changes.
+Internal design docs under `docs/` are kept locally and ignored by git.
 
 ## Git, branching, and PR discipline
 

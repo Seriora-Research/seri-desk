@@ -24,3 +24,6 @@ Thumbs.db
 npm-debug.log*
 pnpm-debug.log*
 .seri-verify-tmp/
+
+# Local documentation
+docs/

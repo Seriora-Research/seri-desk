@@ -1,0 +1,202 @@
+@import "tailwindcss";
+@import "./tokens.css";
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  background-color: var(--ds-bg-canvas);
+  color: var(--ds-text-primary);
+  font-family: var(--font-sans);
+  font-feature-settings: "liga" 1;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+code,
+pre,
+kbd,
+samp {
+  font-family: var(--font-mono);
+  font-feature-settings: "liga" 1;
+}
+
+h1 {
+  font-weight: 600;
+  letter-spacing: -0.045em;
+}
+
+h2,
+h3 {
+  font-weight: 600;
+  letter-spacing: -0.025em;
+}
+
+/* Enforce Three-Weight Rule (400 / 500 / 600 — no heavy 700 bold) */
+strong,
+b {
+  font-weight: 600;
+}
+
+* {
+  box-sizing: border-box;
+  border-color: var(--ds-border-color);
+}
+
+/* Vercel Shadow-as-Border & Elevation Utilities */
+.ds-border {
+  box-shadow: var(--ds-shadow-border);
+}
+
+.ds-border-small {
+  box-shadow: var(--ds-shadow-border-small);
+}
+
+.ds-border-medium {
+  box-shadow: var(--ds-shadow-border-medium);
+}
+
+.ds-border-large {
+  box-shadow: var(--ds-shadow-border-large);
+}
+
+.ds-tooltip {
+  box-shadow: var(--ds-shadow-tooltip);
+}
+
+.ds-menu {
+  box-shadow: var(--ds-shadow-menu);
+}
+
+.ds-modal {
+  box-shadow: var(--ds-shadow-modal);
+}
+
+.ds-header-shadow {
+  box-shadow: var(--ds-header-border);
+}
+
+.ds-focus-ring:focus-visible {
+  outline: none;
+  box-shadow: var(--ds-focus-ring);
+}
+
+.ds-input {
+  background-color: var(--ds-bg-elevated);
+  color: var(--ds-text-primary);
+  box-shadow: var(--ds-shadow-border);
+  border-radius: var(--ds-radius-control);
+}
+
+.ds-input::placeholder {
+  color: var(--ds-text-muted);
+}
+
+.ds-input:focus {
+  outline: none;
+  box-shadow: var(--ds-focus-input);
+}
+
+@keyframes ds-overlay-in {
+  from {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.ds-animate-popover {
+  animation: ds-overlay-in 0.2s var(--ds-motion-timing-swift);
+}
+
+.ds-animate-modal {
+  animation: ds-overlay-in 0.24s var(--ds-motion-timing-swift);
+}
+
+@layer base {
+  button:not(:disabled),
+  [role="button"]:not([aria-disabled="true"]),
+  [role="tab"]:not([aria-disabled="true"]),
+  [role="menuitem"]:not([aria-disabled="true"]),
+  [role="option"]:not([aria-disabled="true"]),
+  [role="switch"]:not([aria-disabled="true"]),
+  a[href],
+  select:not(:disabled),
+  summary,
+  label[for],
+  label:has(> input[type="checkbox"]:not(:disabled)),
+  label:has(> input[type="radio"]:not(:disabled)),
+  input[type="checkbox"]:not(:disabled),
+  input[type="radio"]:not(:disabled) {
+    cursor: pointer;
+  }
+
+  button:disabled,
+  [role="button"][aria-disabled="true"],
+  [role="tab"][aria-disabled="true"],
+  [role="menuitem"][aria-disabled="true"],
+  [role="option"][aria-disabled="true"],
+  [role="switch"][aria-disabled="true"],
+  select:disabled,
+  input[type="checkbox"]:disabled,
+  input[type="radio"]:disabled {
+    cursor: not-allowed;
+  }
+}
+
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background-color: var(--ds-scrollbar-thumb);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background-color: var(--ds-scrollbar-thumb-hover);
+}
+
+@keyframes seri-dot-pulse {
+  0%,
+  100% {
+    opacity: 0.28;
+  }
+  50% {
+    opacity: 0.95;
+  }
+}
+
+.seri-dot-1 {
+  animation: seri-dot-pulse 1.2s ease-in-out infinite 0ms;
+}
+.seri-dot-2 {
+  animation: seri-dot-pulse 1.2s ease-in-out infinite 200ms;
+}
+.seri-dot-3 {
+  animation: seri-dot-pulse 1.2s ease-in-out infinite 400ms;
+}
+.seri-dot-4 {
+  animation: seri-dot-pulse 1.2s ease-in-out infinite 600ms;
+}
+
+/* Disable historical message actions via container attribute so turn start/end avoids O(N) prop churn. */
+[data-streaming="true"] [data-stream-guarded="true"] {
+  pointer-events: none;
+  opacity: 0.45;
+}
+
+/* CSS containment for offscreen historical transcript rows (preserves Ctrl+F and test IDs). */
+.ds-transcript-row {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 140px;
+}

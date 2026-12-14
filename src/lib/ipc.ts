@@ -1,0 +1,751 @@
+import { Channel } from "@tauri-apps/api/core";
+import { open } from "@tauri-apps/plugin-dialog";
+import {
+  type AcpLoginOutcome,
+  type AcpRuntimeStatus,
+  type AddApiKeyAccountResult_Serialize,
+  type AppInfo,
+  type ApplyArenaOutcome_Serialize,
+  type ApplyPersistentOutcome_Serialize,
+  type ApplySwarmOutcome_Serialize,
+  type ArchivistConfig_Deserialize,
+  type ArchivistConfig_Serialize,
+  type ArenaDefaultsConfig_Deserialize,
+  type ArenaDefaultsConfig_Serialize,
+  type ArenaRunView_Serialize,
+  type AttachedImageView,
+  type BrowserConfig_Deserialize,
+  type BrowserRuntimeStatus_Serialize,
+  type CatalogModel_Serialize,
+  type CheckpointRecord,
+  type CodexOAuthConfig,
+  type CompactionOutcomeView,
+  type CompiledReflexDraft_Serialize,
+  type CreateAgentSessionRequest_Deserialize,
+  type CreateLocalEndpointInput,
+  type CreateProjectInput,
+  type CreateScheduleInput_Deserialize,
+  type CreateSessionInput_Deserialize,
+  type CredentialAccountRecord_Serialize,
+  type CredentialAccountsOverview_Serialize,
+  commands,
+  type DesktopPreferences_Deserialize,
+  type DesktopPreferences_Serialize,
+  type DeviceFlowChallenge,
+  type DiagnosticsReport_Serialize,
+  type ExecutionModeSpec,
+  type GenerateSessionTitleInput_Deserialize,
+  type GraftArenaInput_Deserialize,
+  type GrokOAuthConfig,
+  type HooksTrustStatusView_Serialize,
+  type InterruptResponse_Deserialize,
+  type KeyValidationResult_Serialize,
+  type LocalEndpointDiscovery_Serialize,
+  type LocalEndpointRecord,
+  type LocalModelOverrideRecord_Serialize,
+  type LspConfig_Deserialize,
+  type LspStatusOverview_Serialize,
+  type MailboxMessageStatus,
+  type McpRegistryServerEntry,
+  type McpServerStatusView,
+  type McpToolDescriptor,
+  type MemoryAutoWriteRecord_Serialize,
+  type MemoryConsolidateOutcome,
+  type MemoryContentsView_Serialize,
+  type MessageSearchHit,
+  type ModelTier,
+  type PermissionPolicy_Deserialize,
+  type PermissionPolicy_Serialize,
+  type PersistentDefaultsConfig_Deserialize,
+  type PersistentDefaultsConfig_Serialize,
+  type PersistentRunView_Serialize,
+  type PlanRecord_Serialize,
+  type PlanStatus,
+  type PluginSummary_Serialize,
+  type PolicyEvolvePreview_Serialize,
+  type PolicyEvolveProgress,
+  type PolicyEvolveReport_Serialize,
+  type PolicyOverviewView_Serialize,
+  type Project,
+  type ProviderStatusView_Serialize,
+  type ReflexRecord_Serialize,
+  type ReflexRunRecord_Serialize,
+  type RestoreOutcome,
+  type RestorePlan,
+  type ReviewProposalView_Serialize,
+  type RunArenaInput_Deserialize,
+  type RunPolicyEvolveInput_Deserialize,
+  type RunReflexInput_Deserialize,
+  type RunSwarmInput_Deserialize,
+  type SaveReflexInput_Deserialize,
+  type SaveSubagentRoleRoutesInput,
+  type SaveUserMcpServerInput_Deserialize,
+  type SaveWebSearchConfigInput_Deserialize,
+  type ScheduleRecord_Serialize,
+  type ScheduleRunRecord_Serialize,
+  type SecretScrubReport,
+  type SendChatInput_Deserialize,
+  type SendSessionMailRequest_Deserialize,
+  type SendSessionMailResponse_Serialize,
+  type SessionMailRecord_Serialize,
+  type SessionSummary,
+  type SessionSummary_Serialize,
+  type SessionTranscriptView_Serialize,
+  type SkillSummaryView_Serialize,
+  type StartPersistentRunInput_Deserialize,
+  type StorageGcReport,
+  type SubagentRoleRoutesView,
+  type SubscriptionAccountView_Serialize,
+  type SubscriptionStatus_Serialize,
+  type SubscriptionsOverview_Serialize,
+  type SwarmDefaultsConfig_Deserialize,
+  type SwarmDefaultsConfig_Serialize,
+  type SwarmRunView_Serialize,
+  type TrajectoryConfig,
+  type TrajectoryStats_Serialize,
+  type TurnEvent_Deserialize,
+  type UndoToMessageOutcome_Serialize,
+  type UpdateCheckResult_Serialize,
+  type UpdateInstallResult_Serialize,
+  type UpdateLocalEndpointInput_Deserialize,
+  type UpdateProjectInput_Deserialize,
+  type UpdateScheduleInput_Deserialize,
+  type UpdateSessionAgentConfigRequest_Deserialize,
+  type UpsertLocalModelOverrideInput_Deserialize,
+  type WebSearchConfigView_Serialize,
+  type WorktreeApplyOutcome,
+  type WorktreeStatusView,
+} from "../bindings/tauri";
+
+export const GENERAL_PROJECT_ID = "general";
+
+export const DEFAULT_PERMISSION_POLICY: PermissionPolicy_Serialize = {
+  mode: "ask",
+  outsideProjectRead: "ask",
+  projectWrite: "ask",
+  outsideProjectWrite: "ask",
+  shell: "ask",
+  webFetch: "ask",
+  webSearch: "ask",
+  mcp: "ask",
+  shellPrefixAllowlist: [],
+  projectAllowedTools: [],
+  denyRules: [],
+};
+
+export type RuntimeMode = "desktop" | "preview";
+
+export interface DesktopClient {
+  readonly mode: RuntimeMode;
+  appInfo(): Promise<AppInfo>;
+  listProjects(includeArchived: boolean): Promise<Project[]>;
+  createProject(input: CreateProjectInput): Promise<Project>;
+  updateProject(id: string, input: UpdateProjectInput_Deserialize): Promise<Project>;
+  deleteProject(id: string): Promise<void>;
+  listSessions(projectId: string): Promise<SessionSummary[]>;
+  createSession(input: CreateSessionInput_Deserialize): Promise<SessionSummary>;
+  createAgentSession(
+    input: CreateAgentSessionRequest_Deserialize,
+  ): Promise<SessionSummary_Serialize>;
+  sendSessionMail(
+    input: SendSessionMailRequest_Deserialize,
+  ): Promise<SendSessionMailResponse_Serialize>;
+  listSessionMail(
+    sessionId: string,
+    status?: MailboxMessageStatus | null,
+    limit?: number | null,
+  ): Promise<SessionMailRecord_Serialize[]>;
+  updateSessionAgentConfig(
+    input: UpdateSessionAgentConfigRequest_Deserialize,
+  ): Promise<SessionSummary_Serialize>;
+  getSessionWorktreeStatus(sessionId: string): Promise<WorktreeStatusView>;
+  applySessionWorktree(sessionId: string): Promise<WorktreeApplyOutcome>;
+  discardSessionWorktree(sessionId: string): Promise<SessionSummary_Serialize>;
+  pruneOrphanWorktrees(): Promise<number>;
+  deleteSession(id: string): Promise<void>;
+  loadSessionTranscript(sessionId: string): Promise<SessionTranscriptView_Serialize>;
+  sendChatMessage(
+    input: SendChatInput_Deserialize,
+    onEvent: (event: TurnEvent_Deserialize) => void,
+  ): Promise<SessionTranscriptView_Serialize>;
+  cancelTurn(sessionId: string): Promise<boolean>;
+  compactSession(sessionId: string, instructions?: string | null): Promise<CompactionOutcomeView>;
+  forkSession(
+    sessionId: string,
+    upToSeq: number,
+    newTitle?: string | null,
+  ): Promise<SessionSummary_Serialize>;
+  updateSessionTitle(sessionId: string, title: string): Promise<SessionSummary_Serialize>;
+  generateSessionTitle(
+    input: GenerateSessionTitleInput_Deserialize,
+  ): Promise<SessionSummary_Serialize>;
+  attachSessionImage(sessionId: string, bytesBase64: string): Promise<AttachedImageView>;
+  exportSessionMarkdown(sessionId: string): Promise<string>;
+  searchMessages(
+    projectId: string | null,
+    query: string,
+    limit?: number | null,
+  ): Promise<MessageSearchHit[]>;
+  pickFolders(): Promise<string[]>;
+  listProviderStatuses(): Promise<ProviderStatusView_Serialize[]>;
+  saveProviderApiKey(
+    providerId: string,
+    apiKey: string,
+    skipValidation: boolean,
+  ): Promise<KeyValidationResult_Serialize>;
+  deleteProviderApiKey(providerId: string): Promise<void>;
+  listSubscriptionsOverview(): Promise<SubscriptionsOverview_Serialize>;
+  updateGrokOauthConfig(config: GrokOAuthConfig): Promise<GrokOAuthConfig>;
+  updateCodexOauthConfig(config: CodexOAuthConfig): Promise<CodexOAuthConfig>;
+  startGrokDeviceFlow(): Promise<DeviceFlowChallenge>;
+  completeGrokDeviceFlow(
+    deviceCode: string,
+    intervalSecs: number,
+    expiresInSecs: number,
+  ): Promise<SubscriptionStatus_Serialize>;
+  connectCodexSubscription(): Promise<SubscriptionStatus_Serialize>;
+  importExternalCodexAuth(): Promise<SubscriptionStatus_Serialize>;
+  disconnectSubscription(providerId: string): Promise<SubscriptionStatus_Serialize>;
+  cancelSubscriptionConnect(providerId: string): Promise<void>;
+  listCredentialAccounts(): Promise<CredentialAccountsOverview_Serialize>;
+  addApiKeyAccount(
+    providerId: string,
+    label: string | null,
+    apiKey: string,
+    skipValidation: boolean,
+  ): Promise<AddApiKeyAccountResult_Serialize>;
+  testApiKeyAccount(accountId: string): Promise<KeyValidationResult_Serialize>;
+  renameCredentialAccount(
+    accountId: string,
+    label: string,
+  ): Promise<CredentialAccountRecord_Serialize>;
+  setDefaultCredentialAccount(accountId: string): Promise<CredentialAccountsOverview_Serialize>;
+  deleteCredentialAccount(accountId: string): Promise<CredentialAccountsOverview_Serialize>;
+  completeGrokDeviceFlowAccount(
+    deviceCode: string,
+    intervalSecs: number,
+    expiresInSecs: number,
+    label: string | null,
+    existingAccountId: string | null,
+  ): Promise<SubscriptionAccountView_Serialize>;
+  connectCodexSubscriptionAccount(
+    label: string | null,
+    existingAccountId: string | null,
+  ): Promise<SubscriptionAccountView_Serialize>;
+  importExternalCodexAuthAccount(label: string | null): Promise<SubscriptionAccountView_Serialize>;
+  disconnectSubscriptionAccount(accountId: string): Promise<CredentialAccountsOverview_Serialize>;
+  listLocalEndpoints(): Promise<LocalEndpointRecord[]>;
+  createLocalEndpoint(input: CreateLocalEndpointInput): Promise<LocalEndpointRecord>;
+  updateLocalEndpoint(
+    id: string,
+    input: UpdateLocalEndpointInput_Deserialize,
+  ): Promise<LocalEndpointRecord>;
+  deleteLocalEndpoint(id: string): Promise<void>;
+  discoverLocalEndpoints(): Promise<LocalEndpointDiscovery_Serialize[]>;
+  upsertLocalModelOverride(
+    input: UpsertLocalModelOverrideInput_Deserialize,
+  ): Promise<LocalModelOverrideRecord_Serialize>;
+  deleteLocalModelOverride(endpointId: string, modelId: string): Promise<void>;
+  listCatalogModels(refreshRemote: boolean): Promise<CatalogModel_Serialize[]>;
+  getModelVisibility(): Promise<Record<string, boolean>>;
+  updateModelVisibility(updates: Record<string, boolean>): Promise<Record<string, boolean>>;
+  getPermissionPolicy(projectId: string | null): Promise<PermissionPolicy_Serialize>;
+  updatePermissionPolicy(
+    projectId: string | null,
+    policy: PermissionPolicy_Deserialize,
+  ): Promise<PermissionPolicy_Serialize>;
+  resetProjectPermissionPolicy(projectId: string): Promise<PermissionPolicy_Serialize>;
+  resolveInterrupt(
+    sessionId: string,
+    interruptId: string,
+    response: InterruptResponse_Deserialize,
+  ): Promise<void>;
+  listCheckpoints(sessionId: string): Promise<CheckpointRecord[]>;
+  previewRestoreCheckpoint(sessionId: string, checkpointId: string): Promise<RestorePlan>;
+  restoreCheckpoint(sessionId: string, checkpointId: string): Promise<RestoreOutcome>;
+  undoLastCheckpoint(sessionId: string): Promise<RestoreOutcome>;
+  undoToMessage(sessionId: string, messageSeq: number): Promise<UndoToMessageOutcome_Serialize>;
+  openPathInOs(path: string): Promise<void>;
+  listSessionPlans(sessionId: string): Promise<PlanRecord_Serialize[]>;
+  decidePlan(
+    planId: string,
+    status: PlanStatus,
+    feedback?: string | null,
+  ): Promise<PlanRecord_Serialize>;
+  listPendingReviews(): Promise<ReviewProposalView_Serialize[]>;
+  approveReviewProposal(
+    id: string,
+    editedContent?: string | null,
+    expectedBaseSha256?: string | null,
+  ): Promise<void>;
+  rejectReviewProposal(id: string): Promise<void>;
+  getMemoryContents(projectId: string | null): Promise<MemoryContentsView_Serialize>;
+  saveMemoryContent(scope: string, projectId: string | null, content: string): Promise<void>;
+  getArchivistConfig(): Promise<ArchivistConfig_Serialize>;
+  updateArchivistConfig(config: ArchivistConfig_Deserialize): Promise<ArchivistConfig_Serialize>;
+  listMemoryAutoWrites(): Promise<MemoryAutoWriteRecord_Serialize[]>;
+  undoMemoryAutoWrite(id: string): Promise<MemoryAutoWriteRecord_Serialize[]>;
+  consolidateMemory(projectId: string | null): Promise<MemoryConsolidateOutcome>;
+  getPolicyOverview(tier: ModelTier): Promise<PolicyOverviewView_Serialize>;
+  savePolicyContent(
+    tier: ModelTier,
+    content: string,
+    note?: string | null,
+  ): Promise<PolicyOverviewView_Serialize>;
+  rollbackPolicyVersion(tier: ModelTier, version: number): Promise<PolicyOverviewView_Serialize>;
+  previewPolicyEvolve(
+    input: RunPolicyEvolveInput_Deserialize,
+  ): Promise<PolicyEvolvePreview_Serialize>;
+  runPolicyEvolve(
+    input: RunPolicyEvolveInput_Deserialize,
+    onProgress?: (event: PolicyEvolveProgress) => void,
+  ): Promise<PolicyEvolveReport_Serialize>;
+  listActiveSkills(projectId: string): Promise<SkillSummaryView_Serialize[]>;
+  listPlugins(projectId: string | null): Promise<PluginSummary_Serialize[]>;
+  installPluginFromFolder(sourceDir: string): Promise<PluginSummary_Serialize>;
+  installPluginFromGithub(source: string): Promise<PluginSummary_Serialize>;
+  setPluginEnabled(
+    pluginId: string,
+    scopeKey: string,
+    enabled: boolean,
+  ): Promise<PluginSummary_Serialize>;
+  uninstallPlugin(pluginId: string): Promise<void>;
+  listMcpServers(projectId: string): Promise<McpServerStatusView[]>;
+  approveMcpStdioServer(projectId: string, serverName: string): Promise<void>;
+  refreshMcpServerTools(projectId: string, serverName: string): Promise<McpToolDescriptor[]>;
+  saveUserMcpServer(input: SaveUserMcpServerInput_Deserialize): Promise<McpServerStatusView>;
+  setUserMcpServerEnabled(
+    projectId: string,
+    serverName: string,
+    enabled: boolean,
+  ): Promise<McpServerStatusView[]>;
+  deleteUserMcpServer(projectId: string, serverName: string): Promise<McpServerStatusView[]>;
+  searchMcpRegistry(query: string, limit?: number | null): Promise<McpRegistryServerEntry[]>;
+  listSchedules(projectId: string | null): Promise<ScheduleRecord_Serialize[]>;
+  createSchedule(input: CreateScheduleInput_Deserialize): Promise<ScheduleRecord_Serialize>;
+  updateSchedule(
+    id: string,
+    input: UpdateScheduleInput_Deserialize,
+  ): Promise<ScheduleRecord_Serialize>;
+  deleteSchedule(id: string): Promise<boolean>;
+  pauseSchedule(id: string, reason?: string | null): Promise<ScheduleRecord_Serialize>;
+  resumeSchedule(id: string): Promise<ScheduleRecord_Serialize>;
+  runScheduleNow(id: string): Promise<ScheduleRunRecord_Serialize>;
+  listScheduleRuns(
+    scheduleId: string,
+    limit?: number | null,
+  ): Promise<ScheduleRunRecord_Serialize[]>;
+  listProjectHooks(projectId: string): Promise<HooksTrustStatusView_Serialize[]>;
+  approveHooksDir(projectId: string, dirPath: string): Promise<HooksTrustStatusView_Serialize>;
+  revokeHooksDir(projectId: string, dirPath: string): Promise<boolean>;
+  runDiagnostics(projectId: string | null): Promise<DiagnosticsReport_Serialize>;
+  runStorageGc(): Promise<StorageGcReport>;
+  runSecretScrub(): Promise<SecretScrubReport>;
+  getTrajectoryConfig(): Promise<TrajectoryConfig>;
+  setTrajectoryConfig(config: TrajectoryConfig): Promise<TrajectoryConfig>;
+  getTrajectoryStats(): Promise<TrajectoryStats_Serialize>;
+  exportTrajectoriesJsonl(projectId: string | null): Promise<string>;
+  clearTrajectories(): Promise<number>;
+  getDesktopPreferences(): Promise<DesktopPreferences_Serialize>;
+  updateDesktopPreferences(
+    preferences: DesktopPreferences_Deserialize,
+  ): Promise<DesktopPreferences_Serialize>;
+  checkForUpdates(): Promise<UpdateCheckResult_Serialize>;
+  installAvailableUpdate(): Promise<UpdateInstallResult_Serialize>;
+  relaunchApp(): Promise<void>;
+  getWebSearchConfig(): Promise<WebSearchConfigView_Serialize>;
+  saveWebSearchConfig(
+    input: SaveWebSearchConfigInput_Deserialize,
+  ): Promise<WebSearchConfigView_Serialize>;
+  getSubagentRoleRoutes(): Promise<SubagentRoleRoutesView>;
+  saveSubagentRoleRoutes(input: SaveSubagentRoleRoutesInput): Promise<SubagentRoleRoutesView>;
+  getAcpRuntimeStatus(): Promise<AcpRuntimeStatus>;
+  refreshAcpModels(): Promise<CatalogModel_Serialize[]>;
+  startAcpLogin(): Promise<AcpLoginOutcome>;
+  setAcpBinaryPath(path: string | null): Promise<AcpRuntimeStatus>;
+  getLspStatus(): Promise<LspStatusOverview_Serialize>;
+  updateLspConfig(config: LspConfig_Deserialize): Promise<LspStatusOverview_Serialize>;
+  getBrowserRuntimeStatus(): Promise<BrowserRuntimeStatus_Serialize>;
+  updateBrowserConfig(config: BrowserConfig_Deserialize): Promise<BrowserRuntimeStatus_Serialize>;
+  closeSessionBrowser(sessionId: string): Promise<BrowserRuntimeStatus_Serialize>;
+  compileReflexFromSession(sessionId: string): Promise<CompiledReflexDraft_Serialize>;
+  listReflexes(projectId?: string | null): Promise<ReflexRecord_Serialize[]>;
+  saveReflex(input: SaveReflexInput_Deserialize): Promise<ReflexRecord_Serialize>;
+  deleteReflex(id: string): Promise<boolean>;
+  runReflex(input: RunReflexInput_Deserialize): Promise<ReflexRunRecord_Serialize>;
+  cancelReflexRun(runId: string): Promise<boolean>;
+  listReflexRuns(reflexId: string, limit?: number | null): Promise<ReflexRunRecord_Serialize[]>;
+  listExecutionModes(): Promise<ExecutionModeSpec[]>;
+  getArenaDefaults(projectId?: string | null): Promise<ArenaDefaultsConfig_Serialize>;
+  saveArenaDefaults(
+    projectId: string | null,
+    config: ArenaDefaultsConfig_Deserialize,
+  ): Promise<ArenaDefaultsConfig_Serialize>;
+  runArena(input: RunArenaInput_Deserialize): Promise<ArenaRunView_Serialize>;
+  getArenaRun(runId: string): Promise<ArenaRunView_Serialize | null>;
+  cancelArenaRun(runId: string): Promise<boolean>;
+  discardArenaRun(runId: string): Promise<boolean>;
+  applyArenaLane(runId: string, laneId: string): Promise<ApplyArenaOutcome_Serialize>;
+  graftArenaLanes(input: GraftArenaInput_Deserialize): Promise<ArenaRunView_Serialize>;
+  applyArenaGraft(runId: string): Promise<ApplyArenaOutcome_Serialize>;
+  getPersistentDefaults(projectId?: string | null): Promise<PersistentDefaultsConfig_Serialize>;
+  savePersistentDefaults(
+    projectId: string | null,
+    config: PersistentDefaultsConfig_Deserialize,
+  ): Promise<PersistentDefaultsConfig_Serialize>;
+  startPersistentRun(
+    input: StartPersistentRunInput_Deserialize,
+  ): Promise<PersistentRunView_Serialize>;
+  resumePersistentRun(
+    runId: string,
+    steerNote?: string | null,
+  ): Promise<PersistentRunView_Serialize>;
+  pausePersistentRun(runId: string): Promise<PersistentRunView_Serialize>;
+  steerPersistentRun(runId: string, message: string): Promise<PersistentRunView_Serialize>;
+  cancelPersistentRun(runId: string): Promise<PersistentRunView_Serialize>;
+  applyPersistentRun(runId: string): Promise<ApplyPersistentOutcome_Serialize>;
+  discardPersistentRun(runId: string): Promise<boolean>;
+  getPersistentRunBySession(sessionId: string): Promise<PersistentRunView_Serialize | null>;
+  getSwarmDefaults(projectId?: string | null): Promise<SwarmDefaultsConfig_Serialize>;
+  saveSwarmDefaults(
+    projectId: string | null,
+    config: SwarmDefaultsConfig_Deserialize,
+  ): Promise<SwarmDefaultsConfig_Serialize>;
+  runSwarm(input: RunSwarmInput_Deserialize): Promise<SwarmRunView_Serialize>;
+  cancelSwarmRun(runId: string): Promise<SwarmRunView_Serialize>;
+  cancelSwarmWorker(runId: string, workerId: string): Promise<SwarmRunView_Serialize>;
+  sendSwarmMessage(
+    runId: string,
+    targetHandle: string,
+    body: string,
+  ): Promise<SwarmRunView_Serialize>;
+  applySwarmRun(runId: string): Promise<ApplySwarmOutcome_Serialize>;
+  discardSwarmRun(runId: string): Promise<boolean>;
+  getSwarmRunBySession(sessionId: string): Promise<SwarmRunView_Serialize | null>;
+}
+
+export function isTauriRuntime(): boolean {
+  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+}
+
+export function formatError(err: unknown): string {
+  if (err instanceof Error && err.message.trim().length > 0) {
+    return err.message;
+  }
+  if (typeof err === "string" && err.trim().length > 0) {
+    return err;
+  }
+  return "An unexpected error occurred.";
+}
+
+export function dedupeRoots(roots: readonly string[]): string[] {
+  const seen = new Set<string>();
+  const normalized: string[] = [];
+  for (const raw of roots) {
+    const trimmed = raw.trim();
+    if (trimmed.length === 0 || seen.has(trimmed)) {
+      continue;
+    }
+    seen.add(trimmed);
+    normalized.push(trimmed);
+  }
+  return normalized;
+}
+
+export function createTauriClient(): DesktopClient {
+  return {
+    mode: "desktop",
+    appInfo: () => commands.appInfo(),
+    listProjects: (includeArchived) => commands.listProjects(includeArchived),
+    createProject: (input) => commands.createProject(input),
+    updateProject: (id, input) => commands.updateProject(id, input),
+    deleteProject: async (id) => {
+      await commands.deleteProject(id);
+    },
+    listSessions: (projectId) => commands.listSessions(projectId),
+    createSession: (input) => commands.createSession(input),
+    createAgentSession: (input) => commands.createAgentSession(input),
+    sendSessionMail: (input) => commands.sendSessionMail(input),
+    listSessionMail: (sessionId, status = null, limit = null) =>
+      commands.listSessionMail(sessionId, status, limit),
+    updateSessionAgentConfig: (input) => commands.updateSessionAgentConfig(input),
+    getSessionWorktreeStatus: (sessionId) => commands.getSessionWorktreeStatus(sessionId),
+    applySessionWorktree: (sessionId) => commands.applySessionWorktree(sessionId),
+    discardSessionWorktree: (sessionId) => commands.discardSessionWorktree(sessionId),
+    pruneOrphanWorktrees: () => commands.pruneOrphanWorktrees(),
+    deleteSession: async (id) => {
+      await commands.deleteSession(id);
+    },
+    loadSessionTranscript: (sessionId) => commands.loadSessionTranscript(sessionId),
+    sendChatMessage: (input, onEvent) => {
+      const channel = new Channel<TurnEvent_Deserialize>();
+      channel.onmessage = onEvent;
+      return commands.sendChatMessage(
+        {
+          ...input,
+          credentialId: input.credentialId ?? null,
+          contextWindow: input.contextWindow ?? null,
+          speedMode: input.speedMode ?? null,
+        },
+        channel,
+      );
+    },
+    cancelTurn: (sessionId) => commands.cancelTurn(sessionId),
+    compactSession: (sessionId, instructions = null) =>
+      commands.compactSession(sessionId, instructions ?? null),
+    forkSession: (sessionId, upToSeq, newTitle = null) =>
+      commands.forkSession(sessionId, upToSeq, newTitle ?? null),
+    updateSessionTitle: (sessionId, title) => commands.updateSessionTitle(sessionId, title),
+    generateSessionTitle: (input) => commands.generateSessionTitle(input),
+    attachSessionImage: (sessionId, bytesBase64) =>
+      commands.attachSessionImage(sessionId, bytesBase64),
+    exportSessionMarkdown: (sessionId) => commands.exportSessionMarkdown(sessionId),
+    searchMessages: (projectId, query, limit = 50) =>
+      commands.searchMessages(projectId, query, limit ?? null),
+    pickFolders: async () => {
+      const selected = await open({ directory: true, multiple: true });
+      if (selected === null) {
+        return [];
+      }
+      return Array.isArray(selected) ? selected : [selected];
+    },
+    listProviderStatuses: () => commands.listProviderStatuses(),
+    saveProviderApiKey: (providerId, apiKey, skipValidation) =>
+      commands.saveProviderApiKey(providerId, apiKey, skipValidation),
+    deleteProviderApiKey: async (providerId) => {
+      await commands.deleteProviderApiKey(providerId);
+    },
+    listSubscriptionsOverview: () => commands.listSubscriptionsOverview(),
+    updateGrokOauthConfig: (config) => commands.updateGrokOauthConfig(config),
+    updateCodexOauthConfig: (config) => commands.updateCodexOauthConfig(config),
+    startGrokDeviceFlow: () => commands.startGrokDeviceFlow(),
+    completeGrokDeviceFlow: (deviceCode, intervalSecs, expiresInSecs) =>
+      commands.completeGrokDeviceFlow(deviceCode, intervalSecs, expiresInSecs),
+    connectCodexSubscription: () => commands.connectCodexSubscription(),
+    importExternalCodexAuth: () => commands.importExternalCodexAuth(),
+    disconnectSubscription: (providerId) => commands.disconnectSubscription(providerId),
+    cancelSubscriptionConnect: async (providerId) => {
+      await commands.cancelSubscriptionConnect(providerId);
+    },
+    listCredentialAccounts: () => commands.listCredentialAccounts(),
+    addApiKeyAccount: (providerId, label, apiKey, skipValidation) =>
+      commands.addApiKeyAccount(providerId, label, apiKey, skipValidation),
+    testApiKeyAccount: (accountId) => commands.testApiKeyAccount(accountId),
+    renameCredentialAccount: (accountId, label) =>
+      commands.renameCredentialAccount(accountId, label),
+    setDefaultCredentialAccount: (accountId) => commands.setDefaultCredentialAccount(accountId),
+    deleteCredentialAccount: (accountId) => commands.deleteCredentialAccount(accountId),
+    completeGrokDeviceFlowAccount: (
+      deviceCode,
+      intervalSecs,
+      expiresInSecs,
+      label,
+      existingAccountId,
+    ) =>
+      commands.completeGrokDeviceFlowAccount(
+        deviceCode,
+        intervalSecs,
+        expiresInSecs,
+        label,
+        existingAccountId,
+      ),
+    connectCodexSubscriptionAccount: (label, existingAccountId) =>
+      commands.connectCodexSubscriptionAccount(label, existingAccountId),
+    importExternalCodexAuthAccount: (label) => commands.importExternalCodexAuthAccount(label),
+    disconnectSubscriptionAccount: (accountId) => commands.deleteCredentialAccount(accountId),
+    listLocalEndpoints: () => commands.listLocalEndpoints(),
+    createLocalEndpoint: (input) => commands.createLocalEndpoint(input),
+    updateLocalEndpoint: (id, input) => commands.updateLocalEndpoint(id, input),
+    deleteLocalEndpoint: async (id) => {
+      await commands.deleteLocalEndpoint(id);
+    },
+    discoverLocalEndpoints: () => commands.discoverLocalEndpoints(),
+    upsertLocalModelOverride: (input) => commands.upsertLocalModelOverride(input),
+    deleteLocalModelOverride: async (endpointId, modelId) => {
+      await commands.deleteLocalModelOverride(endpointId, modelId);
+    },
+    listCatalogModels: (refreshRemote) => commands.listCatalogModels(refreshRemote),
+    getModelVisibility: () => commands.getModelVisibility(),
+    updateModelVisibility: (updates) => commands.updateModelVisibility(updates),
+    getPermissionPolicy: (projectId) => commands.getPermissionPolicy(projectId),
+    updatePermissionPolicy: (projectId, policy) =>
+      commands.updatePermissionPolicy(projectId, policy),
+    resetProjectPermissionPolicy: (projectId) => commands.resetProjectPermissionPolicy(projectId),
+    resolveInterrupt: async (sessionId, interruptId, response) => {
+      await commands.resolveInterrupt(sessionId, interruptId, response);
+    },
+    listCheckpoints: (sessionId) => commands.listCheckpoints(sessionId),
+    previewRestoreCheckpoint: (sessionId, checkpointId) =>
+      commands.previewRestoreCheckpoint(sessionId, checkpointId),
+    restoreCheckpoint: (sessionId, checkpointId) =>
+      commands.restoreCheckpoint(sessionId, checkpointId),
+    undoLastCheckpoint: (sessionId) => commands.undoLastCheckpoint(sessionId),
+    undoToMessage: (sessionId, messageSeq) => commands.undoToMessage(sessionId, messageSeq),
+    openPathInOs: async (path) => {
+      await commands.openPathInOs(path);
+    },
+    listSessionPlans: (sessionId) => commands.listSessionPlans(sessionId),
+    decidePlan: (planId, status, feedback = null) =>
+      commands.decidePlan(planId, status, feedback ?? null),
+    listPendingReviews: () => commands.listPendingReviews(),
+    approveReviewProposal: async (id, editedContent = null, expectedBaseSha256 = null) => {
+      await commands.approveReviewProposal(id, editedContent ?? null, expectedBaseSha256 ?? null);
+    },
+    rejectReviewProposal: async (id) => {
+      await commands.rejectReviewProposal(id);
+    },
+    getMemoryContents: (projectId) => commands.getMemoryContents(projectId),
+    saveMemoryContent: async (scope, projectId, content) => {
+      await commands.saveMemoryContent(scope, projectId, content);
+    },
+    getArchivistConfig: () => commands.getArchivistConfig(),
+    updateArchivistConfig: (config) => commands.updateArchivistConfig(config),
+    listMemoryAutoWrites: () => commands.listMemoryAutoWrites(),
+    undoMemoryAutoWrite: (id) => commands.undoMemoryAutoWrite(id),
+    consolidateMemory: (projectId) => commands.consolidateMemory(projectId),
+    getPolicyOverview: (tier) => commands.getPolicyOverview(tier),
+    savePolicyContent: (tier, content, note = null) =>
+      commands.savePolicyContent(tier, content, note ?? null),
+    rollbackPolicyVersion: (tier, version) => commands.rollbackPolicyVersion(tier, version),
+    previewPolicyEvolve: (input) => commands.previewPolicyEvolve(input),
+    runPolicyEvolve: (input, onProgress) => {
+      const channel = new Channel<PolicyEvolveProgress>();
+      channel.onmessage = (event) => {
+        onProgress?.(event);
+      };
+      return commands.runPolicyEvolve(input, channel);
+    },
+    listActiveSkills: (projectId) => commands.listActiveSkills(projectId),
+    listPlugins: (projectId) => commands.listPlugins(projectId),
+    installPluginFromFolder: (sourceDir) => commands.installPluginFromFolder(sourceDir),
+    installPluginFromGithub: (source) => commands.installPluginFromGithub(source),
+    setPluginEnabled: (pluginId, scopeKey, enabled) =>
+      commands.setPluginEnabled(pluginId, scopeKey, enabled),
+    uninstallPlugin: async (pluginId) => {
+      await commands.uninstallPlugin(pluginId);
+    },
+    listMcpServers: (projectId) => commands.listMcpServers(projectId),
+    approveMcpStdioServer: async (projectId, serverName) => {
+      await commands.approveMcpStdioServer(projectId, serverName);
+    },
+    refreshMcpServerTools: (projectId, serverName) =>
+      commands.refreshMcpServerTools(projectId, serverName),
+    saveUserMcpServer: (input) => commands.saveUserMcpServer(input),
+    setUserMcpServerEnabled: (projectId, serverName, enabled) =>
+      commands.setUserMcpServerEnabled(projectId, serverName, enabled),
+    deleteUserMcpServer: (projectId, serverName) =>
+      commands.deleteUserMcpServer(projectId, serverName),
+    searchMcpRegistry: (query, limit = null) => commands.searchMcpRegistry(query, limit),
+    listSchedules: (projectId) => commands.listSchedules(projectId),
+    createSchedule: (input) => commands.createSchedule(input),
+    updateSchedule: (id, input) => commands.updateSchedule(id, input),
+    deleteSchedule: (id) => commands.deleteSchedule(id),
+    pauseSchedule: (id, reason = null) => commands.pauseSchedule(id, reason ?? null),
+    resumeSchedule: (id) => commands.resumeSchedule(id),
+    runScheduleNow: (id) => commands.runScheduleNow(id),
+    listScheduleRuns: (scheduleId, limit = 50) =>
+      commands.listScheduleRuns(scheduleId, limit ?? null),
+    listProjectHooks: (projectId) => commands.listProjectHooks(projectId),
+    approveHooksDir: (projectId, dirPath) => commands.approveHooksDir(projectId, dirPath),
+    revokeHooksDir: (projectId, dirPath) => commands.revokeHooksDir(projectId, dirPath),
+    runDiagnostics: (projectId) => commands.runDiagnostics(projectId),
+    runStorageGc: () => commands.runStorageGc(),
+    runSecretScrub: () => commands.runSecretScrub(),
+    getTrajectoryConfig: () => commands.getTrajectoryConfig(),
+    setTrajectoryConfig: (config) => commands.setTrajectoryConfig(config),
+    getTrajectoryStats: () => commands.getTrajectoryStats(),
+    exportTrajectoriesJsonl: (projectId) => commands.exportTrajectoriesJsonl(projectId),
+    clearTrajectories: () => commands.clearTrajectories(),
+    getDesktopPreferences: () => commands.getDesktopPreferences(),
+    updateDesktopPreferences: (preferences) => commands.updateDesktopPreferences(preferences),
+    checkForUpdates: () => commands.checkForUpdates(),
+    installAvailableUpdate: () => commands.installAvailableUpdate(),
+    relaunchApp: async () => {
+      await commands.relaunchApp();
+    },
+    getWebSearchConfig: () => commands.getWebSearchConfig(),
+    saveWebSearchConfig: (input) => commands.saveWebSearchConfig(input),
+    getSubagentRoleRoutes: () => commands.getSubagentRoleRoutes(),
+    saveSubagentRoleRoutes: (input) => commands.saveSubagentRoleRoutes(input),
+    getAcpRuntimeStatus: () => commands.getAcpRuntimeStatus(),
+    refreshAcpModels: () => commands.refreshAcpModels(),
+    startAcpLogin: () => commands.startAcpLogin(),
+    setAcpBinaryPath: (path) => commands.setAcpBinaryPath(path),
+    getLspStatus: () => commands.getLspStatus(),
+    updateLspConfig: (config) => commands.updateLspConfig(config),
+    getBrowserRuntimeStatus: () => commands.getBrowserRuntimeStatus(),
+    updateBrowserConfig: (config) => commands.updateBrowserConfig(config),
+    closeSessionBrowser: (sessionId) => commands.closeSessionBrowser(sessionId),
+    compileReflexFromSession: (sessionId) => commands.compileReflexFromSession(sessionId),
+    listReflexes: (projectId) => commands.listReflexes(projectId ?? null),
+    saveReflex: (input) => commands.saveReflex(input),
+    deleteReflex: (id) => commands.deleteReflex(id),
+    runReflex: (input) => commands.runReflex(input),
+    cancelReflexRun: (runId) => commands.cancelReflexRun(runId),
+    listReflexRuns: (reflexId, limit) => commands.listReflexRuns(reflexId, limit ?? null),
+    listExecutionModes: () => commands.listExecutionModes(),
+    getArenaDefaults: (projectId) => commands.getArenaDefaults(projectId ?? null),
+    saveArenaDefaults: (projectId, config) => commands.saveArenaDefaults(projectId, config),
+    runArena: (input) => commands.runArena(input),
+    getArenaRun: (runId) => commands.getArenaRun(runId),
+    cancelArenaRun: (runId) => commands.cancelArenaRun(runId),
+    discardArenaRun: (runId) => commands.discardArenaRun(runId),
+    applyArenaLane: (runId, laneId) => commands.applyArenaLane(runId, laneId),
+    graftArenaLanes: (input) => commands.graftArenaLanes(input),
+    applyArenaGraft: (runId) => commands.applyArenaGraft(runId),
+    getPersistentDefaults: (projectId) => commands.getPersistentDefaults(projectId ?? null),
+    savePersistentDefaults: (projectId, config) =>
+      commands.savePersistentDefaults(projectId, config),
+    startPersistentRun: (input) => commands.startPersistentRun(input),
+    resumePersistentRun: (runId, steerNote) =>
+      commands.resumePersistentRun(runId, steerNote ?? null),
+    pausePersistentRun: (runId) => commands.pausePersistentRun(runId),
+    steerPersistentRun: (runId, message) => commands.steerPersistentRun(runId, message),
+    cancelPersistentRun: (runId) => commands.cancelPersistentRun(runId),
+    applyPersistentRun: (runId) => commands.applyPersistentRun(runId),
+    discardPersistentRun: (runId) => commands.discardPersistentRun(runId),
+    getPersistentRunBySession: (sessionId) => commands.getPersistentRunBySession(sessionId),
+    getSwarmDefaults: (projectId) => commands.getSwarmDefaults(projectId ?? null),
+    saveSwarmDefaults: (projectId, config) => commands.saveSwarmDefaults(projectId, config),
+    runSwarm: (input) => commands.runSwarm(input),
+    cancelSwarmRun: (runId) => commands.cancelSwarmRun(runId),
+    cancelSwarmWorker: (runId, workerId) => commands.cancelSwarmWorker(runId, workerId),
+    sendSwarmMessage: (runId, targetHandle, body) =>
+      commands.sendSwarmMessage(runId, targetHandle, body),
+    applySwarmRun: (runId) => commands.applySwarmRun(runId),
+    discardSwarmRun: (runId) => commands.discardSwarmRun(runId),
+    getSwarmRunBySession: (sessionId) => commands.getSwarmRunBySession(sessionId),
+  };
+}
+
+function createLazyPreviewClient(): DesktopClient {
+  let resolved: Promise<DesktopClient> | null = null;
+  const load = () => {
+    if (!resolved) {
+      resolved = import("./previewClient").then((mod) => mod.createPreviewClient());
+    }
+    return resolved;
+  };
+  return new Proxy({ mode: "preview" } as DesktopClient, {
+    get(target, prop, receiver) {
+      if (prop === "mode") {
+        return target.mode;
+      }
+      if (typeof prop === "symbol" || prop === "then") {
+        return Reflect.get(target, prop, receiver);
+      }
+      return async (...args: unknown[]) => {
+        const preview = await load();
+        const fn = preview[prop as keyof DesktopClient];
+        if (typeof fn === "function") {
+          return (fn as (...a: unknown[]) => unknown)(...args);
+        }
+        return fn;
+      };
+    },
+  });
+}
+
+export function createDesktopClient(): DesktopClient {
+  return isTauriRuntime() ? createTauriClient() : createLazyPreviewClient();
+}

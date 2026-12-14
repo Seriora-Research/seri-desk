@@ -1,0 +1,1255 @@
+import {
+  ArrowUp,
+  Eye,
+  FoldVertical,
+  ImagePlus,
+  Infinity as InfinityIcon,
+  ListChecks,
+  type LucideIcon,
+  Network,
+  Plus,
+  Shield,
+  Sparkles,
+  Square,
+  Swords,
+  Undo2,
+  X,
+  Zap,
+} from "lucide-react";
+import {
+  type ClipboardEvent,
+  type DragEvent,
+  type FormEvent,
+  type KeyboardEvent,
+  type MutableRefObject,
+  memo,
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import type { AttachedImageView, SessionSummary } from "../../bindings/tauri";
+import {
+  type AppActions,
+  type AppState,
+  type ComposerDraftRequest,
+  useAppSelector,
+} from "../../stores/appStore";
+import { MAX_IMAGE_BYTES, type SelectedModel } from "./chatModels";
+import { ModelSwitcher } from "./ModelSwitcher";
+import { PermissionSwitcher } from "./PermissionSwitcher";
+import {
+  buildSlashCommands,
+  filterSlashCommands,
+  isStandaloneBuiltinSlash,
+  parseSlashInput,
+  type SlashCommandDef,
+  type SlashCommandIcon,
+} from "./slashCommands";
+
+const SLASH_COMMAND_ICONS: Record<SlashCommandIcon, LucideIcon> = {
+  plan: ListChecks,
+  ask: Shield,
+  auto: Zap,
+  readonly: Eye,
+  compact: FoldVertical,
+  undo: Undo2,
+  new: Plus,
+  evolve: Sparkles,
+  reflex: Zap,
+  arena: Swords,
+  persistent: InfinityIcon,
+  swarm: Network,
+  skill: Sparkles,
+};
+
+const SUPPORTS_FIELD_SIZING =
+  typeof CSS !== "undefined" &&
+  typeof CSS.supports === "function" &&
+  CSS.supports("field-sizing", "content");
+
+const EMPTY_SESSIONS: readonly SessionSummary[] = [];
+
+interface PendingDraftImage {
+  id: string;
+  file: File;
+  previewUrl: string;
+  mime: string;
+  bytes: number;
+}
+
+function revokePendingPreviews(items: readonly PendingDraftImage[]) {
+  if (typeof URL === "undefined" || typeof URL.revokeObjectURL !== "function") return;
+  for (const item of items) {
+    if (item.previewUrl.startsWith("blob:")) {
+      URL.revokeObjectURL(item.previewUrl);
+    }
+  }
+}
+
+const COMPOSER_TEXT_CLASSES =
+  "w-full text-[14.5px] leading-[1.6] tracking-[-0.006em] whitespace-pre-wrap break-words";
+
+interface ComposerAttachmentsStripProps {
+  attachments: readonly AttachedImageView[];
+  pendingDraftImages: readonly PendingDraftImage[];
+  attachmentError: string | null;
+  onRemoveAttachment: (sha256: string) => void;
+  onRemovePendingImage: (id: string) => void;
+}
+
+const ComposerAttachmentsStrip = memo(function ComposerAttachmentsStrip({
+  attachments,
+  pendingDraftImages,
+  attachmentError,
+  onRemoveAttachment,
+  onRemovePendingImage,
+}: ComposerAttachmentsStripProps) {
+  const totalAttachmentCount = attachments.length + pendingDraftImages.length;
+
+  return (
+    <>
+      {totalAttachmentCount > 0 && (
+        <div
+          data-testid="composer-attachments"
+          className="flex flex-wrap gap-2 border-b border-[var(--ds-border-color)] px-3 pt-2.5 pb-2"
+        >
+          {attachments.map((att) => (
+            <div
+              key={att.sha256}
+              className="ds-border group relative flex items-center gap-2 rounded-[6px] bg-[var(--ds-bg-recessed)] p-1 pr-2"
+            >
+              <img
+                src={att.url}
+                alt={`Pending ${att.mime}`}
+                className="h-9 w-9 rounded-[6px] object-cover"
+              />
+              <span className="font-mono text-[10px] text-[var(--ds-text-secondary)]">
+                {Math.max(1, Math.round(att.bytes / 1024))} KB
+              </span>
+              <button
+                type="button"
+                aria-label="Remove image attachment"
+                onClick={() => onRemoveAttachment(att.sha256)}
+                className="ds-focus-ring rounded-[6px] p-0.5 text-[var(--ds-text-muted)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
+              >
+                <X className="h-3 w-3" strokeWidth={1.5} />
+              </button>
+            </div>
+          ))}
+          {pendingDraftImages.map((item) => (
+            <div
+              key={item.id}
+              className="ds-border group relative flex items-center gap-2 rounded-[6px] bg-[var(--ds-bg-recessed)] p-1 pr-2"
+            >
+              {item.previewUrl ? (
+                <img
+                  src={item.previewUrl}
+                  alt={`Pending ${item.mime}`}
+                  className="h-9 w-9 rounded-[6px] object-cover"
+                />
+              ) : (
+                <div className="flex h-9 w-9 items-center justify-center rounded-[6px] bg-[var(--ds-bg-hover)] text-[10px] text-[var(--ds-text-muted)]">
+                  IMG
+                </div>
+              )}
+              <span className="font-mono text-[10px] text-[var(--ds-text-secondary)]">
+                {Math.max(1, Math.round(item.bytes / 1024))} KB
+              </span>
+              <button
+                type="button"
+                aria-label="Remove image attachment"
+                onClick={() => onRemovePendingImage(item.id)}
+                className="ds-focus-ring rounded-[6px] p-0.5 text-[var(--ds-text-muted)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
+              >
+                <X className="h-3 w-3" strokeWidth={1.5} />
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {attachmentError && (
+        <div className="border-b border-[var(--ds-border-color)] bg-[var(--ds-danger-bg)] px-3 py-1.5 text-[11px] text-[var(--ds-danger-text)]">
+          {attachmentError}
+        </div>
+      )}
+    </>
+  );
+});
+
+interface ComposerLeftToolbarProps {
+  turnActive: boolean;
+  planMode: boolean;
+  onAttachFiles: (files: FileList | File[]) => Promise<void>;
+  onExitPlanMode: () => void;
+}
+
+const ComposerLeftToolbar = memo(function ComposerLeftToolbar({
+  turnActive,
+  planMode,
+  onAttachFiles,
+  onExitPlanMode,
+}: ComposerLeftToolbarProps) {
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  return (
+    <div className="flex flex-wrap items-center gap-1">
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept="image/png,image/jpeg,image/webp,image/gif"
+        multiple
+        className="hidden"
+        onChange={(event) => {
+          if (event.target.files) {
+            void onAttachFiles(event.target.files);
+            event.target.value = "";
+          }
+        }}
+      />
+      <button
+        type="button"
+        disabled={turnActive}
+        data-testid="attach-image-btn"
+        aria-label="Attach image"
+        title="Attach image (up to 4 MiB)"
+        onClick={() => fileInputRef.current?.click()}
+        className="ds-focus-ring inline-flex h-7 w-7 items-center justify-center rounded-[6px] text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)] disabled:pointer-events-none disabled:opacity-45"
+      >
+        <ImagePlus className="h-3.5 w-3.5" strokeWidth={1.5} />
+      </button>
+
+      <ModelSwitcher disabled={turnActive} />
+
+      {planMode && (
+        <button
+          type="button"
+          disabled={turnActive}
+          data-testid="active-plan-indicator"
+          aria-label="Exit Plan Mode"
+          title="Plan Mode active (Ctrl+Shift+P or click to exit)"
+          onClick={onExitPlanMode}
+          className="ds-focus-ring inline-flex h-6 items-center gap-1.5 rounded-full bg-[var(--ds-accent-soft)] px-2 text-[11px] font-medium text-[var(--ds-accent)] transition-colors hover:bg-[var(--ds-bg-hover)] disabled:pointer-events-none disabled:opacity-45"
+        >
+          <span aria-hidden="true" className="h-2 w-2 rounded-full bg-[var(--ds-status-blue)]" />
+          <span>Plan</span>
+          <X className="h-2.5 w-2.5 opacity-75" strokeWidth={2} />
+        </button>
+      )}
+    </div>
+  );
+});
+
+interface ComposerDraftSectionProps {
+  activeProjectId: string;
+  activeSessionId: string | null;
+  turnActive: boolean;
+  selectedModel: SelectedModel | null;
+  planMode: boolean;
+  activeSkills: AppState["activeSkills"];
+  peerAgents: readonly SessionSummary[];
+  activeSwarmRunning: boolean;
+  activePersistentRunning: boolean;
+  hasAttachments: boolean;
+  composerDraftRequest: ComposerDraftRequest | null;
+  clearComposerDraftRequest: AppActions["clearComposerDraftRequest"];
+  getAttachments: () => { attachments: AttachedImageView[]; pendingFiles: File[] };
+  clearAttachments: () => void;
+  onPasteImages: (files: FileList | File[]) => Promise<void>;
+  onShowNotice: (message: string, durationMs: number) => void;
+  onCancelTurn: () => void;
+  leftToolbar: ReactNode;
+  permissionSwitcher: ReactNode;
+  submitRef: MutableRefObject<(() => Promise<void>) | null>;
+  setActiveProjectPermissionMode: AppActions["setActiveProjectPermissionMode"];
+  setPlanMode: AppActions["setPlanMode"];
+  togglePlanMode: AppActions["togglePlanMode"];
+  startNewConversation: AppActions["startNewConversation"];
+  compactActiveSession: AppActions["compactActiveSession"];
+  undoLastCheckpoint: AppActions["undoLastCheckpoint"];
+  openEvolveModal: AppActions["openEvolveModal"];
+  openReflexes: AppActions["openReflexes"];
+  openArena: AppActions["openArena"];
+  launchQuickArena: AppActions["launchQuickArena"];
+  openPersistent: AppActions["openPersistent"];
+  launchQuickPersistent: AppActions["launchQuickPersistent"];
+  steerPersistentRun: AppActions["steerPersistentRun"];
+  openSwarm: AppActions["openSwarm"];
+  launchQuickSwarm: AppActions["launchQuickSwarm"];
+  sendSwarmMessage: AppActions["sendSwarmMessage"];
+  sendMessage: AppActions["sendMessage"];
+  sendSessionMail: AppActions["sendSessionMail"];
+}
+
+const ComposerDraftSection = memo(function ComposerDraftSection({
+  activeProjectId,
+  activeSessionId,
+  turnActive,
+  selectedModel,
+  planMode,
+  activeSkills,
+  peerAgents,
+  activeSwarmRunning,
+  activePersistentRunning,
+  hasAttachments,
+  composerDraftRequest,
+  clearComposerDraftRequest,
+  getAttachments,
+  clearAttachments,
+  onPasteImages,
+  onShowNotice,
+  onCancelTurn,
+  leftToolbar,
+  permissionSwitcher,
+  submitRef,
+  setActiveProjectPermissionMode,
+  setPlanMode,
+  togglePlanMode,
+  startNewConversation,
+  compactActiveSession,
+  undoLastCheckpoint,
+  openEvolveModal,
+  openReflexes,
+  openArena,
+  launchQuickArena,
+  openPersistent,
+  launchQuickPersistent,
+  steerPersistentRun,
+  openSwarm,
+  launchQuickSwarm,
+  sendSwarmMessage,
+  sendMessage,
+  sendSessionMail,
+}: ComposerDraftSectionProps) {
+  const [draft, setDraft] = useState("");
+  const [menuDismissed, setMenuDismissed] = useState(false);
+  const [selectedMenuIdx, setSelectedMenuIdx] = useState(0);
+
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const mirrorRef = useRef<HTMLDivElement>(null);
+  const lastLineCountRef = useRef(1);
+  const resizeRafRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (resizeRafRef.current !== null && typeof window !== "undefined") {
+        window.cancelAnimationFrame(resizeRafRef.current);
+      }
+    };
+  }, []);
+
+  const slashCommands = useMemo(() => buildSlashCommands(activeSkills), [activeSkills]);
+  const parsedSlash = useMemo(() => parseSlashInput(draft, slashCommands), [draft, slashCommands]);
+  const filteredCommands = useMemo(
+    () =>
+      parsedSlash.isTypingCommand ? filterSlashCommands(slashCommands, parsedSlash.token) : [],
+    [parsedSlash.isTypingCommand, parsedSlash.token, slashCommands],
+  );
+  const slashMenuOpen =
+    !turnActive && parsedSlash.isTypingCommand && !menuDismissed && filteredCommands.length > 0;
+  const activeMenuIdx =
+    filteredCommands.length > 0 ? Math.min(selectedMenuIdx, filteredCommands.length - 1) : 0;
+
+  const mentionMatch = useMemo(() => {
+    const match = /^@([a-zA-Z0-9_-]*)$/.exec(draft);
+    if (!match) return null;
+    const query = (match[1] ?? "").toLowerCase();
+    return peerAgents.filter((s) => (s.agentName ?? "").toLowerCase().startsWith(query));
+  }, [draft, peerAgents]);
+
+  const mentionMenuOpen =
+    !turnActive &&
+    !slashMenuOpen &&
+    !menuDismissed &&
+    Boolean(mentionMatch && mentionMatch.length > 0);
+  const activeMentionIdx =
+    mentionMatch && mentionMatch.length > 0
+      ? Math.min(selectedMenuIdx, mentionMatch.length - 1)
+      : 0;
+
+  const parsedDirectMail = useMemo(() => {
+    const match = /^@([a-zA-Z0-9_-]+)\s+([\s\S]+)$/.exec(draft.trim());
+    if (!match) return null;
+    const handle = (match[1] ?? "").toLowerCase();
+    const body = (match[2] ?? "").trim();
+    const target = peerAgents.find((s) => s.agentName?.toLowerCase() === handle);
+    if (!target || !body) return null;
+    return { target, handle, body };
+  }, [draft, peerAgents]);
+
+  const syncMirrorScroll = useCallback((el: HTMLTextAreaElement | null) => {
+    if (el && mirrorRef.current) {
+      mirrorRef.current.scrollTop = el.scrollTop;
+    }
+  }, []);
+
+  const scheduleFallbackResize = useCallback(
+    (el: HTMLTextAreaElement | null, nextValue: string) => {
+      if (!el) return;
+      if (SUPPORTS_FIELD_SIZING) {
+        syncMirrorScroll(el);
+        return;
+      }
+      const lineCount = nextValue.split("\n").length;
+      const lineCountChanged = lineCount !== lastLineCountRef.current;
+      lastLineCountRef.current = lineCount;
+
+      if (!lineCountChanged && nextValue.length < 60) {
+        syncMirrorScroll(el);
+        return;
+      }
+
+      if (resizeRafRef.current !== null && typeof window !== "undefined") {
+        window.cancelAnimationFrame(resizeRafRef.current);
+      }
+      if (typeof window !== "undefined" && typeof window.requestAnimationFrame === "function") {
+        resizeRafRef.current = window.requestAnimationFrame(() => {
+          resizeRafRef.current = null;
+          el.style.height = "auto";
+          el.style.height = `${Math.min(el.scrollHeight, 200)}px`;
+          syncMirrorScroll(el);
+        });
+      }
+    },
+    [syncMirrorScroll],
+  );
+
+  const resetDraft = useCallback(() => {
+    setDraft("");
+    setMenuDismissed(false);
+    setSelectedMenuIdx(0);
+    lastLineCountRef.current = 1;
+    if (resizeRafRef.current !== null && typeof window !== "undefined") {
+      window.cancelAnimationFrame(resizeRafRef.current);
+      resizeRafRef.current = null;
+    }
+    if (textareaRef.current) {
+      if (!SUPPORTS_FIELD_SIZING) {
+        textareaRef.current.style.height = "";
+      }
+      textareaRef.current.scrollTop = 0;
+    }
+    if (mirrorRef.current) {
+      mirrorRef.current.scrollTop = 0;
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!composerDraftRequest || composerDraftRequest.sessionId !== activeSessionId) {
+      return;
+    }
+    const nextText = composerDraftRequest.text;
+    setDraft(nextText);
+    setMenuDismissed(false);
+    clearComposerDraftRequest();
+    window.requestAnimationFrame(() => {
+      const el = textareaRef.current;
+      if (!el) return;
+      el.focus();
+      el.setSelectionRange(el.value.length, el.value.length);
+      if (!SUPPORTS_FIELD_SIZING) {
+        lastLineCountRef.current = nextText.split("\n").length;
+        el.style.height = "auto";
+        el.style.height = `${Math.min(el.scrollHeight, 200)}px`;
+      }
+      syncMirrorScroll(el);
+    });
+  }, [activeSessionId, clearComposerDraftRequest, composerDraftRequest, syncMirrorScroll]);
+
+  const executeBuiltinSlash = async (
+    cmd: SlashCommandDef,
+    args: string,
+    currentAttachments: AttachedImageView[],
+    currentPendingFiles: File[],
+  ): Promise<boolean> => {
+    const shas = currentAttachments.map((a) => a.sha256);
+
+    if (cmd.name === "plan") {
+      if (args.length === 0) {
+        resetDraft();
+        togglePlanMode();
+        return true;
+      }
+      if (!selectedModel) return true;
+      setPlanMode(true);
+      resetDraft();
+      clearAttachments();
+      await sendMessage(args, shas, currentAttachments, currentPendingFiles);
+      return true;
+    }
+
+    if (cmd.permissionMode) {
+      if (args.length === 0) {
+        resetDraft();
+        await setActiveProjectPermissionMode(cmd.permissionMode);
+        return true;
+      }
+      if (!selectedModel) return true;
+      resetDraft();
+      clearAttachments();
+      await setActiveProjectPermissionMode(cmd.permissionMode);
+      await sendMessage(args, shas, currentAttachments, currentPendingFiles);
+      return true;
+    }
+
+    if (cmd.name === "compact") {
+      resetDraft();
+      await compactActiveSession(args.length > 0 ? args : null);
+      return true;
+    }
+
+    if (cmd.name === "undo") {
+      resetDraft();
+      if (activeSessionId) {
+        await undoLastCheckpoint(activeSessionId);
+      }
+      return true;
+    }
+
+    if (cmd.name === "new") {
+      resetDraft();
+      await startNewConversation();
+      return true;
+    }
+
+    if (cmd.name === "evolve") {
+      resetDraft();
+      openEvolveModal();
+      return true;
+    }
+
+    if (cmd.name === "reflex") {
+      resetDraft();
+      openReflexes();
+      return true;
+    }
+
+    if (cmd.name === "arena") {
+      resetDraft();
+      if (args.trim().length > 0) {
+        void launchQuickArena(args.trim());
+      } else {
+        openArena("");
+      }
+      return true;
+    }
+
+    if (cmd.name === "persistent") {
+      resetDraft();
+      if (args.trim().length > 0) {
+        void launchQuickPersistent(args.trim());
+      } else {
+        openPersistent("");
+      }
+      return true;
+    }
+
+    if (cmd.name === "swarm") {
+      resetDraft();
+      if (args.trim().length > 0) {
+        void launchQuickSwarm(args.trim());
+      } else {
+        openSwarm("");
+      }
+      return true;
+    }
+
+    return false;
+  };
+
+  const acceptMenuCommand = (cmd: SlashCommandDef, preferInsert: boolean) => {
+    if (!preferInsert && !cmd.takesArgs && cmd.kind === "builtin") {
+      const { attachments, pendingFiles } = getAttachments();
+      void executeBuiltinSlash(cmd, "", attachments, pendingFiles);
+      return;
+    }
+    const nextValue = `${cmd.command} `;
+    setDraft(nextValue);
+    setMenuDismissed(false);
+    setSelectedMenuIdx(0);
+    window.requestAnimationFrame(() => {
+      const el = textareaRef.current;
+      if (el) {
+        el.focus();
+        el.setSelectionRange(nextValue.length, nextValue.length);
+        scheduleFallbackResize(el, nextValue);
+      }
+    });
+  };
+
+  const handleSubmit = async () => {
+    if (turnActive) return;
+    const trimmed = draft.trim();
+    const { attachments: currentAttachments, pendingFiles: currentPendingFiles } = getAttachments();
+    if (trimmed.length === 0 && currentAttachments.length === 0 && currentPendingFiles.length === 0)
+      return;
+
+    if (activeSwarmRunning && activeSessionId && trimmed.length > 0 && !parsedSlash.command) {
+      resetDraft();
+      const mention = /^@([a-zA-Z0-9_-]+)\s+([\s\S]+)$/.exec(trimmed);
+      const targetHandle = mention?.[1] ? mention[1] : "all";
+      const body = mention?.[2] ? mention[2].trim() : trimmed;
+      const sent = await sendSwarmMessage(targetHandle, body, activeSessionId);
+      if (sent) {
+        onShowNotice(
+          targetHandle === "all" ? "Sent update to Swarm" : `Sent to @${targetHandle}`,
+          2400,
+        );
+      }
+      return;
+    }
+
+    if (parsedDirectMail) {
+      resetDraft();
+      const res = await sendSessionMail({
+        projectId: activeProjectId,
+        fromSessionId: activeSessionId,
+        target: `@${parsedDirectMail.handle}`,
+        body: parsedDirectMail.body,
+        kind: "task",
+        contextRefs: [],
+        wake: true,
+      });
+      if (res) {
+        onShowNotice(`Sent to @${parsedDirectMail.handle}`, 2200);
+      }
+      return;
+    }
+
+    if (parsedSlash.command?.kind === "builtin") {
+      const handled = await executeBuiltinSlash(
+        parsedSlash.command,
+        parsedSlash.args,
+        currentAttachments,
+        currentPendingFiles,
+      );
+      if (handled) return;
+    }
+
+    if (activePersistentRunning && activeSessionId && trimmed.length > 0) {
+      resetDraft();
+      const steered = await steerPersistentRun(trimmed, activeSessionId);
+      if (steered) {
+        onShowNotice(`Queued steering for Cycle ${steered.currentCycle + 1}`, 2600);
+      }
+      return;
+    }
+
+    if (!selectedModel) return;
+
+    const shas = currentAttachments.map((a) => a.sha256);
+    resetDraft();
+    clearAttachments();
+    await sendMessage(trimmed, shas, currentAttachments, currentPendingFiles);
+  };
+
+  submitRef.current = handleSubmit;
+
+  const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (event.nativeEvent.isComposing) {
+      return;
+    }
+
+    if (mentionMenuOpen && mentionMatch) {
+      if (event.key === "ArrowDown") {
+        event.preventDefault();
+        setSelectedMenuIdx((prev) => (prev + 1) % mentionMatch.length);
+        return;
+      }
+      if (event.key === "ArrowUp") {
+        event.preventDefault();
+        setSelectedMenuIdx((prev) => (prev - 1 + mentionMatch.length) % mentionMatch.length);
+        return;
+      }
+      if (event.key === "Escape") {
+        event.preventDefault();
+        setMenuDismissed(true);
+        return;
+      }
+      if (event.key === "Tab" || (event.key === "Enter" && !event.shiftKey)) {
+        const chosen = mentionMatch[activeMentionIdx];
+        if (chosen?.agentName) {
+          event.preventDefault();
+          const nextValue = `@${chosen.agentName} `;
+          setDraft(nextValue);
+          setSelectedMenuIdx(0);
+          window.requestAnimationFrame(() => {
+            const el = textareaRef.current;
+            if (el) {
+              el.focus();
+              el.setSelectionRange(nextValue.length, nextValue.length);
+              scheduleFallbackResize(el, nextValue);
+            }
+          });
+          return;
+        }
+      }
+    }
+
+    if (slashMenuOpen) {
+      if (event.key === "ArrowDown") {
+        event.preventDefault();
+        setSelectedMenuIdx((prev) => (prev + 1) % filteredCommands.length);
+        return;
+      }
+      if (event.key === "ArrowUp") {
+        event.preventDefault();
+        setSelectedMenuIdx(
+          (prev) => (prev - 1 + filteredCommands.length) % filteredCommands.length,
+        );
+        return;
+      }
+      if (event.key === "Escape") {
+        event.preventDefault();
+        setMenuDismissed(true);
+        return;
+      }
+      if (event.key === "Tab") {
+        const chosen = filteredCommands[activeMenuIdx];
+        if (chosen) {
+          event.preventDefault();
+          acceptMenuCommand(chosen, true);
+        }
+        return;
+      }
+      if (event.key === "Enter" && !event.shiftKey) {
+        const chosen = filteredCommands[activeMenuIdx];
+        if (chosen) {
+          event.preventDefault();
+          const isExactTyped = parsedSlash.token.toLowerCase() === chosen.command.toLowerCase();
+          if (isExactTyped) {
+            void handleSubmit();
+          } else {
+            acceptMenuCommand(chosen, false);
+          }
+          return;
+        }
+      }
+    }
+
+    if (event.key === "Enter" && !event.shiftKey) {
+      event.preventDefault();
+      void handleSubmit();
+    }
+  };
+
+  const handlePaste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
+    const items = event.clipboardData?.items;
+    if (!items) return;
+    const imageFiles: File[] = [];
+    for (const item of Array.from(items)) {
+      if (item.type.startsWith("image/")) {
+        const file = item.getAsFile();
+        if (file) imageFiles.push(file);
+      }
+    }
+    if (imageFiles.length > 0) {
+      event.preventDefault();
+      void onPasteImages(imageFiles);
+    }
+  };
+
+  const hasHighlightedSlash = parsedSlash.command !== null;
+  const canSend =
+    !turnActive &&
+    (isStandaloneBuiltinSlash(parsedSlash) ||
+      Boolean(parsedDirectMail) ||
+      (selectedModel !== null && (draft.trim().length > 0 || hasAttachments)));
+
+  return (
+    <>
+      {mentionMenuOpen && mentionMatch && (
+        <div
+          role="listbox"
+          aria-label="Mention agent session"
+          data-testid="agent-mention-menu"
+          className="ds-menu ds-animate-popover absolute right-0 bottom-full left-0 z-40 mb-2 max-h-52 overflow-y-auto rounded-[12px] bg-[var(--ds-bg-elevated)] p-1"
+        >
+          {mentionMatch.map((peer, idx) => {
+            const isSelected = idx === activeMentionIdx;
+            return (
+              <button
+                key={peer.id}
+                type="button"
+                role="option"
+                aria-selected={isSelected}
+                onMouseEnter={() => setSelectedMenuIdx(idx)}
+                onClick={() => {
+                  const nextValue = `@${peer.agentName} `;
+                  setDraft(nextValue);
+                  setSelectedMenuIdx(0);
+                  window.requestAnimationFrame(() => {
+                    const el = textareaRef.current;
+                    if (el) {
+                      el.focus();
+                      el.setSelectionRange(nextValue.length, nextValue.length);
+                      scheduleFallbackResize(el, nextValue);
+                    }
+                  });
+                }}
+                className={`ds-focus-ring flex w-full items-center justify-between gap-3 rounded-[6px] px-3 py-1.5 text-left text-[12.5px] transition-colors ${
+                  isSelected
+                    ? "bg-[var(--ds-bg-hover)] text-[var(--ds-text-primary)]"
+                    : "text-[var(--ds-text-secondary)] hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
+                }`}
+              >
+                <span className="font-mono text-[var(--ds-accent)]">@{peer.agentName}</span>
+                <span className="truncate text-[11.5px] text-[var(--ds-text-muted)]">
+                  {peer.title}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      {slashMenuOpen && (
+        <div
+          role="listbox"
+          aria-label="Slash commands"
+          data-testid="slash-command-menu"
+          className="ds-menu ds-animate-popover absolute right-0 bottom-full left-0 z-40 mb-2 max-h-64 overflow-y-auto rounded-[12px] bg-[var(--ds-bg-elevated)] p-1"
+        >
+          {filteredCommands.map((cmd, idx) => {
+            const isSelected = idx === activeMenuIdx;
+            const Icon = SLASH_COMMAND_ICONS[cmd.icon];
+            return (
+              <button
+                key={cmd.command}
+                type="button"
+                role="option"
+                aria-selected={isSelected}
+                data-testid={`slash-command-item-${cmd.name}`}
+                onMouseDown={(event) => event.preventDefault()}
+                onMouseEnter={() => setSelectedMenuIdx(idx)}
+                onClick={() => acceptMenuCommand(cmd, false)}
+                className={`ds-focus-ring flex w-full items-center gap-2.5 rounded-[6px] px-3 py-1.5 text-left transition-colors ${
+                  isSelected ? "bg-[var(--ds-bg-hover)]" : "hover:bg-[var(--ds-bg-hover)]"
+                }`}
+              >
+                <Icon
+                  aria-hidden="true"
+                  className="h-3.5 w-3.5 shrink-0 text-[var(--ds-text-muted)]"
+                  strokeWidth={1.75}
+                />
+                <span className="shrink-0 text-[13px] font-medium text-[var(--ds-text-primary)]">
+                  {cmd.name}
+                </span>
+                <span className="truncate text-[12.5px] text-[var(--ds-text-secondary)]">
+                  {cmd.description}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      <div className="px-3.5 pt-3 pb-1">
+        <div className="relative w-full">
+          {hasHighlightedSlash && parsedSlash.command && (
+            <div
+              ref={mirrorRef}
+              aria-hidden="true"
+              className={`pointer-events-none absolute inset-0 max-h-[200px] min-h-[24px] overflow-hidden select-none ${COMPOSER_TEXT_CLASSES}`}
+            >
+              <span
+                data-testid="composer-slash-highlight"
+                className={`font-medium ${parsedSlash.command.colorClass}`}
+              >
+                {parsedSlash.token}
+              </span>
+              <span className="text-[var(--ds-text-primary)]">{parsedSlash.rawRest}</span>
+              {draft.endsWith("\n") ? "\n" : null}
+            </div>
+          )}
+          <textarea
+            ref={textareaRef}
+            rows={1}
+            value={draft}
+            data-testid="chat-input"
+            aria-label="Message input"
+            placeholder={
+              activePersistentRunning
+                ? "Steer next Persistent cycle without interrupting current work…"
+                : activeSwarmRunning
+                  ? "Guide Swarm or @worker mid-run…"
+                  : selectedModel
+                    ? planMode
+                      ? `Plan with ${selectedModel.displayName}... (type / for commands)`
+                      : `Ask ${selectedModel.displayName}... (type / for commands)`
+                    : "Configure a model in Settings to start chatting..."
+            }
+            onChange={(event) => {
+              const nextValue = event.target.value;
+              setDraft(nextValue);
+              setMenuDismissed(false);
+              setSelectedMenuIdx(0);
+              scheduleFallbackResize(event.target, nextValue);
+            }}
+            onScroll={(event) => syncMirrorScroll(event.currentTarget)}
+            onKeyDown={handleKeyDown}
+            onPaste={handlePaste}
+            className={`relative block max-h-[200px] min-h-[24px] resize-none overflow-y-auto bg-transparent p-0 [field-sizing:content] placeholder:text-[var(--ds-text-muted)] focus:outline-none ${COMPOSER_TEXT_CLASSES} ${
+              hasHighlightedSlash
+                ? "text-transparent caret-[var(--ds-text-primary)] selection:bg-[var(--ds-accent-soft)]"
+                : "text-[var(--ds-text-primary)]"
+            }`}
+          />
+        </div>
+      </div>
+
+      <div className="flex flex-wrap items-center justify-between gap-2 px-2.5 pt-1 pb-2.5">
+        {leftToolbar}
+
+        <div className="flex items-center gap-1.5">
+          {permissionSwitcher}
+          {turnActive ? (
+            <button
+              type="button"
+              data-testid="chat-stop-btn"
+              aria-label="Stop generating"
+              title="Stop generating"
+              onClick={onCancelTurn}
+              className="ds-border ds-focus-ring inline-flex h-7 items-center gap-1.5 rounded-[6px] bg-[var(--ds-danger-bg)] px-2.5 text-xs font-medium text-[var(--ds-danger-text)] transition-colors hover:bg-[var(--ds-danger-bg-hover)]"
+            >
+              <Square className="h-3 w-3 fill-current" strokeWidth={1.5} />
+              <span>Stop</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              disabled={!canSend}
+              data-testid="chat-send-btn"
+              aria-label="Send message"
+              title="Send message (Enter)"
+              onClick={() => void handleSubmit()}
+              className="ds-focus-ring inline-flex h-7 w-7 items-center justify-center rounded-[6px] bg-[var(--ds-bg-inverted)] text-[var(--ds-text-inverted)] transition-colors hover:bg-[var(--ds-bg-inverted-hover)] disabled:pointer-events-none disabled:bg-[var(--ds-bg-recessed)] disabled:text-[var(--ds-text-muted)]"
+            >
+              <ArrowUp className="h-3.5 w-3.5" strokeWidth={2} />
+            </button>
+          )}
+        </div>
+      </div>
+    </>
+  );
+});
+
+export const ChatComposer = memo(function ChatComposer() {
+  const activeProjectId = useAppSelector((s) => s.activeProjectId);
+  const projectSessions =
+    useAppSelector((s) => s.sessionsByProject[s.activeProjectId]) ?? EMPTY_SESSIONS;
+  const activeSessionId = useAppSelector((s) => s.activeSessionId);
+  const turnActive = useAppSelector((s) =>
+    s.activeSessionId ? Boolean(s.activeStreamingSessionIds[s.activeSessionId]) : false,
+  );
+  const selectedModel = useAppSelector((s) => s.selectedModel);
+  const planMode = useAppSelector((s) => s.planMode);
+  const activeSkills = useAppSelector((s) => s.activeSkills);
+  const composerDraftRequest = useAppSelector((s) => s.composerDraftRequest);
+
+  const clearComposerDraftRequest = useAppSelector((s) => s.clearComposerDraftRequest);
+  const setActiveProjectPermissionMode = useAppSelector((s) => s.setActiveProjectPermissionMode);
+  const setPlanMode = useAppSelector((s) => s.setPlanMode);
+  const togglePlanMode = useAppSelector((s) => s.togglePlanMode);
+  const startNewConversation = useAppSelector((s) => s.startNewConversation);
+  const compactActiveSession = useAppSelector((s) => s.compactActiveSession);
+  const undoLastCheckpoint = useAppSelector((s) => s.undoLastCheckpoint);
+  const openEvolveModal = useAppSelector((s) => s.openEvolveModal);
+  const openReflexes = useAppSelector((s) => s.openReflexes);
+  const openArena = useAppSelector((s) => s.openArena);
+  const launchQuickArena = useAppSelector((s) => s.launchQuickArena);
+  const openPersistent = useAppSelector((s) => s.openPersistent);
+  const launchQuickPersistent = useAppSelector((s) => s.launchQuickPersistent);
+  const steerPersistentRun = useAppSelector((s) => s.steerPersistentRun);
+  const openSwarm = useAppSelector((s) => s.openSwarm);
+  const launchQuickSwarm = useAppSelector((s) => s.launchQuickSwarm);
+  const sendSwarmMessage = useAppSelector((s) => s.sendSwarmMessage);
+  const activeSwarmRun = useAppSelector((s) =>
+    s.activeSessionId ? (s.swarmRunsBySession[s.activeSessionId] ?? null) : null,
+  );
+  const activeSwarmRunning = Boolean(
+    activeSwarmRun &&
+      (activeSwarmRun.status === "planning" ||
+        activeSwarmRun.status === "running" ||
+        activeSwarmRun.status === "integrating" ||
+        activeSwarmRun.status === "verifying"),
+  );
+  const activePersistentRun = useAppSelector((s) =>
+    s.activeSessionId ? (s.persistentRunsBySession[s.activeSessionId] ?? null) : null,
+  );
+  const activePersistentRunning = Boolean(
+    activePersistentRun &&
+      (activePersistentRun.status === "planning" ||
+        activePersistentRun.status === "working" ||
+        activePersistentRun.status === "verifying" ||
+        activePersistentRun.status === "auditing" ||
+        activePersistentRun.status === "resting"),
+  );
+  const sendMessage = useAppSelector((s) => s.sendMessage);
+  const sendSessionMail = useAppSelector((s) => s.sendSessionMail);
+  const cancelActiveTurn = useAppSelector((s) => s.cancelActiveTurn);
+  const attachImage = useAppSelector((s) => s.attachImage);
+
+  const [attachments, setAttachments] = useState<AttachedImageView[]>([]);
+  const [pendingDraftImages, setPendingDraftImages] = useState<PendingDraftImage[]>([]);
+  const [attachmentError, setAttachmentError] = useState<string | null>(null);
+  const [mailSentNotice, setMailSentNotice] = useState<string | null>(null);
+  const [dragging, setDragging] = useState(false);
+
+  const lastSessionIdRef = useRef<string | null>(activeSessionId);
+  const attachmentsRef = useRef<AttachedImageView[]>(attachments);
+  const pendingDraftImagesRef = useRef<PendingDraftImage[]>(pendingDraftImages);
+  const mailNoticeTimerRef = useRef<number | null>(null);
+  const submitDraftRef = useRef<(() => Promise<void>) | null>(null);
+
+  attachmentsRef.current = attachments;
+  pendingDraftImagesRef.current = pendingDraftImages;
+
+  useEffect(() => {
+    return () => {
+      revokePendingPreviews(pendingDraftImagesRef.current);
+      if (mailNoticeTimerRef.current !== null && typeof window !== "undefined") {
+        window.clearTimeout(mailNoticeTimerRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (lastSessionIdRef.current !== activeSessionId) {
+      lastSessionIdRef.current = activeSessionId;
+      setAttachments([]);
+      setPendingDraftImages((prev) => {
+        revokePendingPreviews(prev);
+        return [];
+      });
+      setAttachmentError(null);
+    }
+  }, [activeSessionId]);
+
+  const peerAgents = useMemo(
+    () => projectSessions.filter((s) => s.id !== activeSessionId && Boolean(s.agentName)),
+    [activeSessionId, projectSessions],
+  );
+
+  const showMailSentNotice = useCallback((message: string, durationMs: number) => {
+    setMailSentNotice(message);
+    if (mailNoticeTimerRef.current !== null && typeof window !== "undefined") {
+      window.clearTimeout(mailNoticeTimerRef.current);
+    }
+    mailNoticeTimerRef.current = window.setTimeout(() => {
+      mailNoticeTimerRef.current = null;
+      setMailSentNotice(null);
+    }, durationMs);
+  }, []);
+
+  const handleImageFiles = useCallback(
+    async (files: FileList | File[]) => {
+      const list = Array.from(files).filter((file) => file.type.startsWith("image/"));
+      if (list.length === 0) return;
+
+      setAttachmentError(null);
+      const sessionId = activeSessionId;
+
+      if (!sessionId) {
+        const nextItems: PendingDraftImage[] = [];
+        for (const file of list) {
+          if (file.size > MAX_IMAGE_BYTES) {
+            setAttachmentError(`"${file.name}" exceeds the 4 MiB image limit.`);
+            continue;
+          }
+          const previewUrl =
+            typeof URL !== "undefined" && typeof URL.createObjectURL === "function"
+              ? URL.createObjectURL(file)
+              : "";
+          nextItems.push({
+            id: `${file.name}:${file.size}:${file.lastModified}:${Math.random().toString(36).slice(2, 8)}`,
+            file,
+            previewUrl,
+            mime: file.type || "image/png",
+            bytes: file.size,
+          });
+        }
+        if (nextItems.length > 0) {
+          setPendingDraftImages((prev) => [...prev, ...nextItems]);
+        }
+        return;
+      }
+
+      for (const file of list) {
+        if (file.size > MAX_IMAGE_BYTES) {
+          setAttachmentError(`"${file.name}" exceeds the 4 MiB image limit.`);
+          continue;
+        }
+        const attached = await attachImage(sessionId, file);
+        if (attached) {
+          setAttachments((prev) =>
+            prev.some((item) => item.sha256 === attached.sha256) ? prev : [...prev, attached],
+          );
+        }
+      }
+    },
+    [activeSessionId, attachImage],
+  );
+
+  const getAttachments = useCallback(
+    () => ({
+      attachments: attachmentsRef.current,
+      pendingFiles: pendingDraftImagesRef.current.map((item) => item.file),
+    }),
+    [],
+  );
+
+  const clearAttachments = useCallback(() => {
+    setAttachments([]);
+    setPendingDraftImages((prev) => {
+      revokePendingPreviews(prev);
+      return [];
+    });
+    setAttachmentError(null);
+  }, []);
+
+  const handleRemoveAttachment = useCallback((sha256: string) => {
+    setAttachments((prev) => prev.filter((item) => item.sha256 !== sha256));
+  }, []);
+
+  const handleRemovePendingImage = useCallback((id: string) => {
+    setPendingDraftImages((prev) => {
+      const target = prev.find((p) => p.id === id);
+      if (target) revokePendingPreviews([target]);
+      return prev.filter((p) => p.id !== id);
+    });
+  }, []);
+
+  const handleExitPlanMode = useCallback(() => {
+    setPlanMode(false);
+  }, [setPlanMode]);
+
+  const handleCancelActiveTurn = useCallback(() => {
+    void cancelActiveTurn(activeSessionId ?? undefined);
+  }, [activeSessionId, cancelActiveTurn]);
+
+  const handleFormSubmit = useCallback((event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    void submitDraftRef.current?.();
+  }, []);
+
+  const handleDragOver = useCallback(
+    (event: DragEvent<HTMLFormElement>) => {
+      event.preventDefault();
+      if (!dragging) setDragging(true);
+    },
+    [dragging],
+  );
+
+  const handleDragLeave = useCallback((event: DragEvent<HTMLFormElement>) => {
+    if (event.currentTarget.contains(event.relatedTarget as Node | null)) {
+      return;
+    }
+    setDragging(false);
+  }, []);
+
+  const handleDrop = useCallback(
+    (event: DragEvent<HTMLFormElement>) => {
+      event.preventDefault();
+      setDragging(false);
+      if (event.dataTransfer?.files && event.dataTransfer.files.length > 0) {
+        void handleImageFiles(event.dataTransfer.files);
+      }
+    },
+    [handleImageFiles],
+  );
+
+  const leftToolbar = useMemo(
+    () => (
+      <ComposerLeftToolbar
+        turnActive={turnActive}
+        planMode={planMode}
+        onAttachFiles={handleImageFiles}
+        onExitPlanMode={handleExitPlanMode}
+      />
+    ),
+    [handleExitPlanMode, handleImageFiles, planMode, turnActive],
+  );
+
+  const permissionSwitcher = useMemo(
+    () => <PermissionSwitcher disabled={turnActive} />,
+    [turnActive],
+  );
+
+  const hasAttachments = attachments.length + pendingDraftImages.length > 0;
+
+  return (
+    <form
+      onSubmit={handleFormSubmit}
+      onDragOver={handleDragOver}
+      onDragLeave={handleDragLeave}
+      onDrop={handleDrop}
+      className={`relative rounded-[12px] transition-shadow ${
+        dragging
+          ? "ds-border-medium bg-[var(--ds-bg-recessed)]"
+          : "ds-border bg-[var(--ds-bg-elevated)] focus-within:shadow-[var(--ds-shadow-border-hover)]"
+      }`}
+    >
+      {mailSentNotice && (
+        <div
+          data-testid="composer-mail-sent-notice"
+          className="px-3.5 pt-2 font-mono text-[11px] text-[var(--ds-success-text)]"
+        >
+          {mailSentNotice}
+        </div>
+      )}
+
+      <ComposerAttachmentsStrip
+        attachments={attachments}
+        pendingDraftImages={pendingDraftImages}
+        attachmentError={attachmentError}
+        onRemoveAttachment={handleRemoveAttachment}
+        onRemovePendingImage={handleRemovePendingImage}
+      />
+
+      <ComposerDraftSection
+        activeProjectId={activeProjectId}
+        activeSessionId={activeSessionId}
+        turnActive={turnActive}
+        selectedModel={selectedModel}
+        planMode={planMode}
+        activeSkills={activeSkills}
+        peerAgents={peerAgents}
+        activeSwarmRunning={activeSwarmRunning}
+        activePersistentRunning={activePersistentRunning}
+        hasAttachments={hasAttachments}
+        composerDraftRequest={composerDraftRequest}
+        clearComposerDraftRequest={clearComposerDraftRequest}
+        getAttachments={getAttachments}
+        clearAttachments={clearAttachments}
+        onPasteImages={handleImageFiles}
+        onShowNotice={showMailSentNotice}
+        onCancelTurn={handleCancelActiveTurn}
+        leftToolbar={leftToolbar}
+        permissionSwitcher={permissionSwitcher}
+        submitRef={submitDraftRef}
+        setActiveProjectPermissionMode={setActiveProjectPermissionMode}
+        setPlanMode={setPlanMode}
+        togglePlanMode={togglePlanMode}
+        startNewConversation={startNewConversation}
+        compactActiveSession={compactActiveSession}
+        undoLastCheckpoint={undoLastCheckpoint}
+        openEvolveModal={openEvolveModal}
+        openReflexes={openReflexes}
+        openArena={openArena}
+        launchQuickArena={launchQuickArena}
+        openPersistent={openPersistent}
+        launchQuickPersistent={launchQuickPersistent}
+        steerPersistentRun={steerPersistentRun}
+        openSwarm={openSwarm}
+        launchQuickSwarm={launchQuickSwarm}
+        sendSwarmMessage={sendSwarmMessage}
+        sendMessage={sendMessage}
+        sendSessionMail={sendSessionMail}
+      />
+    </form>
+  );
+});

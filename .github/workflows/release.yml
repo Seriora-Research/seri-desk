@@ -1,0 +1,130 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+
+jobs:
+  publish-tauri:
+    name: Release (${{ matrix.platform }} / ${{ matrix.label }})
+    runs-on: ${{ matrix.platform }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: macos-latest
+            label: macos-aarch64
+            target: aarch64-apple-darwin
+            args: --target aarch64-apple-darwin --bundles dmg,app
+          - platform: macos-latest
+            label: macos-x86_64
+            target: x86_64-apple-darwin
+            args: --target x86_64-apple-darwin --bundles dmg,app
+          - platform: ubuntu-22.04
+            label: linux-x86_64
+            target: ''
+            args: --bundles deb,appimage
+          - platform: windows-latest
+            label: windows-x86_64
+            target: ''
+            args: --bundles nsis
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux Tauri system dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            libsecret-1-dev \
+            libssl-dev \
+            pkg-config
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+
+      - name: Install frontend dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Configure updater signing override
+        id: updater
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_UPDATER_PUBKEY: ${{ secrets.TAURI_UPDATER_PUBKEY }}
+        run: |
+          ARGS="${{ matrix.args }}"
+          if [ -n "$TAURI_SIGNING_PRIVATE_KEY" ] && [ -n "$TAURI_UPDATER_PUBKEY" ]; then
+            node -e '
+              const fs = require("fs");
+              const override = {
+                bundle: { createUpdaterArtifacts: true },
+                plugins: { updater: { pubkey: process.env.TAURI_UPDATER_PUBKEY.trim() } }
+              };
+              fs.writeFileSync("src-tauri/tauri.updater.override.json", JSON.stringify(override, null, 2) + "\n");
+            '
+            ARGS="${ARGS:+$ARGS }--config src-tauri/tauri.updater.override.json"
+            echo "Updater signing enabled; generated src-tauri/tauri.updater.override.json"
+          else
+            echo "Updater signing secrets not configured; building unsigned beta installers."
+          fi
+          echo "args=$ARGS" >> "$GITHUB_OUTPUT"
+
+      - name: Build and upload Tauri release artifacts
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          tagName: v__VERSION__
+          releaseName: 'Seri v__VERSION__'
+          releaseBody: |
+            ## Seri Desktop Beta (`v__VERSION__`)
+
+            Local-first desktop AI agent built with Tauri v2, Rust, and React.
+
+            ### Downloads
+            - **Windows (x64):** `.exe` (NSIS installer)
+            - **macOS (Apple Silicon & Intel):** `.dmg`
+            - **Linux (x64):** `.deb` and `.AppImage`
+
+            ### First-run notice (unsigned beta builds)
+            Beta builds are not yet signed with Windows Authenticode or Apple Developer ID certificates:
+            - **Windows SmartScreen:** Click **More info → Run anyway** when launching the installer.
+            - **macOS Gatekeeper:** Right-click `Seri.app` and select **Open** (or allow it in **System Settings → Privacy & Security**).
+
+            When Minisign updater secrets are configured in CI, signed updater artifacts and `latest.json` are uploaded alongside the installers for in-client auto-updates.
+          releaseDraft: true
+          prerelease: false
+          args: ${{ steps.updater.outputs.args }}

@@ -1,0 +1,31 @@
+[package]
+name = "seri-extensions"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+flate2.workspace = true
+futures-util.workspace = true
+globset.workspace = true
+regex.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+serde_yaml_ng.workspace = true
+seri-core = { path = "../seri-core" }
+seri-providers = { path = "../seri-providers" }
+seri-storage = { path = "../seri-storage" }
+seri-tools = { path = "../seri-tools" }
+sha2.workspace = true
+specta.workspace = true
+specta-typescript.workspace = true
+tar.workspace = true
+tempfile.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+url.workspace = true
+
+[dev-dependencies]

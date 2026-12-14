@@ -1,0 +1,111 @@
+[workspace]
+resolver = "2"
+members = [
+  ".",
+  "crates/seri-storage",
+  "crates/seri-providers",
+  "crates/seri-tools",
+  "crates/seri-extensions",
+  "crates/seri-core",
+]
+
+[workspace.package]
+version = "0.1.0-beta.1"
+edition = "2021"
+license = "MIT"
+authors = ["Seriora Research"]
+
+[workspace.dependencies]
+base64 = "0.22"
+blake3 = "1"
+chrono = "0.4"
+cron = "0.17"
+flate2 = "1.1"
+futures-core = "0.3"
+futures-util = "0.3"
+getrandom = "0.3"
+globset = "0.4"
+grep-regex = "0.1"
+grep-searcher = "0.1"
+ignore = "0.4"
+regex = "1"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream"] }
+rusqlite = { version = "0.35", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_yaml_ng = "0.10"
+sha2 = "0.10"
+similar = "2"
+specta = { version = "=2.0.0-rc.28", features = ["derive", "function", "serde_json"] }
+specta-typescript = "0.0.15"
+tar = "0.4"
+tauri = { version = "2", features = ["specta", "tray-icon"] }
+tauri-build = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+tauri-plugin-global-shortcut = "2"
+tauri-plugin-notification = "2"
+tauri-plugin-opener = "2"
+tauri-plugin-updater = { version = "2", default-features = false, features = ["rustls-tls"] }
+tauri-specta = { version = "=2.0.0-rc.29", features = ["derive", "typescript"] }
+tempfile = "3"
+thiserror = "2"
+tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "sync", "time"] }
+tokio-tungstenite = "0.26"
+tokio-util = "0.7"
+url = "2"
+uuid = { version = "1", features = ["v4"] }
+zstd = "0.13"
+
+[package]
+name = "seri-desk"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Seri Desktop — local-first AI agent"
+
+[lib]
+name = "seri_desk_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[[bin]]
+name = "seri-desk"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build.workspace = true
+
+[dependencies]
+base64.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+seri-core = { path = "crates/seri-core" }
+seri-extensions = { path = "crates/seri-extensions" }
+seri-providers = { path = "crates/seri-providers" }
+seri-storage = { path = "crates/seri-storage" }
+seri-tools = { path = "crates/seri-tools" }
+specta.workspace = true
+specta-typescript.workspace = true
+tauri.workspace = true
+tauri-plugin-dialog.workspace = true
+tauri-plugin-global-shortcut.workspace = true
+tauri-plugin-notification.workspace = true
+tauri-plugin-opener.workspace = true
+tauri-plugin-updater.workspace = true
+tauri-specta.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+url.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+futures-util.workspace = true
+rusqlite.workspace = true
+tempfile.workspace = true
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
+panic = "abort"
+opt-level = 3

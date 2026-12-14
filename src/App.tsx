@@ -1,0 +1,245 @@
+import { listen } from "@tauri-apps/api/event";
+import { AlertCircle, X } from "lucide-react";
+import { lazy, Suspense, useEffect } from "react";
+import type {
+  ModeProgressEvent_Deserialize,
+  ReflexRunEvent_Deserialize,
+  UpdateProgressEvent,
+} from "./bindings/tauri";
+import { ChatHeader } from "./features/chat/ChatHeader";
+import { ChatView } from "./features/chat/ChatView";
+import { Sidebar } from "./features/projects/Sidebar";
+import { isTauriRuntime } from "./lib/ipc";
+import { applyThemeToDocument, readThemePreference } from "./lib/theme";
+import {
+  AppStoreContext,
+  type AppStoreHook,
+  type BackgroundTurnEvent,
+  type BrowserStateChangedEvent,
+  type MailboxUpdatedEvent,
+  type MemoryUpdatedEvent,
+  type SessionInterruptEvent,
+  type SessionStateChangedEvent,
+  useAppSelector,
+  useAppStore,
+} from "./stores/appStore";
+
+const CommandPalette = lazy(() =>
+  import("./features/palette/CommandPalette").then((m) => ({ default: m.CommandPalette })),
+);
+const NewProjectModal = lazy(() =>
+  import("./features/projects/NewProjectModal").then((m) => ({ default: m.NewProjectModal })),
+);
+const NewAgentSessionModal = lazy(() =>
+  import("./features/projects/NewAgentSessionModal").then((m) => ({
+    default: m.NewAgentSessionModal,
+  })),
+);
+const SplitSessionPane = lazy(() =>
+  import("./features/chat/SplitSessionPane").then((m) => ({ default: m.SplitSessionPane })),
+);
+const EvolveModal = lazy(() =>
+  import("./features/settings/EvolveModal").then((m) => ({ default: m.EvolveModal })),
+);
+const SettingsModal = lazy(() =>
+  import("./features/settings/SettingsModal").then((m) => ({ default: m.SettingsModal })),
+);
+const ReflexModal = lazy(() =>
+  import("./features/reflex/ReflexModal").then((m) => ({ default: m.ReflexModal })),
+);
+const ArenaModal = lazy(() =>
+  import("./features/arena/ArenaModal").then((m) => ({ default: m.ArenaModal })),
+);
+const PersistentModal = lazy(() =>
+  import("./features/persistent/PersistentModal").then((m) => ({ default: m.PersistentModal })),
+);
+const SwarmModal = lazy(() =>
+  import("./features/swarm/SwarmModal").then((m) => ({ default: m.SwarmModal })),
+);
+
+function ErrorBanner() {
+  const error = useAppSelector((s) => s.error);
+  const clearError = useAppSelector((s) => s.clearError);
+
+  if (!error) {
+    return null;
+  }
+
+  return (
+    <div
+      role="alert"
+      className="flex shrink-0 items-center justify-between gap-3 bg-[var(--ds-danger-bg)] px-4 py-2 text-xs text-[var(--ds-danger-text)] ds-header-shadow"
+    >
+      <div className="flex min-w-0 items-center gap-2">
+        <AlertCircle className="h-3.5 w-3.5 shrink-0" strokeWidth={1.5} />
+        <span className="truncate">{error}</span>
+      </div>
+      <button
+        type="button"
+        aria-label="Dismiss error"
+        onClick={clearError}
+        className="ds-focus-ring shrink-0 rounded-[6px] p-0.5 text-[var(--ds-danger-text)] opacity-75 transition-colors hover:opacity-100"
+      >
+        <X className="h-3.5 w-3.5" strokeWidth={1.5} />
+      </button>
+    </div>
+  );
+}
+
+function DesktopShell() {
+  const toggleSidebar = useAppSelector((s) => s.toggleSidebar);
+  const openSettings = useAppSelector((s) => s.openSettings);
+  const togglePlanMode = useAppSelector((s) => s.togglePlanMode);
+  const toggleCommandPalette = useAppSelector((s) => s.toggleCommandPalette);
+  const startNewConversation = useAppSelector((s) => s.startNewConversation);
+  const newProjectModalOpen = useAppSelector((s) => s.newProjectModalOpen);
+  const newAgentModalOpen = useAppSelector((s) => s.newAgentModalOpen);
+  const splitSessionId = useAppSelector((s) => s.splitSessionId);
+  const settingsOpen = useAppSelector((s) => s.settingsOpen);
+  const reflexesOpen = useAppSelector((s) => s.reflexesOpen);
+  const arenaOpen = useAppSelector((s) => s.arenaOpen);
+  const persistentOpen = useAppSelector((s) => s.persistentOpen);
+  const swarmOpen = useAppSelector((s) => s.swarmOpen);
+  const evolveModalOpen = useAppSelector((s) => s.evolveModalOpen);
+  const commandPaletteOpen = useAppSelector((s) => s.commandPaletteOpen);
+
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.isComposing || event.keyCode === 229) {
+        return;
+      }
+      if (!(event.metaKey || event.ctrlKey) || event.altKey) {
+        return;
+      }
+      if (!event.shiftKey && event.key.toLowerCase() === "k") {
+        event.preventDefault();
+        toggleCommandPalette();
+      } else if (event.shiftKey && event.key.toLowerCase() === "p") {
+        event.preventDefault();
+        togglePlanMode();
+      } else if (event.key === ",") {
+        event.preventDefault();
+        openSettings();
+      } else if (!event.shiftKey && event.key.toLowerCase() === "b") {
+        event.preventDefault();
+        toggleSidebar();
+      } else if (!event.shiftKey && event.key.toLowerCase() === "n") {
+        event.preventDefault();
+        void startNewConversation();
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => {
+      window.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [openSettings, startNewConversation, toggleCommandPalette, togglePlanMode, toggleSidebar]);
+
+  return (
+    <div className="flex h-screen w-screen flex-col overflow-hidden bg-[var(--ds-bg-canvas)] text-[var(--ds-text-primary)]">
+      <ChatHeader />
+      <ErrorBanner />
+      <div className="flex min-h-0 flex-1 overflow-hidden">
+        <Sidebar />
+        <ChatView />
+        {splitSessionId && (
+          <Suspense fallback={null}>
+            <SplitSessionPane sessionId={splitSessionId} />
+          </Suspense>
+        )}
+      </div>
+      <Suspense fallback={null}>
+        {newProjectModalOpen && <NewProjectModal />}
+        {newAgentModalOpen && <NewAgentSessionModal />}
+        {settingsOpen && <SettingsModal />}
+        {reflexesOpen && <ReflexModal />}
+        {arenaOpen && <ArenaModal />}
+        {persistentOpen && <PersistentModal />}
+        {swarmOpen && <SwarmModal />}
+        {evolveModalOpen && <EvolveModal />}
+        {commandPaletteOpen && <CommandPalette />}
+      </Suspense>
+    </div>
+  );
+}
+
+export interface AppProps {
+  store?: AppStoreHook;
+}
+
+export function App({ store = useAppStore }: AppProps) {
+  useEffect(() => {
+    applyThemeToDocument(readThemePreference());
+    void store.getState().bootstrap();
+  }, [store]);
+
+  useEffect(() => {
+    if (!isTauriRuntime()) {
+      return;
+    }
+    let disposed = false;
+    const unlisteners: Array<() => void> = [];
+    void Promise.all([
+      listen<SessionStateChangedEvent>("session-state-changed", (event) => {
+        store.getState().handleSessionStateChanged(event.payload);
+      }),
+      listen<BackgroundTurnEvent>("background-turn-event", (event) => {
+        store.getState().handleBackgroundTurnEvent(event.payload);
+      }),
+      listen<MailboxUpdatedEvent>("mailbox-updated", (event) => {
+        store.getState().handleMailboxUpdated(event.payload);
+      }),
+      listen<SessionInterruptEvent>("session-interrupt-requested", (event) => {
+        store.getState().handleSessionInterruptRequested(event.payload);
+      }),
+      listen<BrowserStateChangedEvent>("browser-state-changed", (event) => {
+        store.getState().handleBrowserStateChanged(event.payload);
+      }),
+      listen<ReflexRunEvent_Deserialize>("reflex-run-event", (event) => {
+        store.getState().handleReflexRunEvent(event.payload);
+      }),
+      listen<ModeProgressEvent_Deserialize>("mode-progress-event", (event) => {
+        store.getState().handleModeProgressEvent(event.payload);
+      }),
+      listen<MemoryUpdatedEvent>("memory-updated", (event) => {
+        store.getState().handleMemoryUpdated(event.payload);
+      }),
+      listen<unknown>("seri:catalog-updated", (event) => {
+        void store.getState().handleCatalogUpdated(event.payload);
+      }),
+      listen<UpdateProgressEvent>("seri:update-progress", (event) => {
+        store.getState().handleUpdateProgressEvent(event.payload);
+      }),
+    ])
+      .then((fns) => {
+        if (disposed) {
+          for (const unlisten of fns) unlisten();
+        } else {
+          unlisteners.push(...fns);
+        }
+      })
+      .catch(() => {});
+
+    return () => {
+      disposed = true;
+      for (const unlisten of unlisteners) unlisten();
+    };
+  }, [store]);
+
+  useEffect(() => {
+    if (!isTauriRuntime()) {
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      void store.getState().checkForUpdatesSilent();
+    }, 5_000);
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [store]);
+
+  return (
+    <AppStoreContext.Provider value={store}>
+      <DesktopShell />
+    </AppStoreContext.Provider>
+  );
+}

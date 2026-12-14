@@ -1,0 +1,181 @@
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { describe, expect, it } from "vitest";
+import { App } from "../../App";
+import { GENERAL_PROJECT_ID } from "../../lib/ipc";
+import { createPreviewClient } from "../../lib/previewClient";
+import { createAppStore } from "../../stores/appStore";
+
+describe("Phase 12 Seri Reflex UI", () => {
+  it("compiles a conversation into a Reflex, saves it, runs at 0 tokens, and surfaces self-heal review patch", async () => {
+    const client = createPreviewClient({
+      sessions: [
+        {
+          id: "sess-reflex-src",
+          projectId: GENERAL_PROJECT_ID,
+          parentSessionId: null,
+          forkFromSeq: null,
+          title: "Check workspace status",
+          modelProvider: null,
+          modelId: null,
+          credentialKind: null,
+          credentialId: null,
+          reasoningEffort: null,
+          agentName: null,
+          systemPromptOverride: null,
+          workspaceMode: "inherit",
+          worktreePath: null,
+          worktreeBranch: null,
+          agentState: "idle",
+          unreadMailCount: 0,
+          createdAtMs: 1,
+          updatedAtMs: 2,
+        },
+      ],
+      messages: [
+        {
+          sessionId: "sess-reflex-src",
+          projectId: GENERAL_PROJECT_ID,
+          seq: 1,
+          role: "user",
+          text: "Check git status",
+        },
+        {
+          sessionId: "sess-reflex-src",
+          projectId: GENERAL_PROJECT_ID,
+          seq: 2,
+          role: "assistant",
+          text: "All clean.",
+          parts: [
+            {
+              type: "toolCall",
+              id: "tc-1",
+              name: "shell",
+              argumentsJson: JSON.stringify({ command: "git status --short" }),
+            },
+            {
+              type: "toolResult",
+              toolCallId: "tc-1",
+              content: "exit_code: 0\n",
+              isError: false,
+              diff: null,
+            },
+          ],
+        },
+      ],
+    });
+    const store = createAppStore(client);
+    render(<App store={store} />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("sidebar-reflexes-btn")).toBeInTheDocument();
+    });
+
+    await act(async () => {
+      await store.getState().selectSession("sess-reflex-src", GENERAL_PROJECT_ID);
+    });
+
+    // Open Reflexes from Sidebar and compile the active conversation.
+    fireEvent.click(screen.getByTestId("sidebar-reflexes-btn"));
+    expect(await screen.findByTestId("reflex-modal")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId("reflex-compile-current-btn"));
+    expect(await screen.findByTestId("reflex-compile-view")).toBeInTheDocument();
+    expect(screen.getByTestId("compile-step-step-1")).toHaveTextContent("Run command");
+    expect(screen.getByTestId("compile-step-step-1")).toHaveTextContent("git status --short");
+
+    // Save the compiled Reflex and run it deterministically at 0 tokens.
+    fireEvent.click(screen.getByTestId("reflex-save-btn"));
+    expect(await screen.findByTestId("reflex-run-btn")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId("reflex-run-btn"));
+    const liveRun = await screen.findByTestId("reflex-live-run");
+    expect(liveRun).toHaveTextContent("0 tok");
+    expect(liveRun).toHaveTextContent("Verified run complete");
+    // Single unified step list — never duplicated during or after a run!
+    expect(screen.getAllByTestId("reflex-step-row-step-1")).toHaveLength(1);
+
+    // Simulate a failed run -> failure reason surfaces immediately inline without needing to expand
+    const savedReflex = store.getState().reflexes[0];
+    if (!savedReflex) throw new Error("Expected saved Reflex");
+
+    act(() => {
+      store.getState().handleReflexRunEvent({
+        type: "run-completed",
+        run: {
+          id: "run-failed-1",
+          reflexId: savedReflex.id,
+          projectId: GENERAL_PROJECT_ID,
+          status: "failed",
+          paramValues: {},
+          stepResults: [
+            {
+              stepId: "step-1",
+              label: "Run shell",
+              toolName: "shell",
+              status: "failed",
+              durationMs: 42,
+              tokensUsed: 0,
+              healed: false,
+              healReason: null,
+              repairedArgumentsJson: null,
+              assertionSummary: "Tool returned an error",
+              outputPreview: "permission denied",
+              error: "Permission denied for workspace write",
+            },
+          ],
+          totalDurationMs: 42,
+          totalTokens: 0,
+          healedSteps: 0,
+          patchProposalId: null,
+          startedAtMs: 1,
+          finishedAtMs: 43,
+        },
+      });
+    });
+
+    expect(screen.getByTestId("reflex-step-error-step-1")).toHaveTextContent(
+      "Permission denied for workspace write",
+    );
+
+    // Simulate a live Surgical Self-Healing event with a staged patch proposal -> Review patch CTA appears.
+    act(() => {
+      store.getState().handleReflexRunEvent({
+        type: "run-completed",
+        run: {
+          id: "run-healed-1",
+          reflexId: savedReflex.id,
+          projectId: GENERAL_PROJECT_ID,
+          status: "healed",
+          paramValues: {},
+          stepResults: [
+            {
+              stepId: "step-1",
+              label: "Run shell",
+              toolName: "shell",
+              status: "healed",
+              durationMs: 95,
+              tokensUsed: 42,
+              healed: true,
+              healReason: "Updated deprecated CLI flag",
+              repairedArgumentsJson: '{"command":"git status -s"}',
+              assertionSummary: "Verified (exit=0)",
+              outputPreview: "ok",
+              error: null,
+            },
+          ],
+          totalDurationMs: 95,
+          totalTokens: 42,
+          healedSteps: 1,
+          patchProposalId: "prop-reflex-1",
+          startedAtMs: 1,
+          finishedAtMs: 96,
+        },
+      });
+    });
+
+    expect(screen.getByTestId("reflex-live-run")).toHaveTextContent(
+      "Completed with Surgical Self-Healing",
+    );
+    expect(screen.getByTestId("reflex-live-run")).toHaveTextContent("Review patch");
+  });
+});

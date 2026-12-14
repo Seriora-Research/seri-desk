@@ -1,0 +1,407 @@
+use std::sync::Arc;
+
+use seri_storage::models::ScheduleRunStatus;
+#[cfg(any(debug_assertions, test))]
+use specta_typescript::Typescript;
+use tauri::{Emitter, Manager};
+use tauri_specta::{collect_commands, Builder};
+use tokio::sync::Semaphore;
+
+const MAX_CONCURRENT_ARTIFACT_READS: usize = 16;
+
+pub mod acp;
+pub mod arena;
+pub mod automation;
+pub mod chat;
+pub mod commands;
+pub mod credentials;
+pub mod desktop;
+pub mod diagnostics;
+pub mod extensions;
+pub mod permissions;
+pub mod persistent;
+pub mod reflex;
+pub mod settings;
+pub mod state;
+pub mod swarm;
+
+pub use commands::{app_info, AppInfo};
+
+pub fn specta_builder() -> Builder<tauri::Wry> {
+    Builder::<tauri::Wry>::new()
+        .commands(collect_commands![
+            commands::app_info,
+            commands::list_projects,
+            commands::create_project,
+            commands::update_project,
+            commands::delete_project,
+            commands::list_sessions,
+            commands::create_session,
+            commands::create_agent_session,
+            commands::send_session_mail,
+            commands::list_session_mail,
+            commands::update_session_agent_config,
+            commands::get_session_worktree_status,
+            commands::apply_session_worktree,
+            commands::discard_session_worktree,
+            commands::prune_orphan_worktrees,
+            commands::delete_session,
+            commands::load_session_transcript,
+            commands::send_chat_message,
+            commands::cancel_turn,
+            commands::compact_session,
+            commands::fork_session,
+            commands::update_session_title,
+            commands::generate_session_title,
+            commands::attach_session_image,
+            commands::export_session_markdown,
+            commands::search_messages,
+            commands::list_provider_statuses,
+            commands::save_provider_api_key,
+            commands::delete_provider_api_key,
+            commands::list_subscriptions_overview,
+            commands::update_grok_oauth_config,
+            commands::update_codex_oauth_config,
+            commands::start_grok_device_flow,
+            commands::complete_grok_device_flow,
+            commands::connect_codex_subscription,
+            commands::import_external_codex_auth,
+            commands::disconnect_subscription,
+            commands::cancel_subscription_connect,
+            commands::list_credential_accounts,
+            commands::add_api_key_account,
+            commands::test_api_key_account,
+            commands::rename_credential_account,
+            commands::set_default_credential_account,
+            commands::delete_credential_account,
+            commands::complete_grok_device_flow_account,
+            commands::connect_codex_subscription_account,
+            commands::import_external_codex_auth_account,
+            commands::list_local_endpoints,
+            commands::create_local_endpoint,
+            commands::update_local_endpoint,
+            commands::delete_local_endpoint,
+            commands::discover_local_endpoints,
+            commands::upsert_local_model_override,
+            commands::delete_local_model_override,
+            commands::list_catalog_models,
+            commands::get_model_visibility,
+            commands::update_model_visibility,
+            commands::get_permission_policy,
+            commands::update_permission_policy,
+            commands::reset_project_permission_policy,
+            commands::resolve_interrupt,
+            commands::list_checkpoints,
+            commands::preview_restore_checkpoint,
+            commands::restore_checkpoint,
+            commands::undo_last_checkpoint,
+            commands::undo_to_message,
+            commands::open_path_in_os,
+            commands::list_session_plans,
+            commands::decide_plan,
+            commands::list_pending_reviews,
+            commands::approve_review_proposal,
+            commands::reject_review_proposal,
+            commands::get_memory_contents,
+            commands::save_memory_content,
+            commands::get_archivist_config,
+            commands::update_archivist_config,
+            commands::list_memory_auto_writes,
+            commands::undo_memory_auto_write,
+            commands::consolidate_memory,
+            commands::get_policy_overview,
+            commands::save_policy_content,
+            commands::rollback_policy_version,
+            commands::preview_policy_evolve,
+            commands::run_policy_evolve,
+            commands::list_active_skills,
+            commands::list_plugins,
+            commands::install_plugin_from_folder,
+            commands::install_plugin_from_github,
+            commands::set_plugin_enabled,
+            commands::uninstall_plugin,
+            commands::list_mcp_servers,
+            commands::approve_mcp_stdio_server,
+            commands::refresh_mcp_server_tools,
+            commands::save_user_mcp_server,
+            commands::set_user_mcp_server_enabled,
+            commands::delete_user_mcp_server,
+            commands::search_mcp_registry,
+            commands::list_schedules,
+            commands::create_schedule,
+            commands::update_schedule,
+            commands::delete_schedule,
+            commands::pause_schedule,
+            commands::resume_schedule,
+            commands::run_schedule_now,
+            commands::list_schedule_runs,
+            commands::list_project_hooks,
+            commands::approve_hooks_dir,
+            commands::revoke_hooks_dir,
+            commands::run_diagnostics,
+            commands::run_storage_gc,
+            commands::run_secret_scrub,
+            commands::get_trajectory_config,
+            commands::set_trajectory_config,
+            commands::get_trajectory_stats,
+            commands::export_trajectories_jsonl,
+            commands::clear_trajectories,
+            commands::get_desktop_preferences,
+            commands::update_desktop_preferences,
+            commands::check_for_updates,
+            commands::install_available_update,
+            commands::relaunch_app,
+            commands::get_web_search_config,
+            commands::save_web_search_config,
+            commands::get_subagent_role_routes,
+            commands::save_subagent_role_routes,
+            commands::get_acp_runtime_status,
+            commands::refresh_acp_models,
+            commands::start_acp_login,
+            commands::set_acp_binary_path,
+            commands::get_lsp_status,
+            commands::update_lsp_config,
+            commands::get_browser_runtime_status,
+            commands::update_browser_config,
+            commands::close_session_browser,
+            commands::compile_reflex_from_session,
+            commands::list_reflexes,
+            commands::save_reflex,
+            commands::delete_reflex,
+            commands::run_reflex,
+            commands::cancel_reflex_run,
+            commands::list_reflex_runs,
+            commands::list_execution_modes,
+            commands::get_arena_defaults,
+            commands::save_arena_defaults,
+            commands::run_arena,
+            commands::get_arena_run,
+            commands::cancel_arena_run,
+            commands::discard_arena_run,
+            commands::apply_arena_lane,
+            commands::graft_arena_lanes,
+            commands::apply_arena_graft,
+            commands::get_persistent_defaults,
+            commands::save_persistent_defaults,
+            commands::start_persistent_run,
+            commands::resume_persistent_run,
+            commands::pause_persistent_run,
+            commands::steer_persistent_run,
+            commands::cancel_persistent_run,
+            commands::apply_persistent_run,
+            commands::discard_persistent_run,
+            commands::get_persistent_run_by_session,
+            commands::get_swarm_defaults,
+            commands::save_swarm_defaults,
+            commands::run_swarm,
+            commands::cancel_swarm_run,
+            commands::cancel_swarm_worker,
+            commands::send_swarm_message,
+            commands::apply_swarm_run,
+            commands::discard_swarm_run,
+            commands::get_swarm_run_by_session,
+        ])
+        .typ::<crate::reflex::ReflexRunEvent>()
+        .typ::<seri_core::ModeProgressEvent>()
+        .typ::<desktop::UpdateProgressEvent>()
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    let builder = specta_builder();
+
+    #[cfg(debug_assertions)]
+    {
+        let bindings_path =
+            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../src/bindings/tauri.ts");
+        builder
+            .export(Typescript::default(), bindings_path)
+            .expect("failed to export TypeScript bindings");
+    }
+
+    let artifact_semaphore = Arc::new(Semaphore::new(MAX_CONCURRENT_ARTIFACT_READS));
+
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_opener::init())
+        .plugin(
+            tauri_plugin_global_shortcut::Builder::new()
+                .with_handler(|app, _shortcut, event| {
+                    if event.state() == tauri_plugin_global_shortcut::ShortcutState::Pressed {
+                        desktop::reveal_main_window(app);
+                    }
+                })
+                .build(),
+        )
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                if window.label() == "main" {
+                    let state = window.app_handle().state::<state::AppState>();
+                    if desktop::should_hide_on_close_request(&state) {
+                        api.prevent_close();
+                        let _ = window.hide();
+                    } else {
+                        state.trajectories.flush_blocking_if_outside_runtime();
+                        let acp = state.acp.clone();
+                        let lsp = state.lsp.clone();
+                        let browser = state.browser.clone();
+                        let trajectories = state.trajectories.clone();
+                        tauri::async_runtime::spawn(async move {
+                            trajectories.shutdown().await;
+                            acp.shutdown().await;
+                            lsp.shutdown_all().await;
+                            browser.shutdown_all().await;
+                        });
+                    }
+                }
+            }
+        })
+        .register_asynchronous_uri_scheme_protocol(
+            "seri-artifact",
+            move |ctx, request, responder| {
+                let app_handle = ctx.app_handle().clone();
+                let uri = request.uri().to_string();
+                let semaphore = Arc::clone(&artifact_semaphore);
+                tauri::async_runtime::spawn(async move {
+                    let response = match app_handle
+                        .try_state::<state::AppState>()
+                        .map(|s| s.inner().clone())
+                    {
+                        None => state::artifact_error_response(
+                            tauri::http::StatusCode::SERVICE_UNAVAILABLE,
+                            "application state unavailable",
+                        ),
+                        Some(app_state) => match semaphore.acquire_owned().await {
+                            Err(_) => state::artifact_error_response(
+                                tauri::http::StatusCode::SERVICE_UNAVAILABLE,
+                                "artifact protocol unavailable",
+                            ),
+                            Ok(_permit) => match tokio::task::spawn_blocking(move || {
+                                state::handle_artifact_request(&app_state, &uri)
+                            })
+                            .await
+                            {
+                                Ok(resp) => resp,
+                                Err(_) => state::artifact_error_response(
+                                    tauri::http::StatusCode::INTERNAL_SERVER_ERROR,
+                                    "artifact worker failed",
+                                ),
+                            },
+                        },
+                    };
+                    responder.respond(response);
+                });
+            },
+        )
+        .invoke_handler(builder.invoke_handler())
+        .setup(move |app| {
+            let data_dir = state::resolve_data_dir(app.handle())?;
+            let app_state = state::AppState::init(data_dir).map_err(|err| err.to_string())?;
+            let event_handle = app.handle().clone();
+            app_state.set_ui_event_emitter(Arc::new(move |event_name, payload| {
+                let _ = event_handle.emit(event_name, payload);
+            }));
+            let desktop_prefs =
+                desktop::get_desktop_preferences_impl(&app_state).unwrap_or_default();
+            let scheduler_cancel = app_state.scheduler_cancel.clone();
+            let trajectories_bg = app_state.trajectories.clone();
+            let db_bg = app_state.db.clone();
+            tauri::async_runtime::spawn(async move {
+                trajectories_bg.ensure_background_writer();
+                let _ = tokio::task::spawn_blocking(move || {
+                    let _ = db_bg.mark_interrupted_persistent_runs_paused();
+                })
+                .await;
+            });
+            app.manage(app_state);
+            desktop::register_updater_if_configured(app.handle())?;
+            desktop::sync_system_tray(app.handle(), desktop_prefs.tray_enabled);
+            if let Err(err) = desktop::sync_quick_launcher_shortcut(
+                app.handle(),
+                desktop_prefs.quick_launcher_shortcut.as_deref(),
+            ) {
+                eprintln!("[seri-desktop] {err}");
+            }
+            automation::spawn_scheduler_loop(
+                app.handle().clone(),
+                scheduler_cancel,
+                Arc::new(|handle, schedule, run| {
+                    let app_state = handle.state::<state::AppState>();
+                    let (title, body) = match run.status {
+                        ScheduleRunStatus::Ok => (
+                            format!("Scheduled task finished: {}", schedule.name),
+                            run.summary
+                                .clone()
+                                .unwrap_or_else(|| "Completed successfully.".to_string()),
+                        ),
+                        _ => (
+                            format!("Scheduled task failed: {}", schedule.name),
+                            run.error
+                                .clone()
+                                .unwrap_or_else(|| "Run did not complete.".to_string()),
+                        ),
+                    };
+                    desktop::notify_if_unfocused(handle, &app_state, &title, &body);
+                }),
+            );
+            builder.mount_events(app);
+            Ok(())
+        })
+        .run(tauri::generate_context!())
+        .expect("error while running Seri");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    fn normalize_newlines(content: &str) -> String {
+        content.replace("\r\n", "\n")
+    }
+
+    #[test]
+    fn app_info_returns_package_metadata() {
+        let info = app_info();
+        assert_eq!(info.name, "Seri");
+        assert_eq!(info.version, env!("CARGO_PKG_VERSION"));
+        assert_eq!(info.platform, std::env::consts::OS);
+    }
+
+    #[test]
+    fn typescript_bindings_are_up_to_date() {
+        let bindings_path =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../src/bindings/tauri.ts");
+        let temp_path =
+            std::env::temp_dir().join(format!("seri-desk-bindings-{}.ts", std::process::id()));
+
+        specta_builder()
+            .export(Typescript::default(), &temp_path)
+            .expect("failed to export TypeScript bindings");
+
+        let generated = normalize_newlines(
+            &std::fs::read_to_string(&temp_path).expect("failed to read generated bindings"),
+        );
+        let _ = std::fs::remove_file(&temp_path);
+
+        if std::env::var_os("UPDATE_BINDINGS").is_some()
+            || std::env::var_os("REGENERATE_BINDINGS").is_some()
+        {
+            if let Some(parent) = bindings_path.parent() {
+                std::fs::create_dir_all(parent).expect("failed to create bindings directory");
+            }
+            std::fs::write(&bindings_path, &generated).expect("failed to write bindings");
+            return;
+        }
+
+        let committed = normalize_newlines(&std::fs::read_to_string(&bindings_path).expect(
+            "src/bindings/tauri.ts is missing; run UPDATE_BINDINGS=1 cargo test to generate it",
+        ));
+
+        assert_eq!(
+            committed, generated,
+            "src/bindings/tauri.ts is out of date; run UPDATE_BINDINGS=1 cargo test to regenerate"
+        );
+    }
+}
