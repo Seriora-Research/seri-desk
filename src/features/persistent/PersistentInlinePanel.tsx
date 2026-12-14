@@ -371,13 +371,6 @@ export const PersistentInlinePanel = memo(function PersistentInlinePanel({
         </div>
       )}
 
-      {/* Quiet steering hint while active */}
-      {isActive && (
-        <p className="pl-5 text-[11px] text-[var(--ds-text-muted)]">
-          Send a message below anytime to steer the next cycle without interrupting current work.
-        </p>
-      )}
-
       {/* Applied confirmation */}
       {(appliedNotice || run.applied) && (
         <div className="ml-1.5 flex flex-wrap items-center gap-2 border-l border-[var(--ds-status-green-mid)] pl-4 text-[11.5px] text-[var(--ds-success-text)]">
@@ -391,7 +384,7 @@ export const PersistentInlinePanel = memo(function PersistentInlinePanel({
           </span>
           <span className="inline-flex items-center gap-1 text-[var(--ds-text-muted)]">
             <Undo2 className="h-3 w-3" />
-            <span>Type /undo anytime to revert.</span>
+            <span>/undo ready</span>
           </span>
         </div>
       )}

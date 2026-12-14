@@ -192,22 +192,17 @@ export function ArenaModal() {
             <div className="flex h-8 w-8 items-center justify-center rounded-[6px] bg-[var(--ds-bg-recessed)] text-[var(--ds-text-primary)]">
               <Swords className="h-4 w-4" strokeWidth={1.7} />
             </div>
-            <div>
-              <div className="flex items-center gap-2">
-                <h2 className="text-[14.5px] font-semibold tracking-[-0.02em] text-[var(--ds-text-primary)]">
-                  Arena
-                </h2>
-                <span className="rounded-full bg-[var(--ds-bg-recessed)] px-2 py-0.5 font-mono text-[10px] text-[var(--ds-text-secondary)]">
-                  {isolation === "overlay-cow" ? "Overlay CoW" : "Read-Only"}
-                </span>
-              </div>
-              <p className="text-[11.5px] text-[var(--ds-text-muted)]">
-                Configure default contenders once — then run{" "}
-                <span className="font-mono text-[var(--ds-text-secondary)]">
-                  /arena &lt;task&gt;
-                </span>{" "}
-                from any chat to race inline in a dedicated conversation.
-              </p>
+            <div className="flex items-center gap-2">
+              <h2 className="text-[14.5px] font-semibold tracking-[-0.02em] text-[var(--ds-text-primary)]">
+                Arena
+              </h2>
+              <span className="rounded-full bg-[var(--ds-bg-recessed)] px-2 py-0.5 font-mono text-[10px] text-[var(--ds-text-secondary)]">
+                {isolation === "overlay-cow" ? "Overlay CoW" : "Read-Only"}
+              </span>
+              <InfoTooltip
+                label="Arena"
+                text="Race models in parallel in a dedicated conversation. Save defaults once, then run /arena <task> from any chat."
+              />
             </div>
           </div>
 
@@ -244,21 +239,12 @@ export function ArenaModal() {
           <div data-testid="arena-launcher" className="space-y-5 pb-2">
             {/* Prompt */}
             <div className="space-y-2">
-              <div className="flex items-center gap-1.5">
-                <label
-                  htmlFor="arena-prompt-input"
-                  className="block text-[11.5px] font-medium text-[var(--ds-text-secondary)]"
-                >
-                  Task Prompt{" "}
-                  <span className="font-normal text-[var(--ds-text-muted)]">
-                    (or leave blank to save defaults)
-                  </span>
-                </label>
-                <InfoTooltip
-                  label="Task Prompt"
-                  text="The exact same task sent simultaneously to every competing model so you can compare or combine their outputs."
-                />
-              </div>
+              <label
+                htmlFor="arena-prompt-input"
+                className="block text-[11.5px] font-medium text-[var(--ds-text-secondary)]"
+              >
+                Task Prompt
+              </label>
               <textarea
                 id="arena-prompt-input"
                 data-testid="arena-prompt-input"
@@ -297,8 +283,7 @@ export function ArenaModal() {
 
               {selectableModels.length === 0 ? (
                 <div className="rounded-[12px] bg-[var(--ds-bg-recessed)] px-4 py-3 text-[12px] text-[var(--ds-text-muted)]">
-                  Configure at least one provider, subscription, or local endpoint in Settings to
-                  race models.
+                  Connect a provider, subscription, or local endpoint in Settings first.
                 </div>
               ) : (
                 <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
@@ -338,18 +323,12 @@ export function ArenaModal() {
             {isolation === "overlay-cow" && selectableModels.length > 0 && (
               <div className="space-y-2.5 rounded-[12px] bg-[var(--ds-bg-recessed)] p-3.5">
                 <div className="flex items-center justify-between gap-3">
-                  <div>
-                    <div className="flex items-center gap-1.5 text-[12px] font-medium text-[var(--ds-text-primary)]">
-                      <span>Auto-combine best parts</span>
-                      <InfoTooltip
-                        label="Auto-combine best parts"
-                        text="Uses the Judge model to synthesize the strongest ideas from every contender into one reviewable patch."
-                      />
-                    </div>
-                    <p className="text-[11px] text-[var(--ds-text-muted)]">
-                      Automatically synthesize a combined patch preview after models finish — you
-                      still approve before any file is written.
-                    </p>
+                  <div className="flex items-center gap-1.5 text-[12px] font-medium text-[var(--ds-text-primary)]">
+                    <span>Auto-combine best parts</span>
+                    <InfoTooltip
+                      label="Auto-combine best parts"
+                      text="Uses the Judge model to synthesize the strongest ideas from every contender into one reviewable patch. You approve before any file is written."
+                    />
                   </div>
                   <button
                     type="button"
@@ -426,11 +405,6 @@ export function ArenaModal() {
                     <span>Read-Only</span>
                   </button>
                 </div>
-                <p className="text-[11px] leading-relaxed text-[var(--ds-text-muted)]">
-                  {isolation === "overlay-cow"
-                    ? "Copy-on-Write overlay per model. Real files stay untouched until Apply."
-                    : "Zero-copy read-only analysis across models."}
-                </p>
               </div>
 
               {isolation === "overlay-cow" && (
@@ -445,7 +419,7 @@ export function ArenaModal() {
                     </label>
                     <InfoTooltip
                       label="Verify Command"
-                      text="Command run automatically against each contender's overlay (e.g. cargo test) to score real pass/fail."
+                      text="Command run automatically in an isolated shadow slot against each contender's overlay (e.g. cargo test) to score pass/fail."
                     />
                   </div>
                   <input
@@ -457,9 +431,6 @@ export function ArenaModal() {
                     placeholder="cargo test  or  pnpm test"
                     className="ds-input w-full px-3.5 py-2 font-mono text-[12px]"
                   />
-                  <p className="text-[11px] leading-relaxed text-[var(--ds-text-muted)]">
-                    Runs in a warm shadow slot (inherits Cargo target &amp; links node_modules).
-                  </p>
                 </div>
               )}
             </div>
@@ -467,10 +438,7 @@ export function ArenaModal() {
         </div>
 
         {/* Soft footer */}
-        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--ds-border-color)] bg-[var(--ds-bg-subtle)] px-6 py-3.5">
-          <span className="text-[11.5px] text-[var(--ds-text-muted)]">
-            Creates a dedicated Arena conversation with a full decision audit trail.
-          </span>
+        <div className="flex flex-wrap items-center justify-end gap-2 border-t border-[var(--ds-border-color)] bg-[var(--ds-bg-subtle)] px-6 py-3.5">
           <div className="flex items-center gap-2">
             <Button
               data-testid="arena-save-defaults-btn"

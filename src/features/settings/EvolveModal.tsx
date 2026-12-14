@@ -16,7 +16,7 @@ import type {
   PolicyEvolveReport_Serialize,
   PolicyEvolveStage,
 } from "../../bindings/tauri";
-import { Badge, Button, Modal } from "../../components/ui";
+import { Badge, Button, InfoTooltip, Modal } from "../../components/ui";
 import { formatError } from "../../lib/ipc";
 import { useAppSelector } from "../../stores/appStore";
 import { type AvailableModelOption, getAvailableCatalogModels } from "../chat/chatModels";
@@ -190,17 +190,18 @@ export function EvolveModal() {
       className="max-w-lg"
     >
       <div className="flex flex-col gap-5 p-6">
-        <div className="flex items-start justify-between gap-3">
-          <div>
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex items-center gap-1.5">
             <h2
               id="evolve-modal-title"
               className="text-[15px] font-semibold tracking-[-0.02em] text-[var(--ds-text-primary)]"
             >
               Evolve Harness Policy
             </h2>
-            <p className="mt-0.5 text-xs text-[var(--ds-text-secondary)]">
-              Analyze past sessions and propose global harness rules for manual review.
-            </p>
+            <InfoTooltip
+              label="Evolve Harness Policy"
+              text="Analyzes secret-redacted, summarized tool traces (never raw file bodies) and stages proposed global harness rules in Pending Review."
+            />
           </div>
           <button
             type="button"
@@ -212,9 +213,15 @@ export function EvolveModal() {
           </button>
         </div>
         <div className="flex flex-col gap-2">
-          <span className="text-[11px] font-medium text-[var(--ds-text-secondary)]">
-            Target executor tier
-          </span>
+          <div className="flex items-center gap-1.5">
+            <span className="text-[11px] font-medium text-[var(--ds-text-secondary)]">
+              Target executor tier
+            </span>
+            <InfoTooltip
+              label="Target executor tier"
+              text={`${TIER_OPTIONS.find((t) => t.id === targetTier)?.hint ?? ""}. Trajectories from weaker tiers are never promoted into stronger tiers.`}
+            />
+          </div>
           <div className="grid grid-cols-3 gap-1.5 rounded-[6px] bg-[var(--ds-bg-recessed)] p-1">
             {TIER_OPTIONS.map((opt) => {
               const active = targetTier === opt.id;
@@ -236,24 +243,15 @@ export function EvolveModal() {
               );
             })}
           </div>
-          <p className="text-[11px] text-[var(--ds-text-muted)]">
-            {TIER_OPTIONS.find((t) => t.id === targetTier)?.hint}. Trajectories from weaker tiers
-            are never promoted into stronger tiers.
-          </p>
         </div>
 
         <div className="flex flex-col gap-1.5">
-          <div className="flex items-center justify-between gap-2">
-            <label
-              htmlFor="evolve-analyzer-select"
-              className="text-[11px] font-medium text-[var(--ds-text-secondary)]"
-            >
-              Analyzer model
-            </label>
-            <span className="text-[10.5px] text-[var(--ds-text-muted)]">
-              Frontier model recommended
-            </span>
-          </div>
+          <label
+            htmlFor="evolve-analyzer-select"
+            className="text-[11px] font-medium text-[var(--ds-text-secondary)]"
+          >
+            Analyzer model
+          </label>
           {availableModels.length > 0 ? (
             <select
               id="evolve-analyzer-select"
@@ -332,13 +330,6 @@ export function EvolveModal() {
             {preview.blockedReason}
           </p>
         )}
-
-        <p className="text-[11px] leading-relaxed text-[var(--ds-text-muted)]">
-          Only secret-redacted, summarized tool traces (never raw file bodies) are sent to the
-          selected model. Every proposed change lands in{" "}
-          <strong className="font-medium text-[var(--ds-text-primary)]">Pending Review</strong> for
-          manual approval.
-        </p>
 
         {localError && (
           <div

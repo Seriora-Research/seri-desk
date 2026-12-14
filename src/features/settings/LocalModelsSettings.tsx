@@ -6,7 +6,7 @@ import type {
   LocalModelOverrideRecord_Serialize,
   LocalPreset,
 } from "../../bindings/tauri";
-import { Badge, Button, Input } from "../../components/ui";
+import { Badge, Button, InfoTooltip, Input } from "../../components/ui";
 import { formatError } from "../../lib/ipc";
 import { useAppSelector } from "../../stores/appStore";
 
@@ -552,32 +552,6 @@ export function LocalModelsSettings() {
 
   return (
     <div className="flex flex-col gap-6" data-testid="local-models-settings">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <h3 className="text-[13px] font-semibold tracking-[-0.015em] text-[var(--ds-text-primary)]">
-            Local Models
-          </h3>
-          <p className="mt-0.5 text-xs text-[var(--ds-text-secondary)]">
-            Connect Ollama, LM Studio, llama.cpp, or any OpenAI-compatible server. Local models
-            never fall back to cloud providers.
-          </p>
-        </div>
-
-        <Button
-          variant="ghost"
-          size="sm"
-          data-testid="local-refresh-btn"
-          disabled={localLoading}
-          onClick={() => void handleRefresh()}
-        >
-          <RefreshCw
-            className={`h-3 w-3 ${localLoading ? "animate-spin" : ""}`}
-            strokeWidth={1.5}
-          />
-          <span>Refresh Discovery</span>
-        </Button>
-      </div>
-
       <div className="flex flex-wrap items-center gap-2">
         {QUICK_PRESETS.map((spec) => (
           <Button
@@ -602,6 +576,26 @@ export function LocalModelsSettings() {
         >
           <Plus className="h-3 w-3" strokeWidth={1.75} />
           <span>Custom Endpoint</span>
+        </Button>
+
+        <InfoTooltip
+          label="Local Models"
+          text="Connect Ollama, LM Studio, llama.cpp, or any OpenAI-compatible server. Local models never fall back to cloud providers."
+        />
+
+        <Button
+          variant="ghost"
+          size="sm"
+          data-testid="local-refresh-btn"
+          disabled={localLoading}
+          onClick={() => void handleRefresh()}
+          className="ml-auto"
+        >
+          <RefreshCw
+            className={`h-3 w-3 ${localLoading ? "animate-spin" : ""}`}
+            strokeWidth={1.5}
+          />
+          <span>Refresh Discovery</span>
         </Button>
       </div>
 
@@ -678,10 +672,7 @@ export function LocalModelsSettings() {
 
       <div className="border-t border-[var(--ds-border-color)] pt-4">
         {localDiscoveries.length === 0 ? (
-          <p className="py-2 text-xs text-[var(--ds-text-muted)]">
-            No local endpoints configured yet. Add Ollama, LM Studio, llama.cpp, or a custom
-            OpenAI-compatible endpoint above.
-          </p>
+          <p className="py-2 text-xs text-[var(--ds-text-muted)]">No local endpoints configured.</p>
         ) : (
           <div className="divide-y divide-[var(--ds-border-color)]">
             {localDiscoveries.map((discovery) => (

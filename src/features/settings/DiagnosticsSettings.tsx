@@ -25,7 +25,7 @@ import type {
   DiagnosticStatus,
   UpdateStatusKind,
 } from "../../bindings/tauri";
-import { Badge, Button, Input } from "../../components/ui";
+import { Badge, Button, InfoTooltip, Input } from "../../components/ui";
 import { formatError } from "../../lib/ipc";
 import { type ThemePreference, useTheme } from "../../lib/theme";
 import { useAppSelector } from "../../stores/appStore";
@@ -603,6 +603,10 @@ export function DiagnosticsSettings() {
             <h4 className="text-[13px] font-semibold tracking-[-0.015em] text-[var(--ds-text-primary)]">
               Trajectory Telemetry
             </h4>
+            <InfoTooltip
+              label="Trajectory Telemetry"
+              text="Records local, secret-redacted tool/turn metrics (never file bodies) to power offline harness policy evolution."
+            />
           </div>
           <span
             data-testid="trajectory-stats-summary"
@@ -613,11 +617,6 @@ export function DiagnosticsSettings() {
               : "0 session(s) · 0 event(s)"}
           </span>
         </div>
-
-        <p className="text-[11px] text-[var(--ds-text-secondary)]">
-          Records local, secret-redacted tool/turn metrics (never file bodies) to power offline
-          harness policy evolution.
-        </p>
 
         <div className="flex flex-wrap items-center justify-between gap-3 py-1">
           <div className="flex items-center gap-2">
@@ -723,12 +722,7 @@ export function DiagnosticsSettings() {
           <div className="flex flex-wrap items-center justify-between gap-3 py-3 first:pt-1">
             <div className="flex min-w-0 items-center gap-2.5">
               <Sun className="h-3.5 w-3.5 shrink-0 text-[var(--ds-text-muted)]" strokeWidth={1.5} />
-              <div className="min-w-0">
-                <div className="text-xs font-medium text-[var(--ds-text-primary)]">Appearance</div>
-                <p className="text-[11px] text-[var(--ds-text-secondary)]">
-                  Choose Light, Dark, or match your operating system theme.
-                </p>
-              </div>
+              <div className="text-xs font-medium text-[var(--ds-text-primary)]">Appearance</div>
             </div>
             <fieldset
               aria-label="Appearance theme"
@@ -758,19 +752,18 @@ export function DiagnosticsSettings() {
           </div>
 
           <div className="flex items-center justify-between gap-3 py-3">
-            <div className="flex min-w-0 items-center gap-2.5">
+            <div className="flex min-w-0 items-center gap-2">
               <Bell
                 className="h-3.5 w-3.5 shrink-0 text-[var(--ds-text-muted)]"
                 strokeWidth={1.5}
               />
-              <div className="min-w-0">
-                <div className="text-xs font-medium text-[var(--ds-text-primary)]">
-                  Background OS notifications
-                </div>
-                <p className="text-[11px] text-[var(--ds-text-secondary)]">
-                  Notify when an unfocused turn, approval gate, or scheduled run needs attention.
-                </p>
-              </div>
+              <span className="text-xs font-medium text-[var(--ds-text-primary)]">
+                Background OS notifications
+              </span>
+              <InfoTooltip
+                label="Background OS notifications"
+                text="Notify when an unfocused turn, approval gate, or scheduled run needs attention."
+              />
             </div>
             <button
               type="button"
@@ -789,20 +782,18 @@ export function DiagnosticsSettings() {
           </div>
 
           <div className="flex items-center justify-between gap-3 py-3">
-            <div className="flex min-w-0 items-center gap-2.5">
+            <div className="flex min-w-0 items-center gap-2">
               <Monitor
                 className="h-3.5 w-3.5 shrink-0 text-[var(--ds-text-muted)]"
                 strokeWidth={1.5}
               />
-              <div className="min-w-0">
-                <div className="text-xs font-medium text-[var(--ds-text-primary)]">
-                  System tray icon (keep Scheduler alive)
-                </div>
-                <p className="text-[11px] text-[var(--ds-text-secondary)]">
-                  Keep Seri running in the system tray so scheduled tasks stay active when the
-                  window is closed.
-                </p>
-              </div>
+              <span className="text-xs font-medium text-[var(--ds-text-primary)]">
+                System tray icon
+              </span>
+              <InfoTooltip
+                label="System tray icon"
+                text="Keep Seri running in the system tray so scheduled tasks stay active when the window is closed."
+              />
             </div>
             <button
               type="button"
@@ -821,20 +812,18 @@ export function DiagnosticsSettings() {
           </div>
 
           <div className="flex flex-col gap-2.5 py-3">
-            <div className="flex min-w-0 items-center gap-2.5">
+            <div className="flex min-w-0 items-center gap-2">
               <Keyboard
                 className="h-3.5 w-3.5 shrink-0 text-[var(--ds-text-muted)]"
                 strokeWidth={1.5}
               />
-              <div className="min-w-0">
-                <div className="text-xs font-medium text-[var(--ds-text-primary)]">
-                  Quick launcher shortcut
-                </div>
-                <p className="text-[11px] text-[var(--ds-text-secondary)]">
-                  Global OS hotkey to reveal and focus Seri from anywhere (e.g. Alt+Space or
-                  Ctrl+Shift+Space).
-                </p>
-              </div>
+              <span className="text-xs font-medium text-[var(--ds-text-primary)]">
+                Quick launcher shortcut
+              </span>
+              <InfoTooltip
+                label="Quick launcher shortcut"
+                text="Global OS hotkey to reveal and focus Seri from anywhere (e.g. Alt+Space or Ctrl+Shift+Space)."
+              />
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
@@ -914,9 +903,15 @@ export function DiagnosticsSettings() {
                     );
                   })()
                 ) : (
-                  <span className="text-[11px] text-[var(--ds-text-muted)]">
-                    Signed updates via GitHub Releases (Tauri Updater).
-                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-xs font-medium text-[var(--ds-text-primary)]">
+                      App updates
+                    </span>
+                    <InfoTooltip
+                      label="App updates"
+                      text="Checks GitHub Releases for signed updates and installs them in place."
+                    />
+                  </div>
                 )}
               </div>
 

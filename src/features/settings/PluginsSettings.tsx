@@ -16,7 +16,7 @@ import type {
   HooksTrustStatusView_Serialize,
   McpKeyValueInput,
 } from "../../bindings/tauri";
-import { Button, Input } from "../../components/ui";
+import { Button, InfoTooltip, Input } from "../../components/ui";
 import { formatError } from "../../lib/ipc";
 import { useAppSelector } from "../../stores/appStore";
 import { HookReviewModal } from "./HookReviewModal";
@@ -405,11 +405,15 @@ export function PluginsSettings() {
           {/* MCP Servers */}
           <div className="flex flex-col gap-3">
             <div className="flex items-center justify-between gap-2">
-              <div className="flex items-baseline gap-2">
+              <div className="flex items-center gap-2">
                 <h4 className="text-[13px] font-semibold tracking-[-0.015em] text-[var(--ds-text-primary)]">
                   MCP Servers
                 </h4>
                 <span className="text-[11px] text-[var(--ds-text-muted)]">{mcpServers.length}</span>
+                <InfoTooltip
+                  label="MCP Servers"
+                  text="Add servers here or place manifests in .seri/mcp/. Secrets marked private are stored in your OS Keychain."
+                />
               </div>
               <div className="flex items-center gap-1.5">
                 <Button
@@ -484,9 +488,6 @@ export function PluginsSettings() {
                       Stdio
                     </button>
                   </div>
-                  <span className="text-[11px] text-[var(--ds-text-muted)]">
-                    Secrets are stored in the OS Keychain
-                  </span>
                 </div>
 
                 <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
@@ -607,11 +608,7 @@ export function PluginsSettings() {
             )}
 
             {mcpServers.length === 0 ? (
-              <p className="py-3 text-xs text-[var(--ds-text-muted)]">
-                No MCP servers configured yet. Click{" "}
-                <span className="font-medium text-[var(--ds-text-primary)]">Add MCP</span> or add
-                manifests in <code className="font-mono">.seri/mcp/</code>.
-              </p>
+              <p className="py-3 text-xs text-[var(--ds-text-muted)]">No MCP servers configured.</p>
             ) : (
               <div className="divide-y divide-[var(--ds-border-color)]">
                 {mcpServers.map((server) => (
@@ -909,25 +906,19 @@ export function PluginsSettings() {
             data-testid="hooks-trust-section"
             className="flex flex-col gap-3 border-t border-[var(--ds-border-color)] pt-6"
           >
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-baseline gap-2">
-                <h4 className="text-[13px] font-semibold tracking-[-0.015em] text-[var(--ds-text-primary)]">
-                  Hooks Trust
-                </h4>
-                <span className="text-[11px] text-[var(--ds-text-muted)]">
-                  {projectHooks.length}
-                </span>
-              </div>
-              <span className="font-mono text-[10.5px] text-[var(--ds-text-muted)]">
-                SHA-256 content-pinned
-              </span>
+            <div className="flex items-center gap-2">
+              <h4 className="text-[13px] font-semibold tracking-[-0.015em] text-[var(--ds-text-primary)]">
+                Hooks Trust
+              </h4>
+              <span className="text-[11px] text-[var(--ds-text-muted)]">{projectHooks.length}</span>
+              <InfoTooltip
+                label="Hooks Trust"
+                text="Discovers hook directories in .seri/hooks/ and enabled plugins. Every script is SHA-256 content-pinned before execution."
+              />
             </div>
 
             {projectHooks.length === 0 ? (
-              <p className="py-2 text-xs text-[var(--ds-text-muted)]">
-                No hook directories discovered in <code className="font-mono">.seri/hooks/</code> or
-                enabled plugins.
-              </p>
+              <p className="py-2 text-xs text-[var(--ds-text-muted)]">No hooks discovered.</p>
             ) : (
               <div className="divide-y divide-[var(--ds-border-color)]">
                 {projectHooks.map((hook, index) => {

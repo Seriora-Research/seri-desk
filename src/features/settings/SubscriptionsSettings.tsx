@@ -20,7 +20,7 @@ import type {
   SubscriptionAccountView_Serialize,
 } from "../../bindings/tauri";
 import { ProviderLogo } from "../../components/ProviderLogo";
-import { Badge, Button, Input } from "../../components/ui";
+import { Badge, Button, InfoTooltip, Input } from "../../components/ui";
 import { formatError } from "../../lib/ipc";
 import { useAppSelector } from "../../stores/appStore";
 import { AccountLabelEditor } from "./AccountLabelEditor";
@@ -420,16 +420,6 @@ export function SubscriptionsSettings() {
 
   return (
     <div className="flex flex-col gap-5" data-testid="subscriptions-settings">
-      <div>
-        <h3 className="text-[13px] font-semibold tracking-[-0.015em] text-[var(--ds-text-primary)]">
-          Consumer Subscriptions
-        </h3>
-        <p className="mt-0.5 text-xs text-[var(--ds-text-secondary)]">
-          Connect one or more ChatGPT or Grok subscriptions via OAuth. Subscription requests never
-          silently fall back to a metered API key.
-        </p>
-      </div>
-
       {loadError && (
         <div
           role="alert"
@@ -449,6 +439,10 @@ export function SubscriptionsSettings() {
             <h4 className="text-[13px] font-semibold tracking-[-0.015em] text-[var(--ds-text-primary)]">
               Connect a Subscription
             </h4>
+            <InfoTooltip
+              label="Consumer Subscriptions"
+              text="Connect ChatGPT or Grok plans via OAuth. Subscription requests never silently fall back to a metered API key."
+            />
           </div>
           <Badge dotColor="var(--ds-status-blue)">OAuth Sub</Badge>
         </div>
@@ -759,9 +753,7 @@ export function SubscriptionsSettings() {
         {subscriptionsLoading && !credentialAccounts ? (
           <p className="py-2 text-xs text-[var(--ds-text-muted)]">Loading subscriptions...</p>
         ) : subscriptions.length === 0 ? (
-          <p className="py-2 text-xs text-[var(--ds-text-muted)]">
-            No subscriptions connected yet. Choose ChatGPT or Grok above to add an account.
-          </p>
+          <p className="py-2 text-xs text-[var(--ds-text-muted)]">No subscriptions connected.</p>
         ) : (
           <div className="divide-y divide-[var(--ds-border-color)]">
             {subscriptions.map((account) => {
@@ -868,6 +860,10 @@ export function SubscriptionsSettings() {
             <h4 className="text-[13px] font-semibold tracking-[-0.015em] text-[var(--ds-text-primary)]">
               Google Antigravity
             </h4>
+            <InfoTooltip
+              label="Google Antigravity"
+              text="Uses the official agy acp runtime with your Google AI Ultra / Antigravity limits. Seri never extracts or stores Google OAuth tokens."
+            />
             <Badge dotColor="var(--ds-status-blue)">ACP</Badge>
             {acpStatus?.binaryFound ? (
               acpStatus.authenticated ? (
@@ -960,12 +956,6 @@ export function SubscriptionsSettings() {
             </Button>
           </div>
         </div>
-
-        <p className="text-xs text-[var(--ds-text-secondary)]">
-          Uses the official <code className="font-mono text-[var(--ds-text-primary)]">agy acp</code>{" "}
-          runtime with your Google AI Ultra / Antigravity limits. Seri never extracts or stores
-          Google OAuth tokens.
-        </p>
 
         {acpStatus?.binaryFound ? (
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-[var(--ds-text-muted)]">

@@ -1,7 +1,7 @@
 import { AlertCircle, Check, Code2, RefreshCw, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import type { LspLanguage, LspServerStatusView_Serialize } from "../../bindings/tauri";
-import { Badge, Button, Input } from "../../components/ui";
+import { Badge, Button, InfoTooltip, Input } from "../../components/ui";
 import { formatError } from "../../lib/ipc";
 import { useAppSelector } from "../../stores/appStore";
 
@@ -139,21 +139,19 @@ export function LspSettings() {
 
   return (
     <div data-testid="lsp-settings" className="flex flex-col gap-6">
-      <div className="flex items-start justify-between gap-4">
-        <div className="space-y-1">
-          <p className="text-[12.5px] leading-relaxed text-[var(--ds-text-secondary)]">
-            Attach lazily to local language servers for compiler diagnostics and semantic symbol
-            navigation. Zero background processes start at boot; idle servers stop after 10 minutes.
-          </p>
-          <div className="flex items-center gap-2 pt-1 text-[11.5px] text-[var(--ds-text-muted)]">
-            <span>
-              {detectedCount}/{totalCount} detected
-            </span>
-            <span>·</span>
-            <span data-testid="lsp-active-count">
-              {lspStatus?.activeServerCount ?? 0} running (lazy)
-            </span>
-          </div>
+      <div className="flex items-center justify-between gap-4">
+        <div className="flex items-center gap-2 text-[11.5px] text-[var(--ds-text-muted)]">
+          <span>
+            {detectedCount}/{totalCount} detected
+          </span>
+          <span>·</span>
+          <span data-testid="lsp-active-count">
+            {lspStatus?.activeServerCount ?? 0} running (lazy)
+          </span>
+          <InfoTooltip
+            label="Code Intelligence"
+            text="Attaches lazily to local language servers for compiler diagnostics and semantic symbol navigation. Zero processes start at boot; idle servers stop after 10 minutes."
+          />
         </div>
 
         <Button
@@ -190,13 +188,14 @@ export function LspSettings() {
 
       <section className="divide-y divide-[var(--ds-border-color)]">
         <div className="flex items-center justify-between gap-4 py-3">
-          <div className="min-w-0 space-y-0.5">
-            <div className="text-[13px] font-medium text-[var(--ds-text-primary)]">
+          <div className="flex min-w-0 items-center gap-1.5">
+            <span className="text-[13px] font-medium text-[var(--ds-text-primary)]">
               Enable LSP Intelligence
-            </div>
-            <p className="text-[12px] text-[var(--ds-text-secondary)]">
-              Allow read-only semantic tools (diagnostics, definition, references, hover).
-            </p>
+            </span>
+            <InfoTooltip
+              label="Enable LSP Intelligence"
+              text="Allow read-only semantic tools (diagnostics, definition, references, hover)."
+            />
           </div>
           <button
             type="button"
@@ -220,14 +219,14 @@ export function LspSettings() {
         </div>
 
         <div className="flex items-center justify-between gap-4 py-3">
-          <div className="min-w-0 space-y-0.5">
-            <div className="text-[13px] font-medium text-[var(--ds-text-primary)]">
+          <div className="flex min-w-0 items-center gap-1.5">
+            <span className="text-[13px] font-medium text-[var(--ds-text-primary)]">
               Auto-diagnostics after edits
-            </div>
-            <p className="text-[12px] text-[var(--ds-text-secondary)]">
-              Attach compiler errors and warnings directly to edit and write_file results (bounded
-              600 ms).
-            </p>
+            </span>
+            <InfoTooltip
+              label="Auto-diagnostics after edits"
+              text="Attach compiler errors and warnings directly to edit and write_file results (bounded 600 ms)."
+            />
           </div>
           <button
             type="button"

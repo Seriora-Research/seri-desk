@@ -168,22 +168,19 @@ export function SwarmModal() {
     >
       <div className="ds-modal ds-animate-modal flex max-h-[88vh] w-full max-w-xl flex-col overflow-hidden rounded-[12px] bg-[var(--ds-bg-elevated)] text-[var(--ds-text-primary)]">
         {/* Header */}
-        <div className="flex items-start justify-between gap-3 border-b border-[var(--ds-border-color)] px-5 pt-5 pb-3.5">
+        <div className="flex items-center justify-between gap-3 border-b border-[var(--ds-border-color)] px-5 py-4">
           <div className="flex items-center gap-2.5">
             <div className="flex h-8 w-8 items-center justify-center rounded-[6px] bg-[var(--ds-bg-recessed)] text-[var(--ds-text-primary)]">
               <Network className="h-4 w-4" strokeWidth={1.6} />
             </div>
-            <div>
+            <div className="flex items-center gap-1.5">
               <h2 className="text-[14.5px] font-semibold tracking-[-0.02em] text-[var(--ds-text-primary)]">
                 Agent Swarm
               </h2>
-              <p className="text-[11.5px] text-[var(--ds-text-muted)]">
-                Configure defaults once — then run{" "}
-                <code className="font-mono text-[var(--ds-text-secondary)]">
-                  /swarm &lt;task&gt;
-                </code>{" "}
-                from any chat.
-              </p>
+              <InfoTooltip
+                label="Agent Swarm"
+                text="Splits a task across coordinated parallel workers nested under the Swarm chat. Save defaults once, then run /swarm <task> from any chat."
+              />
             </div>
           </div>
           <button
@@ -199,21 +196,12 @@ export function SwarmModal() {
         {/* Body */}
         <div className="flex flex-1 flex-col gap-4 overflow-y-auto px-5 py-4">
           <div className="flex flex-col gap-1.5">
-            <div className="flex items-center gap-1.5">
-              <label
-                htmlFor="swarm-prompt-input"
-                className="text-[11.5px] font-medium text-[var(--ds-text-secondary)]"
-              >
-                Task Prompt{" "}
-                <span className="font-normal text-[var(--ds-text-muted)]">
-                  (leave blank to save defaults)
-                </span>
-              </label>
-              <InfoTooltip
-                label="Task Prompt"
-                text="The overall task the Coordinator will split into parallel workstreams across specialized workers."
-              />
-            </div>
+            <label
+              htmlFor="swarm-prompt-input"
+              className="text-[11.5px] font-medium text-[var(--ds-text-secondary)]"
+            >
+              Task Prompt
+            </label>
             <textarea
               id="swarm-prompt-input"
               data-testid="swarm-prompt-input"
@@ -246,17 +234,12 @@ export function SwarmModal() {
 
           <div className="flex flex-col gap-2 rounded-[12px] bg-[var(--ds-bg-recessed)] px-3.5 py-2.5">
             <div className="flex items-center justify-between">
-              <div>
-                <div className="flex items-center gap-1.5 text-[12px] font-medium text-[var(--ds-text-primary)]">
-                  <span>Dedicated Worker Model</span>
-                  <InfoTooltip
-                    label="Dedicated Worker Model"
-                    text="Optional separate model for worker sessions — e.g. a faster model for parallel coding while a frontier model coordinates."
-                  />
-                </div>
-                <div className="text-[11px] text-[var(--ds-text-muted)]">
-                  Use a different or faster model for parallel workers.
-                </div>
+              <div className="flex items-center gap-1.5 text-[12px] font-medium text-[var(--ds-text-primary)]">
+                <span>Dedicated Worker Model</span>
+                <InfoTooltip
+                  label="Dedicated Worker Model"
+                  text="Optional separate model for worker sessions — e.g. a faster model for parallel coding while a frontier model coordinates."
+                />
               </div>
               <button
                 type="button"
@@ -384,10 +367,7 @@ export function SwarmModal() {
         </div>
 
         {/* Footer */}
-        <div className="flex items-center justify-between gap-4 border-t border-[var(--ds-border-color)] bg-[var(--ds-bg-subtle)] px-5 py-3.5">
-          <span className="min-w-0 flex-1 text-[11px] text-[var(--ds-text-muted)]">
-            Workers nest cleanly under the Swarm chat in the sidebar.
-          </span>
+        <div className="flex items-center justify-end gap-4 border-t border-[var(--ds-border-color)] bg-[var(--ds-bg-subtle)] px-5 py-3.5">
           <div className="flex shrink-0 items-center gap-2">
             <button
               type="button"

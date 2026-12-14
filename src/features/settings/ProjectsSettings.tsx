@@ -11,7 +11,7 @@ import {
 } from "lucide-react";
 import { useState } from "react";
 import type { Project } from "../../bindings/tauri";
-import { Badge, Button, Input } from "../../components/ui";
+import { Badge, Button, InfoTooltip, Input } from "../../components/ui";
 import { dedupeRoots, GENERAL_PROJECT_ID } from "../../lib/ipc";
 import { useAppSelector } from "../../stores/appStore";
 
@@ -157,6 +157,12 @@ function ProjectRow({ project }: ProjectRowProps) {
               <Badge variant={isGeneral ? "subtle" : "default"}>
                 {isGeneral ? "Default" : "Workspace"}
               </Badge>
+              {isGeneral && (
+                <InfoTooltip
+                  label="General workspace"
+                  text="Always available for general conversations. Folder roots, archiving, and deletion are disabled."
+                />
+              )}
               {project.archived && <Badge variant="muted">Archived</Badge>}
             </div>
           )}
@@ -236,12 +242,7 @@ function ProjectRow({ project }: ProjectRowProps) {
         )}
       </div>
 
-      {isGeneral ? (
-        <p className="text-xs text-[var(--ds-text-muted)]">
-          Always available for general conversations. Folder roots, archiving, and deletion are
-          disabled on General.
-        </p>
-      ) : (
+      {!isGeneral && (
         <div className="ml-1 flex flex-col gap-2 border-l border-[var(--ds-border-color)] pl-3">
           <div className="flex items-center justify-between gap-2">
             <span className="text-[11px] font-medium text-[var(--ds-text-secondary)]">
@@ -320,40 +321,29 @@ export function ProjectsSettings() {
   const closeSettings = useAppSelector((s) => s.closeSettings);
 
   return (
-    <div className="flex flex-col gap-6">
+    <div className="flex flex-col gap-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h3 className="text-[13px] font-semibold tracking-[-0.015em] text-[var(--ds-text-primary)]">
-            Local Projects
-          </h3>
-          <p className="mt-0.5 text-xs text-[var(--ds-text-secondary)]">
-            Manage workspace folder roots, rename projects, or archive unused workspaces.
-          </p>
-        </div>
+        <label className="flex cursor-pointer items-center gap-2 text-xs text-[var(--ds-text-secondary)]">
+          <input
+            type="checkbox"
+            checked={includeArchived}
+            onChange={(event) => void setIncludeArchived(event.target.checked)}
+            data-testid="show-archived-toggle"
+            className="h-3.5 w-3.5 rounded-[4px] accent-[var(--ds-accent)]"
+          />
+          <span>Show archived</span>
+        </label>
 
-        <div className="flex items-center gap-3">
-          <label className="flex cursor-pointer items-center gap-2 text-xs text-[var(--ds-text-secondary)]">
-            <input
-              type="checkbox"
-              checked={includeArchived}
-              onChange={(event) => void setIncludeArchived(event.target.checked)}
-              data-testid="show-archived-toggle"
-              className="h-3.5 w-3.5 rounded-[4px] accent-[var(--ds-accent)]"
-            />
-            <span>Show archived</span>
-          </label>
-
-          <Button
-            variant="primary"
-            size="sm"
-            onClick={() => {
-              closeSettings();
-              setNewProjectModalOpen(true);
-            }}
-          >
-            New Project
-          </Button>
-        </div>
+        <Button
+          variant="primary"
+          size="sm"
+          onClick={() => {
+            closeSettings();
+            setNewProjectModalOpen(true);
+          }}
+        >
+          New Project
+        </Button>
       </div>
 
       <div className="divide-y divide-[var(--ds-border-color)] border-t border-[var(--ds-border-color)] pt-2">
