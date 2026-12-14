@@ -574,6 +574,10 @@ export const createExtensionsSlice: SliceCreator<ExtensionsSlice> = (ctx) => {
           notificationsEnabled: preferences.notificationsEnabled,
           trayEnabled: preferences.trayEnabled,
           quickLauncherShortcut: preferences.quickLauncherShortcut ?? null,
+          autoUpdateOnStartup:
+            preferences.autoUpdateOnStartup ??
+            get().desktopPreferences?.autoUpdateOnStartup ??
+            true,
         },
       });
       const updated = await client.updateDesktopPreferences(preferences);

@@ -235,8 +235,8 @@ pub fn run() {
                 })
                 .build(),
         )
-        .on_window_event(|window, event| {
-            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+        .on_window_event(|window, event| match event {
+            tauri::WindowEvent::CloseRequested { api, .. } => {
                 if window.label() == "main" {
                     let state = window.app_handle().state::<state::AppState>();
                     if desktop::should_hide_on_close_request(&state) {
@@ -260,6 +260,16 @@ pub fn run() {
                     }
                 }
             }
+            tauri::WindowEvent::Focused(true) if window.label() == "main" => {
+                let app = window.app_handle().clone();
+                let state = window
+                    .app_handle()
+                    .state::<state::AppState>()
+                    .inner()
+                    .clone();
+                desktop::trigger_focus_background_update_check(&app, &state);
+            }
+            _ => {}
         })
         .register_asynchronous_uri_scheme_protocol(
             "seri-artifact",
@@ -318,6 +328,7 @@ pub fn run() {
                 })
                 .await;
             });
+            let state_for_updates = app_state.clone();
             app.manage(app_state);
             desktop::register_updater_if_configured(app.handle())?;
             desktop::sync_system_tray(app.handle(), desktop_prefs.tray_enabled);
@@ -350,15 +361,8 @@ pub fn run() {
                 }),
             );
             builder.mount_events(app);
-            if desktop::skip_splash_by_env() {
-                desktop::finish_startup_impl(app.handle());
-            } else {
-                let startup_handle = app.handle().clone();
-                tauri::async_runtime::spawn(async move {
-                    tokio::time::sleep(desktop::STARTUP_SPLASH_FALLBACK_TIMEOUT).await;
-                    desktop::finish_startup_impl(&startup_handle);
-                });
-            }
+            desktop::spawn_startup_update_gate(app.handle().clone(), state_for_updates.clone());
+            desktop::spawn_background_update_poller(app.handle().clone(), state_for_updates);
             Ok(())
         })
         .run(tauri::generate_context!())
