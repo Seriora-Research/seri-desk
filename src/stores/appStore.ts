@@ -108,7 +108,9 @@ import type {
   TurnEvent_Deserialize,
   UndoToMessageOutcome_Serialize,
   UpdateCheckResult_Serialize,
+  UpdateInstallResult_Serialize,
   UpdateLocalEndpointInput_Deserialize,
+  UpdateProgressEvent,
   UpdateProjectInput_Deserialize,
   UpdateScheduleInput_Deserialize,
   UpsertLocalModelOverrideInput_Deserialize,
@@ -348,6 +350,11 @@ export interface AppState {
   evolveModalOpen: boolean;
   desktopPreferences: DesktopPreferences_Serialize | null;
   updateCheckResult: UpdateCheckResult_Serialize | null;
+  updateProgress: UpdateProgressEvent | null;
+  updateInstalling: boolean;
+  updateInstalledVersion: string | null;
+  updateDismissedVersion: string | null;
+  updateInstallError: string | null;
   webSearchConfig: WebSearchConfigView_Serialize | null;
   subagentRoleRoutes: SubagentRoleRoutesView | null;
   commandPaletteOpen: boolean;
@@ -646,6 +653,11 @@ export interface AppActions {
     preferences: DesktopPreferences_Deserialize,
   ) => Promise<DesktopPreferences_Serialize>;
   checkForUpdates: () => Promise<UpdateCheckResult_Serialize>;
+  checkForUpdatesSilent: () => Promise<UpdateCheckResult_Serialize | null>;
+  handleUpdateProgressEvent: (event: UpdateProgressEvent) => void;
+  installAvailableUpdate: () => Promise<UpdateInstallResult_Serialize | null>;
+  relaunchApp: () => Promise<void>;
+  dismissUpdateBanner: (version: string) => void;
   loadWebSearchConfig: () => Promise<WebSearchConfigView_Serialize>;
   saveWebSearchConfig: (
     input: SaveWebSearchConfigInput_Deserialize,
@@ -1116,6 +1128,11 @@ function createInitialAppState(runtime: RuntimeMode): AppState {
     evolveModalOpen: false,
     desktopPreferences: null,
     updateCheckResult: null,
+    updateProgress: null,
+    updateInstalling: false,
+    updateInstalledVersion: null,
+    updateDismissedVersion: null,
+    updateInstallError: null,
     webSearchConfig: null,
     subagentRoleRoutes: null,
     commandPaletteOpen: false,
@@ -4211,10 +4228,111 @@ export function createAppStore(
       },
 
       async checkForUpdates() {
-        set({ error: null });
+        set({ error: null, updateInstallError: null });
         const result = await client.checkForUpdates();
         set({ updateCheckResult: result });
         return result;
+      },
+
+      async checkForUpdatesSilent() {
+        try {
+          const result = await client.checkForUpdates();
+          if (result.status === "available") {
+            set({ updateCheckResult: result });
+          }
+          return result;
+        } catch {
+          return null;
+        }
+      },
+
+      handleUpdateProgressEvent(event) {
+        if (event.stage === "downloading" || event.stage === "installing") {
+          set({
+            updateProgress: event,
+            updateInstalling: true,
+            updateInstallError: null,
+          });
+          return;
+        }
+        if (event.stage === "installed") {
+          set({
+            updateProgress: event,
+            updateInstalling: false,
+            updateInstalledVersion: event.version,
+            updateInstallError: null,
+          });
+          return;
+        }
+        if (event.stage === "error") {
+          set({
+            updateProgress: event,
+            updateInstalling: false,
+            updateInstallError: event.message,
+          });
+        }
+      },
+
+      async installAvailableUpdate() {
+        if (get().updateInstalling) {
+          return null;
+        }
+        set({
+          updateInstalling: true,
+          updateInstallError: null,
+          updateProgress: {
+            stage: "downloading",
+            downloadedBytes: 0,
+            totalBytes: null,
+            percent: null,
+          },
+        });
+        try {
+          const result = await client.installAvailableUpdate();
+          if (result.installed) {
+            const installedVersion =
+              result.version ?? get().updateCheckResult?.latestVersion ?? null;
+            set({
+              updateInstalling: false,
+              updateInstalledVersion: installedVersion,
+              updateInstallError: null,
+              updateProgress: installedVersion
+                ? {
+                    stage: "installed",
+                    version: installedVersion,
+                    restartRequired: result.restartRequired,
+                  }
+                : null,
+            });
+          } else {
+            set({
+              updateInstalling: false,
+              updateProgress: null,
+              updateInstallError: result.message ?? null,
+            });
+          }
+          return result;
+        } catch (err) {
+          const message = formatError(err);
+          set({
+            updateInstalling: false,
+            updateInstallError: message,
+            updateProgress: { stage: "error", message },
+          });
+          return null;
+        }
+      },
+
+      async relaunchApp() {
+        try {
+          await client.relaunchApp();
+        } catch (err) {
+          set({ updateInstallError: formatError(err) });
+        }
+      },
+
+      dismissUpdateBanner(version) {
+        set({ updateDismissedVersion: version });
       },
 
       async loadWebSearchConfig() {

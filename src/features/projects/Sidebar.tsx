@@ -19,6 +19,7 @@ import {
   Swords,
   Terminal,
   Trash2,
+  X,
   Zap,
 } from "lucide-react";
 import { memo, useState } from "react";
@@ -55,6 +56,11 @@ export const Sidebar = memo(function Sidebar() {
     (s) => s.activePendingInterruptSessionIds,
   );
   const pendingReviewCount = useAppSelector((s) => s.pendingReviews.length);
+  const updateCheckResult = useAppSelector((s) => s.updateCheckResult);
+  const updateProgress = useAppSelector((s) => s.updateProgress);
+  const updateInstalling = useAppSelector((s) => s.updateInstalling);
+  const updateInstalledVersion = useAppSelector((s) => s.updateInstalledVersion);
+  const updateDismissedVersion = useAppSelector((s) => s.updateDismissedVersion);
   const { resolved: resolvedTheme, toggle: toggleTheme } = useTheme();
 
   const selectProject = useAppSelector((s) => s.selectProject);
@@ -67,6 +73,9 @@ export const Sidebar = memo(function Sidebar() {
   const openArena = useAppSelector((s) => s.openArena);
   const setNewProjectModalOpen = useAppSelector((s) => s.setNewProjectModalOpen);
   const setNewAgentModalOpen = useAppSelector((s) => s.setNewAgentModalOpen);
+  const installAvailableUpdate = useAppSelector((s) => s.installAvailableUpdate);
+  const relaunchApp = useAppSelector((s) => s.relaunchApp);
+  const dismissUpdateBanner = useAppSelector((s) => s.dismissUpdateBanner);
 
   const [projectsSectionOpen, setProjectsSectionOpen] = useState(true);
   const [conversationsSectionOpen, setConversationsSectionOpen] = useState(true);
@@ -75,6 +84,21 @@ export const Sidebar = memo(function Sidebar() {
 
   const workspaceProjects = projects.filter((project) => project.kind === "workspace");
   const generalSessions = sessionsByProject[GENERAL_PROJECT_ID] ?? [];
+
+  const availableUpdateVersion =
+    updateCheckResult?.status === "available" ? updateCheckResult.latestVersion : null;
+  const isUpdateUpdating =
+    updateInstalling ||
+    updateProgress?.stage === "downloading" ||
+    updateProgress?.stage === "installing";
+  const showUpdatePill =
+    sidebarOpen &&
+    (updateInstalledVersion != null ||
+      isUpdateUpdating ||
+      (availableUpdateVersion != null && availableUpdateVersion !== updateDismissedVersion));
+  const updateProgressPercent =
+    updateProgress?.stage === "downloading" ? (updateProgress.percent ?? null) : null;
+  const isInstallingStage = updateProgress?.stage === "installing";
 
   const toggleProjectExpanded = (projectId: string) => {
     setCollapsedProjects((prev) => ({
@@ -731,6 +755,100 @@ export const Sidebar = memo(function Sidebar() {
               )}
             </div>
           </div>
+
+          {/* Minimalist Vercel Geist Update Pill */}
+          {showUpdatePill && (
+            <div
+              data-testid="sidebar-update-pill"
+              className="ds-border mt-2 flex flex-col gap-1.5 rounded-[8px] bg-[var(--ds-bg-elevated)] px-2.5 py-2"
+            >
+              {updateInstalledVersion != null ? (
+                <div className="flex items-center justify-between gap-2">
+                  <span className="flex min-w-0 items-center gap-1.5 truncate text-[11.5px] font-medium text-[var(--ds-text-primary)]">
+                    <span
+                      aria-hidden="true"
+                      className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--ds-status-green-mid)]"
+                    />
+                    <span className="truncate">v{updateInstalledVersion} ready</span>
+                  </span>
+                  <button
+                    type="button"
+                    data-testid="sidebar-update-restart-btn"
+                    onClick={() => void relaunchApp()}
+                    className="ds-focus-ring shrink-0 rounded-[5px] bg-[var(--ds-bg-inverted)] px-2 py-0.5 text-[11px] font-medium text-[var(--ds-text-inverted)] transition-colors hover:bg-[var(--ds-bg-inverted-hover)]"
+                  >
+                    Restart
+                  </button>
+                </div>
+              ) : isUpdateUpdating ? (
+                <>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="flex min-w-0 items-center gap-1.5 truncate text-[11.5px] font-medium text-[var(--ds-text-primary)]">
+                      <span
+                        aria-hidden="true"
+                        className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-[var(--ds-accent)]"
+                      />
+                      <span className="truncate">
+                        {isInstallingStage
+                          ? "Installing..."
+                          : updateProgressPercent != null
+                            ? `Downloading ${updateProgressPercent}%...`
+                            : "Downloading..."}
+                      </span>
+                    </span>
+                  </div>
+                  <div className="h-[2px] w-full overflow-hidden rounded-full bg-[var(--ds-bg-recessed)]">
+                    <div
+                      className={`h-full rounded-full bg-[var(--ds-accent)] transition-[width] duration-150 ${
+                        !isInstallingStage && updateProgressPercent == null
+                          ? "w-1/3 animate-pulse"
+                          : ""
+                      }`}
+                      style={
+                        isInstallingStage
+                          ? { width: "100%" }
+                          : updateProgressPercent != null
+                            ? { width: `${Math.min(100, Math.max(0, updateProgressPercent))}%` }
+                            : undefined
+                      }
+                    />
+                  </div>
+                </>
+              ) : (
+                availableUpdateVersion != null && (
+                  <div className="flex items-center justify-between gap-1.5">
+                    <span className="flex min-w-0 items-center gap-1.5 truncate text-[11.5px] font-medium text-[var(--ds-text-primary)]">
+                      <span
+                        aria-hidden="true"
+                        className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--ds-accent)]"
+                      />
+                      <span className="truncate">Update v{availableUpdateVersion}</span>
+                    </span>
+                    <div className="flex shrink-0 items-center gap-1">
+                      <button
+                        type="button"
+                        data-testid="sidebar-update-install-btn"
+                        onClick={() => void installAvailableUpdate()}
+                        className="ds-focus-ring shrink-0 rounded-[5px] bg-[var(--ds-bg-inverted)] px-2 py-0.5 text-[11px] font-medium text-[var(--ds-text-inverted)] transition-colors hover:bg-[var(--ds-bg-inverted-hover)]"
+                      >
+                        Install
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="sidebar-update-dismiss-btn"
+                        aria-label="Dismiss update notification"
+                        title="Dismiss"
+                        onClick={() => dismissUpdateBanner(availableUpdateVersion)}
+                        className="ds-focus-ring inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-[4px] text-[var(--ds-text-muted)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
+                      >
+                        <X className="h-3 w-3" strokeWidth={1.6} />
+                      </button>
+                    </div>
+                  </div>
+                )
+              )}
+            </div>
+          )}
 
           {/* Bottom Settings & Theme controls */}
           <div className="mt-2 flex items-center gap-1 pt-1">

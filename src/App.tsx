@@ -1,10 +1,15 @@
 import { listen } from "@tauri-apps/api/event";
 import { AlertCircle, X } from "lucide-react";
 import { lazy, Suspense, useEffect } from "react";
-import type { ModeProgressEvent_Deserialize, ReflexRunEvent_Deserialize } from "./bindings/tauri";
+import type {
+  ModeProgressEvent_Deserialize,
+  ReflexRunEvent_Deserialize,
+  UpdateProgressEvent,
+} from "./bindings/tauri";
 import { ChatHeader } from "./features/chat/ChatHeader";
 import { ChatView } from "./features/chat/ChatView";
 import { Sidebar } from "./features/projects/Sidebar";
+import { isTauriRuntime } from "./lib/ipc";
 import { applyThemeToDocument, readThemePreference } from "./lib/theme";
 import {
   AppStoreContext,
@@ -168,7 +173,7 @@ export function App({ store = useAppStore }: AppProps) {
   }, [store]);
 
   useEffect(() => {
-    if (typeof window === "undefined" || !("__TAURI_INTERNALS__" in window)) {
+    if (!isTauriRuntime()) {
       return;
     }
     let disposed = false;
@@ -201,6 +206,9 @@ export function App({ store = useAppStore }: AppProps) {
       listen<unknown>("seri:catalog-updated", (event) => {
         void store.getState().handleCatalogUpdated(event.payload);
       }),
+      listen<UpdateProgressEvent>("seri:update-progress", (event) => {
+        store.getState().handleUpdateProgressEvent(event.payload);
+      }),
     ])
       .then((fns) => {
         if (disposed) {
@@ -214,6 +222,18 @@ export function App({ store = useAppStore }: AppProps) {
     return () => {
       disposed = true;
       for (const unlisten of unlisteners) unlisten();
+    };
+  }, [store]);
+
+  useEffect(() => {
+    if (!isTauriRuntime()) {
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      void store.getState().checkForUpdatesSilent();
+    }, 5_000);
+    return () => {
+      window.clearTimeout(timer);
     };
   }, [store]);
 

@@ -76,6 +76,7 @@ import type {
   TrajectoryStats_Serialize,
   TurnEvent_Deserialize,
   UpdateCheckResult_Serialize,
+  UpdateInstallResult_Serialize,
   WebSearchConfigView_Serialize,
 } from "../bindings/tauri";
 import {
@@ -247,6 +248,10 @@ export interface PreviewSeed {
   onRunStorageGc?: () => StorageGcReport | Promise<StorageGcReport>;
   onRunSecretScrub?: () => SecretScrubReport | Promise<SecretScrubReport>;
   onCheckForUpdates?: () => UpdateCheckResult_Serialize | Promise<UpdateCheckResult_Serialize>;
+  onInstallAvailableUpdate?: () =>
+    | UpdateInstallResult_Serialize
+    | Promise<UpdateInstallResult_Serialize>;
+  onRelaunchApp?: () => void | Promise<void>;
   generateSessionTitleResponder?: (
     input: GenerateSessionTitleInput_Deserialize,
   ) => string | null | Promise<string | null>;
@@ -3720,6 +3725,30 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
         latestVersion: info.version,
         notes: "You are running the latest version.",
       };
+    },
+    async installAvailableUpdate() {
+      if (seed.onInstallAvailableUpdate) {
+        return seed.onInstallAvailableUpdate();
+      }
+      if (seed.updateCheckResult?.status === "available") {
+        return {
+          installed: true,
+          version: seed.updateCheckResult.latestVersion ?? info.version,
+          restartRequired: true,
+          message: null,
+        };
+      }
+      return {
+        installed: false,
+        version: null,
+        restartRequired: false,
+        message: "Seri is already up to date.",
+      };
+    },
+    async relaunchApp() {
+      if (seed.onRelaunchApp) {
+        await seed.onRelaunchApp();
+      }
     },
     async getWebSearchConfig() {
       return { ...webSearchConfig };
