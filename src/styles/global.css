@@ -200,23 +200,3 @@ b {
   content-visibility: auto;
   contain-intrinsic-size: auto 140px;
 }
-
-@keyframes ds-turn-jump-flash {
-  0% {
-    background-color: var(--ds-accent-soft);
-  }
-  100% {
-    background-color: transparent;
-  }
-}
-
-.ds-turn-jump-highlight {
-  border-radius: 10px;
-  animation: ds-turn-jump-flash 1.1s ease-out;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .ds-turn-jump-highlight {
-    animation: none;
-  }
-}

@@ -274,8 +274,6 @@ export function ChatView() {
   const lastSessionIdRef = useRef<string | null>(activeSessionId);
   const scrollWriteRafRef = useRef<number | null>(null);
   const scrollReadRafRef = useRef<number | null>(null);
-  const jumpHighlightTimerRef = useRef<number | null>(null);
-  const jumpHighlightNodeRef = useRef<HTMLElement | null>(null);
 
   const prevTranscriptRef = useRef<{
     sessionId: string | null;
@@ -330,10 +328,6 @@ export function ChatView() {
         window.cancelAnimationFrame(scrollReadRafRef.current);
         scrollReadRafRef.current = null;
       }
-      if (jumpHighlightTimerRef.current !== null) {
-        window.clearTimeout(jumpHighlightTimerRef.current);
-        jumpHighlightTimerRef.current = null;
-      }
     };
   }, []);
 
@@ -345,24 +339,6 @@ export function ChatView() {
 
     stickToBottomRef.current = false;
     target.scrollIntoView({ behavior: "smooth", block: "start" });
-
-    if (jumpHighlightNodeRef.current) {
-      jumpHighlightNodeRef.current.classList.remove("ds-turn-jump-highlight");
-    }
-    if (jumpHighlightTimerRef.current !== null) {
-      window.clearTimeout(jumpHighlightTimerRef.current);
-    }
-    // Restart animation cleanly if clicking the same turn twice.
-    void target.offsetWidth;
-    target.classList.add("ds-turn-jump-highlight");
-    jumpHighlightNodeRef.current = target;
-    jumpHighlightTimerRef.current = window.setTimeout(() => {
-      target.classList.remove("ds-turn-jump-highlight");
-      if (jumpHighlightNodeRef.current === target) {
-        jumpHighlightNodeRef.current = null;
-      }
-      jumpHighlightTimerRef.current = null;
-    }, 1150);
   }, []);
 
   const visibleSessionMail = useMemo(() => {
