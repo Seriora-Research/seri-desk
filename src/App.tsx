@@ -198,6 +198,9 @@ export function App({ store = useAppStore }: AppProps) {
       listen<MemoryUpdatedEvent>("memory-updated", (event) => {
         store.getState().handleMemoryUpdated(event.payload);
       }),
+      listen<unknown>("seri:catalog-updated", (event) => {
+        void store.getState().handleCatalogUpdated(event.payload);
+      }),
     ])
       .then((fns) => {
         if (disposed) {

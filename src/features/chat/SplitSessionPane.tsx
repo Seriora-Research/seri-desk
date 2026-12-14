@@ -360,30 +360,33 @@ export function SplitSessionPane({ sessionId }: { sessionId: string }) {
           </p>
         ) : (
           <div className="flex min-w-0 flex-col gap-5">
-            {transcriptItems.map((item) =>
-              item.kind === "user" ? (
-                <MessageBubble
-                  key={`${sessionId}-${item.key}`}
-                  message={item.message}
-                  onFork={handleFork}
-                  onForkAndRerun={handleForkAndRerun}
-                  onOpenFile={handleOpenFile}
-                />
-              ) : (
-                <MessageBubble
-                  key={`${sessionId}-${item.key}`}
-                  message={item.primaryMessage}
-                  turnMeta={item.turnMeta}
-                  mergedToolActivities={item.mergedToolActivities}
-                  mergedText={item.mergedText}
-                  mergedImages={item.mergedImages}
-                  workDurationMs={item.workDurationMs}
-                  onFork={handleFork}
-                  onForkAndRerun={handleForkAndRerun}
-                  onOpenFile={handleOpenFile}
-                />
-              ),
-            )}
+            {transcriptItems.map((item) => (
+              <div
+                key={`${sessionId}-${item.key}`}
+                className="ds-transcript-row flex min-w-0 flex-col"
+              >
+                {item.kind === "user" ? (
+                  <MessageBubble
+                    message={item.message}
+                    onFork={handleFork}
+                    onForkAndRerun={handleForkAndRerun}
+                    onOpenFile={handleOpenFile}
+                  />
+                ) : (
+                  <MessageBubble
+                    message={item.primaryMessage}
+                    turnMeta={item.turnMeta}
+                    mergedToolActivities={item.mergedToolActivities}
+                    mergedText={item.mergedText}
+                    mergedImages={item.mergedImages}
+                    workDurationMs={item.workDurationMs}
+                    onFork={handleFork}
+                    onForkAndRerun={handleForkAndRerun}
+                    onOpenFile={handleOpenFile}
+                  />
+                )}
+              </div>
+            ))}
             <SplitLiveTurnRegion
               sessionId={sessionId}
               agentState={session.agentState}

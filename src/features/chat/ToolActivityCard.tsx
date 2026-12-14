@@ -15,11 +15,14 @@ import {
   Users,
   Wrench,
 } from "lucide-react";
-import { memo, useMemo, useState } from "react";
+import { lazy, memo, Suspense, useMemo, useState } from "react";
 import { ArtifactPreviewModal } from "../../components/ArtifactPreviewModal";
 import { ElapsedClock } from "../../lib/relativeTime";
-import { DiffViewer } from "../artifacts/DiffViewer";
 import type { ToolActivityItem } from "./chatModels";
+
+const DiffViewer = lazy(() =>
+  import("../artifacts/DiffViewer").then((m) => ({ default: m.DiffViewer })),
+);
 
 export interface ToolActivityCardProps {
   item: ToolActivityItem;
@@ -589,7 +592,11 @@ export const ToolActivityCard = memo(function ToolActivityCard({
             </div>
           )}
 
-          {item.diff && <DiffViewer diff={item.diff} onOpenFile={onOpenFile} />}
+          {item.diff && (
+            <Suspense fallback={null}>
+              <DiffViewer diff={item.diff} onOpenFile={onOpenFile} />
+            </Suspense>
+          )}
 
           {!item.diff && screenshotPayload && item.status !== "denied" && (
             <div className="flex flex-col gap-1.5">

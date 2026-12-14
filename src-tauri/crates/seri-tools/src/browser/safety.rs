@@ -1,5 +1,6 @@
 use std::collections::HashMap;
-use std::net::IpAddr;
+use std::future::Future;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::{LazyLock, RwLock};
 
 use tokio_util::sync::CancellationToken;
@@ -169,18 +170,129 @@ pub async fn validate_intercepted_browser_request(
         .map(|_| ())
 }
 
-fn is_ip_allowed_for_browser(ip: IpAddr, allow_localhost: bool) -> bool {
+pub(crate) fn is_blocked_metadata_host(host: &str) -> bool {
+    let host_lower = host
+        .trim()
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    BLOCKED_METADATA_HOSTS.contains(&host_lower.as_str())
+}
+
+pub(crate) fn is_ip_allowed_for_browser(ip: IpAddr, allow_localhost: bool) -> bool {
     if allow_localhost && ip.is_loopback() {
         return true;
     }
     !is_blocked_ip(ip)
 }
 
-pub async fn validate_browser_url(
+pub(crate) async fn validate_and_resolve_browser_target_with<F, Fut>(
+    host: &str,
+    port: u16,
+    allow_localhost: bool,
+    cancel: &CancellationToken,
+    lookup: F,
+) -> Result<Vec<SocketAddr>, ToolError>
+where
+    F: FnOnce(String, u16) -> Fut,
+    Fut: Future<Output = std::io::Result<Vec<SocketAddr>>>,
+{
+    let trimmed = host.trim();
+    if trimmed.is_empty() {
+        return Err(ToolError::InvalidInput(
+            "URL must contain a host".to_string(),
+        ));
+    }
+    if port == 0 {
+        return Err(ToolError::InvalidInput(
+            "URL port must be non-zero".to_string(),
+        ));
+    }
+
+    let lookup_host = trimmed.trim_start_matches('[').trim_end_matches(']');
+    let host_lower = lookup_host.trim_end_matches('.').to_ascii_lowercase();
+    if BLOCKED_METADATA_HOSTS.contains(&host_lower.as_str()) {
+        return Err(ToolError::Containment(format!(
+            "Browser SSRF blocked: cloud metadata host \"{trimmed}\" is forbidden"
+        )));
+    }
+
+    if host_lower == "localhost" && is_active_cdp_port(port) {
+        return Err(ToolError::Containment(format!(
+            "Browser SSRF blocked: loopback port {port} is an active CDP debugging endpoint"
+        )));
+    }
+
+    if let Ok(ip) = lookup_host.parse::<IpAddr>() {
+        if ip.is_loopback() && is_active_cdp_port(port) {
+            return Err(ToolError::Containment(format!(
+                "Browser SSRF blocked: loopback port {port} is an active CDP debugging endpoint"
+            )));
+        }
+        if !is_ip_allowed_for_browser(ip, allow_localhost) {
+            return Err(ToolError::Containment(format!(
+                "Browser SSRF blocked: target IP {ip} is not allowed (allow_localhost={allow_localhost})"
+            )));
+        }
+        return Ok(vec![SocketAddr::new(ip, port)]);
+    }
+
+    let resolved = tokio::select! {
+        biased;
+        () = cancel.cancelled() => return Err(ToolError::Cancelled),
+        res = lookup(lookup_host.to_string(), port) => {
+            res.map_err(|err| ToolError::Execution(format!("DNS resolution failed for \"{trimmed}\": {err}")))?
+        }
+    };
+
+    if resolved.is_empty() {
+        return Err(ToolError::Execution(format!(
+            "DNS resolution returned no addresses for \"{trimmed}\""
+        )));
+    }
+
+    for addr in &resolved {
+        if addr.ip().is_loopback() && is_active_cdp_port(port) {
+            return Err(ToolError::Containment(format!(
+                "Browser SSRF blocked: \"{trimmed}\" resolved to loopback port {port} (active CDP debugging endpoint)"
+            )));
+        }
+        if !is_ip_allowed_for_browser(addr.ip(), allow_localhost) {
+            return Err(ToolError::Containment(format!(
+                "Browser SSRF blocked: \"{trimmed}\" resolved to restricted IP {} (allow_localhost={allow_localhost})",
+                addr.ip()
+            )));
+        }
+    }
+
+    Ok(resolved)
+}
+
+pub async fn validate_and_resolve_browser_target(
+    host: &str,
+    port: u16,
+    allow_localhost: bool,
+    cancel: &CancellationToken,
+) -> Result<Vec<SocketAddr>, ToolError> {
+    validate_and_resolve_browser_target_with(
+        host,
+        port,
+        allow_localhost,
+        cancel,
+        |h, p| async move {
+            let iter = tokio::net::lookup_host((h.as_str(), p)).await?;
+            Ok(iter.collect())
+        },
+    )
+    .await
+}
+
+pub async fn validate_and_resolve_browser_url(
     raw_url: &str,
     allow_localhost: bool,
     cancel: &CancellationToken,
-) -> Result<Url, ToolError> {
+) -> Result<(Url, Vec<SocketAddr>), ToolError> {
     let trimmed = raw_url.trim();
     if trimmed.is_empty() {
         return Err(ToolError::InvalidInput("URL cannot be empty".to_string()));
@@ -202,66 +314,19 @@ pub async fn validate_browser_url(
         .filter(|h| !h.is_empty())
         .ok_or_else(|| ToolError::InvalidInput("URL must contain a host".to_string()))?;
 
-    let host_lower = host.trim_end_matches('.').to_ascii_lowercase();
-    if BLOCKED_METADATA_HOSTS.contains(&host_lower.as_str()) {
-        return Err(ToolError::Containment(format!(
-            "Browser SSRF blocked: cloud metadata host \"{host}\" is forbidden"
-        )));
-    }
-
     let port = parsed
         .port_or_known_default()
         .ok_or_else(|| ToolError::InvalidInput("URL has no known port".to_string()))?;
 
-    if is_localhost_url(&parsed) && is_active_cdp_port(port) {
-        return Err(ToolError::Containment(format!(
-            "Browser SSRF blocked: loopback port {port} is an active CDP debugging endpoint"
-        )));
-    }
+    let addrs = validate_and_resolve_browser_target(host, port, allow_localhost, cancel).await?;
+    Ok((parsed, addrs))
+}
 
-    let lookup_host = host.trim_start_matches('[').trim_end_matches(']');
-    if let Ok(ip) = lookup_host.parse::<IpAddr>() {
-        if ip.is_loopback() && is_active_cdp_port(port) {
-            return Err(ToolError::Containment(format!(
-                "Browser SSRF blocked: loopback port {port} is an active CDP debugging endpoint"
-            )));
-        }
-        if !is_ip_allowed_for_browser(ip, allow_localhost) {
-            return Err(ToolError::Containment(format!(
-                "Browser SSRF blocked: target IP {ip} is not allowed (allow_localhost={allow_localhost})"
-            )));
-        }
-        return Ok(parsed);
-    }
-
-    let addrs = tokio::select! {
-        biased;
-        () = cancel.cancelled() => return Err(ToolError::Cancelled),
-        res = tokio::net::lookup_host((lookup_host, port)) => {
-            res.map_err(|err| ToolError::Execution(format!("DNS resolution failed for \"{host}\": {err}")))?
-        }
-    };
-
-    let resolved: Vec<_> = addrs.collect();
-    if resolved.is_empty() {
-        return Err(ToolError::Execution(format!(
-            "DNS resolution returned no addresses for \"{host}\""
-        )));
-    }
-
-    for addr in &resolved {
-        if addr.ip().is_loopback() && is_active_cdp_port(port) {
-            return Err(ToolError::Containment(format!(
-                "Browser SSRF blocked: \"{host}\" resolved to loopback port {port} (active CDP debugging endpoint)"
-            )));
-        }
-        if !is_ip_allowed_for_browser(addr.ip(), allow_localhost) {
-            return Err(ToolError::Containment(format!(
-                "Browser SSRF blocked: \"{host}\" resolved to restricted IP {} (allow_localhost={allow_localhost})",
-                addr.ip()
-            )));
-        }
-    }
-
+pub async fn validate_browser_url(
+    raw_url: &str,
+    allow_localhost: bool,
+    cancel: &CancellationToken,
+) -> Result<Url, ToolError> {
+    let (parsed, _) = validate_and_resolve_browser_url(raw_url, allow_localhost, cancel).await?;
     Ok(parsed)
 }

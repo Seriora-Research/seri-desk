@@ -403,7 +403,7 @@ export function ArenaModal() {
                     data-testid="arena-isolation-cow"
                     disabled={!hasWorkspaceRoots}
                     onClick={() => setIsolation("overlay-cow")}
-                    className={`ds-focus-ring flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-[6px] px-3 py-1.5 text-[12px] font-medium transition-all duration-150 ${
+                    className={`ds-focus-ring flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-[6px] px-3 py-1.5 text-[12px] font-medium transition-[color,opacity,background-color] duration-150 ${
                       isolation === "overlay-cow"
                         ? "ds-border-small bg-[var(--ds-bg-elevated)] text-[var(--ds-text-primary)]"
                         : "text-[var(--ds-text-secondary)] hover:text-[var(--ds-text-primary)]"
@@ -416,7 +416,7 @@ export function ArenaModal() {
                     type="button"
                     data-testid="arena-isolation-readonly"
                     onClick={() => setIsolation("shared-read-only")}
-                    className={`ds-focus-ring flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-[6px] px-3 py-1.5 text-[12px] font-medium transition-all duration-150 ${
+                    className={`ds-focus-ring flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-[6px] px-3 py-1.5 text-[12px] font-medium transition-[color,opacity,background-color] duration-150 ${
                       isolation === "shared-read-only"
                         ? "ds-border-small bg-[var(--ds-bg-elevated)] text-[var(--ds-text-primary)]"
                         : "text-[var(--ds-text-secondary)] hover:text-[var(--ds-text-primary)]"
