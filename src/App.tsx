@@ -168,8 +168,24 @@ export interface AppProps {
 
 export function App({ store = useAppStore }: AppProps) {
   useEffect(() => {
+    let cancelled = false;
     applyThemeToDocument(readThemePreference());
-    void store.getState().bootstrap();
+    void store
+      .getState()
+      .bootstrap()
+      .finally(() => {
+        if (cancelled) {
+          return;
+        }
+        window.requestAnimationFrame(() => {
+          if (!cancelled) {
+            void store.getState().finishStartup();
+          }
+        });
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [store]);
 
   useEffect(() => {

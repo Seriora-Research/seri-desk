@@ -18,8 +18,23 @@
         "height": 800,
         "minWidth": 800,
         "minHeight": 560,
+        "center": true,
+        "visible": false,
         "decorations": false,
-        "backgroundColor": "#FAFAFA"
+        "backgroundColor": "#0A0A0A"
+      },
+      {
+        "label": "splash",
+        "title": "Seri",
+        "url": "/splash.html",
+        "width": 320,
+        "height": 200,
+        "center": true,
+        "resizable": false,
+        "decorations": false,
+        "skipTaskbar": true,
+        "alwaysOnTop": false,
+        "backgroundColor": "#0A0A0A"
       }
     ],
     "security": {

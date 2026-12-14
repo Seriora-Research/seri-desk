@@ -377,7 +377,11 @@ describe("Phase 6 Settings: Automations, Hooks Trust Review, and Diagnostics", (
     await waitFor(() => {
       expect(polishCard).toHaveTextContent("New version");
       expect(polishCard).toHaveTextContent("v1.0.0 → v1.1.0");
-      expect(polishCard).toHaveTextContent("Includes faster scheduler wake recovery.");
+      expect(polishCard).not.toHaveTextContent("Includes faster scheduler wake recovery.");
+      expect(within(polishCard).getByTestId("update-release-notes-link")).toHaveAttribute(
+        "href",
+        "https://github.com/Seriora-Research/seri-desk/releases/tag/v1.1.0",
+      );
     });
   });
 
@@ -483,7 +487,7 @@ describe("Phase 6 Settings: Automations, Hooks Trust Review, and Diagnostics", (
         status: "available",
         currentVersion: "0.1.0-beta.1",
         latestVersion: "0.1.0-beta.2",
-        notes: "In-client auto-updater and beta release polish.",
+        notes: "## Seri Desktop Beta\n### Downloads - **Windows (x64):** `.exe`",
       });
     });
 
@@ -500,6 +504,11 @@ describe("Phase 6 Settings: Automations, Hooks Trust Review, and Diagnostics", (
       );
       expect(within(polishCard).getByTestId("install-update-btn")).toHaveTextContent(
         "Download Update",
+      );
+      expect(polishCard).not.toHaveTextContent("## Seri Desktop Beta");
+      expect(within(polishCard).getByTestId("update-release-notes-link")).toHaveAttribute(
+        "href",
+        "https://github.com/Seriora-Research/seri-desk/releases/tag/v0.1.0-beta.2",
       );
       expect(screen.getByTestId("sidebar-update-pill")).toHaveTextContent("Update v0.1.0-beta.2");
       expect(screen.getByTestId("sidebar-update-install-btn")).toHaveTextContent("Install");

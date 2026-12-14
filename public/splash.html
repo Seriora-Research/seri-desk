@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Seri</title>
+    <script src="/splash-theme.js"></script>
+    <style>
+      :root,
+      [data-theme="dark"] {
+        color-scheme: dark;
+        --bg: #0a0a0a;
+        --fg: #ededed;
+        --muted: #73737a;
+        --track: rgba(255, 255, 255, 0.08);
+        --bar: rgba(237, 237, 237, 0.82);
+        --border: rgba(255, 255, 255, 0.08);
+      }
+      [data-theme="light"] {
+        color-scheme: light;
+        --bg: #fafafa;
+        --fg: #141416;
+        --muted: #71717a;
+        --track: rgba(0, 0, 0, 0.07);
+        --bar: rgba(20, 20, 22, 0.78);
+        --border: rgba(0, 0, 0, 0.08);
+      }
+      * {
+        box-sizing: border-box;
+        margin: 0;
+        padding: 0;
+      }
+      html,
+      body {
+        width: 100%;
+        height: 100%;
+        overflow: hidden;
+        background: var(--bg);
+        color: var(--fg);
+        font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+        -webkit-font-smoothing: antialiased;
+        user-select: none;
+      }
+      .shell {
+        width: 100%;
+        height: 100%;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 14px;
+        border: 1px solid var(--border);
+        border-radius: 12px;
+      }
+      .mark {
+        color: var(--fg);
+        opacity: 0.94;
+      }
+      .title {
+        font-size: 14px;
+        font-weight: 500;
+        letter-spacing: -0.02em;
+        color: var(--fg);
+      }
+      .track {
+        width: 104px;
+        height: 2px;
+        border-radius: 9999px;
+        background: var(--track);
+        overflow: hidden;
+        margin-top: 4px;
+      }
+      .bar {
+        width: 42%;
+        height: 100%;
+        border-radius: 9999px;
+        background: var(--bar);
+        animation: glide 1.35s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+      }
+      @keyframes glide {
+        0% {
+          transform: translateX(-110%);
+        }
+        100% {
+          transform: translateX(260%);
+        }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .bar {
+          width: 60%;
+          transform: translateX(33%);
+          animation: none;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <div class="shell" data-tauri-drag-region>
+      <svg
+        class="mark"
+        width="44"
+        height="12"
+        viewBox="0 0 622 128"
+        fill="currentColor"
+        aria-hidden="true"
+      >
+        <path d="M410 122A102 102 0 1 0 210 122Z" />
+        <path d="M0 121Q310 115 622 121Q310 128 0 121Z" />
+      </svg>
+      <div class="title">Seri</div>
+      <div class="track" role="progressbar" aria-label="Loading Seri">
+        <div class="bar"></div>
+      </div>
+    </div>
+  </body>
+</html>
