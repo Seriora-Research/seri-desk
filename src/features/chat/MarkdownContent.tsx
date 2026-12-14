@@ -360,7 +360,7 @@ const MARKDOWN_COMPONENTS: Components = {
   code({ className, children, ...rest }) {
     return (
       <code
-        className={`ds-border break-words rounded-[6px] bg-[var(--ds-bg-recessed)] px-1.5 py-0.5 font-mono text-[12.5px] text-[var(--ds-text-primary)] ${className ?? ""}`}
+        className={`border border-[var(--ds-border-color)] break-words rounded-[6px] bg-[var(--ds-bg-recessed)] px-1.5 py-0.5 font-mono text-[12.5px] text-[var(--ds-text-primary)] ${className ?? ""}`}
         {...rest}
       >
         {children}

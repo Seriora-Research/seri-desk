@@ -96,15 +96,7 @@ export const Sidebar = memo(function Sidebar() {
   };
 
   const iconRail = (
-    <div
-      aria-hidden={sidebarOpen}
-      inert={sidebarOpen}
-      className={`absolute inset-y-0 left-0 flex w-[50px] flex-col items-center justify-between py-2 transition-[opacity,transform] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none ${
-        sidebarOpen
-          ? "pointer-events-none -translate-x-1 opacity-0"
-          : "translate-x-0 opacity-100 delay-75"
-      }`}
-    >
+    <div className="flex h-full w-[50px] flex-col items-center justify-between py-2">
       <div className="flex w-full flex-col items-center gap-1">
         <button
           type="button"
@@ -500,295 +492,289 @@ export const Sidebar = memo(function Sidebar() {
       }`}
       style={{ boxShadow: "inset -1px 0 0 0 var(--ds-border-color)" }}
     >
-      {iconRail}
-
-      <div
-        aria-hidden={!sidebarOpen}
-        inert={!sidebarOpen}
-        className={`absolute inset-y-0 left-0 flex h-full w-[248px] flex-col px-2 pt-2 pb-2 transition-[opacity,transform] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none ${
-          sidebarOpen
-            ? "translate-x-0 opacity-100 delay-50"
-            : "pointer-events-none -translate-x-2 opacity-0"
-        }`}
-      >
-        {/* Primary actions */}
-        <div className="flex flex-col gap-0.5">
-          <div className="mb-1.5 flex items-center gap-1">
-            <button
-              type="button"
-              data-testid={sidebarOpen ? "new-session-btn" : undefined}
-              onClick={() => void startNewConversation()}
-              className="ds-focus-ring ds-border group flex h-8 min-w-0 flex-1 items-center justify-between rounded-[6px] bg-[var(--ds-bg-elevated)] px-2.5 text-[12.5px] font-medium text-[var(--ds-text-primary)] transition-colors hover:bg-[var(--ds-bg-hover)]"
-            >
-              <span className="flex items-center gap-2 truncate">
-                <Plus
-                  className="h-3.5 w-3.5 shrink-0 text-[var(--ds-text-secondary)] group-hover:text-[var(--ds-text-primary)]"
-                  strokeWidth={1.75}
-                />
-                <span className="truncate">New Conversation</span>
-              </span>
-              <span className="shrink-0 rounded-[4px] bg-[var(--ds-bg-recessed)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--ds-text-muted)]">
-                Ctrl+N
-              </span>
-            </button>
-            <button
-              type="button"
-              data-testid={sidebarOpen ? "new-agent-session-btn" : undefined}
-              aria-label="New agent session"
-              title="New Agent Session (role, model & worktree)"
-              onClick={() => setNewAgentModalOpen(true)}
-              className="ds-focus-ring ds-border inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-[6px] bg-[var(--ds-bg-elevated)] text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
-            >
-              <Bot className="h-3.5 w-3.5" strokeWidth={1.6} />
-            </button>
-          </div>
-
-          <button
-            type="button"
-            data-testid={sidebarOpen ? "sidebar-reflexes-btn" : undefined}
-            onClick={openReflexes}
-            className="ds-focus-ring flex h-7 w-full items-center gap-2 rounded-[6px] px-2.5 text-[12.5px] font-normal text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
-          >
-            <Zap className="h-3.5 w-3.5 text-[var(--ds-text-muted)]" strokeWidth={1.5} />
-            <span>Reflexes</span>
-          </button>
-
-          <button
-            type="button"
-            data-testid={sidebarOpen ? "sidebar-arena-btn" : undefined}
-            onClick={() => openArena()}
-            className="ds-focus-ring flex h-7 w-full items-center gap-2 rounded-[6px] px-2.5 text-[12.5px] font-normal text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
-          >
-            <Swords className="h-3.5 w-3.5 text-[var(--ds-text-muted)]" strokeWidth={1.5} />
-            <span>Arena</span>
-          </button>
-
-          <button
-            type="button"
-            data-testid={sidebarOpen ? "sidebar-automations-btn" : undefined}
-            onClick={() => openSettings("automations")}
-            className="ds-focus-ring flex h-7 w-full items-center gap-2 rounded-[6px] px-2.5 text-[12.5px] font-normal text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
-          >
-            <Clock className="h-3.5 w-3.5 text-[var(--ds-text-muted)]" strokeWidth={1.5} />
-            <span>Automations</span>
-          </button>
-
-          <button
-            type="button"
-            data-testid={sidebarOpen ? "sidebar-plugins-btn" : undefined}
-            onClick={() => openSettings("plugins")}
-            className="ds-focus-ring flex h-7 w-full items-center gap-2 rounded-[6px] px-2.5 text-[12.5px] font-normal text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
-          >
-            <Blocks className="h-3.5 w-3.5 text-[var(--ds-text-muted)]" strokeWidth={1.5} />
-            <span>Plugins</span>
-          </button>
-        </div>
-
-        {/* Scrollable Projects & Conversations tree */}
-        <div className="mt-4 flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto pr-0.5">
-          {/* Projects section */}
+      {!sidebarOpen ? (
+        iconRail
+      ) : (
+        <div className="flex h-full w-[248px] flex-col px-2 pt-2 pb-2">
+          {/* Primary actions */}
           <div className="flex flex-col gap-0.5">
-            <div className="flex items-center justify-between px-2 py-0.5">
+            <div className="mb-1.5 flex items-center gap-1">
               <button
                 type="button"
-                data-testid="sidebar-projects-toggle"
-                aria-expanded={projectsSectionOpen}
-                onClick={() => setProjectsSectionOpen((prev) => !prev)}
-                className="flex items-center gap-1 text-[11px] font-medium text-[var(--ds-text-muted)] transition-colors hover:text-[var(--ds-text-primary)]"
+                data-testid={sidebarOpen ? "new-session-btn" : undefined}
+                onClick={() => void startNewConversation()}
+                className="ds-focus-ring ds-border group flex h-8 min-w-0 flex-1 items-center justify-between rounded-[6px] bg-[var(--ds-bg-elevated)] px-2.5 text-[12.5px] font-medium text-[var(--ds-text-primary)] transition-colors hover:bg-[var(--ds-bg-hover)]"
               >
-                <span>Projects</span>
-                {projectsSectionOpen ? (
-                  <ChevronDown className="h-3 w-3 opacity-60" strokeWidth={1.75} />
-                ) : (
-                  <ChevronRight className="h-3 w-3 opacity-80" strokeWidth={1.75} />
-                )}
+                <span className="flex items-center gap-2 truncate">
+                  <Plus
+                    className="h-3.5 w-3.5 shrink-0 text-[var(--ds-text-secondary)] group-hover:text-[var(--ds-text-primary)]"
+                    strokeWidth={1.75}
+                  />
+                  <span className="truncate">New Conversation</span>
+                </span>
+                <span className="shrink-0 rounded-[4px] bg-[var(--ds-bg-recessed)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--ds-text-muted)]">
+                  Ctrl+N
+                </span>
               </button>
               <button
                 type="button"
-                data-testid={sidebarOpen ? "new-project-btn" : undefined}
-                aria-label="New project"
-                title="New Project"
-                onClick={() => setNewProjectModalOpen(true)}
-                className="ds-focus-ring inline-flex h-5 w-5 items-center justify-center rounded-[4px] text-[var(--ds-text-muted)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
+                data-testid={sidebarOpen ? "new-agent-session-btn" : undefined}
+                aria-label="New agent session"
+                title="New Agent Session (role, model & worktree)"
+                onClick={() => setNewAgentModalOpen(true)}
+                className="ds-focus-ring ds-border inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-[6px] bg-[var(--ds-bg-elevated)] text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
               >
-                <Plus className="h-3 w-3" strokeWidth={1.75} />
+                <Bot className="h-3.5 w-3.5" strokeWidth={1.6} />
               </button>
             </div>
 
-            {projectsSectionOpen && (
-              <div data-testid="sidebar-projects-list" className="flex flex-col gap-1">
-                {workspaceProjects.length === 0 ? (
-                  <button
-                    type="button"
-                    onClick={() => setNewProjectModalOpen(true)}
-                    className="px-2.5 py-1.5 text-left text-[11.5px] text-[var(--ds-text-muted)] transition-colors hover:text-[var(--ds-text-primary)]"
-                  >
-                    Add a project folder…
-                  </button>
-                ) : (
-                  workspaceProjects.map((project) => {
-                    const expanded = !collapsedProjects[project.id];
-                    const projectSessions = sessionsByProject[project.id] ?? [];
-                    const isActiveProject = project.id === activeProjectId;
-                    return (
-                      <div key={project.id} className="flex flex-col gap-0.5">
-                        <div className="group flex items-center justify-between rounded-[6px] pr-1 hover:bg-[var(--ds-bg-hover)]">
-                          <button
-                            type="button"
-                            data-testid={`sidebar-project-${project.id}`}
-                            aria-expanded={expanded}
-                            onClick={() => handleProjectHeaderClick(project.id)}
-                            className={`flex min-w-0 flex-1 items-center gap-2 px-2 py-1 text-left text-[12px] transition-colors ${
-                              isActiveProject
-                                ? "font-medium text-[var(--ds-text-primary)]"
-                                : "text-[var(--ds-text-secondary)] hover:text-[var(--ds-text-primary)]"
-                            }`}
-                          >
-                            {expanded ? (
-                              <FolderOpen
-                                className="h-3.5 w-3.5 shrink-0 text-[var(--ds-text-muted)]"
-                                strokeWidth={1.5}
-                              />
-                            ) : (
-                              <Folder
-                                className="h-3.5 w-3.5 shrink-0 text-[var(--ds-text-muted)]"
-                                strokeWidth={1.5}
-                              />
-                            )}
-                            <span className="truncate">{project.name}</span>
-                          </button>
-                          <button
-                            type="button"
-                            data-testid={`sidebar-project-new-chat-${project.id}`}
-                            aria-label={`New conversation in ${project.name}`}
-                            title={`New conversation in ${project.name}`}
-                            onClick={(event) => {
-                              event.stopPropagation();
-                              setCollapsedProjects((prev) => ({ ...prev, [project.id]: false }));
-                              void startNewConversation(project.id);
-                            }}
-                            className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-[4px] text-[var(--ds-text-muted)] opacity-0 transition-opacity hover:bg-[var(--ds-bg-active)] hover:text-[var(--ds-text-primary)] focus:opacity-100 group-hover:opacity-100"
-                          >
-                            <Plus className="h-3 w-3" strokeWidth={1.75} />
-                          </button>
+            <button
+              type="button"
+              data-testid={sidebarOpen ? "sidebar-reflexes-btn" : undefined}
+              onClick={openReflexes}
+              className="ds-focus-ring flex h-7 w-full items-center gap-2 rounded-[6px] px-2.5 text-[12.5px] font-normal text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
+            >
+              <Zap className="h-3.5 w-3.5 text-[var(--ds-text-muted)]" strokeWidth={1.5} />
+              <span>Reflexes</span>
+            </button>
+
+            <button
+              type="button"
+              data-testid={sidebarOpen ? "sidebar-arena-btn" : undefined}
+              onClick={() => openArena()}
+              className="ds-focus-ring flex h-7 w-full items-center gap-2 rounded-[6px] px-2.5 text-[12.5px] font-normal text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
+            >
+              <Swords className="h-3.5 w-3.5 text-[var(--ds-text-muted)]" strokeWidth={1.5} />
+              <span>Arena</span>
+            </button>
+
+            <button
+              type="button"
+              data-testid={sidebarOpen ? "sidebar-automations-btn" : undefined}
+              onClick={() => openSettings("automations")}
+              className="ds-focus-ring flex h-7 w-full items-center gap-2 rounded-[6px] px-2.5 text-[12.5px] font-normal text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
+            >
+              <Clock className="h-3.5 w-3.5 text-[var(--ds-text-muted)]" strokeWidth={1.5} />
+              <span>Automations</span>
+            </button>
+
+            <button
+              type="button"
+              data-testid={sidebarOpen ? "sidebar-plugins-btn" : undefined}
+              onClick={() => openSettings("plugins")}
+              className="ds-focus-ring flex h-7 w-full items-center gap-2 rounded-[6px] px-2.5 text-[12.5px] font-normal text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
+            >
+              <Blocks className="h-3.5 w-3.5 text-[var(--ds-text-muted)]" strokeWidth={1.5} />
+              <span>Plugins</span>
+            </button>
+          </div>
+
+          {/* Scrollable Projects & Conversations tree */}
+          <div className="mt-4 flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto pr-0.5">
+            {/* Projects section */}
+            <div className="flex flex-col gap-0.5">
+              <div className="flex items-center justify-between px-2 py-0.5">
+                <button
+                  type="button"
+                  data-testid="sidebar-projects-toggle"
+                  aria-expanded={projectsSectionOpen}
+                  onClick={() => setProjectsSectionOpen((prev) => !prev)}
+                  className="flex items-center gap-1 text-[11px] font-medium text-[var(--ds-text-muted)] transition-colors hover:text-[var(--ds-text-primary)]"
+                >
+                  <span>Projects</span>
+                  {projectsSectionOpen ? (
+                    <ChevronDown className="h-3 w-3 opacity-60" strokeWidth={1.75} />
+                  ) : (
+                    <ChevronRight className="h-3 w-3 opacity-80" strokeWidth={1.75} />
+                  )}
+                </button>
+                <button
+                  type="button"
+                  data-testid={sidebarOpen ? "new-project-btn" : undefined}
+                  aria-label="New project"
+                  title="New Project"
+                  onClick={() => setNewProjectModalOpen(true)}
+                  className="ds-focus-ring inline-flex h-5 w-5 items-center justify-center rounded-[4px] text-[var(--ds-text-muted)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
+                >
+                  <Plus className="h-3 w-3" strokeWidth={1.75} />
+                </button>
+              </div>
+
+              {projectsSectionOpen && (
+                <div data-testid="sidebar-projects-list" className="flex flex-col gap-1">
+                  {workspaceProjects.length === 0 ? (
+                    <button
+                      type="button"
+                      onClick={() => setNewProjectModalOpen(true)}
+                      className="px-2.5 py-1.5 text-left text-[11.5px] text-[var(--ds-text-muted)] transition-colors hover:text-[var(--ds-text-primary)]"
+                    >
+                      Add a project folder…
+                    </button>
+                  ) : (
+                    workspaceProjects.map((project) => {
+                      const expanded = !collapsedProjects[project.id];
+                      const projectSessions = sessionsByProject[project.id] ?? [];
+                      const isActiveProject = project.id === activeProjectId;
+                      return (
+                        <div key={project.id} className="flex flex-col gap-0.5">
+                          <div className="group flex items-center justify-between rounded-[6px] pr-1 hover:bg-[var(--ds-bg-hover)]">
+                            <button
+                              type="button"
+                              data-testid={`sidebar-project-${project.id}`}
+                              aria-expanded={expanded}
+                              onClick={() => handleProjectHeaderClick(project.id)}
+                              className={`flex min-w-0 flex-1 items-center gap-2 px-2 py-1 text-left text-[12px] transition-colors ${
+                                isActiveProject
+                                  ? "font-medium text-[var(--ds-text-primary)]"
+                                  : "text-[var(--ds-text-secondary)] hover:text-[var(--ds-text-primary)]"
+                              }`}
+                            >
+                              {expanded ? (
+                                <FolderOpen
+                                  className="h-3.5 w-3.5 shrink-0 text-[var(--ds-text-muted)]"
+                                  strokeWidth={1.5}
+                                />
+                              ) : (
+                                <Folder
+                                  className="h-3.5 w-3.5 shrink-0 text-[var(--ds-text-muted)]"
+                                  strokeWidth={1.5}
+                                />
+                              )}
+                              <span className="truncate">{project.name}</span>
+                            </button>
+                            <button
+                              type="button"
+                              data-testid={`sidebar-project-new-chat-${project.id}`}
+                              aria-label={`New conversation in ${project.name}`}
+                              title={`New conversation in ${project.name}`}
+                              onClick={(event) => {
+                                event.stopPropagation();
+                                setCollapsedProjects((prev) => ({ ...prev, [project.id]: false }));
+                                void startNewConversation(project.id);
+                              }}
+                              className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-[4px] text-[var(--ds-text-muted)] opacity-0 transition-opacity hover:bg-[var(--ds-bg-active)] hover:text-[var(--ds-text-primary)] focus:opacity-100 group-hover:opacity-100"
+                            >
+                              <Plus className="h-3 w-3" strokeWidth={1.75} />
+                            </button>
+                          </div>
+
+                          {expanded && projectSessions.length > 0 && (
+                            <ul
+                              data-testid={`project-sessions-${project.id}`}
+                              className="flex flex-col gap-0.5"
+                            >
+                              {renderSessionTree(projectSessions, true)}
+                            </ul>
+                          )}
                         </div>
-
-                        {expanded && projectSessions.length > 0 && (
-                          <ul
-                            data-testid={`project-sessions-${project.id}`}
-                            className="flex flex-col gap-0.5"
-                          >
-                            {renderSessionTree(projectSessions, true)}
-                          </ul>
-                        )}
-                      </div>
-                    );
-                  })
-                )}
-              </div>
-            )}
-          </div>
-
-          {/* Conversations (General) section */}
-          <div className="flex flex-col gap-0.5">
-            <div className="flex items-center justify-between px-2 py-0.5">
-              <button
-                type="button"
-                data-testid="sidebar-conversations-toggle"
-                aria-expanded={conversationsSectionOpen}
-                onClick={() => {
-                  if (activeProjectId !== GENERAL_PROJECT_ID && conversationsSectionOpen) {
-                    void selectProject(GENERAL_PROJECT_ID);
-                    return;
-                  }
-                  setConversationsSectionOpen((prev) => !prev);
-                }}
-                className={`flex items-center gap-1 text-[11px] font-medium transition-colors ${
-                  activeProjectId === GENERAL_PROJECT_ID
-                    ? "text-[var(--ds-text-secondary)] hover:text-[var(--ds-text-primary)]"
-                    : "text-[var(--ds-text-muted)] hover:text-[var(--ds-text-primary)]"
-                }`}
-              >
-                <span>Conversations</span>
-                {conversationsSectionOpen ? (
-                  <ChevronDown className="h-3 w-3 opacity-60" strokeWidth={1.75} />
-                ) : (
-                  <ChevronRight className="h-3 w-3 opacity-80" strokeWidth={1.75} />
-                )}
-              </button>
-              <button
-                type="button"
-                data-testid="new-general-session-btn"
-                aria-label="New general conversation"
-                title="New general conversation"
-                onClick={() => {
-                  setConversationsSectionOpen(true);
-                  void startNewConversation(GENERAL_PROJECT_ID);
-                }}
-                className="ds-focus-ring inline-flex h-5 w-5 items-center justify-center rounded-[4px] text-[var(--ds-text-muted)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
-              >
-                <Plus className="h-3 w-3" strokeWidth={1.75} />
-              </button>
+                      );
+                    })
+                  )}
+                </div>
+              )}
             </div>
 
-            {conversationsSectionOpen && (
-              <div data-testid="session-list">
-                {generalSessions.length === 0 ? (
-                  <p className="px-2.5 py-1.5 text-[11.5px] text-[var(--ds-text-muted)]">
-                    No conversations yet.
-                  </p>
-                ) : (
-                  <ul className="flex flex-col gap-0.5">
-                    {renderSessionTree(generalSessions, false)}
-                  </ul>
-                )}
+            {/* Conversations (General) section */}
+            <div className="flex flex-col gap-0.5">
+              <div className="flex items-center justify-between px-2 py-0.5">
+                <button
+                  type="button"
+                  data-testid="sidebar-conversations-toggle"
+                  aria-expanded={conversationsSectionOpen}
+                  onClick={() => {
+                    if (activeProjectId !== GENERAL_PROJECT_ID && conversationsSectionOpen) {
+                      void selectProject(GENERAL_PROJECT_ID);
+                      return;
+                    }
+                    setConversationsSectionOpen((prev) => !prev);
+                  }}
+                  className={`flex items-center gap-1 text-[11px] font-medium transition-colors ${
+                    activeProjectId === GENERAL_PROJECT_ID
+                      ? "text-[var(--ds-text-secondary)] hover:text-[var(--ds-text-primary)]"
+                      : "text-[var(--ds-text-muted)] hover:text-[var(--ds-text-primary)]"
+                  }`}
+                >
+                  <span>Conversations</span>
+                  {conversationsSectionOpen ? (
+                    <ChevronDown className="h-3 w-3 opacity-60" strokeWidth={1.75} />
+                  ) : (
+                    <ChevronRight className="h-3 w-3 opacity-80" strokeWidth={1.75} />
+                  )}
+                </button>
+                <button
+                  type="button"
+                  data-testid="new-general-session-btn"
+                  aria-label="New general conversation"
+                  title="New general conversation"
+                  onClick={() => {
+                    setConversationsSectionOpen(true);
+                    void startNewConversation(GENERAL_PROJECT_ID);
+                  }}
+                  className="ds-focus-ring inline-flex h-5 w-5 items-center justify-center rounded-[4px] text-[var(--ds-text-muted)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
+                >
+                  <Plus className="h-3 w-3" strokeWidth={1.75} />
+                </button>
               </div>
-            )}
+
+              {conversationsSectionOpen && (
+                <div data-testid="session-list">
+                  {generalSessions.length === 0 ? (
+                    <p className="px-2.5 py-1.5 text-[11.5px] text-[var(--ds-text-muted)]">
+                      No conversations yet.
+                    </p>
+                  ) : (
+                    <ul className="flex flex-col gap-0.5">
+                      {renderSessionTree(generalSessions, false)}
+                    </ul>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Bottom Settings & Theme controls */}
+          <div className="mt-2 flex items-center gap-1 pt-1">
+            <button
+              type="button"
+              data-testid={sidebarOpen ? "settings-btn" : undefined}
+              title="Settings (Ctrl+,)"
+              onClick={() => openSettings(pendingReviewCount > 0 ? "review" : "projects")}
+              className="ds-focus-ring flex h-8 min-w-0 flex-1 items-center justify-between rounded-[6px] px-2.5 text-[12.5px] font-normal text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
+            >
+              <span className="flex items-center gap-2">
+                <Settings className="h-3.5 w-3.5 text-[var(--ds-text-muted)]" strokeWidth={1.5} />
+                <span>Settings</span>
+              </span>
+              {pendingReviewCount > 0 && (
+                <span
+                  data-testid={sidebarOpen ? "settings-pending-badge" : undefined}
+                  title={`${pendingReviewCount} pending review proposals`}
+                  className="inline-flex min-w-[16px] items-center justify-center rounded-full bg-[var(--ds-accent-soft)] px-1.5 font-mono text-[10px] leading-4 font-medium text-[var(--ds-accent)]"
+                >
+                  {pendingReviewCount}
+                </span>
+              )}
+            </button>
+
+            <button
+              type="button"
+              data-testid={sidebarOpen ? "theme-toggle-btn" : undefined}
+              aria-label={
+                resolvedTheme === "light" ? "Switch to dark theme" : "Switch to light theme"
+              }
+              title={resolvedTheme === "light" ? "Switch to Dark theme" : "Switch to Light theme"}
+              onClick={toggleTheme}
+              className="ds-focus-ring inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-[6px] text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
+            >
+              {resolvedTheme === "light" ? (
+                <Moon className="h-3.5 w-3.5" strokeWidth={1.5} />
+              ) : (
+                <Sun className="h-3.5 w-3.5" strokeWidth={1.5} />
+              )}
+            </button>
           </div>
         </div>
-
-        {/* Bottom Settings & Theme controls */}
-        <div className="mt-2 flex items-center gap-1 pt-1">
-          <button
-            type="button"
-            data-testid={sidebarOpen ? "settings-btn" : undefined}
-            title="Settings (Ctrl+,)"
-            onClick={() => openSettings(pendingReviewCount > 0 ? "review" : "projects")}
-            className="ds-focus-ring flex h-8 min-w-0 flex-1 items-center justify-between rounded-[6px] px-2.5 text-[12.5px] font-normal text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
-          >
-            <span className="flex items-center gap-2">
-              <Settings className="h-3.5 w-3.5 text-[var(--ds-text-muted)]" strokeWidth={1.5} />
-              <span>Settings</span>
-            </span>
-            {pendingReviewCount > 0 && (
-              <span
-                data-testid={sidebarOpen ? "settings-pending-badge" : undefined}
-                title={`${pendingReviewCount} pending review proposals`}
-                className="inline-flex min-w-[16px] items-center justify-center rounded-full bg-[var(--ds-accent-soft)] px-1.5 font-mono text-[10px] leading-4 font-medium text-[var(--ds-accent)]"
-              >
-                {pendingReviewCount}
-              </span>
-            )}
-          </button>
-
-          <button
-            type="button"
-            data-testid={sidebarOpen ? "theme-toggle-btn" : undefined}
-            aria-label={
-              resolvedTheme === "light" ? "Switch to dark theme" : "Switch to light theme"
-            }
-            title={resolvedTheme === "light" ? "Switch to Dark theme" : "Switch to Light theme"}
-            onClick={toggleTheme}
-            className="ds-focus-ring inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-[6px] text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
-          >
-            {resolvedTheme === "light" ? (
-              <Moon className="h-3.5 w-3.5" strokeWidth={1.5} />
-            ) : (
-              <Sun className="h-3.5 w-3.5" strokeWidth={1.5} />
-            )}
-          </button>
-        </div>
-      </div>
+      )}
     </aside>
   );
 });

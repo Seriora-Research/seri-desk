@@ -194,3 +194,9 @@ b {
   pointer-events: none;
   opacity: 0.45;
 }
+
+/* CSS containment for offscreen historical transcript rows (preserves Ctrl+F and test IDs). */
+.ds-transcript-row {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 140px;
+}

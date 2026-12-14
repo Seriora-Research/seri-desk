@@ -58,6 +58,7 @@ const PERSISTENT_DEFAULT_VERIFY_TIMEOUT_SECS: u64 = 120;
 const PERSISTENT_ACP_CYCLE_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 const PERSISTENT_INTER_CYCLE_REST_MS: u64 = 150;
 const PERSISTENT_LSP_DIAGNOSTIC_WAIT_MS: u64 = 600;
+const PERSISTENT_MAX_LSP_OVERLAY_FILES: usize = 6;
 const PERSISTENT_MAX_STORED_OVERLAYS: usize = 12;
 
 fn default_true() -> bool {
@@ -1908,6 +1909,29 @@ async fn run_cycle_verify(
     }
 }
 
+async fn count_lsp_errors_with<F, Fut>(paths: Vec<PathBuf>, diagnose: F) -> u32
+where
+    F: Fn(PathBuf) -> Fut,
+    Fut: Future<Output = u32> + Send + 'static,
+{
+    if paths.is_empty() {
+        return 0;
+    }
+
+    let mut join_set = tokio::task::JoinSet::new();
+    for path in paths.into_iter().take(PERSISTENT_MAX_LSP_OVERLAY_FILES) {
+        join_set.spawn(diagnose(path));
+    }
+
+    let mut errors = 0u32;
+    while let Some(res) = join_set.join_next().await {
+        if let Ok(file_errors) = res {
+            errors = errors.saturating_add(file_errors);
+        }
+    }
+    errors
+}
+
 async fn count_lsp_errors_for_overlay(
     state: &AppState,
     workspace_roots: &[PathBuf],
@@ -1917,29 +1941,34 @@ async fn count_lsp_errors_for_overlay(
     if !state.lsp.config().enabled {
         return 0;
     }
-    let Some(root) = workspace_roots.first() else {
+    let Some(root) = workspace_roots.first().cloned() else {
         return 0;
     };
-    let mut errors = 0u32;
-    for path in overlay.touched_paths().into_iter().take(6) {
-        if let Some((_server, diags)) = state
-            .lsp
-            .post_edit_diagnostics(
-                root,
-                &path,
-                Some(Duration::from_millis(PERSISTENT_LSP_DIAGNOSTIC_WAIT_MS)),
-                cancel,
-            )
-            .await
-        {
-            for diag in diags {
-                if diag.severity == LspSeverity::Error {
-                    errors = errors.saturating_add(1);
-                }
-            }
+    let paths = overlay.touched_paths();
+    count_lsp_errors_with(paths, |path| {
+        let lsp = Arc::clone(&state.lsp);
+        let root = root.clone();
+        let cancel = cancel.clone();
+        async move {
+            let Some((_server, diags)) = lsp
+                .post_edit_diagnostics(
+                    &root,
+                    &path,
+                    Some(Duration::from_millis(PERSISTENT_LSP_DIAGNOSTIC_WAIT_MS)),
+                    &cancel,
+                )
+                .await
+            else {
+                return 0;
+            };
+            let count = diags
+                .into_iter()
+                .filter(|diag| diag.severity == LspSeverity::Error)
+                .count();
+            u32::try_from(count).unwrap_or(u32::MAX)
         }
-    }
-    errors
+    })
+    .await
 }
 
 fn format_verify_summary(verify: Option<&VerifySlotOutcome>, lsp_errors: u32) -> Option<String> {
@@ -2881,5 +2910,56 @@ mod tests {
         assert!(!guard.contains_key("run-idle-1"));
         assert!(guard.contains_key("run-new"));
         assert_eq!(guard.len(), PERSISTENT_MAX_STORED_OVERLAYS);
+    }
+
+    #[tokio::test]
+    async fn count_lsp_errors_runs_up_to_six_overlay_files_in_parallel() {
+        let paths: Vec<PathBuf> = (0..8)
+            .map(|idx| PathBuf::from(format!("src/file_{idx}.rs")))
+            .collect();
+        let barrier = Arc::new(tokio::sync::Barrier::new(PERSISTENT_MAX_LSP_OVERLAY_FILES));
+        let started_count = Arc::new(AtomicU32::new(0));
+
+        let total = tokio::time::timeout(
+            Duration::from_secs(2),
+            count_lsp_errors_with(paths, |path| {
+                let barrier = Arc::clone(&barrier);
+                let started_count = Arc::clone(&started_count);
+                async move {
+                    started_count.fetch_add(1, Ordering::SeqCst);
+                    barrier.wait().await;
+                    if path.to_string_lossy().ends_with("0.rs") {
+                        2
+                    } else {
+                        1
+                    }
+                }
+            }),
+        )
+        .await
+        .expect("all 6 overlay diagnostics must run concurrently to reach the barrier");
+
+        assert_eq!(
+            started_count.load(Ordering::SeqCst),
+            PERSISTENT_MAX_LSP_OVERLAY_FILES as u32
+        );
+        assert_eq!(total, 7);
+
+        let (_data_dir, ws_dir, state, _project_id, _session_id) = setup_state();
+        let overlay = Arc::new(WorkspaceOverlay::new());
+        for idx in 0..8 {
+            overlay.write_bytes(
+                &ws_dir.path().join(format!("notes_{idx}.txt")),
+                b"hello\n".to_vec(),
+            );
+        }
+        let errors = count_lsp_errors_for_overlay(
+            &state,
+            &[ws_dir.path().to_path_buf()],
+            &overlay,
+            &CancellationToken::new(),
+        )
+        .await;
+        assert_eq!(errors, 0);
     }
 }

@@ -4,6 +4,7 @@
 pub mod cdp;
 pub mod detect;
 pub mod manager;
+pub mod proxy;
 pub mod safety;
 pub mod snapshot;
 pub mod types;
@@ -11,9 +12,11 @@ pub mod types;
 pub use cdp::{CdpClient, DEFAULT_CDP_REQUEST_TIMEOUT};
 pub use detect::{detect_chromium_browser, install_hint_for_platform};
 pub use manager::BrowserManager;
+pub use proxy::{BrowserProxyHandle, PINNED_DNS_CACHE_TTL};
 pub use safety::{
     is_active_cdp_port, is_localhost_url, is_sensitive_auth_or_payment_url,
-    register_active_cdp_port, validate_browser_url, ActiveCdpPortGuard,
+    register_active_cdp_port, validate_and_resolve_browser_target,
+    validate_and_resolve_browser_url, validate_browser_url, ActiveCdpPortGuard,
 };
 pub use snapshot::build_ax_snapshot;
 pub use types::{
@@ -286,6 +289,7 @@ mod tests {
 
         let _ = tokio::time::timeout(Duration::from_secs(2), server_task).await;
         let methods = recorded_methods.lock().unwrap();
+        assert!(methods.contains(&"Target.setAutoAttach".to_string()));
         assert!(methods.contains(&"Page.navigate".to_string()));
         assert!(methods.contains(&"Accessibility.getFullAXTree".to_string()));
         assert!(methods.contains(&"Input.insertText".to_string()));
@@ -745,5 +749,338 @@ mod tests {
         drop(cdp_port_guard);
         let _ = manager.close_session("sess-reval").await;
         server_task.abort();
+    }
+
+    #[tokio::test]
+    async fn browser_proxy_blocks_private_ips_imds_and_active_cdp_ports() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpStream;
+
+        async fn send_proxy_request(proxy_port: u16, raw_req: &str) -> String {
+            let mut sock = TcpStream::connect(("127.0.0.1", proxy_port))
+                .await
+                .expect("connect to local proxy");
+            sock.write_all(raw_req.as_bytes()).await.unwrap();
+            sock.flush().await.unwrap();
+            let mut buf = Vec::new();
+            let _ = tokio::time::timeout(Duration::from_secs(3), sock.read_to_end(&mut buf)).await;
+            String::from_utf8_lossy(&buf).to_string()
+        }
+
+        // Start proxy with allow_localhost = false: must block 127.0.0.1, IMDS, and private IPs.
+        let proxy_no_local = BrowserProxyHandle::start(false).await.unwrap();
+        let p = proxy_no_local.port();
+
+        let resp_local_http = send_proxy_request(
+            p,
+            "GET http://127.0.0.1:8080/secret HTTP/1.1\r\nHost: 127.0.0.1:8080\r\n\r\n",
+        )
+        .await;
+        assert!(
+            resp_local_http.starts_with("HTTP/1.1 403 Forbidden"),
+            "expected 403 for 127.0.0.1 with allow_localhost=false, got: {resp_local_http}"
+        );
+
+        let resp_local_connect = send_proxy_request(
+            p,
+            "CONNECT 127.0.0.1:8443 HTTP/1.1\r\nHost: 127.0.0.1:8443\r\n\r\n",
+        )
+        .await;
+        assert!(
+            resp_local_connect.starts_with("HTTP/1.1 403 Forbidden"),
+            "expected 403 for CONNECT 127.0.0.1 with allow_localhost=false, got: {resp_local_connect}"
+        );
+
+        let resp_imds_http = send_proxy_request(
+            p,
+            "GET http://169.254.169.254/latest/meta-data/ HTTP/1.1\r\nHost: 169.254.169.254\r\n\r\n",
+        )
+        .await;
+        assert!(
+            resp_imds_http.starts_with("HTTP/1.1 403 Forbidden"),
+            "expected 403 for IMDS HTTP, got: {resp_imds_http}"
+        );
+
+        let resp_imds_connect = send_proxy_request(
+            p,
+            "CONNECT 169.254.169.254:443 HTTP/1.1\r\nHost: 169.254.169.254:443\r\n\r\n",
+        )
+        .await;
+        assert!(
+            resp_imds_connect.starts_with("HTTP/1.1 403 Forbidden"),
+            "expected 403 for IMDS CONNECT, got: {resp_imds_connect}"
+        );
+
+        let resp_metadata_host = send_proxy_request(
+            p,
+            "GET http://metadata.google.internal/computeMetadata/v1/ HTTP/1.1\r\nHost: metadata.google.internal\r\n\r\n",
+        )
+        .await;
+        assert!(
+            resp_metadata_host.starts_with("HTTP/1.1 403 Forbidden"),
+            "expected 403 for metadata.google.internal, got: {resp_metadata_host}"
+        );
+
+        // Even after enabling allow_localhost=true, active CDP ports and proxy self-port stay blocked.
+        proxy_no_local.set_allow_localhost(true);
+        let cdp_port: u16 = 59_444;
+        let _cdp_guard = register_active_cdp_port(cdp_port);
+
+        let resp_cdp_http = send_proxy_request(
+            p,
+            &format!("GET http://127.0.0.1:{cdp_port}/json/list HTTP/1.1\r\nHost: 127.0.0.1:{cdp_port}\r\n\r\n"),
+        )
+        .await;
+        assert!(
+            resp_cdp_http.starts_with("HTTP/1.1 403 Forbidden"),
+            "expected 403 for active CDP port HTTP, got: {resp_cdp_http}"
+        );
+
+        let resp_cdp_connect = send_proxy_request(
+            p,
+            &format!("CONNECT localhost:{cdp_port} HTTP/1.1\r\nHost: localhost:{cdp_port}\r\n\r\n"),
+        )
+        .await;
+        assert!(
+            resp_cdp_connect.starts_with("HTTP/1.1 403 Forbidden"),
+            "expected 403 for active CDP port CONNECT, got: {resp_cdp_connect}"
+        );
+
+        let resp_self = send_proxy_request(
+            p,
+            &format!("GET http://127.0.0.1:{p}/ HTTP/1.1\r\nHost: 127.0.0.1:{p}\r\n\r\n"),
+        )
+        .await;
+        assert!(
+            resp_self.starts_with("HTTP/1.1 403 Forbidden"),
+            "expected 403 for proxy self-recursion, got: {resp_self}"
+        );
+
+        proxy_no_local.shutdown();
+    }
+
+    #[tokio::test]
+    async fn browser_proxy_tunnels_allowed_loopback_via_pinned_ip_without_dns_rebinding() {
+        use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpStream;
+
+        // 1. Plain HTTP target server on loopback.
+        let http_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let http_port = http_listener.local_addr().unwrap().port();
+        let http_server = tokio::spawn(async move {
+            for _ in 0..4 {
+                let Ok((mut sock, _)) = http_listener.accept().await else {
+                    break;
+                };
+                tokio::spawn(async move {
+                    let mut req = [0u8; 2048];
+                    let n = sock.read(&mut req).await.unwrap_or(0);
+                    let req_text = String::from_utf8_lossy(&req[..n]);
+                    assert!(
+                        req_text.starts_with("GET /pinned-ok HTTP/1.1"),
+                        "unexpected upstream HTTP request: {req_text}"
+                    );
+                    let body = "pinned-http-response";
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                    let _ = sock.shutdown().await;
+                });
+            }
+        });
+
+        // 2. Raw TCP echo target server for HTTPS CONNECT tunnel test.
+        let tunnel_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let tunnel_port = tunnel_listener.local_addr().unwrap().port();
+        let tunnel_server = tokio::spawn(async move {
+            if let Ok((mut sock, _)) = tunnel_listener.accept().await {
+                let mut buf = [0u8; 64];
+                if let Ok(n) = sock.read(&mut buf).await {
+                    let _ = sock.write_all(&buf[..n]).await;
+                }
+                let _ = sock.shutdown().await;
+            }
+        });
+
+        // 3. Adversarial DNS resolver simulating TTL=0 DNS rebinding:
+        //    - First lookup for "rebind.seri.invalid" returns 127.0.0.1 (allowed with allow_localhost=true).
+        //    - Any second lookup for "rebind.seri.invalid" would rebind to 169.254.169.254 (IMDS)!
+        //    - "always-imds.seri.invalid" returns 169.254.169.254 on call 1, then 127.0.0.1 on call 2
+        //      (proving blocked results are NEVER cached).
+        let rebind_calls = Arc::new(AtomicUsize::new(0));
+        let imds_calls = Arc::new(AtomicUsize::new(0));
+        let rebind_calls_c = Arc::clone(&rebind_calls);
+        let imds_calls_c = Arc::clone(&imds_calls);
+
+        let resolver: crate::browser::proxy::HostLookupFn = Arc::new(move |host, port| {
+            let rebind_calls = Arc::clone(&rebind_calls_c);
+            let imds_calls = Arc::clone(&imds_calls_c);
+            Box::pin(async move {
+                match host.as_str() {
+                    "rebind.seri.invalid" => {
+                        let n = rebind_calls.fetch_add(1, Ordering::SeqCst);
+                        let ip = if n == 0 {
+                            IpAddr::V4(Ipv4Addr::LOCALHOST)
+                        } else {
+                            IpAddr::V4(Ipv4Addr::new(169, 254, 169, 254))
+                        };
+                        Ok(vec![SocketAddr::new(ip, port)])
+                    }
+                    "tunnel.seri.invalid" => {
+                        Ok(vec![SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port)])
+                    }
+                    "always-imds.seri.invalid" => {
+                        let n = imds_calls.fetch_add(1, Ordering::SeqCst);
+                        let ip = if n == 0 {
+                            IpAddr::V4(Ipv4Addr::new(169, 254, 169, 254))
+                        } else {
+                            IpAddr::V4(Ipv4Addr::LOCALHOST)
+                        };
+                        Ok(vec![SocketAddr::new(ip, port)])
+                    }
+                    _ => Err(std::io::Error::new(
+                        std::io::ErrorKind::NotFound,
+                        "unexpected DNS host",
+                    )),
+                }
+            })
+        });
+
+        let proxy = BrowserProxyHandle::start_with_resolver(true, PINNED_DNS_CACHE_TTL, resolver)
+            .await
+            .unwrap();
+
+        // Two plain HTTP requests to "rebind.seri.invalid":
+        // Both must connect directly to the pinned 127.0.0.1 SocketAddr (never re-resolving to IMDS!).
+        for _ in 0..2 {
+            let mut sock = TcpStream::connect(("127.0.0.1", proxy.port()))
+                .await
+                .unwrap();
+            let req = format!(
+                "GET http://rebind.seri.invalid:{http_port}/pinned-ok HTTP/1.1\r\nHost: rebind.seri.invalid:{http_port}\r\nProxy-Connection: keep-alive\r\n\r\n"
+            );
+            sock.write_all(req.as_bytes()).await.unwrap();
+            let mut resp = Vec::new();
+            tokio::time::timeout(Duration::from_secs(3), sock.read_to_end(&mut resp))
+                .await
+                .unwrap()
+                .unwrap();
+            let resp_text = String::from_utf8_lossy(&resp);
+            assert!(
+                resp_text.starts_with("HTTP/1.1 200 OK")
+                    && resp_text.contains("pinned-http-response"),
+                "expected pinned HTTP response, got: {resp_text}"
+            );
+        }
+        assert_eq!(
+            rebind_calls.load(Ordering::SeqCst),
+            1,
+            "pinned IP cache must prevent second DNS lookup and rebinding"
+        );
+
+        // HTTPS CONNECT tunnel to "tunnel.seri.invalid" (non-existent in OS DNS, pinned to 127.0.0.1):
+        {
+            let mut sock = TcpStream::connect(("127.0.0.1", proxy.port()))
+                .await
+                .unwrap();
+            let connect_req = format!(
+                "CONNECT tunnel.seri.invalid:{tunnel_port} HTTP/1.1\r\nHost: tunnel.seri.invalid:{tunnel_port}\r\n\r\n"
+            );
+            sock.write_all(connect_req.as_bytes()).await.unwrap();
+            let mut head = [0u8; 128];
+            let n = tokio::time::timeout(Duration::from_secs(3), sock.read(&mut head))
+                .await
+                .unwrap()
+                .unwrap();
+            let head_text = String::from_utf8_lossy(&head[..n]);
+            assert!(
+                head_text.starts_with("HTTP/1.1 200 Connection Established"),
+                "expected 200 Connection Established, got: {head_text}"
+            );
+
+            sock.write_all(b"hello-pinned-tunnel").await.unwrap();
+            let mut echoed = [0u8; 64];
+            let en = tokio::time::timeout(Duration::from_secs(3), sock.read(&mut echoed))
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(&echoed[..en], b"hello-pinned-tunnel");
+        }
+
+        // Blocked DNS result ("always-imds.seri.invalid" -> 169.254.169.254) must be rejected AND never cached.
+        {
+            let mut sock = TcpStream::connect(("127.0.0.1", proxy.port()))
+                .await
+                .unwrap();
+            let req = format!(
+                "GET http://always-imds.seri.invalid:{http_port}/pinned-ok HTTP/1.1\r\nHost: always-imds.seri.invalid:{http_port}\r\n\r\n"
+            );
+            sock.write_all(req.as_bytes()).await.unwrap();
+            let mut resp = Vec::new();
+            tokio::time::timeout(Duration::from_secs(3), sock.read_to_end(&mut resp))
+                .await
+                .unwrap()
+                .unwrap();
+            let resp_text = String::from_utf8_lossy(&resp);
+            assert!(
+                resp_text.starts_with("HTTP/1.1 403 Forbidden"),
+                "expected 403 when DNS resolves to IMDS, got: {resp_text}"
+            );
+        }
+        // Second call re-resolves (not cached) and now succeeds with 127.0.0.1.
+        {
+            let mut sock = TcpStream::connect(("127.0.0.1", proxy.port()))
+                .await
+                .unwrap();
+            let req = format!(
+                "GET http://always-imds.seri.invalid:{http_port}/pinned-ok HTTP/1.1\r\nHost: always-imds.seri.invalid:{http_port}\r\n\r\n"
+            );
+            sock.write_all(req.as_bytes()).await.unwrap();
+            let mut resp = Vec::new();
+            tokio::time::timeout(Duration::from_secs(3), sock.read_to_end(&mut resp))
+                .await
+                .unwrap()
+                .unwrap();
+            let resp_text = String::from_utf8_lossy(&resp);
+            assert!(
+                resp_text.starts_with("HTTP/1.1 200 OK"),
+                "expected uncached retry to succeed, got: {resp_text}"
+            );
+        }
+        assert_eq!(imds_calls.load(Ordering::SeqCst), 2);
+
+        proxy.shutdown();
+        http_server.abort();
+        tunnel_server.abort();
+    }
+
+    #[test]
+    fn detect_chromium_browser_bypasses_auto_detect_cache_when_custom_path_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let custom_a = dir.path().join("custom-chrome-a.exe");
+        let custom_b = dir.path().join("custom-chrome-b.exe");
+        std::fs::write(&custom_a, b"mock-a").unwrap();
+        std::fs::write(&custom_b, b"mock-b").unwrap();
+
+        crate::browser::detect::clear_browser_detect_cache();
+        let _ = detect_chromium_browser(None);
+
+        let found_a = detect_chromium_browser(Some(custom_a.to_string_lossy().as_ref()));
+        assert_eq!(found_a, Some((BrowserKind::Custom, custom_a)));
+
+        let found_b = detect_chromium_browser(Some(custom_b.to_string_lossy().as_ref()));
+        assert_eq!(found_b, Some((BrowserKind::Custom, custom_b)));
+
+        let missing = detect_chromium_browser(Some(
+            dir.path()
+                .join("does-not-exist.exe")
+                .to_string_lossy()
+                .as_ref(),
+        ));
+        assert_eq!(missing, None);
     }
 }

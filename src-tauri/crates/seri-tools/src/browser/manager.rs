@@ -15,6 +15,7 @@ use uuid::Uuid;
 
 use crate::browser::cdp::{CdpClient, DEFAULT_CDP_REQUEST_TIMEOUT};
 use crate::browser::detect::{detect_chromium_browser, install_hint_for_platform};
+use crate::browser::proxy::BrowserProxyHandle;
 use crate::browser::safety::{register_active_cdp_port, validate_browser_url, ActiveCdpPortGuard};
 use crate::browser::snapshot::build_ax_snapshot;
 use crate::browser::types::{
@@ -30,10 +31,11 @@ const CDP_DISCOVERY_TIMEOUT: Duration = Duration::from_secs(12);
 
 struct EphemeralProfileGuard {
     dir: PathBuf,
+    cleaned: AtomicBool,
 }
 
 impl EphemeralProfileGuard {
-    fn create(session_id: &str) -> Result<Self, ToolError> {
+    async fn create(session_id: &str) -> Result<Self, ToolError> {
         let safe_session: String = session_id
             .chars()
             .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
@@ -48,27 +50,68 @@ impl EphemeralProfileGuard {
             },
             Uuid::new_v4()
         ));
-        std::fs::create_dir_all(&dir).map_err(|err| {
+        tokio::fs::create_dir_all(&dir).await.map_err(|err| {
             ToolError::Execution(format!(
                 "Failed creating ephemeral browser profile '{}': {err}",
                 dir.display()
             ))
         })?;
-        Ok(Self { dir })
+        Ok(Self {
+            dir,
+            cleaned: AtomicBool::new(false),
+        })
     }
 
     fn from_existing(dir: PathBuf) -> Self {
-        Self { dir }
+        Self {
+            dir,
+            cleaned: AtomicBool::new(false),
+        }
     }
 
-    fn cleanup(&self) {
-        let _ = std::fs::remove_dir_all(&self.dir);
+    async fn cleanup_async(&self) {
+        if self.cleaned.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        remove_dir_all_blocking_with_retries(self.dir.clone()).await;
+    }
+
+    fn cleanup_on_drop(&self) {
+        if self.cleaned.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let dir = self.dir.clone();
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn(async move {
+                remove_dir_all_blocking_with_retries(dir).await;
+            });
+        } else {
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 }
 
 impl Drop for EphemeralProfileGuard {
     fn drop(&mut self) {
-        self.cleanup();
+        self.cleanup_on_drop();
+    }
+}
+
+async fn remove_dir_all_blocking_with_retries(dir: PathBuf) {
+    for attempt in 0..5 {
+        if attempt > 0 {
+            tokio::time::sleep(Duration::from_millis(75)).await;
+        }
+        let target = dir.clone();
+        let still_exists = tokio::task::spawn_blocking(move || {
+            let _ = std::fs::remove_dir_all(&target);
+            target.exists()
+        })
+        .await
+        .unwrap_or(false);
+        if !still_exists {
+            break;
+        }
     }
 }
 
@@ -76,13 +119,14 @@ struct BrowserProcessHandle {
     child: StdMutex<Option<tokio::process::Child>>,
     guard: StdMutex<Option<AcpProcessTreeGuard>>,
     cdp_port_guard: StdMutex<Option<ActiveCdpPortGuard>>,
+    proxy: StdMutex<Option<BrowserProxyHandle>>,
     profile: EphemeralProfileGuard,
     #[allow(dead_code)]
     stderr: StderrRingBuffer,
 }
 
 impl BrowserProcessHandle {
-    fn terminate(&self) {
+    fn stop_process_and_proxy(&self) {
         if let Ok(mut guard) = self.guard.lock() {
             if let Some(tree_guard) = guard.take() {
                 tree_guard.kill_tree();
@@ -96,29 +140,30 @@ impl BrowserProcessHandle {
         if let Ok(mut port_guard) = self.cdp_port_guard.lock() {
             port_guard.take();
         }
-        // Immediate best-effort cleanup; if Windows still briefly holds file handles after
-        // process termination, retry asynchronously without blocking the caller or Tokio worker.
-        self.profile.cleanup();
-        if self.profile.dir.exists() {
-            if let Ok(handle) = tokio::runtime::Handle::try_current() {
-                let dir = self.profile.dir.clone();
-                handle.spawn(async move {
-                    for _ in 0..4 {
-                        tokio::time::sleep(Duration::from_millis(75)).await;
-                        let _ = std::fs::remove_dir_all(&dir);
-                        if !dir.exists() {
-                            break;
-                        }
-                    }
-                });
+        if let Ok(mut proxy_guard) = self.proxy.lock() {
+            if let Some(proxy) = proxy_guard.take() {
+                proxy.shutdown();
             }
         }
+    }
+
+    fn set_allow_localhost(&self, allow_localhost: bool) {
+        if let Ok(proxy_guard) = self.proxy.lock() {
+            if let Some(proxy) = proxy_guard.as_ref() {
+                proxy.set_allow_localhost(allow_localhost);
+            }
+        }
+    }
+
+    async fn terminate_async(&self) {
+        self.stop_process_and_proxy();
+        self.profile.cleanup_async().await;
     }
 }
 
 impl Drop for BrowserProcessHandle {
     fn drop(&mut self) {
-        self.terminate();
+        self.stop_process_and_proxy();
     }
 }
 
@@ -166,13 +211,20 @@ impl ManagedBrowserSession {
             .unwrap_or_default()
     }
 
+    fn set_allow_localhost(&self, allow_localhost: bool) {
+        self.client.set_allow_localhost(allow_localhost);
+        if let Some(proc_handle) = &self.process {
+            proc_handle.set_allow_localhost(allow_localhost);
+        }
+    }
+
     async fn close(&self) {
         self.client.close_browser().await;
         if let Some(proc_handle) = &self.process {
-            proc_handle.terminate();
+            proc_handle.terminate_async().await;
         }
         if let Some(profile) = &self.test_profile {
-            profile.cleanup();
+            profile.cleanup_async().await;
         }
     }
 }
@@ -230,6 +282,14 @@ impl BrowserManager {
             || prev.custom_binary_path != next.custom_binary_path
         {
             self.shutdown_all().await;
+        } else if prev.allow_localhost != next.allow_localhost {
+            let sessions: Vec<_> = {
+                let map = self.inner.sessions.lock().await;
+                map.values().cloned().collect()
+            };
+            for session in sessions {
+                session.set_allow_localhost(next.allow_localhost);
+            }
         }
     }
 
@@ -297,7 +357,7 @@ impl BrowserManager {
 
         let validated = validate_browser_url(raw_url, cfg.allow_localhost, cancel).await?;
         let session = self.get_or_launch_session(session_id, cancel).await?;
-        session.client.set_allow_localhost(cfg.allow_localhost);
+        session.set_allow_localhost(cfg.allow_localhost);
         session.touch();
         let meta = session.client.navigate(validated.as_str()).await?;
         validate_post_nav_url(&session, &meta, cfg.allow_localhost, cancel).await?;
@@ -509,11 +569,15 @@ impl BrowserManager {
 
         let port = pick_ephemeral_loopback_port()?;
         let cdp_port_guard = register_active_cdp_port(port);
-        let profile = EphemeralProfileGuard::create(session_id)?;
+        let proxy = BrowserProxyHandle::start(cfg.allow_localhost).await?;
+        let profile = EphemeralProfileGuard::create(session_id).await?;
 
         let mut cmd = tokio::process::Command::new(&binary);
         cmd.arg(format!("--remote-debugging-port={port}"))
             .arg("--remote-debugging-address=127.0.0.1")
+            .arg(format!("--proxy-server={}", proxy.proxy_server_arg()))
+            .arg("--proxy-bypass-list=<-loopback>")
+            .arg("--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1")
             .arg(format!("--user-data-dir={}", profile.dir.display()))
             .arg("--no-first-run")
             .arg("--no-default-browser-check")
@@ -559,6 +623,7 @@ impl BrowserManager {
             child: StdMutex::new(Some(child)),
             guard: StdMutex::new(guard),
             cdp_port_guard: StdMutex::new(Some(cdp_port_guard)),
+            proxy: StdMutex::new(Some(proxy)),
             profile,
             stderr: stderr_buf,
         };
@@ -566,7 +631,7 @@ impl BrowserManager {
         let ws_url = match discover_page_ws_url(port, cancel).await {
             Ok(url) => url,
             Err(err) => {
-                proc_handle.terminate();
+                proc_handle.terminate_async().await;
                 return Err(err);
             }
         };
@@ -574,14 +639,14 @@ impl BrowserManager {
         let client = match CdpClient::connect(&ws_url, DEFAULT_CDP_REQUEST_TIMEOUT).await {
             Ok(c) => c,
             Err(err) => {
-                proc_handle.terminate();
+                proc_handle.terminate_async().await;
                 return Err(err);
             }
         };
 
         if let Err(err) = client.enable_domains(cfg.allow_localhost).await {
             client.close_browser().await;
-            proc_handle.terminate();
+            proc_handle.terminate_async().await;
             return Err(err);
         }
 

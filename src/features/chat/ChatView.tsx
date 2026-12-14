@@ -1,5 +1,5 @@
 import { AlertCircle, Folder, Globe } from "lucide-react";
-import { memo, useCallback, useEffect, useMemo, useRef } from "react";
+import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef } from "react";
 import type { InterruptResponse_Deserialize, SessionAgentState } from "../../bindings/tauri";
 import { SeriLogo } from "../../components/SeriLogo";
 import {
@@ -7,18 +7,31 @@ import {
   useAppSelector,
   useLiveStreamSelector,
 } from "../../stores/appStore";
-import { ArenaInlinePanel } from "../arena/ArenaInlinePanel";
-import { PlanArtifactCard } from "../artifacts/PlanArtifactCard";
-import { InterruptCard } from "../interrupts/InterruptCard";
-import { PersistentInlinePanel } from "../persistent/PersistentInlinePanel";
-import { SwarmInlinePanel } from "../swarm/SwarmInlinePanel";
 import { ChatComposer } from "./ChatComposer";
-import { CheckpointPanel } from "./CheckpointPanel";
 import type { SelectedModel } from "./chatModels";
 import { MessageBubble, OptimisticUserBubble, StreamingAssistantBubble } from "./MessageBubble";
 import { SubagentActivityBar } from "./SubagentCard";
 import { TodoBlock } from "./TodoBlock";
 import { buildMergedTranscriptItems, type TranscriptRenderItem } from "./transcriptItems";
+
+const ArenaInlinePanel = lazy(() =>
+  import("../arena/ArenaInlinePanel").then((m) => ({ default: m.ArenaInlinePanel })),
+);
+const PlanArtifactCard = lazy(() =>
+  import("../artifacts/PlanArtifactCard").then((m) => ({ default: m.PlanArtifactCard })),
+);
+const InterruptCard = lazy(() =>
+  import("../interrupts/InterruptCard").then((m) => ({ default: m.InterruptCard })),
+);
+const PersistentInlinePanel = lazy(() =>
+  import("../persistent/PersistentInlinePanel").then((m) => ({ default: m.PersistentInlinePanel })),
+);
+const SwarmInlinePanel = lazy(() =>
+  import("../swarm/SwarmInlinePanel").then((m) => ({ default: m.SwarmInlinePanel })),
+);
+const CheckpointPanel = lazy(() =>
+  import("./CheckpointPanel").then((m) => ({ default: m.CheckpointPanel })),
+);
 
 const EMPTY_TURN_META = {};
 const EMPTY_ARRAY: never[] = [];
@@ -343,13 +356,15 @@ export function ChatView() {
 
   return (
     <main className="flex min-w-0 flex-1 flex-col overflow-hidden rounded-tl-[12px] bg-[var(--ds-bg-canvas)]">
-      {activeSession && (
-        <CheckpointPanel
-          sessionId={activeSession.id}
-          open={checkpointsOpen}
-          disabled={turnActive}
-          onClose={handleCloseCheckpoints}
-        />
+      {activeSession && checkpointsOpen && (
+        <Suspense fallback={null}>
+          <CheckpointPanel
+            sessionId={activeSession.id}
+            open={checkpointsOpen}
+            disabled={turnActive}
+            onClose={handleCloseCheckpoints}
+          />
+        </Suspense>
       )}
 
       <div
@@ -418,7 +433,7 @@ export function ChatView() {
         ) : (
           <div className="mx-auto flex w-full min-w-0 max-w-3xl flex-col gap-6">
             {transcriptItems.map((item, idx) => (
-              <div key={item.key} className="flex min-w-0 flex-col gap-6">
+              <div key={item.key} className="ds-transcript-row flex min-w-0 flex-col gap-6">
                 {idx === firstActiveWindowIdx && firstActiveWindowIdx > 0 && (
                   <div className="flex items-center gap-3 text-[11px] text-[var(--ds-text-muted)]">
                     <div className="h-px flex-1 bg-[var(--ds-border-color)]" />
@@ -470,31 +485,45 @@ export function ChatView() {
             )}
 
             {sessionPlans.length > 0 && (
-              <div className="flex flex-col gap-3">
-                {sessionPlans.map((plan) => (
-                  <PlanArtifactCard
-                    key={plan.id}
-                    plan={plan}
-                    disabled={turnActive}
-                    onApprove={approveAndExecutePlan}
-                    onRequestChanges={requestPlanChanges}
-                    onDecline={declinePlan}
-                  />
-                ))}
-              </div>
+              <Suspense fallback={null}>
+                <div className="flex flex-col gap-3">
+                  {sessionPlans.map((plan) => (
+                    <PlanArtifactCard
+                      key={plan.id}
+                      plan={plan}
+                      disabled={turnActive}
+                      onApprove={approveAndExecutePlan}
+                      onRequestChanges={requestPlanChanges}
+                      onDecline={declinePlan}
+                    />
+                  ))}
+                </div>
+              </Suspense>
             )}
 
             {pendingInterrupt && (
-              <InterruptCard request={pendingInterrupt} onResolve={handleResolveInterrupt} />
+              <Suspense fallback={null}>
+                <InterruptCard request={pendingInterrupt} onResolve={handleResolveInterrupt} />
+              </Suspense>
             )}
 
-            {activeSession && hasInlineArena && <ArenaInlinePanel sessionId={activeSession.id} />}
+            {activeSession && hasInlineArena && (
+              <Suspense fallback={null}>
+                <ArenaInlinePanel sessionId={activeSession.id} />
+              </Suspense>
+            )}
 
             {activeSession && hasInlinePersistent && (
-              <PersistentInlinePanel sessionId={activeSession.id} />
+              <Suspense fallback={null}>
+                <PersistentInlinePanel sessionId={activeSession.id} />
+              </Suspense>
             )}
 
-            {activeSession && hasInlineSwarm && <SwarmInlinePanel sessionId={activeSession.id} />}
+            {activeSession && hasInlineSwarm && (
+              <Suspense fallback={null}>
+                <SwarmInlinePanel sessionId={activeSession.id} />
+              </Suspense>
+            )}
           </div>
         )}
       </div>

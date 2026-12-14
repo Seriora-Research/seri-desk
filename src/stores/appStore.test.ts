@@ -1,14 +1,18 @@
 import { describe, expect, it, vi } from "vitest";
 import type {
+  ArenaRunView_Serialize,
+  CatalogModel_Serialize,
+  CheckpointRecord,
   MessageSearchHit,
   ModeProgressEvent_Deserialize,
+  PersistentRunView_Serialize,
   Project,
   SessionSummary,
   SwarmRunView_Serialize,
 } from "../bindings/tauri";
 import { type DesktopClient, GENERAL_PROJECT_ID } from "../lib/ipc";
 import { createPreviewClient } from "../lib/previewClient";
-import { createAppStore, getLiveStreamStore } from "./appStore";
+import { createAppStore, getLiveStreamStore, MAX_CACHED_TRANSCRIPTS } from "./appStore";
 
 function makeSession(overrides: Partial<SessionSummary> & { id: string; projectId: string }) {
   return {
@@ -621,5 +625,507 @@ describe("appStore", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("caps cached transcripts at 15 via LRU while protecting active, split, streaming, and mode-running sessions", async () => {
+    const sessions = Array.from({ length: 20 }, (_, i) =>
+      makeSession({
+        id: `sess-lru-${i}`,
+        projectId: GENERAL_PROJECT_ID,
+        title: `Thread ${i}`,
+        // Descending updatedAtMs so bootstrap loads sess-lru-0 first.
+        updatedAtMs: 50_000 - i,
+      }),
+    );
+    const client = createPreviewClient({ sessions });
+    const store = createAppStore(client);
+    await store.getState().bootstrap();
+
+    // Load sessions 1..14 so 0..14 (15 total) are cached with 0 oldest and 14 most recent.
+    for (let i = 1; i < MAX_CACHED_TRANSCRIPTS; i += 1) {
+      await store.getState().loadTranscript(`sess-lru-${i}`);
+    }
+    expect(Object.keys(store.getState().transcriptsBySession)).toHaveLength(MAX_CACHED_TRANSCRIPTS);
+
+    // Protect sess-lru-0 (split), sess-lru-1 (streaming), and sess-lru-2 (active persistent run).
+    // Refresh recency of sess-lru-3 by selecting it so sess-lru-4 becomes the oldest evictable session.
+    store.setState((prev) => ({
+      splitSessionId: "sess-lru-0",
+      activeStreamingSessionIds: { ...prev.activeStreamingSessionIds, "sess-lru-1": true },
+      persistentRunsBySession: {
+        ...prev.persistentRunsBySession,
+        "sess-lru-2": {
+          runId: "pers-protect-1",
+          projectId: GENERAL_PROJECT_ID,
+          sessionId: "sess-lru-2",
+          goal: "Keep running",
+          doneCriteria: [],
+          status: "working",
+          isolation: "overlay-cow",
+          verifyCommand: null,
+          maxCycles: 4,
+          deadlineSecs: 600,
+          tokenBudget: null,
+          costBudgetUsd: null,
+          cycles: [],
+          mergedDiffs: [],
+          filesTouched: 0,
+          addedLines: 0,
+          removedLines: 0,
+          applied: false,
+          canApply: false,
+          createdAtMs: 1_000,
+          finishedAtMs: null,
+        } as unknown as PersistentRunView_Serialize,
+      },
+      turnMetaBySession: {
+        ...prev.turnMetaBySession,
+        "sess-lru-4": {
+          1: {
+            modelId: "claude-sonnet-4-5",
+            providerId: "anthropic",
+            credentialKind: "apiKey",
+            servedProvider: null,
+            usage: null,
+            cost: null,
+            latencyMs: null,
+            reasoning: "",
+            doneReason: null,
+          },
+        },
+      },
+    }));
+    await store.getState().selectSession("sess-lru-3", GENERAL_PROJECT_ID);
+
+    // Loading 5 more sessions (15..19) must cap cached transcripts at 15 and never evict protected sessions.
+    for (let i = MAX_CACHED_TRANSCRIPTS; i < 20; i += 1) {
+      await store.getState().selectSession(`sess-lru-${i}`, GENERAL_PROJECT_ID);
+    }
+
+    const state = store.getState();
+    const cachedIds = Object.keys(state.transcriptsBySession);
+    expect(cachedIds).toHaveLength(MAX_CACHED_TRANSCRIPTS);
+    // Protected sessions (split, streaming, active mode, activeSessionId) and refreshed sess-lru-3 survive:
+    expect(state.transcriptsBySession["sess-lru-0"]).toBeDefined();
+    expect(state.transcriptsBySession["sess-lru-1"]).toBeDefined();
+    expect(state.transcriptsBySession["sess-lru-2"]).toBeDefined();
+    expect(state.transcriptsBySession["sess-lru-3"]).toBeDefined();
+    expect(state.transcriptsBySession["sess-lru-19"]).toBeDefined();
+    // Oldest unprotected sessions (4..8) were evicted along with their per-session metadata:
+    expect(state.transcriptsBySession["sess-lru-4"]).toBeUndefined();
+    expect(state.turnMetaBySession["sess-lru-4"]).toBeUndefined();
+    expect(state.plansBySession["sess-lru-4"]).toBeUndefined();
+    expect(state.todosBySession["sess-lru-4"]).toBeUndefined();
+  });
+
+  it("clears all per-session maps and live stream state completely on deleteSession", async () => {
+    const client = createPreviewClient();
+    const store = createAppStore(client);
+    await store.getState().bootstrap();
+
+    const target = await store.getState().createSession("Doomed Session");
+    const survivor = await store.getState().createSession("Survivor Session");
+    if (!target || !survivor) {
+      throw new Error("Expected sessions to be created");
+    }
+
+    const id = target.id;
+    const liveStore = getLiveStreamStore(store);
+    liveStore.getState().startSessionStream(id, { text: "partial stream" });
+    liveStore.getState().setSwarmLive(id, makeSwarmProgressEvent("sw-del", "running"));
+
+    const checkpoint: CheckpointRecord = {
+      id: "cp-del-1",
+      sessionId: id,
+      projectId: GENERAL_PROJECT_ID,
+      seq: 1,
+      kind: "mutation",
+      toolName: "edit",
+      summary: "edit file",
+      createdAtMs: 1_000,
+    };
+
+    store.setState((prev) => ({
+      splitSessionId: id,
+      worktreeStatusBySession: { ...prev.worktreeStatusBySession, [id]: null },
+      activeBrowserUrlBySession: { ...prev.activeBrowserUrlBySession, [id]: "https://example.com" },
+      activeStreamingSessionIds: { ...prev.activeStreamingSessionIds, [id]: true },
+      streamErrorBySession: { ...prev.streamErrorBySession, [id]: "transient error" },
+      turnMetaBySession: {
+        ...prev.turnMetaBySession,
+        [id]: {
+          1: {
+            modelId: "gpt-4.1",
+            providerId: "openai",
+            credentialKind: "apiKey",
+            servedProvider: null,
+            usage: null,
+            cost: null,
+            latencyMs: null,
+            reasoning: "",
+            doneReason: null,
+          },
+        },
+      },
+      compactingBySession: { ...prev.compactingBySession, [id]: true },
+      pendingInterruptBySession: {
+        ...prev.pendingInterruptBySession,
+        [id]: {
+          kind: "permission-approval",
+          interruptId: "int-del-1",
+          callId: "call-1",
+          toolName: "shell",
+          category: "shell",
+          summary: "Run test",
+          detail: "echo hi",
+          allowProjectGrant: false,
+          suggestedShellPrefix: null,
+        },
+      },
+      checkpointsBySession: { ...prev.checkpointsBySession, [id]: [checkpoint] },
+      plansBySession: { ...prev.plansBySession, [id]: [] },
+      todosBySession: {
+        ...prev.todosBySession,
+        [id]: [{ id: "t1", content: "step", status: "pending" }],
+      },
+      subagentsBySession: { ...prev.subagentsBySession, [id]: [] },
+      arenaRunningSessionId: id,
+      arenaCancellingSessionId: id,
+      arenaGraftStatusBySession: { ...prev.arenaGraftStatusBySession, [id]: "grafting" },
+      arenaRunsBySession: {
+        ...prev.arenaRunsBySession,
+        [id]: { runId: "ar-1", sessionId: id } as unknown as ArenaRunView_Serialize,
+      },
+      arenaRun: { runId: "ar-1", sessionId: id } as unknown as ArenaRunView_Serialize,
+      arenaAppliedNoticeBySession: {
+        ...prev.arenaAppliedNoticeBySession,
+        [id]: { label: "Lane 1", files: ["a.ts"] },
+      },
+      arenaPanelDismissedBySession: { ...prev.arenaPanelDismissedBySession, [id]: true },
+      persistentRunsBySession: {
+        ...prev.persistentRunsBySession,
+        [id]: {
+          runId: "pr-1",
+          sessionId: id,
+          status: "completed",
+        } as unknown as PersistentRunView_Serialize,
+      },
+      persistentAppliedNoticeBySession: {
+        ...prev.persistentAppliedNoticeBySession,
+        [id]: { files: ["b.ts"] },
+      },
+      swarmRunsBySession: {
+        ...prev.swarmRunsBySession,
+        [id]: makeSwarmRun({ runId: "sw-del", projectId: GENERAL_PROJECT_ID, sessionId: id }),
+      },
+      swarmAppliedNoticeBySession: {
+        ...prev.swarmAppliedNoticeBySession,
+        [id]: { files: ["c.ts"] },
+      },
+      composerDraftRequest: { sessionId: id, text: "draft", nonce: 1 },
+      searchHits: [
+        {
+          sessionId: id,
+          projectId: GENERAL_PROJECT_ID,
+          sessionTitle: "Doomed",
+          seq: 1,
+          snippet: "hit",
+          createdAtMs: 1,
+        },
+      ],
+    }));
+
+    const deleted = await store.getState().deleteSession(id);
+    expect(deleted).toBe(true);
+
+    const state = store.getState();
+    expect(id in state.transcriptsBySession).toBe(false);
+    expect(state.transcriptLruOrder).not.toContain(id);
+    expect(id in state.turnMetaBySession).toBe(false);
+    expect(id in state.checkpointsBySession).toBe(false);
+    expect(id in state.plansBySession).toBe(false);
+    expect(id in state.todosBySession).toBe(false);
+    expect(id in state.subagentsBySession).toBe(false);
+    expect(id in state.activeBrowserUrlBySession).toBe(false);
+    expect(id in state.worktreeStatusBySession).toBe(false);
+    expect(id in state.compactingBySession).toBe(false);
+    expect(id in state.pendingInterruptBySession).toBe(false);
+    expect(id in state.streamErrorBySession).toBe(false);
+    expect(id in state.activeStreamingSessionIds).toBe(false);
+    expect(id in state.activePendingInterruptSessionIds).toBe(false);
+    expect(id in state.arenaGraftStatusBySession).toBe(false);
+    expect(id in state.arenaRunsBySession).toBe(false);
+    expect(id in state.arenaAppliedNoticeBySession).toBe(false);
+    expect(id in state.arenaPanelDismissedBySession).toBe(false);
+    expect(id in state.persistentRunsBySession).toBe(false);
+    expect(id in state.persistentAppliedNoticeBySession).toBe(false);
+    expect(id in state.swarmRunsBySession).toBe(false);
+    expect(id in state.swarmAppliedNoticeBySession).toBe(false);
+    expect(state.splitSessionId).toBeNull();
+    expect(state.arenaRunningSessionId).toBeNull();
+    expect(state.arenaCancellingSessionId).toBeNull();
+    expect(state.arenaRun).toBeNull();
+    expect(state.composerDraftRequest).toBeNull();
+    expect(state.searchHits).toEqual([]);
+    expect(id in liveStore.getState().streamingBySession).toBe(false);
+    expect(id in liveStore.getState().toolEventsBySession).toBe(false);
+    expect(id in liveStore.getState().swarmLiveBySession).toBe(false);
+  });
+
+  it("serves cached selectSession, cross-project switches, and back/forward with 0 IPCs and loads checkpoints lazily", async () => {
+    const workspace = makeWorkspaceProject({ id: "proj-other", name: "Other Repo" });
+    const baseClient = createPreviewClient({
+      projects: [workspace],
+      sessions: [
+        makeSession({
+          id: "s-gen-1",
+          projectId: GENERAL_PROJECT_ID,
+          title: "General Chat",
+          updatedAtMs: 2_000,
+        }),
+        makeSession({
+          id: "s-other-1",
+          projectId: "proj-other",
+          title: "Workspace Chat",
+          updatedAtMs: 3_000,
+        }),
+        makeSession({
+          id: "s-swarm-1",
+          projectId: GENERAL_PROJECT_ID,
+          title: "Swarm · Parallel work",
+          updatedAtMs: 4_000,
+        }),
+      ],
+    });
+
+    let transcriptCalls = 0;
+    let checkpointCalls = 0;
+    let persistentCalls = 0;
+    let swarmCalls = 0;
+    let listSessionsCalls = 0;
+
+    const countedClient: DesktopClient = {
+      ...baseClient,
+      loadSessionTranscript: async (sessionId) => {
+        transcriptCalls += 1;
+        return baseClient.loadSessionTranscript(sessionId);
+      },
+      listCheckpoints: async (sessionId) => {
+        checkpointCalls += 1;
+        return baseClient.listCheckpoints(sessionId);
+      },
+      getPersistentRunBySession: async (sessionId) => {
+        persistentCalls += 1;
+        return baseClient.getPersistentRunBySession(sessionId);
+      },
+      getSwarmRunBySession: async (sessionId) => {
+        swarmCalls += 1;
+        return baseClient.getSwarmRunBySession(sessionId);
+      },
+      listSessions: async (projectId) => {
+        listSessionsCalls += 1;
+        return baseClient.listSessions(projectId);
+      },
+    };
+
+    const store = createAppStore(countedClient);
+    await store.getState().bootstrap();
+
+    // Bootstrap must NOT eagerly fetch checkpoints while checkpointsOpen is false.
+    expect(checkpointCalls).toBe(0);
+
+    // Prime caches for both standard sessions across two projects.
+    await store.getState().selectSession("s-gen-1", GENERAL_PROJECT_ID);
+    await store.getState().selectSession("s-other-1", "proj-other");
+
+    // Reset all counters after initial visits.
+    transcriptCalls = 0;
+    checkpointCalls = 0;
+    persistentCalls = 0;
+    swarmCalls = 0;
+    listSessionsCalls = 0;
+
+    // Cross-project selectSession + back + forward between cached sessions must make ZERO IPCs.
+    await store.getState().selectSession("s-gen-1", GENERAL_PROJECT_ID);
+    await store.getState().goBackSession();
+    await store.getState().goForwardSession();
+
+    expect(store.getState().activeSessionId).toBe("s-gen-1");
+    expect(store.getState().activeProjectId).toBe(GENERAL_PROJECT_ID);
+    expect(transcriptCalls).toBe(0);
+    expect(checkpointCalls).toBe(0);
+    expect(persistentCalls).toBe(0);
+    expect(swarmCalls).toBe(0);
+    expect(listSessionsCalls).toBe(0);
+
+    // Opening the checkpoints panel lazily triggers listCheckpoints once.
+    store.getState().toggleCheckpointsOpen();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(checkpointCalls).toBe(1);
+
+    // Mode-prefixed session still checks its mode run IPC, and negative-caches null on repeat visits.
+    await store.getState().selectSession("s-swarm-1", GENERAL_PROJECT_ID);
+    expect(swarmCalls).toBe(1);
+    expect(persistentCalls).toBe(0);
+
+    await store.getState().selectSession("s-gen-1", GENERAL_PROJECT_ID);
+    await store.getState().selectSession("s-swarm-1", GENERAL_PROJECT_ID);
+    expect(swarmCalls).toBe(1);
+  });
+
+  it("launches global IPCs concurrently with Stage 1 during bootstrap and handles seri:catalog-updated", async () => {
+    const workspace = makeWorkspaceProject({ id: "proj-slow", name: "Slow Project" });
+    const baseClient = createPreviewClient({
+      projects: [workspace],
+      sessions: [
+        makeSession({
+          id: "s-fast-active",
+          projectId: GENERAL_PROJECT_ID,
+          title: "Active Thread",
+          updatedAtMs: 5_000,
+        }),
+        makeSession({
+          id: "s-slow-other",
+          projectId: "proj-slow",
+          title: "Other Thread",
+          updatedAtMs: 4_000,
+        }),
+      ],
+    });
+
+    const invokedAtT0: string[] = [];
+    let checkpointCalls = 0;
+    let resolveAppInfo!: () => void;
+    let resolveProjects!: () => void;
+    let resolveSlowCatalog!: () => void;
+    let resolveSlowOtherSessions!: () => void;
+
+    const appInfoGate = new Promise<void>((r) => {
+      resolveAppInfo = r;
+    });
+    const projectsGate = new Promise<void>((r) => {
+      resolveProjects = r;
+    });
+    const slowCatalogGate = new Promise<void>((r) => {
+      resolveSlowCatalog = r;
+    });
+    const slowOtherSessionsGate = new Promise<void>((r) => {
+      resolveSlowOtherSessions = r;
+    });
+
+    const parallelClient: DesktopClient = {
+      ...baseClient,
+      appInfo: async () => {
+        invokedAtT0.push("appInfo");
+        await appInfoGate;
+        return baseClient.appInfo();
+      },
+      listProjects: async (includeArchived) => {
+        invokedAtT0.push("listProjects");
+        await projectsGate;
+        return baseClient.listProjects(includeArchived);
+      },
+      listProviderStatuses: async () => {
+        invokedAtT0.push("listProviderStatuses");
+        return baseClient.listProviderStatuses();
+      },
+      listSubscriptionsOverview: async () => {
+        invokedAtT0.push("listSubscriptionsOverview");
+        return baseClient.listSubscriptionsOverview();
+      },
+      listCredentialAccounts: async () => {
+        invokedAtT0.push("listCredentialAccounts");
+        return baseClient.listCredentialAccounts();
+      },
+      listCatalogModels: async (refreshRemote) => {
+        invokedAtT0.push("listCatalogModels");
+        await slowCatalogGate;
+        return baseClient.listCatalogModels(refreshRemote);
+      },
+      getModelVisibility: async () => {
+        invokedAtT0.push("getModelVisibility");
+        return baseClient.getModelVisibility();
+      },
+      getPermissionPolicy: async (projectId) => {
+        if (projectId === null) {
+          invokedAtT0.push("getPermissionPolicy:global");
+        }
+        return baseClient.getPermissionPolicy(projectId);
+      },
+      listPendingReviews: async () => {
+        invokedAtT0.push("listPendingReviews");
+        return baseClient.listPendingReviews();
+      },
+      listSessions: async (projectId) => {
+        if (projectId === "proj-slow") {
+          await slowOtherSessionsGate;
+        }
+        return baseClient.listSessions(projectId);
+      },
+      listCheckpoints: async (sessionId) => {
+        checkpointCalls += 1;
+        return baseClient.listCheckpoints(sessionId);
+      },
+    };
+
+    const store = createAppStore(parallelClient);
+    const bootstrapPromise = store.getState().bootstrap();
+
+    // Before appInfo or listProjects even resolve, all 7 project-independent global IPCs MUST already be in flight!
+    expect(invokedAtT0).toEqual(
+      expect.arrayContaining([
+        "appInfo",
+        "listProjects",
+        "listProviderStatuses",
+        "listSubscriptionsOverview",
+        "listCredentialAccounts",
+        "listCatalogModels",
+        "getModelVisibility",
+        "getPermissionPolicy:global",
+        "listPendingReviews",
+      ]),
+    );
+
+    // Release Stage 1 while keeping slowCatalogGate and slowOtherSessionsGate blocked.
+    resolveAppInfo();
+    resolveProjects();
+    // Wait until active project's sessions + active transcript resolve without waiting on slow global/other IPCs.
+    await vi.waitFor(() => {
+      expect(store.getState().loading).toBe(false);
+      expect(store.getState().activeSessionId).toBe("s-fast-active");
+      expect(store.getState().transcriptsBySession["s-fast-active"]).toBeDefined();
+    });
+    expect(checkpointCalls).toBe(0);
+
+    // Release remaining background gates and let bootstrap finish cleanly.
+    resolveSlowCatalog();
+    resolveSlowOtherSessions();
+    await bootstrapPromise;
+
+    expect(store.getState().sessionsByProject["proj-slow"]).toHaveLength(1);
+    expect(checkpointCalls).toBe(0);
+
+    // Verify seri:catalog-updated refreshes catalogModels seamlessly in the background.
+    const swrModel: CatalogModel_Serialize = {
+      providerId: "local-ollama-swr",
+      modelId: "qwen3-coder:30b",
+      displayName: "Qwen3 Coder 30B",
+      credentialKind: "local",
+      contextWindow: 65_536,
+      maxOutputTokens: 8_192,
+      supportsToolCalling: true,
+      supportsVision: false,
+      reasoning: { type: "none" },
+      pricing: null,
+      contextTiers: [],
+      speedTiers: [],
+      modelTier: "local-small",
+    };
+    const beforeCalls = invokedAtT0.length;
+    await store.getState().handleCatalogUpdated([swrModel]);
+    expect(store.getState().catalogModels).toEqual([swrModel]);
+    // Direct Vec<CatalogModel> payload updates store without firing an extra listCatalogModels IPC.
+    expect(invokedAtT0.length).toBe(beforeCalls);
   });
 });

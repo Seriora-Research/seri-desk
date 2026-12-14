@@ -413,7 +413,7 @@ export function EvolveModal() {
               className="h-1 w-full overflow-hidden rounded-full bg-[var(--ds-bg-active)]"
             >
               <div
-                className="h-full rounded-full bg-[var(--ds-accent)] transition-all duration-300 ease-out"
+                className="h-full rounded-full bg-[var(--ds-accent)] transition-[width,color,opacity,background-color] duration-300 ease-out"
                 style={{ width: `${Math.min(100, Math.max(4, progress.percent))}%` }}
               />
             </div>
