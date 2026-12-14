@@ -17,6 +17,8 @@ use crate::state::{AppState, StagedUpdate, UPDATE_PROGRESS_EVENT};
 pub const DESKTOP_PREFERENCES_SETTING_KEY: &str = "desktop.preferences";
 pub const SERI_DISABLE_NOTIFICATIONS_ENV: &str = "SERI_DISABLE_NOTIFICATIONS";
 pub const SERI_DISABLE_GLOBAL_SHORTCUT_ENV: &str = "SERI_DISABLE_GLOBAL_SHORTCUT";
+pub const SERI_SKIP_SPLASH_ENV: &str = "SERI_SKIP_SPLASH";
+pub const STARTUP_SPLASH_FALLBACK_TIMEOUT: Duration = Duration::from_secs(8);
 const TRAY_ID: &str = "seri-tray";
 const TRAY_MENU_SHOW_ID: &str = "show-seri";
 const TRAY_MENU_QUIT_ID: &str = "quit-seri";
@@ -206,6 +208,10 @@ fn global_shortcut_disabled_by_env() -> bool {
     env_flag_enabled(SERI_DISABLE_GLOBAL_SHORTCUT_ENV)
 }
 
+pub fn skip_splash_by_env() -> bool {
+    env_flag_enabled(SERI_SKIP_SPLASH_ENV)
+}
+
 pub fn notify_if_unfocused(app: &AppHandle, state: &AppState, title: &str, body: &str) {
     if notifications_disabled_by_env() {
         return;
@@ -229,6 +235,13 @@ pub fn reveal_main_window(app: &AppHandle) {
         let _ = window.unminimize();
         let _ = window.show();
         let _ = window.set_focus();
+    }
+}
+
+pub fn finish_startup_impl(app: &AppHandle) {
+    reveal_main_window(app);
+    if let Some(splash) = app.get_webview_window("splash") {
+        let _ = splash.close();
     }
 }
 

@@ -126,6 +126,7 @@ export const commands = {
 	checkForUpdates: (options?: InvokeOptions) => __TAURI_INVOKE<UpdateCheckResult_Serialize>("check_for_updates", undefined, options),
 	installAvailableUpdate: (options?: InvokeOptions) => __TAURI_INVOKE<UpdateInstallResult_Serialize>("install_available_update", undefined, options),
 	relaunchApp: (options?: InvokeOptions) => __TAURI_INVOKE<null>("relaunch_app", undefined, options),
+	finishStartup: (options?: InvokeOptions) => __TAURI_INVOKE<null>("finish_startup", undefined, options),
 	getWebSearchConfig: (options?: InvokeOptions) => __TAURI_INVOKE<WebSearchConfigView_Serialize>("get_web_search_config", undefined, options),
 	saveWebSearchConfig: (input: SaveWebSearchConfigInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<WebSearchConfigView_Serialize>("save_web_search_config", { input }, options),
 	getSubagentRoleRoutes: (options?: InvokeOptions) => __TAURI_INVOKE<SubagentRoleRoutesView>("get_subagent_role_routes", undefined, options),

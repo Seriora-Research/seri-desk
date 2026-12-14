@@ -6,6 +6,7 @@ import {
   CheckCircle2,
   Database as DatabaseIcon,
   Download,
+  ExternalLink,
   HardDrive,
   Info,
   Keyboard,
@@ -77,6 +78,13 @@ function statusBadgeMeta(status: DiagnosticStatus): {
         Icon: Info,
       };
   }
+}
+
+const RELEASES_TAG_BASE_URL = "https://github.com/Seriora-Research/seri-desk/releases/tag";
+
+function releaseNotesUrl(version: string): string {
+  const tag = version.startsWith("v") ? version : `v${version}`;
+  return `${RELEASES_TAG_BASE_URL}/${encodeURIComponent(tag)}`;
 }
 
 function updateStatusMeta(status: UpdateStatusKind): {
@@ -914,11 +922,25 @@ export function DiagnosticsSettings() {
                       v{updateCheckResult?.currentVersion ?? appInfo?.version ?? "0.1.0"} → v
                       {updateInstalledVersion}
                     </span>
+                    <a
+                      href={releaseNotesUrl(updateInstalledVersion)}
+                      target="_blank"
+                      rel="noreferrer noopener"
+                      data-testid="update-release-notes-link"
+                      className="ds-focus-ring inline-flex items-center gap-1 rounded-[6px] px-1.5 py-0.5 text-[11px] text-[var(--ds-text-muted)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
+                    >
+                      <span>Release notes</span>
+                      <ExternalLink className="h-2.5 w-2.5" strokeWidth={1.6} />
+                    </a>
                   </>
                 ) : updateCheckResult ? (
                   (() => {
                     const statusMeta = updateStatusMeta(updateCheckResult.status);
                     const isNewVersion = updateCheckResult.status === "available";
+                    const showStatusHint =
+                      (updateCheckResult.status === "error" ||
+                        updateCheckResult.status === "unconfigured") &&
+                      Boolean(updateCheckResult.notes);
                     return (
                       <>
                         <Badge
@@ -940,8 +962,20 @@ export function DiagnosticsSettings() {
                               {updateCheckResult.latestVersion}
                             </span>
                           )}
-                        {updateCheckResult.notes && (
-                          <span className="text-[11px] text-[var(--ds-text-secondary)]">
+                        {isNewVersion && updateCheckResult.latestVersion && (
+                          <a
+                            href={releaseNotesUrl(updateCheckResult.latestVersion)}
+                            target="_blank"
+                            rel="noreferrer noopener"
+                            data-testid="update-release-notes-link"
+                            className="ds-focus-ring inline-flex items-center gap-1 rounded-[6px] px-1.5 py-0.5 text-[11px] text-[var(--ds-text-muted)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
+                          >
+                            <span>Release notes</span>
+                            <ExternalLink className="h-2.5 w-2.5" strokeWidth={1.6} />
+                          </a>
+                        )}
+                        {showStatusHint && (
+                          <span className="truncate text-[11px] text-[var(--ds-text-muted)]">
                             {updateCheckResult.notes}
                           </span>
                         )}

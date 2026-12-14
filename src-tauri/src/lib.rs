@@ -151,6 +151,7 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             commands::check_for_updates,
             commands::install_available_update,
             commands::relaunch_app,
+            commands::finish_startup,
             commands::get_web_search_config,
             commands::save_web_search_config,
             commands::get_subagent_role_routes,
@@ -247,6 +248,9 @@ pub fn run() {
                         let lsp = state.lsp.clone();
                         let browser = state.browser.clone();
                         let trajectories = state.trajectories.clone();
+                        if let Some(splash) = window.app_handle().get_webview_window("splash") {
+                            let _ = splash.close();
+                        }
                         tauri::async_runtime::spawn(async move {
                             trajectories.shutdown().await;
                             acp.shutdown().await;
@@ -346,6 +350,15 @@ pub fn run() {
                 }),
             );
             builder.mount_events(app);
+            if desktop::skip_splash_by_env() {
+                desktop::finish_startup_impl(app.handle());
+            } else {
+                let startup_handle = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    tokio::time::sleep(desktop::STARTUP_SPLASH_FALLBACK_TIMEOUT).await;
+                    desktop::finish_startup_impl(&startup_handle);
+                });
+            }
             Ok(())
         })
         .run(tauri::generate_context!())

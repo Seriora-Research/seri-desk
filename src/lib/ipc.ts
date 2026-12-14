@@ -353,6 +353,7 @@ export interface DesktopClient {
   checkForUpdates(): Promise<UpdateCheckResult_Serialize>;
   installAvailableUpdate(): Promise<UpdateInstallResult_Serialize>;
   relaunchApp(): Promise<void>;
+  finishStartup(): Promise<void>;
   getWebSearchConfig(): Promise<WebSearchConfigView_Serialize>;
   saveWebSearchConfig(
     input: SaveWebSearchConfigInput_Deserialize,
@@ -662,6 +663,9 @@ export function createTauriClient(): DesktopClient {
     installAvailableUpdate: () => commands.installAvailableUpdate(),
     relaunchApp: async () => {
       await commands.relaunchApp();
+    },
+    finishStartup: async () => {
+      await commands.finishStartup();
     },
     getWebSearchConfig: () => commands.getWebSearchConfig(),
     saveWebSearchConfig: (input) => commands.saveWebSearchConfig(input),
