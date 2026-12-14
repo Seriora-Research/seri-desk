@@ -1,14 +1,28 @@
 import { ArrowUp, GitBranch, Maximize2, X } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
-import { useAppSelector } from "../../stores/appStore";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type {
+  ChatMessageView_Serialize,
+  InterruptResponse_Deserialize,
+  SessionAgentState,
+} from "../../bindings/tauri";
+import {
+  useActiveLiveStreamStore,
+  useAppSelector,
+  useLiveStreamSelector,
+} from "../../stores/appStore";
 import { InterruptCard } from "../interrupts/InterruptCard";
+import type { SelectedModel, ToolActivityItem, TurnMetadata } from "./chatModels";
 import { MessageBubble, StreamingAssistantBubble } from "./MessageBubble";
-import { buildMergedTranscriptItems } from "./transcriptItems";
+import { buildMergedTranscriptItems, type TranscriptRenderItem } from "./transcriptItems";
 
 const SPLIT_WIDTH_STORAGE_KEY = "seri.splitPaneWidthPx";
 const DEFAULT_SPLIT_WIDTH_PX = 440;
 const MIN_SPLIT_WIDTH_PX = 300;
 const MAX_SPLIT_VIEWPORT_RATIO = 0.65;
+
+const EMPTY_MESSAGES: readonly ChatMessageView_Serialize[] = [];
+const EMPTY_TURN_META: Readonly<Record<number, TurnMetadata>> = {};
+const EMPTY_TOOL_EVENTS: readonly ToolActivityItem[] = [];
 
 function loadStoredSplitWidth(): number {
   if (typeof window === "undefined") return DEFAULT_SPLIT_WIDTH_PX;
@@ -24,18 +38,62 @@ function loadStoredSplitWidth(): number {
   return DEFAULT_SPLIT_WIDTH_PX;
 }
 
-export function SplitSessionPane({ sessionId }: { sessionId: string }) {
-  const session = useAppSelector((s) => {
-    for (const list of Object.values(s.sessionsByProject)) {
-      const hit = list.find((item) => item.id === sessionId);
-      if (hit) return hit;
+interface SplitLiveTurnRegionProps {
+  sessionId: string;
+  agentState?: SessionAgentState;
+  onOpenFile: (path: string) => void;
+  onLiveContentChange: () => void;
+}
+
+const SplitLiveTurnRegion = memo(function SplitLiveTurnRegion({
+  sessionId,
+  agentState,
+  onOpenFile,
+  onLiveContentChange,
+}: SplitLiveTurnRegionProps) {
+  const streamState = useLiveStreamSelector((s) => s.streamingBySession[sessionId]);
+  const liveToolEvents = useLiveStreamSelector(
+    (s) => s.toolEventsBySession[sessionId] ?? EMPTY_TOOL_EVENTS,
+  );
+
+  const liveKey = `${streamState?.text.length ?? 0}:${streamState?.reasoning.length ?? 0}:${streamState?.turnActive ? 1 : 0}:${liveToolEvents.length}`;
+  const prevKeyRef = useRef(liveKey);
+
+  useEffect(() => {
+    if (prevKeyRef.current !== liveKey) {
+      prevKeyRef.current = liveKey;
+      onLiveContentChange();
     }
-    return null;
-  });
+  }, [liveKey, onLiveContentChange]);
+
+  return (
+    <>
+      {streamState?.turnActive && (
+        <StreamingAssistantBubble
+          stream={streamState}
+          toolEvents={liveToolEvents}
+          onOpenFile={onOpenFile}
+        />
+      )}
+      {!streamState?.turnActive && agentState === "working" && (
+        <div
+          data-testid="split-pane-background-working"
+          className="inline-flex items-center gap-2 py-1 text-[12px] text-[var(--ds-text-secondary)]"
+        >
+          <span className="h-2 w-2 animate-pulse rounded-full bg-[var(--ds-status-blue)]" />
+          <span>Working on mailbox task…</span>
+        </div>
+      )}
+    </>
+  );
+});
+
+export function SplitSessionPane({ sessionId }: { sessionId: string }) {
+  const liveStreamStore = useActiveLiveStreamStore();
+  const session = useAppSelector((s) => s.sessionsById[sessionId] ?? null);
   const transcript = useAppSelector((s) => s.transcriptsBySession[sessionId]);
-  const streamState = useAppSelector((s) => s.streamingBySession[sessionId]);
-  const sessionTurnMeta = useAppSelector((s) => s.turnMetaBySession[sessionId]);
-  const liveToolEvents = useAppSelector((s) => s.toolEventsBySession[sessionId]);
+  const turnActive = useAppSelector((s) => Boolean(s.activeStreamingSessionIds[sessionId]));
+  const sessionTurnMeta = useAppSelector((s) => s.turnMetaBySession[sessionId] ?? EMPTY_TURN_META);
   const pendingInterrupt = useAppSelector((s) => s.pendingInterruptBySession[sessionId] ?? null);
   const activeSessionId = useAppSelector((s) => s.activeSessionId);
 
@@ -50,25 +108,52 @@ export function SplitSessionPane({ sessionId }: { sessionId: string }) {
   const [sending, setSending] = useState(false);
   const [paneWidthPx, setPaneWidthPx] = useState<number>(loadStoredSplitWidth);
   const [resizing, setResizing] = useState(false);
+  const sectionRef = useRef<HTMLElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const scrollRafRef = useRef<number | null>(null);
   const latestWidthRef = useRef(paneWidthPx);
   latestWidthRef.current = paneWidthPx;
 
-  const messages = transcript?.messages ?? [];
-  const { transcriptItems } = useMemo(
-    () => buildMergedTranscriptItems(messages, sessionTurnMeta ?? {}),
-    [messages, sessionTurnMeta],
-  );
-  const lastItemCount = transcriptItems.length;
-  const streamLen = streamState?.text.length ?? 0;
+  const prevTranscriptRef = useRef<{
+    sessionId: string;
+    items: TranscriptRenderItem[];
+  }>({ sessionId, items: [] });
+
+  const messages = transcript?.messages ?? EMPTY_MESSAGES;
+  const { transcriptItems } = useMemo(() => {
+    const prevItems =
+      prevTranscriptRef.current.sessionId === sessionId
+        ? prevTranscriptRef.current.items
+        : undefined;
+    const built = buildMergedTranscriptItems(messages, sessionTurnMeta, prevItems);
+    prevTranscriptRef.current = { sessionId, items: built.transcriptItems };
+    return built;
+  }, [messages, sessionId, sessionTurnMeta]);
+
+  const scheduleScrollToBottom = useCallback(() => {
+    if (scrollRafRef.current !== null) return;
+    scrollRafRef.current = window.requestAnimationFrame(() => {
+      scrollRafRef.current = null;
+      const el = scrollRef.current;
+      if (!el) return;
+      el.scrollTop = el.scrollHeight;
+    });
+  }, []);
 
   useEffect(() => {
-    const el = scrollRef.current;
-    if (!el) return;
+    return () => {
+      if (scrollRafRef.current !== null) {
+        window.cancelAnimationFrame(scrollRafRef.current);
+        scrollRafRef.current = null;
+      }
+    };
+  }, []);
+
+  const lastItemCount = transcriptItems.length;
+  useEffect(() => {
     void lastItemCount;
-    void streamLen;
-    el.scrollTop = el.scrollHeight;
-  }, [lastItemCount, streamLen]);
+    scheduleScrollToBottom();
+  }, [lastItemCount, scheduleScrollToBottom]);
 
   useEffect(() => {
     if (!resizing) return;
@@ -78,12 +163,16 @@ export function SplitSessionPane({ sessionId }: { sessionId: string }) {
         Math.round(window.innerWidth * MAX_SPLIT_VIEWPORT_RATIO),
       );
       const next = Math.min(maxPx, Math.max(MIN_SPLIT_WIDTH_PX, window.innerWidth - event.clientX));
-      setPaneWidthPx(next);
+      latestWidthRef.current = next;
+      sectionRef.current?.style.setProperty("--split-pane-width", `${next}px`);
     };
     const handlePointerUp = () => {
       setResizing(false);
+      const finalWidth = latestWidthRef.current;
+      setPaneWidthPx(finalWidth);
+      sectionRef.current?.style.removeProperty("--split-pane-width");
       try {
-        window.localStorage.setItem(SPLIT_WIDTH_STORAGE_KEY, String(latestWidthRef.current));
+        window.localStorage.setItem(SPLIT_WIDTH_STORAGE_KEY, String(finalWidth));
       } catch {
         // Ignore storage errors.
       }
@@ -99,6 +188,35 @@ export function SplitSessionPane({ sessionId }: { sessionId: string }) {
       window.removeEventListener("pointerup", handlePointerUp);
     };
   }, [resizing]);
+
+  const handleFork = useCallback(
+    (upToSeq: number) => {
+      if (liveStreamStore.getState().streamingBySession[sessionId]?.turnActive) return;
+      void forkFromMessage(sessionId, upToSeq, null);
+    },
+    [forkFromMessage, liveStreamStore, sessionId],
+  );
+
+  const handleForkAndRerun = useCallback(
+    (upToSeq: number, model: SelectedModel) => {
+      if (liveStreamStore.getState().streamingBySession[sessionId]?.turnActive) return;
+      void forkFromMessage(sessionId, upToSeq, model);
+    },
+    [forkFromMessage, liveStreamStore, sessionId],
+  );
+
+  const handleOpenFile = useCallback(
+    (path: string) => {
+      void openPathInOs(path);
+    },
+    [openPathInOs],
+  );
+
+  const handleResolveInterrupt = useCallback(
+    (interruptId: string, response: InterruptResponse_Deserialize) =>
+      resolveInterrupt(sessionId, interruptId, response),
+    [resolveInterrupt, sessionId],
+  );
 
   if (!session) {
     return null;
@@ -130,9 +248,10 @@ export function SplitSessionPane({ sessionId }: { sessionId: string }) {
 
   return (
     <section
+      ref={sectionRef}
       aria-label={`Split session ${session.title}`}
       data-testid="split-session-pane"
-      style={{ width: `${paneWidthPx}px` }}
+      style={{ width: `var(--split-pane-width, ${paneWidthPx}px)` }}
       className="relative flex h-full min-w-[300px] max-w-[65vw] shrink-0 flex-col overflow-hidden border-l border-[var(--ds-border-color)] bg-[var(--ds-bg-canvas)]"
     >
       <button
@@ -226,9 +345,13 @@ export function SplitSessionPane({ sessionId }: { sessionId: string }) {
         </div>
       </div>
 
-      <div ref={scrollRef} className="flex-1 overflow-x-hidden overflow-y-auto px-4 py-4">
+      <div
+        ref={scrollRef}
+        data-streaming={turnActive ? "true" : "false"}
+        className="flex-1 overflow-x-hidden overflow-y-auto px-4 py-4"
+      >
         {transcriptItems.length === 0 &&
-        !streamState?.turnActive &&
+        !turnActive &&
         session.agentState !== "working" &&
         session.agentState !== "waiting-human" &&
         !pendingInterrupt ? (
@@ -242,12 +365,9 @@ export function SplitSessionPane({ sessionId }: { sessionId: string }) {
                 <MessageBubble
                   key={`${sessionId}-${item.key}`}
                   message={item.message}
-                  disabled={Boolean(streamState?.turnActive)}
-                  onFork={(upToSeq) => void forkFromMessage(sessionId, upToSeq, null)}
-                  onForkAndRerun={(upToSeq, model) =>
-                    void forkFromMessage(sessionId, upToSeq, model)
-                  }
-                  onOpenFile={(path) => void openPathInOs(path)}
+                  onFork={handleFork}
+                  onForkAndRerun={handleForkAndRerun}
+                  onOpenFile={handleOpenFile}
                 />
               ) : (
                 <MessageBubble
@@ -258,38 +378,20 @@ export function SplitSessionPane({ sessionId }: { sessionId: string }) {
                   mergedText={item.mergedText}
                   mergedImages={item.mergedImages}
                   workDurationMs={item.workDurationMs}
-                  disabled={Boolean(streamState?.turnActive)}
-                  onFork={(upToSeq) => void forkFromMessage(sessionId, upToSeq, null)}
-                  onForkAndRerun={(upToSeq, model) =>
-                    void forkFromMessage(sessionId, upToSeq, model)
-                  }
-                  onOpenFile={(path) => void openPathInOs(path)}
+                  onFork={handleFork}
+                  onForkAndRerun={handleForkAndRerun}
+                  onOpenFile={handleOpenFile}
                 />
               ),
             )}
-            {streamState?.turnActive && (
-              <StreamingAssistantBubble
-                stream={streamState}
-                toolEvents={liveToolEvents ?? []}
-                onOpenFile={(path) => void openPathInOs(path)}
-              />
-            )}
-            {!streamState?.turnActive && session.agentState === "working" && (
-              <div
-                data-testid="split-pane-background-working"
-                className="inline-flex items-center gap-2 py-1 text-[12px] text-[var(--ds-text-secondary)]"
-              >
-                <span className="h-2 w-2 animate-pulse rounded-full bg-[var(--ds-status-blue)]" />
-                <span>Working on mailbox task…</span>
-              </div>
-            )}
+            <SplitLiveTurnRegion
+              sessionId={sessionId}
+              agentState={session.agentState}
+              onOpenFile={handleOpenFile}
+              onLiveContentChange={scheduleScrollToBottom}
+            />
             {pendingInterrupt && (
-              <InterruptCard
-                request={pendingInterrupt}
-                onResolve={(interruptId, response) =>
-                  resolveInterrupt(sessionId, interruptId, response)
-                }
-              />
+              <InterruptCard request={pendingInterrupt} onResolve={handleResolveInterrupt} />
             )}
           </div>
         )}

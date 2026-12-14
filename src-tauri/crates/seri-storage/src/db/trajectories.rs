@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use rusqlite::{params, OptionalExtension, Row};
 use serde_json::Value;
@@ -14,41 +14,75 @@ use crate::redact::{redact_json, redact_text};
 
 use super::{now_ms, Database};
 
+struct PreparedTrajectoryEvent {
+    v: i64,
+    session_id: String,
+    project_id: String,
+    kind: String,
+    actor: String,
+    provider_id: Option<String>,
+    model_id: Option<String>,
+    model_tier: Option<String>,
+    credential_kind: Option<String>,
+    payload_json: String,
+    created_at_ms: i64,
+}
+
+fn prepare_trajectory_event(
+    input: &NewTrajectoryEventInput,
+) -> Result<PreparedTrajectoryEvent, StorageError> {
+    let session_id = input.session_id.trim();
+    let project_id = input.project_id.trim();
+    let kind = input.kind.trim();
+    if session_id.is_empty() || project_id.is_empty() || kind.is_empty() {
+        return Err(StorageError::InvalidInput(
+            "trajectory event requires non-empty session_id, project_id, and kind".to_string(),
+        ));
+    }
+
+    let actor = {
+        let trimmed = input.actor.trim();
+        if trimmed.is_empty() {
+            "parent".to_string()
+        } else {
+            trimmed.to_string()
+        }
+    };
+
+    let parsed_payload: Value = serde_json::from_str(&input.payload_json)
+        .unwrap_or_else(|_| Value::String(input.payload_json.clone()));
+    let (redacted_payload, _) = redact_json(&parsed_payload, &HashSet::new());
+    let payload_json = serde_json::to_string(&redacted_payload)?;
+    let created_at_ms = input.created_at_ms.unwrap_or_else(now_ms);
+    let v = i64::from(input.v.max(1));
+
+    Ok(PreparedTrajectoryEvent {
+        v,
+        session_id: session_id.to_string(),
+        project_id: project_id.to_string(),
+        kind: kind.to_string(),
+        actor,
+        provider_id: input.provider_id.clone(),
+        model_id: input.model_id.clone(),
+        model_tier: input.model_tier.clone(),
+        credential_kind: input.credential_kind.clone(),
+        payload_json,
+        created_at_ms,
+    })
+}
+
 impl Database {
     pub fn insert_trajectory_event(
         &self,
         input: NewTrajectoryEventInput,
     ) -> Result<TrajectoryEventRecord, StorageError> {
-        let session_id = input.session_id.trim();
-        let project_id = input.project_id.trim();
-        let kind = input.kind.trim();
-        if session_id.is_empty() || project_id.is_empty() || kind.is_empty() {
-            return Err(StorageError::InvalidInput(
-                "trajectory event requires non-empty session_id, project_id, and kind".to_string(),
-            ));
-        }
-
-        let actor = {
-            let trimmed = input.actor.trim();
-            if trimmed.is_empty() {
-                "parent".to_string()
-            } else {
-                trimmed.to_string()
-            }
-        };
-
-        let parsed_payload: Value = serde_json::from_str(&input.payload_json)
-            .unwrap_or_else(|_| Value::String(input.payload_json.clone()));
-        let (redacted_payload, _) = redact_json(&parsed_payload, &HashSet::new());
-        let payload_json = serde_json::to_string(&redacted_payload)?;
-        let created_at_ms = input.created_at_ms.unwrap_or_else(now_ms);
-        let v = input.v.max(1);
+        let prepared = prepare_trajectory_event(&input)?;
 
         let mut conn = self.lock()?;
         let tx = conn.transaction()?;
         let next_seq: i64 = tx.query_row(
             "SELECT COALESCE(MAX(seq), 0) + 1 FROM trajectory_events WHERE session_id = ?1",
-            params![session_id],
+            params![prepared.session_id],
             |row| row.get(0),
         )?;
 
@@ -59,18 +93,18 @@ impl Database {
                 payload_json, created_at_ms
              ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
             params![
-                i64::from(v),
-                session_id,
-                project_id,
+                prepared.v,
+                prepared.session_id,
+                prepared.project_id,
                 next_seq,
-                kind,
-                actor,
-                input.provider_id,
-                input.model_id,
-                input.model_tier,
-                input.credential_kind,
-                payload_json,
-                created_at_ms,
+                prepared.kind,
+                prepared.actor,
+                prepared.provider_id,
+                prepared.model_id,
+                prepared.model_tier,
+                prepared.credential_kind,
+                prepared.payload_json,
+                prepared.created_at_ms,
             ],
         )?;
         let id = tx.last_insert_rowid();
@@ -85,6 +119,70 @@ impl Database {
         )?;
         tx.commit()?;
         Ok(record)
+    }
+
+    pub fn insert_trajectory_events_batch(
+        &self,
+        inputs: &[NewTrajectoryEventInput],
+    ) -> Result<usize, StorageError> {
+        if inputs.is_empty() {
+            return Ok(0);
+        }
+
+        // Validate and redact every payload off-lock before acquiring the SQLite writer mutex.
+        let mut prepared = Vec::with_capacity(inputs.len());
+        for input in inputs {
+            prepared.push(prepare_trajectory_event(input)?);
+        }
+
+        let mut conn = self.lock()?;
+        let tx = conn.transaction()?;
+        let mut seq_by_session: HashMap<String, i64> = HashMap::new();
+        {
+            let mut max_seq_stmt = tx.prepare_cached(
+                "SELECT COALESCE(MAX(seq), 0) FROM trajectory_events WHERE session_id = ?1",
+            )?;
+            let mut insert_stmt = tx.prepare_cached(
+                "INSERT INTO trajectory_events (
+                    v, session_id, project_id, seq, kind, actor,
+                    provider_id, model_id, model_tier, credential_kind,
+                    payload_json, created_at_ms
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+            )?;
+
+            for item in &prepared {
+                let next_seq = match seq_by_session.get_mut(&item.session_id) {
+                    Some(last) => {
+                        *last += 1;
+                        *last
+                    }
+                    None => {
+                        let current_max: i64 =
+                            max_seq_stmt.query_row(params![item.session_id], |row| row.get(0))?;
+                        let next = current_max + 1;
+                        seq_by_session.insert(item.session_id.clone(), next);
+                        next
+                    }
+                };
+
+                insert_stmt.execute(params![
+                    item.v,
+                    item.session_id,
+                    item.project_id,
+                    next_seq,
+                    item.kind,
+                    item.actor,
+                    item.provider_id,
+                    item.model_id,
+                    item.model_tier,
+                    item.credential_kind,
+                    item.payload_json,
+                    item.created_at_ms,
+                ])?;
+            }
+        }
+        tx.commit()?;
+        Ok(prepared.len())
     }
 
     pub fn list_trajectory_events(
@@ -618,4 +716,141 @@ fn row_to_trajectory_event(row: &Row<'_>) -> rusqlite::Result<TrajectoryEventRec
         payload_json: row.get(11)?,
         created_at_ms: row.get(12)?,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::{CreateProjectInput, CreateSessionInput};
+
+    fn sample_event(
+        session_id: &str,
+        project_id: &str,
+        kind: &str,
+        payload_json: &str,
+        created_at_ms: i64,
+    ) -> NewTrajectoryEventInput {
+        NewTrajectoryEventInput {
+            v: 1,
+            session_id: session_id.to_string(),
+            project_id: project_id.to_string(),
+            kind: kind.to_string(),
+            actor: "parent".to_string(),
+            provider_id: Some("openrouter".to_string()),
+            model_id: Some("anthropic/claude-opus-4-6".to_string()),
+            model_tier: Some("frontier".to_string()),
+            credential_kind: Some("api-key".to_string()),
+            payload_json: payload_json.to_string(),
+            created_at_ms: Some(created_at_ms),
+        }
+    }
+
+    #[test]
+    fn insert_trajectory_events_batch_assigns_monotonic_seqs_and_redacts_secrets() {
+        let db = Database::open_in_memory().unwrap();
+        let proj = db
+            .create_project(CreateProjectInput {
+                name: "BatchProj".to_string(),
+                roots: Vec::new(),
+            })
+            .unwrap();
+        let s1 = db
+            .create_session(CreateSessionInput {
+                project_id: proj.id.clone(),
+                title: Some("S1".to_string()),
+            })
+            .unwrap();
+        let s2 = db
+            .create_session(CreateSessionInput {
+                project_id: proj.id.clone(),
+                title: Some("S2".to_string()),
+            })
+            .unwrap();
+
+        assert_eq!(db.insert_trajectory_events_batch(&[]).unwrap(), 0);
+
+        // Seed 1 event in s1 via single insert to verify batch continues from existing MAX(seq).
+        db.insert_trajectory_event(sample_event(&s1.id, &proj.id, "turn_start", "{}", 1_000))
+            .unwrap();
+
+        let secret = "ghp_1234567890abcdefghijklmnopWXYZ";
+        let batch = vec![
+            sample_event(
+                &s1.id,
+                &proj.id,
+                "tool_call",
+                &format!(r#"{{"cmd":"echo {secret}"}}"#),
+                1_001,
+            ),
+            sample_event(&s2.id, &proj.id, "turn_start", "{}", 1_002),
+            sample_event(
+                &s1.id,
+                &proj.id,
+                "done",
+                r#"{"reason":"no-tool-call"}"#,
+                1_003,
+            ),
+            sample_event(
+                &s2.id,
+                &proj.id,
+                "done",
+                r#"{"reason":"no-tool-call"}"#,
+                1_004,
+            ),
+        ];
+
+        assert_eq!(db.insert_trajectory_events_batch(&batch).unwrap(), 4);
+
+        let s1_events = db.list_trajectory_events(&s1.id).unwrap();
+        assert_eq!(s1_events.len(), 3);
+        assert_eq!(
+            s1_events.iter().map(|e| e.seq).collect::<Vec<_>>(),
+            vec![1, 2, 3]
+        );
+        assert_eq!(
+            s1_events
+                .iter()
+                .map(|e| e.kind.as_str())
+                .collect::<Vec<_>>(),
+            vec!["turn_start", "tool_call", "done"]
+        );
+        assert!(
+            !s1_events[1].payload_json.contains(secret),
+            "batch insert must redact secrets before storage"
+        );
+
+        let s2_events = db.list_trajectory_events(&s2.id).unwrap();
+        assert_eq!(s2_events.len(), 2);
+        assert_eq!(
+            s2_events.iter().map(|e| e.seq).collect::<Vec<_>>(),
+            vec![1, 2]
+        );
+    }
+
+    #[test]
+    fn insert_trajectory_events_batch_rejects_invalid_input_atomically() {
+        let db = Database::open_in_memory().unwrap();
+        let proj = db
+            .create_project(CreateProjectInput {
+                name: "BatchInvalid".to_string(),
+                roots: Vec::new(),
+            })
+            .unwrap();
+        let s1 = db
+            .create_session(CreateSessionInput {
+                project_id: proj.id.clone(),
+                title: Some("S1".to_string()),
+            })
+            .unwrap();
+
+        let batch = vec![
+            sample_event(&s1.id, &proj.id, "turn_start", "{}", 2_000),
+            sample_event("", &proj.id, "done", "{}", 2_001),
+        ];
+        assert!(matches!(
+            db.insert_trajectory_events_batch(&batch),
+            Err(StorageError::InvalidInput(_))
+        ));
+        assert!(db.list_trajectory_events(&s1.id).unwrap().is_empty());
+    }
 }

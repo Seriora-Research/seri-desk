@@ -1469,6 +1469,7 @@ pub async fn run_diagnostics(
 #[tauri::command]
 #[specta::specta]
 pub async fn run_storage_gc(state: State<'_, AppState>) -> Result<StorageGcReport, String> {
+    state.trajectories.flush().await;
     run_storage_gc_impl(&state)
 }
 

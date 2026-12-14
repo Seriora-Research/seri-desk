@@ -126,7 +126,6 @@ import {
   clampContextWindow,
   clampReasoningEffort,
   clampSpeedMode,
-  createEmptyStreamState,
   effortToRequestParam,
   extractFileDiffFromPreview,
   getAvailableCatalogModels,
@@ -153,6 +152,21 @@ import {
 } from "../lib/ipc";
 import { deriveInitialSessionTitle } from "../lib/sessionTitle";
 import { createStreamBuffer } from "../lib/streamBuffer";
+import {
+  type ClearSessionLiveStateOptions,
+  createLiveStreamStore,
+  getLiveStreamStore,
+  type LiveStreamStore,
+  type LiveStreamStoreHook,
+  registerLiveStreamStore,
+  useLiveStreamStore,
+} from "./liveStreamStore";
+
+export interface ActiveModeRunningIds {
+  arena: Record<string, boolean>;
+  persistent: Record<string, boolean>;
+  swarm: Record<string, boolean>;
+}
 
 export type SettingsSection =
   | "models"
@@ -253,6 +267,7 @@ export interface AppState {
   activeProjectId: string;
   includeArchived: boolean;
   sessionsByProject: Record<string, SessionSummary[]>;
+  sessionsById: Record<string, SessionSummary>;
   activeSessionId: string | null;
   searchQuery: string;
   searchAllProjects: boolean;
@@ -283,7 +298,10 @@ export interface AppState {
   localDiscoveries: LocalEndpointDiscovery_Serialize[];
   localLoading: boolean;
   transcriptsBySession: Record<string, SessionTranscriptView_Serialize>;
-  streamingBySession: Record<string, ActiveStreamState>;
+  activeStreamingSessionIds: Record<string, boolean>;
+  activePendingInterruptSessionIds: Record<string, boolean>;
+  activeModeRunningIds: ActiveModeRunningIds;
+  streamErrorBySession: Record<string, string | null>;
   turnMetaBySession: Record<string, Record<number, TurnMetadata>>;
   compactingBySession: Record<string, boolean>;
   selectedModel: SelectedModel | null;
@@ -295,7 +313,6 @@ export interface AppState {
   modelVisibility: Record<string, boolean>;
   catalogLoading: boolean;
   pendingInterruptBySession: Record<string, InterruptRequest_Deserialize | null>;
-  toolEventsBySession: Record<string, ToolActivityItem[]>;
   checkpointsBySession: Record<string, CheckpointRecord[]>;
   globalPermissionPolicy: PermissionPolicy_Serialize;
   projectPermissionPolicyByProject: Record<string, PermissionPolicy_Serialize>;
@@ -355,8 +372,6 @@ export interface AppState {
   arenaGraftStatus: string | null;
   arenaGraftStatusBySession: Record<string, string | null>;
   arenaApplying: boolean;
-  arenaLiveProgress: ModeProgressEvent_Deserialize | null;
-  arenaLiveProgressBySession: Record<string, ModeProgressEvent_Deserialize>;
   arenaRun: ArenaRunView_Serialize | null;
   arenaRunsBySession: Record<string, ArenaRunView_Serialize>;
   arenaAppliedNotice: { label: string; files: string[] } | null;
@@ -366,14 +381,12 @@ export interface AppState {
   persistentInitialGoal: string;
   persistentDefaults: PersistentDefaultsConfig_Serialize | null;
   persistentRunsBySession: Record<string, PersistentRunView_Serialize>;
-  persistentLiveBySession: Record<string, ModeProgressEvent_Deserialize>;
   persistentApplying: boolean;
   persistentAppliedNoticeBySession: Record<string, { files: string[] } | null>;
   swarmOpen: boolean;
   swarmInitialPrompt: string;
   swarmDefaults: SwarmDefaultsConfig_Serialize | null;
   swarmRunsBySession: Record<string, SwarmRunView_Serialize>;
-  swarmLiveBySession: Record<string, ModeProgressEvent_Deserialize>;
   swarmApplying: boolean;
   swarmAppliedNoticeBySession: Record<string, { files: string[] } | null>;
 }
@@ -772,10 +785,316 @@ export interface AppActions {
   applySwarmRun: (sessionId?: string) => Promise<ApplySwarmOutcome_Serialize | null>;
   discardSwarmRun: (sessionId?: string) => Promise<void>;
   handleModeProgressEvent: (event: ModeProgressEvent_Deserialize) => void;
+  clearSessionLiveState: (sessionId: string, options?: ClearSessionLiveStateOptions) => void;
+  reset: () => void;
 }
 
 export type AppStore = AppState & AppActions;
 export type AppStoreHook = UseBoundStore<StoreApi<AppStore>>;
+
+function buildSessionsById(
+  sessionsByProject: Record<string, SessionSummary[]>,
+): Record<string, SessionSummary> {
+  const byId: Record<string, SessionSummary> = {};
+  for (const list of Object.values(sessionsByProject)) {
+    for (const session of list) {
+      byId[session.id] = session;
+    }
+  }
+  return byId;
+}
+
+function setFlagInRecord(
+  prev: Record<string, boolean>,
+  key: string,
+  active: boolean,
+): Record<string, boolean> {
+  const current = Boolean(prev[key]);
+  if (current === active) {
+    return prev;
+  }
+  if (active) {
+    return { ...prev, [key]: true };
+  }
+  const next = { ...prev };
+  delete next[key];
+  return next;
+}
+
+function booleanRecordsEqual(
+  a: Readonly<Record<string, boolean>>,
+  b: Readonly<Record<string, boolean>>,
+): boolean {
+  const keysA = Object.keys(a);
+  const keysB = Object.keys(b);
+  if (keysA.length !== keysB.length) {
+    return false;
+  }
+  for (const key of keysA) {
+    if (a[key] !== b[key]) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function isPersistentStatusActive(status: PersistentRunView_Serialize["status"]): boolean {
+  return (
+    status === "planning" ||
+    status === "working" ||
+    status === "verifying" ||
+    status === "auditing" ||
+    status === "resting"
+  );
+}
+
+function isSwarmStatusActive(status: SwarmRunView_Serialize["status"]): boolean {
+  return (
+    status === "planning" ||
+    status === "running" ||
+    status === "integrating" ||
+    status === "verifying"
+  );
+}
+
+function syncPendingInterruptIds(
+  prev: Record<string, boolean>,
+  pendingBySession: Record<string, InterruptRequest_Deserialize | null>,
+): Record<string, boolean> {
+  const next: Record<string, boolean> = {};
+  for (const [id, request] of Object.entries(pendingBySession)) {
+    if (request !== null) {
+      next[id] = true;
+    }
+  }
+  return booleanRecordsEqual(prev, next) ? prev : next;
+}
+
+function syncModeRunningIds(
+  prev: ActiveModeRunningIds,
+  arenaRunningSessionId: string | null,
+  persistentRunsBySession: Record<string, PersistentRunView_Serialize>,
+  swarmRunsBySession: Record<string, SwarmRunView_Serialize>,
+): ActiveModeRunningIds {
+  const nextArena: Record<string, boolean> = arenaRunningSessionId
+    ? { [arenaRunningSessionId]: true }
+    : {};
+  const nextPersistent: Record<string, boolean> = {};
+  for (const [id, run] of Object.entries(persistentRunsBySession)) {
+    if (isPersistentStatusActive(run.status)) {
+      nextPersistent[id] = true;
+    }
+  }
+  const nextSwarm: Record<string, boolean> = {};
+  for (const [id, run] of Object.entries(swarmRunsBySession)) {
+    if (isSwarmStatusActive(run.status)) {
+      nextSwarm[id] = true;
+    }
+  }
+  const arenaSame = booleanRecordsEqual(prev.arena, nextArena);
+  const persistentSame = booleanRecordsEqual(prev.persistent, nextPersistent);
+  const swarmSame = booleanRecordsEqual(prev.swarm, nextSwarm);
+  if (arenaSame && persistentSame && swarmSame) {
+    return prev;
+  }
+  return {
+    arena: arenaSame ? prev.arena : nextArena,
+    persistent: persistentSame ? prev.persistent : nextPersistent,
+    swarm: swarmSame ? prev.swarm : nextSwarm,
+  };
+}
+
+function enrichDerivedAppStatePatch(
+  state: AppStore,
+  patch: AppStore | Partial<AppStore>,
+): AppStore | Partial<AppStore> {
+  if (!patch || patch === state) {
+    return patch;
+  }
+  let extra: Partial<AppState> | null = null;
+  if (
+    "sessionsByProject" in patch &&
+    patch.sessionsByProject !== undefined &&
+    !("sessionsById" in patch)
+  ) {
+    extra = { sessionsById: buildSessionsById(patch.sessionsByProject) };
+  }
+  if (
+    "pendingInterruptBySession" in patch &&
+    patch.pendingInterruptBySession !== undefined &&
+    !("activePendingInterruptSessionIds" in patch)
+  ) {
+    const nextInterruptIds = syncPendingInterruptIds(
+      state.activePendingInterruptSessionIds,
+      patch.pendingInterruptBySession,
+    );
+    if (nextInterruptIds !== state.activePendingInterruptSessionIds) {
+      extra = { ...(extra ?? {}), activePendingInterruptSessionIds: nextInterruptIds };
+    }
+  }
+  if (
+    ("arenaRunningSessionId" in patch ||
+      "persistentRunsBySession" in patch ||
+      "swarmRunsBySession" in patch) &&
+    !("activeModeRunningIds" in patch)
+  ) {
+    const nextArenaId =
+      "arenaRunningSessionId" in patch
+        ? (patch.arenaRunningSessionId ?? null)
+        : state.arenaRunningSessionId;
+    const nextPersistent =
+      "persistentRunsBySession" in patch && patch.persistentRunsBySession !== undefined
+        ? patch.persistentRunsBySession
+        : state.persistentRunsBySession;
+    const nextSwarm =
+      "swarmRunsBySession" in patch && patch.swarmRunsBySession !== undefined
+        ? patch.swarmRunsBySession
+        : state.swarmRunsBySession;
+    const nextModeIds = syncModeRunningIds(
+      state.activeModeRunningIds,
+      nextArenaId,
+      nextPersistent,
+      nextSwarm,
+    );
+    if (nextModeIds !== state.activeModeRunningIds) {
+      extra = { ...(extra ?? {}), activeModeRunningIds: nextModeIds };
+    }
+  }
+  return extra ? { ...patch, ...extra } : patch;
+}
+
+function createInitialAppState(runtime: RuntimeMode): AppState {
+  return {
+    runtime,
+    appInfo: null,
+    projects: [],
+    activeProjectId: GENERAL_PROJECT_ID,
+    includeArchived: false,
+    sessionsByProject: {},
+    sessionsById: {},
+    activeSessionId: null,
+    searchQuery: "",
+    searchAllProjects: false,
+    searchHits: [],
+    isSearching: false,
+    sidebarOpen: true,
+    settingsOpen: false,
+    activeSettingsSection: "projects",
+    newProjectModalOpen: false,
+    newAgentModalOpen: false,
+    splitSessionId: null,
+    worktreeStatusBySession: {},
+    loading: false,
+    error: null,
+    providerStatuses: [],
+    providersLoading: false,
+    subscriptionsOverview: null,
+    subscriptionsLoading: false,
+    acpStatus: null,
+    acpLoading: false,
+    lspStatus: null,
+    lspLoading: false,
+    browserStatus: null,
+    browserLoading: false,
+    activeBrowserUrlBySession: {},
+    credentialAccounts: null,
+    credentialAccountsLoading: false,
+    localDiscoveries: [],
+    localLoading: false,
+    transcriptsBySession: {},
+    activeStreamingSessionIds: {},
+    activePendingInterruptSessionIds: {},
+    activeModeRunningIds: { arena: {}, persistent: {}, swarm: {} },
+    streamErrorBySession: {},
+    turnMetaBySession: {},
+    compactingBySession: {},
+    selectedModel: null,
+    selectedEffort: "medium",
+    selectedContextWindow: null,
+    selectedSpeedMode: "standard",
+    modelPrefsByKey: {},
+    catalogModels: [],
+    modelVisibility: {},
+    catalogLoading: false,
+    pendingInterruptBySession: {},
+    checkpointsBySession: {},
+    globalPermissionPolicy: { ...DEFAULT_PERMISSION_POLICY },
+    projectPermissionPolicyByProject: {},
+    permissionPolicyLoading: false,
+    planMode: false,
+    plansBySession: {},
+    todosBySession: {},
+    subagentsBySession: {},
+    pendingReviews: [],
+    reviewInboxLoading: false,
+    memoryContents: null,
+    archivistConfig: null,
+    memoryAutoWrites: [],
+    activeSkills: [],
+    plugins: [],
+    pluginsLoading: false,
+    mcpServers: [],
+    mcpLoading: false,
+    schedules: [],
+    schedulesLoading: false,
+    scheduleRunsById: {},
+    projectHooks: [],
+    hooksLoading: false,
+    diagnosticsReport: null,
+    diagnosticsLoading: false,
+    lastGcReport: null,
+    lastScrubReport: null,
+    trajectoryConfig: null,
+    trajectoryStats: null,
+    policyTier: "frontier",
+    policyOverview: null,
+    evolveModalOpen: false,
+    desktopPreferences: null,
+    updateCheckResult: null,
+    webSearchConfig: null,
+    subagentRoleRoutes: null,
+    commandPaletteOpen: false,
+    commandPaletteCategory: "all",
+    checkpointsOpen: false,
+    composerDraftRequest: null,
+    navHistory: [],
+    navIndex: -1,
+    reflexes: [],
+    reflexesLoading: false,
+    reflexesOpen: false,
+    reflexCompileDraft: null,
+    reflexRunsById: {},
+    liveReflexRun: null,
+    arenaOpen: false,
+    arenaInitialPrompt: "",
+    executionModes: [],
+    arenaDefaults: null,
+    arenaRunning: false,
+    arenaRunningSessionId: null,
+    arenaCancellingSessionId: null,
+    arenaGrafting: false,
+    arenaGraftStatus: null,
+    arenaGraftStatusBySession: {},
+    arenaApplying: false,
+    arenaRun: null,
+    arenaRunsBySession: {},
+    arenaAppliedNotice: null,
+    arenaAppliedNoticeBySession: {},
+    arenaPanelDismissedBySession: {},
+    persistentOpen: false,
+    persistentInitialGoal: "",
+    persistentDefaults: null,
+    persistentRunsBySession: {},
+    persistentApplying: false,
+    persistentAppliedNoticeBySession: {},
+    swarmOpen: false,
+    swarmInitialPrompt: "",
+    swarmDefaults: null,
+    swarmRunsBySession: {},
+    swarmApplying: false,
+    swarmAppliedNoticeBySession: {},
+  };
+}
 
 function resolveFallbackProjectId(projects: readonly Project[], preferredId: string): string {
   if (projects.some((project) => project.id === preferredId)) {
@@ -787,7 +1106,10 @@ function resolveFallbackProjectId(projects: readonly Project[], preferredId: str
   return projects[0]?.id ?? GENERAL_PROJECT_ID;
 }
 
-export function createAppStore(client: DesktopClient): AppStoreHook {
+export function createAppStore(
+  client: DesktopClient,
+  liveStreamStore: LiveStreamStoreHook = createLiveStreamStore(),
+): AppStoreHook {
   let searchSeq = 0;
   let globalPolicySeq = 0;
   let desktopPrefsSeq = 0;
@@ -809,31 +1131,25 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
   const foregroundActiveSessions = new Set<string>();
   const backgroundStreamBuffers = new Map<string, ReturnType<typeof createStreamBuffer>>();
 
-  return create<AppStore>()((set, get) => {
+  const store = create<AppStore>()((rawSet, get) => {
+    const set: typeof rawSet = (partial, replace) => {
+      if (replace) {
+        rawSet(partial as never, true);
+        return;
+      }
+      rawSet((state) => {
+        const patch = typeof partial === "function" ? partial(state) : partial;
+        return enrichDerivedAppStatePatch(state, patch);
+      });
+    };
+
     const getOrCreateBackgroundStreamBuffer = (sessionId: string) => {
       const existing = backgroundStreamBuffers.get(sessionId);
       if (existing) {
         return existing;
       }
       const created = createStreamBuffer(({ text: textChunk, reasoning: reasoningChunk }) => {
-        set((state) => {
-          const current = state.streamingBySession[sessionId] ?? createEmptyStreamState();
-          return {
-            streamingBySession: {
-              ...state.streamingBySession,
-              [sessionId]: {
-                ...current,
-                turnActive: true,
-                startedAtMs: current.startedAtMs ?? Date.now(),
-                text: textChunk.length > 0 ? current.text + textChunk : current.text,
-                reasoning:
-                  reasoningChunk.length > 0
-                    ? current.reasoning + reasoningChunk
-                    : current.reasoning,
-              },
-            },
-          };
-        });
+        liveStreamStore.getState().appendStreamChunk(sessionId, textChunk, reasoningChunk);
       });
       backgroundStreamBuffers.set(sessionId, created);
       return created;
@@ -854,67 +1170,41 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
           status: event.cost.status,
           source: event.cost.source,
         };
-        set((state) => {
-          const current = state.streamingBySession[sessionId] ?? createEmptyStreamState();
-          return {
-            streamingBySession: {
-              ...state.streamingBySession,
-              [sessionId]: {
-                ...current,
-                lastUsage: event.usage,
-                lastCost: nextCost,
-                servedProvider: event.servedProvider,
-                latencyMs: event.latencyMs,
-              },
-            },
-          };
-        });
+        liveStreamStore.getState().patchSessionStream(sessionId, (current) => ({
+          ...current,
+          lastUsage: event.usage,
+          lastCost: nextCost,
+          servedProvider: event.servedProvider,
+          latencyMs: event.latencyMs,
+        }));
       } else if (event.type === "done") {
         const nextCost = {
           amountUsd: event.totalCost.amountUsd ?? null,
           status: event.totalCost.status,
           source: event.totalCost.source,
         };
-        set((state) => {
-          const current = state.streamingBySession[sessionId] ?? createEmptyStreamState();
-          return {
-            streamingBySession: {
-              ...state.streamingBySession,
-              [sessionId]: {
-                ...current,
-                lastUsage: event.totalUsage,
-                lastCost: nextCost,
-                doneReason: event.reason,
-              },
-            },
-          };
-        });
+        liveStreamStore.getState().patchSessionStream(sessionId, (current) => ({
+          ...current,
+          lastUsage: event.totalUsage,
+          lastCost: nextCost,
+          doneReason: event.reason,
+        }));
       } else if (event.type === "warning") {
-        set((state) => {
-          const current = state.streamingBySession[sessionId] ?? createEmptyStreamState();
-          return {
-            streamingBySession: {
-              ...state.streamingBySession,
-              [sessionId]: {
-                ...current,
-                warnings: [...current.warnings, event.message],
-              },
-            },
-          };
-        });
+        liveStreamStore.getState().patchSessionStream(sessionId, (current) => ({
+          ...current,
+          warnings: [...current.warnings, event.message],
+        }));
       } else if (event.type === "error") {
-        set((state) => {
-          const current = state.streamingBySession[sessionId] ?? createEmptyStreamState();
-          return {
-            streamingBySession: {
-              ...state.streamingBySession,
-              [sessionId]: {
-                ...current,
-                errorMessage: event.message,
-              },
-            },
-          };
-        });
+        liveStreamStore.getState().patchSessionStream(sessionId, (current) => ({
+          ...current,
+          errorMessage: event.message,
+        }));
+        set((state) => ({
+          streamErrorBySession: {
+            ...state.streamErrorBySession,
+            [sessionId]: event.message,
+          },
+        }));
       } else if (event.type === "interrupt-requested") {
         set((state) => ({
           pendingInterruptBySession: {
@@ -936,8 +1226,7 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
           };
         });
       } else if (event.type === "tool-call") {
-        set((state) => {
-          const existing = state.toolEventsBySession[sessionId] ?? [];
+        liveStreamStore.getState().updateSessionToolEvents(sessionId, (existing) => {
           const nextItem: ToolActivityItem = {
             callId: event.callId,
             name: event.name,
@@ -950,93 +1239,70 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
             denialReason: null,
           };
           const idx = existing.findIndex((item) => item.callId === event.callId);
-          const nextList =
-            idx >= 0
-              ? existing.map((item, i) => (i === idx ? nextItem : item))
-              : [...existing, nextItem];
-          return {
-            toolEventsBySession: {
-              ...state.toolEventsBySession,
-              [sessionId]: nextList,
-            },
-          };
+          return idx >= 0
+            ? existing.map((item, i) => (i === idx ? nextItem : item))
+            : [...existing, nextItem];
         });
       } else if (event.type === "tool-result") {
         const { summary, diff } = extractFileDiffFromPreview(event.outputPreview);
-        set((state) => {
-          const existing = state.toolEventsBySession[sessionId] ?? [];
+        liveStreamStore.getState().updateSessionToolEvents(sessionId, (existing) => {
           const idx = existing.findIndex((item) => item.callId === event.callId);
           const nextStatus: ToolActivityItem["status"] = event.isError ? "error" : "ok";
-          const nextList: ToolActivityItem[] =
-            idx >= 0
-              ? existing.map((item, i) =>
-                  i === idx
-                    ? {
-                        ...item,
-                        status: nextStatus,
-                        outputPreview: summary,
-                        diff: diff ?? item.diff,
-                      }
-                    : item,
-                )
-              : [
-                  ...existing,
-                  {
-                    callId: event.callId,
-                    name: event.name,
-                    argumentsJson: "{}",
-                    status: nextStatus,
-                    outputPreview: summary,
-                    outputContent: null,
-                    diff,
-                    denialKind: null,
-                    denialReason: null,
-                  },
-                ];
-          return {
-            toolEventsBySession: {
-              ...state.toolEventsBySession,
-              [sessionId]: nextList,
-            },
-          };
+          return idx >= 0
+            ? existing.map((item, i) =>
+                i === idx
+                  ? {
+                      ...item,
+                      status: nextStatus,
+                      outputPreview: summary,
+                      diff: diff ?? item.diff,
+                    }
+                  : item,
+              )
+            : [
+                ...existing,
+                {
+                  callId: event.callId,
+                  name: event.name,
+                  argumentsJson: "{}",
+                  status: nextStatus,
+                  outputPreview: summary,
+                  outputContent: null,
+                  diff,
+                  denialKind: null,
+                  denialReason: null,
+                },
+              ];
         });
       } else if (event.type === "permission-denied") {
-        set((state) => {
-          const existing = state.toolEventsBySession[sessionId] ?? [];
+        liveStreamStore.getState().updateSessionToolEvents(sessionId, (existing) => {
           const idx = existing.findIndex((item) => item.callId === event.callId);
-          const nextList =
-            idx >= 0
-              ? existing.map((item, i) =>
-                  i === idx
-                    ? {
-                        ...item,
-                        status: "denied" as const,
-                        denialKind: event.kind,
-                        denialReason: event.reason,
-                        outputPreview: event.reason,
-                      }
-                    : item,
-                )
-              : [
-                  ...existing,
-                  {
-                    callId: event.callId,
-                    name: event.name,
-                    argumentsJson: "{}",
-                    status: "denied" as const,
-                    outputPreview: event.reason,
-                    outputContent: null,
-                    diff: null,
-                    denialKind: event.kind,
-                    denialReason: event.reason,
-                  },
-                ];
-          return {
-            toolEventsBySession: {
-              ...state.toolEventsBySession,
-              [sessionId]: nextList,
-            },
-          };
+          return idx >= 0
+            ? existing.map((item, i) =>
+                i === idx
+                  ? {
+                      ...item,
+                      status: "denied" as const,
+                      denialKind: event.kind,
+                      denialReason: event.reason,
+                      outputPreview: event.reason,
+                    }
+                  : item,
+              )
+            : [
+                ...existing,
+                {
+                  callId: event.callId,
+                  name: event.name,
+                  argumentsJson: "{}",
+                  status: "denied" as const,
+                  outputPreview: event.reason,
+                  outputContent: null,
+                  diff: null,
+                  denialKind: event.kind,
+                  denialReason: event.reason,
+                },
+              ];
         });
       } else if (event.type === "plan-artifact") {
         const plan: PlanRecord_Serialize = {
@@ -1230,135 +1496,7 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
     };
 
     return {
-      runtime: client.mode,
-      appInfo: null,
-      projects: [],
-      activeProjectId: GENERAL_PROJECT_ID,
-      includeArchived: false,
-      sessionsByProject: {},
-      activeSessionId: null,
-      searchQuery: "",
-      searchAllProjects: false,
-      searchHits: [],
-      isSearching: false,
-      sidebarOpen: true,
-      settingsOpen: false,
-      activeSettingsSection: "projects",
-      newProjectModalOpen: false,
-      newAgentModalOpen: false,
-      splitSessionId: null,
-      worktreeStatusBySession: {},
-      loading: false,
-      error: null,
-      providerStatuses: [],
-      providersLoading: false,
-      subscriptionsOverview: null,
-      subscriptionsLoading: false,
-      acpStatus: null,
-      acpLoading: false,
-      lspStatus: null,
-      lspLoading: false,
-      browserStatus: null,
-      browserLoading: false,
-      activeBrowserUrlBySession: {},
-      credentialAccounts: null,
-      credentialAccountsLoading: false,
-      localDiscoveries: [],
-      localLoading: false,
-      transcriptsBySession: {},
-      streamingBySession: {},
-      turnMetaBySession: {},
-      compactingBySession: {},
-      selectedModel: null,
-      selectedEffort: "medium",
-      selectedContextWindow: null,
-      selectedSpeedMode: "standard",
-      modelPrefsByKey: {},
-      catalogModels: [],
-      modelVisibility: {},
-      catalogLoading: false,
-      pendingInterruptBySession: {},
-      toolEventsBySession: {},
-      checkpointsBySession: {},
-      globalPermissionPolicy: { ...DEFAULT_PERMISSION_POLICY },
-      projectPermissionPolicyByProject: {},
-      permissionPolicyLoading: false,
-      planMode: false,
-      plansBySession: {},
-      todosBySession: {},
-      subagentsBySession: {},
-      pendingReviews: [],
-      reviewInboxLoading: false,
-      memoryContents: null,
-      archivistConfig: null,
-      memoryAutoWrites: [],
-      activeSkills: [],
-      plugins: [],
-      pluginsLoading: false,
-      mcpServers: [],
-      mcpLoading: false,
-      schedules: [],
-      schedulesLoading: false,
-      scheduleRunsById: {},
-      projectHooks: [],
-      hooksLoading: false,
-      diagnosticsReport: null,
-      diagnosticsLoading: false,
-      lastGcReport: null,
-      lastScrubReport: null,
-      trajectoryConfig: null,
-      trajectoryStats: null,
-      policyTier: "frontier",
-      policyOverview: null,
-      evolveModalOpen: false,
-      desktopPreferences: null,
-      updateCheckResult: null,
-      webSearchConfig: null,
-      subagentRoleRoutes: null,
-      commandPaletteOpen: false,
-      commandPaletteCategory: "all",
-      checkpointsOpen: false,
-      composerDraftRequest: null,
-      navHistory: [],
-      navIndex: -1,
-      reflexes: [],
-      reflexesLoading: false,
-      reflexesOpen: false,
-      reflexCompileDraft: null,
-      reflexRunsById: {},
-      liveReflexRun: null,
-      arenaOpen: false,
-      arenaInitialPrompt: "",
-      executionModes: [],
-      arenaDefaults: null,
-      arenaRunning: false,
-      arenaRunningSessionId: null,
-      arenaCancellingSessionId: null,
-      arenaGrafting: false,
-      arenaGraftStatus: null,
-      arenaGraftStatusBySession: {},
-      arenaApplying: false,
-      arenaLiveProgress: null,
-      arenaLiveProgressBySession: {},
-      arenaRun: null,
-      arenaRunsBySession: {},
-      arenaAppliedNotice: null,
-      arenaAppliedNoticeBySession: {},
-      arenaPanelDismissedBySession: {},
-      persistentOpen: false,
-      persistentInitialGoal: "",
-      persistentDefaults: null,
-      persistentRunsBySession: {},
-      persistentLiveBySession: {},
-      persistentApplying: false,
-      persistentAppliedNoticeBySession: {},
-      swarmOpen: false,
-      swarmInitialPrompt: "",
-      swarmDefaults: null,
-      swarmRunsBySession: {},
-      swarmLiveBySession: {},
-      swarmApplying: false,
-      swarmAppliedNoticeBySession: {},
+      ...createInitialAppState(client.mode),
 
       async bootstrap() {
         set({ loading: true, error: null });
@@ -1570,15 +1708,13 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
         if (sessionId) {
           const state = get();
           const cached = state.transcriptsBySession[sessionId];
-          const summary = (state.sessionsByProject[targetProjectId] ?? []).find(
-            (s) => s.id === sessionId,
-          );
+          const summary = state.sessionsById[sessionId];
           const transcriptFresh =
             cached !== undefined &&
             summary !== undefined &&
             cached.session.updatedAtMs === summary.updatedAtMs &&
             summary.agentState !== "working" &&
-            !state.streamingBySession[sessionId]?.turnActive;
+            !state.activeStreamingSessionIds[sessionId];
 
           const tasks: Promise<unknown>[] = [
             get().loadCheckpoints(sessionId),
@@ -1717,6 +1853,8 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
         set({ error: null });
         try {
           await client.deleteSession(id);
+          disposeBackgroundStreamBuffer(id);
+          liveStreamStore.getState().clearSessionLiveState(id, { removeEntry: true });
           let nextActiveId: string | null = null;
           set((state) => {
             const updatedByProject: Record<string, SessionSummary[]> = {};
@@ -1728,13 +1866,18 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
               state.activeSessionId === id ? (activeList[0]?.id ?? null) : state.activeSessionId;
 
             const { [id]: _t, ...remainingTranscripts } = state.transcriptsBySession;
-            const { [id]: _s, ...remainingStreams } = state.streamingBySession;
             const { [id]: _m, ...remainingMeta } = state.turnMetaBySession;
             const { [id]: _c, ...remainingCompacting } = state.compactingBySession;
             const { [id]: _i, ...remainingInterrupts } = state.pendingInterruptBySession;
-            const { [id]: _te, ...remainingToolEvents } = state.toolEventsBySession;
             const { [id]: _cp, ...remainingCheckpoints } = state.checkpointsBySession;
             const { [id]: _wt, ...remainingWorktrees } = state.worktreeStatusBySession;
+            const { [id]: _se, ...remainingStreamErrors } = state.streamErrorBySession;
+            const { [id]: _pl, ...remainingPlans } = state.plansBySession;
+            const { [id]: _td, ...remainingTodos } = state.todosBySession;
+            const { [id]: _sa, ...remainingSubagents } = state.subagentsBySession;
+            const { [id]: _ar, ...remainingArenaRuns } = state.arenaRunsBySession;
+            const { [id]: _pr, ...remainingPersistentRuns } = state.persistentRunsBySession;
+            const { [id]: _sw, ...remainingSwarmRuns } = state.swarmRunsBySession;
 
             return {
               sessionsByProject: updatedByProject,
@@ -1742,12 +1885,24 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
               splitSessionId: state.splitSessionId === id ? null : state.splitSessionId,
               worktreeStatusBySession: remainingWorktrees,
               transcriptsBySession: remainingTranscripts,
-              streamingBySession: remainingStreams,
+              activeStreamingSessionIds: setFlagInRecord(
+                state.activeStreamingSessionIds,
+                id,
+                false,
+              ),
+              streamErrorBySession: remainingStreamErrors,
               turnMetaBySession: remainingMeta,
               compactingBySession: remainingCompacting,
               pendingInterruptBySession: remainingInterrupts,
-              toolEventsBySession: remainingToolEvents,
               checkpointsBySession: remainingCheckpoints,
+              plansBySession: remainingPlans,
+              todosBySession: remainingTodos,
+              subagentsBySession: remainingSubagents,
+              arenaRunningSessionId:
+                state.arenaRunningSessionId === id ? null : state.arenaRunningSessionId,
+              arenaRunsBySession: remainingArenaRuns,
+              persistentRunsBySession: remainingPersistentRuns,
+              swarmRunsBySession: remainingSwarmRuns,
               searchHits: state.searchHits.filter((hit) => hit.sessionId !== id),
             };
           });
@@ -2289,7 +2444,7 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
           }
         }
 
-        if (get().streamingBySession[sessionId]?.turnActive) {
+        if (liveStreamStore.getState().streamingBySession[sessionId]?.turnActive) {
           return;
         }
 
@@ -2298,30 +2453,34 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
           existingTranscript?.messages[existingTranscript.messages.length - 1]?.seq ?? 0;
         const isFirstMessageInSession = createdLazily || prevMaxSeq === 0;
 
+        liveStreamStore.getState().startSessionStream(sessionId, {
+          optimisticUserText: trimmed,
+          optimisticAttachments: resolvedOptimisticAttachments,
+        });
+
         set((state) => ({
           error: null,
           pendingInterruptBySession: {
             ...state.pendingInterruptBySession,
             [sessionId]: null,
           },
-          toolEventsBySession: {
-            ...state.toolEventsBySession,
-            [sessionId]: [],
-          },
           subagentsBySession: {
             ...state.subagentsBySession,
             [sessionId]: [],
           },
-          streamingBySession: {
-            ...state.streamingBySession,
-            [sessionId]: {
-              ...createEmptyStreamState(),
-              turnActive: true,
-              startedAtMs: Date.now(),
-              optimisticUserText: trimmed,
-              optimisticAttachments: resolvedOptimisticAttachments,
-            },
-          },
+          activeStreamingSessionIds: setFlagInRecord(
+            state.activeStreamingSessionIds,
+            sessionId,
+            true,
+          ),
+          ...(state.streamErrorBySession[sessionId]
+            ? {
+                streamErrorBySession: {
+                  ...state.streamErrorBySession,
+                  [sessionId]: null,
+                },
+              }
+            : {}),
         }));
 
         let accumulatedReasoning = "";
@@ -2333,22 +2492,7 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
 
         const streamBuffer = createStreamBuffer(
           ({ text: textChunk, reasoning: reasoningChunk }) => {
-            set((state) => {
-              const current = state.streamingBySession[sessionId] ?? createEmptyStreamState();
-              return {
-                streamingBySession: {
-                  ...state.streamingBySession,
-                  [sessionId]: {
-                    ...current,
-                    text: textChunk.length > 0 ? current.text + textChunk : current.text,
-                    reasoning:
-                      reasoningChunk.length > 0
-                        ? current.reasoning + reasoningChunk
-                        : current.reasoning,
-                  },
-                },
-              };
-            });
+            liveStreamStore.getState().appendStreamChunk(sessionId, textChunk, reasoningChunk);
           },
         );
 
@@ -2424,8 +2568,11 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
             .reverse()
             .find((msg) => msg.role === "assistant" && msg.seq > prevMaxSeq);
 
+          // Atomically clear ephemeral live buffers BEFORE committing the persisted transcript
+          // so the live bubble and committed assistant message never render simultaneously.
+          liveStreamStore.getState().clearSessionLiveState(sessionId);
+
           set((state) => {
-            const currentStream = state.streamingBySession[sessionId] ?? createEmptyStreamState();
             const existingSessionMeta = state.turnMetaBySession[sessionId] ?? {};
             const nextTurnMeta = assistantMsg
               ? {
@@ -2468,22 +2615,19 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
                 ...state.pendingInterruptBySession,
                 [sessionId]: null,
               },
-              toolEventsBySession: {
-                ...state.toolEventsBySession,
-                [sessionId]: [],
-              },
-              streamingBySession: {
-                ...state.streamingBySession,
-                [sessionId]: {
-                  ...currentStream,
-                  turnActive: false,
-                  startedAtMs: null,
-                  text: "",
-                  reasoning: "",
-                  optimisticUserText: null,
-                  optimisticAttachments: [],
-                },
-              },
+              activeStreamingSessionIds: setFlagInRecord(
+                state.activeStreamingSessionIds,
+                sessionId,
+                false,
+              ),
+              ...(state.streamErrorBySession[sessionId]
+                ? {
+                    streamErrorBySession: {
+                      ...state.streamErrorBySession,
+                      [sessionId]: null,
+                    },
+                  }
+                : {}),
             };
           });
           upsertSessionInList(transcript.session);
@@ -2529,31 +2673,25 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
           foregroundActiveSessions.delete(sessionId);
           foregroundCompletedAt.set(sessionId, Date.now());
           const message = formatError(err);
-          set((state) => {
-            const currentStream = state.streamingBySession[sessionId] ?? createEmptyStreamState();
-            return {
-              error: message,
-              pendingInterruptBySession: {
-                ...state.pendingInterruptBySession,
-                [sessionId]: null,
-              },
-              toolEventsBySession: {
-                ...state.toolEventsBySession,
-                [sessionId]: [],
-              },
-              streamingBySession: {
-                ...state.streamingBySession,
-                [sessionId]: {
-                  ...currentStream,
-                  turnActive: false,
-                  startedAtMs: null,
-                  errorMessage: message,
-                  optimisticUserText: null,
-                  optimisticAttachments: [],
-                },
-              },
-            };
+          liveStreamStore.getState().clearSessionLiveState(sessionId, {
+            preserveErrorMessage: message,
           });
+          set((state) => ({
+            error: message,
+            pendingInterruptBySession: {
+              ...state.pendingInterruptBySession,
+              [sessionId]: null,
+            },
+            activeStreamingSessionIds: setFlagInRecord(
+              state.activeStreamingSessionIds,
+              sessionId,
+              false,
+            ),
+            streamErrorBySession: {
+              ...state.streamErrorBySession,
+              [sessionId]: message,
+            },
+          }));
           await Promise.all([get().loadTranscript(sessionId), get().loadCheckpoints(sessionId)]);
         }
       },
@@ -3710,19 +3848,29 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
           return;
         }
 
-        if (!get().streamingBySession[sessionId]?.turnActive) {
+        if (!liveStreamStore.getState().streamingBySession[sessionId]?.turnActive) {
+          liveStreamStore.getState().patchSessionStream(sessionId, (current) => ({
+            ...current,
+            turnActive: true,
+            startedAtMs: current.startedAtMs ?? Date.now(),
+            errorMessage: null,
+          }));
           set((state) => {
-            const current = state.streamingBySession[sessionId] ?? createEmptyStreamState();
+            const nextActive = setFlagInRecord(state.activeStreamingSessionIds, sessionId, true);
+            const hasErr = Boolean(state.streamErrorBySession[sessionId]);
+            if (nextActive === state.activeStreamingSessionIds && !hasErr) {
+              return {};
+            }
             return {
-              streamingBySession: {
-                ...state.streamingBySession,
-                [sessionId]: {
-                  ...current,
-                  turnActive: true,
-                  startedAtMs: current.startedAtMs ?? Date.now(),
-                  errorMessage: null,
-                },
-              },
+              activeStreamingSessionIds: nextActive,
+              ...(hasErr
+                ? {
+                    streamErrorBySession: {
+                      ...state.streamErrorBySession,
+                      [sessionId]: null,
+                    },
+                  }
+                : {}),
             };
           });
         }
@@ -3785,25 +3933,29 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
         }
 
         if (agentState === "working") {
-          const alreadyStreaming = Boolean(get().streamingBySession[sessionId]?.turnActive);
+          const alreadyStreaming = Boolean(
+            liveStreamStore.getState().streamingBySession[sessionId]?.turnActive,
+          );
           if (!alreadyStreaming) {
+            liveStreamStore.getState().startSessionStream(sessionId);
             set((state) => ({
-              toolEventsBySession: {
-                ...state.toolEventsBySession,
-                [sessionId]: [],
-              },
               subagentsBySession: {
                 ...state.subagentsBySession,
                 [sessionId]: [],
               },
-              streamingBySession: {
-                ...state.streamingBySession,
-                [sessionId]: {
-                  ...createEmptyStreamState(),
-                  turnActive: true,
-                  startedAtMs: Date.now(),
-                },
-              },
+              activeStreamingSessionIds: setFlagInRecord(
+                state.activeStreamingSessionIds,
+                sessionId,
+                true,
+              ),
+              ...(state.streamErrorBySession[sessionId]
+                ? {
+                    streamErrorBySession: {
+                      ...state.streamErrorBySession,
+                      [sessionId]: null,
+                    },
+                  }
+                : {}),
             }));
           }
           return;
@@ -3820,67 +3972,82 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
             void client
               .loadSessionTranscript(sessionId)
               .then((transcript) => {
-                set((state) => {
-                  const prevStream = state.streamingBySession[sessionId];
-                  return {
-                    transcriptsBySession: {
-                      ...state.transcriptsBySession,
-                      [sessionId]: transcript,
-                    },
-                    plansBySession: {
-                      ...state.plansBySession,
-                      [sessionId]: transcript.plans,
-                    },
-                    todosBySession: {
-                      ...state.todosBySession,
-                      [sessionId]: transcript.todos,
-                    },
-                    toolEventsBySession: {
-                      ...state.toolEventsBySession,
-                      [sessionId]: [],
-                    },
-                    streamingBySession: {
-                      ...state.streamingBySession,
-                      [sessionId]: {
-                        ...createEmptyStreamState(),
-                        errorMessage:
-                          agentState === "error" ? (prevStream?.errorMessage ?? null) : null,
-                      },
-                    },
-                  };
+                const prevError =
+                  agentState === "error"
+                    ? (liveStreamStore.getState().streamingBySession[sessionId]?.errorMessage ??
+                      null)
+                    : null;
+                liveStreamStore.getState().clearSessionLiveState(sessionId, {
+                  preserveErrorMessage: prevError,
                 });
+                set((state) => ({
+                  transcriptsBySession: {
+                    ...state.transcriptsBySession,
+                    [sessionId]: transcript,
+                  },
+                  plansBySession: {
+                    ...state.plansBySession,
+                    [sessionId]: transcript.plans,
+                  },
+                  todosBySession: {
+                    ...state.todosBySession,
+                    [sessionId]: transcript.todos,
+                  },
+                  activeStreamingSessionIds: setFlagInRecord(
+                    state.activeStreamingSessionIds,
+                    sessionId,
+                    false,
+                  ),
+                  ...(prevError !== (state.streamErrorBySession[sessionId] ?? null)
+                    ? {
+                        streamErrorBySession: {
+                          ...state.streamErrorBySession,
+                          [sessionId]: prevError,
+                        },
+                      }
+                    : {}),
+                }));
               })
               .catch(() => {
+                liveStreamStore.getState().patchSessionStream(sessionId, (current) => ({
+                  ...current,
+                  turnActive: false,
+                  startedAtMs: null,
+                }));
                 set((state) => ({
-                  streamingBySession: {
-                    ...state.streamingBySession,
-                    [sessionId]: {
-                      ...(state.streamingBySession[sessionId] ?? createEmptyStreamState()),
-                      turnActive: false,
-                      startedAtMs: null,
-                    },
-                  },
+                  activeStreamingSessionIds: setFlagInRecord(
+                    state.activeStreamingSessionIds,
+                    sessionId,
+                    false,
+                  ),
                 }));
               });
           } else if (!recentlyCompletedForeground) {
+            const prevError =
+              agentState === "error"
+                ? (liveStreamStore.getState().streamingBySession[sessionId]?.errorMessage ?? null)
+                : null;
+            liveStreamStore.getState().clearSessionLiveState(sessionId, {
+              preserveErrorMessage: prevError,
+            });
             set((state) => {
               const nextTranscripts = { ...state.transcriptsBySession };
               delete nextTranscripts[sessionId];
-              const prevStream = state.streamingBySession[sessionId];
               return {
                 transcriptsBySession: nextTranscripts,
-                toolEventsBySession: {
-                  ...state.toolEventsBySession,
-                  [sessionId]: [],
-                },
-                streamingBySession: {
-                  ...state.streamingBySession,
-                  [sessionId]: {
-                    ...createEmptyStreamState(),
-                    errorMessage:
-                      agentState === "error" ? (prevStream?.errorMessage ?? null) : null,
-                  },
-                },
+                activeStreamingSessionIds: setFlagInRecord(
+                  state.activeStreamingSessionIds,
+                  sessionId,
+                  false,
+                ),
+                ...(prevError !== (state.streamErrorBySession[sessionId] ?? null)
+                  ? {
+                      streamErrorBySession: {
+                        ...state.streamErrorBySession,
+                        [sessionId]: prevError,
+                      },
+                    }
+                  : {}),
               };
             });
           }
@@ -4396,6 +4563,7 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
           summary: null,
         };
 
+        liveStreamStore.getState().setArenaLiveProgress(sessionId, initialProgress);
         set((state) => ({
           arenaRunning: true,
           arenaRunningSessionId: sessionId,
@@ -4404,11 +4572,6 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
           arenaAppliedNotice: null,
           arenaGraftStatus: null,
           error: null,
-          arenaLiveProgress: initialProgress,
-          arenaLiveProgressBySession: {
-            ...state.arenaLiveProgressBySession,
-            [sessionId]: initialProgress,
-          },
           arenaGraftStatusBySession: {
             ...state.arenaGraftStatusBySession,
             [sessionId]: null,
@@ -4473,10 +4636,11 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
 
       async cancelArenaRun(sessionId) {
         const targetSid = sessionId ?? get().arenaRunningSessionId ?? get().activeSessionId;
+        const liveState = liveStreamStore.getState();
         const runId =
-          (targetSid ? get().arenaLiveProgressBySession[targetSid]?.runId : undefined) ||
+          (targetSid ? liveState.arenaLiveProgressBySession[targetSid]?.runId : undefined) ||
           (targetSid ? get().arenaRunsBySession[targetSid]?.runId : undefined) ||
-          get().arenaLiveProgress?.runId ||
+          liveState.arenaLiveProgress?.runId ||
           get().arenaRun?.runId;
         if (!runId) return false;
         // Keep arenaRunningSessionId active until runArena resolves so the empty chat state never flashes.
@@ -4498,21 +4662,21 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
         const targetSid = sessionId ?? get().activeSessionId;
         const targetRun =
           (targetSid ? get().arenaRunsBySession[targetSid] : undefined) ?? get().arenaRun;
+        const liveState = liveStreamStore.getState();
         const runId =
           targetRun?.runId ||
-          (targetSid ? get().arenaLiveProgressBySession[targetSid]?.runId : undefined) ||
-          get().arenaLiveProgress?.runId;
+          (targetSid ? liveState.arenaLiveProgressBySession[targetSid]?.runId : undefined) ||
+          liveState.arenaLiveProgress?.runId;
         if (runId) {
           await client.discardArenaRun(runId).catch(() => false);
         }
+        liveStreamStore.getState().clearArenaLiveProgress(targetSid);
         set((state) => {
           const nextRuns = { ...state.arenaRunsBySession };
-          const nextLive = { ...state.arenaLiveProgressBySession };
           const nextGraft = { ...state.arenaGraftStatusBySession };
           const nextApplied = { ...state.arenaAppliedNoticeBySession };
           if (targetSid) {
             delete nextRuns[targetSid];
-            delete nextLive[targetSid];
             delete nextGraft[targetSid];
             delete nextApplied[targetSid];
           }
@@ -4526,11 +4690,9 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
             arenaGrafting: false,
             arenaGraftStatus: null,
             arenaApplying: false,
-            arenaLiveProgress: null,
             arenaRun: null,
             arenaAppliedNotice: null,
             arenaRunsBySession: nextRuns,
-            arenaLiveProgressBySession: nextLive,
             arenaGraftStatusBySession: nextGraft,
             arenaAppliedNoticeBySession: nextApplied,
           };
@@ -4981,16 +5143,14 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
           await client.discardPersistentRun(run.runId).catch(() => false);
         }
         if (targetSid) {
+          liveStreamStore.getState().clearPersistentLive(targetSid);
           set((state) => {
             const nextRuns = { ...state.persistentRunsBySession };
-            const nextLive = { ...state.persistentLiveBySession };
             const nextApplied = { ...state.persistentAppliedNoticeBySession };
             delete nextRuns[targetSid];
-            delete nextLive[targetSid];
             delete nextApplied[targetSid];
             return {
               persistentRunsBySession: nextRuns,
-              persistentLiveBySession: nextLive,
               persistentAppliedNoticeBySession: nextApplied,
             };
           });
@@ -5295,16 +5455,14 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
           await client.discardSwarmRun(run.runId).catch(() => false);
         }
         if (targetSid) {
+          liveStreamStore.getState().clearSwarmLive(targetSid);
           set((state) => {
             const nextRuns = { ...state.swarmRunsBySession };
-            const nextLive = { ...state.swarmLiveBySession };
             const nextApplied = { ...state.swarmAppliedNoticeBySession };
             delete nextRuns[targetSid];
-            delete nextLive[targetSid];
             delete nextApplied[targetSid];
             return {
               swarmRunsBySession: nextRuns,
-              swarmLiveBySession: nextLive,
               swarmAppliedNoticeBySession: nextApplied,
             };
           });
@@ -5320,12 +5478,7 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
           );
           const targetSid = matchedRun?.sessionId ?? state.activeSessionId;
           if (!targetSid) return;
-          set((prev) => ({
-            swarmLiveBySession: {
-              ...prev.swarmLiveBySession,
-              [targetSid]: event,
-            },
-          }));
+          liveStreamStore.getState().setSwarmLive(targetSid, event);
           void get().loadSwarmRunForSession(targetSid);
           if (event.phase === "running" || event.phase === "ready") {
             const pid = matchedRun?.projectId ?? state.activeProjectId;
@@ -5355,12 +5508,7 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
           );
           const targetSid = matchedRun?.sessionId ?? state.activeSessionId;
           if (!targetSid) return;
-          set((prev) => ({
-            persistentLiveBySession: {
-              ...prev.persistentLiveBySession,
-              [targetSid]: event,
-            },
-          }));
+          liveStreamStore.getState().setPersistentLive(targetSid, event);
           const refreshPhases = new Set([
             "verifying",
             "auditing",
@@ -5395,43 +5543,97 @@ export function createAppStore(client: DesktopClient): AppStoreHook {
 
         if (event.phase === "grafting") {
           const statusMsg = event.summary ?? "Combining best parts…";
-          set((prev) => ({
-            arenaGraftStatus: statusMsg,
-            arenaLiveProgress: { ...event, phase: "grafting" },
-            ...(targetSid
-              ? {
-                  arenaGraftStatusBySession: {
-                    ...prev.arenaGraftStatusBySession,
-                    [targetSid]: statusMsg,
-                  },
-                  arenaLiveProgressBySession: {
-                    ...prev.arenaLiveProgressBySession,
-                    [targetSid]: { ...event, phase: "grafting" },
-                  },
-                }
-              : {}),
-          }));
+          liveStreamStore.getState().setArenaLiveProgress(targetSid, {
+            ...event,
+            phase: "grafting",
+          });
+          if (
+            state.arenaGraftStatus !== statusMsg ||
+            (targetSid && state.arenaGraftStatusBySession[targetSid] !== statusMsg)
+          ) {
+            set((prev) => ({
+              arenaGraftStatus: statusMsg,
+              ...(targetSid
+                ? {
+                    arenaGraftStatusBySession: {
+                      ...prev.arenaGraftStatusBySession,
+                      [targetSid]: statusMsg,
+                    },
+                  }
+                : {}),
+            }));
+          }
           return;
         }
 
-        set((prev) => ({
-          arenaLiveProgress: event,
-          arenaRunning: event.phase !== "completed",
-          ...(targetSid
-            ? {
-                arenaLiveProgressBySession: {
-                  ...prev.arenaLiveProgressBySession,
-                  [targetSid]: event,
-                },
-              }
-            : {}),
-        }));
+        liveStreamStore.getState().setArenaLiveProgress(targetSid, event);
+        const nextArenaRunning = event.phase !== "completed";
+        if (state.arenaRunning !== nextArenaRunning) {
+          set({ arenaRunning: nextArenaRunning });
+        }
+      },
+
+      clearSessionLiveState(sessionId, options) {
+        disposeBackgroundStreamBuffer(sessionId);
+        liveStreamStore.getState().clearSessionLiveState(sessionId, options);
+        const preserveError = options?.removeEntry ? null : (options?.preserveErrorMessage ?? null);
+        set((state) => {
+          const nextActive = setFlagInRecord(state.activeStreamingSessionIds, sessionId, false);
+          if (options?.removeEntry) {
+            const { [sessionId]: _err, ...remainingErrors } = state.streamErrorBySession;
+            return {
+              activeStreamingSessionIds: nextActive,
+              streamErrorBySession: remainingErrors,
+            };
+          }
+          const prevErr = state.streamErrorBySession[sessionId] ?? null;
+          if (nextActive === state.activeStreamingSessionIds && prevErr === preserveError) {
+            return {};
+          }
+          return {
+            activeStreamingSessionIds: nextActive,
+            ...(prevErr !== preserveError
+              ? {
+                  streamErrorBySession: {
+                    ...state.streamErrorBySession,
+                    [sessionId]: preserveError,
+                  },
+                }
+              : {}),
+          };
+        });
+      },
+
+      reset() {
+        for (const buffer of backgroundStreamBuffers.values()) {
+          buffer.dispose();
+        }
+        backgroundStreamBuffers.clear();
+        foregroundActiveSessions.clear();
+        foregroundCompletedAt.clear();
+        liveStreamStore.getState().reset();
+        set(createInitialAppState(client.mode));
       },
     };
   });
+
+  const baseSetState = store.setState;
+  store.setState = ((partial, replace) => {
+    if (replace) {
+      baseSetState(partial as never, true);
+      return;
+    }
+    baseSetState((state) => {
+      const patch = typeof partial === "function" ? partial(state) : partial;
+      return enrichDerivedAppStatePatch(state, patch);
+    });
+  }) as typeof store.setState;
+
+  registerLiveStreamStore(store, liveStreamStore);
+  return store;
 }
 
-export const useAppStore = createAppStore(createDesktopClient());
+export const useAppStore = createAppStore(createDesktopClient(), useLiveStreamStore);
 
 export const AppStoreContext = createContext<AppStoreHook>(useAppStore);
 
@@ -5439,3 +5641,16 @@ export function useAppSelector<T>(selector: (state: AppStore) => T): T {
   const store = useContext(AppStoreContext);
   return useStore(store, selector);
 }
+
+export function useLiveStreamSelector<T>(selector: (state: LiveStreamStore) => T): T {
+  const store = useContext(AppStoreContext);
+  const liveStore = getLiveStreamStore(store);
+  return useStore(liveStore, selector);
+}
+
+export function useActiveLiveStreamStore(): LiveStreamStoreHook {
+  const store = useContext(AppStoreContext);
+  return getLiveStreamStore(store);
+}
+
+export { getLiveStreamStore, useLiveStreamStore };

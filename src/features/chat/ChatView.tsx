@@ -1,7 +1,12 @@
 import { AlertCircle, Folder, Globe } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef } from "react";
+import type { InterruptResponse_Deserialize, SessionAgentState } from "../../bindings/tauri";
 import { SeriLogo } from "../../components/SeriLogo";
-import { useAppSelector } from "../../stores/appStore";
+import {
+  useActiveLiveStreamStore,
+  useAppSelector,
+  useLiveStreamSelector,
+} from "../../stores/appStore";
 import { ArenaInlinePanel } from "../arena/ArenaInlinePanel";
 import { PlanArtifactCard } from "../artifacts/PlanArtifactCard";
 import { InterruptCard } from "../interrupts/InterruptCard";
@@ -13,21 +18,102 @@ import type { SelectedModel } from "./chatModels";
 import { MessageBubble, OptimisticUserBubble, StreamingAssistantBubble } from "./MessageBubble";
 import { SubagentActivityBar } from "./SubagentCard";
 import { TodoBlock } from "./TodoBlock";
-import { buildMergedTranscriptItems } from "./transcriptItems";
+import { buildMergedTranscriptItems, type TranscriptRenderItem } from "./transcriptItems";
 
 const EMPTY_TURN_META = {};
 const EMPTY_ARRAY: never[] = [];
 
+interface LiveTurnRegionProps {
+  sessionId: string;
+  agentState?: SessionAgentState;
+  onOpenFile: (path: string) => void;
+  onLiveContentChange: () => void;
+}
+
+const LiveTurnRegion = memo(function LiveTurnRegion({
+  sessionId,
+  agentState,
+  onOpenFile,
+  onLiveContentChange,
+}: LiveTurnRegionProps) {
+  const streamState = useLiveStreamSelector((s) => s.streamingBySession[sessionId]);
+  const liveToolEvents = useLiveStreamSelector(
+    (s) => s.toolEventsBySession[sessionId] ?? EMPTY_ARRAY,
+  );
+  const arenaLivePhase = useLiveStreamSelector(
+    (s) => s.arenaLiveProgressBySession[sessionId]?.phase ?? "",
+  );
+  const persistentLivePhase = useLiveStreamSelector(
+    (s) => s.persistentLiveBySession[sessionId]?.phase ?? "",
+  );
+  const swarmLivePhase = useLiveStreamSelector((s) => s.swarmLiveBySession[sessionId]?.phase ?? "");
+
+  const liveTriggerKey = `${streamState?.text.length ?? 0}:${streamState?.reasoning.length ?? 0}:${streamState?.turnActive ? 1 : 0}:${liveToolEvents.length}:${arenaLivePhase}:${persistentLivePhase}:${swarmLivePhase}`;
+  const prevTriggerRef = useRef(liveTriggerKey);
+
+  useEffect(() => {
+    if (prevTriggerRef.current !== liveTriggerKey) {
+      prevTriggerRef.current = liveTriggerKey;
+      onLiveContentChange();
+    }
+  }, [liveTriggerKey, onLiveContentChange]);
+
+  return (
+    <>
+      {streamState?.turnActive && (
+        <>
+          <OptimisticUserBubble
+            text={streamState.optimisticUserText}
+            attachments={streamState.optimisticAttachments}
+          />
+          <StreamingAssistantBubble
+            stream={streamState}
+            toolEvents={liveToolEvents}
+            onOpenFile={onOpenFile}
+          />
+        </>
+      )}
+
+      {!streamState?.turnActive && agentState === "working" && (
+        <div
+          data-testid="chat-background-working"
+          className="inline-flex items-center gap-2 py-1 text-[12px] text-[var(--ds-text-secondary)]"
+        >
+          <span className="h-2 w-2 animate-pulse rounded-full bg-[var(--ds-status-blue)]" />
+          <span>Working on mailbox task…</span>
+        </div>
+      )}
+
+      {!streamState?.turnActive && streamState?.errorMessage && (
+        <div
+          role="alert"
+          className="ds-border flex items-center gap-2 rounded-[6px] bg-[var(--ds-danger-bg)] px-3 py-2 text-xs text-[var(--ds-danger-text)]"
+        >
+          <AlertCircle className="h-3.5 w-3.5 shrink-0" strokeWidth={1.5} />
+          <span>{streamState.errorMessage}</span>
+        </div>
+      )}
+    </>
+  );
+});
+
 export function ChatView() {
+  const liveStreamStore = useActiveLiveStreamStore();
   const projects = useAppSelector((s) => s.projects);
   const activeProjectId = useAppSelector((s) => s.activeProjectId);
   const sessions = useAppSelector((s) => s.sessionsByProject[s.activeProjectId] ?? EMPTY_ARRAY);
   const activeSessionId = useAppSelector((s) => s.activeSessionId);
+  const activeSession = useAppSelector((s) =>
+    s.activeSessionId ? (s.sessionsById[s.activeSessionId] ?? null) : null,
+  );
   const transcript = useAppSelector((s) =>
     s.activeSessionId ? s.transcriptsBySession[s.activeSessionId] : undefined,
   );
-  const streamState = useAppSelector((s) =>
-    s.activeSessionId ? s.streamingBySession[s.activeSessionId] : undefined,
+  const turnActive = useAppSelector((s) =>
+    s.activeSessionId ? Boolean(s.activeStreamingSessionIds[s.activeSessionId]) : false,
+  );
+  const hasStreamError = useAppSelector((s) =>
+    s.activeSessionId ? Boolean(s.streamErrorBySession[s.activeSessionId]) : false,
   );
   const sessionTurnMeta = useAppSelector((s) =>
     s.activeSessionId
@@ -36,9 +122,6 @@ export function ChatView() {
   );
   const pendingInterrupt = useAppSelector((s) =>
     s.activeSessionId ? (s.pendingInterruptBySession[s.activeSessionId] ?? null) : null,
-  );
-  const liveToolEvents = useAppSelector((s) =>
-    s.activeSessionId ? (s.toolEventsBySession[s.activeSessionId] ?? EMPTY_ARRAY) : EMPTY_ARRAY,
   );
   const sessionPlansOverride = useAppSelector((s) =>
     s.activeSessionId ? s.plansBySession[s.activeSessionId] : undefined,
@@ -52,9 +135,6 @@ export function ChatView() {
   const activeArenaRun = useAppSelector((s) =>
     s.activeSessionId ? (s.arenaRunsBySession[s.activeSessionId] ?? null) : null,
   );
-  const activeArenaLive = useAppSelector((s) =>
-    s.activeSessionId ? (s.arenaLiveProgressBySession[s.activeSessionId] ?? null) : null,
-  );
   const activeArenaRunning = useAppSelector((s) =>
     s.activeSessionId ? s.arenaRunningSessionId === s.activeSessionId : false,
   );
@@ -65,15 +145,9 @@ export function ChatView() {
   const activePersistentRun = useAppSelector((s) =>
     s.activeSessionId ? (s.persistentRunsBySession[s.activeSessionId] ?? null) : null,
   );
-  const activePersistentLive = useAppSelector((s) =>
-    s.activeSessionId ? (s.persistentLiveBySession[s.activeSessionId] ?? null) : null,
-  );
   const hasInlinePersistent = Boolean(activePersistentRun);
   const activeSwarmRun = useAppSelector((s) =>
     s.activeSessionId ? (s.swarmRunsBySession[s.activeSessionId] ?? null) : null,
-  );
-  const activeSwarmLive = useAppSelector((s) =>
-    s.activeSessionId ? (s.swarmLiveBySession[s.activeSessionId] ?? null) : null,
   );
   const hasInlineSwarm = Boolean(activeSwarmRun);
   const loading = useAppSelector((s) => s.loading);
@@ -91,11 +165,15 @@ export function ChatView() {
   const requestPlanChanges = useAppSelector((s) => s.requestPlanChanges);
   const declinePlan = useAppSelector((s) => s.declinePlan);
 
-  const activeProject = projects.find((project) => project.id === activeProjectId) ?? projects[0];
-  const activeSession = sessions.find((session) => session.id === activeSessionId) ?? null;
+  const activeProject = useMemo(
+    () => projects.find((project) => project.id === activeProjectId) ?? projects[0],
+    [projects, activeProjectId],
+  );
   const childAgentSessions = useMemo(
     () =>
-      activeSession ? sessions.filter((item) => item.parentSessionId === activeSession.id) : [],
+      activeSession
+        ? sessions.filter((item) => item.parentSessionId === activeSession.id)
+        : EMPTY_ARRAY,
     [activeSession, sessions],
   );
   const sessionPlans = activeSession
@@ -106,29 +184,38 @@ export function ChatView() {
     : EMPTY_ARRAY;
 
   const activeSid = activeSession?.id ?? null;
+  const handleCloseCheckpoints = useCallback(() => {
+    setCheckpointsOpen(false);
+  }, [setCheckpointsOpen]);
+  const handleOpenProjectsSettings = useCallback(() => {
+    openSettings("projects");
+  }, [openSettings]);
   const handleFork = useCallback(
     (upToSeq: number) => {
-      if (activeSid) {
-        void forkFromMessage(activeSid, upToSeq, null);
+      if (!activeSid || liveStreamStore.getState().streamingBySession[activeSid]?.turnActive) {
+        return;
       }
+      void forkFromMessage(activeSid, upToSeq, null);
     },
-    [activeSid, forkFromMessage],
+    [activeSid, forkFromMessage, liveStreamStore],
   );
   const handleUndo = useCallback(
     (messageSeq: number) => {
-      if (activeSid) {
-        void undoToMessage(activeSid, messageSeq);
+      if (!activeSid || liveStreamStore.getState().streamingBySession[activeSid]?.turnActive) {
+        return;
       }
+      void undoToMessage(activeSid, messageSeq);
     },
-    [activeSid, undoToMessage],
+    [activeSid, liveStreamStore, undoToMessage],
   );
   const handleForkAndRerun = useCallback(
     (upToSeq: number, model: SelectedModel) => {
-      if (activeSid) {
-        void forkFromMessage(activeSid, upToSeq, model);
+      if (!activeSid || liveStreamStore.getState().streamingBySession[activeSid]?.turnActive) {
+        return;
       }
+      void forkFromMessage(activeSid, upToSeq, model);
     },
-    [activeSid, forkFromMessage],
+    [activeSid, forkFromMessage, liveStreamStore],
   );
   const handleOpenFile = useCallback(
     (path: string) => {
@@ -148,42 +235,94 @@ export function ChatView() {
     },
     [setSplitSessionId],
   );
+  const handleResolveInterrupt = useCallback(
+    (interruptId: string, response: InterruptResponse_Deserialize) => {
+      if (!activeSid) return Promise.resolve();
+      return resolveInterrupt(activeSid, interruptId, response);
+    },
+    [activeSid, resolveInterrupt],
+  );
 
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const stickToBottomRef = useRef(true);
   const lastSessionIdRef = useRef<string | null>(activeSessionId);
+  const scrollWriteRafRef = useRef<number | null>(null);
+  const scrollReadRafRef = useRef<number | null>(null);
+
+  const prevTranscriptRef = useRef<{
+    sessionId: string | null;
+    items: TranscriptRenderItem[];
+  }>({ sessionId: null, items: [] });
 
   const messages = transcript?.messages ?? EMPTY_ARRAY;
   const compactWindowStart = transcript?.compactWindowStart ?? 0;
 
-  const { visibleMessages, transcriptItems } = useMemo(
-    () => buildMergedTranscriptItems(messages, sessionTurnMeta),
-    [messages, sessionTurnMeta],
-  );
+  const { visibleMessages, transcriptItems } = useMemo(() => {
+    const prevItems =
+      prevTranscriptRef.current.sessionId === activeSessionId
+        ? prevTranscriptRef.current.items
+        : undefined;
+    const built = buildMergedTranscriptItems(messages, sessionTurnMeta, prevItems);
+    prevTranscriptRef.current = { sessionId: activeSessionId, items: built.transcriptItems };
+    return built;
+  }, [activeSessionId, messages, sessionTurnMeta]);
 
-  const handleScroll = useCallback(() => {
-    const el = scrollContainerRef.current;
-    if (!el) return;
-    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-    stickToBottomRef.current = distanceFromBottom < 80;
+  const scheduleScrollToBottom = useCallback(() => {
+    if (!stickToBottomRef.current || scrollWriteRafRef.current !== null) {
+      return;
+    }
+    scrollWriteRafRef.current = window.requestAnimationFrame(() => {
+      scrollWriteRafRef.current = null;
+      const el = scrollContainerRef.current;
+      if (!el || !stickToBottomRef.current) return;
+      el.scrollTop = el.scrollHeight;
+    });
   }, []);
 
-  const scrollTriggerKey = `${activeSessionId ?? ""}:${visibleMessages.length}:${streamState?.text.length ?? 0}:${streamState?.reasoning.length ?? 0}:${streamState?.turnActive ? 1 : 0}:${liveToolEvents.length}:${pendingInterrupt?.interruptId ?? ""}:${sessionPlans.length}:${sessionTodos.length}:${sessionSubagents.length}:${hasInlineArena ? 1 : 0}:${activeArenaLive?.phase ?? ""}:${activeArenaRun?.runId ?? ""}:${activeArenaRun?.graftPreview ? 1 : 0}:${activeArenaRun?.appliedLaneId ?? ""}:${hasInlinePersistent ? 1 : 0}:${activePersistentRun?.status ?? ""}:${activePersistentRun?.cycles.length ?? 0}:${activePersistentLive?.phase ?? ""}:${hasInlineSwarm ? 1 : 0}:${activeSwarmRun?.status ?? ""}:${activeSwarmRun?.boardMessages.length ?? 0}:${activeSwarmLive?.phase ?? ""}`;
+  const handleScroll = useCallback(() => {
+    if (scrollReadRafRef.current !== null) {
+      return;
+    }
+    scrollReadRafRef.current = window.requestAnimationFrame(() => {
+      scrollReadRafRef.current = null;
+      const el = scrollContainerRef.current;
+      if (!el) return;
+      const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+      stickToBottomRef.current = distanceFromBottom < 80;
+    });
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (scrollWriteRafRef.current !== null) {
+        window.cancelAnimationFrame(scrollWriteRafRef.current);
+        scrollWriteRafRef.current = null;
+      }
+      if (scrollReadRafRef.current !== null) {
+        window.cancelAnimationFrame(scrollReadRafRef.current);
+        scrollReadRafRef.current = null;
+      }
+    };
+  }, []);
+
+  const scrollTriggerKey = `${activeSessionId ?? ""}:${visibleMessages.length}:${turnActive ? 1 : 0}:${pendingInterrupt?.interruptId ?? ""}:${sessionPlans.length}:${sessionTodos.length}:${sessionSubagents.length}:${hasInlineArena ? 1 : 0}:${activeArenaRun?.runId ?? ""}:${activeArenaRun?.graftPreview ? 1 : 0}:${activeArenaRun?.appliedLaneId ?? ""}:${hasInlinePersistent ? 1 : 0}:${activePersistentRun?.status ?? ""}:${activePersistentRun?.cycles.length ?? 0}:${hasInlineSwarm ? 1 : 0}:${activeSwarmRun?.status ?? ""}:${activeSwarmRun?.boardMessages.length ?? 0}`;
+  const prevScrollKeyRef = useRef<string | null>(null);
   useEffect(() => {
     if (lastSessionIdRef.current !== activeSessionId) {
       lastSessionIdRef.current = activeSessionId;
       stickToBottomRef.current = true;
     }
-    void scrollTriggerKey;
-    const el = scrollContainerRef.current;
-    if (!el || !stickToBottomRef.current) return;
-    el.scrollTop = el.scrollHeight;
-  }, [activeSessionId, scrollTriggerKey]);
+    if (prevScrollKeyRef.current === scrollTriggerKey) {
+      return;
+    }
+    prevScrollKeyRef.current = scrollTriggerKey;
+    scheduleScrollToBottom();
+  }, [activeSessionId, scheduleScrollToBottom, scrollTriggerKey]);
 
   const isEmptyConversation =
     !activeSession ||
     (transcriptItems.length === 0 &&
-      !streamState?.turnActive &&
+      !turnActive &&
       activeSession.agentState !== "working" &&
       activeSession.agentState !== "waiting-human" &&
       activeSession.unreadMailCount === 0 &&
@@ -195,7 +334,7 @@ export function ChatView() {
       !hasInlineArena &&
       !hasInlinePersistent &&
       !hasInlineSwarm &&
-      !streamState?.errorMessage);
+      !hasStreamError);
 
   const firstActiveWindowIdx =
     compactWindowStart > 0
@@ -208,8 +347,8 @@ export function ChatView() {
         <CheckpointPanel
           sessionId={activeSession.id}
           open={checkpointsOpen}
-          disabled={Boolean(streamState?.turnActive)}
-          onClose={() => setCheckpointsOpen(false)}
+          disabled={turnActive}
+          onClose={handleCloseCheckpoints}
         />
       )}
 
@@ -218,6 +357,7 @@ export function ChatView() {
         onScroll={handleScroll}
         data-testid="chat-transcript"
         data-empty={isEmptyConversation ? "true" : "false"}
+        data-streaming={turnActive ? "true" : "false"}
         className={`flex-1 px-6 ${
           isEmptyConversation
             ? "flex flex-col justify-end overflow-hidden pb-7"
@@ -267,7 +407,7 @@ export function ChatView() {
               {activeProject?.kind === "workspace" && (
                 <button
                   type="button"
-                  onClick={() => openSettings("projects")}
+                  onClick={handleOpenProjectsSettings}
                   className="ds-focus-ring rounded-[6px] px-1.5 py-0.5 text-[11px] text-[var(--ds-text-muted)] transition-colors hover:text-[var(--ds-text-primary)]"
                 >
                   Manage in Settings
@@ -289,7 +429,6 @@ export function ChatView() {
                 {item.kind === "user" ? (
                   <MessageBubble
                     message={item.message}
-                    disabled={Boolean(streamState?.turnActive)}
                     onFork={handleFork}
                     onUndo={handleUndo}
                     onForkAndRerun={handleForkAndRerun}
@@ -303,7 +442,6 @@ export function ChatView() {
                     mergedText={item.mergedText}
                     mergedImages={item.mergedImages}
                     workDurationMs={item.workDurationMs}
-                    disabled={Boolean(streamState?.turnActive)}
                     onFork={handleFork}
                     onUndo={handleUndo}
                     onForkAndRerun={handleForkAndRerun}
@@ -313,28 +451,13 @@ export function ChatView() {
               </div>
             ))}
 
-            {streamState?.turnActive && (
-              <>
-                <OptimisticUserBubble
-                  text={streamState.optimisticUserText}
-                  attachments={streamState.optimisticAttachments}
-                />
-                <StreamingAssistantBubble
-                  stream={streamState}
-                  toolEvents={liveToolEvents}
-                  onOpenFile={handleOpenFile}
-                />
-              </>
-            )}
-
-            {!streamState?.turnActive && activeSession?.agentState === "working" && (
-              <div
-                data-testid="chat-background-working"
-                className="inline-flex items-center gap-2 py-1 text-[12px] text-[var(--ds-text-secondary)]"
-              >
-                <span className="h-2 w-2 animate-pulse rounded-full bg-[var(--ds-status-blue)]" />
-                <span>Working on mailbox task…</span>
-              </div>
+            {activeSession && (
+              <LiveTurnRegion
+                sessionId={activeSession.id}
+                agentState={activeSession.agentState}
+                onOpenFile={handleOpenFile}
+                onLiveContentChange={scheduleScrollToBottom}
+              />
             )}
 
             {(sessionSubagents.length > 0 || childAgentSessions.length > 0) && (
@@ -352,7 +475,7 @@ export function ChatView() {
                   <PlanArtifactCard
                     key={plan.id}
                     plan={plan}
-                    disabled={Boolean(streamState?.turnActive)}
+                    disabled={turnActive}
                     onApprove={approveAndExecutePlan}
                     onRequestChanges={requestPlanChanges}
                     onDecline={declinePlan}
@@ -362,12 +485,7 @@ export function ChatView() {
             )}
 
             {pendingInterrupt && (
-              <InterruptCard
-                request={pendingInterrupt}
-                onResolve={(interruptId, response) =>
-                  resolveInterrupt(activeSession.id, interruptId, response)
-                }
-              />
+              <InterruptCard request={pendingInterrupt} onResolve={handleResolveInterrupt} />
             )}
 
             {activeSession && hasInlineArena && <ArenaInlinePanel sessionId={activeSession.id} />}
@@ -377,16 +495,6 @@ export function ChatView() {
             )}
 
             {activeSession && hasInlineSwarm && <SwarmInlinePanel sessionId={activeSession.id} />}
-
-            {!streamState?.turnActive && streamState?.errorMessage && (
-              <div
-                role="alert"
-                className="ds-border flex items-center gap-2 rounded-[6px] bg-[var(--ds-danger-bg)] px-3 py-2 text-xs text-[var(--ds-danger-text)]"
-              >
-                <AlertCircle className="h-3.5 w-3.5 shrink-0" strokeWidth={1.5} />
-                <span>{streamState.errorMessage}</span>
-              </div>
-            )}
           </div>
         )}
       </div>

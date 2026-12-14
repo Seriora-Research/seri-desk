@@ -175,8 +175,10 @@ describe("Minimalist Chat UI", () => {
       });
 
       act(() => {
-        const cb = rafQueue.shift();
-        cb?.(16);
+        const frame = rafQueue.splice(0, rafQueue.length);
+        for (const cb of frame) {
+          cb(16);
+        }
       });
 
       expect(screen.getByTestId("reasoning-toggle")).toHaveTextContent("Thinking...");
@@ -187,8 +189,10 @@ describe("Minimalist Chat UI", () => {
         expect(rafQueue.length).toBeGreaterThan(0);
       });
       act(() => {
-        const cb = rafQueue.shift();
-        cb?.(32);
+        const frame = rafQueue.splice(0, rafQueue.length);
+        for (const cb of frame) {
+          cb(32);
+        }
       });
 
       expect(screen.getByTestId("streaming-assistant-bubble")).toHaveTextContent(

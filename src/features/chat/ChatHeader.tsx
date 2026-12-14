@@ -20,7 +20,7 @@ import {
   X,
   Zap,
 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import { SeriLogo } from "../../components/SeriLogo";
 import { useAppSelector } from "../../stores/appStore";
 import { effectiveContextWindow, formatTokenCount } from "./chatModels";
@@ -29,7 +29,7 @@ function hasTauriWindow(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 }
 
-export function ChatHeader() {
+export const ChatHeader = memo(function ChatHeader() {
   const sidebarOpen = useAppSelector((s) => s.sidebarOpen);
   const projects = useAppSelector((s) => s.projects);
   const activeProjectId = useAppSelector((s) => s.activeProjectId);
@@ -46,7 +46,7 @@ export function ChatHeader() {
     s.activeSessionId ? s.transcriptsBySession[s.activeSessionId] : undefined,
   );
   const isStreaming = useAppSelector((s) =>
-    s.activeSessionId ? Boolean(s.streamingBySession[s.activeSessionId]?.turnActive) : false,
+    s.activeSessionId ? Boolean(s.activeStreamingSessionIds[s.activeSessionId]) : false,
   );
   const isCompacting = useAppSelector((s) =>
     s.activeSessionId ? Boolean(s.compactingBySession[s.activeSessionId]) : false,
@@ -153,6 +153,7 @@ export function ChatHeader() {
       return;
     }
     let mounted = true;
+    let resizeTimer: number | null = null;
     const syncMaximized = async () => {
       try {
         const maximized = await getCurrentWindow().isMaximized();
@@ -163,11 +164,23 @@ export function ChatHeader() {
         // Ignore in restricted environments.
       }
     };
+    const handleResize = () => {
+      if (resizeTimer !== null) {
+        window.clearTimeout(resizeTimer);
+      }
+      resizeTimer = window.setTimeout(() => {
+        resizeTimer = null;
+        void syncMaximized();
+      }, 150);
+    };
     void syncMaximized();
-    window.addEventListener("resize", syncMaximized);
+    window.addEventListener("resize", handleResize);
     return () => {
       mounted = false;
-      window.removeEventListener("resize", syncMaximized);
+      if (resizeTimer !== null) {
+        window.clearTimeout(resizeTimer);
+      }
+      window.removeEventListener("resize", handleResize);
     };
   }, []);
 
@@ -584,7 +597,7 @@ export function ChatHeader() {
               </span>
               <div className="h-1 w-10 overflow-hidden rounded-full bg-[var(--ds-bg-hover)]">
                 <div
-                  className="h-full transition-all"
+                  className="h-full transition-[width,background-color]"
                   style={{
                     width: `${usagePercent}%`,
                     backgroundColor:
@@ -775,4 +788,4 @@ export function ChatHeader() {
       </div>
     </header>
   );
-}
+});

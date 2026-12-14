@@ -1,6 +1,7 @@
 //! Agent loop, compaction, interrupt gate, subagents, plan mode, and scheduler for Seri.
 
 pub mod acp;
+pub mod coalescer;
 pub mod compaction;
 pub mod coordinator;
 pub mod error;
@@ -27,6 +28,7 @@ pub use acp::{
     AcpSessionUpdate, AcpSpawnSpec, StderrRingBuffer, ACP_PROTOCOL_VERSION,
     DEFAULT_ACP_REQUEST_TIMEOUT, SERI_ACP_CLIENT_NAME,
 };
+pub use coalescer::{DeltaCoalescer, DeltaCoalescerHandle, DEFAULT_DELTA_COALESCE_WINDOW};
 pub use compaction::{
     compact_conversation, elide_oversized_strings, extract_file_lists, find_safe_eviction_boundary,
     pin_latest_user_task, CompactionHold, CompactionOutcome, CompactionSummary,

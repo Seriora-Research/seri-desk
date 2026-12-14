@@ -13,9 +13,9 @@ import {
   Undo2,
   XCircle,
 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import type { SwarmRunStatus, SwarmWorkerStatus } from "../../bindings/tauri";
-import { useAppSelector } from "../../stores/appStore";
+import { useAppSelector, useLiveStreamSelector } from "../../stores/appStore";
 import { formatDurationMs, formatTokens } from "../arena/arenaModels";
 import { DiffViewer } from "../artifacts/DiffViewer";
 import { SubagentDotsSpinner } from "../chat/SubagentCard";
@@ -50,9 +50,11 @@ export interface SwarmInlinePanelProps {
   sessionId: string;
 }
 
-export function SwarmInlinePanel({ sessionId }: SwarmInlinePanelProps) {
+export const SwarmInlinePanel = memo(function SwarmInlinePanel({
+  sessionId,
+}: SwarmInlinePanelProps) {
   const run = useAppSelector((s) => s.swarmRunsBySession[sessionId] ?? null);
-  const live = useAppSelector((s) => s.swarmLiveBySession[sessionId] ?? null);
+  const live = useLiveStreamSelector((s) => s.swarmLiveBySession[sessionId] ?? null);
   const applying = useAppSelector((s) => s.swarmApplying);
   const appliedNotice = useAppSelector((s) => s.swarmAppliedNoticeBySession[sessionId] ?? null);
 
@@ -422,4 +424,4 @@ export function SwarmInlinePanel({ sessionId }: SwarmInlinePanelProps) {
       )}
     </section>
   );
-}
+});
