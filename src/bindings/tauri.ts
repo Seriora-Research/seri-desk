@@ -2484,6 +2484,7 @@ export type SendSessionMailRequest_Deserialize = {
 	fallbackCredentialKind?: CredentialKind | null,
 	fallbackCredentialId?: string | null,
 	fallbackReasoningEffort?: ReasoningEffort | null,
+	recordInSenderTranscript?: boolean,
 };
 
 export type SendSessionMailRequest_Serialize = {
@@ -2499,6 +2500,7 @@ export type SendSessionMailRequest_Serialize = {
 	fallbackCredentialKind: CredentialKind | null,
 	fallbackCredentialId: string | null,
 	fallbackReasoningEffort: ReasoningEffort | null,
+	recordInSenderTranscript: boolean,
 };
 
 export type SendSessionMailResponse = SendSessionMailResponse_Serialize | SendSessionMailResponse_Deserialize;

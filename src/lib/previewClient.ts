@@ -1660,6 +1660,13 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
       sessionMailRecords.push(mail);
       target.unreadMailCount += 1;
       target.updatedAtMs = now;
+      if (input.recordInSenderTranscript && sender) {
+        const targetDisplay = target.agentName ? `@${target.agentName}` : target.title;
+        const trimmedBody = input.body.trim();
+        if (trimmedBody.length > 0) {
+          appendPreviewArenaMessage(sender.id, "user", `${targetDisplay} ${trimmedBody}`);
+        }
+      }
       return { mail: { ...mail }, woken: Boolean(input.wake ?? true), pauseNotice: null };
     },
     async listSessionMail(sessionId, status = null, limit = 50) {

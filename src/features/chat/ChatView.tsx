@@ -389,6 +389,47 @@ export function ChatView() {
       ? transcriptItems.findIndex((item) => item.firstSeq >= compactWindowStart)
       : -1;
 
+  const hasInlineMode = hasInlineArena || hasInlinePersistent || hasInlineSwarm;
+  const modeSplitIndex = hasInlineMode
+    ? Math.min(transcriptItems.length, 2)
+    : transcriptItems.length;
+  const preModeItems = hasInlineMode ? transcriptItems.slice(0, modeSplitIndex) : transcriptItems;
+  const postModeItems = hasInlineMode ? transcriptItems.slice(modeSplitIndex) : EMPTY_ARRAY;
+
+  const renderTranscriptRow = (item: TranscriptRenderItem, idx: number) => (
+    <div key={item.key} className="ds-transcript-row flex min-w-0 flex-col gap-6">
+      {idx === firstActiveWindowIdx && firstActiveWindowIdx > 0 && (
+        <div className="flex items-center gap-3 text-[11px] text-[var(--ds-text-muted)]">
+          <div className="h-px flex-1 bg-[var(--ds-border-color)]" />
+          <span className="font-mono">Compacted earlier messages</span>
+          <div className="h-px flex-1 bg-[var(--ds-border-color)]" />
+        </div>
+      )}
+      {item.kind === "user" ? (
+        <MessageBubble
+          message={item.message}
+          onFork={handleFork}
+          onUndo={handleUndo}
+          onForkAndRerun={handleForkAndRerun}
+          onOpenFile={handleOpenFile}
+        />
+      ) : (
+        <MessageBubble
+          message={item.primaryMessage}
+          turnMeta={item.turnMeta}
+          mergedToolActivities={item.mergedToolActivities}
+          mergedText={item.mergedText}
+          mergedImages={item.mergedImages}
+          workDurationMs={item.workDurationMs}
+          onFork={handleFork}
+          onUndo={handleUndo}
+          onForkAndRerun={handleForkAndRerun}
+          onOpenFile={handleOpenFile}
+        />
+      )}
+    </div>
+  );
+
   return (
     <main className="flex min-w-0 flex-1 flex-col overflow-hidden rounded-tl-[12px] bg-[var(--ds-bg-canvas)]">
       {activeSession && checkpointsOpen && (
@@ -467,39 +508,27 @@ export function ChatView() {
           </div>
         ) : (
           <div className="mx-auto flex w-full min-w-0 max-w-3xl flex-col gap-6">
-            {transcriptItems.map((item, idx) => (
-              <div key={item.key} className="ds-transcript-row flex min-w-0 flex-col gap-6">
-                {idx === firstActiveWindowIdx && firstActiveWindowIdx > 0 && (
-                  <div className="flex items-center gap-3 text-[11px] text-[var(--ds-text-muted)]">
-                    <div className="h-px flex-1 bg-[var(--ds-border-color)]" />
-                    <span className="font-mono">Compacted earlier messages</span>
-                    <div className="h-px flex-1 bg-[var(--ds-border-color)]" />
-                  </div>
-                )}
-                {item.kind === "user" ? (
-                  <MessageBubble
-                    message={item.message}
-                    onFork={handleFork}
-                    onUndo={handleUndo}
-                    onForkAndRerun={handleForkAndRerun}
-                    onOpenFile={handleOpenFile}
-                  />
-                ) : (
-                  <MessageBubble
-                    message={item.primaryMessage}
-                    turnMeta={item.turnMeta}
-                    mergedToolActivities={item.mergedToolActivities}
-                    mergedText={item.mergedText}
-                    mergedImages={item.mergedImages}
-                    workDurationMs={item.workDurationMs}
-                    onFork={handleFork}
-                    onUndo={handleUndo}
-                    onForkAndRerun={handleForkAndRerun}
-                    onOpenFile={handleOpenFile}
-                  />
-                )}
-              </div>
-            ))}
+            {preModeItems.map((item, idx) => renderTranscriptRow(item, idx))}
+
+            {activeSession && hasInlineArena && (
+              <Suspense fallback={null}>
+                <ArenaInlinePanel sessionId={activeSession.id} />
+              </Suspense>
+            )}
+
+            {activeSession && hasInlinePersistent && (
+              <Suspense fallback={null}>
+                <PersistentInlinePanel sessionId={activeSession.id} />
+              </Suspense>
+            )}
+
+            {activeSession && hasInlineSwarm && (
+              <Suspense fallback={null}>
+                <SwarmInlinePanel sessionId={activeSession.id} />
+              </Suspense>
+            )}
+
+            {postModeItems.map((item, idx) => renderTranscriptRow(item, modeSplitIndex + idx))}
 
             {activeSession && (
               <LiveTurnRegion
@@ -539,24 +568,6 @@ export function ChatView() {
             {pendingInterrupt && (
               <Suspense fallback={null}>
                 <InterruptCard request={pendingInterrupt} onResolve={handleResolveInterrupt} />
-              </Suspense>
-            )}
-
-            {activeSession && hasInlineArena && (
-              <Suspense fallback={null}>
-                <ArenaInlinePanel sessionId={activeSession.id} />
-              </Suspense>
-            )}
-
-            {activeSession && hasInlinePersistent && (
-              <Suspense fallback={null}>
-                <PersistentInlinePanel sessionId={activeSession.id} />
-              </Suspense>
-            )}
-
-            {activeSession && hasInlineSwarm && (
-              <Suspense fallback={null}>
-                <SwarmInlinePanel sessionId={activeSession.id} />
               </Suspense>
             )}
 

@@ -11,11 +11,11 @@ use seri_core::{
     ToolExecutionOutcome, TurnEvent, MAX_ACTIVE_AGENT_SESSIONS, MAX_SPAWNS_PER_TURN,
 };
 use seri_extensions::scan_for_injection;
-use seri_providers::{ChatMessage, ContentPart, CredentialKind, ReasoningEffort};
+use seri_providers::{ChatMessage, ContentPart, CredentialKind, MessageRole, ReasoningEffort};
 use seri_storage::models::{
     CreateAgentSessionInput, MailboxContextRef, MailboxMessageKind, MailboxMessageStatus,
     NewSessionMailInput, SessionAgentState, SessionMailRecord, SessionSummary,
-    SessionWorkspaceMode,
+    SessionWorkspaceMode, StoredMessage,
 };
 use seri_tools::{
     apply_worktree_to_base, create_session_worktree, discard_session_worktree,
@@ -82,6 +82,8 @@ pub struct SendSessionMailRequest {
     pub fallback_credential_id: Option<String>,
     #[serde(default)]
     pub fallback_reasoning_effort: Option<ReasoningEffort>,
+    #[serde(default)]
+    pub record_in_sender_transcript: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
@@ -488,6 +490,22 @@ pub(crate) fn send_session_mail_impl(
         }
     }
 
+    let target_display = target
+        .agent_name
+        .as_deref()
+        .map(|n| format!("@{n}"))
+        .unwrap_or_else(|| target.title.clone());
+    let recorded_sender_text = if req.record_in_sender_transcript {
+        let trimmed = req.body.trim();
+        if trimmed.is_empty() {
+            None
+        } else {
+            Some(format!("{target_display} {trimmed}"))
+        }
+    } else {
+        None
+    };
+
     let mail = state
         .db
         .insert_session_mail(NewSessionMailInput {
@@ -501,6 +519,22 @@ pub(crate) fn send_session_mail_impl(
             context_refs: req.context_refs,
         })
         .map_err(|err| err.to_string())?;
+
+    if let (Some(from_sid), Some(recorded_text)) = (
+        req.from_session_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty()),
+        recorded_sender_text.as_deref(),
+    ) {
+        append_transcript_text_message(
+            state,
+            from_sid,
+            MessageRole::User,
+            recorded_text,
+            recorded_text,
+        );
+    }
 
     state.emit_mailbox_updated(&req.project_id, &target.id, mail.from_session_id.clone());
 
@@ -907,23 +941,10 @@ pub(super) fn execute_read_session_summary(
         }
     };
 
-    let latest_reply = latest_assistant_row.and_then(|row| {
-        let msg: ChatMessage = serde_json::from_value(row.json).ok()?;
-        let text = msg
-            .parts
-            .iter()
-            .filter_map(|p| match p {
-                ContentPart::Text { text } if !text.trim().is_empty() => Some(text.trim()),
-                _ => None,
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
-        if text.is_empty() {
-            None
-        } else {
-            Some(truncate_chars(&text, SUMMARY_MAX_REPLY_CHARS))
-        }
-    });
+    let latest_reply = latest_assistant_row
+        .as_ref()
+        .and_then(extract_stored_message_text)
+        .map(|text| truncate_chars(&text, SUMMARY_MAX_REPLY_CHARS));
 
     let recap = compact_state
         .recap_json
@@ -1091,6 +1112,46 @@ async fn run_mailbox_worker(state: AppState, session_id: String) {
 
         match result {
             Ok(_) => {
+                if let Ok((_, Some(latest_row))) =
+                    state.db.get_latest_assistant_message(&session_id)
+                {
+                    if let Some(reply_text) = extract_stored_message_text(&latest_row) {
+                        let target_label = session
+                            .agent_name
+                            .as_deref()
+                            .map(|n| format!("@{n}"))
+                            .unwrap_or_else(|| session.title.clone());
+                        let safe_from = target_label.replace('"', "'").replace(['<', '>'], "");
+                        let safe_sid = session_id.replace('"', "");
+                        let wrapped = format!(
+                            "<session_mail_reply from=\"{safe_from}\" session_id=\"{safe_sid}\">\n{reply_text}\n</session_mail_reply>"
+                        );
+                        let search_text = format!("{target_label}: {reply_text}");
+                        let mut replied_senders = HashSet::new();
+                        for mail in &claimed {
+                            if mail.kind == MailboxMessageKind::Reply {
+                                continue;
+                            }
+                            let Some(from_sid) = mail
+                                .from_session_id
+                                .as_deref()
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty() && *s != session_id)
+                            else {
+                                continue;
+                            };
+                            if replied_senders.insert(from_sid.to_string()) {
+                                append_transcript_text_message(
+                                    &state,
+                                    from_sid,
+                                    MessageRole::Assistant,
+                                    &wrapped,
+                                    &search_text,
+                                );
+                            }
+                        }
+                    }
+                }
                 let _ = state
                     .db
                     .mark_mail_status(&claimed_ids, MailboxMessageStatus::Processed);
@@ -1230,6 +1291,59 @@ fn session_route_from_summary(session: &SessionSummary) -> Option<SessionRouteSn
         credential_id: session.credential_id.clone(),
         reasoning_effort,
     })
+}
+
+fn extract_stored_message_text(row: &StoredMessage) -> Option<String> {
+    let msg: ChatMessage = serde_json::from_value(row.json.clone()).ok()?;
+    let text = msg
+        .parts
+        .iter()
+        .filter_map(|p| match p {
+            ContentPart::Text { text } if !text.trim().is_empty() => Some(text.trim()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    if text.is_empty() {
+        None
+    } else {
+        Some(text)
+    }
+}
+
+fn append_transcript_text_message(
+    state: &AppState,
+    session_id: &str,
+    role: MessageRole,
+    text: &str,
+    search_text: &str,
+) {
+    let trimmed = text.trim();
+    if session_id.trim().is_empty() || trimmed.is_empty() {
+        return;
+    }
+    let role_str = match role {
+        MessageRole::System => "system",
+        MessageRole::User => "user",
+        MessageRole::Assistant => "assistant",
+        MessageRole::Tool => "tool",
+    };
+    let message = ChatMessage {
+        role,
+        parts: vec![ContentPart::Text {
+            text: trimmed.to_string(),
+        }],
+    };
+    let Ok(json) = serde_json::to_value(&message) else {
+        return;
+    };
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0);
+    let _ = state
+        .db
+        .append_session_message(session_id, role_str, &json, search_text, now_ms);
 }
 
 fn truncate_chars(text: &str, max_chars: usize) -> String {

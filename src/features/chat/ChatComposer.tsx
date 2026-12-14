@@ -698,6 +698,7 @@ const ComposerDraftSection = memo(function ComposerDraftSection({
         kind: "task",
         contextRefs: [],
         wake: true,
+        recordInSenderTranscript: true,
         ...buildFallbackMailRoute(selectedModel, selectedEffort),
       });
       if (res) {
@@ -716,6 +717,7 @@ const ComposerDraftSection = memo(function ComposerDraftSection({
         kind: "task",
         contextRefs: [],
         wake: true,
+        recordInSenderTranscript: true,
         ...buildFallbackMailRoute(selectedModel, selectedEffort),
       });
       if (res) {

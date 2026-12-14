@@ -684,7 +684,13 @@ export const createWorkspaceSlice: SliceCreator<WorkspaceSlice> = (ctx) => {
         if (resolvedFromSessionId) {
           refreshTargets.add(resolvedFromSessionId);
         }
-        await Promise.all(Array.from(refreshTargets, (sid) => get().loadSessionMail(sid)));
+        const refreshTasks: Promise<unknown>[] = Array.from(refreshTargets, (sid) =>
+          get().loadSessionMail(sid),
+        );
+        if (resolvedFromSessionId && payload.recordInSenderTranscript) {
+          refreshTasks.push(get().loadTranscript(resolvedFromSessionId));
+        }
+        await Promise.all(refreshTasks);
         return response;
       } catch (err) {
         set({ error: formatError(err) });
@@ -978,6 +984,22 @@ export const createWorkspaceSlice: SliceCreator<WorkspaceSlice> = (ctx) => {
 
     handleMailboxUpdated(payload) {
       const { projectId, toSessionId, fromSessionId, unreadMailCount } = payload;
+      const { activeSessionId, splitSessionId } = get();
+      const affectedIds = new Set<string>([toSessionId]);
+      if (fromSessionId && fromSessionId !== toSessionId) {
+        affectedIds.add(fromSessionId);
+      }
+
+      const visibleIds: string[] = [];
+      const staleNonVisibleIds: string[] = [];
+      for (const sid of affectedIds) {
+        if (activeSessionId === sid || splitSessionId === sid) {
+          visibleIds.push(sid);
+        } else {
+          staleNonVisibleIds.push(sid);
+        }
+      }
+
       set((state) => {
         const existingList = state.sessionsByProject[projectId];
         const nextSessionsByProject = existingList
@@ -995,21 +1017,39 @@ export const createWorkspaceSlice: SliceCreator<WorkspaceSlice> = (ctx) => {
               [toSessionId]: { ...existingById, unreadMailCount },
             }
           : buildSessionsById(nextSessionsByProject);
+
+        let nextTranscripts = state.transcriptsBySession;
+        let nextLruOrder = state.transcriptLruOrder;
+        let transcriptsChanged = false;
+        for (const sid of staleNonVisibleIds) {
+          if (sid in nextTranscripts) {
+            if (!transcriptsChanged) {
+              nextTranscripts = { ...nextTranscripts };
+              transcriptsChanged = true;
+            }
+            delete nextTranscripts[sid];
+          }
+        }
+        if (transcriptsChanged) {
+          const staleSet = new Set(staleNonVisibleIds);
+          nextLruOrder = state.transcriptLruOrder.filter((id) => !staleSet.has(id));
+        }
+
         return {
           sessionsByProject: nextSessionsByProject,
           sessionsById: nextSessionsById,
+          ...(transcriptsChanged
+            ? {
+                transcriptsBySession: nextTranscripts,
+                transcriptLruOrder: nextLruOrder,
+              }
+            : {}),
         };
       });
-      const { activeSessionId, splitSessionId } = get();
-      if (activeSessionId === toSessionId || splitSessionId === toSessionId) {
-        void get().loadSessionMail(toSessionId);
-      }
-      if (
-        fromSessionId &&
-        fromSessionId !== toSessionId &&
-        (activeSessionId === fromSessionId || splitSessionId === fromSessionId)
-      ) {
-        void get().loadSessionMail(fromSessionId);
+
+      for (const sid of visibleIds) {
+        void get().loadSessionMail(sid);
+        void get().loadTranscript(sid);
       }
     },
 

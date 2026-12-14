@@ -1,5 +1,6 @@
 import {
   AlertTriangle,
+  ArrowUpRight,
   Brain,
   Check,
   ChevronDown,
@@ -39,9 +40,42 @@ import { MarkdownContent } from "./MarkdownContent";
 import {
   buildFallbackMailRoute,
   type ParsedSessionMailBlock,
+  type ParsedSessionMailReply,
   parseSessionMailBlocks,
+  parseSessionMailReply,
 } from "./sessionMail";
 import { TurnWorkDisclosure } from "./ToolActivityCard";
+
+function SessionMailReplyHeader({ reply }: { reply: ParsedSessionMailReply }) {
+  const activeProjectId = useAppSelector((s) => s.activeProjectId);
+  const selectSession = useAppSelector((s) => s.selectSession);
+  const targetSession = useAppSelector((s) => s.sessionsById[reply.sessionId] ?? null);
+  const targetProjectId = targetSession?.projectId ?? activeProjectId;
+  const displayFrom = targetSession
+    ? targetSession.agentName
+      ? `@${targetSession.agentName}`
+      : targetSession.title
+    : reply.from;
+
+  return (
+    <div
+      data-testid="session-mail-reply-header"
+      className="flex flex-wrap items-center gap-1.5 text-[11.5px] font-medium text-[var(--ds-text-muted)]"
+    >
+      <Mail className="h-3 w-3 shrink-0 text-[var(--ds-accent)]" strokeWidth={1.6} />
+      <span>Reply from </span>
+      <button
+        type="button"
+        data-testid="session-mail-reply-jump"
+        onClick={() => void selectSession(reply.sessionId, targetProjectId)}
+        className="ds-focus-ring inline-flex items-center gap-1 rounded-[6px] bg-[var(--ds-bg-recessed)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
+      >
+        <span>{displayFrom}</span>
+        <ArrowUpRight className="h-3 w-3 opacity-75" strokeWidth={1.6} />
+      </button>
+    </div>
+  );
+}
 
 function SessionMailBubble({ block }: { block: ParsedSessionMailBlock }) {
   const resolvedSender = useAppSelector((s) => {
@@ -794,12 +828,15 @@ export const MessageBubble = memo(function MessageBubble({
   }
 
   const resolvedDurationMs = workDurationMs ?? turnMeta?.latencyMs ?? null;
+  const parsedMailReply = parseSessionMailReply(fullText);
+  const displayAssistantText = parsedMailReply ? parsedMailReply.body : fullText;
 
   return (
     <div
       data-testid={`message-assistant-${message.seq}`}
       className="group flex w-full min-w-0 flex-col items-start gap-2"
     >
+      {parsedMailReply && <SessionMailReplyHeader reply={parsedMailReply} />}
       {computedToolActivities.length > 0 ? (
         <TurnWorkDisclosure
           items={computedToolActivities}
@@ -810,11 +847,11 @@ export const MessageBubble = memo(function MessageBubble({
       ) : (
         turnMeta && <ReasoningDisclosure reasoning={turnMeta.reasoning} />
       )}
-      {fullText.length > 0 && <MarkdownContent content={fullText} />}
+      {displayAssistantText.length > 0 && <MarkdownContent content={displayAssistantText} />}
       <ImageAttachments images={resolvedImages} />
       <TurnFooter
         meta={turnMeta}
-        responseText={fullText}
+        responseText={displayAssistantText}
         createdAtMs={message.createdAtMs}
         seq={message.seq}
         disabled={disabled}

@@ -2808,6 +2808,7 @@ async fn send_session_mail_wakes_worker_even_when_invoked_from_non_tokio_thread(
                 fallback_credential_kind: None,
                 fallback_credential_id: None,
                 fallback_reasoning_effort: None,
+                record_in_sender_transcript: false,
             },
         )
         .unwrap();
@@ -3090,6 +3091,7 @@ async fn send_session_mail_wakes_routeless_target_via_fallback_and_sender_route(
             fallback_credential_kind: Some(CredentialKind::Local),
             fallback_credential_id: None,
             fallback_reasoning_effort: None,
+            record_in_sender_transcript: false,
         },
     )
     .unwrap();
@@ -3177,6 +3179,7 @@ async fn send_session_mail_wakes_routeless_target_via_fallback_and_sender_route(
             fallback_credential_kind: None,
             fallback_credential_id: None,
             fallback_reasoning_effort: None,
+            record_in_sender_transcript: false,
         },
     )
     .unwrap();
@@ -3284,6 +3287,7 @@ async fn run_mailbox_worker_emits_error_event_and_drops_mail_when_no_route_exist
             fallback_credential_kind: None,
             fallback_credential_id: None,
             fallback_reasoning_effort: None,
+            record_in_sender_transcript: false,
         },
     )
     .unwrap();
@@ -3320,4 +3324,152 @@ async fn run_mailbox_worker_emits_error_event_and_drops_mail_when_no_route_exist
         has_error_event,
         "expected TurnEvent::Error emitted via background-turn-event, got: {emitted:?}"
     );
+}
+
+#[tokio::test]
+async fn send_session_mail_round_trips_prompt_and_reply_into_sender_without_wakeup_loop() {
+    let (_dir, state) = test_state();
+
+    let sse = concat!(
+        "data: {\"id\":\"chatcmpl-roundtrip\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"Mode runner fallback looks solid.\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":14,\"completion_tokens\":7}}\n\n",
+        "data: [DONE]\n\n"
+    )
+    .to_string();
+    let (base_url, captured_requests, server_task) = spawn_mock_openai_sse_server(sse).await;
+
+    let endpoint = state
+        .db
+        .create_local_endpoint(CreateLocalEndpointInput {
+            name: "Local Roundtrip Mock".to_string(),
+            preset: LocalPreset::Custom,
+            base_url,
+        })
+        .unwrap();
+
+    let project = state
+        .db
+        .create_project(seri_storage::models::CreateProjectInput {
+            name: "RoundtripProj".to_string(),
+            roots: Vec::new(),
+        })
+        .unwrap();
+
+    let sender = state
+        .db
+        .create_session(CreateSessionInput {
+            project_id: project.id.clone(),
+            title: Some("Chat B".to_string()),
+        })
+        .unwrap();
+
+    let auditor = create_agent_session_impl(
+        &state,
+        CreateAgentSessionRequest {
+            project_id: project.id.clone(),
+            agent_name: Some("auditor".to_string()),
+            title: Some("Swarm · Auditor".to_string()),
+            system_prompt_override: None,
+            parent_session_id: None,
+            model_provider: None,
+            model_id: None,
+            credential_kind: None,
+            credential_id: None,
+            reasoning_effort: None,
+            workspace_mode: SessionWorkspaceMode::Inherit,
+            initial_task: None,
+            wake: false,
+        },
+    )
+    .unwrap();
+
+    let events: Arc<std::sync::Mutex<Vec<(String, serde_json::Value)>>> =
+        Arc::new(std::sync::Mutex::new(Vec::new()));
+    let events_sink = Arc::clone(&events);
+    state.set_ui_event_emitter(Arc::new(move |name, payload| {
+        events_sink
+            .lock()
+            .unwrap()
+            .push((name.to_string(), payload));
+    }));
+
+    send_session_mail_impl(
+        &state,
+        SendSessionMailRequest {
+            project_id: project.id.clone(),
+            from_session_id: Some(sender.id.clone()),
+            target: "@auditor".to_string(),
+            body: "Audit mode_runner fallback".to_string(),
+            kind: seri_storage::models::MailboxMessageKind::Task,
+            context_refs: Vec::new(),
+            wake: true,
+            fallback_provider_id: Some(endpoint.id.clone()),
+            fallback_model_id: Some("qwen2.5".to_string()),
+            fallback_credential_kind: Some(CredentialKind::Local),
+            fallback_credential_id: None,
+            fallback_reasoning_effort: None,
+            record_in_sender_transcript: true,
+        },
+    )
+    .unwrap();
+
+    // Immediately after send, sender transcript already has the outgoing @auditor user message.
+    let initial_sender_transcript = load_session_transcript_impl(&state, &sender.id).unwrap();
+    assert_eq!(initial_sender_transcript.messages.len(), 1);
+    assert_eq!(initial_sender_transcript.messages[0].role, "user");
+    assert!(initial_sender_transcript.messages[0]
+        .parts
+        .iter()
+        .any(|p| matches!(
+            p,
+            MessagePartView::Text { text } if text == "@auditor Audit mode_runner fallback"
+        )));
+
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let mail = list_session_mail_impl(&state, &auditor.id, None, Some(10)).unwrap();
+        if mail
+            .iter()
+            .any(|m| m.status == seri_storage::models::MailboxMessageStatus::Processed)
+        {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for @auditor to process mailbox task"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+
+    // Give a brief settle window to ensure no secondary wakeup fires on sender.
+    tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+
+    let final_sender_transcript = load_session_transcript_impl(&state, &sender.id).unwrap();
+    assert_eq!(final_sender_transcript.messages.len(), 2);
+    assert_eq!(final_sender_transcript.messages[1].role, "assistant");
+    let expected_reply = format!(
+        "<session_mail_reply from=\"@auditor\" session_id=\"{}\">\nMode runner fallback looks solid.\n</session_mail_reply>",
+        auditor.id
+    );
+    assert!(final_sender_transcript.messages[1]
+        .parts
+        .iter()
+        .any(|p| matches!(
+            p,
+            MessagePartView::Text { text } if text == &expected_reply
+        )));
+
+    // Zero wakeup loop: only one LLM request hit the mock server (@auditor) and sender has 0 incoming mail.
+    assert_eq!(captured_requests.lock().await.len(), 1);
+    assert!(list_session_mail_impl(&state, &sender.id, None, Some(10))
+        .unwrap()
+        .is_empty());
+
+    let emitted = events.lock().unwrap();
+    assert!(emitted.iter().any(|(name, payload)| {
+        name == crate::state::MAILBOX_UPDATED_EVENT
+            && payload["toSessionId"] == auditor.id
+            && payload["fromSessionId"] == sender.id
+    }));
+
+    server_task.abort();
 }

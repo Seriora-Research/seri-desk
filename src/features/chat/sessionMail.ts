@@ -9,11 +9,41 @@ export interface ParsedSessionMailBlock {
   contextRefs: string[];
 }
 
+export interface ParsedSessionMailReply {
+  from: string;
+  sessionId: string;
+  body: string;
+}
+
 const SESSION_MAIL_REGEX = /<session_mail\s+([^>]+)>([\s\S]*?)<\/session_mail>/g;
+const SESSION_MAIL_REPLY_REGEX =
+  /^\s*<session_mail_reply\s+([^>]+)>([\s\S]*?)<\/session_mail_reply>\s*$/;
 
 function extractAttr(attrs: string, name: string): string | null {
   const match = new RegExp(`\\b${name}="([^"]*)"`).exec(attrs);
   return match?.[1] ?? null;
+}
+
+export function parseSessionMailReply(text: string): ParsedSessionMailReply | null {
+  if (!text.includes("<session_mail_reply")) {
+    return null;
+  }
+  const match = SESSION_MAIL_REPLY_REGEX.exec(text);
+  if (!match) {
+    return null;
+  }
+  const attrs = match[1] ?? "";
+  const inner = match[2] ?? "";
+  const from = extractAttr(attrs, "from")?.trim();
+  const sessionId = extractAttr(attrs, "session_id")?.trim();
+  if (!from || !sessionId) {
+    return null;
+  }
+  return {
+    from,
+    sessionId,
+    body: inner.trim(),
+  };
 }
 
 export function parseSessionMailBlocks(text: string): {

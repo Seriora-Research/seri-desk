@@ -7,7 +7,7 @@ import { createPreviewClient } from "../../lib/previewClient";
 import { AppStoreContext, createAppStore } from "../../stores/appStore";
 import { MailboxActivityStrip } from "./MailboxActivityStrip";
 import { MessageBubble } from "./MessageBubble";
-import { parseSessionMailBlocks } from "./sessionMail";
+import { parseSessionMailBlocks, parseSessionMailReply } from "./sessionMail";
 
 afterEach(() => {
   cleanup();
@@ -490,5 +490,209 @@ describe("Phase 8 Multi-Session, Mailbox, Worktree & Split View UI", () => {
 
     fireEvent.click(showAllBtn);
     expect(screen.getAllByTestId(/^chat-mailbox-item-/)).toHaveLength(3);
+  });
+
+  it("renders <session_mail_reply> assistant messages cleanly with Reply header, jump button, and Markdown body", async () => {
+    const client = createPreviewClient();
+    const project = await client.createProject({
+      name: "ReplyHeaderRepo",
+      roots: ["/workspace/reply-header"],
+    });
+    const lead = await client.createSession({
+      projectId: project.id,
+      title: "Lead Thread",
+    });
+    const auditor = await client.createAgentSession({
+      projectId: project.id,
+      agentName: "auditor",
+      title: "Swarm · Auditor",
+    });
+
+    const rawReply = `<session_mail_reply from="@auditor" session_id="${auditor.id}">\n**All checks passed** on \`mode_runner.rs\`.\n</session_mail_reply>`;
+    expect(parseSessionMailReply(rawReply)).toEqual({
+      from: "@auditor",
+      sessionId: auditor.id,
+      body: "**All checks passed** on `mode_runner.rs`.",
+    });
+
+    const store = createAppStore(client);
+    await store.getState().bootstrap();
+    await store.getState().selectSession(lead.id, project.id);
+
+    render(
+      <AppStoreContext.Provider value={store}>
+        <MessageBubble
+          message={{
+            seq: 2,
+            role: "assistant",
+            createdAtMs: 1_700_000_005_000,
+            parts: [{ type: "text", text: rawReply }],
+          }}
+          onFork={vi.fn()}
+          onForkAndRerun={vi.fn()}
+        />
+      </AppStoreContext.Provider>,
+    );
+
+    const bubble = screen.getByTestId("message-assistant-2");
+    expect(screen.getByTestId("session-mail-reply-header")).toHaveTextContent(
+      "Reply from @auditor",
+    );
+    expect(bubble.textContent).toContain("All checks passed");
+    expect(bubble.textContent).toContain("mode_runner.rs");
+    expect(bubble.textContent).not.toContain("<session_mail_reply");
+    expect(bubble.textContent).not.toContain("</session_mail_reply>");
+
+    fireEvent.click(screen.getByTestId("session-mail-reply-jump"));
+    await waitFor(() => {
+      expect(store.getState().activeSessionId).toBe(auditor.id);
+    });
+  });
+
+  it("passes recordInSenderTranscript: true on @mention send and renders the outgoing user prompt in sender chat", async () => {
+    const client = createPreviewClient({
+      providerKeys: { anthropic: "sk-ant-test-key" },
+    });
+    const sendMailSpy = vi.spyOn(client, "sendSessionMail");
+    const project = await client.createProject({
+      name: "SenderTranscriptRepo",
+      roots: ["/workspace/sender-transcript"],
+    });
+    const sender = await client.createSession({
+      projectId: project.id,
+      title: "Chat B",
+    });
+    await client.createAgentSession({
+      projectId: project.id,
+      agentName: "auditor",
+      title: "Auditor",
+    });
+
+    const store = createAppStore(client);
+    render(<App store={store} />);
+
+    await waitFor(() => {
+      expect(store.getState().selectedModel).not.toBeNull();
+    });
+    await act(async () => {
+      await store.getState().selectSession(sender.id, project.id);
+    });
+
+    const composer = screen.getByTestId("chat-input");
+    fireEvent.change(composer, { target: { value: "@auditor Check mode_runner" } });
+    fireEvent.keyDown(composer, { key: "Enter" });
+
+    expect(await screen.findByTestId("message-user-1")).toHaveTextContent(
+      "@auditor Check mode_runner",
+    );
+    expect(sendMailSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        projectId: project.id,
+        fromSessionId: sender.id,
+        target: "@auditor",
+        body: "Check mode_runner",
+        recordInSenderTranscript: true,
+      }),
+    );
+  });
+
+  it("renders follow-up messages below SwarmInlinePanel in chronological DOM order", async () => {
+    const client = createPreviewClient({
+      providerKeys: { openai: "sk-test-openai" },
+      projects: [
+        {
+          id: "proj-swarm-order",
+          name: "Swarm Order Repo",
+          kind: "workspace",
+          roots: ["/workspace/swarm-order"],
+          archived: false,
+          createdAtMs: 1,
+          updatedAtMs: 2,
+        },
+      ],
+    });
+    const store = createAppStore(client);
+    render(<App store={store} />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("chat-input")).toBeInTheDocument();
+    });
+
+    await act(async () => {
+      await store.getState().selectProject("proj-swarm-order");
+      await store.getState().launchQuickSwarm("Audit mode_runner architecture");
+    });
+
+    const swarmPanel = await screen.findByTestId("swarm-inline-panel");
+    const swarmSessionId = store.getState().activeSessionId;
+    expect(swarmSessionId).not.toBeNull();
+    if (!swarmSessionId) return;
+
+    // Send a follow-up turn in the Swarm chat after the Swarm run completes.
+    const composer = screen.getByTestId("chat-input");
+    fireEvent.change(composer, { target: { value: "Follow-up after swarm completion" } });
+    fireEvent.keyDown(composer, { key: "Enter" });
+
+    await waitFor(() => {
+      const msgs = store.getState().transcriptsBySession[swarmSessionId]?.messages ?? [];
+      expect(msgs.length).toBeGreaterThanOrEqual(4);
+    });
+
+    const msgs = store.getState().transcriptsBySession[swarmSessionId]?.messages ?? [];
+    const followUpUserMsg = msgs.find((m) =>
+      m.parts.some((p) => p.type === "text" && p.text.includes("Follow-up after swarm completion")),
+    );
+    expect(followUpUserMsg).toBeTruthy();
+    if (!followUpUserMsg) return;
+
+    const followUpEl = await screen.findByTestId(`message-user-${followUpUserMsg.seq}`);
+    const position = swarmPanel.compareDocumentPosition(followUpEl);
+    expect(position & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("invalidates cached transcript freshness for non-visible sender sessions on handleMailboxUpdated so switching back reloads the reply", async () => {
+    const client = createPreviewClient({
+      providerKeys: { anthropic: "sk-ant-test-key" },
+    });
+    const project = await client.createProject({
+      name: "CacheInvalidateRepo",
+      roots: ["/workspace/cache-invalidate"],
+    });
+    const sender = await client.createSession({
+      projectId: project.id,
+      title: "Chat B",
+    });
+    const auditor = await client.createAgentSession({
+      projectId: project.id,
+      agentName: "auditor",
+      title: "Auditor",
+    });
+
+    const store = createAppStore(client);
+    await store.getState().bootstrap();
+    await store.getState().selectSession(sender.id, project.id);
+
+    // Sender transcript is now cached. Switch away to @auditor so sender is non-visible.
+    expect(store.getState().transcriptsBySession[sender.id]).toBeDefined();
+    await store.getState().selectSession(auditor.id, project.id);
+    expect(store.getState().activeSessionId).toBe(auditor.id);
+
+    const loadTranscriptSpy = vi.spyOn(client, "loadSessionTranscript");
+    loadTranscriptSpy.mockClear();
+
+    // Simulate backend emitting mailbox-updated after @auditor finishes and appends reply to sender.
+    store.getState().handleMailboxUpdated({
+      projectId: project.id,
+      toSessionId: auditor.id,
+      fromSessionId: sender.id,
+      unreadMailCount: 0,
+    });
+
+    // Non-visible sender's cached transcript must be invalidated immediately.
+    expect(store.getState().transcriptsBySession[sender.id]).toBeUndefined();
+
+    // Switching back to sender must reload the fresh transcript from backend.
+    await store.getState().selectSession(sender.id, project.id);
+    expect(loadTranscriptSpy).toHaveBeenCalledWith(sender.id);
   });
 });
