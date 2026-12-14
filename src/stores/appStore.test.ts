@@ -1,5 +1,11 @@
-import { describe, expect, it } from "vitest";
-import type { MessageSearchHit, Project, SessionSummary } from "../bindings/tauri";
+import { describe, expect, it, vi } from "vitest";
+import type {
+  MessageSearchHit,
+  ModeProgressEvent_Deserialize,
+  Project,
+  SessionSummary,
+  SwarmRunView_Serialize,
+} from "../bindings/tauri";
 import { type DesktopClient, GENERAL_PROJECT_ID } from "../lib/ipc";
 import { createPreviewClient } from "../lib/previewClient";
 import { createAppStore, getLiveStreamStore } from "./appStore";
@@ -27,6 +33,52 @@ function makeWorkspaceProject(overrides: Partial<Project> & { id: string; name: 
     createdAtMs: 2_000,
     updatedAtMs: 2_000,
     ...overrides,
+  };
+}
+
+function makeSwarmRun(
+  overrides: Partial<SwarmRunView_Serialize> & {
+    runId: string;
+    projectId: string;
+    sessionId: string;
+  },
+): SwarmRunView_Serialize {
+  return {
+    prompt: "Build feature in parallel",
+    status: "running",
+    isolation: "overlay-cow",
+    verifyCommand: null,
+    planSummary: "3 parallel workers",
+    ownershipWarnings: [],
+    workers: [],
+    boardMessages: [],
+    integrationSummary: null,
+    verifyOutcome: null,
+    mergedDiffs: [],
+    filesTouched: 0,
+    addedLines: 0,
+    removedLines: 0,
+    conflictFiles: [],
+    applied: false,
+    canApply: false,
+    createdAtMs: 1_000,
+    finishedAtMs: null,
+    ...overrides,
+  };
+}
+
+function makeSwarmProgressEvent(
+  runId: string,
+  phase: string,
+  summary?: string,
+): ModeProgressEvent_Deserialize {
+  return {
+    modeId: "swarm",
+    runId,
+    phase,
+    isolation: "overlay-cow",
+    lanes: [],
+    summary: summary ?? null,
   };
 }
 
@@ -356,5 +408,218 @@ describe("appStore", () => {
     // Selecting child again MUST reload its persisted transcript instead of serving stale [].
     await store.getState().selectSession(child.id, GENERAL_PROJECT_ID);
     expect(transcriptLoads).toBe(loadsBeforeBg + 1);
+  });
+
+  it("coalesces burst Swarm running progress IPCs and flushes immediately on terminal ready", async () => {
+    vi.useFakeTimers();
+    try {
+      const baseClient = createPreviewClient();
+      let getSwarmRunCalls = 0;
+      let listSessionsCalls = 0;
+      let currentStatus: SwarmRunView_Serialize["status"] = "running";
+      const runId = "swarm-burst-1";
+
+      const countedClient: DesktopClient = {
+        ...baseClient,
+        getSwarmRunBySession: async (sessionId) => {
+          getSwarmRunCalls += 1;
+          return makeSwarmRun({
+            runId,
+            projectId: GENERAL_PROJECT_ID,
+            sessionId,
+            status: currentStatus,
+          });
+        },
+        listSessions: async (projectId) => {
+          listSessionsCalls += 1;
+          return baseClient.listSessions(projectId);
+        },
+      };
+
+      const store = createAppStore(countedClient);
+      await store.getState().bootstrap();
+      const session = await store.getState().createSession("Swarm Burst");
+      if (!session) {
+        throw new Error("Expected session to be created");
+      }
+
+      // Reset counters after bootstrap/session creation so we only measure progress events.
+      getSwarmRunCalls = 0;
+      listSessionsCalls = 0;
+
+      // Fire a burst of 15 Swarm `running` progress events within 100ms (run not yet loaded).
+      for (let i = 0; i < 15; i += 1) {
+        store
+          .getState()
+          .handleModeProgressEvent(makeSwarmProgressEvent(runId, "running", `Tool tick ${i + 1}`));
+        await vi.advanceTimersByTimeAsync(6);
+      }
+
+      // Event #1 flushed immediately (run not yet loaded); events #2..#15 coalesced into 300ms timer.
+      expect(getSwarmRunCalls).toBe(1);
+      expect(listSessionsCalls).toBe(1);
+
+      // Advance past the 300ms trailing coalesce window -> single trailing flush captures #2..#15.
+      await vi.advanceTimersByTimeAsync(310);
+      expect(getSwarmRunCalls).toBe(2);
+      expect(listSessionsCalls).toBe(2);
+
+      // Terminal `ready` MUST bypass the 300ms throttle and flush immediately (0ms advance).
+      currentStatus = "ready";
+      store
+        .getState()
+        .handleModeProgressEvent(makeSwarmProgressEvent(runId, "ready", "All workers ready"));
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(getSwarmRunCalls).toBe(3);
+      expect(listSessionsCalls).toBe(3);
+      expect(store.getState().swarmRunsBySession[session.id]?.status).toBe("ready");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("flushes Swarm phase transitions immediately, deduplicates in-flight IPCs, and cleans up timers on deleteSession/reset", async () => {
+    vi.useFakeTimers();
+    try {
+      const baseClient = createPreviewClient();
+      let getSwarmRunCalls = 0;
+      let listSessionsCalls = 0;
+      let swarmStarted = false;
+      let currentStatus: SwarmRunView_Serialize["status"] = "planning";
+      let deferredRunResolve: ((run: SwarmRunView_Serialize | null) => void) | null = null;
+      const runId = "swarm-lifecycle-1";
+
+      const countedClient: DesktopClient = {
+        ...baseClient,
+        getSwarmRunBySession: async (sessionId) => {
+          getSwarmRunCalls += 1;
+          if (!swarmStarted) {
+            return null;
+          }
+          if (
+            deferredRunResolve === null &&
+            currentStatus === "running" &&
+            getSwarmRunCalls === 2
+          ) {
+            return new Promise<SwarmRunView_Serialize | null>((resolve) => {
+              deferredRunResolve = resolve;
+            });
+          }
+          return makeSwarmRun({
+            runId,
+            projectId: GENERAL_PROJECT_ID,
+            sessionId,
+            status: currentStatus,
+          });
+        },
+        listSessions: async (projectId) => {
+          listSessionsCalls += 1;
+          return baseClient.listSessions(projectId);
+        },
+      };
+
+      const store = createAppStore(countedClient);
+      await store.getState().bootstrap();
+      const s1 = await store.getState().createSession("Swarm Phases");
+      const s2 = await store.getState().createSession("Swarm Cleanup");
+      if (!s1 || !s2) {
+        throw new Error("Expected sessions to be created");
+      }
+      await store.getState().selectSession(s1.id, GENERAL_PROJECT_ID);
+
+      getSwarmRunCalls = 0;
+      listSessionsCalls = 0;
+      swarmStarted = true;
+
+      // 1) Initial `planning` loads immediately (run not yet loaded).
+      store.getState().handleModeProgressEvent(makeSwarmProgressEvent(runId, "planning"));
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(getSwarmRunCalls).toBe(1);
+      expect(listSessionsCalls).toBe(0);
+
+      // 2) Phase transition `planning` -> `running` flushes immediately and holds in-flight.
+      currentStatus = "running";
+      store.getState().handleModeProgressEvent(makeSwarmProgressEvent(runId, "running"));
+      expect(getSwarmRunCalls).toBe(2);
+      expect(listSessionsCalls).toBe(1);
+
+      // Additional same-phase events while in-flight do NOT fire concurrent duplicate IPCs.
+      for (let i = 0; i < 5; i += 1) {
+        store.getState().handleModeProgressEvent(makeSwarmProgressEvent(runId, "running"));
+      }
+      expect(getSwarmRunCalls).toBe(2);
+
+      // Phase transition `running` -> `integrating` arrives mid-flight -> flushes immediately when in-flight settles.
+      currentStatus = "integrating";
+      store.getState().handleModeProgressEvent(makeSwarmProgressEvent(runId, "integrating"));
+      expect(getSwarmRunCalls).toBe(2);
+
+      const resolveInFlight = deferredRunResolve as
+        | ((run: SwarmRunView_Serialize | null) => void)
+        | null;
+      resolveInFlight?.(
+        makeSwarmRun({
+          runId,
+          projectId: GENERAL_PROJECT_ID,
+          sessionId: s1.id,
+          status: "running",
+        }),
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      expect(getSwarmRunCalls).toBe(3);
+
+      // Phase transition `integrating` -> `verifying` flushes immediately.
+      currentStatus = "verifying";
+      store.getState().handleModeProgressEvent(makeSwarmProgressEvent(runId, "verifying"));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(getSwarmRunCalls).toBe(4);
+
+      // 3) Pending trailing timer is cancelled on deleteSession.
+      await store.getState().selectSession(s2.id, GENERAL_PROJECT_ID);
+      const runId2 = "swarm-delete-1";
+      store.setState((prev) => ({
+        swarmRunsBySession: {
+          ...prev.swarmRunsBySession,
+          [s2.id]: makeSwarmRun({
+            runId: runId2,
+            projectId: GENERAL_PROJECT_ID,
+            sessionId: s2.id,
+            status: "running",
+          }),
+        },
+      }));
+      getSwarmRunCalls = 0;
+      listSessionsCalls = 0;
+      store.getState().handleModeProgressEvent(makeSwarmProgressEvent(runId2, "running"));
+      await store.getState().deleteSession(s2.id);
+      await vi.advanceTimersByTimeAsync(500);
+      expect(getSwarmRunCalls).toBe(0);
+      expect(listSessionsCalls).toBe(0);
+
+      // 4) Pending trailing timer is cancelled on reset().
+      const runId3 = "swarm-reset-1";
+      store.setState((prev) => ({
+        activeSessionId: s1.id,
+        swarmRunsBySession: {
+          ...prev.swarmRunsBySession,
+          [s1.id]: makeSwarmRun({
+            runId: runId3,
+            projectId: GENERAL_PROJECT_ID,
+            sessionId: s1.id,
+            status: "running",
+          }),
+        },
+      }));
+      store.getState().handleModeProgressEvent(makeSwarmProgressEvent(runId3, "running"));
+      store.getState().reset();
+      await vi.advanceTimersByTimeAsync(500);
+      expect(getSwarmRunCalls).toBe(0);
+      expect(listSessionsCalls).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

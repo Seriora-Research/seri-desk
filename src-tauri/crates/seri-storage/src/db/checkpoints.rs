@@ -217,6 +217,52 @@ impl Database {
         Ok(())
     }
 
+    /// Records multiple Write Ledger entries for a session in one atomic SQLite transaction.
+    pub fn record_write_ledger_batch(
+        &self,
+        session_id: &str,
+        entries: &[(String, String)],
+    ) -> Result<(), StorageError> {
+        let session_id = session_id.trim();
+        if session_id.is_empty() {
+            return Err(StorageError::InvalidInput(
+                "write_ledger session_id must not be empty".to_string(),
+            ));
+        }
+        for (path, blake3_hash) in entries {
+            if path.trim().is_empty() || blake3_hash.trim().is_empty() {
+                return Err(StorageError::InvalidInput(
+                    "write_ledger path and blake3_hash must not be empty".to_string(),
+                ));
+            }
+        }
+        if entries.is_empty() {
+            return Ok(());
+        }
+
+        let mut conn = self.lock()?;
+        let tx = conn.transaction()?;
+
+        if get_session_tx(&tx, session_id)?.is_none() {
+            return Err(StorageError::NotFound(format!("session '{session_id}'")));
+        }
+
+        let recorded_at_ms = next_checkpoint_timestamp_ms(&tx, session_id)?;
+        {
+            let mut stmt = tx.prepare_cached(
+                "INSERT INTO write_ledger (session_id, path, blake3_hash, recorded_at_ms)
+                 VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(session_id, path, blake3_hash) DO UPDATE SET
+                     recorded_at_ms = excluded.recorded_at_ms",
+            )?;
+            for (path, blake3_hash) in entries {
+                stmt.execute(params![session_id, path, blake3_hash, recorded_at_ms])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn is_hash_in_write_ledger(
         &self,
         session_id: &str,
@@ -412,4 +458,89 @@ fn map_checkpoint_entry_row(row: &Row<'_>) -> rusqlite::Result<CheckpointEntryRe
         blake3_hash: row.get(3)?,
         bytes: row.get(4)?,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::{CreateProjectInput, CreateSessionInput, NewCheckpointEntry};
+
+    #[test]
+    fn record_write_ledger_batch_commits_atomically_and_orders_after_checkpoint() {
+        let db = Database::open_in_memory().unwrap();
+        let project = db
+            .create_project(CreateProjectInput {
+                name: "Batch Ledger Test".to_string(),
+                roots: vec!["/repo".to_string()],
+            })
+            .unwrap();
+        let session = db
+            .create_session(CreateSessionInput {
+                project_id: project.id.clone(),
+                title: Some("Batch".to_string()),
+            })
+            .unwrap();
+
+        let cp = db
+            .insert_checkpoint(NewCheckpointInput {
+                session_id: session.id.clone(),
+                project_id: project.id.clone(),
+                kind: CheckpointKind::Mutation,
+                tool_name: "arena_apply".to_string(),
+                summary: "apply 2 files".to_string(),
+                entries: vec![
+                    NewCheckpointEntry {
+                        path: "/repo/a.txt".to_string(),
+                        state: CheckpointEntryState::Absent,
+                        blake3_hash: None,
+                        bytes: None,
+                    },
+                    NewCheckpointEntry {
+                        path: "/repo/b.txt".to_string(),
+                        state: CheckpointEntryState::Absent,
+                        blake3_hash: None,
+                        bytes: None,
+                    },
+                ],
+            })
+            .unwrap();
+
+        let h1 = "1".repeat(64);
+        let h2 = "2".repeat(64);
+        db.record_write_ledger_batch(
+            &session.id,
+            &[
+                ("/repo/a.txt".to_string(), h1.clone()),
+                ("/repo/b.txt".to_string(), h2.clone()),
+            ],
+        )
+        .unwrap();
+
+        assert!(db
+            .is_hash_in_write_ledger(&session.id, "/repo/a.txt", &h1)
+            .unwrap());
+        assert!(db
+            .is_hash_in_write_ledger(&session.id, "/repo/b.txt", &h2)
+            .unwrap());
+        assert_eq!(
+            db.list_ledger_paths_after(&session.id, cp.seq).unwrap(),
+            vec!["/repo/a.txt".to_string(), "/repo/b.txt".to_string()]
+        );
+
+        // Validation failure must reject the entire batch with zero partial writes.
+        let h3 = "3".repeat(64);
+        let err = db
+            .record_write_ledger_batch(
+                &session.id,
+                &[
+                    ("/repo/c.txt".to_string(), h3.clone()),
+                    ("".to_string(), "4".repeat(64)),
+                ],
+            )
+            .unwrap_err();
+        assert!(matches!(err, StorageError::InvalidInput(_)));
+        assert!(!db
+            .is_hash_in_write_ledger(&session.id, "/repo/c.txt", &h3)
+            .unwrap());
+    }
 }

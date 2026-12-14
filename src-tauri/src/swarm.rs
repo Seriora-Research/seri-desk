@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
@@ -41,11 +41,12 @@ use tokio_util::sync::CancellationToken;
 use crate::acp::{format_acp_error, AcpSessionEvent};
 use crate::arena::{
     append_arena_session_message, arena_permission_policy, arena_tool_definitions,
-    ensure_overlay_contained, extract_last_assistant_text, extract_outermost_json_object,
-    format_acp_activity, format_rel_display, format_tool_activity, is_acp_provider_id,
-    is_readonly_acp_request, is_safe_isolated_acp_request, post_tool_status_phrase,
-    resolve_safe_relative_path, run_acp_single_prompt, select_acp_permission_outcome,
-    summarize_diffs, truncate_chars, ArenaContenderSpec,
+    ensure_overlay_contained, evict_lru_inactive, extract_last_assistant_text,
+    extract_outermost_json_object, format_acp_activity, format_rel_display, format_tool_activity,
+    is_acp_provider_id, is_readonly_acp_request, is_safe_isolated_acp_request, next_lru_seq,
+    post_tool_status_phrase, resolve_safe_relative_path, run_acp_single_prompt,
+    select_acp_permission_outcome, summarize_diffs, tool_may_mutate_overlay, truncate_chars,
+    ArenaContenderSpec,
 };
 use crate::chat::{resolve_turn_target, validate_mail_payload};
 use crate::desktop::notify_if_unfocused;
@@ -56,6 +57,8 @@ pub const SWARM_DEFAULTS_SETTING_KEY: &str = "swarm.defaults";
 const SWARM_WORKER_MAX_ITERATIONS: u32 = 24;
 const SWARM_DEFAULT_VERIFY_TIMEOUT_SECS: u64 = 120;
 const SWARM_ACP_TURN_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+const SWARM_MAX_STORED_RUNS: usize = 10;
+const SWARM_PROGRESS_THROTTLE_INTERVAL: Duration = Duration::from_millis(150);
 
 const SWARM_CONFLICT_GRAFT_SYSTEM_PROMPT: &str = "\
 You are Seri's Swarm Conflict Integrator.
@@ -171,12 +174,241 @@ pub struct SwarmRunControl {
     pub worker_cancels: Arc<StdMutex<HashMap<String, CancellationToken>>>,
 }
 
+#[derive(Debug)]
+struct SwarmProgressInner {
+    run_id: String,
+    isolation: IsolationLevel,
+    phase: String,
+    lanes: Vec<ModeLaneStatus>,
+    lane_index_by_worker_id: HashMap<String, usize>,
+    last_emit: Option<Instant>,
+}
+
+#[derive(Debug)]
+pub(crate) struct SwarmProgressTracker {
+    throttle_interval: Duration,
+    inner: StdMutex<SwarmProgressInner>,
+}
+
+impl SwarmProgressTracker {
+    fn new(
+        run_id: String,
+        isolation: IsolationLevel,
+        workers: &[SwarmWorkerRecord],
+        throttle_interval: Duration,
+    ) -> Self {
+        let mut lanes = Vec::with_capacity(workers.len());
+        let mut lane_index_by_worker_id = HashMap::with_capacity(workers.len());
+        for (idx, worker) in workers.iter().enumerate() {
+            lane_index_by_worker_id.insert(worker.id.clone(), idx);
+            lanes.push(worker_record_to_lane(worker));
+        }
+        Self {
+            throttle_interval,
+            inner: StdMutex::new(SwarmProgressInner {
+                run_id,
+                isolation,
+                phase: "running".to_string(),
+                lanes,
+                lane_index_by_worker_id,
+                last_emit: None,
+            }),
+        }
+    }
+
+    fn update_worker_activity_throttled(
+        &self,
+        state: &AppState,
+        worker_id: &str,
+        activity: String,
+        diff_stats: Option<(u32, u32, u32)>,
+        summary: String,
+        now: Instant,
+    ) -> bool {
+        let event = {
+            let Ok(mut guard) = self.inner.lock() else {
+                return false;
+            };
+            if let Some(&idx) = guard.lane_index_by_worker_id.get(worker_id) {
+                if let Some(lane) = guard.lanes.get_mut(idx) {
+                    lane.current_activity = activity;
+                    if let Some((files_touched, added_lines, removed_lines)) = diff_stats {
+                        lane.files_touched = files_touched;
+                        lane.added_lines = added_lines;
+                        lane.removed_lines = removed_lines;
+                    }
+                }
+            }
+            let should_emit = guard
+                .last_emit
+                .is_none_or(|prev| now.saturating_duration_since(prev) >= self.throttle_interval);
+            if !should_emit {
+                return false;
+            }
+            guard.last_emit = Some(now);
+            ModeProgressEvent {
+                mode_id: "swarm".to_string(),
+                run_id: guard.run_id.clone(),
+                phase: guard.phase.clone(),
+                isolation: guard.isolation,
+                lanes: guard.lanes.clone(),
+                summary: Some(summary),
+            }
+        };
+        state.emit_ui_event(MODE_PROGRESS_EVENT, &event);
+        true
+    }
+
+    fn update_worker_activity_and_flush(
+        &self,
+        state: &AppState,
+        worker_id: &str,
+        activity: String,
+        summary: String,
+    ) {
+        let event = {
+            let Ok(mut guard) = self.inner.lock() else {
+                return;
+            };
+            if let Some(&idx) = guard.lane_index_by_worker_id.get(worker_id) {
+                if let Some(lane) = guard.lanes.get_mut(idx) {
+                    lane.current_activity = activity;
+                }
+            }
+            guard.last_emit = Some(Instant::now());
+            ModeProgressEvent {
+                mode_id: "swarm".to_string(),
+                run_id: guard.run_id.clone(),
+                phase: guard.phase.clone(),
+                isolation: guard.isolation,
+                lanes: guard.lanes.clone(),
+                summary: Some(summary),
+            }
+        };
+        state.emit_ui_event(MODE_PROGRESS_EVENT, &event);
+    }
+
+    fn transition_wave_running_and_flush(
+        &self,
+        state: &AppState,
+        worker_ids: &[String],
+        summary: String,
+    ) {
+        let event = {
+            let Ok(mut guard) = self.inner.lock() else {
+                return;
+            };
+            guard.phase = "running".to_string();
+            for worker_id in worker_ids {
+                if let Some(&idx) = guard.lane_index_by_worker_id.get(worker_id) {
+                    if let Some(lane) = guard.lanes.get_mut(idx) {
+                        lane.status = ModeLaneState::Running;
+                        lane.current_activity = "Working…".to_string();
+                    }
+                }
+            }
+            guard.last_emit = Some(Instant::now());
+            ModeProgressEvent {
+                mode_id: "swarm".to_string(),
+                run_id: guard.run_id.clone(),
+                phase: guard.phase.clone(),
+                isolation: guard.isolation,
+                lanes: guard.lanes.clone(),
+                summary: Some(summary),
+            }
+        };
+        state.emit_ui_event(MODE_PROGRESS_EVENT, &event);
+    }
+
+    fn transition_worker_and_flush<F>(
+        &self,
+        state: &AppState,
+        worker_id: &str,
+        phase: &str,
+        summary: String,
+        mutate: F,
+    ) where
+        F: FnOnce(&mut ModeLaneStatus),
+    {
+        let event = {
+            let Ok(mut guard) = self.inner.lock() else {
+                return;
+            };
+            guard.phase = phase.to_string();
+            if let Some(&idx) = guard.lane_index_by_worker_id.get(worker_id) {
+                if let Some(lane) = guard.lanes.get_mut(idx) {
+                    mutate(lane);
+                }
+            }
+            guard.last_emit = Some(Instant::now());
+            ModeProgressEvent {
+                mode_id: "swarm".to_string(),
+                run_id: guard.run_id.clone(),
+                phase: guard.phase.clone(),
+                isolation: guard.isolation,
+                lanes: guard.lanes.clone(),
+                summary: Some(summary),
+            }
+        };
+        state.emit_ui_event(MODE_PROGRESS_EVENT, &event);
+    }
+
+    fn transition_phase_and_flush(&self, state: &AppState, phase: &str, summary: String) {
+        let event = {
+            let Ok(mut guard) = self.inner.lock() else {
+                return;
+            };
+            guard.phase = phase.to_string();
+            guard.last_emit = Some(Instant::now());
+            ModeProgressEvent {
+                mode_id: "swarm".to_string(),
+                run_id: guard.run_id.clone(),
+                phase: guard.phase.clone(),
+                isolation: guard.isolation,
+                lanes: guard.lanes.clone(),
+                summary: Some(summary),
+            }
+        };
+        state.emit_ui_event(MODE_PROGRESS_EVENT, &event);
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct StoredSwarmRun {
     pub workspace_roots: Vec<PathBuf>,
     pub merged_overlay: Option<Arc<WorkspaceOverlay>>,
     pub verify_outcome: Option<VerifySlotOutcome>,
     pub conflict_files: Vec<String>,
+    pub verify_slot: Arc<VerifySlot>,
+    pub(crate) live_progress: Option<Arc<SwarmProgressTracker>>,
+    pub last_accessed_seq: u64,
+}
+
+fn register_swarm_run(state: &AppState, run_id: &str, mut stored: StoredSwarmRun) {
+    let active_ids: HashSet<String> = state
+        .swarm_cancels
+        .lock()
+        .map(|g| g.keys().cloned().collect())
+        .unwrap_or_default();
+    if let Ok(mut guard) = state.swarm_runs.lock() {
+        evict_lru_inactive(
+            &mut guard,
+            SWARM_MAX_STORED_RUNS,
+            run_id,
+            |id, entry| active_ids.contains(id) || entry.live_progress.is_some(),
+            |entry| entry.last_accessed_seq,
+        );
+        stored.last_accessed_seq = next_lru_seq();
+        guard.insert(run_id.to_string(), stored);
+    }
+}
+
+fn get_swarm_progress_tracker(state: &AppState, run_id: &str) -> Option<Arc<SwarmProgressTracker>> {
+    state
+        .swarm_runs
+        .lock()
+        .ok()
+        .and_then(|g| g.get(run_id).and_then(|s| s.live_progress.clone()))
 }
 
 #[derive(Debug, Clone)]
@@ -473,22 +705,20 @@ pub async fn run_swarm_impl(
 
     append_arena_session_message(state, &input.session_id, MessageRole::User, &prompt);
 
-    if let Ok(mut guard) = state.swarm_runs.lock() {
-        if guard.len() >= 10 {
-            if let Some(oldest) = guard.keys().next().cloned() {
-                guard.remove(&oldest);
-            }
-        }
-        guard.insert(
-            run_id.clone(),
-            StoredSwarmRun {
-                workspace_roots: workspace_roots.clone(),
-                merged_overlay: None,
-                verify_outcome: None,
-                conflict_files: Vec::new(),
-            },
-        );
-    }
+    let verify_slot = Arc::new(VerifySlot::new(state.data_dir.join("swarm-verify-slots")));
+    register_swarm_run(
+        state,
+        &run_id,
+        StoredSwarmRun {
+            workspace_roots: workspace_roots.clone(),
+            merged_overlay: None,
+            verify_outcome: None,
+            conflict_files: Vec::new(),
+            verify_slot,
+            live_progress: None,
+            last_accessed_seq: next_lru_seq(),
+        },
+    );
 
     let control = SwarmRunControl {
         cancel: CancellationToken::new(),
@@ -575,12 +805,26 @@ pub fn cancel_swarm_worker_impl(
             ..Default::default()
         },
     );
+    if let Some(tracker) = get_swarm_progress_tracker(state, run_id) {
+        tracker.transition_worker_and_flush(
+            state,
+            worker_id,
+            "running",
+            "Worker cancelled".to_string(),
+            |lane| {
+                lane.status = ModeLaneState::Cancelled;
+                lane.current_activity = "Cancelled".to_string();
+            },
+        );
+    }
     let record = state
         .db
         .get_swarm_run(run_id)
         .map_err(|e| e.to_string())?
         .ok_or_else(|| format!("Swarm run '{run_id}' not found."))?;
-    emit_swarm_progress(state, &record, record.status.as_str(), "Worker cancelled");
+    if get_swarm_progress_tracker(state, run_id).is_none() {
+        emit_swarm_progress(state, &record, record.status.as_str(), "Worker cancelled");
+    }
     Ok(build_swarm_view(state, record))
 }
 
@@ -668,13 +912,14 @@ pub fn apply_swarm_run_impl(state: &AppState, run_id: &str) -> Result<ApplySwarm
         return Err("Wait for Swarm workers to finish integrating before applying.".to_string());
     }
     let (overlay, roots) = {
-        let guard = state
+        let mut guard = state
             .swarm_runs
             .lock()
             .map_err(|_| "Swarm runs lock poisoned.".to_string())?;
         let stored = guard
-            .get(run_id)
+            .get_mut(run_id)
             .ok_or_else(|| format!("Swarm overlay for '{run_id}' not found in memory."))?;
+        stored.last_accessed_seq = next_lru_seq();
         let overlay = stored
             .merged_overlay
             .clone()
@@ -806,6 +1051,13 @@ async fn execute_swarm_pipeline_inner(
     worker_runner: Arc<dyn SwarmWorkerRunner>,
     conflict_merger: &dyn SwarmConflictMerger,
 ) -> Result<SwarmRunView, String> {
+    let verify_slot = state
+        .swarm_runs
+        .lock()
+        .ok()
+        .and_then(|g| g.get(run_id).map(|s| Arc::clone(&s.verify_slot)))
+        .unwrap_or_else(|| Arc::new(VerifySlot::new(state.data_dir.join("swarm-verify-slots"))));
+
     let mut record = state
         .db
         .get_swarm_run(run_id)
@@ -909,11 +1161,30 @@ async fn execute_swarm_pipeline_inner(
             },
         )
         .map_err(|e| e.to_string())?;
-    emit_swarm_progress(
+
+    let live_progress = Arc::new(SwarmProgressTracker::new(
+        run_id.to_string(),
+        isolation,
+        &workers,
+        SWARM_PROGRESS_THROTTLE_INTERVAL,
+    ));
+    register_swarm_run(
         state,
-        &record,
+        run_id,
+        StoredSwarmRun {
+            workspace_roots: workspace_roots.to_vec(),
+            merged_overlay: None,
+            verify_outcome: None,
+            conflict_files: Vec::new(),
+            verify_slot: Arc::clone(&verify_slot),
+            live_progress: Some(Arc::clone(&live_progress)),
+            last_accessed_seq: next_lru_seq(),
+        },
+    );
+    live_progress.transition_phase_and_flush(
+        state,
         "running",
-        &format!("Planned {} workstreams", workers.len()),
+        format!("Planned {} workstreams", workers.len()),
     );
 
     // Step 2: Execute DAG waves in parallel via JoinSet + reactive session_mailbox handoffs
@@ -925,10 +1196,12 @@ async fn execute_swarm_pipeline_inner(
             break;
         }
         let mut wave_overlays: HashMap<usize, Arc<WorkspaceOverlay>> = HashMap::new();
+        let mut wave_worker_ids: Vec<String> = Vec::with_capacity(wave.len());
         let mut join_set = JoinSet::new();
 
         for idx in wave {
             let worker = workers[idx].clone();
+            wave_worker_ids.push(worker.id.clone());
             let overlay = Arc::new(WorkspaceOverlay::new());
             wave_overlays.insert(idx, Arc::clone(&overlay));
 
@@ -976,14 +1249,11 @@ async fn execute_swarm_pipeline_inner(
             });
         }
 
-        if let Ok(Some(fresh)) = state.db.get_swarm_run(run_id) {
-            emit_swarm_progress(
-                state,
-                &fresh,
-                "running",
-                &format!("Running {} worker(s) in parallel…", join_set.len()),
-            );
-        }
+        live_progress.transition_wave_running_and_flush(
+            state,
+            &wave_worker_ids,
+            format!("Running {} worker(s) in parallel…", join_set.len()),
+        );
 
         let mut wave_results = Vec::new();
         while let Some(joined) = join_set.join_next().await {
@@ -1030,6 +1300,24 @@ async fn execute_swarm_pipeline_inner(
                     );
                     worker_summaries_by_handle.insert(worker.handle.clone(), summary_clean.clone());
                     worker_overlays.push((worker.handle.clone(), worker.id.clone(), overlay));
+                    live_progress.transition_worker_and_flush(
+                        state,
+                        &worker.id,
+                        "running",
+                        format!("@{} finished", worker.handle),
+                        |lane| {
+                            lane.status = ModeLaneState::Succeeded;
+                            lane.current_activity = truncate_chars(&summary_clean, 96);
+                            lane.files_touched = files_touched;
+                            lane.added_lines = added_lines;
+                            lane.removed_lines = removed_lines;
+                            lane.elapsed_ms = out.elapsed_ms;
+                            lane.input_tokens = out.input_tokens;
+                            lane.output_tokens = out.output_tokens;
+                            lane.cost_usd = out.cost_usd;
+                            lane.error = None;
+                        },
+                    );
 
                     // Post fallback handoff into Phase 8 session_mailbox for any downstream dependent
                     // (or coordinator) that this worker did not already message directly via send_session_message.
@@ -1108,15 +1396,25 @@ async fn execute_swarm_pipeline_inner(
                         MessageRole::Assistant,
                         &format!("Worker failed: {err}"),
                     );
+                    let lane_state = match status {
+                        SwarmWorkerStatus::Cancelled => ModeLaneState::Cancelled,
+                        _ => ModeLaneState::Failed,
+                    };
+                    live_progress.transition_worker_and_flush(
+                        state,
+                        &worker.id,
+                        "running",
+                        format!("@{} finished", worker.handle),
+                        |lane| {
+                            lane.status = lane_state;
+                            lane.current_activity = err.clone();
+                            lane.files_touched = files_touched;
+                            lane.added_lines = added_lines;
+                            lane.removed_lines = removed_lines;
+                            lane.error = Some(err);
+                        },
+                    );
                 }
-            }
-            if let Ok(Some(fresh)) = state.db.get_swarm_run(run_id) {
-                emit_swarm_progress(
-                    state,
-                    &fresh,
-                    "running",
-                    &format!("@{} finished", worker.handle),
-                );
             }
         }
     }
@@ -1133,7 +1431,13 @@ async fn execute_swarm_pipeline_inner(
                 },
             )
             .map_err(|e| e.to_string())?;
-        emit_swarm_progress(state, &updated, "cancelled", "Swarm cancelled");
+        if let Ok(mut guard) = state.swarm_runs.lock() {
+            if let Some(stored) = guard.get_mut(run_id) {
+                stored.live_progress = None;
+                stored.last_accessed_seq = next_lru_seq();
+            }
+        }
+        live_progress.transition_phase_and_flush(state, "cancelled", "Swarm cancelled".to_string());
         return Ok(build_swarm_view(state, updated));
     }
 
@@ -1148,7 +1452,11 @@ async fn execute_swarm_pipeline_inner(
             },
         )
         .map_err(|e| e.to_string())?;
-    emit_swarm_progress(state, &record, "integrating", "Integrating worker patches…");
+    live_progress.transition_phase_and_flush(
+        state,
+        "integrating",
+        "Integrating worker patches…".to_string(),
+    );
 
     let primary_root = workspace_roots.first().cloned();
     let (merged_overlay, conflict_files, graft_rationale) = integrate_worker_overlays(
@@ -1168,7 +1476,7 @@ async fn execute_swarm_pipeline_inner(
     let verify_cmd_owned = record.verify_command.clone();
     let verify_outcome =
         if let (Some(cmd), Some(root)) = (verify_cmd_owned.as_deref(), primary_root.as_deref()) {
-            record = state
+            state
                 .db
                 .update_swarm_run(
                     run_id,
@@ -1178,14 +1486,12 @@ async fn execute_swarm_pipeline_inner(
                     },
                 )
                 .map_err(|e| e.to_string())?;
-            emit_swarm_progress(
+            live_progress.transition_phase_and_flush(
                 state,
-                &record,
                 "verifying",
-                &format!("Verifying integrated Swarm ({cmd})…"),
+                format!("Verifying integrated Swarm ({cmd})…"),
             );
-            let slot = VerifySlot::new(state.data_dir.join("swarm-verify-slots"));
-            match slot
+            match verify_slot
                 .verify_overlay(
                     root,
                     &merged_overlay,
@@ -1237,17 +1543,19 @@ async fn execute_swarm_pipeline_inner(
     }
     let integration_summary = summary_parts.join(" ");
 
-    if let Ok(mut guard) = state.swarm_runs.lock() {
-        guard.insert(
-            run_id.to_string(),
-            StoredSwarmRun {
-                workspace_roots: workspace_roots.to_vec(),
-                merged_overlay: Some(merged_overlay),
-                verify_outcome: verify_outcome.clone(),
-                conflict_files,
-            },
-        );
-    }
+    register_swarm_run(
+        state,
+        run_id,
+        StoredSwarmRun {
+            workspace_roots: workspace_roots.to_vec(),
+            merged_overlay: Some(merged_overlay),
+            verify_outcome: verify_outcome.clone(),
+            conflict_files,
+            verify_slot,
+            live_progress: None,
+            last_accessed_seq: next_lru_seq(),
+        },
+    );
 
     let final_record = state
         .db
@@ -1286,7 +1594,7 @@ async fn execute_swarm_pipeline_inner(
         false,
     );
 
-    emit_swarm_progress(state, &final_record, "ready", &integration_summary);
+    live_progress.transition_phase_and_flush(state, "ready", integration_summary);
 
     if let Some(handle) = app {
         notify_if_unfocused(
@@ -1500,9 +1808,11 @@ struct SwarmWorkerToolExecutor {
     run_id: String,
     project_id: String,
     parent_session_id: String,
+    worker_id: String,
     worker_session_id: String,
     worker_handle: String,
     sibling_sessions: BTreeMap<String, String>,
+    live_progress: Option<Arc<SwarmProgressTracker>>,
 }
 
 impl SwarmWorkerToolExecutor {
@@ -1522,6 +1832,7 @@ impl SwarmWorkerToolExecutor {
                 sibling_sessions.insert(w.handle.to_ascii_lowercase(), w.session_id);
             }
         }
+        let live_progress = get_swarm_progress_tracker(&state, &run_id);
         Self {
             suite,
             isolation,
@@ -1529,9 +1840,11 @@ impl SwarmWorkerToolExecutor {
             run_id,
             project_id,
             parent_session_id,
+            worker_id: worker.id.clone(),
             worker_session_id: worker.session_id.clone(),
             worker_handle: worker.handle.clone(),
             sibling_sessions,
+            live_progress,
         }
     }
 
@@ -1624,17 +1937,18 @@ impl SwarmWorkerToolExecutor {
         }
 
         let target_summary = delivered_labels.join(", ");
-        if let Ok(Some(fresh)) = self.state.db.get_swarm_run(&self.run_id) {
-            emit_swarm_progress(
+        let activity_msg = format!(
+            "@{} → {} ({})",
+            self.worker_handle,
+            target_summary,
+            parsed.kind.as_str()
+        );
+        if let Some(tracker) = &self.live_progress {
+            tracker.update_worker_activity_and_flush(
                 &self.state,
-                &fresh,
-                "running",
-                &format!(
-                    "@{} → {} ({})",
-                    self.worker_handle,
-                    target_summary,
-                    parsed.kind.as_str()
-                ),
+                &self.worker_id,
+                format!("Messaged {target_summary}"),
+                activity_msg,
             );
         }
 
@@ -1882,8 +2196,11 @@ async fn run_http_swarm_worker(
     let final_text = Arc::new(StdMutex::new(String::new()));
     let final_text_ev = Arc::clone(&final_text);
     let state_ev = state.clone();
-    let run_id_ev = run_id.to_string();
+    let live_progress_ev = get_swarm_progress_tracker(state, run_id);
+    let worker_id_ev = worker.id.clone();
     let handle_ev = worker.handle.clone();
+    let overlay_ev = Arc::clone(&overlay);
+    let primary_root_ev = workspace_roots.first().cloned();
 
     let turn = run_ephemeral_loop(
         ctx,
@@ -1904,23 +2221,35 @@ async fn run_http_swarm_worker(
                 ..
             } => {
                 let activity = format_tool_activity(&name, &arguments_json);
-                if let Ok(Some(fresh)) = state_ev.db.get_swarm_run(&run_id_ev) {
-                    emit_swarm_progress(
+                if let Some(tracker) = &live_progress_ev {
+                    let summary = format!("@{handle_ev} · {activity}");
+                    tracker.update_worker_activity_throttled(
                         &state_ev,
-                        &fresh,
-                        "running",
-                        &format!("@{handle_ev} · {activity}"),
+                        &worker_id_ev,
+                        activity,
+                        None,
+                        summary,
+                        Instant::now(),
                     );
                 }
             }
             TurnEvent::ToolResult { name, .. } => {
                 let activity = post_tool_status_phrase(&name);
-                if let Ok(Some(fresh)) = state_ev.db.get_swarm_run(&run_id_ev) {
-                    emit_swarm_progress(
+                if let Some(tracker) = &live_progress_ev {
+                    let diff_stats = if tool_may_mutate_overlay(&name) {
+                        let diffs = overlay_ev.compute_diffs(primary_root_ev.as_deref());
+                        Some(summarize_diffs(&diffs))
+                    } else {
+                        None
+                    };
+                    let summary = format!("@{handle_ev} · {activity}");
+                    tracker.update_worker_activity_throttled(
                         &state_ev,
-                        &fresh,
-                        "running",
-                        &format!("@{handle_ev} · {activity}"),
+                        &worker_id_ev,
+                        activity,
+                        diff_stats,
+                        summary,
+                        Instant::now(),
                     );
                 }
             }
@@ -1971,10 +2300,19 @@ async fn run_acp_swarm_worker(
                 .data_dir
                 .join("swarm-acp-shadows")
                 .join(format!("{run_id}-{}", worker.handle));
-            std::fs::create_dir_all(&dir)
-                .map_err(|err| format!("Failed to create ACP swarm shadow dir: {err}"))?;
-            sync_workspace_into_slot(root, &dir)
-                .map_err(|err| format!("Failed to sync ACP swarm shadow workspace: {err}"))?;
+            let root_owned = root.to_path_buf();
+            let dir_owned = dir.clone();
+            tokio::task::spawn_blocking(move || -> Result<(), String> {
+                std::fs::create_dir_all(&dir_owned)
+                    .map_err(|err| format!("Failed to create ACP swarm shadow dir: {err}"))?;
+                if let Err(err) = sync_workspace_into_slot(&root_owned, &dir_owned) {
+                    let _ = std::fs::remove_dir_all(&dir_owned);
+                    return Err(format!("Failed to sync ACP swarm shadow workspace: {err}"));
+                }
+                Ok(())
+            })
+            .await
+            .map_err(|err| format!("ACP swarm shadow sync task failed: {err}"))??;
             shadow_dir = Some(dir.clone());
             dir
         }
@@ -2037,7 +2375,8 @@ async fn run_acp_swarm_worker(
         );
         let (_reg, mut rx) = state.acp.register_turn_listener(&created.session_id);
         let state_ev = state.clone();
-        let run_id_ev = run_id.to_string();
+        let live_progress_ev = get_swarm_progress_tracker(state, run_id);
+        let worker_id_ev = worker.id.clone();
         let handle_ev = worker.handle.clone();
         let is_readonly = isolation == IsolationLevel::SharedReadOnly;
         let project_policy = resolve_effective_policy(&state.db, project_id)?;
@@ -2062,12 +2401,15 @@ async fn run_acp_swarm_worker(
                     }) => {
                         let activity =
                             format_acp_activity(&title, kind.as_deref(), raw_input.as_ref());
-                        if let Ok(Some(fresh)) = state_ev.db.get_swarm_run(&run_id_ev) {
-                            emit_swarm_progress(
+                        if let Some(tracker) = &live_progress_ev {
+                            let summary = format!("@{handle_ev} · {activity}");
+                            tracker.update_worker_activity_throttled(
                                 &state_ev,
-                                &fresh,
-                                "running",
-                                &format!("@{handle_ev} · {activity}"),
+                                &worker_id_ev,
+                                activity,
+                                None,
+                                summary,
+                                Instant::now(),
                             );
                         }
                     }
@@ -2113,9 +2455,13 @@ async fn run_acp_swarm_worker(
     }
     .await;
 
-    if let (Some(root), Some(dir)) = (primary_root.as_deref(), shadow_dir.as_deref()) {
-        let _ = capture_directory_changes_into_overlay(root, dir, &overlay);
-        let _ = std::fs::remove_dir_all(dir);
+    if let (Some(root), Some(dir)) = (primary_root.clone(), shadow_dir.take()) {
+        let overlay_capture = Arc::clone(&overlay);
+        let _ = tokio::task::spawn_blocking(move || {
+            let _ = capture_directory_changes_into_overlay(&root, &dir, &overlay_capture);
+            let _ = std::fs::remove_dir_all(&dir);
+        })
+        .await;
     }
     outcome
 }
@@ -2255,32 +2601,30 @@ fn build_swarm_view(state: &AppState, record: SwarmRunRecord) -> SwarmRunView {
         })
         .collect();
 
+    let stored_snapshot = state.swarm_runs.lock().ok().and_then(|mut g| {
+        g.get_mut(&record.id).map(|stored| {
+            stored.last_accessed_seq = next_lru_seq();
+            (
+                stored.merged_overlay.clone(),
+                stored.workspace_roots.first().cloned(),
+                stored.verify_outcome.clone(),
+                stored.conflict_files.clone(),
+            )
+        })
+    });
     let (merged_diffs, files_touched, added_lines, removed_lines, verify_outcome, conflict_files) =
-        state
-            .swarm_runs
-            .lock()
-            .ok()
-            .and_then(|g| {
-                g.get(&record.id).map(|stored| {
-                    let diffs = stored
-                        .merged_overlay
-                        .as_ref()
-                        .map(|ov| {
-                            ov.compute_diffs(stored.workspace_roots.first().map(PathBuf::as_path))
-                        })
-                        .unwrap_or_default();
-                    let (f, a, r) = summarize_diffs(&diffs);
-                    (
-                        diffs,
-                        f,
-                        a,
-                        r,
-                        stored.verify_outcome.clone(),
-                        stored.conflict_files.clone(),
-                    )
-                })
-            })
-            .unwrap_or_else(|| (Vec::new(), 0, 0, 0, None, Vec::new()));
+        if let Some((merged_overlay, primary_root, verify_outcome, conflict_files)) =
+            stored_snapshot
+        {
+            let diffs = merged_overlay
+                .as_ref()
+                .map(|ov| ov.compute_diffs(primary_root.as_deref()))
+                .unwrap_or_default();
+            let (f, a, r) = summarize_diffs(&diffs);
+            (diffs, f, a, r, verify_outcome, conflict_files)
+        } else {
+            (Vec::new(), 0, 0, 0, None, Vec::new())
+        };
 
     let isolation = str_to_isolation(&record.isolation);
     let applied = record.status == SwarmRunStatus::Applied || record.applied_at_ms.is_some();
@@ -2315,54 +2659,54 @@ fn build_swarm_view(state: &AppState, record: SwarmRunRecord) -> SwarmRunView {
     }
 }
 
+fn worker_record_to_lane(w: &SwarmWorkerRecord) -> ModeLaneStatus {
+    ModeLaneStatus {
+        lane_id: w.id.clone(),
+        label: format!("@{}", w.handle),
+        provider_id: w.provider_id.clone(),
+        model_id: w.model_id.clone(),
+        status: match w.status {
+            SwarmWorkerStatus::Queued => ModeLaneState::Pending,
+            SwarmWorkerStatus::Running => ModeLaneState::Running,
+            SwarmWorkerStatus::Succeeded => ModeLaneState::Succeeded,
+            SwarmWorkerStatus::Failed => ModeLaneState::Failed,
+            SwarmWorkerStatus::Cancelled => ModeLaneState::Cancelled,
+        },
+        current_activity: w
+            .error
+            .clone()
+            .or_else(|| w.summary.clone().map(|s| truncate_chars(&s, 96)))
+            .unwrap_or_else(|| match w.status {
+                SwarmWorkerStatus::Queued if !w.depends_on.is_empty() => format!(
+                    "Waiting for {}",
+                    w.depends_on
+                        .iter()
+                        .map(|d| format!("@{d}"))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+                SwarmWorkerStatus::Queued => "Queued".to_string(),
+                SwarmWorkerStatus::Running => "Working…".to_string(),
+                SwarmWorkerStatus::Succeeded => "Completed".to_string(),
+                SwarmWorkerStatus::Failed => "Failed".to_string(),
+                SwarmWorkerStatus::Cancelled => "Cancelled".to_string(),
+            }),
+        files_touched: w.files_touched,
+        added_lines: w.added_lines,
+        removed_lines: w.removed_lines,
+        verify_passed: None,
+        lsp_errors: None,
+        elapsed_ms: w.elapsed_ms,
+        input_tokens: w.input_tokens,
+        output_tokens: w.output_tokens,
+        cost_usd: w.cost_usd,
+        preview_text: w.role.clone(),
+        error: w.error.clone(),
+    }
+}
+
 fn emit_swarm_progress(state: &AppState, record: &SwarmRunRecord, phase: &str, summary: &str) {
-    let lanes: Vec<ModeLaneStatus> = record
-        .workers
-        .iter()
-        .map(|w| ModeLaneStatus {
-            lane_id: w.id.clone(),
-            label: format!("@{}", w.handle),
-            provider_id: w.provider_id.clone(),
-            model_id: w.model_id.clone(),
-            status: match w.status {
-                SwarmWorkerStatus::Queued => ModeLaneState::Pending,
-                SwarmWorkerStatus::Running => ModeLaneState::Running,
-                SwarmWorkerStatus::Succeeded => ModeLaneState::Succeeded,
-                SwarmWorkerStatus::Failed => ModeLaneState::Failed,
-                SwarmWorkerStatus::Cancelled => ModeLaneState::Cancelled,
-            },
-            current_activity: w
-                .error
-                .clone()
-                .or_else(|| w.summary.clone().map(|s| truncate_chars(&s, 96)))
-                .unwrap_or_else(|| match w.status {
-                    SwarmWorkerStatus::Queued if !w.depends_on.is_empty() => format!(
-                        "Waiting for {}",
-                        w.depends_on
-                            .iter()
-                            .map(|d| format!("@{d}"))
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    ),
-                    SwarmWorkerStatus::Queued => "Queued".to_string(),
-                    SwarmWorkerStatus::Running => "Working…".to_string(),
-                    SwarmWorkerStatus::Succeeded => "Completed".to_string(),
-                    SwarmWorkerStatus::Failed => "Failed".to_string(),
-                    SwarmWorkerStatus::Cancelled => "Cancelled".to_string(),
-                }),
-            files_touched: w.files_touched,
-            added_lines: w.added_lines,
-            removed_lines: w.removed_lines,
-            verify_passed: None,
-            lsp_errors: None,
-            elapsed_ms: w.elapsed_ms,
-            input_tokens: w.input_tokens,
-            output_tokens: w.output_tokens,
-            cost_usd: w.cost_usd,
-            preview_text: w.role.clone(),
-            error: w.error.clone(),
-        })
-        .collect();
+    let lanes: Vec<ModeLaneStatus> = record.workers.iter().map(worker_record_to_lane).collect();
 
     state.emit_ui_event(
         MODE_PROGRESS_EVENT,
@@ -3082,5 +3426,139 @@ mod tests {
             matches!(inj_ref, ToolExecutionOutcome::Error { ref message } if message.contains("injection scanner")),
             "expected prompt-injection context_ref to be blocked, got {inj_ref:?}"
         );
+    }
+
+    #[test]
+    fn swarm_progress_tracker_throttles_rapid_tool_events_and_flushes_transitions() {
+        let (_data, _ws_dir, state, _project_id, _session_id) = setup_swarm_env();
+        let emitted: Arc<StdMutex<Vec<serde_json::Value>>> = Arc::new(StdMutex::new(Vec::new()));
+        let emitted_cb = Arc::clone(&emitted);
+        state.set_ui_event_emitter(Arc::new(move |event_name, payload| {
+            if event_name == MODE_PROGRESS_EVENT {
+                emitted_cb.lock().unwrap().push(payload);
+            }
+        }));
+
+        let worker = SwarmWorkerRecord {
+            id: "worker-1".to_string(),
+            run_id: "swarm-1".to_string(),
+            session_id: "sess-1".to_string(),
+            handle: "backend".to_string(),
+            role: "backend".to_string(),
+            brief: "Build API".to_string(),
+            owned_paths: vec!["backend.ts".to_string()],
+            depends_on: Vec::new(),
+            provider_id: "openai".to_string(),
+            model_id: "gpt-5.6-luna".to_string(),
+            model_label: "GPT-5.6-Luna".to_string(),
+            status: SwarmWorkerStatus::Queued,
+            files_touched: 0,
+            added_lines: 0,
+            removed_lines: 0,
+            elapsed_ms: 0,
+            input_tokens: 0,
+            output_tokens: 0,
+            cost_usd: None,
+            summary: None,
+            error: None,
+        };
+
+        let tracker = SwarmProgressTracker::new(
+            "swarm-1".to_string(),
+            IsolationLevel::OverlayCow,
+            &[worker],
+            Duration::from_millis(150),
+        );
+        let base = Instant::now();
+
+        // First tool event emits immediately.
+        assert!(tracker.update_worker_activity_throttled(
+            &state,
+            "worker-1",
+            "Reading a.ts".to_string(),
+            None,
+            "@backend · Reading a.ts".to_string(),
+            base,
+        ));
+        // Rapid burst within 150ms is coalesced (skipped), while live stats still update in memory.
+        assert!(!tracker.update_worker_activity_throttled(
+            &state,
+            "worker-1",
+            "Editing b.ts".to_string(),
+            Some((1, 12, 3)),
+            "@backend · Editing b.ts".to_string(),
+            base + Duration::from_millis(40),
+        ));
+        assert!(!tracker.update_worker_activity_throttled(
+            &state,
+            "worker-1",
+            "Reading c.ts".to_string(),
+            None,
+            "@backend · Reading c.ts".to_string(),
+            base + Duration::from_millis(100),
+        ));
+        assert_eq!(emitted.lock().unwrap().len(), 1);
+
+        // Once >= 150ms passes, next event emits with latest in-memory stats.
+        assert!(tracker.update_worker_activity_throttled(
+            &state,
+            "worker-1",
+            "Reading d.ts".to_string(),
+            None,
+            "@backend · Reading d.ts".to_string(),
+            base + Duration::from_millis(160),
+        ));
+        assert_eq!(emitted.lock().unwrap().len(), 2);
+        let latest = emitted.lock().unwrap().last().cloned().unwrap();
+        assert_eq!(latest["lanes"][0]["filesTouched"], 1);
+        assert_eq!(latest["lanes"][0]["addedLines"], 12);
+        assert_eq!(latest["lanes"][0]["removedLines"], 3);
+
+        // Status transitions always flush immediately regardless of throttle window.
+        tracker.transition_worker_and_flush(
+            &state,
+            "worker-1",
+            "running",
+            "@backend finished".to_string(),
+            |lane| {
+                lane.status = ModeLaneState::Succeeded;
+                lane.current_activity = "Completed".to_string();
+            },
+        );
+        assert_eq!(emitted.lock().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn swarm_run_lru_eviction_never_evicts_active_runs() {
+        let (_data, ws_dir, state, _project_id, _session_id) = setup_swarm_env();
+        let make_run = || StoredSwarmRun {
+            workspace_roots: vec![ws_dir.path().to_path_buf()],
+            merged_overlay: None,
+            verify_outcome: None,
+            conflict_files: Vec::new(),
+            verify_slot: Arc::new(VerifySlot::new(state.data_dir.join("swarm-verify-slots"))),
+            live_progress: None,
+            last_accessed_seq: next_lru_seq(),
+        };
+
+        register_swarm_run(&state, "swarm-active-0", make_run());
+        state.swarm_cancels.lock().unwrap().insert(
+            "swarm-active-0".to_string(),
+            SwarmRunControl {
+                cancel: CancellationToken::new(),
+                worker_cancels: Arc::new(StdMutex::new(HashMap::new())),
+            },
+        );
+
+        for idx in 1..SWARM_MAX_STORED_RUNS {
+            register_swarm_run(&state, &format!("swarm-done-{idx}"), make_run());
+        }
+
+        register_swarm_run(&state, "swarm-incoming", make_run());
+        let guard = state.swarm_runs.lock().unwrap();
+        assert!(guard.contains_key("swarm-active-0"));
+        assert!(!guard.contains_key("swarm-done-1"));
+        assert!(guard.contains_key("swarm-incoming"));
+        assert_eq!(guard.len(), SWARM_MAX_STORED_RUNS);
     }
 }

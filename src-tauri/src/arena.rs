@@ -1,7 +1,8 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
 
@@ -44,7 +45,71 @@ const ARENA_MAX_ITERATIONS: u32 = 24;
 const ARENA_DEFAULT_VERIFY_TIMEOUT_SECS: u64 = 120;
 const ARENA_ACP_TURN_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 const ARENA_MAX_ACTIVITY_LOG: usize = 32;
+const ARENA_MAX_STORED_RUNS: usize = 8;
 pub const ARENA_DEFAULTS_SETTING_KEY: &str = "arena.defaults";
+
+static LRU_ACCESS_COUNTER: AtomicU64 = AtomicU64::new(1);
+
+pub(crate) fn next_lru_seq() -> u64 {
+    LRU_ACCESS_COUNTER.fetch_add(1, Ordering::Relaxed)
+}
+
+pub(crate) fn evict_lru_inactive<V>(
+    map: &mut HashMap<String, V>,
+    max_entries: usize,
+    incoming_key: &str,
+    is_active: impl Fn(&str, &V) -> bool,
+    stamp_of: impl Fn(&V) -> u64,
+) -> Vec<String> {
+    let mut evicted = Vec::new();
+    if map.contains_key(incoming_key) {
+        return evicted;
+    }
+    while map.len() >= max_entries {
+        let victim = map
+            .iter()
+            .filter(|(k, v)| k.as_str() != incoming_key && !is_active(k.as_str(), v))
+            .min_by_key(|(_, v)| stamp_of(v))
+            .map(|(k, _)| k.clone());
+        let Some(victim_key) = victim else {
+            break;
+        };
+        map.remove(&victim_key);
+        evicted.push(victim_key);
+    }
+    evicted
+}
+
+pub(crate) fn tool_may_mutate_overlay(tool_name: &str) -> bool {
+    let lower = tool_name.trim().to_ascii_lowercase();
+    if lower.is_empty() {
+        return false;
+    }
+    if matches!(
+        lower.as_str(),
+        "read_file"
+            | "glob"
+            | "glob_files"
+            | "grep"
+            | "grep_files"
+            | "web_fetch"
+            | "web_search"
+            | "send_session_message"
+            | "read_session_summary"
+            | "list_sessions"
+            | "read_session_messages"
+            | "list_dir"
+            | "view_file"
+            | "find_by_name"
+            | "grep_search"
+    ) || lower.starts_with("lsp_")
+        || lower.starts_with("browser_")
+        || lower.starts_with("todo_")
+    {
+        return false;
+    }
+    true
+}
 
 fn default_true() -> bool {
     true
@@ -198,6 +263,8 @@ pub struct StoredArenaRun {
     pub workspace_roots: Vec<PathBuf>,
     pub overlays: HashMap<String, Arc<WorkspaceOverlay>>,
     pub graft_overlay: Option<Arc<WorkspaceOverlay>>,
+    pub verify_slot: Arc<VerifySlot>,
+    pub last_accessed_seq: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -378,11 +445,12 @@ pub fn save_arena_defaults_impl(
 }
 
 pub fn get_arena_run_impl(state: &AppState, run_id: &str) -> Option<ArenaRunView> {
-    state
-        .arena_runs
-        .lock()
-        .ok()
-        .and_then(|runs| runs.get(run_id).map(|entry| entry.view.clone()))
+    state.arena_runs.lock().ok().and_then(|mut runs| {
+        runs.get_mut(run_id).map(|entry| {
+            entry.last_accessed_seq = next_lru_seq();
+            entry.view.clone()
+        })
+    })
 }
 
 pub fn cancel_arena_run_impl(state: &AppState, run_id: &str) -> bool {
@@ -581,11 +649,10 @@ async fn execute_arena_lanes(
         lanes.push(lane);
     }
 
-    // Run optional objective verification serially via VerifySlot so build caches never race.
+    // Run optional objective verification serially via one reusable per-run VerifySlot so build caches never race.
+    let verify_slot = Arc::new(VerifySlot::new(state.data_dir.join("arena-verify-slots")));
     if let (Some(cmd), Some(primary_root)) = (verify_command.as_deref(), workspace_roots.first()) {
         if isolation != IsolationLevel::SharedReadOnly && !cancel.is_cancelled() {
-            let slot_root = state.data_dir.join("arena-verify-slots");
-            let verify_slot = VerifySlot::new(slot_root);
             for (idx, lane) in lanes.iter_mut().enumerate() {
                 if lane.status != ModeLaneState::Succeeded {
                     continue;
@@ -690,13 +757,29 @@ async fn execute_arena_lanes(
         auto_graft_note: None,
     };
 
+    let active_ids: HashSet<String> = state
+        .arena_cancels
+        .lock()
+        .map(|g| g.keys().cloned().collect())
+        .unwrap_or_default();
     if let Ok(mut guard) = state.arena_runs.lock() {
-        // Keep memory bounded: retain at most the 8 most recent in-memory arena runs.
-        if guard.len() >= 8 {
-            if let Some(oldest_key) = guard.keys().next().cloned() {
-                guard.remove(&oldest_key);
-            }
-        }
+        evict_lru_inactive(
+            &mut guard,
+            ARENA_MAX_STORED_RUNS,
+            run_id,
+            |id, entry| {
+                active_ids.contains(id)
+                    || entry.view.lanes.iter().any(|l| {
+                        matches!(
+                            l.status,
+                            ModeLaneState::Pending
+                                | ModeLaneState::Running
+                                | ModeLaneState::Verifying
+                        )
+                    })
+            },
+            |entry| entry.last_accessed_seq,
+        );
         guard.insert(
             run_id.to_string(),
             StoredArenaRun {
@@ -704,6 +787,8 @@ async fn execute_arena_lanes(
                 workspace_roots: workspace_roots.to_vec(),
                 overlays,
                 graft_overlay: None,
+                verify_slot,
+                last_accessed_seq: next_lru_seq(),
             },
         );
     }
@@ -1042,8 +1127,6 @@ async fn run_lane_with_streamer(
                 if let Ok(mut log) = activity_ev.lock() {
                     push_activity(&mut log, summary.clone());
                 }
-                let diffs = overlay_ev.compute_diffs(primary_root.as_deref());
-                let (files_touched, added_lines, removed_lines) = summarize_diffs(&diffs);
                 let elapsed = started.elapsed().as_millis() as u64;
                 update_shared_lane(
                     &state_ev,
@@ -1055,9 +1138,6 @@ async fn run_lane_with_streamer(
                     |slot| {
                         slot.status = ModeLaneState::Running;
                         slot.current_activity = summary;
-                        slot.files_touched = files_touched;
-                        slot.added_lines = added_lines;
-                        slot.removed_lines = removed_lines;
                         slot.elapsed_ms = elapsed;
                     },
                 );
@@ -1076,8 +1156,12 @@ async fn run_lane_with_streamer(
                         );
                     }
                 }
-                let diffs = overlay_ev.compute_diffs(primary_root.as_deref());
-                let (files_touched, added_lines, removed_lines) = summarize_diffs(&diffs);
+                let updated_stats = if tool_may_mutate_overlay(&name) {
+                    let diffs = overlay_ev.compute_diffs(primary_root.as_deref());
+                    Some(summarize_diffs(&diffs))
+                } else {
+                    None
+                };
                 let elapsed = started.elapsed().as_millis() as u64;
                 let post_status = post_tool_status_phrase(&name);
                 update_shared_lane(
@@ -1089,9 +1173,11 @@ async fn run_lane_with_streamer(
                     lane_idx,
                     |slot| {
                         slot.current_activity = post_status;
-                        slot.files_touched = files_touched;
-                        slot.added_lines = added_lines;
-                        slot.removed_lines = removed_lines;
+                        if let Some((files_touched, added_lines, removed_lines)) = updated_stats {
+                            slot.files_touched = files_touched;
+                            slot.added_lines = added_lines;
+                            slot.removed_lines = removed_lines;
+                        }
                         slot.elapsed_ms = elapsed;
                     },
                 );
@@ -1198,13 +1284,14 @@ pub fn apply_arena_lane_impl(
     lane_id: &str,
 ) -> Result<ApplyArenaOutcome, String> {
     let (overlay, roots, project_id, session_id, lane_label) = {
-        let guard = state
+        let mut guard = state
             .arena_runs
             .lock()
             .map_err(|_| "Arena runs lock poisoned.".to_string())?;
         let stored = guard
-            .get(run_id)
+            .get_mut(run_id)
             .ok_or_else(|| format!("Arena run '{run_id}' not found or already discarded."))?;
+        stored.last_accessed_seq = next_lru_seq();
         let overlay = stored
             .overlays
             .get(lane_id)
@@ -1327,18 +1414,20 @@ async fn graft_arena_lanes_with_judge(
     input: GraftArenaInput,
     judge: &dyn ArenaGraftJudge,
 ) -> Result<ArenaRunView, String> {
-    let (view_snapshot, roots, overlays) = {
-        let guard = state
+    let (view_snapshot, roots, overlays, verify_slot) = {
+        let mut guard = state
             .arena_runs
             .lock()
             .map_err(|_| "Arena runs lock poisoned.".to_string())?;
         let stored = guard
-            .get(&input.run_id)
+            .get_mut(&input.run_id)
             .ok_or_else(|| format!("Arena run '{}' not found.", input.run_id))?;
+        stored.last_accessed_seq = next_lru_seq();
         (
             stored.view.clone(),
             stored.workspace_roots.clone(),
             stored.overlays.clone(),
+            Arc::clone(&stored.verify_slot),
         )
     };
 
@@ -1402,8 +1491,7 @@ async fn graft_arena_lanes_with_judge(
             &view_snapshot,
             &format!("Verifying combined patch ({cmd})…"),
         );
-        let slot = VerifySlot::new(state.data_dir.join("arena-verify-slots"));
-        match slot
+        match verify_slot
             .verify_overlay(
                 &primary_root,
                 &graft_overlay,
@@ -1457,13 +1545,14 @@ async fn graft_arena_lanes_with_judge(
 
 pub fn apply_arena_graft_impl(state: &AppState, run_id: &str) -> Result<ApplyArenaOutcome, String> {
     let (overlay, roots, project_id, session_id, judge_label) = {
-        let guard = state
+        let mut guard = state
             .arena_runs
             .lock()
             .map_err(|_| "Arena runs lock poisoned.".to_string())?;
         let stored = guard
-            .get(run_id)
+            .get_mut(run_id)
             .ok_or_else(|| format!("Arena run '{run_id}' not found."))?;
+        stored.last_accessed_seq = next_lru_seq();
         let overlay = stored
             .graft_overlay
             .clone()
@@ -1675,7 +1764,10 @@ pub(crate) async fn run_acp_single_prompt(
     }
     .await;
 
-    let _ = std::fs::remove_dir_all(&judge_dir);
+    let _ = tokio::task::spawn_blocking(move || {
+        let _ = std::fs::remove_dir_all(&judge_dir);
+    })
+    .await;
     outcome
 }
 
@@ -1737,12 +1829,22 @@ async fn run_single_acp_lane(
                 .data_dir
                 .join("arena-acp-shadows")
                 .join(format!("{run_id}-{lane_id}"));
-            if let Err(err) = std::fs::create_dir_all(&dir) {
-                return fail(format!("Failed to create ACP shadow dir: {err}"));
-            }
-            if let Err(err) = sync_workspace_into_slot(root, &dir) {
-                let _ = std::fs::remove_dir_all(&dir);
-                return fail(format!("Failed to sync ACP shadow workspace: {err}"));
+            let root_owned = root.to_path_buf();
+            let dir_owned = dir.clone();
+            let sync_res = tokio::task::spawn_blocking(move || -> Result<(), String> {
+                std::fs::create_dir_all(&dir_owned)
+                    .map_err(|err| format!("Failed to create ACP shadow dir: {err}"))?;
+                if let Err(err) = sync_workspace_into_slot(&root_owned, &dir_owned) {
+                    let _ = std::fs::remove_dir_all(&dir_owned);
+                    return Err(format!("Failed to sync ACP shadow workspace: {err}"));
+                }
+                Ok(())
+            })
+            .await
+            .map_err(|err| format!("ACP shadow sync task failed: {err}"))
+            .and_then(|res| res);
+            if let Err(err) = sync_res {
+                return fail(err);
             }
             shadow_dir = Some(dir.clone());
             dir
@@ -1754,8 +1856,11 @@ async fn run_single_acp_lane(
     let client = match state.acp.ensure_connected(&state.db).await {
         Ok(c) => c,
         Err(err) => {
-            if let Some(dir) = &shadow_dir {
-                let _ = std::fs::remove_dir_all(dir);
+            if let Some(dir) = shadow_dir.take() {
+                let _ = tokio::task::spawn_blocking(move || {
+                    let _ = std::fs::remove_dir_all(&dir);
+                })
+                .await;
             }
             return fail(err);
         }
@@ -1773,8 +1878,11 @@ async fn run_single_acp_lane(
     {
         Ok(res) => res,
         Err(err) => {
-            if let Some(dir) = &shadow_dir {
-                let _ = std::fs::remove_dir_all(dir);
+            if let Some(dir) = shadow_dir.take() {
+                let _ = tokio::task::spawn_blocking(move || {
+                    let _ = std::fs::remove_dir_all(&dir);
+                })
+                .await;
             }
             let msg = format_acp_error("session/new", &err, &client.stderr_tail());
             state.acp.set_last_error(Some(msg.clone()));
@@ -1937,13 +2045,22 @@ async fn run_single_acp_lane(
     drop(_reg);
     let assistant_text = pump_handle.await.unwrap_or_default();
 
-    if let (Some(root), Some(dir)) = (primary_root.as_deref(), shadow_dir.as_deref()) {
-        if let Err(err) = capture_directory_changes_into_overlay(root, dir, &overlay) {
+    if let (Some(root), Some(dir)) = (primary_root.clone(), shadow_dir.take()) {
+        let overlay_capture = Arc::clone(&overlay);
+        let capture_res = tokio::task::spawn_blocking(move || {
+            let res = capture_directory_changes_into_overlay(&root, &dir, &overlay_capture)
+                .map_err(|err| err.to_string());
+            let _ = std::fs::remove_dir_all(&dir);
+            res
+        })
+        .await
+        .map_err(|err| format!("Diff capture task failed: {err}"))
+        .and_then(|res| res);
+        if let Err(err) = capture_res {
             if let Ok(mut log) = activity_log.lock() {
                 push_activity(&mut log, format!("Diff capture warning: {err}"));
             }
         }
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     let elapsed_ms = started.elapsed().as_millis() as u64;
@@ -3752,6 +3869,8 @@ mod tests {
                 workspace_roots: vec![workspace.path().to_path_buf()],
                 overlays,
                 graft_overlay: None,
+                verify_slot: Arc::new(VerifySlot::new(state.data_dir.join("arena-verify-slots"))),
+                last_accessed_seq: next_lru_seq(),
             },
         );
 
@@ -4212,6 +4331,8 @@ mod tests {
                 workspace_roots: vec![workspace.path().to_path_buf()],
                 overlays,
                 graft_overlay: None,
+                verify_slot: Arc::new(VerifySlot::new(state.data_dir.join("arena-verify-slots"))),
+                last_accessed_seq: next_lru_seq(),
             },
         );
 
@@ -4617,5 +4738,106 @@ mod tests {
 
         let archive = ConversationArchive::load_from_db(&state.db, &session.id).unwrap();
         assert_eq!(archive.messages.len(), 3);
+    }
+
+    #[test]
+    fn tool_may_mutate_overlay_skips_readonly_tools_and_flags_mutating_tools() {
+        for ro in [
+            "read_file",
+            "glob",
+            "glob_files",
+            "grep",
+            "grep_files",
+            "lsp_diagnostics",
+            "lsp_definition",
+            "lsp_references",
+            "web_fetch",
+            "web_search",
+            "browser_open",
+            "browser_snapshot",
+            "send_session_message",
+            "read_session_summary",
+            "list_sessions",
+            "todo_read",
+            "todo_write",
+        ] {
+            assert!(
+                !tool_may_mutate_overlay(ro),
+                "expected read-only tool '{ro}' to skip overlay diff refresh"
+            );
+        }
+
+        for mutating in [
+            "write_file",
+            "edit",
+            "edit_file",
+            "delete_file",
+            "apply_patch",
+        ] {
+            assert!(
+                tool_may_mutate_overlay(mutating),
+                "expected mutating tool '{mutating}' to refresh overlay diffs"
+            );
+        }
+    }
+
+    #[test]
+    fn lru_eviction_never_evicts_active_entries_and_evicts_oldest_completed() {
+        #[derive(Debug)]
+        struct Entry {
+            active: bool,
+            stamp: u64,
+        }
+
+        let mut map: HashMap<String, Entry> = HashMap::new();
+        map.insert(
+            "run-active-oldest".to_string(),
+            Entry {
+                active: true,
+                stamp: 1,
+            },
+        );
+        map.insert(
+            "run-done-old".to_string(),
+            Entry {
+                active: false,
+                stamp: 2,
+            },
+        );
+        map.insert(
+            "run-done-recent".to_string(),
+            Entry {
+                active: false,
+                stamp: 10,
+            },
+        );
+
+        let evicted =
+            evict_lru_inactive(&mut map, 3, "run-incoming", |_k, v| v.active, |v| v.stamp);
+        assert_eq!(evicted, vec!["run-done-old".to_string()]);
+        assert!(map.contains_key("run-active-oldest"));
+        assert!(map.contains_key("run-done-recent"));
+        assert!(!map.contains_key("run-done-old"));
+
+        // When all entries are active, eviction refuses to drop any active overlay.
+        let mut all_active: HashMap<String, Entry> = HashMap::new();
+        for i in 1..=3u64 {
+            all_active.insert(
+                format!("active-{i}"),
+                Entry {
+                    active: true,
+                    stamp: i,
+                },
+            );
+        }
+        let evicted_active = evict_lru_inactive(
+            &mut all_active,
+            3,
+            "active-4",
+            |_k, v| v.active,
+            |v| v.stamp,
+        );
+        assert!(evicted_active.is_empty());
+        assert_eq!(all_active.len(), 3);
     }
 }
