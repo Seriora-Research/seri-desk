@@ -65,10 +65,10 @@ use crate::credentials::{
     CredentialAccountsOverview, SubscriptionAccountView,
 };
 use crate::desktop::{
-    check_for_updates_impl, get_desktop_preferences_impl, install_available_update_impl,
-    normalize_desktop_preferences, notify_if_unfocused, relaunch_app_impl,
-    sync_quick_launcher_shortcut, sync_system_tray, update_desktop_preferences_impl,
-    DesktopPreferences, UpdateCheckResult, UpdateInstallResult,
+    check_for_updates_impl, finish_startup_impl, get_desktop_preferences_impl,
+    install_available_update_impl, normalize_desktop_preferences, notify_if_unfocused,
+    relaunch_app_impl, sync_quick_launcher_shortcut, sync_system_tray,
+    update_desktop_preferences_impl, DesktopPreferences, UpdateCheckResult, UpdateInstallResult,
 };
 use crate::diagnostics::{
     clear_trajectories_impl, export_trajectories_jsonl_impl, get_trajectory_config_impl,
@@ -1793,6 +1793,13 @@ pub async fn install_available_update(
 #[specta::specta]
 pub async fn relaunch_app(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
     relaunch_app_impl(&app, &state).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn finish_startup(app: AppHandle) -> Result<(), String> {
+    finish_startup_impl(&app);
+    Ok(())
 }
 
 #[tauri::command]

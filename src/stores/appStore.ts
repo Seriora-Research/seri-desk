@@ -657,6 +657,7 @@ export interface AppActions {
   handleUpdateProgressEvent: (event: UpdateProgressEvent) => void;
   installAvailableUpdate: () => Promise<UpdateInstallResult_Serialize | null>;
   relaunchApp: () => Promise<void>;
+  finishStartup: () => Promise<void>;
   dismissUpdateBanner: (version: string) => void;
   loadWebSearchConfig: () => Promise<WebSearchConfigView_Serialize>;
   saveWebSearchConfig: (
@@ -4328,6 +4329,14 @@ export function createAppStore(
           await client.relaunchApp();
         } catch (err) {
           set({ updateInstallError: formatError(err) });
+        }
+      },
+
+      async finishStartup() {
+        try {
+          await client.finishStartup();
+        } catch {
+          // Startup reveal also has a Rust-side fallback timer.
         }
       },
 

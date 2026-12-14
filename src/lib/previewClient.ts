@@ -3750,6 +3750,7 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
         await seed.onRelaunchApp();
       }
     },
+    async finishStartup() {},
     async getWebSearchConfig() {
       return { ...webSearchConfig };
     },
