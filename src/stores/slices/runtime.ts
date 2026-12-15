@@ -3,6 +3,7 @@ import type {
   ModeProgressEvent_Deserialize,
   PlanRecord_Serialize,
   ReasoningEffort,
+  SessionMailRecord_Serialize,
   SessionSummary,
   SessionSummary_Serialize,
   SessionTranscriptView_Serialize,
@@ -15,6 +16,7 @@ import {
   getVisibleCatalogModels,
   resolveModelExecutionState,
   resolveSelectedModelForSession,
+  type SelectedModel,
   type SubagentActivityItem,
   type ToolActivityItem,
 } from "../../features/chat/chatModels";
@@ -63,6 +65,8 @@ export function createStoreSliceContext(
   const checkedNoPersistentSessions = new Set<string>();
   const checkedNoSwarmSessions = new Set<string>();
   const inFlightCheckpoints = new Map<string, Promise<CheckpointRecord[]>>();
+  const inFlightTranscripts = new Map<string, Promise<SessionTranscriptView_Serialize | null>>();
+  const inFlightMail = new Map<string, Promise<SessionMailRecord_Serialize[]>>();
 
   const nextDesktopPrefsSeq = (): number => {
     desktopPrefsSeq += 1;
@@ -130,6 +134,8 @@ export function createStoreSliceContext(
     checkedNoPersistentSessions.delete(sessionId);
     checkedNoSwarmSessions.delete(sessionId);
     inFlightCheckpoints.delete(sessionId);
+    inFlightTranscripts.delete(sessionId);
+    inFlightMail.delete(sessionId);
     liveStreamStore.getState().clearSessionLiveState(sessionId, { removeEntry: true });
   };
 
@@ -614,6 +620,24 @@ export function createStoreSliceContext(
     }
   };
 
+  const selectedModelsEqual = (a: SelectedModel | null, b: SelectedModel | null): boolean => {
+    if (a === b) return true;
+    if (!a || !b) return false;
+    return (
+      a.providerId === b.providerId &&
+      a.modelId === b.modelId &&
+      a.credentialKind === b.credentialKind &&
+      a.credentialId === b.credentialId &&
+      a.accountLabel === b.accountLabel &&
+      a.displayName === b.displayName &&
+      a.contextWindow === b.contextWindow &&
+      a.reasoning.type === b.reasoning.type &&
+      a.contextTiers.length === b.contextTiers.length &&
+      a.speedTiers.length === b.speedTiers.length &&
+      a.modelTier === b.modelTier
+    );
+  };
+
   const reconcileSelectedModel = () => {
     const state = get();
     const available = getAvailableCatalogModels(
@@ -624,15 +648,26 @@ export function createStoreSliceContext(
       state.localDiscoveries,
     );
     const visible = getVisibleCatalogModels(available, state.modelVisibility);
-    const activeSessions = state.sessionsByProject[state.activeProjectId] ?? [];
-    const activeSession =
-      activeSessions.find((session) => session.id === state.activeSessionId) ?? null;
-    const nextModel = resolveSelectedModelForSession(visible, state.selectedModel, activeSession);
+    const activeSession = state.activeSessionId
+      ? (state.sessionsById[state.activeSessionId] ?? null)
+      : null;
+    const resolved = resolveSelectedModelForSession(visible, state.selectedModel, activeSession);
+    const nextModel = selectedModelsEqual(state.selectedModel, resolved)
+      ? state.selectedModel
+      : resolved;
     const executionState = resolveModelExecutionState(
       nextModel,
       state.modelPrefsByKey,
       state.selectedEffort,
     );
+    if (
+      nextModel === state.selectedModel &&
+      executionState.selectedEffort === state.selectedEffort &&
+      executionState.selectedContextWindow === state.selectedContextWindow &&
+      executionState.selectedSpeedMode === state.selectedSpeedMode
+    ) {
+      return;
+    }
     set({
       selectedModel: nextModel,
       ...executionState,
@@ -642,16 +677,39 @@ export function createStoreSliceContext(
   const upsertSessionInList = (session: SessionSummary_Serialize) => {
     set((state) => {
       const list = state.sessionsByProject[session.projectId] ?? [];
-      const exists = list.some((s) => s.id === session.id);
-      const nextList = exists
-        ? list
-            .map((s) => (s.id === session.id ? session : s))
-            .sort((a, b) => b.updatedAtMs - a.updatedAtMs)
-        : [session, ...list];
+      const idx = list.findIndex((s) => s.id === session.id);
+      let nextList: SessionSummary[];
+      if (idx < 0) {
+        if (list.length === 0 || session.updatedAtMs >= (list[0]?.updatedAtMs ?? 0)) {
+          nextList = [session, ...list];
+        } else {
+          nextList = [session, ...list].sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+        }
+      } else {
+        const existing = list[idx];
+        if (existing === session) {
+          return state;
+        }
+        nextList = list.slice();
+        nextList[idx] = session;
+        const prevOk =
+          idx === 0 ||
+          (nextList[idx - 1]?.updatedAtMs ?? Number.POSITIVE_INFINITY) >= session.updatedAtMs;
+        const nextOk =
+          idx === nextList.length - 1 ||
+          session.updatedAtMs >= (nextList[idx + 1]?.updatedAtMs ?? Number.NEGATIVE_INFINITY);
+        if (!prevOk || !nextOk) {
+          nextList.sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+        }
+      }
       return {
         sessionsByProject: {
           ...state.sessionsByProject,
           [session.projectId]: nextList,
+        },
+        sessionsById: {
+          ...state.sessionsById,
+          [session.id]: session,
         },
       };
     });
@@ -680,15 +738,26 @@ export function createStoreSliceContext(
     );
     const visible = getVisibleCatalogModels(available, state.modelVisibility);
     const resolved = resolveSelectedModelForSession(visible, state.selectedModel, session);
+    const nextModel = selectedModelsEqual(state.selectedModel, resolved)
+      ? state.selectedModel
+      : resolved;
     const effortFromSession = (session.reasoningEffort ?? null) as ReasoningEffort | null;
     const executionState = resolveModelExecutionState(
-      resolved,
+      nextModel,
       state.modelPrefsByKey,
       state.selectedEffort,
       effortFromSession,
     );
+    if (
+      nextModel === state.selectedModel &&
+      executionState.selectedEffort === state.selectedEffort &&
+      executionState.selectedContextWindow === state.selectedContextWindow &&
+      executionState.selectedSpeedMode === state.selectedSpeedMode
+    ) {
+      return;
+    }
     set({
-      selectedModel: resolved,
+      selectedModel: nextModel,
       ...executionState,
     });
   };
@@ -745,17 +814,53 @@ export function createStoreSliceContext(
     sessionId: string | null,
     navUpdate: "record" | number,
   ) => {
-    const switchingProject = targetProjectId !== get().activeProjectId;
-    const navPatch = typeof navUpdate === "number" ? { navIndex: navUpdate } : {};
-    set({
-      ...navPatch,
-      activeProjectId: targetProjectId,
-      activeSessionId: sessionId,
-      checkpointsOpen: false,
-      error: null,
+    const initialState = get();
+    if (
+      navUpdate === "record" &&
+      initialState.activeProjectId === targetProjectId &&
+      initialState.activeSessionId === sessionId &&
+      !initialState.checkpointsOpen &&
+      initialState.error === null &&
+      (!sessionId || isTranscriptFresh(initialState, sessionId))
+    ) {
+      return;
+    }
+
+    const switchingProject = targetProjectId !== initialState.activeProjectId;
+    const evictedOnTouch: string[] = [];
+    set((state) => {
+      let navPatch: Partial<AppState> = {};
+      if (typeof navUpdate === "number") {
+        navPatch = { navIndex: navUpdate };
+      } else {
+        const current = state.navIndex >= 0 ? state.navHistory[state.navIndex] : undefined;
+        if (!current || current.projectId !== targetProjectId || current.sessionId !== sessionId) {
+          const trimmed = state.navIndex >= 0 ? state.navHistory.slice(0, state.navIndex + 1) : [];
+          const nextHistory = [...trimmed, { projectId: targetProjectId, sessionId }].slice(-50);
+          navPatch = { navHistory: nextHistory, navIndex: nextHistory.length - 1 };
+        }
+      }
+
+      let lruPatch: Partial<AppState> = {};
+      if (sessionId && sessionId in state.transcriptsBySession) {
+        const { patch, evictedIds } = applyTranscriptLru(state, sessionId, undefined, {
+          activeSessionId: sessionId,
+        });
+        evictedOnTouch.push(...evictedIds);
+        lruPatch = patch;
+      }
+
+      return {
+        ...lruPatch,
+        ...navPatch,
+        activeProjectId: targetProjectId,
+        activeSessionId: sessionId,
+        checkpointsOpen: false,
+        error: null,
+      };
     });
-    if (navUpdate === "record") {
-      recordNavEntry(targetProjectId, sessionId);
+    for (const id of evictedOnTouch) {
+      cleanupSessionSideEffects(id);
     }
 
     try {
@@ -770,7 +875,6 @@ export function createStoreSliceContext(
       }
 
       if (sessionId) {
-        touchTranscriptLru(sessionId, { activeSessionId: sessionId });
         const state = get();
         const transcriptFresh = isTranscriptFresh(state, sessionId);
         const tasks: Promise<unknown>[] = [];
@@ -784,7 +888,14 @@ export function createStoreSliceContext(
           }
         }
 
-        tasks.push(get().loadSessionMail(sessionId));
+        const summary = state.sessionsById[sessionId];
+        const mailAlreadyFresh =
+          transcriptFresh &&
+          sessionId in state.sessionMailBySession &&
+          (summary?.unreadMailCount ?? 0) === 0;
+        if (!mailAlreadyFresh) {
+          tasks.push(get().loadSessionMail(sessionId));
+        }
 
         if (shouldLoadPersistentForSession(state, sessionId, transcriptFresh)) {
           tasks.push(get().loadPersistentRunForSession(sessionId));
@@ -866,6 +977,8 @@ export function createStoreSliceContext(
     checkedNoPersistentSessions,
     checkedNoSwarmSessions,
     inFlightCheckpoints,
+    inFlightTranscripts,
+    inFlightMail,
     getOrCreateBackgroundStreamBuffer,
     disposeBackgroundStreamBuffer,
     clearSwarmProgressCoalescer,

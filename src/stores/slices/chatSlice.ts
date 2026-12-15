@@ -22,6 +22,8 @@ export const createChatSlice: SliceCreator<ChatSlice> = (ctx) => {
     foregroundCompletedAt,
     foregroundActiveSessions,
     inFlightCheckpoints,
+    inFlightTranscripts,
+    inFlightMail,
     disposeBackgroundStreamBuffer,
     cleanupSessionSideEffects,
     applyTranscriptLru,
@@ -32,36 +34,49 @@ export const createChatSlice: SliceCreator<ChatSlice> = (ctx) => {
 
   return {
     async loadTranscript(sessionId) {
-      try {
-        const transcript = await client.loadSessionTranscript(sessionId);
-        const evicted: string[] = [];
-        set((state) => {
-          const { patch, evictedIds } = applyTranscriptLru(state, sessionId, transcript);
-          evicted.push(...evictedIds);
-          return {
-            ...patch,
-            plansBySession: {
-              ...(patch.plansBySession ?? state.plansBySession),
-              [sessionId]: transcript.plans ?? [],
-            },
-            todosBySession: {
-              ...(patch.todosBySession ?? state.todosBySession),
-              [sessionId]: transcript.todos ?? [],
-            },
-          };
-        });
-        for (const id of evicted) {
-          cleanupSessionSideEffects(id);
-        }
-        upsertSessionInList(transcript.session);
-        if (get().activeSessionId === sessionId) {
-          reconcileCachedSessionModel(transcript.session);
-        }
-        return transcript;
-      } catch (err) {
-        set({ error: formatError(err) });
-        return null;
+      const existing = inFlightTranscripts.get(sessionId);
+      if (existing) {
+        return existing;
       }
+      const promise = client
+        .loadSessionTranscript(sessionId)
+        .then((transcript) => {
+          const evicted: string[] = [];
+          set((state) => {
+            const { patch, evictedIds } = applyTranscriptLru(state, sessionId, transcript);
+            evicted.push(...evictedIds);
+            return {
+              ...patch,
+              plansBySession: {
+                ...(patch.plansBySession ?? state.plansBySession),
+                [sessionId]: transcript.plans ?? [],
+              },
+              todosBySession: {
+                ...(patch.todosBySession ?? state.todosBySession),
+                [sessionId]: transcript.todos ?? [],
+              },
+            };
+          });
+          for (const id of evicted) {
+            cleanupSessionSideEffects(id);
+          }
+          upsertSessionInList(transcript.session);
+          if (get().activeSessionId === sessionId) {
+            reconcileCachedSessionModel(transcript.session);
+          }
+          return transcript;
+        })
+        .catch((err) => {
+          set({ error: formatError(err) });
+          return null;
+        })
+        .finally(() => {
+          if (inFlightTranscripts.get(sessionId) === promise) {
+            inFlightTranscripts.delete(sessionId);
+          }
+        });
+      inFlightTranscripts.set(sessionId, promise);
+      return promise;
     },
 
     async sendMessage(text, attachmentShas = [], optimisticAttachments = [], pendingFiles = []) {
@@ -305,7 +320,9 @@ export const createChatSlice: SliceCreator<ChatSlice> = (ctx) => {
         }
         upsertSessionInList(transcript.session);
         void get().loadCheckpoints(sessionId);
-        void get().loadPermissionPolicy(transcript.session.projectId);
+        if (!(transcript.session.projectId in get().projectPermissionPolicyByProject)) {
+          void get().loadPermissionPolicy(transcript.session.projectId);
+        }
 
         if (isFirstMessageInSession && doneReason !== "cancelled") {
           const expectedTitle = transcript.session.title;
@@ -608,18 +625,33 @@ export const createChatSlice: SliceCreator<ChatSlice> = (ctx) => {
     },
 
     async loadSessionMail(sessionId) {
-      try {
-        const mail = await client.listSessionMailActivity(sessionId, 50);
-        set((state) => ({
-          sessionMailBySession: {
-            ...state.sessionMailBySession,
-            [sessionId]: mail,
-          },
-        }));
-        return mail;
-      } catch {
-        return get().sessionMailBySession[sessionId] ?? [];
+      const existing = inFlightMail.get(sessionId);
+      if (existing) {
+        return existing;
       }
+      const promise = client
+        .listSessionMailActivity(sessionId, 50)
+        .then((mail) => {
+          const prevMail = get().sessionMailBySession[sessionId];
+          if (prevMail !== undefined && prevMail.length === 0 && mail.length === 0) {
+            return prevMail;
+          }
+          set((state) => ({
+            sessionMailBySession: {
+              ...state.sessionMailBySession,
+              [sessionId]: mail,
+            },
+          }));
+          return mail;
+        })
+        .catch(() => get().sessionMailBySession[sessionId] ?? [])
+        .finally(() => {
+          if (inFlightMail.get(sessionId) === promise) {
+            inFlightMail.delete(sessionId);
+          }
+        });
+      inFlightMail.set(sessionId, promise);
+      return promise;
     },
 
     async decidePlan(planId, status, feedback = null) {

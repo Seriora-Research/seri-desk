@@ -175,20 +175,24 @@ export interface AppProps {
 export function App({ store = useAppStore }: AppProps) {
   useEffect(() => {
     let cancelled = false;
+    let startupFinished = false;
+    const notifyStartupReady = () => {
+      if (cancelled || startupFinished) {
+        return;
+      }
+      startupFinished = true;
+      window.requestAnimationFrame(() => {
+        if (!cancelled) {
+          void store.getState().finishStartup();
+        }
+      });
+    };
+
     applyThemeToDocument(readThemePreference());
     void store
       .getState()
-      .bootstrap()
-      .finally(() => {
-        if (cancelled) {
-          return;
-        }
-        window.requestAnimationFrame(() => {
-          if (!cancelled) {
-            void store.getState().finishStartup();
-          }
-        });
-      });
+      .bootstrap({ onShellReady: notifyStartupReady })
+      .finally(notifyStartupReady);
     return () => {
       cancelled = true;
     };
