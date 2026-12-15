@@ -85,6 +85,15 @@ mod tests {
             "https://checkout.stripe.com/c/pay/cs_test"
         ));
         assert!(is_sensitive_auth_or_payment_url(
+            "https://www.mercadopago.com.ar/checkout/v1/redirect"
+        ));
+        assert!(is_sensitive_auth_or_payment_url(
+            "https://www.pedidosya.com.ar/pagar"
+        ));
+        assert!(is_sensitive_auth_or_payment_url(
+            "https://www.airbnb.com/book/confirm/12345"
+        ));
+        assert!(is_sensitive_auth_or_payment_url(
             "https://example.com/account/login"
         ));
         assert!(!is_sensitive_auth_or_payment_url("http://127.0.0.1:3000/"));
