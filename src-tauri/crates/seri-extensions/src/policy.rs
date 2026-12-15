@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::fs;
 use std::io;
 use std::path::PathBuf;
@@ -6,12 +7,14 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use seri_providers::ModelTier;
 use seri_storage::fs::atomic_write;
-use seri_storage::models::{NewPolicyVersionInput, PolicyVersionRecord, TrajectoryEventRecord};
+use seri_storage::models::{
+    NewPolicyVersionInput, PolicyVersionRecord, PolicyWindowAggregate, TrajectoryEventRecord,
+};
 use seri_storage::redact::redact_text;
 use seri_storage::Database;
 use specta_typescript::Number;
 
-use crate::compactor::compute_trajectory_metrics;
+use crate::compactor::DeterministicTrajectoryMetrics;
 use crate::error::ExtensionError;
 use crate::injection_scan::scan_for_injection;
 use crate::review::{normalize_lf, sha256_hex};
@@ -281,6 +284,15 @@ impl PolicyStore {
         tier: ModelTier,
     ) -> Result<Option<PolicyRegressionStatus>, ExtensionError> {
         let versions = db.list_policy_versions(tier.as_str(), 10)?;
+        self.compute_regression_status_with_versions(db, tier, &versions)
+    }
+
+    pub fn compute_regression_status_with_versions(
+        &self,
+        db: &Database,
+        tier: ModelTier,
+        versions: &[PolicyVersionRecord],
+    ) -> Result<Option<PolicyRegressionStatus>, ExtensionError> {
         let Some(active) = versions.iter().find(|v| v.active) else {
             return Ok(None);
         };
@@ -290,29 +302,121 @@ impl PolicyStore {
             return Ok(None);
         }
 
+        let sample_ids: Vec<String> = session_ids.into_iter().take(60).collect();
+        let summaries = db.list_session_regression_summaries(&sample_ids)?;
+
+        struct ResolvedSession {
+            session_id: String,
+            first_event_ms: i64,
+            base_friction: u32,
+            needs_loop_scan: bool,
+        }
+
+        let mut resolved = Vec::with_capacity(summaries.len());
+        let mut loop_scan_ids = Vec::new();
+
+        for row in summaries {
+            let fresh_compaction = row
+                .compaction_last_event_seq
+                .filter(|seq| *seq >= row.max_event_seq)
+                .and(row.compaction_metrics_json.as_deref())
+                .and_then(|raw| serde_json::from_str::<DeterministicTrajectoryMetrics>(raw).ok());
+
+            if let Some(metrics) = fresh_compaction {
+                if metrics.effective_tier != tier {
+                    continue;
+                }
+                let friction = metrics.checkpoint_reverts
+                    + metrics.user_aborts
+                    + metrics.repeated_error_loops
+                    + metrics.permission_denials;
+                resolved.push(ResolvedSession {
+                    session_id: row.session_id,
+                    first_event_ms: row.first_event_ms,
+                    base_friction: friction,
+                    needs_loop_scan: false,
+                });
+                continue;
+            }
+
+            let effective_tier = row
+                .parent_tiers
+                .iter()
+                .filter_map(|t| ModelTier::parse(t))
+                .min()
+                .unwrap_or(ModelTier::Standard);
+            if effective_tier != tier {
+                continue;
+            }
+
+            let needs_loop_scan = row.tool_error_count >= 2;
+            if needs_loop_scan {
+                loop_scan_ids.push(row.session_id.clone());
+            }
+            resolved.push(ResolvedSession {
+                session_id: row.session_id,
+                first_event_ms: row.first_event_ms,
+                base_friction: row.checkpoint_reverts + row.user_aborts + row.permission_denials,
+                needs_loop_scan,
+            });
+        }
+
+        let mut repeated_loops_by_session: HashMap<String, u32> = HashMap::new();
+        if !loop_scan_ids.is_empty() {
+            let outcomes = db.list_session_tool_result_outcomes(&loop_scan_ids)?;
+            let mut cur_session: Option<String> = None;
+            let mut consecutive_error_tool: Option<(String, u32)> = None;
+            let mut loops = 0u32;
+
+            for (sid, tool_name, is_error) in outcomes {
+                if cur_session.as_deref() != Some(sid.as_str()) {
+                    if let Some(prev_sid) = cur_session.replace(sid) {
+                        if loops > 0 {
+                            repeated_loops_by_session.insert(prev_sid, loops);
+                        }
+                    }
+                    consecutive_error_tool = None;
+                    loops = 0;
+                }
+                if is_error {
+                    match &mut consecutive_error_tool {
+                        Some((prev_name, streak)) if *prev_name == tool_name => {
+                            *streak += 1;
+                            if *streak == 2 {
+                                loops += 1;
+                            }
+                        }
+                        _ => {
+                            consecutive_error_tool = Some((tool_name, 1));
+                        }
+                    }
+                } else {
+                    consecutive_error_tool = None;
+                }
+            }
+            if let Some(last_sid) = cur_session {
+                if loops > 0 {
+                    repeated_loops_by_session.insert(last_sid, loops);
+                }
+            }
+        }
+
         let mut before_total = 0usize;
         let mut before_friction_sum = 0.0f64;
         let mut after_total = 0usize;
         let mut after_friction_sum = 0.0f64;
 
-        for sid in session_ids.into_iter().take(60) {
-            let events = db.list_trajectory_events(&sid)?;
-            let Some(first_ts) = events.first().map(|e| e.created_at_ms) else {
-                continue;
+        for item in resolved {
+            let extra_loops = if item.needs_loop_scan {
+                repeated_loops_by_session
+                    .get(&item.session_id)
+                    .copied()
+                    .unwrap_or(0)
+            } else {
+                0
             };
-            let Some(metrics) = compute_trajectory_metrics(&events) else {
-                continue;
-            };
-            if metrics.effective_tier != tier {
-                continue;
-            }
-            let friction_score = f64::from(
-                metrics.checkpoint_reverts
-                    + metrics.user_aborts
-                    + metrics.repeated_error_loops
-                    + metrics.permission_denials,
-            );
-            if first_ts >= active.promoted_at_ms {
+            let friction_score = f64::from(item.base_friction + extra_loops);
+            if item.first_event_ms >= active.promoted_at_ms {
                 after_total += 1;
                 after_friction_sum += friction_score;
             } else {
@@ -359,12 +463,84 @@ impl PolicyStore {
         tier: ModelTier,
     ) -> Result<Option<PolicyVerificationSummary>, ExtensionError> {
         let versions = db.list_policy_versions(tier.as_str(), 50)?;
+        self.compute_policy_verification_with_versions(db, tier, &versions)
+    }
+
+    pub fn compute_policy_verification_with_versions(
+        &self,
+        db: &Database,
+        tier: ModelTier,
+        versions: &[PolicyVersionRecord],
+    ) -> Result<Option<PolicyVerificationSummary>, ExtensionError> {
         if versions.is_empty() {
             return Ok(None);
         }
-        let earliest_ms = versions.iter().map(|v| v.promoted_at_ms).min();
-        let events = db.list_trajectory_events_for_tier(tier.as_str(), earliest_ms)?;
-        Ok(evaluate_policy_verification(&versions, &events))
+        let mut chronological: Vec<&PolicyVersionRecord> = versions.iter().collect();
+        chronological.sort_by(|a, b| {
+            a.promoted_at_ms
+                .cmp(&b.promoted_at_ms)
+                .then_with(|| a.version.cmp(&b.version))
+        });
+
+        let Some(active_idx) = chronological.iter().position(|v| v.active) else {
+            return Ok(None);
+        };
+        let active_ver = chronological[active_idx];
+        let active_start = active_ver.promoted_at_ms;
+        let active_end = chronological
+            .get(active_idx + 1)
+            .map(|next| next.promoted_at_ms);
+
+        let active_agg =
+            db.aggregate_policy_window_metrics(tier.as_str(), active_start, active_end)?;
+        let active_metrics = policy_health_from_aggregate(active_ver.version, active_agg);
+
+        let previous_metrics = if active_idx > 0 {
+            let prev_ver = chronological[active_idx - 1];
+            let prev_agg = db.aggregate_policy_window_metrics(
+                tier.as_str(),
+                prev_ver.promoted_at_ms,
+                Some(active_start),
+            )?;
+            Some(policy_health_from_aggregate(prev_ver.version, prev_agg))
+        } else {
+            None
+        };
+
+        Ok(Some(finalize_policy_verification(
+            active_metrics,
+            previous_metrics,
+        )))
+    }
+}
+
+fn policy_health_from_aggregate(version: u32, agg: PolicyWindowAggregate) -> PolicyHealthMetrics {
+    let total_tokens = if agg.usage_event_count > 0 {
+        agg.usage_tokens
+    } else {
+        agg.done_tokens
+    };
+    let denom = agg.tool_call_count.max(agg.tool_result_count);
+    let tool_error_rate = if denom > 0 {
+        (f64::from(agg.tool_error_count) / f64::from(denom)).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let avg_tokens = if agg.turn_count > 0 {
+        total_tokens / u64::from(agg.turn_count)
+    } else {
+        0
+    };
+
+    PolicyHealthMetrics {
+        version,
+        turn_count: agg.turn_count,
+        tool_call_count: agg.tool_call_count,
+        tool_error_count: agg.tool_error_count,
+        tool_error_rate,
+        retry_count: agg.retry_count,
+        avg_tokens,
+        total_tokens,
     }
 }
 
@@ -507,6 +683,16 @@ pub fn evaluate_policy_verification(
         None
     };
 
+    Some(finalize_policy_verification(
+        active_metrics,
+        previous_metrics,
+    ))
+}
+
+fn finalize_policy_verification(
+    active_metrics: PolicyHealthMetrics,
+    previous_metrics: Option<PolicyHealthMetrics>,
+) -> PolicyVerificationSummary {
     let delta_error_rate = previous_metrics
         .as_ref()
         .filter(|prev| prev.turn_count > 0 && active_metrics.turn_count > 0)
@@ -555,13 +741,13 @@ pub fn evaluate_policy_verification(
         Some(format!("{}.", reasons.join("; ")))
     };
 
-    Some(PolicyVerificationSummary {
+    PolicyVerificationSummary {
         active_metrics: Some(active_metrics),
         previous_metrics,
         delta_error_rate,
         regression_flagged,
         regression_reason,
-    })
+    }
 }
 
 #[cfg(test)]
@@ -822,5 +1008,122 @@ mod tests {
             .as_deref()
             .unwrap()
             .contains("Retries per turn rose"));
+    }
+
+    #[test]
+    fn sql_policy_verification_matches_in_memory_evaluator_exactly() {
+        use seri_storage::models::{
+            CreateProjectInput, CreateSessionInput, NewTrajectoryEventInput,
+        };
+
+        let dir = tempdir().unwrap();
+        let db = Database::open_in_memory().unwrap();
+        let store = PolicyStore::from_policies_dir(dir.path().join("policies"));
+
+        let proj = db
+            .create_project(CreateProjectInput {
+                name: "Verify SQL".to_string(),
+                roots: Vec::new(),
+            })
+            .unwrap();
+        let sess = db
+            .create_session(CreateSessionInput {
+                project_id: proj.id.clone(),
+                title: Some("S1".to_string()),
+            })
+            .unwrap();
+
+        let v1 = store
+            .save_version(&db, ModelTier::Frontier, "- Rule v1\n", Some("v1"))
+            .unwrap();
+        let v2 = store
+            .save_version(&db, ModelTier::Frontier, "- Rule v2\n", Some("v2"))
+            .unwrap();
+        let versions = vec![
+            PolicyVersionRecord {
+                promoted_at_ms: 2_000,
+                ..v2
+            },
+            PolicyVersionRecord {
+                promoted_at_ms: 1_000,
+                ..v1
+            },
+        ];
+
+        let seed = [
+            // v1 window [1000, 2000): uses done-token fallback (no usage events) + subagent ignored
+            ("turn_start", "parent", "{}", 1_100),
+            ("tool_call", "parent", r#"{"name":"read_file"}"#, 1_110),
+            (
+                "tool_result",
+                "parent",
+                r#"{"name":"read_file","result":{"isError":false}}"#,
+                1_120,
+            ),
+            (
+                "done",
+                "parent",
+                r#"{"inputTokens":300,"outputTokens":100}"#,
+                1_130,
+            ),
+            ("turn_start", "subagent", "{}", 1_140),
+            // v2 window [2000, inf): usage events override done tokens + 1 error + 1 retry
+            ("turn_start", "parent", "{}", 2_100),
+            ("tool_call", "parent", r#"{"name":"edit"}"#, 2_110),
+            (
+                "tool_result",
+                "parent",
+                r#"{"name":"edit","result":{"isError":true}}"#,
+                2_120,
+            ),
+            (
+                "usage",
+                "parent",
+                r#"{"inputTokens":200,"outputTokens":50}"#,
+                2_130,
+            ),
+            ("turn_start", "parent", "{}", 2_200),
+            ("retry", "parent", r#"{"reason":"timeout"}"#, 2_210),
+            (
+                "usage",
+                "parent",
+                r#"{"inputTokens":150,"outputTokens":100}"#,
+                2_220,
+            ),
+            ("turn_start", "parent", "{}", 2_300),
+            (
+                "done",
+                "parent",
+                r#"{"inputTokens":9999,"outputTokens":9999}"#,
+                2_310,
+            ),
+        ];
+
+        let batch: Vec<NewTrajectoryEventInput> = seed
+            .iter()
+            .map(|(kind, actor, payload, ts)| NewTrajectoryEventInput {
+                v: 1,
+                session_id: sess.id.clone(),
+                project_id: proj.id.clone(),
+                kind: (*kind).to_string(),
+                actor: (*actor).to_string(),
+                provider_id: Some("openai".to_string()),
+                model_id: Some("gpt-5".to_string()),
+                model_tier: Some("frontier".to_string()),
+                credential_kind: Some("api_key".to_string()),
+                payload_json: (*payload).to_string(),
+                created_at_ms: Some(*ts),
+            })
+            .collect();
+        db.insert_trajectory_events_batch(&batch).unwrap();
+
+        let events = db
+            .list_trajectory_events_for_tier("frontier", Some(1_000))
+            .unwrap();
+        let expected = evaluate_policy_verification(&versions, &events);
+        let actual = store
+            .compute_policy_verification_with_versions(&db, ModelTier::Frontier, &versions)
+            .unwrap();
+        assert_eq!(actual, expected);
     }
 }

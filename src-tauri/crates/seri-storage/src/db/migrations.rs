@@ -5,7 +5,7 @@ use crate::models::GENERAL_PROJECT_ID;
 
 use super::now_ms;
 
-pub(super) const LATEST_SCHEMA_VERSION: i64 = 17;
+pub(super) const LATEST_SCHEMA_VERSION: i64 = 18;
 
 pub(super) const MIGRATION_V1_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS projects (
@@ -670,6 +670,23 @@ ALTER TABLE reflex_runs
     ADD COLUMN overlay_json TEXT;
 "#;
 
+pub(super) const MIGRATION_V18_SQL: &str = r#"
+CREATE INDEX IF NOT EXISTS idx_mailbox_from_created
+    ON session_mailbox(from_session_id, created_at_ms ASC);
+
+CREATE INDEX IF NOT EXISTS idx_mailbox_to_created
+    ON session_mailbox(to_session_id, created_at_ms ASC);
+
+CREATE INDEX IF NOT EXISTS idx_trajectory_events_tier_actor_created
+    ON trajectory_events(model_tier, actor, created_at_ms);
+
+CREATE INDEX IF NOT EXISTS idx_trajectory_compactions_tier_updated
+    ON trajectory_compactions(effective_tier, updated_at_ms DESC);
+
+CREATE INDEX IF NOT EXISTS idx_trajectory_compactions_updated
+    ON trajectory_compactions(updated_at_ms DESC);
+"#;
+
 pub(super) fn verify_fts5_available(conn: &Connection) -> Result<(), StorageError> {
     let enabled: i64 = conn.query_row(
         "SELECT sqlite_compileoption_used('ENABLE_FTS5')",
@@ -825,6 +842,14 @@ pub(super) fn run_migrations(conn: &mut Connection) -> Result<bool, StorageError
         let tx = conn.transaction()?;
         tx.execute_batch(MIGRATION_V17_SQL)?;
         tx.pragma_update(None, "user_version", 17i64)?;
+        tx.commit()?;
+        migrated = true;
+    }
+
+    if current_version < 18 {
+        let tx = conn.transaction()?;
+        tx.execute_batch(MIGRATION_V18_SQL)?;
+        tx.pragma_update(None, "user_version", 18i64)?;
         tx.commit()?;
         migrated = true;
     }

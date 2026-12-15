@@ -660,19 +660,20 @@ pub(crate) fn get_policy_overview_impl(
         .policies
         .read_active(tier)
         .map_err(|err| err.to_string())?;
-    let versions = state
+    let mut versions = state
         .db
-        .list_policy_versions(tier.as_str(), 20)
+        .list_policy_versions(tier.as_str(), 50)
         .map_err(|err| err.to_string())?;
     let active_version = versions.iter().find(|v| v.active).map(|v| v.version);
     let regression = state
         .policies
-        .compute_regression_status(&state.db, tier)
+        .compute_regression_status_with_versions(&state.db, tier, &versions)
         .map_err(|err| err.to_string())?;
     let verification = state
         .policies
-        .compute_policy_verification(&state.db, tier)
+        .compute_policy_verification_with_versions(&state.db, tier, &versions)
         .map_err(|err| err.to_string())?;
+    versions.truncate(20);
     let char_count = u32::try_from(content.chars().count()).unwrap_or(u32::MAX);
     let rule_count = u32::try_from(count_policy_rules(&content)).unwrap_or(u32::MAX);
 
