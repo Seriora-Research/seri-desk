@@ -1,4 +1,4 @@
-import { Check, HelpCircle, ListChecks, ShieldAlert } from "lucide-react";
+import { Check, HelpCircle, ListChecks, Settings, ShieldAlert } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type {
   InterruptRequest_Deserialize,
@@ -12,6 +12,8 @@ import { Badge, Button, Input } from "../../components/ui";
 export interface InterruptCardProps {
   request: InterruptRequest_Deserialize;
   onResolve: (interruptId: string, response: InterruptResponse_Deserialize) => Promise<void>;
+  isGeneralWorkspace?: boolean;
+  onOpenPermissions?: () => void;
 }
 
 type PermissionApprovalReq = Extract<InterruptRequest_Deserialize, { kind: "permission-approval" }>;
@@ -21,9 +23,13 @@ type PlanQuestionsReq = Extract<InterruptRequest_Deserialize, { kind: "plan-ques
 function PermissionApprovalCard({
   request,
   onResolve,
+  isGeneralWorkspace = false,
+  onOpenPermissions,
 }: {
   request: PermissionApprovalReq;
   onResolve: InterruptCardProps["onResolve"];
+  isGeneralWorkspace?: boolean;
+  onOpenPermissions?: () => void;
 }) {
   const [note, setNote] = useState("");
   const [noteOpen, setNoteOpen] = useState(false);
@@ -61,6 +67,7 @@ function PermissionApprovalCard({
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.isComposing) return;
+      if (document.querySelector('[role="dialog"]')) return;
       const target = event.target as HTMLElement | null;
       const isOtherButton = target instanceof HTMLButtonElement;
       if (event.key === "Escape") {
@@ -98,9 +105,21 @@ function PermissionApprovalCard({
             {request.toolName}
           </span>
         </div>
-        <span className="shrink-0 font-mono text-[10.5px] text-[var(--ds-text-muted)]">
-          Enter · Esc
-        </span>
+        <div className="flex shrink-0 items-center gap-1.5">
+          <span className="font-mono text-[10.5px] text-[var(--ds-text-muted)]">Enter · Esc</span>
+          {onOpenPermissions && (
+            <button
+              type="button"
+              data-testid="interrupt-permissions-settings-btn"
+              aria-label="Permission settings"
+              title="Configure permissions"
+              onClick={onOpenPermissions}
+              className="ds-focus-ring inline-flex h-5 w-5 cursor-pointer items-center justify-center rounded-[5px] text-[var(--ds-text-muted)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
+            >
+              <Settings className="h-3 w-3" strokeWidth={1.65} />
+            </button>
+          )}
+        </div>
       </div>
 
       {showDetail && (
@@ -139,10 +158,15 @@ function PermissionApprovalCard({
             variant="secondary"
             size="sm"
             data-testid="interrupt-allow-project"
+            title={
+              isGeneralWorkspace
+                ? "Always allow this tool in Conversations"
+                : "Always allow this tool in this project"
+            }
             disabled={submitting}
             onClick={() => void submitDecision("allow-project")}
           >
-            Allow for project
+            {isGeneralWorkspace ? "Always allow" : "Allow for project"}
           </Button>
         )}
 
@@ -509,11 +533,22 @@ function PlanQuestionsCard({
   );
 }
 
-export function InterruptCard({ request, onResolve }: InterruptCardProps) {
+export function InterruptCard({
+  request,
+  onResolve,
+  isGeneralWorkspace = false,
+  onOpenPermissions,
+}: InterruptCardProps) {
   switch (request.kind) {
     case "permission-approval":
       return (
-        <PermissionApprovalCard key={request.interruptId} request={request} onResolve={onResolve} />
+        <PermissionApprovalCard
+          key={request.interruptId}
+          request={request}
+          onResolve={onResolve}
+          isGeneralWorkspace={isGeneralWorkspace}
+          onOpenPermissions={onOpenPermissions}
+        />
       );
     case "ask-user":
       return <AskUserCard key={request.interruptId} request={request} onResolve={onResolve} />;
