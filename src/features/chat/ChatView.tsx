@@ -195,13 +195,13 @@ export function ChatView() {
     () => projects.find((project) => project.id === activeProjectId) ?? projects[0],
     [projects, activeProjectId],
   );
-  const childAgentSessions = useMemo(
-    () =>
-      activeSession
-        ? sessions.filter((item) => item.parentSessionId === activeSession.id)
-        : EMPTY_ARRAY,
-    [activeSession, sessions],
-  );
+  const childAgentSessions = useMemo(() => {
+    if (!activeSession) {
+      return EMPTY_ARRAY;
+    }
+    const children = sessions.filter((item) => item.parentSessionId === activeSession.id);
+    return children.length === 0 ? EMPTY_ARRAY : children;
+  }, [activeSession, sessions]);
   const sessionPlans = activeSession
     ? (sessionPlansOverride ?? transcript?.plans ?? EMPTY_ARRAY)
     : EMPTY_ARRAY;
@@ -633,7 +633,7 @@ export function ChatView() {
       <div
         aria-hidden="true"
         data-testid="chat-center-spacer"
-        className={`pointer-events-none transition-[flex-grow] duration-500 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none ${
+        className={`pointer-events-none ${
           isEmptyConversation ? "flex-[1.15_1_0%]" : "flex-[0_0_0px]"
         }`}
       />

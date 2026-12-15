@@ -370,8 +370,12 @@ export interface AppState {
   swarmAppliedNoticeBySession: Record<string, { files: string[] } | null>;
 }
 
+export interface BootstrapOptions {
+  onShellReady?: () => void;
+}
+
 export interface AppActions {
-  bootstrap: () => Promise<void>;
+  bootstrap: (options?: BootstrapOptions) => Promise<void>;
   selectProject: (projectId: string) => Promise<void>;
   createProject: (input: CreateProjectInput) => Promise<Project | null>;
   updateProject: (id: string, input: UpdateProjectInput_Deserialize) => Promise<Project | null>;
@@ -944,6 +948,59 @@ export function syncModeRunningIds(
   };
 }
 
+export function syncSessionsById(
+  prevByProject: Record<string, SessionSummary[]>,
+  prevById: Record<string, SessionSummary>,
+  nextByProject: Record<string, SessionSummary[]>,
+): Record<string, SessionSummary> {
+  if (prevByProject === nextByProject) {
+    return prevById;
+  }
+  let nextById: Record<string, SessionSummary> | null = null;
+  const ensureCloned = () => {
+    if (!nextById) {
+      nextById = { ...prevById };
+    }
+    return nextById;
+  };
+
+  for (const pid of Object.keys(prevByProject)) {
+    if (!(pid in nextByProject)) {
+      const removedList = prevByProject[pid];
+      if (removedList && removedList.length > 0) {
+        const target = ensureCloned();
+        for (const session of removedList) {
+          delete target[session.id];
+        }
+      }
+    }
+  }
+
+  for (const [pid, nextList] of Object.entries(nextByProject)) {
+    const prevList = prevByProject[pid];
+    if (prevList === nextList) {
+      continue;
+    }
+    const target = ensureCloned();
+    if (prevList && prevList.length > 0) {
+      const nextIds = new Set<string>();
+      for (const session of nextList) {
+        nextIds.add(session.id);
+      }
+      for (const session of prevList) {
+        if (!nextIds.has(session.id)) {
+          delete target[session.id];
+        }
+      }
+    }
+    for (const session of nextList) {
+      target[session.id] = session;
+    }
+  }
+
+  return nextById ?? prevById;
+}
+
 export function enrichDerivedAppStatePatch(
   state: AppStore,
   patch: AppStore | Partial<AppStore>,
@@ -957,7 +1014,14 @@ export function enrichDerivedAppStatePatch(
     patch.sessionsByProject !== undefined &&
     !("sessionsById" in patch)
   ) {
-    extra = { sessionsById: buildSessionsById(patch.sessionsByProject) };
+    const nextSessionsById = syncSessionsById(
+      state.sessionsByProject,
+      state.sessionsById,
+      patch.sessionsByProject,
+    );
+    if (nextSessionsById !== state.sessionsById) {
+      extra = { sessionsById: nextSessionsById };
+    }
   }
   if (
     "pendingInterruptBySession" in patch &&
@@ -1173,6 +1237,8 @@ export interface StoreSliceContext {
   checkedNoPersistentSessions: Set<string>;
   checkedNoSwarmSessions: Set<string>;
   inFlightCheckpoints: Map<string, Promise<CheckpointRecord[]>>;
+  inFlightTranscripts: Map<string, Promise<SessionTranscriptView_Serialize | null>>;
+  inFlightMail: Map<string, Promise<SessionMailRecord_Serialize[]>>;
   getOrCreateBackgroundStreamBuffer: (sessionId: string) => ReturnType<typeof createStreamBuffer>;
   disposeBackgroundStreamBuffer: (sessionId: string) => void;
   clearSwarmProgressCoalescer: (sessionId: string) => void;
