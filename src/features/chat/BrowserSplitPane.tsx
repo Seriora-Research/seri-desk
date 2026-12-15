@@ -18,11 +18,12 @@ import {
   type BrowserScreencastFrameEvent,
   useAppSelector,
 } from "../../stores/appStore";
+import { clampSplitPaneWidth } from "./splitPaneBounds";
 
 const BROWSER_SPLIT_WIDTH_KEY = "seri.browserSplitWidthPx";
 const DEFAULT_WIDTH_PX = 560;
 const MIN_WIDTH_PX = 360;
-const MAX_VIEWPORT_RATIO = 0.72;
+const MAX_VIEWPORT_RATIO = 0.68;
 const POINTER_MOVE_THROTTLE_MS = 16;
 const RESIZE_DEBOUNCE_MS = 160;
 const CURSOR_IDLE_HIDE_MS = 2600;
@@ -35,12 +36,12 @@ function loadStoredWidth(): number {
     const raw = window.localStorage.getItem(BROWSER_SPLIT_WIDTH_KEY);
     const parsed = raw ? Number.parseInt(raw, 10) : Number.NaN;
     if (Number.isFinite(parsed) && parsed >= MIN_WIDTH_PX) {
-      return Math.min(parsed, Math.round(window.innerWidth * MAX_VIEWPORT_RATIO));
+      return clampSplitPaneWidth(parsed, MIN_WIDTH_PX, MAX_VIEWPORT_RATIO);
     }
   } catch {
     // Ignore storage unavailability.
   }
-  return DEFAULT_WIDTH_PX;
+  return clampSplitPaneWidth(DEFAULT_WIDTH_PX, MIN_WIDTH_PX, MAX_VIEWPORT_RATIO);
 }
 
 function computeTargetViewport(stageW: number, stageH: number): { width: number; height: number } {
@@ -106,6 +107,7 @@ export function BrowserSplitPane({ sessionId }: { sessionId: string }) {
   const activeUrlFromStore = useAppSelector(
     (s) => s.activeBrowserUrlBySession[sessionId] ?? "about:blank",
   );
+  const sidebarOpen = useAppSelector((s) => s.sidebarOpen);
   const closeBrowserSplit = useAppSelector((s) => s.closeBrowserSplit);
   const closeSessionBrowser = useAppSelector((s) => s.closeSessionBrowser);
   const startBrowserScreencast = useAppSelector((s) => s.startBrowserScreencast);
@@ -199,12 +201,34 @@ export function BrowserSplitPane({ sessionId }: { sessionId: string }) {
     [browserResizeViewport, sessionId],
   );
 
+  // Re-clamp pane width whenever window resizes or sidebar opens/closes so ChatView never squishes
+  useEffect(() => {
+    void sidebarOpen;
+    const reclamp = () => {
+      const containerW = sectionRef.current?.parentElement?.clientWidth ?? window.innerWidth;
+      setPaneWidthPx((prev) =>
+        clampSplitPaneWidth(prev, MIN_WIDTH_PX, MAX_VIEWPORT_RATIO, containerW),
+      );
+    };
+    const raf = window.requestAnimationFrame(reclamp);
+    window.addEventListener("resize", reclamp);
+    return () => {
+      window.cancelAnimationFrame(raf);
+      window.removeEventListener("resize", reclamp);
+    };
+  }, [sidebarOpen]);
+
   // Resize drag handle (zero layout thrash via CSS variable, responsive CDP reflow on release)
   useEffect(() => {
     if (!resizing) return;
     const handlePointerMove = (event: PointerEvent) => {
-      const maxPx = Math.max(MIN_WIDTH_PX, Math.round(window.innerWidth * MAX_VIEWPORT_RATIO));
-      const next = Math.min(maxPx, Math.max(MIN_WIDTH_PX, window.innerWidth - event.clientX));
+      const containerW = sectionRef.current?.parentElement?.clientWidth ?? window.innerWidth;
+      const next = clampSplitPaneWidth(
+        window.innerWidth - event.clientX,
+        MIN_WIDTH_PX,
+        MAX_VIEWPORT_RATIO,
+        containerW,
+      );
       latestWidthRef.current = next;
       sectionRef.current?.style.setProperty("--browser-split-width", `${next}px`);
     };
