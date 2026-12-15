@@ -492,37 +492,37 @@ impl Database {
                     m.kind, m.hop_depth, m.correlation_id, m.body, m.context_refs_json,
                     m.status, m.created_at_ms, m.delivered_at_ms, m.processed_at_ms
              FROM (
-                 SELECT id, project_id, from_session_id, to_session_id, kind,
+                 SELECT row_ord, id, project_id, from_session_id, to_session_id, kind,
                         hop_depth, correlation_id, body, context_refs_json,
                         status, created_at_ms, delivered_at_ms, processed_at_ms
                  FROM (
-                     SELECT id, project_id, from_session_id, to_session_id, kind,
+                     SELECT rowid AS row_ord, id, project_id, from_session_id, to_session_id, kind,
                             hop_depth, correlation_id, body, context_refs_json,
                             status, created_at_ms, delivered_at_ms, processed_at_ms
                      FROM session_mailbox
                      WHERE to_session_id = ?1
-                     ORDER BY created_at_ms ASC
+                     ORDER BY created_at_ms ASC, rowid ASC
                      LIMIT ?2
                  )
                  UNION ALL
-                 SELECT id, project_id, from_session_id, to_session_id, kind,
+                 SELECT row_ord, id, project_id, from_session_id, to_session_id, kind,
                         hop_depth, correlation_id, body, context_refs_json,
                         status, created_at_ms, delivered_at_ms, processed_at_ms
                  FROM (
-                     SELECT id, project_id, from_session_id, to_session_id, kind,
+                     SELECT rowid AS row_ord, id, project_id, from_session_id, to_session_id, kind,
                             hop_depth, correlation_id, body, context_refs_json,
                             status, created_at_ms, delivered_at_ms, processed_at_ms
                      FROM session_mailbox
                      WHERE from_session_id = ?1 AND to_session_id != ?1
-                     ORDER BY created_at_ms ASC
+                     ORDER BY created_at_ms ASC, rowid ASC
                      LIMIT ?2
                  )
-                 ORDER BY created_at_ms ASC
+                 ORDER BY created_at_ms ASC, row_ord ASC
                  LIMIT ?2
              ) m
              LEFT JOIN sessions sf ON sf.id = m.from_session_id
              LEFT JOIN sessions st ON st.id = m.to_session_id
-             ORDER BY m.created_at_ms ASC",
+             ORDER BY m.created_at_ms ASC, m.row_ord ASC",
         )?;
         let rows = stmt.query_map(params![session_id.trim(), capped], map_session_mail_row)?;
         let mut out = Vec::new();
