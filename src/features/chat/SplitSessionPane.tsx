@@ -5,6 +5,7 @@ import type {
   InterruptResponse_Deserialize,
   SessionAgentState,
 } from "../../bindings/tauri";
+import { GENERAL_PROJECT_ID } from "../../lib/ipc";
 import {
   useActiveLiveStreamStore,
   useAppSelector,
@@ -106,6 +107,7 @@ export function SplitSessionPane({ sessionId }: { sessionId: string }) {
   const resolveInterrupt = useAppSelector((s) => s.resolveInterrupt);
   const forkFromMessage = useAppSelector((s) => s.forkFromMessage);
   const openPathInOs = useAppSelector((s) => s.openPathInOs);
+  const openSettings = useAppSelector((s) => s.openSettings);
 
   const [quickDraft, setQuickDraft] = useState("");
   const [sending, setSending] = useState(false);
@@ -398,7 +400,12 @@ export function SplitSessionPane({ sessionId }: { sessionId: string }) {
               onLiveContentChange={scheduleScrollToBottom}
             />
             {pendingInterrupt && (
-              <InterruptCard request={pendingInterrupt} onResolve={handleResolveInterrupt} />
+              <InterruptCard
+                request={pendingInterrupt}
+                onResolve={handleResolveInterrupt}
+                isGeneralWorkspace={session.projectId === GENERAL_PROJECT_ID}
+                onOpenPermissions={() => openSettings("permissions")}
+              />
             )}
           </div>
         )}

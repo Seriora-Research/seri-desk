@@ -6,6 +6,7 @@ import type {
   SessionMailRecord_Serialize,
 } from "../../bindings/tauri";
 import { SeriLogo } from "../../components/SeriLogo";
+import { GENERAL_PROJECT_ID } from "../../lib/ipc";
 import {
   useActiveLiveStreamStore,
   useAppSelector,
@@ -601,7 +602,14 @@ export function ChatView() {
 
               {pendingInterrupt && (
                 <Suspense fallback={null}>
-                  <InterruptCard request={pendingInterrupt} onResolve={handleResolveInterrupt} />
+                  <InterruptCard
+                    request={pendingInterrupt}
+                    onResolve={handleResolveInterrupt}
+                    isGeneralWorkspace={
+                      (activeSession?.projectId ?? activeProjectId) === GENERAL_PROJECT_ID
+                    }
+                    onOpenPermissions={() => openSettings("permissions")}
+                  />
                 </Suspense>
               )}
 
