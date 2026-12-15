@@ -6,9 +6,10 @@ use uuid::Uuid;
 
 use crate::error::StorageError;
 use crate::models::{
-    NewPolicyVersionInput, NewTrajectoryEventInput, PolicyVersionRecord,
-    TrajectoryCompactionRecord, TrajectoryEventRecord, TrajectoryStats, TrajectoryTierCount,
-    UncompactedSessionCandidate, UpsertTrajectoryCompactionInput,
+    NewPolicyVersionInput, NewTrajectoryEventInput, PolicyVersionRecord, PolicyWindowAggregate,
+    SessionRegressionSummaryRow, TrajectoryCompactionRecord, TrajectoryEventRecord,
+    TrajectoryStats, TrajectoryTierCount, UncompactedSessionCandidate,
+    UpsertTrajectoryCompactionInput,
 };
 use crate::redact::{redact_text, redact_value_in_place};
 
@@ -239,7 +240,26 @@ impl Database {
         model_tier: Option<&str>,
     ) -> Result<Vec<String>, StorageError> {
         let conn = self.read_lock()?;
-        let mut stmt = conn.prepare(
+        let project_id = project_id.map(str::trim).filter(|s| !s.is_empty());
+        let model_tier = model_tier.map(str::trim).filter(|s| !s.is_empty());
+        let mut ids = Vec::new();
+        if since_ms.is_none() && project_id.is_none() {
+            if let Some(tier) = model_tier {
+                let mut stmt = conn.prepare_cached(
+                    "SELECT session_id
+                     FROM trajectory_events
+                     WHERE model_tier = ?1
+                     GROUP BY session_id
+                     ORDER BY MAX(created_at_ms) DESC",
+                )?;
+                let rows = stmt.query_map(params![tier], |row| row.get::<_, String>(0))?;
+                for row in rows {
+                    ids.push(row?);
+                }
+                return Ok(ids);
+            }
+        }
+        let mut stmt = conn.prepare_cached(
             "SELECT session_id
              FROM trajectory_events
              WHERE (?1 IS NULL OR created_at_ms >= ?1)
@@ -248,19 +268,253 @@ impl Database {
              GROUP BY session_id
              ORDER BY MAX(created_at_ms) DESC",
         )?;
-        let rows = stmt.query_map(
-            params![
-                since_ms,
-                project_id.map(str::trim).filter(|s| !s.is_empty()),
-                model_tier.map(str::trim).filter(|s| !s.is_empty()),
-            ],
-            |row| row.get::<_, String>(0),
-        )?;
-        let mut ids = Vec::new();
+        let rows = stmt.query_map(params![since_ms, project_id, model_tier], |row| {
+            row.get::<_, String>(0)
+        })?;
         for row in rows {
             ids.push(row?);
         }
         Ok(ids)
+    }
+
+    pub fn aggregate_policy_window_metrics(
+        &self,
+        model_tier: &str,
+        start_ms: i64,
+        end_ms: Option<i64>,
+    ) -> Result<PolicyWindowAggregate, StorageError> {
+        const SELECT_COLS: &str = "
+            SELECT
+                COALESCE(SUM(CASE WHEN kind = 'turn_start' THEN 1 ELSE 0 END), 0),
+                COALESCE(SUM(CASE WHEN kind = 'tool_call' THEN 1 ELSE 0 END), 0),
+                COALESCE(SUM(CASE WHEN kind = 'tool_result' THEN 1 ELSE 0 END), 0),
+                COALESCE(SUM(CASE
+                    WHEN kind = 'tool_result'
+                     AND json_valid(payload_json)
+                     AND json_extract(payload_json, '$.result.isError') = 1
+                    THEN 1 ELSE 0 END), 0),
+                COALESCE(SUM(CASE WHEN kind = 'retry' THEN 1 ELSE 0 END), 0),
+                COALESCE(SUM(CASE WHEN kind = 'usage' THEN 1 ELSE 0 END), 0),
+                COALESCE(SUM(CASE
+                    WHEN kind = 'usage' AND json_valid(payload_json) THEN
+                        MAX(0, COALESCE(CAST(json_extract(payload_json, '$.inputTokens') AS INTEGER), 0))
+                        + MAX(0, COALESCE(CAST(json_extract(payload_json, '$.outputTokens') AS INTEGER), 0))
+                    ELSE 0 END), 0),
+                COALESCE(SUM(CASE
+                    WHEN kind = 'done' AND json_valid(payload_json) THEN
+                        MAX(0, COALESCE(CAST(json_extract(payload_json, '$.inputTokens') AS INTEGER), 0))
+                        + MAX(0, COALESCE(CAST(json_extract(payload_json, '$.outputTokens') AS INTEGER), 0))
+                    ELSE 0 END), 0)
+            FROM trajectory_events";
+
+        let conn = self.read_lock()?;
+        let tier = model_tier.trim();
+        let map_agg = |row: &Row<'_>| -> rusqlite::Result<PolicyWindowAggregate> {
+            Ok(PolicyWindowAggregate {
+                turn_count: u32::try_from(row.get::<_, i64>(0)?.max(0)).unwrap_or(u32::MAX),
+                tool_call_count: u32::try_from(row.get::<_, i64>(1)?.max(0)).unwrap_or(u32::MAX),
+                tool_result_count: u32::try_from(row.get::<_, i64>(2)?.max(0)).unwrap_or(u32::MAX),
+                tool_error_count: u32::try_from(row.get::<_, i64>(3)?.max(0)).unwrap_or(u32::MAX),
+                retry_count: u32::try_from(row.get::<_, i64>(4)?.max(0)).unwrap_or(u32::MAX),
+                usage_event_count: u32::try_from(row.get::<_, i64>(5)?.max(0)).unwrap_or(u32::MAX),
+                usage_tokens: u64::try_from(row.get::<_, i64>(6)?.max(0)).unwrap_or(0),
+                done_tokens: u64::try_from(row.get::<_, i64>(7)?.max(0)).unwrap_or(0),
+            })
+        };
+
+        let agg = match end_ms {
+            Some(end) => {
+                let sql = format!(
+                    "{SELECT_COLS}
+                     WHERE model_tier = ?1
+                       AND actor = 'parent'
+                       AND created_at_ms >= ?2
+                       AND created_at_ms < ?3"
+                );
+                conn.prepare_cached(&sql)?
+                    .query_row(params![tier, start_ms, end], map_agg)?
+            }
+            None => {
+                let sql = format!(
+                    "{SELECT_COLS}
+                     WHERE model_tier = ?1
+                       AND actor = 'parent'
+                       AND created_at_ms >= ?2"
+                );
+                conn.prepare_cached(&sql)?
+                    .query_row(params![tier, start_ms], map_agg)?
+            }
+        };
+        Ok(agg)
+    }
+
+    pub fn list_session_regression_summaries(
+        &self,
+        session_ids: &[String],
+    ) -> Result<Vec<SessionRegressionSummaryRow>, StorageError> {
+        if session_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let conn = self.read_lock()?;
+        let mut out = Vec::with_capacity(session_ids.len());
+        for chunk in session_ids.chunks(500) {
+            let placeholders = (1..=chunk.len())
+                .map(|idx| format!("?{idx}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let sql = format!(
+                "SELECT te.session_id,
+                        COALESCE((
+                            SELECT te2.created_at_ms
+                            FROM trajectory_events te2
+                            WHERE te2.session_id = te.session_id
+                            ORDER BY te2.seq ASC
+                            LIMIT 1
+                        ), 0) AS first_event_ms,
+                        MAX(te.seq) AS max_seq,
+                        GROUP_CONCAT(DISTINCT CASE WHEN te.actor = 'parent' THEN te.model_tier END) AS parent_tiers,
+                        COALESCE(SUM(CASE
+                            WHEN te.kind = 'checkpoint'
+                             AND json_valid(te.payload_json)
+                             AND json_extract(te.payload_json, '$.op') IN ('restore', 'undo', 'undo-to-message')
+                            THEN 1 ELSE 0 END), 0) AS checkpoint_reverts,
+                        COALESCE(SUM(CASE
+                            WHEN te.kind = 'done'
+                             AND json_valid(te.payload_json)
+                             AND json_extract(te.payload_json, '$.reason') = 'aborted'
+                            THEN 1 ELSE 0 END), 0) AS user_aborts,
+                        COALESCE(SUM(CASE WHEN te.kind = 'denial' THEN 1 ELSE 0 END), 0) AS permission_denials,
+                        COALESCE(SUM(CASE
+                            WHEN te.kind = 'tool_result'
+                             AND json_valid(te.payload_json)
+                             AND json_extract(te.payload_json, '$.result.isError') = 1
+                            THEN 1 ELSE 0 END), 0) AS tool_error_count,
+                        tc.last_event_seq,
+                        tc.metrics_json
+                 FROM trajectory_events te
+                 LEFT JOIN trajectory_compactions tc ON tc.session_id = te.session_id
+                 WHERE te.session_id IN ({placeholders})
+                 GROUP BY te.session_id"
+            );
+            let mut stmt = conn.prepare_cached(&sql)?;
+            let params_iter = rusqlite::params_from_iter(chunk.iter().map(String::as_str));
+            let rows = stmt.query_map(params_iter, |row| {
+                let raw_tiers: Option<String> = row.get(3)?;
+                let parent_tiers = raw_tiers
+                    .map(|s| {
+                        s.split(',')
+                            .map(str::trim)
+                            .filter(|t| !t.is_empty())
+                            .map(ToOwned::to_owned)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let compaction_seq: Option<i64> = row.get(8)?;
+                Ok(SessionRegressionSummaryRow {
+                    session_id: row.get(0)?,
+                    first_event_ms: row.get(1)?,
+                    max_event_seq: u32::try_from(row.get::<_, i64>(2)?.max(0)).unwrap_or(u32::MAX),
+                    parent_tiers,
+                    checkpoint_reverts: u32::try_from(row.get::<_, i64>(4)?.max(0))
+                        .unwrap_or(u32::MAX),
+                    user_aborts: u32::try_from(row.get::<_, i64>(5)?.max(0)).unwrap_or(u32::MAX),
+                    permission_denials: u32::try_from(row.get::<_, i64>(6)?.max(0))
+                        .unwrap_or(u32::MAX),
+                    tool_error_count: u32::try_from(row.get::<_, i64>(7)?.max(0))
+                        .unwrap_or(u32::MAX),
+                    compaction_last_event_seq: compaction_seq
+                        .map(|v| u32::try_from(v.max(0)).unwrap_or(u32::MAX)),
+                    compaction_metrics_json: row.get(9)?,
+                })
+            })?;
+            for row in rows {
+                out.push(row?);
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn list_session_tool_result_outcomes(
+        &self,
+        session_ids: &[String],
+    ) -> Result<Vec<(String, String, bool)>, StorageError> {
+        if session_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let conn = self.read_lock()?;
+        let mut out = Vec::new();
+        for chunk in session_ids.chunks(500) {
+            let placeholders = (1..=chunk.len())
+                .map(|idx| format!("?{idx}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let sql = format!(
+                "SELECT session_id,
+                        CASE
+                            WHEN json_valid(payload_json)
+                            THEN COALESCE(CAST(json_extract(payload_json, '$.name') AS TEXT), 'unknown')
+                            ELSE 'unknown'
+                        END,
+                        CASE
+                            WHEN json_valid(payload_json)
+                             AND json_extract(payload_json, '$.result.isError') = 1
+                            THEN 1 ELSE 0
+                        END
+                 FROM trajectory_events
+                 WHERE session_id IN ({placeholders})
+                   AND kind = 'tool_result'
+                 ORDER BY session_id ASC, seq ASC"
+            );
+            let mut stmt = conn.prepare_cached(&sql)?;
+            let params_iter = rusqlite::params_from_iter(chunk.iter().map(String::as_str));
+            let rows = stmt.query_map(params_iter, |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, i64>(2)? != 0,
+                ))
+            })?;
+            for row in rows {
+                out.push(row?);
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn list_session_parent_tiers(
+        &self,
+        session_ids: &[String],
+    ) -> Result<HashMap<String, Vec<String>>, StorageError> {
+        if session_ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let conn = self.read_lock()?;
+        let mut by_session: HashMap<String, Vec<String>> =
+            HashMap::with_capacity(session_ids.len());
+        for chunk in session_ids.chunks(500) {
+            let placeholders = (1..=chunk.len())
+                .map(|idx| format!("?{idx}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let sql = format!(
+                "SELECT session_id, model_tier
+                 FROM trajectory_events
+                 WHERE session_id IN ({placeholders})
+                   AND actor = 'parent'
+                   AND model_tier IS NOT NULL
+                 GROUP BY session_id, model_tier"
+            );
+            let mut stmt = conn.prepare_cached(&sql)?;
+            let params_iter = rusqlite::params_from_iter(chunk.iter().map(String::as_str));
+            let rows = stmt.query_map(params_iter, |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?;
+            for row in rows {
+                let (sid, tier) = row?;
+                by_session.entry(sid).or_default().push(tier);
+            }
+        }
+        Ok(by_session)
     }
 
     pub fn prune_trajectory_events(
@@ -384,24 +638,52 @@ impl Database {
     ) -> Result<Vec<TrajectoryCompactionRecord>, StorageError> {
         let conn = self.read_lock()?;
         let capped = i64::from(limit.clamp(1, 500));
-        let mut stmt = conn.prepare(
-            "SELECT session_id, project_id, schema_version, last_event_seq,
-                    primary_model_id, primary_provider_id, effective_tier, tier_mixed,
-                    metrics_json, narrative_json, created_at_ms, updated_at_ms
-             FROM trajectory_compactions
-             ORDER BY updated_at_ms DESC
-             LIMIT ?1",
-        )?;
-        let rows = stmt.query_map(params![capped], row_to_trajectory_compaction)?;
         let mut results = Vec::new();
-        for row in rows {
-            let record = row?;
-            if let Some(tiers) = allowed_tiers {
-                if !tiers.iter().any(|t| *t == record.effective_tier) {
-                    continue;
+        match allowed_tiers {
+            None => {
+                let mut stmt = conn.prepare_cached(
+                    "SELECT session_id, project_id, schema_version, last_event_seq,
+                            primary_model_id, primary_provider_id, effective_tier, tier_mixed,
+                            metrics_json, narrative_json, created_at_ms, updated_at_ms
+                     FROM trajectory_compactions
+                     ORDER BY updated_at_ms DESC
+                     LIMIT ?1",
+                )?;
+                let rows = stmt.query_map(params![capped], row_to_trajectory_compaction)?;
+                for row in rows {
+                    results.push(row?);
                 }
             }
-            results.push(record);
+            Some([]) => {}
+            Some(tiers) => {
+                let placeholders = (1..=tiers.len())
+                    .map(|idx| format!("?{idx}"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let limit_param = tiers.len() + 1;
+                let sql = format!(
+                    "SELECT session_id, project_id, schema_version, last_event_seq,
+                            primary_model_id, primary_provider_id, effective_tier, tier_mixed,
+                            metrics_json, narrative_json, created_at_ms, updated_at_ms
+                     FROM trajectory_compactions
+                     WHERE effective_tier IN ({placeholders})
+                     ORDER BY updated_at_ms DESC
+                     LIMIT ?{limit_param}"
+                );
+                let mut stmt = conn.prepare_cached(&sql)?;
+                let mut bound: Vec<rusqlite::types::Value> = tiers
+                    .iter()
+                    .map(|t| rusqlite::types::Value::Text((*t).to_string()))
+                    .collect();
+                bound.push(rusqlite::types::Value::Integer(capped));
+                let rows = stmt.query_map(
+                    rusqlite::params_from_iter(bound),
+                    row_to_trajectory_compaction,
+                )?;
+                for row in rows {
+                    results.push(row?);
+                }
+            }
         }
         Ok(results)
     }
@@ -413,20 +695,7 @@ impl Database {
     ) -> Result<Vec<UncompactedSessionCandidate>, StorageError> {
         let conn = self.read_lock()?;
         let capped = i64::from(limit.clamp(1, 500));
-        let mut stmt = conn.prepare(
-            "SELECT te.session_id,
-                    te.project_id,
-                    MAX(te.seq) AS latest_seq,
-                    MAX(te.created_at_ms) AS latest_ms
-             FROM trajectory_events te
-             LEFT JOIN trajectory_compactions tc ON tc.session_id = te.session_id
-             WHERE (?1 IS NULL OR te.created_at_ms >= ?1)
-             GROUP BY te.session_id, te.project_id
-             HAVING tc.session_id IS NULL OR MAX(te.seq) > tc.last_event_seq
-             ORDER BY latest_ms DESC
-             LIMIT ?2",
-        )?;
-        let rows = stmt.query_map(params![since_ms, capped], |row| {
+        let map_row = |row: &Row<'_>| -> rusqlite::Result<UncompactedSessionCandidate> {
             let latest_seq: i64 = row.get(2)?;
             Ok(UncompactedSessionCandidate {
                 session_id: row.get(0)?,
@@ -434,10 +703,46 @@ impl Database {
                 latest_event_seq: u32::try_from(latest_seq.max(0)).unwrap_or(u32::MAX),
                 latest_event_ms: row.get(3)?,
             })
-        })?;
+        };
         let mut out = Vec::new();
-        for row in rows {
-            out.push(row?);
+        match since_ms {
+            Some(since) => {
+                let mut stmt = conn.prepare_cached(
+                    "SELECT te.session_id,
+                            MIN(te.project_id) AS project_id,
+                            MAX(te.seq) AS latest_seq,
+                            MAX(te.created_at_ms) AS latest_ms
+                     FROM trajectory_events te
+                     LEFT JOIN trajectory_compactions tc ON tc.session_id = te.session_id
+                     WHERE te.created_at_ms >= ?1
+                     GROUP BY te.session_id
+                     HAVING tc.session_id IS NULL OR MAX(te.seq) > tc.last_event_seq
+                     ORDER BY latest_ms DESC
+                     LIMIT ?2",
+                )?;
+                let rows = stmt.query_map(params![since, capped], map_row)?;
+                for row in rows {
+                    out.push(row?);
+                }
+            }
+            None => {
+                let mut stmt = conn.prepare_cached(
+                    "SELECT te.session_id,
+                            MIN(te.project_id) AS project_id,
+                            MAX(te.seq) AS latest_seq,
+                            MAX(te.created_at_ms) AS latest_ms
+                     FROM trajectory_events te
+                     LEFT JOIN trajectory_compactions tc ON tc.session_id = te.session_id
+                     GROUP BY te.session_id
+                     HAVING tc.session_id IS NULL OR MAX(te.seq) > tc.last_event_seq
+                     ORDER BY latest_ms DESC
+                     LIMIT ?1",
+                )?;
+                let rows = stmt.query_map(params![capped], map_row)?;
+                for row in rows {
+                    out.push(row?);
+                }
+            }
         }
         Ok(out)
     }
@@ -504,7 +809,7 @@ impl Database {
     ) -> Result<Vec<PolicyVersionRecord>, StorageError> {
         let conn = self.read_lock()?;
         let capped = i64::from(limit.clamp(1, 100));
-        let mut stmt = conn.prepare(
+        let mut stmt = conn.prepare_cached(
             "SELECT id, tier, version, sha256, content, note, active, promoted_at_ms
              FROM policy_versions
              WHERE tier = ?1

@@ -178,14 +178,17 @@ pub fn preview_evolve_run(
 
     let mut project_ids: BTreeSet<String> =
         compactions.iter().map(|c| c.project_id.clone()).collect();
+    let uncompacted_ids: Vec<String> = uncompacted.iter().map(|c| c.session_id.clone()).collect();
+    let tiers_by_session = db.list_session_parent_tiers(&uncompacted_ids)?;
     let mut eligible_uncompacted = 0u32;
     for candidate in &uncompacted {
-        let events = db.list_trajectory_events(&candidate.session_id)?;
-        if let Some(metrics) = crate::compactor::compute_trajectory_metrics(&events) {
-            if metrics.effective_tier.is_eligible_source_for(target_tier) {
-                eligible_uncompacted += 1;
-                project_ids.insert(candidate.project_id.clone());
-            }
+        let effective_tier = tiers_by_session
+            .get(&candidate.session_id)
+            .and_then(|tiers| tiers.iter().filter_map(|t| ModelTier::parse(t)).min())
+            .unwrap_or(ModelTier::Standard);
+        if effective_tier.is_eligible_source_for(target_tier) {
+            eligible_uncompacted += 1;
+            project_ids.insert(candidate.project_id.clone());
         }
     }
 

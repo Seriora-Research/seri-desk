@@ -967,31 +967,12 @@ async fn run_lane_with_streamer(
     let started = Instant::now();
     let project_policy = resolve_effective_policy(&state.db, project_id).unwrap_or_default();
     let policy = mode_permission_policy(isolation, &project_policy);
-    let mut suite = match ToolSuite::new(
+    let mut suite = ToolSuite::new_with_http_client(
         workspace_roots.to_vec(),
         policy,
         (*state.interrupts).clone(),
-    ) {
-        Ok(s) => s,
-        Err(err) => {
-            let msg = err.to_string();
-            let failed = failed_lane_result(lane_id, label, spec, msg.clone(), 0);
-            update_shared_lane(
-                state,
-                run_id,
-                "racing",
-                isolation,
-                &shared_lanes,
-                lane_idx,
-                |slot| {
-                    slot.status = ModeLaneState::Failed;
-                    slot.current_activity = "Failed".to_string();
-                    slot.error = Some(msg);
-                },
-            );
-            return failed;
-        }
-    };
+        state.web_http_client.clone(),
+    );
     if isolation != IsolationLevel::SharedReadOnly {
         suite = suite.with_workspace_overlay(Arc::clone(&overlay));
     }

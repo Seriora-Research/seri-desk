@@ -1849,3 +1849,45 @@ pub struct UpdateSwarmWorkerPatch {
     pub summary: Option<Option<String>>,
     pub error: Option<Option<String>>,
 }
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RawStoredMessage {
+    pub seq: i64,
+    pub role: String,
+    pub json: String,
+    pub created_at_ms: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RawToolTraceRow {
+    pub session_id: String,
+    pub seq: i64,
+    pub role: String,
+    pub json: String,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PolicyWindowAggregate {
+    pub turn_count: u32,
+    pub tool_call_count: u32,
+    pub tool_result_count: u32,
+    pub tool_error_count: u32,
+    pub retry_count: u32,
+    pub usage_event_count: u32,
+    pub usage_tokens: u64,
+    pub done_tokens: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionRegressionSummaryRow {
+    pub session_id: String,
+    pub first_event_ms: i64,
+    pub max_event_seq: u32,
+    pub parent_tiers: Vec<String>,
+    pub checkpoint_reverts: u32,
+    pub user_aborts: u32,
+    pub permission_denials: u32,
+    pub tool_error_count: u32,
+    pub compaction_last_event_seq: Option<u32>,
+    pub compaction_metrics_json: Option<String>,
+}

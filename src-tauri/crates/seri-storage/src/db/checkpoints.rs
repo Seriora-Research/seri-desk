@@ -10,7 +10,7 @@ use crate::models::{
 };
 use crate::redact::redact_text;
 
-use super::projects::get_session_tx;
+use super::projects::session_exists_tx;
 use super::{now_ms, Database};
 
 impl Database {
@@ -80,7 +80,7 @@ impl Database {
         let mut conn = self.lock()?;
         let tx = conn.transaction()?;
 
-        if get_session_tx(&tx, session_id)?.is_none() {
+        if !session_exists_tx(&tx, session_id)? {
             return Err(StorageError::NotFound(format!("session '{session_id}'")));
         }
 
@@ -186,6 +186,39 @@ impl Database {
         Ok(entries)
     }
 
+    pub fn get_checkpoint_entries_from_seq(
+        &self,
+        session_id: &str,
+        target_seq: i64,
+    ) -> Result<Vec<CheckpointEntryRecord>, StorageError> {
+        let conn = self.read_lock()?;
+        let mut stmt = conn.prepare_cached(
+            "SELECT checkpoint_id, path, state, blake3_hash, bytes
+             FROM (
+                 SELECT ce.checkpoint_id,
+                        ce.path,
+                        ce.state,
+                        ce.blake3_hash,
+                        ce.bytes,
+                        c.seq,
+                        ROW_NUMBER() OVER (PARTITION BY ce.path ORDER BY c.seq ASC) AS rn
+                 FROM checkpoints c
+                 INNER JOIN checkpoint_entries ce ON ce.checkpoint_id = c.id
+                 WHERE c.session_id = ?1
+                   AND c.seq >= ?2
+                   AND c.kind != 'barrier'
+             )
+             WHERE rn = 1
+             ORDER BY seq ASC, path ASC",
+        )?;
+        let rows = stmt.query_map(params![session_id, target_seq], map_checkpoint_entry_row)?;
+        let mut entries = Vec::new();
+        for row in rows {
+            entries.push(row?);
+        }
+        Ok(entries)
+    }
+
     pub fn record_write_ledger(
         &self,
         session_id: &str,
@@ -201,7 +234,7 @@ impl Database {
         let mut conn = self.lock()?;
         let tx = conn.transaction()?;
 
-        if get_session_tx(&tx, session_id)?.is_none() {
+        if !session_exists_tx(&tx, session_id)? {
             return Err(StorageError::NotFound(format!("session '{session_id}'")));
         }
 
@@ -243,7 +276,7 @@ impl Database {
         let mut conn = self.lock()?;
         let tx = conn.transaction()?;
 
-        if get_session_tx(&tx, session_id)?.is_none() {
+        if !session_exists_tx(&tx, session_id)? {
             return Err(StorageError::NotFound(format!("session '{session_id}'")));
         }
 
@@ -284,6 +317,31 @@ impl Database {
             .query_row(params![session_id, path, blake3_hash], |row| row.get(0))
             .optional()?;
         Ok(found.is_some())
+    }
+
+    pub fn list_write_ledger_hashes_for_session(
+        &self,
+        session_id: &str,
+    ) -> Result<HashSet<(String, String)>, StorageError> {
+        let conn = self.read_lock()?;
+        let mut stmt = conn.prepare_cached(
+            "SELECT path, blake3_hash
+             FROM write_ledger
+             WHERE session_id = ?1",
+        )?;
+        let rows = stmt.query_map(params![session_id], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        let mut hashes = HashSet::new();
+        for row in rows {
+            let (path, hash) = row?;
+            #[cfg(any(target_os = "windows", target_os = "macos"))]
+            let norm_path = path.to_lowercase();
+            #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+            let norm_path = path;
+            hashes.insert((norm_path, hash));
+        }
+        Ok(hashes)
     }
 
     pub fn list_ledger_paths_after(

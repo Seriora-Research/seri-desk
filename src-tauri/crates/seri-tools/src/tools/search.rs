@@ -103,6 +103,110 @@ fn rel_posix(root: &Path, path: &Path) -> String {
     to_posix_string(rel)
 }
 
+struct GlobShared<'a> {
+    root: &'a Path,
+    matcher: &'a GlobMatcher,
+    basename_prefilter: Option<&'a GlobMatcher>,
+    has_slash: bool,
+    has_doublestar: bool,
+    cancel: &'a CancellationToken,
+    hit_count: AtomicUsize,
+    truncated: AtomicBool,
+    files: Mutex<Vec<String>>,
+}
+
+struct GlobVisitorBuilder<'a> {
+    shared: &'a GlobShared<'a>,
+}
+
+struct GlobVisitor<'a> {
+    shared: &'a GlobShared<'a>,
+    local_files: Vec<String>,
+}
+
+impl<'s> ParallelVisitorBuilder<'s> for GlobVisitorBuilder<'s> {
+    fn build(&mut self) -> Box<dyn ParallelVisitor + 's> {
+        Box::new(GlobVisitor {
+            shared: self.shared,
+            local_files: Vec::new(),
+        })
+    }
+}
+
+impl Drop for GlobVisitor<'_> {
+    fn drop(&mut self) {
+        if !self.local_files.is_empty() {
+            if let Ok(mut guard) = self.shared.files.lock() {
+                guard.append(&mut self.local_files);
+            }
+        }
+    }
+}
+
+impl ParallelVisitor for GlobVisitor<'_> {
+    fn visit(&mut self, entry: Result<DirEntry, ignore::Error>) -> WalkState {
+        if self.shared.cancel.is_cancelled() || self.shared.truncated.load(Ordering::Acquire) {
+            return WalkState::Quit;
+        }
+        let Ok(entry) = entry else {
+            return WalkState::Continue;
+        };
+        if !entry.file_type().is_some_and(|ft| ft.is_file()) {
+            return WalkState::Continue;
+        }
+
+        let file_path = entry.path();
+        let rel_opt: Option<String> = if !self.shared.has_slash {
+            let name_matches = file_path
+                .file_name()
+                .and_then(|s| s.to_str())
+                .is_some_and(|name| self.shared.matcher.is_match(name));
+            if name_matches {
+                Some(rel_posix(self.shared.root, file_path))
+            } else if self.shared.has_doublestar {
+                let rel = rel_posix(self.shared.root, file_path);
+                if self.shared.matcher.is_match(&rel) {
+                    Some(rel)
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        } else {
+            if let Some(prefilter) = self.shared.basename_prefilter {
+                let name_matches = file_path
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .is_some_and(|name| prefilter.is_match(name));
+                if !name_matches {
+                    return WalkState::Continue;
+                }
+            }
+            let rel = rel_posix(self.shared.root, file_path);
+            if self.shared.matcher.is_match(&rel) {
+                Some(rel)
+            } else {
+                None
+            }
+        };
+
+        if let Some(rel) = rel_opt {
+            if self.shared.truncated.load(Ordering::Acquire) {
+                return WalkState::Quit;
+            }
+            let prev = self.shared.hit_count.fetch_add(1, Ordering::AcqRel);
+            if prev >= MAX_FILE_RESULTS {
+                self.shared.truncated.store(true, Ordering::Release);
+                return WalkState::Quit;
+            }
+            self.local_files.push(rel);
+        }
+
+        WalkState::Continue
+    }
+}
+
 pub async fn glob_files(
     root: &Path,
     pattern: &str,
@@ -112,8 +216,15 @@ pub async fn glob_files(
         return Err(ToolError::Cancelled);
     }
     let matcher = compile_glob(pattern)?;
+    let trimmed = pattern.trim().replace('\\', "/");
+    let normalized = trimmed.strip_prefix("./").unwrap_or(&trimmed);
+    let has_slash = normalized.contains('/');
+    let has_doublestar = normalized.contains("**");
+    let basename_prefilter = normalized
+        .strip_prefix("**/")
+        .filter(|suffix| !suffix.is_empty() && !suffix.contains('/') && !suffix.contains("**"))
+        .and_then(|suffix| compile_glob(suffix).ok());
     let root_buf = root.to_path_buf();
-    let has_slash = pattern.contains('/') || pattern.contains('\\');
 
     tokio::task::spawn_blocking(move || {
         if !root_buf.exists() {
@@ -123,39 +234,37 @@ pub async fn glob_files(
             )));
         }
 
-        let mut files = Vec::new();
-        let mut truncated = false;
+        let threads = std::thread::available_parallelism()
+            .map(|n| n.get().clamp(2, 8))
+            .unwrap_or(4);
 
-        for entry in build_walker(&root_buf).build() {
-            if cancel.is_cancelled() {
-                return Err(ToolError::Cancelled);
-            }
-            let Ok(entry) = entry else {
-                continue;
-            };
-            if !entry.file_type().is_some_and(|ft| ft.is_file()) {
-                continue;
-            }
-            let rel = rel_posix(&root_buf, entry.path());
-            let matched = if has_slash {
-                matcher.is_match(&rel)
-            } else {
-                let file_name = entry
-                    .path()
-                    .file_name()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or(&rel);
-                matcher.is_match(&rel) || matcher.is_match(file_name)
-            };
-            if matched {
-                if files.len() >= MAX_FILE_RESULTS {
-                    truncated = true;
-                    break;
-                }
-                files.push(rel);
-            }
+        let shared = GlobShared {
+            root: &root_buf,
+            matcher: &matcher,
+            basename_prefilter: basename_prefilter.as_ref(),
+            has_slash,
+            has_doublestar,
+            cancel: &cancel,
+            hit_count: AtomicUsize::new(0),
+            truncated: AtomicBool::new(false),
+            files: Mutex::new(Vec::new()),
+        };
+
+        let mut visitor_builder = GlobVisitorBuilder { shared: &shared };
+        build_walker(&root_buf)
+            .threads(threads)
+            .build_parallel()
+            .visit(&mut visitor_builder);
+
+        if cancel.is_cancelled() {
+            return Err(ToolError::Cancelled);
         }
 
+        let truncated = shared.truncated.load(Ordering::Acquire);
+        let mut files = shared
+            .files
+            .into_inner()
+            .unwrap_or_else(|err| err.into_inner());
         files.sort();
         Ok(GlobOutput { files, truncated })
     })

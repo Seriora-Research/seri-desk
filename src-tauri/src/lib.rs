@@ -370,6 +370,9 @@ pub fn run() {
 }
 
 #[cfg(test)]
+mod perf_bench;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::path::PathBuf;

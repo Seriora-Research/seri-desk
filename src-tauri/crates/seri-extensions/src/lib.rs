@@ -49,9 +49,9 @@ pub use hooks::{
     compute_hooks_manifest, discover_hook_dirs, find_hooks_config_path, load_hooks_config,
     normalize_dir_key, parse_hooks_yaml, validate_hook_script_path, DiscoveredHooksDir,
     HookDecision, HookEvent, HookFileChangeKind, HookFileReviewEntry, HookRule, HookRunner,
-    HooksConfig, HooksManifest, HooksSource, HooksTrustManager, HooksTrustStatus,
-    HooksTrustStatusView, DEFAULT_HOOK_TIMEOUT_MS, HOOKS_CONFIG_FILENAMES, HOOK_VETO_EXIT_CODE,
-    MAX_HOOK_TIMEOUT_MS, MIN_HOOK_TIMEOUT_MS,
+    HookVerificationCache, HooksConfig, HooksManifest, HooksSource, HooksTrustManager,
+    HooksTrustStatus, HooksTrustStatusView, DEFAULT_HOOK_TIMEOUT_MS, HOOKS_CONFIG_FILENAMES,
+    HOOK_VETO_EXIT_CODE, MAX_HOOK_TIMEOUT_MS, MIN_HOOK_TIMEOUT_MS,
 };
 pub use injection_scan::{scan_for_injection, InjectionCategory, InjectionHit};
 pub use mcp::{

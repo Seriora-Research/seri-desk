@@ -7,8 +7,9 @@ use uuid::Uuid;
 use crate::error::StorageError;
 use crate::models::{
     ArtifactRecord, CreateProjectInput, CreateSessionInput, DbIntegrityReport, MessageSearchHit,
-    Project, ProjectKind, ScrubReport, SessionAgentState, SessionCompactState, SessionRuntimeKind,
-    SessionSummary, SessionWorkspaceMode, StoredMessage, UpdateProjectInput, GENERAL_PROJECT_ID,
+    Project, ProjectKind, RawStoredMessage, RawToolTraceRow, ScrubReport, SessionAgentState,
+    SessionCompactState, SessionRuntimeKind, SessionSummary, SessionWorkspaceMode, StoredMessage,
+    UpdateProjectInput, GENERAL_PROJECT_ID,
 };
 use crate::redact::{
     redact_json_cow, redact_text, redact_text_cow, redact_value_in_place, SecretKind,
@@ -25,16 +26,10 @@ macro_rules! session_select_sql {
                 s.model_provider, s.model_id, s.credential_kind, s.reasoning_effort,
                 s.agent_name, s.system_prompt_override, s.credential_id,
                 s.workspace_mode, s.worktree_path, s.worktree_branch, s.agent_state,
-                COALESCE(u.unread_count, 0) AS unread_mail_count,
+                COALESCE((SELECT COUNT(*) FROM session_mailbox m WHERE m.to_session_id = s.id AND m.status = 'unread'), 0) AS unread_mail_count,
                 s.created_at_ms, s.updated_at_ms,
                 s.runtime_kind, s.acp_agent_id, s.acp_session_id
-         FROM sessions s
-         LEFT JOIN (
-             SELECT to_session_id, COUNT(*) AS unread_count
-             FROM session_mailbox
-             WHERE status = 'unread'
-             GROUP BY to_session_id
-         ) u ON u.to_session_id = s.id"
+         FROM sessions s"
     };
 }
 
@@ -44,7 +39,7 @@ const LIST_SESSIONS_SQL: &str = concat!(
       ORDER BY s.updated_at_ms DESC, s.created_at_ms DESC"
 );
 
-const GET_SESSION_BY_ID_SQL: &str = concat!(session_select_sql!(), " WHERE s.id = ?1");
+pub(super) const GET_SESSION_BY_ID_SQL: &str = concat!(session_select_sql!(), " WHERE s.id = ?1");
 
 pub(super) const FIND_SESSION_BY_REF_SQL: &str = concat!(
     session_select_sql!(),
@@ -245,11 +240,7 @@ impl Database {
 
     pub fn session_exists(&self, session_id: &str) -> Result<bool, StorageError> {
         let conn = self.read_lock()?;
-        let exists: Option<i64> = conn
-            .prepare_cached("SELECT 1 FROM sessions WHERE id = ?1")?
-            .query_row(params![session_id], |row| row.get(0))
-            .optional()?;
-        Ok(exists.is_some())
+        session_exists_tx(&conn, session_id)
     }
 
     pub fn create_session(
@@ -711,6 +702,77 @@ impl Database {
             });
         }
         Ok(messages)
+    }
+
+    pub fn load_session_messages_raw(
+        &self,
+        session_id: &str,
+    ) -> Result<Vec<RawStoredMessage>, StorageError> {
+        let conn = self.read_lock()?;
+        let mut stmt = conn.prepare_cached(
+            "SELECT seq, role, json, created_at_ms
+             FROM messages
+             WHERE session_id = ?1
+             ORDER BY seq ASC",
+        )?;
+        let rows = stmt.query_map(params![session_id], |row| {
+            Ok(RawStoredMessage {
+                seq: row.get(0)?,
+                role: row.get(1)?,
+                json: row.get(2)?,
+                created_at_ms: row.get(3)?,
+            })
+        })?;
+
+        let mut messages = Vec::new();
+        for row in rows {
+            messages.push(row?);
+        }
+        Ok(messages)
+    }
+
+    pub fn load_session_tool_trace_rows(
+        &self,
+        session_ids: &[String],
+    ) -> Result<Vec<RawToolTraceRow>, StorageError> {
+        if session_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let conn = self.read_lock()?;
+        let mut out = Vec::new();
+        for chunk in session_ids.chunks(500) {
+            let placeholders = (1..=chunk.len())
+                .map(|idx| format!("?{idx}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let sql = format!(
+                "SELECT session_id, seq, role,
+                        CASE
+                            WHEN role = 'user'
+                              OR (role = 'assistant' AND instr(json, 'toolCall') = 0)
+                            THEN ''
+                            ELSE json
+                        END
+                 FROM messages
+                 WHERE session_id IN ({placeholders})
+                   AND role IN ('user', 'assistant', 'tool')
+                 ORDER BY session_id ASC, seq ASC"
+            );
+            let mut stmt = conn.prepare_cached(&sql)?;
+            let params_iter = rusqlite::params_from_iter(chunk.iter().map(String::as_str));
+            let rows = stmt.query_map(params_iter, |row| {
+                Ok(RawToolTraceRow {
+                    session_id: row.get(0)?,
+                    seq: row.get(1)?,
+                    role: row.get(2)?,
+                    json: row.get(3)?,
+                })
+            })?;
+            for row in rows {
+                out.push(row?);
+            }
+        }
+        Ok(out)
     }
 
     pub fn get_latest_assistant_message(
@@ -1274,14 +1336,7 @@ impl Database {
         let mut conn = self.lock()?;
         let tx = conn.transaction()?;
 
-        let exists: Option<i64> = tx
-            .query_row(
-                "SELECT 1 FROM sessions WHERE id = ?1",
-                params![record.session_id],
-                |row| row.get(0),
-            )
-            .optional()?;
-        if exists.is_none() {
+        if !session_exists_tx(&tx, &record.session_id)? {
             return Err(StorageError::NotFound(format!(
                 "session '{}'",
                 record.session_id
@@ -1404,6 +1459,14 @@ pub(super) fn get_session_tx(
         .query_row(params![id], map_session_row)
         .optional()
         .map_err(StorageError::from)
+}
+
+pub(super) fn session_exists_tx(conn: &Connection, session_id: &str) -> Result<bool, StorageError> {
+    let exists: Option<i64> = conn
+        .prepare_cached("SELECT 1 FROM sessions WHERE id = ?1 LIMIT 1")?
+        .query_row(params![session_id], |row| row.get(0))
+        .optional()?;
+    Ok(exists.is_some())
 }
 
 fn collect_artifact_shas(value: &Value, out: &mut HashSet<String>) {
@@ -1718,11 +1781,7 @@ fn load_existing_messages_tx(
     tx: &rusqlite::Transaction<'_>,
     session_id: &str,
 ) -> Result<Vec<ExistingMessageRow>, StorageError> {
-    let exists: Option<i64> = tx
-        .prepare_cached("SELECT 1 FROM sessions WHERE id = ?1")?
-        .query_row(params![session_id], |row| row.get(0))
-        .optional()?;
-    if exists.is_none() {
+    if !session_exists_tx(tx, session_id)? {
         return Err(StorageError::NotFound(format!("session '{session_id}'")));
     }
 

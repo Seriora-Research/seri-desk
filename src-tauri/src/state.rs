@@ -7,9 +7,11 @@ use std::time::Instant;
 use serde::Serialize;
 use seri_core::{
     CompactionHold, InterruptGate, InterruptRequest, SessionCoordinator, SessionTurnRegistry,
-    TrajectoryRecorder, TurnEvent,
+    ToolSequenceTrace, TrajectoryRecorder, TurnEvent,
 };
-use seri_extensions::{McpClient, MemoryStore, PluginManager, PolicyStore, ReviewInbox};
+use seri_extensions::{
+    HookVerificationCache, McpClient, MemoryStore, PluginManager, PolicyStore, ReviewInbox,
+};
 use seri_providers::{
     CatalogModel, GrokOidcEndpoints, LocalRuntimeService, OAuthSessionManager, ProviderClient,
 };
@@ -41,6 +43,7 @@ pub const UPDATE_PROGRESS_EVENT: &str = "seri:update-progress";
 pub const TRAY_CHECK_UPDATES_EVENT: &str = "seri:tray-check-updates";
 
 pub type UiEventEmitter = Arc<dyn Fn(&str, serde_json::Value) + Send + Sync>;
+pub type ReflexTraceCache = Arc<Mutex<HashMap<String, (i64, Vec<ToolSequenceTrace>)>>>;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -226,6 +229,8 @@ pub struct AppState {
     pub lsp: Arc<LspManager>,
     pub browser: Arc<BrowserManager>,
     pub trajectories: TrajectoryRecorder,
+    pub hook_cache: HookVerificationCache,
+    pub reflex_trace_cache: ReflexTraceCache,
     pub catalog_cache: Arc<CatalogMemoryCache>,
     pub coordinator: Arc<SessionCoordinator>,
     pub active_mailbox_workers: Arc<Mutex<HashSet<String>>>,
@@ -320,6 +325,8 @@ impl AppState {
             lsp,
             browser,
             trajectories,
+            hook_cache: HookVerificationCache::new(),
+            reflex_trace_cache: Arc::new(Mutex::new(HashMap::new())),
             catalog_cache: Arc::new(CatalogMemoryCache::default()),
             coordinator: Arc::new(SessionCoordinator::default()),
             active_mailbox_workers: Arc::new(Mutex::new(HashSet::new())),

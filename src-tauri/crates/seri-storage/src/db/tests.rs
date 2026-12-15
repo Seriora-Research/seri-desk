@@ -1,5 +1,5 @@
 use super::migrations::*;
-use super::projects::DEFAULT_SESSION_TITLE;
+use super::projects::{DEFAULT_SESSION_TITLE, GET_SESSION_BY_ID_SQL};
 use super::*;
 use crate::models::*;
 use crate::redact::SecretKind;
@@ -3435,4 +3435,145 @@ fn migration_v16_upgrades_v15_schedules_and_persists_reflex_schedule() {
     assert_eq!(loaded.target_kind, ScheduleTargetKind::Reflex);
     assert_eq!(loaded.reflex_id.as_deref(), Some("rfx-123"));
     assert_eq!(loaded.prompt, "");
+}
+
+#[test]
+fn get_session_query_plan_uses_covering_index_without_mailbox_scan() {
+    let db = Database::open_in_memory().unwrap();
+    let conn = db.read_lock().unwrap();
+    let explain_sql = format!("EXPLAIN QUERY PLAN {GET_SESSION_BY_ID_SQL}");
+    let mut stmt = conn.prepare(&explain_sql).unwrap();
+    let plan_lines: Vec<String> = stmt
+        .query_map(params!["sess-1"], |row| row.get::<_, String>(3))
+        .unwrap()
+        .map(|r| r.unwrap())
+        .collect();
+    let joined = plan_lines.join("\n");
+
+    assert!(
+        joined.contains("SEARCH s USING INDEX") || joined.contains("SEARCH sessions USING INDEX"),
+        "expected indexed session lookup, got:\n{joined}"
+    );
+    assert!(
+        joined.contains("USING COVERING INDEX idx_mailbox_target_status"),
+        "expected covering index on session_mailbox, got:\n{joined}"
+    );
+    assert!(
+        !joined.contains("MATERIALIZE"),
+        "unexpected MATERIALIZE in get_session plan:\n{joined}"
+    );
+    assert!(
+        !joined.contains("SCAN session_mailbox") && !joined.contains("SCAN m"),
+        "unexpected table scan of session_mailbox in get_session plan:\n{joined}"
+    );
+}
+
+#[test]
+fn migration_v18_adds_perf_indexes_and_mail_activity_preserves_order_and_dedup() {
+    let dir = tempdir().unwrap();
+    let db_path = dir.path().join("upgrade-v17-to-v18.db");
+
+    {
+        let mut conn = Connection::open(&db_path).unwrap();
+        let all_v17 = [
+            (1i64, MIGRATION_V1_SQL),
+            (2, MIGRATION_V2_SQL),
+            (3, MIGRATION_V3_SQL),
+            (4, MIGRATION_V4_SQL),
+            (5, MIGRATION_V5_SQL),
+            (6, MIGRATION_V6_SQL),
+            (7, MIGRATION_V7_SQL),
+            (8, MIGRATION_V8_SQL),
+            (9, MIGRATION_V9_SQL),
+            (10, MIGRATION_V10_SQL),
+            (11, MIGRATION_V11_SQL),
+            (12, MIGRATION_V12_SQL),
+            (13, MIGRATION_V13_SQL),
+            (14, MIGRATION_V14_SQL),
+            (15, MIGRATION_V15_SQL),
+            (16, MIGRATION_V16_SQL),
+            (17, MIGRATION_V17_SQL),
+        ];
+        for (ver, sql) in all_v17 {
+            let tx = conn.transaction().unwrap();
+            tx.execute_batch(sql).unwrap();
+            tx.pragma_update(None, "user_version", ver).unwrap();
+            tx.commit().unwrap();
+        }
+    }
+
+    let db = Database::open(&db_path).unwrap();
+    {
+        let conn = db.read_lock().unwrap();
+        let version: i64 = conn
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, LATEST_SCHEMA_VERSION);
+
+        let mut stmt = conn
+            .prepare("SELECT name FROM sqlite_master WHERE type = 'index'")
+            .unwrap();
+        let indexes: HashSet<String> = stmt
+            .query_map([], |row| row.get::<_, String>(0))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+        for expected in [
+            "idx_mailbox_from_created",
+            "idx_mailbox_to_created",
+            "idx_trajectory_events_tier_actor_created",
+            "idx_trajectory_compactions_tier_updated",
+            "idx_trajectory_compactions_updated",
+        ] {
+            assert!(indexes.contains(expected), "missing V18 index '{expected}'");
+        }
+    }
+
+    let project = db
+        .create_project(CreateProjectInput {
+            name: "Mail Order".to_string(),
+            roots: Vec::new(),
+        })
+        .unwrap();
+    let s1 = db
+        .create_session(CreateSessionInput {
+            project_id: project.id.clone(),
+            title: Some("S1".to_string()),
+        })
+        .unwrap();
+    let s2 = db
+        .create_session(CreateSessionInput {
+            project_id: project.id.clone(),
+            title: Some("S2".to_string()),
+        })
+        .unwrap();
+
+    // Insert incoming, outgoing, and self-mail with distinct timestamps.
+    {
+        let conn = db.lock().unwrap();
+        for (id, from_id, to_id, ts) in [
+            ("m1", s2.id.as_str(), s1.id.as_str(), 1_000i64),
+            ("m2", s1.id.as_str(), s2.id.as_str(), 2_000i64),
+            ("m3", s1.id.as_str(), s1.id.as_str(), 3_000i64),
+            ("m4", s2.id.as_str(), s1.id.as_str(), 4_000i64),
+        ] {
+            conn.execute(
+                "INSERT INTO session_mailbox (
+                    id, project_id, from_session_id, to_session_id, kind,
+                    hop_depth, correlation_id, body, context_refs_json,
+                    status, created_at_ms
+                 ) VALUES (?1, ?2, ?3, ?4, 'note', 0, NULL, ?5, '[]', 'unread', ?6)",
+                params![id, project.id, from_id, to_id, format!("body {id}"), ts],
+            )
+            .unwrap();
+        }
+    }
+
+    let activity = db.list_session_mail_activity(&s1.id, 10).unwrap();
+    let ids: Vec<&str> = activity.iter().map(|r| r.id.as_str()).collect();
+    assert_eq!(ids, vec!["m1", "m2", "m3", "m4"]);
+
+    let limited = db.list_session_mail_activity(&s1.id, 2).unwrap();
+    let limited_ids: Vec<&str> = limited.iter().map(|r| r.id.as_str()).collect();
+    assert_eq!(limited_ids, vec!["m1", "m2"]);
 }

@@ -158,8 +158,22 @@ impl ToolSuite {
         interrupt_gate: InterruptGate,
     ) -> Result<Self, ToolError> {
         let http_client = build_web_http_client()?;
+        Ok(Self::new_with_http_client(
+            workspace_roots,
+            policy,
+            interrupt_gate,
+            http_client,
+        ))
+    }
+
+    pub fn new_with_http_client(
+        workspace_roots: Vec<PathBuf>,
+        policy: PermissionPolicy,
+        interrupt_gate: InterruptGate,
+        http_client: Client,
+    ) -> Self {
         let has_workspace_roots = !workspace_roots.is_empty();
-        Ok(Self {
+        Self {
             gate_context: Arc::new(Mutex::new(GateContext::new(workspace_roots, policy))),
             has_workspace_roots,
             interrupt_gate,
@@ -181,7 +195,7 @@ impl ToolSuite {
             on_interrupt: None,
             on_policy_updated: None,
             workspace_overlay: None,
-        })
+        }
     }
 
     pub fn with_workspace_overlay(mut self, overlay: Arc<WorkspaceOverlay>) -> Self {

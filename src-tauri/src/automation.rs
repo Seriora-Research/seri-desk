@@ -753,33 +753,27 @@ async fn run_scheduled_turn_inner(
         Ok(policy) => policy,
         Err(error) => return RunOutcome::Failed { error },
     };
-    let hook_runner = Arc::new(HookRunner::new(
+    let hook_runner = Arc::new(HookRunner::with_shared_cache(
         state.db.clone(),
         schedule.project_id.clone(),
         workspace_roots.clone(),
         effective_extensions.hook_dirs.clone(),
+        state.hook_cache.clone(),
     ));
-    let tool_suite = match ToolSuite::new(
-        workspace_roots,
-        scheduled_permission_policy(schedule.allow_web_tools, &effective_policy),
-        InterruptGate::new(),
-    ) {
-        Ok(suite) => {
-            let suite = suite
-                .with_http_client(state.web_http_client.clone())
-                .with_eol_cache(Arc::clone(&state.eol_cache))
-                .with_pre_tool_hook(Arc::clone(&hook_runner) as Arc<dyn PreToolHook>)
-                .with_post_tool_hook(hook_runner as Arc<dyn PostToolHook>);
-            if schedule.allow_web_tools {
-                suite.with_web_search_config(resolve_web_search_config(state))
-            } else {
-                suite
-            }
-        }
-        Err(err) => {
-            return RunOutcome::Failed {
-                error: err.to_string(),
-            };
+    let tool_suite = {
+        let suite = ToolSuite::new_with_http_client(
+            workspace_roots,
+            scheduled_permission_policy(schedule.allow_web_tools, &effective_policy),
+            InterruptGate::new(),
+            state.web_http_client.clone(),
+        )
+        .with_eol_cache(Arc::clone(&state.eol_cache))
+        .with_pre_tool_hook(Arc::clone(&hook_runner) as Arc<dyn PreToolHook>)
+        .with_post_tool_hook(hook_runner as Arc<dyn PostToolHook>);
+        if schedule.allow_web_tools {
+            suite.with_web_search_config(resolve_web_search_config(state))
+        } else {
+            suite
         }
     };
     let scheduled_tools = ScheduledToolExecutor::new(tool_suite, schedule.allow_web_tools);
