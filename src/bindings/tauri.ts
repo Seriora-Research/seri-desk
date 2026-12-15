@@ -140,6 +140,7 @@ export const commands = {
 	browserNavigateUrl: (sessionId: string, url: string, options?: InvokeOptions) => __TAURI_INVOKE<BrowserViewportState>("browser_navigate_url", { sessionId, url }, options),
 	browserNavigateHistory: (sessionId: string, direction: BrowserNavDirection, options?: InvokeOptions) => __TAURI_INVOKE<BrowserViewportState>("browser_navigate_history", { sessionId, direction }, options),
 	browserDispatchInput: (sessionId: string, event: BrowserInputEvent_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<null>("browser_dispatch_input", { sessionId, event }, options),
+	browserResizeViewport: (sessionId: string, width: number, height: number, options?: InvokeOptions) => __TAURI_INVOKE<BrowserViewportState>("browser_resize_viewport", { sessionId, width, height }, options),
 	compileReflexFromSession: (sessionId: string, options?: InvokeOptions) => __TAURI_INVOKE<CompiledReflexDraft_Serialize>("compile_reflex_from_session", { sessionId }, options),
 	listReflexes: (projectId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<ReflexRecord_Serialize[]>("list_reflexes", { projectId }, options),
 	saveReflex: (input: SaveReflexInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<ReflexRecord_Serialize>("save_reflex", { input }, options),
@@ -516,9 +517,9 @@ export type BrowserConfig_Serialize = {
 
 export type BrowserInputEvent = BrowserInputEvent_Serialize | BrowserInputEvent_Deserialize;
 
-export type BrowserInputEvent_Deserialize = { kind: "mouseMove"; x: number | null; y: number | null } | { kind: "mouseDown"; x: number | null; y: number | null; button: string; clickCount: number } | { kind: "mouseUp"; x: number | null; y: number | null; button: string; clickCount: number } | { kind: "wheel"; x: number | null; y: number | null; deltaX: number | null; deltaY: number | null } | { kind: "keyDown"; key: string; code: string; text?: string | null; modifiers: number } | { kind: "keyUp"; key: string; code: string; modifiers: number } | { kind: "insertText"; text: string };
+export type BrowserInputEvent_Deserialize = { kind: "mouseMove"; x: number | null; y: number | null; buttons?: number } | { kind: "mouseDown"; x: number | null; y: number | null; button: string; clickCount: number } | { kind: "mouseUp"; x: number | null; y: number | null; button: string; clickCount: number } | { kind: "wheel"; x: number | null; y: number | null; deltaX: number | null; deltaY: number | null } | { kind: "keyDown"; key: string; code: string; text?: string | null; modifiers: number } | { kind: "keyUp"; key: string; code: string; modifiers: number } | { kind: "insertText"; text: string };
 
-export type BrowserInputEvent_Serialize = { kind: "mouseMove"; x: number | null; y: number | null } | { kind: "mouseDown"; x: number | null; y: number | null; button: string; clickCount: number } | { kind: "mouseUp"; x: number | null; y: number | null; button: string; clickCount: number } | { kind: "wheel"; x: number | null; y: number | null; deltaX: number | null; deltaY: number | null } | { kind: "keyDown"; key: string; code: string; text: string | null; modifiers: number } | { kind: "keyUp"; key: string; code: string; modifiers: number } | { kind: "insertText"; text: string };
+export type BrowserInputEvent_Serialize = { kind: "mouseMove"; x: number | null; y: number | null; buttons: number } | { kind: "mouseDown"; x: number | null; y: number | null; button: string; clickCount: number } | { kind: "mouseUp"; x: number | null; y: number | null; button: string; clickCount: number } | { kind: "wheel"; x: number | null; y: number | null; deltaX: number | null; deltaY: number | null } | { kind: "keyDown"; key: string; code: string; text: string | null; modifiers: number } | { kind: "keyUp"; key: string; code: string; modifiers: number } | { kind: "insertText"; text: string };
 
 export type BrowserKind = "edge" | "chrome" | "brave" | "chromium" | "custom";
 

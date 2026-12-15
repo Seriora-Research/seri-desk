@@ -120,7 +120,12 @@ pub enum BrowserNavDirection {
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum BrowserInputEvent {
     #[serde(rename_all = "camelCase")]
-    MouseMove { x: f64, y: f64 },
+    MouseMove {
+        x: f64,
+        y: f64,
+        #[serde(default)]
+        buttons: i32,
+    },
     #[serde(rename_all = "camelCase")]
     MouseDown {
         x: f64,

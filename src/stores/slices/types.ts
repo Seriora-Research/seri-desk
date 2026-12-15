@@ -453,6 +453,11 @@ export interface AppActions {
     direction: BrowserNavDirection,
   ) => Promise<BrowserViewportState>;
   browserDispatchInput: (sessionId: string, event: BrowserInputEvent_Deserialize) => Promise<void>;
+  browserResizeViewport: (
+    sessionId: string,
+    width: number,
+    height: number,
+  ) => Promise<BrowserViewportState>;
   updateGrokOauthConfig: (config: GrokOAuthConfig) => Promise<GrokOAuthConfig>;
   updateCodexOauthConfig: (config: CodexOAuthConfig) => Promise<CodexOAuthConfig>;
   startGrokDeviceFlow: () => Promise<DeviceFlowChallenge>;
@@ -1464,6 +1469,7 @@ export type ExtensionsSlice = Pick<
   | "browserNavigateUrl"
   | "browserNavigateHistory"
   | "browserDispatchInput"
+  | "browserResizeViewport"
   | "loadPermissionPolicy"
   | "savePermissionPolicy"
   | "resetProjectPermissionPolicy"

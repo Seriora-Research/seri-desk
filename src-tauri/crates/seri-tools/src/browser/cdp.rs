@@ -128,6 +128,25 @@ impl CdpClient {
         self.inner.alive.load(Ordering::SeqCst)
     }
 
+    pub fn send_no_wait(&self, method: &str, params: Value) -> Result<(), ToolError> {
+        if !self.is_alive() {
+            return Err(ToolError::Execution(
+                "CDP session is not running".to_string(),
+            ));
+        }
+        let id = self.inner.next_id.fetch_add(1, Ordering::SeqCst);
+        let body = json!({
+            "id": id,
+            "method": method,
+            "params": params,
+        })
+        .to_string();
+        self.inner
+            .write_tx
+            .send(body)
+            .map_err(|_| ToolError::Execution("CDP writer channel closed".to_string()))
+    }
+
     pub async fn call(
         &self,
         method: &str,
@@ -276,6 +295,50 @@ impl CdpClient {
 
         let initial_frame = self.capture_jpeg_frame(clamped_q).await.ok();
         Ok((rx, initial_frame))
+    }
+
+    pub async fn resize_viewport(
+        &self,
+        width: u32,
+        height: u32,
+        quality: u8,
+    ) -> Result<Option<CdpScreencastFrame>, ToolError> {
+        let clamped_w = width.clamp(360, 1920);
+        let clamped_h = height.clamp(240, 1800);
+        let clamped_q = quality.clamp(30, 95);
+
+        self.call(
+            "Emulation.setDeviceMetricsOverride",
+            json!({
+                "width": clamped_w,
+                "height": clamped_h,
+                "deviceScaleFactor": 1,
+                "mobile": false,
+            }),
+            Duration::from_secs(3),
+        )
+        .await?;
+
+        if self.is_screencast_active() {
+            let _ = self
+                .call("Page.stopScreencast", json!({}), Duration::from_secs(2))
+                .await;
+            let _ = self
+                .call(
+                    "Page.startScreencast",
+                    json!({
+                        "format": "jpeg",
+                        "quality": clamped_q,
+                        "maxWidth": clamped_w,
+                        "maxHeight": clamped_h,
+                        "everyNthFrame": 1,
+                    }),
+                    Duration::from_secs(3),
+                )
+                .await;
+        }
+
+        Ok(self.capture_jpeg_frame(clamped_q).await.ok())
     }
 
     pub async fn stop_screencast(&self) {
@@ -440,18 +503,21 @@ impl CdpClient {
 
     pub async fn dispatch_input(&self, event: &BrowserInputEvent) -> Result<(), ToolError> {
         match event {
-            BrowserInputEvent::MouseMove { x, y } => {
+            BrowserInputEvent::MouseMove { x, y, buttons } => {
                 if !x.is_finite() || !y.is_finite() {
                     return Err(ToolError::InvalidInput(
                         "Non-finite pointer coordinates".into(),
                     ));
                 }
-                self.call(
+                self.send_no_wait(
                     "Input.dispatchMouseEvent",
-                    json!({ "type": "mouseMoved", "x": x, "y": y }),
-                    Duration::from_secs(3),
-                )
-                .await?;
+                    json!({
+                        "type": "mouseMoved",
+                        "x": x,
+                        "y": y,
+                        "buttons": (*buttons).max(0),
+                    }),
+                )?;
             }
             BrowserInputEvent::MouseDown {
                 x,
@@ -466,7 +532,7 @@ impl CdpClient {
                 }
                 let btn = normalize_mouse_button(button);
                 let count = (*click_count).clamp(1, 3);
-                self.call(
+                self.send_no_wait(
                     "Input.dispatchMouseEvent",
                     json!({
                         "type": "mousePressed",
@@ -475,9 +541,7 @@ impl CdpClient {
                         "button": btn,
                         "clickCount": count,
                     }),
-                    Duration::from_secs(3),
-                )
-                .await?;
+                )?;
             }
             BrowserInputEvent::MouseUp {
                 x,
@@ -492,7 +556,7 @@ impl CdpClient {
                 }
                 let btn = normalize_mouse_button(button);
                 let count = (*click_count).clamp(1, 3);
-                self.call(
+                self.send_no_wait(
                     "Input.dispatchMouseEvent",
                     json!({
                         "type": "mouseReleased",
@@ -501,9 +565,7 @@ impl CdpClient {
                         "button": btn,
                         "clickCount": count,
                     }),
-                    Duration::from_secs(3),
-                )
-                .await?;
+                )?;
             }
             BrowserInputEvent::Wheel {
                 x,
@@ -517,7 +579,7 @@ impl CdpClient {
                         "Non-finite wheel coordinates".into(),
                     ));
                 }
-                self.call(
+                self.send_no_wait(
                     "Input.dispatchMouseEvent",
                     json!({
                         "type": "mouseWheel",
@@ -526,9 +588,7 @@ impl CdpClient {
                         "deltaX": delta_x.clamp(-2_000.0, 2_000.0),
                         "deltaY": delta_y.clamp(-2_000.0, 2_000.0),
                     }),
-                    Duration::from_secs(3),
-                )
-                .await?;
+                )?;
             }
             BrowserInputEvent::KeyDown {
                 key,
@@ -550,8 +610,7 @@ impl CdpClient {
                     params["text"] = json!(txt);
                     params["unmodifiedText"] = json!(txt);
                 }
-                self.call("Input.dispatchKeyEvent", params, Duration::from_secs(3))
-                    .await?;
+                self.send_no_wait("Input.dispatchKeyEvent", params)?;
             }
             BrowserInputEvent::KeyUp {
                 key,
@@ -568,17 +627,11 @@ impl CdpClient {
                     params["windowsVirtualKeyCode"] = json!(vk);
                     params["nativeVirtualKeyCode"] = json!(vk);
                 }
-                self.call("Input.dispatchKeyEvent", params, Duration::from_secs(3))
-                    .await?;
+                self.send_no_wait("Input.dispatchKeyEvent", params)?;
             }
             BrowserInputEvent::InsertText { text } => {
                 if !text.is_empty() {
-                    self.call(
-                        "Input.insertText",
-                        json!({ "text": text }),
-                        Duration::from_secs(3),
-                    )
-                    .await?;
+                    self.send_no_wait("Input.insertText", json!({ "text": text }))?;
                 }
             }
         }
@@ -672,25 +725,58 @@ impl CdpClient {
     }
 
     pub async fn page_meta(&self) -> Result<BrowserPageSummary, ToolError> {
-        let res = self
+        let eval_res = self
             .call(
                 "Runtime.evaluate",
                 json!({
                     "expression": "({ url: location.href || '', title: document.title || '' })",
                     "returnByValue": true,
                 }),
-                DEFAULT_CDP_REQUEST_TIMEOUT,
+                Duration::from_secs(4),
+            )
+            .await;
+
+        if let Ok(res) = eval_res {
+            let val = res.pointer("/result/value");
+            let url = val
+                .and_then(|v| v.get("url"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let title = val
+                .and_then(|v| v.get("title"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            if !url.is_empty() || !title.is_empty() {
+                return Ok(BrowserPageSummary { url, title });
+            }
+        }
+
+        // Fallback via Page.getNavigationHistory (never hangs when a click triggers document unload).
+        let hist = self
+            .call(
+                "Page.getNavigationHistory",
+                json!({}),
+                Duration::from_secs(4),
             )
             .await?;
-
-        let val = res.pointer("/result/value");
-        let url = val
-            .and_then(|v| v.get("url"))
+        let current_idx = hist
+            .get("currentIndex")
+            .and_then(Value::as_i64)
+            .and_then(|i| usize::try_from(i).ok())
+            .unwrap_or(0);
+        let entry = hist
+            .get("entries")
+            .and_then(Value::as_array)
+            .and_then(|arr| arr.get(current_idx));
+        let url = entry
+            .and_then(|e| e.get("url"))
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_string();
-        let title = val
-            .and_then(|v| v.get("title"))
+        let title = entry
+            .and_then(|e| e.get("title"))
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_string();
@@ -735,6 +821,11 @@ impl CdpClient {
             )
         })?;
 
+        let gen_before = self.inner.load_gen.load(Ordering::SeqCst);
+        let notified = self.inner.load_notify.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+
         self.call(
             "Input.dispatchMouseEvent",
             json!({ "type": "mouseMoved", "x": x, "y": y }),
@@ -765,6 +856,11 @@ impl CdpClient {
             DEFAULT_CDP_REQUEST_TIMEOUT,
         )
         .await?;
+
+        // Give clicks that trigger navigation a brief window to fire Page.loadEventFired cleanly.
+        if self.inner.load_gen.load(Ordering::SeqCst) == gen_before {
+            let _ = tokio::time::timeout(Duration::from_millis(450), notified).await;
+        }
         Ok((x, y))
     }
 
@@ -848,15 +944,18 @@ impl CdpClient {
             ScrollDirection::Up => -clamped,
         };
         let expr = format!(
-            "(() => {{ window.scrollBy(0, {delta}); return {{ scrollY: Math.round(window.scrollY || 0), scrollHeight: Math.round(document.documentElement.scrollHeight || 0), viewportHeight: Math.round(window.innerHeight || 0) }}; }})()"
+            "(() => {{ try {{ window.scrollBy({{ top: {delta}, behavior: 'smooth' }}); }} catch (_) {{ window.scrollBy(0, {delta}); }} return {{ scrollY: Math.round(window.scrollY || 0), scrollHeight: Math.round(document.documentElement.scrollHeight || 0), viewportHeight: Math.round(window.innerHeight || 0) }}; }})()"
         );
         let res = self
             .call(
                 "Runtime.evaluate",
                 json!({ "expression": expr, "returnByValue": true }),
-                DEFAULT_CDP_REQUEST_TIMEOUT,
+                Duration::from_secs(5),
             )
             .await?;
+        if self.is_screencast_active() {
+            tokio::time::sleep(Duration::from_millis(240)).await;
+        }
 
         let val = res.pointer("/result/value");
         Ok(BrowserScrollResult {

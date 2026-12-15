@@ -166,6 +166,7 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             commands::browser_navigate_url,
             commands::browser_navigate_history,
             commands::browser_dispatch_input,
+            commands::browser_resize_viewport,
             commands::compile_reflex_from_session,
             commands::list_reflexes,
             commands::save_reflex,

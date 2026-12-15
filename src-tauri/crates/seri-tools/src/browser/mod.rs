@@ -443,10 +443,20 @@ mod tests {
         manager
             .dispatch_input(
                 session_id,
-                &BrowserInputEvent::MouseMove { x: 100.0, y: 100.0 },
+                &BrowserInputEvent::MouseMove {
+                    x: 100.0,
+                    y: 100.0,
+                    buttons: 0,
+                },
             )
             .await
             .unwrap();
+        let (resized, _) = manager
+            .resize_viewport(session_id, 1024, 720, Some(68))
+            .await
+            .unwrap();
+        assert_eq!(resized.viewport_width, 1024);
+        assert_eq!(resized.viewport_height, 720);
         manager.stop_screencast(session_id).await;
 
         // 6. Close session & verify zero remaining ephemeral temp dirs for this session
@@ -1413,10 +1423,17 @@ mod tests {
                 &BrowserInputEvent::MouseMove {
                     x: f64::NAN,
                     y: 10.0,
+                    buttons: 0,
                 },
             )
             .await
             .is_err());
+
+        let (resized, _) = manager
+            .resize_viewport("sess-live", 1024, 900, Some(68))
+            .await
+            .unwrap();
+        assert!(resized.streaming);
 
         // Agent click emits (x, y) action pulse
         manager.snapshot("sess-live").await.unwrap();

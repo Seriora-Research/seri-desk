@@ -198,6 +198,10 @@ export const createExtensionsSlice: SliceCreator<ExtensionsSlice> = (ctx) => {
       await client.browserDispatchInput(sessionId, event);
     },
 
+    async browserResizeViewport(sessionId, width, height) {
+      return client.browserResizeViewport(sessionId, width, height);
+    },
+
     async loadPermissionPolicy(projectId = null) {
       const pid = projectId?.trim() || null;
       const seq = nextPolicySeq(pid);

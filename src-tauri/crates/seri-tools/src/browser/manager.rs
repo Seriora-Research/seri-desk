@@ -651,6 +651,28 @@ impl BrowserManager {
         }
     }
 
+    pub async fn resize_viewport(
+        &self,
+        session_id: &str,
+        width: u32,
+        height: u32,
+        quality: Option<u8>,
+    ) -> Result<(BrowserViewportState, Option<BrowserScreencastFrame>), ToolError> {
+        let session = self.require_session(session_id).await?;
+        session.touch();
+        let jpeg_quality = quality.unwrap_or(68);
+        let frame = session
+            .client
+            .resize_viewport(width, height, jpeg_quality)
+            .await?;
+        let streaming = session.client.is_screencast_active();
+        let viewport = self
+            .build_viewport_state(session_id, &session, streaming)
+            .await;
+        let wrapped = frame.map(|f| self.wrap_screencast_frame(session_id, &session, f));
+        Ok((viewport, wrapped))
+    }
+
     pub async fn decorate_screencast_frame(
         &self,
         session_id: &str,

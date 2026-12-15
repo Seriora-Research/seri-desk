@@ -2,13 +2,13 @@ import { listen } from "@tauri-apps/api/event";
 import {
   ArrowLeft,
   ArrowRight,
-  Eye,
   Globe,
   Hand,
   Lock,
   PanelRightClose,
   Power,
   RotateCw,
+  X,
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { BrowserInputEvent_Deserialize, BrowserNavDirection } from "../../bindings/tauri";
@@ -20,11 +20,14 @@ import {
 } from "../../stores/appStore";
 
 const BROWSER_SPLIT_WIDTH_KEY = "seri.browserSplitWidthPx";
-const DEFAULT_WIDTH_PX = 520;
+const DEFAULT_WIDTH_PX = 560;
 const MIN_WIDTH_PX = 360;
-const MAX_VIEWPORT_RATIO = 0.65;
-const POINTER_MOVE_THROTTLE_MS = 33;
-const ACTION_PULSE_DURATION_MS = 700;
+const MAX_VIEWPORT_RATIO = 0.72;
+const POINTER_MOVE_THROTTLE_MS = 16;
+const RESIZE_DEBOUNCE_MS = 160;
+const CURSOR_IDLE_HIDE_MS = 2600;
+const RIPPLE_DURATION_MS = 560;
+const ACTIVITY_BAR_DURATION_MS = 900;
 
 function loadStoredWidth(): number {
   if (typeof window === "undefined") return DEFAULT_WIDTH_PX;
@@ -38,6 +41,17 @@ function loadStoredWidth(): number {
     // Ignore storage unavailability.
   }
   return DEFAULT_WIDTH_PX;
+}
+
+function computeTargetViewport(stageW: number, stageH: number): { width: number; height: number } {
+  if (stageW < 200 || stageH < 200) {
+    return { width: 1024, height: 800 };
+  }
+  const width =
+    stageW >= 760 ? Math.min(1920, Math.round(stageW)) : Math.max(760, Math.round(stageW * 1.25));
+  const aspectHeight = Math.round(width * (stageH / stageW));
+  const height = Math.max(320, Math.min(1800, aspectHeight));
+  return { width, height };
 }
 
 function normalizeUserUrl(raw: string): string {
@@ -74,12 +88,18 @@ function mapMouseButton(button: number): string {
   return "left";
 }
 
-interface ActionPulseOverlay {
+interface AgentCursorState {
+  visible: boolean;
+  xPct: number;
+  yPct: number;
+  pressing: boolean;
+  badge: string | null;
+}
+
+interface ClickRippleState {
   id: number;
   xPct: number;
   yPct: number;
-  kind: string;
-  label: string | null;
 }
 
 export function BrowserSplitPane({ sessionId }: { sessionId: string }) {
@@ -93,6 +113,7 @@ export function BrowserSplitPane({ sessionId }: { sessionId: string }) {
   const browserNavigateUrl = useAppSelector((s) => s.browserNavigateUrl);
   const browserNavigateHistory = useAppSelector((s) => s.browserNavigateHistory);
   const browserDispatchInput = useAppSelector((s) => s.browserDispatchInput);
+  const browserResizeViewport = useAppSelector((s) => s.browserResizeViewport);
 
   const [paneWidthPx, setPaneWidthPx] = useState<number>(loadStoredWidth);
   const [resizing, setResizing] = useState(false);
@@ -102,13 +123,21 @@ export function BrowserSplitPane({ sessionId }: { sessionId: string }) {
   const [canGoBack, setCanGoBack] = useState(false);
   const [canGoForward, setCanGoForward] = useState(false);
   const [navigating, setNavigating] = useState(false);
+  const [agentBusy, setAgentBusy] = useState(false);
   const [hasFrame, setHasFrame] = useState(false);
   const [viewportSize, setViewportSize] = useState<{ width: number; height: number }>({
-    width: 1280,
+    width: 1024,
     height: 800,
   });
   const [streamError, setStreamError] = useState<string | null>(null);
-  const [pulse, setPulse] = useState<ActionPulseOverlay | null>(null);
+  const [cursor, setCursor] = useState<AgentCursorState>({
+    visible: false,
+    xPct: 50,
+    yPct: 50,
+    pressing: false,
+    badge: null,
+  });
+  const [ripple, setRipple] = useState<ClickRippleState | null>(null);
 
   const sectionRef = useRef<HTMLElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -117,10 +146,18 @@ export function BrowserSplitPane({ sessionId }: { sessionId: string }) {
   latestWidthRef.current = paneWidthPx;
   const viewportSizeRef = useRef(viewportSize);
   viewportSizeRef.current = viewportSize;
+  const lastRequestedViewportRef = useRef<{ width: number; height: number } | null>(null);
+  const resizingRef = useRef(false);
+  resizingRef.current = resizing;
   const hasFrameRef = useRef(false);
   const lastMoveSentRef = useRef(0);
-  const pulseTimerRef = useRef<number | null>(null);
-  const pulseSeqRef = useRef(0);
+  const wheelPendingRef = useRef<{ x: number; y: number; dx: number; dy: number } | null>(null);
+  const wheelRafRef = useRef<number | null>(null);
+  const cursorIdleTimerRef = useRef<number | null>(null);
+  const cursorPressTimerRef = useRef<number | null>(null);
+  const rippleTimerRef = useRef<number | null>(null);
+  const activityTimerRef = useRef<number | null>(null);
+  const rippleSeqRef = useRef(0);
 
   useEffect(() => {
     if (!urlFocused) {
@@ -128,7 +165,41 @@ export function BrowserSplitPane({ sessionId }: { sessionId: string }) {
     }
   }, [activeUrlFromStore, urlFocused]);
 
-  // Resize drag handle (zero layout thrash via CSS variable)
+  const syncViewportToStage = useCallback(
+    async (force = false) => {
+      const rect = stageRef.current?.getBoundingClientRect();
+      if (!rect || rect.width < 200 || rect.height < 200) return;
+      const target = computeTargetViewport(rect.width, rect.height);
+      const prev = lastRequestedViewportRef.current;
+      if (
+        !force &&
+        prev &&
+        Math.abs(prev.width - target.width) < 20 &&
+        Math.abs(prev.height - target.height) < 20
+      ) {
+        return;
+      }
+      lastRequestedViewportRef.current = target;
+      try {
+        const updated = await browserResizeViewport(sessionId, target.width, target.height);
+        if (updated.viewportWidth > 0 && updated.viewportHeight > 0) {
+          viewportSizeRef.current = {
+            width: updated.viewportWidth,
+            height: updated.viewportHeight,
+          };
+          setViewportSize({
+            width: updated.viewportWidth,
+            height: updated.viewportHeight,
+          });
+        }
+      } catch {
+        // Best-effort resize while session is settling.
+      }
+    },
+    [browserResizeViewport, sessionId],
+  );
+
+  // Resize drag handle (zero layout thrash via CSS variable, responsive CDP reflow on release)
   useEffect(() => {
     if (!resizing) return;
     const handlePointerMove = (event: PointerEvent) => {
@@ -147,6 +218,9 @@ export function BrowserSplitPane({ sessionId }: { sessionId: string }) {
       } catch {
         // Ignore storage errors.
       }
+      window.requestAnimationFrame(() => {
+        void syncViewportToStage(true);
+      });
     };
     document.body.style.cursor = "col-resize";
     document.body.style.userSelect = "none";
@@ -158,12 +232,33 @@ export function BrowserSplitPane({ sessionId }: { sessionId: string }) {
       window.removeEventListener("pointermove", handlePointerMove);
       window.removeEventListener("pointerup", handlePointerUp);
     };
-  }, [resizing]);
+  }, [resizing, syncViewportToStage]);
 
-  // Live CDP screencast lifecycle + direct canvas drawing (zero React renders per frame)
+  // Dynamic responsive reflow when window resizes or sidebar toggles
+  useEffect(() => {
+    const stage = stageRef.current;
+    if (!stage || typeof ResizeObserver === "undefined") return;
+    let timer: number | null = null;
+    const observer = new ResizeObserver(() => {
+      if (resizingRef.current) return;
+      if (timer !== null) window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        timer = null;
+        void syncViewportToStage(false);
+      }, RESIZE_DEBOUNCE_MS);
+    });
+    observer.observe(stage);
+    return () => {
+      if (timer !== null) window.clearTimeout(timer);
+      observer.disconnect();
+    };
+  }, [syncViewportToStage]);
+
+  // Live CDP screencast lifecycle + direct 60fps canvas drawing (zero React renders per frame)
   useEffect(() => {
     let disposed = false;
     hasFrameRef.current = false;
+    lastRequestedViewportRef.current = null;
     setHasFrame(false);
     setStreamError(null);
 
@@ -173,7 +268,7 @@ export function BrowserSplitPane({ sessionId }: { sessionId: string }) {
 
     const drawNext = (frame: BrowserScreencastFrameEvent) => {
       decoding = true;
-      const targetW = Math.max(320, Math.round(frame.deviceWidth || 1280));
+      const targetW = Math.max(320, Math.round(frame.deviceWidth || 1024));
       const targetH = Math.max(240, Math.round(frame.deviceHeight || 800));
 
       frameImg.onload = () => {
@@ -222,6 +317,17 @@ export function BrowserSplitPane({ sessionId }: { sessionId: string }) {
 
     const unlisteners: Array<() => void> = [];
 
+    const triggerActivityShimmer = () => {
+      setAgentBusy(true);
+      if (activityTimerRef.current !== null) {
+        window.clearTimeout(activityTimerRef.current);
+      }
+      activityTimerRef.current = window.setTimeout(() => {
+        activityTimerRef.current = null;
+        setAgentBusy(false);
+      }, ACTIVITY_BAR_DURATION_MS);
+    };
+
     const setup = async () => {
       if (isTauriRuntime()) {
         try {
@@ -246,20 +352,51 @@ export function BrowserSplitPane({ sessionId }: { sessionId: string }) {
             "browser-action-event",
             (event) => {
               if (disposed || event.payload.sessionId !== sessionId) return;
-              const { x, y, kind, label } = event.payload;
+              const { x, y, kind } = event.payload;
+              triggerActivityShimmer();
+
               if (typeof x === "number" && typeof y === "number") {
                 const { width, height } = viewportSizeRef.current;
-                const xPct = Math.max(0, Math.min(100, (x / Math.max(1, width)) * 100));
-                const yPct = Math.max(0, Math.min(100, (y / Math.max(1, height)) * 100));
-                pulseSeqRef.current += 1;
-                setPulse({ id: pulseSeqRef.current, xPct, yPct, kind, label });
-                if (pulseTimerRef.current !== null) {
-                  window.clearTimeout(pulseTimerRef.current);
+                const xPct = Math.max(2, Math.min(98, (x / Math.max(1, width)) * 100));
+                const yPct = Math.max(2, Math.min(98, (y / Math.max(1, height)) * 100));
+                const isClick = kind === "click";
+                const badge = kind === "click" ? "Click" : kind === "type" ? "Type" : null;
+
+                setCursor({
+                  visible: true,
+                  xPct,
+                  yPct,
+                  pressing: isClick,
+                  badge,
+                });
+
+                if (isClick) {
+                  if (cursorPressTimerRef.current !== null) {
+                    window.clearTimeout(cursorPressTimerRef.current);
+                  }
+                  cursorPressTimerRef.current = window.setTimeout(() => {
+                    cursorPressTimerRef.current = null;
+                    setCursor((prev) => ({ ...prev, pressing: false }));
+                  }, 180);
+
+                  rippleSeqRef.current += 1;
+                  setRipple({ id: rippleSeqRef.current, xPct, yPct });
+                  if (rippleTimerRef.current !== null) {
+                    window.clearTimeout(rippleTimerRef.current);
+                  }
+                  rippleTimerRef.current = window.setTimeout(() => {
+                    rippleTimerRef.current = null;
+                    setRipple(null);
+                  }, RIPPLE_DURATION_MS);
                 }
-                pulseTimerRef.current = window.setTimeout(() => {
-                  pulseTimerRef.current = null;
-                  setPulse(null);
-                }, ACTION_PULSE_DURATION_MS);
+
+                if (cursorIdleTimerRef.current !== null) {
+                  window.clearTimeout(cursorIdleTimerRef.current);
+                }
+                cursorIdleTimerRef.current = window.setTimeout(() => {
+                  cursorIdleTimerRef.current = null;
+                  setCursor((prev) => ({ ...prev, visible: false, badge: null }));
+                }, CURSOR_IDLE_HIDE_MS);
               }
             },
           );
@@ -275,19 +412,13 @@ export function BrowserSplitPane({ sessionId }: { sessionId: string }) {
 
       try {
         const stageRect = stageRef.current?.getBoundingClientRect();
-        let reqW = 1080;
-        let reqH = 800;
-        if (stageRect && stageRect.width >= 200 && stageRect.height >= 200) {
-          reqW = Math.max(960, Math.min(1280, Math.round(stageRect.width * 1.75)));
-          reqH = Math.max(
-            640,
-            Math.min(1680, Math.round(reqW * (stageRect.height / stageRect.width))),
-          );
-        } else {
-          reqW = 1280;
-          reqH = 800;
-        }
-        const viewport = await startBrowserScreencast(sessionId, reqW, reqH);
+        const target =
+          stageRect && stageRect.width >= 200 && stageRect.height >= 200
+            ? computeTargetViewport(stageRect.width, stageRect.height)
+            : { width: 1280, height: 800 };
+        lastRequestedViewportRef.current = target;
+
+        const viewport = await startBrowserScreencast(sessionId, target.width, target.height);
         if (disposed) return;
         setCanGoBack(viewport.canGoBack);
         setCanGoForward(viewport.canGoForward);
@@ -317,9 +448,25 @@ export function BrowserSplitPane({ sessionId }: { sessionId: string }) {
       disposed = true;
       frameImg.onload = null;
       frameImg.onerror = null;
-      if (pulseTimerRef.current !== null) {
-        window.clearTimeout(pulseTimerRef.current);
-        pulseTimerRef.current = null;
+      if (wheelRafRef.current !== null) {
+        window.cancelAnimationFrame(wheelRafRef.current);
+        wheelRafRef.current = null;
+      }
+      if (cursorIdleTimerRef.current !== null) {
+        window.clearTimeout(cursorIdleTimerRef.current);
+        cursorIdleTimerRef.current = null;
+      }
+      if (cursorPressTimerRef.current !== null) {
+        window.clearTimeout(cursorPressTimerRef.current);
+        cursorPressTimerRef.current = null;
+      }
+      if (rippleTimerRef.current !== null) {
+        window.clearTimeout(rippleTimerRef.current);
+        rippleTimerRef.current = null;
+      }
+      if (activityTimerRef.current !== null) {
+        window.clearTimeout(activityTimerRef.current);
+        activityTimerRef.current = null;
       }
       for (const unlisten of unlisteners) {
         unlisten();
@@ -396,7 +543,12 @@ export function BrowserSplitPane({ sessionId }: { sessionId: string }) {
       lastMoveSentRef.current = now;
       const coords = toViewportCoords(event.clientX, event.clientY);
       if (!coords) return;
-      sendInput({ kind: "mouseMove", x: coords.x, y: coords.y });
+      sendInput({
+        kind: "mouseMove",
+        x: coords.x,
+        y: coords.y,
+        buttons: event.buttons,
+      });
     },
     [interactive, sendInput, toViewportCoords],
   );
@@ -436,18 +588,34 @@ export function BrowserSplitPane({ sessionId }: { sessionId: string }) {
     [interactive, sendInput, toViewportCoords],
   );
 
+  // Coalesce wheel deltas per animation frame for fluid, responsive scrolling
   const handleCanvasWheel = useCallback(
     (event: React.WheelEvent<HTMLCanvasElement>) => {
       if (!interactive) return;
       const coords = toViewportCoords(event.clientX, event.clientY);
       if (!coords) return;
-      sendInput({
-        kind: "wheel",
+      const prev = wheelPendingRef.current;
+      wheelPendingRef.current = {
         x: coords.x,
         y: coords.y,
-        deltaX: event.deltaX,
-        deltaY: event.deltaY,
-      });
+        dx: (prev?.dx ?? 0) + event.deltaX,
+        dy: (prev?.dy ?? 0) + event.deltaY,
+      };
+      if (wheelRafRef.current === null) {
+        wheelRafRef.current = window.requestAnimationFrame(() => {
+          wheelRafRef.current = null;
+          const pending = wheelPendingRef.current;
+          wheelPendingRef.current = null;
+          if (!pending) return;
+          sendInput({
+            kind: "wheel",
+            x: pending.x,
+            y: pending.y,
+            deltaX: pending.dx,
+            deltaY: pending.dy,
+          });
+        });
+      }
     },
     [interactive, sendInput, toViewportCoords],
   );
@@ -460,7 +628,6 @@ export function BrowserSplitPane({ sessionId }: { sessionId: string }) {
         return;
       }
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "v") {
-        // Allow native onPaste event to forward clipboard text via Input.insertText.
         return;
       }
       event.preventDefault();
@@ -505,6 +672,16 @@ export function BrowserSplitPane({ sessionId }: { sessionId: string }) {
     [interactive, sendInput],
   );
 
+  const enterControlMode = useCallback(() => {
+    setInteractive(true);
+    setCursor((prev) => ({ ...prev, visible: false, badge: null }));
+    window.requestAnimationFrame(() => stageRef.current?.focus());
+  }, []);
+
+  const exitControlMode = useCallback(() => {
+    setInteractive(false);
+  }, []);
+
   const isSecure = urlDraft.startsWith("https://");
 
   return (
@@ -526,12 +703,12 @@ export function BrowserSplitPane({ sessionId }: { sessionId: string }) {
         }}
         className={`absolute top-0 bottom-0 -left-1 z-20 m-0 h-full w-2 cursor-col-resize border-0 transition-colors ${
           resizing
-            ? "bg-[var(--ds-accent)]/35"
-            : "bg-transparent hover:bg-[var(--ds-border-strong)]/40"
+            ? "bg-[var(--ds-border-strong)]/60"
+            : "bg-transparent hover:bg-[var(--ds-border-strong)]/35"
         }`}
       />
 
-      {/* Slim top toolbar */}
+      {/* Slim minimal monochrome top toolbar */}
       <div className="flex shrink-0 items-center gap-1 border-b border-[var(--ds-border-subtle)] px-2.5 py-1.5">
         <div className="flex shrink-0 items-center gap-0.5">
           <button
@@ -607,44 +784,6 @@ export function BrowserSplitPane({ sessionId }: { sessionId: string }) {
           </div>
         </form>
 
-        {/* Observe / Take Over toggle */}
-        <button
-          type="button"
-          data-testid="browser-interactive-toggle"
-          aria-pressed={interactive}
-          title={
-            interactive
-              ? "Interactive control active (click to return to Live observe mode)"
-              : "Take over browser to click, scroll, or type directly"
-          }
-          onClick={() => {
-            setInteractive((prev) => {
-              const next = !prev;
-              if (next) {
-                window.requestAnimationFrame(() => stageRef.current?.focus());
-              }
-              return next;
-            });
-          }}
-          className={`ds-focus-ring inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-[5px] px-2 text-[11px] font-medium transition-colors ${
-            interactive
-              ? "bg-[var(--ds-accent)]/15 text-[var(--ds-accent)] ring-1 ring-[var(--ds-accent)]/40"
-              : "bg-[var(--ds-bg-elevated)] text-[var(--ds-text-secondary)] hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
-          }`}
-        >
-          {interactive ? (
-            <>
-              <Hand className="h-3 w-3" strokeWidth={1.7} />
-              <span>Control</span>
-            </>
-          ) : (
-            <>
-              <Eye className="h-3 w-3" strokeWidth={1.7} />
-              <span>Live</span>
-            </>
-          )}
-        </button>
-
         {/* Hide pane (keep browser alive) */}
         <button
           type="button"
@@ -688,7 +827,7 @@ export function BrowserSplitPane({ sessionId }: { sessionId: string }) {
         </div>
       )}
 
-      {/* Viewport stage */}
+      {/* Viewport stage with smooth hover monochrome Control pill + animated agent cursor */}
       <div
         ref={stageRef}
         role="application"
@@ -698,12 +837,22 @@ export function BrowserSplitPane({ sessionId }: { sessionId: string }) {
         onKeyDown={handleStageKeyDown}
         onKeyUp={handleStageKeyUp}
         onPaste={handleStagePaste}
-        className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden bg-[var(--ds-bg-canvas)] outline-none"
+        className="group relative flex min-h-0 flex-1 items-center justify-center overflow-hidden bg-[var(--ds-bg-canvas)] outline-none"
       >
+        {/* Subtle 2px top monochrome activity hairline while agent navigates/acts */}
+        <div
+          aria-hidden="true"
+          className={`pointer-events-none absolute top-0 right-0 left-0 z-20 h-[2px] overflow-hidden transition-opacity duration-300 ${
+            navigating || agentBusy ? "opacity-100" : "opacity-0"
+          }`}
+        >
+          <div className="h-full w-full animate-pulse bg-[var(--ds-text-primary)]/45" />
+        </div>
+
         <div
           style={{ aspectRatio: `${viewportSize.width} / ${viewportSize.height}` }}
-          className={`relative max-h-full max-w-full overflow-hidden bg-black/90 transition-shadow ${
-            interactive ? "ring-2 ring-inset ring-[var(--ds-accent)]/75" : ""
+          className={`relative max-h-full max-w-full overflow-hidden bg-black/95 transition-[box-shadow] duration-200 ${
+            interactive ? "ring-1 ring-inset ring-[var(--ds-text-primary)]/35" : ""
           }`}
         >
           <canvas
@@ -719,7 +868,7 @@ export function BrowserSplitPane({ sessionId }: { sessionId: string }) {
               if (interactive) e.preventDefault();
             }}
             className={`block h-full w-full select-none ${
-              interactive ? "cursor-default" : "cursor-default"
+              interactive ? "cursor-auto" : "cursor-default"
             }`}
           />
 
@@ -729,29 +878,93 @@ export function BrowserSplitPane({ sessionId }: { sessionId: string }) {
               data-testid="browser-screencast-loading"
               className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-2 bg-[var(--ds-bg-elevated)]/95 text-[var(--ds-text-muted)]"
             >
-              <span className="h-2 w-2 animate-pulse rounded-full bg-[var(--ds-status-green-mid)]" />
+              <span className="h-2 w-2 animate-pulse rounded-full bg-[var(--ds-text-secondary)]" />
               <span className="font-mono text-[11px]">Connecting live view…</span>
             </div>
           )}
 
-          {/* Subtle agent click/type action pulse overlay */}
-          {pulse && (
+          {/* Soft monochrome click ripple */}
+          {!interactive && ripple && (
             <div
-              key={pulse.id}
-              data-testid="browser-action-pulse"
-              style={{ left: `${pulse.xPct}%`, top: `${pulse.yPct}%` }}
+              key={ripple.id}
+              data-testid="browser-action-ripple"
+              style={{ left: `${ripple.xPct}%`, top: `${ripple.yPct}%` }}
               className="pointer-events-none absolute -translate-x-1/2 -translate-y-1/2"
             >
-              <span className="block h-7 w-7 animate-ping rounded-full bg-[var(--ds-accent)]/35" />
-              <span className="absolute top-1/2 left-1/2 block h-2.5 w-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full border border-white/80 bg-[var(--ds-accent)] shadow-sm" />
-              {pulse.label && (
-                <span className="absolute top-5 left-1/2 -translate-x-1/2 rounded bg-black/80 px-1.5 py-0.5 font-mono text-[9.5px] whitespace-nowrap text-white">
-                  {pulse.kind} {pulse.label}
+              <span className="block h-7 w-7 animate-ping rounded-full border border-white/70 bg-white/15" />
+            </div>
+          )}
+
+          {/* Smooth gliding monochrome Agent Cursor */}
+          {!interactive && (
+            <div
+              data-testid="browser-agent-cursor"
+              style={{
+                left: `${cursor.xPct}%`,
+                top: `${cursor.yPct}%`,
+              }}
+              className={`pointer-events-none absolute z-10 transition-[left,top,opacity,transform] duration-[380ms] ease-[cubic-bezier(0.22,1,0.36,1)] ${
+                cursor.visible ? "opacity-100" : "opacity-0"
+              } ${cursor.pressing ? "scale-[0.86]" : "scale-100"}`}
+            >
+              <svg
+                width="18"
+                height="20"
+                viewBox="0 0 18 20"
+                fill="none"
+                aria-hidden="true"
+                className="drop-shadow-[0_2px_6px_rgba(0,0,0,0.55)]"
+              >
+                <path
+                  d="M2.2 1.8L15.4 10.6L9.4 11.8L6.5 17.5L2.2 1.8Z"
+                  fill="#ffffff"
+                  stroke="#09090b"
+                  strokeWidth="1.5"
+                  strokeLinejoin="round"
+                />
+              </svg>
+              {cursor.badge && (
+                <span className="mt-0.5 ml-3 inline-block rounded-full border border-white/15 bg-black/85 px-2 py-0.5 font-mono text-[9.5px] font-medium tracking-tight text-white shadow-sm">
+                  {cursor.badge}
                 </span>
               )}
             </div>
           )}
         </div>
+
+        {/* Floating monochrome hover Control pill (bottom-center) */}
+        {!interactive ? (
+          <div className="pointer-events-none absolute inset-x-0 bottom-4 z-20 flex justify-center">
+            <button
+              type="button"
+              data-testid="browser-interactive-toggle"
+              aria-pressed={false}
+              onClick={enterControlMode}
+              className="ds-focus-ring pointer-events-auto inline-flex translate-y-1 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--ds-border-strong)]/40 bg-[var(--ds-text-primary)] px-3.5 py-1.5 text-[11.5px] font-medium text-[var(--ds-bg-canvas)] opacity-0 shadow-[0_6px_20px_rgba(0,0,0,0.35)] transition-all duration-200 ease-out group-hover:translate-y-0 group-hover:opacity-100 hover:scale-[1.02] focus-visible:translate-y-0 focus-visible:opacity-100 active:scale-[0.98]"
+            >
+              <Hand className="h-3.5 w-3.5" strokeWidth={1.75} />
+              <span>Control</span>
+            </button>
+          </div>
+        ) : (
+          <div className="pointer-events-none absolute inset-x-0 bottom-3.5 z-20 flex justify-center">
+            <div className="pointer-events-auto inline-flex items-center gap-1.5 rounded-full border border-[var(--ds-border-strong)] bg-[var(--ds-bg-elevated)]/95 py-1 pr-1.5 pl-3 text-[11px] font-medium text-[var(--ds-text-primary)] opacity-75 shadow-[0_6px_20px_rgba(0,0,0,0.3)] transition-opacity duration-150 hover:opacity-100">
+              <Hand className="h-3 w-3 text-[var(--ds-text-secondary)]" strokeWidth={1.75} />
+              <span>Control</span>
+              <button
+                type="button"
+                data-testid="browser-interactive-toggle"
+                aria-pressed={true}
+                aria-label="Exit control mode"
+                onClick={exitControlMode}
+                className="ds-focus-ring ml-0.5 inline-flex h-5 cursor-pointer items-center gap-1 rounded-full bg-[var(--ds-bg-hover)] px-2 text-[10.5px] text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-text-primary)] hover:text-[var(--ds-bg-canvas)]"
+              >
+                <span>Exit</span>
+                <X className="h-2.5 w-2.5" strokeWidth={2} />
+              </button>
+            </div>
+          </div>
+        )}
       </div>
     </section>
   );

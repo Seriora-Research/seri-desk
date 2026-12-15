@@ -12,6 +12,7 @@ describe("BrowserSplitPane & browser split store coordination", () => {
     const browserNavigateUrl = vi.fn(baseClient.browserNavigateUrl.bind(baseClient));
     const browserNavigateHistory = vi.fn(baseClient.browserNavigateHistory.bind(baseClient));
     const browserDispatchInput = vi.fn(baseClient.browserDispatchInput.bind(baseClient));
+    const browserResizeViewport = vi.fn(baseClient.browserResizeViewport.bind(baseClient));
     const closeSessionBrowser = vi.fn(baseClient.closeSessionBrowser.bind(baseClient));
 
     const store = createAppStore({
@@ -21,6 +22,7 @@ describe("BrowserSplitPane & browser split store coordination", () => {
       browserNavigateUrl,
       browserNavigateHistory,
       browserDispatchInput,
+      browserResizeViewport,
       closeSessionBrowser,
     });
 
@@ -32,6 +34,7 @@ describe("BrowserSplitPane & browser split store coordination", () => {
         browserNavigateUrl,
         browserNavigateHistory,
         browserDispatchInput,
+        browserResizeViewport,
         closeSessionBrowser,
       },
     };
@@ -45,12 +48,10 @@ describe("BrowserSplitPane & browser split store coordination", () => {
     if (!s1 || !s2) throw new Error("expected created sessions");
     await store.getState().selectSession(s1.id);
 
-    // Open chat split first
     await store.getState().setSplitSessionId(s2.id);
     expect(store.getState().splitSessionId).toBe(s2.id);
     expect(store.getState().browserSplitOpen).toBe(false);
 
-    // Agent calls browser_open on active session -> auto-opens live browser split & clears chat split
     store.getState().handleBrowserStateChanged({
       sessionId: s1.id,
       active: true,
@@ -60,7 +61,6 @@ describe("BrowserSplitPane & browser split store coordination", () => {
     expect(store.getState().splitSessionId).toBeNull();
     expect(store.getState().activeBrowserUrlBySession[s1.id]).toBe("https://seriora.ai");
 
-    // User manually hides browser pane -> subsequent browser updates do NOT force-reopen it
     store.getState().closeBrowserSplit();
     expect(store.getState().browserSplitOpen).toBe(false);
 
@@ -72,17 +72,15 @@ describe("BrowserSplitPane & browser split store coordination", () => {
     expect(store.getState().browserSplitOpen).toBe(false);
     expect(store.getState().activeBrowserUrlBySession[s1.id]).toBe("https://seriora.ai/docs");
 
-    // User clicks Browser pill to re-open
     store.getState().toggleBrowserSplit();
     expect(store.getState().browserSplitOpen).toBe(true);
 
-    // Opening chat split closes browser split
     await store.getState().setSplitSessionId(s2.id);
     expect(store.getState().splitSessionId).toBe(s2.id);
     expect(store.getState().browserSplitOpen).toBe(false);
   });
 
-  it("starts/stops screencast, navigates URL/history, and forwards input only in Control mode", async () => {
+  it("starts/stops screencast, toggles floating Control pill, coalesces wheel, and navigates", async () => {
     const { store, spies } = setupStoreWithActiveSession();
     await store.getState().bootstrap();
     const session = await store.getState().createSession("Live view");
@@ -122,14 +120,14 @@ describe("BrowserSplitPane & browser split store coordination", () => {
     fireEvent.pointerDown(canvas, { clientX: 320, clientY: 200, button: 0 });
     expect(spies.browserDispatchInput).not.toHaveBeenCalled();
 
-    // Toggle into Control (Take over) mode
+    // Floating monochrome Control pill toggles interactive mode
     fireEvent.click(screen.getByTestId("browser-interactive-toggle"));
     expect(screen.getByTestId("browser-interactive-toggle")).toHaveAttribute(
       "aria-pressed",
       "true",
     );
 
-    // Now pointerDown projects 320x200 on 640x400 rect -> 640x400 viewport coords!
+    // Mouse down projects 320x200 on 640x400 rect -> 640x400 viewport coords
     fireEvent.pointerDown(canvas, { clientX: 320, clientY: 200, button: 0 });
     expect(spies.browserDispatchInput).toHaveBeenCalledWith(session.id, {
       kind: "mouseDown",
@@ -139,14 +137,25 @@ describe("BrowserSplitPane & browser split store coordination", () => {
       clickCount: 1,
     });
 
-    fireEvent.wheel(canvas, { clientX: 160, clientY: 100, deltaX: 0, deltaY: 120 });
-    expect(spies.browserDispatchInput).toHaveBeenCalledWith(session.id, {
-      kind: "wheel",
-      x: 320,
-      y: 200,
-      deltaX: 0,
-      deltaY: 120,
+    // Rapid wheel deltas coalesce per rAF
+    fireEvent.wheel(canvas, { clientX: 160, clientY: 100, deltaX: 0, deltaY: 60 });
+    fireEvent.wheel(canvas, { clientX: 160, clientY: 100, deltaX: 0, deltaY: 80 });
+    await waitFor(() => {
+      expect(spies.browserDispatchInput).toHaveBeenCalledWith(session.id, {
+        kind: "wheel",
+        x: 320,
+        y: 200,
+        deltaX: 0,
+        deltaY: 140,
+      });
     });
+
+    // Exit control mode via floating pill
+    fireEvent.click(screen.getByTestId("browser-interactive-toggle"));
+    expect(screen.getByTestId("browser-interactive-toggle")).toHaveAttribute(
+      "aria-pressed",
+      "false",
+    );
 
     // Navigate via URL bar
     const urlInput = screen.getByTestId("browser-url-input");
@@ -164,7 +173,6 @@ describe("BrowserSplitPane & browser split store coordination", () => {
       expect(spies.browserNavigateHistory).toHaveBeenCalledWith(session.id, "reload");
     });
 
-    // Unmount stops screencast cleanly
     act(() => {
       unmount();
     });

@@ -546,7 +546,7 @@ export const ChatHeader = memo(function ChatHeader() {
                 title={`Active browser session: ${activeBrowserUrl}`}
                 className={`mr-1.5 flex items-center gap-0.5 rounded-full py-0.5 pr-1 pl-1.5 text-[11px] transition-colors ${
                   browserSplitOpen
-                    ? "bg-[var(--ds-accent)]/12 ring-1 ring-[var(--ds-accent)]/40"
+                    ? "ds-border bg-[var(--ds-bg-hover)] ring-1 ring-[var(--ds-border-strong)]"
                     : "ds-border bg-[var(--ds-bg-elevated)]"
                 }`}
               >
@@ -560,7 +560,7 @@ export const ChatHeader = memo(function ChatHeader() {
                       : "Show live browser split view"
                   }
                   onClick={toggleBrowserSplit}
-                  className="ds-focus-ring flex cursor-pointer items-center gap-1.5 rounded-full px-1 py-0.5 text-[11px] font-medium text-[var(--ds-text-primary)] transition-colors hover:text-[var(--ds-accent)]"
+                  className="ds-focus-ring flex cursor-pointer items-center gap-1.5 rounded-full px-1 py-0.5 text-[11px] font-medium text-[var(--ds-text-primary)] transition-colors hover:opacity-85"
                 >
                   <span className="h-2 w-2 shrink-0 rounded-full bg-[var(--ds-status-green-mid)]" />
                   <Globe

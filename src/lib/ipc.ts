@@ -373,6 +373,11 @@ export interface DesktopClient {
     direction: BrowserNavDirection,
   ): Promise<BrowserViewportState>;
   browserDispatchInput(sessionId: string, event: BrowserInputEvent_Deserialize): Promise<void>;
+  browserResizeViewport(
+    sessionId: string,
+    width: number,
+    height: number,
+  ): Promise<BrowserViewportState>;
   compileReflexFromSession(sessionId: string): Promise<CompiledReflexDraft_Serialize>;
   listReflexes(projectId?: string | null): Promise<ReflexRecord_Serialize[]>;
   saveReflex(input: SaveReflexInput_Deserialize): Promise<ReflexRecord_Serialize>;
@@ -690,6 +695,8 @@ export function createTauriClient(): DesktopClient {
     browserDispatchInput: async (sessionId, event) => {
       await commands.browserDispatchInput(sessionId, event);
     },
+    browserResizeViewport: (sessionId, width, height) =>
+      commands.browserResizeViewport(sessionId, width, height),
     compileReflexFromSession: (sessionId) => commands.compileReflexFromSession(sessionId),
     listReflexes: (projectId) => commands.listReflexes(projectId ?? null),
     saveReflex: (input) => commands.saveReflex(input),

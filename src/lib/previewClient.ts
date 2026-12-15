@@ -3999,6 +3999,19 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
     async browserDispatchInput(_sessionId, _event) {
       // No-op in preview mode.
     },
+    async browserResizeViewport(sessionId, width, height): Promise<BrowserViewportState> {
+      const active = browserStatus.activeSessions.find((s) => s.sessionId === sessionId);
+      return {
+        sessionId,
+        url: active?.currentUrl ?? "https://example.com",
+        title: active?.title ?? "Preview Browser",
+        canGoBack: false,
+        canGoForward: false,
+        viewportWidth: width,
+        viewportHeight: height,
+        streaming: true,
+      };
+    },
     async compileReflexFromSession(sessionId) {
       const session = sessions.get(sessionId);
       if (!session) {

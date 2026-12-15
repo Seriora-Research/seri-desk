@@ -1940,7 +1940,7 @@ pub async fn start_browser_screencast(
 
     let (viewport, mut rx, initial_frame) = state
         .browser
-        .start_screencast(&trimmed, max_width, max_height, Some(72))
+        .start_screencast(&trimmed, max_width, max_height, Some(68))
         .await
         .map_err(|err| err.to_string())?;
 
@@ -1951,14 +1951,20 @@ pub async fn start_browser_screencast(
     let forward_state = state.inner().clone();
     let forward_sid = trimmed.clone();
     let handle = tokio::spawn(async move {
-        let min_interval = std::time::Duration::from_millis(33);
+        let min_interval = std::time::Duration::from_millis(16);
         let mut last_emit = std::time::Instant::now()
             .checked_sub(min_interval)
             .unwrap_or_else(std::time::Instant::now);
-        while let Some(raw_frame) = rx.recv().await {
+        while let Some(mut raw_frame) = rx.recv().await {
+            while let Ok(newer) = rx.try_recv() {
+                raw_frame = newer;
+            }
             let elapsed = last_emit.elapsed();
             if elapsed < min_interval {
                 tokio::time::sleep(min_interval - elapsed).await;
+                while let Ok(newer) = rx.try_recv() {
+                    raw_frame = newer;
+                }
             }
             let frame = forward_state
                 .browser
@@ -2050,6 +2056,29 @@ pub async fn browser_dispatch_input(
         .dispatch_input(trimmed_sid, &event)
         .await
         .map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn browser_resize_viewport(
+    state: State<'_, AppState>,
+    session_id: String,
+    width: u32,
+    height: u32,
+) -> Result<seri_tools::BrowserViewportState, String> {
+    let trimmed_sid = session_id.trim();
+    if trimmed_sid.is_empty() {
+        return Err("Session ID is required.".to_string());
+    }
+    let (viewport, frame) = state
+        .browser
+        .resize_viewport(trimmed_sid, width, height, Some(68))
+        .await
+        .map_err(|err| err.to_string())?;
+    if let Some(f) = frame {
+        state.emit_ui_event(BROWSER_SCREENCAST_FRAME_EVENT, &f);
+    }
+    Ok(viewport)
 }
 
 #[tauri::command]
