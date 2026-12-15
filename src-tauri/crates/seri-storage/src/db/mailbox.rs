@@ -10,7 +10,8 @@ use crate::models::{
 use crate::redact::redact_text;
 
 use super::projects::{
-    get_project_tx, get_session_tx, map_session_row, DEFAULT_SESSION_TITLE, FIND_SESSION_BY_REF_SQL,
+    get_project_tx, get_session_tx, map_session_row, session_exists_tx, DEFAULT_SESSION_TITLE,
+    FIND_SESSION_BY_REF_SQL,
 };
 use super::{now_ms, Database};
 
@@ -318,7 +319,7 @@ impl Database {
         let session_id = session_id.trim();
         let mut conn = self.lock()?;
         let tx = conn.transaction()?;
-        if get_session_tx(&tx, session_id)?.is_none() {
+        if !session_exists_tx(&tx, session_id)? {
             return Err(StorageError::NotFound(format!(
                 "session '{session_id}' not found"
             )));
@@ -490,12 +491,38 @@ impl Database {
                     m.to_session_id, st.agent_name, st.title,
                     m.kind, m.hop_depth, m.correlation_id, m.body, m.context_refs_json,
                     m.status, m.created_at_ms, m.delivered_at_ms, m.processed_at_ms
-             FROM session_mailbox m
+             FROM (
+                 SELECT row_ord, id, project_id, from_session_id, to_session_id, kind,
+                        hop_depth, correlation_id, body, context_refs_json,
+                        status, created_at_ms, delivered_at_ms, processed_at_ms
+                 FROM (
+                     SELECT rowid AS row_ord, id, project_id, from_session_id, to_session_id, kind,
+                            hop_depth, correlation_id, body, context_refs_json,
+                            status, created_at_ms, delivered_at_ms, processed_at_ms
+                     FROM session_mailbox
+                     WHERE to_session_id = ?1
+                     ORDER BY created_at_ms ASC, rowid ASC
+                     LIMIT ?2
+                 )
+                 UNION ALL
+                 SELECT row_ord, id, project_id, from_session_id, to_session_id, kind,
+                        hop_depth, correlation_id, body, context_refs_json,
+                        status, created_at_ms, delivered_at_ms, processed_at_ms
+                 FROM (
+                     SELECT rowid AS row_ord, id, project_id, from_session_id, to_session_id, kind,
+                            hop_depth, correlation_id, body, context_refs_json,
+                            status, created_at_ms, delivered_at_ms, processed_at_ms
+                     FROM session_mailbox
+                     WHERE from_session_id = ?1 AND to_session_id != ?1
+                     ORDER BY created_at_ms ASC, rowid ASC
+                     LIMIT ?2
+                 )
+                 ORDER BY created_at_ms ASC, row_ord ASC
+                 LIMIT ?2
+             ) m
              LEFT JOIN sessions sf ON sf.id = m.from_session_id
              LEFT JOIN sessions st ON st.id = m.to_session_id
-             WHERE m.to_session_id = ?1 OR m.from_session_id = ?1
-             ORDER BY m.created_at_ms ASC
-             LIMIT ?2",
+             ORDER BY m.created_at_ms ASC, m.row_ord ASC",
         )?;
         let rows = stmt.query_map(params![session_id.trim(), capped], map_session_mail_row)?;
         let mut out = Vec::new();
@@ -623,7 +650,11 @@ fn map_session_mail_row(row: &Row<'_>) -> rusqlite::Result<SessionMailRecord> {
     let kind = MailboxMessageKind::from_db_str(&kind_raw).unwrap_or(MailboxMessageKind::Task);
     let hop_raw: i64 = row.get(9)?;
     let refs_json: String = row.get(12)?;
-    let context_refs: Vec<MailboxContextRef> = serde_json::from_str(&refs_json).unwrap_or_default();
+    let context_refs: Vec<MailboxContextRef> = if refs_json.is_empty() || refs_json == "[]" {
+        Vec::new()
+    } else {
+        serde_json::from_str(&refs_json).unwrap_or_default()
+    };
     let status_raw: String = row.get(13)?;
     let status =
         MailboxMessageStatus::from_db_str(&status_raw).unwrap_or(MailboxMessageStatus::Unread);

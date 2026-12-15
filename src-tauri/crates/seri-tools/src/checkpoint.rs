@@ -119,7 +119,7 @@ fn is_racy_safe(now: SystemTime, mtime: SystemTime) -> bool {
 }
 
 #[cfg(windows)]
-fn windows_file_id(path: &Path) -> Option<(u64, u64)> {
+fn windows_file_fingerprint(path: &Path) -> std::io::Result<(FileStatFingerprint, SystemTime)> {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::Storage::FileSystem::{
@@ -127,6 +127,9 @@ fn windows_file_id(path: &Path) -> Option<(u64, u64)> {
         FILE_FLAG_BACKUP_SEMANTICS, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
         OPEN_EXISTING,
     };
+
+    const WINDOWS_TICKS_PER_SEC: u64 = 10_000_000;
+    const WINDOWS_EPOCH_TO_UNIX_TICKS: u64 = 116_444_736_000_000_000;
 
     let wide: Vec<u16> = path
         .as_os_str()
@@ -145,33 +148,74 @@ fn windows_file_id(path: &Path) -> Option<(u64, u64)> {
         )
     };
     if handle == INVALID_HANDLE_VALUE || handle.is_null() {
-        return None;
+        return Err(std::io::Error::last_os_error());
     }
     let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
     let ok = unsafe { GetFileInformationByHandle(handle, &mut info) };
+    let err = if ok == 0 {
+        Some(std::io::Error::last_os_error())
+    } else {
+        None
+    };
     unsafe {
         CloseHandle(handle);
     }
-    if ok == 0 {
-        return None;
+    if let Some(err) = err {
+        return Err(err);
     }
+
+    let len = (u64::from(info.nFileSizeHigh) << 32) | u64::from(info.nFileSizeLow);
+    let last_write_ticks = (u64::from(info.ftLastWriteTime.dwHighDateTime) << 32)
+        | u64::from(info.ftLastWriteTime.dwLowDateTime);
+    let creation_ticks = (u64::from(info.ftCreationTime.dwHighDateTime) << 32)
+        | u64::from(info.ftCreationTime.dwLowDateTime);
+    let mtime = if last_write_ticks >= WINDOWS_EPOCH_TO_UNIX_TICKS {
+        let diff = last_write_ticks - WINDOWS_EPOCH_TO_UNIX_TICKS;
+        UNIX_EPOCH
+            + Duration::new(
+                diff / WINDOWS_TICKS_PER_SEC,
+                ((diff % WINDOWS_TICKS_PER_SEC) * 100) as u32,
+            )
+    } else {
+        let diff = WINDOWS_EPOCH_TO_UNIX_TICKS - last_write_ticks;
+        UNIX_EPOCH
+            - Duration::new(
+                diff / WINDOWS_TICKS_PER_SEC,
+                ((diff % WINDOWS_TICKS_PER_SEC) * 100) as u32,
+            )
+    };
+    let mtime_ns = system_time_to_unix_nanos(mtime);
+    let ctime_ns = i128::from(creation_ticks);
     let volume = u64::from(info.dwVolumeSerialNumber);
     let index = (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow);
-    Some((volume, index))
+    Ok((
+        FileStatFingerprint {
+            len,
+            mtime_ns,
+            ctime_ns,
+            file_id: (volume, index),
+        },
+        mtime,
+    ))
 }
 
 fn extract_file_fingerprint(
     path: &Path,
     meta: &fs::Metadata,
 ) -> Option<(FileStatFingerprint, SystemTime)> {
-    let mtime = meta.modified().ok()?;
-    let mtime_ns = system_time_to_unix_nanos(mtime);
-    let len = meta.len();
+    #[cfg(windows)]
+    {
+        let _ = meta;
+        windows_file_fingerprint(path).ok()
+    }
 
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
         let _ = path;
+        let mtime = meta.modified().ok()?;
+        let mtime_ns = system_time_to_unix_nanos(mtime);
+        let len = meta.len();
         let ctime_ns = i128::from(meta.ctime()) * 1_000_000_000 + i128::from(meta.ctime_nsec());
         let file_id = (meta.dev(), meta.ino());
         Some((
@@ -185,26 +229,33 @@ fn extract_file_fingerprint(
         ))
     }
 
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        let ctime_ns = i128::from(meta.creation_time());
-        let file_id = windows_file_id(path)?;
-        Some((
-            FileStatFingerprint {
-                len,
-                mtime_ns,
-                ctime_ns,
-                file_id,
-            },
-            mtime,
-        ))
-    }
-
     #[cfg(not(any(unix, windows)))]
     {
-        let _ = (path, len, mtime_ns, mtime);
+        let _ = (path, meta);
         None
+    }
+}
+
+fn stat_file_fingerprint(
+    path: &Path,
+) -> std::io::Result<Option<(FileStatFingerprint, SystemTime)>> {
+    #[cfg(windows)]
+    {
+        match windows_file_fingerprint(path) {
+            Ok(fp) => Ok(Some(fp)),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(err) => Err(err),
+        }
+    }
+
+    #[cfg(not(windows))]
+    {
+        let meta = match fs::metadata(path) {
+            Ok(meta) => meta,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(err) => return Err(err),
+        };
+        Ok(extract_file_fingerprint(path, &meta))
     }
 }
 
@@ -770,10 +821,51 @@ impl CheckpointStore {
         Ok(hashes)
     }
 
+    fn hash_file_cached(&self, disk_path: &Path, key: &str) -> Result<Option<String>, ToolError> {
+        let stat = match stat_file_fingerprint(disk_path) {
+            Ok(Some(stat)) => Some(stat),
+            Ok(None) => return Ok(None),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(_) => None,
+        };
+        let now = SystemTime::now();
+        if let Some((fp, mtime)) = stat {
+            if let Some(cached_hash) = self.stat_hash_cache.lookup(key, fp, mtime, now) {
+                return Ok(Some(cached_hash));
+            }
+        }
+
+        let bytes = match fs::read(disk_path) {
+            Ok(bytes) => bytes,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(err) => return Err(err.into()),
+        };
+        let hash = Self::hash_bytes(&bytes);
+        if let Some((fp, mtime)) = stat {
+            if is_racy_safe(now, mtime)
+                && fp.len == bytes.len() as u64
+                && self.blob_path(&hash).is_ok_and(|p| p.exists())
+            {
+                self.stat_hash_cache
+                    .insert(key.to_string(), fp, hash.clone());
+            }
+        }
+        Ok(Some(hash))
+    }
+
+    fn hash_file_live(disk_path: &Path) -> Result<Option<String>, ToolError> {
+        match fs::read(disk_path) {
+            Ok(bytes) => Ok(Some(Self::hash_bytes(&bytes))),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(err) => Err(err.into()),
+        }
+    }
+
     fn compute_restore_plan(
         &self,
         session_id: &str,
         target_checkpoint_id: &str,
+        allow_stat_cache: bool,
     ) -> Result<ComputedRestorePlan, ToolError> {
         let target = self
             .db
@@ -788,44 +880,38 @@ impl CheckpointStore {
             )));
         }
 
-        let checkpoints = self
+        let cp_entries = self
             .db
-            .list_checkpoints(session_id)
-            .map_err(|err| ToolError::Execution(format!("failed to list checkpoints: {err}")))?;
-
-        let mut desired_by_key: BTreeMap<String, PlannedTarget> = BTreeMap::new();
-        for cp in checkpoints
-            .into_iter()
-            .filter(|cp| cp.seq >= target.seq && cp.kind != CheckpointKind::Barrier)
-        {
-            let cp_entries = self.db.get_checkpoint_entries(&cp.id).map_err(|err| {
+            .get_checkpoint_entries_from_seq(session_id, target.seq)
+            .map_err(|err| {
                 ToolError::Execution(format!("failed to load checkpoint entries: {err}"))
             })?;
-            for entry in cp_entries {
-                let key = path_lookup_key(&entry.path);
-                if desired_by_key.contains_key(&key) {
-                    continue;
-                }
-                let desired = match entry.state {
-                    CheckpointEntryState::Present => {
-                        let hash = entry.blake3_hash.ok_or_else(|| {
-                            ToolError::Execution(format!(
-                                "checkpoint entry \"{}\" missing blake3_hash",
-                                entry.path
-                            ))
-                        })?;
-                        DesiredEntry::Present { blake3_hash: hash }
-                    }
-                    CheckpointEntryState::Absent => DesiredEntry::Absent,
-                };
-                desired_by_key.insert(
-                    key,
-                    PlannedTarget {
-                        path: entry.path,
-                        desired,
-                    },
-                );
+
+        let mut desired_by_key: BTreeMap<String, PlannedTarget> = BTreeMap::new();
+        for entry in cp_entries {
+            let key = path_lookup_key(&entry.path);
+            if desired_by_key.contains_key(&key) {
+                continue;
             }
+            let desired = match entry.state {
+                CheckpointEntryState::Present => {
+                    let hash = entry.blake3_hash.ok_or_else(|| {
+                        ToolError::Execution(format!(
+                            "checkpoint entry \"{}\" missing blake3_hash",
+                            entry.path
+                        ))
+                    })?;
+                    DesiredEntry::Present { blake3_hash: hash }
+                }
+                CheckpointEntryState::Absent => DesiredEntry::Absent,
+            };
+            desired_by_key.insert(
+                key,
+                PlannedTarget {
+                    path: entry.path,
+                    desired,
+                },
+            );
         }
 
         let ledger_paths = self
@@ -842,41 +928,57 @@ impl CheckpointStore {
 
         let mut entries = Vec::new();
         let mut restore_hashes = HashMap::new();
+        let mut ledger_hashes: Option<HashSet<(String, String)>> = None;
 
-        for planned in desired_by_key.into_values() {
+        for (key, planned) in desired_by_key {
             let disk_path = Path::new(&planned.path);
             match planned.desired {
-                DesiredEntry::Present { blake3_hash } => match fs::read(disk_path) {
-                    Ok(current_bytes) => {
-                        if Self::hash_bytes(&current_bytes).eq_ignore_ascii_case(&blake3_hash) {
-                            continue;
+                DesiredEntry::Present { blake3_hash } => {
+                    let current = if allow_stat_cache {
+                        self.hash_file_cached(disk_path, &key)?
+                    } else {
+                        Self::hash_file_live(disk_path)?
+                    };
+                    match current {
+                        Some(current_hash) => {
+                            if current_hash.eq_ignore_ascii_case(&blake3_hash) {
+                                continue;
+                            }
+                            restore_hashes.insert(planned.path.clone(), blake3_hash);
+                            entries.push(RestorePlanEntry {
+                                path: planned.path,
+                                action: RestoreActionKind::Restore,
+                                reason: "restore modified file".to_string(),
+                            });
                         }
-                        restore_hashes.insert(planned.path.clone(), blake3_hash);
-                        entries.push(RestorePlanEntry {
-                            path: planned.path,
-                            action: RestoreActionKind::Restore,
-                            reason: "restore modified file".to_string(),
-                        });
+                        None => {
+                            restore_hashes.insert(planned.path.clone(), blake3_hash);
+                            entries.push(RestorePlanEntry {
+                                path: planned.path,
+                                action: RestoreActionKind::Restore,
+                                reason: "restore deleted file".to_string(),
+                            });
+                        }
                     }
-                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                        restore_hashes.insert(planned.path.clone(), blake3_hash);
-                        entries.push(RestorePlanEntry {
-                            path: planned.path,
-                            action: RestoreActionKind::Restore,
-                            reason: "restore deleted file".to_string(),
-                        });
-                    }
-                    Err(err) => return Err(err.into()),
-                },
-                DesiredEntry::Absent => match fs::read(disk_path) {
-                    Ok(current_bytes) => {
-                        let current_hash = Self::hash_bytes(&current_bytes);
-                        let in_ledger = self
-                            .db
-                            .is_hash_in_write_ledger(session_id, &planned.path, &current_hash)
-                            .map_err(|err| {
-                                ToolError::Execution(format!("write ledger lookup failed: {err}"))
-                            })?;
+                }
+                // Write Ledger deletion checks always live-hash disk, never trusting StatHashCache.
+                DesiredEntry::Absent => match Self::hash_file_live(disk_path)? {
+                    Some(current_hash) => {
+                        let hashes = match ledger_hashes.as_ref() {
+                            Some(set) => set,
+                            None => {
+                                let loaded = self
+                                    .db
+                                    .list_write_ledger_hashes_for_session(session_id)
+                                    .map_err(|err| {
+                                        ToolError::Execution(format!(
+                                            "write ledger lookup failed: {err}"
+                                        ))
+                                    })?;
+                                ledger_hashes.insert(loaded)
+                            }
+                        };
+                        let in_ledger = hashes.contains(&(key, current_hash));
                         if in_ledger {
                             entries.push(RestorePlanEntry {
                                 path: planned.path,
@@ -891,8 +993,7 @@ impl CheckpointStore {
                             });
                         }
                     }
-                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
-                    Err(err) => return Err(err.into()),
+                    None => continue,
                 },
             }
         }
@@ -914,7 +1015,7 @@ impl CheckpointStore {
         target_checkpoint_id: &str,
     ) -> Result<RestorePlan, ToolError> {
         Ok(self
-            .compute_restore_plan(session_id, target_checkpoint_id)?
+            .compute_restore_plan(session_id, target_checkpoint_id, true)?
             .plan)
     }
 
@@ -945,7 +1046,7 @@ impl CheckpointStore {
     where
         F: FnOnce(&RestorePlan),
     {
-        let computed = self.compute_restore_plan(session_id, target_checkpoint_id)?;
+        let computed = self.compute_restore_plan(session_id, target_checkpoint_id, false)?;
 
         // Read and verify all target blobs up front before mutating any file on disk.
         let mut blobs_to_restore: HashMap<String, Vec<u8>> =

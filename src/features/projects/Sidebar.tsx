@@ -20,12 +20,32 @@ import {
   X,
   Zap,
 } from "lucide-react";
-import { memo, useState } from "react";
-import type { SessionSummary } from "../../bindings/tauri";
+import { memo, useCallback, useMemo, useRef, useState } from "react";
+import type { Project, SessionSummary } from "../../bindings/tauri";
 import { GENERAL_PROJECT_ID } from "../../lib/ipc";
 import { RelativeTime } from "../../lib/relativeTime";
 import { useTheme } from "../../lib/theme";
 import { useAppSelector } from "../../stores/appStore";
+
+const EMPTY_SESSIONS: readonly SessionSummary[] = [];
+const EMPTY_STRING_SET: ReadonlySet<string> = new Set();
+
+function parseIdKeySet(key: string): ReadonlySet<string> {
+  if (key.length === 0) {
+    return EMPTY_STRING_SET;
+  }
+  const ids = new Set<string>();
+  let start = 0;
+  for (let i = 0; i < key.length; i += 1) {
+    if (key.charCodeAt(i) === 44) {
+      if (i > start) {
+        ids.add(key.slice(start, i));
+      }
+      start = i + 1;
+    }
+  }
+  return ids;
+}
 
 function WorkingDotsIcon() {
   return (
@@ -41,46 +61,445 @@ function WorkingDotsIcon() {
   );
 }
 
-export const Sidebar = memo(function Sidebar() {
-  const sidebarOpen = useAppSelector((s) => s.sidebarOpen);
-  const projects = useAppSelector((s) => s.projects);
-  const activeProjectId = useAppSelector((s) => s.activeProjectId);
-  const sessionsByProject = useAppSelector((s) => s.sessionsByProject);
-  const activeSessionId = useAppSelector((s) => s.activeSessionId);
-  const splitSessionId = useAppSelector((s) => s.splitSessionId);
-  const activeStreamingSessionIds = useAppSelector((s) => s.activeStreamingSessionIds);
-  const activeModeRunningIds = useAppSelector((s) => s.activeModeRunningIds);
-  const activePendingInterruptSessionIds = useAppSelector(
-    (s) => s.activePendingInterruptSessionIds,
+interface SidebarSessionRowProps {
+  session: SessionSummary;
+  indented: boolean;
+  selected: boolean;
+  isPinnedSplit: boolean;
+  isWorking: boolean;
+  isWaitingApproval: boolean;
+  isError: boolean;
+  unreadMail: number;
+  onSelect: (sessionId: string, projectId: string) => Promise<void>;
+  onSetSplit: (sessionId: string | null) => Promise<void>;
+  onDelete: (sessionId: string) => Promise<boolean>;
+}
+
+const SidebarSessionRow = memo(function SidebarSessionRow({
+  session,
+  indented,
+  selected,
+  isPinnedSplit,
+  isWorking,
+  isWaitingApproval,
+  isError,
+  unreadMail,
+  onSelect,
+  onSetSplit,
+  onDelete,
+}: SidebarSessionRowProps) {
+  const isArenaSession = session.title.startsWith("Arena · ");
+  const isPersistentSession = session.title.startsWith("Persistent · ");
+  const isSwarmSession = session.title.startsWith("Swarm · ");
+
+  return (
+    <li className="group relative flex items-center">
+      <button
+        type="button"
+        aria-label={session.title}
+        data-testid={`session-item-${session.id}`}
+        onClick={() => void onSelect(session.id, session.projectId)}
+        className={`ds-focus-ring flex w-full min-w-0 items-center justify-between gap-2 rounded-[6px] py-1.5 pr-2.5 text-left text-[12.5px] transition-colors duration-150 ${
+          indented ? "pl-6" : "pl-2.5"
+        } ${
+          selected
+            ? "bg-[var(--ds-bg-hover)] font-medium text-[var(--ds-text-primary)]"
+            : isPinnedSplit
+              ? "bg-[var(--ds-bg-recessed)] text-[var(--ds-text-primary)]"
+              : "text-[var(--ds-text-secondary)] hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
+        }`}
+      >
+        <span className="flex min-w-0 items-center gap-1.5 truncate">
+          {isArenaSession && (
+            <Swords
+              aria-label="Arena session"
+              className="h-3 w-3 shrink-0 text-[var(--ds-text-muted)]"
+              strokeWidth={1.65}
+            />
+          )}
+          {isPersistentSession && (
+            <InfinityIcon
+              aria-label="Persistent session"
+              className="h-3 w-3 shrink-0 text-[var(--ds-text-muted)]"
+              strokeWidth={1.65}
+            />
+          )}
+          {isSwarmSession && (
+            <Network
+              aria-label="Swarm session"
+              className="h-3 w-3 shrink-0 text-[var(--ds-text-muted)]"
+              strokeWidth={1.65}
+            />
+          )}
+          {session.agentName && (
+            <span
+              data-testid={`session-handle-${session.id}`}
+              className="shrink-0 font-mono text-[10.5px] text-[var(--ds-accent)]"
+            >
+              @{session.agentName}
+            </span>
+          )}
+          <span className="truncate">
+            {session.agentName && session.title === `@${session.agentName}` ? "" : session.title}
+          </span>
+        </span>
+        <span className="flex shrink-0 items-center gap-1.5 transition-opacity duration-150 group-focus-within:opacity-0 group-hover:opacity-0">
+          {session.runtimeKind === "acp" && (
+            <span
+              data-testid={`session-acp-${session.id}`}
+              title="Google Antigravity (ACP) session"
+              className="inline-flex items-center gap-1 rounded-full bg-[var(--ds-bg-recessed)] px-1.5 py-0.5 font-mono text-[9px] font-medium text-[var(--ds-text-secondary)]"
+            >
+              <span className="h-1.5 w-1.5 rounded-full bg-[var(--ds-status-blue)]" />
+              ACP
+            </span>
+          )}
+          {session.workspaceMode === "worktree" && (
+            <GitBranch
+              aria-label="Isolated worktree"
+              className="h-3 w-3 shrink-0 text-[var(--ds-text-muted)]"
+              strokeWidth={1.6}
+            />
+          )}
+          {unreadMail > 0 && (
+            <span
+              data-testid={`session-unread-mail-${session.id}`}
+              title={`${unreadMail} unread mailbox message(s)`}
+              className="inline-flex min-w-[16px] items-center justify-center rounded-full bg-[var(--ds-accent-soft)] px-1.5 font-mono text-[10px] leading-4 font-medium text-[var(--ds-accent)]"
+            >
+              {unreadMail}
+            </span>
+          )}
+          {isWaitingApproval ? (
+            <span
+              data-testid={`session-waiting-${session.id}`}
+              title="Waiting for human approval"
+              className="inline-flex items-center text-[var(--ds-status-orange)]"
+            >
+              <Terminal className="h-3 w-3 animate-pulse" strokeWidth={1.75} />
+            </span>
+          ) : isWorking ? (
+            <span
+              data-testid={`session-working-${session.id}`}
+              title="Working..."
+              className="inline-flex items-center"
+            >
+              <WorkingDotsIcon />
+            </span>
+          ) : isError ? (
+            <span
+              data-testid={`session-error-${session.id}`}
+              title="Last background run failed"
+              className="h-2 w-2 rounded-full bg-[var(--ds-status-red)]"
+            />
+          ) : (
+            <RelativeTime
+              timestampMs={session.updatedAtMs}
+              variant="compact"
+              data-testid={`session-age-${session.id}`}
+              className="text-[11px] tabular-nums text-[var(--ds-text-muted)]"
+            />
+          )}
+        </span>
+      </button>
+      <div
+        className={`pointer-events-none absolute top-0.5 right-1 bottom-0.5 flex items-center gap-0.5 rounded-r-[6px] pl-2 opacity-0 transition-opacity duration-150 focus-within:pointer-events-auto focus-within:opacity-100 group-hover:pointer-events-auto group-hover:opacity-100 ${
+          selected ? "bg-[var(--ds-bg-hover)]" : "bg-[var(--ds-bg-hover)]"
+        }`}
+      >
+        {!selected && (
+          <button
+            type="button"
+            data-testid={`session-split-${session.id}`}
+            aria-label={`Open ${session.title} in split view`}
+            title={isPinnedSplit ? "Close split view" : "Open in split view"}
+            onClick={(event) => {
+              event.stopPropagation();
+              void onSetSplit(isPinnedSplit ? null : session.id);
+            }}
+            className={`ds-focus-ring rounded-[4px] p-1 transition-colors hover:bg-[var(--ds-bg-active)] ${
+              isPinnedSplit
+                ? "text-[var(--ds-accent)]"
+                : "text-[var(--ds-text-muted)] hover:text-[var(--ds-text-primary)]"
+            }`}
+          >
+            <Columns2 className="h-3 w-3" strokeWidth={1.6} />
+          </button>
+        )}
+        <button
+          type="button"
+          aria-label={`Delete ${session.title}`}
+          onClick={(event) => {
+            event.stopPropagation();
+            void onDelete(session.id);
+          }}
+          className="ds-focus-ring rounded-[4px] p-1 text-[var(--ds-text-muted)] transition-colors hover:bg-[var(--ds-danger-bg)] hover:text-[var(--ds-danger-text)]"
+        >
+          <Trash2 className="h-3 w-3" strokeWidth={1.5} />
+        </button>
+      </div>
+    </li>
   );
-  const pendingReviewCount = useAppSelector((s) => s.pendingReviews.length);
+});
+
+interface SidebarSessionTreeProps {
+  projectId: string;
+  indented: boolean;
+  testId?: string;
+  emptyFallback?: boolean;
+  onSelect: (sessionId: string, projectId: string) => Promise<void>;
+  onSetSplit: (sessionId: string | null) => Promise<void>;
+  onDelete: (sessionId: string) => Promise<boolean>;
+}
+
+const SidebarSessionTree = memo(function SidebarSessionTree({
+  projectId,
+  indented,
+  testId,
+  emptyFallback = false,
+  onSelect,
+  onSetSplit,
+  onDelete,
+}: SidebarSessionTreeProps) {
+  const sessions = useAppSelector((s) => s.sessionsByProject[projectId] ?? EMPTY_SESSIONS);
+  const projectActiveSessionId = useAppSelector((s) =>
+    s.activeSessionId && s.sessionsById[s.activeSessionId]?.projectId === projectId
+      ? s.activeSessionId
+      : null,
+  );
+  const projectSplitSessionId = useAppSelector((s) =>
+    s.splitSessionId && s.sessionsById[s.splitSessionId]?.projectId === projectId
+      ? s.splitSessionId
+      : null,
+  );
+  const projectStreamingKey = useAppSelector((s) => {
+    const list = s.sessionsByProject[projectId];
+    if (!list || list.length === 0) return "";
+    let key = "";
+    for (let i = 0; i < list.length; i += 1) {
+      const session = list[i];
+      if (!session) continue;
+      const id = session.id;
+      if (
+        s.activeStreamingSessionIds[id] ||
+        s.activeModeRunningIds.arena[id] ||
+        s.activeModeRunningIds.persistent[id] ||
+        s.activeModeRunningIds.swarm[id]
+      ) {
+        key += `${id},`;
+      }
+    }
+    return key;
+  });
+  const projectWaitingKey = useAppSelector((s) => {
+    const list = s.sessionsByProject[projectId];
+    if (!list || list.length === 0) return "";
+    let key = "";
+    for (let i = 0; i < list.length; i += 1) {
+      const session = list[i];
+      if (!session) continue;
+      if (s.activePendingInterruptSessionIds[session.id]) {
+        key += `${session.id},`;
+      }
+    }
+    return key;
+  });
+
+  const [expandedSwarms, setExpandedSwarms] = useState<Record<string, boolean>>({});
+
+  const streamingSet = useMemo(() => parseIdKeySet(projectStreamingKey), [projectStreamingKey]);
+  const waitingSet = useMemo(() => parseIdKeySet(projectWaitingKey), [projectWaitingKey]);
+
+  const { topLevel, childrenBySwarm } = useMemo(() => {
+    if (sessions.length === 0) {
+      return { topLevel: EMPTY_SESSIONS, childrenBySwarm: new Map<string, SessionSummary[]>() };
+    }
+    const swarmParentIds = new Set<string>();
+    for (const session of sessions) {
+      if (session.title.startsWith("Swarm · ")) {
+        swarmParentIds.add(session.id);
+      }
+    }
+    if (swarmParentIds.size === 0) {
+      return { topLevel: sessions, childrenBySwarm: new Map<string, SessionSummary[]>() };
+    }
+    const children = new Map<string, SessionSummary[]>();
+    const roots: SessionSummary[] = [];
+    for (const session of sessions) {
+      if (session.parentSessionId && swarmParentIds.has(session.parentSessionId)) {
+        const list = children.get(session.parentSessionId);
+        if (list) {
+          list.push(session);
+        } else {
+          children.set(session.parentSessionId, [session]);
+        }
+      } else {
+        roots.push(session);
+      }
+    }
+    return { topLevel: roots, childrenBySwarm: children };
+  }, [sessions]);
+
+  if (sessions.length === 0) {
+    if (emptyFallback) {
+      return (
+        <p className="px-2.5 py-1.5 text-[11.5px] text-[var(--ds-text-muted)]">
+          No conversations yet.
+        </p>
+      );
+    }
+    return null;
+  }
+
+  const renderRow = (session: SessionSummary, rowIndented: boolean) => (
+    <SidebarSessionRow
+      key={session.id}
+      session={session}
+      indented={rowIndented}
+      selected={session.id === projectActiveSessionId}
+      isPinnedSplit={session.id === projectSplitSessionId}
+      isWorking={session.agentState === "working" || streamingSet.has(session.id)}
+      isWaitingApproval={session.agentState === "waiting-human" || waitingSet.has(session.id)}
+      isError={session.agentState === "error"}
+      unreadMail={session.unreadMailCount ?? 0}
+      onSelect={onSelect}
+      onSetSplit={onSetSplit}
+      onDelete={onDelete}
+    />
+  );
+
+  return (
+    <ul data-testid={testId} className="flex flex-col gap-0.5">
+      {topLevel.map((session) => {
+        const children = childrenBySwarm.get(session.id);
+        if (!children || children.length === 0) {
+          return renderRow(session, indented);
+        }
+        const isExpanded = Boolean(expandedSwarms[session.id]);
+        return (
+          <div key={session.id} className="flex flex-col">
+            {renderRow(session, indented)}
+            <div className={indented ? "pl-7" : "pl-4"}>
+              <button
+                type="button"
+                data-testid={`swarm-workers-toggle-${session.id}`}
+                aria-expanded={isExpanded}
+                onClick={() =>
+                  setExpandedSwarms((prev) => ({ ...prev, [session.id]: !prev[session.id] }))
+                }
+                className="mt-0.5 flex cursor-pointer items-center gap-1 rounded-[4px] px-1.5 py-0.5 text-[10.5px] text-[var(--ds-text-muted)] transition-colors hover:text-[var(--ds-text-primary)]"
+              >
+                {isExpanded ? (
+                  <ChevronDown className="h-2.5 w-2.5" strokeWidth={1.8} />
+                ) : (
+                  <ChevronRight className="h-2.5 w-2.5" strokeWidth={1.8} />
+                )}
+                <span>
+                  {children.length} worker{children.length === 1 ? "" : "s"}
+                </span>
+              </button>
+              {isExpanded && (
+                <ul
+                  data-testid={`swarm-workers-list-${session.id}`}
+                  className="mt-0.5 ml-1.5 flex flex-col gap-0.5 border-l border-[var(--ds-border-color)] pl-2"
+                >
+                  {children.map((child) => renderRow(child, false))}
+                </ul>
+              )}
+            </div>
+          </div>
+        );
+      })}
+    </ul>
+  );
+});
+
+interface SidebarProjectSectionProps {
+  project: Project;
+  isActiveProject: boolean;
+  expanded: boolean;
+  onHeaderClick: (projectId: string) => void;
+  onNewChat: (projectId: string) => void;
+  onSelectSession: (sessionId: string, projectId: string) => Promise<void>;
+  onSetSplitSessionId: (sessionId: string | null) => Promise<void>;
+  onDeleteSession: (sessionId: string) => Promise<boolean>;
+}
+
+const SidebarProjectSection = memo(function SidebarProjectSection({
+  project,
+  isActiveProject,
+  expanded,
+  onHeaderClick,
+  onNewChat,
+  onSelectSession,
+  onSetSplitSessionId,
+  onDeleteSession,
+}: SidebarProjectSectionProps) {
+  return (
+    <div className="flex flex-col gap-0.5">
+      <div className="group flex items-center justify-between rounded-[6px] pr-1 hover:bg-[var(--ds-bg-hover)]">
+        <button
+          type="button"
+          data-testid={`sidebar-project-${project.id}`}
+          aria-expanded={expanded}
+          onClick={() => onHeaderClick(project.id)}
+          className={`flex min-w-0 flex-1 items-center gap-2 px-2 py-1 text-left text-[12px] transition-colors ${
+            isActiveProject
+              ? "font-medium text-[var(--ds-text-primary)]"
+              : "text-[var(--ds-text-secondary)] hover:text-[var(--ds-text-primary)]"
+          }`}
+        >
+          {expanded ? (
+            <FolderOpen
+              className="h-3.5 w-3.5 shrink-0 text-[var(--ds-text-muted)]"
+              strokeWidth={1.5}
+            />
+          ) : (
+            <Folder
+              className="h-3.5 w-3.5 shrink-0 text-[var(--ds-text-muted)]"
+              strokeWidth={1.5}
+            />
+          )}
+          <span className="truncate">{project.name}</span>
+        </button>
+        <button
+          type="button"
+          data-testid={`sidebar-project-new-chat-${project.id}`}
+          aria-label={`New conversation in ${project.name}`}
+          title={`New conversation in ${project.name}`}
+          onClick={(event) => {
+            event.stopPropagation();
+            onNewChat(project.id);
+          }}
+          className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-[4px] text-[var(--ds-text-muted)] opacity-0 transition-opacity hover:bg-[var(--ds-bg-active)] hover:text-[var(--ds-text-primary)] focus:opacity-100 group-hover:opacity-100"
+        >
+          <Plus className="h-3 w-3" strokeWidth={1.75} />
+        </button>
+      </div>
+
+      {expanded && (
+        <SidebarSessionTree
+          projectId={project.id}
+          indented
+          testId={`project-sessions-${project.id}`}
+          onSelect={onSelectSession}
+          onSetSplit={onSetSplitSessionId}
+          onDelete={onDeleteSession}
+        />
+      )}
+    </div>
+  );
+});
+
+const SidebarUpdatePill = memo(function SidebarUpdatePill() {
   const updateCheckResult = useAppSelector((s) => s.updateCheckResult);
   const updateProgress = useAppSelector((s) => s.updateProgress);
   const updateInstalling = useAppSelector((s) => s.updateInstalling);
   const updateInstalledVersion = useAppSelector((s) => s.updateInstalledVersion);
   const updateDismissedVersion = useAppSelector((s) => s.updateDismissedVersion);
-  const { resolved: resolvedTheme, toggle: toggleTheme } = useTheme();
-
-  const selectProject = useAppSelector((s) => s.selectProject);
-  const selectSession = useAppSelector((s) => s.selectSession);
-  const setSplitSessionId = useAppSelector((s) => s.setSplitSessionId);
-  const startNewConversation = useAppSelector((s) => s.startNewConversation);
-  const deleteSession = useAppSelector((s) => s.deleteSession);
-  const openSettings = useAppSelector((s) => s.openSettings);
-  const openReflexes = useAppSelector((s) => s.openReflexes);
-  const openArena = useAppSelector((s) => s.openArena);
-  const setNewProjectModalOpen = useAppSelector((s) => s.setNewProjectModalOpen);
   const installAvailableUpdate = useAppSelector((s) => s.installAvailableUpdate);
   const relaunchApp = useAppSelector((s) => s.relaunchApp);
   const dismissUpdateBanner = useAppSelector((s) => s.dismissUpdateBanner);
-
-  const [projectsSectionOpen, setProjectsSectionOpen] = useState(true);
-  const [conversationsSectionOpen, setConversationsSectionOpen] = useState(true);
-  const [collapsedProjects, setCollapsedProjects] = useState<Record<string, boolean>>({});
-  const [expandedSwarms, setExpandedSwarms] = useState<Record<string, boolean>>({});
-
-  const workspaceProjects = projects.filter((project) => project.kind === "workspace");
-  const generalSessions = sessionsByProject[GENERAL_PROJECT_ID] ?? [];
 
   const availableUpdateVersion =
     updateCheckResult?.status === "available" ? updateCheckResult.latestVersion : null;
@@ -89,39 +508,140 @@ export const Sidebar = memo(function Sidebar() {
     updateProgress?.stage === "downloading" ||
     updateProgress?.stage === "installing";
   const showUpdatePill =
-    sidebarOpen &&
-    (updateInstalledVersion != null ||
-      isUpdateUpdating ||
-      (availableUpdateVersion != null && availableUpdateVersion !== updateDismissedVersion));
+    updateInstalledVersion != null ||
+    isUpdateUpdating ||
+    (availableUpdateVersion != null && availableUpdateVersion !== updateDismissedVersion);
+
+  if (!showUpdatePill) {
+    return null;
+  }
+
   const updateProgressPercent =
     updateProgress?.stage === "downloading" ? (updateProgress.percent ?? null) : null;
   const isInstallingStage = updateProgress?.stage === "installing";
 
-  const toggleProjectExpanded = (projectId: string) => {
-    setCollapsedProjects((prev) => ({
-      ...prev,
-      [projectId]: !prev[projectId],
-    }));
-  };
+  return (
+    <div
+      data-testid="sidebar-update-pill"
+      className="ds-border mt-2 flex flex-col gap-1.5 rounded-[8px] bg-[var(--ds-bg-elevated)] px-2.5 py-2"
+    >
+      {updateInstalledVersion != null ? (
+        <div className="flex items-center justify-between gap-2">
+          <span className="flex min-w-0 items-center gap-1.5 truncate text-[11.5px] font-medium text-[var(--ds-text-primary)]">
+            <span
+              aria-hidden="true"
+              className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--ds-status-green-mid)]"
+            />
+            <span className="truncate">v{updateInstalledVersion} ready</span>
+          </span>
+          <button
+            type="button"
+            data-testid="sidebar-update-restart-btn"
+            onClick={() => void relaunchApp()}
+            className="ds-focus-ring shrink-0 rounded-[5px] bg-[var(--ds-bg-inverted)] px-2 py-0.5 text-[11px] font-medium text-[var(--ds-text-inverted)] transition-colors hover:bg-[var(--ds-bg-inverted-hover)]"
+          >
+            Restart
+          </button>
+        </div>
+      ) : isUpdateUpdating ? (
+        <>
+          <div className="flex items-center justify-between gap-2">
+            <span className="flex min-w-0 items-center gap-1.5 truncate text-[11.5px] font-medium text-[var(--ds-text-primary)]">
+              <span
+                aria-hidden="true"
+                className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-[var(--ds-accent)]"
+              />
+              <span className="truncate">
+                {isInstallingStage
+                  ? "Installing..."
+                  : updateProgressPercent != null
+                    ? `Downloading ${updateProgressPercent}%...`
+                    : "Downloading..."}
+              </span>
+            </span>
+          </div>
+          <div className="h-[2px] w-full overflow-hidden rounded-full bg-[var(--ds-bg-recessed)]">
+            <div
+              className={`h-full rounded-full bg-[var(--ds-accent)] transition-[width] duration-150 ${
+                !isInstallingStage && updateProgressPercent == null ? "w-1/3 animate-pulse" : ""
+              }`}
+              style={
+                isInstallingStage
+                  ? { width: "100%" }
+                  : updateProgressPercent != null
+                    ? { width: `${Math.min(100, Math.max(0, updateProgressPercent))}%` }
+                    : undefined
+              }
+            />
+          </div>
+        </>
+      ) : (
+        availableUpdateVersion != null && (
+          <div className="flex items-center justify-between gap-1.5">
+            <span className="flex min-w-0 items-center gap-1.5 truncate text-[11.5px] font-medium text-[var(--ds-text-primary)]">
+              <span
+                aria-hidden="true"
+                className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--ds-accent)]"
+              />
+              <span className="truncate">Update v{availableUpdateVersion}</span>
+            </span>
+            <div className="flex shrink-0 items-center gap-1">
+              <button
+                type="button"
+                data-testid="sidebar-update-install-btn"
+                onClick={() => void installAvailableUpdate()}
+                className="ds-focus-ring shrink-0 rounded-[5px] bg-[var(--ds-bg-inverted)] px-2 py-0.5 text-[11px] font-medium text-[var(--ds-text-inverted)] transition-colors hover:bg-[var(--ds-bg-inverted-hover)]"
+              >
+                Install
+              </button>
+              <button
+                type="button"
+                data-testid="sidebar-update-dismiss-btn"
+                aria-label="Dismiss update notification"
+                title="Dismiss"
+                onClick={() => dismissUpdateBanner(availableUpdateVersion)}
+                className="ds-focus-ring inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-[4px] text-[var(--ds-text-muted)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
+              >
+                <X className="h-3 w-3" strokeWidth={1.6} />
+              </button>
+            </div>
+          </div>
+        )
+      )}
+    </div>
+  );
+});
 
-  const handleProjectHeaderClick = (projectId: string) => {
-    const isCollapsed = Boolean(collapsedProjects[projectId]);
-    if (projectId !== activeProjectId) {
-      if (isCollapsed) {
-        setCollapsedProjects((prev) => ({ ...prev, [projectId]: false }));
-      }
-      void selectProject(projectId);
-      return;
-    }
-    toggleProjectExpanded(projectId);
-  };
+interface SidebarIconRailProps {
+  workspaceProjects: readonly Project[];
+  activeProjectId: string;
+  pendingReviewCount: number;
+  resolvedTheme: "light" | "dark";
+  onToggleTheme: () => void;
+}
 
-  const iconRail = (
+const SidebarIconRail = memo(function SidebarIconRail({
+  workspaceProjects,
+  activeProjectId,
+  pendingReviewCount,
+  resolvedTheme,
+  onToggleTheme,
+}: SidebarIconRailProps) {
+  const sessionsByProject = useAppSelector((s) => s.sessionsByProject);
+  const activeStreamingSessionIds = useAppSelector((s) => s.activeStreamingSessionIds);
+  const selectProject = useAppSelector((s) => s.selectProject);
+  const startNewConversation = useAppSelector((s) => s.startNewConversation);
+  const openSettings = useAppSelector((s) => s.openSettings);
+  const openReflexes = useAppSelector((s) => s.openReflexes);
+  const openArena = useAppSelector((s) => s.openArena);
+  const setNewProjectModalOpen = useAppSelector((s) => s.setNewProjectModalOpen);
+
+  return (
     <div className="flex h-full w-[50px] flex-col items-center justify-between py-2">
       <div className="flex w-full flex-col items-center gap-1">
         <button
           type="button"
-          data-testid={!sidebarOpen ? "new-session-btn" : undefined}
+          data-testid="new-session-btn"
           aria-label="New conversation"
           title="New Conversation (Ctrl+N)"
           onClick={() => void startNewConversation()}
@@ -132,7 +652,7 @@ export const Sidebar = memo(function Sidebar() {
 
         <button
           type="button"
-          data-testid={!sidebarOpen ? "sidebar-arena-btn" : undefined}
+          data-testid="sidebar-arena-btn"
           aria-label="Arena"
           title="Multi-Model Arena (/arena)"
           onClick={() => openArena()}
@@ -143,7 +663,7 @@ export const Sidebar = memo(function Sidebar() {
 
         <button
           type="button"
-          data-testid={!sidebarOpen ? "sidebar-reflexes-btn" : undefined}
+          data-testid="sidebar-reflexes-btn"
           aria-label="Reflexes"
           title="Reflexes (0-token procedures)"
           onClick={openReflexes}
@@ -197,7 +717,7 @@ export const Sidebar = memo(function Sidebar() {
 
           <button
             type="button"
-            data-testid={!sidebarOpen ? "new-project-btn" : undefined}
+            data-testid="new-project-btn"
             aria-label="New project"
             title="New Project"
             onClick={() => setNewProjectModalOpen(true)}
@@ -212,7 +732,7 @@ export const Sidebar = memo(function Sidebar() {
         {pendingReviewCount > 0 && (
           <button
             type="button"
-            data-testid={!sidebarOpen ? "sidebar-review-pill-btn" : undefined}
+            data-testid="sidebar-review-pill-btn"
             aria-label={`Review (${pendingReviewCount})`}
             title={`Review (${pendingReviewCount})`}
             onClick={() => openSettings("review")}
@@ -220,7 +740,7 @@ export const Sidebar = memo(function Sidebar() {
           >
             <GitPullRequest className="h-4 w-4" strokeWidth={1.5} />
             <span
-              data-testid={!sidebarOpen ? "settings-pending-badge" : undefined}
+              data-testid="settings-pending-badge"
               className="absolute top-1.5 right-1.5 h-2 w-2 rounded-full bg-[var(--ds-accent)]"
             />
           </button>
@@ -228,10 +748,10 @@ export const Sidebar = memo(function Sidebar() {
 
         <button
           type="button"
-          data-testid={!sidebarOpen ? "theme-toggle-btn" : undefined}
+          data-testid="theme-toggle-btn"
           aria-label={resolvedTheme === "light" ? "Switch to dark theme" : "Switch to light theme"}
           title={resolvedTheme === "light" ? "Switch to Dark theme" : "Switch to Light theme"}
-          onClick={toggleTheme}
+          onClick={onToggleTheme}
           className="ds-focus-ring inline-flex h-8 w-8 items-center justify-center rounded-[6px] text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
         >
           {resolvedTheme === "light" ? (
@@ -243,7 +763,7 @@ export const Sidebar = memo(function Sidebar() {
 
         <button
           type="button"
-          data-testid={!sidebarOpen ? "settings-btn" : undefined}
+          data-testid="settings-btn"
           aria-label="Settings"
           title="Settings (Ctrl+,)"
           onClick={() => openSettings("general")}
@@ -254,232 +774,64 @@ export const Sidebar = memo(function Sidebar() {
       </div>
     </div>
   );
+});
 
-  const renderSessionRow = (session: SessionSummary, indented: boolean) => {
-    const selected = session.id === activeSessionId;
-    const isPinnedSplit = session.id === splitSessionId;
-    const isWorking =
-      Boolean(activeStreamingSessionIds[session.id]) ||
-      session.agentState === "working" ||
-      Boolean(activeModeRunningIds.arena[session.id]) ||
-      Boolean(activeModeRunningIds.persistent[session.id]) ||
-      Boolean(activeModeRunningIds.swarm[session.id]);
-    const isArenaSession = session.title.startsWith("Arena · ");
-    const isPersistentSession = session.title.startsWith("Persistent · ");
-    const isSwarmSession = session.title.startsWith("Swarm · ");
-    const isWaitingApproval =
-      Boolean(activePendingInterruptSessionIds[session.id]) ||
-      session.agentState === "waiting-human";
-    const isError = session.agentState === "error";
-    const unreadMail = session.unreadMailCount ?? 0;
+export const Sidebar = memo(function Sidebar() {
+  const sidebarOpen = useAppSelector((s) => s.sidebarOpen);
+  const projects = useAppSelector((s) => s.projects);
+  const activeProjectId = useAppSelector((s) => s.activeProjectId);
+  const pendingReviewCount = useAppSelector((s) => s.pendingReviews.length);
+  const { resolved: resolvedTheme, toggle: toggleTheme } = useTheme();
 
-    return (
-      <li key={session.id} className="group relative flex items-center">
-        <button
-          type="button"
-          aria-label={session.title}
-          data-testid={`session-item-${session.id}`}
-          onClick={() => void selectSession(session.id, session.projectId)}
-          className={`ds-focus-ring flex w-full min-w-0 items-center justify-between gap-2 rounded-[6px] py-1.5 pr-2.5 text-left text-[12.5px] transition-colors duration-150 ${
-            indented ? "pl-6" : "pl-2.5"
-          } ${
-            selected
-              ? "bg-[var(--ds-bg-hover)] font-medium text-[var(--ds-text-primary)]"
-              : isPinnedSplit
-                ? "bg-[var(--ds-bg-recessed)] text-[var(--ds-text-primary)]"
-                : "text-[var(--ds-text-secondary)] hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
-          }`}
-        >
-          <span className="flex min-w-0 items-center gap-1.5 truncate">
-            {isArenaSession && (
-              <Swords
-                aria-label="Arena session"
-                className="h-3 w-3 shrink-0 text-[var(--ds-text-muted)]"
-                strokeWidth={1.65}
-              />
-            )}
-            {isPersistentSession && (
-              <InfinityIcon
-                aria-label="Persistent session"
-                className="h-3 w-3 shrink-0 text-[var(--ds-text-muted)]"
-                strokeWidth={1.65}
-              />
-            )}
-            {isSwarmSession && (
-              <Network
-                aria-label="Swarm session"
-                className="h-3 w-3 shrink-0 text-[var(--ds-text-muted)]"
-                strokeWidth={1.65}
-              />
-            )}
-            {session.agentName && (
-              <span
-                data-testid={`session-handle-${session.id}`}
-                className="shrink-0 font-mono text-[10.5px] text-[var(--ds-accent)]"
-              >
-                @{session.agentName}
-              </span>
-            )}
-            <span className="truncate">
-              {session.agentName && session.title === `@${session.agentName}` ? "" : session.title}
-            </span>
-          </span>
-          <span className="flex shrink-0 items-center gap-1.5 transition-opacity duration-150 group-focus-within:opacity-0 group-hover:opacity-0">
-            {session.runtimeKind === "acp" && (
-              <span
-                data-testid={`session-acp-${session.id}`}
-                title="Google Antigravity (ACP) session"
-                className="inline-flex items-center gap-1 rounded-full bg-[var(--ds-bg-recessed)] px-1.5 py-0.5 font-mono text-[9px] font-medium text-[var(--ds-text-secondary)]"
-              >
-                <span className="h-1.5 w-1.5 rounded-full bg-[var(--ds-status-blue)]" />
-                ACP
-              </span>
-            )}
-            {session.workspaceMode === "worktree" && (
-              <GitBranch
-                aria-label="Isolated worktree"
-                className="h-3 w-3 shrink-0 text-[var(--ds-text-muted)]"
-                strokeWidth={1.6}
-              />
-            )}
-            {unreadMail > 0 && (
-              <span
-                data-testid={`session-unread-mail-${session.id}`}
-                title={`${unreadMail} unread mailbox message(s)`}
-                className="inline-flex min-w-[16px] items-center justify-center rounded-full bg-[var(--ds-accent-soft)] px-1.5 font-mono text-[10px] leading-4 font-medium text-[var(--ds-accent)]"
-              >
-                {unreadMail}
-              </span>
-            )}
-            {isWaitingApproval ? (
-              <span
-                data-testid={`session-waiting-${session.id}`}
-                title="Waiting for human approval"
-                className="inline-flex items-center text-[var(--ds-status-orange)]"
-              >
-                <Terminal className="h-3 w-3 animate-pulse" strokeWidth={1.75} />
-              </span>
-            ) : isWorking ? (
-              <span
-                data-testid={`session-working-${session.id}`}
-                title="Working..."
-                className="inline-flex items-center"
-              >
-                <WorkingDotsIcon />
-              </span>
-            ) : isError ? (
-              <span
-                data-testid={`session-error-${session.id}`}
-                title="Last background run failed"
-                className="h-2 w-2 rounded-full bg-[var(--ds-status-red)]"
-              />
-            ) : (
-              <RelativeTime
-                timestampMs={session.updatedAtMs}
-                variant="compact"
-                data-testid={`session-age-${session.id}`}
-                className="text-[11px] tabular-nums text-[var(--ds-text-muted)]"
-              />
-            )}
-          </span>
-        </button>
-        <div
-          className={`pointer-events-none absolute top-0.5 right-1 bottom-0.5 flex items-center gap-0.5 rounded-r-[6px] pl-2 opacity-0 transition-opacity duration-150 focus-within:pointer-events-auto focus-within:opacity-100 group-hover:pointer-events-auto group-hover:opacity-100 ${
-            selected ? "bg-[var(--ds-bg-hover)]" : "bg-[var(--ds-bg-hover)]"
-          }`}
-        >
-          {!selected && (
-            <button
-              type="button"
-              data-testid={`session-split-${session.id}`}
-              aria-label={`Open ${session.title} in split view`}
-              title={isPinnedSplit ? "Close split view" : "Open in split view"}
-              onClick={(event) => {
-                event.stopPropagation();
-                void setSplitSessionId(isPinnedSplit ? null : session.id);
-              }}
-              className={`ds-focus-ring rounded-[4px] p-1 transition-colors hover:bg-[var(--ds-bg-active)] ${
-                isPinnedSplit
-                  ? "text-[var(--ds-accent)]"
-                  : "text-[var(--ds-text-muted)] hover:text-[var(--ds-text-primary)]"
-              }`}
-            >
-              <Columns2 className="h-3 w-3" strokeWidth={1.6} />
-            </button>
-          )}
-          <button
-            type="button"
-            aria-label={`Delete ${session.title}`}
-            onClick={(event) => {
-              event.stopPropagation();
-              void deleteSession(session.id);
-            }}
-            className="ds-focus-ring rounded-[4px] p-1 text-[var(--ds-text-muted)] transition-colors hover:bg-[var(--ds-danger-bg)] hover:text-[var(--ds-danger-text)]"
-          >
-            <Trash2 className="h-3 w-3" strokeWidth={1.5} />
-          </button>
-        </div>
-      </li>
-    );
-  };
+  const selectProject = useAppSelector((s) => s.selectProject);
+  const selectSession = useAppSelector((s) => s.selectSession);
+  const setSplitSessionId = useAppSelector((s) => s.setSplitSessionId);
+  const startNewConversation = useAppSelector((s) => s.startNewConversation);
+  const deleteSession = useAppSelector((s) => s.deleteSession);
+  const openSettings = useAppSelector((s) => s.openSettings);
+  const openReflexes = useAppSelector((s) => s.openReflexes);
+  const openArena = useAppSelector((s) => s.openArena);
+  const setNewProjectModalOpen = useAppSelector((s) => s.setNewProjectModalOpen);
 
-  const renderSessionTree = (sessions: SessionSummary[], indented: boolean) => {
-    const swarmParentIds = new Set(
-      sessions.filter((s) => s.title.startsWith("Swarm · ")).map((s) => s.id),
-    );
-    const childrenBySwarm = new Map<string, SessionSummary[]>();
-    const topLevel: SessionSummary[] = [];
-    for (const session of sessions) {
-      if (session.parentSessionId && swarmParentIds.has(session.parentSessionId)) {
-        const list = childrenBySwarm.get(session.parentSessionId) ?? [];
-        list.push(session);
-        childrenBySwarm.set(session.parentSessionId, list);
-      } else {
-        topLevel.push(session);
+  const [projectsSectionOpen, setProjectsSectionOpen] = useState(true);
+  const [conversationsSectionOpen, setConversationsSectionOpen] = useState(true);
+  const [collapsedProjects, setCollapsedProjects] = useState<Record<string, boolean>>({});
+
+  const activeProjectIdRef = useRef(activeProjectId);
+  activeProjectIdRef.current = activeProjectId;
+  const collapsedProjectsRef = useRef(collapsedProjects);
+  collapsedProjectsRef.current = collapsedProjects;
+
+  const workspaceProjects = useMemo(
+    () => projects.filter((project) => project.kind === "workspace"),
+    [projects],
+  );
+
+  const handleProjectHeaderClick = useCallback(
+    (projectId: string) => {
+      const isCollapsed = Boolean(collapsedProjectsRef.current[projectId]);
+      if (projectId !== activeProjectIdRef.current) {
+        if (isCollapsed) {
+          setCollapsedProjects((prev) => ({ ...prev, [projectId]: false }));
+        }
+        void selectProject(projectId);
+        return;
       }
-    }
+      setCollapsedProjects((prev) => ({
+        ...prev,
+        [projectId]: !prev[projectId],
+      }));
+    },
+    [selectProject],
+  );
 
-    return topLevel.map((session) => {
-      const children = childrenBySwarm.get(session.id) ?? [];
-      if (children.length === 0) {
-        return renderSessionRow(session, indented);
-      }
-      const isExpanded = Boolean(expandedSwarms[session.id]);
-      return (
-        <div key={session.id} className="flex flex-col">
-          {renderSessionRow(session, indented)}
-          <div className={indented ? "pl-7" : "pl-4"}>
-            <button
-              type="button"
-              data-testid={`swarm-workers-toggle-${session.id}`}
-              aria-expanded={isExpanded}
-              onClick={() =>
-                setExpandedSwarms((prev) => ({ ...prev, [session.id]: !prev[session.id] }))
-              }
-              className="mt-0.5 flex cursor-pointer items-center gap-1 rounded-[4px] px-1.5 py-0.5 text-[10.5px] text-[var(--ds-text-muted)] transition-colors hover:text-[var(--ds-text-primary)]"
-            >
-              {isExpanded ? (
-                <ChevronDown className="h-2.5 w-2.5" strokeWidth={1.8} />
-              ) : (
-                <ChevronRight className="h-2.5 w-2.5" strokeWidth={1.8} />
-              )}
-              <span>
-                {children.length} worker{children.length === 1 ? "" : "s"}
-              </span>
-            </button>
-            {isExpanded && (
-              <ul
-                data-testid={`swarm-workers-list-${session.id}`}
-                className="mt-0.5 ml-1.5 flex flex-col gap-0.5 border-l border-[var(--ds-border-color)] pl-2"
-              >
-                {children.map((child) => renderSessionRow(child, false))}
-              </ul>
-            )}
-          </div>
-        </div>
-      );
-    });
-  };
+  const handleProjectNewChat = useCallback(
+    (projectId: string) => {
+      setCollapsedProjects((prev) => (prev[projectId] ? { ...prev, [projectId]: false } : prev));
+      void startNewConversation(projectId);
+    },
+    [startNewConversation],
+  );
 
   return (
     <aside
@@ -492,14 +844,20 @@ export const Sidebar = memo(function Sidebar() {
       style={{ boxShadow: "inset -1px 0 0 0 var(--ds-border-color)" }}
     >
       {!sidebarOpen ? (
-        iconRail
+        <SidebarIconRail
+          workspaceProjects={workspaceProjects}
+          activeProjectId={activeProjectId}
+          pendingReviewCount={pendingReviewCount}
+          resolvedTheme={resolvedTheme}
+          onToggleTheme={toggleTheme}
+        />
       ) : (
         <div className="flex h-full w-[248px] flex-col px-2 pt-2 pb-2">
           {/* Primary actions */}
           <div className="flex flex-col gap-0.5">
             <button
               type="button"
-              data-testid={sidebarOpen ? "new-session-btn" : undefined}
+              data-testid="new-session-btn"
               onClick={() => void startNewConversation()}
               className="ds-focus-ring ds-border group mb-1.5 flex h-8 w-full min-w-0 items-center justify-between rounded-[6px] bg-[var(--ds-bg-elevated)] px-2.5 text-[12.5px] font-medium text-[var(--ds-text-primary)] transition-colors hover:bg-[var(--ds-bg-hover)]"
             >
@@ -517,7 +875,7 @@ export const Sidebar = memo(function Sidebar() {
 
             <button
               type="button"
-              data-testid={sidebarOpen ? "sidebar-arena-btn" : undefined}
+              data-testid="sidebar-arena-btn"
               onClick={() => openArena()}
               className="ds-focus-ring flex h-7 w-full items-center gap-2 rounded-[6px] px-2.5 text-[12.5px] font-normal text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
             >
@@ -527,7 +885,7 @@ export const Sidebar = memo(function Sidebar() {
 
             <button
               type="button"
-              data-testid={sidebarOpen ? "sidebar-reflexes-btn" : undefined}
+              data-testid="sidebar-reflexes-btn"
               onClick={openReflexes}
               className="ds-focus-ring flex h-7 w-full items-center gap-2 rounded-[6px] px-2.5 text-[12.5px] font-normal text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
             >
@@ -557,7 +915,7 @@ export const Sidebar = memo(function Sidebar() {
                 </button>
                 <button
                   type="button"
-                  data-testid={sidebarOpen ? "new-project-btn" : undefined}
+                  data-testid="new-project-btn"
                   aria-label="New project"
                   title="New Project"
                   onClick={() => setNewProjectModalOpen(true)}
@@ -578,64 +936,19 @@ export const Sidebar = memo(function Sidebar() {
                       Add a project folder…
                     </button>
                   ) : (
-                    workspaceProjects.map((project) => {
-                      const expanded = !collapsedProjects[project.id];
-                      const projectSessions = sessionsByProject[project.id] ?? [];
-                      const isActiveProject = project.id === activeProjectId;
-                      return (
-                        <div key={project.id} className="flex flex-col gap-0.5">
-                          <div className="group flex items-center justify-between rounded-[6px] pr-1 hover:bg-[var(--ds-bg-hover)]">
-                            <button
-                              type="button"
-                              data-testid={`sidebar-project-${project.id}`}
-                              aria-expanded={expanded}
-                              onClick={() => handleProjectHeaderClick(project.id)}
-                              className={`flex min-w-0 flex-1 items-center gap-2 px-2 py-1 text-left text-[12px] transition-colors ${
-                                isActiveProject
-                                  ? "font-medium text-[var(--ds-text-primary)]"
-                                  : "text-[var(--ds-text-secondary)] hover:text-[var(--ds-text-primary)]"
-                              }`}
-                            >
-                              {expanded ? (
-                                <FolderOpen
-                                  className="h-3.5 w-3.5 shrink-0 text-[var(--ds-text-muted)]"
-                                  strokeWidth={1.5}
-                                />
-                              ) : (
-                                <Folder
-                                  className="h-3.5 w-3.5 shrink-0 text-[var(--ds-text-muted)]"
-                                  strokeWidth={1.5}
-                                />
-                              )}
-                              <span className="truncate">{project.name}</span>
-                            </button>
-                            <button
-                              type="button"
-                              data-testid={`sidebar-project-new-chat-${project.id}`}
-                              aria-label={`New conversation in ${project.name}`}
-                              title={`New conversation in ${project.name}`}
-                              onClick={(event) => {
-                                event.stopPropagation();
-                                setCollapsedProjects((prev) => ({ ...prev, [project.id]: false }));
-                                void startNewConversation(project.id);
-                              }}
-                              className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-[4px] text-[var(--ds-text-muted)] opacity-0 transition-opacity hover:bg-[var(--ds-bg-active)] hover:text-[var(--ds-text-primary)] focus:opacity-100 group-hover:opacity-100"
-                            >
-                              <Plus className="h-3 w-3" strokeWidth={1.75} />
-                            </button>
-                          </div>
-
-                          {expanded && projectSessions.length > 0 && (
-                            <ul
-                              data-testid={`project-sessions-${project.id}`}
-                              className="flex flex-col gap-0.5"
-                            >
-                              {renderSessionTree(projectSessions, true)}
-                            </ul>
-                          )}
-                        </div>
-                      );
-                    })
+                    workspaceProjects.map((project) => (
+                      <SidebarProjectSection
+                        key={project.id}
+                        project={project}
+                        isActiveProject={project.id === activeProjectId}
+                        expanded={!collapsedProjects[project.id]}
+                        onHeaderClick={handleProjectHeaderClick}
+                        onNewChat={handleProjectNewChat}
+                        onSelectSession={selectSession}
+                        onSetSplitSessionId={setSplitSessionId}
+                        onDeleteSession={deleteSession}
+                      />
+                    ))
                   )}
                 </div>
               )}
@@ -685,120 +998,27 @@ export const Sidebar = memo(function Sidebar() {
 
               {conversationsSectionOpen && (
                 <div data-testid="session-list">
-                  {generalSessions.length === 0 ? (
-                    <p className="px-2.5 py-1.5 text-[11.5px] text-[var(--ds-text-muted)]">
-                      No conversations yet.
-                    </p>
-                  ) : (
-                    <ul className="flex flex-col gap-0.5">
-                      {renderSessionTree(generalSessions, false)}
-                    </ul>
-                  )}
+                  <SidebarSessionTree
+                    projectId={GENERAL_PROJECT_ID}
+                    indented={false}
+                    emptyFallback
+                    onSelect={selectSession}
+                    onSetSplit={setSplitSessionId}
+                    onDelete={deleteSession}
+                  />
                 </div>
               )}
             </div>
           </div>
 
-          {/* Minimalist Vercel Geist Update Pill */}
-          {showUpdatePill && (
-            <div
-              data-testid="sidebar-update-pill"
-              className="ds-border mt-2 flex flex-col gap-1.5 rounded-[8px] bg-[var(--ds-bg-elevated)] px-2.5 py-2"
-            >
-              {updateInstalledVersion != null ? (
-                <div className="flex items-center justify-between gap-2">
-                  <span className="flex min-w-0 items-center gap-1.5 truncate text-[11.5px] font-medium text-[var(--ds-text-primary)]">
-                    <span
-                      aria-hidden="true"
-                      className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--ds-status-green-mid)]"
-                    />
-                    <span className="truncate">v{updateInstalledVersion} ready</span>
-                  </span>
-                  <button
-                    type="button"
-                    data-testid="sidebar-update-restart-btn"
-                    onClick={() => void relaunchApp()}
-                    className="ds-focus-ring shrink-0 rounded-[5px] bg-[var(--ds-bg-inverted)] px-2 py-0.5 text-[11px] font-medium text-[var(--ds-text-inverted)] transition-colors hover:bg-[var(--ds-bg-inverted-hover)]"
-                  >
-                    Restart
-                  </button>
-                </div>
-              ) : isUpdateUpdating ? (
-                <>
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="flex min-w-0 items-center gap-1.5 truncate text-[11.5px] font-medium text-[var(--ds-text-primary)]">
-                      <span
-                        aria-hidden="true"
-                        className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-[var(--ds-accent)]"
-                      />
-                      <span className="truncate">
-                        {isInstallingStage
-                          ? "Installing..."
-                          : updateProgressPercent != null
-                            ? `Downloading ${updateProgressPercent}%...`
-                            : "Downloading..."}
-                      </span>
-                    </span>
-                  </div>
-                  <div className="h-[2px] w-full overflow-hidden rounded-full bg-[var(--ds-bg-recessed)]">
-                    <div
-                      className={`h-full rounded-full bg-[var(--ds-accent)] transition-[width] duration-150 ${
-                        !isInstallingStage && updateProgressPercent == null
-                          ? "w-1/3 animate-pulse"
-                          : ""
-                      }`}
-                      style={
-                        isInstallingStage
-                          ? { width: "100%" }
-                          : updateProgressPercent != null
-                            ? { width: `${Math.min(100, Math.max(0, updateProgressPercent))}%` }
-                            : undefined
-                      }
-                    />
-                  </div>
-                </>
-              ) : (
-                availableUpdateVersion != null && (
-                  <div className="flex items-center justify-between gap-1.5">
-                    <span className="flex min-w-0 items-center gap-1.5 truncate text-[11.5px] font-medium text-[var(--ds-text-primary)]">
-                      <span
-                        aria-hidden="true"
-                        className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--ds-accent)]"
-                      />
-                      <span className="truncate">Update v{availableUpdateVersion}</span>
-                    </span>
-                    <div className="flex shrink-0 items-center gap-1">
-                      <button
-                        type="button"
-                        data-testid="sidebar-update-install-btn"
-                        onClick={() => void installAvailableUpdate()}
-                        className="ds-focus-ring shrink-0 rounded-[5px] bg-[var(--ds-bg-inverted)] px-2 py-0.5 text-[11px] font-medium text-[var(--ds-text-inverted)] transition-colors hover:bg-[var(--ds-bg-inverted-hover)]"
-                      >
-                        Install
-                      </button>
-                      <button
-                        type="button"
-                        data-testid="sidebar-update-dismiss-btn"
-                        aria-label="Dismiss update notification"
-                        title="Dismiss"
-                        onClick={() => dismissUpdateBanner(availableUpdateVersion)}
-                        className="ds-focus-ring inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-[4px] text-[var(--ds-text-muted)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
-                      >
-                        <X className="h-3 w-3" strokeWidth={1.6} />
-                      </button>
-                    </div>
-                  </div>
-                )
-              )}
-            </div>
-          )}
+          <SidebarUpdatePill />
 
           {/* Bottom Settings, Review Pill & Theme controls */}
           <div className="mt-2 flex flex-col gap-1 pt-1">
             {pendingReviewCount > 0 && (
               <button
                 type="button"
-                data-testid={sidebarOpen ? "sidebar-review-pill-btn" : undefined}
+                data-testid="sidebar-review-pill-btn"
                 title={`${pendingReviewCount} pending review proposals`}
                 onClick={() => openSettings("review")}
                 className="ds-focus-ring flex h-7 w-full items-center justify-between rounded-[6px] bg-[var(--ds-accent-soft)] px-2.5 text-[11.5px] font-medium text-[var(--ds-accent)] transition-colors hover:bg-[var(--ds-bg-hover)]"
@@ -807,10 +1027,7 @@ export const Sidebar = memo(function Sidebar() {
                   <GitPullRequest className="h-3 w-3 shrink-0" strokeWidth={1.6} />
                   <span className="truncate">Review ({pendingReviewCount})</span>
                 </span>
-                <span
-                  data-testid={sidebarOpen ? "settings-pending-badge" : undefined}
-                  className="font-mono text-[10px]"
-                >
+                <span data-testid="settings-pending-badge" className="font-mono text-[10px]">
                   {pendingReviewCount}
                 </span>
               </button>
@@ -819,7 +1036,7 @@ export const Sidebar = memo(function Sidebar() {
             <div className="flex items-center gap-1">
               <button
                 type="button"
-                data-testid={sidebarOpen ? "settings-btn" : undefined}
+                data-testid="settings-btn"
                 title="Settings (Ctrl+,)"
                 onClick={() => openSettings("general")}
                 className="ds-focus-ring flex h-8 min-w-0 flex-1 items-center gap-2 rounded-[6px] px-2.5 text-[12.5px] font-normal text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
@@ -830,7 +1047,7 @@ export const Sidebar = memo(function Sidebar() {
 
               <button
                 type="button"
-                data-testid={sidebarOpen ? "theme-toggle-btn" : undefined}
+                data-testid="theme-toggle-btn"
                 aria-label={
                   resolvedTheme === "light" ? "Switch to dark theme" : "Switch to light theme"
                 }

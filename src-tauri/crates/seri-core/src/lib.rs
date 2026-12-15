@@ -91,9 +91,10 @@ pub use prompt::{
 };
 pub use reflex::{
     compile_reflex_from_messages, compute_reflex_signature, compute_step_sequence_signature,
-    detect_hot_reflex_suggestions, evaluate_assertions, is_replayable_reflex_tool,
-    render_step_arguments, AssertionReport, CompiledReflexDraft, HotTraceSessionInput,
-    ReflexSuggestion,
+    detect_hot_reflex_suggestions, detect_hot_reflex_suggestions_from_traces, evaluate_assertions,
+    extract_tool_sequence_traces_from_raw, is_replayable_reflex_tool, render_step_arguments,
+    AssertionReport, CompiledReflexDraft, HotTraceSessionInput, HotTraceSessionTraces,
+    ReflexSuggestion, ToolSequenceTrace,
 };
 pub use scheduler::{
     claim_due_schedules, compute_backoff_delay_ms, compute_next_run_at_ms,

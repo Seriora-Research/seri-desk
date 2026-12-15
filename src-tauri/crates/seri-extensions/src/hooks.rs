@@ -1067,13 +1067,36 @@ fn stage_verified_hooks(
     Ok(staged)
 }
 
+#[derive(Debug, Default, Clone)]
+pub struct HookVerificationCache {
+    inner: Arc<RwLock<HashMap<HookCacheKey, Arc<CachedVerifiedHooks>>>>,
+}
+
+impl HookVerificationCache {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn evict_project_dir(&self, project_id: &str, dir_key: &str) {
+        if let Ok(mut guard) = self.inner.write() {
+            guard.retain(|k, _| !(k.project_id == project_id && k.dir_key == dir_key));
+        }
+    }
+
+    pub fn clear(&self) {
+        if let Ok(mut guard) = self.inner.write() {
+            guard.clear();
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct HookRunner {
     db: Database,
     project_id: String,
     workspace_roots: Vec<PathBuf>,
     plugin_hook_dirs: Vec<PathBuf>,
-    cache: Arc<RwLock<HashMap<HookCacheKey, Arc<CachedVerifiedHooks>>>>,
+    cache: HookVerificationCache,
     #[cfg(test)]
     stats: Arc<HookRunnerStats>,
 }
@@ -1085,12 +1108,28 @@ impl HookRunner {
         workspace_roots: Vec<PathBuf>,
         plugin_hook_dirs: Vec<PathBuf>,
     ) -> Self {
+        Self::with_shared_cache(
+            db,
+            project_id,
+            workspace_roots,
+            plugin_hook_dirs,
+            HookVerificationCache::new(),
+        )
+    }
+
+    pub fn with_shared_cache(
+        db: Database,
+        project_id: String,
+        workspace_roots: Vec<PathBuf>,
+        plugin_hook_dirs: Vec<PathBuf>,
+        cache: HookVerificationCache,
+    ) -> Self {
         Self {
             db,
             project_id,
             workspace_roots,
             plugin_hook_dirs,
-            cache: Arc::new(RwLock::new(HashMap::new())),
+            cache,
             #[cfg(test)]
             stats: Arc::new(HookRunnerStats::default()),
         }
@@ -1105,9 +1144,7 @@ impl HookRunner {
     }
 
     fn evict_dir_cache(&self, dir_key: &str) {
-        if let Ok(mut guard) = self.cache.write() {
-            guard.retain(|k, _| !(k.project_id == self.project_id && k.dir_key == dir_key));
-        }
+        self.cache.evict_project_dir(&self.project_id, dir_key);
     }
 
     fn verify_dir(&self, dir_path: &Path) -> VerifiedDirOutcome {
@@ -1157,6 +1194,7 @@ impl HookRunner {
 
         let existing_cached = self
             .cache
+            .inner
             .read()
             .ok()
             .and_then(|guard| guard.get(&cache_key).cloned());
@@ -1267,7 +1305,7 @@ impl HookRunner {
             staged_dir,
         });
 
-        if let Ok(mut guard) = self.cache.write() {
+        if let Ok(mut guard) = self.cache.inner.write() {
             guard.retain(|k, _| !(k.project_id == self.project_id && k.dir_key == dir_key));
             guard.insert(cache_key, Arc::clone(&entry));
         }

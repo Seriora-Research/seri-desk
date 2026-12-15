@@ -2124,12 +2124,12 @@ async fn run_http_swarm_worker(
 
     let project_policy = resolve_effective_policy(&state.db, project_id)?;
     let policy = mode_permission_policy(isolation, &project_policy);
-    let mut suite = ToolSuite::new(
+    let mut suite = ToolSuite::new_with_http_client(
         workspace_roots.to_vec(),
         policy,
         (*state.interrupts).clone(),
-    )
-    .map_err(|err| err.to_string())?;
+        state.web_http_client.clone(),
+    );
     if isolation != IsolationLevel::SharedReadOnly {
         suite = suite.with_workspace_overlay(Arc::clone(&overlay));
     }

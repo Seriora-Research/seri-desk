@@ -1,7 +1,7 @@
 //! Seri Reflex runtime: deterministic 0-token step execution through `ToolSuite`,
 //! live `reflex-run-event` streaming, and single-step Surgical Self-Healing staged to `ReviewInbox`.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
@@ -11,10 +11,11 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use seri_core::{
-    compile_reflex_from_messages, detect_hot_reflex_suggestions, evaluate_assertions,
-    render_step_arguments, CompiledReflexDraft, ConversationArchive, HotTraceSessionInput,
-    InterruptGate, IsolationLevel, ProviderSummaryGenerator, ReflexSuggestion, SummaryGenerator,
-    SummaryRequest, ToolCallContext, ToolExecutionOutcome, ToolExecutor,
+    compile_reflex_from_messages, detect_hot_reflex_suggestions_from_traces, evaluate_assertions,
+    extract_tool_sequence_traces_from_raw, render_step_arguments, CompiledReflexDraft,
+    ConversationArchive, HotTraceSessionTraces, InterruptGate, IsolationLevel,
+    ProviderSummaryGenerator, ReflexSuggestion, SummaryGenerator, SummaryRequest, ToolCallContext,
+    ToolExecutionOutcome, ToolExecutor, ToolSequenceTrace,
 };
 use seri_extensions::{
     format_reflex_steps_canonical, reflex_target_path, sha256_hex, HookRunner, ReviewInbox,
@@ -44,6 +45,7 @@ const MAX_OUTPUT_PREVIEW_CHARS: usize = 2_400;
 const MAX_OVERLAY_FILE_DIFF_CHARS: usize = 8_000;
 const MAX_STORED_REFLEX_OVERLAYS: usize = 16;
 const MAX_HOT_TRACE_SCAN_SESSIONS: usize = 50;
+const MAX_REFLEX_TRACE_CACHE_ENTRIES: usize = 512;
 const DISMISSED_REFLEX_SUGGESTIONS_KEY_PREFIX: &str = "reflex.dismissed_suggestions";
 
 const SURGICAL_HEAL_SYSTEM_PROMPT: &str = "\
@@ -409,31 +411,93 @@ pub(crate) fn list_reflex_suggestions_impl(
     if trimmed_project.is_empty() {
         return Err("Project ID cannot be empty.".to_string());
     }
-    let sessions = state
+    let sessions: Vec<_> = state
         .db
         .list_sessions(trimmed_project)
-        .map_err(|err| err.to_string())?;
-    let mut inputs: Vec<HotTraceSessionInput> = Vec::new();
-    for session in sessions.into_iter().take(MAX_HOT_TRACE_SCAN_SESSIONS) {
-        let Ok(archive) = ConversationArchive::load_from_db(&state.db, &session.id) else {
-            continue;
-        };
-        if archive.messages.is_empty() {
+        .map_err(|err| err.to_string())?
+        .into_iter()
+        .take(MAX_HOT_TRACE_SCAN_SESSIONS)
+        .collect();
+
+    let mut cached_traces: HashMap<String, Vec<ToolSequenceTrace>> =
+        HashMap::with_capacity(sessions.len());
+    let mut missing_ids: Vec<String> = Vec::new();
+    {
+        let guard = state.reflex_trace_cache.lock().ok();
+        for session in &sessions {
+            if let Some(traces) = guard.as_ref().and_then(|map| {
+                map.get(&session.id)
+                    .filter(|(ts, _)| *ts == session.updated_at_ms)
+                    .map(|(_, traces)| traces.clone())
+            }) {
+                cached_traces.insert(session.id.clone(), traces);
+            } else {
+                missing_ids.push(session.id.clone());
+            }
+        }
+    }
+
+    if !missing_ids.is_empty() {
+        let raw_rows = state
+            .db
+            .load_session_tool_trace_rows(&missing_ids)
+            .map_err(|err| err.to_string())?;
+
+        let mut extracted: HashMap<String, Vec<ToolSequenceTrace>> =
+            HashMap::with_capacity(missing_ids.len());
+        let mut idx = 0usize;
+        while idx < raw_rows.len() {
+            let sid = &raw_rows[idx].session_id;
+            let mut end = idx + 1;
+            while end < raw_rows.len() && raw_rows[end].session_id == *sid {
+                end += 1;
+            }
+            let traces = extract_tool_sequence_traces_from_raw(&raw_rows[idx..end]);
+            extracted.insert(sid.clone(), traces);
+            idx = end;
+        }
+
+        if let Ok(mut guard) = state.reflex_trace_cache.lock() {
+            if guard.len() + missing_ids.len() > MAX_REFLEX_TRACE_CACHE_ENTRIES {
+                guard.clear();
+            }
+            for session in &sessions {
+                if !cached_traces.contains_key(&session.id) {
+                    let traces = extracted.remove(&session.id).unwrap_or_default();
+                    guard.insert(session.id.clone(), (session.updated_at_ms, traces.clone()));
+                    cached_traces.insert(session.id.clone(), traces);
+                }
+            }
+        } else {
+            for session in &sessions {
+                if !cached_traces.contains_key(&session.id) {
+                    let traces = extracted.remove(&session.id).unwrap_or_default();
+                    cached_traces.insert(session.id.clone(), traces);
+                }
+            }
+        }
+    }
+
+    let mut inputs: Vec<HotTraceSessionTraces> = Vec::with_capacity(sessions.len());
+    for session in sessions {
+        let traces = cached_traces.remove(&session.id).unwrap_or_default();
+        if traces.is_empty() {
             continue;
         }
-        inputs.push(HotTraceSessionInput {
+        inputs.push(HotTraceSessionTraces {
             session_id: session.id,
             session_title: session.title,
             updated_at_ms: session.updated_at_ms,
-            messages: archive.messages,
+            traces,
         });
     }
+
     let existing = state
         .db
         .list_reflexes(Some(trimmed_project))
         .map_err(|err| err.to_string())?;
     let dismissed = load_dismissed_reflex_suggestions(state, trimmed_project);
-    Ok(detect_hot_reflex_suggestions(
+    Ok(detect_hot_reflex_suggestions_from_traces(
         &inputs, &existing, &dismissed,
     ))
 }
@@ -679,11 +743,12 @@ pub(crate) async fn run_reflex_impl(
         .plugins
         .resolve_effective_extensions(&state.db, &project.id, &workspace_roots)
         .unwrap_or_default();
-    let hook_runner = Arc::new(HookRunner::new(
+    let hook_runner = Arc::new(HookRunner::with_shared_cache(
         state.db.clone(),
         project.id.clone(),
         workspace_roots.clone(),
         effective_extensions.hook_dirs.clone(),
+        state.hook_cache.clone(),
     ));
 
     let overlay = match isolation {
@@ -691,13 +756,12 @@ pub(crate) async fn run_reflex_impl(
         ReflexIsolationMode::OverlayCow => Some(Arc::new(WorkspaceOverlay::new())),
     };
 
-    let mut suite = ToolSuite::new(
+    let mut suite = ToolSuite::new_with_http_client(
         workspace_roots.clone(),
         effective_policy,
         (*state.interrupts).clone(),
+        state.web_http_client.clone(),
     )
-    .map_err(|err| err.to_string())?
-    .with_http_client(state.web_http_client.clone())
     .with_eol_cache(Arc::clone(&state.eol_cache))
     .with_lsp_manager(Arc::clone(&state.lsp))
     .with_browser_manager(Arc::clone(&state.browser))
@@ -798,21 +862,21 @@ pub(crate) async fn run_reflex_scheduled_impl(
         .plugins
         .resolve_effective_extensions(&state.db, &project.id, &workspace_roots)
         .unwrap_or_default();
-    let hook_runner = Arc::new(HookRunner::new(
+    let hook_runner = Arc::new(HookRunner::with_shared_cache(
         state.db.clone(),
         project.id.clone(),
         workspace_roots.clone(),
         effective_extensions.hook_dirs.clone(),
+        state.hook_cache.clone(),
     ));
 
     let tool_suite = Arc::new(
-        ToolSuite::new(
+        ToolSuite::new_with_http_client(
             workspace_roots.clone(),
             effective_policy,
             InterruptGate::new(),
+            state.web_http_client.clone(),
         )
-        .map_err(|err| err.to_string())?
-        .with_http_client(state.web_http_client.clone())
         .with_eol_cache(Arc::clone(&state.eol_cache))
         .with_lsp_manager(Arc::clone(&state.lsp))
         .with_browser_manager(Arc::clone(&state.browser))

@@ -10,7 +10,7 @@ use crate::models::{
 };
 use crate::redact::redact_text;
 
-use super::projects::{get_project_tx, get_session_tx};
+use super::projects::{get_project_tx, session_exists_tx};
 use super::{now_ms, Database};
 
 impl Database {
@@ -41,7 +41,7 @@ impl Database {
         }
 
         let conn = self.lock()?;
-        if get_session_tx(&conn, session_id)?.is_none() {
+        if !session_exists_tx(&conn, session_id)? {
             return Err(StorageError::NotFound(format!("session '{session_id}'")));
         }
 

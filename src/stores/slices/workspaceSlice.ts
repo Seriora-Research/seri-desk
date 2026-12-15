@@ -24,6 +24,8 @@ export const createWorkspaceSlice: SliceCreator<WorkspaceSlice> = (ctx) => {
     checkedNoPersistentSessions,
     checkedNoSwarmSessions,
     inFlightCheckpoints,
+    inFlightTranscripts,
+    inFlightMail,
     getOrCreateBackgroundStreamBuffer,
     disposeBackgroundStreamBuffer,
     clearAllSwarmProgressCoalescers,
@@ -41,12 +43,22 @@ export const createWorkspaceSlice: SliceCreator<WorkspaceSlice> = (ctx) => {
   } = ctx;
 
   return {
-    async bootstrap() {
+    async bootstrap(options) {
+      let shellReadyNotified = false;
+      const notifyShellReady = () => {
+        if (!shellReadyNotified) {
+          shellReadyNotified = true;
+          options?.onShellReady?.();
+        }
+      };
+
       set({ loading: true, error: null });
       try {
-        // Launch Stage 1 (appInfo, listProjects) and all 7 project-independent global IPCs concurrently at T=0.
+        // Launch Stage 1 (appInfo, listProjects, initial active project's sessions) and global IPCs concurrently at T=0.
+        const initialProjectId = get().activeProjectId;
         const appInfoPromise = client.appInfo();
         const projectsPromise = client.listProjects(get().includeArchived);
+        const initialSessionsPromise = client.listSessions(initialProjectId).catch(() => []);
         const globalDataPromise = Promise.all([
           client.listProviderStatuses().catch(() => get().providerStatuses),
           client.listSubscriptionsOverview().catch(() => get().subscriptionsOverview),
@@ -79,10 +91,13 @@ export const createWorkspaceSlice: SliceCreator<WorkspaceSlice> = (ctx) => {
         );
 
         const [appInfo, projects] = await Promise.all([appInfoPromise, projectsPromise]);
-        const activeProjectId = resolveFallbackProjectId(projects, get().activeProjectId);
+        const activeProjectId = resolveFallbackProjectId(projects, initialProjectId);
 
-        // Load active project's sessions first while fetching other projects' sessions and project metadata concurrently.
-        const activeSessionsPromise = client.listSessions(activeProjectId).catch(() => []);
+        // Reuse the T=0 sessions fetch when activeProjectId matches; otherwise fetch the resolved fallback project.
+        const activeSessionsPromise =
+          activeProjectId === initialProjectId
+            ? initialSessionsPromise
+            : client.listSessions(activeProjectId).catch(() => []);
         const projectScopedPromise = Promise.all([
           client.getPermissionPolicy(activeProjectId).catch(() => null),
           client.listActiveSkills(activeProjectId).catch(() => get().activeSkills),
@@ -135,17 +150,24 @@ export const createWorkspaceSlice: SliceCreator<WorkspaceSlice> = (ctx) => {
 
         // Immediately start loading the active transcript; defer checkpoints until CheckpointPanel opens.
         const transcriptPromise = nextSessionId
-          ? Promise.all([get().loadTranscript(nextSessionId), get().loadSessionMail(nextSessionId)])
+          ? get().loadTranscript(nextSessionId)
           : Promise.resolve(null);
+        const mailPromise = nextSessionId
+          ? get().loadSessionMail(nextSessionId)
+          : Promise.resolve([]);
+
+        await transcriptPromise;
+        notifyShellReady();
 
         await Promise.all([
-          transcriptPromise,
+          mailPromise,
           globalDataPromise,
           projectScopedPromise,
           otherSessionsPromise,
         ]);
       } catch (err) {
         set({ loading: false, error: formatError(err) });
+        notifyShellReady();
       }
     },
 
@@ -814,8 +836,10 @@ export const createWorkspaceSlice: SliceCreator<WorkspaceSlice> = (ctx) => {
     handleSessionStateChanged(payload) {
       const { sessionId, projectId, agentState, unreadMailCount, updatedAtMs } = payload;
       const isForeground = foregroundActiveSessions.has(sessionId);
-      const list = get().sessionsByProject[projectId] ?? [];
-      const existingSession = list.find((s) => s.id === sessionId);
+      const stateBefore = get();
+      const existingSession =
+        stateBefore.sessionsById[sessionId] ??
+        (stateBefore.sessionsByProject[projectId] ?? []).find((s) => s.id === sessionId);
 
       if (!existingSession) {
         void client
@@ -829,29 +853,60 @@ export const createWorkspaceSlice: SliceCreator<WorkspaceSlice> = (ctx) => {
             }));
           })
           .catch(() => {});
-      } else {
-        set((state) => ({
-          sessionsByProject: {
-            ...state.sessionsByProject,
-            [projectId]: (state.sessionsByProject[projectId] ?? []).map((s) =>
-              s.id === sessionId
-                ? {
-                    ...s,
-                    agentState,
-                    unreadMailCount,
-                    ...(updatedAtMs !== undefined ? { updatedAtMs } : {}),
-                  }
-                : s,
-            ),
-          },
-          pendingInterruptBySession:
-            agentState !== "waiting-human" && state.pendingInterruptBySession[sessionId]
-              ? { ...state.pendingInterruptBySession, [sessionId]: null }
-              : state.pendingInterruptBySession,
-        }));
       }
 
+      const nextUpdatedAtMs =
+        existingSession !== undefined
+          ? updatedAtMs !== undefined
+            ? updatedAtMs
+            : existingSession.updatedAtMs
+          : updatedAtMs;
+      const summaryChanged =
+        existingSession !== undefined &&
+        (existingSession.agentState !== agentState ||
+          (existingSession.unreadMailCount ?? 0) !== unreadMailCount ||
+          existingSession.updatedAtMs !== nextUpdatedAtMs);
+      const needsInterruptClear =
+        agentState !== "waiting-human" && Boolean(stateBefore.pendingInterruptBySession[sessionId]);
+
+      const buildSummaryPatch = (state: AppState): Partial<AppState> => {
+        const patch: Partial<AppState> = {};
+        if (summaryChanged) {
+          const list = state.sessionsByProject[projectId] ?? [];
+          const idx = list.findIndex((s) => s.id === sessionId);
+          const current = idx >= 0 ? list[idx] : undefined;
+          if (current) {
+            const updatedSession: SessionSummary = {
+              ...current,
+              agentState,
+              unreadMailCount,
+              ...(updatedAtMs !== undefined ? { updatedAtMs } : {}),
+            };
+            const nextList = list.slice();
+            nextList[idx] = updatedSession;
+            patch.sessionsByProject = {
+              ...state.sessionsByProject,
+              [projectId]: nextList,
+            };
+            patch.sessionsById = {
+              ...state.sessionsById,
+              [sessionId]: updatedSession,
+            };
+          }
+        }
+        if (needsInterruptClear && state.pendingInterruptBySession[sessionId]) {
+          patch.pendingInterruptBySession = {
+            ...state.pendingInterruptBySession,
+            [sessionId]: null,
+          };
+        }
+        return patch;
+      };
+
       if (isForeground) {
+        if (summaryChanged || needsInterruptClear) {
+          set(buildSummaryPatch);
+        }
         return;
       }
 
@@ -862,10 +917,15 @@ export const createWorkspaceSlice: SliceCreator<WorkspaceSlice> = (ctx) => {
         if (!alreadyStreaming) {
           liveStreamStore.getState().startSessionStream(sessionId);
           set((state) => ({
-            subagentsBySession: {
-              ...state.subagentsBySession,
-              [sessionId]: [],
-            },
+            ...buildSummaryPatch(state),
+            ...(state.subagentsBySession[sessionId]?.length
+              ? {
+                  subagentsBySession: {
+                    ...state.subagentsBySession,
+                    [sessionId]: [],
+                  },
+                }
+              : {}),
             activeStreamingSessionIds: setFlagInRecord(
               state.activeStreamingSessionIds,
               sessionId,
@@ -880,17 +940,37 @@ export const createWorkspaceSlice: SliceCreator<WorkspaceSlice> = (ctx) => {
                 }
               : {}),
           }));
+        } else if (summaryChanged || needsInterruptClear) {
+          set(buildSummaryPatch);
         }
         return;
       }
 
       if (agentState === "idle" || agentState === "error") {
-        disposeBackgroundStreamBuffer(sessionId);
+        const hasBuffer = backgroundStreamBuffers.has(sessionId);
+        if (hasBuffer) {
+          disposeBackgroundStreamBuffer(sessionId);
+        }
         const recentlyCompletedForeground =
           Date.now() - (foregroundCompletedAt.get(sessionId) ?? 0) < 2_000;
-        const isVisible = get().activeSessionId === sessionId || get().splitSessionId === sessionId;
+        const isVisible =
+          stateBefore.activeSessionId === sessionId || stateBefore.splitSessionId === sessionId;
+        const liveEntry = liveStreamStore.getState().streamingBySession[sessionId];
 
         if (isVisible && !recentlyCompletedForeground) {
+          const isNoopVisible =
+            existingSession !== undefined &&
+            !summaryChanged &&
+            !needsInterruptClear &&
+            !hasBuffer &&
+            !liveEntry?.turnActive &&
+            !stateBefore.activeStreamingSessionIds[sessionId];
+          if (isNoopVisible) {
+            return;
+          }
+          if (summaryChanged || needsInterruptClear) {
+            set(buildSummaryPatch);
+          }
           void client
             .loadSessionTranscript(sessionId)
             .then((transcript) => {
@@ -950,41 +1030,69 @@ export const createWorkspaceSlice: SliceCreator<WorkspaceSlice> = (ctx) => {
               }));
             });
         } else if (!recentlyCompletedForeground) {
-          const prevError =
-            agentState === "error"
-              ? (liveStreamStore.getState().streamingBySession[sessionId]?.errorMessage ?? null)
-              : null;
-          liveStreamStore.getState().clearSessionLiveState(sessionId, {
-            preserveErrorMessage: prevError,
-          });
+          const prevError = agentState === "error" ? (liveEntry?.errorMessage ?? null) : null;
+          if (liveEntry !== undefined || prevError !== null) {
+            liveStreamStore.getState().clearSessionLiveState(sessionId, {
+              preserveErrorMessage: prevError,
+            });
+          }
+          const hasTranscript = sessionId in stateBefore.transcriptsBySession;
+          const inLru = stateBefore.transcriptLruOrder.includes(sessionId);
+          const wasStreaming = Boolean(stateBefore.activeStreamingSessionIds[sessionId]);
+          const errorChanged = prevError !== (stateBefore.streamErrorBySession[sessionId] ?? null);
+
+          if (
+            !summaryChanged &&
+            !needsInterruptClear &&
+            !hasTranscript &&
+            !inLru &&
+            !wasStreaming &&
+            !errorChanged
+          ) {
+            return;
+          }
+
           set((state) => {
-            const nextTranscripts = { ...state.transcriptsBySession };
-            delete nextTranscripts[sessionId];
-            return {
-              transcriptsBySession: nextTranscripts,
-              transcriptLruOrder: state.transcriptLruOrder.filter((id) => id !== sessionId),
-              activeStreamingSessionIds: setFlagInRecord(
-                state.activeStreamingSessionIds,
-                sessionId,
-                false,
-              ),
-              ...(prevError !== (state.streamErrorBySession[sessionId] ?? null)
-                ? {
-                    streamErrorBySession: {
-                      ...state.streamErrorBySession,
-                      [sessionId]: prevError,
-                    },
-                  }
-                : {}),
-            };
+            const patch = buildSummaryPatch(state);
+            if (sessionId in state.transcriptsBySession) {
+              const nextTranscripts = { ...state.transcriptsBySession };
+              delete nextTranscripts[sessionId];
+              patch.transcriptsBySession = nextTranscripts;
+            }
+            if (state.transcriptLruOrder.includes(sessionId)) {
+              patch.transcriptLruOrder = state.transcriptLruOrder.filter((id) => id !== sessionId);
+            }
+            const nextStreaming = setFlagInRecord(
+              state.activeStreamingSessionIds,
+              sessionId,
+              false,
+            );
+            if (nextStreaming !== state.activeStreamingSessionIds) {
+              patch.activeStreamingSessionIds = nextStreaming;
+            }
+            if (prevError !== (state.streamErrorBySession[sessionId] ?? null)) {
+              patch.streamErrorBySession = {
+                ...state.streamErrorBySession,
+                [sessionId]: prevError,
+              };
+            }
+            return patch;
           });
+        } else if (summaryChanged || needsInterruptClear) {
+          set(buildSummaryPatch);
         }
+        return;
+      }
+
+      if (summaryChanged || needsInterruptClear) {
+        set(buildSummaryPatch);
       }
     },
 
     handleMailboxUpdated(payload) {
       const { projectId, toSessionId, fromSessionId, unreadMailCount } = payload;
-      const { activeSessionId, splitSessionId } = get();
+      const stateBefore = get();
+      const { activeSessionId, splitSessionId } = stateBefore;
       const affectedIds = new Set<string>([toSessionId]);
       if (fromSessionId && fromSessionId !== toSessionId) {
         affectedIds.add(fromSessionId);
@@ -1000,52 +1108,70 @@ export const createWorkspaceSlice: SliceCreator<WorkspaceSlice> = (ctx) => {
         }
       }
 
-      set((state) => {
-        const existingList = state.sessionsByProject[projectId];
-        const nextSessionsByProject = existingList
-          ? {
-              ...state.sessionsByProject,
-              [projectId]: existingList.map((s) =>
-                s.id === toSessionId ? { ...s, unreadMailCount } : s,
-              ),
-            }
-          : state.sessionsByProject;
-        const existingById = state.sessionsById[toSessionId];
-        const nextSessionsById = existingById
-          ? {
-              ...state.sessionsById,
-              [toSessionId]: { ...existingById, unreadMailCount },
-            }
-          : buildSessionsById(nextSessionsByProject);
+      const existingTarget =
+        stateBefore.sessionsById[toSessionId] ??
+        stateBefore.sessionsByProject[projectId]?.find((s) => s.id === toSessionId);
+      const unreadChanged =
+        existingTarget !== undefined && (existingTarget.unreadMailCount ?? 0) !== unreadMailCount;
+      const hasStaleCached = staleNonVisibleIds.some(
+        (sid) => sid in stateBefore.transcriptsBySession,
+      );
 
-        let nextTranscripts = state.transcriptsBySession;
-        let nextLruOrder = state.transcriptLruOrder;
-        let transcriptsChanged = false;
-        for (const sid of staleNonVisibleIds) {
-          if (sid in nextTranscripts) {
-            if (!transcriptsChanged) {
-              nextTranscripts = { ...nextTranscripts };
-              transcriptsChanged = true;
-            }
-            delete nextTranscripts[sid];
-          }
-        }
-        if (transcriptsChanged) {
-          const staleSet = new Set(staleNonVisibleIds);
-          nextLruOrder = state.transcriptLruOrder.filter((id) => !staleSet.has(id));
-        }
-
-        return {
-          sessionsByProject: nextSessionsByProject,
-          sessionsById: nextSessionsById,
-          ...(transcriptsChanged
-            ? {
-                transcriptsBySession: nextTranscripts,
-                transcriptLruOrder: nextLruOrder,
+      if (unreadChanged || hasStaleCached) {
+        set((state) => {
+          const patch: Partial<AppState> = {};
+          if (unreadChanged) {
+            const existingList = state.sessionsByProject[projectId];
+            if (existingList) {
+              const idx = existingList.findIndex((s) => s.id === toSessionId);
+              const targetSession = idx >= 0 ? existingList[idx] : undefined;
+              if (targetSession) {
+                const updatedSession: SessionSummary = {
+                  ...targetSession,
+                  unreadMailCount,
+                };
+                const nextList = existingList.slice();
+                nextList[idx] = updatedSession;
+                patch.sessionsByProject = {
+                  ...state.sessionsByProject,
+                  [projectId]: nextList,
+                };
+                patch.sessionsById = {
+                  ...state.sessionsById,
+                  [toSessionId]: updatedSession,
+                };
               }
-            : {}),
-        };
-      });
+            } else {
+              const targetById = state.sessionsById[toSessionId];
+              if (targetById) {
+                patch.sessionsById = {
+                  ...state.sessionsById,
+                  [toSessionId]: { ...targetById, unreadMailCount },
+                };
+              }
+            }
+          }
+
+          let nextTranscripts = state.transcriptsBySession;
+          let transcriptsChanged = false;
+          for (const sid of staleNonVisibleIds) {
+            if (sid in nextTranscripts) {
+              if (!transcriptsChanged) {
+                nextTranscripts = { ...nextTranscripts };
+                transcriptsChanged = true;
+              }
+              delete nextTranscripts[sid];
+            }
+          }
+          if (transcriptsChanged) {
+            const staleSet = new Set(staleNonVisibleIds);
+            patch.transcriptsBySession = nextTranscripts;
+            patch.transcriptLruOrder = state.transcriptLruOrder.filter((id) => !staleSet.has(id));
+          }
+
+          return patch;
+        });
+      }
 
       for (const sid of visibleIds) {
         void get().loadSessionMail(sid);
@@ -1111,6 +1237,8 @@ export const createWorkspaceSlice: SliceCreator<WorkspaceSlice> = (ctx) => {
       checkedNoPersistentSessions.clear();
       checkedNoSwarmSessions.clear();
       inFlightCheckpoints.clear();
+      inFlightTranscripts.clear();
+      inFlightMail.clear();
       liveStreamStore.getState().reset();
       set(createInitialAppState(client.mode));
     },

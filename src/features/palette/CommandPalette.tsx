@@ -698,7 +698,7 @@ export function CommandPalette() {
         aria-label="Close command palette"
         tabIndex={-1}
         onClick={() => setCommandPaletteOpen(false)}
-        className="fixed inset-0 cursor-default bg-[var(--ds-backdrop)] backdrop-blur-[2px]"
+        className="fixed inset-0 cursor-default bg-[var(--ds-backdrop)]"
       />
       <div
         role="dialog"

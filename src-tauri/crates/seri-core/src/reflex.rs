@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use seri_providers::{ChatMessage, ContentPart, MessageRole};
 use seri_storage::models::{
-    ReflexAssertion, ReflexAssertionKind, ReflexParam, ReflexRecord, ReflexStep,
+    RawToolTraceRow, ReflexAssertion, ReflexAssertionKind, ReflexParam, ReflexRecord, ReflexStep,
 };
 use seri_storage::redact::redact_text;
 use specta_typescript::Number;
@@ -53,6 +53,22 @@ pub struct HotTraceSessionInput {
     pub session_title: String,
     pub updated_at_ms: i64,
     pub messages: Vec<ChatMessage>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolSequenceTrace {
+    pub signature: String,
+    pub step_count: u32,
+    pub tool_names: Vec<String>,
+    pub fallback_name: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct HotTraceSessionTraces {
+    pub session_id: String,
+    pub session_title: String,
+    pub updated_at_ms: i64,
+    pub traces: Vec<ToolSequenceTrace>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
@@ -230,12 +246,107 @@ fn extract_turn_tool_sequences(messages: &[ChatMessage]) -> Vec<Vec<(String, Val
     sequences
 }
 
-fn synthesize_suggestion_name(session_title: &str, steps: &[(String, Value)]) -> String {
-    let cleaned_title = session_title.trim();
-    if !cleaned_title.is_empty() && !cleaned_title.eq_ignore_ascii_case("New Conversation") {
-        let truncated: String = cleaned_title.chars().take(64).collect();
-        return redact_text(&truncated).text;
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum RawTracePartKind {
+    ToolCall,
+    ToolResult,
+    #[serde(other)]
+    Other,
+}
+
+#[derive(Deserialize)]
+struct RawToolTracePart {
+    #[serde(rename = "type")]
+    kind: RawTracePartKind,
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    arguments: Option<Value>,
+    #[serde(default)]
+    tool_call_id: Option<String>,
+    #[serde(default)]
+    is_error: Option<bool>,
+    #[serde(default)]
+    text: Option<serde::de::IgnoredAny>,
+    #[serde(default)]
+    content: Option<serde::de::IgnoredAny>,
+    #[serde(default)]
+    thinking: Option<serde::de::IgnoredAny>,
+}
+
+#[derive(Deserialize)]
+struct RawToolTraceMessage {
+    #[serde(default)]
+    parts: Vec<RawToolTracePart>,
+}
+
+fn build_tool_sequence_trace(steps: &[(String, Value)]) -> ToolSequenceTrace {
+    ToolSequenceTrace {
+        signature: compute_step_sequence_signature(steps),
+        step_count: u32::try_from(steps.len()).unwrap_or(u32::MAX),
+        tool_names: steps.iter().map(|(name, _)| name.clone()).collect(),
+        fallback_name: synthesize_fallback_suggestion_name(steps),
     }
+}
+
+pub fn extract_tool_sequence_traces_from_raw(rows: &[RawToolTraceRow]) -> Vec<ToolSequenceTrace> {
+    let mut traces: Vec<ToolSequenceTrace> = Vec::new();
+    let mut current_meta: HashMap<String, (String, Value)> = HashMap::new();
+    let mut current_steps: Vec<(String, Value)> = Vec::new();
+
+    for row in rows {
+        if row.role == "user" {
+            if current_steps.len() >= MIN_HOT_TRACE_STEPS {
+                traces.push(build_tool_sequence_trace(&current_steps));
+            }
+            current_steps.clear();
+            current_meta.clear();
+            continue;
+        }
+        if row.json.is_empty() {
+            continue;
+        }
+        let Ok(parsed) = serde_json::from_str::<RawToolTraceMessage>(&row.json) else {
+            continue;
+        };
+        for part in parsed.parts {
+            let _ = (&part.text, &part.content, &part.thinking);
+            match part.kind {
+                RawTracePartKind::ToolCall => {
+                    if let (Some(id), Some(name), Some(arguments)) =
+                        (part.id, part.name, part.arguments)
+                    {
+                        current_meta.insert(id, (name, arguments));
+                    }
+                }
+                RawTracePartKind::ToolResult => {
+                    let Some(tool_call_id) = part.tool_call_id else {
+                        continue;
+                    };
+                    let Some((name, arguments)) = current_meta.remove(&tool_call_id) else {
+                        continue;
+                    };
+                    if part.is_error.unwrap_or(false) || !is_replayable_reflex_tool(&name) {
+                        continue;
+                    }
+                    current_steps.push((name, arguments));
+                }
+                RawTracePartKind::Other => {}
+            }
+        }
+    }
+
+    if current_steps.len() >= MIN_HOT_TRACE_STEPS {
+        traces.push(build_tool_sequence_trace(&current_steps));
+    }
+
+    traces
+}
+
+fn synthesize_fallback_suggestion_name(steps: &[(String, Value)]) -> String {
     let mut labels: Vec<String> = Vec::new();
     for (name, args) in steps.iter().take(3) {
         let label = match name.as_str() {
@@ -268,11 +379,18 @@ fn synthesize_suggestion_name(session_title: &str, steps: &[(String, Value)]) ->
     }
 }
 
-/// Pure, deterministic hot-trace detector: scans recent sessions/turns for
-/// multi-step replayable tool sequences that succeeded >= 2 times and are not
-/// already covered by an existing compiled Reflex or dismissed by the user.
-pub fn detect_hot_reflex_suggestions(
-    sessions: &[HotTraceSessionInput],
+fn synthesize_suggestion_name_from_fallback(session_title: &str, fallback_name: &str) -> String {
+    let cleaned_title = session_title.trim();
+    if !cleaned_title.is_empty() && !cleaned_title.eq_ignore_ascii_case("New Conversation") {
+        let truncated: String = cleaned_title.chars().take(64).collect();
+        return redact_text(&truncated).text;
+    }
+    fallback_name.to_string()
+}
+
+/// Pure, deterministic hot-trace detector operating on pre-extracted session traces.
+pub fn detect_hot_reflex_suggestions_from_traces(
+    sessions: &[HotTraceSessionTraces],
     existing_reflexes: &[ReflexRecord],
     dismissed_signatures: &HashSet<String>,
 ) -> Vec<ReflexSuggestion> {
@@ -287,42 +405,39 @@ pub fn detect_hot_reflex_suggestions(
         tool_names: Vec<String>,
         sample_session_id: String,
         sample_session_title: String,
-        sample_steps: Vec<(String, Value)>,
+        sample_fallback_name: String,
         last_seen_ms: i64,
     }
 
     let mut buckets: HashMap<String, Bucket> = HashMap::new();
 
     for session in sessions {
-        let sequences = extract_turn_tool_sequences(&session.messages);
-        for seq in sequences {
-            let signature = compute_step_sequence_signature(&seq);
-            if compiled_signatures.contains(&signature) || dismissed_signatures.contains(&signature)
+        for trace in &session.traces {
+            if compiled_signatures.contains(&trace.signature)
+                || dismissed_signatures.contains(&trace.signature)
             {
                 continue;
             }
-            let tool_names: Vec<String> = seq.iter().map(|(name, _)| name.clone()).collect();
-            let step_count = u32::try_from(seq.len()).unwrap_or(u32::MAX);
-            match buckets.get_mut(&signature) {
+            match buckets.get_mut(&trace.signature) {
                 Some(entry) => {
                     entry.occurrence_count = entry.occurrence_count.saturating_add(1);
                     if session.updated_at_ms >= entry.last_seen_ms {
                         entry.last_seen_ms = session.updated_at_ms;
                         entry.sample_session_id = session.session_id.clone();
                         entry.sample_session_title = session.session_title.clone();
-                        entry.sample_steps = seq;
+                        entry.sample_fallback_name = trace.fallback_name.clone();
                     }
                 }
                 None => {
                     buckets.insert(
-                        signature,
+                        trace.signature.clone(),
                         Bucket {
                             occurrence_count: 1,
-                            step_count,
-                            tool_names,
+                            step_count: trace.step_count,
+                            tool_names: trace.tool_names.clone(),
                             sample_session_id: session.session_id.clone(),
                             sample_session_title: session.session_title.clone(),
-                            sample_steps: seq,
+                            sample_fallback_name: trace.fallback_name.clone(),
                             last_seen_ms: session.updated_at_ms,
                         },
                     );
@@ -336,7 +451,10 @@ pub fn detect_hot_reflex_suggestions(
         .filter(|(_, b)| b.occurrence_count >= MIN_HOT_TRACE_OCCURRENCES)
         .map(|(signature, b)| ReflexSuggestion {
             signature,
-            suggested_name: synthesize_suggestion_name(&b.sample_session_title, &b.sample_steps),
+            suggested_name: synthesize_suggestion_name_from_fallback(
+                &b.sample_session_title,
+                &b.sample_fallback_name,
+            ),
             step_count: b.step_count,
             occurrence_count: b.occurrence_count,
             tool_names: b.tool_names,
@@ -354,6 +472,32 @@ pub fn detect_hot_reflex_suggestions(
     });
     suggestions.truncate(MAX_HOT_TRACE_SUGGESTIONS);
     suggestions
+}
+
+/// Pure, deterministic hot-trace detector: scans recent sessions/turns for
+/// multi-step replayable tool sequences that succeeded >= 2 times and are not
+/// already covered by an existing compiled Reflex or dismissed by the user.
+pub fn detect_hot_reflex_suggestions(
+    sessions: &[HotTraceSessionInput],
+    existing_reflexes: &[ReflexRecord],
+    dismissed_signatures: &HashSet<String>,
+) -> Vec<ReflexSuggestion> {
+    let traced: Vec<HotTraceSessionTraces> = sessions
+        .iter()
+        .map(|session| {
+            let traces = extract_turn_tool_sequences(&session.messages)
+                .into_iter()
+                .map(|seq| build_tool_sequence_trace(&seq))
+                .collect();
+            HotTraceSessionTraces {
+                session_id: session.session_id.clone(),
+                session_title: session.session_title.clone(),
+                updated_at_ms: session.updated_at_ms,
+                traces,
+            }
+        })
+        .collect();
+    detect_hot_reflex_suggestions_from_traces(&traced, existing_reflexes, dismissed_signatures)
 }
 
 pub fn compile_reflex_from_messages(
@@ -998,5 +1142,78 @@ mod tests {
             updated_at_ms: 1,
         };
         assert!(detect_hot_reflex_suggestions(&[s1, s2], &[compiled], &HashSet::new()).is_empty());
+    }
+
+    #[test]
+    fn raw_trace_extraction_matches_full_message_detection_exactly() {
+        let s1 = HotTraceSessionInput {
+            session_id: "sess-a".to_string(),
+            session_title: "New Conversation".to_string(),
+            updated_at_ms: 1_000,
+            messages: [
+                turn_with_tools(&[
+                    ("glob", json!({"pattern": "**/*.rs"}), false),
+                    ("shell", json!({"command": "cargo test --workspace"}), false),
+                ]),
+                turn_with_tools(&[
+                    ("read_file", json!({"path": "Cargo.toml"}), false),
+                    ("shell", json!({"command": "cargo clippy"}), true),
+                ]),
+            ]
+            .concat(),
+        };
+        let s2 = HotTraceSessionInput {
+            session_id: "sess-b".to_string(),
+            session_title: "New Conversation".to_string(),
+            updated_at_ms: 2_000,
+            messages: turn_with_tools(&[
+                ("glob", json!({"pattern": "src/**/*.ts"}), false),
+                ("shell", json!({"command": "cargo test"}), false),
+            ]),
+        };
+
+        let expected =
+            detect_hot_reflex_suggestions(&[s1.clone(), s2.clone()], &[], &HashSet::new());
+
+        let to_raw_traces = |input: &HotTraceSessionInput| -> HotTraceSessionTraces {
+            let rows: Vec<RawToolTraceRow> = input
+                .messages
+                .iter()
+                .enumerate()
+                .map(|(seq, msg)| {
+                    let role = match msg.role {
+                        MessageRole::System => "system",
+                        MessageRole::User => "user",
+                        MessageRole::Assistant => "assistant",
+                        MessageRole::Tool => "tool",
+                    };
+                    RawToolTraceRow {
+                        session_id: input.session_id.clone(),
+                        seq: seq as i64,
+                        role: role.to_string(),
+                        json: if role == "user" {
+                            String::new()
+                        } else {
+                            serde_json::to_string(msg).unwrap()
+                        },
+                    }
+                })
+                .collect();
+            HotTraceSessionTraces {
+                session_id: input.session_id.clone(),
+                session_title: input.session_title.clone(),
+                updated_at_ms: input.updated_at_ms,
+                traces: extract_tool_sequence_traces_from_raw(&rows),
+            }
+        };
+
+        let actual = detect_hot_reflex_suggestions_from_traces(
+            &[to_raw_traces(&s1), to_raw_traces(&s2)],
+            &[],
+            &HashSet::new(),
+        );
+        assert_eq!(actual, expected);
+        assert_eq!(actual.len(), 1);
+        assert_eq!(actual[0].occurrence_count, 2);
     }
 }

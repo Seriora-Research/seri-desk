@@ -171,7 +171,7 @@ export interface RelativeTimeProps {
   "data-testid"?: string;
 }
 
-/** Leaf relative-time element that subscribes to the shared clock without re-rendering parents. */
+/** Leaf relative-time element that subscribes to the shared clock and only re-renders when its label changes. */
 export const RelativeTime = memo(function RelativeTime({
   timestampMs,
   variant = "ago",
@@ -179,17 +179,31 @@ export const RelativeTime = memo(function RelativeTime({
   className,
   "data-testid": testId,
 }: RelativeTimeProps) {
-  const nowMs = useRelativeTimeNow(intervalMs);
-  const exactTitle = useMemo(() => formatExactLocalTime(timestampMs), [timestampMs]);
-
-  if (!Number.isFinite(timestampMs) || timestampMs <= 0) {
-    return null;
-  }
-
-  const label =
-    variant === "compact"
+  const isValid = Number.isFinite(timestampMs) && timestampMs > 0;
+  const subscribe = useCallback(
+    (onStoreChange: () => void) =>
+      isValid ? subscribeClock(intervalMs, onStoreChange) : NOOP_UNSUBSCRIBE,
+    [intervalMs, isValid],
+  );
+  const getSnapshot = useCallback(() => {
+    if (!isValid) {
+      return "";
+    }
+    const nowMs = getClockSnapshot(intervalMs);
+    return variant === "compact"
       ? formatRelativeCompact(timestampMs, nowMs)
       : formatRelativeAgo(timestampMs, nowMs);
+  }, [intervalMs, isValid, timestampMs, variant]);
+
+  const label = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+  const exactTitle = useMemo(
+    () => (isValid ? formatExactLocalTime(timestampMs) : ""),
+    [isValid, timestampMs],
+  );
+
+  if (!isValid) {
+    return null;
+  }
 
   return createElement(
     "time",
@@ -228,16 +242,14 @@ export const ElapsedClock = memo(function ElapsedClock({
     [active, intervalMs],
   );
   const getSnapshot = useCallback(() => {
-    if (!active) {
-      return frozenNowRef.current;
+    const now = active ? getClockSnapshot(intervalMs) : frozenNowRef.current;
+    if (active) {
+      frozenNowRef.current = now;
     }
-    const now = getClockSnapshot(intervalMs);
-    frozenNowRef.current = now;
-    return now;
-  }, [active, intervalMs]);
+    return format(clampElapsedMs(startedAtMs, now));
+  }, [active, format, intervalMs, startedAtMs]);
 
-  const nowMs = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
-  const elapsedMs = clampElapsedMs(startedAtMs, nowMs);
+  const label = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 
   return createElement(
     "span",
@@ -245,6 +257,6 @@ export const ElapsedClock = memo(function ElapsedClock({
       className,
       "data-testid": testId,
     },
-    format(elapsedMs),
+    label,
   );
 });

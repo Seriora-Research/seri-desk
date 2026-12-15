@@ -23,9 +23,23 @@ export interface RailWindowRange {
   hasBelow: boolean;
 }
 
+const PREVIEW_MAX_INPUT_CHARS = 1_200;
+
+type UserTranscriptItem = Extract<TranscriptRenderItem, { kind: "user" }>;
+type AssistantTranscriptItem = Extract<TranscriptRenderItem, { kind: "assistant-turn" }>;
+
+const userPromptPreviewCache = new WeakMap<UserTranscriptItem, string>();
+const assistantReplyPreviewCache = new WeakMap<AssistantTranscriptItem, string>();
+const assistantHasDiffCache = new WeakMap<AssistantTranscriptItem, boolean>();
+
 function stripMarkdownPreview(raw: string): string {
-  return raw
-    .replace(/```[\s\S]*?```/g, " [code] ")
+  const truncated = raw.length > PREVIEW_MAX_INPUT_CHARS;
+  const bounded = truncated ? raw.slice(0, PREVIEW_MAX_INPUT_CHARS) : raw;
+  const withoutClosedFences = bounded.replace(/```[\s\S]*?```/g, " [code] ");
+  const withoutFences = truncated
+    ? withoutClosedFences.replace(/```[\s\S]*$/g, " [code] ")
+    : withoutClosedFences;
+  return withoutFences
     .replace(/`([^`]+)`/g, "$1")
     .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1")
     .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
@@ -36,7 +50,13 @@ function stripMarkdownPreview(raw: string): string {
     .trim();
 }
 
-function extractUserPromptPreview(item: Extract<TranscriptRenderItem, { kind: "user" }>): string {
+function extractUserPromptPreview(item: UserTranscriptItem): string {
+  const cached = userPromptPreviewCache.get(item);
+  if (cached !== undefined) {
+    return cached;
+  }
+
+  let result: string;
   const rawText = item.message.parts
     .filter((p): p is Extract<typeof p, { type: "text" }> => p.type === "text")
     .map((p) => p.text)
@@ -45,83 +65,141 @@ function extractUserPromptPreview(item: Extract<TranscriptRenderItem, { kind: "u
 
   if (rawText.length === 0) {
     const imageCount = item.message.parts.filter((p) => p.type === "artifactImage").length;
-    if (imageCount === 1) return "Attached image";
-    if (imageCount > 1) return `${imageCount} attached images`;
-    return "Message";
-  }
-
-  const parsedMail = parseSessionMailBlocks(rawText);
-  if (parsedMail && parsedMail.mailBlocks.length > 0) {
-    const first = parsedMail.mailBlocks[0];
+    if (imageCount === 1) {
+      result = "Attached image";
+    } else if (imageCount > 1) {
+      result = `${imageCount} attached images`;
+    } else {
+      result = "Message";
+    }
+  } else {
+    const parsedMail = parseSessionMailBlocks(rawText);
+    const first = parsedMail?.mailBlocks[0];
     if (first) {
-      return first.body.replace(/\s+/g, " ").trim() || `Mail from ${first.from}`;
+      result = first.body.replace(/\s+/g, " ").trim() || `Mail from ${first.from}`;
+    } else {
+      result = rawText.replace(/\s+/g, " ").trim();
     }
   }
 
-  return rawText.replace(/\s+/g, " ").trim();
+  userPromptPreviewCache.set(item, result);
+  return result;
 }
 
-function extractAssistantReplyPreview(
-  item: Extract<TranscriptRenderItem, { kind: "assistant-turn" }>,
-): string {
+function extractAssistantReplyPreview(item: AssistantTranscriptItem): string {
+  const cached = assistantReplyPreviewCache.get(item);
+  if (cached !== undefined) {
+    return cached;
+  }
+
+  let result = "";
   const reply = parseSessionMailReply(item.mergedText);
   const source = reply ? reply.body : item.mergedText;
   const cleaned = stripMarkdownPreview(source);
   if (cleaned.length > 0) {
-    return cleaned;
-  }
-  if (item.mergedToolActivities.length > 0) {
+    result = cleaned;
+  } else if (item.mergedToolActivities.length > 0) {
     const count = item.mergedToolActivities.length;
-    return count === 1 ? "Ran 1 tool action" : `Ran ${count} tool actions`;
+    result = count === 1 ? "Ran 1 tool action" : `Ran ${count} tool actions`;
+  } else if (item.mergedImages.length > 0) {
+    result =
+      item.mergedImages.length === 1
+        ? "Generated 1 image"
+        : `Generated ${item.mergedImages.length} images`;
   }
-  if (item.mergedImages.length > 0) {
-    return item.mergedImages.length === 1
-      ? "Generated 1 image"
-      : `Generated ${item.mergedImages.length} images`;
+
+  assistantReplyPreviewCache.set(item, result);
+  return result;
+}
+
+function assistantHasDiffActivity(item: AssistantTranscriptItem): boolean {
+  const cached = assistantHasDiffCache.get(item);
+  if (cached !== undefined) {
+    return cached;
   }
-  return "";
+  const hasDiff = item.mergedToolActivities.some((tool) => tool.diff !== null);
+  assistantHasDiffCache.set(item, hasDiff);
+  return hasDiff;
+}
+
+function hasTimestampInRange(
+  sortedTimestamps: readonly number[],
+  startInclusive: number,
+  endExclusive: number,
+): boolean {
+  let lo = 0;
+  let hi = sortedTimestamps.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if ((sortedTimestamps[mid] ?? 0) < startInclusive) {
+      lo = mid + 1;
+    } else {
+      hi = mid;
+    }
+  }
+  const candidate = sortedTimestamps[lo];
+  return candidate !== undefined && candidate < endExclusive;
 }
 
 export function buildChatTurnRailEntries(
   transcriptItems: readonly TranscriptRenderItem[],
   checkpoints: readonly CheckpointRecord[] = [],
 ): ChatTurnRailEntry[] {
-  const checkpointTimestamps = checkpoints.map((cp) => cp.createdAtMs);
-  const checkpointSeqs = new Set(checkpoints.map((cp) => cp.seq));
-  const entries: ChatTurnRailEntry[] = [];
-
+  const userIndices: number[] = [];
   for (let i = 0; i < transcriptItems.length; i += 1) {
-    const current = transcriptItems[i];
-    if (current?.kind !== "user") {
-      continue;
+    if (transcriptItems[i]?.kind === "user") {
+      userIndices.push(i);
     }
-    const next = transcriptItems[i + 1];
-    const assistant = next && next.kind === "assistant-turn" ? next : null;
-    const nextUser =
-      transcriptItems.slice(i + 1).find((candidate) => candidate.kind === "user") ?? null;
+  }
+  if (userIndices.length === 0) {
+    return [];
+  }
 
-    const hasDiffActivity = Boolean(
-      assistant?.mergedToolActivities.some((tool) => tool.diff !== null),
-    );
+  const checkpointSeqs = new Set<number>();
+  const sortedCheckpointTimestamps: number[] = [];
+  for (let c = 0; c < checkpoints.length; c += 1) {
+    const cp = checkpoints[c];
+    if (!cp) continue;
+    checkpointSeqs.add(cp.seq);
+    sortedCheckpointTimestamps.push(cp.createdAtMs);
+  }
+  if (sortedCheckpointTimestamps.length > 1) {
+    sortedCheckpointTimestamps.sort((a, b) => a - b);
+  }
+
+  const entries: ChatTurnRailEntry[] = new Array<ChatTurnRailEntry>(userIndices.length);
+
+  for (let u = 0; u < userIndices.length; u += 1) {
+    const itemIdx = userIndices[u] ?? 0;
+    const current = transcriptItems[itemIdx] as UserTranscriptItem;
+    const next = transcriptItems[itemIdx + 1];
+    const assistant = next && next.kind === "assistant-turn" ? next : null;
+    const nextUserIdx = u + 1 < userIndices.length ? userIndices[u + 1] : undefined;
+    const nextUser =
+      nextUserIdx !== undefined ? (transcriptItems[nextUserIdx] as UserTranscriptItem) : null;
+
+    const hasDiffActivity = assistant !== null && assistantHasDiffActivity(assistant);
     const turnStartMs = current.message.createdAtMs;
     const turnEndMs = nextUser ? nextUser.message.createdAtMs : Number.POSITIVE_INFINITY;
     const hasStoredCheckpoint =
       checkpointSeqs.has(current.firstSeq) ||
       (assistant !== null && checkpointSeqs.has(assistant.firstSeq)) ||
-      (turnStartMs > 0 && checkpointTimestamps.some((ts) => ts >= turnStartMs && ts < turnEndMs));
+      (turnStartMs > 0 &&
+        sortedCheckpointTimestamps.length > 0 &&
+        hasTimestampInRange(sortedCheckpointTimestamps, turnStartMs, turnEndMs));
 
     const hasCheckpoint = hasDiffActivity || hasStoredCheckpoint;
     const isMajor = hasCheckpoint || (assistant?.mergedToolActivities.length ?? 0) >= 3;
 
-    entries.push({
-      index: entries.length + 1,
+    entries[u] = {
+      index: u + 1,
       seq: current.firstSeq,
       prompt: extractUserPromptPreview(current),
       replyPreview: assistant ? extractAssistantReplyPreview(assistant) : "",
-      createdAtMs: current.message.createdAtMs,
+      createdAtMs: turnStartMs,
       hasCheckpoint,
       isMajor,
-    });
+    };
   }
 
   return entries;
@@ -167,6 +245,25 @@ export interface ChatTurnRailProps {
   onJumpToTurn: (seq: number) => void;
 }
 
+interface CachedTurnNode {
+  node: HTMLElement;
+  seq: number;
+}
+
+function collectTurnNodes(container: HTMLElement): CachedTurnNode[] {
+  const rawNodes = container.querySelectorAll<HTMLElement>("[data-turn-seq]");
+  const cached: CachedTurnNode[] = [];
+  for (const node of rawNodes) {
+    const rawSeq = node.dataset.turnSeq;
+    if (!rawSeq) continue;
+    const parsedSeq = Number(rawSeq);
+    if (Number.isFinite(parsedSeq)) {
+      cached.push({ node, seq: parsedSeq });
+    }
+  }
+  return cached;
+}
+
 export const ChatTurnRail = memo(function ChatTurnRail({
   entries,
   scrollContainerRef,
@@ -180,32 +277,51 @@ export const ChatTurnRail = memo(function ChatTurnRail({
 
   const railRef = useRef<HTMLDivElement>(null);
   const scrollRafRef = useRef<number | null>(null);
+  const entriesRef = useRef<readonly ChatTurnRailEntry[]>(entries);
+  entriesRef.current = entries;
+  const turnNodesRef = useRef<CachedTurnNode[]>([]);
+
+  const entriesSeqKey = useMemo(() => {
+    if (entries.length === 0) return "";
+    let key = `${entries.length}`;
+    for (let i = 0; i < entries.length; i += 1) {
+      key += `,${entries[i]?.seq}`;
+    }
+    return key;
+  }, [entries]);
 
   useEffect(() => {
+    void entriesSeqKey;
+    const currentEntries = entriesRef.current;
     setManualWindowStart(null);
     setHoveredSeq(null);
     setActiveSeq((prev) => {
-      if (prev !== null && entries.some((entry) => entry.seq === prev)) {
+      if (prev !== null && currentEntries.some((entry) => entry.seq === prev)) {
         return prev;
       }
-      return lastEntrySeq;
+      return currentEntries[currentEntries.length - 1]?.seq ?? null;
     });
-  }, [entries, lastEntrySeq]);
+  }, [entriesSeqKey]);
 
   useEffect(() => {
+    void entriesSeqKey;
     const container = scrollContainerRef.current;
-    if (!container || entries.length < 2) {
+    if (!container || entriesRef.current.length < 2) {
+      turnNodesRef.current = [];
       return;
     }
+
+    turnNodesRef.current = collectTurnNodes(container);
 
     const computeActiveTurn = () => {
       scrollRafRef.current = null;
       const el = scrollContainerRef.current;
       if (!el) return;
+      const currentEntries = entriesRef.current;
 
       const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
       if (distanceFromBottom < 40) {
-        const tail = entries[entries.length - 1];
+        const tail = currentEntries[currentEntries.length - 1];
         if (tail) {
           setActiveSeq((prev) => (prev === tail.seq ? prev : tail.seq));
         }
@@ -214,19 +330,30 @@ export const ChatTurnRail = memo(function ChatTurnRail({
 
       const containerTop = el.getBoundingClientRect().top;
       const anchorY = containerTop + 140;
-      const nodes = el.querySelectorAll<HTMLElement>("[data-turn-seq]");
-      let bestSeq: number | null = entries[0]?.seq ?? null;
+      let cached = turnNodesRef.current;
+      if (cached.length === 0 || !cached[0]?.node.isConnected) {
+        cached = collectTurnNodes(el);
+        turnNodesRef.current = cached;
+      }
 
-      for (const node of nodes) {
-        const rect = node.getBoundingClientRect();
-        const rawSeq = node.dataset.turnSeq;
-        if (!rawSeq) continue;
-        const parsedSeq = Number(rawSeq);
-        if (!Number.isFinite(parsedSeq)) continue;
-        if (rect.top <= anchorY) {
-          bestSeq = parsedSeq;
-        } else {
-          break;
+      let bestSeq: number | null = currentEntries[0]?.seq ?? null;
+      if (cached.length > 0) {
+        let lo = 0;
+        let hi = cached.length - 1;
+        let found = -1;
+        while (lo <= hi) {
+          const mid = (lo + hi) >>> 1;
+          const item = cached[mid];
+          if (!item) break;
+          if (item.node.getBoundingClientRect().top <= anchorY) {
+            found = mid;
+            lo = mid + 1;
+          } else {
+            hi = mid - 1;
+          }
+        }
+        if (found >= 0) {
+          bestSeq = cached[found]?.seq ?? bestSeq;
         }
       }
 
@@ -249,7 +376,7 @@ export const ChatTurnRail = memo(function ChatTurnRail({
         scrollRafRef.current = null;
       }
     };
-  }, [entries, scrollContainerRef]);
+  }, [entriesSeqKey, scrollContainerRef]);
 
   const activeIndex = useMemo(() => {
     if (activeSeq === null) return Math.max(0, entries.length - 1);

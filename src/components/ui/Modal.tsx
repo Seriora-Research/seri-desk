@@ -64,7 +64,7 @@ export function Modal({
         aria-label={backdropLabel}
         tabIndex={-1}
         onClick={onClose}
-        className="fixed inset-0 cursor-default bg-[var(--ds-backdrop)] backdrop-blur-[2px]"
+        className="fixed inset-0 cursor-default bg-[var(--ds-backdrop)]"
       />
       <div
         role="dialog"

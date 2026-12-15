@@ -1110,26 +1110,29 @@ export const ChatComposer = memo(function ChatComposer() {
   const openSwarm = useAppSelector((s) => s.openSwarm);
   const launchQuickSwarm = useAppSelector((s) => s.launchQuickSwarm);
   const sendSwarmMessage = useAppSelector((s) => s.sendSwarmMessage);
-  const swarmRunsBySession = useAppSelector((s) => s.swarmRunsBySession);
-  const activeSwarmRun = activeSessionId ? (swarmRunsBySession[activeSessionId] ?? null) : null;
-  const activeSwarmRunning = Boolean(
-    activeSwarmRun &&
-      (activeSwarmRun.status === "planning" ||
-        activeSwarmRun.status === "running" ||
-        activeSwarmRun.status === "integrating" ||
-        activeSwarmRun.status === "verifying"),
+  const activeSwarmRunning = useAppSelector((s) =>
+    s.activeSessionId ? Boolean(s.activeModeRunningIds.swarm[s.activeSessionId]) : false,
   );
-  const activePersistentRun = useAppSelector((s) =>
-    s.activeSessionId ? (s.persistentRunsBySession[s.activeSessionId] ?? null) : null,
+  const activePersistentRunning = useAppSelector((s) =>
+    s.activeSessionId ? Boolean(s.activeModeRunningIds.persistent[s.activeSessionId]) : false,
   );
-  const activePersistentRunning = Boolean(
-    activePersistentRun &&
-      (activePersistentRun.status === "planning" ||
-        activePersistentRun.status === "working" ||
-        activePersistentRun.status === "verifying" ||
-        activePersistentRun.status === "auditing" ||
-        activePersistentRun.status === "resting"),
-  );
+  const swarmExcludedKey = useAppSelector((s) => {
+    const runs = Object.values(s.swarmRunsBySession);
+    if (runs.length === 0) return "";
+    let key = "";
+    for (let i = 0; i < runs.length; i += 1) {
+      const run = runs[i];
+      if (!run) continue;
+      key += `P:${run.sessionId}\0`;
+      for (let j = 0; j < run.workers.length; j += 1) {
+        const worker = run.workers[j];
+        if (worker) {
+          key += `W:${worker.sessionId}\0`;
+        }
+      }
+    }
+    return key;
+  });
   const sendMessage = useAppSelector((s) => s.sendMessage);
   const sendSessionMail = useAppSelector((s) => s.sendSessionMail);
   const cancelActiveTurn = useAppSelector((s) => s.cancelActiveTurn);
@@ -1172,32 +1175,42 @@ export const ChatComposer = memo(function ChatComposer() {
   }, [activeSessionId]);
 
   const peerAgents = useMemo(() => {
+    if (projectSessions.length === 0) {
+      return EMPTY_SESSIONS;
+    }
     const swarmWorkerIds = new Set<string>();
-    for (const run of Object.values(swarmRunsBySession)) {
-      for (const worker of run.workers) {
-        swarmWorkerIds.add(worker.sessionId);
+    const swarmParentIds = new Set<string>();
+    if (swarmExcludedKey.length > 0) {
+      for (const token of swarmExcludedKey.split("\0")) {
+        if (token.startsWith("P:")) {
+          swarmParentIds.add(token.slice(2));
+        } else if (token.startsWith("W:")) {
+          swarmWorkerIds.add(token.slice(2));
+        }
       }
     }
-    const swarmParentIds = new Set<string>(
-      projectSessions
-        .filter((s) => s.title.startsWith("Swarm · ") || Boolean(swarmRunsBySession[s.id]))
-        .map((s) => s.id),
-    );
+    for (const s of projectSessions) {
+      if (s.title.startsWith("Swarm · ")) {
+        swarmParentIds.add(s.id);
+      }
+    }
 
-    return projectSessions
-      .filter((s) => {
-        if (s.id === activeSessionId) return false;
-        if (swarmWorkerIds.has(s.id)) return false;
-        if (s.parentSessionId && swarmParentIds.has(s.parentSessionId)) return false;
-        return true;
-      })
-      .sort((a, b) => {
-        const aNamed = Boolean(a.agentName);
-        const bNamed = Boolean(b.agentName);
-        if (aNamed !== bNamed) return aNamed ? -1 : 1;
-        return b.updatedAtMs - a.updatedAtMs;
-      });
-  }, [activeSessionId, projectSessions, swarmRunsBySession]);
+    const filtered = projectSessions.filter((s) => {
+      if (s.id === activeSessionId) return false;
+      if (swarmWorkerIds.has(s.id)) return false;
+      if (s.parentSessionId && swarmParentIds.has(s.parentSessionId)) return false;
+      return true;
+    });
+    if (filtered.length === 0) {
+      return EMPTY_SESSIONS;
+    }
+    return filtered.sort((a, b) => {
+      const aNamed = Boolean(a.agentName);
+      const bNamed = Boolean(b.agentName);
+      if (aNamed !== bNamed) return aNamed ? -1 : 1;
+      return b.updatedAtMs - a.updatedAtMs;
+    });
+  }, [activeSessionId, projectSessions, swarmExcludedKey]);
 
   const showMailSentNotice = useCallback((message: string, durationMs: number) => {
     setMailSentNotice(message);

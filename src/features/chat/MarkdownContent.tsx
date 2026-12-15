@@ -221,6 +221,82 @@ const HighlightedCodeLine = memo(function HighlightedCodeLine({
   );
 });
 
+const CODE_CHUNK_LINES = 32;
+
+const CodeLineChunk = memo(function CodeLineChunk({
+  chunkText,
+  language,
+}: {
+  chunkText: string;
+  language: string;
+}) {
+  const lines = useMemo(() => chunkText.split("\n"), [chunkText]);
+  return (
+    <>
+      {lines.map((text, idx) => (
+        // Line index keys stay stable within each fixed-size chunk during streaming.
+        // biome-ignore lint/suspicious/noArrayIndexKey: monotonic line positions in code chunk
+        <HighlightedCodeLine key={idx} text={text} language={language} />
+      ))}
+    </>
+  );
+});
+
+interface CodeChunksCache {
+  code: string;
+  frozenChunks: string[];
+  tailStartOffset: number;
+  chunks: string[];
+}
+
+function splitCodeIntoChunksIncremental(
+  code: string,
+  prev: CodeChunksCache | null,
+): CodeChunksCache {
+  if (prev && prev.code === code) {
+    return prev;
+  }
+
+  const canExtend =
+    prev !== null &&
+    prev.code.length > 0 &&
+    code.length > prev.code.length &&
+    code.startsWith(prev.code);
+
+  let frozenChunks = canExtend ? prev.frozenChunks : [];
+  let clonedFrozen = false;
+  let chunkStart = canExtend ? prev.tailStartOffset : 0;
+  let pos = chunkStart;
+  let linesInChunk = 0;
+
+  while (pos <= code.length) {
+    const nl = code.indexOf("\n", pos);
+    if (nl < 0) {
+      break;
+    }
+    linesInChunk += 1;
+    if (linesInChunk === CODE_CHUNK_LINES) {
+      if (!clonedFrozen && canExtend) {
+        frozenChunks = frozenChunks.slice();
+        clonedFrozen = true;
+      }
+      frozenChunks.push(code.slice(chunkStart, nl));
+      chunkStart = nl + 1;
+      linesInChunk = 0;
+    }
+    pos = nl + 1;
+  }
+
+  const tail = code.slice(chunkStart);
+  const chunks = frozenChunks.length > 0 ? [...frozenChunks, tail] : [tail];
+  return {
+    code,
+    frozenChunks,
+    tailStartOffset: chunkStart,
+    chunks,
+  };
+}
+
 const CompletedCodeLines = memo(function CompletedCodeLines({
   code,
   language,
@@ -228,13 +304,19 @@ const CompletedCodeLines = memo(function CompletedCodeLines({
   code: string;
   language: string;
 }) {
-  const rawLines = useMemo(() => code.split("\n"), [code]);
+  const cacheRef = useRef<CodeChunksCache | null>(null);
+  const chunks = useMemo(() => {
+    const next = splitCodeIntoChunksIncremental(code, cacheRef.current);
+    cacheRef.current = next;
+    return next.chunks;
+  }, [code]);
+
   return (
     <>
-      {rawLines.map((text, idx) => (
-        // Line index keys stay stable as completed lines append monotonically during streaming.
-        // biome-ignore lint/suspicious/noArrayIndexKey: monotonic line positions in code blocks
-        <HighlightedCodeLine key={idx} text={text} language={language} />
+      {chunks.map((chunkText, chunkIdx) => (
+        // Chunk index keys stay stable as 32-line chunks append monotonically during streaming.
+        // biome-ignore lint/suspicious/noArrayIndexKey: monotonic chunk positions in code blocks
+        <CodeLineChunk key={chunkIdx} chunkText={chunkText} language={language} />
       ))}
     </>
   );
@@ -251,6 +333,11 @@ const CodeBlock = memo(function CodeBlock({
 }) {
   const [copied, setCopied] = useState(false);
   const copyTimerRef = useRef<number | null>(null);
+  const prevStreamSplitRef = useRef<{
+    code: string;
+    lastNewline: number;
+    completedCode: string | null;
+  }>({ code: "", lastNewline: -1, completedCode: null });
 
   useEffect(() => {
     return () => {
@@ -282,14 +369,26 @@ const CodeBlock = memo(function CodeBlock({
   if (streaming) {
     const lastNewline = code.lastIndexOf("\n");
     if (lastNewline >= 0) {
-      completedCode = code.slice(0, lastNewline);
+      const prev = prevStreamSplitRef.current;
+      if (
+        prev.lastNewline === lastNewline &&
+        prev.completedCode !== null &&
+        code.length >= prev.code.length &&
+        code.startsWith(prev.code)
+      ) {
+        completedCode = prev.completedCode;
+      } else {
+        completedCode = code.slice(0, lastNewline);
+      }
+      prevStreamSplitRef.current = { code, lastNewline, completedCode };
       const tail = code.slice(lastNewline + 1);
       trailingLine = tail.length > 0 ? tail : null;
     } else {
+      prevStreamSplitRef.current = { code, lastNewline: -1, completedCode: null };
       trailingLine = code;
     }
   } else {
-    completedCode = code.replace(/\n$/, "");
+    completedCode = code.endsWith("\n") ? code.slice(0, -1) : code;
   }
 
   return (
@@ -502,41 +601,303 @@ export function splitMarkdownBlocks(content: string): string[] {
   return blocks.length > 0 ? blocks : [content];
 }
 
-function splitMarkdownBlockEntries(content: string): MarkdownBlockEntry[] {
-  const blocks = splitMarkdownBlocks(content);
-  let offset = 0;
-  return blocks.map((text) => {
-    const start = offset;
-    offset += text.length + 2;
-    return { key: `blk-${start}`, text };
-  });
+interface IncrementalBlocksCache {
+  content: string;
+  hasRefDef: boolean;
+  scannedPos: number;
+  fenceMarker: "```" | "~~~" | null;
+  openBlockStart: number;
+  openBlockEnd: number;
+  nextKeyOffset: number;
+  completedEntries: MarkdownBlockEntry[];
+  entries: MarkdownBlockEntry[];
 }
 
-const OPEN_FENCE_RE = /^ {0,3}(`{3,}|~{3,})([^\n]*)(?:\n([\s\S]*))?$/;
-
-function parseOpenCodeFence(block: string): { language: string; code: string } | null {
-  const match = OPEN_FENCE_RE.exec(block);
-  if (!match) {
-    return null;
+function isBlankRange(str: string, start: number, end: number): boolean {
+  for (let i = start; i < end; i += 1) {
+    const ch = str.charCodeAt(i);
+    if (ch === 32 || ch === 9 || ch === 13 || ch === 11 || ch === 12) {
+      continue;
+    }
+    if (ch > 127) {
+      return str.slice(i, end).trim().length === 0;
+    }
+    return false;
   }
-  const fence = match[1] ?? "";
-  const infoString = match[2] ?? "";
-  const body = match[3] ?? "";
+  return true;
+}
 
-  if (fence.startsWith("`") && infoString.includes("`")) {
-    return null;
-  }
-
-  if (body.length > 0) {
-    const fenceChar = fence[0] ?? "`";
-    const closingFenceRe = new RegExp(`^ {0,3}${fenceChar}{${fence.length},}[ \\t]*$`, "m");
-    if (closingFenceRe.test(body)) {
+function detectFenceMarker(str: string, start: number, end: number): "```" | "~~~" | null {
+  let i = start;
+  while (i < end) {
+    const ch = str.charCodeAt(i);
+    if (ch === 32 || ch === 9 || ch === 13 || ch === 11 || ch === 12) {
+      i += 1;
+      continue;
+    }
+    if (ch > 127) {
+      const trimmed = str.slice(i, end).trimStart();
+      if (trimmed.startsWith("```")) return "```";
+      if (trimmed.startsWith("~~~")) return "~~~";
       return null;
     }
+    break;
+  }
+  if (i + 2 >= end) {
+    return null;
+  }
+  const c0 = str.charCodeAt(i);
+  if (c0 === 96 && str.charCodeAt(i + 1) === 96 && str.charCodeAt(i + 2) === 96) {
+    return "```";
+  }
+  if (c0 === 126 && str.charCodeAt(i + 1) === 126 && str.charCodeAt(i + 2) === 126) {
+    return "~~~";
+  }
+  return null;
+}
+
+function splitMarkdownBlockEntriesIncremental(
+  content: string,
+  prev: IncrementalBlocksCache | null,
+): IncrementalBlocksCache {
+  if (prev && prev.content === content) {
+    return prev;
+  }
+  if (!content) {
+    return {
+      content,
+      hasRefDef: false,
+      scannedPos: 0,
+      fenceMarker: null,
+      openBlockStart: -1,
+      openBlockEnd: 0,
+      nextKeyOffset: 0,
+      completedEntries: [],
+      entries: [{ key: "blk-0", text: content }],
+    };
+  }
+
+  const canExtend = prev !== null && prev.content.length > 0 && content.startsWith(prev.content);
+  if (canExtend && prev.hasRefDef) {
+    return {
+      ...prev,
+      content,
+      entries: [{ key: "blk-0", text: content }],
+    };
+  }
+
+  if (canExtend) {
+    if (REFERENCE_LINK_DEF_RE.test(content.slice(prev.scannedPos))) {
+      return {
+        content,
+        hasRefDef: true,
+        scannedPos: content.length,
+        fenceMarker: null,
+        openBlockStart: -1,
+        openBlockEnd: 0,
+        nextKeyOffset: 0,
+        completedEntries: [],
+        entries: [{ key: "blk-0", text: content }],
+      };
+    }
+  } else if (REFERENCE_LINK_DEF_RE.test(content)) {
+    return {
+      content,
+      hasRefDef: true,
+      scannedPos: content.length,
+      fenceMarker: null,
+      openBlockStart: -1,
+      openBlockEnd: 0,
+      nextKeyOffset: 0,
+      completedEntries: [],
+      entries: [{ key: "blk-0", text: content }],
+    };
+  }
+
+  let pos = canExtend ? prev.scannedPos : 0;
+  let fenceMarker: "```" | "~~~" | null = canExtend ? prev.fenceMarker : null;
+  let openBlockStart = canExtend ? prev.openBlockStart : -1;
+  let openBlockEnd = canExtend ? prev.openBlockEnd : 0;
+  let nextKeyOffset = canExtend ? prev.nextKeyOffset : 0;
+  let completedEntries = canExtend ? prev.completedEntries : [];
+  let clonedCompleted = false;
+
+  const len = content.length;
+  while (pos <= len) {
+    const nl = content.indexOf("\n", pos);
+    if (nl < 0) {
+      break;
+    }
+    const marker = detectFenceMarker(content, pos, nl);
+    if (fenceMarker === null) {
+      if (marker !== null) {
+        fenceMarker = marker;
+      }
+    } else if (marker === fenceMarker) {
+      fenceMarker = null;
+    }
+
+    if (fenceMarker === null && isBlankRange(content, pos, nl)) {
+      if (openBlockStart >= 0) {
+        if (!clonedCompleted && canExtend) {
+          completedEntries = completedEntries.slice();
+          clonedCompleted = true;
+        }
+        const text = content.slice(openBlockStart, openBlockEnd);
+        completedEntries.push({ key: `blk-${nextKeyOffset}`, text });
+        nextKeyOffset += text.length + 2;
+        openBlockStart = -1;
+      }
+    } else {
+      if (openBlockStart < 0) {
+        openBlockStart = pos;
+      }
+      openBlockEnd = nl;
+    }
+    pos = nl + 1;
+  }
+
+  const scannedPos = pos;
+  let tailFence = fenceMarker;
+  let tailStart = openBlockStart;
+  let tailEnd = openBlockEnd;
+  const tailMarker = detectFenceMarker(content, scannedPos, len);
+  if (tailFence === null) {
+    if (tailMarker !== null) {
+      tailFence = tailMarker;
+    }
+  } else if (tailMarker === tailFence) {
+    tailFence = null;
+  }
+
+  if (tailFence !== null || !isBlankRange(content, scannedPos, len)) {
+    if (tailStart < 0) {
+      tailStart = scannedPos;
+    }
+    tailEnd = len;
+  }
+
+  let entries: MarkdownBlockEntry[];
+  if (tailStart >= 0) {
+    const tailText = content.slice(tailStart, tailEnd);
+    const tailEntry: MarkdownBlockEntry = { key: `blk-${nextKeyOffset}`, text: tailText };
+    entries = completedEntries.length > 0 ? [...completedEntries, tailEntry] : [tailEntry];
+  } else if (completedEntries.length > 0) {
+    entries = completedEntries;
+  } else {
+    entries = [{ key: "blk-0", text: content }];
+  }
+
+  return {
+    content,
+    hasRefDef: false,
+    scannedPos,
+    fenceMarker,
+    openBlockStart,
+    openBlockEnd,
+    nextKeyOffset,
+    completedEntries,
+    entries,
+  };
+}
+
+function isClosingFenceLine(
+  block: string,
+  lineStart: number,
+  lineEnd: number,
+  fenceCharCode: number,
+  minFenceLen: number,
+): boolean {
+  let i = lineStart;
+  let spaces = 0;
+  while (i < lineEnd && spaces < 3 && block.charCodeAt(i) === 32) {
+    i += 1;
+    spaces += 1;
+  }
+  let count = 0;
+  while (i < lineEnd && block.charCodeAt(i) === fenceCharCode) {
+    i += 1;
+    count += 1;
+  }
+  if (count < minFenceLen) {
+    return false;
+  }
+  while (i < lineEnd) {
+    const ch = block.charCodeAt(i);
+    if (ch !== 32 && ch !== 9) {
+      return false;
+    }
+    i += 1;
+  }
+  return true;
+}
+
+function parseStandaloneCodeFence(
+  block: string,
+): { language: string; code: string; streaming: boolean } | null {
+  const len = block.length;
+  if (len < 3) {
+    return null;
+  }
+  const firstNl = block.indexOf("\n");
+  const firstLineEnd = firstNl >= 0 ? firstNl : len;
+
+  let i = 0;
+  let spaces = 0;
+  while (i < firstLineEnd && spaces < 3 && block.charCodeAt(i) === 32) {
+    i += 1;
+    spaces += 1;
+  }
+  if (i >= firstLineEnd) {
+    return null;
+  }
+  const fenceCharCode = block.charCodeAt(i);
+  if (fenceCharCode !== 96 && fenceCharCode !== 126) {
+    return null;
+  }
+  let fenceLen = 0;
+  while (i < firstLineEnd && block.charCodeAt(i) === fenceCharCode) {
+    i += 1;
+    fenceLen += 1;
+  }
+  if (fenceLen < 3) {
+    return null;
+  }
+
+  const infoString = block.slice(i, firstLineEnd);
+  if (fenceCharCode === 96 && infoString.includes("`")) {
+    return null;
   }
 
   const language = infoString.trim().split(/\s+/)[0] ?? "";
-  return { language, code: body };
+
+  if (firstNl >= 0) {
+    let pos = firstNl + 1;
+    while (pos <= len) {
+      const nl = block.indexOf("\n", pos);
+      const lineEnd = nl >= 0 ? nl : len;
+      if (
+        lineEnd - pos >= fenceLen &&
+        isClosingFenceLine(block, pos, lineEnd, fenceCharCode, fenceLen)
+      ) {
+        if (nl >= 0 && !isBlankRange(block, nl + 1, len)) {
+          return null;
+        }
+        return {
+          language,
+          code: block.slice(firstNl + 1, pos),
+          streaming: false,
+        };
+      }
+      if (nl < 0) {
+        break;
+      }
+      pos = nl + 1;
+    }
+  }
+
+  const code = firstNl >= 0 ? block.slice(firstNl + 1) : "";
+  return { language, code, streaming: true };
 }
 
 const MarkdownBlock = memo(function MarkdownBlock({
@@ -546,9 +907,15 @@ const MarkdownBlock = memo(function MarkdownBlock({
   block: string;
   components: Components;
 }) {
-  const openFence = parseOpenCodeFence(block);
-  if (openFence !== null) {
-    return <CodeBlock language={openFence.language} code={openFence.code} streaming />;
+  const codeFence = parseStandaloneCodeFence(block);
+  if (codeFence !== null) {
+    return (
+      <CodeBlock
+        language={codeFence.language}
+        code={codeFence.code}
+        streaming={codeFence.streaming}
+      />
+    );
   }
   return (
     <ReactMarkdown
@@ -565,6 +932,7 @@ export const MarkdownContent = memo(function MarkdownContent({ content }: Markdo
   const [previewArtifact, setPreviewArtifact] = useState<{ url: string; title?: string } | null>(
     null,
   );
+  const blocksCacheRef = useRef<IncrementalBlocksCache | null>(null);
 
   const components = useMemo<Components>(
     () => ({
@@ -622,7 +990,11 @@ export const MarkdownContent = memo(function MarkdownContent({ content }: Markdo
     [],
   );
 
-  const blocks = useMemo(() => splitMarkdownBlockEntries(content), [content]);
+  const blocks = useMemo(() => {
+    const next = splitMarkdownBlockEntriesIncremental(content, blocksCacheRef.current);
+    blocksCacheRef.current = next;
+    return next.entries;
+  }, [content]);
 
   return (
     <div className="w-full min-w-0 max-w-full break-words text-[14.5px] leading-[1.68] tracking-[-0.006em] text-[var(--ds-text-primary)]">

@@ -673,11 +673,12 @@ where
     let diff_writer = Arc::clone(&pending_diffs);
     let interrupt_emitter = Arc::clone(&shared_on_event);
     let policy_db = state.db.clone();
-    let hook_runner = Arc::new(HookRunner::new(
+    let hook_runner = Arc::new(HookRunner::with_shared_cache(
         state.db.clone(),
         session.project_id.clone(),
         workspace_roots.clone(),
         effective_extensions.hook_dirs.clone(),
+        state.hook_cache.clone(),
     ));
     let browser_db = state.db.clone();
     let browser_artifacts = state.artifacts.clone();
@@ -685,13 +686,12 @@ where
     let mcp_allowed_by_policy = effective_policy.mode != seri_tools::PermissionMode::ReadOnly
         && effective_policy.mcp != seri_tools::CategoryAction::Deny;
     let tool_suite = Arc::new(
-        ToolSuite::new(
+        ToolSuite::new_with_http_client(
             workspace_roots.clone(),
             effective_policy,
             (*state.interrupts).clone(),
+            state.web_http_client.clone(),
         )
-        .map_err(|err| err.to_string())?
-        .with_http_client(state.web_http_client.clone())
         .with_eol_cache(Arc::clone(&state.eol_cache))
         .with_lsp_manager(Arc::clone(&state.lsp))
         .with_browser_manager(Arc::clone(&state.browser))
