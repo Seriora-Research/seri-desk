@@ -29,6 +29,8 @@ export type {
   AppStore,
   AppStoreHook,
   BackgroundTurnEvent,
+  BrowserActionPulseEvent,
+  BrowserScreencastFrameEvent,
   BrowserStateChangedEvent,
   ChatSlice,
   ComposerDraftRequest,

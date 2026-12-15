@@ -3,6 +3,7 @@ import { isValidElement, memo, type ReactNode, useEffect, useMemo, useRef, useSt
 import ReactMarkdown, { type Components, defaultUrlTransform } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { ArtifactPreviewModal, isSeriArtifactUrl } from "../../components/ArtifactPreviewModal";
+import { healIncompleteMarkdownBlock } from "./streamingMarkdown";
 
 const REMARK_PLUGINS = [remarkGfm];
 
@@ -549,6 +550,7 @@ const MARKDOWN_COMPONENTS: Components = {
 
 export interface MarkdownContentProps {
   content: string;
+  streaming?: boolean;
 }
 
 function transformMarkdownUrl(url: string): string {
@@ -903,32 +905,40 @@ function parseStandaloneCodeFence(
 const MarkdownBlock = memo(function MarkdownBlock({
   block,
   components,
+  animateIn = false,
 }: {
   block: string;
   components: Components;
+  animateIn?: boolean;
 }) {
   const codeFence = parseStandaloneCodeFence(block);
-  if (codeFence !== null) {
-    return (
+  const rendered =
+    codeFence !== null ? (
       <CodeBlock
         language={codeFence.language}
         code={codeFence.code}
         streaming={codeFence.streaming}
       />
+    ) : (
+      <ReactMarkdown
+        remarkPlugins={REMARK_PLUGINS}
+        urlTransform={transformMarkdownUrl}
+        components={components}
+      >
+        {block}
+      </ReactMarkdown>
     );
+
+  if (animateIn) {
+    return <div className="ds-stream-block">{rendered}</div>;
   }
-  return (
-    <ReactMarkdown
-      remarkPlugins={REMARK_PLUGINS}
-      urlTransform={transformMarkdownUrl}
-      components={components}
-    >
-      {block}
-    </ReactMarkdown>
-  );
+  return rendered;
 });
 
-export const MarkdownContent = memo(function MarkdownContent({ content }: MarkdownContentProps) {
+export const MarkdownContent = memo(function MarkdownContent({
+  content,
+  streaming = false,
+}: MarkdownContentProps) {
   const [previewArtifact, setPreviewArtifact] = useState<{ url: string; title?: string } | null>(
     null,
   );
@@ -998,9 +1008,18 @@ export const MarkdownContent = memo(function MarkdownContent({ content }: Markdo
 
   return (
     <div className="w-full min-w-0 max-w-full break-words text-[14.5px] leading-[1.68] tracking-[-0.006em] text-[var(--ds-text-primary)]">
-      {blocks.map((entry) => (
-        <MarkdownBlock key={entry.key} block={entry.text} components={components} />
-      ))}
+      {blocks.map((entry, index) => {
+        const isStreamingTail = streaming && index === blocks.length - 1;
+        const blockText = isStreamingTail ? healIncompleteMarkdownBlock(entry.text) : entry.text;
+        return (
+          <MarkdownBlock
+            key={entry.key}
+            block={blockText}
+            components={components}
+            animateIn={streaming}
+          />
+        );
+      })}
       {previewArtifact && (
         <ArtifactPreviewModal
           url={previewArtifact.url}

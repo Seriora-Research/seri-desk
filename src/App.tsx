@@ -38,6 +38,9 @@ const NewAgentSessionModal = lazy(() =>
 const SplitSessionPane = lazy(() =>
   import("./features/chat/SplitSessionPane").then((m) => ({ default: m.SplitSessionPane })),
 );
+const BrowserSplitPane = lazy(() =>
+  import("./features/chat/BrowserSplitPane").then((m) => ({ default: m.BrowserSplitPane })),
+);
 const EvolveModal = lazy(() =>
   import("./features/settings/EvolveModal").then((m) => ({ default: m.EvolveModal })),
 );
@@ -94,7 +97,15 @@ function DesktopShell() {
   const startNewConversation = useAppSelector((s) => s.startNewConversation);
   const newProjectModalOpen = useAppSelector((s) => s.newProjectModalOpen);
   const newAgentModalOpen = useAppSelector((s) => s.newAgentModalOpen);
+  const activeSessionId = useAppSelector((s) => s.activeSessionId);
   const splitSessionId = useAppSelector((s) => s.splitSessionId);
+  const browserSplitOpen = useAppSelector((s) => s.browserSplitOpen);
+  const activeBrowserUrl = useAppSelector((s) =>
+    s.activeSessionId ? (s.activeBrowserUrlBySession[s.activeSessionId] ?? null) : null,
+  );
+  const showBrowserSplit = Boolean(
+    activeSessionId && browserSplitOpen && activeBrowserUrl !== null,
+  );
   const settingsOpen = useAppSelector((s) => s.settingsOpen);
   const reflexesOpen = useAppSelector((s) => s.reflexesOpen);
   const arenaOpen = useAppSelector((s) => s.arenaOpen);
@@ -141,10 +152,16 @@ function DesktopShell() {
       <div className="flex min-h-0 flex-1 overflow-hidden">
         <Sidebar />
         <ChatView />
-        {splitSessionId && (
+        {showBrowserSplit && activeSessionId ? (
           <Suspense fallback={null}>
-            <SplitSessionPane sessionId={splitSessionId} />
+            <BrowserSplitPane sessionId={activeSessionId} />
           </Suspense>
+        ) : (
+          splitSessionId && (
+            <Suspense fallback={null}>
+              <SplitSessionPane sessionId={splitSessionId} />
+            </Suspense>
+          )
         )}
       </div>
       <Suspense fallback={null}>

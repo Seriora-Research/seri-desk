@@ -45,6 +45,7 @@ import {
   parseSessionMailReply,
 } from "./sessionMail";
 import { TurnWorkDisclosure } from "./ToolActivityCard";
+import { useSmoothedStreamText } from "./useSmoothedStreamText";
 
 function SessionMailReplyHeader({ reply }: { reply: ParsedSessionMailReply }) {
   const activeProjectId = useAppSelector((s) => s.activeProjectId);
@@ -909,13 +910,24 @@ export const StreamingAssistantBubble = memo(function StreamingAssistantBubble({
   stream,
   toolEvents = [],
   onOpenFile,
+  onContentGrowth,
 }: {
   stream: ActiveStreamState;
   toolEvents?: readonly ToolActivityItem[];
   onOpenFile?: (path: string) => void;
+  onContentGrowth?: () => void;
 }) {
   const fallbackStartedAtRef = useRef<number>(stream.startedAtMs ?? Date.now());
   const startedAtMs = stream.startedAtMs ?? fallbackStartedAtRef.current;
+  const smoothedText = useSmoothedStreamText(stream.text, stream.turnActive);
+  const prevSmoothedLenRef = useRef<number>(smoothedText.length);
+
+  useEffect(() => {
+    if (smoothedText.length > prevSmoothedLenRef.current) {
+      onContentGrowth?.();
+    }
+    prevSmoothedLenRef.current = smoothedText.length;
+  }, [onContentGrowth, smoothedText.length]);
 
   return (
     <div
@@ -935,8 +947,8 @@ export const StreamingAssistantBubble = memo(function StreamingAssistantBubble({
           <ReasoningDisclosure reasoning={stream.reasoning} streaming={stream.turnActive} />
         )
       )}
-      {stream.text.length > 0 ? (
-        <MarkdownContent content={stream.text} />
+      {smoothedText.length > 0 ? (
+        <MarkdownContent content={smoothedText} streaming={stream.turnActive} />
       ) : (
         stream.turnActive &&
         toolEvents.length === 0 && (

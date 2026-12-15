@@ -2218,7 +2218,7 @@ pub fn builtin_tool_definitions() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: "web_fetch".to_string(),
-            description: "Fetch a public HTTP/HTTPS URL with SSRF protection and extract readable text."
+            description: "Fetch static readable text from a public HTTP/HTTPS URL over plain HTTP (no JavaScript, no visual browser). Prefer browser_open instead whenever the user asks to visit, open, browse, preview, or visually inspect a webpage or localhost app."
                 .to_string(),
             parameters: json!({
                 "type": "object",
@@ -2245,7 +2245,7 @@ pub fn builtin_tool_definitions() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: "browser_open".to_string(),
-            description: "Open or navigate the session's isolated Chromium browser (CDP) to an http:// or https:// URL. Never bypasses CAPTCHAs, anti-bot walls, or payment screens."
+            description: "Open or navigate the session's live Chromium browser (shown to the user in an interactive split view) to an http:// or https:// URL. Prefer browser_open over web_fetch whenever the user asks to visit, open, browse, preview, or review a webpage or localhost UI. Never bypasses CAPTCHAs, anti-bot walls, or payment screens."
                 .to_string(),
             parameters: json!({
                 "type": "object",

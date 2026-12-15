@@ -68,9 +68,23 @@ describe("Phase 4 Tools, Interrupts, DiffViewer, and Checkpoints UI", () => {
     const { rerender } = render(<InterruptCard request={writeRequest} onResolve={onResolve} />);
 
     expect(screen.getByTestId("interrupt-card")).toHaveTextContent("write_file");
-    expect(screen.getByTestId("interrupt-allow-project")).toBeInTheDocument();
+    expect(screen.getByTestId("interrupt-allow-project")).toHaveTextContent("Allow for project");
     expect(screen.queryByTestId("interrupt-allow-prefix")).not.toBeInTheDocument();
     expect(screen.queryByTestId("interrupt-note-input")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("interrupt-permissions-settings-btn")).not.toBeInTheDocument();
+
+    const onOpenPermissions = vi.fn();
+    rerender(
+      <InterruptCard
+        request={writeRequest}
+        onResolve={onResolve}
+        isGeneralWorkspace
+        onOpenPermissions={onOpenPermissions}
+      />,
+    );
+    expect(screen.getByTestId("interrupt-allow-project")).toHaveTextContent("Always allow");
+    fireEvent.click(screen.getByTestId("interrupt-permissions-settings-btn"));
+    expect(onOpenPermissions).toHaveBeenCalledTimes(1);
 
     fireEvent.click(screen.getByTestId("interrupt-add-note-btn"));
     fireEvent.change(screen.getByTestId("interrupt-note-input"), {

@@ -5,6 +5,7 @@ import type {
   InterruptResponse_Deserialize,
   SessionAgentState,
 } from "../../bindings/tauri";
+import { GENERAL_PROJECT_ID } from "../../lib/ipc";
 import {
   useActiveLiveStreamStore,
   useAppSelector,
@@ -14,6 +15,7 @@ import { InterruptCard } from "../interrupts/InterruptCard";
 import type { SelectedModel, ToolActivityItem, TurnMetadata } from "./chatModels";
 import { MessageBubble, StreamingAssistantBubble } from "./MessageBubble";
 import { buildFallbackMailRoute } from "./sessionMail";
+import { clampSplitPaneWidth } from "./splitPaneBounds";
 import { buildMergedTranscriptItems, type TranscriptRenderItem } from "./transcriptItems";
 
 const SPLIT_WIDTH_STORAGE_KEY = "seri.splitPaneWidthPx";
@@ -31,12 +33,12 @@ function loadStoredSplitWidth(): number {
     const raw = window.localStorage.getItem(SPLIT_WIDTH_STORAGE_KEY);
     const parsed = raw ? Number.parseInt(raw, 10) : Number.NaN;
     if (Number.isFinite(parsed) && parsed >= MIN_SPLIT_WIDTH_PX) {
-      return Math.min(parsed, Math.round(window.innerWidth * MAX_SPLIT_VIEWPORT_RATIO));
+      return clampSplitPaneWidth(parsed, MIN_SPLIT_WIDTH_PX, MAX_SPLIT_VIEWPORT_RATIO);
     }
   } catch {
     // Ignore storage unavailability.
   }
-  return DEFAULT_SPLIT_WIDTH_PX;
+  return clampSplitPaneWidth(DEFAULT_SPLIT_WIDTH_PX, MIN_SPLIT_WIDTH_PX, MAX_SPLIT_VIEWPORT_RATIO);
 }
 
 interface SplitLiveTurnRegionProps {
@@ -74,6 +76,7 @@ const SplitLiveTurnRegion = memo(function SplitLiveTurnRegion({
           stream={streamState}
           toolEvents={liveToolEvents}
           onOpenFile={onOpenFile}
+          onContentGrowth={onLiveContentChange}
         />
       )}
       {!streamState?.turnActive && agentState === "working" && (
@@ -97,6 +100,7 @@ export function SplitSessionPane({ sessionId }: { sessionId: string }) {
   const sessionTurnMeta = useAppSelector((s) => s.turnMetaBySession[sessionId] ?? EMPTY_TURN_META);
   const pendingInterrupt = useAppSelector((s) => s.pendingInterruptBySession[sessionId] ?? null);
   const activeSessionId = useAppSelector((s) => s.activeSessionId);
+  const sidebarOpen = useAppSelector((s) => s.sidebarOpen);
   const selectedModel = useAppSelector((s) => s.selectedModel);
   const selectedEffort = useAppSelector((s) => s.selectedEffort);
 
@@ -106,6 +110,7 @@ export function SplitSessionPane({ sessionId }: { sessionId: string }) {
   const resolveInterrupt = useAppSelector((s) => s.resolveInterrupt);
   const forkFromMessage = useAppSelector((s) => s.forkFromMessage);
   const openPathInOs = useAppSelector((s) => s.openPathInOs);
+  const openSettings = useAppSelector((s) => s.openSettings);
 
   const [quickDraft, setQuickDraft] = useState("");
   const [sending, setSending] = useState(false);
@@ -113,7 +118,15 @@ export function SplitSessionPane({ sessionId }: { sessionId: string }) {
   const [resizing, setResizing] = useState(false);
   const sectionRef = useRef<HTMLElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const [scrollContentEl, setScrollContentEl] = useState<HTMLDivElement | null>(null);
+  const stickToBottomRef = useRef(true);
+  const programmaticScrollRef = useRef(false);
+  const lastScrollTopRef = useRef(0);
+  const lastScrollHeightRef = useRef(0);
   const scrollRafRef = useRef<number | null>(null);
+  const scrollSettleRafRef = useRef<number | null>(null);
+  const scrollReadRafRef = useRef<number | null>(null);
+  const prevTurnActiveRef = useRef(turnActive);
   const latestWidthRef = useRef(paneWidthPx);
   latestWidthRef.current = paneWidthPx;
 
@@ -133,39 +146,185 @@ export function SplitSessionPane({ sessionId }: { sessionId: string }) {
     return built;
   }, [messages, sessionId, sessionTurnMeta]);
 
-  const scheduleScrollToBottom = useCallback(() => {
-    if (scrollRafRef.current !== null) return;
-    scrollRafRef.current = window.requestAnimationFrame(() => {
+  const cancelScheduledScroll = useCallback(() => {
+    if (scrollRafRef.current !== null) {
+      window.cancelAnimationFrame(scrollRafRef.current);
       scrollRafRef.current = null;
+    }
+    if (scrollSettleRafRef.current !== null) {
+      window.cancelAnimationFrame(scrollSettleRafRef.current);
+      scrollSettleRafRef.current = null;
+    }
+  }, []);
+
+  const detachAutoScroll = useCallback(() => {
+    stickToBottomRef.current = false;
+    programmaticScrollRef.current = false;
+    cancelScheduledScroll();
+  }, [cancelScheduledScroll]);
+
+  const applyScrollToBottom = useCallback(() => {
+    const el = scrollRef.current;
+    if (!el || !stickToBottomRef.current) return;
+    programmaticScrollRef.current = true;
+    el.scrollTop = el.scrollHeight;
+    lastScrollTopRef.current = el.scrollTop;
+    lastScrollHeightRef.current = el.scrollHeight;
+  }, []);
+
+  const scheduleScrollToBottom = useCallback(
+    (settleExtraFrame = false) => {
+      if (!stickToBottomRef.current) return;
+      if (scrollRafRef.current === null) {
+        scrollRafRef.current = window.requestAnimationFrame(() => {
+          scrollRafRef.current = null;
+          applyScrollToBottom();
+          if (settleExtraFrame && stickToBottomRef.current) {
+            if (scrollSettleRafRef.current !== null) {
+              window.cancelAnimationFrame(scrollSettleRafRef.current);
+            }
+            scrollSettleRafRef.current = window.requestAnimationFrame(() => {
+              scrollSettleRafRef.current = null;
+              applyScrollToBottom();
+            });
+          }
+        });
+      } else if (settleExtraFrame) {
+        if (scrollSettleRafRef.current !== null) {
+          window.cancelAnimationFrame(scrollSettleRafRef.current);
+        }
+        scrollSettleRafRef.current = window.requestAnimationFrame(() => {
+          scrollSettleRafRef.current = null;
+          applyScrollToBottom();
+        });
+      }
+    },
+    [applyScrollToBottom],
+  );
+
+  const handleWheel = useCallback(
+    (event: React.WheelEvent<HTMLDivElement>) => {
+      if (event.deltaY < 0) {
+        detachAutoScroll();
+      } else if (event.deltaY > 0) {
+        const el = scrollRef.current;
+        if (el) {
+          const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+          if (distanceFromBottom <= 24) {
+            stickToBottomRef.current = true;
+          }
+        }
+      }
+    },
+    [detachAutoScroll],
+  );
+
+  const handlePointerDownScrollArea = useCallback(
+    (event: React.PointerEvent<HTMLDivElement>) => {
       const el = scrollRef.current;
       if (!el) return;
-      el.scrollTop = el.scrollHeight;
+      const rect = el.getBoundingClientRect();
+      if (event.clientX >= rect.left + el.clientWidth) {
+        detachAutoScroll();
+      }
+    },
+    [detachAutoScroll],
+  );
+
+  const handleScroll = useCallback(() => {
+    if (scrollReadRafRef.current !== null) return;
+    scrollReadRafRef.current = window.requestAnimationFrame(() => {
+      scrollReadRafRef.current = null;
+      const el = scrollRef.current;
+      if (!el) return;
+      const currentTop = el.scrollTop;
+      const currentHeight = el.scrollHeight;
+      const distanceFromBottom = currentHeight - currentTop - el.clientHeight;
+      const heightChanged = currentHeight !== lastScrollHeightRef.current;
+      if (programmaticScrollRef.current) {
+        programmaticScrollRef.current = false;
+        lastScrollTopRef.current = currentTop;
+        lastScrollHeightRef.current = currentHeight;
+        return;
+      }
+      const scrolledDown = currentTop > lastScrollTopRef.current + 1;
+      const scrolledUp = currentTop < lastScrollTopRef.current - 1;
+      if (scrolledUp && !heightChanged) {
+        detachAutoScroll();
+      } else if (scrolledDown && distanceFromBottom <= 16) {
+        stickToBottomRef.current = true;
+      }
+      lastScrollTopRef.current = currentTop;
+      lastScrollHeightRef.current = currentHeight;
     });
-  }, []);
+  }, [detachAutoScroll]);
 
   useEffect(() => {
     return () => {
-      if (scrollRafRef.current !== null) {
-        window.cancelAnimationFrame(scrollRafRef.current);
-        scrollRafRef.current = null;
+      cancelScheduledScroll();
+      if (scrollReadRafRef.current !== null) {
+        window.cancelAnimationFrame(scrollReadRafRef.current);
+        scrollReadRafRef.current = null;
       }
     };
-  }, []);
+  }, [cancelScheduledScroll]);
 
   const lastItemCount = transcriptItems.length;
   useEffect(() => {
+    const turnStarted = !prevTurnActiveRef.current && turnActive;
+    const turnEnded = prevTurnActiveRef.current && !turnActive;
+    prevTurnActiveRef.current = turnActive;
     void lastItemCount;
-    scheduleScrollToBottom();
-  }, [lastItemCount, scheduleScrollToBottom]);
+    if (turnStarted) {
+      stickToBottomRef.current = true;
+    }
+    if (turnEnded && stickToBottomRef.current) {
+      applyScrollToBottom();
+      scheduleScrollToBottom(true);
+      return;
+    }
+    scheduleScrollToBottom(turnStarted);
+  }, [applyScrollToBottom, lastItemCount, scheduleScrollToBottom, turnActive]);
+
+  useEffect(() => {
+    if (!scrollContentEl || typeof ResizeObserver === "undefined") {
+      return;
+    }
+    const observer = new ResizeObserver(() => {
+      if (stickToBottomRef.current) {
+        scheduleScrollToBottom();
+      }
+    });
+    observer.observe(scrollContentEl);
+    return () => observer.disconnect();
+  }, [scheduleScrollToBottom, scrollContentEl]);
+
+  useEffect(() => {
+    void sidebarOpen;
+    const reclamp = () => {
+      const containerW = sectionRef.current?.parentElement?.clientWidth ?? window.innerWidth;
+      setPaneWidthPx((prev) =>
+        clampSplitPaneWidth(prev, MIN_SPLIT_WIDTH_PX, MAX_SPLIT_VIEWPORT_RATIO, containerW),
+      );
+    };
+    const raf = window.requestAnimationFrame(reclamp);
+    window.addEventListener("resize", reclamp);
+    return () => {
+      window.cancelAnimationFrame(raf);
+      window.removeEventListener("resize", reclamp);
+    };
+  }, [sidebarOpen]);
 
   useEffect(() => {
     if (!resizing) return;
     const handlePointerMove = (event: PointerEvent) => {
-      const maxPx = Math.max(
+      const containerW = sectionRef.current?.parentElement?.clientWidth ?? window.innerWidth;
+      const next = clampSplitPaneWidth(
+        window.innerWidth - event.clientX,
         MIN_SPLIT_WIDTH_PX,
-        Math.round(window.innerWidth * MAX_SPLIT_VIEWPORT_RATIO),
+        MAX_SPLIT_VIEWPORT_RATIO,
+        containerW,
       );
-      const next = Math.min(maxPx, Math.max(MIN_SPLIT_WIDTH_PX, window.innerWidth - event.clientX));
       latestWidthRef.current = next;
       sectionRef.current?.style.setProperty("--split-pane-width", `${next}px`);
     };
@@ -351,8 +510,11 @@ export function SplitSessionPane({ sessionId }: { sessionId: string }) {
 
       <div
         ref={scrollRef}
+        onScroll={handleScroll}
+        onWheel={handleWheel}
+        onPointerDown={handlePointerDownScrollArea}
         data-streaming={turnActive ? "true" : "false"}
-        className="flex-1 overflow-x-hidden overflow-y-auto px-4 py-4"
+        className="flex-1 overflow-x-hidden overflow-y-auto px-4 py-4 [overflow-anchor:none]"
       >
         {transcriptItems.length === 0 &&
         !turnActive &&
@@ -363,11 +525,11 @@ export function SplitSessionPane({ sessionId }: { sessionId: string }) {
             No messages yet.
           </p>
         ) : (
-          <div className="flex min-w-0 flex-col gap-5">
-            {transcriptItems.map((item) => (
+          <div ref={setScrollContentEl} className="flex min-w-0 flex-col gap-5">
+            {transcriptItems.map((item, idx) => (
               <div
                 key={`${sessionId}-${item.key}`}
-                className="ds-transcript-row flex min-w-0 flex-col"
+                className={`${idx < transcriptItems.length - 2 ? "ds-transcript-row " : ""}flex min-w-0 flex-col`}
               >
                 {item.kind === "user" ? (
                   <MessageBubble
@@ -398,7 +560,12 @@ export function SplitSessionPane({ sessionId }: { sessionId: string }) {
               onLiveContentChange={scheduleScrollToBottom}
             />
             {pendingInterrupt && (
-              <InterruptCard request={pendingInterrupt} onResolve={handleResolveInterrupt} />
+              <InterruptCard
+                request={pendingInterrupt}
+                onResolve={handleResolveInterrupt}
+                isGeneralWorkspace={session.projectId === GENERAL_PROJECT_ID}
+                onOpenPermissions={() => openSettings("permissions")}
+              />
             )}
           </div>
         )}
