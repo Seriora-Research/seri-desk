@@ -7,8 +7,9 @@ use std::time::Duration;
 use reqwest::Client;
 use serde_json::{json, Value};
 use seri_core::{
-    CoreError, DenialKind, DoneReason, InterruptGate, InterruptRequest, InterruptResponse,
-    PermissionDecisionKind, ToolCallContext, ToolExecutionOutcome, ToolExecutor,
+    BrowserHandoffAction, BrowserHandoffReason, CoreError, DenialKind, DoneReason, InterruptGate,
+    InterruptRequest, InterruptResponse, PermissionDecisionKind, ToolCallContext,
+    ToolExecutionOutcome, ToolExecutor,
 };
 use seri_providers::ToolDefinition;
 use tokio::sync::Mutex;
@@ -579,6 +580,15 @@ impl ToolSuite {
             return ToolExecutionOutcome::Error {
                 message: "Tool execution cancelled.".to_string(),
             };
+        }
+
+        if name == "browser_request_human" {
+            let outcome = self
+                .exec_browser_request_human(arguments, &ctx, &cancel)
+                .await;
+            return self
+                .apply_post_tool_hook(name, arguments, &ctx, &cancel, outcome)
+                .await;
         }
 
         let roots = match self.check_permission(name, arguments, &ctx, &cancel).await {
@@ -2055,6 +2065,160 @@ impl ToolSuite {
         }
     }
 
+    async fn exec_browser_request_human(
+        &self,
+        args: &Value,
+        ctx: &ToolCallContext,
+        cancel: &CancellationToken,
+    ) -> ToolExecutionOutcome {
+        let Some(browser) = &self.browser_manager else {
+            return ToolExecutionOutcome::Error {
+                message: "Native Browser is not configured for this session.".to_string(),
+            };
+        };
+
+        let reason = match str_arg(args, "reason")
+            .unwrap_or("manual-step")
+            .trim()
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "login" | "sign-in" | "signin" | "auth" | "2fa" => BrowserHandoffReason::Login,
+            "captcha" | "verification" | "challenge" => BrowserHandoffReason::Captcha,
+            "payment" | "checkout" | "pay" => BrowserHandoffReason::Payment,
+            "confirmation" | "confirm" | "review" => BrowserHandoffReason::Confirmation,
+            _ => BrowserHandoffReason::ManualStep,
+        };
+
+        let title = str_arg(args, "title")
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| match reason {
+                BrowserHandoffReason::Login => "Sign in to continue".to_string(),
+                BrowserHandoffReason::Captcha => "Complete verification".to_string(),
+                BrowserHandoffReason::Payment => "Review and complete payment".to_string(),
+                BrowserHandoffReason::Confirmation => "Review and confirm in browser".to_string(),
+                BrowserHandoffReason::ManualStep => "Your turn in the browser".to_string(),
+            });
+
+        let instructions = str_arg(args, "instructions")
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| {
+                "Complete this step in the live browser view, then click Done, continue."
+                    .to_string()
+            });
+
+        let current_url = browser.current_url_for_session(&ctx.session_id).await;
+        if let Some(cb) = &self.on_browser_changed {
+            cb(ctx, true, current_url.as_deref());
+        }
+
+        let interrupt_id = Uuid::new_v4().to_string();
+        let request = InterruptRequest::BrowserHandoff {
+            interrupt_id: interrupt_id.clone(),
+            reason,
+            title: title.clone(),
+            instructions,
+            current_url,
+        };
+        if let Some(cb) = &self.on_interrupt {
+            cb(ctx, InterruptLifecycleEvent::Requested(request.clone()));
+        }
+
+        let response = self
+            .interrupt_gate
+            .request(&ctx.session_id, request, cancel)
+            .await;
+
+        if let Some(cb) = &self.on_interrupt {
+            cb(
+                ctx,
+                InterruptLifecycleEvent::Resolved {
+                    interrupt_id: interrupt_id.clone(),
+                },
+            );
+        }
+
+        match response {
+            Ok(InterruptResponse::BrowserHandoffDecision { action, note }) => {
+                let user_note = note
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(|n| format!("User note: {n}\n"))
+                    .unwrap_or_default();
+                match action {
+                    BrowserHandoffAction::Continue => {
+                        let fresh_state = match browser.snapshot(&ctx.session_id).await {
+                            Ok(snap) => {
+                                if let Some(cb) = &self.on_browser_changed {
+                                    cb(ctx, true, Some(&snap.url));
+                                }
+                                let (sanitized, _) = match &self.browser_text_sanitizer {
+                                    Some(f) => f(&snap.tree_text),
+                                    None => (
+                                        seri_storage::redact::redact_text(&snap.tree_text).text,
+                                        None,
+                                    ),
+                                };
+                                let redacted_title =
+                                    seri_storage::redact::redact_text(&snap.title).text;
+                                let safe_origin = snap
+                                    .url
+                                    .replace('&', "&amp;")
+                                    .replace('"', "&quot;")
+                                    .replace('<', "&lt;")
+                                    .replace('>', "&gt;");
+                                let safe_title = redacted_title
+                                    .replace('&', "&amp;")
+                                    .replace('"', "&quot;")
+                                    .replace('<', "&lt;")
+                                    .replace('>', "&gt;");
+                                let safe_body = sanitized
+                                    .replace("</browser_page_content>", "<\\/browser_page_content>");
+                                format!(
+                                    "<browser_page_content origin=\"{safe_origin}\" title=\"{safe_title}\" interactive_refs=\"{}\" untrusted=\"true\">\n{safe_body}\n</browser_page_content>",
+                                    snap.element_count
+                                )
+                            }
+                            Err(_) => {
+                                let url = browser
+                                    .current_url_for_session(&ctx.session_id)
+                                    .await
+                                    .unwrap_or_else(|| "about:blank".to_string());
+                                format!("Current URL: {url}\nCall browser_snapshot to inspect updated elements.")
+                            }
+                        };
+                        ToolExecutionOutcome::Ok {
+                            output_preview: format!("Continued after handoff ({title})"),
+                            output: cap_tool_result(&format!(
+                                "User completed the manual browser step and returned control.\n{user_note}{fresh_state}"
+                            )),
+                        }
+                    }
+                    BrowserHandoffAction::Cancel => ToolExecutionOutcome::Ok {
+                        output_preview: format!("User cancelled handoff ({title})"),
+                        output: format!(
+                            "User cancelled the manual browser step ({title}).\n{user_note}Do not retry the blocked action; acknowledge cancellation concisely and ask how the user wants to proceed."
+                        ),
+                    },
+                }
+            }
+            Err(CoreError::Cancelled) => ToolExecutionOutcome::Error {
+                message: "Browser handoff cancelled.".to_string(),
+            },
+            Err(err) => ToolExecutionOutcome::Error {
+                message: format!("Browser handoff aborted: {err}"),
+            },
+            Ok(_) => ToolExecutionOutcome::Error {
+                message: "Unexpected interrupt response variant for browser handoff.".to_string(),
+            },
+        }
+    }
+
     async fn exec_browser_type(
         &self,
         args: &Value,
@@ -2599,6 +2763,31 @@ pub fn builtin_tool_definitions() -> Vec<ToolDefinition> {
             }),
         },
         ToolDefinition {
+            name: "browser_request_human".to_string(),
+            description: "Hand interactive browser control to the user in the live split view and pause until they click 'Done, continue' or 'Cancel'. Use immediately whenever a page requires login/2FA, a CAPTCHA/anti-bot verification, final payment/checkout confirmation, or any sensitive manual step. Automatically returns a fresh post-handoff page snapshot when the user continues."
+                .to_string(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "reason": {
+                        "type": "string",
+                        "enum": ["login", "captcha", "payment", "confirmation", "manual-step"],
+                        "description": "Category of the manual step."
+                    },
+                    "title": {
+                        "type": "string",
+                        "description": "Short 3-6 word headline shown in the browser handoff bar (e.g. 'Sign in to PedidosYa' or 'Confirm flight booking ($420)')."
+                    },
+                    "instructions": {
+                        "type": "string",
+                        "description": "Concise 1-2 sentence guidance telling the user exactly what to do before clicking 'Done, continue'."
+                    }
+                },
+                "required": ["reason", "title", "instructions"],
+                "additionalProperties": false
+            }),
+        },
+        ToolDefinition {
             name: "browser_close".to_string(),
             description: "Close the session's active browser tab/instance."
                 .to_string(),
@@ -2637,6 +2826,7 @@ fn is_builtin_tool_name(name: &str) -> bool {
             | "browser_wait"
             | "browser_scroll"
             | "browser_screenshot"
+            | "browser_request_human"
             | "browser_close"
     )
 }
@@ -2958,6 +3148,7 @@ mod tests {
                 "browser_wait",
                 "browser_scroll",
                 "browser_screenshot",
+                "browser_request_human",
                 "browser_close",
             ]
         );

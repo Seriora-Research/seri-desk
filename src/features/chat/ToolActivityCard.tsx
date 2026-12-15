@@ -68,6 +68,7 @@ function toolIcon(name: string) {
     case "browser_wait":
     case "browser_scroll":
     case "browser_screenshot":
+    case "browser_request_human":
     case "browser_close":
       return Globe;
     case "dispatch_subagents":
@@ -323,6 +324,14 @@ function formatToolRowLabel(
         target: "viewport",
         tooltip: null,
       };
+    case "browser_request_human": {
+      const title = args ? nonEmptyString(args.title) : null;
+      return {
+        verb: "Handed off to you",
+        target: title ?? "browser step",
+        tooltip: title,
+      };
+    }
     case "browser_close":
       return {
         verb: "Closed browser",
@@ -521,6 +530,7 @@ const TOOLS_WITH_SELF_EXPLANATORY_ROW = new Set([
   "browser_wait",
   "browser_scroll",
   "browser_screenshot",
+  "browser_request_human",
   "browser_close",
   "lsp_diagnostics",
   "lsp_definition",

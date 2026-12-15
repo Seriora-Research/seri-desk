@@ -518,6 +518,10 @@ export type BrowserConfig_Serialize = {
 	customBinaryPath: string | null,
 };
 
+export type BrowserHandoffAction = "continue" | "cancel";
+
+export type BrowserHandoffReason = "login" | "captcha" | "payment" | "confirmation" | "manual-step";
+
 export type BrowserInputEvent = BrowserInputEvent_Serialize | BrowserInputEvent_Deserialize;
 
 export type BrowserInputEvent_Deserialize = { kind: "mouseMove"; x: number | null; y: number | null; buttons?: number } | { kind: "mouseDown"; x: number | null; y: number | null; button: string; clickCount: number } | { kind: "mouseUp"; x: number | null; y: number | null; button: string; clickCount: number } | { kind: "wheel"; x: number | null; y: number | null; deltaX: number | null; deltaY: number | null } | { kind: "keyDown"; key: string; code: string; text?: string | null; modifiers: number } | { kind: "keyUp"; key: string; code: string; modifiers: number } | { kind: "insertText"; text: string };
@@ -1066,15 +1070,15 @@ export type HooksTrustStatusView_Serialize = {
 
 export type InterruptRequest = InterruptRequest_Serialize | InterruptRequest_Deserialize;
 
-export type InterruptRequest_Deserialize = { kind: "permission-approval"; interruptId: string; callId: string; toolName: string; category: string; summary: string; detail: string; allowProjectGrant: boolean; suggestedShellPrefix?: string | null } | { kind: "ask-user"; interruptId: string; question: string; options: string[]; allowOther: boolean; multiSelect: boolean } | { kind: "plan-questions"; interruptId: string; questions: PlanQuestionPrompt[] } | { kind: "plan-review"; interruptId: string; planId: string; title: string; markdown: string };
+export type InterruptRequest_Deserialize = { kind: "permission-approval"; interruptId: string; callId: string; toolName: string; category: string; summary: string; detail: string; allowProjectGrant: boolean; suggestedShellPrefix?: string | null } | { kind: "ask-user"; interruptId: string; question: string; options: string[]; allowOther: boolean; multiSelect: boolean } | { kind: "plan-questions"; interruptId: string; questions: PlanQuestionPrompt[] } | { kind: "plan-review"; interruptId: string; planId: string; title: string; markdown: string } | { kind: "browser-handoff"; interruptId: string; reason: BrowserHandoffReason; title: string; instructions: string; currentUrl?: string | null };
 
-export type InterruptRequest_Serialize = { kind: "permission-approval"; interruptId: string; callId: string; toolName: string; category: string; summary: string; detail: string; allowProjectGrant: boolean; suggestedShellPrefix: string | null } | { kind: "ask-user"; interruptId: string; question: string; options: string[]; allowOther: boolean; multiSelect: boolean } | { kind: "plan-questions"; interruptId: string; questions: PlanQuestionPrompt[] } | { kind: "plan-review"; interruptId: string; planId: string; title: string; markdown: string };
+export type InterruptRequest_Serialize = { kind: "permission-approval"; interruptId: string; callId: string; toolName: string; category: string; summary: string; detail: string; allowProjectGrant: boolean; suggestedShellPrefix: string | null } | { kind: "ask-user"; interruptId: string; question: string; options: string[]; allowOther: boolean; multiSelect: boolean } | { kind: "plan-questions"; interruptId: string; questions: PlanQuestionPrompt[] } | { kind: "plan-review"; interruptId: string; planId: string; title: string; markdown: string } | { kind: "browser-handoff"; interruptId: string; reason: BrowserHandoffReason; title: string; instructions: string; currentUrl: string | null };
 
 export type InterruptResponse = InterruptResponse_Serialize | InterruptResponse_Deserialize;
 
-export type InterruptResponse_Deserialize = { kind: "permission-decision"; decision: PermissionDecisionKind; note?: string | null; grantedPrefix?: string | null } | { kind: "ask-user-answer"; selected: string[]; otherText?: string | null; cancelled: boolean } | { kind: "plan-questions-answer"; answers: PlanQuestionAnswer_Deserialize[]; cancelled: boolean } | { kind: "plan-review-decision"; action: PlanReviewAction; feedback?: string | null };
+export type InterruptResponse_Deserialize = { kind: "permission-decision"; decision: PermissionDecisionKind; note?: string | null; grantedPrefix?: string | null } | { kind: "ask-user-answer"; selected: string[]; otherText?: string | null; cancelled: boolean } | { kind: "plan-questions-answer"; answers: PlanQuestionAnswer_Deserialize[]; cancelled: boolean } | { kind: "plan-review-decision"; action: PlanReviewAction; feedback?: string | null } | { kind: "browser-handoff-decision"; action: BrowserHandoffAction; note?: string | null };
 
-export type InterruptResponse_Serialize = { kind: "permission-decision"; decision: PermissionDecisionKind; note: string | null; grantedPrefix: string | null } | { kind: "ask-user-answer"; selected: string[]; otherText: string | null; cancelled: boolean } | { kind: "plan-questions-answer"; answers: PlanQuestionAnswer_Serialize[]; cancelled: boolean } | { kind: "plan-review-decision"; action: PlanReviewAction; feedback: string | null };
+export type InterruptResponse_Serialize = { kind: "permission-decision"; decision: PermissionDecisionKind; note: string | null; grantedPrefix: string | null } | { kind: "ask-user-answer"; selected: string[]; otherText: string | null; cancelled: boolean } | { kind: "plan-questions-answer"; answers: PlanQuestionAnswer_Serialize[]; cancelled: boolean } | { kind: "plan-review-decision"; action: PlanReviewAction; feedback: string | null } | { kind: "browser-handoff-decision"; action: BrowserHandoffAction; note: string | null };
 
 export type IsolationLevel = IsolationLevel_Serialize | IsolationLevel_Deserialize;
 
