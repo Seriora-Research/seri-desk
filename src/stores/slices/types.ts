@@ -15,7 +15,10 @@ import type {
   ArenaRunView_Serialize,
   AttachedImageView,
   BrowserConfig_Deserialize,
+  BrowserInputEvent_Deserialize,
+  BrowserNavDirection,
   BrowserRuntimeStatus_Serialize,
+  BrowserViewportState,
   CatalogModel_Serialize,
   CheckpointRecord,
   CodexOAuthConfig,
@@ -201,6 +204,29 @@ export interface BrowserStateChangedEvent {
   currentUrl: string | null;
 }
 
+export interface BrowserScreencastFrameEvent {
+  sessionId: string;
+  dataBase64: string;
+  mime: string;
+  deviceWidth: number;
+  deviceHeight: number;
+  pageScaleFactor: number;
+  scrollOffsetX: number;
+  scrollOffsetY: number;
+  timestampMs: number;
+  url: string;
+  title: string;
+}
+
+export interface BrowserActionPulseEvent {
+  sessionId: string;
+  kind: string;
+  x: number | null;
+  y: number | null;
+  label: string | null;
+  timestampMs: number;
+}
+
 export interface MemoryUpdatedEvent {
   projectId: string | null;
   autoSavedCount: number;
@@ -263,6 +289,8 @@ export interface AppState {
   browserStatus: BrowserRuntimeStatus_Serialize | null;
   browserLoading: boolean;
   activeBrowserUrlBySession: Record<string, string>;
+  browserSplitOpen: boolean;
+  browserSplitDismissedBySession: Record<string, boolean>;
   credentialAccounts: CredentialAccountsOverview_Serialize | null;
   credentialAccountsLoading: boolean;
   localDiscoveries: LocalEndpointDiscovery_Serialize[];
@@ -410,6 +438,26 @@ export interface AppActions {
   ) => Promise<BrowserRuntimeStatus_Serialize>;
   closeSessionBrowser: (sessionId: string) => Promise<BrowserRuntimeStatus_Serialize>;
   handleBrowserStateChanged: (event: BrowserStateChangedEvent) => void;
+  openBrowserSplit: () => void;
+  closeBrowserSplit: () => void;
+  toggleBrowserSplit: () => void;
+  startBrowserScreencast: (
+    sessionId: string,
+    maxWidth?: number | null,
+    maxHeight?: number | null,
+  ) => Promise<BrowserViewportState>;
+  stopBrowserScreencast: (sessionId: string) => Promise<void>;
+  browserNavigateUrl: (sessionId: string, url: string) => Promise<BrowserViewportState>;
+  browserNavigateHistory: (
+    sessionId: string,
+    direction: BrowserNavDirection,
+  ) => Promise<BrowserViewportState>;
+  browserDispatchInput: (sessionId: string, event: BrowserInputEvent_Deserialize) => Promise<void>;
+  browserResizeViewport: (
+    sessionId: string,
+    width: number,
+    height: number,
+  ) => Promise<BrowserViewportState>;
   updateGrokOauthConfig: (config: GrokOAuthConfig) => Promise<GrokOAuthConfig>;
   updateCodexOauthConfig: (config: CodexOAuthConfig) => Promise<CodexOAuthConfig>;
   startGrokDeviceFlow: () => Promise<DeviceFlowChallenge>;
@@ -799,6 +847,7 @@ export function evictSessionData(state: AppState, sessionId: string): Partial<Ap
     subagentsBySession: omitKey(state.subagentsBySession, sessionId),
     sessionMailBySession: omitKey(state.sessionMailBySession, sessionId),
     activeBrowserUrlBySession: omitKey(state.activeBrowserUrlBySession, sessionId),
+    browserSplitDismissedBySession: omitKey(state.browserSplitDismissedBySession, sessionId),
     worktreeStatusBySession: omitKey(state.worktreeStatusBySession, sessionId),
     compactingBySession: omitKey(state.compactingBySession, sessionId),
     pendingInterruptBySession: omitKey(state.pendingInterruptBySession, sessionId),
@@ -1098,6 +1147,8 @@ export function createInitialAppState(runtime: RuntimeMode): AppState {
     browserStatus: null,
     browserLoading: false,
     activeBrowserUrlBySession: {},
+    browserSplitOpen: false,
+    browserSplitDismissedBySession: {},
     credentialAccounts: null,
     credentialAccountsLoading: false,
     localDiscoveries: [],
@@ -1410,6 +1461,15 @@ export type ExtensionsSlice = Pick<
   | "updateBrowserConfig"
   | "closeSessionBrowser"
   | "handleBrowserStateChanged"
+  | "openBrowserSplit"
+  | "closeBrowserSplit"
+  | "toggleBrowserSplit"
+  | "startBrowserScreencast"
+  | "stopBrowserScreencast"
+  | "browserNavigateUrl"
+  | "browserNavigateHistory"
+  | "browserDispatchInput"
+  | "browserResizeViewport"
   | "loadPermissionPolicy"
   | "savePermissionPolicy"
   | "resetProjectPermissionPolicy"

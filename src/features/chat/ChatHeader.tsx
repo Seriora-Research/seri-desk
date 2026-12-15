@@ -44,6 +44,7 @@ export const ChatHeader = memo(function ChatHeader() {
   const activeBrowserUrl = useAppSelector((s) =>
     s.activeSessionId ? (s.activeBrowserUrlBySession[s.activeSessionId] ?? null) : null,
   );
+  const browserSplitOpen = useAppSelector((s) => s.browserSplitOpen);
   const transcript = useAppSelector((s) =>
     s.activeSessionId ? s.transcriptsBySession[s.activeSessionId] : undefined,
   );
@@ -77,6 +78,7 @@ export const ChatHeader = memo(function ChatHeader() {
   const applySessionWorktree = useAppSelector((s) => s.applySessionWorktree);
   const discardSessionWorktree = useAppSelector((s) => s.discardSessionWorktree);
   const closeSessionBrowser = useAppSelector((s) => s.closeSessionBrowser);
+  const toggleBrowserSplit = useAppSelector((s) => s.toggleBrowserSplit);
   const compileSessionToReflex = useAppSelector((s) => s.compileSessionToReflex);
   const updateSessionAgentConfig = useAppSelector((s) => s.updateSessionAgentConfig);
 
@@ -542,23 +544,38 @@ export const ChatHeader = memo(function ChatHeader() {
               <div
                 data-testid="browser-active-pill"
                 title={`Active browser session: ${activeBrowserUrl}`}
-                className="ds-border mr-1.5 flex items-center gap-1.5 rounded-full bg-[var(--ds-bg-elevated)] px-2 py-0.5 text-[11px]"
+                className={`mr-1.5 flex items-center gap-0.5 rounded-full py-0.5 pr-1 pl-1.5 text-[11px] transition-colors ${
+                  browserSplitOpen
+                    ? "ds-border bg-[var(--ds-bg-hover)] ring-1 ring-[var(--ds-border-strong)]"
+                    : "ds-border bg-[var(--ds-bg-elevated)]"
+                }`}
               >
-                <span className="h-2 w-2 shrink-0 rounded-full bg-[var(--ds-status-green-mid)]" />
-                <Globe
-                  className="h-3 w-3 shrink-0 text-[var(--ds-text-secondary)]"
-                  strokeWidth={1.6}
-                />
-                <span className="text-[11px] font-medium text-[var(--ds-text-primary)]">
-                  Browser
-                </span>
+                <button
+                  type="button"
+                  data-testid="browser-split-toggle-btn"
+                  aria-pressed={browserSplitOpen}
+                  title={
+                    browserSplitOpen
+                      ? "Hide live browser split view"
+                      : "Show live browser split view"
+                  }
+                  onClick={toggleBrowserSplit}
+                  className="ds-focus-ring flex cursor-pointer items-center gap-1.5 rounded-full px-1 py-0.5 text-[11px] font-medium text-[var(--ds-text-primary)] transition-colors hover:opacity-85"
+                >
+                  <span className="h-2 w-2 shrink-0 rounded-full bg-[var(--ds-status-green-mid)]" />
+                  <Globe
+                    className="h-3 w-3 shrink-0 text-[var(--ds-text-secondary)]"
+                    strokeWidth={1.6}
+                  />
+                  <span>Browser</span>
+                </button>
                 <button
                   type="button"
                   data-testid="browser-close-btn"
                   aria-label="Close session browser"
                   title="Close browser and remove ephemeral profile"
                   onClick={() => void closeSessionBrowser(activeSession.id)}
-                  className="ml-0.5 cursor-pointer rounded-full p-0.5 text-[var(--ds-text-muted)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
+                  className="cursor-pointer rounded-full p-0.5 text-[var(--ds-text-muted)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
                 >
                   <X className="h-3 w-3" strokeWidth={1.75} />
                 </button>

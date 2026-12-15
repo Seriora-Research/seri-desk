@@ -8,7 +8,9 @@ import type {
   ArenaDefaultsConfig_Serialize,
   ArenaRunView_Serialize,
   AttachedImageView,
+  BrowserNavDirection,
   BrowserRuntimeStatus_Serialize,
+  BrowserViewportState,
   CatalogModel_Serialize,
   ChatMessageView_Serialize,
   CheckpointRecord,
@@ -3942,6 +3944,72 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
       return {
         ...browserStatus,
         activeSessions: browserStatus.activeSessions.map((s) => ({ ...s })),
+      };
+    },
+    async startBrowserScreencast(sessionId, maxWidth, maxHeight): Promise<BrowserViewportState> {
+      const active = browserStatus.activeSessions.find((s) => s.sessionId === sessionId);
+      return {
+        sessionId,
+        url: active?.currentUrl ?? "https://example.com",
+        title: active?.title ?? "Preview Browser",
+        canGoBack: false,
+        canGoForward: false,
+        viewportWidth: maxWidth ?? 1280,
+        viewportHeight: maxHeight ?? 800,
+        streaming: true,
+      };
+    },
+    async stopBrowserScreencast(_sessionId) {
+      // No-op in preview mode.
+    },
+    async browserNavigateUrl(sessionId, url): Promise<BrowserViewportState> {
+      browserStatus = {
+        ...browserStatus,
+        activeSessions: browserStatus.activeSessions.map((s) =>
+          s.sessionId === sessionId ? { ...s, currentUrl: url } : s,
+        ),
+      };
+      return {
+        sessionId,
+        url,
+        title: url,
+        canGoBack: true,
+        canGoForward: false,
+        viewportWidth: 1280,
+        viewportHeight: 800,
+        streaming: true,
+      };
+    },
+    async browserNavigateHistory(
+      sessionId,
+      _direction: BrowserNavDirection,
+    ): Promise<BrowserViewportState> {
+      const active = browserStatus.activeSessions.find((s) => s.sessionId === sessionId);
+      return {
+        sessionId,
+        url: active?.currentUrl ?? "https://example.com",
+        title: active?.title ?? "Preview Browser",
+        canGoBack: false,
+        canGoForward: false,
+        viewportWidth: 1280,
+        viewportHeight: 800,
+        streaming: true,
+      };
+    },
+    async browserDispatchInput(_sessionId, _event) {
+      // No-op in preview mode.
+    },
+    async browserResizeViewport(sessionId, width, height): Promise<BrowserViewportState> {
+      const active = browserStatus.activeSessions.find((s) => s.sessionId === sessionId);
+      return {
+        sessionId,
+        url: active?.currentUrl ?? "https://example.com",
+        title: active?.title ?? "Preview Browser",
+        canGoBack: false,
+        canGoForward: false,
+        viewportWidth: width,
+        viewportHeight: height,
+        streaming: true,
       };
     },
     async compileReflexFromSession(sessionId) {

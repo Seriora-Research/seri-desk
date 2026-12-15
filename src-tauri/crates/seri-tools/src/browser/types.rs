@@ -107,3 +107,99 @@ pub enum ScrollDirection {
     Up,
     Down,
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "kebab-case")]
+pub enum BrowserNavDirection {
+    Back,
+    Forward,
+    Reload,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum BrowserInputEvent {
+    #[serde(rename_all = "camelCase")]
+    MouseMove {
+        x: f64,
+        y: f64,
+        #[serde(default)]
+        buttons: i32,
+    },
+    #[serde(rename_all = "camelCase")]
+    MouseDown {
+        x: f64,
+        y: f64,
+        button: String,
+        click_count: i32,
+    },
+    #[serde(rename_all = "camelCase")]
+    MouseUp {
+        x: f64,
+        y: f64,
+        button: String,
+        click_count: i32,
+    },
+    #[serde(rename_all = "camelCase")]
+    Wheel {
+        x: f64,
+        y: f64,
+        delta_x: f64,
+        delta_y: f64,
+    },
+    #[serde(rename_all = "camelCase")]
+    KeyDown {
+        key: String,
+        code: String,
+        text: Option<String>,
+        modifiers: i32,
+    },
+    #[serde(rename_all = "camelCase")]
+    KeyUp {
+        key: String,
+        code: String,
+        modifiers: i32,
+    },
+    #[serde(rename_all = "camelCase")]
+    InsertText { text: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct BrowserViewportState {
+    pub session_id: String,
+    pub url: String,
+    pub title: String,
+    pub can_go_back: bool,
+    pub can_go_forward: bool,
+    pub viewport_width: u32,
+    pub viewport_height: u32,
+    pub streaming: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BrowserScreencastFrame {
+    pub session_id: String,
+    pub data_base64: String,
+    pub mime: String,
+    pub device_width: u32,
+    pub device_height: u32,
+    pub page_scale_factor: f64,
+    pub scroll_offset_x: f64,
+    pub scroll_offset_y: f64,
+    pub timestamp_ms: i64,
+    pub url: String,
+    pub title: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BrowserActionEvent {
+    pub session_id: String,
+    pub kind: String,
+    pub x: Option<f64>,
+    pub y: Option<f64>,
+    pub label: Option<String>,
+    pub timestamp_ms: i64,
+}

@@ -9,9 +9,12 @@ pub mod safety;
 pub mod snapshot;
 pub mod types;
 
-pub use cdp::{CdpClient, DEFAULT_CDP_REQUEST_TIMEOUT};
+pub use cdp::{
+    CdpClient, CdpNavUrlCallback, CdpScreencastFrame, DEFAULT_CDP_REQUEST_TIMEOUT,
+    DEFAULT_VIEWPORT_HEIGHT, DEFAULT_VIEWPORT_WIDTH,
+};
 pub use detect::{detect_chromium_browser, install_hint_for_platform};
-pub use manager::BrowserManager;
+pub use manager::{BrowserActionCallback, BrowserManager, BrowserUrlCallback};
 pub use proxy::{BrowserProxyHandle, PINNED_DNS_CACHE_TTL};
 pub use safety::{
     is_active_cdp_port, is_localhost_url, is_sensitive_auth_or_payment_url,
@@ -20,8 +23,9 @@ pub use safety::{
 };
 pub use snapshot::build_ax_snapshot;
 pub use types::{
-    ActiveBrowserSessionView, BrowserConfig, BrowserKind, BrowserPageSummary, BrowserRuntimeStatus,
-    BrowserScreenshot, BrowserScrollResult, BrowserSnapshot, ScrollDirection,
+    ActiveBrowserSessionView, BrowserActionEvent, BrowserConfig, BrowserInputEvent, BrowserKind,
+    BrowserNavDirection, BrowserPageSummary, BrowserRuntimeStatus, BrowserScreencastFrame,
+    BrowserScreenshot, BrowserScrollResult, BrowserSnapshot, BrowserViewportState, ScrollDirection,
     DEFAULT_AX_SNAPSHOT_MAX_CHARS, MAX_CONCURRENT_BROWSER_SESSIONS,
 };
 
@@ -398,6 +402,62 @@ mod tests {
             "[live-cdp] captured real PNG screenshot ({} bytes)",
             shot.png_bytes.len()
         );
+
+        // 5b. Live CDP screencast (real JPEG frame + interactive input + reload + stop)
+        let (viewport, mut frame_rx, initial_frame) = manager
+            .start_screencast(session_id, Some(1280), Some(800), Some(72))
+            .await
+            .unwrap();
+        assert!(viewport.streaming);
+        assert!(viewport.viewport_width >= 320);
+        let init_jpg = base64::engine::general_purpose::STANDARD
+            .decode(
+                &initial_frame
+                    .expect("expected initial JPEG frame")
+                    .data_base64,
+            )
+            .unwrap();
+        assert_eq!(&init_jpg[..3], &[0xFF, 0xD8, 0xFF]);
+
+        // Reload triggers real painted Page.screencastFrame from headless Chromium
+        let (reloaded, _) = manager
+            .navigate_history(session_id, BrowserNavDirection::Reload)
+            .await
+            .unwrap();
+        assert_eq!(reloaded.title, "Seri Live CDP Page");
+        let live_frame = tokio::time::timeout(Duration::from_secs(5), frame_rx.recv())
+            .await
+            .expect("expected live screencast frame after reload")
+            .expect("screencast channel stayed open");
+        let live_jpg = base64::engine::general_purpose::STANDARD
+            .decode(&live_frame.data_base64)
+            .unwrap();
+        assert_eq!(&live_jpg[..3], &[0xFF, 0xD8, 0xFF]);
+        eprintln!(
+            "[live-cdp] received live CDP screencast JPEG ({} bytes, {}x{})",
+            live_jpg.len(),
+            live_frame.device_width,
+            live_frame.device_height
+        );
+
+        manager
+            .dispatch_input(
+                session_id,
+                &BrowserInputEvent::MouseMove {
+                    x: 100.0,
+                    y: 100.0,
+                    buttons: 0,
+                },
+            )
+            .await
+            .unwrap();
+        let (resized, _) = manager
+            .resize_viewport(session_id, 1024, 720, Some(68))
+            .await
+            .unwrap();
+        assert_eq!(resized.viewport_width, 1024);
+        assert_eq!(resized.viewport_height, 720);
+        manager.stop_screencast(session_id).await;
 
         // 6. Close session & verify zero remaining ephemeral temp dirs for this session
         assert!(manager.close_session(session_id).await);
@@ -1082,5 +1142,323 @@ mod tests {
                 .as_ref(),
         ));
         assert_eq!(missing, None);
+    }
+
+    #[tokio::test]
+    async fn cdp_screencast_streams_frames_acks_history_input_and_action_pulses() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let ws_url = format!("ws://{addr}/devtools/page/screencast");
+
+        let recorded_methods: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let recorded_clone = Arc::clone(&recorded_methods);
+        let acked_sessions: Arc<Mutex<Vec<i64>>> = Arc::new(Mutex::new(Vec::new()));
+        let acked_clone = Arc::clone(&acked_sessions);
+        let sample_jpg_b64 =
+            base64::engine::general_purpose::STANDARD.encode(b"\xff\xd8\xff\xe0mock-jpeg");
+        let frame_jpg_b64 = sample_jpg_b64.clone();
+
+        let server_task = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+            let (mut write, mut read) = ws.split();
+            let mut current_idx: i64 = 1;
+            let entries = vec![
+                json!({ "id": 10, "url": "http://127.0.0.1:4173/step-1", "title": "Step 1" }),
+                json!({ "id": 11, "url": "http://127.0.0.1:4173/step-2", "title": "Step 2" }),
+                json!({ "id": 12, "url": "http://127.0.0.1:4173/step-3", "title": "Step 3" }),
+            ];
+
+            while let Some(Ok(Message::Text(text))) = read.next().await {
+                let req: Value = serde_json::from_str(&text).unwrap();
+                let id = req.get("id").and_then(Value::as_u64).unwrap();
+                let method = req.get("method").and_then(Value::as_str).unwrap_or("");
+                recorded_clone.lock().unwrap().push(method.to_string());
+
+                let result = match method {
+                    "Page.startScreencast" => {
+                        write
+                            .send(Message::Text(
+                                json!({ "id": id, "result": {} }).to_string().into(),
+                            ))
+                            .await
+                            .unwrap();
+                        write
+                            .send(Message::Text(
+                                json!({
+                                    "method": "Page.screencastFrame",
+                                    "params": {
+                                        "data": frame_jpg_b64,
+                                        "sessionId": 42,
+                                        "metadata": {
+                                            "deviceWidth": 1280,
+                                            "deviceHeight": 800,
+                                            "pageScaleFactor": 1.0,
+                                            "scrollOffsetX": 0,
+                                            "scrollOffsetY": 120
+                                        }
+                                    }
+                                })
+                                .to_string()
+                                .into(),
+                            ))
+                            .await
+                            .unwrap();
+                        continue;
+                    }
+                    "Page.screencastFrameAck" => {
+                        if let Some(sid) = req.pointer("/params/sessionId").and_then(Value::as_i64)
+                        {
+                            acked_clone.lock().unwrap().push(sid);
+                        }
+                        json!({})
+                    }
+                    "Page.captureScreenshot" => json!({ "data": sample_jpg_b64 }),
+                    "Page.getNavigationHistory" => {
+                        json!({ "currentIndex": current_idx, "entries": entries })
+                    }
+                    "Page.navigateToHistoryEntry" => {
+                        let target_id = req
+                            .pointer("/params/entryId")
+                            .and_then(Value::as_i64)
+                            .unwrap_or(11);
+                        current_idx = entries
+                            .iter()
+                            .position(|e| e.get("id").and_then(Value::as_i64) == Some(target_id))
+                            .unwrap_or(1) as i64;
+                        let nav_url = entries[current_idx as usize]["url"]
+                            .as_str()
+                            .unwrap_or("")
+                            .to_string();
+                        write
+                            .send(Message::Text(
+                                json!({ "id": id, "result": {} }).to_string().into(),
+                            ))
+                            .await
+                            .unwrap();
+                        write
+                            .send(Message::Text(
+                                json!({
+                                    "method": "Page.frameNavigated",
+                                    "params": { "frame": { "id": "main", "url": nav_url } }
+                                })
+                                .to_string()
+                                .into(),
+                            ))
+                            .await
+                            .unwrap();
+                        write
+                            .send(Message::Text(
+                                json!({ "method": "Page.loadEventFired", "params": {} })
+                                    .to_string()
+                                    .into(),
+                            ))
+                            .await
+                            .unwrap();
+                        continue;
+                    }
+                    "Page.reload" => {
+                        write
+                            .send(Message::Text(
+                                json!({ "id": id, "result": {} }).to_string().into(),
+                            ))
+                            .await
+                            .unwrap();
+                        write
+                            .send(Message::Text(
+                                json!({ "method": "Page.loadEventFired", "params": {} })
+                                    .to_string()
+                                    .into(),
+                            ))
+                            .await
+                            .unwrap();
+                        continue;
+                    }
+                    "Runtime.evaluate" => {
+                        let expr = req
+                            .pointer("/params/expression")
+                            .and_then(Value::as_str)
+                            .unwrap_or("");
+                        if expr.contains("innerWidth") {
+                            json!({ "result": { "value": { "w": 1280, "h": 800 } } })
+                        } else {
+                            let e = &entries[current_idx as usize];
+                            json!({ "result": { "value": { "url": e["url"], "title": e["title"] } } })
+                        }
+                    }
+                    "Accessibility.getFullAXTree" => json!({
+                        "nodes": [{
+                            "nodeId": "1",
+                            "ignored": false,
+                            "role": { "value": "button" },
+                            "name": { "value": "Submit" },
+                            "backendDOMNodeId": 99,
+                            "childIds": []
+                        }]
+                    }),
+                    "DOM.getBoxModel" => json!({
+                        "model": { "content": [100.0, 200.0, 200.0, 200.0, 200.0, 240.0, 100.0, 240.0] }
+                    }),
+                    "Browser.close" => {
+                        let _ = write
+                            .send(Message::Text(
+                                json!({ "id": id, "result": {} }).to_string().into(),
+                            ))
+                            .await;
+                        break;
+                    }
+                    _ => json!({}),
+                };
+                write
+                    .send(Message::Text(
+                        json!({ "id": id, "result": result }).to_string().into(),
+                    ))
+                    .await
+                    .unwrap();
+            }
+        });
+
+        let client = CdpClient::connect(&ws_url, Duration::from_secs(5))
+            .await
+            .unwrap();
+        client.enable_domains(true).await.unwrap();
+
+        let actions: Arc<Mutex<Vec<BrowserActionEvent>>> = Arc::new(Mutex::new(Vec::new()));
+        let actions_clone = Arc::clone(&actions);
+        let nav_urls: Arc<Mutex<Vec<(String, String)>>> = Arc::new(Mutex::new(Vec::new()));
+        let nav_urls_clone = Arc::clone(&nav_urls);
+
+        let manager = BrowserManager::default();
+        manager.set_on_action(Arc::new(move |evt| {
+            actions_clone.lock().unwrap().push(evt);
+        }));
+        manager.set_on_url_changed(Arc::new(move |sid, url| {
+            nav_urls_clone
+                .lock()
+                .unwrap()
+                .push((sid.to_string(), url.to_string()));
+        }));
+        manager
+            .register_session_for_test("sess-live", client, None)
+            .await;
+
+        let (viewport, mut rx, initial) = manager
+            .start_screencast("sess-live", Some(1280), Some(800), Some(72))
+            .await
+            .unwrap();
+        assert!(viewport.streaming);
+        assert!(viewport.can_go_back);
+        assert!(viewport.can_go_forward);
+        assert_eq!(viewport.viewport_width, 1280);
+        assert!(initial.is_some());
+
+        let streamed = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+            .await
+            .unwrap()
+            .expect("expected live screencast frame");
+        assert_eq!(streamed.device_width, 1280);
+        assert_eq!(streamed.scroll_offset_y, 120.0);
+
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(acked_sessions.lock().unwrap().contains(&42));
+
+        // Navigate back via history
+        let (back_state, _) = manager
+            .navigate_history("sess-live", BrowserNavDirection::Back)
+            .await
+            .unwrap();
+        assert_eq!(back_state.url, "http://127.0.0.1:4173/step-1");
+        assert!(!back_state.can_go_back);
+        assert!(back_state.can_go_forward);
+
+        // User URL navigation enforces SSRF containment
+        let cancel = CancellationToken::new();
+        let ssrf_err = manager
+            .navigate_user_url(
+                "sess-live",
+                "http://169.254.169.254/latest/meta-data/",
+                &cancel,
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(ssrf_err, crate::ToolError::Containment(_)));
+
+        // Interactive input events dispatch cleanly and reject NaN coordinates
+        manager
+            .dispatch_input(
+                "sess-live",
+                &BrowserInputEvent::MouseDown {
+                    x: 150.0,
+                    y: 220.0,
+                    button: "left".to_string(),
+                    click_count: 1,
+                },
+            )
+            .await
+            .unwrap();
+        manager
+            .dispatch_input(
+                "sess-live",
+                &BrowserInputEvent::Wheel {
+                    x: 150.0,
+                    y: 220.0,
+                    delta_x: 0.0,
+                    delta_y: 240.0,
+                },
+            )
+            .await
+            .unwrap();
+        manager
+            .dispatch_input(
+                "sess-live",
+                &BrowserInputEvent::InsertText {
+                    text: "hello".to_string(),
+                },
+            )
+            .await
+            .unwrap();
+        assert!(manager
+            .dispatch_input(
+                "sess-live",
+                &BrowserInputEvent::MouseMove {
+                    x: f64::NAN,
+                    y: 10.0,
+                    buttons: 0,
+                },
+            )
+            .await
+            .is_err());
+
+        let (resized, _) = manager
+            .resize_viewport("sess-live", 1024, 900, Some(68))
+            .await
+            .unwrap();
+        assert!(resized.streaming);
+
+        // Agent click emits (x, y) action pulse
+        manager.snapshot("sess-live").await.unwrap();
+        manager.click_ref("sess-live", "e1").await.unwrap();
+        let captured_actions = actions.lock().unwrap().clone();
+        let click_evt = captured_actions
+            .iter()
+            .find(|e| e.kind == "click")
+            .expect("expected click action pulse");
+        assert_eq!(click_evt.x, Some(150.0));
+        assert_eq!(click_evt.y, Some(220.0));
+        assert_eq!(click_evt.label.as_deref(), Some("e1"));
+
+        manager.stop_screencast("sess-live").await;
+        let _ = manager.close_session("sess-live").await;
+        let _ = tokio::time::timeout(Duration::from_secs(2), server_task).await;
+
+        let methods = recorded_methods.lock().unwrap();
+        assert!(methods.contains(&"Page.startScreencast".to_string()));
+        assert!(methods.contains(&"Page.screencastFrameAck".to_string()));
+        assert!(methods.contains(&"Page.stopScreencast".to_string()));
+        assert!(methods.contains(&"Page.getNavigationHistory".to_string()));
+        assert!(methods.contains(&"Page.navigateToHistoryEntry".to_string()));
+        assert!(methods.contains(&"Input.dispatchMouseEvent".to_string()));
+        assert!(methods.contains(&"Input.insertText".to_string()));
+        assert!(!nav_urls.lock().unwrap().is_empty());
     }
 }

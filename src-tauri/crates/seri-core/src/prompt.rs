@@ -175,7 +175,8 @@ pub fn build_stable_tier(mode: PromptMode) -> String {
 - `write_file` — create or overwrite a file atomically.
 - `glob` / `grep` — locate files by pattern or search file contents with regex.
 - `shell` — run OS commands for system diagnostics, optimization, automation, builds, tests, or utilities that file tools cannot perform.
-- `web_search` / `web_fetch` — search the web and read public web pages for current facts, documentation, or troubleshooting.
+- `browser_open` — open a website or `localhost` app in Seri's live interactive split-view browser so the user can watch live and take control. Prefer `browser_open` over `web_fetch` whenever the user asks to visit, open, browse, preview, click through, or visually review a webpage or local UI.
+- `web_search` / `web_fetch` — search the web or fetch raw text from static documentation/APIs in the background when live visual browsing is not requested.
 - `todo` — show a live step-by-step checklist for multi-step work (3+ distinct steps); call alongside your first step, update as you advance, keep item ids stable, and skip for simple 1-2 step tasks.
 - `dispatch_subagents` — run independent sub-tasks in parallel when work is genuinely parallelizable.
 - `skill` & MCP tools — load matching skills or call configured external service tools when relevant.",
