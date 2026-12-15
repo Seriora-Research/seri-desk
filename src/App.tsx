@@ -162,6 +162,12 @@ function DesktopShell() {
   );
 }
 
+export function handleTrayCheckForUpdates(store: AppStoreHook): void {
+  const state = store.getState();
+  state.openSettings("general");
+  void state.checkForUpdates();
+}
+
 export interface AppProps {
   store?: AppStoreHook;
 }
@@ -224,6 +230,9 @@ export function App({ store = useAppStore }: AppProps) {
       }),
       listen<UpdateProgressEvent>("seri:update-progress", (event) => {
         store.getState().handleUpdateProgressEvent(event.payload);
+      }),
+      listen<unknown>("seri:tray-check-updates", () => {
+        handleTrayCheckForUpdates(store);
       }),
     ])
       .then((fns) => {

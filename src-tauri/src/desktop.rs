@@ -5,26 +5,37 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use specta_typescript::Number;
-use tauri::menu::{Menu, MenuItem};
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut};
 use tauri_plugin_notification::NotificationExt;
 use tauri_plugin_updater::UpdaterExt;
 
-use crate::state::{AppState, StagedUpdate, UPDATE_PROGRESS_EVENT};
+use crate::state::{
+    AppState, GateTransition, StagedUpdate, TRAY_CHECK_UPDATES_EVENT, UPDATE_PROGRESS_EVENT,
+};
 
 pub const DESKTOP_PREFERENCES_SETTING_KEY: &str = "desktop.preferences";
 pub const SERI_DISABLE_NOTIFICATIONS_ENV: &str = "SERI_DISABLE_NOTIFICATIONS";
 pub const SERI_DISABLE_GLOBAL_SHORTCUT_ENV: &str = "SERI_DISABLE_GLOBAL_SHORTCUT";
 pub const SERI_SKIP_SPLASH_ENV: &str = "SERI_SKIP_SPLASH";
-pub const STARTUP_SPLASH_FALLBACK_TIMEOUT: Duration = Duration::from_secs(8);
+pub const SPLASH_STATUS_EVENT: &str = "seri://splash-status";
+pub const STARTUP_SPLASH_FALLBACK_TIMEOUT: Duration = Duration::from_secs(10);
+const STARTUP_UPDATE_CHECK_TIMEOUT: Duration = Duration::from_secs(3);
+const BACKGROUND_UPDATE_POLL_INTERVAL: Duration = Duration::from_secs(30 * 60);
+const FOCUS_UPDATE_CHECK_COOLDOWN: Duration = Duration::from_secs(15 * 60);
 const TRAY_ID: &str = "seri-tray";
 const TRAY_MENU_SHOW_ID: &str = "show-seri";
+const TRAY_MENU_CHECK_UPDATES_ID: &str = "check-for-updates";
 const TRAY_MENU_QUIT_ID: &str = "quit-seri";
 const MAX_SHORTCUT_LEN: usize = 64;
 const UPDATE_PROGRESS_THROTTLE: Duration = Duration::from_millis(100);
 const UPDATE_PROGRESS_MIN_PERCENT_DELTA: u8 = 2;
+
+fn default_auto_update_on_startup() -> bool {
+    true
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
@@ -32,6 +43,8 @@ pub struct DesktopPreferences {
     pub notifications_enabled: bool,
     pub tray_enabled: bool,
     pub quick_launcher_shortcut: Option<String>,
+    #[serde(default = "default_auto_update_on_startup")]
+    pub auto_update_on_startup: bool,
 }
 
 impl Default for DesktopPreferences {
@@ -40,8 +53,26 @@ impl Default for DesktopPreferences {
             notifications_enabled: true,
             tray_enabled: false,
             quick_launcher_shortcut: None,
+            auto_update_on_startup: true,
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SplashStatusPhase {
+    Checking,
+    Downloading,
+    Installing,
+    Loading,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SplashStatusEvent {
+    pub phase: SplashStatusPhase,
+    pub message: Option<String>,
+    pub percent: Option<u8>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, specta::Type)]
@@ -121,6 +152,65 @@ pub fn compute_update_percent(downloaded_bytes: u64, total_bytes: Option<u64>) -
     Some(scaled.min(100) as u8)
 }
 
+struct DownloadProgressTracker {
+    downloaded_bytes: u64,
+    total_bytes_seen: Option<u64>,
+    last_emitted_at: Instant,
+    last_emitted_percent: Option<u8>,
+}
+
+impl DownloadProgressTracker {
+    fn new() -> Self {
+        Self {
+            downloaded_bytes: 0,
+            total_bytes_seen: None,
+            last_emitted_at: Instant::now(),
+            last_emitted_percent: None,
+        }
+    }
+
+    fn record_chunk(
+        &mut self,
+        chunk_length: usize,
+        content_length: Option<u64>,
+    ) -> Option<(u64, Option<u64>, Option<u8>)> {
+        self.downloaded_bytes = self.downloaded_bytes.saturating_add(chunk_length as u64);
+        if content_length.is_some() {
+            self.total_bytes_seen = content_length;
+        }
+        let total_bytes = content_length.or(self.total_bytes_seen);
+        let percent = compute_update_percent(self.downloaded_bytes, total_bytes);
+        let now = Instant::now();
+        let time_elapsed = now.duration_since(self.last_emitted_at) >= UPDATE_PROGRESS_THROTTLE;
+        let percent_changed = match (percent, self.last_emitted_percent) {
+            (Some(curr), Some(prev)) => {
+                curr.saturating_sub(prev) >= UPDATE_PROGRESS_MIN_PERCENT_DELTA
+                    || (curr == 100 && prev < 100)
+            }
+            (Some(_), None) => true,
+            _ => false,
+        };
+        if time_elapsed || percent_changed {
+            self.last_emitted_at = now;
+            self.last_emitted_percent = percent;
+            Some((self.downloaded_bytes, total_bytes, percent))
+        } else {
+            None
+        }
+    }
+}
+
+pub fn should_run_background_update_check(
+    last_check: Option<Instant>,
+    now: Instant,
+    cooldown: Duration,
+) -> bool {
+    match last_check {
+        None => true,
+        Some(prev) => now.saturating_duration_since(prev) >= cooldown,
+    }
+}
+
 fn normalize_shortcut(raw: Option<String>) -> Result<Option<String>, String> {
     let Some(value) = raw else {
         return Ok(None);
@@ -152,6 +242,7 @@ pub fn normalize_desktop_preferences(
         notifications_enabled: prefs.notifications_enabled,
         tray_enabled: prefs.tray_enabled,
         quick_launcher_shortcut: normalize_shortcut(prefs.quick_launcher_shortcut)?,
+        auto_update_on_startup: prefs.auto_update_on_startup,
     })
 }
 
@@ -238,11 +329,265 @@ pub fn reveal_main_window(app: &AppHandle) {
     }
 }
 
-pub fn finish_startup_impl(app: &AppHandle) {
+fn reveal_main_and_close_splash(app: &AppHandle) {
     reveal_main_window(app);
     if let Some(splash) = app.get_webview_window("splash") {
         let _ = splash.close();
     }
+}
+
+fn emit_splash_status(app: &AppHandle, event: &SplashStatusEvent) {
+    let Some(splash) = app.get_webview_window("splash") else {
+        return;
+    };
+    let _ = splash.emit(SPLASH_STATUS_EVENT, event);
+    if let Ok(json) = serde_json::to_string(event) {
+        let _ = splash.eval(format!("window.__seriSplashStatus?.({json});"));
+    }
+}
+
+pub fn finish_startup_impl(app: &AppHandle, state: &AppState) {
+    let should_reveal = state
+        .startup_gate
+        .lock()
+        .map(|mut gate| gate.mark_ui_ready())
+        .unwrap_or(true);
+    if should_reveal {
+        reveal_main_and_close_splash(app);
+    }
+}
+
+pub fn force_finish_startup_impl(app: &AppHandle, state: &AppState) {
+    let should_reveal = state
+        .startup_gate
+        .lock()
+        .map(|mut gate| gate.force_reveal())
+        .unwrap_or(true);
+    if should_reveal {
+        reveal_main_and_close_splash(app);
+    }
+}
+
+pub fn complete_startup_update_gate(app: &AppHandle, state: &AppState) {
+    let transition = state
+        .startup_gate
+        .lock()
+        .map(|mut gate| gate.mark_update_gate_done())
+        .unwrap_or(GateTransition::RevealNow);
+    match transition {
+        GateTransition::RevealNow => reveal_main_and_close_splash(app),
+        GateTransition::WaitingForPeer => {
+            let fallback_app = app.clone();
+            let fallback_state = state.clone();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(STARTUP_SPLASH_FALLBACK_TIMEOUT).await;
+                let force_reveal = fallback_state
+                    .startup_gate
+                    .lock()
+                    .map(|mut gate| gate.force_reveal_if_gate_done())
+                    .unwrap_or(true);
+                if force_reveal {
+                    reveal_main_and_close_splash(&fallback_app);
+                }
+            });
+        }
+        GateTransition::NoOp => {}
+    }
+}
+
+pub fn spawn_startup_update_gate(app: AppHandle, state: AppState) {
+    if skip_splash_by_env() {
+        force_finish_startup_impl(&app, &state);
+        return;
+    }
+
+    let auto_update_enabled = get_desktop_preferences_impl(&state)
+        .map(|prefs| prefs.auto_update_on_startup)
+        .unwrap_or(true);
+    if !is_updater_configured(&app) || !auto_update_enabled {
+        complete_startup_update_gate(&app, &state);
+        return;
+    }
+
+    tauri::async_runtime::spawn(async move {
+        emit_splash_status(
+            &app,
+            &SplashStatusEvent {
+                phase: SplashStatusPhase::Checking,
+                message: Some("Checking for updates...".to_string()),
+                percent: None,
+            },
+        );
+
+        let updater = match app.updater() {
+            Ok(updater) => updater,
+            Err(err) => {
+                eprintln!("[seri-desktop] startup updater init failed: {err}");
+                emit_splash_status(
+                    &app,
+                    &SplashStatusEvent {
+                        phase: SplashStatusPhase::Loading,
+                        message: None,
+                        percent: None,
+                    },
+                );
+                complete_startup_update_gate(&app, &state);
+                return;
+            }
+        };
+
+        if let Ok(mut guard) = state.last_background_update_check.lock() {
+            *guard = Some(Instant::now());
+        }
+
+        let check_outcome =
+            tokio::time::timeout(STARTUP_UPDATE_CHECK_TIMEOUT, updater.check()).await;
+
+        let update = match check_outcome {
+            Ok(Ok(Some(update))) => update,
+            Ok(Ok(None)) => {
+                emit_splash_status(
+                    &app,
+                    &SplashStatusEvent {
+                        phase: SplashStatusPhase::Loading,
+                        message: None,
+                        percent: None,
+                    },
+                );
+                complete_startup_update_gate(&app, &state);
+                return;
+            }
+            Ok(Err(err)) => {
+                eprintln!("[seri-desktop] startup update check failed: {err}");
+                emit_splash_status(
+                    &app,
+                    &SplashStatusEvent {
+                        phase: SplashStatusPhase::Loading,
+                        message: None,
+                        percent: None,
+                    },
+                );
+                complete_startup_update_gate(&app, &state);
+                return;
+            }
+            Err(_) => {
+                eprintln!("[seri-desktop] startup update check timed out");
+                emit_splash_status(
+                    &app,
+                    &SplashStatusEvent {
+                        phase: SplashStatusPhase::Loading,
+                        message: None,
+                        percent: None,
+                    },
+                );
+                complete_startup_update_gate(&app, &state);
+                return;
+            }
+        };
+
+        let Some(_guard) = UpdateInProgressGuard::try_acquire(&state.update_in_progress) else {
+            complete_startup_update_gate(&app, &state);
+            return;
+        };
+
+        let version = update.version.clone();
+        let download_message = format!("Downloading v{version}...");
+        emit_splash_status(
+            &app,
+            &SplashStatusEvent {
+                phase: SplashStatusPhase::Downloading,
+                message: Some(download_message.clone()),
+                percent: None,
+            },
+        );
+
+        let mut tracker = DownloadProgressTracker::new();
+        let download_result = update
+            .download(
+                |chunk_length, content_length| {
+                    if let Some((_, _, percent)) =
+                        tracker.record_chunk(chunk_length, content_length)
+                    {
+                        emit_splash_status(
+                            &app,
+                            &SplashStatusEvent {
+                                phase: SplashStatusPhase::Downloading,
+                                message: Some(download_message.clone()),
+                                percent,
+                            },
+                        );
+                    }
+                },
+                || {},
+            )
+            .await;
+
+        let bytes = match download_result {
+            Ok(bytes) => bytes,
+            Err(err) => {
+                eprintln!("[seri-desktop] startup update download failed: {err}");
+                emit_splash_status(
+                    &app,
+                    &SplashStatusEvent {
+                        phase: SplashStatusPhase::Loading,
+                        message: None,
+                        percent: None,
+                    },
+                );
+                complete_startup_update_gate(&app, &state);
+                return;
+            }
+        };
+
+        if state.quitting.load(Ordering::SeqCst) {
+            return;
+        }
+
+        emit_splash_status(
+            &app,
+            &SplashStatusEvent {
+                phase: SplashStatusPhase::Installing,
+                message: Some(format!("Installing v{version}...")),
+                percent: Some(100),
+            },
+        );
+
+        let install_result = tokio::task::spawn_blocking(move || update.install(&bytes)).await;
+        match install_result {
+            Ok(Ok(())) => {
+                if state.quitting.load(Ordering::SeqCst) {
+                    return;
+                }
+                state.quitting.store(true, Ordering::SeqCst);
+                state.scheduler_cancel.cancel();
+                app.restart();
+            }
+            Ok(Err(err)) => {
+                eprintln!("[seri-desktop] startup update install failed: {err}");
+                emit_splash_status(
+                    &app,
+                    &SplashStatusEvent {
+                        phase: SplashStatusPhase::Loading,
+                        message: None,
+                        percent: None,
+                    },
+                );
+                complete_startup_update_gate(&app, &state);
+            }
+            Err(err) => {
+                eprintln!("[seri-desktop] startup update install task failed: {err}");
+                emit_splash_status(
+                    &app,
+                    &SplashStatusEvent {
+                        phase: SplashStatusPhase::Loading,
+                        message: None,
+                        percent: None,
+                    },
+                );
+                complete_startup_update_gate(&app, &state);
+            }
+        }
+    });
 }
 
 pub fn sync_quick_launcher_shortcut(app: &AppHandle, shortcut: Option<&str>) -> Result<(), String> {
@@ -262,6 +607,22 @@ pub fn sync_quick_launcher_shortcut(app: &AppHandle, shortcut: Option<&str>) -> 
         .map_err(|err| format!("Failed to register quick launcher shortcut '{raw}': {err}"))
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TrayMenuAction {
+    Show,
+    CheckForUpdates,
+    Quit,
+}
+
+pub(crate) fn parse_tray_menu_action(id: &str) -> Option<TrayMenuAction> {
+    match id {
+        TRAY_MENU_SHOW_ID => Some(TrayMenuAction::Show),
+        TRAY_MENU_CHECK_UPDATES_ID => Some(TrayMenuAction::CheckForUpdates),
+        TRAY_MENU_QUIT_ID => Some(TrayMenuAction::Quit),
+        _ => None,
+    }
+}
+
 pub fn sync_system_tray(app: &AppHandle, enabled: bool) {
     if !enabled {
         let _ = app.remove_tray_by_id(TRAY_ID);
@@ -275,11 +636,26 @@ pub fn sync_system_tray(app: &AppHandle, enabled: bool) {
     else {
         return;
     };
+    let Ok(check_updates_item) = MenuItem::with_id(
+        app,
+        TRAY_MENU_CHECK_UPDATES_ID,
+        "Check for Updates",
+        true,
+        None::<&str>,
+    ) else {
+        return;
+    };
+    let Ok(separator) = PredefinedMenuItem::separator(app) else {
+        return;
+    };
     let Ok(quit_item) = MenuItem::with_id(app, TRAY_MENU_QUIT_ID, "Quit", true, None::<&str>)
     else {
         return;
     };
-    let Ok(menu) = Menu::with_items(app, &[&show_item, &quit_item]) else {
+    let Ok(menu) = Menu::with_items(
+        app,
+        &[&show_item, &check_updates_item, &separator, &quit_item],
+    ) else {
         return;
     };
 
@@ -287,27 +663,34 @@ pub fn sync_system_tray(app: &AppHandle, enabled: bool) {
         .menu(&menu)
         .tooltip("Seri")
         .show_menu_on_left_click(false)
-        .on_menu_event(|app, event| match event.id().as_ref() {
-            TRAY_MENU_SHOW_ID => reveal_main_window(app),
-            TRAY_MENU_QUIT_ID => {
-                let state = app.state::<AppState>();
-                state.quitting.store(true, Ordering::SeqCst);
-                state.scheduler_cancel.cancel();
-                state.trajectories.flush_blocking_if_outside_runtime();
-                let acp = state.acp.clone();
-                let lsp = state.lsp.clone();
-                let browser = state.browser.clone();
-                let trajectories = state.trajectories.clone();
-                tauri::async_runtime::spawn(async move {
-                    trajectories.shutdown().await;
-                    acp.shutdown().await;
-                    lsp.shutdown_all().await;
-                    browser.shutdown_all().await;
-                });
-                app.exit(0);
-            }
-            _ => {}
-        })
+        .on_menu_event(
+            |app, event| match parse_tray_menu_action(event.id().as_ref()) {
+                Some(TrayMenuAction::Show) => reveal_main_window(app),
+                Some(TrayMenuAction::CheckForUpdates) => {
+                    reveal_main_window(app);
+                    let state = app.state::<AppState>();
+                    state.emit_ui_event(TRAY_CHECK_UPDATES_EVENT, &serde_json::json!({}));
+                }
+                Some(TrayMenuAction::Quit) => {
+                    let state = app.state::<AppState>();
+                    state.quitting.store(true, Ordering::SeqCst);
+                    state.scheduler_cancel.cancel();
+                    state.trajectories.flush_blocking_if_outside_runtime();
+                    let acp = state.acp.clone();
+                    let lsp = state.lsp.clone();
+                    let browser = state.browser.clone();
+                    let trajectories = state.trajectories.clone();
+                    tauri::async_runtime::spawn(async move {
+                        trajectories.shutdown().await;
+                        acp.shutdown().await;
+                        lsp.shutdown_all().await;
+                        browser.shutdown_all().await;
+                    });
+                    app.exit(0);
+                }
+                None => {}
+            },
+        )
         .on_tray_icon_event(|tray, event| {
             if let TrayIconEvent::Click {
                 button: MouseButton::Left,
@@ -404,9 +787,16 @@ pub async fn check_for_updates_impl(app: &AppHandle) -> UpdateCheckResult {
     }
 }
 
-pub async fn install_available_update_impl(
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum UpdateDownloadMode {
+    Interactive,
+    SilentBackground,
+}
+
+async fn download_available_update_internal(
     app: &AppHandle,
     state: &AppState,
+    mode: UpdateDownloadMode,
 ) -> Result<UpdateInstallResult, String> {
     if !is_updater_configured(app) {
         return Err(
@@ -415,21 +805,54 @@ pub async fn install_available_update_impl(
         );
     }
 
+    if mode == UpdateDownloadMode::SilentBackground {
+        if state.quitting.load(Ordering::SeqCst) {
+            return Ok(UpdateInstallResult {
+                installed: false,
+                version: None,
+                restart_required: false,
+                message: None,
+            });
+        }
+        let has_staged = state
+            .staged_update
+            .lock()
+            .ok()
+            .is_some_and(|guard| guard.is_some());
+        if has_staged {
+            return Ok(UpdateInstallResult {
+                installed: false,
+                version: None,
+                restart_required: false,
+                message: None,
+            });
+        }
+    }
+
     let _guard = UpdateInProgressGuard::try_acquire(&state.update_in_progress)
         .ok_or_else(|| "An update installation is already in progress.".to_string())?;
 
-    let updater = match app.updater() {
-        Ok(updater) => updater,
-        Err(err) => {
-            let message = format!("Failed to initialize updater: {err}");
+    if let Ok(mut guard) = state.last_background_update_check.lock() {
+        *guard = Some(Instant::now());
+    }
+
+    let emit_error = |message: String| {
+        if mode == UpdateDownloadMode::Interactive {
             state.emit_ui_event(
                 UPDATE_PROGRESS_EVENT,
                 &UpdateProgressEvent::Error {
                     message: message.clone(),
                 },
             );
-            return Err(message);
+        } else {
+            eprintln!("[seri-desktop] background update check/download skipped: {message}");
         }
+        Err(message)
+    };
+
+    let updater = match app.updater() {
+        Ok(updater) => updater,
+        Err(err) => return emit_error(format!("Failed to initialize updater: {err}")),
     };
 
     let update = match updater.check().await {
@@ -442,16 +865,7 @@ pub async fn install_available_update_impl(
                 message: Some("Seri is already up to date.".to_string()),
             });
         }
-        Err(err) => {
-            let message = format!("Failed to check for updates: {err}");
-            state.emit_ui_event(
-                UPDATE_PROGRESS_EVENT,
-                &UpdateProgressEvent::Error {
-                    message: message.clone(),
-                },
-            );
-            return Err(message);
-        }
+        Err(err) => return emit_error(format!("Failed to check for updates: {err}")),
     };
 
     let target_version = update.version.clone();
@@ -477,44 +891,30 @@ pub async fn install_available_update_impl(
         });
     }
 
-    state.emit_ui_event(
-        UPDATE_PROGRESS_EVENT,
-        &UpdateProgressEvent::Downloading {
-            downloaded_bytes: 0,
-            total_bytes: None,
-            percent: None,
-        },
-    );
+    if mode == UpdateDownloadMode::Interactive {
+        state.emit_ui_event(
+            UPDATE_PROGRESS_EVENT,
+            &UpdateProgressEvent::Downloading {
+                downloaded_bytes: 0,
+                total_bytes: None,
+                percent: None,
+            },
+        );
+    }
 
-    let mut downloaded_bytes: u64 = 0;
-    let mut total_bytes_seen: Option<u64> = None;
-    let mut last_emitted_at = Instant::now();
-    let mut last_emitted_percent: Option<u8> = None;
+    let mut tracker = DownloadProgressTracker::new();
 
     // Download and verify signature in background without exiting the app (including Windows NSIS).
     // Installation is deferred until the user explicitly triggers "Restart to Update".
     let download_result = update
         .download(
             |chunk_length, content_length| {
-                downloaded_bytes = downloaded_bytes.saturating_add(chunk_length as u64);
-                if content_length.is_some() {
-                    total_bytes_seen = content_length;
+                if mode != UpdateDownloadMode::Interactive {
+                    return;
                 }
-                let total_bytes = content_length.or(total_bytes_seen);
-                let percent = compute_update_percent(downloaded_bytes, total_bytes);
-                let now = Instant::now();
-                let time_elapsed = now.duration_since(last_emitted_at) >= UPDATE_PROGRESS_THROTTLE;
-                let percent_changed = match (percent, last_emitted_percent) {
-                    (Some(curr), Some(prev)) => {
-                        curr.saturating_sub(prev) >= UPDATE_PROGRESS_MIN_PERCENT_DELTA
-                            || (curr == 100 && prev < 100)
-                    }
-                    (Some(_), None) => true,
-                    _ => false,
-                };
-                if time_elapsed || percent_changed {
-                    last_emitted_at = now;
-                    last_emitted_percent = percent;
+                if let Some((downloaded_bytes, total_bytes, percent)) =
+                    tracker.record_chunk(chunk_length, content_length)
+                {
                     state.emit_ui_event(
                         UPDATE_PROGRESS_EVENT,
                         &UpdateProgressEvent::Downloading {
@@ -531,6 +931,14 @@ pub async fn install_available_update_impl(
 
     match download_result {
         Ok(bytes) => {
+            if state.quitting.load(Ordering::SeqCst) {
+                return Ok(UpdateInstallResult {
+                    installed: false,
+                    version: None,
+                    restart_required: false,
+                    message: None,
+                });
+            }
             if let Ok(mut guard) = state.staged_update.lock() {
                 *guard = Some(StagedUpdate { update, bytes });
             }
@@ -548,17 +956,95 @@ pub async fn install_available_update_impl(
                 message: None,
             })
         }
-        Err(err) => {
-            let message = format!("Failed to download update: {err}");
-            state.emit_ui_event(
-                UPDATE_PROGRESS_EVENT,
-                &UpdateProgressEvent::Error {
-                    message: message.clone(),
-                },
-            );
-            Err(message)
+        Err(err) => emit_error(format!("Failed to download update: {err}")),
+    }
+}
+
+pub async fn install_available_update_impl(
+    app: &AppHandle,
+    state: &AppState,
+) -> Result<UpdateInstallResult, String> {
+    download_available_update_internal(app, state, UpdateDownloadMode::Interactive).await
+}
+
+fn spawn_silent_background_update_check(app: AppHandle, state: AppState) {
+    tauri::async_runtime::spawn(async move {
+        let _ =
+            download_available_update_internal(&app, &state, UpdateDownloadMode::SilentBackground)
+                .await;
+    });
+}
+
+pub fn trigger_focus_background_update_check(app: &AppHandle, state: &AppState) {
+    if !is_updater_configured(app)
+        || state.quitting.load(Ordering::SeqCst)
+        || state.update_in_progress.load(Ordering::SeqCst)
+    {
+        return;
+    }
+    let has_staged = state
+        .staged_update
+        .lock()
+        .ok()
+        .is_some_and(|guard| guard.is_some());
+    if has_staged {
+        return;
+    }
+    let due = state
+        .last_background_update_check
+        .lock()
+        .map(|mut guard| {
+            let now = Instant::now();
+            if should_run_background_update_check(*guard, now, FOCUS_UPDATE_CHECK_COOLDOWN) {
+                *guard = Some(now);
+                true
+            } else {
+                false
+            }
+        })
+        .unwrap_or(false);
+    if due {
+        spawn_silent_background_update_check(app.clone(), state.clone());
+    }
+}
+
+pub fn spawn_background_update_poller(app: AppHandle, state: AppState) {
+    if !is_updater_configured(&app) {
+        return;
+    }
+    if let Ok(mut guard) = state.last_background_update_check.lock() {
+        if guard.is_none() {
+            *guard = Some(Instant::now());
         }
     }
+    let cancel = state.scheduler_cancel.clone();
+    tauri::async_runtime::spawn(async move {
+        loop {
+            tokio::select! {
+                _ = cancel.cancelled() => break,
+                _ = tokio::time::sleep(BACKGROUND_UPDATE_POLL_INTERVAL) => {}
+            }
+            if state.quitting.load(Ordering::SeqCst)
+                || state.update_in_progress.load(Ordering::SeqCst)
+            {
+                continue;
+            }
+            let has_staged = state
+                .staged_update
+                .lock()
+                .ok()
+                .is_some_and(|guard| guard.is_some());
+            if has_staged {
+                continue;
+            }
+            let _ = download_available_update_internal(
+                &app,
+                &state,
+                UpdateDownloadMode::SilentBackground,
+            )
+            .await;
+        }
+    });
 }
 
 pub async fn relaunch_app_impl(app: &AppHandle, state: &AppState) -> Result<(), String> {
@@ -634,6 +1120,7 @@ mod tests {
         assert!(defaults.notifications_enabled);
         assert!(!defaults.tray_enabled);
         assert!(defaults.quick_launcher_shortcut.is_none());
+        assert!(defaults.auto_update_on_startup);
 
         let updated = update_desktop_preferences_impl(
             &state,
@@ -641,11 +1128,13 @@ mod tests {
                 notifications_enabled: false,
                 tray_enabled: true,
                 quick_launcher_shortcut: Some("  CmdOrCtrl+Shift+Space  ".to_string()),
+                auto_update_on_startup: false,
             },
         )
         .unwrap();
         assert!(!updated.notifications_enabled);
         assert!(updated.tray_enabled);
+        assert!(!updated.auto_update_on_startup);
         assert_eq!(
             updated.quick_launcher_shortcut.as_deref(),
             Some("CmdOrCtrl+Shift+Space")
@@ -660,10 +1149,12 @@ mod tests {
                 notifications_enabled: true,
                 tray_enabled: false,
                 quick_launcher_shortcut: Some("   ".to_string()),
+                auto_update_on_startup: true,
             },
         )
         .unwrap();
         assert!(cleared.quick_launcher_shortcut.is_none());
+        assert!(cleared.auto_update_on_startup);
 
         let err = update_desktop_preferences_impl(
             &state,
@@ -671,6 +1162,7 @@ mod tests {
                 notifications_enabled: true,
                 tray_enabled: false,
                 quick_launcher_shortcut: Some("Ctrl+\nK".to_string()),
+                auto_update_on_startup: true,
             },
         )
         .unwrap_err();
@@ -682,10 +1174,31 @@ mod tests {
                 notifications_enabled: true,
                 tray_enabled: false,
                 quick_launcher_shortcut: Some("NotARealKey+++".to_string()),
+                auto_update_on_startup: true,
             },
         )
         .unwrap_err();
         assert!(invalid_syntax.contains("Invalid quick launcher shortcut"));
+    }
+
+    #[test]
+    fn desktop_preferences_legacy_json_defaults_auto_update_to_true() {
+        let (_dir, state) = test_state();
+        let legacy = json!({
+            "notificationsEnabled": false,
+            "trayEnabled": true,
+            "quickLauncherShortcut": "Alt+Space"
+        });
+        state
+            .db
+            .set_setting(DESKTOP_PREFERENCES_SETTING_KEY, &legacy)
+            .unwrap();
+
+        let loaded = get_desktop_preferences_impl(&state).unwrap();
+        assert!(!loaded.notifications_enabled);
+        assert!(loaded.tray_enabled);
+        assert_eq!(loaded.quick_launcher_shortcut.as_deref(), Some("Alt+Space"));
+        assert!(loaded.auto_update_on_startup);
     }
 
     #[test]
@@ -700,6 +1213,7 @@ mod tests {
                 notifications_enabled: true,
                 tray_enabled: true,
                 quick_launcher_shortcut: Some("Alt+Space".to_string()),
+                auto_update_on_startup: true,
             },
         )
         .unwrap();
@@ -839,5 +1353,104 @@ mod tests {
         assert!(panic_result.is_err());
         assert!(!state.update_in_progress.load(Ordering::SeqCst));
         assert!(UpdateInProgressGuard::try_acquire(&state.update_in_progress).is_some());
+    }
+
+    #[test]
+    fn parse_tray_menu_action_maps_known_items_including_check_for_updates() {
+        assert_eq!(
+            parse_tray_menu_action("show-seri"),
+            Some(TrayMenuAction::Show)
+        );
+        assert_eq!(
+            parse_tray_menu_action("check-for-updates"),
+            Some(TrayMenuAction::CheckForUpdates)
+        );
+        assert_eq!(
+            parse_tray_menu_action("quit-seri"),
+            Some(TrayMenuAction::Quit)
+        );
+        assert_eq!(parse_tray_menu_action("unknown"), None);
+    }
+
+    #[test]
+    fn startup_gate_state_transitions_and_idempotency() {
+        use crate::state::StartupGateState;
+
+        let mut ui_first = StartupGateState::default();
+        assert!(!ui_first.mark_ui_ready());
+        assert!(!ui_first.revealed);
+        assert!(!ui_first.force_reveal_if_gate_done());
+        assert_eq!(ui_first.mark_update_gate_done(), GateTransition::RevealNow);
+        assert!(ui_first.revealed);
+        assert!(!ui_first.mark_ui_ready());
+        assert_eq!(ui_first.mark_update_gate_done(), GateTransition::NoOp);
+        assert!(!ui_first.force_reveal_if_gate_done());
+
+        let mut gate_first = StartupGateState::default();
+        assert_eq!(
+            gate_first.mark_update_gate_done(),
+            GateTransition::WaitingForPeer
+        );
+        assert_eq!(gate_first.mark_update_gate_done(), GateTransition::NoOp);
+        assert!(!gate_first.revealed);
+        assert!(gate_first.mark_ui_ready());
+        assert!(gate_first.revealed);
+        assert!(!gate_first.mark_ui_ready());
+        assert!(!gate_first.force_reveal_if_gate_done());
+
+        let mut fallback_case = StartupGateState::default();
+        assert!(!fallback_case.force_reveal_if_gate_done());
+        assert_eq!(
+            fallback_case.mark_update_gate_done(),
+            GateTransition::WaitingForPeer
+        );
+        assert!(fallback_case.force_reveal_if_gate_done());
+        assert!(fallback_case.revealed);
+        assert!(!fallback_case.mark_ui_ready());
+        assert!(!fallback_case.force_reveal());
+    }
+
+    #[test]
+    fn should_run_background_update_check_enforces_cooldown() {
+        let now = Instant::now();
+        let cooldown = Duration::from_secs(15 * 60);
+
+        assert!(should_run_background_update_check(None, now, cooldown));
+        assert!(!should_run_background_update_check(
+            Some(now),
+            now,
+            cooldown
+        ));
+
+        let ten_min_later = now + Duration::from_secs(10 * 60);
+        assert!(!should_run_background_update_check(
+            Some(now),
+            ten_min_later,
+            cooldown
+        ));
+
+        let fifteen_min_later = now + cooldown;
+        assert!(should_run_background_update_check(
+            Some(now),
+            fifteen_min_later,
+            cooldown
+        ));
+    }
+
+    #[test]
+    fn splash_status_event_serializes_cleanly() {
+        let event = SplashStatusEvent {
+            phase: SplashStatusPhase::Downloading,
+            message: Some("Downloading v0.1.0-beta.6...".to_string()),
+            percent: Some(64),
+        };
+        assert_eq!(
+            serde_json::to_value(&event).unwrap(),
+            json!({
+                "phase": "downloading",
+                "message": "Downloading v0.1.0-beta.6...",
+                "percent": 64
+            })
+        );
     }
 }
