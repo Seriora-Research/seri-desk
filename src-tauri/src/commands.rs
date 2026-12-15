@@ -98,8 +98,8 @@ use crate::settings::{
     SubagentRoleRoutesView, WebSearchConfigView,
 };
 use crate::state::{
-    AppState, BrowserStateChangedPayload, BROWSER_CONFIG_SETTING_KEY, BROWSER_STATE_CHANGED_EVENT,
-    LSP_CONFIG_SETTING_KEY,
+    AppState, BrowserStateChangedPayload, BROWSER_CONFIG_SETTING_KEY,
+    BROWSER_SCREENCAST_FRAME_EVENT, BROWSER_STATE_CHANGED_EVENT, LSP_CONFIG_SETTING_KEY,
 };
 
 const GROK_OAUTH_CONFIG_SETTING_KEY: &str = "oauth.xai.config";
@@ -384,6 +384,7 @@ pub async fn delete_session(state: State<'_, AppState>, id: String) -> Result<()
     state.turns.cancel_session(&id);
     state.interrupts.cancel_session(&id).await;
     state.set_compaction_hold(&id, None);
+    state.stop_browser_screencast_task(&id).await;
     state.browser.close_session(&id).await;
     run_blocking(&state, move |state| {
         cleanup_session_worktree_best_effort(&state, &id);
@@ -1907,6 +1908,7 @@ pub async fn close_session_browser(
 ) -> Result<BrowserRuntimeStatus, String> {
     let trimmed = session_id.trim();
     if !trimmed.is_empty() {
+        state.stop_browser_screencast_task(trimmed).await;
         let closed = state.browser.close_session(trimmed).await;
         if closed {
             state.emit_ui_event(
@@ -1920,6 +1922,134 @@ pub async fn close_session_browser(
         }
     }
     Ok(state.browser.status().await)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn start_browser_screencast(
+    state: State<'_, AppState>,
+    session_id: String,
+    max_width: Option<u32>,
+    max_height: Option<u32>,
+) -> Result<seri_tools::BrowserViewportState, String> {
+    let trimmed = session_id.trim().to_string();
+    if trimmed.is_empty() {
+        return Err("Session ID is required to start browser screencast.".to_string());
+    }
+    state.stop_browser_screencast_task(&trimmed).await;
+
+    let (viewport, mut rx, initial_frame) = state
+        .browser
+        .start_screencast(&trimmed, max_width, max_height, Some(72))
+        .await
+        .map_err(|err| err.to_string())?;
+
+    if let Some(frame) = initial_frame {
+        state.emit_ui_event(BROWSER_SCREENCAST_FRAME_EVENT, &frame);
+    }
+
+    let forward_state = state.inner().clone();
+    let forward_sid = trimmed.clone();
+    let handle = tokio::spawn(async move {
+        let min_interval = std::time::Duration::from_millis(33);
+        let mut last_emit = std::time::Instant::now()
+            .checked_sub(min_interval)
+            .unwrap_or_else(std::time::Instant::now);
+        while let Some(raw_frame) = rx.recv().await {
+            let elapsed = last_emit.elapsed();
+            if elapsed < min_interval {
+                tokio::time::sleep(min_interval - elapsed).await;
+            }
+            let frame = forward_state
+                .browser
+                .decorate_screencast_frame(&forward_sid, raw_frame)
+                .await;
+            forward_state.emit_ui_event(BROWSER_SCREENCAST_FRAME_EVENT, &frame);
+            last_emit = std::time::Instant::now();
+        }
+    });
+
+    {
+        let mut map = state.browser_screencast_tasks.lock().await;
+        map.insert(trimmed, handle);
+    }
+
+    Ok(viewport)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn stop_browser_screencast(
+    state: State<'_, AppState>,
+    session_id: String,
+) -> Result<(), String> {
+    let trimmed = session_id.trim();
+    if !trimmed.is_empty() {
+        state.stop_browser_screencast_task(trimmed).await;
+        state.browser.stop_screencast(trimmed).await;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn browser_navigate_url(
+    state: State<'_, AppState>,
+    session_id: String,
+    url: String,
+) -> Result<seri_tools::BrowserViewportState, String> {
+    let trimmed_sid = session_id.trim();
+    if trimmed_sid.is_empty() {
+        return Err("Session ID is required.".to_string());
+    }
+    let trimmed_url = url.trim();
+    if trimmed_url.is_empty() {
+        return Err("URL is required.".to_string());
+    }
+    let cancel = CancellationToken::new();
+    let viewport = state
+        .browser
+        .navigate_user_url(trimmed_sid, trimmed_url, &cancel)
+        .await
+        .map_err(|err| err.to_string())?;
+    Ok(viewport)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn browser_navigate_history(
+    state: State<'_, AppState>,
+    session_id: String,
+    direction: seri_tools::BrowserNavDirection,
+) -> Result<seri_tools::BrowserViewportState, String> {
+    let trimmed_sid = session_id.trim();
+    if trimmed_sid.is_empty() {
+        return Err("Session ID is required.".to_string());
+    }
+    let viewport = state
+        .browser
+        .navigate_history(trimmed_sid, direction)
+        .await
+        .map_err(|err| err.to_string())?;
+    Ok(viewport)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn browser_dispatch_input(
+    state: State<'_, AppState>,
+    session_id: String,
+    event: seri_tools::BrowserInputEvent,
+) -> Result<(), String> {
+    let trimmed_sid = session_id.trim();
+    if trimmed_sid.is_empty() {
+        return Err("Session ID is required.".to_string());
+    }
+    state
+        .browser
+        .dispatch_input(trimmed_sid, &event)
+        .await
+        .map_err(|err| err.to_string())
 }
 
 #[tauri::command]

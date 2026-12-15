@@ -583,7 +583,7 @@ export const createWorkspaceSlice: SliceCreator<WorkspaceSlice> = (ctx) => {
         set({ splitSessionId: null });
         return;
       }
-      set({ splitSessionId: sessionId });
+      set({ splitSessionId: sessionId, browserSplitOpen: false });
       void get().loadSessionMail(sessionId);
       if (!get().transcriptsBySession[sessionId]) {
         try {

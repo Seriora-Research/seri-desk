@@ -75,20 +75,127 @@ export const createExtensionsSlice: SliceCreator<ExtensionsSlice> = (ctx) => {
       for (const entry of browserStatus.activeSessions) {
         activeBrowserUrlBySession[entry.sessionId] = entry.currentUrl || "about:blank";
       }
-      set({ browserStatus, activeBrowserUrlBySession });
+      set((state) => {
+        const nextDismissed = { ...state.browserSplitDismissedBySession };
+        delete nextDismissed[sessionId];
+        return {
+          browserStatus,
+          activeBrowserUrlBySession,
+          browserSplitDismissedBySession: nextDismissed,
+          browserSplitOpen: state.activeSessionId === sessionId ? false : state.browserSplitOpen,
+        };
+      });
       return browserStatus;
     },
 
     handleBrowserStateChanged(event) {
       set((state) => {
-        const next = { ...state.activeBrowserUrlBySession };
+        const nextUrls = { ...state.activeBrowserUrlBySession };
+        const nextDismissed = { ...state.browserSplitDismissedBySession };
+        let browserSplitOpen = state.browserSplitOpen;
+        let splitSessionId = state.splitSessionId;
+
         if (event.active) {
-          next[event.sessionId] = event.currentUrl || "about:blank";
+          nextUrls[event.sessionId] = event.currentUrl || "about:blank";
+          if (
+            event.sessionId === state.activeSessionId &&
+            !state.browserSplitDismissedBySession[event.sessionId]
+          ) {
+            browserSplitOpen = true;
+            splitSessionId = null;
+          }
         } else {
-          delete next[event.sessionId];
+          delete nextUrls[event.sessionId];
+          delete nextDismissed[event.sessionId];
+          if (event.sessionId === state.activeSessionId) {
+            browserSplitOpen = false;
+          }
         }
-        return { activeBrowserUrlBySession: next };
+
+        return {
+          activeBrowserUrlBySession: nextUrls,
+          browserSplitDismissedBySession: nextDismissed,
+          browserSplitOpen,
+          splitSessionId,
+        };
       });
+    },
+
+    openBrowserSplit() {
+      set((state) => {
+        const sid = state.activeSessionId;
+        if (!sid || !(sid in state.activeBrowserUrlBySession)) {
+          return state;
+        }
+        const nextDismissed = { ...state.browserSplitDismissedBySession };
+        delete nextDismissed[sid];
+        return {
+          browserSplitOpen: true,
+          splitSessionId: null,
+          browserSplitDismissedBySession: nextDismissed,
+        };
+      });
+    },
+
+    closeBrowserSplit() {
+      set((state) => {
+        const sid = state.activeSessionId;
+        const nextDismissed = sid
+          ? { ...state.browserSplitDismissedBySession, [sid]: true }
+          : state.browserSplitDismissedBySession;
+        return {
+          browserSplitOpen: false,
+          browserSplitDismissedBySession: nextDismissed,
+        };
+      });
+    },
+
+    toggleBrowserSplit() {
+      const state = get();
+      const sid = state.activeSessionId;
+      if (!sid || !(sid in state.activeBrowserUrlBySession)) {
+        set({ browserSplitOpen: false });
+        return;
+      }
+      if (state.browserSplitOpen) {
+        get().closeBrowserSplit();
+      } else {
+        get().openBrowserSplit();
+      }
+    },
+
+    async startBrowserScreencast(sessionId, maxWidth = 1280, maxHeight = 800) {
+      return client.startBrowserScreencast(sessionId, maxWidth, maxHeight);
+    },
+
+    async stopBrowserScreencast(sessionId) {
+      await client.stopBrowserScreencast(sessionId);
+    },
+
+    async browserNavigateUrl(sessionId, url) {
+      const viewport = await client.browserNavigateUrl(sessionId, url);
+      set((state) => ({
+        activeBrowserUrlBySession: {
+          ...state.activeBrowserUrlBySession,
+          [sessionId]: viewport.url || url,
+        },
+      }));
+      return viewport;
+    },
+
+    async browserNavigateHistory(sessionId, direction) {
+      const viewport = await client.browserNavigateHistory(sessionId, direction);
+      set((state) => ({
+        activeBrowserUrlBySession: {
+          ...state.activeBrowserUrlBySession,
+          [sessionId]: viewport.url || state.activeBrowserUrlBySession[sessionId] || "about:blank",
+        },
+      }));
+      return viewport;
+    },
+
+    async browserDispatchInput(sessionId, event) {
+      await client.browserDispatchInput(sessionId, event);
     },
 
     async loadPermissionPolicy(projectId = null) {

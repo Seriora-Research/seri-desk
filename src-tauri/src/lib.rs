@@ -161,6 +161,11 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             commands::get_browser_runtime_status,
             commands::update_browser_config,
             commands::close_session_browser,
+            commands::start_browser_screencast,
+            commands::stop_browser_screencast,
+            commands::browser_navigate_url,
+            commands::browser_navigate_history,
+            commands::browser_dispatch_input,
             commands::compile_reflex_from_session,
             commands::list_reflexes,
             commands::save_reflex,
@@ -247,11 +252,15 @@ pub fn run() {
                         let acp = state.acp.clone();
                         let lsp = state.lsp.clone();
                         let browser = state.browser.clone();
+                        let screencast_tasks = state.browser_screencast_tasks.clone();
                         let trajectories = state.trajectories.clone();
                         if let Some(splash) = window.app_handle().get_webview_window("splash") {
                             let _ = splash.close();
                         }
                         tauri::async_runtime::spawn(async move {
+                            for (_, handle) in screencast_tasks.lock().await.drain() {
+                                handle.abort();
+                            }
                             trajectories.shutdown().await;
                             acp.shutdown().await;
                             lsp.shutdown_all().await;

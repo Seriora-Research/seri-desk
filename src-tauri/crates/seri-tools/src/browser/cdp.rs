@@ -11,11 +11,29 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_util::sync::CancellationToken;
 
 use crate::browser::safety::validate_intercepted_browser_request;
-use crate::browser::types::{BrowserPageSummary, BrowserScrollResult, ScrollDirection};
+use crate::browser::types::{
+    BrowserInputEvent, BrowserNavDirection, BrowserPageSummary, BrowserScrollResult,
+    ScrollDirection,
+};
 use crate::error::ToolError;
 
 pub const DEFAULT_CDP_REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 const PAGE_LOAD_WAIT_TIMEOUT: Duration = Duration::from_secs(12);
+pub const DEFAULT_VIEWPORT_WIDTH: u32 = 1280;
+pub const DEFAULT_VIEWPORT_HEIGHT: u32 = 800;
+
+#[derive(Debug, Clone)]
+pub struct CdpScreencastFrame {
+    pub data_base64: String,
+    pub device_width: u32,
+    pub device_height: u32,
+    pub page_scale_factor: f64,
+    pub scroll_offset_x: f64,
+    pub scroll_offset_y: f64,
+    pub timestamp_ms: i64,
+}
+
+pub type CdpNavUrlCallback = Arc<dyn Fn(&str) + Send + Sync>;
 
 struct CdpClientInner {
     next_id: AtomicU64,
@@ -26,6 +44,8 @@ struct CdpClientInner {
     last_blocked_reason: Mutex<Option<String>>,
     load_gen: AtomicU64,
     load_notify: Notify,
+    screencast_tx: Mutex<Option<mpsc::Sender<CdpScreencastFrame>>>,
+    on_nav_url: Mutex<Option<CdpNavUrlCallback>>,
 }
 
 #[derive(Clone)]
@@ -57,6 +77,8 @@ impl CdpClient {
             last_blocked_reason: Mutex::new(None),
             load_gen: AtomicU64::new(0),
             load_notify: Notify::new(),
+            screencast_tx: Mutex::new(None),
+            on_nav_url: Mutex::new(None),
         });
 
         let writer_inner = Arc::clone(&inner);
@@ -94,6 +116,9 @@ impl CdpClient {
                 let _ = tx.send(Err("CDP WebSocket closed".to_string()));
             }
             reader_inner.load_notify.notify_waiters();
+            if let Ok(mut slot) = reader_inner.screencast_tx.lock() {
+                slot.take();
+            }
         });
 
         Ok(Self { inner })
@@ -177,6 +202,387 @@ impl CdpClient {
         self.inner
             .allow_localhost
             .store(allow_localhost, Ordering::SeqCst);
+    }
+
+    pub fn set_on_nav_url(&self, callback: CdpNavUrlCallback) {
+        if let Ok(mut slot) = self.inner.on_nav_url.lock() {
+            *slot = Some(callback);
+        }
+    }
+
+    pub fn is_screencast_active(&self) -> bool {
+        self.inner
+            .screencast_tx
+            .lock()
+            .map(|slot| slot.is_some())
+            .unwrap_or(false)
+    }
+
+    pub async fn start_screencast(
+        &self,
+        max_width: u32,
+        max_height: u32,
+        quality: u8,
+    ) -> Result<
+        (
+            mpsc::Receiver<CdpScreencastFrame>,
+            Option<CdpScreencastFrame>,
+        ),
+        ToolError,
+    > {
+        let clamped_w = max_width.clamp(320, 1920);
+        let clamped_h = max_height.clamp(240, 1800);
+        let clamped_q = quality.clamp(30, 95);
+
+        let _ = self
+            .call(
+                "Emulation.setDeviceMetricsOverride",
+                json!({
+                    "width": clamped_w,
+                    "height": clamped_h,
+                    "deviceScaleFactor": 1,
+                    "mobile": false,
+                }),
+                Duration::from_secs(3),
+            )
+            .await;
+
+        let (tx, rx) = mpsc::channel::<CdpScreencastFrame>(2);
+        {
+            let mut slot = self.inner.screencast_tx.lock().expect("screencast lock");
+            *slot = Some(tx);
+        }
+
+        let start_res = self
+            .call(
+                "Page.startScreencast",
+                json!({
+                    "format": "jpeg",
+                    "quality": clamped_q,
+                    "maxWidth": clamped_w,
+                    "maxHeight": clamped_h,
+                    "everyNthFrame": 1,
+                }),
+                DEFAULT_CDP_REQUEST_TIMEOUT,
+            )
+            .await;
+
+        if let Err(err) = start_res {
+            if let Ok(mut slot) = self.inner.screencast_tx.lock() {
+                slot.take();
+            }
+            return Err(err);
+        }
+
+        let initial_frame = self.capture_jpeg_frame(clamped_q).await.ok();
+        Ok((rx, initial_frame))
+    }
+
+    pub async fn stop_screencast(&self) {
+        let had_stream = self
+            .inner
+            .screencast_tx
+            .lock()
+            .ok()
+            .and_then(|mut slot| slot.take())
+            .is_some();
+        if had_stream && self.is_alive() {
+            let _ = self
+                .call("Page.stopScreencast", json!({}), Duration::from_secs(3))
+                .await;
+            let _ = self
+                .call(
+                    "Emulation.clearDeviceMetricsOverride",
+                    json!({}),
+                    Duration::from_secs(2),
+                )
+                .await;
+        }
+    }
+
+    async fn capture_jpeg_frame(&self, quality: u8) -> Result<CdpScreencastFrame, ToolError> {
+        let res = self
+            .call(
+                "Page.captureScreenshot",
+                json!({ "format": "jpeg", "quality": quality }),
+                Duration::from_secs(5),
+            )
+            .await?;
+        let data_base64 = res
+            .get("data")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| ToolError::Execution("CDP captureScreenshot returned no data".into()))?
+            .to_string();
+
+        let (vw, vh) = self
+            .viewport_dimensions()
+            .await
+            .unwrap_or((DEFAULT_VIEWPORT_WIDTH, DEFAULT_VIEWPORT_HEIGHT));
+
+        Ok(CdpScreencastFrame {
+            data_base64,
+            device_width: vw,
+            device_height: vh,
+            page_scale_factor: 1.0,
+            scroll_offset_x: 0.0,
+            scroll_offset_y: 0.0,
+            timestamp_ms: now_ms_i64(),
+        })
+    }
+
+    pub async fn viewport_dimensions(&self) -> Result<(u32, u32), ToolError> {
+        let res = self
+            .call(
+                "Runtime.evaluate",
+                json!({
+                    "expression": "({ w: Math.round(window.innerWidth || 1280), h: Math.round(window.innerHeight || 800) })",
+                    "returnByValue": true,
+                }),
+                Duration::from_secs(3),
+            )
+            .await?;
+        let val = res.pointer("/result/value");
+        let w = val
+            .and_then(|v| v.get("w"))
+            .and_then(Value::as_u64)
+            .and_then(|n| u32::try_from(n).ok())
+            .filter(|&n| n >= 200)
+            .unwrap_or(DEFAULT_VIEWPORT_WIDTH);
+        let h = val
+            .and_then(|v| v.get("h"))
+            .and_then(Value::as_u64)
+            .and_then(|n| u32::try_from(n).ok())
+            .filter(|&n| n >= 200)
+            .unwrap_or(DEFAULT_VIEWPORT_HEIGHT);
+        Ok((w, h))
+    }
+
+    pub async fn navigation_history(&self) -> Result<(bool, bool), ToolError> {
+        let res = self
+            .call(
+                "Page.getNavigationHistory",
+                json!({}),
+                Duration::from_secs(5),
+            )
+            .await?;
+        let current_idx = res.get("currentIndex").and_then(Value::as_i64).unwrap_or(0);
+        let len = res
+            .get("entries")
+            .and_then(Value::as_array)
+            .map(Vec::len)
+            .unwrap_or(0) as i64;
+        Ok((current_idx > 0, current_idx + 1 < len))
+    }
+
+    pub async fn navigate_history(
+        &self,
+        direction: BrowserNavDirection,
+    ) -> Result<BrowserPageSummary, ToolError> {
+        let _ = self.take_last_blocked_reason();
+        let gen_before = self.inner.load_gen.load(Ordering::SeqCst);
+        let notified = self.inner.load_notify.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+
+        match direction {
+            BrowserNavDirection::Reload => {
+                self.call("Page.reload", json!({}), DEFAULT_CDP_REQUEST_TIMEOUT)
+                    .await?;
+            }
+            BrowserNavDirection::Back | BrowserNavDirection::Forward => {
+                let res = self
+                    .call(
+                        "Page.getNavigationHistory",
+                        json!({}),
+                        DEFAULT_CDP_REQUEST_TIMEOUT,
+                    )
+                    .await?;
+                let current_idx = res.get("currentIndex").and_then(Value::as_i64).unwrap_or(0);
+                let delta = match direction {
+                    BrowserNavDirection::Back => -1,
+                    BrowserNavDirection::Forward => 1,
+                    BrowserNavDirection::Reload => 0,
+                };
+                let target_idx = current_idx + delta;
+                let entry_id = res
+                    .get("entries")
+                    .and_then(Value::as_array)
+                    .and_then(|entries| {
+                        usize::try_from(target_idx)
+                            .ok()
+                            .and_then(|i| entries.get(i))
+                    })
+                    .and_then(|entry| entry.get("id"))
+                    .and_then(Value::as_i64);
+
+                let Some(entry_id) = entry_id else {
+                    return self.page_meta().await;
+                };
+
+                self.call(
+                    "Page.navigateToHistoryEntry",
+                    json!({ "entryId": entry_id }),
+                    DEFAULT_CDP_REQUEST_TIMEOUT,
+                )
+                .await?;
+            }
+        }
+
+        if self.inner.load_gen.load(Ordering::SeqCst) == gen_before {
+            let _ = tokio::time::timeout(Duration::from_secs(4), notified).await;
+        }
+        if let Some(blocked) = self.take_last_blocked_reason() {
+            return Err(ToolError::Containment(blocked));
+        }
+        self.page_meta().await
+    }
+
+    pub async fn dispatch_input(&self, event: &BrowserInputEvent) -> Result<(), ToolError> {
+        match event {
+            BrowserInputEvent::MouseMove { x, y } => {
+                if !x.is_finite() || !y.is_finite() {
+                    return Err(ToolError::InvalidInput(
+                        "Non-finite pointer coordinates".into(),
+                    ));
+                }
+                self.call(
+                    "Input.dispatchMouseEvent",
+                    json!({ "type": "mouseMoved", "x": x, "y": y }),
+                    Duration::from_secs(3),
+                )
+                .await?;
+            }
+            BrowserInputEvent::MouseDown {
+                x,
+                y,
+                button,
+                click_count,
+            } => {
+                if !x.is_finite() || !y.is_finite() {
+                    return Err(ToolError::InvalidInput(
+                        "Non-finite pointer coordinates".into(),
+                    ));
+                }
+                let btn = normalize_mouse_button(button);
+                let count = (*click_count).clamp(1, 3);
+                self.call(
+                    "Input.dispatchMouseEvent",
+                    json!({
+                        "type": "mousePressed",
+                        "x": x,
+                        "y": y,
+                        "button": btn,
+                        "clickCount": count,
+                    }),
+                    Duration::from_secs(3),
+                )
+                .await?;
+            }
+            BrowserInputEvent::MouseUp {
+                x,
+                y,
+                button,
+                click_count,
+            } => {
+                if !x.is_finite() || !y.is_finite() {
+                    return Err(ToolError::InvalidInput(
+                        "Non-finite pointer coordinates".into(),
+                    ));
+                }
+                let btn = normalize_mouse_button(button);
+                let count = (*click_count).clamp(1, 3);
+                self.call(
+                    "Input.dispatchMouseEvent",
+                    json!({
+                        "type": "mouseReleased",
+                        "x": x,
+                        "y": y,
+                        "button": btn,
+                        "clickCount": count,
+                    }),
+                    Duration::from_secs(3),
+                )
+                .await?;
+            }
+            BrowserInputEvent::Wheel {
+                x,
+                y,
+                delta_x,
+                delta_y,
+            } => {
+                if !x.is_finite() || !y.is_finite() || !delta_x.is_finite() || !delta_y.is_finite()
+                {
+                    return Err(ToolError::InvalidInput(
+                        "Non-finite wheel coordinates".into(),
+                    ));
+                }
+                self.call(
+                    "Input.dispatchMouseEvent",
+                    json!({
+                        "type": "mouseWheel",
+                        "x": x,
+                        "y": y,
+                        "deltaX": delta_x.clamp(-2_000.0, 2_000.0),
+                        "deltaY": delta_y.clamp(-2_000.0, 2_000.0),
+                    }),
+                    Duration::from_secs(3),
+                )
+                .await?;
+            }
+            BrowserInputEvent::KeyDown {
+                key,
+                code,
+                text,
+                modifiers,
+            } => {
+                let mut params = json!({
+                    "type": if text.as_deref().is_some_and(|t| !t.is_empty()) { "keyDown" } else { "rawKeyDown" },
+                    "key": key,
+                    "code": code,
+                    "modifiers": modifiers & 0x0f,
+                });
+                if let Some(vk) = virtual_key_code(key) {
+                    params["windowsVirtualKeyCode"] = json!(vk);
+                    params["nativeVirtualKeyCode"] = json!(vk);
+                }
+                if let Some(txt) = text.as_deref().filter(|t| !t.is_empty()) {
+                    params["text"] = json!(txt);
+                    params["unmodifiedText"] = json!(txt);
+                }
+                self.call("Input.dispatchKeyEvent", params, Duration::from_secs(3))
+                    .await?;
+            }
+            BrowserInputEvent::KeyUp {
+                key,
+                code,
+                modifiers,
+            } => {
+                let mut params = json!({
+                    "type": "keyUp",
+                    "key": key,
+                    "code": code,
+                    "modifiers": modifiers & 0x0f,
+                });
+                if let Some(vk) = virtual_key_code(key) {
+                    params["windowsVirtualKeyCode"] = json!(vk);
+                    params["nativeVirtualKeyCode"] = json!(vk);
+                }
+                self.call("Input.dispatchKeyEvent", params, Duration::from_secs(3))
+                    .await?;
+            }
+            BrowserInputEvent::InsertText { text } => {
+                if !text.is_empty() {
+                    self.call(
+                        "Input.insertText",
+                        json!({ "text": text }),
+                        Duration::from_secs(3),
+                    )
+                    .await?;
+                }
+            }
+        }
+        Ok(())
     }
 
     pub fn take_last_blocked_reason(&self) -> Option<String> {
@@ -306,7 +712,7 @@ impl CdpClient {
             .unwrap_or_default())
     }
 
-    pub async fn click_backend_node(&self, backend_node_id: i64) -> Result<(), ToolError> {
+    pub async fn click_backend_node(&self, backend_node_id: i64) -> Result<(f64, f64), ToolError> {
         let _ = self
             .call(
                 "DOM.scrollIntoViewIfNeeded",
@@ -359,7 +765,7 @@ impl CdpClient {
             DEFAULT_CDP_REQUEST_TIMEOUT,
         )
         .await?;
-        Ok(())
+        Ok((x, y))
     }
 
     pub async fn type_into_backend_node(
@@ -367,7 +773,7 @@ impl CdpClient {
         backend_node_id: i64,
         text: &str,
         submit: bool,
-    ) -> Result<(), ToolError> {
+    ) -> Result<Option<(f64, f64)>, ToolError> {
         let _ = self
             .call(
                 "DOM.scrollIntoViewIfNeeded",
@@ -375,6 +781,16 @@ impl CdpClient {
                 DEFAULT_CDP_REQUEST_TIMEOUT,
             )
             .await;
+
+        let center = self
+            .call(
+                "DOM.getBoxModel",
+                json!({ "backendNodeId": backend_node_id }),
+                Duration::from_secs(3),
+            )
+            .await
+            .ok()
+            .and_then(|res| extract_box_center(&res));
 
         self.call(
             "DOM.focus",
@@ -418,7 +834,7 @@ impl CdpClient {
             )
             .await?;
         }
-        Ok(())
+        Ok(center)
     }
 
     pub async fn scroll(
@@ -512,6 +928,93 @@ fn handle_cdp_message(inner: &Arc<CdpClientInner>, msg: Value) {
         if method == "Page.loadEventFired" {
             inner.load_gen.fetch_add(1, Ordering::SeqCst);
             inner.load_notify.notify_waiters();
+        } else if method == "Page.screencastFrame" {
+            let session_id = msg.pointer("/params/sessionId").and_then(Value::as_i64);
+            let data = msg
+                .pointer("/params/data")
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned);
+            let meta = msg.pointer("/params/metadata");
+
+            if let Some(sid) = session_id {
+                let client = CdpClient {
+                    inner: Arc::clone(inner),
+                };
+                tokio::spawn(async move {
+                    let _ = client
+                        .call(
+                            "Page.screencastFrameAck",
+                            json!({ "sessionId": sid }),
+                            Duration::from_secs(3),
+                        )
+                        .await;
+                });
+            }
+
+            if let Some(data_base64) = data.filter(|s| !s.is_empty()) {
+                let frame = CdpScreencastFrame {
+                    data_base64,
+                    device_width: meta
+                        .and_then(|m| m.get("deviceWidth"))
+                        .and_then(Value::as_f64)
+                        .map(|v| v.round().clamp(1.0, 7680.0) as u32)
+                        .unwrap_or(DEFAULT_VIEWPORT_WIDTH),
+                    device_height: meta
+                        .and_then(|m| m.get("deviceHeight"))
+                        .and_then(Value::as_f64)
+                        .map(|v| v.round().clamp(1.0, 4320.0) as u32)
+                        .unwrap_or(DEFAULT_VIEWPORT_HEIGHT),
+                    page_scale_factor: meta
+                        .and_then(|m| m.get("pageScaleFactor"))
+                        .and_then(Value::as_f64)
+                        .filter(|v| v.is_finite() && *v > 0.0)
+                        .unwrap_or(1.0),
+                    scroll_offset_x: meta
+                        .and_then(|m| m.get("scrollOffsetX"))
+                        .and_then(Value::as_f64)
+                        .filter(|v| v.is_finite())
+                        .unwrap_or(0.0),
+                    scroll_offset_y: meta
+                        .and_then(|m| m.get("scrollOffsetY"))
+                        .and_then(Value::as_f64)
+                        .filter(|v| v.is_finite())
+                        .unwrap_or(0.0),
+                    timestamp_ms: now_ms_i64(),
+                };
+                if let Ok(slot) = inner.screencast_tx.lock() {
+                    if let Some(tx) = slot.as_ref() {
+                        let _ = tx.try_send(frame);
+                    }
+                }
+            }
+        } else if method == "Page.frameNavigated" {
+            let is_top_frame = msg
+                .pointer("/params/frame/parentId")
+                .and_then(Value::as_str)
+                .is_none();
+            if is_top_frame {
+                if let Some(url) = msg
+                    .pointer("/params/frame/url")
+                    .and_then(Value::as_str)
+                    .filter(|u| !u.is_empty())
+                {
+                    let cb = inner.on_nav_url.lock().ok().and_then(|slot| slot.clone());
+                    if let Some(cb) = cb {
+                        cb(url);
+                    }
+                }
+            }
+        } else if method == "Page.navigatedWithinDocument" {
+            if let Some(url) = msg
+                .pointer("/params/url")
+                .and_then(Value::as_str)
+                .filter(|u| !u.is_empty())
+            {
+                let cb = inner.on_nav_url.lock().ok().and_then(|slot| slot.clone());
+                if let Some(cb) = cb {
+                    cb(url);
+                }
+            }
         } else if method == "Target.attachedToTarget" {
             let Some(child_session_id) = msg
                 .pointer("/params/sessionId")
@@ -642,4 +1145,41 @@ fn extract_box_center(box_res: &Value) -> Option<(f64, f64)> {
     let x = xs.iter().sum::<f64>() / 4.0;
     let y = ys.iter().sum::<f64>() / 4.0;
     Some((x, y))
+}
+
+fn normalize_mouse_button(raw: &str) -> &'static str {
+    match raw {
+        "right" => "right",
+        "middle" => "middle",
+        "back" => "back",
+        "forward" => "forward",
+        _ => "left",
+    }
+}
+
+fn virtual_key_code(key: &str) -> Option<i32> {
+    match key {
+        "Backspace" => Some(8),
+        "Tab" => Some(9),
+        "Enter" => Some(13),
+        "Escape" => Some(27),
+        " " | "Spacebar" => Some(32),
+        "PageUp" => Some(33),
+        "PageDown" => Some(34),
+        "End" => Some(35),
+        "Home" => Some(36),
+        "ArrowLeft" => Some(37),
+        "ArrowUp" => Some(38),
+        "ArrowRight" => Some(39),
+        "ArrowDown" => Some(40),
+        "Delete" => Some(46),
+        _ => None,
+    }
+}
+
+fn now_ms_i64() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
 }

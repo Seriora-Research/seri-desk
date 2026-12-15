@@ -15,7 +15,10 @@ import {
   type ArenaRunView_Serialize,
   type AttachedImageView,
   type BrowserConfig_Deserialize,
+  type BrowserInputEvent_Deserialize,
+  type BrowserNavDirection,
   type BrowserRuntimeStatus_Serialize,
+  type BrowserViewportState,
   type CatalogModel_Serialize,
   type CheckpointRecord,
   type CodexOAuthConfig,
@@ -358,6 +361,18 @@ export interface DesktopClient {
   getBrowserRuntimeStatus(): Promise<BrowserRuntimeStatus_Serialize>;
   updateBrowserConfig(config: BrowserConfig_Deserialize): Promise<BrowserRuntimeStatus_Serialize>;
   closeSessionBrowser(sessionId: string): Promise<BrowserRuntimeStatus_Serialize>;
+  startBrowserScreencast(
+    sessionId: string,
+    maxWidth?: number | null,
+    maxHeight?: number | null,
+  ): Promise<BrowserViewportState>;
+  stopBrowserScreencast(sessionId: string): Promise<void>;
+  browserNavigateUrl(sessionId: string, url: string): Promise<BrowserViewportState>;
+  browserNavigateHistory(
+    sessionId: string,
+    direction: BrowserNavDirection,
+  ): Promise<BrowserViewportState>;
+  browserDispatchInput(sessionId: string, event: BrowserInputEvent_Deserialize): Promise<void>;
   compileReflexFromSession(sessionId: string): Promise<CompiledReflexDraft_Serialize>;
   listReflexes(projectId?: string | null): Promise<ReflexRecord_Serialize[]>;
   saveReflex(input: SaveReflexInput_Deserialize): Promise<ReflexRecord_Serialize>;
@@ -664,6 +679,17 @@ export function createTauriClient(): DesktopClient {
     getBrowserRuntimeStatus: () => commands.getBrowserRuntimeStatus(),
     updateBrowserConfig: (config) => commands.updateBrowserConfig(config),
     closeSessionBrowser: (sessionId) => commands.closeSessionBrowser(sessionId),
+    startBrowserScreencast: (sessionId, maxWidth, maxHeight) =>
+      commands.startBrowserScreencast(sessionId, maxWidth ?? null, maxHeight ?? null),
+    stopBrowserScreencast: async (sessionId) => {
+      await commands.stopBrowserScreencast(sessionId);
+    },
+    browserNavigateUrl: (sessionId, url) => commands.browserNavigateUrl(sessionId, url),
+    browserNavigateHistory: (sessionId, direction) =>
+      commands.browserNavigateHistory(sessionId, direction),
+    browserDispatchInput: async (sessionId, event) => {
+      await commands.browserDispatchInput(sessionId, event);
+    },
     compileReflexFromSession: (sessionId) => commands.compileReflexFromSession(sessionId),
     listReflexes: (projectId) => commands.listReflexes(projectId ?? null),
     saveReflex: (input) => commands.saveReflex(input),

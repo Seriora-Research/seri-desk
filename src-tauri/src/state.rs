@@ -35,6 +35,8 @@ pub const SESSION_STATE_CHANGED_EVENT: &str = "session-state-changed";
 pub const MAILBOX_UPDATED_EVENT: &str = "mailbox-updated";
 pub const SESSION_INTERRUPT_REQUESTED_EVENT: &str = "session-interrupt-requested";
 pub const BROWSER_STATE_CHANGED_EVENT: &str = "browser-state-changed";
+pub const BROWSER_SCREENCAST_FRAME_EVENT: &str = "browser-screencast-frame";
+pub const BROWSER_ACTION_EVENT: &str = "browser-action-event";
 pub const BACKGROUND_TURN_EVENT: &str = "background-turn-event";
 pub const REFLEX_RUN_EVENT: &str = "reflex-run-event";
 pub const MODE_PROGRESS_EVENT: &str = "mode-progress-event";
@@ -228,6 +230,8 @@ pub struct AppState {
     pub acp: AcpRuntimeManager,
     pub lsp: Arc<LspManager>,
     pub browser: Arc<BrowserManager>,
+    pub browser_screencast_tasks:
+        Arc<tokio::sync::Mutex<HashMap<String, tokio::task::JoinHandle<()>>>>,
     pub trajectories: TrajectoryRecorder,
     pub hook_cache: HookVerificationCache,
     pub reflex_trace_cache: ReflexTraceCache,
@@ -302,7 +306,39 @@ impl AppState {
             .flatten()
             .and_then(|v| serde_json::from_value::<BrowserConfig>(v).ok())
             .unwrap_or_default();
+        let ui_events: Arc<RwLock<Option<UiEventEmitter>>> = Arc::new(RwLock::new(None));
         let browser = Arc::new(BrowserManager::new(browser_config));
+        {
+            let action_emitter = Arc::clone(&ui_events);
+            browser.set_on_action(Arc::new(move |evt| {
+                let emitter = action_emitter
+                    .read()
+                    .ok()
+                    .and_then(|guard| guard.as_ref().cloned());
+                if let Some(emit) = emitter {
+                    if let Ok(value) = serde_json::to_value(&evt) {
+                        emit(BROWSER_ACTION_EVENT, value);
+                    }
+                }
+            }));
+            let url_emitter = Arc::clone(&ui_events);
+            browser.set_on_url_changed(Arc::new(move |session_id, url| {
+                let emitter = url_emitter
+                    .read()
+                    .ok()
+                    .and_then(|guard| guard.as_ref().cloned());
+                if let Some(emit) = emitter {
+                    let payload = BrowserStateChangedPayload {
+                        session_id: session_id.to_string(),
+                        active: true,
+                        current_url: Some(url.to_string()),
+                    };
+                    if let Ok(value) = serde_json::to_value(&payload) {
+                        emit(BROWSER_STATE_CHANGED_EVENT, value);
+                    }
+                }
+            }));
+        }
         let trajectories = TrajectoryRecorder::new(db.clone());
         Ok(Self {
             db,
@@ -324,13 +360,14 @@ impl AppState {
             acp,
             lsp,
             browser,
+            browser_screencast_tasks: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
             trajectories,
             hook_cache: HookVerificationCache::new(),
             reflex_trace_cache: Arc::new(Mutex::new(HashMap::new())),
             catalog_cache: Arc::new(CatalogMemoryCache::default()),
             coordinator: Arc::new(SessionCoordinator::default()),
             active_mailbox_workers: Arc::new(Mutex::new(HashSet::new())),
-            ui_events: Arc::new(RwLock::new(None)),
+            ui_events,
             compaction_holds: Arc::new(Mutex::new(HashMap::new())),
             archivist_sessions: Arc::new(Mutex::new(HashMap::new())),
             oauth_cancels: Arc::new(Mutex::new(HashMap::new())),
@@ -368,6 +405,26 @@ impl AppState {
             if let Ok(value) = serde_json::to_value(payload) {
                 emit(event_name, value);
             }
+        }
+    }
+
+    pub async fn stop_browser_screencast_task(&self, session_id: &str) {
+        let existing = {
+            let mut map = self.browser_screencast_tasks.lock().await;
+            map.remove(session_id)
+        };
+        if let Some(handle) = existing {
+            handle.abort();
+        }
+    }
+
+    pub async fn stop_all_browser_screencast_tasks(&self) {
+        let drained: Vec<_> = {
+            let mut map = self.browser_screencast_tasks.lock().await;
+            map.drain().map(|(_, handle)| handle).collect()
+        };
+        for handle in drained {
+            handle.abort();
         }
     }
 

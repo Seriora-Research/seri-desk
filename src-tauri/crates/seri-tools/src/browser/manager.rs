@@ -13,17 +13,24 @@ use tokio::sync::Mutex as AsyncMutex;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use crate::browser::cdp::{CdpClient, DEFAULT_CDP_REQUEST_TIMEOUT};
+use crate::browser::cdp::{
+    CdpClient, CdpScreencastFrame, DEFAULT_CDP_REQUEST_TIMEOUT, DEFAULT_VIEWPORT_HEIGHT,
+    DEFAULT_VIEWPORT_WIDTH,
+};
 use crate::browser::detect::{detect_chromium_browser, install_hint_for_platform};
 use crate::browser::proxy::BrowserProxyHandle;
 use crate::browser::safety::{register_active_cdp_port, validate_browser_url, ActiveCdpPortGuard};
 use crate::browser::snapshot::build_ax_snapshot;
 use crate::browser::types::{
-    ActiveBrowserSessionView, BrowserConfig, BrowserPageSummary, BrowserRuntimeStatus,
-    BrowserScreenshot, BrowserScrollResult, BrowserSnapshot, ScrollDirection,
+    ActiveBrowserSessionView, BrowserActionEvent, BrowserConfig, BrowserInputEvent,
+    BrowserNavDirection, BrowserPageSummary, BrowserRuntimeStatus, BrowserScreencastFrame,
+    BrowserScreenshot, BrowserScrollResult, BrowserSnapshot, BrowserViewportState, ScrollDirection,
     DEFAULT_AX_SNAPSHOT_MAX_CHARS, MAX_CONCURRENT_BROWSER_SESSIONS,
 };
 use crate::error::ToolError;
+
+pub type BrowserActionCallback = Arc<dyn Fn(BrowserActionEvent) + Send + Sync>;
+pub type BrowserUrlCallback = Arc<dyn Fn(&str, &str) + Send + Sync>;
 
 const BROWSER_IDLE_REAPER_TIMEOUT_MS: u64 = 5 * 60 * 1_000;
 const BROWSER_IDLE_REAPER_POLL: Duration = Duration::from_secs(30);
@@ -219,6 +226,7 @@ impl ManagedBrowserSession {
     }
 
     async fn close(&self) {
+        self.client.stop_screencast().await;
         self.client.close_browser().await;
         if let Some(proc_handle) = &self.process {
             proc_handle.terminate_async().await;
@@ -235,6 +243,8 @@ struct BrowserManagerInner {
     active_session_ids: RwLock<HashSet<String>>,
     session_state_version: AtomicU64,
     reaper_started: AtomicBool,
+    on_action: RwLock<Option<BrowserActionCallback>>,
+    on_url_changed: RwLock<Option<BrowserUrlCallback>>,
 }
 
 #[derive(Clone)]
@@ -257,8 +267,76 @@ impl BrowserManager {
                 active_session_ids: RwLock::new(HashSet::new()),
                 session_state_version: AtomicU64::new(0),
                 reaper_started: AtomicBool::new(false),
+                on_action: RwLock::new(None),
+                on_url_changed: RwLock::new(None),
             }),
         }
+    }
+
+    pub fn set_on_action(&self, callback: BrowserActionCallback) {
+        if let Ok(mut slot) = self.inner.on_action.write() {
+            *slot = Some(callback);
+        }
+    }
+
+    pub fn set_on_url_changed(&self, callback: BrowserUrlCallback) {
+        if let Ok(mut slot) = self.inner.on_url_changed.write() {
+            *slot = Some(callback);
+        }
+    }
+
+    fn emit_action(
+        &self,
+        session_id: &str,
+        kind: &str,
+        coords: Option<(f64, f64)>,
+        label: Option<String>,
+    ) {
+        let cb = self
+            .inner
+            .on_action
+            .read()
+            .ok()
+            .and_then(|slot| slot.clone());
+        if let Some(cb) = cb {
+            cb(BrowserActionEvent {
+                session_id: session_id.to_string(),
+                kind: kind.to_string(),
+                x: coords.map(|(x, _)| x),
+                y: coords.map(|(_, y)| y),
+                label,
+                timestamp_ms: now_ms_i64(),
+            });
+        }
+    }
+
+    fn emit_url_changed(&self, session_id: &str, url: &str) {
+        let cb = self
+            .inner
+            .on_url_changed
+            .read()
+            .ok()
+            .and_then(|slot| slot.clone());
+        if let Some(cb) = cb {
+            cb(session_id, url);
+        }
+    }
+
+    fn attach_nav_listener(&self, session_id: &str, entry: &Arc<ManagedBrowserSession>) {
+        let weak_entry = Arc::downgrade(entry);
+        let manager = self.clone();
+        let sid = session_id.to_string();
+        entry.client.set_on_nav_url(Arc::new(move |new_url| {
+            if let Some(session) = weak_entry.upgrade() {
+                if let Ok(mut u) = session.current_url.lock() {
+                    if *u == new_url {
+                        return;
+                    }
+                    *u = new_url.to_string();
+                }
+            }
+            manager.emit_url_changed(&sid, new_url);
+        }));
     }
 
     pub fn has_session(&self, session_id: &str) -> bool {
@@ -427,6 +505,7 @@ impl BrowserManager {
         if let Ok(mut refs) = session.last_refs.lock() {
             refs.clear();
         }
+        self.emit_action(session_id, "navigate", None, Some(meta.url.clone()));
         Ok(meta)
     }
 
@@ -468,7 +547,8 @@ impl BrowserManager {
                     "Unknown element ref \"{element_ref}\". Call browser_snapshot first to get fresh [eN] refs."
                 ))
             })?;
-        session.client.click_backend_node(backend_node_id).await?;
+        let (x, y) = session.client.click_backend_node(backend_node_id).await?;
+        self.emit_action(session_id, "click", Some((x, y)), Some(normalized.clone()));
         let meta = session.client.page_meta().await?;
         let cfg = self.config();
         let cancel = CancellationToken::new();
@@ -497,10 +577,11 @@ impl BrowserManager {
                     "Unknown element ref \"{element_ref}\". Call browser_snapshot first to get fresh [eN] refs."
                 ))
             })?;
-        session
+        let coords = session
             .client
             .type_into_backend_node(backend_node_id, text, submit)
             .await?;
+        self.emit_action(session_id, "type", coords, Some(normalized));
         let meta = session.client.page_meta().await?;
         let cfg = self.config();
         let cancel = CancellationToken::new();
@@ -517,7 +598,198 @@ impl BrowserManager {
     ) -> Result<BrowserScrollResult, ToolError> {
         let session = self.require_session(session_id).await?;
         session.touch();
-        session.client.scroll(direction, pixels).await
+        let res = session.client.scroll(direction, pixels).await?;
+        self.emit_action(
+            session_id,
+            "scroll",
+            None,
+            Some(match direction {
+                ScrollDirection::Up => "up".to_string(),
+                ScrollDirection::Down => "down".to_string(),
+            }),
+        );
+        Ok(res)
+    }
+
+    pub async fn start_screencast(
+        &self,
+        session_id: &str,
+        max_width: Option<u32>,
+        max_height: Option<u32>,
+        quality: Option<u8>,
+    ) -> Result<
+        (
+            BrowserViewportState,
+            tokio::sync::mpsc::Receiver<CdpScreencastFrame>,
+            Option<BrowserScreencastFrame>,
+        ),
+        ToolError,
+    > {
+        let session = self.require_session(session_id).await?;
+        session.touch();
+        let width = max_width.unwrap_or(DEFAULT_VIEWPORT_WIDTH);
+        let height = max_height.unwrap_or(DEFAULT_VIEWPORT_HEIGHT);
+        let jpeg_quality = quality.unwrap_or(72);
+
+        let (rx, initial) = session
+            .client
+            .start_screencast(width, height, jpeg_quality)
+            .await?;
+        let viewport = self.build_viewport_state(session_id, &session, true).await;
+        let initial_frame =
+            initial.map(|frame| self.wrap_screencast_frame(session_id, &session, frame));
+        Ok((viewport, rx, initial_frame))
+    }
+
+    pub async fn stop_screencast(&self, session_id: &str) {
+        let session = {
+            let map = self.inner.sessions.lock().await;
+            map.get(session_id).cloned()
+        };
+        if let Some(session) = session {
+            session.client.stop_screencast().await;
+        }
+    }
+
+    pub async fn decorate_screencast_frame(
+        &self,
+        session_id: &str,
+        frame: CdpScreencastFrame,
+    ) -> BrowserScreencastFrame {
+        let session = {
+            let map = self.inner.sessions.lock().await;
+            map.get(session_id).cloned()
+        };
+        match session {
+            Some(s) => self.wrap_screencast_frame(session_id, &s, frame),
+            None => BrowserScreencastFrame {
+                session_id: session_id.to_string(),
+                data_base64: frame.data_base64,
+                mime: "image/jpeg".to_string(),
+                device_width: frame.device_width,
+                device_height: frame.device_height,
+                page_scale_factor: frame.page_scale_factor,
+                scroll_offset_x: frame.scroll_offset_x,
+                scroll_offset_y: frame.scroll_offset_y,
+                timestamp_ms: frame.timestamp_ms,
+                url: String::new(),
+                title: String::new(),
+            },
+        }
+    }
+
+    fn wrap_screencast_frame(
+        &self,
+        session_id: &str,
+        session: &ManagedBrowserSession,
+        frame: CdpScreencastFrame,
+    ) -> BrowserScreencastFrame {
+        BrowserScreencastFrame {
+            session_id: session_id.to_string(),
+            data_base64: frame.data_base64,
+            mime: "image/jpeg".to_string(),
+            device_width: frame.device_width,
+            device_height: frame.device_height,
+            page_scale_factor: frame.page_scale_factor,
+            scroll_offset_x: frame.scroll_offset_x,
+            scroll_offset_y: frame.scroll_offset_y,
+            timestamp_ms: frame.timestamp_ms,
+            url: session.current_url(),
+            title: session.current_title(),
+        }
+    }
+
+    async fn build_viewport_state(
+        &self,
+        session_id: &str,
+        session: &ManagedBrowserSession,
+        streaming: bool,
+    ) -> BrowserViewportState {
+        let meta = session
+            .client
+            .page_meta()
+            .await
+            .unwrap_or_else(|_| BrowserPageSummary {
+                url: session.current_url(),
+                title: session.current_title(),
+            });
+        session.set_meta(&meta);
+        let (can_go_back, can_go_forward) = session
+            .client
+            .navigation_history()
+            .await
+            .unwrap_or((false, false));
+        let (viewport_width, viewport_height) = session
+            .client
+            .viewport_dimensions()
+            .await
+            .unwrap_or((DEFAULT_VIEWPORT_WIDTH, DEFAULT_VIEWPORT_HEIGHT));
+        BrowserViewportState {
+            session_id: session_id.to_string(),
+            url: meta.url,
+            title: meta.title,
+            can_go_back,
+            can_go_forward,
+            viewport_width,
+            viewport_height,
+            streaming,
+        }
+    }
+
+    pub async fn navigate_user_url(
+        &self,
+        session_id: &str,
+        raw_url: &str,
+        cancel: &CancellationToken,
+    ) -> Result<BrowserViewportState, ToolError> {
+        let cfg = self.config();
+        let validated = validate_browser_url(raw_url, cfg.allow_localhost, cancel).await?;
+        let session = self.require_session(session_id).await?;
+        session.set_allow_localhost(cfg.allow_localhost);
+        session.touch();
+        let meta = session.client.navigate(validated.as_str()).await?;
+        validate_post_nav_url(&session, &meta, cfg.allow_localhost, cancel).await?;
+        session.set_meta(&meta);
+        if let Ok(mut refs) = session.last_refs.lock() {
+            refs.clear();
+        }
+        self.emit_url_changed(session_id, &meta.url);
+        let streaming = session.client.is_screencast_active();
+        Ok(self
+            .build_viewport_state(session_id, &session, streaming)
+            .await)
+    }
+
+    pub async fn navigate_history(
+        &self,
+        session_id: &str,
+        direction: BrowserNavDirection,
+    ) -> Result<BrowserViewportState, ToolError> {
+        let session = self.require_session(session_id).await?;
+        session.touch();
+        let meta = session.client.navigate_history(direction).await?;
+        let cfg = self.config();
+        let cancel = CancellationToken::new();
+        validate_post_nav_url(&session, &meta, cfg.allow_localhost, &cancel).await?;
+        session.set_meta(&meta);
+        if let Ok(mut refs) = session.last_refs.lock() {
+            refs.clear();
+        }
+        self.emit_url_changed(session_id, &meta.url);
+        let streaming = session.client.is_screencast_active();
+        Ok(self
+            .build_viewport_state(session_id, &session, streaming)
+            .await)
+    }
+
+    pub async fn dispatch_input(
+        &self,
+        session_id: &str,
+        event: &BrowserInputEvent,
+    ) -> Result<(), ToolError> {
+        let session = self.require_session(session_id).await?;
+        session.touch();
+        session.client.dispatch_input(event).await
     }
 
     pub async fn screenshot(&self, session_id: &str) -> Result<BrowserScreenshot, ToolError> {
@@ -577,6 +849,7 @@ impl BrowserManager {
             process: None,
             test_profile: ephemeral_dir.map(EphemeralProfileGuard::from_existing),
         });
+        self.attach_nav_listener(session_id, &entry);
         self.inner
             .sessions
             .lock()
@@ -727,6 +1000,7 @@ impl BrowserManager {
             process: Some(proc_handle),
             test_profile: None,
         });
+        self.attach_nav_listener(session_id, &entry);
 
         {
             let mut map = self.inner.sessions.lock().await;
@@ -757,7 +1031,9 @@ impl BrowserManager {
                     let stale_keys: Vec<_> = map
                         .iter()
                         .filter(|(_, s)| {
-                            !s.client.is_alive() || s.idle_ms() >= BROWSER_IDLE_REAPER_TIMEOUT_MS
+                            !s.client.is_alive()
+                                || (!s.client.is_screencast_active()
+                                    && s.idle_ms() >= BROWSER_IDLE_REAPER_TIMEOUT_MS)
                         })
                         .map(|(k, _)| k.clone())
                         .collect();
