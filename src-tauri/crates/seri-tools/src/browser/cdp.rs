@@ -925,6 +925,276 @@ impl CdpClient {
         Ok((x, y))
     }
 
+    pub async fn click_point(&self, x: f64, y: f64) -> Result<(f64, f64), ToolError> {
+        if !x.is_finite() || !y.is_finite() || x < 0.0 || y < 0.0 {
+            return Err(ToolError::InvalidInput(
+                "browser_click_point requires finite non-negative x and y coordinates.".to_string(),
+            ));
+        }
+        let gen_before = self.inner.load_gen.load(Ordering::SeqCst);
+        let notified = self.inner.load_notify.notified();
+
+        for (event_type, button, click_count) in [
+            ("mouseMoved", "none", 0),
+            ("mousePressed", "left", 1),
+            ("mouseReleased", "left", 1),
+        ] {
+            self.call(
+                "Input.dispatchMouseEvent",
+                json!({
+                    "type": event_type,
+                    "x": x,
+                    "y": y,
+                    "button": button,
+                    "clickCount": click_count,
+                }),
+                DEFAULT_CDP_REQUEST_TIMEOUT,
+            )
+            .await?;
+        }
+
+        if self.inner.load_gen.load(Ordering::SeqCst) == gen_before {
+            let _ = tokio::time::timeout(Duration::from_millis(450), notified).await;
+        }
+        Ok((x, y))
+    }
+
+    pub async fn press_key(&self, raw_key: &str, modifiers: i32) -> Result<(), ToolError> {
+        let trimmed = raw_key.trim();
+        if trimmed.is_empty() {
+            return Err(ToolError::InvalidInput(
+                "browser_press_key requires a non-empty \"key\" name (e.g. \"Enter\", \"Escape\", \"ArrowDown\")."
+                    .to_string(),
+            ));
+        }
+        let (key, code, text) = normalize_key_spec(trimmed);
+        let vk = virtual_key_code(&key);
+        let gen_before = self.inner.load_gen.load(Ordering::SeqCst);
+        let notified = self.inner.load_notify.notified();
+
+        let mut down = json!({
+            "type": if text.is_some() { "keyDown" } else { "rawKeyDown" },
+            "key": key,
+            "code": code,
+            "modifiers": modifiers & 0x0f,
+        });
+        let mut up = json!({
+            "type": "keyUp",
+            "key": key,
+            "code": code,
+            "modifiers": modifiers & 0x0f,
+        });
+        if let Some(code_num) = vk {
+            down["windowsVirtualKeyCode"] = json!(code_num);
+            down["nativeVirtualKeyCode"] = json!(code_num);
+            up["windowsVirtualKeyCode"] = json!(code_num);
+            up["nativeVirtualKeyCode"] = json!(code_num);
+        }
+        if let Some(txt) = text {
+            down["text"] = json!(txt);
+            down["unmodifiedText"] = json!(txt);
+        }
+        self.call("Input.dispatchKeyEvent", down, DEFAULT_CDP_REQUEST_TIMEOUT)
+            .await?;
+        self.call("Input.dispatchKeyEvent", up, DEFAULT_CDP_REQUEST_TIMEOUT)
+            .await?;
+
+        if (key == "Enter" || key == " ")
+            && self.inner.load_gen.load(Ordering::SeqCst) == gen_before
+        {
+            let _ = tokio::time::timeout(Duration::from_millis(350), notified).await;
+        }
+        Ok(())
+    }
+
+    pub async fn select_option_backend_node(
+        &self,
+        backend_node_id: i64,
+        option: &str,
+    ) -> Result<(Option<(f64, f64)>, String), ToolError> {
+        let target = option.trim();
+        if target.is_empty() {
+            return Err(ToolError::InvalidInput(
+                "browser_select requires a non-empty \"value\" option string.".to_string(),
+            ));
+        }
+
+        let _ = self
+            .call(
+                "DOM.scrollIntoViewIfNeeded",
+                json!({ "backendNodeId": backend_node_id }),
+                DEFAULT_CDP_REQUEST_TIMEOUT,
+            )
+            .await;
+
+        let center = self
+            .call(
+                "DOM.getBoxModel",
+                json!({ "backendNodeId": backend_node_id }),
+                Duration::from_secs(3),
+            )
+            .await
+            .ok()
+            .and_then(|res| extract_box_center(&res));
+
+        let resolved = self
+            .call(
+                "DOM.resolveNode",
+                json!({ "backendNodeId": backend_node_id }),
+                DEFAULT_CDP_REQUEST_TIMEOUT,
+            )
+            .await?;
+        let object_id = resolved
+            .pointer("/object/objectId")
+            .and_then(Value::as_str)
+            .ok_or_else(|| {
+                ToolError::Execution("Target element could not be resolved in DOM.".to_string())
+            })?;
+
+        let fn_decl = r#"function(desired) {
+            const needle = String(desired || '').trim().toLowerCase();
+            if (this && this.tagName && this.tagName.toLowerCase() === 'select') {
+                const opts = Array.from(this.options || []);
+                const match = opts.find(o => String(o.value || '').trim().toLowerCase() === needle)
+                    || opts.find(o => String(o.textContent || '').trim().toLowerCase() === needle)
+                    || opts.find(o => String(o.textContent || '').trim().toLowerCase().includes(needle));
+                if (!match) {
+                    const available = opts.slice(0, 12).map(o => String(o.textContent || o.value || '').trim()).join(', ');
+                    return { ok: false, error: 'Option not found. Available: ' + available };
+                }
+                this.focus();
+                this.value = match.value;
+                this.dispatchEvent(new Event('input', { bubbles: true }));
+                this.dispatchEvent(new Event('change', { bubbles: true }));
+                return { ok: true, selected: String(match.textContent || match.value || '').trim() };
+            }
+            if (this && typeof this.click === 'function') {
+                this.focus?.();
+                this.click();
+                return { ok: true, selected: 'opened custom combobox (use browser_snapshot + browser_click to pick an option)' };
+            }
+            return { ok: false, error: 'Element is neither a <select> nor clickable combobox.' };
+        }"#;
+
+        let call_res = self
+            .call(
+                "Runtime.callFunctionOn",
+                json!({
+                    "objectId": object_id,
+                    "functionDeclaration": fn_decl,
+                    "arguments": [{ "value": target }],
+                    "returnByValue": true,
+                }),
+                DEFAULT_CDP_REQUEST_TIMEOUT,
+            )
+            .await?;
+
+        let val = call_res.pointer("/result/value");
+        let ok = val
+            .and_then(|v| v.get("ok"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        if !ok {
+            let msg = val
+                .and_then(|v| v.get("error"))
+                .and_then(Value::as_str)
+                .unwrap_or("Failed selecting option on target element");
+            return Err(ToolError::Execution(msg.to_string()));
+        }
+        let selected = val
+            .and_then(|v| v.get("selected"))
+            .and_then(Value::as_str)
+            .unwrap_or(target)
+            .to_string();
+        Ok((center, selected))
+    }
+
+    pub async fn wait_for(
+        &self,
+        text: Option<&str>,
+        text_gone: Option<&str>,
+        url_contains: Option<&str>,
+        timeout_ms: u64,
+        cancel: &CancellationToken,
+    ) -> Result<BrowserPageSummary, ToolError> {
+        let clamped_ms = timeout_ms.clamp(200, 10_000);
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(clamped_ms);
+
+        // Pure bounded delay when no condition is supplied.
+        if text.is_none() && text_gone.is_none() && url_contains.is_none() {
+            tokio::select! {
+                biased;
+                () = cancel.cancelled() => return Err(ToolError::Cancelled),
+                () = tokio::time::sleep(Duration::from_millis(clamped_ms)) => {}
+            }
+            return self.page_meta().await;
+        }
+
+        let needle_text = text.map(|s| s.to_ascii_lowercase());
+        let needle_gone = text_gone.map(|s| s.to_ascii_lowercase());
+        let needle_url = url_contains.map(|s| s.to_ascii_lowercase());
+
+        loop {
+            if cancel.is_cancelled() {
+                return Err(ToolError::Cancelled);
+            }
+            let probe = self
+                .call(
+                    "Runtime.evaluate",
+                    json!({
+                        "expression": "({ url: location.href || '', title: document.title || '', text: (document.body && document.body.innerText ? document.body.innerText.slice(0, 60000) : '') })",
+                        "returnByValue": true,
+                    }),
+                    Duration::from_secs(3),
+                )
+                .await;
+
+            if let Ok(res) = probe {
+                let val = res.pointer("/result/value");
+                let url = val
+                    .and_then(|v| v.get("url"))
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string();
+                let title = val
+                    .and_then(|v| v.get("title"))
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string();
+                let body_lower = val
+                    .and_then(|v| v.get("text"))
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_ascii_lowercase();
+                let url_lower = url.to_ascii_lowercase();
+
+                let text_ok = needle_text
+                    .as_deref()
+                    .is_none_or(|n| body_lower.contains(n));
+                let gone_ok = needle_gone
+                    .as_deref()
+                    .is_none_or(|n| !body_lower.contains(n));
+                let url_ok = needle_url.as_deref().is_none_or(|n| url_lower.contains(n));
+
+                if text_ok && gone_ok && url_ok {
+                    return Ok(BrowserPageSummary { url, title });
+                }
+            }
+
+            if tokio::time::Instant::now() >= deadline {
+                return Err(ToolError::Execution(format!(
+                    "Timed out after {clamped_ms}ms waiting for page condition."
+                )));
+            }
+
+            tokio::select! {
+                biased;
+                () = cancel.cancelled() => return Err(ToolError::Cancelled),
+                () = tokio::time::sleep(Duration::from_millis(200)) => {}
+            }
+        }
+    }
+
     pub async fn type_into_backend_node(
         &self,
         backend_node_id: i64,
@@ -1337,6 +1607,40 @@ fn normalize_mouse_button(raw: &str) -> &'static str {
     }
 }
 
+fn normalize_key_spec(raw: &str) -> (String, String, Option<String>) {
+    match raw {
+        "Enter" | "Return" | "enter" => ("Enter".into(), "Enter".into(), Some("\r".into())),
+        "Escape" | "Esc" | "escape" | "esc" => ("Escape".into(), "Escape".into(), None),
+        "Tab" | "tab" => ("Tab".into(), "Tab".into(), None),
+        "Backspace" | "backspace" => ("Backspace".into(), "Backspace".into(), None),
+        "Delete" | "Del" | "delete" => ("Delete".into(), "Delete".into(), None),
+        "Space" | "Spacebar" | " " | "space" => (" ".into(), "Space".into(), Some(" ".into())),
+        "ArrowUp" | "Up" => ("ArrowUp".into(), "ArrowUp".into(), None),
+        "ArrowDown" | "Down" => ("ArrowDown".into(), "ArrowDown".into(), None),
+        "ArrowLeft" | "Left" => ("ArrowLeft".into(), "ArrowLeft".into(), None),
+        "ArrowRight" | "Right" => ("ArrowRight".into(), "ArrowRight".into(), None),
+        "Home" => ("Home".into(), "Home".into(), None),
+        "End" => ("End".into(), "End".into(), None),
+        "PageUp" => ("PageUp".into(), "PageUp".into(), None),
+        "PageDown" => ("PageDown".into(), "PageDown".into(), None),
+        other => {
+            if other.chars().count() == 1 {
+                let ch = other.chars().next().unwrap();
+                let code = if ch.is_ascii_alphabetic() {
+                    format!("Key{}", ch.to_ascii_uppercase())
+                } else if ch.is_ascii_digit() {
+                    format!("Digit{ch}")
+                } else {
+                    other.to_string()
+                };
+                (other.to_string(), code, Some(other.to_string()))
+            } else {
+                (other.to_string(), other.to_string(), None)
+            }
+        }
+    }
+}
+
 fn virtual_key_code(key: &str) -> Option<i32> {
     match key {
         "Backspace" => Some(8),
@@ -1353,6 +1657,16 @@ fn virtual_key_code(key: &str) -> Option<i32> {
         "ArrowRight" => Some(39),
         "ArrowDown" => Some(40),
         "Delete" => Some(46),
+        other if other.len() == 1 => {
+            let b = other.as_bytes()[0];
+            if b.is_ascii_alphabetic() {
+                Some(i32::from(b.to_ascii_uppercase()))
+            } else if b.is_ascii_digit() {
+                Some(i32::from(b))
+            } else {
+                None
+            }
+        }
         _ => None,
     }
 }

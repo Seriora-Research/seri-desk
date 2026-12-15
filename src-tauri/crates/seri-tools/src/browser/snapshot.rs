@@ -50,8 +50,57 @@ struct ParsedAxNode {
     role: String,
     name: String,
     value: Option<String>,
+    placeholder: Option<String>,
+    flags: Vec<&'static str>,
     backend_dom_node_id: Option<i64>,
     child_ids: Vec<String>,
+}
+
+fn extract_ax_properties(raw: &Value) -> (Option<String>, Vec<&'static str>) {
+    let mut placeholder: Option<String> = None;
+    let mut flags: Vec<&'static str> = Vec::new();
+    let Some(props) = raw.get("properties").and_then(Value::as_array) else {
+        return (placeholder, flags);
+    };
+    for prop in props {
+        let Some(prop_name) = prop.get("name").and_then(Value::as_str) else {
+            continue;
+        };
+        let prop_val = prop.get("value");
+        match prop_name {
+            "placeholder" => {
+                let s = ax_str(prop_val);
+                if !s.is_empty() {
+                    placeholder = Some(s);
+                }
+            }
+            "checked" => {
+                let s = ax_str(prop_val);
+                if s == "true" {
+                    flags.push("checked");
+                } else if s == "mixed" {
+                    flags.push("mixed");
+                }
+            }
+            "selected" if ax_str(prop_val) == "true" => {
+                flags.push("selected");
+            }
+            "expanded" if ax_str(prop_val) == "true" => {
+                flags.push("expanded");
+            }
+            "disabled" if ax_str(prop_val) == "true" => {
+                flags.push("disabled");
+            }
+            "required" if ax_str(prop_val) == "true" => {
+                flags.push("required");
+            }
+            "focused" if ax_str(prop_val) == "true" => {
+                flags.push("focused");
+            }
+            _ => {}
+        }
+    }
+    (placeholder, flags)
 }
 
 fn ax_str(val: Option<&Value>) -> String {
@@ -106,6 +155,7 @@ pub fn build_ax_snapshot(
             let v = ax_str(raw.get("value"));
             (!v.is_empty()).then_some(v)
         };
+        let (placeholder, flags) = extract_ax_properties(raw);
         let backend_dom_node_id = raw.get("backendDOMNodeId").and_then(Value::as_i64);
         let child_ids: Vec<String> = raw
             .get("childIds")
@@ -128,6 +178,8 @@ pub fn build_ax_snapshot(
                 role,
                 name,
                 value,
+                placeholder,
+                flags,
                 backend_dom_node_id,
                 child_ids,
             },
@@ -165,7 +217,9 @@ pub fn build_ax_snapshot(
                 && node.backend_dom_node_id.is_some()
                 && INTERACTIVE_ROLES.contains(&role_lower.as_str());
             let is_meaningful = !node.ignored
-                && (!node.name.is_empty() || node.value.is_some())
+                && (!node.name.is_empty()
+                    || node.value.is_some()
+                    || (is_interactive && node.placeholder.is_some()))
                 && (is_interactive
                     || LANDMARK_OR_TEXT_ROLES
                         .iter()
@@ -193,7 +247,21 @@ pub fn build_ax_snapshot(
                     Some(v) if v != &node.name => format!(" value=\"{}\"", compact_inline(v, 80)),
                     _ => String::new(),
                 };
-                let line = format!("{indent}{ref_tag}{}{name_part}{val_part}", node.role);
+                let placeholder_part = match &node.placeholder {
+                    Some(p) if p != &node.name && node.value.is_none() => {
+                        format!(" placeholder=\"{}\"", compact_inline(p, 60))
+                    }
+                    _ => String::new(),
+                };
+                let flags_part = if node.flags.is_empty() {
+                    String::new()
+                } else {
+                    format!(" ({})", node.flags.join(", "))
+                };
+                let line = format!(
+                    "{indent}{ref_tag}{}{name_part}{val_part}{placeholder_part}{flags_part}",
+                    node.role
+                );
                 let line_len = line.len() + 1;
                 if self.total_chars + line_len > self.max_chars {
                     self.truncated = true;

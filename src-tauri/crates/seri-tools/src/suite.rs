@@ -612,7 +612,14 @@ impl ToolSuite {
             "browser_open" => self.exec_browser_open(arguments, &ctx, &cancel).await,
             "browser_snapshot" => self.exec_browser_snapshot(&ctx).await,
             "browser_click" => self.exec_browser_click(arguments, &ctx, &cancel).await,
+            "browser_click_point" => {
+                self.exec_browser_click_point(arguments, &ctx, &cancel)
+                    .await
+            }
             "browser_type" => self.exec_browser_type(arguments, &ctx, &cancel).await,
+            "browser_press_key" => self.exec_browser_press_key(arguments, &ctx, &cancel).await,
+            "browser_select" => self.exec_browser_select(arguments, &ctx, &cancel).await,
+            "browser_wait" => self.exec_browser_wait(arguments, &ctx, &cancel).await,
             "browser_scroll" => self.exec_browser_scroll(arguments, &ctx).await,
             "browser_screenshot" => self.exec_browser_screenshot(&ctx).await,
             "browser_close" => self.exec_browser_close(&ctx).await,
@@ -1832,6 +1839,222 @@ impl ToolSuite {
         }
     }
 
+    async fn exec_browser_click_point(
+        &self,
+        args: &Value,
+        ctx: &ToolCallContext,
+        cancel: &CancellationToken,
+    ) -> ToolExecutionOutcome {
+        let Some(browser) = &self.browser_manager else {
+            return ToolExecutionOutcome::Error {
+                message: "Native Browser is not configured for this session.".to_string(),
+            };
+        };
+        let Some(x) = args.get("x").and_then(Value::as_f64) else {
+            return invalid_arg("browser_click_point requires a numeric \"x\" coordinate");
+        };
+        let Some(y) = args.get("y").and_then(Value::as_f64) else {
+            return invalid_arg("browser_click_point requires a numeric \"y\" coordinate");
+        };
+
+        if let Some(current_url) = browser.current_url_for_session(&ctx.session_id).await {
+            if let Err(outcome) = self
+                .confirm_sensitive_browser_action(
+                    "browser_click_point",
+                    &current_url,
+                    format!("Click ({:.0}, {:.0}) on {current_url}", x, y),
+                    ctx,
+                    cancel,
+                )
+                .await
+            {
+                return outcome;
+            }
+        }
+
+        match browser.click_point(&ctx.session_id, x, y).await {
+            Ok(page) => {
+                if let Some(cb) = &self.on_browser_changed {
+                    cb(ctx, true, Some(&page.url));
+                }
+                let redacted_title = seri_storage::redact::redact_text(&page.title).text;
+                ToolExecutionOutcome::Ok {
+                    output_preview: format!("Clicked ({:.0}, {:.0}) ({})", x, y, page.url),
+                    output: format!(
+                        "Clicked point ({:.0}, {:.0}).\nCurrent URL: {}\nTitle: {}",
+                        x, y, page.url, redacted_title
+                    ),
+                }
+            }
+            Err(err) => ToolExecutionOutcome::Error {
+                message: err.to_string(),
+            },
+        }
+    }
+
+    async fn exec_browser_press_key(
+        &self,
+        args: &Value,
+        ctx: &ToolCallContext,
+        cancel: &CancellationToken,
+    ) -> ToolExecutionOutcome {
+        let Some(browser) = &self.browser_manager else {
+            return ToolExecutionOutcome::Error {
+                message: "Native Browser is not configured for this session.".to_string(),
+            };
+        };
+        let Some(key) = str_arg(args, "key") else {
+            return invalid_arg(
+                "browser_press_key requires a non-empty \"key\" string (e.g. \"Enter\", \"Escape\", \"ArrowDown\")",
+            );
+        };
+        let modifiers = args
+            .get("modifiers")
+            .and_then(Value::as_i64)
+            .map(|v| v.clamp(0, 15) as i32)
+            .unwrap_or(0);
+
+        if let Some(current_url) = browser.current_url_for_session(&ctx.session_id).await {
+            if let Err(outcome) = self
+                .confirm_sensitive_browser_action(
+                    "browser_press_key",
+                    &current_url,
+                    format!("Press {key} on {current_url}"),
+                    ctx,
+                    cancel,
+                )
+                .await
+            {
+                return outcome;
+            }
+        }
+
+        match browser.press_key(&ctx.session_id, key, modifiers).await {
+            Ok(page) => {
+                if let Some(cb) = &self.on_browser_changed {
+                    cb(ctx, true, Some(&page.url));
+                }
+                let redacted_title = seri_storage::redact::redact_text(&page.title).text;
+                ToolExecutionOutcome::Ok {
+                    output_preview: format!("Pressed {key} ({})", page.url),
+                    output: format!(
+                        "Pressed key {key}.\nCurrent URL: {}\nTitle: {}",
+                        page.url, redacted_title
+                    ),
+                }
+            }
+            Err(err) => ToolExecutionOutcome::Error {
+                message: err.to_string(),
+            },
+        }
+    }
+
+    async fn exec_browser_select(
+        &self,
+        args: &Value,
+        ctx: &ToolCallContext,
+        cancel: &CancellationToken,
+    ) -> ToolExecutionOutcome {
+        let Some(browser) = &self.browser_manager else {
+            return ToolExecutionOutcome::Error {
+                message: "Native Browser is not configured for this session.".to_string(),
+            };
+        };
+        let Some(element_ref) = str_arg(args, "ref").or_else(|| str_arg(args, "element_ref"))
+        else {
+            return invalid_arg("browser_select requires a non-empty \"ref\" string (e.g. \"e3\")");
+        };
+        let Some(value) = str_arg(args, "value").or_else(|| str_arg(args, "option")) else {
+            return invalid_arg("browser_select requires a non-empty \"value\" option string");
+        };
+
+        if let Some(current_url) = browser.current_url_for_session(&ctx.session_id).await {
+            if let Err(outcome) = self
+                .confirm_sensitive_browser_action(
+                    "browser_select",
+                    &current_url,
+                    format!("Select \"{value}\" in [{element_ref}] on {current_url}"),
+                    ctx,
+                    cancel,
+                )
+                .await
+            {
+                return outcome;
+            }
+        }
+
+        match browser
+            .select_ref(&ctx.session_id, element_ref, value)
+            .await
+        {
+            Ok((page, selected)) => {
+                if let Some(cb) = &self.on_browser_changed {
+                    cb(ctx, true, Some(&page.url));
+                }
+                let redacted_title = seri_storage::redact::redact_text(&page.title).text;
+                ToolExecutionOutcome::Ok {
+                    output_preview: format!("Selected \"{selected}\" in {element_ref}"),
+                    output: format!(
+                        "Selected \"{selected}\" in {element_ref}.\nCurrent URL: {}\nTitle: {}",
+                        page.url, redacted_title
+                    ),
+                }
+            }
+            Err(err) => ToolExecutionOutcome::Error {
+                message: err.to_string(),
+            },
+        }
+    }
+
+    async fn exec_browser_wait(
+        &self,
+        args: &Value,
+        ctx: &ToolCallContext,
+        cancel: &CancellationToken,
+    ) -> ToolExecutionOutcome {
+        let Some(browser) = &self.browser_manager else {
+            return ToolExecutionOutcome::Error {
+                message: "Native Browser is not configured for this session.".to_string(),
+            };
+        };
+        let text = str_arg(args, "text");
+        let text_gone = str_arg(args, "text_gone");
+        let url_contains = str_arg(args, "url_contains");
+        let timeout_ms = args.get("timeout_ms").and_then(Value::as_u64).unwrap_or(
+            if text.is_none() && text_gone.is_none() && url_contains.is_none() {
+                1_200
+            } else {
+                6_000
+            },
+        );
+
+        match browser
+            .wait_for(
+                &ctx.session_id,
+                text,
+                text_gone,
+                url_contains,
+                timeout_ms,
+                cancel,
+            )
+            .await
+        {
+            Ok(page) => {
+                let redacted_title = seri_storage::redact::redact_text(&page.title).text;
+                ToolExecutionOutcome::Ok {
+                    output_preview: format!("Page ready ({})", page.url),
+                    output: format!(
+                        "Wait condition satisfied.\nCurrent URL: {}\nTitle: {}",
+                        page.url, redacted_title
+                    ),
+                }
+            }
+            Err(err) => ToolExecutionOutcome::Error {
+                message: err.to_string(),
+            },
+        }
+    }
+
     async fn exec_browser_type(
         &self,
         args: &Value,
@@ -2049,6 +2272,7 @@ impl ToolExecutor for ToolSuite {
                 | "lsp_references"
                 | "lsp_hover"
                 | "browser_snapshot"
+                | "browser_wait"
                 | "browser_scroll"
                 | "browser_screenshot"
         )
@@ -2280,6 +2504,20 @@ pub fn builtin_tool_definitions() -> Vec<ToolDefinition> {
             }),
         },
         ToolDefinition {
+            name: "browser_click_point".to_string(),
+            description: "Click an exact viewport coordinate (x, y) in pixels when an interactive visual target (such as a map pin, seat selector, or custom widget) is not exposed in browser_snapshot."
+                .to_string(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "x": { "type": "number", "minimum": 0, "description": "Horizontal viewport coordinate in CSS pixels." },
+                    "y": { "type": "number", "minimum": 0, "description": "Vertical viewport coordinate in CSS pixels." }
+                },
+                "required": ["x", "y"],
+                "additionalProperties": false
+            }),
+        },
+        ToolDefinition {
             name: "browser_type".to_string(),
             description: "Focus an interactive element reference from browser_snapshot and type text into it, optionally pressing Enter."
                 .to_string(),
@@ -2291,6 +2529,49 @@ pub fn builtin_tool_definitions() -> Vec<ToolDefinition> {
                     "submit": { "type": "boolean", "description": "Whether to press Enter after typing (default false)." }
                 },
                 "required": ["ref", "text"],
+                "additionalProperties": false
+            }),
+        },
+        ToolDefinition {
+            name: "browser_press_key".to_string(),
+            description: "Send a keyboard key press to the active browser page (e.g. \"Enter\", \"Escape\", \"Tab\", \"ArrowDown\", \"ArrowUp\", \"Backspace\", \"Space\"). Useful for address autocompletes, date pickers, and closing modals."
+                .to_string(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "key": { "type": "string", "description": "Key name such as \"Enter\", \"Escape\", \"Tab\", \"ArrowDown\", \"ArrowUp\", \"Backspace\", or a single character." },
+                    "modifiers": { "type": "integer", "minimum": 0, "maximum": 15, "description": "Optional CDP modifier bitmask (1=Alt, 2=Ctrl, 4=Meta, 8=Shift)." }
+                },
+                "required": ["key"],
+                "additionalProperties": false
+            }),
+        },
+        ToolDefinition {
+            name: "browser_select".to_string(),
+            description: "Select an option by value or visible label in a native <select> element from browser_snapshot (or open a custom combobox)."
+                .to_string(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "ref": { "type": "string", "description": "Element reference from browser_snapshot, such as \"e4\"." },
+                    "value": { "type": "string", "description": "Option value or visible text label to select." }
+                },
+                "required": ["ref", "value"],
+                "additionalProperties": false
+            }),
+        },
+        ToolDefinition {
+            name: "browser_wait".to_string(),
+            description: "Wait briefly (up to 10s) for dynamic page content to settle: text to appear, loading text to disappear, or the URL to contain a substring."
+                .to_string(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "text": { "type": "string", "description": "Optional substring expected to appear in page text." },
+                    "text_gone": { "type": "string", "description": "Optional substring expected to disappear from page text (e.g. \"Loading\")." },
+                    "url_contains": { "type": "string", "description": "Optional substring expected in the page URL." },
+                    "timeout_ms": { "type": "integer", "minimum": 200, "maximum": 10000, "description": "Maximum wait duration in milliseconds (default 6000 for conditions, 1200 for plain delay)." }
+                },
                 "additionalProperties": false
             }),
         },
@@ -2319,7 +2600,7 @@ pub fn builtin_tool_definitions() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: "browser_close".to_string(),
-            description: "Close the session's browser instance and delete its temporary isolated profile directory."
+            description: "Close the session's active browser tab/instance."
                 .to_string(),
             parameters: json!({
                 "type": "object",
@@ -2349,7 +2630,11 @@ fn is_builtin_tool_name(name: &str) -> bool {
             | "browser_open"
             | "browser_snapshot"
             | "browser_click"
+            | "browser_click_point"
             | "browser_type"
+            | "browser_press_key"
+            | "browser_select"
+            | "browser_wait"
             | "browser_scroll"
             | "browser_screenshot"
             | "browser_close"
@@ -2646,7 +2931,7 @@ mod tests {
             ]
         );
 
-        // When browser session becomes active, the 6 follow-up browser tools appear on-demand.
+        // When browser session becomes active, follow-up browser operator tools appear on-demand.
         let active_names: Vec<String> = builtin_tool_definitions_for_session(true, true, true)
             .into_iter()
             .map(|d| d.name)
@@ -2666,7 +2951,11 @@ mod tests {
                 "browser_open",
                 "browser_snapshot",
                 "browser_click",
+                "browser_click_point",
                 "browser_type",
+                "browser_press_key",
+                "browser_select",
+                "browser_wait",
                 "browser_scroll",
                 "browser_screenshot",
                 "browser_close",

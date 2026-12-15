@@ -143,6 +143,70 @@ mod tests {
         assert!(tree.contains("[e2] button \"Submit\""), "tree: {tree}");
     }
 
+    #[test]
+    fn ax_snapshot_builder_emits_placeholder_and_interactive_state_flags() {
+        let nodes = vec![
+            json!({
+                "nodeId": "1",
+                "ignored": false,
+                "role": { "value": "RootWebArea" },
+                "name": { "value": "Checkout" },
+                "childIds": ["2", "3", "4"]
+            }),
+            json!({
+                "nodeId": "2",
+                "ignored": false,
+                "role": { "value": "textbox" },
+                "name": { "value": "" },
+                "properties": [
+                    { "name": "placeholder", "value": { "value": "Enter delivery address" } },
+                    { "name": "focused", "value": { "value": true } }
+                ],
+                "backendDOMNodeId": 301,
+                "childIds": []
+            }),
+            json!({
+                "nodeId": "3",
+                "ignored": false,
+                "role": { "value": "checkbox" },
+                "name": { "value": "Direct flights only" },
+                "properties": [
+                    { "name": "checked", "value": { "value": true } }
+                ],
+                "backendDOMNodeId": 302,
+                "childIds": []
+            }),
+            json!({
+                "nodeId": "4",
+                "ignored": false,
+                "role": { "value": "button" },
+                "name": { "value": "Pay now" },
+                "properties": [
+                    { "name": "disabled", "value": { "value": true } }
+                ],
+                "backendDOMNodeId": 303,
+                "childIds": []
+            }),
+        ];
+
+        let (tree, refs, count, truncated) = build_ax_snapshot(&nodes, 4_000);
+        assert!(!truncated);
+        assert_eq!(count, 3);
+        assert_eq!(refs.get("e1"), Some(&301));
+        assert!(
+            tree.contains("[e1] textbox placeholder=\"Enter delivery address\" (focused)"),
+            "tree: {tree}"
+        );
+        assert!(
+            tree.contains("[e2] checkbox \"Direct flights only\" (checked)"),
+            "tree: {tree}"
+        );
+        assert!(
+            tree.contains("[e3] button \"Pay now\" (disabled)"),
+            "tree: {tree}"
+        );
+    }
+
     #[tokio::test]
     async fn cdp_client_and_browser_manager_drive_mock_websocket_and_clean_ephemeral_profile() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

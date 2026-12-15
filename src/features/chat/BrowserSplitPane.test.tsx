@@ -198,4 +198,59 @@ describe("BrowserSplitPane & browser split store coordination", () => {
     // Wide 1920px monitor honors the 68% ratio cap cleanly
     expect(computeMaxSplitPaneWidth(360, 0.68, 1920, 240)).toBe(1300);
   });
+
+  it("forwards Ctrl+V clipboard paste and IME accented composition via insertText in Control mode", async () => {
+    const { store, spies } = setupStoreWithActiveSession();
+    await store.getState().bootstrap();
+    const session = await store.getState().createSession("Paste Test");
+    if (!session) throw new Error("expected created session");
+    await store.getState().selectSession(session.id);
+    store.getState().handleBrowserStateChanged({
+      sessionId: session.id,
+      active: true,
+      currentUrl: "https://example.com/login",
+    });
+
+    const originalClipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { readText: vi.fn(async () => "482910") },
+    });
+
+    try {
+      const { unmount } = render(
+        <AppStoreContext.Provider value={store}>
+          <BrowserSplitPane sessionId={session.id} />
+        </AppStoreContext.Provider>,
+      );
+      fireEvent.click(screen.getByTestId("browser-interactive-toggle"));
+
+      const stage = screen.getByTestId("browser-viewport-stage");
+      fireEvent.keyDown(stage, { key: "v", code: "KeyV", ctrlKey: true });
+      await waitFor(() => {
+        expect(spies.browserDispatchInput).toHaveBeenCalledWith(session.id, {
+          kind: "insertText",
+          text: "482910",
+        });
+      });
+
+      fireEvent.compositionEnd(stage, { data: "ñ" });
+      await waitFor(() => {
+        expect(spies.browserDispatchInput).toHaveBeenCalledWith(session.id, {
+          kind: "insertText",
+          text: "ñ",
+        });
+      });
+
+      act(() => {
+        unmount();
+      });
+    } finally {
+      if (originalClipboard) {
+        Object.defineProperty(navigator, "clipboard", originalClipboard);
+      } else {
+        Reflect.deleteProperty(navigator, "clipboard");
+      }
+    }
+  });
 });
