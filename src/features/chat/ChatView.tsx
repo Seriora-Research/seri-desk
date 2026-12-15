@@ -456,7 +456,7 @@ export function ChatView() {
   );
 
   return (
-    <main className="flex min-w-0 flex-1 flex-col overflow-hidden rounded-tl-[12px] bg-[var(--ds-bg-canvas)]">
+    <main className="flex min-w-[340px] flex-1 flex-col overflow-hidden rounded-tl-[12px] bg-[var(--ds-bg-canvas)]">
       {activeSession && checkpointsOpen && (
         <Suspense fallback={null}>
           <CheckpointPanel

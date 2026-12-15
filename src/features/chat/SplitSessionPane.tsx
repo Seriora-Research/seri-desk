@@ -14,6 +14,7 @@ import { InterruptCard } from "../interrupts/InterruptCard";
 import type { SelectedModel, ToolActivityItem, TurnMetadata } from "./chatModels";
 import { MessageBubble, StreamingAssistantBubble } from "./MessageBubble";
 import { buildFallbackMailRoute } from "./sessionMail";
+import { clampSplitPaneWidth } from "./splitPaneBounds";
 import { buildMergedTranscriptItems, type TranscriptRenderItem } from "./transcriptItems";
 
 const SPLIT_WIDTH_STORAGE_KEY = "seri.splitPaneWidthPx";
@@ -31,12 +32,12 @@ function loadStoredSplitWidth(): number {
     const raw = window.localStorage.getItem(SPLIT_WIDTH_STORAGE_KEY);
     const parsed = raw ? Number.parseInt(raw, 10) : Number.NaN;
     if (Number.isFinite(parsed) && parsed >= MIN_SPLIT_WIDTH_PX) {
-      return Math.min(parsed, Math.round(window.innerWidth * MAX_SPLIT_VIEWPORT_RATIO));
+      return clampSplitPaneWidth(parsed, MIN_SPLIT_WIDTH_PX, MAX_SPLIT_VIEWPORT_RATIO);
     }
   } catch {
     // Ignore storage unavailability.
   }
-  return DEFAULT_SPLIT_WIDTH_PX;
+  return clampSplitPaneWidth(DEFAULT_SPLIT_WIDTH_PX, MIN_SPLIT_WIDTH_PX, MAX_SPLIT_VIEWPORT_RATIO);
 }
 
 interface SplitLiveTurnRegionProps {
@@ -97,6 +98,7 @@ export function SplitSessionPane({ sessionId }: { sessionId: string }) {
   const sessionTurnMeta = useAppSelector((s) => s.turnMetaBySession[sessionId] ?? EMPTY_TURN_META);
   const pendingInterrupt = useAppSelector((s) => s.pendingInterruptBySession[sessionId] ?? null);
   const activeSessionId = useAppSelector((s) => s.activeSessionId);
+  const sidebarOpen = useAppSelector((s) => s.sidebarOpen);
   const selectedModel = useAppSelector((s) => s.selectedModel);
   const selectedEffort = useAppSelector((s) => s.selectedEffort);
 
@@ -159,13 +161,31 @@ export function SplitSessionPane({ sessionId }: { sessionId: string }) {
   }, [lastItemCount, scheduleScrollToBottom]);
 
   useEffect(() => {
+    void sidebarOpen;
+    const reclamp = () => {
+      const containerW = sectionRef.current?.parentElement?.clientWidth ?? window.innerWidth;
+      setPaneWidthPx((prev) =>
+        clampSplitPaneWidth(prev, MIN_SPLIT_WIDTH_PX, MAX_SPLIT_VIEWPORT_RATIO, containerW),
+      );
+    };
+    const raf = window.requestAnimationFrame(reclamp);
+    window.addEventListener("resize", reclamp);
+    return () => {
+      window.cancelAnimationFrame(raf);
+      window.removeEventListener("resize", reclamp);
+    };
+  }, [sidebarOpen]);
+
+  useEffect(() => {
     if (!resizing) return;
     const handlePointerMove = (event: PointerEvent) => {
-      const maxPx = Math.max(
+      const containerW = sectionRef.current?.parentElement?.clientWidth ?? window.innerWidth;
+      const next = clampSplitPaneWidth(
+        window.innerWidth - event.clientX,
         MIN_SPLIT_WIDTH_PX,
-        Math.round(window.innerWidth * MAX_SPLIT_VIEWPORT_RATIO),
+        MAX_SPLIT_VIEWPORT_RATIO,
+        containerW,
       );
-      const next = Math.min(maxPx, Math.max(MIN_SPLIT_WIDTH_PX, window.innerWidth - event.clientX));
       latestWidthRef.current = next;
       sectionRef.current?.style.setProperty("--split-pane-width", `${next}px`);
     };

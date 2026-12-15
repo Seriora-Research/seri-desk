@@ -3,6 +3,11 @@ import { describe, expect, it, vi } from "vitest";
 import { createPreviewClient } from "../../lib/previewClient";
 import { AppStoreContext, createAppStore } from "../../stores/appStore";
 import { BrowserSplitPane } from "./BrowserSplitPane";
+import {
+  clampSplitPaneWidth,
+  computeMaxSplitPaneWidth,
+  MIN_CHAT_COLUMN_WIDTH_PX,
+} from "./splitPaneBounds";
 
 describe("BrowserSplitPane & browser split store coordination", () => {
   function setupStoreWithActiveSession() {
@@ -177,5 +182,20 @@ describe("BrowserSplitPane & browser split store coordination", () => {
       unmount();
     });
     expect(spies.stopBrowserScreencast).toHaveBeenCalledWith(session.id);
+  });
+
+  it("clamps split pane max width to preserve usable ChatView width alongside the sidebar", () => {
+    // 1200px window with 240px open sidebar -> max split = 1200 - 240 - 380 = 580px
+    expect(computeMaxSplitPaneWidth(360, 0.68, 1200, 240)).toBe(
+      1200 - 240 - MIN_CHAT_COLUMN_WIDTH_PX,
+    );
+    expect(clampSplitPaneWidth(950, 360, 0.68, 1200, 240)).toBe(580);
+
+    // Collapsing sidebar to 48px gives more room up to ratio cap (1200 - 48 - 380 = 772px)
+    expect(computeMaxSplitPaneWidth(360, 0.68, 1200, 48)).toBe(772);
+    expect(clampSplitPaneWidth(950, 360, 0.68, 1200, 48)).toBe(772);
+
+    // Wide 1920px monitor honors the 68% ratio cap cleanly
+    expect(computeMaxSplitPaneWidth(360, 0.68, 1920, 240)).toBe(1300);
   });
 });
