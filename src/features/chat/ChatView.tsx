@@ -1,5 +1,5 @@
 import { AlertCircle, Folder, Globe } from "lucide-react";
-import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef } from "react";
+import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
   InterruptResponse_Deserialize,
   SessionAgentState,
@@ -272,9 +272,15 @@ export function ChatView() {
   );
 
   const scrollContainerRef = useRef<HTMLDivElement>(null);
+  const [scrollContentEl, setScrollContentEl] = useState<HTMLDivElement | null>(null);
   const stickToBottomRef = useRef(true);
+  const programmaticScrollRef = useRef(false);
+  const lastScrollTopRef = useRef(0);
+  const lastScrollHeightRef = useRef(0);
   const lastSessionIdRef = useRef<string | null>(activeSessionId);
+  const prevTurnActiveRef = useRef(turnActive);
   const scrollWriteRafRef = useRef<number | null>(null);
+  const scrollSettleRafRef = useRef<number | null>(null);
   const scrollReadRafRef = useRef<number | null>(null);
 
   const prevTranscriptRef = useRef<{
@@ -295,17 +301,46 @@ export function ChatView() {
     return built;
   }, [activeSessionId, messages, sessionTurnMeta]);
 
-  const scheduleScrollToBottom = useCallback(() => {
-    if (!stickToBottomRef.current || scrollWriteRafRef.current !== null) {
-      return;
-    }
-    scrollWriteRafRef.current = window.requestAnimationFrame(() => {
-      scrollWriteRafRef.current = null;
-      const el = scrollContainerRef.current;
-      if (!el || !stickToBottomRef.current) return;
-      el.scrollTop = el.scrollHeight;
-    });
+  const applyScrollToBottom = useCallback(() => {
+    const el = scrollContainerRef.current;
+    if (!el || !stickToBottomRef.current) return;
+    programmaticScrollRef.current = true;
+    el.scrollTop = el.scrollHeight;
+    lastScrollTopRef.current = el.scrollTop;
+    lastScrollHeightRef.current = el.scrollHeight;
   }, []);
+
+  const scheduleScrollToBottom = useCallback(
+    (settleExtraFrame = false) => {
+      if (!stickToBottomRef.current) {
+        return;
+      }
+      if (scrollWriteRafRef.current === null) {
+        scrollWriteRafRef.current = window.requestAnimationFrame(() => {
+          scrollWriteRafRef.current = null;
+          applyScrollToBottom();
+          if (settleExtraFrame && stickToBottomRef.current) {
+            if (scrollSettleRafRef.current !== null) {
+              window.cancelAnimationFrame(scrollSettleRafRef.current);
+            }
+            scrollSettleRafRef.current = window.requestAnimationFrame(() => {
+              scrollSettleRafRef.current = null;
+              applyScrollToBottom();
+            });
+          }
+        });
+      } else if (settleExtraFrame) {
+        if (scrollSettleRafRef.current !== null) {
+          window.cancelAnimationFrame(scrollSettleRafRef.current);
+        }
+        scrollSettleRafRef.current = window.requestAnimationFrame(() => {
+          scrollSettleRafRef.current = null;
+          applyScrollToBottom();
+        });
+      }
+    },
+    [applyScrollToBottom],
+  );
 
   const handleScroll = useCallback(() => {
     if (scrollReadRafRef.current !== null) {
@@ -315,8 +350,23 @@ export function ChatView() {
       scrollReadRafRef.current = null;
       const el = scrollContainerRef.current;
       if (!el) return;
-      const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-      stickToBottomRef.current = distanceFromBottom < 80;
+      const currentTop = el.scrollTop;
+      const currentHeight = el.scrollHeight;
+      const distanceFromBottom = currentHeight - currentTop - el.clientHeight;
+      const heightChanged = currentHeight !== lastScrollHeightRef.current;
+      if (programmaticScrollRef.current) {
+        programmaticScrollRef.current = false;
+        lastScrollTopRef.current = currentTop;
+        lastScrollHeightRef.current = currentHeight;
+        return;
+      }
+      if (distanceFromBottom < 80) {
+        stickToBottomRef.current = true;
+      } else if (!heightChanged && currentTop < lastScrollTopRef.current - 2) {
+        stickToBottomRef.current = false;
+      }
+      lastScrollTopRef.current = currentTop;
+      lastScrollHeightRef.current = currentHeight;
     });
   }, []);
 
@@ -325,6 +375,10 @@ export function ChatView() {
       if (scrollWriteRafRef.current !== null) {
         window.cancelAnimationFrame(scrollWriteRafRef.current);
         scrollWriteRafRef.current = null;
+      }
+      if (scrollSettleRafRef.current !== null) {
+        window.cancelAnimationFrame(scrollSettleRafRef.current);
+        scrollSettleRafRef.current = null;
       }
       if (scrollReadRafRef.current !== null) {
         window.cancelAnimationFrame(scrollReadRafRef.current);
@@ -376,12 +430,26 @@ export function ChatView() {
       lastSessionIdRef.current = activeSessionId;
       stickToBottomRef.current = true;
     }
-    if (prevScrollKeyRef.current === scrollTriggerKey) {
+    const turnStarted = !prevTurnActiveRef.current && turnActive;
+    const turnEnded = prevTurnActiveRef.current && !turnActive;
+    prevTurnActiveRef.current = turnActive;
+
+    if (turnStarted) {
+      stickToBottomRef.current = true;
+    }
+
+    if (prevScrollKeyRef.current === scrollTriggerKey && !turnStarted && !turnEnded) {
       return;
     }
     prevScrollKeyRef.current = scrollTriggerKey;
-    scheduleScrollToBottom();
-  }, [activeSessionId, scheduleScrollToBottom, scrollTriggerKey]);
+
+    if (turnEnded && stickToBottomRef.current) {
+      applyScrollToBottom();
+      scheduleScrollToBottom(true);
+      return;
+    }
+    scheduleScrollToBottom(turnStarted);
+  }, [activeSessionId, applyScrollToBottom, scheduleScrollToBottom, scrollTriggerKey, turnActive]);
 
   const isEmptyConversation =
     !activeSession ||
@@ -401,6 +469,19 @@ export function ChatView() {
       !hasInlineSwarm &&
       !hasStreamError);
 
+  useEffect(() => {
+    if (!scrollContentEl || typeof ResizeObserver === "undefined") {
+      return;
+    }
+    const observer = new ResizeObserver(() => {
+      if (stickToBottomRef.current) {
+        scheduleScrollToBottom();
+      }
+    });
+    observer.observe(scrollContentEl);
+    return () => observer.disconnect();
+  }, [scheduleScrollToBottom, scrollContentEl]);
+
   const firstActiveWindowIdx =
     compactWindowStart > 0
       ? transcriptItems.findIndex((item) => item.firstSeq >= compactWindowStart)
@@ -419,43 +500,46 @@ export function ChatView() {
   const preModeItems = hasInlineMode ? transcriptItems.slice(0, modeSplitIndex) : transcriptItems;
   const postModeItems = hasInlineMode ? transcriptItems.slice(modeSplitIndex) : EMPTY_ARRAY;
 
-  const renderTranscriptRow = (item: TranscriptRenderItem, idx: number) => (
-    <div
-      key={item.key}
-      data-turn-seq={item.kind === "user" ? item.firstSeq : undefined}
-      className="ds-transcript-row flex min-w-0 flex-col gap-6 scroll-mt-4"
-    >
-      {idx === firstActiveWindowIdx && firstActiveWindowIdx > 0 && (
-        <div className="flex items-center gap-3 text-[11px] text-[var(--ds-text-muted)]">
-          <div className="h-px flex-1 bg-[var(--ds-border-color)]" />
-          <span className="font-mono">Compacted earlier messages</span>
-          <div className="h-px flex-1 bg-[var(--ds-border-color)]" />
-        </div>
-      )}
-      {item.kind === "user" ? (
-        <MessageBubble
-          message={item.message}
-          onFork={handleFork}
-          onUndo={handleUndo}
-          onForkAndRerun={handleForkAndRerun}
-          onOpenFile={handleOpenFile}
-        />
-      ) : (
-        <MessageBubble
-          message={item.primaryMessage}
-          turnMeta={item.turnMeta}
-          mergedToolActivities={item.mergedToolActivities}
-          mergedText={item.mergedText}
-          mergedImages={item.mergedImages}
-          workDurationMs={item.workDurationMs}
-          onFork={handleFork}
-          onUndo={handleUndo}
-          onForkAndRerun={handleForkAndRerun}
-          onOpenFile={handleOpenFile}
-        />
-      )}
-    </div>
-  );
+  const renderTranscriptRow = (item: TranscriptRenderItem, idx: number) => {
+    const useContainment = idx < transcriptItems.length - 2;
+    return (
+      <div
+        key={item.key}
+        data-turn-seq={item.kind === "user" ? item.firstSeq : undefined}
+        className={`${useContainment ? "ds-transcript-row " : ""}flex min-w-0 flex-col gap-6 scroll-mt-4`}
+      >
+        {idx === firstActiveWindowIdx && firstActiveWindowIdx > 0 && (
+          <div className="flex items-center gap-3 text-[11px] text-[var(--ds-text-muted)]">
+            <div className="h-px flex-1 bg-[var(--ds-border-color)]" />
+            <span className="font-mono">Compacted earlier messages</span>
+            <div className="h-px flex-1 bg-[var(--ds-border-color)]" />
+          </div>
+        )}
+        {item.kind === "user" ? (
+          <MessageBubble
+            message={item.message}
+            onFork={handleFork}
+            onUndo={handleUndo}
+            onForkAndRerun={handleForkAndRerun}
+            onOpenFile={handleOpenFile}
+          />
+        ) : (
+          <MessageBubble
+            message={item.primaryMessage}
+            turnMeta={item.turnMeta}
+            mergedToolActivities={item.mergedToolActivities}
+            mergedText={item.mergedText}
+            mergedImages={item.mergedImages}
+            workDurationMs={item.workDurationMs}
+            onFork={handleFork}
+            onUndo={handleUndo}
+            onForkAndRerun={handleForkAndRerun}
+            onOpenFile={handleOpenFile}
+          />
+        )}
+      </div>
+    );
+  };
 
   return (
     <main className="flex min-w-[340px] flex-1 flex-col overflow-hidden rounded-tl-[12px] bg-[var(--ds-bg-canvas)]">
@@ -488,7 +572,7 @@ export function ChatView() {
           className={`flex-1 px-6 ${showTurnRail ? "lg:pl-10" : ""} ${
             isEmptyConversation
               ? "flex flex-col justify-end overflow-hidden pb-7"
-              : "overflow-x-hidden overflow-y-auto py-6"
+              : "overflow-x-hidden overflow-y-auto py-6 [overflow-anchor:none]"
           }`}
         >
           {isEmptyConversation ? (
@@ -543,7 +627,10 @@ export function ChatView() {
               </div>
             </div>
           ) : (
-            <div className="mx-auto flex w-full min-w-0 max-w-3xl flex-col gap-6">
+            <div
+              ref={setScrollContentEl}
+              className="mx-auto flex w-full min-w-0 max-w-3xl flex-col gap-6"
+            >
               {preModeItems.map((item, idx) => renderTranscriptRow(item, idx))}
 
               {activeSession && hasInlineArena && (

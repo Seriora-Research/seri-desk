@@ -118,7 +118,10 @@ export function SplitSessionPane({ sessionId }: { sessionId: string }) {
   const [resizing, setResizing] = useState(false);
   const sectionRef = useRef<HTMLElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const [scrollContentEl, setScrollContentEl] = useState<HTMLDivElement | null>(null);
   const scrollRafRef = useRef<number | null>(null);
+  const scrollSettleRafRef = useRef<number | null>(null);
+  const prevTurnActiveRef = useRef(turnActive);
   const latestWidthRef = useRef(paneWidthPx);
   latestWidthRef.current = paneWidthPx;
 
@@ -138,14 +141,36 @@ export function SplitSessionPane({ sessionId }: { sessionId: string }) {
     return built;
   }, [messages, sessionId, sessionTurnMeta]);
 
-  const scheduleScrollToBottom = useCallback(() => {
-    if (scrollRafRef.current !== null) return;
-    scrollRafRef.current = window.requestAnimationFrame(() => {
-      scrollRafRef.current = null;
-      const el = scrollRef.current;
-      if (!el) return;
-      el.scrollTop = el.scrollHeight;
-    });
+  const scheduleScrollToBottom = useCallback((settleExtraFrame = false) => {
+    if (scrollRafRef.current === null) {
+      scrollRafRef.current = window.requestAnimationFrame(() => {
+        scrollRafRef.current = null;
+        const el = scrollRef.current;
+        if (!el) return;
+        el.scrollTop = el.scrollHeight;
+        if (settleExtraFrame) {
+          if (scrollSettleRafRef.current !== null) {
+            window.cancelAnimationFrame(scrollSettleRafRef.current);
+          }
+          scrollSettleRafRef.current = window.requestAnimationFrame(() => {
+            scrollSettleRafRef.current = null;
+            const latest = scrollRef.current;
+            if (!latest) return;
+            latest.scrollTop = latest.scrollHeight;
+          });
+        }
+      });
+    } else if (settleExtraFrame) {
+      if (scrollSettleRafRef.current !== null) {
+        window.cancelAnimationFrame(scrollSettleRafRef.current);
+      }
+      scrollSettleRafRef.current = window.requestAnimationFrame(() => {
+        scrollSettleRafRef.current = null;
+        const latest = scrollRef.current;
+        if (!latest) return;
+        latest.scrollTop = latest.scrollHeight;
+      });
+    }
   }, []);
 
   useEffect(() => {
@@ -154,14 +179,39 @@ export function SplitSessionPane({ sessionId }: { sessionId: string }) {
         window.cancelAnimationFrame(scrollRafRef.current);
         scrollRafRef.current = null;
       }
+      if (scrollSettleRafRef.current !== null) {
+        window.cancelAnimationFrame(scrollSettleRafRef.current);
+        scrollSettleRafRef.current = null;
+      }
     };
   }, []);
 
   const lastItemCount = transcriptItems.length;
   useEffect(() => {
+    const turnEnded = prevTurnActiveRef.current && !turnActive;
+    prevTurnActiveRef.current = turnActive;
     void lastItemCount;
+    if (turnEnded) {
+      const el = scrollRef.current;
+      if (el) {
+        el.scrollTop = el.scrollHeight;
+      }
+      scheduleScrollToBottom(true);
+      return;
+    }
     scheduleScrollToBottom();
-  }, [lastItemCount, scheduleScrollToBottom]);
+  }, [lastItemCount, scheduleScrollToBottom, turnActive]);
+
+  useEffect(() => {
+    if (!scrollContentEl || typeof ResizeObserver === "undefined") {
+      return;
+    }
+    const observer = new ResizeObserver(() => {
+      scheduleScrollToBottom();
+    });
+    observer.observe(scrollContentEl);
+    return () => observer.disconnect();
+  }, [scheduleScrollToBottom, scrollContentEl]);
 
   useEffect(() => {
     void sidebarOpen;
@@ -375,7 +425,7 @@ export function SplitSessionPane({ sessionId }: { sessionId: string }) {
       <div
         ref={scrollRef}
         data-streaming={turnActive ? "true" : "false"}
-        className="flex-1 overflow-x-hidden overflow-y-auto px-4 py-4"
+        className="flex-1 overflow-x-hidden overflow-y-auto px-4 py-4 [overflow-anchor:none]"
       >
         {transcriptItems.length === 0 &&
         !turnActive &&
@@ -386,11 +436,11 @@ export function SplitSessionPane({ sessionId }: { sessionId: string }) {
             No messages yet.
           </p>
         ) : (
-          <div className="flex min-w-0 flex-col gap-5">
-            {transcriptItems.map((item) => (
+          <div ref={setScrollContentEl} className="flex min-w-0 flex-col gap-5">
+            {transcriptItems.map((item, idx) => (
               <div
                 key={`${sessionId}-${item.key}`}
-                className="ds-transcript-row flex min-w-0 flex-col"
+                className={`${idx < transcriptItems.length - 2 ? "ds-transcript-row " : ""}flex min-w-0 flex-col`}
               >
                 {item.kind === "user" ? (
                   <MessageBubble

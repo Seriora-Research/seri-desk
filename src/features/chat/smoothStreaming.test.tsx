@@ -1,5 +1,8 @@
-import { act, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { App } from "../../App";
+import { createPreviewClient } from "../../lib/previewClient";
+import { createAppStore } from "../../stores/appStore";
 import type { ActiveStreamState } from "./chatModels";
 import { MarkdownContent } from "./MarkdownContent";
 import { StreamingAssistantBubble } from "./MessageBubble";
@@ -229,5 +232,76 @@ describe("StreamingAssistantBubble smooth pacing integration", () => {
     expect(strong).not.toBeNull();
     expect(strong?.textContent).toBe("live bold");
     expect(container.querySelector(".ds-stream-block")).not.toBeNull();
+  });
+
+  it("keeps chat pinned to the bottom when smooth streaming finishes even if scrollHeight jumps on swap", async () => {
+    let finishTurn: (() => void) | undefined;
+    const client = createPreviewClient({
+      grokSubscription: { connected: true, accountId: "grok_scroll_test" },
+      sendChatResponder: async (_input, onEvent) => {
+        const reply =
+          "First paragraph streamed smoothly.\n\nSecond paragraph that grows the final message height after turn completion.";
+        onEvent({ type: "text-delta", text: reply });
+        await new Promise<void>((resolve) => {
+          finishTurn = resolve;
+        });
+        const usage = {
+          inputTokens: 40,
+          outputTokens: 30,
+          cacheReadTokens: 0,
+          cacheWriteTokens: 0,
+        };
+        const cost = { amountUsd: 0, status: "included" as const, source: "subscription" };
+        onEvent({ type: "done", reason: "no-tool-call", totalUsage: usage, totalCost: cost });
+        return { assistantText: reply };
+      },
+    });
+
+    const store = createAppStore(client);
+    render(<App store={store} />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("chat-input")).toBeInTheDocument();
+    });
+
+    const transcript = screen.getByTestId("chat-transcript");
+    let mockScrollHeight = 1_200;
+    const mockClientHeight = 500;
+    let currentScrollTop = 700;
+    Object.defineProperty(transcript, "scrollHeight", {
+      configurable: true,
+      get: () => mockScrollHeight,
+    });
+    Object.defineProperty(transcript, "clientHeight", {
+      configurable: true,
+      get: () => mockClientHeight,
+    });
+    Object.defineProperty(transcript, "scrollTop", {
+      configurable: true,
+      get: () => currentScrollTop,
+      set: (value: number) => {
+        currentScrollTop = Math.min(value, mockScrollHeight);
+      },
+    });
+
+    const input = screen.getByTestId("chat-input");
+    fireEvent.change(input, { target: { value: "Explain smooth scroll" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+
+    await waitFor(() => {
+      expect(screen.getByTestId("streaming-assistant-bubble")).toBeInTheDocument();
+    });
+
+    // Simulate layout height jumping when the finalized bubble + metadata footer mounts
+    // alongside a browser scroll event before the settle scroll runs.
+    mockScrollHeight = 1_850;
+    fireEvent.scroll(transcript);
+
+    finishTurn?.();
+
+    await waitFor(() => {
+      expect(screen.getByTestId("chat-send-btn")).toBeInTheDocument();
+      expect(transcript.scrollTop).toBe(1_850);
+    });
   });
 });
