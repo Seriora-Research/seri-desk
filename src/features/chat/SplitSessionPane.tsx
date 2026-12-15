@@ -119,8 +119,13 @@ export function SplitSessionPane({ sessionId }: { sessionId: string }) {
   const sectionRef = useRef<HTMLElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const [scrollContentEl, setScrollContentEl] = useState<HTMLDivElement | null>(null);
+  const stickToBottomRef = useRef(true);
+  const programmaticScrollRef = useRef(false);
+  const lastScrollTopRef = useRef(0);
+  const lastScrollHeightRef = useRef(0);
   const scrollRafRef = useRef<number | null>(null);
   const scrollSettleRafRef = useRef<number | null>(null);
+  const scrollReadRafRef = useRef<number | null>(null);
   const prevTurnActiveRef = useRef(turnActive);
   const latestWidthRef = useRef(paneWidthPx);
   latestWidthRef.current = paneWidthPx;
@@ -141,73 +146,154 @@ export function SplitSessionPane({ sessionId }: { sessionId: string }) {
     return built;
   }, [messages, sessionId, sessionTurnMeta]);
 
-  const scheduleScrollToBottom = useCallback((settleExtraFrame = false) => {
-    if (scrollRafRef.current === null) {
-      scrollRafRef.current = window.requestAnimationFrame(() => {
-        scrollRafRef.current = null;
-        const el = scrollRef.current;
-        if (!el) return;
-        el.scrollTop = el.scrollHeight;
-        if (settleExtraFrame) {
-          if (scrollSettleRafRef.current !== null) {
-            window.cancelAnimationFrame(scrollSettleRafRef.current);
-          }
-          scrollSettleRafRef.current = window.requestAnimationFrame(() => {
-            scrollSettleRafRef.current = null;
-            const latest = scrollRef.current;
-            if (!latest) return;
-            latest.scrollTop = latest.scrollHeight;
-          });
-        }
-      });
-    } else if (settleExtraFrame) {
-      if (scrollSettleRafRef.current !== null) {
-        window.cancelAnimationFrame(scrollSettleRafRef.current);
-      }
-      scrollSettleRafRef.current = window.requestAnimationFrame(() => {
-        scrollSettleRafRef.current = null;
-        const latest = scrollRef.current;
-        if (!latest) return;
-        latest.scrollTop = latest.scrollHeight;
-      });
+  const cancelScheduledScroll = useCallback(() => {
+    if (scrollRafRef.current !== null) {
+      window.cancelAnimationFrame(scrollRafRef.current);
+      scrollRafRef.current = null;
+    }
+    if (scrollSettleRafRef.current !== null) {
+      window.cancelAnimationFrame(scrollSettleRafRef.current);
+      scrollSettleRafRef.current = null;
     }
   }, []);
+
+  const detachAutoScroll = useCallback(() => {
+    stickToBottomRef.current = false;
+    programmaticScrollRef.current = false;
+    cancelScheduledScroll();
+  }, [cancelScheduledScroll]);
+
+  const applyScrollToBottom = useCallback(() => {
+    const el = scrollRef.current;
+    if (!el || !stickToBottomRef.current) return;
+    programmaticScrollRef.current = true;
+    el.scrollTop = el.scrollHeight;
+    lastScrollTopRef.current = el.scrollTop;
+    lastScrollHeightRef.current = el.scrollHeight;
+  }, []);
+
+  const scheduleScrollToBottom = useCallback(
+    (settleExtraFrame = false) => {
+      if (!stickToBottomRef.current) return;
+      if (scrollRafRef.current === null) {
+        scrollRafRef.current = window.requestAnimationFrame(() => {
+          scrollRafRef.current = null;
+          applyScrollToBottom();
+          if (settleExtraFrame && stickToBottomRef.current) {
+            if (scrollSettleRafRef.current !== null) {
+              window.cancelAnimationFrame(scrollSettleRafRef.current);
+            }
+            scrollSettleRafRef.current = window.requestAnimationFrame(() => {
+              scrollSettleRafRef.current = null;
+              applyScrollToBottom();
+            });
+          }
+        });
+      } else if (settleExtraFrame) {
+        if (scrollSettleRafRef.current !== null) {
+          window.cancelAnimationFrame(scrollSettleRafRef.current);
+        }
+        scrollSettleRafRef.current = window.requestAnimationFrame(() => {
+          scrollSettleRafRef.current = null;
+          applyScrollToBottom();
+        });
+      }
+    },
+    [applyScrollToBottom],
+  );
+
+  const handleWheel = useCallback(
+    (event: React.WheelEvent<HTMLDivElement>) => {
+      if (event.deltaY < 0) {
+        detachAutoScroll();
+      } else if (event.deltaY > 0) {
+        const el = scrollRef.current;
+        if (el) {
+          const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+          if (distanceFromBottom <= 24) {
+            stickToBottomRef.current = true;
+          }
+        }
+      }
+    },
+    [detachAutoScroll],
+  );
+
+  const handlePointerDownScrollArea = useCallback(
+    (event: React.PointerEvent<HTMLDivElement>) => {
+      const el = scrollRef.current;
+      if (!el) return;
+      const rect = el.getBoundingClientRect();
+      if (event.clientX >= rect.left + el.clientWidth) {
+        detachAutoScroll();
+      }
+    },
+    [detachAutoScroll],
+  );
+
+  const handleScroll = useCallback(() => {
+    if (scrollReadRafRef.current !== null) return;
+    scrollReadRafRef.current = window.requestAnimationFrame(() => {
+      scrollReadRafRef.current = null;
+      const el = scrollRef.current;
+      if (!el) return;
+      const currentTop = el.scrollTop;
+      const currentHeight = el.scrollHeight;
+      const distanceFromBottom = currentHeight - currentTop - el.clientHeight;
+      const heightChanged = currentHeight !== lastScrollHeightRef.current;
+      if (programmaticScrollRef.current) {
+        programmaticScrollRef.current = false;
+        lastScrollTopRef.current = currentTop;
+        lastScrollHeightRef.current = currentHeight;
+        return;
+      }
+      const scrolledDown = currentTop > lastScrollTopRef.current + 1;
+      const scrolledUp = currentTop < lastScrollTopRef.current - 1;
+      if (scrolledUp && !heightChanged) {
+        detachAutoScroll();
+      } else if (scrolledDown && distanceFromBottom <= 16) {
+        stickToBottomRef.current = true;
+      }
+      lastScrollTopRef.current = currentTop;
+      lastScrollHeightRef.current = currentHeight;
+    });
+  }, [detachAutoScroll]);
 
   useEffect(() => {
     return () => {
-      if (scrollRafRef.current !== null) {
-        window.cancelAnimationFrame(scrollRafRef.current);
-        scrollRafRef.current = null;
-      }
-      if (scrollSettleRafRef.current !== null) {
-        window.cancelAnimationFrame(scrollSettleRafRef.current);
-        scrollSettleRafRef.current = null;
+      cancelScheduledScroll();
+      if (scrollReadRafRef.current !== null) {
+        window.cancelAnimationFrame(scrollReadRafRef.current);
+        scrollReadRafRef.current = null;
       }
     };
-  }, []);
+  }, [cancelScheduledScroll]);
 
   const lastItemCount = transcriptItems.length;
   useEffect(() => {
+    const turnStarted = !prevTurnActiveRef.current && turnActive;
     const turnEnded = prevTurnActiveRef.current && !turnActive;
     prevTurnActiveRef.current = turnActive;
     void lastItemCount;
-    if (turnEnded) {
-      const el = scrollRef.current;
-      if (el) {
-        el.scrollTop = el.scrollHeight;
-      }
+    if (turnStarted) {
+      stickToBottomRef.current = true;
+    }
+    if (turnEnded && stickToBottomRef.current) {
+      applyScrollToBottom();
       scheduleScrollToBottom(true);
       return;
     }
-    scheduleScrollToBottom();
-  }, [lastItemCount, scheduleScrollToBottom, turnActive]);
+    scheduleScrollToBottom(turnStarted);
+  }, [applyScrollToBottom, lastItemCount, scheduleScrollToBottom, turnActive]);
 
   useEffect(() => {
     if (!scrollContentEl || typeof ResizeObserver === "undefined") {
       return;
     }
     const observer = new ResizeObserver(() => {
-      scheduleScrollToBottom();
+      if (stickToBottomRef.current) {
+        scheduleScrollToBottom();
+      }
     });
     observer.observe(scrollContentEl);
     return () => observer.disconnect();
@@ -424,6 +510,9 @@ export function SplitSessionPane({ sessionId }: { sessionId: string }) {
 
       <div
         ref={scrollRef}
+        onScroll={handleScroll}
+        onWheel={handleWheel}
+        onPointerDown={handlePointerDownScrollArea}
         data-streaming={turnActive ? "true" : "false"}
         className="flex-1 overflow-x-hidden overflow-y-auto px-4 py-4 [overflow-anchor:none]"
       >

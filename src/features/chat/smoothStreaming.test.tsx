@@ -304,4 +304,96 @@ describe("StreamingAssistantBubble smooth pacing integration", () => {
       expect(transcript.scrollTop).toBe(1_850);
     });
   });
+
+  it("cancels auto-scroll immediately when the user scrolls up during smooth streaming", async () => {
+    let pushMore: (() => void) | undefined;
+    let finishTurn: (() => void) | undefined;
+    const client = createPreviewClient({
+      grokSubscription: { connected: true, accountId: "grok_wheel_detach" },
+      sendChatResponder: async (_input, onEvent) => {
+        onEvent({
+          type: "text-delta",
+          text: "First chunk of a long response that streams across many animation frames.",
+        });
+        await new Promise<void>((resolve) => {
+          pushMore = resolve;
+        });
+        onEvent({
+          type: "text-delta",
+          text: "\n\nSecond chunk arriving while the user is reading earlier messages.",
+        });
+        await new Promise<void>((resolve) => {
+          finishTurn = resolve;
+        });
+        const usage = {
+          inputTokens: 40,
+          outputTokens: 60,
+          cacheReadTokens: 0,
+          cacheWriteTokens: 0,
+        };
+        const cost = { amountUsd: 0, status: "included" as const, source: "subscription" };
+        onEvent({ type: "done", reason: "no-tool-call", totalUsage: usage, totalCost: cost });
+        return {
+          assistantText:
+            "First chunk of a long response that streams across many animation frames.\n\nSecond chunk arriving while the user is reading earlier messages.",
+        };
+      },
+    });
+
+    const store = createAppStore(client);
+    render(<App store={store} />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("chat-input")).toBeInTheDocument();
+    });
+
+    const transcript = screen.getByTestId("chat-transcript");
+    let mockScrollHeight = 1_400;
+    const mockClientHeight = 500;
+    let currentScrollTop = 900;
+    Object.defineProperty(transcript, "scrollHeight", {
+      configurable: true,
+      get: () => mockScrollHeight,
+    });
+    Object.defineProperty(transcript, "clientHeight", {
+      configurable: true,
+      get: () => mockClientHeight,
+    });
+    Object.defineProperty(transcript, "scrollTop", {
+      configurable: true,
+      get: () => currentScrollTop,
+      set: (value: number) => {
+        currentScrollTop = Math.min(value, mockScrollHeight);
+      },
+    });
+
+    const input = screen.getByTestId("chat-input");
+    fireEvent.change(input, { target: { value: "Write a long reply" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+
+    await waitFor(() => {
+      expect(screen.getByTestId("streaming-assistant-bubble")).toBeInTheDocument();
+    });
+
+    // User scrolls up with mouse wheel (even a small 15px nudge) during live streaming.
+    fireEvent.wheel(transcript, { deltaY: -20 });
+    currentScrollTop = 885;
+    fireEvent.scroll(transcript);
+
+    // More tokens stream in and grow the transcript height.
+    mockScrollHeight = 2_100;
+    pushMore?.();
+    await new Promise((resolve) => setTimeout(resolve, 40));
+
+    expect(transcript.scrollTop).toBe(885);
+
+    // Turn finishes: must keep user's reading position instead of yanking back down.
+    finishTurn?.();
+    await waitFor(() => {
+      expect(screen.getByTestId("chat-send-btn")).toBeInTheDocument();
+    });
+    await new Promise((resolve) => setTimeout(resolve, 40));
+
+    expect(transcript.scrollTop).toBe(885);
+  });
 });

@@ -301,6 +301,23 @@ export function ChatView() {
     return built;
   }, [activeSessionId, messages, sessionTurnMeta]);
 
+  const cancelScheduledScroll = useCallback(() => {
+    if (scrollWriteRafRef.current !== null) {
+      window.cancelAnimationFrame(scrollWriteRafRef.current);
+      scrollWriteRafRef.current = null;
+    }
+    if (scrollSettleRafRef.current !== null) {
+      window.cancelAnimationFrame(scrollSettleRafRef.current);
+      scrollSettleRafRef.current = null;
+    }
+  }, []);
+
+  const detachAutoScroll = useCallback(() => {
+    stickToBottomRef.current = false;
+    programmaticScrollRef.current = false;
+    cancelScheduledScroll();
+  }, [cancelScheduledScroll]);
+
   const applyScrollToBottom = useCallback(() => {
     const el = scrollContainerRef.current;
     if (!el || !stickToBottomRef.current) return;
@@ -342,6 +359,52 @@ export function ChatView() {
     [applyScrollToBottom],
   );
 
+  const handleWheel = useCallback(
+    (event: React.WheelEvent<HTMLDivElement>) => {
+      if (event.deltaY < 0) {
+        detachAutoScroll();
+      } else if (event.deltaY > 0) {
+        const el = scrollContainerRef.current;
+        if (el) {
+          const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+          if (distanceFromBottom <= 24) {
+            stickToBottomRef.current = true;
+          }
+        }
+      }
+    },
+    [detachAutoScroll],
+  );
+
+  const handlePointerDownScrollArea = useCallback(
+    (event: React.PointerEvent<HTMLDivElement>) => {
+      const el = scrollContainerRef.current;
+      if (!el) return;
+      const rect = el.getBoundingClientRect();
+      // Clicking or dragging the native vertical scrollbar detaches auto-scroll immediately.
+      if (event.clientX >= rect.left + el.clientWidth) {
+        detachAutoScroll();
+      }
+    },
+    [detachAutoScroll],
+  );
+
+  const touchStartYRef = useRef<number | null>(null);
+  const handleTouchStartScrollArea = useCallback((event: React.TouchEvent<HTMLDivElement>) => {
+    touchStartYRef.current = event.touches[0]?.clientY ?? null;
+  }, []);
+
+  const handleTouchMoveScrollArea = useCallback(
+    (event: React.TouchEvent<HTMLDivElement>) => {
+      const startY = touchStartYRef.current;
+      const currentY = event.touches[0]?.clientY;
+      if (startY !== null && currentY !== undefined && currentY - startY > 6) {
+        detachAutoScroll();
+      }
+    },
+    [detachAutoScroll],
+  );
+
   const handleScroll = useCallback(() => {
     if (scrollReadRafRef.current !== null) {
       return;
@@ -360,32 +423,27 @@ export function ChatView() {
         lastScrollHeightRef.current = currentHeight;
         return;
       }
-      if (distanceFromBottom < 80) {
+      const scrolledDown = currentTop > lastScrollTopRef.current + 1;
+      const scrolledUp = currentTop < lastScrollTopRef.current - 1;
+      if (scrolledUp && !heightChanged) {
+        detachAutoScroll();
+      } else if (scrolledDown && distanceFromBottom <= 16) {
         stickToBottomRef.current = true;
-      } else if (!heightChanged && currentTop < lastScrollTopRef.current - 2) {
-        stickToBottomRef.current = false;
       }
       lastScrollTopRef.current = currentTop;
       lastScrollHeightRef.current = currentHeight;
     });
-  }, []);
+  }, [detachAutoScroll]);
 
   useEffect(() => {
     return () => {
-      if (scrollWriteRafRef.current !== null) {
-        window.cancelAnimationFrame(scrollWriteRafRef.current);
-        scrollWriteRafRef.current = null;
-      }
-      if (scrollSettleRafRef.current !== null) {
-        window.cancelAnimationFrame(scrollSettleRafRef.current);
-        scrollSettleRafRef.current = null;
-      }
+      cancelScheduledScroll();
       if (scrollReadRafRef.current !== null) {
         window.cancelAnimationFrame(scrollReadRafRef.current);
         scrollReadRafRef.current = null;
       }
     };
-  }, []);
+  }, [cancelScheduledScroll]);
 
   const handleJumpToTurn = useCallback((seq: number) => {
     const container = scrollContainerRef.current;
@@ -566,6 +624,10 @@ export function ChatView() {
         <div
           ref={scrollContainerRef}
           onScroll={handleScroll}
+          onWheel={handleWheel}
+          onPointerDown={handlePointerDownScrollArea}
+          onTouchStart={handleTouchStartScrollArea}
+          onTouchMove={handleTouchMoveScrollArea}
           data-testid="chat-transcript"
           data-empty={isEmptyConversation ? "true" : "false"}
           data-streaming={turnActive ? "true" : "false"}
