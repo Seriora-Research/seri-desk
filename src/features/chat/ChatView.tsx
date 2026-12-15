@@ -90,6 +90,7 @@ const LiveTurnRegion = memo(function LiveTurnRegion({
             stream={streamState}
             toolEvents={liveToolEvents}
             onOpenFile={onOpenFile}
+            onContentGrowth={onLiveContentChange}
           />
         </>
       )}

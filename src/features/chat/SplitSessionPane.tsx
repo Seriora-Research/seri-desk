@@ -76,6 +76,7 @@ const SplitLiveTurnRegion = memo(function SplitLiveTurnRegion({
           stream={streamState}
           toolEvents={liveToolEvents}
           onOpenFile={onOpenFile}
+          onContentGrowth={onLiveContentChange}
         />
       )}
       {!streamState?.turnActive && agentState === "working" && (

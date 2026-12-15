@@ -1,0 +1,233 @@
+import { act, render, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { ActiveStreamState } from "./chatModels";
+import { MarkdownContent } from "./MarkdownContent";
+import { StreamingAssistantBubble } from "./MessageBubble";
+import { healIncompleteMarkdownBlock } from "./streamingMarkdown";
+import {
+  advanceToSafeBoundary,
+  computeInitialRevealLen,
+  FIRST_CHUNK_INSTANT_CHARS,
+  stepSmoothedStream,
+} from "./useSmoothedStreamText";
+
+function makeStream(overrides: Partial<ActiveStreamState> = {}): ActiveStreamState {
+  return {
+    turnActive: true,
+    startedAtMs: 1_000,
+    text: "",
+    reasoning: "",
+    warnings: [],
+    errorMessage: null,
+    optimisticUserText: null,
+    optimisticAttachments: [],
+    lastUsage: null,
+    lastCost: null,
+    servedProvider: null,
+    latencyMs: null,
+    doneReason: null,
+    ...overrides,
+  };
+}
+
+describe("stepSmoothedStream & advanceToSafeBoundary", () => {
+  it("scales pacing velocity with backlog and snaps tiny tails", () => {
+    const smallStep = stepSmoothedStream(0, 20, 16.67);
+    const largeStep = stepSmoothedStream(0, 400, 16.67);
+
+    expect(smallStep).toBeGreaterThan(0);
+    expect(smallStep).toBeLessThan(20);
+    expect(largeStep).toBeGreaterThan(smallStep * 4);
+    expect(stepSmoothedStream(17, 20, 16.67)).toBe(20);
+    expect(stepSmoothedStream(20, 20, 16.67)).toBe(20);
+  });
+
+  it("never splits UTF-16 surrogate pairs such as emojis", () => {
+    const text = "Hi 🚀 world";
+    // "Hi " is length 3, high surrogate of 🚀 is at index 3, low surrogate at index 4.
+    const next = advanceToSafeBoundary(text, 0, 4);
+    expect(next).toBe(5);
+    expect(text.slice(0, next)).toBe("Hi 🚀");
+  });
+
+  it("snaps cleanly across short word boundaries without over-jumping long tokens", () => {
+    const text = "Hello world from Seri";
+    // Landing at index 8 ("Hello wo") looks ahead 3 chars to complete "world" at index 11.
+    expect(advanceToSafeBoundary(text, 0, 8)).toBe(11);
+
+    const longToken = "abcdefghijklmnopqrstuvwxyz";
+    expect(advanceToSafeBoundary(longToken, 0, 10)).toBe(10);
+  });
+
+  it("reveals short first chunks immediately and caps large first bursts", () => {
+    expect(computeInitialRevealLen("")).toBe(0);
+    expect(computeInitialRevealLen("Hello")).toBe(5);
+
+    const longBurst =
+      "Here is a detailed explanation of how smooth streaming renders tokens cleanly.";
+    const initial = computeInitialRevealLen(longBurst);
+    expect(initial).toBeGreaterThanOrEqual(FIRST_CHUNK_INSTANT_CHARS);
+    expect(initial).toBeLessThan(longBurst.length);
+  });
+});
+
+describe("healIncompleteMarkdownBlock", () => {
+  it("heals unclosed bold, partial bold closing, and strips bare trailing markers", () => {
+    expect(healIncompleteMarkdownBlock("Built with **Seri Desk")).toBe("Built with **Seri Desk**");
+    expect(healIncompleteMarkdownBlock("Built with **Seri Desk*")).toBe("Built with **Seri Desk**");
+    expect(healIncompleteMarkdownBlock("Built with **")).toBe("Built with ");
+    expect(healIncompleteMarkdownBlock("Built with *")).toBe("Built with ");
+  });
+
+  it("heals unclosed inline code and strips bare trailing backticks", () => {
+    expect(healIncompleteMarkdownBlock("Run `pnpm test")).toBe("Run `pnpm test`");
+    expect(healIncompleteMarkdownBlock("Run `")).toBe("Run ");
+  });
+
+  it("heals unclosed strikethrough and partial closing tildes", () => {
+    expect(healIncompleteMarkdownBlock("Removed ~~old path")).toBe("Removed ~~old path~~");
+    expect(healIncompleteMarkdownBlock("Removed ~~old path~")).toBe("Removed ~~old path~~");
+    expect(healIncompleteMarkdownBlock("Removed ~~")).toBe("Removed ");
+  });
+
+  it("hides dangling partial markdown link tails while keeping the label readable", () => {
+    expect(healIncompleteMarkdownBlock("Open [Seri Desktop](https://seri-ag")).toBe(
+      "Open Seri Desktop",
+    );
+  });
+
+  it("ignores formatting markers inside inline code and leaves fenced code blocks untouched", () => {
+    const withCode = "Check `foo **bar** ~~baz~~` right now.";
+    expect(healIncompleteMarkdownBlock(withCode)).toBe(withCode);
+
+    const fenced = "```ts\nconst x = **1";
+    expect(healIncompleteMarkdownBlock(fenced)).toBe(fenced);
+  });
+});
+
+describe("StreamingAssistantBubble smooth pacing integration", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("glides large bursts across rAF frames, notifies onContentGrowth, and stops at 0 idle rAFs", () => {
+    const rafQueue: Array<{ id: number; cb: FrameRequestCallback }> = [];
+    let nextId = 1;
+    const rafSpy = vi
+      .spyOn(globalThis, "requestAnimationFrame")
+      .mockImplementation((cb: FrameRequestCallback) => {
+        const id = nextId++;
+        rafQueue.push({ id, cb });
+        return id;
+      });
+    vi.spyOn(globalThis, "cancelAnimationFrame").mockImplementation((id: number) => {
+      const idx = rafQueue.findIndex((entry) => entry.id === id);
+      if (idx >= 0) {
+        rafQueue.splice(idx, 1);
+      }
+    });
+
+    const onGrowth = vi.fn();
+    const { rerender } = render(
+      <StreamingAssistantBubble stream={makeStream({ text: "" })} onContentGrowth={onGrowth} />,
+    );
+
+    const fullText =
+      "First sentence introduces the architecture cleanly, and the rest of this streaming paragraph glides smoothly across animation frames without abrupt jumps.";
+    rerender(
+      <StreamingAssistantBubble
+        stream={makeStream({ text: fullText })}
+        onContentGrowth={onGrowth}
+      />,
+    );
+
+    const bubble = screen.getByTestId("streaming-assistant-bubble");
+    const firstLength = bubble.textContent?.length ?? 0;
+    expect(firstLength).toBeGreaterThanOrEqual(FIRST_CHUNK_INSTANT_CHARS);
+    expect(firstLength).toBeLessThan(fullText.length);
+    expect(rafQueue.length).toBe(1);
+
+    let now = 16;
+    let safety = 0;
+    while (rafQueue.length > 0 && safety < 60) {
+      safety += 1;
+      now += 16.67;
+      act(() => {
+        const batch = rafQueue.splice(0, rafQueue.length);
+        for (const item of batch) {
+          item.cb(now);
+        }
+      });
+    }
+
+    expect(bubble.textContent).toBe(fullText);
+    expect(rafQueue.length).toBe(0);
+    expect(rafSpy.mock.calls.length).toBeGreaterThan(2);
+    expect(onGrowth.mock.calls.length).toBeGreaterThan(2);
+  });
+
+  it("snaps immediately to full text when the turn finishes", () => {
+    vi.spyOn(globalThis, "requestAnimationFrame").mockImplementation(() => 1);
+    vi.spyOn(globalThis, "cancelAnimationFrame").mockImplementation(() => {});
+
+    const { rerender } = render(<StreamingAssistantBubble stream={makeStream({ text: "" })} />);
+    const fullText =
+      "A long streaming burst that has not finished pacing yet before turnActive flips false.";
+    rerender(<StreamingAssistantBubble stream={makeStream({ text: fullText })} />);
+
+    const bubble = screen.getByTestId("streaming-assistant-bubble");
+    expect((bubble.textContent ?? "").length).toBeLessThan(fullText.length);
+
+    rerender(
+      <StreamingAssistantBubble stream={makeStream({ text: fullText, turnActive: false })} />,
+    );
+    expect(bubble.textContent).toBe(fullText);
+  });
+
+  it("bypasses rAF pacing when prefers-reduced-motion is enabled", () => {
+    const rafSpy = vi.spyOn(globalThis, "requestAnimationFrame").mockImplementation(() => 1);
+    const originalMatchMedia = Object.getOwnPropertyDescriptor(window, "matchMedia");
+    Object.defineProperty(window, "matchMedia", {
+      configurable: true,
+      writable: true,
+      value: (query: string) =>
+        ({
+          matches: query === "(prefers-reduced-motion: reduce)",
+          media: query,
+          onchange: null,
+          addListener: () => {},
+          removeListener: () => {},
+          addEventListener: () => {},
+          removeEventListener: () => {},
+          dispatchEvent: () => false,
+        }) as MediaQueryList,
+    });
+
+    try {
+      const { rerender } = render(<StreamingAssistantBubble stream={makeStream({ text: "" })} />);
+      const fullText =
+        "Reduced motion users see the full streamed chunk immediately with zero animation loop.";
+      rerender(<StreamingAssistantBubble stream={makeStream({ text: fullText })} />);
+
+      expect(screen.getByTestId("streaming-assistant-bubble").textContent).toBe(fullText);
+      expect(rafSpy).not.toHaveBeenCalled();
+    } finally {
+      if (originalMatchMedia) {
+        Object.defineProperty(window, "matchMedia", originalMatchMedia);
+      } else {
+        Reflect.deleteProperty(window, "matchMedia");
+      }
+    }
+  });
+
+  it("heals incomplete bold syntax and applies ds-stream-block while streaming", () => {
+    const { container } = render(
+      <MarkdownContent content={"Testing **live bold"} streaming={true} />,
+    );
+
+    const strong = container.querySelector("strong");
+    expect(strong).not.toBeNull();
+    expect(strong?.textContent).toBe("live bold");
+    expect(container.querySelector(".ds-stream-block")).not.toBeNull();
+  });
+});
