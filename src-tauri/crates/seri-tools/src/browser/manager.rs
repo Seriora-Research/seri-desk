@@ -763,7 +763,7 @@ impl BrowserManager {
         session_id: &str,
         raw_url: &str,
         cancel: &CancellationToken,
-    ) -> Result<BrowserViewportState, ToolError> {
+    ) -> Result<(BrowserViewportState, Option<BrowserScreencastFrame>), ToolError> {
         let cfg = self.config();
         let validated = validate_browser_url(raw_url, cfg.allow_localhost, cancel).await?;
         let session = self.require_session(session_id).await?;
@@ -777,16 +777,26 @@ impl BrowserManager {
         }
         self.emit_url_changed(session_id, &meta.url);
         let streaming = session.client.is_screencast_active();
-        Ok(self
+        let fresh_frame = if streaming {
+            session
+                .client
+                .refresh_screencast_after_navigation()
+                .await
+                .map(|f| self.wrap_screencast_frame(session_id, &session, f))
+        } else {
+            None
+        };
+        let viewport = self
             .build_viewport_state(session_id, &session, streaming)
-            .await)
+            .await;
+        Ok((viewport, fresh_frame))
     }
 
     pub async fn navigate_history(
         &self,
         session_id: &str,
         direction: BrowserNavDirection,
-    ) -> Result<BrowserViewportState, ToolError> {
+    ) -> Result<(BrowserViewportState, Option<BrowserScreencastFrame>), ToolError> {
         let session = self.require_session(session_id).await?;
         session.touch();
         let meta = session.client.navigate_history(direction).await?;
@@ -799,9 +809,19 @@ impl BrowserManager {
         }
         self.emit_url_changed(session_id, &meta.url);
         let streaming = session.client.is_screencast_active();
-        Ok(self
+        let fresh_frame = if streaming {
+            session
+                .client
+                .refresh_screencast_after_navigation()
+                .await
+                .map(|f| self.wrap_screencast_frame(session_id, &session, f))
+        } else {
+            None
+        };
+        let viewport = self
             .build_viewport_state(session_id, &session, streaming)
-            .await)
+            .await;
+        Ok((viewport, fresh_frame))
     }
 
     pub async fn dispatch_input(

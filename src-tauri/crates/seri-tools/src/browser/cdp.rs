@@ -45,6 +45,7 @@ struct CdpClientInner {
     load_gen: AtomicU64,
     load_notify: Notify,
     screencast_tx: Mutex<Option<mpsc::Sender<CdpScreencastFrame>>>,
+    screencast_params: Mutex<Option<(u32, u32, u8)>>,
     on_nav_url: Mutex<Option<CdpNavUrlCallback>>,
 }
 
@@ -78,6 +79,7 @@ impl CdpClient {
             load_gen: AtomicU64::new(0),
             load_notify: Notify::new(),
             screencast_tx: Mutex::new(None),
+            screencast_params: Mutex::new(None),
             on_nav_url: Mutex::new(None),
         });
 
@@ -271,6 +273,9 @@ impl CdpClient {
             let mut slot = self.inner.screencast_tx.lock().expect("screencast lock");
             *slot = Some(tx);
         }
+        if let Ok(mut params_slot) = self.inner.screencast_params.lock() {
+            *params_slot = Some((clamped_w, clamped_h, clamped_q));
+        }
 
         let start_res = self
             .call(
@@ -289,6 +294,9 @@ impl CdpClient {
         if let Err(err) = start_res {
             if let Ok(mut slot) = self.inner.screencast_tx.lock() {
                 slot.take();
+            }
+            if let Ok(mut params_slot) = self.inner.screencast_params.lock() {
+                params_slot.take();
             }
             return Err(err);
         }
@@ -320,6 +328,9 @@ impl CdpClient {
         .await?;
 
         if self.is_screencast_active() {
+            if let Ok(mut params_slot) = self.inner.screencast_params.lock() {
+                *params_slot = Some((clamped_w, clamped_h, clamped_q));
+            }
             let _ = self
                 .call("Page.stopScreencast", json!({}), Duration::from_secs(2))
                 .await;
@@ -341,6 +352,43 @@ impl CdpClient {
         Ok(self.capture_jpeg_frame(clamped_q).await.ok())
     }
 
+    pub async fn refresh_screencast_after_navigation(&self) -> Option<CdpScreencastFrame> {
+        let params = self
+            .inner
+            .screencast_params
+            .lock()
+            .ok()
+            .and_then(|slot| *slot)?;
+        let (w, h, q) = params;
+        // Re-apply device metrics & screencast cleanly after cross-origin compositor swaps.
+        let _ = self
+            .call(
+                "Emulation.setDeviceMetricsOverride",
+                json!({
+                    "width": w,
+                    "height": h,
+                    "deviceScaleFactor": 1,
+                    "mobile": false,
+                }),
+                Duration::from_secs(2),
+            )
+            .await;
+        let _ = self
+            .call(
+                "Page.startScreencast",
+                json!({
+                    "format": "jpeg",
+                    "quality": q,
+                    "maxWidth": w,
+                    "maxHeight": h,
+                    "everyNthFrame": 1,
+                }),
+                Duration::from_secs(2),
+            )
+            .await;
+        self.capture_jpeg_frame(q).await.ok()
+    }
+
     pub async fn stop_screencast(&self) {
         let had_stream = self
             .inner
@@ -349,6 +397,9 @@ impl CdpClient {
             .ok()
             .and_then(|mut slot| slot.take())
             .is_some();
+        if let Ok(mut params_slot) = self.inner.screencast_params.lock() {
+            params_slot.take();
+        }
         if had_stream && self.is_alive() {
             let _ = self
                 .call("Page.stopScreencast", json!({}), Duration::from_secs(3))
@@ -681,6 +732,16 @@ impl CdpClient {
         let _ = runtime_res?;
         let _ = fetch_res?;
         let _ = auto_attach_res?;
+        // Keep target="_blank" and window.open links inside the single active split-view tab.
+        let _ = self
+            .call(
+                "Page.addScriptToEvaluateOnNewDocument",
+                json!({
+                    "source": "(() => { const origOpen = window.open; window.open = function(u) { if (typeof u === 'string' && u.length > 0) { window.location.assign(u); return window; } return origOpen ? origOpen.apply(window, arguments) : null; }; document.addEventListener('click', (e) => { const a = e.target && e.target.closest ? e.target.closest('a[target=\"_blank\"]') : null; if (a && a.href) { a.removeAttribute('target'); } }, true); })();"
+                }),
+                Duration::from_secs(3),
+            )
+            .await;
         Ok(())
     }
 
@@ -1027,6 +1088,25 @@ fn handle_cdp_message(inner: &Arc<CdpClientInner>, msg: Value) {
         if method == "Page.loadEventFired" {
             inner.load_gen.fetch_add(1, Ordering::SeqCst);
             inner.load_notify.notify_waiters();
+            if inner
+                .screencast_tx
+                .lock()
+                .map(|slot| slot.is_some())
+                .unwrap_or(false)
+            {
+                let client = CdpClient {
+                    inner: Arc::clone(inner),
+                };
+                tokio::spawn(async move {
+                    if let Some(frame) = client.refresh_screencast_after_navigation().await {
+                        if let Ok(slot) = client.inner.screencast_tx.lock() {
+                            if let Some(tx) = slot.as_ref() {
+                                let _ = tx.try_send(frame);
+                            }
+                        }
+                    }
+                });
+            }
         } else if method == "Page.screencastFrame" {
             let session_id = msg.pointer("/params/sessionId").and_then(Value::as_i64);
             let data = msg
@@ -1039,15 +1119,7 @@ fn handle_cdp_message(inner: &Arc<CdpClientInner>, msg: Value) {
                 let client = CdpClient {
                     inner: Arc::clone(inner),
                 };
-                tokio::spawn(async move {
-                    let _ = client
-                        .call(
-                            "Page.screencastFrameAck",
-                            json!({ "sessionId": sid }),
-                            Duration::from_secs(3),
-                        )
-                        .await;
-                });
+                let _ = client.send_no_wait("Page.screencastFrameAck", json!({ "sessionId": sid }));
             }
 
             if let Some(data_base64) = data.filter(|s| !s.is_empty()) {

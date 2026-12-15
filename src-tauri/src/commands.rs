@@ -2013,11 +2013,14 @@ pub async fn browser_navigate_url(
         return Err("URL is required.".to_string());
     }
     let cancel = CancellationToken::new();
-    let viewport = state
+    let (viewport, frame) = state
         .browser
         .navigate_user_url(trimmed_sid, trimmed_url, &cancel)
         .await
         .map_err(|err| err.to_string())?;
+    if let Some(f) = frame {
+        state.emit_ui_event(BROWSER_SCREENCAST_FRAME_EVENT, &f);
+    }
     Ok(viewport)
 }
 
@@ -2032,11 +2035,14 @@ pub async fn browser_navigate_history(
     if trimmed_sid.is_empty() {
         return Err("Session ID is required.".to_string());
     }
-    let viewport = state
+    let (viewport, frame) = state
         .browser
         .navigate_history(trimmed_sid, direction)
         .await
         .map_err(|err| err.to_string())?;
+    if let Some(f) = frame {
+        state.emit_ui_event(BROWSER_SCREENCAST_FRAME_EVENT, &f);
+    }
     Ok(viewport)
 }
 

@@ -262,18 +262,25 @@ export function BrowserSplitPane({ sessionId }: { sessionId: string }) {
     setHasFrame(false);
     setStreamError(null);
 
-    const frameImg = new Image();
-    let pendingFrame: BrowserScreencastFrameEvent | null = null;
-    let decoding = false;
+    let latestSeq = 0;
+    let drawnSeq = 0;
+    let lastBase64 = "";
 
     const drawNext = (frame: BrowserScreencastFrameEvent) => {
-      decoding = true;
+      if (!frame.dataBase64) return;
+      if (frame.dataBase64 === lastBase64 && hasFrameRef.current) {
+        return;
+      }
+      lastBase64 = frame.dataBase64;
+      latestSeq += 1;
+      const seq = latestSeq;
       const targetW = Math.max(320, Math.round(frame.deviceWidth || 1024));
       const targetH = Math.max(240, Math.round(frame.deviceHeight || 800));
 
-      frameImg.onload = () => {
-        decoding = false;
-        if (disposed) return;
+      const img = new Image();
+      img.onload = () => {
+        if (disposed || seq < drawnSeq) return;
+        drawnSeq = seq;
         const canvas = canvasRef.current;
         if (canvas) {
           if (canvas.width !== targetW || canvas.height !== targetH) {
@@ -282,7 +289,7 @@ export function BrowserSplitPane({ sessionId }: { sessionId: string }) {
           }
           const ctx = canvas.getContext("2d");
           if (ctx) {
-            ctx.drawImage(frameImg, 0, 0, targetW, targetH);
+            ctx.drawImage(img, 0, 0, targetW, targetH);
           }
         }
         if (
@@ -296,23 +303,8 @@ export function BrowserSplitPane({ sessionId }: { sessionId: string }) {
           hasFrameRef.current = true;
           setHasFrame(true);
         }
-        if (pendingFrame) {
-          const latest = pendingFrame;
-          pendingFrame = null;
-          drawNext(latest);
-        }
       };
-
-      frameImg.onerror = () => {
-        decoding = false;
-        if (pendingFrame && !disposed) {
-          const latest = pendingFrame;
-          pendingFrame = null;
-          drawNext(latest);
-        }
-      };
-
-      frameImg.src = `data:${frame.mime || "image/jpeg"};base64,${frame.dataBase64}`;
+      img.src = `data:${frame.mime || "image/jpeg"};base64,${frame.dataBase64}`;
     };
 
     const unlisteners: Array<() => void> = [];
@@ -335,11 +327,7 @@ export function BrowserSplitPane({ sessionId }: { sessionId: string }) {
             "browser-screencast-frame",
             (event) => {
               if (disposed || event.payload.sessionId !== sessionId) return;
-              if (decoding) {
-                pendingFrame = event.payload;
-              } else {
-                drawNext(event.payload);
-              }
+              drawNext(event.payload);
             },
           );
           if (disposed) {
@@ -446,8 +434,6 @@ export function BrowserSplitPane({ sessionId }: { sessionId: string }) {
 
     return () => {
       disposed = true;
-      frameImg.onload = null;
-      frameImg.onerror = null;
       if (wheelRafRef.current !== null) {
         window.cancelAnimationFrame(wheelRafRef.current);
         wheelRafRef.current = null;

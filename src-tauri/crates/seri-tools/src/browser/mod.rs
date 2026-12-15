@@ -420,7 +420,7 @@ mod tests {
         assert_eq!(&init_jpg[..3], &[0xFF, 0xD8, 0xFF]);
 
         // Reload triggers real painted Page.screencastFrame from headless Chromium
-        let reloaded = manager
+        let (reloaded, _) = manager
             .navigate_history(session_id, BrowserNavDirection::Reload)
             .await
             .unwrap();
@@ -1363,7 +1363,7 @@ mod tests {
         assert!(acked_sessions.lock().unwrap().contains(&42));
 
         // Navigate back via history
-        let back_state = manager
+        let (back_state, _) = manager
             .navigate_history("sess-live", BrowserNavDirection::Back)
             .await
             .unwrap();
