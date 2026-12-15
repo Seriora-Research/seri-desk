@@ -160,6 +160,7 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             commands::update_lsp_config,
             commands::get_browser_runtime_status,
             commands::update_browser_config,
+            commands::clear_browser_profile_data,
             commands::close_session_browser,
             commands::start_browser_screencast,
             commands::stop_browser_screencast,

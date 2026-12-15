@@ -1427,6 +1427,9 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
     enabled: true,
     headless: true,
     allowLocalhost: true,
+    profileMode: "persistent",
+    persistentProfilePath: "/preview/seri-data/browser-profile",
+    persistentProfileHasData: true,
     binaryFound: true,
     browserKind: "edge",
     binaryPath: "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
@@ -3917,11 +3920,13 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
     },
     async updateBrowserConfig(config) {
       const trimmed = config.customBinaryPath?.trim() || null;
+      const profileMode = config.profileMode ?? browserStatus.profileMode;
       browserStatus = {
         ...browserStatus,
         enabled: config.enabled,
         headless: config.headless,
         allowLocalhost: config.allowLocalhost,
+        profileMode,
         customBinaryPath: trimmed,
         binaryFound: Boolean(trimmed || seed.browserStatus?.binaryFound !== false),
         binaryPath:
@@ -3929,11 +3934,25 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
           seed.browserStatus?.binaryPath ??
           "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
         browserKind: trimmed ? "custom" : (seed.browserStatus?.browserKind ?? "edge"),
-        activeSessions: config.enabled ? browserStatus.activeSessions : [],
+        activeSessions:
+          config.enabled && profileMode === browserStatus.profileMode
+            ? browserStatus.activeSessions
+            : [],
       };
       return {
         ...browserStatus,
         activeSessions: browserStatus.activeSessions.map((s) => ({ ...s })),
+      };
+    },
+    async clearBrowserProfileData() {
+      browserStatus = {
+        ...browserStatus,
+        persistentProfileHasData: false,
+        activeSessions: [],
+      };
+      return {
+        ...browserStatus,
+        activeSessions: [],
       };
     },
     async closeSessionBrowser(sessionId) {

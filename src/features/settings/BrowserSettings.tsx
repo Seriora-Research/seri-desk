@@ -1,6 +1,6 @@
-import { AlertCircle, Check, Globe, RefreshCw, X } from "lucide-react";
+import { AlertCircle, Check, Globe, RefreshCw, Trash2, X } from "lucide-react";
 import { useEffect, useState } from "react";
-import type { BrowserKind } from "../../bindings/tauri";
+import type { BrowserKind, BrowserProfileMode } from "../../bindings/tauri";
 import { Badge, Button, InfoTooltip, Input } from "../../components/ui";
 import { formatError } from "../../lib/ipc";
 import { useAppSelector } from "../../stores/appStore";
@@ -27,6 +27,7 @@ export function BrowserSettings() {
   const browserLoading = useAppSelector((s) => s.browserLoading);
   const refreshBrowserStatus = useAppSelector((s) => s.refreshBrowserStatus);
   const updateBrowserConfig = useAppSelector((s) => s.updateBrowserConfig);
+  const clearBrowserProfileData = useAppSelector((s) => s.clearBrowserProfileData);
   const closeSessionBrowser = useAppSelector((s) => s.closeSessionBrowser);
 
   const [pathEditing, setPathEditing] = useState(false);
@@ -46,6 +47,7 @@ export function BrowserSettings() {
       enabled: boolean;
       headless: boolean;
       allowLocalhost: boolean;
+      profileMode: BrowserProfileMode;
       customBinaryPath: string | null;
     },
     successMessage?: string,
@@ -65,13 +67,20 @@ export function BrowserSettings() {
     }
   };
 
-  const handleToggle = (field: "enabled" | "headless" | "allowLocalhost") => {
+  const handleToggle = (field: "enabled" | "headless" | "allowLocalhost" | "persistentProfile") => {
     if (!browserStatus || saving) return;
+    const nextProfileMode: BrowserProfileMode =
+      field === "persistentProfile"
+        ? browserStatus.profileMode === "persistent"
+          ? "ephemeral"
+          : "persistent"
+        : browserStatus.profileMode;
     void commitConfig({
       enabled: field === "enabled" ? !browserStatus.enabled : browserStatus.enabled,
       headless: field === "headless" ? !browserStatus.headless : browserStatus.headless,
       allowLocalhost:
         field === "allowLocalhost" ? !browserStatus.allowLocalhost : browserStatus.allowLocalhost,
+      profileMode: nextProfileMode,
       customBinaryPath: browserStatus.customBinaryPath,
     });
   };
@@ -84,11 +93,27 @@ export function BrowserSettings() {
         enabled: browserStatus.enabled,
         headless: browserStatus.headless,
         allowLocalhost: browserStatus.allowLocalhost,
+        profileMode: browserStatus.profileMode,
         customBinaryPath: trimmed,
       },
       trimmed ? "Saved custom browser path." : "Cleared custom browser path.",
     );
     setPathEditing(false);
+  };
+
+  const handleClearProfileData = async () => {
+    if (!browserStatus || saving) return;
+    setSaving(true);
+    setError(null);
+    setNotice(null);
+    try {
+      await clearBrowserProfileData();
+      setNotice("Cleared saved browser logins and cookies.");
+    } catch (err) {
+      setError(formatError(err));
+    } finally {
+      setSaving(false);
+    }
   };
 
   const handleCloseSession = async (sessionId: string) => {
@@ -112,10 +137,16 @@ export function BrowserSettings() {
               : "No browser detected"}
           </span>
           <span>·</span>
-          <span data-testid="browser-active-count">{activeCount} running (ephemeral profile)</span>
+          <span data-testid="browser-active-count">
+            {activeCount} running (
+            {(browserStatus?.profileMode ?? "persistent") === "persistent"
+              ? "persistent profile"
+              : "ephemeral profile"}
+            )
+          </span>
           <InfoTooltip
             label="Native Browser"
-            text="Drives your installed Chromium browser via CDP inside a disposable isolated profile. Never touches your personal cookies or passwords; idle sessions close after 5 minutes."
+            text="Drives your installed Chromium browser via CDP in an isolated Seri profile — never touches your personal browser cookies or passwords. Persistent mode keeps site logins you sign into inside Seri; Ephemeral wipes every session on close."
           />
         </div>
 
@@ -183,6 +214,55 @@ export function BrowserSettings() {
               }`}
             />
           </button>
+        </div>
+
+        <div className="flex items-center justify-between gap-4 py-3">
+          <div className="flex min-w-0 items-center gap-1.5">
+            <span className="text-[13px] font-medium text-[var(--ds-text-primary)]">
+              Keep logins &amp; cookies
+            </span>
+            <InfoTooltip
+              label="Persistent browser profile"
+              text="Reuse an isolated Seri browser profile across sessions so sites you sign into stay logged in. Turn off to use a fresh disposable profile every session."
+            />
+          </div>
+          <div className="flex shrink-0 items-center gap-2">
+            <Button
+              variant="ghost"
+              size="sm"
+              data-testid="browser-clear-profile-btn"
+              disabled={!browserStatus?.persistentProfileHasData || saving}
+              onClick={() => void handleClearProfileData()}
+            >
+              <Trash2 className="h-3.5 w-3.5" strokeWidth={1.5} />
+              Clear data
+            </Button>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={(browserStatus?.profileMode ?? "persistent") === "persistent"}
+              aria-label="Keep logins and cookies"
+              data-testid="browser-persistent-toggle"
+              disabled={!browserStatus?.enabled || saving}
+              onClick={() => handleToggle("persistentProfile")}
+              className={`ds-focus-ring relative inline-flex h-[18px] w-[32px] shrink-0 cursor-pointer items-center rounded-full transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
+                (browserStatus?.profileMode ?? "persistent") === "persistent" &&
+                (browserStatus?.enabled ?? true)
+                  ? "bg-[var(--ds-accent)]"
+                  : "bg-[var(--ds-bg-active)]"
+              }`}
+            >
+              <span
+                aria-hidden="true"
+                className={`pointer-events-none block h-[14px] w-[14px] rounded-full bg-white shadow-sm transition-transform ${
+                  (browserStatus?.profileMode ?? "persistent") === "persistent" &&
+                  (browserStatus?.enabled ?? true)
+                    ? "translate-x-[16px]"
+                    : "translate-x-[2px]"
+                }`}
+              />
+            </button>
+          </div>
         </div>
 
         <div className="flex items-center justify-between gap-4 py-3">

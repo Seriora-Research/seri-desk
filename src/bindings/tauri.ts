@@ -134,6 +134,7 @@ export const commands = {
 	updateLspConfig: (config: LspConfig_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<LspStatusOverview_Serialize>("update_lsp_config", { config }, options),
 	getBrowserRuntimeStatus: (options?: InvokeOptions) => __TAURI_INVOKE<BrowserRuntimeStatus_Serialize>("get_browser_runtime_status", undefined, options),
 	updateBrowserConfig: (config: BrowserConfig_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<BrowserRuntimeStatus_Serialize>("update_browser_config", { config }, options),
+	clearBrowserProfileData: (options?: InvokeOptions) => __TAURI_INVOKE<BrowserRuntimeStatus_Serialize>("clear_browser_profile_data", undefined, options),
 	closeSessionBrowser: (sessionId: string, options?: InvokeOptions) => __TAURI_INVOKE<BrowserRuntimeStatus_Serialize>("close_session_browser", { sessionId }, options),
 	startBrowserScreencast: (sessionId: string, maxWidth: number | null, maxHeight: number | null, options?: InvokeOptions) => __TAURI_INVOKE<BrowserViewportState>("start_browser_screencast", { sessionId, maxWidth, maxHeight }, options),
 	stopBrowserScreencast: (sessionId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("stop_browser_screencast", { sessionId }, options),
@@ -505,6 +506,7 @@ export type BrowserConfig_Deserialize = {
 	enabled: boolean,
 	headless: boolean,
 	allowLocalhost: boolean,
+	profileMode?: BrowserProfileMode,
 	customBinaryPath?: string | null,
 };
 
@@ -512,6 +514,7 @@ export type BrowserConfig_Serialize = {
 	enabled: boolean,
 	headless: boolean,
 	allowLocalhost: boolean,
+	profileMode: BrowserProfileMode,
 	customBinaryPath: string | null,
 };
 
@@ -525,12 +528,17 @@ export type BrowserKind = "edge" | "chrome" | "brave" | "chromium" | "custom";
 
 export type BrowserNavDirection = "back" | "forward" | "reload";
 
+export type BrowserProfileMode = "persistent" | "ephemeral";
+
 export type BrowserRuntimeStatus = BrowserRuntimeStatus_Serialize | BrowserRuntimeStatus_Deserialize;
 
 export type BrowserRuntimeStatus_Deserialize = {
 	enabled: boolean,
 	headless: boolean,
 	allowLocalhost: boolean,
+	profileMode: BrowserProfileMode,
+	persistentProfilePath?: string | null,
+	persistentProfileHasData: boolean,
 	binaryFound: boolean,
 	browserKind?: BrowserKind | null,
 	binaryPath?: string | null,
@@ -543,6 +551,9 @@ export type BrowserRuntimeStatus_Serialize = {
 	enabled: boolean,
 	headless: boolean,
 	allowLocalhost: boolean,
+	profileMode: BrowserProfileMode,
+	persistentProfilePath: string | null,
+	persistentProfileHasData: boolean,
 	binaryFound: boolean,
 	browserKind: BrowserKind | null,
 	binaryPath: string | null,

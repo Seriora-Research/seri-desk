@@ -26,12 +26,24 @@ impl BrowserKind {
     }
 }
 
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize, specta::Type,
+)]
+#[serde(rename_all = "kebab-case")]
+pub enum BrowserProfileMode {
+    #[default]
+    Persistent,
+    Ephemeral,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct BrowserConfig {
     pub enabled: bool,
     pub headless: bool,
     pub allow_localhost: bool,
+    #[serde(default)]
+    pub profile_mode: BrowserProfileMode,
     #[serde(default)]
     pub custom_binary_path: Option<String>,
 }
@@ -42,6 +54,7 @@ impl Default for BrowserConfig {
             enabled: true,
             headless: true,
             allow_localhost: true,
+            profile_mode: BrowserProfileMode::Persistent,
             custom_binary_path: None,
         }
     }
@@ -64,6 +77,9 @@ pub struct BrowserRuntimeStatus {
     pub enabled: bool,
     pub headless: bool,
     pub allow_localhost: bool,
+    pub profile_mode: BrowserProfileMode,
+    pub persistent_profile_path: Option<String>,
+    pub persistent_profile_has_data: bool,
     pub binary_found: bool,
     pub browser_kind: Option<BrowserKind>,
     pub binary_path: Option<String>,

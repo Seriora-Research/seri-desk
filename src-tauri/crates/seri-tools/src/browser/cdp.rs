@@ -1053,6 +1053,15 @@ impl CdpClient {
             })
     }
 
+    pub async fn close_page(&self) {
+        if self.is_alive() {
+            let _ = self
+                .call("Page.close", json!({}), Duration::from_secs(2))
+                .await;
+        }
+        self.inner.alive.store(false, Ordering::SeqCst);
+    }
+
     pub async fn close_browser(&self) {
         if self.is_alive() {
             let _ = self

@@ -35,6 +35,23 @@ describe("Phase 11 Native Browser (CDP) UI", () => {
       "Microsoft Edge",
     );
     expect(screen.getByTestId("browser-active-count")).toHaveTextContent("0 running");
+    expect(screen.getByTestId("browser-persistent-toggle")).toHaveAttribute("aria-checked", "true");
+
+    // Clear saved persistent profile data
+    fireEvent.click(screen.getByTestId("browser-clear-profile-btn"));
+    await waitFor(() => {
+      expect(screen.getByTestId("browser-clear-profile-btn")).toBeDisabled();
+    });
+
+    // Toggle persistent profile off to ephemeral
+    fireEvent.click(screen.getByTestId("browser-persistent-toggle"));
+    await waitFor(() => {
+      expect(screen.getByTestId("browser-persistent-toggle")).toHaveAttribute(
+        "aria-checked",
+        "false",
+      );
+      expect(screen.getByTestId("browser-active-count")).toHaveTextContent("ephemeral profile");
+    });
 
     // Toggle headless mode off and localhost off
     fireEvent.click(screen.getByTestId("browser-headless-toggle"));

@@ -1872,6 +1872,7 @@ pub(crate) async fn update_browser_config_impl(
         enabled: config.enabled,
         headless: config.headless,
         allow_localhost: config.allow_localhost,
+        profile_mode: config.profile_mode,
         custom_binary_path,
     };
     let value = serde_json::to_value(&normalized).map_err(|err| err.to_string())?;
@@ -1898,6 +1899,46 @@ pub async fn update_browser_config(
     config: BrowserConfig,
 ) -> Result<BrowserRuntimeStatus, String> {
     update_browser_config_impl(&state, config).await
+}
+
+pub(crate) async fn clear_browser_profile_data_impl(
+    state: &AppState,
+) -> Result<BrowserRuntimeStatus, String> {
+    let active_ids: Vec<String> = state
+        .browser
+        .status()
+        .await
+        .active_sessions
+        .into_iter()
+        .map(|s| s.session_id)
+        .collect();
+    for sid in &active_ids {
+        state.stop_browser_screencast_task(sid).await;
+    }
+    state
+        .browser
+        .clear_persistent_profile_data()
+        .await
+        .map_err(|err| err.to_string())?;
+    for sid in active_ids {
+        state.emit_ui_event(
+            BROWSER_STATE_CHANGED_EVENT,
+            &BrowserStateChangedPayload {
+                session_id: sid,
+                active: false,
+                current_url: None,
+            },
+        );
+    }
+    Ok(state.browser.status().await)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn clear_browser_profile_data(
+    state: State<'_, AppState>,
+) -> Result<BrowserRuntimeStatus, String> {
+    clear_browser_profile_data_impl(&state).await
 }
 
 #[tauri::command]
