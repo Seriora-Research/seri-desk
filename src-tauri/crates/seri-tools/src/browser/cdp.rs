@@ -1484,6 +1484,7 @@ impl CdpClient {
         backend_node_id: i64,
         text: &str,
         submit: bool,
+        clear: bool,
     ) -> Result<Option<(f64, f64)>, ToolError> {
         let _ = self
             .call(
@@ -1509,6 +1510,55 @@ impl CdpClient {
             DEFAULT_CDP_REQUEST_TIMEOUT,
         )
         .await?;
+
+        if clear {
+            if let Ok(resolved) = self
+                .call(
+                    "DOM.resolveNode",
+                    json!({ "backendNodeId": backend_node_id }),
+                    Duration::from_secs(3),
+                )
+                .await
+            {
+                if let Some(object_id) =
+                    resolved.pointer("/object/objectId").and_then(Value::as_str)
+                {
+                    let clear_fn = r#"function() {
+                        if (!this) return;
+                        this.focus?.();
+                        const tag = (this.tagName || '').toLowerCase();
+                        if (tag === 'input' || tag === 'textarea') {
+                            const proto = tag === 'textarea'
+                                ? window.HTMLTextAreaElement?.prototype
+                                : window.HTMLInputElement?.prototype;
+                            const setter = proto && Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+                            if (setter) {
+                                setter.call(this, '');
+                            } else {
+                                this.value = '';
+                            }
+                            this.dispatchEvent(new Event('input', { bubbles: true }));
+                        } else if (this.isContentEditable) {
+                            try {
+                                document.execCommand('selectAll', false);
+                                document.execCommand('delete', false);
+                            } catch (_) {}
+                        }
+                    }"#;
+                    let _ = self
+                        .call(
+                            "Runtime.callFunctionOn",
+                            json!({
+                                "objectId": object_id,
+                                "functionDeclaration": clear_fn,
+                                "returnByValue": true,
+                            }),
+                            Duration::from_secs(3),
+                        )
+                        .await;
+                }
+            }
+        }
 
         if !text.is_empty() {
             self.call(

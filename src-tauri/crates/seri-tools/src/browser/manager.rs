@@ -693,6 +693,7 @@ impl BrowserManager {
         element_ref: &str,
         text: &str,
         submit: bool,
+        clear: bool,
     ) -> Result<BrowserPageSummary, ToolError> {
         let session = self.require_session(session_id).await?;
         session.touch();
@@ -709,7 +710,7 @@ impl BrowserManager {
             })?;
         let coords = session
             .client
-            .type_into_backend_node(backend_node_id, text, submit)
+            .type_into_backend_node(backend_node_id, text, submit, clear)
             .await?;
         self.emit_action(session_id, "type", coords, Some(normalized));
         let meta = session.client.page_meta().await?;
@@ -1063,12 +1064,19 @@ impl BrowserManager {
         session.touch();
         let meta = session.client.page_meta().await?;
         session.set_meta(&meta);
+        let (viewport_width, viewport_height) = session
+            .client
+            .viewport_dimensions()
+            .await
+            .unwrap_or((DEFAULT_VIEWPORT_WIDTH, DEFAULT_VIEWPORT_HEIGHT));
         let png_bytes = session.client.capture_screenshot().await?;
         Ok(BrowserScreenshot {
             url: meta.url,
             title: meta.title,
             mime: "image/png".to_string(),
             png_bytes,
+            viewport_width,
+            viewport_height,
         })
     }
 

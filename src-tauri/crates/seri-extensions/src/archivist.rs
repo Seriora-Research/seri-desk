@@ -1115,6 +1115,7 @@ pub async fn run_archivist_pass(
                 .await;
             let (content, is_error) = match outcome {
                 ToolExecutionOutcome::Ok { output, .. }
+                | ToolExecutionOutcome::OkWithImages { output, .. }
                 | ToolExecutionOutcome::OkWithUsage { output, .. }
                 | ToolExecutionOutcome::PlanSubmitted { output, .. } => (output, false),
                 ToolExecutionOutcome::Error { message } => (message, true),
@@ -1361,6 +1362,7 @@ pub async fn run_memory_consolidation_pass(
                 .await;
             let (content, is_error) = match outcome {
                 ToolExecutionOutcome::Ok { output, .. }
+                | ToolExecutionOutcome::OkWithImages { output, .. }
                 | ToolExecutionOutcome::OkWithUsage { output, .. }
                 | ToolExecutionOutcome::PlanSubmitted { output, .. } => (output, false),
                 ToolExecutionOutcome::Error { message } => (message, true),

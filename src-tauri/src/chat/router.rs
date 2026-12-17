@@ -635,6 +635,28 @@ impl AgentToolRouter {
                     output_preview,
                 }
             }
+            ToolExecutionOutcome::OkWithImages {
+                mut output,
+                output_preview,
+                images,
+            } => {
+                if let Some(rules_block) = inject_rules_for_file_tool(
+                    &self.rule_injector,
+                    tool_name,
+                    arguments,
+                    workspace_roots,
+                ) {
+                    if !output.is_empty() {
+                        output.push_str("\n\n");
+                    }
+                    output.push_str(&rules_block);
+                }
+                ToolExecutionOutcome::OkWithImages {
+                    output,
+                    output_preview,
+                    images,
+                }
+            }
             ToolExecutionOutcome::OkWithUsage {
                 mut output,
                 output_preview,

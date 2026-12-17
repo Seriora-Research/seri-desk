@@ -1470,6 +1470,11 @@ fn unwrap_tool_outcome(outcome: ToolExecutionOutcome) -> (String, bool, Option<S
             output,
             output_preview,
         }
+        | ToolExecutionOutcome::OkWithImages {
+            output,
+            output_preview,
+            ..
+        }
         | ToolExecutionOutcome::OkWithUsage {
             output,
             output_preview,

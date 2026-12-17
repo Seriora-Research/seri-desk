@@ -193,19 +193,43 @@ fn encode_message(msg: &ChatMessage, supports_vision: bool, out: &mut Vec<Value>
             out.extend(tool_calls);
         }
         MessageRole::Tool => {
+            let mut attached_images = Vec::new();
             for part in &msg.parts {
-                if let ContentPart::ToolResult {
-                    tool_call_id,
-                    content,
-                    ..
-                } = part
-                {
-                    out.push(json!({
-                        "type": "function_call_output",
-                        "call_id": tool_call_id,
-                        "output": content,
-                    }));
+                match part {
+                    ContentPart::ToolResult {
+                        tool_call_id,
+                        content,
+                        ..
+                    } => {
+                        out.push(json!({
+                            "type": "function_call_output",
+                            "call_id": tool_call_id,
+                            "output": content,
+                        }));
+                    }
+                    ContentPart::Image {
+                        media_type,
+                        base64_data,
+                    } if supports_vision => {
+                        attached_images.push(json!({
+                            "type": "input_image",
+                            "image_url": format!("data:{media_type};base64,{base64_data}"),
+                        }));
+                    }
+                    _ => {}
                 }
+            }
+            if !attached_images.is_empty() {
+                let mut content = Vec::with_capacity(attached_images.len() + 1);
+                content.push(json!({
+                    "type": "input_text",
+                    "text": "Visual capture attached from the preceding tool result:",
+                }));
+                content.extend(attached_images);
+                out.push(json!({
+                    "role": "user",
+                    "content": content,
+                }));
             }
         }
     }
@@ -602,5 +626,43 @@ mod tests {
 
         let sub = build_body(&mk_req(CredentialKind::Subscription, "2026-12-13"));
         assert!(sub.get("prompt_cache_key").is_none());
+    }
+
+    #[test]
+    fn openai_responses_forwards_tool_attached_images_when_vision_enabled() {
+        let mut req = mk_req(CredentialKind::Subscription, "2026-12-16");
+        req.capabilities.supports_vision = true;
+        req.messages.push(ChatMessage {
+            role: MessageRole::Tool,
+            parts: vec![
+                ContentPart::ToolResult {
+                    tool_call_id: "call_1".to_string(),
+                    content: r#"{"kind":"browser_screenshot"}"#.to_string(),
+                    is_error: false,
+                },
+                ContentPart::Image {
+                    media_type: "image/png".to_string(),
+                    base64_data: "iVBORw0KGgo=".to_string(),
+                },
+            ],
+        });
+
+        let body = build_body(&req);
+        let input = body["input"].as_array().expect("input array");
+        assert!(
+            input
+                .iter()
+                .any(|item| item["type"] == "function_call_output" && item["call_id"] == "call_1"),
+            "missing function_call_output: {input:?}"
+        );
+        assert!(
+            input.iter().any(|item| {
+                item["role"] == "user"
+                    && item["content"]
+                        .as_array()
+                        .is_some_and(|arr| arr.iter().any(|p| p["type"] == "input_image"))
+            }),
+            "expected input_image user follow-up for tool-attached vision image: {input:?}"
+        );
     }
 }

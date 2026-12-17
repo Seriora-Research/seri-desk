@@ -4,12 +4,13 @@ use std::pin::Pin;
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
+use base64::Engine as _;
 use reqwest::Client;
 use serde_json::{json, Value};
 use seri_core::{
     BrowserHandoffAction, BrowserHandoffReason, CoreError, DenialKind, DoneReason, InterruptGate,
     InterruptRequest, InterruptResponse, PermissionDecisionKind, ToolCallContext,
-    ToolExecutionOutcome, ToolExecutor,
+    ToolExecutionOutcome, ToolExecutor, ToolImageAttachment,
 };
 use seri_providers::ToolDefinition;
 use tokio::sync::Mutex;
@@ -666,6 +667,20 @@ impl ToolSuite {
                     output_preview,
                 }
             }
+            ToolExecutionOutcome::OkWithImages {
+                output,
+                output_preview,
+                images,
+            } => {
+                let notices = hook
+                    .post_tool(ctx, name, arguments, &output, false, cancel)
+                    .await;
+                ToolExecutionOutcome::OkWithImages {
+                    output: append_hook_notices(output, &notices),
+                    output_preview,
+                    images,
+                }
+            }
             ToolExecutionOutcome::OkWithUsage {
                 output,
                 output_preview,
@@ -754,14 +769,19 @@ impl ToolSuite {
             }) => {
                 let output = json!({
                     "kind": "image",
+                    "path": path.display().to_string(),
                     "mime": mime,
                     "bytes": bytes_len,
-                    "base64": base64_data,
+                    "attachedForVision": true,
                 })
                 .to_string();
-                ToolExecutionOutcome::Ok {
+                ToolExecutionOutcome::OkWithImages {
                     output_preview: format!("Read image ({mime}, {bytes_len} bytes)"),
                     output,
+                    images: vec![ToolImageAttachment {
+                        media_type: mime,
+                        base64_data,
+                    }],
                 }
             }
             Err(err) => ToolExecutionOutcome::Error {
@@ -1876,7 +1896,9 @@ impl ToolSuite {
                 }
             }
             Err(err) => ToolExecutionOutcome::Error {
-                message: err.to_string(),
+                message: format!(
+                    "{err} Pivot: inspect the latest [eN] refs, use browser_screenshot + browser_click_point for custom/covered widgets, try browser_press_key, or navigate directly via URL parameters."
+                ),
             },
         }
     }
@@ -2265,6 +2287,7 @@ impl ToolSuite {
             return invalid_arg("browser_type requires a \"text\" string");
         };
         let submit = args.get("submit").and_then(Value::as_bool).unwrap_or(false);
+        let clear = args.get("clear").and_then(Value::as_bool).unwrap_or(true);
 
         if let Some(current_url) = browser.current_url_for_session(&ctx.session_id).await {
             if let Err(outcome) = self
@@ -2285,7 +2308,7 @@ impl ToolSuite {
         }
 
         match browser
-            .type_ref(&ctx.session_id, element_ref, text, submit)
+            .type_ref(&ctx.session_id, element_ref, text, submit, clear)
             .await
         {
             Ok(page) => {
@@ -2309,7 +2332,9 @@ impl ToolSuite {
                 }
             }
             Err(err) => ToolExecutionOutcome::Error {
-                message: err.to_string(),
+                message: format!(
+                    "{err} Pivot: inspect the latest [eN] refs, click to focus or use browser_screenshot + browser_click_point, or drive the field with browser_press_key."
+                ),
             },
         }
     }
@@ -2391,21 +2416,43 @@ impl ToolSuite {
                 };
 
                 let redacted_title = seri_storage::redact::redact_text(&shot.title).text;
+                const MAX_VISION_SCREENSHOT_BYTES: usize = 4 * 1024 * 1024;
+                let attached_for_vision = !shot.png_bytes.is_empty()
+                    && shot.png_bytes.len() <= MAX_VISION_SCREENSHOT_BYTES;
                 let payload = json!({
                     "kind": "browser_screenshot",
                     "url": shot.url,
                     "title": redacted_title,
                     "mime": shot.mime,
                     "bytes": shot.png_bytes.len(),
+                    "viewportWidth": shot.viewport_width,
+                    "viewportHeight": shot.viewport_height,
                     "artifactUri": artifact_uri,
+                    "attachedForVision": attached_for_vision,
                 });
-                ToolExecutionOutcome::Ok {
-                    output_preview: format!(
-                        "Captured PNG screenshot ({} bytes, {})",
-                        shot.png_bytes.len(),
-                        shot.url
-                    ),
-                    output: payload.to_string(),
+                let preview = format!(
+                    "Captured PNG screenshot ({} bytes, {}x{}, {})",
+                    shot.png_bytes.len(),
+                    shot.viewport_width,
+                    shot.viewport_height,
+                    shot.url
+                );
+                if attached_for_vision {
+                    let base64_data =
+                        base64::engine::general_purpose::STANDARD.encode(&shot.png_bytes);
+                    ToolExecutionOutcome::OkWithImages {
+                        output_preview: preview,
+                        output: payload.to_string(),
+                        images: vec![ToolImageAttachment {
+                            media_type: shot.mime,
+                            base64_data,
+                        }],
+                    }
+                } else {
+                    ToolExecutionOutcome::Ok {
+                        output_preview: preview,
+                        output: payload.to_string(),
+                    }
                 }
             }
             Err(err) => ToolExecutionOutcome::Error {
@@ -2722,14 +2769,15 @@ pub fn builtin_tool_definitions() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: "browser_type".to_string(),
-            description: "Focus an interactive element reference from browser_snapshot and type text into it, optionally pressing Enter."
+            description: "Focus an interactive element reference, clear any pre-filled value by default, and type text into it (optionally pressing Enter). Automatically returns the updated page snapshot."
                 .to_string(),
             parameters: json!({
                 "type": "object",
                 "properties": {
-                    "ref": { "type": "string", "description": "Element reference from browser_snapshot, such as \"e1\"." },
+                    "ref": { "type": "string", "description": "Element reference from the latest page snapshot, such as \"e1\"." },
                     "text": { "type": "string", "description": "Text to type into the element." },
-                    "submit": { "type": "boolean", "description": "Whether to press Enter after typing (default false)." }
+                    "submit": { "type": "boolean", "description": "Whether to press Enter after typing (default false)." },
+                    "clear": { "type": "boolean", "description": "Whether to clear any existing text in the input before typing (default true). Set false only to append." }
                 },
                 "required": ["ref", "text"],
                 "additionalProperties": false
@@ -2793,7 +2841,7 @@ pub fn builtin_tool_definitions() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: "browser_screenshot".to_string(),
-            description: "Capture a PNG screenshot of the active browser viewport and persist it as a session artifact."
+            description: "Capture a PNG screenshot of the active browser viewport, persist it as an artifact, and attach the image directly to your visual context along with CSS viewportWidth/viewportHeight for browser_click_point."
                 .to_string(),
             parameters: json!({
                 "type": "object",
@@ -4131,13 +4179,21 @@ mod tests {
             )
             .await;
         match shot {
-            ToolExecutionOutcome::Ok { output, .. } => {
+            ToolExecutionOutcome::OkWithImages { output, images, .. } => {
                 assert!(
                     output.contains("seri-artifact://sess-1/abc123"),
                     "output: {output}"
                 );
+                assert!(
+                    output.contains("\"attachedForVision\":true"),
+                    "output: {output}"
+                );
+                assert!(output.contains("\"viewportWidth\":"), "output: {output}");
+                assert_eq!(images.len(), 1);
+                assert_eq!(images[0].media_type, "image/png");
+                assert!(!images[0].base64_data.is_empty());
             }
-            other => panic!("expected Ok screenshot, got {other:?}"),
+            other => panic!("expected OkWithImages screenshot, got {other:?}"),
         }
 
         // 3. Sensitive login/payment URL forces explicit human confirmation for browser_open AND browser_click even in Auto mode!
