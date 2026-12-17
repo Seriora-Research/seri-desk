@@ -593,6 +593,7 @@ export function BrowserSplitPane({ sessionId }: { sessionId: string }) {
     (event: React.PointerEvent<HTMLCanvasElement>) => {
       if (!interactive) return;
       event.preventDefault();
+      event.currentTarget.setPointerCapture?.(event.pointerId);
       stageRef.current?.focus();
       const coords = toViewportCoords(event.clientX, event.clientY);
       if (!coords) return;
@@ -611,6 +612,9 @@ export function BrowserSplitPane({ sessionId }: { sessionId: string }) {
     (event: React.PointerEvent<HTMLCanvasElement>) => {
       if (!interactive) return;
       event.preventDefault();
+      if (event.currentTarget.hasPointerCapture?.(event.pointerId)) {
+        event.currentTarget.releasePointerCapture?.(event.pointerId);
+      }
       const coords = toViewportCoords(event.clientX, event.clientY);
       if (!coords) return;
       sendInput({

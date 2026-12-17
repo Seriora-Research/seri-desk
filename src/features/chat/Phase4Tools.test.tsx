@@ -67,7 +67,8 @@ describe("Phase 4 Tools, Interrupts, DiffViewer, and Checkpoints UI", () => {
 
     const { rerender } = render(<InterruptCard request={writeRequest} onResolve={onResolve} />);
 
-    expect(screen.getByTestId("interrupt-card")).toHaveTextContent("write_file");
+    expect(screen.getByTestId("interrupt-card")).toHaveTextContent("Create src/hello.ts");
+    expect(screen.getByTestId("interrupt-card")).not.toHaveTextContent("write_file");
     expect(screen.getByTestId("interrupt-allow-project")).toHaveTextContent("Allow for project");
     expect(screen.queryByTestId("interrupt-allow-prefix")).not.toBeInTheDocument();
     expect(screen.queryByTestId("interrupt-note-input")).not.toBeInTheDocument();

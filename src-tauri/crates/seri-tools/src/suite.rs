@@ -1615,15 +1615,21 @@ impl ToolSuite {
         if !is_sensitive_auth_or_payment_url(current_url) {
             return Ok(());
         }
+        let action_label = match tool_name {
+            "browser_open" => "open this page",
+            "browser_click" | "browser_click_point" => "click on this page",
+            "browser_type" => "type on this page",
+            "browser_press_key" => "press a key on this page",
+            "browser_select" => "select an option on this page",
+            _ => "continue on this page",
+        };
         let interrupt_id = Uuid::new_v4().to_string();
         let request = InterruptRequest::PermissionApproval {
             interrupt_id: interrupt_id.clone(),
             call_id: ctx.tool_call_id.clone(),
             tool_name: tool_name.to_string(),
             category: "web-fetch".to_string(),
-            summary: format!(
-                "Sensitive login/payment page detected ({current_url}) — confirm {tool_name}?"
-            ),
+            summary: format!("Sensitive login or payment page — allow Seri to {action_label}?"),
             detail,
             allow_project_grant: false,
             suggested_shell_prefix: None,
@@ -2951,19 +2957,57 @@ fn resolve_tool_path(raw_path: &str, roots: &[PathBuf]) -> PathBuf {
 }
 
 fn format_approval_detail(tool_name: &str, args: &Value) -> String {
-    if let Some(cmd) = str_arg(args, "command") {
-        return cmd.to_string();
+    let lower = tool_name.trim().to_ascii_lowercase();
+    match lower.as_str() {
+        "shell" => str_arg(args, "command").unwrap_or_default().to_string(),
+        "write_file" | "edit" | "read_file" => {
+            str_arg(args, "path").unwrap_or_default().to_string()
+        }
+        "web_fetch" | "browser_open" => str_arg(args, "url").unwrap_or_default().to_string(),
+        "web_search" => str_arg(args, "query").unwrap_or_default().to_string(),
+        "browser_wait" => {
+            if let Some(gone) = str_arg(args, "text_gone") {
+                return format!("Waiting for \"{gone}\" to finish");
+            }
+            if let Some(text) = str_arg(args, "text") {
+                return format!("Waiting for \"{text}\" to appear");
+            }
+            if let Some(url_part) = str_arg(args, "url_contains") {
+                return format!("Waiting for page address containing \"{url_part}\"");
+            }
+            String::new()
+        }
+        "browser_type" => {
+            if let Some(text) = str_arg(args, "text") {
+                let preview: String = text.chars().take(60).collect();
+                return format!("Text: \"{preview}\"");
+            }
+            String::new()
+        }
+        "browser_snapshot"
+        | "browser_click"
+        | "browser_click_point"
+        | "browser_press_key"
+        | "browser_select"
+        | "browser_scroll"
+        | "browser_screenshot"
+        | "browser_close" => String::new(),
+        _ => {
+            if let Some(cmd) = str_arg(args, "command") {
+                return cmd.to_string();
+            }
+            if let Some(path) = str_arg(args, "path") {
+                return path.to_string();
+            }
+            if let Some(url) = str_arg(args, "url") {
+                return url.to_string();
+            }
+            if let Some(query) = str_arg(args, "query") {
+                return query.to_string();
+            }
+            String::new()
+        }
     }
-    if let Some(path) = str_arg(args, "path") {
-        return path.to_string();
-    }
-    if let Some(url) = str_arg(args, "url") {
-        return url.to_string();
-    }
-    if let Some(query) = str_arg(args, "query") {
-        return query.to_string();
-    }
-    format!("{tool_name}: {}", args)
 }
 
 fn format_numbered_lines(content: &str, start_line: usize) -> String {

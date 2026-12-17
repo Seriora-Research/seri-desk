@@ -88,6 +88,7 @@ function PermissionApprovalCard({
   const suggestedPrefix = request.suggestedShellPrefix?.trim() || null;
   const trimmedDetail = request.detail.trim();
   const showDetail = trimmedDetail.length > 0 && !request.summary.includes(trimmedDetail);
+  const isShellDetail = request.toolName === "shell" || request.category === "shell";
 
   return (
     <section
@@ -103,9 +104,6 @@ function PermissionApprovalCard({
           />
           <span className="truncate text-[13px] font-medium text-[var(--ds-text-primary)]">
             {request.summary}
-          </span>
-          <span className="shrink-0 font-mono text-[11px] text-[var(--ds-text-muted)]">
-            {request.toolName}
           </span>
         </div>
         <div className="flex shrink-0 items-center gap-1.5">
@@ -125,11 +123,16 @@ function PermissionApprovalCard({
         </div>
       </div>
 
-      {showDetail && (
-        <pre className="mt-2 max-h-32 overflow-auto rounded-[6px] bg-[var(--ds-bg-recessed)] px-2.5 py-1.5 font-mono text-[11.5px] leading-relaxed whitespace-pre-wrap break-all text-[var(--ds-text-secondary)]">
-          {trimmedDetail}
-        </pre>
-      )}
+      {showDetail &&
+        (isShellDetail ? (
+          <pre className="mt-2 max-h-32 overflow-auto rounded-[6px] bg-[var(--ds-bg-recessed)] px-2.5 py-1.5 font-mono text-[11.5px] leading-relaxed whitespace-pre-wrap break-all text-[var(--ds-text-secondary)]">
+            {trimmedDetail}
+          </pre>
+        ) : (
+          <p className="mt-1.5 text-[12px] leading-relaxed text-[var(--ds-text-secondary)]">
+            {trimmedDetail}
+          </p>
+        ))}
 
       {noteOpen && (
         <div className="mt-2">
