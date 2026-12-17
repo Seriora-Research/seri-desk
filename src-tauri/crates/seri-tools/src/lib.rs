@@ -68,7 +68,8 @@ pub use suite::{
     BeforeMutationHook, BrowserScreenshotSaver, BrowserStateCallback, BrowserTextSanitizer,
     FileDiffCallback, InterruptEventCallback, InterruptLifecycleEvent, MutationTarget,
     PolicyUpdatedCallback, PostToolHook, PostToolHookFuture, PostWriteFuture, PostWriteHook,
-    PreToolHook, PreToolHookDecision, PreToolHookFuture, ToolSuite,
+    PreToolHook, PreToolHookDecision, PreToolHookFuture, TextArtifactReader, TextArtifactSaver,
+    ToolSuite, TOOL_OFFLOAD_PREVIEW_UTF16, TOOL_OFFLOAD_THRESHOLD_UTF16,
 };
 pub use tools::background::{
     BackgroundProcessLogsView, BackgroundProcessManager, BackgroundProcessStatus,
