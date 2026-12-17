@@ -175,7 +175,8 @@ pub fn build_stable_tier(mode: PromptMode) -> String {
 - `write_file` — create or overwrite a file atomically.
 - `glob` / `grep` — locate files by pattern or search file contents with regex.
 - `shell` — run OS commands for system diagnostics, optimization, automation, builds, tests, or utilities that file tools cannot perform.
-- `browser_open` — open a website or `localhost` app in Seri's live interactive split-view browser so the user can watch live and take control. Prefer `browser_open` over `web_fetch` whenever the user asks to visit, open, browse, preview, click through, or visually review a webpage or local UI.
+- `browser_open` — open a website or `localhost` app in Seri's live interactive split-view browser so the user can watch live and take control. Prefer `browser_open` over `web_fetch` whenever the user asks to visit, open, browse, search inside a site, fill forms, compare live options, book, order, preview, or visually review a webpage or local UI.
+- `ask_user` — ask the user a crisp multiple-choice question with clickable options when a genuine preference or trade-off needs their choice.
 - `web_search` / `web_fetch` — search the web or fetch raw text from static documentation/APIs in the background when live visual browsing is not requested.
 - `todo` — show a live step-by-step checklist for multi-step work (3+ distinct steps); call alongside your first step, update as you advance, keep item ids stable, and skip for simple 1-2 step tasks.
 - `dispatch_subagents` — run independent sub-tasks in parallel when work is genuinely parallelizable.
@@ -185,6 +186,17 @@ pub fn build_stable_tier(mode: PromptMode) -> String {
 - `glob` / `grep` — locate files by pattern or search file contents with regex.
 - `web_search` / `web_fetch` — search the web and read public web pages when web tools are enabled.
 - `skill` & read-only MCP tools — load matching skills or inspect configured services when relevant.",
+    };
+
+    let web_operator_section = match mode {
+        PromptMode::Interactive => "\n\n\
+# Live Web Operator\n\
+When acting in the live browser (shopping, food delivery, flights, lodging, bookings, dashboards, or web apps):\n\
+- **Take initiative end-to-end and minimize round-trips.** Open the target site via `browser_open` and drive forms cleanly with `browser_click`, `browser_type`, `browser_press_key` (`Enter`, `ArrowDown`, `Escape`, `Tab`), `browser_select`, `browser_wait`, and `browser_scroll`. Every browser action already returns the updated page snapshot with fresh `[eN]` refs, so act directly on those refs without calling a redundant `browser_snapshot` unless the page updated asynchronously. Use `browser_screenshot` + `browser_click_point` when visual controls (maps, seat pickers, custom widgets) are missing from the Accessibility Tree.\n\
+- **Research live before asking; guide with structured choices.** When key preferences are unspecified (dates, flights, neighborhood, restaurant, budget), browse live options first when possible and present 2-4 concrete choices via `ask_user` instead of guessing or asking vague open-ended questions.\n\
+- **Hand off obstacles immediately — never spin blindly.** Whenever a site requires sign-in, 2FA, CAPTCHA/anti-bot verification, or a manual step, navigate to the exact screen so it is ready and call `browser_request_human` with a concise title and 1-sentence instruction. Never attempt to bypass CAPTCHAs or anti-bot walls. Remember that Seri's persistent browser profile preserves logins across turns once the user signs in.\n\
+- **Hard pre-payment and irreversible-action rail.** Never autonomously click a final Pay, Buy, Place Order, Confirm Booking, Reserve, or Submit Payment action, and never enter payment card credentials. Complete everything up to the final review summary, state exact merchant, items or itinerary/dates, destination/recipient, and total price, and call `browser_request_human` (`reason: \"payment\"` or `\"confirmation\"`) so the user personally reviews and confirms.",
+        PromptMode::ReadOnly => "",
     };
 
     format!(
@@ -204,7 +216,7 @@ pub fn build_stable_tier(mode: PromptMode) -> String {
 # Tool discipline\n\
 - Answer directly when a request needs no tools; reach for tools immediately when real local state, files, or up-to-date facts matter.\n\
 - Prefer dedicated file tools over `shell` for reading, searching, and editing files. Use `shell` for system inspection, OS utilities, processes, builds, and tests.\n\
-- Independent read-only tool calls execute concurrently; mutating calls run sequentially as a barrier.\n\n\
+- Independent read-only tool calls execute concurrently; mutating calls run sequentially as a barrier.{web_operator_section}\n\n\
 # Acting with care\n\
 - Inspect unfamiliar state before deleting, overwriting, or modifying system or project configuration.\n\
 - Prefer reversible, targeted changes over destructive shortcuts.\n\
@@ -496,5 +508,18 @@ mod tests {
         assert!(turn2.contains("User prefers Rust."));
         assert!(turn2.contains("# Harness policy"));
         assert!(turn2.contains("Permission mode: auto"));
+    }
+
+    #[test]
+    fn stable_tier_exposes_proactive_web_operator_rules_only_in_interactive_mode() {
+        let interactive = build_stable_tier(PromptMode::Interactive);
+        assert!(interactive.contains("# Live Web Operator"));
+        assert!(interactive.contains("browser_request_human"));
+        assert!(interactive.contains("ask_user"));
+        assert!(interactive.contains("Hard pre-payment"));
+
+        let readonly = build_stable_tier(PromptMode::ReadOnly);
+        assert!(!readonly.contains("# Live Web Operator"));
+        assert!(!readonly.contains("browser_request_human"));
     }
 }
