@@ -1030,8 +1030,6 @@ export function BrowserSplitPane({ sessionId }: { sessionId: string }) {
         >
           <canvas
             ref={canvasRef}
-            width={viewportSize.width}
-            height={viewportSize.height}
             data-testid="browser-screencast-canvas"
             onPointerMove={handleCanvasPointerMove}
             onPointerDown={handleCanvasPointerDown}

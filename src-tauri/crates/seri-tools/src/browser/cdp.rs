@@ -280,11 +280,8 @@ impl CdpClient {
                     Duration::from_secs(2),
                 )
                 .await;
-            if self
-                .resize_native_window_if_normal(clamped_w, clamped_h)
-                .await
-            {
-                tokio::time::sleep(Duration::from_millis(60)).await;
+            if self.resize_native_window(clamped_w, clamped_h, false).await {
+                tokio::time::sleep(Duration::from_millis(80)).await;
             }
         }
 
@@ -363,11 +360,8 @@ impl CdpClient {
                     Duration::from_secs(2),
                 )
                 .await;
-            if self
-                .resize_native_window_if_normal(clamped_w, clamped_h)
-                .await
-            {
-                tokio::time::sleep(Duration::from_millis(60)).await;
+            if self.resize_native_window(clamped_w, clamped_h, true).await {
+                tokio::time::sleep(Duration::from_millis(80)).await;
             }
         }
 
@@ -402,10 +396,11 @@ impl CdpClient {
         Ok(self.capture_jpeg_frame(clamped_q).await.ok())
     }
 
-    async fn resize_native_window_if_normal(
+    async fn resize_native_window(
         &self,
         target_inner_w: u32,
         target_inner_h: u32,
+        allow_restore_maximized: bool,
     ) -> bool {
         let Ok(win_info) = self
             .call(
@@ -424,8 +419,27 @@ impl CdpClient {
             .pointer("/bounds/windowState")
             .and_then(Value::as_str)
             .unwrap_or("normal");
-        // Respect maximized, fullscreen, and minimized native windows without fighting the user.
-        if !window_state.eq_ignore_ascii_case("normal") {
+        let was_maximized = window_state.eq_ignore_ascii_case("maximized");
+        if was_maximized {
+            if !allow_restore_maximized {
+                return false;
+            }
+            if self
+                .call(
+                    "Browser.setWindowBounds",
+                    json!({
+                        "windowId": window_id,
+                        "bounds": { "windowState": "normal" },
+                    }),
+                    Duration::from_secs(2),
+                )
+                .await
+                .is_err()
+            {
+                return false;
+            }
+            tokio::time::sleep(Duration::from_millis(40)).await;
+        } else if !window_state.eq_ignore_ascii_case("normal") {
             return false;
         }
 
@@ -490,7 +504,10 @@ impl CdpClient {
             .and_then(|n| u32::try_from(n).ok())
             .unwrap_or(outer_h);
 
-        if cur_outer_w.abs_diff(target_outer_w) < 12 && cur_outer_h.abs_diff(target_outer_h) < 12 {
+        if !was_maximized
+            && cur_outer_w.abs_diff(target_outer_w) < 12
+            && cur_outer_h.abs_diff(target_outer_h) < 12
+        {
             return false;
         }
 
@@ -501,7 +518,6 @@ impl CdpClient {
                 "bounds": {
                     "width": target_outer_w,
                     "height": target_outer_h,
-                    "windowState": "normal",
                 },
             }),
             Duration::from_secs(2),

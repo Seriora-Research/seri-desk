@@ -1628,19 +1628,33 @@ mod tests {
             "expected native window resize while windowState is normal"
         );
 
-        // Once maximized, resize_viewport must NOT shrink or override the native Edge window.
+        // Explicit split-pane resize restores a maximized window to normal and resizes it.
         *window_state.lock().unwrap() = "maximized".to_string();
-        let _ = client.resize_viewport(760, 900, 68, false).await.unwrap();
-
-        let after_max_bounds_calls = recorded_methods
+        let _ = client.resize_viewport(860, 900, 68, false).await.unwrap();
+        let after_max_resize_calls = recorded_methods
             .lock()
             .unwrap()
             .iter()
             .filter(|m| m.as_str() == "Browser.setWindowBounds")
             .count();
         assert_eq!(
-            after_max_bounds_calls, normal_bounds_calls,
-            "maximized visible window must not be resized back to split-pane dimensions"
+            after_max_resize_calls,
+            normal_bounds_calls + 2,
+            "explicit split-pane resize should restore maximized window then apply target bounds"
+        );
+
+        // Minimized windows are never disturbed.
+        *window_state.lock().unwrap() = "minimized".to_string();
+        let _ = client.resize_viewport(760, 900, 68, false).await.unwrap();
+        let after_min_bounds_calls = recorded_methods
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|m| m.as_str() == "Browser.setWindowBounds")
+            .count();
+        assert_eq!(
+            after_min_bounds_calls, after_max_resize_calls,
+            "minimized visible window must not be resized"
         );
 
         client.stop_screencast().await;
