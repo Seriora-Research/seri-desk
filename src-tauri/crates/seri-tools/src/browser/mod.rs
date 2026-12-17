@@ -24,9 +24,10 @@ pub use safety::{
 pub use snapshot::build_ax_snapshot;
 pub use types::{
     ActiveBrowserSessionView, BrowserActionEvent, BrowserConfig, BrowserInputEvent, BrowserKind,
-    BrowserNavDirection, BrowserPageSummary, BrowserRuntimeStatus, BrowserScreencastFrame,
-    BrowserScreenshot, BrowserScrollResult, BrowserSnapshot, BrowserViewportState, ScrollDirection,
-    DEFAULT_AX_SNAPSHOT_MAX_CHARS, MAX_CONCURRENT_BROWSER_SESSIONS,
+    BrowserNavDirection, BrowserPageSummary, BrowserProfileMode, BrowserRuntimeStatus,
+    BrowserScreencastFrame, BrowserScreenshot, BrowserScrollResult, BrowserSnapshot,
+    BrowserViewportState, ScrollDirection, DEFAULT_AX_SNAPSHOT_MAX_CHARS,
+    MAX_CONCURRENT_BROWSER_SESSIONS,
 };
 
 #[cfg(test)]
@@ -82,6 +83,15 @@ mod tests {
 
         assert!(is_sensitive_auth_or_payment_url(
             "https://checkout.stripe.com/c/pay/cs_test"
+        ));
+        assert!(is_sensitive_auth_or_payment_url(
+            "https://www.mercadopago.com.ar/checkout/v1/redirect"
+        ));
+        assert!(is_sensitive_auth_or_payment_url(
+            "https://www.pedidosya.com.ar/pagar"
+        ));
+        assert!(is_sensitive_auth_or_payment_url(
+            "https://www.airbnb.com/book/confirm/12345"
         ));
         assert!(is_sensitive_auth_or_payment_url(
             "https://example.com/account/login"
@@ -140,6 +150,70 @@ mod tests {
         assert!(!tree.contains("StaticText \"Welcome\""), "tree: {tree}");
         assert!(tree.contains("[e1] textbox \"Search\""), "tree: {tree}");
         assert!(tree.contains("[e2] button \"Submit\""), "tree: {tree}");
+    }
+
+    #[test]
+    fn ax_snapshot_builder_emits_placeholder_and_interactive_state_flags() {
+        let nodes = vec![
+            json!({
+                "nodeId": "1",
+                "ignored": false,
+                "role": { "value": "RootWebArea" },
+                "name": { "value": "Checkout" },
+                "childIds": ["2", "3", "4"]
+            }),
+            json!({
+                "nodeId": "2",
+                "ignored": false,
+                "role": { "value": "textbox" },
+                "name": { "value": "" },
+                "properties": [
+                    { "name": "placeholder", "value": { "value": "Enter delivery address" } },
+                    { "name": "focused", "value": { "value": true } }
+                ],
+                "backendDOMNodeId": 301,
+                "childIds": []
+            }),
+            json!({
+                "nodeId": "3",
+                "ignored": false,
+                "role": { "value": "checkbox" },
+                "name": { "value": "Direct flights only" },
+                "properties": [
+                    { "name": "checked", "value": { "value": true } }
+                ],
+                "backendDOMNodeId": 302,
+                "childIds": []
+            }),
+            json!({
+                "nodeId": "4",
+                "ignored": false,
+                "role": { "value": "button" },
+                "name": { "value": "Pay now" },
+                "properties": [
+                    { "name": "disabled", "value": { "value": true } }
+                ],
+                "backendDOMNodeId": 303,
+                "childIds": []
+            }),
+        ];
+
+        let (tree, refs, count, truncated) = build_ax_snapshot(&nodes, 4_000);
+        assert!(!truncated);
+        assert_eq!(count, 3);
+        assert_eq!(refs.get("e1"), Some(&301));
+        assert!(
+            tree.contains("[e1] textbox placeholder=\"Enter delivery address\" (focused)"),
+            "tree: {tree}"
+        );
+        assert!(
+            tree.contains("[e2] checkbox \"Direct flights only\" (checked)"),
+            "tree: {tree}"
+        );
+        assert!(
+            tree.contains("[e3] button \"Pay now\" (disabled)"),
+            "tree: {tree}"
+        );
     }
 
     #[tokio::test]
@@ -269,7 +343,7 @@ mod tests {
         assert!(snap.tree_text.contains("[e2] button \"Go\""));
 
         manager
-            .type_ref("sess-browser-1", "e1", "hello world", true)
+            .type_ref("sess-browser-1", "e1", "hello world", true, true)
             .await
             .unwrap();
         manager.click_ref("sess-browser-1", "[e2]").await.unwrap();
@@ -798,7 +872,7 @@ mod tests {
 
         manager.snapshot("sess-reval").await.unwrap();
         let type_err = manager
-            .type_ref("sess-reval", "e2", "go", true)
+            .type_ref("sess-reval", "e2", "go", true, true)
             .await
             .unwrap_err();
         assert!(
@@ -1460,5 +1534,141 @@ mod tests {
         assert!(methods.contains(&"Input.dispatchMouseEvent".to_string()));
         assert!(methods.contains(&"Input.insertText".to_string()));
         assert!(!nav_urls.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn visible_window_screencast_clears_device_metrics_and_respects_maximized_state() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let ws_url = format!("ws://{addr}/devtools/page/visible");
+
+        let recorded_methods: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let recorded_clone = Arc::clone(&recorded_methods);
+        let window_state: Arc<Mutex<String>> = Arc::new(Mutex::new("normal".to_string()));
+        let state_clone = Arc::clone(&window_state);
+        let sample_jpeg_b64 = base64::engine::general_purpose::STANDARD.encode(b"\xff\xd8\xff\xd9");
+
+        let server_task = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+            let (mut write, mut read) = ws.split();
+
+            while let Some(Ok(Message::Text(text))) = read.next().await {
+                let req: Value = serde_json::from_str(&text).unwrap();
+                let id = req.get("id").and_then(Value::as_u64).unwrap();
+                let method = req.get("method").and_then(Value::as_str).unwrap_or("");
+                recorded_clone.lock().unwrap().push(method.to_string());
+
+                let result = match method {
+                    "Browser.getWindowForTarget" => {
+                        let st = state_clone.lock().unwrap().clone();
+                        json!({
+                            "windowId": 42,
+                            "bounds": {
+                                "width": 800,
+                                "height": 700,
+                                "windowState": st
+                            }
+                        })
+                    }
+                    "Runtime.evaluate" => {
+                        let expr = req
+                            .pointer("/params/expression")
+                            .and_then(Value::as_str)
+                            .unwrap_or("");
+                        if expr.contains("outerWidth") {
+                            json!({
+                                "result": {
+                                    "value": {
+                                        "innerW": 784,
+                                        "innerH": 604,
+                                        "outerW": 800,
+                                        "outerH": 700,
+                                        "availW": 1920,
+                                        "availH": 1040
+                                    }
+                                }
+                            })
+                        } else {
+                            json!({ "result": { "value": { "w": 1100, "h": 900 } } })
+                        }
+                    }
+                    "Page.captureScreenshot" => json!({ "data": sample_jpeg_b64 }),
+                    "Browser.close" => {
+                        let reply = json!({ "id": id, "result": {} }).to_string();
+                        let _ = write.send(Message::Text(reply.into())).await;
+                        break;
+                    }
+                    _ => json!({}),
+                };
+
+                let reply = json!({ "id": id, "result": result }).to_string();
+                write.send(Message::Text(reply.into())).await.unwrap();
+            }
+        });
+
+        let client = CdpClient::connect(&ws_url, Duration::from_secs(5))
+            .await
+            .unwrap();
+        client.enable_domains(true).await.unwrap();
+
+        // Visible window mode: emulate_viewport = false
+        let (_rx, _) = client.start_screencast(1080, 880, 72, false).await.unwrap();
+        let _ = client.resize_viewport(1100, 900, 68, false).await.unwrap();
+        let _ = client.refresh_screencast_after_navigation().await;
+
+        let normal_bounds_calls = recorded_methods
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|m| m.as_str() == "Browser.setWindowBounds")
+            .count();
+        assert!(
+            normal_bounds_calls >= 1,
+            "expected native window resize while windowState is normal"
+        );
+
+        // Explicit split-pane resize restores a maximized window to normal and resizes it.
+        *window_state.lock().unwrap() = "maximized".to_string();
+        let _ = client.resize_viewport(860, 900, 68, false).await.unwrap();
+        let after_max_resize_calls = recorded_methods
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|m| m.as_str() == "Browser.setWindowBounds")
+            .count();
+        assert_eq!(
+            after_max_resize_calls,
+            normal_bounds_calls + 2,
+            "explicit split-pane resize should restore maximized window then apply target bounds"
+        );
+
+        // Minimized windows are never disturbed.
+        *window_state.lock().unwrap() = "minimized".to_string();
+        let _ = client.resize_viewport(760, 900, 68, false).await.unwrap();
+        let after_min_bounds_calls = recorded_methods
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|m| m.as_str() == "Browser.setWindowBounds")
+            .count();
+        assert_eq!(
+            after_min_bounds_calls, after_max_resize_calls,
+            "minimized visible window must not be resized"
+        );
+
+        client.stop_screencast().await;
+        client.close_browser().await;
+        let _ = tokio::time::timeout(Duration::from_secs(2), server_task).await;
+
+        let methods = recorded_methods.lock().unwrap();
+        assert!(
+            !methods.contains(&"Emulation.setDeviceMetricsOverride".to_string()),
+            "visible window mode must never lock Emulation.setDeviceMetricsOverride: {methods:?}"
+        );
+        assert!(
+            methods.contains(&"Emulation.clearDeviceMetricsOverride".to_string()),
+            "expected Emulation.clearDeviceMetricsOverride in visible mode"
+        );
     }
 }

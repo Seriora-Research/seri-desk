@@ -41,6 +41,9 @@ const SplitSessionPane = lazy(() =>
 const BrowserSplitPane = lazy(() =>
   import("./features/chat/BrowserSplitPane").then((m) => ({ default: m.BrowserSplitPane })),
 );
+const CodeSplitPane = lazy(() =>
+  import("./features/chat/CodeSplitPane").then((m) => ({ default: m.CodeSplitPane })),
+);
 const EvolveModal = lazy(() =>
   import("./features/settings/EvolveModal").then((m) => ({ default: m.EvolveModal })),
 );
@@ -99,6 +102,7 @@ function DesktopShell() {
   const newAgentModalOpen = useAppSelector((s) => s.newAgentModalOpen);
   const activeSessionId = useAppSelector((s) => s.activeSessionId);
   const splitSessionId = useAppSelector((s) => s.splitSessionId);
+  const activeCodeFilePath = useAppSelector((s) => s.activeCodeFilePath);
   const browserSplitOpen = useAppSelector((s) => s.browserSplitOpen);
   const activeBrowserUrl = useAppSelector((s) =>
     s.activeSessionId ? (s.activeBrowserUrlBySession[s.activeSessionId] ?? null) : null,
@@ -155,6 +159,10 @@ function DesktopShell() {
         {showBrowserSplit && activeSessionId ? (
           <Suspense fallback={null}>
             <BrowserSplitPane sessionId={activeSessionId} />
+          </Suspense>
+        ) : activeCodeFilePath ? (
+          <Suspense fallback={null}>
+            <CodeSplitPane />
           </Suspense>
         ) : (
           splitSessionId && (

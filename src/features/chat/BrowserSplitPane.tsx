@@ -2,6 +2,7 @@ import { listen } from "@tauri-apps/api/event";
 import {
   ArrowLeft,
   ArrowRight,
+  Check,
   Globe,
   Hand,
   Lock,
@@ -11,7 +12,12 @@ import {
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { BrowserInputEvent_Deserialize, BrowserNavDirection } from "../../bindings/tauri";
+import type {
+  BrowserHandoffAction,
+  BrowserHandoffReason,
+  BrowserInputEvent_Deserialize,
+  BrowserNavDirection,
+} from "../../bindings/tauri";
 import { formatError, isTauriRuntime } from "../../lib/ipc";
 import {
   type BrowserActionPulseEvent,
@@ -55,6 +61,22 @@ function computeTargetViewport(stageW: number, stageH: number): { width: number;
   return { width, height };
 }
 
+function fitViewportInStage(
+  stageW: number,
+  stageH: number,
+  vpW: number,
+  vpH: number,
+): { width: number; height: number } | null {
+  if (stageW <= 0 || stageH <= 0 || vpW <= 0 || vpH <= 0) {
+    return null;
+  }
+  const scale = Math.min(stageW / vpW, stageH / vpH);
+  return {
+    width: Math.max(1, Math.round(vpW * scale)),
+    height: Math.max(1, Math.round(vpH * scale)),
+  };
+}
+
 function normalizeUserUrl(raw: string): string {
   const trimmed = raw.trim();
   if (!trimmed) return "";
@@ -89,6 +111,21 @@ function mapMouseButton(button: number): string {
   return "left";
 }
 
+function handoffReasonLabel(reason: BrowserHandoffReason): string {
+  switch (reason) {
+    case "login":
+      return "Sign in";
+    case "captcha":
+      return "Verification";
+    case "payment":
+      return "Payment";
+    case "confirmation":
+      return "Confirm";
+    default:
+      return "Your turn";
+  }
+}
+
 interface AgentCursorState {
   visible: boolean;
   xPct: number;
@@ -116,10 +153,15 @@ export function BrowserSplitPane({ sessionId }: { sessionId: string }) {
   const browserNavigateHistory = useAppSelector((s) => s.browserNavigateHistory);
   const browserDispatchInput = useAppSelector((s) => s.browserDispatchInput);
   const browserResizeViewport = useAppSelector((s) => s.browserResizeViewport);
+  const pendingInterrupt = useAppSelector((s) => s.pendingInterruptBySession[sessionId] ?? null);
+  const resolveInterrupt = useAppSelector((s) => s.resolveInterrupt);
+  const activeHandoff = pendingInterrupt?.kind === "browser-handoff" ? pendingInterrupt : null;
 
   const [paneWidthPx, setPaneWidthPx] = useState<number>(loadStoredWidth);
   const [resizing, setResizing] = useState(false);
   const [interactive, setInteractive] = useState(false);
+  const [handoffSubmitting, setHandoffSubmitting] = useState(false);
+  const prevHandoffIdRef = useRef<string | null>(null);
   const [urlDraft, setUrlDraft] = useState(activeUrlFromStore);
   const [urlFocused, setUrlFocused] = useState(false);
   const [canGoBack, setCanGoBack] = useState(false);
@@ -131,6 +173,7 @@ export function BrowserSplitPane({ sessionId }: { sessionId: string }) {
     width: 1024,
     height: 800,
   });
+  const [stageSize, setStageSize] = useState<{ width: number; height: number } | null>(null);
   const [streamError, setStreamError] = useState<string | null>(null);
   const [cursor, setCursor] = useState<AgentCursorState>({
     visible: false,
@@ -151,6 +194,7 @@ export function BrowserSplitPane({ sessionId }: { sessionId: string }) {
   const lastRequestedViewportRef = useRef<{ width: number; height: number } | null>(null);
   const resizingRef = useRef(false);
   resizingRef.current = resizing;
+  const wasResizingRef = useRef(false);
   const hasFrameRef = useRef(false);
   const lastMoveSentRef = useRef(0);
   const wheelPendingRef = useRef<{ x: number; y: number; dx: number; dy: number } | null>(null);
@@ -233,18 +277,14 @@ export function BrowserSplitPane({ sessionId }: { sessionId: string }) {
       sectionRef.current?.style.setProperty("--browser-split-width", `${next}px`);
     };
     const handlePointerUp = () => {
-      setResizing(false);
       const finalWidth = latestWidthRef.current;
       setPaneWidthPx(finalWidth);
-      sectionRef.current?.style.removeProperty("--browser-split-width");
+      setResizing(false);
       try {
         window.localStorage.setItem(BROWSER_SPLIT_WIDTH_KEY, String(finalWidth));
       } catch {
         // Ignore storage errors.
       }
-      window.requestAnimationFrame(() => {
-        void syncViewportToStage(true);
-      });
     };
     document.body.style.cursor = "col-resize";
     document.body.style.userSelect = "none";
@@ -256,14 +296,54 @@ export function BrowserSplitPane({ sessionId }: { sessionId: string }) {
       window.removeEventListener("pointermove", handlePointerMove);
       window.removeEventListener("pointerup", handlePointerUp);
     };
+  }, [resizing]);
+
+  // Clear temporary CSS drag width after React commits paneWidthPx and force CDP reflow.
+  useEffect(() => {
+    if (resizing) {
+      wasResizingRef.current = true;
+      return;
+    }
+    sectionRef.current?.style.removeProperty("--browser-split-width");
+    const rect = stageRef.current?.getBoundingClientRect();
+    if (rect && rect.width > 0 && rect.height > 0) {
+      const nextW = Math.round(rect.width);
+      const nextH = Math.round(rect.height);
+      setStageSize((prev) =>
+        prev && prev.width === nextW && prev.height === nextH
+          ? prev
+          : { width: nextW, height: nextH },
+      );
+    }
+    if (wasResizingRef.current) {
+      wasResizingRef.current = false;
+      const raf = window.requestAnimationFrame(() => {
+        void syncViewportToStage(true);
+      });
+      return () => window.cancelAnimationFrame(raf);
+    }
   }, [resizing, syncViewportToStage]);
 
-  // Dynamic responsive reflow when window resizes or sidebar toggles
+  // Dynamic responsive reflow when window resizes, pane resizes, or sidebar toggles
   useEffect(() => {
     const stage = stageRef.current;
     if (!stage || typeof ResizeObserver === "undefined") return;
     let timer: number | null = null;
+    const syncStageRect = () => {
+      const rect = stage.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        const nextW = Math.round(rect.width);
+        const nextH = Math.round(rect.height);
+        setStageSize((prev) =>
+          prev && prev.width === nextW && prev.height === nextH
+            ? prev
+            : { width: nextW, height: nextH },
+        );
+      }
+    };
+    syncStageRect();
     const observer = new ResizeObserver(() => {
+      syncStageRect();
       if (resizingRef.current) return;
       if (timer !== null) window.clearTimeout(timer);
       timer = window.setTimeout(() => {
@@ -286,49 +366,85 @@ export function BrowserSplitPane({ sessionId }: { sessionId: string }) {
     setHasFrame(false);
     setStreamError(null);
 
-    let latestSeq = 0;
-    let drawnSeq = 0;
+    const decoding = { active: false };
+    let pendingFrame: BrowserScreencastFrameEvent | null = null;
     let lastBase64 = "";
 
-    const drawNext = (frame: BrowserScreencastFrameEvent) => {
-      if (!frame.dataBase64) return;
+    const renderFrame = (frame: BrowserScreencastFrameEvent) => {
+      if (disposed || !frame.dataBase64) return;
       if (frame.dataBase64 === lastBase64 && hasFrameRef.current) {
         return;
       }
       lastBase64 = frame.dataBase64;
-      latestSeq += 1;
-      const seq = latestSeq;
+      decoding.active = true;
       const targetW = Math.max(320, Math.round(frame.deviceWidth || 1024));
       const targetH = Math.max(240, Math.round(frame.deviceHeight || 800));
 
       const img = new Image();
-      img.onload = () => {
-        if (disposed || seq < drawnSeq) return;
-        drawnSeq = seq;
-        const canvas = canvasRef.current;
-        if (canvas) {
-          if (canvas.width !== targetW || canvas.height !== targetH) {
-            canvas.width = targetW;
-            canvas.height = targetH;
-          }
-          const ctx = canvas.getContext("2d");
-          if (ctx) {
-            ctx.drawImage(img, 0, 0, targetW, targetH);
-          }
-        }
-        if (
-          viewportSizeRef.current.width !== targetW ||
-          viewportSizeRef.current.height !== targetH
-        ) {
-          viewportSizeRef.current = { width: targetW, height: targetH };
-          setViewportSize({ width: targetW, height: targetH });
-        }
-        if (!hasFrameRef.current) {
-          hasFrameRef.current = true;
-          setHasFrame(true);
+      const finishDecode = () => {
+        decoding.active = false;
+        if (disposed) return;
+        const next = pendingFrame;
+        pendingFrame = null;
+        if (next) {
+          renderFrame(next);
         }
       };
+
+      const paint = () => {
+        if (!disposed) {
+          const canvas = canvasRef.current;
+          if (canvas) {
+            const drawW = img.naturalWidth > 0 ? img.naturalWidth : targetW;
+            const drawH = img.naturalHeight > 0 ? img.naturalHeight : targetH;
+            if (canvas.width !== drawW || canvas.height !== drawH) {
+              canvas.width = drawW;
+              canvas.height = drawH;
+            }
+            const ctx = canvas.getContext("2d");
+            if (ctx) {
+              ctx.imageSmoothingEnabled = true;
+              ctx.imageSmoothingQuality = "high";
+              ctx.drawImage(img, 0, 0, drawW, drawH);
+            }
+          }
+          if (
+            viewportSizeRef.current.width !== targetW ||
+            viewportSizeRef.current.height !== targetH
+          ) {
+            viewportSizeRef.current = { width: targetW, height: targetH };
+            setViewportSize({ width: targetW, height: targetH });
+          }
+          if (!hasFrameRef.current) {
+            hasFrameRef.current = true;
+            setHasFrame(true);
+          }
+        }
+        finishDecode();
+      };
+
+      img.onerror = finishDecode;
       img.src = `data:${frame.mime || "image/jpeg"};base64,${frame.dataBase64}`;
+      if (typeof img.decode === "function") {
+        void img.decode().then(paint, () => {
+          if (img.complete && img.naturalWidth > 0) {
+            paint();
+          } else {
+            finishDecode();
+          }
+        });
+      } else {
+        img.onload = paint;
+      }
+    };
+
+    const drawNext = (frame: BrowserScreencastFrameEvent) => {
+      if (!frame.dataBase64) return;
+      if (decoding.active) {
+        pendingFrame = frame;
+        return;
+      }
+      renderFrame(frame);
     };
 
     const unlisteners: Array<() => void> = [];
@@ -447,6 +563,16 @@ export function BrowserSplitPane({ sessionId }: { sessionId: string }) {
         if (viewport.url) {
           setUrlDraft(viewport.url);
         }
+        const postRect = stageRef.current?.getBoundingClientRect();
+        if (postRect && postRect.width >= 200 && postRect.height >= 200) {
+          const postTarget = computeTargetViewport(postRect.width, postRect.height);
+          if (
+            Math.abs(postTarget.width - target.width) >= 20 ||
+            Math.abs(postTarget.height - target.height) >= 20
+          ) {
+            void syncViewportToStage(true);
+          }
+        }
       } catch (err) {
         if (!disposed) {
           setStreamError(formatError(err));
@@ -483,7 +609,7 @@ export function BrowserSplitPane({ sessionId }: { sessionId: string }) {
       }
       void stopBrowserScreencast(sessionId).catch(() => {});
     };
-  }, [sessionId, startBrowserScreencast, stopBrowserScreencast]);
+  }, [sessionId, startBrowserScreencast, stopBrowserScreencast, syncViewportToStage]);
 
   const toViewportCoords = useCallback((clientX: number, clientY: number) => {
     const canvas = canvasRef.current;
@@ -567,6 +693,7 @@ export function BrowserSplitPane({ sessionId }: { sessionId: string }) {
     (event: React.PointerEvent<HTMLCanvasElement>) => {
       if (!interactive) return;
       event.preventDefault();
+      event.currentTarget.setPointerCapture?.(event.pointerId);
       stageRef.current?.focus();
       const coords = toViewportCoords(event.clientX, event.clientY);
       if (!coords) return;
@@ -585,6 +712,9 @@ export function BrowserSplitPane({ sessionId }: { sessionId: string }) {
     (event: React.PointerEvent<HTMLCanvasElement>) => {
       if (!interactive) return;
       event.preventDefault();
+      if (event.currentTarget.hasPointerCapture?.(event.pointerId)) {
+        event.currentTarget.releasePointerCapture?.(event.pointerId);
+      }
       const coords = toViewportCoords(event.clientX, event.clientY);
       if (!coords) return;
       sendInput({
@@ -633,11 +763,29 @@ export function BrowserSplitPane({ sessionId }: { sessionId: string }) {
   const handleStageKeyDown = useCallback(
     (event: React.KeyboardEvent<HTMLDivElement>) => {
       if (!interactive) return;
+      if (event.nativeEvent.isComposing || event.key === "Dead" || event.key === "Process") {
+        return;
+      }
       if (event.key === "Escape" && (event.metaKey || event.ctrlKey)) {
         setInteractive(false);
         return;
       }
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "v") {
+        // Non-editable <div> stages often skip DOM paste in WebView2; read clipboard directly when available.
+        if (typeof navigator !== "undefined" && navigator.clipboard?.readText) {
+          event.preventDefault();
+          event.stopPropagation();
+          void navigator.clipboard
+            .readText()
+            .then((text) => {
+              if (text) {
+                sendInput({ kind: "insertText", text });
+              }
+            })
+            .catch(() => {
+              // Fall back cleanly if clipboard permission is unavailable.
+            });
+        }
         return;
       }
       event.preventDefault();
@@ -658,6 +806,9 @@ export function BrowserSplitPane({ sessionId }: { sessionId: string }) {
   const handleStageKeyUp = useCallback(
     (event: React.KeyboardEvent<HTMLDivElement>) => {
       if (!interactive) return;
+      if (event.nativeEvent.isComposing || event.key === "Dead" || event.key === "Process") {
+        return;
+      }
       event.preventDefault();
       event.stopPropagation();
       sendInput({
@@ -666,6 +817,14 @@ export function BrowserSplitPane({ sessionId }: { sessionId: string }) {
         code: event.code,
         modifiers: computeModifiers(event),
       });
+    },
+    [interactive, sendInput],
+  );
+
+  const handleStageCompositionEnd = useCallback(
+    (event: React.CompositionEvent<HTMLDivElement>) => {
+      if (!interactive || !event.data) return;
+      sendInput({ kind: "insertText", text: event.data });
     },
     [interactive, sendInput],
   );
@@ -692,7 +851,42 @@ export function BrowserSplitPane({ sessionId }: { sessionId: string }) {
     setInteractive(false);
   }, []);
 
+  useEffect(() => {
+    const nextId = activeHandoff?.interruptId ?? null;
+    const prevId = prevHandoffIdRef.current;
+    prevHandoffIdRef.current = nextId;
+    if (nextId && nextId !== prevId) {
+      setHandoffSubmitting(false);
+      setInteractive(true);
+      setCursor((prev) => ({ ...prev, visible: false, badge: null }));
+      window.requestAnimationFrame(() => stageRef.current?.focus());
+    } else if (!nextId && prevId) {
+      setHandoffSubmitting(false);
+      setInteractive(false);
+    }
+  }, [activeHandoff?.interruptId]);
+
+  const handleHandoffDecision = useCallback(
+    async (action: BrowserHandoffAction) => {
+      if (!activeHandoff || handoffSubmitting) return;
+      setHandoffSubmitting(true);
+      try {
+        await resolveInterrupt(sessionId, activeHandoff.interruptId, {
+          kind: "browser-handoff-decision",
+          action,
+          note: null,
+        });
+      } finally {
+        setHandoffSubmitting(false);
+      }
+    },
+    [activeHandoff, handoffSubmitting, resolveInterrupt, sessionId],
+  );
+
   const isSecure = urlDraft.startsWith("https://");
+  const fittedCanvasBox = stageSize
+    ? fitViewportInStage(stageSize.width, stageSize.height, viewportSize.width, viewportSize.height)
+    : null;
 
   return (
     <section
@@ -811,7 +1005,7 @@ export function BrowserSplitPane({ sessionId }: { sessionId: string }) {
           type="button"
           data-testid="browser-split-close-browser-btn"
           aria-label="Stop browser session"
-          title="Close browser and remove ephemeral profile"
+          title="Close browser tab/session"
           onClick={() => void closeSessionBrowser(sessionId)}
           className="ds-focus-ring inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-[5px] text-[var(--ds-text-muted)] transition-colors hover:bg-[var(--ds-danger-bg)] hover:text-[var(--ds-danger-text)]"
         >
@@ -846,6 +1040,7 @@ export function BrowserSplitPane({ sessionId }: { sessionId: string }) {
         data-testid="browser-viewport-stage"
         onKeyDown={handleStageKeyDown}
         onKeyUp={handleStageKeyUp}
+        onCompositionEnd={handleStageCompositionEnd}
         onPaste={handleStagePaste}
         className="group relative flex min-h-0 flex-1 items-center justify-center overflow-hidden bg-[var(--ds-bg-canvas)] outline-none"
       >
@@ -860,15 +1055,17 @@ export function BrowserSplitPane({ sessionId }: { sessionId: string }) {
         </div>
 
         <div
-          style={{ aspectRatio: `${viewportSize.width} / ${viewportSize.height}` }}
+          style={
+            fittedCanvasBox
+              ? { width: `${fittedCanvasBox.width}px`, height: `${fittedCanvasBox.height}px` }
+              : { aspectRatio: `${viewportSize.width} / ${viewportSize.height}` }
+          }
           className={`relative max-h-full max-w-full overflow-hidden bg-black/95 transition-[box-shadow] duration-200 ${
             interactive ? "ring-1 ring-inset ring-[var(--ds-text-primary)]/35" : ""
           }`}
         >
           <canvas
             ref={canvasRef}
-            width={viewportSize.width}
-            height={viewportSize.height}
             data-testid="browser-screencast-canvas"
             onPointerMove={handleCanvasPointerMove}
             onPointerDown={handleCanvasPointerDown}
@@ -913,7 +1110,7 @@ export function BrowserSplitPane({ sessionId }: { sessionId: string }) {
                 left: `${cursor.xPct}%`,
                 top: `${cursor.yPct}%`,
               }}
-              className={`pointer-events-none absolute z-10 transition-[left,top,opacity,transform] duration-[380ms] ease-[cubic-bezier(0.22,1,0.36,1)] ${
+              className={`pointer-events-none absolute z-10 transition-[left,top,opacity,transform] duration-[240ms] ease-[cubic-bezier(0.22,1,0.36,1)] ${
                 cursor.visible ? "opacity-100" : "opacity-0"
               } ${cursor.pressing ? "scale-[0.86]" : "scale-100"}`}
             >
@@ -942,8 +1139,51 @@ export function BrowserSplitPane({ sessionId }: { sessionId: string }) {
           )}
         </div>
 
-        {/* Floating monochrome hover Control pill (bottom-center) */}
-        {!interactive ? (
+        {/* Floating monochrome Handoff bar (when agent pauses for user) or hover Control pill */}
+        {activeHandoff ? (
+          <div
+            data-testid="browser-handoff-bar"
+            className="pointer-events-none absolute inset-x-3 bottom-3.5 z-30 flex justify-center"
+          >
+            <div className="pointer-events-auto flex w-full max-w-[520px] flex-wrap items-center justify-between gap-2.5 rounded-[12px] border border-[var(--ds-border-strong)] bg-[var(--ds-bg-elevated)]/96 px-3.5 py-2.5 shadow-[0_12px_32px_rgba(0,0,0,0.45)] backdrop-blur-md">
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-1.5">
+                  <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--ds-text-primary)] px-2 py-0.5 text-[10px] font-medium tracking-tight text-[var(--ds-bg-canvas)]">
+                    <Hand className="h-2.5 w-2.5" strokeWidth={1.8} />
+                    {handoffReasonLabel(activeHandoff.reason)}
+                  </span>
+                  <span className="truncate text-[12px] font-medium text-[var(--ds-text-primary)]">
+                    {activeHandoff.title}
+                  </span>
+                </div>
+                <p className="mt-1 line-clamp-2 text-[11px] leading-snug text-[var(--ds-text-secondary)]">
+                  {activeHandoff.instructions}
+                </p>
+              </div>
+              <div className="flex shrink-0 items-center gap-1.5">
+                <button
+                  type="button"
+                  data-testid="browser-handoff-cancel-btn"
+                  disabled={handoffSubmitting}
+                  onClick={() => void handleHandoffDecision("cancel")}
+                  className="ds-focus-ring inline-flex h-7 cursor-pointer items-center rounded-full px-2.5 text-[11px] font-medium text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)] disabled:opacity-45"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  data-testid="browser-handoff-continue-btn"
+                  disabled={handoffSubmitting}
+                  onClick={() => void handleHandoffDecision("continue")}
+                  className="ds-focus-ring inline-flex h-7 cursor-pointer items-center gap-1 rounded-full bg-[var(--ds-text-primary)] px-3 text-[11px] font-medium text-[var(--ds-bg-canvas)] transition-opacity hover:opacity-90 disabled:opacity-45"
+                >
+                  <Check className="h-3 w-3" strokeWidth={2.2} />
+                  <span>Done, continue</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        ) : !interactive ? (
           <div className="pointer-events-none absolute inset-x-0 bottom-4 z-20 flex justify-center">
             <button
               type="button"

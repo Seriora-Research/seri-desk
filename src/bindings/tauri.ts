@@ -67,6 +67,7 @@ export const commands = {
 	undoLastCheckpoint: (sessionId: string, options?: InvokeOptions) => __TAURI_INVOKE<RestoreOutcome>("undo_last_checkpoint", { sessionId }, options),
 	undoToMessage: (sessionId: string, messageSeq: number, options?: InvokeOptions) => __TAURI_INVOKE<UndoToMessageOutcome_Serialize>("undo_to_message", { sessionId, messageSeq }, options),
 	openPathInOs: (path: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("open_path_in_os", { path }, options),
+	readWorkspaceFilePreview: (projectId: string | null, path: string, options?: InvokeOptions) => __TAURI_INVOKE<WorkspaceFilePreview_Serialize>("read_workspace_file_preview", { projectId, path }, options),
 	listSessionPlans: (sessionId: string, options?: InvokeOptions) => __TAURI_INVOKE<PlanRecord_Serialize[]>("list_session_plans", { sessionId }, options),
 	decidePlan: (planId: string, status: PlanStatus, feedback: string | null, options?: InvokeOptions) => __TAURI_INVOKE<PlanRecord_Serialize>("decide_plan", { planId, status, feedback }, options),
 	listPendingReviews: (options?: InvokeOptions) => __TAURI_INVOKE<ReviewProposalView_Serialize[]>("list_pending_reviews", undefined, options),
@@ -134,6 +135,7 @@ export const commands = {
 	updateLspConfig: (config: LspConfig_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<LspStatusOverview_Serialize>("update_lsp_config", { config }, options),
 	getBrowserRuntimeStatus: (options?: InvokeOptions) => __TAURI_INVOKE<BrowserRuntimeStatus_Serialize>("get_browser_runtime_status", undefined, options),
 	updateBrowserConfig: (config: BrowserConfig_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<BrowserRuntimeStatus_Serialize>("update_browser_config", { config }, options),
+	clearBrowserProfileData: (options?: InvokeOptions) => __TAURI_INVOKE<BrowserRuntimeStatus_Serialize>("clear_browser_profile_data", undefined, options),
 	closeSessionBrowser: (sessionId: string, options?: InvokeOptions) => __TAURI_INVOKE<BrowserRuntimeStatus_Serialize>("close_session_browser", { sessionId }, options),
 	startBrowserScreencast: (sessionId: string, maxWidth: number | null, maxHeight: number | null, options?: InvokeOptions) => __TAURI_INVOKE<BrowserViewportState>("start_browser_screencast", { sessionId, maxWidth, maxHeight }, options),
 	stopBrowserScreencast: (sessionId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("stop_browser_screencast", { sessionId }, options),
@@ -505,6 +507,7 @@ export type BrowserConfig_Deserialize = {
 	enabled: boolean,
 	headless: boolean,
 	allowLocalhost: boolean,
+	profileMode?: BrowserProfileMode,
 	customBinaryPath?: string | null,
 };
 
@@ -512,8 +515,13 @@ export type BrowserConfig_Serialize = {
 	enabled: boolean,
 	headless: boolean,
 	allowLocalhost: boolean,
+	profileMode: BrowserProfileMode,
 	customBinaryPath: string | null,
 };
+
+export type BrowserHandoffAction = "continue" | "cancel";
+
+export type BrowserHandoffReason = "login" | "captcha" | "payment" | "confirmation" | "manual-step";
 
 export type BrowserInputEvent = BrowserInputEvent_Serialize | BrowserInputEvent_Deserialize;
 
@@ -525,12 +533,17 @@ export type BrowserKind = "edge" | "chrome" | "brave" | "chromium" | "custom";
 
 export type BrowserNavDirection = "back" | "forward" | "reload";
 
+export type BrowserProfileMode = "persistent" | "ephemeral";
+
 export type BrowserRuntimeStatus = BrowserRuntimeStatus_Serialize | BrowserRuntimeStatus_Deserialize;
 
 export type BrowserRuntimeStatus_Deserialize = {
 	enabled: boolean,
 	headless: boolean,
 	allowLocalhost: boolean,
+	profileMode: BrowserProfileMode,
+	persistentProfilePath?: string | null,
+	persistentProfileHasData: boolean,
 	binaryFound: boolean,
 	browserKind?: BrowserKind | null,
 	binaryPath?: string | null,
@@ -543,6 +556,9 @@ export type BrowserRuntimeStatus_Serialize = {
 	enabled: boolean,
 	headless: boolean,
 	allowLocalhost: boolean,
+	profileMode: BrowserProfileMode,
+	persistentProfilePath: string | null,
+	persistentProfileHasData: boolean,
 	binaryFound: boolean,
 	browserKind: BrowserKind | null,
 	binaryPath: string | null,
@@ -1055,15 +1071,15 @@ export type HooksTrustStatusView_Serialize = {
 
 export type InterruptRequest = InterruptRequest_Serialize | InterruptRequest_Deserialize;
 
-export type InterruptRequest_Deserialize = { kind: "permission-approval"; interruptId: string; callId: string; toolName: string; category: string; summary: string; detail: string; allowProjectGrant: boolean; suggestedShellPrefix?: string | null } | { kind: "ask-user"; interruptId: string; question: string; options: string[]; allowOther: boolean; multiSelect: boolean } | { kind: "plan-questions"; interruptId: string; questions: PlanQuestionPrompt[] } | { kind: "plan-review"; interruptId: string; planId: string; title: string; markdown: string };
+export type InterruptRequest_Deserialize = { kind: "permission-approval"; interruptId: string; callId: string; toolName: string; category: string; summary: string; detail: string; allowProjectGrant: boolean; suggestedShellPrefix?: string | null } | { kind: "ask-user"; interruptId: string; question: string; options: string[]; allowOther: boolean; multiSelect: boolean } | { kind: "plan-questions"; interruptId: string; questions: PlanQuestionPrompt[] } | { kind: "plan-review"; interruptId: string; planId: string; title: string; markdown: string } | { kind: "browser-handoff"; interruptId: string; reason: BrowserHandoffReason; title: string; instructions: string; currentUrl?: string | null };
 
-export type InterruptRequest_Serialize = { kind: "permission-approval"; interruptId: string; callId: string; toolName: string; category: string; summary: string; detail: string; allowProjectGrant: boolean; suggestedShellPrefix: string | null } | { kind: "ask-user"; interruptId: string; question: string; options: string[]; allowOther: boolean; multiSelect: boolean } | { kind: "plan-questions"; interruptId: string; questions: PlanQuestionPrompt[] } | { kind: "plan-review"; interruptId: string; planId: string; title: string; markdown: string };
+export type InterruptRequest_Serialize = { kind: "permission-approval"; interruptId: string; callId: string; toolName: string; category: string; summary: string; detail: string; allowProjectGrant: boolean; suggestedShellPrefix: string | null } | { kind: "ask-user"; interruptId: string; question: string; options: string[]; allowOther: boolean; multiSelect: boolean } | { kind: "plan-questions"; interruptId: string; questions: PlanQuestionPrompt[] } | { kind: "plan-review"; interruptId: string; planId: string; title: string; markdown: string } | { kind: "browser-handoff"; interruptId: string; reason: BrowserHandoffReason; title: string; instructions: string; currentUrl: string | null };
 
 export type InterruptResponse = InterruptResponse_Serialize | InterruptResponse_Deserialize;
 
-export type InterruptResponse_Deserialize = { kind: "permission-decision"; decision: PermissionDecisionKind; note?: string | null; grantedPrefix?: string | null } | { kind: "ask-user-answer"; selected: string[]; otherText?: string | null; cancelled: boolean } | { kind: "plan-questions-answer"; answers: PlanQuestionAnswer_Deserialize[]; cancelled: boolean } | { kind: "plan-review-decision"; action: PlanReviewAction; feedback?: string | null };
+export type InterruptResponse_Deserialize = { kind: "permission-decision"; decision: PermissionDecisionKind; note?: string | null; grantedPrefix?: string | null } | { kind: "ask-user-answer"; selected: string[]; otherText?: string | null; cancelled: boolean } | { kind: "plan-questions-answer"; answers: PlanQuestionAnswer_Deserialize[]; cancelled: boolean } | { kind: "plan-review-decision"; action: PlanReviewAction; feedback?: string | null } | { kind: "browser-handoff-decision"; action: BrowserHandoffAction; note?: string | null };
 
-export type InterruptResponse_Serialize = { kind: "permission-decision"; decision: PermissionDecisionKind; note: string | null; grantedPrefix: string | null } | { kind: "ask-user-answer"; selected: string[]; otherText: string | null; cancelled: boolean } | { kind: "plan-questions-answer"; answers: PlanQuestionAnswer_Serialize[]; cancelled: boolean } | { kind: "plan-review-decision"; action: PlanReviewAction; feedback: string | null };
+export type InterruptResponse_Serialize = { kind: "permission-decision"; decision: PermissionDecisionKind; note: string | null; grantedPrefix: string | null } | { kind: "ask-user-answer"; selected: string[]; otherText: string | null; cancelled: boolean } | { kind: "plan-questions-answer"; answers: PlanQuestionAnswer_Serialize[]; cancelled: boolean } | { kind: "plan-review-decision"; action: PlanReviewAction; feedback: string | null } | { kind: "browser-handoff-decision"; action: BrowserHandoffAction; note: string | null };
 
 export type IsolationLevel = IsolationLevel_Serialize | IsolationLevel_Deserialize;
 
@@ -3198,6 +3214,34 @@ export type WorkingLedger_Serialize = {
 	hypothesesTried: PersistentHypothesisRecord[],
 	lastVerifySummary: string | null,
 	nextPlan: string | null,
+};
+
+export type WorkspaceFilePreview = WorkspaceFilePreview_Serialize | WorkspaceFilePreview_Deserialize;
+
+export type WorkspaceFilePreview_Deserialize = {
+	path: string,
+	relativePath: string,
+	rootName?: string | null,
+	fileName: string,
+	language: string,
+	content: string,
+	lineCount: number,
+	sizeBytes: number,
+	truncated: boolean,
+	isBinary: boolean,
+};
+
+export type WorkspaceFilePreview_Serialize = {
+	path: string,
+	relativePath: string,
+	rootName: string | null,
+	fileName: string,
+	language: string,
+	content: string,
+	lineCount: number,
+	sizeBytes: number,
+	truncated: boolean,
+	isBinary: boolean,
 };
 
 export type WorktreeApplyOutcome = {

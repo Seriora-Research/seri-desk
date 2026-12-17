@@ -198,4 +198,126 @@ describe("BrowserSplitPane & browser split store coordination", () => {
     // Wide 1920px monitor honors the 68% ratio cap cleanly
     expect(computeMaxSplitPaneWidth(360, 0.68, 1920, 240)).toBe(1300);
   });
+
+  it("forwards Ctrl+V clipboard paste and IME accented composition via insertText in Control mode", async () => {
+    const { store, spies } = setupStoreWithActiveSession();
+    await store.getState().bootstrap();
+    const session = await store.getState().createSession("Paste Test");
+    if (!session) throw new Error("expected created session");
+    await store.getState().selectSession(session.id);
+    store.getState().handleBrowserStateChanged({
+      sessionId: session.id,
+      active: true,
+      currentUrl: "https://example.com/login",
+    });
+
+    const originalClipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { readText: vi.fn(async () => "482910") },
+    });
+
+    try {
+      const { unmount } = render(
+        <AppStoreContext.Provider value={store}>
+          <BrowserSplitPane sessionId={session.id} />
+        </AppStoreContext.Provider>,
+      );
+      fireEvent.click(screen.getByTestId("browser-interactive-toggle"));
+
+      const stage = screen.getByTestId("browser-viewport-stage");
+      fireEvent.keyDown(stage, { key: "v", code: "KeyV", ctrlKey: true });
+      await waitFor(() => {
+        expect(spies.browserDispatchInput).toHaveBeenCalledWith(session.id, {
+          kind: "insertText",
+          text: "482910",
+        });
+      });
+
+      fireEvent.compositionEnd(stage, { data: "ñ" });
+      await waitFor(() => {
+        expect(spies.browserDispatchInput).toHaveBeenCalledWith(session.id, {
+          kind: "insertText",
+          text: "ñ",
+        });
+      });
+
+      act(() => {
+        unmount();
+      });
+    } finally {
+      if (originalClipboard) {
+        Object.defineProperty(navigator, "clipboard", originalClipboard);
+      } else {
+        Reflect.deleteProperty(navigator, "clipboard");
+      }
+    }
+  });
+
+  it("auto-enters Control mode on BrowserHandoff and resolves via Done, continue", async () => {
+    const baseClient = createPreviewClient();
+    const resolveInterruptSpy = vi.fn(baseClient.resolveInterrupt.bind(baseClient));
+    const store = createAppStore({
+      ...baseClient,
+      resolveInterrupt: resolveInterruptSpy,
+    });
+    await store.getState().bootstrap();
+    const session = await store.getState().createSession("Booking Flow");
+    if (!session) throw new Error("expected created session");
+    await store.getState().selectSession(session.id);
+
+    const { unmount } = render(
+      <AppStoreContext.Provider value={store}>
+        <BrowserSplitPane sessionId={session.id} />
+      </AppStoreContext.Provider>,
+    );
+
+    act(() => {
+      store.setState((prev) => ({
+        pendingInterruptBySession: {
+          ...prev.pendingInterruptBySession,
+          [session.id]: {
+            kind: "browser-handoff",
+            interruptId: "int-handoff-1",
+            reason: "login",
+            title: "Sign in to PedidosYa",
+            instructions: "Log into your account, then click Done, continue.",
+            currentUrl: "https://www.pedidosya.com.ar/login",
+          },
+        },
+      }));
+    });
+
+    const bar = await screen.findByTestId("browser-handoff-bar");
+    expect(bar).toHaveTextContent("Sign in");
+    expect(bar).toHaveTextContent("Sign in to PedidosYa");
+    expect(screen.getByTestId("browser-viewport-stage")).toHaveAttribute("tabIndex", "0");
+
+    fireEvent.click(screen.getByTestId("browser-handoff-continue-btn"));
+    await waitFor(() => {
+      expect(resolveInterruptSpy).toHaveBeenCalledWith(session.id, "int-handoff-1", {
+        kind: "browser-handoff-decision",
+        action: "continue",
+        note: null,
+      });
+    });
+
+    act(() => {
+      store.setState((prev) => ({
+        pendingInterruptBySession: {
+          ...prev.pendingInterruptBySession,
+          [session.id]: null,
+        },
+      }));
+    });
+
+    await waitFor(() => {
+      expect(screen.queryByTestId("browser-handoff-bar")).not.toBeInTheDocument();
+      expect(screen.getByTestId("browser-viewport-stage")).toHaveAttribute("tabIndex", "-1");
+    });
+
+    act(() => {
+      unmount();
+    });
+  });
 });

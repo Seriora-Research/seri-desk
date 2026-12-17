@@ -69,6 +69,24 @@ export const createExtensionsSlice: SliceCreator<ExtensionsSlice> = (ctx) => {
       }
     },
 
+    async clearBrowserProfileData() {
+      set({ browserLoading: true });
+      try {
+        const browserStatus = await client.clearBrowserProfileData();
+        set({
+          browserStatus,
+          browserLoading: false,
+          activeBrowserUrlBySession: {},
+          browserSplitOpen: false,
+          browserSplitDismissedBySession: {},
+        });
+        return browserStatus;
+      } catch (err) {
+        set({ browserLoading: false });
+        throw err;
+      }
+    },
+
     async closeSessionBrowser(sessionId) {
       const browserStatus = await client.closeSessionBrowser(sessionId);
       const activeBrowserUrlBySession: Record<string, string> = {};
@@ -94,6 +112,7 @@ export const createExtensionsSlice: SliceCreator<ExtensionsSlice> = (ctx) => {
         const nextDismissed = { ...state.browserSplitDismissedBySession };
         let browserSplitOpen = state.browserSplitOpen;
         let splitSessionId = state.splitSessionId;
+        let activeCodeFilePath = state.activeCodeFilePath;
 
         if (event.active) {
           nextUrls[event.sessionId] = event.currentUrl || "about:blank";
@@ -103,6 +122,7 @@ export const createExtensionsSlice: SliceCreator<ExtensionsSlice> = (ctx) => {
           ) {
             browserSplitOpen = true;
             splitSessionId = null;
+            activeCodeFilePath = null;
           }
         } else {
           delete nextUrls[event.sessionId];
@@ -117,6 +137,7 @@ export const createExtensionsSlice: SliceCreator<ExtensionsSlice> = (ctx) => {
           browserSplitDismissedBySession: nextDismissed,
           browserSplitOpen,
           splitSessionId,
+          activeCodeFilePath,
         };
       });
     },
@@ -132,6 +153,7 @@ export const createExtensionsSlice: SliceCreator<ExtensionsSlice> = (ctx) => {
         return {
           browserSplitOpen: true,
           splitSessionId: null,
+          activeCodeFilePath: null,
           browserSplitDismissedBySession: nextDismissed,
         };
       });

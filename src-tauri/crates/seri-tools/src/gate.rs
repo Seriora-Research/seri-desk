@@ -192,8 +192,18 @@ fn classify_tool(tool_name: &str) -> ToolKind {
         "read_file" | "glob" | "grep" | "lsp" | "lsp_diagnostics" | "lsp_definition"
         | "lsp_references" | "lsp_hover" => ToolKind::FsRead,
         "write_file" | "edit" => ToolKind::FsWrite,
-        "web_fetch" | "browser_open" | "browser_snapshot" | "browser_click" | "browser_type"
-        | "browser_scroll" | "browser_screenshot" | "browser_close" => ToolKind::WebFetch,
+        "web_fetch"
+        | "browser_open"
+        | "browser_snapshot"
+        | "browser_click"
+        | "browser_click_point"
+        | "browser_type"
+        | "browser_press_key"
+        | "browser_select"
+        | "browser_wait"
+        | "browser_scroll"
+        | "browser_screenshot"
+        | "browser_close" => ToolKind::WebFetch,
         "web_search" => ToolKind::WebSearch,
         _ if is_shell_tool(&lower) => ToolKind::Shell,
         _ if is_mcp_tool_name(&lower) => ToolKind::Mcp,
@@ -342,30 +352,96 @@ fn check_path_denials(
     None
 }
 
+fn arg_non_empty<'a>(args_json: &'a Value, key: &str) -> Option<&'a str> {
+    args_json
+        .as_object()
+        .and_then(|o| o.get(key))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
+fn humanize_tool_name(tool_name: &str) -> String {
+    let cleaned = tool_name.trim().replace(['_', '-', ':'], " ");
+    let mut chars = cleaned.chars();
+    match chars.next() {
+        Some(first) => format!("{}{}", first.to_uppercase(), chars.as_str()),
+        None => "Action".to_string(),
+    }
+}
+
 fn summarize_call(tool_name: &str, args_json: &Value, outside: bool) -> String {
     let scope = if outside { " (outside project)" } else { "" };
-    if let Some(cmd) = command_from_args(args_json) {
-        let preview: String = cmd.trim().chars().take(80).collect();
-        return format!("Run shell command{scope}: {preview}");
+    let lower = tool_name.trim().to_ascii_lowercase();
+    match lower.as_str() {
+        "shell" => {
+            if let Some(cmd) = command_from_args(args_json) {
+                let preview: String = cmd.trim().chars().take(80).collect();
+                return format!("Run command{scope}: {preview}");
+            }
+            format!("Run command{scope}")
+        }
+        "write_file" => match path_from_args(args_json) {
+            Some(path) => format!("Write file{scope}: {path}"),
+            None => format!("Write file{scope}"),
+        },
+        "edit" => match path_from_args(args_json) {
+            Some(path) => format!("Edit file{scope}: {path}"),
+            None => format!("Edit file{scope}"),
+        },
+        "read_file" => match path_from_args(args_json) {
+            Some(path) => format!("Read file{scope}: {path}"),
+            None => format!("Read file{scope}"),
+        },
+        "web_fetch" => match arg_non_empty(args_json, "url") {
+            Some(url) => format!("Read webpage: {url}"),
+            None => "Read webpage".to_string(),
+        },
+        "web_search" => match arg_non_empty(args_json, "query") {
+            Some(query) => format!("Search the web: {query}"),
+            None => "Search the web".to_string(),
+        },
+        "browser_open" => match arg_non_empty(args_json, "url") {
+            Some(url) => format!("Open website: {url}"),
+            None => "Open website".to_string(),
+        },
+        "browser_snapshot" => "Read page contents".to_string(),
+        "browser_click" | "browser_click_point" => "Click on page".to_string(),
+        "browser_type" => "Type into page field".to_string(),
+        "browser_press_key" => match arg_non_empty(args_json, "key") {
+            Some(key) => format!("Press {key} in browser"),
+            None => "Press key in browser".to_string(),
+        },
+        "browser_select" => {
+            match arg_non_empty(args_json, "value").or_else(|| arg_non_empty(args_json, "option")) {
+                Some(val) => format!("Select \"{val}\" in browser"),
+                None => "Select option in browser".to_string(),
+            }
+        }
+        "browser_wait" => "Wait for page to finish loading".to_string(),
+        "browser_scroll" => match arg_non_empty(args_json, "direction") {
+            Some("up") => "Scroll page up".to_string(),
+            _ => "Scroll page down".to_string(),
+        },
+        "browser_screenshot" => "Capture page screenshot".to_string(),
+        "browser_close" => "Close browser tab".to_string(),
+        _ => {
+            if let Some(cmd) = command_from_args(args_json) {
+                let preview: String = cmd.trim().chars().take(80).collect();
+                return format!("Run command{scope}: {preview}");
+            }
+            if let Some(path) = path_from_args(args_json) {
+                return format!("{}{scope}: {path}", humanize_tool_name(tool_name));
+            }
+            if let Some(url) = arg_non_empty(args_json, "url") {
+                return format!("{}: {url}", humanize_tool_name(tool_name));
+            }
+            if let Some(query) = arg_non_empty(args_json, "query") {
+                return format!("{}: {query}", humanize_tool_name(tool_name));
+            }
+            format!("{}{scope}", humanize_tool_name(tool_name))
+        }
     }
-    if let Some(path) = path_from_args(args_json) {
-        return format!("{tool_name}{scope}: {path}");
-    }
-    if let Some(url) = args_json
-        .as_object()
-        .and_then(|o| o.get("url"))
-        .and_then(Value::as_str)
-    {
-        return format!("{tool_name}: {url}");
-    }
-    if let Some(query) = args_json
-        .as_object()
-        .and_then(|o| o.get("query"))
-        .and_then(Value::as_str)
-    {
-        return format!("{tool_name}: {query}");
-    }
-    format!("Invoke tool {tool_name}{scope}")
 }
 
 pub fn evaluate_tool_call(

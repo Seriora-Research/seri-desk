@@ -116,6 +116,7 @@ import type {
   UpdateSessionAgentConfigRequest_Deserialize,
   UpsertLocalModelOverrideInput_Deserialize,
   WebSearchConfigView_Serialize,
+  WorkspaceFilePreview,
   WorktreeApplyOutcome,
   WorktreeStatusView,
 } from "../../bindings/tauri";
@@ -133,6 +134,12 @@ import {
 } from "../../lib/ipc";
 import type { createStreamBuffer } from "../../lib/streamBuffer";
 import type { ClearSessionLiveStateOptions, LiveStreamStoreHook } from "../liveStreamStore";
+
+export interface CodeViewerTab {
+  path: string;
+  startLine?: number;
+  endLine?: number;
+}
 
 export interface ActiveModeRunningIds {
   arena: Record<string, boolean>;
@@ -275,6 +282,9 @@ export interface AppState {
   newProjectModalOpen: boolean;
   newAgentModalOpen: boolean;
   splitSessionId: string | null;
+  openCodeFiles: CodeViewerTab[];
+  activeCodeFilePath: string | null;
+  codeFileReloadNonce: number;
   worktreeStatusBySession: Record<string, WorktreeStatusView | null>;
   loading: boolean;
   error: string | null;
@@ -436,6 +446,7 @@ export interface AppActions {
   updateBrowserConfig: (
     config: BrowserConfig_Deserialize,
   ) => Promise<BrowserRuntimeStatus_Serialize>;
+  clearBrowserProfileData: () => Promise<BrowserRuntimeStatus_Serialize>;
   closeSessionBrowser: (sessionId: string) => Promise<BrowserRuntimeStatus_Serialize>;
   handleBrowserStateChanged: (event: BrowserStateChangedEvent) => void;
   openBrowserSplit: () => void;
@@ -675,6 +686,14 @@ export interface AppActions {
   saveSubagentRoleRoutes: (input: SaveSubagentRoleRoutesInput) => Promise<SubagentRoleRoutesView>;
   setNewAgentModalOpen: (open: boolean) => void;
   setSplitSessionId: (sessionId: string | null) => Promise<void>;
+  openCodeFile: (path: string, startLine?: number, endLine?: number) => void;
+  selectCodeFileTab: (path: string) => void;
+  closeCodeFileTab: (path: string) => void;
+  closeCodeSplit: () => void;
+  readWorkspaceFilePreview: (
+    projectId: string | null,
+    path: string,
+  ) => Promise<WorkspaceFilePreview>;
   createAgentSession: (
     input: CreateAgentSessionRequest_Deserialize,
     selectCreated?: boolean,
@@ -1133,6 +1152,9 @@ export function createInitialAppState(runtime: RuntimeMode): AppState {
     newProjectModalOpen: false,
     newAgentModalOpen: false,
     splitSessionId: null,
+    openCodeFiles: [],
+    activeCodeFilePath: null,
+    codeFileReloadNonce: 0,
     worktreeStatusBySession: {},
     loading: false,
     error: null,
@@ -1370,6 +1392,11 @@ export type WorkspaceSlice = Pick<
   | "searchSessions"
   | "setNewAgentModalOpen"
   | "setSplitSessionId"
+  | "openCodeFile"
+  | "selectCodeFileTab"
+  | "closeCodeFileTab"
+  | "closeCodeSplit"
+  | "readWorkspaceFilePreview"
   | "createAgentSession"
   | "updateSessionAgentConfig"
   | "sendSessionMail"
@@ -1459,6 +1486,7 @@ export type ExtensionsSlice = Pick<
   | "updateLspConfig"
   | "refreshBrowserStatus"
   | "updateBrowserConfig"
+  | "clearBrowserProfileData"
   | "closeSessionBrowser"
   | "handleBrowserStateChanged"
   | "openBrowserSplit"

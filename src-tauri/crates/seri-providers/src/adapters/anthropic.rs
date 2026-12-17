@@ -249,18 +249,33 @@ fn encode_message(
         MessageRole::Tool => {
             let mut blocks = Vec::new();
             for part in &msg.parts {
-                if let ContentPart::ToolResult {
-                    tool_call_id,
-                    content,
-                    is_error,
-                } = part
-                {
-                    blocks.push(json!({
-                        "type": "tool_result",
-                        "tool_use_id": tool_call_id,
-                        "content": content,
-                        "is_error": is_error,
-                    }));
+                match part {
+                    ContentPart::ToolResult {
+                        tool_call_id,
+                        content,
+                        is_error,
+                    } => {
+                        blocks.push(json!({
+                            "type": "tool_result",
+                            "tool_use_id": tool_call_id,
+                            "content": content,
+                            "is_error": is_error,
+                        }));
+                    }
+                    ContentPart::Image {
+                        media_type,
+                        base64_data,
+                    } if supports_vision => {
+                        blocks.push(json!({
+                            "type": "image",
+                            "source": {
+                                "type": "base64",
+                                "media_type": media_type,
+                                "data": base64_data,
+                            }
+                        }));
+                    }
+                    _ => {}
                 }
             }
             if !blocks.is_empty() {

@@ -61,9 +61,14 @@ function toolIcon(name: string) {
     case "browser_open":
     case "browser_snapshot":
     case "browser_click":
+    case "browser_click_point":
     case "browser_type":
+    case "browser_press_key":
+    case "browser_select":
+    case "browser_wait":
     case "browser_scroll":
     case "browser_screenshot":
+    case "browser_request_human":
     case "browser_close":
       return Globe;
     case "dispatch_subagents":
@@ -260,12 +265,49 @@ function formatToolRowLabel(
         tooltip: ref,
       };
     }
+    case "browser_click_point": {
+      const x = typeof args?.x === "number" ? Math.round(args.x) : null;
+      const y = typeof args?.y === "number" ? Math.round(args.y) : null;
+      return {
+        verb: "Clicked",
+        target: x !== null && y !== null ? `(${x}, ${y})` : "point",
+        tooltip: null,
+      };
+    }
     case "browser_type": {
       const ref = args ? (nonEmptyString(args.ref) ?? nonEmptyString(args.element_ref)) : null;
       return {
         verb: "Typed into",
         target: ref ? `[${ref.replace(/^\[|\]$/g, "")}]` : "element",
         tooltip: ref,
+      };
+    }
+    case "browser_press_key": {
+      const key = args ? nonEmptyString(args.key) : null;
+      return {
+        verb: "Pressed",
+        target: key ?? "key",
+        tooltip: null,
+      };
+    }
+    case "browser_select": {
+      const val = args ? (nonEmptyString(args.value) ?? nonEmptyString(args.option)) : null;
+      return {
+        verb: "Selected",
+        target: val ?? "option",
+        tooltip: val,
+      };
+    }
+    case "browser_wait": {
+      const cond = args
+        ? (nonEmptyString(args.text) ??
+          nonEmptyString(args.text_gone) ??
+          nonEmptyString(args.url_contains))
+        : null;
+      return {
+        verb: "Waited for",
+        target: cond ?? "page",
+        tooltip: cond,
       };
     }
     case "browser_scroll": {
@@ -282,6 +324,14 @@ function formatToolRowLabel(
         target: "viewport",
         tooltip: null,
       };
+    case "browser_request_human": {
+      const title = args ? nonEmptyString(args.title) : null;
+      return {
+        verb: "Handed off to you",
+        target: title ?? "browser step",
+        tooltip: title,
+      };
+    }
     case "browser_close":
       return {
         verb: "Closed browser",
@@ -473,9 +523,14 @@ const TOOLS_WITH_SELF_EXPLANATORY_ROW = new Set([
   "browser_open",
   "browser_snapshot",
   "browser_click",
+  "browser_click_point",
   "browser_type",
+  "browser_press_key",
+  "browser_select",
+  "browser_wait",
   "browser_scroll",
   "browser_screenshot",
+  "browser_request_human",
   "browser_close",
   "lsp_diagnostics",
   "lsp_definition",

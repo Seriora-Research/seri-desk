@@ -115,6 +115,7 @@ import {
   type UpdateSessionAgentConfigRequest_Deserialize,
   type UpsertLocalModelOverrideInput_Deserialize,
   type WebSearchConfigView_Serialize,
+  type WorkspaceFilePreview,
   type WorktreeApplyOutcome,
   type WorktreeStatusView,
 } from "../bindings/tauri";
@@ -258,6 +259,7 @@ export interface DesktopClient {
   undoLastCheckpoint(sessionId: string): Promise<RestoreOutcome>;
   undoToMessage(sessionId: string, messageSeq: number): Promise<UndoToMessageOutcome_Serialize>;
   openPathInOs(path: string): Promise<void>;
+  readWorkspaceFilePreview(projectId: string | null, path: string): Promise<WorkspaceFilePreview>;
   listSessionPlans(sessionId: string): Promise<PlanRecord_Serialize[]>;
   decidePlan(
     planId: string,
@@ -360,6 +362,7 @@ export interface DesktopClient {
   updateLspConfig(config: LspConfig_Deserialize): Promise<LspStatusOverview_Serialize>;
   getBrowserRuntimeStatus(): Promise<BrowserRuntimeStatus_Serialize>;
   updateBrowserConfig(config: BrowserConfig_Deserialize): Promise<BrowserRuntimeStatus_Serialize>;
+  clearBrowserProfileData(): Promise<BrowserRuntimeStatus_Serialize>;
   closeSessionBrowser(sessionId: string): Promise<BrowserRuntimeStatus_Serialize>;
   startBrowserScreencast(
     sessionId: string,
@@ -589,6 +592,8 @@ export function createTauriClient(): DesktopClient {
     openPathInOs: async (path) => {
       await commands.openPathInOs(path);
     },
+    readWorkspaceFilePreview: (projectId, path) =>
+      commands.readWorkspaceFilePreview(projectId, path),
     listSessionPlans: (sessionId) => commands.listSessionPlans(sessionId),
     decidePlan: (planId, status, feedback = null) =>
       commands.decidePlan(planId, status, feedback ?? null),
@@ -683,6 +688,7 @@ export function createTauriClient(): DesktopClient {
     updateLspConfig: (config) => commands.updateLspConfig(config),
     getBrowserRuntimeStatus: () => commands.getBrowserRuntimeStatus(),
     updateBrowserConfig: (config) => commands.updateBrowserConfig(config),
+    clearBrowserProfileData: () => commands.clearBrowserProfileData(),
     closeSessionBrowser: (sessionId) => commands.closeSessionBrowser(sessionId),
     startBrowserScreencast: (sessionId, maxWidth, maxHeight) =>
       commands.startBrowserScreencast(sessionId, maxWidth ?? null, maxHeight ?? null),

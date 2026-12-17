@@ -307,7 +307,10 @@ impl AppState {
             .and_then(|v| serde_json::from_value::<BrowserConfig>(v).ok())
             .unwrap_or_default();
         let ui_events: Arc<RwLock<Option<UiEventEmitter>>> = Arc::new(RwLock::new(None));
-        let browser = Arc::new(BrowserManager::new(browser_config));
+        let browser = Arc::new(BrowserManager::with_persistent_profile_dir(
+            browser_config,
+            data_dir.join("browser-profile"),
+        ));
         {
             let action_emitter = Arc::clone(&ui_events);
             browser.set_on_action(Arc::new(move |evt| {

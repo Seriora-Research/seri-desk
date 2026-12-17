@@ -246,19 +246,45 @@ fn encode_message(msg: &ChatMessage, supports_vision: bool, out: &mut Vec<Value>
             out.push(Value::Object(obj));
         }
         MessageRole::Tool => {
+            let mut attached_images = Vec::new();
             for part in &msg.parts {
-                if let ContentPart::ToolResult {
-                    tool_call_id,
-                    content,
-                    ..
-                } = part
-                {
-                    out.push(json!({
-                        "role": "tool",
-                        "tool_call_id": tool_call_id,
-                        "content": content,
-                    }));
+                match part {
+                    ContentPart::ToolResult {
+                        tool_call_id,
+                        content,
+                        ..
+                    } => {
+                        out.push(json!({
+                            "role": "tool",
+                            "tool_call_id": tool_call_id,
+                            "content": content,
+                        }));
+                    }
+                    ContentPart::Image {
+                        media_type,
+                        base64_data,
+                    } if supports_vision => {
+                        attached_images.push(json!({
+                            "type": "image_url",
+                            "image_url": {
+                                "url": format!("data:{media_type};base64,{base64_data}")
+                            }
+                        }));
+                    }
+                    _ => {}
                 }
+            }
+            if !attached_images.is_empty() {
+                let mut content = Vec::with_capacity(attached_images.len() + 1);
+                content.push(json!({
+                    "type": "text",
+                    "text": "Visual capture attached from the preceding tool result:",
+                }));
+                content.extend(attached_images);
+                out.push(json!({
+                    "role": "user",
+                    "content": content,
+                }));
             }
         }
     }

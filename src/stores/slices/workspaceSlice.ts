@@ -583,7 +583,7 @@ export const createWorkspaceSlice: SliceCreator<WorkspaceSlice> = (ctx) => {
         set({ splitSessionId: null });
         return;
       }
-      set({ splitSessionId: sessionId, browserSplitOpen: false });
+      set({ splitSessionId: sessionId, browserSplitOpen: false, activeCodeFilePath: null });
       void get().loadSessionMail(sessionId);
       if (!get().transcriptsBySession[sessionId]) {
         try {
@@ -615,6 +615,75 @@ export const createWorkspaceSlice: SliceCreator<WorkspaceSlice> = (ctx) => {
       } else {
         touchTranscriptLru(sessionId, { splitSessionId: sessionId });
       }
+    },
+
+    openCodeFile(rawPath, startLine, endLine) {
+      const trimmed = rawPath.trim();
+      if (!trimmed) return;
+      set((state) => {
+        const existingIdx = state.openCodeFiles.findIndex((t) => t.path === trimmed);
+        const nextTab = {
+          path: trimmed,
+          startLine: startLine && startLine > 0 ? startLine : undefined,
+          endLine: endLine && endLine > 0 ? endLine : undefined,
+        };
+        let nextTabs: typeof state.openCodeFiles;
+        if (existingIdx >= 0) {
+          nextTabs = state.openCodeFiles.map((t, idx) => (idx === existingIdx ? nextTab : t));
+        } else {
+          // Keep tab bar tidy (cap at 12 open tabs, evicting oldest inactive tab).
+          const base =
+            state.openCodeFiles.length >= 12
+              ? state.openCodeFiles.slice(state.openCodeFiles.length - 11)
+              : state.openCodeFiles;
+          nextTabs = [...base, nextTab];
+        }
+        return {
+          openCodeFiles: nextTabs,
+          activeCodeFilePath: trimmed,
+          codeFileReloadNonce: state.codeFileReloadNonce + 1,
+          browserSplitOpen: false,
+          splitSessionId: null,
+        };
+      });
+    },
+
+    selectCodeFileTab(path) {
+      set((state) => {
+        if (!state.openCodeFiles.some((t) => t.path === path)) {
+          return state;
+        }
+        return {
+          activeCodeFilePath: path,
+          browserSplitOpen: false,
+          splitSessionId: null,
+        };
+      });
+    },
+
+    closeCodeFileTab(path) {
+      set((state) => {
+        const idx = state.openCodeFiles.findIndex((t) => t.path === path);
+        if (idx < 0) return state;
+        const nextTabs = state.openCodeFiles.filter((t) => t.path !== path);
+        let nextActive = state.activeCodeFilePath;
+        if (state.activeCodeFilePath === path) {
+          const fallback = nextTabs[Math.min(idx, nextTabs.length - 1)] ?? null;
+          nextActive = fallback ? fallback.path : null;
+        }
+        return {
+          openCodeFiles: nextTabs,
+          activeCodeFilePath: nextActive,
+        };
+      });
+    },
+
+    closeCodeSplit() {
+      set({ activeCodeFilePath: null });
+    },
+
+    async readWorkspaceFilePreview(projectId, path) {
+      return client.readWorkspaceFilePreview(projectId, path);
     },
 
     async createAgentSession(input, selectCreated = true) {

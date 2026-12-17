@@ -23,9 +23,10 @@ use crate::browser::safety::{register_active_cdp_port, validate_browser_url, Act
 use crate::browser::snapshot::build_ax_snapshot;
 use crate::browser::types::{
     ActiveBrowserSessionView, BrowserActionEvent, BrowserConfig, BrowserInputEvent,
-    BrowserNavDirection, BrowserPageSummary, BrowserRuntimeStatus, BrowserScreencastFrame,
-    BrowserScreenshot, BrowserScrollResult, BrowserSnapshot, BrowserViewportState, ScrollDirection,
-    DEFAULT_AX_SNAPSHOT_MAX_CHARS, MAX_CONCURRENT_BROWSER_SESSIONS,
+    BrowserNavDirection, BrowserPageSummary, BrowserProfileMode, BrowserRuntimeStatus,
+    BrowserScreencastFrame, BrowserScreenshot, BrowserScrollResult, BrowserSnapshot,
+    BrowserViewportState, ScrollDirection, DEFAULT_AX_SNAPSHOT_MAX_CHARS,
+    MAX_CONCURRENT_BROWSER_SESSIONS,
 };
 use crate::error::ToolError;
 
@@ -127,12 +128,31 @@ struct BrowserProcessHandle {
     guard: StdMutex<Option<AcpProcessTreeGuard>>,
     cdp_port_guard: StdMutex<Option<ActiveCdpPortGuard>>,
     proxy: StdMutex<Option<BrowserProxyHandle>>,
-    profile: EphemeralProfileGuard,
+    profile: Option<EphemeralProfileGuard>,
     #[allow(dead_code)]
     stderr: StderrRingBuffer,
 }
 
 impl BrowserProcessHandle {
+    fn is_running(&self) -> bool {
+        if let Ok(mut guard) = self.child.lock() {
+            if let Some(child) = guard.as_mut() {
+                return matches!(child.try_wait(), Ok(None));
+            }
+        }
+        false
+    }
+
+    async fn wait_for_graceful_exit(&self, max_wait: Duration) {
+        let deadline = tokio::time::Instant::now() + max_wait;
+        while tokio::time::Instant::now() < deadline {
+            if !self.is_running() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(60)).await;
+        }
+    }
+
     fn stop_process_and_proxy(&self) {
         if let Ok(mut guard) = self.guard.lock() {
             if let Some(tree_guard) = guard.take() {
@@ -164,13 +184,44 @@ impl BrowserProcessHandle {
 
     async fn terminate_async(&self) {
         self.stop_process_and_proxy();
-        self.profile.cleanup_async().await;
+        if let Some(profile) = &self.profile {
+            profile.cleanup_async().await;
+        }
+    }
+
+    async fn terminate_gracefully(&self) {
+        self.wait_for_graceful_exit(Duration::from_millis(1_500))
+            .await;
+        self.stop_process_and_proxy();
+        if let Some(profile) = &self.profile {
+            profile.cleanup_async().await;
+        }
     }
 }
 
 impl Drop for BrowserProcessHandle {
     fn drop(&mut self) {
         self.stop_process_and_proxy();
+    }
+}
+
+struct SharedPersistentHost {
+    port: u16,
+    headless: bool,
+    process: BrowserProcessHandle,
+}
+
+impl SharedPersistentHost {
+    fn is_running(&self) -> bool {
+        self.process.is_running()
+    }
+
+    fn set_allow_localhost(&self, allow_localhost: bool) {
+        self.process.set_allow_localhost(allow_localhost);
+    }
+
+    async fn terminate_gracefully(&self) {
+        self.process.terminate_gracefully().await;
     }
 }
 
@@ -183,6 +234,8 @@ struct ManagedBrowserSession {
     current_title: StdMutex<String>,
     last_refs: StdMutex<HashMap<String, i64>>,
     process: Option<BrowserProcessHandle>,
+    shared_host: Option<Arc<SharedPersistentHost>>,
+    target_id: Option<String>,
     test_profile: Option<EphemeralProfileGuard>,
 }
 
@@ -223,13 +276,28 @@ impl ManagedBrowserSession {
         if let Some(proc_handle) = &self.process {
             proc_handle.set_allow_localhost(allow_localhost);
         }
+        if let Some(host) = &self.shared_host {
+            host.set_allow_localhost(allow_localhost);
+        }
     }
 
-    async fn close(&self) {
+    async fn close(&self, shutdown_shared_host: bool) {
         self.client.stop_screencast().await;
-        self.client.close_browser().await;
-        if let Some(proc_handle) = &self.process {
-            proc_handle.terminate_async().await;
+        if let Some(host) = &self.shared_host {
+            if shutdown_shared_host {
+                self.client.close_browser().await;
+                host.terminate_gracefully().await;
+            } else {
+                self.client.close_page().await;
+                if let Some(tid) = self.target_id.as_deref() {
+                    close_cdp_target(host.port, tid).await;
+                }
+            }
+        } else {
+            self.client.close_browser().await;
+            if let Some(proc_handle) = &self.process {
+                proc_handle.terminate_async().await;
+            }
         }
         if let Some(profile) = &self.test_profile {
             profile.cleanup_async().await;
@@ -239,6 +307,8 @@ impl ManagedBrowserSession {
 
 struct BrowserManagerInner {
     config: RwLock<BrowserConfig>,
+    persistent_profile_dir: Option<PathBuf>,
+    shared_persistent: AsyncMutex<Option<Arc<SharedPersistentHost>>>,
     sessions: AsyncMutex<HashMap<String, Arc<ManagedBrowserSession>>>,
     active_session_ids: RwLock<HashSet<String>>,
     session_state_version: AtomicU64,
@@ -260,9 +330,19 @@ impl Default for BrowserManager {
 
 impl BrowserManager {
     pub fn new(config: BrowserConfig) -> Self {
+        Self::create(config, None)
+    }
+
+    pub fn with_persistent_profile_dir(config: BrowserConfig, persistent_dir: PathBuf) -> Self {
+        Self::create(config, Some(persistent_dir))
+    }
+
+    fn create(config: BrowserConfig, persistent_profile_dir: Option<PathBuf>) -> Self {
         Self {
             inner: Arc::new(BrowserManagerInner {
                 config: RwLock::new(config),
+                persistent_profile_dir,
+                shared_persistent: AsyncMutex::new(None),
                 sessions: AsyncMutex::new(HashMap::new()),
                 active_session_ids: RwLock::new(HashSet::new()),
                 session_state_version: AtomicU64::new(0),
@@ -419,6 +499,7 @@ impl BrowserManager {
 
         if !next.enabled
             || prev.headless != next.headless
+            || prev.profile_mode != next.profile_mode
             || prev.custom_binary_path != next.custom_binary_path
         {
             self.shutdown_all().await;
@@ -431,6 +512,22 @@ impl BrowserManager {
                 session.set_allow_localhost(next.allow_localhost);
             }
         }
+    }
+
+    pub async fn clear_persistent_profile_data(&self) -> Result<(), ToolError> {
+        self.shutdown_all().await;
+        if let Some(dir) = self.inner.persistent_profile_dir.clone() {
+            if dir.exists() {
+                remove_dir_all_blocking_with_retries(dir.clone()).await;
+                if dir.exists() {
+                    return Err(ToolError::Execution(format!(
+                        "Could not completely remove persistent browser profile '{}'. Close any lingering browser windows and try again.",
+                        dir.display()
+                    )));
+                }
+            }
+        }
+        Ok(())
     }
 
     pub async fn status(&self) -> BrowserRuntimeStatus {
@@ -449,11 +546,26 @@ impl BrowserManager {
                 })
                 .collect()
         };
+        let persistent_profile_path = self
+            .inner
+            .persistent_profile_dir
+            .as_ref()
+            .map(|p| p.to_string_lossy().to_string());
+        let persistent_profile_has_data = self
+            .inner
+            .persistent_profile_dir
+            .as_ref()
+            .and_then(|dir| std::fs::read_dir(dir).ok())
+            .and_then(|mut entries| entries.next())
+            .is_some();
 
         BrowserRuntimeStatus {
             enabled: cfg.enabled,
             headless: cfg.headless,
             allow_localhost: cfg.allow_localhost,
+            profile_mode: cfg.profile_mode,
+            persistent_profile_path,
+            persistent_profile_has_data,
             binary_found: detected.is_some(),
             browser_kind: detected.as_ref().map(|(k, _)| *k),
             binary_path: detected.map(|(_, p)| p.to_string_lossy().to_string()),
@@ -513,6 +625,24 @@ impl BrowserManager {
         let session = self.require_session(session_id).await?;
         session.touch();
         let meta = session.client.page_meta().await?;
+        self.snapshot_for_session(&session, meta).await
+    }
+
+    pub async fn snapshot_with_meta(
+        &self,
+        session_id: &str,
+        meta: BrowserPageSummary,
+    ) -> Result<BrowserSnapshot, ToolError> {
+        let session = self.require_session(session_id).await?;
+        session.touch();
+        self.snapshot_for_session(&session, meta).await
+    }
+
+    async fn snapshot_for_session(
+        &self,
+        session: &ManagedBrowserSession,
+        meta: BrowserPageSummary,
+    ) -> Result<BrowserSnapshot, ToolError> {
         session.set_meta(&meta);
         let ax_nodes = session.client.get_full_ax_tree().await?;
         let (tree_text, ref_map, element_count, truncated) =
@@ -563,6 +693,7 @@ impl BrowserManager {
         element_ref: &str,
         text: &str,
         submit: bool,
+        clear: bool,
     ) -> Result<BrowserPageSummary, ToolError> {
         let session = self.require_session(session_id).await?;
         session.touch();
@@ -579,13 +710,107 @@ impl BrowserManager {
             })?;
         let coords = session
             .client
-            .type_into_backend_node(backend_node_id, text, submit)
+            .type_into_backend_node(backend_node_id, text, submit, clear)
             .await?;
         self.emit_action(session_id, "type", coords, Some(normalized));
         let meta = session.client.page_meta().await?;
         let cfg = self.config();
         let cancel = CancellationToken::new();
         validate_post_nav_url(&session, &meta, cfg.allow_localhost, &cancel).await?;
+        session.set_meta(&meta);
+        Ok(meta)
+    }
+
+    pub async fn click_point(
+        &self,
+        session_id: &str,
+        x: f64,
+        y: f64,
+    ) -> Result<BrowserPageSummary, ToolError> {
+        let session = self.require_session(session_id).await?;
+        session.touch();
+        let (cx, cy) = session.client.click_point(x, y).await?;
+        self.emit_action(
+            session_id,
+            "click",
+            Some((cx, cy)),
+            Some(format!("({}, {})", cx.round() as i64, cy.round() as i64)),
+        );
+        let meta = session.client.page_meta().await?;
+        let cfg = self.config();
+        let cancel = CancellationToken::new();
+        validate_post_nav_url(&session, &meta, cfg.allow_localhost, &cancel).await?;
+        session.set_meta(&meta);
+        Ok(meta)
+    }
+
+    pub async fn press_key(
+        &self,
+        session_id: &str,
+        key: &str,
+        modifiers: i32,
+    ) -> Result<BrowserPageSummary, ToolError> {
+        let session = self.require_session(session_id).await?;
+        session.touch();
+        session.client.press_key(key, modifiers).await?;
+        self.emit_action(session_id, "key", None, Some(key.trim().to_string()));
+        let meta = session.client.page_meta().await?;
+        let cfg = self.config();
+        let cancel = CancellationToken::new();
+        validate_post_nav_url(&session, &meta, cfg.allow_localhost, &cancel).await?;
+        session.set_meta(&meta);
+        Ok(meta)
+    }
+
+    pub async fn select_ref(
+        &self,
+        session_id: &str,
+        element_ref: &str,
+        value: &str,
+    ) -> Result<(BrowserPageSummary, String), ToolError> {
+        let session = self.require_session(session_id).await?;
+        session.touch();
+        let normalized = normalize_element_ref(element_ref);
+        let backend_node_id = session
+            .last_refs
+            .lock()
+            .ok()
+            .and_then(|map| map.get(&normalized).copied())
+            .ok_or_else(|| {
+                ToolError::InvalidInput(format!(
+                    "Unknown element ref \"{element_ref}\". Call browser_snapshot first to get fresh [eN] refs."
+                ))
+            })?;
+        let (coords, selected_label) = session
+            .client
+            .select_option_backend_node(backend_node_id, value)
+            .await?;
+        self.emit_action(session_id, "select", coords, Some(selected_label.clone()));
+        let meta = session.client.page_meta().await?;
+        let cfg = self.config();
+        let cancel = CancellationToken::new();
+        validate_post_nav_url(&session, &meta, cfg.allow_localhost, &cancel).await?;
+        session.set_meta(&meta);
+        Ok((meta, selected_label))
+    }
+
+    pub async fn wait_for(
+        &self,
+        session_id: &str,
+        text: Option<&str>,
+        text_gone: Option<&str>,
+        url_contains: Option<&str>,
+        timeout_ms: u64,
+        cancel: &CancellationToken,
+    ) -> Result<BrowserPageSummary, ToolError> {
+        let session = self.require_session(session_id).await?;
+        session.touch();
+        let meta = session
+            .client
+            .wait_for(text, text_gone, url_contains, timeout_ms, cancel)
+            .await?;
+        let cfg = self.config();
+        validate_post_nav_url(&session, &meta, cfg.allow_localhost, cancel).await?;
         session.set_meta(&meta);
         Ok(meta)
     }
@@ -629,11 +854,11 @@ impl BrowserManager {
         session.touch();
         let width = max_width.unwrap_or(DEFAULT_VIEWPORT_WIDTH);
         let height = max_height.unwrap_or(DEFAULT_VIEWPORT_HEIGHT);
-        let jpeg_quality = quality.unwrap_or(72);
+        let jpeg_quality = quality.unwrap_or(86);
 
         let (rx, initial) = session
             .client
-            .start_screencast(width, height, jpeg_quality)
+            .start_screencast(width, height, jpeg_quality, session.headless)
             .await?;
         let viewport = self.build_viewport_state(session_id, &session, true).await;
         let initial_frame =
@@ -660,10 +885,10 @@ impl BrowserManager {
     ) -> Result<(BrowserViewportState, Option<BrowserScreencastFrame>), ToolError> {
         let session = self.require_session(session_id).await?;
         session.touch();
-        let jpeg_quality = quality.unwrap_or(68);
+        let jpeg_quality = quality.unwrap_or(86);
         let frame = session
             .client
-            .resize_viewport(width, height, jpeg_quality)
+            .resize_viewport(width, height, jpeg_quality, session.headless)
             .await?;
         let streaming = session.client.is_screencast_active();
         let viewport = self
@@ -839,23 +1064,40 @@ impl BrowserManager {
         session.touch();
         let meta = session.client.page_meta().await?;
         session.set_meta(&meta);
+        let (viewport_width, viewport_height) = session
+            .client
+            .viewport_dimensions()
+            .await
+            .unwrap_or((DEFAULT_VIEWPORT_WIDTH, DEFAULT_VIEWPORT_HEIGHT));
         let png_bytes = session.client.capture_screenshot().await?;
         Ok(BrowserScreenshot {
             url: meta.url,
             title: meta.title,
             mime: "image/png".to_string(),
             png_bytes,
+            viewport_width,
+            viewport_height,
         })
     }
 
     pub async fn close_session(&self, session_id: &str) -> bool {
-        let removed = {
+        let (removed, remaining_shared) = {
             let mut map = self.inner.sessions.lock().await;
-            map.remove(session_id)
+            let removed = map.remove(session_id);
+            let remaining_shared = map
+                .values()
+                .filter(|s| s.shared_host.is_some() && s.client.is_alive())
+                .count();
+            (removed, remaining_shared)
         };
         if let Some(session) = removed {
             self.mark_session_inactive(session_id);
-            session.close().await;
+            let shutdown_shared = session.shared_host.is_some() && remaining_shared == 0;
+            if shutdown_shared {
+                let mut host_slot = self.inner.shared_persistent.lock().await;
+                host_slot.take();
+            }
+            session.close(shutdown_shared).await;
             true
         } else {
             false
@@ -867,9 +1109,23 @@ impl BrowserManager {
             let mut map = self.inner.sessions.lock().await;
             map.drain().map(|(_, s)| s).collect()
         };
+        let dangling_host = {
+            let mut host_slot = self.inner.shared_persistent.lock().await;
+            host_slot.take()
+        };
         self.clear_active_sessions();
+        let mut closed_shared_host = false;
         for session in drained {
-            session.close().await;
+            let should_shutdown_shared = session.shared_host.is_some() && !closed_shared_host;
+            if should_shutdown_shared {
+                closed_shared_host = true;
+            }
+            session.close(should_shutdown_shared).await;
+        }
+        if !closed_shared_host {
+            if let Some(host) = dangling_host {
+                host.terminate_gracefully().await;
+            }
         }
     }
 
@@ -889,6 +1145,8 @@ impl BrowserManager {
             current_title: StdMutex::new(String::new()),
             last_refs: StdMutex::new(HashMap::new()),
             process: None,
+            shared_host: None,
+            target_id: None,
             test_profile: ephemeral_dir.map(EphemeralProfileGuard::from_existing),
         });
         self.attach_nav_listener(session_id, &entry);
@@ -948,69 +1206,145 @@ impl BrowserManager {
                 ))
             })?;
 
-        let port = pick_ephemeral_loopback_port()?;
-        let cdp_port_guard = register_active_cdp_port(port);
-        let proxy = BrowserProxyHandle::start(cfg.allow_localhost).await?;
-        let profile = EphemeralProfileGuard::create(session_id).await?;
+        let use_persistent = cfg.profile_mode == BrowserProfileMode::Persistent
+            && self.inner.persistent_profile_dir.is_some();
 
-        let mut cmd = tokio::process::Command::new(&binary);
-        cmd.arg(format!("--remote-debugging-port={port}"))
-            .arg("--remote-debugging-address=127.0.0.1")
-            .arg(format!("--proxy-server={}", proxy.proxy_server_arg()))
-            .arg("--proxy-bypass-list=<-loopback>")
-            .arg("--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1")
-            .arg(format!("--user-data-dir={}", profile.dir.display()))
-            .arg("--no-first-run")
-            .arg("--no-default-browser-check")
-            .arg("--disable-background-networking")
-            .arg("--disable-extensions")
-            .arg("--disable-sync")
-            .arg("--window-size=1280,800");
-        if cfg.headless {
-            cmd.arg("--headless=new");
-        }
-        cmd.arg("about:blank")
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
-        #[cfg(windows)]
-        {
-            cmd.creation_flags(0x0800_0000);
-        }
-
-        let mut child = cmd.spawn().map_err(|err| {
-            ToolError::Execution(format!(
-                "Failed launching browser '{}': {err}",
-                binary.display()
-            ))
-        })?;
-        let guard = AcpProcessTreeGuard::attach(&child);
-        let stderr_buf = StderrRingBuffer::default();
-        if let Some(mut stderr) = child.stderr.take() {
-            let buf = stderr_buf.clone();
-            tokio::spawn(async move {
-                let mut chunk = [0u8; 4096];
-                loop {
-                    match stderr.read(&mut chunk).await {
-                        Ok(0) | Err(_) => break,
-                        Ok(n) => buf.push_bytes(&chunk[..n]),
-                    }
-                }
-            });
-        }
-
-        let proc_handle = BrowserProcessHandle {
-            child: StdMutex::new(Some(child)),
-            guard: StdMutex::new(guard),
-            cdp_port_guard: StdMutex::new(Some(cdp_port_guard)),
-            proxy: StdMutex::new(Some(proxy)),
-            profile,
-            stderr: stderr_buf,
+        let entry = if use_persistent {
+            let persistent_dir = self
+                .inner
+                .persistent_profile_dir
+                .clone()
+                .expect("checked above");
+            self.launch_or_attach_persistent_session(
+                session_id,
+                &binary,
+                &cfg,
+                persistent_dir,
+                cancel,
+            )
+            .await?
+        } else {
+            self.launch_ephemeral_session(session_id, &binary, &cfg, cancel)
+                .await?
         };
 
-        let ws_url = match discover_page_ws_url(port, cancel).await {
-            Ok(url) => url,
+        self.attach_nav_listener(session_id, &entry);
+
+        {
+            let mut map = self.inner.sessions.lock().await;
+            map.insert(session_id.to_string(), Arc::clone(&entry));
+        }
+        self.mark_session_active(session_id);
+        self.ensure_reaper_started();
+        Ok(entry)
+    }
+
+    async fn launch_or_attach_persistent_session(
+        &self,
+        _session_id: &str,
+        binary: &std::path::Path,
+        cfg: &BrowserConfig,
+        persistent_dir: PathBuf,
+        cancel: &CancellationToken,
+    ) -> Result<Arc<ManagedBrowserSession>, ToolError> {
+        let mut host_slot = self.inner.shared_persistent.lock().await;
+
+        let reuse_existing = host_slot
+            .as_ref()
+            .is_some_and(|h| h.is_running() && h.headless == cfg.headless);
+
+        let (host, target_id, ws_url) = if reuse_existing {
+            let host = Arc::clone(host_slot.as_ref().expect("checked above"));
+            host.set_allow_localhost(cfg.allow_localhost);
+            let (tid, ws) = create_new_page_target(host.port, cancel).await?;
+            (host, tid, ws)
+        } else {
+            if let Some(stale) = host_slot.take() {
+                stale.terminate_gracefully().await;
+            }
+            tokio::fs::create_dir_all(&persistent_dir)
+                .await
+                .map_err(|err| {
+                    ToolError::Execution(format!(
+                        "Failed creating persistent browser profile '{}': {err}",
+                        persistent_dir.display()
+                    ))
+                })?;
+
+            let (port, proc_handle) =
+                spawn_chromium_process(binary, &persistent_dir, None, cfg).await?;
+            let (tid, ws) = match discover_page_target(port, cancel).await {
+                Ok(found) => found,
+                Err(err) => {
+                    proc_handle.terminate_async().await;
+                    return Err(err);
+                }
+            };
+            let host = Arc::new(SharedPersistentHost {
+                port,
+                headless: cfg.headless,
+                process: proc_handle,
+            });
+            *host_slot = Some(Arc::clone(&host));
+            (host, tid, ws)
+        };
+
+        let client = match CdpClient::connect(&ws_url, DEFAULT_CDP_REQUEST_TIMEOUT).await {
+            Ok(c) => c,
+            Err(err) => {
+                if !reuse_existing {
+                    if let Some(h) = host_slot.take() {
+                        h.terminate_gracefully().await;
+                    }
+                } else {
+                    close_cdp_target(host.port, &target_id).await;
+                }
+                return Err(err);
+            }
+        };
+
+        if let Err(err) = client.enable_domains(cfg.allow_localhost).await {
+            if !reuse_existing {
+                client.close_browser().await;
+                if let Some(h) = host_slot.take() {
+                    h.terminate_gracefully().await;
+                }
+            } else {
+                client.close_page().await;
+                close_cdp_target(host.port, &target_id).await;
+            }
+            return Err(err);
+        }
+
+        Ok(Arc::new(ManagedBrowserSession {
+            client,
+            headless: cfg.headless,
+            started_at_ms: now_ms_i64(),
+            last_used_ms: AtomicU64::new(now_ms_u64()),
+            current_url: StdMutex::new(String::new()),
+            current_title: StdMutex::new(String::new()),
+            last_refs: StdMutex::new(HashMap::new()),
+            process: None,
+            shared_host: Some(host),
+            target_id: Some(target_id),
+            test_profile: None,
+        }))
+    }
+
+    async fn launch_ephemeral_session(
+        &self,
+        session_id: &str,
+        binary: &std::path::Path,
+        cfg: &BrowserConfig,
+        cancel: &CancellationToken,
+    ) -> Result<Arc<ManagedBrowserSession>, ToolError> {
+        let profile = EphemeralProfileGuard::create(session_id).await?;
+        let profile_dir = profile.dir.clone();
+        let (port, proc_handle) =
+            spawn_chromium_process(binary, &profile_dir, Some(profile), cfg).await?;
+
+        let (target_id, ws_url) = match discover_page_target(port, cancel).await {
+            Ok(found) => found,
             Err(err) => {
                 proc_handle.terminate_async().await;
                 return Err(err);
@@ -1031,7 +1365,7 @@ impl BrowserManager {
             return Err(err);
         }
 
-        let entry = Arc::new(ManagedBrowserSession {
+        Ok(Arc::new(ManagedBrowserSession {
             client,
             headless: cfg.headless,
             started_at_ms: now_ms_i64(),
@@ -1040,17 +1374,10 @@ impl BrowserManager {
             current_title: StdMutex::new(String::new()),
             last_refs: StdMutex::new(HashMap::new()),
             process: Some(proc_handle),
+            shared_host: None,
+            target_id: Some(target_id),
             test_profile: None,
-        });
-        self.attach_nav_listener(session_id, &entry);
-
-        {
-            let mut map = self.inner.sessions.lock().await;
-            map.insert(session_id.to_string(), Arc::clone(&entry));
-        }
-        self.mark_session_active(session_id);
-        self.ensure_reaper_started();
-        Ok(entry)
+        }))
     }
 
     fn ensure_reaper_started(&self) {
@@ -1068,6 +1395,7 @@ impl BrowserManager {
             loop {
                 interval.tick().await;
                 let mut expired = Vec::new();
+                let remaining_shared;
                 {
                     let mut map = manager.inner.sessions.lock().await;
                     let stale_keys: Vec<_> = map
@@ -1085,13 +1413,100 @@ impl BrowserManager {
                             expired.push(session);
                         }
                     }
+                    remaining_shared = map
+                        .values()
+                        .filter(|s| s.shared_host.is_some() && s.client.is_alive())
+                        .count();
                 }
+                let mut closed_shared_host = false;
                 for session in expired {
-                    session.close().await;
+                    let should_shutdown_shared = session.shared_host.is_some()
+                        && remaining_shared == 0
+                        && !closed_shared_host;
+                    if should_shutdown_shared {
+                        closed_shared_host = true;
+                        let mut host_slot = manager.inner.shared_persistent.lock().await;
+                        host_slot.take();
+                    }
+                    session.close(should_shutdown_shared).await;
                 }
             }
         });
     }
+}
+
+async fn spawn_chromium_process(
+    binary: &std::path::Path,
+    profile_dir: &std::path::Path,
+    ephemeral_guard: Option<EphemeralProfileGuard>,
+    cfg: &BrowserConfig,
+) -> Result<(u16, BrowserProcessHandle), ToolError> {
+    let port = pick_ephemeral_loopback_port()?;
+    let cdp_port_guard = register_active_cdp_port(port);
+    let proxy = BrowserProxyHandle::start(cfg.allow_localhost).await?;
+
+    let mut cmd = tokio::process::Command::new(binary);
+    cmd.arg(format!("--remote-debugging-port={port}"))
+        .arg("--remote-debugging-address=127.0.0.1")
+        .arg(format!("--proxy-server={}", proxy.proxy_server_arg()))
+        .arg("--proxy-bypass-list=<-loopback>")
+        .arg("--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1")
+        .arg(format!("--user-data-dir={}", profile_dir.display()))
+        .arg("--no-first-run")
+        .arg("--no-default-browser-check")
+        .arg("--disable-background-networking")
+        .arg("--disable-extensions")
+        .arg("--disable-sync")
+        .arg("--window-size=1280,800");
+    if cfg.headless {
+        cmd.arg("--headless=new");
+    } else {
+        // Suppress Chromium's noisy "unsupported command-line flag: --host-resolver-rules"
+        // infobar in visible windows while keeping SSRF DNS pinning, sandbox, and TLS intact.
+        cmd.arg("--test-type");
+    }
+    cmd.arg("about:blank")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    #[cfg(windows)]
+    {
+        cmd.creation_flags(0x0800_0000);
+    }
+
+    let mut child = cmd.spawn().map_err(|err| {
+        ToolError::Execution(format!(
+            "Failed launching browser '{}': {err}",
+            binary.display()
+        ))
+    })?;
+    let guard = AcpProcessTreeGuard::attach(&child);
+    let stderr_buf = StderrRingBuffer::default();
+    if let Some(mut stderr) = child.stderr.take() {
+        let buf = stderr_buf.clone();
+        tokio::spawn(async move {
+            let mut chunk = [0u8; 4096];
+            loop {
+                match stderr.read(&mut chunk).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => buf.push_bytes(&chunk[..n]),
+                }
+            }
+        });
+    }
+
+    Ok((
+        port,
+        BrowserProcessHandle {
+            child: StdMutex::new(Some(child)),
+            guard: StdMutex::new(guard),
+            cdp_port_guard: StdMutex::new(Some(cdp_port_guard)),
+            proxy: StdMutex::new(Some(proxy)),
+            profile: ephemeral_guard,
+            stderr: stderr_buf,
+        },
+    ))
 }
 
 async fn validate_post_nav_url(
@@ -1134,7 +1549,10 @@ fn pick_ephemeral_loopback_port() -> Result<u16, ToolError> {
         .map_err(|err| ToolError::Execution(format!("Failed reading ephemeral CDP port: {err}")))
 }
 
-async fn discover_page_ws_url(port: u16, cancel: &CancellationToken) -> Result<String, ToolError> {
+async fn discover_page_target(
+    port: u16,
+    cancel: &CancellationToken,
+) -> Result<(String, String), ToolError> {
     let http = reqwest::Client::builder()
         .no_proxy()
         .connect_timeout(Duration::from_secs(2))
@@ -1153,17 +1571,17 @@ async fn discover_page_ws_url(port: u16, cancel: &CancellationToken) -> Result<S
         }
         if let Ok(resp) = http.get(&list_url).send().await {
             if let Ok(targets) = resp.json::<Vec<Value>>().await {
-                if let Some(ws) = targets.iter().find_map(|t| {
+                if let Some((id, ws)) = targets.iter().find_map(|t| {
                     let is_page = t.get("type").and_then(Value::as_str) == Some("page");
                     if is_page {
-                        t.get("webSocketDebuggerUrl")
-                            .and_then(Value::as_str)
-                            .map(str::to_string)
+                        let id = t.get("id").and_then(Value::as_str)?;
+                        let ws = t.get("webSocketDebuggerUrl").and_then(Value::as_str)?;
+                        Some((id.to_string(), ws.to_string()))
                     } else {
                         None
                     }
                 }) {
-                    return Ok(ws);
+                    return Ok((id, ws));
                 }
             }
         }
@@ -1177,6 +1595,61 @@ async fn discover_page_ws_url(port: u16, cancel: &CancellationToken) -> Result<S
     Err(ToolError::Execution(format!(
         "Timed out waiting for Chromium CDP endpoint on 127.0.0.1:{port}"
     )))
+}
+
+async fn create_new_page_target(
+    port: u16,
+    cancel: &CancellationToken,
+) -> Result<(String, String), ToolError> {
+    if cancel.is_cancelled() {
+        return Err(ToolError::Cancelled);
+    }
+    let http = reqwest::Client::builder()
+        .no_proxy()
+        .connect_timeout(Duration::from_secs(3))
+        .timeout(Duration::from_secs(4))
+        .build()
+        .map_err(|err| ToolError::Execution(format!("Failed building CDP target client: {err}")))?;
+
+    let new_url = format!("http://127.0.0.1:{port}/json/new?about:blank");
+    // Chromium >= 111 requires PUT for /json/new; fall back to GET for older builds.
+    let resp = match http.put(&new_url).send().await {
+        Ok(r) if r.status().is_success() => r,
+        _ => http.get(&new_url).send().await.map_err(|err| {
+            ToolError::Execution(format!(
+                "Failed creating new CDP tab on 127.0.0.1:{port}: {err}"
+            ))
+        })?,
+    };
+    let val = resp.json::<Value>().await.map_err(|err| {
+        ToolError::Execution(format!("Failed parsing new CDP tab response: {err}"))
+    })?;
+    let id = val
+        .get("id")
+        .and_then(Value::as_str)
+        .ok_or_else(|| ToolError::Execution("CDP /json/new returned no target id".to_string()))?
+        .to_string();
+    let ws = val
+        .get("webSocketDebuggerUrl")
+        .and_then(Value::as_str)
+        .ok_or_else(|| {
+            ToolError::Execution("CDP /json/new returned no webSocketDebuggerUrl".to_string())
+        })?
+        .to_string();
+    Ok((id, ws))
+}
+
+async fn close_cdp_target(port: u16, target_id: &str) {
+    let Ok(http) = reqwest::Client::builder()
+        .no_proxy()
+        .connect_timeout(Duration::from_secs(1))
+        .timeout(Duration::from_secs(2))
+        .build()
+    else {
+        return;
+    };
+    let close_url = format!("http://127.0.0.1:{port}/json/close/{target_id}");
+    let _ = http.get(&close_url).send().await;
 }
 
 fn now_ms_u64() -> u64 {

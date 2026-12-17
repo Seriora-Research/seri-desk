@@ -1052,6 +1052,237 @@ const BLOCKED_OS_OPEN_EXTENSIONS: &[&str] = &[
 ];
 
 const ALLOWED_DATA_DIR_OS_OPEN_SUBDIRS: &[&str] = &["memories", "artifacts", "exports"];
+const MAX_FILE_PREVIEW_BYTES: usize = 1_048_576;
+
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceFilePreview {
+    pub path: String,
+    pub relative_path: String,
+    pub root_name: Option<String>,
+    pub file_name: String,
+    pub language: String,
+    pub content: String,
+    pub line_count: u32,
+    pub size_bytes: u32,
+    pub truncated: bool,
+    pub is_binary: bool,
+}
+
+fn collect_authorized_file_roots(
+    state: &AppState,
+    preferred_project_id: Option<&str>,
+) -> (Vec<std::path::PathBuf>, Vec<std::path::PathBuf>) {
+    let mut preferred: Vec<std::path::PathBuf> = Vec::new();
+    let mut all_allowed: Vec<std::path::PathBuf> = Vec::new();
+
+    let base_data_dir =
+        std::fs::canonicalize(&state.data_dir).unwrap_or_else(|_| state.data_dir.clone());
+    for subdir in ALLOWED_DATA_DIR_OS_OPEN_SUBDIRS {
+        let sub = base_data_dir.join(subdir);
+        let canon = std::fs::canonicalize(&sub).unwrap_or(sub);
+        all_allowed.push(canon);
+    }
+
+    if let Ok(projects) = state.db.list_projects(true) {
+        for project in projects {
+            let is_preferred = preferred_project_id.is_some_and(|pid| pid == project.id);
+            for root in project.roots {
+                let pb = std::path::PathBuf::from(&root);
+                let canon = std::fs::canonicalize(&pb).unwrap_or(pb);
+                if is_preferred {
+                    preferred.push(canon.clone());
+                }
+                all_allowed.push(canon);
+            }
+        }
+    }
+
+    (preferred, all_allowed)
+}
+
+fn detect_preview_language(path: &std::path::Path) -> String {
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if file_name == "dockerfile" || file_name.starts_with("dockerfile.") {
+        return "sh".to_string();
+    }
+    if file_name == "cargo.lock" || file_name == "cargo.toml" {
+        return "toml".to_string();
+    }
+    match path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("rs") => "rust",
+        Some("ts" | "mts" | "cts") => "ts",
+        Some("tsx") => "tsx",
+        Some("js" | "mjs" | "cjs") => "js",
+        Some("jsx") => "jsx",
+        Some("py" | "pyi") => "python",
+        Some("json" | "jsonc") => "json",
+        Some("toml") => "toml",
+        Some("yaml" | "yml") => "yaml",
+        Some("md" | "mdx") => "md",
+        Some("css" | "scss" | "less") => "css",
+        Some("html" | "htm" | "xml" | "svg") => "html",
+        Some("sql") => "sql",
+        Some("sh" | "bash" | "zsh") => "bash",
+        Some("ps1" | "psm1") => "powershell",
+        Some("go") => "go",
+        Some("java") => "java",
+        Some("c" | "h") => "c",
+        Some("cpp" | "cc" | "cxx" | "hpp") => "cpp",
+        _ => "text",
+    }
+    .to_string()
+}
+
+pub(crate) fn read_workspace_file_preview_impl(
+    state: &AppState,
+    project_id: Option<&str>,
+    raw_path: &str,
+) -> Result<WorkspaceFilePreview, String> {
+    let trimmed = raw_path.trim();
+    if trimmed.is_empty() || trimmed.contains('\0') {
+        return Err("File path cannot be empty.".to_string());
+    }
+
+    let (preferred_roots, all_allowed) = collect_authorized_file_roots(state, project_id);
+
+    let normalized_input = trimmed.trim_start_matches("./").trim_start_matches(".\\");
+    let raw_pb = std::path::PathBuf::from(normalized_input);
+
+    let canonical = if raw_pb.is_absolute() {
+        std::fs::canonicalize(&raw_pb)
+            .map_err(|err| format!("Cannot open file '{}': {err}", raw_pb.display()))?
+    } else {
+        let mut resolved = None;
+        for root in preferred_roots.iter().chain(all_allowed.iter()) {
+            let candidate = root.join(&raw_pb);
+            if let Ok(canon) = std::fs::canonicalize(&candidate) {
+                resolved = Some(canon);
+                break;
+            }
+        }
+        resolved
+            .ok_or_else(|| format!("File '{trimmed}' was not found in the active workspace."))?
+    };
+
+    if !canonical.exists() {
+        return Err(format!("File '{}' does not exist.", canonical.display()));
+    }
+    if canonical.is_dir() {
+        return Err(format!(
+            "'{}' is a directory, not a file.",
+            canonical.display()
+        ));
+    }
+    if !seri_tools::safety::is_inside_roots(&canonical, &all_allowed) {
+        return Err(format!(
+            "Refusing to read '{}' outside authorized project workspaces.",
+            canonical.display()
+        ));
+    }
+
+    let meta = std::fs::metadata(&canonical)
+        .map_err(|err| format!("Failed reading file metadata: {err}"))?;
+    let total_size = meta.len();
+
+    use std::io::Read as _;
+    let mut file = std::fs::File::open(&canonical)
+        .map_err(|err| format!("Failed opening file '{}': {err}", canonical.display()))?;
+    let mut buf = Vec::with_capacity(
+        usize::try_from(total_size)
+            .unwrap_or(MAX_FILE_PREVIEW_BYTES)
+            .min(MAX_FILE_PREVIEW_BYTES + 1),
+    );
+    file.by_ref()
+        .take((MAX_FILE_PREVIEW_BYTES + 1) as u64)
+        .read_to_end(&mut buf)
+        .map_err(|err| format!("Failed reading file '{}': {err}", canonical.display()))?;
+
+    let truncated = buf.len() > MAX_FILE_PREVIEW_BYTES;
+    if truncated {
+        buf.truncate(MAX_FILE_PREVIEW_BYTES);
+    }
+
+    let probe_len = buf.len().min(8_192);
+    let is_binary = buf[..probe_len].contains(&0);
+
+    let (content, line_count) = if is_binary {
+        (String::new(), 0)
+    } else {
+        let raw_text = String::from_utf8_lossy(&buf);
+        let normalized = raw_text.replace("\r\n", "\n").replace('\r', "\n");
+        let count = if normalized.is_empty() {
+            0
+        } else {
+            u32::try_from(normalized.split('\n').count()).unwrap_or(u32::MAX)
+        };
+        (normalized, count)
+    };
+
+    let mut matched_root: Option<&std::path::PathBuf> = None;
+    for root in preferred_roots.iter().chain(all_allowed.iter()) {
+        if canonical.starts_with(root) {
+            matched_root = Some(root);
+            break;
+        }
+    }
+
+    let root_name = matched_root
+        .and_then(|r| r.file_name())
+        .and_then(|n| n.to_str())
+        .map(str::to_string);
+    let relative_path = matched_root
+        .and_then(|r| canonical.strip_prefix(r).ok())
+        .map(|rel| rel.to_string_lossy().replace('\\', "/"))
+        .unwrap_or_else(|| canonical.to_string_lossy().replace('\\', "/"));
+    let file_name = canonical
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(trimmed)
+        .to_string();
+    let language = detect_preview_language(&canonical);
+
+    // Strip Windows extended-length verbatim prefix (\\?\) for clean UI display/copy.
+    let clean_abs = {
+        let s = canonical.to_string_lossy().to_string();
+        s.strip_prefix(r"\\?\").unwrap_or(&s).to_string()
+    };
+
+    Ok(WorkspaceFilePreview {
+        path: clean_abs,
+        relative_path,
+        root_name,
+        file_name,
+        language,
+        content,
+        line_count,
+        size_bytes: u32::try_from(total_size).unwrap_or(u32::MAX),
+        truncated,
+        is_binary,
+    })
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn read_workspace_file_preview(
+    state: State<'_, AppState>,
+    project_id: Option<String>,
+    path: String,
+) -> Result<WorkspaceFilePreview, String> {
+    run_blocking(&state, move |state| {
+        read_workspace_file_preview_impl(&state, project_id.as_deref(), &path)
+    })
+    .await
+}
 
 pub(crate) fn validate_open_path_in_os(
     state: &AppState,
@@ -1872,6 +2103,7 @@ pub(crate) async fn update_browser_config_impl(
         enabled: config.enabled,
         headless: config.headless,
         allow_localhost: config.allow_localhost,
+        profile_mode: config.profile_mode,
         custom_binary_path,
     };
     let value = serde_json::to_value(&normalized).map_err(|err| err.to_string())?;
@@ -1898,6 +2130,46 @@ pub async fn update_browser_config(
     config: BrowserConfig,
 ) -> Result<BrowserRuntimeStatus, String> {
     update_browser_config_impl(&state, config).await
+}
+
+pub(crate) async fn clear_browser_profile_data_impl(
+    state: &AppState,
+) -> Result<BrowserRuntimeStatus, String> {
+    let active_ids: Vec<String> = state
+        .browser
+        .status()
+        .await
+        .active_sessions
+        .into_iter()
+        .map(|s| s.session_id)
+        .collect();
+    for sid in &active_ids {
+        state.stop_browser_screencast_task(sid).await;
+    }
+    state
+        .browser
+        .clear_persistent_profile_data()
+        .await
+        .map_err(|err| err.to_string())?;
+    for sid in active_ids {
+        state.emit_ui_event(
+            BROWSER_STATE_CHANGED_EVENT,
+            &BrowserStateChangedPayload {
+                session_id: sid,
+                active: false,
+                current_url: None,
+            },
+        );
+    }
+    Ok(state.browser.status().await)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn clear_browser_profile_data(
+    state: State<'_, AppState>,
+) -> Result<BrowserRuntimeStatus, String> {
+    clear_browser_profile_data_impl(&state).await
 }
 
 #[tauri::command]
@@ -1940,7 +2212,7 @@ pub async fn start_browser_screencast(
 
     let (viewport, mut rx, initial_frame) = state
         .browser
-        .start_screencast(&trimmed, max_width, max_height, Some(68))
+        .start_screencast(&trimmed, max_width, max_height, Some(86))
         .await
         .map_err(|err| err.to_string())?;
 
@@ -2078,7 +2350,7 @@ pub async fn browser_resize_viewport(
     }
     let (viewport, frame) = state
         .browser
-        .resize_viewport(trimmed_sid, width, height, Some(68))
+        .resize_viewport(trimmed_sid, width, height, Some(86))
         .await
         .map_err(|err| err.to_string())?;
     if let Some(f) = frame {
@@ -3342,6 +3614,53 @@ mod tests {
                 "expected data_dir/{subdir}/report.txt to be allowed"
             );
         }
+    }
+
+    #[test]
+    fn read_workspace_file_preview_resolves_relative_and_absolute_paths_and_enforces_boundary() {
+        let (dir, state) = test_state();
+        let project_dir = tempdir().unwrap();
+        let project = state
+            .db
+            .create_project(seri_storage::models::CreateProjectInput {
+                name: "CodePreviewTest".to_string(),
+                roots: vec![project_dir.path().to_string_lossy().to_string()],
+            })
+            .unwrap();
+
+        let nested = project_dir.path().join("src").join("prompt.rs");
+        std::fs::create_dir_all(nested.parent().unwrap()).unwrap();
+        std::fs::write(&nested, "pub fn hi() {\r\n    println!(\"ok\");\r\n}\r\n").unwrap();
+
+        let rel_preview =
+            read_workspace_file_preview_impl(&state, Some(&project.id), "src/prompt.rs").unwrap();
+        assert_eq!(rel_preview.file_name, "prompt.rs");
+        assert_eq!(rel_preview.relative_path, "src/prompt.rs");
+        assert_eq!(rel_preview.language, "rust");
+        assert_eq!(rel_preview.line_count, 4);
+        assert!(!rel_preview.truncated);
+        assert!(!rel_preview.is_binary);
+        assert!(!rel_preview.content.contains('\r'));
+
+        let abs_preview =
+            read_workspace_file_preview_impl(&state, Some(&project.id), &nested.to_string_lossy())
+                .unwrap();
+        assert_eq!(abs_preview.relative_path, "src/prompt.rs");
+
+        // Binary files are detected cleanly without corrupting UI state.
+        let bin_file = project_dir.path().join("asset.bin");
+        std::fs::write(&bin_file, [0u8, 1, 2, 3, 0, 255]).unwrap();
+        let bin_preview =
+            read_workspace_file_preview_impl(&state, Some(&project.id), "asset.bin").unwrap();
+        assert!(bin_preview.is_binary);
+        assert!(bin_preview.content.is_empty());
+
+        // Outside workspace (e.g. seri.db) is strictly rejected.
+        let db_path = dir.path().join("seri.db");
+        let err =
+            read_workspace_file_preview_impl(&state, Some(&project.id), &db_path.to_string_lossy())
+                .unwrap_err();
+        assert!(err.contains("outside authorized"), "unexpected err: {err}");
     }
 
     #[tokio::test]

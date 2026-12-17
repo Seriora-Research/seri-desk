@@ -451,12 +451,34 @@ export function createStoreSliceContext(
         },
       }));
     } else if (event.type === "interrupt-requested") {
-      set((state) => ({
-        pendingInterruptBySession: {
+      set((state) => {
+        const nextPending = {
           ...state.pendingInterruptBySession,
           [sessionId]: event.request,
-        },
-      }));
+        };
+        if (event.request.kind === "browser-handoff") {
+          const nextUrls = event.request.currentUrl
+            ? {
+                ...state.activeBrowserUrlBySession,
+                [sessionId]: event.request.currentUrl,
+              }
+            : state.activeBrowserUrlBySession;
+          const nextDismissed = { ...state.browserSplitDismissedBySession };
+          delete nextDismissed[sessionId];
+          const isActiveSession = state.activeSessionId === sessionId;
+          return {
+            pendingInterruptBySession: nextPending,
+            activeBrowserUrlBySession: nextUrls,
+            browserSplitDismissedBySession: nextDismissed,
+            browserSplitOpen: isActiveSession ? true : state.browserSplitOpen,
+            splitSessionId: isActiveSession ? null : state.splitSessionId,
+            activeCodeFilePath: isActiveSession ? null : state.activeCodeFilePath,
+          };
+        }
+        return {
+          pendingInterruptBySession: nextPending,
+        };
+      });
     } else if (event.type === "interrupt-resolved") {
       set((state) => {
         const current = state.pendingInterruptBySession[sessionId];

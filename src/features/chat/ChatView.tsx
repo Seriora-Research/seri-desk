@@ -186,9 +186,10 @@ export function ChatView() {
   const forkFromMessage = useAppSelector((s) => s.forkFromMessage);
   const undoToMessage = useAppSelector((s) => s.undoToMessage);
   const resolveInterrupt = useAppSelector((s) => s.resolveInterrupt);
-  const openPathInOs = useAppSelector((s) => s.openPathInOs);
+  const openCodeFile = useAppSelector((s) => s.openCodeFile);
   const selectSession = useAppSelector((s) => s.selectSession);
   const setSplitSessionId = useAppSelector((s) => s.setSplitSessionId);
+  const openBrowserSplit = useAppSelector((s) => s.openBrowserSplit);
   const approveAndExecutePlan = useAppSelector((s) => s.approveAndExecutePlan);
   const requestPlanChanges = useAppSelector((s) => s.requestPlanChanges);
   const declinePlan = useAppSelector((s) => s.declinePlan);
@@ -247,9 +248,9 @@ export function ChatView() {
   );
   const handleOpenFile = useCallback(
     (path: string) => {
-      void openPathInOs(path);
+      openCodeFile(path);
     },
-    [openPathInOs],
+    [openCodeFile],
   );
   const handleOpenChildSession = useCallback(
     (sessionId: string, projectId: string) => {
@@ -759,6 +760,7 @@ export function ChatView() {
                       (activeSession?.projectId ?? activeProjectId) === GENERAL_PROJECT_ID
                     }
                     onOpenPermissions={() => openSettings("permissions")}
+                    onFocusBrowser={openBrowserSplit}
                   />
                 </Suspense>
               )}
