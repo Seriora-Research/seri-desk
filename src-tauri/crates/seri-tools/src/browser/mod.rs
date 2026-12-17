@@ -1535,4 +1535,126 @@ mod tests {
         assert!(methods.contains(&"Input.insertText".to_string()));
         assert!(!nav_urls.lock().unwrap().is_empty());
     }
+
+    #[tokio::test]
+    async fn visible_window_screencast_clears_device_metrics_and_respects_maximized_state() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let ws_url = format!("ws://{addr}/devtools/page/visible");
+
+        let recorded_methods: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let recorded_clone = Arc::clone(&recorded_methods);
+        let window_state: Arc<Mutex<String>> = Arc::new(Mutex::new("normal".to_string()));
+        let state_clone = Arc::clone(&window_state);
+        let sample_jpeg_b64 = base64::engine::general_purpose::STANDARD.encode(b"\xff\xd8\xff\xd9");
+
+        let server_task = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+            let (mut write, mut read) = ws.split();
+
+            while let Some(Ok(Message::Text(text))) = read.next().await {
+                let req: Value = serde_json::from_str(&text).unwrap();
+                let id = req.get("id").and_then(Value::as_u64).unwrap();
+                let method = req.get("method").and_then(Value::as_str).unwrap_or("");
+                recorded_clone.lock().unwrap().push(method.to_string());
+
+                let result = match method {
+                    "Browser.getWindowForTarget" => {
+                        let st = state_clone.lock().unwrap().clone();
+                        json!({
+                            "windowId": 42,
+                            "bounds": {
+                                "width": 800,
+                                "height": 700,
+                                "windowState": st
+                            }
+                        })
+                    }
+                    "Runtime.evaluate" => {
+                        let expr = req
+                            .pointer("/params/expression")
+                            .and_then(Value::as_str)
+                            .unwrap_or("");
+                        if expr.contains("outerWidth") {
+                            json!({
+                                "result": {
+                                    "value": {
+                                        "innerW": 784,
+                                        "innerH": 604,
+                                        "outerW": 800,
+                                        "outerH": 700,
+                                        "availW": 1920,
+                                        "availH": 1040
+                                    }
+                                }
+                            })
+                        } else {
+                            json!({ "result": { "value": { "w": 1100, "h": 900 } } })
+                        }
+                    }
+                    "Page.captureScreenshot" => json!({ "data": sample_jpeg_b64 }),
+                    "Browser.close" => {
+                        let reply = json!({ "id": id, "result": {} }).to_string();
+                        let _ = write.send(Message::Text(reply.into())).await;
+                        break;
+                    }
+                    _ => json!({}),
+                };
+
+                let reply = json!({ "id": id, "result": result }).to_string();
+                write.send(Message::Text(reply.into())).await.unwrap();
+            }
+        });
+
+        let client = CdpClient::connect(&ws_url, Duration::from_secs(5))
+            .await
+            .unwrap();
+        client.enable_domains(true).await.unwrap();
+
+        // Visible window mode: emulate_viewport = false
+        let (_rx, _) = client.start_screencast(1080, 880, 72, false).await.unwrap();
+        let _ = client.resize_viewport(1100, 900, 68, false).await.unwrap();
+        let _ = client.refresh_screencast_after_navigation().await;
+
+        let normal_bounds_calls = recorded_methods
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|m| m.as_str() == "Browser.setWindowBounds")
+            .count();
+        assert!(
+            normal_bounds_calls >= 1,
+            "expected native window resize while windowState is normal"
+        );
+
+        // Once maximized, resize_viewport must NOT shrink or override the native Edge window.
+        *window_state.lock().unwrap() = "maximized".to_string();
+        let _ = client.resize_viewport(760, 900, 68, false).await.unwrap();
+
+        let after_max_bounds_calls = recorded_methods
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|m| m.as_str() == "Browser.setWindowBounds")
+            .count();
+        assert_eq!(
+            after_max_bounds_calls, normal_bounds_calls,
+            "maximized visible window must not be resized back to split-pane dimensions"
+        );
+
+        client.stop_screencast().await;
+        client.close_browser().await;
+        let _ = tokio::time::timeout(Duration::from_secs(2), server_task).await;
+
+        let methods = recorded_methods.lock().unwrap();
+        assert!(
+            !methods.contains(&"Emulation.setDeviceMetricsOverride".to_string()),
+            "visible window mode must never lock Emulation.setDeviceMetricsOverride: {methods:?}"
+        );
+        assert!(
+            methods.contains(&"Emulation.clearDeviceMetricsOverride".to_string()),
+            "expected Emulation.clearDeviceMetricsOverride in visible mode"
+        );
+    }
 }

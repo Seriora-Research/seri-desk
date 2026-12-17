@@ -61,6 +61,22 @@ function computeTargetViewport(stageW: number, stageH: number): { width: number;
   return { width, height };
 }
 
+function fitViewportInStage(
+  stageW: number,
+  stageH: number,
+  vpW: number,
+  vpH: number,
+): { width: number; height: number } | null {
+  if (stageW <= 0 || stageH <= 0 || vpW <= 0 || vpH <= 0) {
+    return null;
+  }
+  const scale = Math.min(stageW / vpW, stageH / vpH);
+  return {
+    width: Math.max(1, Math.round(vpW * scale)),
+    height: Math.max(1, Math.round(vpH * scale)),
+  };
+}
+
 function normalizeUserUrl(raw: string): string {
   const trimmed = raw.trim();
   if (!trimmed) return "";
@@ -157,6 +173,7 @@ export function BrowserSplitPane({ sessionId }: { sessionId: string }) {
     width: 1024,
     height: 800,
   });
+  const [stageSize, setStageSize] = useState<{ width: number; height: number } | null>(null);
   const [streamError, setStreamError] = useState<string | null>(null);
   const [cursor, setCursor] = useState<AgentCursorState>({
     visible: false,
@@ -177,6 +194,7 @@ export function BrowserSplitPane({ sessionId }: { sessionId: string }) {
   const lastRequestedViewportRef = useRef<{ width: number; height: number } | null>(null);
   const resizingRef = useRef(false);
   resizingRef.current = resizing;
+  const wasResizingRef = useRef(false);
   const hasFrameRef = useRef(false);
   const lastMoveSentRef = useRef(0);
   const wheelPendingRef = useRef<{ x: number; y: number; dx: number; dy: number } | null>(null);
@@ -259,18 +277,14 @@ export function BrowserSplitPane({ sessionId }: { sessionId: string }) {
       sectionRef.current?.style.setProperty("--browser-split-width", `${next}px`);
     };
     const handlePointerUp = () => {
-      setResizing(false);
       const finalWidth = latestWidthRef.current;
       setPaneWidthPx(finalWidth);
-      sectionRef.current?.style.removeProperty("--browser-split-width");
+      setResizing(false);
       try {
         window.localStorage.setItem(BROWSER_SPLIT_WIDTH_KEY, String(finalWidth));
       } catch {
         // Ignore storage errors.
       }
-      window.requestAnimationFrame(() => {
-        void syncViewportToStage(true);
-      });
     };
     document.body.style.cursor = "col-resize";
     document.body.style.userSelect = "none";
@@ -282,14 +296,54 @@ export function BrowserSplitPane({ sessionId }: { sessionId: string }) {
       window.removeEventListener("pointermove", handlePointerMove);
       window.removeEventListener("pointerup", handlePointerUp);
     };
+  }, [resizing]);
+
+  // Clear temporary CSS drag width after React commits paneWidthPx and force CDP reflow.
+  useEffect(() => {
+    if (resizing) {
+      wasResizingRef.current = true;
+      return;
+    }
+    sectionRef.current?.style.removeProperty("--browser-split-width");
+    const rect = stageRef.current?.getBoundingClientRect();
+    if (rect && rect.width > 0 && rect.height > 0) {
+      const nextW = Math.round(rect.width);
+      const nextH = Math.round(rect.height);
+      setStageSize((prev) =>
+        prev && prev.width === nextW && prev.height === nextH
+          ? prev
+          : { width: nextW, height: nextH },
+      );
+    }
+    if (wasResizingRef.current) {
+      wasResizingRef.current = false;
+      const raf = window.requestAnimationFrame(() => {
+        void syncViewportToStage(true);
+      });
+      return () => window.cancelAnimationFrame(raf);
+    }
   }, [resizing, syncViewportToStage]);
 
-  // Dynamic responsive reflow when window resizes or sidebar toggles
+  // Dynamic responsive reflow when window resizes, pane resizes, or sidebar toggles
   useEffect(() => {
     const stage = stageRef.current;
     if (!stage || typeof ResizeObserver === "undefined") return;
     let timer: number | null = null;
+    const syncStageRect = () => {
+      const rect = stage.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        const nextW = Math.round(rect.width);
+        const nextH = Math.round(rect.height);
+        setStageSize((prev) =>
+          prev && prev.width === nextW && prev.height === nextH
+            ? prev
+            : { width: nextW, height: nextH },
+        );
+      }
+    };
+    syncStageRect();
     const observer = new ResizeObserver(() => {
+      syncStageRect();
       if (resizingRef.current) return;
       if (timer !== null) window.clearTimeout(timer);
       timer = window.setTimeout(() => {
@@ -473,6 +527,16 @@ export function BrowserSplitPane({ sessionId }: { sessionId: string }) {
         if (viewport.url) {
           setUrlDraft(viewport.url);
         }
+        const postRect = stageRef.current?.getBoundingClientRect();
+        if (postRect && postRect.width >= 200 && postRect.height >= 200) {
+          const postTarget = computeTargetViewport(postRect.width, postRect.height);
+          if (
+            Math.abs(postTarget.width - target.width) >= 20 ||
+            Math.abs(postTarget.height - target.height) >= 20
+          ) {
+            void syncViewportToStage(true);
+          }
+        }
       } catch (err) {
         if (!disposed) {
           setStreamError(formatError(err));
@@ -509,7 +573,7 @@ export function BrowserSplitPane({ sessionId }: { sessionId: string }) {
       }
       void stopBrowserScreencast(sessionId).catch(() => {});
     };
-  }, [sessionId, startBrowserScreencast, stopBrowserScreencast]);
+  }, [sessionId, startBrowserScreencast, stopBrowserScreencast, syncViewportToStage]);
 
   const toViewportCoords = useCallback((clientX: number, clientY: number) => {
     const canvas = canvasRef.current;
@@ -784,6 +848,9 @@ export function BrowserSplitPane({ sessionId }: { sessionId: string }) {
   );
 
   const isSecure = urlDraft.startsWith("https://");
+  const fittedCanvasBox = stageSize
+    ? fitViewportInStage(stageSize.width, stageSize.height, viewportSize.width, viewportSize.height)
+    : null;
 
   return (
     <section
@@ -952,7 +1019,11 @@ export function BrowserSplitPane({ sessionId }: { sessionId: string }) {
         </div>
 
         <div
-          style={{ aspectRatio: `${viewportSize.width} / ${viewportSize.height}` }}
+          style={
+            fittedCanvasBox
+              ? { width: `${fittedCanvasBox.width}px`, height: `${fittedCanvasBox.height}px` }
+              : { aspectRatio: `${viewportSize.width} / ${viewportSize.height}` }
+          }
           className={`relative max-h-full max-w-full overflow-hidden bg-black/95 transition-[box-shadow] duration-200 ${
             interactive ? "ring-1 ring-inset ring-[var(--ds-text-primary)]/35" : ""
           }`}

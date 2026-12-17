@@ -45,7 +45,7 @@ struct CdpClientInner {
     load_gen: AtomicU64,
     load_notify: Notify,
     screencast_tx: Mutex<Option<mpsc::Sender<CdpScreencastFrame>>>,
-    screencast_params: Mutex<Option<(u32, u32, u8)>>,
+    screencast_params: Mutex<Option<(u32, u32, u8, bool)>>,
     on_nav_url: Mutex<Option<CdpNavUrlCallback>>,
 }
 
@@ -269,6 +269,7 @@ impl CdpClient {
                     Duration::from_secs(3),
                 )
                 .await;
+            tokio::time::sleep(Duration::from_millis(50)).await;
         } else {
             // In visible (non-headless) windows, never lock the viewport with device metrics
             // override so resizing/maximizing the native browser window scales pages full-width.
@@ -279,7 +280,19 @@ impl CdpClient {
                     Duration::from_secs(2),
                 )
                 .await;
+            if self
+                .resize_native_window_if_normal(clamped_w, clamped_h)
+                .await
+            {
+                tokio::time::sleep(Duration::from_millis(60)).await;
+            }
         }
+
+        let (cast_w, cast_h) = if emulate_viewport {
+            (clamped_w, clamped_h)
+        } else {
+            (1920, 1440)
+        };
 
         let (tx, rx) = mpsc::channel::<CdpScreencastFrame>(2);
         {
@@ -287,7 +300,7 @@ impl CdpClient {
             *slot = Some(tx);
         }
         if let Ok(mut params_slot) = self.inner.screencast_params.lock() {
-            *params_slot = Some((clamped_w, clamped_h, clamped_q));
+            *params_slot = Some((clamped_w, clamped_h, clamped_q, emulate_viewport));
         }
 
         let start_res = self
@@ -296,8 +309,8 @@ impl CdpClient {
                 json!({
                     "format": "jpeg",
                     "quality": clamped_q,
-                    "maxWidth": clamped_w,
-                    "maxHeight": clamped_h,
+                    "maxWidth": cast_w,
+                    "maxHeight": cast_h,
                     "everyNthFrame": 1,
                 }),
                 DEFAULT_CDP_REQUEST_TIMEOUT,
@@ -341,11 +354,32 @@ impl CdpClient {
                 Duration::from_secs(3),
             )
             .await?;
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        } else {
+            let _ = self
+                .call(
+                    "Emulation.clearDeviceMetricsOverride",
+                    json!({}),
+                    Duration::from_secs(2),
+                )
+                .await;
+            if self
+                .resize_native_window_if_normal(clamped_w, clamped_h)
+                .await
+            {
+                tokio::time::sleep(Duration::from_millis(60)).await;
+            }
         }
+
+        let (cast_w, cast_h) = if emulate_viewport {
+            (clamped_w, clamped_h)
+        } else {
+            (1920, 1440)
+        };
 
         if self.is_screencast_active() {
             if let Ok(mut params_slot) = self.inner.screencast_params.lock() {
-                *params_slot = Some((clamped_w, clamped_h, clamped_q));
+                *params_slot = Some((clamped_w, clamped_h, clamped_q, emulate_viewport));
             }
             let _ = self
                 .call("Page.stopScreencast", json!({}), Duration::from_secs(2))
@@ -356,8 +390,8 @@ impl CdpClient {
                     json!({
                         "format": "jpeg",
                         "quality": clamped_q,
-                        "maxWidth": clamped_w,
-                        "maxHeight": clamped_h,
+                        "maxWidth": cast_w,
+                        "maxHeight": cast_h,
                         "everyNthFrame": 1,
                     }),
                     Duration::from_secs(3),
@@ -368,6 +402,114 @@ impl CdpClient {
         Ok(self.capture_jpeg_frame(clamped_q).await.ok())
     }
 
+    async fn resize_native_window_if_normal(
+        &self,
+        target_inner_w: u32,
+        target_inner_h: u32,
+    ) -> bool {
+        let Ok(win_info) = self
+            .call(
+                "Browser.getWindowForTarget",
+                json!({}),
+                Duration::from_secs(2),
+            )
+            .await
+        else {
+            return false;
+        };
+        let Some(window_id) = win_info.get("windowId").and_then(Value::as_i64) else {
+            return false;
+        };
+        let window_state = win_info
+            .pointer("/bounds/windowState")
+            .and_then(Value::as_str)
+            .unwrap_or("normal");
+        // Respect maximized, fullscreen, and minimized native windows without fighting the user.
+        if !window_state.eq_ignore_ascii_case("normal") {
+            return false;
+        }
+
+        let metrics = self
+            .call(
+                "Runtime.evaluate",
+                json!({
+                    "expression": "({ innerW: Math.round(window.innerWidth || 0), innerH: Math.round(window.innerHeight || 0), outerW: Math.round(window.outerWidth || 0), outerH: Math.round(window.outerHeight || 0), availW: Math.round(window.screen?.availWidth || 1920), availH: Math.round(window.screen?.availHeight || 1040) })",
+                    "returnByValue": true,
+                }),
+                Duration::from_secs(2),
+            )
+            .await
+            .ok();
+
+        let val = metrics.as_ref().and_then(|r| r.pointer("/result/value"));
+        let read_u32 = |key: &str, default: u32| -> u32 {
+            val.and_then(|v| v.get(key))
+                .and_then(Value::as_u64)
+                .and_then(|n| u32::try_from(n).ok())
+                .filter(|&n| n > 0)
+                .unwrap_or(default)
+        };
+        let inner_w = read_u32("innerW", DEFAULT_VIEWPORT_WIDTH);
+        let inner_h = read_u32("innerH", DEFAULT_VIEWPORT_HEIGHT);
+        let outer_w = read_u32("outerW", inner_w + 16);
+        let outer_h = read_u32("outerH", inner_h + 96);
+        let avail_w = read_u32("availW", 1920).clamp(640, 3840);
+        let avail_h = read_u32("availH", 1040).clamp(480, 2160);
+
+        let chrome_w = outer_w.saturating_sub(inner_w).clamp(0, 80);
+        let chrome_h = outer_h.saturating_sub(inner_h).clamp(0, 220);
+
+        let max_inner_w = avail_w.saturating_sub(chrome_w).max(520);
+        let max_inner_h = avail_h.saturating_sub(chrome_h).max(400);
+
+        // Scale down proportionally when the requested split-pane viewport is taller or wider
+        // than the physical monitor work area so the aspect ratio stays faithful.
+        let scale = f64::min(
+            1.0,
+            f64::min(
+                f64::from(max_inner_w) / f64::from(target_inner_w.max(1)),
+                f64::from(max_inner_h) / f64::from(target_inner_h.max(1)),
+            ),
+        );
+        let fitted_inner_w =
+            ((f64::from(target_inner_w) * scale).round() as u32).clamp(500, max_inner_w);
+        let fitted_inner_h =
+            ((f64::from(target_inner_h) * scale).round() as u32).clamp(380, max_inner_h);
+
+        let target_outer_w = (fitted_inner_w + chrome_w).min(avail_w);
+        let target_outer_h = (fitted_inner_h + chrome_h).min(avail_h);
+
+        let cur_outer_w = win_info
+            .pointer("/bounds/width")
+            .and_then(Value::as_u64)
+            .and_then(|n| u32::try_from(n).ok())
+            .unwrap_or(outer_w);
+        let cur_outer_h = win_info
+            .pointer("/bounds/height")
+            .and_then(Value::as_u64)
+            .and_then(|n| u32::try_from(n).ok())
+            .unwrap_or(outer_h);
+
+        if cur_outer_w.abs_diff(target_outer_w) < 12 && cur_outer_h.abs_diff(target_outer_h) < 12 {
+            return false;
+        }
+
+        self.call(
+            "Browser.setWindowBounds",
+            json!({
+                "windowId": window_id,
+                "bounds": {
+                    "width": target_outer_w,
+                    "height": target_outer_h,
+                    "windowState": "normal",
+                },
+            }),
+            Duration::from_secs(2),
+        )
+        .await
+        .is_ok()
+    }
+
     pub async fn refresh_screencast_after_navigation(&self) -> Option<CdpScreencastFrame> {
         let params = self
             .inner
@@ -375,28 +517,40 @@ impl CdpClient {
             .lock()
             .ok()
             .and_then(|slot| *slot)?;
-        let (w, h, q) = params;
-        // Re-apply device metrics & screencast cleanly after cross-origin compositor swaps.
-        let _ = self
-            .call(
-                "Emulation.setDeviceMetricsOverride",
-                json!({
-                    "width": w,
-                    "height": h,
-                    "deviceScaleFactor": 1,
-                    "mobile": false,
-                }),
-                Duration::from_secs(2),
-            )
-            .await;
+        let (w, h, q, emulate_viewport) = params;
+        let (cast_w, cast_h) = if emulate_viewport {
+            // Re-apply device metrics cleanly after cross-origin compositor swaps in headless mode.
+            let _ = self
+                .call(
+                    "Emulation.setDeviceMetricsOverride",
+                    json!({
+                        "width": w,
+                        "height": h,
+                        "deviceScaleFactor": 1,
+                        "mobile": false,
+                    }),
+                    Duration::from_secs(2),
+                )
+                .await;
+            (w, h)
+        } else {
+            let _ = self
+                .call(
+                    "Emulation.clearDeviceMetricsOverride",
+                    json!({}),
+                    Duration::from_secs(2),
+                )
+                .await;
+            (1920, 1440)
+        };
         let _ = self
             .call(
                 "Page.startScreencast",
                 json!({
                     "format": "jpeg",
                     "quality": q,
-                    "maxWidth": w,
-                    "maxHeight": h,
+                    "maxWidth": cast_w,
+                    "maxHeight": cast_h,
                     "everyNthFrame": 1,
                 }),
                 Duration::from_secs(2),
