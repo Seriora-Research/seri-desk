@@ -98,6 +98,9 @@ tokio-util.workspace = true
 url.workspace = true
 uuid.workspace = true
 
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_System_Power"] }
+
 [dev-dependencies]
 futures-util.workspace = true
 rusqlite.workspace = true

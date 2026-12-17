@@ -5,7 +5,7 @@ use crate::models::GENERAL_PROJECT_ID;
 
 use super::now_ms;
 
-pub(super) const LATEST_SCHEMA_VERSION: i64 = 18;
+pub(super) const LATEST_SCHEMA_VERSION: i64 = 19;
 
 pub(super) const MIGRATION_V1_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS projects (
@@ -687,6 +687,31 @@ CREATE INDEX IF NOT EXISTS idx_trajectory_compactions_updated
     ON trajectory_compactions(updated_at_ms DESC);
 "#;
 
+pub(super) const MIGRATION_V19_SQL: &str = r#"
+CREATE TABLE IF NOT EXISTS active_turns (
+    session_id TEXT PRIMARY KEY NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    provider_id TEXT NOT NULL,
+    model_id TEXT NOT NULL,
+    credential_kind TEXT NOT NULL,
+    credential_id TEXT,
+    reasoning_effort TEXT,
+    speed_mode TEXT,
+    plan_mode INTEGER NOT NULL DEFAULT 0,
+    context_window INTEGER,
+    max_duration_secs INTEGER,
+    prompt_summary TEXT NOT NULL,
+    last_tool_name TEXT,
+    last_tool_mutating INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL CHECK (status IN ('in_flight', 'needs_confirmation', 'resuming')),
+    started_at_ms INTEGER NOT NULL,
+    updated_at_ms INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_active_turns_updated
+    ON active_turns(updated_at_ms DESC);
+"#;
+
 pub(super) fn verify_fts5_available(conn: &Connection) -> Result<(), StorageError> {
     let enabled: i64 = conn.query_row(
         "SELECT sqlite_compileoption_used('ENABLE_FTS5')",
@@ -850,6 +875,14 @@ pub(super) fn run_migrations(conn: &mut Connection) -> Result<bool, StorageError
         let tx = conn.transaction()?;
         tx.execute_batch(MIGRATION_V18_SQL)?;
         tx.pragma_update(None, "user_version", 18i64)?;
+        tx.commit()?;
+        migrated = true;
+    }
+
+    if current_version < 19 {
+        let tx = conn.transaction()?;
+        tx.execute_batch(MIGRATION_V19_SQL)?;
+        tx.pragma_update(None, "user_version", 19i64)?;
         tx.commit()?;
         migrated = true;
     }

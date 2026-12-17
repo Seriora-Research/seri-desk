@@ -26,8 +26,8 @@ use seri_providers::{
 };
 use seri_storage::artifacts::{validate_and_sniff_image, MAX_IMAGE_BYTES};
 use seri_storage::models::{
-    PlanRecord, SessionAgentState, SessionRuntimeKind, SessionSummary, SessionWorkspaceMode,
-    StoredMessage,
+    ActiveTurnStatus, PlanRecord, SessionAgentState, SessionRuntimeKind, SessionSummary,
+    SessionWorkspaceMode, StoredMessage, UpsertActiveTurnInput,
 };
 use seri_storage::redact::{redact_json_cow, redact_text_cow};
 use seri_tools::{
@@ -305,10 +305,36 @@ pub(super) fn build_transcript_view_from_archive(
 }
 
 #[derive(Debug, Clone, Default)]
-pub(super) struct TurnOriginMeta {
+pub(crate) struct TurnOriginMeta {
     pub hop_depth: u32,
     pub correlation_id: Option<String>,
     pub is_background_mailbox: bool,
+    pub is_recovery_continuation: bool,
+}
+
+struct ActiveTurnJournalGuard {
+    state: AppState,
+    session_id: String,
+    active: bool,
+}
+
+impl ActiveTurnJournalGuard {
+    fn enter(state: &AppState, input: &UpsertActiveTurnInput) -> Self {
+        let active = state.db.upsert_active_turn(input).is_ok();
+        Self {
+            state: state.clone(),
+            session_id: input.session_id.clone(),
+            active,
+        }
+    }
+}
+
+impl Drop for ActiveTurnJournalGuard {
+    fn drop(&mut self) {
+        if self.active && !self.state.quitting.load(Ordering::SeqCst) {
+            let _ = self.state.db.clear_active_turn(&self.session_id);
+        }
+    }
 }
 
 struct SessionStateGuard {
@@ -352,7 +378,7 @@ where
     execute_session_turn_impl(state, input, TurnOriginMeta::default(), on_event).await
 }
 
-pub(super) async fn execute_session_turn_impl<F>(
+pub(crate) async fn execute_session_turn_impl<F>(
     state: &AppState,
     input: SendChatInput,
     origin: TurnOriginMeta,
@@ -361,6 +387,7 @@ pub(super) async fn execute_session_turn_impl<F>(
 where
     F: FnMut(TurnEvent) + Send + 'static,
 {
+    let _wake_guard = state.wake_lock.acquire();
     let session_id = input.session_id.trim().to_string();
     if session_id.is_empty() {
         return Err("Session ID cannot be empty.".to_string());
@@ -798,7 +825,7 @@ where
         provider_id: target.provider_id.clone(),
         model_id: input.model_id.trim().to_string(),
         credential_kind: target.credential_kind,
-        credential_id: effective_credential_id,
+        credential_id: effective_credential_id.clone(),
         reasoning_effort: input.reasoning_effort,
     };
 
@@ -827,13 +854,64 @@ where
         spawns_this_turn: Arc::new(AtomicU32::new(0)),
     };
 
+    let journal_prompt_summary = if origin.is_recovery_continuation {
+        state
+            .db
+            .get_active_turn(&session_id)
+            .ok()
+            .flatten()
+            .map(|existing| existing.prompt_summary)
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| trimmed_text.clone())
+    } else {
+        trimmed_text.clone()
+    };
+    let _journal_guard = ActiveTurnJournalGuard::enter(
+        state,
+        &UpsertActiveTurnInput {
+            session_id: session_id.clone(),
+            project_id: session.project_id.clone(),
+            provider_id: target.provider_id.clone(),
+            model_id: input.model_id.trim().to_string(),
+            credential_kind: credential_kind_to_str(target.credential_kind).to_string(),
+            credential_id: effective_credential_id.clone(),
+            reasoning_effort: input
+                .reasoning_effort
+                .map(|effort| effort.as_str().to_string()),
+            speed_mode: input
+                .speed_mode
+                .map(|mode| crate::recovery::speed_mode_to_str(mode).to_string()),
+            plan_mode: input.plan_mode,
+            context_window: input.context_window,
+            max_duration_secs: input.max_duration_secs,
+            prompt_summary: journal_prompt_summary,
+            status: if origin.is_recovery_continuation {
+                ActiveTurnStatus::Resuming
+            } else {
+                ActiveTurnStatus::InFlight
+            },
+        },
+    );
+
     let diff_reader = Arc::clone(&pending_diffs);
     let turn_emitter = Arc::clone(&shared_on_event);
     let last_input_tokens: Arc<StdMutex<Option<u32>>> = Arc::new(StdMutex::new(None));
     let usage_tracker = Arc::clone(&last_input_tokens);
     let saw_permission_denied = Arc::new(AtomicBool::new(false));
     let denied_tracker = Arc::clone(&saw_permission_denied);
+    let journal_db = state.db.clone();
+    let journal_session_id = session_id.clone();
     let forward_event = move |mut event: TurnEvent| {
+        match &event {
+            TurnEvent::ToolCall { name, .. } => {
+                let mutating = crate::recovery::is_mutating_tool_name(name);
+                let _ = journal_db.record_active_turn_tool(&journal_session_id, name, mutating);
+            }
+            TurnEvent::ToolResult { name, .. } => {
+                let _ = journal_db.record_active_turn_tool(&journal_session_id, name, false);
+            }
+            _ => {}
+        }
         if matches!(event, TurnEvent::PermissionDenied { .. }) {
             denied_tracker.store(true, Ordering::Release);
         }

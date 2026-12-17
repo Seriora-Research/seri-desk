@@ -3577,3 +3577,64 @@ fn migration_v18_adds_perf_indexes_and_mail_activity_preserves_order_and_dedup()
     let limited_ids: Vec<&str> = limited.iter().map(|r| r.id.as_str()).collect();
     assert_eq!(limited_ids, vec!["m1", "m2"]);
 }
+
+#[test]
+fn migration_v19_active_turns_journal_crud_redaction_and_cascade() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let db_path = dir.path().join("seri.db");
+    let db = Database::open(&db_path).unwrap();
+
+    let session = db
+        .create_session(CreateSessionInput {
+            project_id: GENERAL_PROJECT_ID.to_string(),
+            title: Some("Long task".to_string()),
+        })
+        .unwrap();
+
+    let created = db
+        .upsert_active_turn(&crate::models::UpsertActiveTurnInput {
+            session_id: session.id.clone(),
+            project_id: GENERAL_PROJECT_ID.to_string(),
+            provider_id: "openai".to_string(),
+            model_id: "gpt-4o".to_string(),
+            credential_kind: "api-key".to_string(),
+            credential_id: None,
+            reasoning_effort: Some("high".to_string()),
+            speed_mode: Some("fast".to_string()),
+            plan_mode: false,
+            context_window: Some(128_000),
+            max_duration_secs: Some(3_600),
+            prompt_summary: "Use key sk-1234567890abcdef1234567890abcdef to finish task"
+                .to_string(),
+            status: crate::models::ActiveTurnStatus::InFlight,
+        })
+        .unwrap();
+    assert!(!created.prompt_summary.contains("sk-1234567890abcdef"));
+    assert_eq!(created.status, crate::models::ActiveTurnStatus::InFlight);
+    assert!(!created.last_tool_mutating);
+
+    db.record_active_turn_tool(&session.id, "shell", true)
+        .unwrap();
+    let mid = db.get_active_turn(&session.id).unwrap().unwrap();
+    assert_eq!(mid.last_tool_name.as_deref(), Some("shell"));
+    assert!(mid.last_tool_mutating);
+
+    db.record_active_turn_tool(&session.id, "shell", false)
+        .unwrap();
+    let after = db.get_active_turn(&session.id).unwrap().unwrap();
+    assert!(!after.last_tool_mutating);
+
+    assert!(db
+        .update_active_turn_status(
+            &session.id,
+            crate::models::ActiveTurnStatus::NeedsConfirmation
+        )
+        .unwrap());
+    assert_eq!(
+        db.list_active_turns().unwrap()[0].status,
+        crate::models::ActiveTurnStatus::NeedsConfirmation
+    );
+
+    db.delete_session(&session.id).unwrap();
+    assert!(db.list_active_turns().unwrap().is_empty());
+}

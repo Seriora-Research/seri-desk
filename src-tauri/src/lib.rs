@@ -21,10 +21,12 @@ pub mod extensions;
 pub mod mode_runner;
 pub mod permissions;
 pub mod persistent;
+pub mod recovery;
 pub mod reflex;
 pub mod settings;
 pub mod state;
 pub mod swarm;
+pub mod wakelock;
 
 pub use commands::{app_info, AppInfo};
 
@@ -209,10 +211,15 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             commands::apply_swarm_run,
             commands::discard_swarm_run,
             commands::get_swarm_run_by_session,
+            commands::get_recovery_state,
+            commands::resume_recovery_task,
+            commands::dismiss_recovery_task,
         ])
         .typ::<crate::reflex::ReflexRunEvent>()
         .typ::<seri_core::ModeProgressEvent>()
         .typ::<desktop::UpdateProgressEvent>()
+        .typ::<recovery::RecoveryStateSnapshot>()
+        .typ::<recovery::WakeLockChangedPayload>()
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -332,13 +339,11 @@ pub fn run() {
                 desktop::get_desktop_preferences_impl(&app_state).unwrap_or_default();
             let scheduler_cancel = app_state.scheduler_cancel.clone();
             let trajectories_bg = app_state.trajectories.clone();
-            let db_bg = app_state.db.clone();
+            let recovery_state = app_state.clone();
+            let recovery_app = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 trajectories_bg.ensure_background_writer();
-                let _ = tokio::task::spawn_blocking(move || {
-                    let _ = db_bg.mark_interrupted_persistent_runs_paused();
-                })
-                .await;
+                crate::recovery::run_startup_recovery(recovery_state, Some(recovery_app)).await;
             });
             let state_for_updates = app_state.clone();
             app.manage(app_state);

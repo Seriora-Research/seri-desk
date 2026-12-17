@@ -15,6 +15,7 @@ import {
   Minus,
   MoreVertical,
   PanelLeft,
+  RotateCcw,
   Search,
   Settings,
   Square,
@@ -62,8 +63,14 @@ export const ChatHeader = memo(function ChatHeader() {
   const selectedContextWindow = useAppSelector((s) => s.selectedContextWindow);
   const navHistory = useAppSelector((s) => s.navHistory);
   const navIndex = useAppSelector((s) => s.navIndex);
+  const recoveryTasks = useAppSelector((s) => s.recoveryTasks);
+  const wakeLockActive = useAppSelector((s) => s.wakeLockActive);
 
   const toggleSidebar = useAppSelector((s) => s.toggleSidebar);
+  const selectProject = useAppSelector((s) => s.selectProject);
+  const selectSession = useAppSelector((s) => s.selectSession);
+  const resumeRecoveryTask = useAppSelector((s) => s.resumeRecoveryTask);
+  const dismissRecoveryTask = useAppSelector((s) => s.dismissRecoveryTask);
   const setCommandPaletteOpen = useAppSelector((s) => s.setCommandPaletteOpen);
   const toggleCheckpointsOpen = useAppSelector((s) => s.toggleCheckpointsOpen);
   const goBackSession = useAppSelector((s) => s.goBackSession);
@@ -93,6 +100,8 @@ export const ChatHeader = memo(function ChatHeader() {
   const [worktreeNotice, setWorktreeNotice] = useState<string | null>(null);
   const [worktreeBusy, setWorktreeBusy] = useState(false);
   const [actionsMenuOpen, setActionsMenuOpen] = useState(false);
+  const [recoveryMenuOpen, setRecoveryMenuOpen] = useState(false);
+  const [recoveryBusyId, setRecoveryBusyId] = useState<string | null>(null);
   const [roleModalOpen, setRoleModalOpen] = useState(false);
   const [roleHandleDraft, setRoleHandleDraft] = useState("");
   const [rolePromptDraft, setRolePromptDraft] = useState("");
@@ -102,6 +111,7 @@ export const ChatHeader = memo(function ChatHeader() {
   const headerRef = useRef<HTMLElement>(null);
   const titleInputRef = useRef<HTMLInputElement>(null);
   const actionsMenuRef = useRef<HTMLDivElement>(null);
+  const recoveryMenuRef = useRef<HTMLDivElement>(null);
   const lastSessionIdRef = useRef<string | null>(activeSessionId);
 
   useEffect(() => {
@@ -112,9 +122,42 @@ export const ChatHeader = memo(function ChatHeader() {
       setCompactStatus(null);
       setWorktreeNotice(null);
       setActionsMenuOpen(false);
+      setRecoveryMenuOpen(false);
       setRoleModalOpen(false);
     }
   }, [activeSessionId]);
+
+  useEffect(() => {
+    if (recoveryTasks.length === 0 && recoveryMenuOpen) {
+      setRecoveryMenuOpen(false);
+    }
+  }, [recoveryTasks.length, recoveryMenuOpen]);
+
+  useEffect(() => {
+    if (!recoveryMenuOpen) {
+      return;
+    }
+    const handlePointerDown = (event: MouseEvent) => {
+      if (
+        recoveryMenuRef.current &&
+        event.target instanceof Node &&
+        !recoveryMenuRef.current.contains(event.target)
+      ) {
+        setRecoveryMenuOpen(false);
+      }
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setRecoveryMenuOpen(false);
+      }
+    };
+    window.addEventListener("mousedown", handlePointerDown);
+    window.addEventListener("keydown", handleKeyDown);
+    return () => {
+      window.removeEventListener("mousedown", handlePointerDown);
+      window.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [recoveryMenuOpen]);
 
   const activeWorktreeId = activeSession?.workspaceMode === "worktree" ? activeSession.id : null;
   const messageCount = transcript?.messages.length ?? 0;
@@ -538,6 +581,145 @@ export const ChatHeader = memo(function ChatHeader() {
 
       {/* Right cluster: session controls + native window buttons */}
       <div className="flex shrink-0 items-center gap-0.5">
+        {wakeLockActive && (isStreaming || recoveryTasks.some((t) => t.status === "resuming")) && (
+          <span
+            data-testid="wake-lock-pill"
+            title="Keeping system awake while Seri works"
+            className="ds-border mr-1.5 inline-flex items-center gap-1.5 rounded-full bg-[var(--ds-bg-elevated)] px-2 py-0.5 text-[10.5px] text-[var(--ds-text-muted)]"
+          >
+            <span className="h-1.5 w-1.5 rounded-full bg-[var(--ds-text-secondary)]" />
+            <span>Awake</span>
+          </span>
+        )}
+        {recoveryTasks.length > 0 && (
+          <div ref={recoveryMenuRef} className="relative mr-1.5">
+            <button
+              type="button"
+              data-testid="recovery-status-pill"
+              aria-expanded={recoveryMenuOpen}
+              onClick={() => setRecoveryMenuOpen((prev) => !prev)}
+              className="ds-border ds-focus-ring flex cursor-pointer items-center gap-1.5 rounded-full bg-[var(--ds-bg-elevated)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--ds-text-primary)] transition-colors hover:bg-[var(--ds-bg-hover)]"
+            >
+              <span
+                className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                  recoveryTasks.some((t) => t.status === "resuming")
+                    ? "animate-pulse bg-[var(--ds-text-primary)]"
+                    : "bg-[var(--ds-text-muted)]"
+                }`}
+              />
+              <RotateCcw
+                className="h-3 w-3 shrink-0 text-[var(--ds-text-secondary)]"
+                strokeWidth={1.6}
+              />
+              <span>
+                {recoveryTasks.every((t) => t.status === "resuming")
+                  ? `Resuming ${recoveryTasks.length}`
+                  : `${recoveryTasks.length} interrupted`}
+              </span>
+            </button>
+            {recoveryMenuOpen && (
+              <div
+                data-testid="recovery-popover"
+                className="ds-border absolute right-0 top-full z-40 mt-1.5 w-[310px] rounded-[10px] bg-[var(--ds-bg-elevated)] p-2 shadow-lg"
+              >
+                <div className="mb-1.5 flex items-center justify-between px-1.5">
+                  <span className="text-[11px] font-medium text-[var(--ds-text-secondary)]">
+                    Interrupted tasks
+                  </span>
+                  <span className="font-mono text-[10px] text-[var(--ds-text-muted)]">
+                    {recoveryTasks.length}
+                  </span>
+                </div>
+                <div className="flex max-h-[260px] flex-col gap-1.5 overflow-y-auto">
+                  {recoveryTasks.map((task) => {
+                    const isTaskBusy = recoveryBusyId === task.id;
+                    const isResuming = task.status === "resuming";
+                    return (
+                      <div
+                        key={task.id}
+                        data-testid={`recovery-task-${task.id}`}
+                        className="ds-border rounded-[8px] bg-[var(--ds-bg-recessed)] px-2.5 py-2"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0 flex-1">
+                            <div className="truncate text-[11.5px] font-medium text-[var(--ds-text-primary)]">
+                              {task.sessionTitle}
+                            </div>
+                            <div className="mt-0.5 line-clamp-2 text-[11px] text-[var(--ds-text-secondary)]">
+                              {task.reason ?? task.summary}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            data-testid={`recovery-dismiss-${task.id}`}
+                            aria-label="Dismiss interrupted task"
+                            disabled={isTaskBusy}
+                            onClick={() => {
+                              setRecoveryBusyId(task.id);
+                              void dismissRecoveryTask(task.id).finally(() =>
+                                setRecoveryBusyId(null),
+                              );
+                            }}
+                            className="cursor-pointer rounded p-0.5 text-[var(--ds-text-muted)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
+                          >
+                            <X className="h-3 w-3" strokeWidth={1.7} />
+                          </button>
+                        </div>
+                        <div className="mt-2 flex items-center justify-between gap-1.5">
+                          <span className="inline-flex items-center gap-1 text-[10px] text-[var(--ds-text-muted)]">
+                            <span
+                              className={`h-1.5 w-1.5 rounded-full ${
+                                isResuming
+                                  ? "animate-pulse bg-[var(--ds-text-primary)]"
+                                  : "bg-[var(--ds-text-muted)]"
+                              }`}
+                            />
+                            {isResuming
+                              ? "Resuming"
+                              : task.status === "failed"
+                                ? "Needs retry"
+                                : "Awaiting confirm"}
+                          </span>
+                          <div className="flex items-center gap-1">
+                            <button
+                              type="button"
+                              data-testid={`recovery-open-${task.id}`}
+                              onClick={() => {
+                                setRecoveryMenuOpen(false);
+                                void selectProject(task.projectId).then(() =>
+                                  selectSession(task.sessionId),
+                                );
+                              }}
+                              className="cursor-pointer rounded-[6px] px-2 py-0.5 text-[10.5px] font-medium text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
+                            >
+                              Open
+                            </button>
+                            {!isResuming && (
+                              <button
+                                type="button"
+                                data-testid={`recovery-resume-${task.id}`}
+                                disabled={isTaskBusy}
+                                onClick={() => {
+                                  setRecoveryBusyId(task.id);
+                                  void resumeRecoveryTask(task.id).finally(() =>
+                                    setRecoveryBusyId(null),
+                                  );
+                                }}
+                                className="cursor-pointer rounded-[6px] bg-[var(--ds-bg-inverted)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--ds-text-inverted)] transition-colors hover:bg-[var(--ds-bg-inverted-hover)] disabled:opacity-50"
+                              >
+                                Resume
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
         {activeSession ? (
           <>
             {activeBrowserUrl !== null && (

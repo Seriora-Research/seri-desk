@@ -916,11 +916,17 @@ async fn execute_persistent_loop(
     auditor: &dyn PersistentSelfAuditor,
     rest_ms: u64,
 ) -> Result<PersistentRunView, String> {
+    let _wake_guard = state.wake_lock.acquire();
     let result =
         execute_persistent_loop_inner(state, app, run_id, &control, runner, auditor, rest_ms).await;
 
     if let Ok(mut guard) = state.persistent_cancels.lock() {
         guard.remove(run_id);
+    }
+    if !state.quitting.load(Ordering::SeqCst) {
+        state
+            .recovery
+            .remove_task(state, &crate::recovery::persistent_run_task_id(run_id));
     }
 
     result
