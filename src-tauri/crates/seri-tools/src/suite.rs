@@ -1685,6 +1685,58 @@ impl ToolSuite {
         }
     }
 
+    fn format_browser_snapshot_block(&self, snap: &crate::browser::BrowserSnapshot) -> String {
+        let (sanitized, injection_warning) = match &self.browser_text_sanitizer {
+            Some(f) => f(&snap.tree_text),
+            None => (
+                seri_storage::redact::redact_text(&snap.tree_text).text,
+                None,
+            ),
+        };
+        let redacted_title = seri_storage::redact::redact_text(&snap.title).text;
+        let safe_origin = snap
+            .url
+            .replace('&', "&amp;")
+            .replace('"', "&quot;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;");
+        let safe_title = redacted_title
+            .replace('&', "&amp;")
+            .replace('"', "&quot;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;");
+        let safe_body = sanitized.replace("</browser_page_content>", "<\\/browser_page_content>");
+        let mut sections = Vec::new();
+        if let Some(warn) = injection_warning {
+            sections.push(format!("[security notice: {warn}]"));
+        }
+        sections.push(format!(
+            "<browser_page_content origin=\"{safe_origin}\" title=\"{safe_title}\" interactive_refs=\"{}\" untrusted=\"true\">\n{safe_body}\n</browser_page_content>",
+            snap.element_count
+        ));
+        sections.join("\n")
+    }
+
+    async fn attach_browser_snapshot(
+        &self,
+        browser: &crate::browser::BrowserManager,
+        session_id: &str,
+        header: String,
+        meta: Option<crate::browser::BrowserPageSummary>,
+    ) -> String {
+        let snap_res = match meta {
+            Some(m) => browser.snapshot_with_meta(session_id, m).await,
+            None => browser.snapshot(session_id).await,
+        };
+        match snap_res {
+            Ok(snap) => {
+                let block = self.format_browser_snapshot_block(&snap);
+                cap_tool_result(&format!("{header}\n{block}"))
+            }
+            Err(_) => cap_tool_result(&header),
+        }
+    }
+
     async fn exec_browser_open(
         &self,
         args: &Value,
@@ -1719,21 +1771,22 @@ impl ToolSuite {
                     cb(ctx, true, Some(&page.url));
                 }
                 let redacted_title = seri_storage::redact::redact_text(&page.title).text;
-                let body = format!(
-                    "Opened: {}\nTitle: {}\nUse browser_snapshot to inspect interactive [eN] elements.",
-                    page.url, redacted_title
+                let preview = format!(
+                    "{} ({})",
+                    if redacted_title.is_empty() {
+                        "Opened page"
+                    } else {
+                        &redacted_title
+                    },
+                    page.url
                 );
+                let header = format!("Opened: {}\nTitle: {}", page.url, redacted_title);
+                let output = self
+                    .attach_browser_snapshot(browser, &ctx.session_id, header, Some(page))
+                    .await;
                 ToolExecutionOutcome::Ok {
-                    output_preview: format!(
-                        "{} ({})",
-                        if redacted_title.is_empty() {
-                            "Opened page"
-                        } else {
-                            &redacted_title
-                        },
-                        page.url
-                    ),
-                    output: cap_tool_result(&body),
+                    output_preview: preview,
+                    output,
                 }
             }
             Err(ToolError::Containment(reason)) => ToolExecutionOutcome::Denied {
@@ -1757,39 +1810,7 @@ impl ToolSuite {
 
         match browser.snapshot(&ctx.session_id).await {
             Ok(snap) => {
-                let (sanitized, injection_warning) = match &self.browser_text_sanitizer {
-                    Some(f) => f(&snap.tree_text),
-                    None => (
-                        seri_storage::redact::redact_text(&snap.tree_text).text,
-                        None,
-                    ),
-                };
-                let redacted_title = seri_storage::redact::redact_text(&snap.title).text;
-                let mut sections = Vec::new();
-                if let Some(warn) = injection_warning {
-                    sections.push(format!("[security notice: {warn}]"));
-                }
-                let safe_origin = snap
-                    .url
-                    .replace('&', "&amp;")
-                    .replace('"', "&quot;")
-                    .replace('<', "&lt;")
-                    .replace('>', "&gt;");
-                let safe_title = redacted_title
-                    .replace('&', "&amp;")
-                    .replace('"', "&quot;")
-                    .replace('<', "&lt;")
-                    .replace('>', "&gt;");
-                let safe_body =
-                    sanitized.replace("</browser_page_content>", "<\\/browser_page_content>");
-                sections.push(format!(
-                    "<browser_page_content origin=\"{}\" title=\"{}\" interactive_refs=\"{}\" untrusted=\"true\">\n{}\n</browser_page_content>",
-                    safe_origin,
-                    safe_title,
-                    snap.element_count,
-                    safe_body
-                ));
-                let body = sections.join("\n");
+                let body = self.format_browser_snapshot_block(&snap);
                 ToolExecutionOutcome::Ok {
                     output_preview: format!(
                         "{} interactive element(s) ({})",
@@ -1841,12 +1862,17 @@ impl ToolSuite {
                     cb(ctx, true, Some(&page.url));
                 }
                 let redacted_title = seri_storage::redact::redact_text(&page.title).text;
+                let preview = format!("Clicked {element_ref} ({})", page.url);
+                let header = format!(
+                    "Clicked {element_ref}.\nCurrent URL: {}\nTitle: {}",
+                    page.url, redacted_title
+                );
+                let output = self
+                    .attach_browser_snapshot(browser, &ctx.session_id, header, Some(page))
+                    .await;
                 ToolExecutionOutcome::Ok {
-                    output_preview: format!("Clicked {element_ref} ({})", page.url),
-                    output: format!(
-                        "Clicked {element_ref}.\nCurrent URL: {}\nTitle: {}",
-                        page.url, redacted_title
-                    ),
+                    output_preview: preview,
+                    output,
                 }
             }
             Err(err) => ToolExecutionOutcome::Error {
@@ -1894,12 +1920,17 @@ impl ToolSuite {
                     cb(ctx, true, Some(&page.url));
                 }
                 let redacted_title = seri_storage::redact::redact_text(&page.title).text;
+                let preview = format!("Clicked ({:.0}, {:.0}) ({})", x, y, page.url);
+                let header = format!(
+                    "Clicked point ({:.0}, {:.0}).\nCurrent URL: {}\nTitle: {}",
+                    x, y, page.url, redacted_title
+                );
+                let output = self
+                    .attach_browser_snapshot(browser, &ctx.session_id, header, Some(page))
+                    .await;
                 ToolExecutionOutcome::Ok {
-                    output_preview: format!("Clicked ({:.0}, {:.0}) ({})", x, y, page.url),
-                    output: format!(
-                        "Clicked point ({:.0}, {:.0}).\nCurrent URL: {}\nTitle: {}",
-                        x, y, page.url, redacted_title
-                    ),
+                    output_preview: preview,
+                    output,
                 }
             }
             Err(err) => ToolExecutionOutcome::Error {
@@ -1951,12 +1982,17 @@ impl ToolSuite {
                     cb(ctx, true, Some(&page.url));
                 }
                 let redacted_title = seri_storage::redact::redact_text(&page.title).text;
+                let preview = format!("Pressed {key} ({})", page.url);
+                let header = format!(
+                    "Pressed key {key}.\nCurrent URL: {}\nTitle: {}",
+                    page.url, redacted_title
+                );
+                let output = self
+                    .attach_browser_snapshot(browser, &ctx.session_id, header, Some(page))
+                    .await;
                 ToolExecutionOutcome::Ok {
-                    output_preview: format!("Pressed {key} ({})", page.url),
-                    output: format!(
-                        "Pressed key {key}.\nCurrent URL: {}\nTitle: {}",
-                        page.url, redacted_title
-                    ),
+                    output_preview: preview,
+                    output,
                 }
             }
             Err(err) => ToolExecutionOutcome::Error {
@@ -2008,12 +2044,17 @@ impl ToolSuite {
                     cb(ctx, true, Some(&page.url));
                 }
                 let redacted_title = seri_storage::redact::redact_text(&page.title).text;
+                let preview = format!("Selected \"{selected}\" in {element_ref}");
+                let header = format!(
+                    "Selected \"{selected}\" in {element_ref}.\nCurrent URL: {}\nTitle: {}",
+                    page.url, redacted_title
+                );
+                let output = self
+                    .attach_browser_snapshot(browser, &ctx.session_id, header, Some(page))
+                    .await;
                 ToolExecutionOutcome::Ok {
-                    output_preview: format!("Selected \"{selected}\" in {element_ref}"),
-                    output: format!(
-                        "Selected \"{selected}\" in {element_ref}.\nCurrent URL: {}\nTitle: {}",
-                        page.url, redacted_title
-                    ),
+                    output_preview: preview,
+                    output,
                 }
             }
             Err(err) => ToolExecutionOutcome::Error {
@@ -2057,12 +2098,17 @@ impl ToolSuite {
         {
             Ok(page) => {
                 let redacted_title = seri_storage::redact::redact_text(&page.title).text;
+                let preview = format!("Page ready ({})", page.url);
+                let header = format!(
+                    "Wait condition satisfied.\nCurrent URL: {}\nTitle: {}",
+                    page.url, redacted_title
+                );
+                let output = self
+                    .attach_browser_snapshot(browser, &ctx.session_id, header, Some(page))
+                    .await;
                 ToolExecutionOutcome::Ok {
-                    output_preview: format!("Page ready ({})", page.url),
-                    output: format!(
-                        "Wait condition satisfied.\nCurrent URL: {}\nTitle: {}",
-                        page.url, redacted_title
-                    ),
+                    output_preview: preview,
+                    output,
                 }
             }
             Err(err) => ToolExecutionOutcome::Error {
@@ -2163,32 +2209,7 @@ impl ToolSuite {
                                 if let Some(cb) = &self.on_browser_changed {
                                     cb(ctx, true, Some(&snap.url));
                                 }
-                                let (sanitized, _) = match &self.browser_text_sanitizer {
-                                    Some(f) => f(&snap.tree_text),
-                                    None => (
-                                        seri_storage::redact::redact_text(&snap.tree_text).text,
-                                        None,
-                                    ),
-                                };
-                                let redacted_title =
-                                    seri_storage::redact::redact_text(&snap.title).text;
-                                let safe_origin = snap
-                                    .url
-                                    .replace('&', "&amp;")
-                                    .replace('"', "&quot;")
-                                    .replace('<', "&lt;")
-                                    .replace('>', "&gt;");
-                                let safe_title = redacted_title
-                                    .replace('&', "&amp;")
-                                    .replace('"', "&quot;")
-                                    .replace('<', "&lt;")
-                                    .replace('>', "&gt;");
-                                let safe_body = sanitized
-                                    .replace("</browser_page_content>", "<\\/browser_page_content>");
-                                format!(
-                                    "<browser_page_content origin=\"{safe_origin}\" title=\"{safe_title}\" interactive_refs=\"{}\" untrusted=\"true\">\n{safe_body}\n</browser_page_content>",
-                                    snap.element_count
-                                )
+                                self.format_browser_snapshot_block(&snap)
                             }
                             Err(_) => {
                                 let url = browser
@@ -2272,14 +2293,19 @@ impl ToolSuite {
                     cb(ctx, true, Some(&page.url));
                 }
                 let redacted_title = seri_storage::redact::redact_text(&page.title).text;
+                let preview = format!("Typed into {element_ref} ({})", page.url);
+                let header = format!(
+                    "Typed {} char(s) into {element_ref} (submit={submit}).\nCurrent URL: {}\nTitle: {}",
+                    text.chars().count(),
+                    page.url,
+                    redacted_title
+                );
+                let output = self
+                    .attach_browser_snapshot(browser, &ctx.session_id, header, Some(page))
+                    .await;
                 ToolExecutionOutcome::Ok {
-                    output_preview: format!("Typed into {element_ref} ({})", page.url),
-                    output: format!(
-                        "Typed {} char(s) into {element_ref} (submit={submit}).\nCurrent URL: {}\nTitle: {}",
-                        text.chars().count(),
-                        page.url,
-                        redacted_title
-                    ),
+                    output_preview: preview,
+                    output,
                 }
             }
             Err(err) => ToolExecutionOutcome::Error {
@@ -2314,8 +2340,8 @@ impl ToolSuite {
             .unwrap_or(600);
 
         match browser.scroll(&ctx.session_id, direction, pixels).await {
-            Ok(res) => ToolExecutionOutcome::Ok {
-                output_preview: format!(
+            Ok(res) => {
+                let preview = format!(
                     "Scrolled {} to y={}/{}",
                     match direction {
                         ScrollDirection::Down => "down",
@@ -2323,12 +2349,19 @@ impl ToolSuite {
                     },
                     res.scroll_y,
                     res.scroll_height
-                ),
-                output: format!(
+                );
+                let header = format!(
                     "scroll_y: {}\nscroll_height: {}\nviewport_height: {}",
                     res.scroll_y, res.scroll_height, res.viewport_height
-                ),
-            },
+                );
+                let output = self
+                    .attach_browser_snapshot(browser, &ctx.session_id, header, None)
+                    .await;
+                ToolExecutionOutcome::Ok {
+                    output_preview: preview,
+                    output,
+                }
+            }
             Err(err) => ToolExecutionOutcome::Error {
                 message: err.to_string(),
             },
@@ -2639,7 +2672,7 @@ pub fn builtin_tool_definitions() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: "browser_open".to_string(),
-            description: "Open or navigate the session's live Chromium browser (shown to the user in an interactive split view) to an http:// or https:// URL. Prefer browser_open over web_fetch whenever the user asks to visit, open, browse, preview, or review a webpage or localhost UI. Never bypasses CAPTCHAs, anti-bot walls, or payment screens."
+            description: "Open or navigate the session's live Chromium browser (shown to the user in an interactive split view) to an http:// or https:// URL and immediately return the page's interactive [eN] snapshot. Prefer browser_open over web_fetch whenever the user asks to visit, open, browse, preview, or review a webpage or localhost UI. Never bypasses CAPTCHAs, anti-bot walls, or payment screens."
                 .to_string(),
             parameters: json!({
                 "type": "object",
@@ -2652,7 +2685,7 @@ pub fn builtin_tool_definitions() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: "browser_snapshot".to_string(),
-            description: "Capture a compact Accessibility Tree (AXTree) of the active browser page with short interactive element refs ([e1], [e2], ...) for browser_click and browser_type."
+            description: "Capture a fresh Accessibility Tree (AXTree) of the active browser page with short interactive element refs ([e1], [e2], ...). Only needed when the page updated asynchronously, because browser_open, browser_click, browser_type, browser_press_key, browser_select, browser_wait, and browser_scroll already return the updated snapshot."
                 .to_string(),
             parameters: json!({
                 "type": "object",
@@ -4059,7 +4092,16 @@ mod tests {
                 CancellationToken::new(),
             )
             .await;
-        assert!(matches!(opened, ToolExecutionOutcome::Ok { .. }));
+        match opened {
+            ToolExecutionOutcome::Ok { output, .. } => {
+                assert!(output.contains("untrusted=\"true\""), "output: {output}");
+                assert!(
+                    output.contains("[e1] button \"Continue\""),
+                    "output: {output}"
+                );
+            }
+            other => panic!("expected Ok browser_open with auto-snapshot, got {other:?}"),
+        }
 
         let snap = suite
             .execute(

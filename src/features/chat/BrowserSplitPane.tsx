@@ -366,49 +366,85 @@ export function BrowserSplitPane({ sessionId }: { sessionId: string }) {
     setHasFrame(false);
     setStreamError(null);
 
-    let latestSeq = 0;
-    let drawnSeq = 0;
+    const decoding = { active: false };
+    let pendingFrame: BrowserScreencastFrameEvent | null = null;
     let lastBase64 = "";
 
-    const drawNext = (frame: BrowserScreencastFrameEvent) => {
-      if (!frame.dataBase64) return;
+    const renderFrame = (frame: BrowserScreencastFrameEvent) => {
+      if (disposed || !frame.dataBase64) return;
       if (frame.dataBase64 === lastBase64 && hasFrameRef.current) {
         return;
       }
       lastBase64 = frame.dataBase64;
-      latestSeq += 1;
-      const seq = latestSeq;
+      decoding.active = true;
       const targetW = Math.max(320, Math.round(frame.deviceWidth || 1024));
       const targetH = Math.max(240, Math.round(frame.deviceHeight || 800));
 
       const img = new Image();
-      img.onload = () => {
-        if (disposed || seq < drawnSeq) return;
-        drawnSeq = seq;
-        const canvas = canvasRef.current;
-        if (canvas) {
-          if (canvas.width !== targetW || canvas.height !== targetH) {
-            canvas.width = targetW;
-            canvas.height = targetH;
-          }
-          const ctx = canvas.getContext("2d");
-          if (ctx) {
-            ctx.drawImage(img, 0, 0, targetW, targetH);
-          }
-        }
-        if (
-          viewportSizeRef.current.width !== targetW ||
-          viewportSizeRef.current.height !== targetH
-        ) {
-          viewportSizeRef.current = { width: targetW, height: targetH };
-          setViewportSize({ width: targetW, height: targetH });
-        }
-        if (!hasFrameRef.current) {
-          hasFrameRef.current = true;
-          setHasFrame(true);
+      const finishDecode = () => {
+        decoding.active = false;
+        if (disposed) return;
+        const next = pendingFrame;
+        pendingFrame = null;
+        if (next) {
+          renderFrame(next);
         }
       };
+
+      const paint = () => {
+        if (!disposed) {
+          const canvas = canvasRef.current;
+          if (canvas) {
+            const drawW = img.naturalWidth > 0 ? img.naturalWidth : targetW;
+            const drawH = img.naturalHeight > 0 ? img.naturalHeight : targetH;
+            if (canvas.width !== drawW || canvas.height !== drawH) {
+              canvas.width = drawW;
+              canvas.height = drawH;
+            }
+            const ctx = canvas.getContext("2d");
+            if (ctx) {
+              ctx.imageSmoothingEnabled = true;
+              ctx.imageSmoothingQuality = "high";
+              ctx.drawImage(img, 0, 0, drawW, drawH);
+            }
+          }
+          if (
+            viewportSizeRef.current.width !== targetW ||
+            viewportSizeRef.current.height !== targetH
+          ) {
+            viewportSizeRef.current = { width: targetW, height: targetH };
+            setViewportSize({ width: targetW, height: targetH });
+          }
+          if (!hasFrameRef.current) {
+            hasFrameRef.current = true;
+            setHasFrame(true);
+          }
+        }
+        finishDecode();
+      };
+
+      img.onerror = finishDecode;
       img.src = `data:${frame.mime || "image/jpeg"};base64,${frame.dataBase64}`;
+      if (typeof img.decode === "function") {
+        void img.decode().then(paint, () => {
+          if (img.complete && img.naturalWidth > 0) {
+            paint();
+          } else {
+            finishDecode();
+          }
+        });
+      } else {
+        img.onload = paint;
+      }
+    };
+
+    const drawNext = (frame: BrowserScreencastFrameEvent) => {
+      if (!frame.dataBase64) return;
+      if (decoding.active) {
+        pendingFrame = frame;
+        return;
+      }
+      renderFrame(frame);
     };
 
     const unlisteners: Array<() => void> = [];
@@ -1074,7 +1110,7 @@ export function BrowserSplitPane({ sessionId }: { sessionId: string }) {
                 left: `${cursor.xPct}%`,
                 top: `${cursor.yPct}%`,
               }}
-              className={`pointer-events-none absolute z-10 transition-[left,top,opacity,transform] duration-[380ms] ease-[cubic-bezier(0.22,1,0.36,1)] ${
+              className={`pointer-events-none absolute z-10 transition-[left,top,opacity,transform] duration-[240ms] ease-[cubic-bezier(0.22,1,0.36,1)] ${
                 cursor.visible ? "opacity-100" : "opacity-0"
               } ${cursor.pressing ? "scale-[0.86]" : "scale-100"}`}
             >

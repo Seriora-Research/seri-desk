@@ -625,6 +625,24 @@ impl BrowserManager {
         let session = self.require_session(session_id).await?;
         session.touch();
         let meta = session.client.page_meta().await?;
+        self.snapshot_for_session(&session, meta).await
+    }
+
+    pub async fn snapshot_with_meta(
+        &self,
+        session_id: &str,
+        meta: BrowserPageSummary,
+    ) -> Result<BrowserSnapshot, ToolError> {
+        let session = self.require_session(session_id).await?;
+        session.touch();
+        self.snapshot_for_session(&session, meta).await
+    }
+
+    async fn snapshot_for_session(
+        &self,
+        session: &ManagedBrowserSession,
+        meta: BrowserPageSummary,
+    ) -> Result<BrowserSnapshot, ToolError> {
         session.set_meta(&meta);
         let ax_nodes = session.client.get_full_ax_tree().await?;
         let (tree_text, ref_map, element_count, truncated) =
@@ -835,7 +853,7 @@ impl BrowserManager {
         session.touch();
         let width = max_width.unwrap_or(DEFAULT_VIEWPORT_WIDTH);
         let height = max_height.unwrap_or(DEFAULT_VIEWPORT_HEIGHT);
-        let jpeg_quality = quality.unwrap_or(72);
+        let jpeg_quality = quality.unwrap_or(86);
 
         let (rx, initial) = session
             .client
@@ -866,7 +884,7 @@ impl BrowserManager {
     ) -> Result<(BrowserViewportState, Option<BrowserScreencastFrame>), ToolError> {
         let session = self.require_session(session_id).await?;
         session.touch();
-        let jpeg_quality = quality.unwrap_or(68);
+        let jpeg_quality = quality.unwrap_or(86);
         let frame = session
             .client
             .resize_viewport(width, height, jpeg_quality, session.headless)

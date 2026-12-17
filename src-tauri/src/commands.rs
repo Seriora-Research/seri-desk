@@ -1981,7 +1981,7 @@ pub async fn start_browser_screencast(
 
     let (viewport, mut rx, initial_frame) = state
         .browser
-        .start_screencast(&trimmed, max_width, max_height, Some(68))
+        .start_screencast(&trimmed, max_width, max_height, Some(86))
         .await
         .map_err(|err| err.to_string())?;
 
@@ -2119,7 +2119,7 @@ pub async fn browser_resize_viewport(
     }
     let (viewport, frame) = state
         .browser
-        .resize_viewport(trimmed_sid, width, height, Some(68))
+        .resize_viewport(trimmed_sid, width, height, Some(86))
         .await
         .map_err(|err| err.to_string())?;
     if let Some(f) = frame {

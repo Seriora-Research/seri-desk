@@ -19,8 +19,23 @@ use crate::error::ToolError;
 
 pub const DEFAULT_CDP_REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 const PAGE_LOAD_WAIT_TIMEOUT: Duration = Duration::from_secs(12);
+const POST_DOM_LOAD_SETTLE_TIMEOUT: Duration = Duration::from_millis(1_500);
+const ACTION_NAV_DETECT_WINDOW: Duration = Duration::from_millis(120);
+const ACTION_NAV_SETTLE_TIMEOUT: Duration = Duration::from_millis(3_500);
+const HEADLESS_DEVICE_SCALE_FACTOR: f64 = 2.0;
 pub const DEFAULT_VIEWPORT_WIDTH: u32 = 1280;
 pub const DEFAULT_VIEWPORT_HEIGHT: u32 = 800;
+
+fn screencast_capture_bounds(width: u32, height: u32, emulate_viewport: bool) -> (u32, u32) {
+    if emulate_viewport {
+        (
+            width.saturating_mul(2).min(2400),
+            height.saturating_mul(2).min(1920),
+        )
+    } else {
+        (2400, 1800)
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct CdpScreencastFrame {
@@ -44,6 +59,10 @@ struct CdpClientInner {
     last_blocked_reason: Mutex<Option<String>>,
     load_gen: AtomicU64,
     load_notify: Notify,
+    dom_ready_gen: AtomicU64,
+    dom_ready_notify: Notify,
+    nav_started_gen: AtomicU64,
+    nav_started_notify: Notify,
     screencast_tx: Mutex<Option<mpsc::Sender<CdpScreencastFrame>>>,
     screencast_params: Mutex<Option<(u32, u32, u8, bool)>>,
     on_nav_url: Mutex<Option<CdpNavUrlCallback>>,
@@ -78,6 +97,10 @@ impl CdpClient {
             last_blocked_reason: Mutex::new(None),
             load_gen: AtomicU64::new(0),
             load_notify: Notify::new(),
+            dom_ready_gen: AtomicU64::new(0),
+            dom_ready_notify: Notify::new(),
+            nav_started_gen: AtomicU64::new(0),
+            nav_started_notify: Notify::new(),
             screencast_tx: Mutex::new(None),
             screencast_params: Mutex::new(None),
             on_nav_url: Mutex::new(None),
@@ -263,7 +286,7 @@ impl CdpClient {
                     json!({
                         "width": clamped_w,
                         "height": clamped_h,
-                        "deviceScaleFactor": 1,
+                        "deviceScaleFactor": HEADLESS_DEVICE_SCALE_FACTOR,
                         "mobile": false,
                     }),
                     Duration::from_secs(3),
@@ -285,11 +308,7 @@ impl CdpClient {
             }
         }
 
-        let (cast_w, cast_h) = if emulate_viewport {
-            (clamped_w, clamped_h)
-        } else {
-            (1920, 1440)
-        };
+        let (cast_w, cast_h) = screencast_capture_bounds(clamped_w, clamped_h, emulate_viewport);
 
         let (tx, rx) = mpsc::channel::<CdpScreencastFrame>(2);
         {
@@ -345,7 +364,7 @@ impl CdpClient {
                 json!({
                     "width": clamped_w,
                     "height": clamped_h,
-                    "deviceScaleFactor": 1,
+                    "deviceScaleFactor": HEADLESS_DEVICE_SCALE_FACTOR,
                     "mobile": false,
                 }),
                 Duration::from_secs(3),
@@ -365,11 +384,7 @@ impl CdpClient {
             }
         }
 
-        let (cast_w, cast_h) = if emulate_viewport {
-            (clamped_w, clamped_h)
-        } else {
-            (1920, 1440)
-        };
+        let (cast_w, cast_h) = screencast_capture_bounds(clamped_w, clamped_h, emulate_viewport);
 
         if self.is_screencast_active() {
             if let Ok(mut params_slot) = self.inner.screencast_params.lock() {
@@ -535,20 +550,20 @@ impl CdpClient {
             .and_then(|slot| *slot)?;
         let (w, h, q, emulate_viewport) = params;
         let (cast_w, cast_h) = if emulate_viewport {
-            // Re-apply device metrics cleanly after cross-origin compositor swaps in headless mode.
+            // Re-apply HiDPI device metrics cleanly after cross-origin compositor swaps in headless mode.
             let _ = self
                 .call(
                     "Emulation.setDeviceMetricsOverride",
                     json!({
                         "width": w,
                         "height": h,
-                        "deviceScaleFactor": 1,
+                        "deviceScaleFactor": HEADLESS_DEVICE_SCALE_FACTOR,
                         "mobile": false,
                     }),
                     Duration::from_secs(2),
                 )
                 .await;
-            (w, h)
+            screencast_capture_bounds(w, h, true)
         } else {
             let _ = self
                 .call(
@@ -557,7 +572,7 @@ impl CdpClient {
                     Duration::from_secs(2),
                 )
                 .await;
-            (1920, 1440)
+            screencast_capture_bounds(w, h, false)
         };
         let _ = self
             .call(
@@ -931,12 +946,90 @@ impl CdpClient {
         Ok(())
     }
 
+    async fn wait_for_document_ready(
+        &self,
+        load_before: u64,
+        dom_before: u64,
+        overall_timeout: Duration,
+        post_dom_settle: Duration,
+    ) {
+        if self.inner.load_gen.load(Ordering::SeqCst) != load_before {
+            return;
+        }
+        let load_notified = self.inner.load_notify.notified();
+        let dom_notified = self.inner.dom_ready_notify.notified();
+        tokio::pin!(load_notified);
+        tokio::pin!(dom_notified);
+        load_notified.as_mut().enable();
+        dom_notified.as_mut().enable();
+
+        if self.inner.load_gen.load(Ordering::SeqCst) != load_before {
+            return;
+        }
+        if self.inner.dom_ready_gen.load(Ordering::SeqCst) == dom_before {
+            let _ = tokio::time::timeout(overall_timeout, async {
+                tokio::select! {
+                    biased;
+                    () = &mut load_notified => {}
+                    () = &mut dom_notified => {}
+                }
+            })
+            .await;
+        }
+        if self.inner.load_gen.load(Ordering::SeqCst) == load_before {
+            let _ = tokio::time::timeout(post_dom_settle, load_notified).await;
+        }
+    }
+
+    async fn wait_after_action(&self, nav_before: u64, load_before: u64, dom_before: u64) {
+        if self.inner.load_gen.load(Ordering::SeqCst) != load_before {
+            return;
+        }
+        let nav_notified = self.inner.nav_started_notify.notified();
+        let load_notified = self.inner.load_notify.notified();
+        let dom_notified = self.inner.dom_ready_notify.notified();
+        tokio::pin!(nav_notified);
+        tokio::pin!(load_notified);
+        tokio::pin!(dom_notified);
+        nav_notified.as_mut().enable();
+        load_notified.as_mut().enable();
+        dom_notified.as_mut().enable();
+
+        let nav_already_started = self.inner.nav_started_gen.load(Ordering::SeqCst) != nav_before
+            || self.inner.dom_ready_gen.load(Ordering::SeqCst) != dom_before;
+
+        if !nav_already_started {
+            let _ = tokio::time::timeout(ACTION_NAV_DETECT_WINDOW, async {
+                tokio::select! {
+                    biased;
+                    () = &mut load_notified => {}
+                    () = &mut dom_notified => {}
+                    () = &mut nav_notified => {}
+                }
+            })
+            .await;
+        }
+
+        if self.inner.load_gen.load(Ordering::SeqCst) != load_before {
+            return;
+        }
+        let triggered_nav = self.inner.nav_started_gen.load(Ordering::SeqCst) != nav_before
+            || self.inner.dom_ready_gen.load(Ordering::SeqCst) != dom_before;
+        if triggered_nav {
+            self.wait_for_document_ready(
+                load_before,
+                dom_before,
+                ACTION_NAV_SETTLE_TIMEOUT,
+                Duration::from_millis(900),
+            )
+            .await;
+        }
+    }
+
     pub async fn navigate(&self, url: &str) -> Result<BrowserPageSummary, ToolError> {
         let _ = self.take_last_blocked_reason();
-        let gen_before = self.inner.load_gen.load(Ordering::SeqCst);
-        let notified = self.inner.load_notify.notified();
-        tokio::pin!(notified);
-        notified.as_mut().enable();
+        let load_before = self.inner.load_gen.load(Ordering::SeqCst);
+        let dom_before = self.inner.dom_ready_gen.load(Ordering::SeqCst);
 
         let nav_res = self
             .call(
@@ -959,10 +1052,14 @@ impl CdpClient {
             )));
         }
 
-        // Wait for Page.loadEventFired (bounded timeout so SPA / instant pages still resolve cleanly).
-        if self.inner.load_gen.load(Ordering::SeqCst) == gen_before {
-            let _ = tokio::time::timeout(PAGE_LOAD_WAIT_TIMEOUT, notified).await;
-        }
+        // Wait for DOMContentLoaded (plus a short load settle) so ad-heavy sites become interactive fast.
+        self.wait_for_document_ready(
+            load_before,
+            dom_before,
+            PAGE_LOAD_WAIT_TIMEOUT,
+            POST_DOM_LOAD_SETTLE_TIMEOUT,
+        )
+        .await;
 
         if let Some(blocked) = self.take_last_blocked_reason() {
             return Err(ToolError::Containment(blocked));
@@ -1068,18 +1165,15 @@ impl CdpClient {
             )
         })?;
 
-        let gen_before = self.inner.load_gen.load(Ordering::SeqCst);
-        let notified = self.inner.load_notify.notified();
-        tokio::pin!(notified);
-        notified.as_mut().enable();
+        let nav_before = self.inner.nav_started_gen.load(Ordering::SeqCst);
+        let load_before = self.inner.load_gen.load(Ordering::SeqCst);
+        let dom_before = self.inner.dom_ready_gen.load(Ordering::SeqCst);
 
-        self.call(
+        self.send_no_wait(
             "Input.dispatchMouseEvent",
             json!({ "type": "mouseMoved", "x": x, "y": y }),
-            DEFAULT_CDP_REQUEST_TIMEOUT,
-        )
-        .await?;
-        self.call(
+        )?;
+        self.send_no_wait(
             "Input.dispatchMouseEvent",
             json!({
                 "type": "mousePressed",
@@ -1088,9 +1182,7 @@ impl CdpClient {
                 "button": "left",
                 "clickCount": 1
             }),
-            DEFAULT_CDP_REQUEST_TIMEOUT,
-        )
-        .await?;
+        )?;
         self.call(
             "Input.dispatchMouseEvent",
             json!({
@@ -1104,10 +1196,8 @@ impl CdpClient {
         )
         .await?;
 
-        // Give clicks that trigger navigation a brief window to fire Page.loadEventFired cleanly.
-        if self.inner.load_gen.load(Ordering::SeqCst) == gen_before {
-            let _ = tokio::time::timeout(Duration::from_millis(450), notified).await;
-        }
+        self.wait_after_action(nav_before, load_before, dom_before)
+            .await;
         Ok((x, y))
     }
 
@@ -1117,31 +1207,45 @@ impl CdpClient {
                 "browser_click_point requires finite non-negative x and y coordinates.".to_string(),
             ));
         }
-        let gen_before = self.inner.load_gen.load(Ordering::SeqCst);
-        let notified = self.inner.load_notify.notified();
+        let nav_before = self.inner.nav_started_gen.load(Ordering::SeqCst);
+        let load_before = self.inner.load_gen.load(Ordering::SeqCst);
+        let dom_before = self.inner.dom_ready_gen.load(Ordering::SeqCst);
 
-        for (event_type, button, click_count) in [
-            ("mouseMoved", "none", 0),
-            ("mousePressed", "left", 1),
-            ("mouseReleased", "left", 1),
-        ] {
-            self.call(
-                "Input.dispatchMouseEvent",
-                json!({
-                    "type": event_type,
-                    "x": x,
-                    "y": y,
-                    "button": button,
-                    "clickCount": click_count,
-                }),
-                DEFAULT_CDP_REQUEST_TIMEOUT,
-            )
-            .await?;
-        }
+        self.send_no_wait(
+            "Input.dispatchMouseEvent",
+            json!({
+                "type": "mouseMoved",
+                "x": x,
+                "y": y,
+                "button": "none",
+                "clickCount": 0,
+            }),
+        )?;
+        self.send_no_wait(
+            "Input.dispatchMouseEvent",
+            json!({
+                "type": "mousePressed",
+                "x": x,
+                "y": y,
+                "button": "left",
+                "clickCount": 1,
+            }),
+        )?;
+        self.call(
+            "Input.dispatchMouseEvent",
+            json!({
+                "type": "mouseReleased",
+                "x": x,
+                "y": y,
+                "button": "left",
+                "clickCount": 1,
+            }),
+            DEFAULT_CDP_REQUEST_TIMEOUT,
+        )
+        .await?;
 
-        if self.inner.load_gen.load(Ordering::SeqCst) == gen_before {
-            let _ = tokio::time::timeout(Duration::from_millis(450), notified).await;
-        }
+        self.wait_after_action(nav_before, load_before, dom_before)
+            .await;
         Ok((x, y))
     }
 
@@ -1155,8 +1259,9 @@ impl CdpClient {
         }
         let (key, code, text) = normalize_key_spec(trimmed);
         let vk = virtual_key_code(&key);
-        let gen_before = self.inner.load_gen.load(Ordering::SeqCst);
-        let notified = self.inner.load_notify.notified();
+        let nav_before = self.inner.nav_started_gen.load(Ordering::SeqCst);
+        let load_before = self.inner.load_gen.load(Ordering::SeqCst);
+        let dom_before = self.inner.dom_ready_gen.load(Ordering::SeqCst);
 
         let mut down = json!({
             "type": if text.is_some() { "keyDown" } else { "rawKeyDown" },
@@ -1180,15 +1285,13 @@ impl CdpClient {
             down["text"] = json!(txt);
             down["unmodifiedText"] = json!(txt);
         }
-        self.call("Input.dispatchKeyEvent", down, DEFAULT_CDP_REQUEST_TIMEOUT)
-            .await?;
+        self.send_no_wait("Input.dispatchKeyEvent", down)?;
         self.call("Input.dispatchKeyEvent", up, DEFAULT_CDP_REQUEST_TIMEOUT)
             .await?;
 
-        if (key == "Enter" || key == " ")
-            && self.inner.load_gen.load(Ordering::SeqCst) == gen_before
-        {
-            let _ = tokio::time::timeout(Duration::from_millis(350), notified).await;
+        if key == "Enter" || key == " " {
+            self.wait_after_action(nav_before, load_before, dom_before)
+                .await;
         }
         Ok(())
     }
@@ -1316,9 +1419,15 @@ impl CdpClient {
             return self.page_meta().await;
         }
 
-        let needle_text = text.map(|s| s.to_ascii_lowercase());
-        let needle_gone = text_gone.map(|s| s.to_ascii_lowercase());
-        let needle_url = url_contains.map(|s| s.to_ascii_lowercase());
+        let needle_text_json = serde_json::to_string(&text.map(|s| s.to_ascii_lowercase()))
+            .unwrap_or_else(|_| "null".to_string());
+        let needle_gone_json = serde_json::to_string(&text_gone.map(|s| s.to_ascii_lowercase()))
+            .unwrap_or_else(|_| "null".to_string());
+        let needle_url_json = serde_json::to_string(&url_contains.map(|s| s.to_ascii_lowercase()))
+            .unwrap_or_else(|_| "null".to_string());
+        let check_expr = format!(
+            "(() => {{ const u = location.href || ''; const t = document.title || ''; const nt = {needle_text_json}; const ng = {needle_gone_json}; const nu = {needle_url_json}; const urlOk = !nu || u.toLowerCase().includes(nu); if (!urlOk) return {{ ok: false, url: u, title: t }}; if (!nt && !ng) return {{ ok: true, url: u, title: t }}; const raw = document.body ? (document.body.textContent || '') : ''; const lower = raw.toLowerCase(); const textOk = !nt || lower.includes(nt); let goneOk = true; if (ng && lower.includes(ng)) {{ const vis = (document.body && document.body.innerText ? document.body.innerText : raw).toLowerCase(); goneOk = !vis.includes(ng); }} return {{ ok: textOk && goneOk, url: u, title: t }}; }})()"
+        );
 
         loop {
             if cancel.is_cancelled() {
@@ -1328,7 +1437,7 @@ impl CdpClient {
                 .call(
                     "Runtime.evaluate",
                     json!({
-                        "expression": "({ url: location.href || '', title: document.title || '', text: (document.body && document.body.innerText ? document.body.innerText.slice(0, 60000) : '') })",
+                        "expression": check_expr,
                         "returnByValue": true,
                     }),
                     Duration::from_secs(3),
@@ -1337,32 +1446,21 @@ impl CdpClient {
 
             if let Ok(res) = probe {
                 let val = res.pointer("/result/value");
-                let url = val
-                    .and_then(|v| v.get("url"))
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_string();
-                let title = val
-                    .and_then(|v| v.get("title"))
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_string();
-                let body_lower = val
-                    .and_then(|v| v.get("text"))
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_ascii_lowercase();
-                let url_lower = url.to_ascii_lowercase();
-
-                let text_ok = needle_text
-                    .as_deref()
-                    .is_none_or(|n| body_lower.contains(n));
-                let gone_ok = needle_gone
-                    .as_deref()
-                    .is_none_or(|n| !body_lower.contains(n));
-                let url_ok = needle_url.as_deref().is_none_or(|n| url_lower.contains(n));
-
-                if text_ok && gone_ok && url_ok {
+                let ok = val
+                    .and_then(|v| v.get("ok"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                if ok {
+                    let url = val
+                        .and_then(|v| v.get("url"))
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_string();
+                    let title = val
+                        .and_then(|v| v.get("title"))
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_string();
                     return Ok(BrowserPageSummary { url, title });
                 }
             }
@@ -1376,7 +1474,7 @@ impl CdpClient {
             tokio::select! {
                 biased;
                 () = cancel.cancelled() => return Err(ToolError::Cancelled),
-                () = tokio::time::sleep(Duration::from_millis(200)) => {}
+                () = tokio::time::sleep(Duration::from_millis(120)) => {}
             }
         }
     }
@@ -1422,7 +1520,10 @@ impl CdpClient {
         }
 
         if submit {
-            self.call(
+            let nav_before = self.inner.nav_started_gen.load(Ordering::SeqCst);
+            let load_before = self.inner.load_gen.load(Ordering::SeqCst);
+            let dom_before = self.inner.dom_ready_gen.load(Ordering::SeqCst);
+            self.send_no_wait(
                 "Input.dispatchKeyEvent",
                 json!({
                     "type": "keyDown",
@@ -1431,9 +1532,7 @@ impl CdpClient {
                     "windowsVirtualKeyCode": 13,
                     "nativeVirtualKeyCode": 13,
                 }),
-                DEFAULT_CDP_REQUEST_TIMEOUT,
-            )
-            .await?;
+            )?;
             self.call(
                 "Input.dispatchKeyEvent",
                 json!({
@@ -1446,6 +1545,8 @@ impl CdpClient {
                 DEFAULT_CDP_REQUEST_TIMEOUT,
             )
             .await?;
+            self.wait_after_action(nav_before, load_before, dom_before)
+                .await;
         }
         Ok(center)
     }
@@ -1461,7 +1562,7 @@ impl CdpClient {
             ScrollDirection::Up => -clamped,
         };
         let expr = format!(
-            "(() => {{ try {{ window.scrollBy({{ top: {delta}, behavior: 'smooth' }}); }} catch (_) {{ window.scrollBy(0, {delta}); }} return {{ scrollY: Math.round(window.scrollY || 0), scrollHeight: Math.round(document.documentElement.scrollHeight || 0), viewportHeight: Math.round(window.innerHeight || 0) }}; }})()"
+            "(() => {{ window.scrollBy(0, {delta}); return {{ scrollY: Math.round(window.scrollY || 0), scrollHeight: Math.round(document.documentElement.scrollHeight || 0), viewportHeight: Math.round(window.innerHeight || 0) }}; }})()"
         );
         let res = self
             .call(
@@ -1470,9 +1571,6 @@ impl CdpClient {
                 Duration::from_secs(5),
             )
             .await?;
-        if self.is_screencast_active() {
-            tokio::time::sleep(Duration::from_millis(240)).await;
-        }
 
         let val = res.pointer("/result/value");
         Ok(BrowserScrollResult {
@@ -1550,7 +1648,13 @@ fn handle_cdp_message(inner: &Arc<CdpClientInner>, msg: Value) {
     }
 
     if let Some(method) = msg.get("method").and_then(Value::as_str) {
-        if method == "Page.loadEventFired" {
+        if method == "Page.domContentEventFired" {
+            inner.dom_ready_gen.fetch_add(1, Ordering::SeqCst);
+            inner.dom_ready_notify.notify_waiters();
+        } else if method == "Page.frameStartedLoading" {
+            inner.nav_started_gen.fetch_add(1, Ordering::SeqCst);
+            inner.nav_started_notify.notify_waiters();
+        } else if method == "Page.loadEventFired" {
             inner.load_gen.fetch_add(1, Ordering::SeqCst);
             inner.load_notify.notify_waiters();
             if inner
@@ -1588,18 +1692,32 @@ fn handle_cdp_message(inner: &Arc<CdpClientInner>, msg: Value) {
             }
 
             if let Some(data_base64) = data.filter(|s| !s.is_empty()) {
+                // When headless emulation renders at HiDPI (2x), Chromium reports physical
+                // pixels in metadata.deviceWidth/deviceHeight, whereas CDP Input.dispatchMouseEvent
+                // expects CSS pixels; report the emulated CSS viewport so pointer mapping stays 1:1.
+                let emulated_css_dims = inner
+                    .screencast_params
+                    .lock()
+                    .ok()
+                    .and_then(|slot| *slot)
+                    .and_then(|(w, h, _, emulate)| emulate.then_some((w, h)));
+                let (device_width, device_height) = match emulated_css_dims {
+                    Some((w, h)) => (w, h),
+                    None => (
+                        meta.and_then(|m| m.get("deviceWidth"))
+                            .and_then(Value::as_f64)
+                            .map(|v| v.round().clamp(1.0, 7680.0) as u32)
+                            .unwrap_or(DEFAULT_VIEWPORT_WIDTH),
+                        meta.and_then(|m| m.get("deviceHeight"))
+                            .and_then(Value::as_f64)
+                            .map(|v| v.round().clamp(1.0, 4320.0) as u32)
+                            .unwrap_or(DEFAULT_VIEWPORT_HEIGHT),
+                    ),
+                };
                 let frame = CdpScreencastFrame {
                     data_base64,
-                    device_width: meta
-                        .and_then(|m| m.get("deviceWidth"))
-                        .and_then(Value::as_f64)
-                        .map(|v| v.round().clamp(1.0, 7680.0) as u32)
-                        .unwrap_or(DEFAULT_VIEWPORT_WIDTH),
-                    device_height: meta
-                        .and_then(|m| m.get("deviceHeight"))
-                        .and_then(Value::as_f64)
-                        .map(|v| v.round().clamp(1.0, 4320.0) as u32)
-                        .unwrap_or(DEFAULT_VIEWPORT_HEIGHT),
+                    device_width,
+                    device_height,
                     page_scale_factor: meta
                         .and_then(|m| m.get("pageScaleFactor"))
                         .and_then(Value::as_f64)
