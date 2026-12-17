@@ -767,7 +767,7 @@ export const ChatHeader = memo(function ChatHeader() {
                                         setBgBusyId(null),
                                       );
                                     }}
-                                    className="cursor-pointer rounded-[6px] bg-[var(--ds-text-primary)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--ds-bg-base)] transition-opacity hover:opacity-90 disabled:opacity-50"
+                                    className="cursor-pointer rounded-[6px] bg-[var(--ds-bg-inverted)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--ds-text-inverted)] transition-colors hover:bg-[var(--ds-bg-inverted-hover)] disabled:opacity-50"
                                   >
                                     Stop
                                   </button>
@@ -777,7 +777,7 @@ export const ChatHeader = memo(function ChatHeader() {
                             {isExpanded && (
                               <pre
                                 data-testid={`bg-proc-logs-${proc.id}`}
-                                className="ds-border mt-2 max-h-[140px] overflow-auto whitespace-pre-wrap break-all rounded-[6px] bg-[var(--ds-bg-base)] p-2 font-mono text-[10px] leading-relaxed text-[var(--ds-text-secondary)]"
+                                className="ds-border mt-2 max-h-[140px] overflow-auto whitespace-pre-wrap break-all rounded-[6px] bg-[var(--ds-bg-canvas)] p-2 font-mono text-[10px] leading-relaxed text-[var(--ds-text-secondary)]"
                               >
                                 {logText || "(no output yet)"}
                               </pre>
@@ -905,7 +905,7 @@ export const ChatHeader = memo(function ChatHeader() {
                                     setRecoveryBusyId(null),
                                   );
                                 }}
-                                className="cursor-pointer rounded-[6px] bg-[var(--ds-text-primary)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--ds-bg-base)] transition-opacity hover:opacity-90 disabled:opacity-50"
+                                className="cursor-pointer rounded-[6px] bg-[var(--ds-bg-inverted)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--ds-text-inverted)] transition-colors hover:bg-[var(--ds-bg-inverted-hover)] disabled:opacity-50"
                               >
                                 Resume
                               </button>
