@@ -722,6 +722,7 @@ where
         .with_eol_cache(Arc::clone(&state.eol_cache))
         .with_lsp_manager(Arc::clone(&state.lsp))
         .with_browser_manager(Arc::clone(&state.browser))
+        .with_background_processes(Arc::clone(&state.bg_processes))
         .with_session_id(session_id.to_string())
         .with_browser_screenshot_saver(Arc::new(move |call_ctx, png_bytes| {
             let record = browser_artifacts

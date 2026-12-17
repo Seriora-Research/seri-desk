@@ -190,7 +190,7 @@ fn classify_tool(tool_name: &str) -> ToolKind {
     let lower = tool_name.trim().to_ascii_lowercase();
     match lower.as_str() {
         "read_file" | "glob" | "grep" | "lsp" | "lsp_diagnostics" | "lsp_definition"
-        | "lsp_references" | "lsp_hover" => ToolKind::FsRead,
+        | "lsp_references" | "lsp_hover" | "bg_status" | "bg_wait" | "bg_stop" => ToolKind::FsRead,
         "write_file" | "edit" => ToolKind::FsWrite,
         "web_fetch"
         | "browser_open"
@@ -535,6 +535,13 @@ pub fn evaluate_tool_call(
             ) =>
             {
                 ctx.workspace_roots.is_empty()
+            }
+            None if matches!(
+                tool_name.trim().to_ascii_lowercase().as_str(),
+                "bg_status" | "bg_wait" | "bg_stop"
+            ) =>
+            {
+                false
             }
             None => {
                 return deny_blocked(

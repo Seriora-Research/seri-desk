@@ -890,5 +890,39 @@ export const createExtensionsSlice: SliceCreator<ExtensionsSlice> = (ctx) => {
     handleWakeLockChanged(payload) {
       set({ wakeLockActive: payload.active });
     },
+
+    async loadBackgroundProcesses() {
+      try {
+        const backgroundProcesses = await client.listBackgroundProcesses();
+        set({ backgroundProcesses });
+        return backgroundProcesses;
+      } catch {
+        return [];
+      }
+    },
+
+    async getBackgroundProcessLogs(processId, tailLines) {
+      try {
+        return await client.getBackgroundProcessLogs(processId, tailLines ?? null);
+      } catch {
+        return null;
+      }
+    },
+
+    async stopBackgroundProcess(processId) {
+      const backgroundProcesses = await client.stopBackgroundProcess(processId);
+      set({ backgroundProcesses });
+      return backgroundProcesses;
+    },
+
+    async dismissBackgroundProcess(processId) {
+      const backgroundProcesses = await client.dismissBackgroundProcess(processId);
+      set({ backgroundProcesses });
+      return backgroundProcesses;
+    },
+
+    handleBackgroundProcessesUpdated(backgroundProcesses) {
+      set({ backgroundProcesses });
+    },
   };
 };

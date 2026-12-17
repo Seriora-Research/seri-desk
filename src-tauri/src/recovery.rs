@@ -161,6 +161,7 @@ pub fn is_mutating_tool_name(name: &str) -> bool {
     matches!(
         trimmed,
         "shell"
+            | "bg_start"
             | "write_file"
             | "edit_file"
             | "browser_click"
@@ -176,6 +177,7 @@ pub fn is_mutating_tool_name(name: &str) -> bool {
 pub fn humanize_tool_label(tool_name: Option<&str>) -> &'static str {
     match tool_name.map(str::trim) {
         Some("shell") => "a terminal command",
+        Some("bg_start") => "a background command",
         Some("write_file") => "a file write",
         Some("edit_file") => "a file edit",
         Some(

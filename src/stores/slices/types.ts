@@ -14,6 +14,8 @@ import type {
   ArenaDefaultsConfig_Serialize,
   ArenaRunView_Serialize,
   AttachedImageView,
+  BackgroundProcessLogsView_Serialize,
+  BackgroundProcessSummary_Serialize,
   BrowserConfig_Deserialize,
   BrowserInputEvent_Deserialize,
   BrowserNavDirection,
@@ -366,6 +368,7 @@ export interface AppState {
   updateDismissedVersion: string | null;
   updateInstallError: string | null;
   recoveryTasks: RecoveryTaskView_Serialize[];
+  backgroundProcesses: BackgroundProcessSummary_Serialize[];
   wakeLockActive: boolean;
   webSearchConfig: WebSearchConfigView_Serialize | null;
   subagentRoleRoutes: SubagentRoleRoutesView | null;
@@ -688,6 +691,14 @@ export interface AppActions {
   dismissRecoveryTask: (taskId: string) => Promise<RecoveryStateSnapshot_Serialize | null>;
   handleRecoveryUpdated: (snapshot: RecoveryStateSnapshot_Serialize) => void;
   handleWakeLockChanged: (payload: WakeLockChangedPayload) => void;
+  loadBackgroundProcesses: () => Promise<BackgroundProcessSummary_Serialize[]>;
+  getBackgroundProcessLogs: (
+    processId: string,
+    tailLines?: number,
+  ) => Promise<BackgroundProcessLogsView_Serialize | null>;
+  stopBackgroundProcess: (processId: string) => Promise<BackgroundProcessSummary_Serialize[]>;
+  dismissBackgroundProcess: (processId: string) => Promise<BackgroundProcessSummary_Serialize[]>;
+  handleBackgroundProcessesUpdated: (processes: BackgroundProcessSummary_Serialize[]) => void;
   loadWebSearchConfig: () => Promise<WebSearchConfigView_Serialize>;
   saveWebSearchConfig: (
     input: SaveWebSearchConfigInput_Deserialize,
@@ -1243,6 +1254,7 @@ export function createInitialAppState(runtime: RuntimeMode): AppState {
     updateDismissedVersion: null,
     updateInstallError: null,
     recoveryTasks: [],
+    backgroundProcesses: [],
     wakeLockActive: false,
     webSearchConfig: null,
     subagentRoleRoutes: null,
@@ -1573,6 +1585,11 @@ export type ExtensionsSlice = Pick<
   | "dismissRecoveryTask"
   | "handleRecoveryUpdated"
   | "handleWakeLockChanged"
+  | "loadBackgroundProcesses"
+  | "getBackgroundProcessLogs"
+  | "stopBackgroundProcess"
+  | "dismissBackgroundProcess"
+  | "handleBackgroundProcessesUpdated"
 >;
 
 export type ModesSlice = Pick<

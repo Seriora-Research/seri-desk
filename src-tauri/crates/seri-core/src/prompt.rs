@@ -223,7 +223,7 @@ When acting in the live browser (shopping, food delivery, flights, lodging, book
 {tools_section}\n\n\
 # Tool discipline\n\
 - Answer directly when a request needs no tools; reach for tools immediately when real local state, files, or up-to-date facts matter.\n\
-- Prefer dedicated file tools over `shell` for reading, searching, and editing files. Use `shell` for system inspection, OS utilities, processes, builds, and tests.\n\
+- Prefer dedicated file tools over `shell` for reading, searching, and editing files. Use `shell` for quick commands and `bg_start` + `bg_status`/`bg_wait`/`bg_stop` for long-running builds, dev servers, test suites, or multi-minute jobs so you can keep working in parallel without blocking.\n\
 - Independent read-only tool calls execute concurrently; mutating calls run sequentially as a barrier.{web_operator_section}\n\n\
 # Acting with care\n\
 - Inspect unfamiliar state before deleting, overwriting, or modifying system or project configuration.\n\
