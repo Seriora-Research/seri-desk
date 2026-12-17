@@ -19,11 +19,11 @@ pub use browser::{
     build_ax_snapshot, detect_chromium_browser, install_hint_for_platform, is_localhost_url,
     is_sensitive_auth_or_payment_url, validate_browser_url, ActiveBrowserSessionView,
     BrowserActionCallback, BrowserActionEvent, BrowserConfig, BrowserInputEvent, BrowserKind,
-    BrowserManager, BrowserNavDirection, BrowserPageSummary, BrowserRuntimeStatus,
-    BrowserScreencastFrame, BrowserScreenshot, BrowserScrollResult, BrowserSnapshot,
-    BrowserUrlCallback, BrowserViewportState, CdpClient, CdpScreencastFrame, ScrollDirection,
-    DEFAULT_AX_SNAPSHOT_MAX_CHARS, DEFAULT_CDP_REQUEST_TIMEOUT, DEFAULT_VIEWPORT_HEIGHT,
-    DEFAULT_VIEWPORT_WIDTH, MAX_CONCURRENT_BROWSER_SESSIONS,
+    BrowserManager, BrowserNavDirection, BrowserPageSummary, BrowserProfileMode,
+    BrowserRuntimeStatus, BrowserScreencastFrame, BrowserScreenshot, BrowserScrollResult,
+    BrowserSnapshot, BrowserUrlCallback, BrowserViewportState, CdpClient, CdpScreencastFrame,
+    ScrollDirection, DEFAULT_AX_SNAPSHOT_MAX_CHARS, DEFAULT_CDP_REQUEST_TIMEOUT,
+    DEFAULT_VIEWPORT_HEIGHT, DEFAULT_VIEWPORT_WIDTH, MAX_CONCURRENT_BROWSER_SESSIONS,
 };
 pub use checkpoint::{
     normalize_checkpoint_path, CheckpointStore, CheckpointWarningCallback, DEFAULT_KEEP_SESSIONS,

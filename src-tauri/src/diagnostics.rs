@@ -1601,6 +1601,12 @@ mod tests {
         assert!(initial.enabled);
         assert!(initial.headless);
         assert!(initial.allow_localhost);
+        assert_eq!(
+            initial.profile_mode,
+            seri_tools::BrowserProfileMode::Persistent
+        );
+        assert!(initial.persistent_profile_path.is_some());
+        assert!(!initial.persistent_profile_has_data);
         assert!(initial.active_sessions.is_empty());
 
         let updated = crate::commands::update_browser_config_impl(
@@ -1609,6 +1615,7 @@ mod tests {
                 enabled: true,
                 headless: false,
                 allow_localhost: false,
+                profile_mode: seri_tools::BrowserProfileMode::Ephemeral,
                 custom_binary_path: Some("  /custom/bin/chromium  ".to_string()),
             },
         )
@@ -1617,10 +1624,24 @@ mod tests {
         assert!(!updated.headless);
         assert!(!updated.allow_localhost);
         assert_eq!(
+            updated.profile_mode,
+            seri_tools::BrowserProfileMode::Ephemeral
+        );
+        assert_eq!(
             updated.custom_binary_path.as_deref(),
             Some("/custom/bin/chromium")
         );
         assert!(updated.active_sessions.is_empty());
+
+        let profile_dir = dir.path().join("browser-profile");
+        std::fs::create_dir_all(&profile_dir).unwrap();
+        std::fs::write(profile_dir.join("Cookies"), b"test").unwrap();
+        assert!(state.browser.status().await.persistent_profile_has_data);
+        let cleared = crate::commands::clear_browser_profile_data_impl(&state)
+            .await
+            .unwrap();
+        assert!(!cleared.persistent_profile_has_data);
+        assert!(!profile_dir.exists());
 
         let reloaded = AppState::init_with_secrets(
             dir.path().to_path_buf(),

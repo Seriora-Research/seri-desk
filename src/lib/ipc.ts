@@ -360,6 +360,7 @@ export interface DesktopClient {
   updateLspConfig(config: LspConfig_Deserialize): Promise<LspStatusOverview_Serialize>;
   getBrowserRuntimeStatus(): Promise<BrowserRuntimeStatus_Serialize>;
   updateBrowserConfig(config: BrowserConfig_Deserialize): Promise<BrowserRuntimeStatus_Serialize>;
+  clearBrowserProfileData(): Promise<BrowserRuntimeStatus_Serialize>;
   closeSessionBrowser(sessionId: string): Promise<BrowserRuntimeStatus_Serialize>;
   startBrowserScreencast(
     sessionId: string,
@@ -683,6 +684,7 @@ export function createTauriClient(): DesktopClient {
     updateLspConfig: (config) => commands.updateLspConfig(config),
     getBrowserRuntimeStatus: () => commands.getBrowserRuntimeStatus(),
     updateBrowserConfig: (config) => commands.updateBrowserConfig(config),
+    clearBrowserProfileData: () => commands.clearBrowserProfileData(),
     closeSessionBrowser: (sessionId) => commands.closeSessionBrowser(sessionId),
     startBrowserScreencast: (sessionId, maxWidth, maxHeight) =>
       commands.startBrowserScreencast(sessionId, maxWidth ?? null, maxHeight ?? null),

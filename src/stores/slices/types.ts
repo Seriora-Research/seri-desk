@@ -436,6 +436,7 @@ export interface AppActions {
   updateBrowserConfig: (
     config: BrowserConfig_Deserialize,
   ) => Promise<BrowserRuntimeStatus_Serialize>;
+  clearBrowserProfileData: () => Promise<BrowserRuntimeStatus_Serialize>;
   closeSessionBrowser: (sessionId: string) => Promise<BrowserRuntimeStatus_Serialize>;
   handleBrowserStateChanged: (event: BrowserStateChangedEvent) => void;
   openBrowserSplit: () => void;
@@ -1459,6 +1460,7 @@ export type ExtensionsSlice = Pick<
   | "updateLspConfig"
   | "refreshBrowserStatus"
   | "updateBrowserConfig"
+  | "clearBrowserProfileData"
   | "closeSessionBrowser"
   | "handleBrowserStateChanged"
   | "openBrowserSplit"

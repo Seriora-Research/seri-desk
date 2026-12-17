@@ -69,6 +69,24 @@ export const createExtensionsSlice: SliceCreator<ExtensionsSlice> = (ctx) => {
       }
     },
 
+    async clearBrowserProfileData() {
+      set({ browserLoading: true });
+      try {
+        const browserStatus = await client.clearBrowserProfileData();
+        set({
+          browserStatus,
+          browserLoading: false,
+          activeBrowserUrlBySession: {},
+          browserSplitOpen: false,
+          browserSplitDismissedBySession: {},
+        });
+        return browserStatus;
+      } catch (err) {
+        set({ browserLoading: false });
+        throw err;
+      }
+    },
+
     async closeSessionBrowser(sessionId) {
       const browserStatus = await client.closeSessionBrowser(sessionId);
       const activeBrowserUrlBySession: Record<string, string> = {};

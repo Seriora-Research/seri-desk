@@ -24,9 +24,10 @@ pub use safety::{
 pub use snapshot::build_ax_snapshot;
 pub use types::{
     ActiveBrowserSessionView, BrowserActionEvent, BrowserConfig, BrowserInputEvent, BrowserKind,
-    BrowserNavDirection, BrowserPageSummary, BrowserRuntimeStatus, BrowserScreencastFrame,
-    BrowserScreenshot, BrowserScrollResult, BrowserSnapshot, BrowserViewportState, ScrollDirection,
-    DEFAULT_AX_SNAPSHOT_MAX_CHARS, MAX_CONCURRENT_BROWSER_SESSIONS,
+    BrowserNavDirection, BrowserPageSummary, BrowserProfileMode, BrowserRuntimeStatus,
+    BrowserScreencastFrame, BrowserScreenshot, BrowserScrollResult, BrowserSnapshot,
+    BrowserViewportState, ScrollDirection, DEFAULT_AX_SNAPSHOT_MAX_CHARS,
+    MAX_CONCURRENT_BROWSER_SESSIONS,
 };
 
 #[cfg(test)]
