@@ -839,7 +839,7 @@ impl BrowserManager {
 
         let (rx, initial) = session
             .client
-            .start_screencast(width, height, jpeg_quality)
+            .start_screencast(width, height, jpeg_quality, session.headless)
             .await?;
         let viewport = self.build_viewport_state(session_id, &session, true).await;
         let initial_frame =
@@ -869,7 +869,7 @@ impl BrowserManager {
         let jpeg_quality = quality.unwrap_or(68);
         let frame = session
             .client
-            .resize_viewport(width, height, jpeg_quality)
+            .resize_viewport(width, height, jpeg_quality, session.headless)
             .await?;
         let streaming = session.client.is_screencast_active();
         let viewport = self
@@ -1434,6 +1434,10 @@ async fn spawn_chromium_process(
         .arg("--window-size=1280,800");
     if cfg.headless {
         cmd.arg("--headless=new");
+    } else {
+        // Suppress Chromium's noisy "unsupported command-line flag: --host-resolver-rules"
+        // infobar in visible windows while keeping SSRF DNS pinning, sandbox, and TLS intact.
+        cmd.arg("--test-type");
     }
     cmd.arg("about:blank")
         .stdin(Stdio::null())

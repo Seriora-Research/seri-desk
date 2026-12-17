@@ -244,6 +244,7 @@ impl CdpClient {
         max_width: u32,
         max_height: u32,
         quality: u8,
+        emulate_viewport: bool,
     ) -> Result<
         (
             mpsc::Receiver<CdpScreencastFrame>,
@@ -255,18 +256,30 @@ impl CdpClient {
         let clamped_h = max_height.clamp(240, 1800);
         let clamped_q = quality.clamp(30, 95);
 
-        let _ = self
-            .call(
-                "Emulation.setDeviceMetricsOverride",
-                json!({
-                    "width": clamped_w,
-                    "height": clamped_h,
-                    "deviceScaleFactor": 1,
-                    "mobile": false,
-                }),
-                Duration::from_secs(3),
-            )
-            .await;
+        if emulate_viewport {
+            let _ = self
+                .call(
+                    "Emulation.setDeviceMetricsOverride",
+                    json!({
+                        "width": clamped_w,
+                        "height": clamped_h,
+                        "deviceScaleFactor": 1,
+                        "mobile": false,
+                    }),
+                    Duration::from_secs(3),
+                )
+                .await;
+        } else {
+            // In visible (non-headless) windows, never lock the viewport with device metrics
+            // override so resizing/maximizing the native browser window scales pages full-width.
+            let _ = self
+                .call(
+                    "Emulation.clearDeviceMetricsOverride",
+                    json!({}),
+                    Duration::from_secs(2),
+                )
+                .await;
+        }
 
         let (tx, rx) = mpsc::channel::<CdpScreencastFrame>(2);
         {
@@ -310,22 +323,25 @@ impl CdpClient {
         width: u32,
         height: u32,
         quality: u8,
+        emulate_viewport: bool,
     ) -> Result<Option<CdpScreencastFrame>, ToolError> {
         let clamped_w = width.clamp(360, 1920);
         let clamped_h = height.clamp(240, 1800);
         let clamped_q = quality.clamp(30, 95);
 
-        self.call(
-            "Emulation.setDeviceMetricsOverride",
-            json!({
-                "width": clamped_w,
-                "height": clamped_h,
-                "deviceScaleFactor": 1,
-                "mobile": false,
-            }),
-            Duration::from_secs(3),
-        )
-        .await?;
+        if emulate_viewport {
+            self.call(
+                "Emulation.setDeviceMetricsOverride",
+                json!({
+                    "width": clamped_w,
+                    "height": clamped_h,
+                    "deviceScaleFactor": 1,
+                    "mobile": false,
+                }),
+                Duration::from_secs(3),
+            )
+            .await?;
+        }
 
         if self.is_screencast_active() {
             if let Ok(mut params_slot) = self.inner.screencast_params.lock() {
