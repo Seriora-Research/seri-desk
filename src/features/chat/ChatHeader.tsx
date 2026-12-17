@@ -705,7 +705,7 @@ export const ChatHeader = memo(function ChatHeader() {
                                     setRecoveryBusyId(null),
                                   );
                                 }}
-                                className="cursor-pointer rounded-[6px] bg-[var(--ds-text-primary)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--ds-bg-base)] transition-opacity hover:opacity-90 disabled:opacity-50"
+                                className="cursor-pointer rounded-[6px] bg-[var(--ds-bg-inverted)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--ds-text-inverted)] transition-colors hover:bg-[var(--ds-bg-inverted-hover)] disabled:opacity-50"
                               >
                                 Resume
                               </button>
