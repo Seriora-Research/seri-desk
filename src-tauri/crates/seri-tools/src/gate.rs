@@ -536,6 +536,13 @@ pub fn evaluate_tool_call(
             {
                 ctx.workspace_roots.is_empty()
             }
+            None if matches!(
+                tool_name.trim().to_ascii_lowercase().as_str(),
+                "bg_status" | "bg_wait" | "bg_stop"
+            ) =>
+            {
+                false
+            }
             None => {
                 return deny_blocked(
                     format!("Tool \"{tool_name}\" requires a non-empty \"path\" argument."),

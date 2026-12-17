@@ -3242,6 +3242,10 @@ fn is_builtin_tool_name(name: &str) -> bool {
             | "lsp_references"
             | "lsp_hover"
             | "shell"
+            | "bg_start"
+            | "bg_status"
+            | "bg_wait"
+            | "bg_stop"
             | "web_fetch"
             | "web_search"
             | "browser_open"
@@ -4876,5 +4880,61 @@ mod tests {
             std::fs::read_to_string(dir.path().join("notes.md")).unwrap(),
             "overlay only\n"
         );
+    }
+
+    #[tokio::test]
+    async fn tool_suite_executes_bg_start_wait_and_status_end_to_end() {
+        let dir = TempDir::new().unwrap();
+        let bg = Arc::new(BackgroundProcessManager::new());
+        let suite = ToolSuite::new(
+            vec![dir.path().to_path_buf()],
+            PermissionPolicy {
+                mode: crate::PermissionMode::Auto,
+                ..PermissionPolicy::default()
+            },
+            InterruptGate::new(),
+        )
+        .unwrap()
+        .with_background_processes(Arc::clone(&bg));
+
+        assert!(suite.definitions().iter().any(|d| d.name == "bg_start"));
+        assert!(!suite.definitions().iter().any(|d| d.name == "bg_wait"));
+
+        let cmd = if cfg!(windows) {
+            "Write-Output 'BG_SUITE_OK'"
+        } else {
+            "echo BG_SUITE_OK"
+        };
+
+        let start_out = suite
+            .execute(
+                "bg_start",
+                &json!({ "command": cmd, "label": "Suite bg test" }),
+                call_ctx(dir.path(), "bg-suite-start"),
+                CancellationToken::new(),
+            )
+            .await;
+        match start_out {
+            ToolExecutionOutcome::Ok { output, .. } => assert!(output.contains("bg-1")),
+            other => panic!("expected Ok bg_start, got {other:?}"),
+        }
+
+        assert!(suite.definitions().iter().any(|d| d.name == "bg_wait"));
+
+        let wait_out = suite
+            .execute(
+                "bg_wait",
+                &json!({ "process_id": "bg-1", "timeout_secs": 10 }),
+                call_ctx(dir.path(), "bg-suite-wait"),
+                CancellationToken::new(),
+            )
+            .await;
+        match wait_out {
+            ToolExecutionOutcome::Ok { output, .. } => {
+                assert!(output.contains("BG_SUITE_OK"));
+                assert!(output.contains("status: exited"));
+            }
+            other => panic!("expected Ok bg_wait, got {other:?}"),
+        }
     }
 }
