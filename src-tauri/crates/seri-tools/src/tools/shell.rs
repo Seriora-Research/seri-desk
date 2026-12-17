@@ -161,7 +161,9 @@ where
     sink.finish()
 }
 
-fn build_shell_command(command: &str, working_dir: &std::path::Path) -> Command {
+pub(crate) use process_tree::ProcessTreeGuard;
+
+pub(crate) fn build_shell_command(command: &str, working_dir: &std::path::Path) -> Command {
     #[cfg(windows)]
     {
         let mut cmd = Command::new("powershell.exe");

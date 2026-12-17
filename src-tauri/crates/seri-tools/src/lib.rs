@@ -70,6 +70,10 @@ pub use suite::{
     PolicyUpdatedCallback, PostToolHook, PostToolHookFuture, PostWriteFuture, PostWriteHook,
     PreToolHook, PreToolHookDecision, PreToolHookFuture, ToolSuite,
 };
+pub use tools::background::{
+    BackgroundProcessLogsView, BackgroundProcessManager, BackgroundProcessStatus,
+    BackgroundProcessSummary, BackgroundStartRequest, MAX_CONCURRENT_BG_PROCESSES,
+};
 pub use tools::{
     apply_edit_str, build_web_http_client, describe_near_miss, edit_file, glob_files, grep_files,
     html_to_readable_text, is_blocked_ip, is_windows_reserved_device_name, parse_brave_json,

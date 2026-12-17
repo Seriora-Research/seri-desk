@@ -214,12 +214,17 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             commands::get_recovery_state,
             commands::resume_recovery_task,
             commands::dismiss_recovery_task,
+            commands::list_background_processes,
+            commands::get_background_process_logs,
+            commands::stop_background_process,
+            commands::dismiss_background_process,
         ])
         .typ::<crate::reflex::ReflexRunEvent>()
         .typ::<seri_core::ModeProgressEvent>()
         .typ::<desktop::UpdateProgressEvent>()
         .typ::<recovery::RecoveryStateSnapshot>()
         .typ::<recovery::WakeLockChangedPayload>()
+        .typ::<seri_tools::BackgroundProcessSummary>()
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]

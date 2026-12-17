@@ -20,7 +20,10 @@ use seri_storage::db::Database;
 use seri_storage::models::SessionAgentState;
 use seri_storage::secrets::{MemorySecretStore, OsKeychainStore, SecretStore};
 use seri_storage::StorageError;
-use seri_tools::{BrowserConfig, BrowserManager, CheckpointStore, EolCache, LspConfig, LspManager};
+use seri_tools::{
+    BackgroundProcessManager, BrowserConfig, BrowserManager, CheckpointStore, EolCache, LspConfig,
+    LspManager,
+};
 use tauri::http::{header, Response, StatusCode};
 use tauri::Manager;
 use tokio_util::sync::CancellationToken;
@@ -45,6 +48,7 @@ pub const MODE_PROGRESS_EVENT: &str = "mode-progress-event";
 pub const MEMORY_UPDATED_EVENT: &str = "memory-updated";
 pub const UPDATE_PROGRESS_EVENT: &str = "seri:update-progress";
 pub const TRAY_CHECK_UPDATES_EVENT: &str = "seri:tray-check-updates";
+pub const BG_PROCESSES_UPDATED_EVENT: &str = "seri:bg-processes-updated";
 
 pub type UiEventEmitter = Arc<dyn Fn(&str, serde_json::Value) + Send + Sync>;
 pub type ReflexTraceCache = Arc<Mutex<HashMap<String, (i64, Vec<ToolSequenceTrace>)>>>;
@@ -262,6 +266,7 @@ pub struct AppState {
     pub last_background_update_check: Arc<Mutex<Option<Instant>>>,
     pub wake_lock: WakeLockManager,
     pub recovery: RecoveryManager,
+    pub bg_processes: Arc<BackgroundProcessManager>,
 }
 
 impl AppState {
@@ -347,7 +352,7 @@ impl AppState {
             }));
         }
         let trajectories = TrajectoryRecorder::new(db.clone());
-        Ok(Self {
+        let state = Self {
             db,
             artifacts,
             secrets,
@@ -395,7 +400,13 @@ impl AppState {
             last_background_update_check: Arc::new(Mutex::new(None)),
             wake_lock: WakeLockManager::new(),
             recovery: RecoveryManager::new(),
-        })
+            bg_processes: Arc::new(BackgroundProcessManager::new()),
+        };
+        let wl_for_bg = state.wake_lock.clone();
+        state
+            .bg_processes
+            .set_on_start_guard(Arc::new(move || Box::new(wl_for_bg.acquire())));
+        Ok(state)
     }
 
     pub fn set_ui_event_emitter(&self, emitter: UiEventEmitter) {
@@ -418,6 +429,18 @@ impl AppState {
                     }
                 }
             }));
+        let ui_events_bg = Arc::clone(&self.ui_events);
+        self.bg_processes.set_on_change(Arc::new(move |list| {
+            let emit = ui_events_bg
+                .read()
+                .ok()
+                .and_then(|guard| guard.as_ref().cloned());
+            if let Some(emit) = emit {
+                if let Ok(value) = serde_json::to_value(list) {
+                    emit(BG_PROCESSES_UPDATED_EVENT, value);
+                }
+            }
+        }));
     }
 
     pub fn emit_ui_event<T: Serialize>(&self, event_name: &str, payload: &T) {

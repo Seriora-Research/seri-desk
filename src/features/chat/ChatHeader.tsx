@@ -19,6 +19,7 @@ import {
   Search,
   Settings,
   Square,
+  Terminal,
   X,
   Zap,
 } from "lucide-react";
@@ -64,6 +65,7 @@ export const ChatHeader = memo(function ChatHeader() {
   const navHistory = useAppSelector((s) => s.navHistory);
   const navIndex = useAppSelector((s) => s.navIndex);
   const recoveryTasks = useAppSelector((s) => s.recoveryTasks);
+  const backgroundProcesses = useAppSelector((s) => s.backgroundProcesses);
   const wakeLockActive = useAppSelector((s) => s.wakeLockActive);
 
   const toggleSidebar = useAppSelector((s) => s.toggleSidebar);
@@ -71,6 +73,9 @@ export const ChatHeader = memo(function ChatHeader() {
   const selectSession = useAppSelector((s) => s.selectSession);
   const resumeRecoveryTask = useAppSelector((s) => s.resumeRecoveryTask);
   const dismissRecoveryTask = useAppSelector((s) => s.dismissRecoveryTask);
+  const getBackgroundProcessLogs = useAppSelector((s) => s.getBackgroundProcessLogs);
+  const stopBackgroundProcess = useAppSelector((s) => s.stopBackgroundProcess);
+  const dismissBackgroundProcess = useAppSelector((s) => s.dismissBackgroundProcess);
   const setCommandPaletteOpen = useAppSelector((s) => s.setCommandPaletteOpen);
   const toggleCheckpointsOpen = useAppSelector((s) => s.toggleCheckpointsOpen);
   const goBackSession = useAppSelector((s) => s.goBackSession);
@@ -102,6 +107,10 @@ export const ChatHeader = memo(function ChatHeader() {
   const [actionsMenuOpen, setActionsMenuOpen] = useState(false);
   const [recoveryMenuOpen, setRecoveryMenuOpen] = useState(false);
   const [recoveryBusyId, setRecoveryBusyId] = useState<string | null>(null);
+  const [bgMenuOpen, setBgMenuOpen] = useState(false);
+  const [bgBusyId, setBgBusyId] = useState<string | null>(null);
+  const [expandedBgLogsId, setExpandedBgLogsId] = useState<string | null>(null);
+  const [bgLogsById, setBgLogsById] = useState<Record<string, string>>({});
   const [roleModalOpen, setRoleModalOpen] = useState(false);
   const [roleHandleDraft, setRoleHandleDraft] = useState("");
   const [rolePromptDraft, setRolePromptDraft] = useState("");
@@ -112,6 +121,7 @@ export const ChatHeader = memo(function ChatHeader() {
   const titleInputRef = useRef<HTMLInputElement>(null);
   const actionsMenuRef = useRef<HTMLDivElement>(null);
   const recoveryMenuRef = useRef<HTMLDivElement>(null);
+  const bgMenuRef = useRef<HTMLDivElement>(null);
   const lastSessionIdRef = useRef<string | null>(activeSessionId);
 
   useEffect(() => {
@@ -123,9 +133,42 @@ export const ChatHeader = memo(function ChatHeader() {
       setWorktreeNotice(null);
       setActionsMenuOpen(false);
       setRecoveryMenuOpen(false);
+      setBgMenuOpen(false);
       setRoleModalOpen(false);
     }
   }, [activeSessionId]);
+
+  useEffect(() => {
+    if (backgroundProcesses.length === 0 && bgMenuOpen) {
+      setBgMenuOpen(false);
+    }
+  }, [backgroundProcesses.length, bgMenuOpen]);
+
+  useEffect(() => {
+    if (!bgMenuOpen) {
+      return;
+    }
+    const handlePointerDown = (event: MouseEvent) => {
+      if (
+        bgMenuRef.current &&
+        event.target instanceof Node &&
+        !bgMenuRef.current.contains(event.target)
+      ) {
+        setBgMenuOpen(false);
+      }
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setBgMenuOpen(false);
+      }
+    };
+    window.addEventListener("mousedown", handlePointerDown);
+    window.addEventListener("keydown", handleKeyDown);
+    return () => {
+      window.removeEventListener("mousedown", handlePointerDown);
+      window.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [bgMenuOpen]);
 
   useEffect(() => {
     if (recoveryTasks.length === 0 && recoveryMenuOpen) {
@@ -581,16 +624,173 @@ export const ChatHeader = memo(function ChatHeader() {
 
       {/* Right cluster: session controls + native window buttons */}
       <div className="flex shrink-0 items-center gap-0.5">
-        {wakeLockActive && (isStreaming || recoveryTasks.some((t) => t.status === "resuming")) && (
-          <span
-            data-testid="wake-lock-pill"
-            title="Keeping system awake while Seri works"
-            className="ds-border mr-1.5 inline-flex items-center gap-1.5 rounded-full bg-[var(--ds-bg-elevated)] px-2 py-0.5 text-[10.5px] text-[var(--ds-text-muted)]"
-          >
-            <span className="h-1.5 w-1.5 rounded-full bg-[var(--ds-text-secondary)]" />
-            <span>Awake</span>
-          </span>
-        )}
+        {wakeLockActive &&
+          (isStreaming ||
+            recoveryTasks.some((t) => t.status === "resuming") ||
+            backgroundProcesses.some((p) => p.status === "running")) && (
+            <span
+              data-testid="wake-lock-pill"
+              title="Keeping system awake while Seri works"
+              className="ds-border mr-1.5 inline-flex items-center gap-1.5 rounded-full bg-[var(--ds-bg-elevated)] px-2 py-0.5 text-[10.5px] text-[var(--ds-text-muted)]"
+            >
+              <span className="h-1.5 w-1.5 rounded-full bg-[var(--ds-text-secondary)]" />
+              <span>Awake</span>
+            </span>
+          )}
+        {backgroundProcesses.length > 0 &&
+          (() => {
+            const runningCount = backgroundProcesses.filter((p) => p.status === "running").length;
+            return (
+              <div ref={bgMenuRef} className="relative mr-1.5">
+                <button
+                  type="button"
+                  data-testid="bg-processes-pill"
+                  aria-expanded={bgMenuOpen}
+                  onClick={() => setBgMenuOpen((prev) => !prev)}
+                  className="ds-border ds-focus-ring flex cursor-pointer items-center gap-1.5 rounded-full bg-[var(--ds-bg-elevated)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--ds-text-primary)] transition-colors hover:bg-[var(--ds-bg-hover)]"
+                >
+                  <span
+                    className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                      runningCount > 0
+                        ? "animate-pulse bg-[var(--ds-text-primary)]"
+                        : "bg-[var(--ds-text-muted)]"
+                    }`}
+                  />
+                  <Terminal
+                    className="h-3 w-3 shrink-0 text-[var(--ds-text-secondary)]"
+                    strokeWidth={1.6}
+                  />
+                  <span>
+                    {runningCount > 0
+                      ? `${runningCount} running`
+                      : `${backgroundProcesses.length} ${backgroundProcesses.length === 1 ? "task" : "tasks"}`}
+                  </span>
+                </button>
+                {bgMenuOpen && (
+                  <div
+                    data-testid="bg-processes-popover"
+                    className="ds-border absolute right-0 top-full z-40 mt-1.5 w-[340px] rounded-[10px] bg-[var(--ds-bg-elevated)] p-2 shadow-lg"
+                  >
+                    <div className="mb-1.5 flex items-center justify-between px-1.5">
+                      <span className="text-[11px] font-medium text-[var(--ds-text-secondary)]">
+                        Background processes
+                      </span>
+                      <span className="font-mono text-[10px] text-[var(--ds-text-muted)]">
+                        {runningCount > 0 ? `${runningCount} active` : backgroundProcesses.length}
+                      </span>
+                    </div>
+                    <div className="flex max-h-[320px] flex-col gap-1.5 overflow-y-auto">
+                      {backgroundProcesses.map((proc) => {
+                        const isRunning = proc.status === "running";
+                        const isBusy = bgBusyId === proc.id;
+                        const isExpanded = expandedBgLogsId === proc.id;
+                        const logText = bgLogsById[proc.id] ?? proc.tailPreview;
+                        const statusLabel = isRunning
+                          ? "Running"
+                          : proc.status === "exited"
+                            ? `Exit ${proc.exitCode ?? 0}`
+                            : proc.status === "stopped"
+                              ? "Stopped"
+                              : `Failed (${proc.exitCode ?? -1})`;
+                        return (
+                          <div
+                            key={proc.id}
+                            data-testid={`bg-proc-${proc.id}`}
+                            className="ds-border rounded-[8px] bg-[var(--ds-bg-recessed)] px-2.5 py-2"
+                          >
+                            <div className="flex items-start justify-between gap-2">
+                              <div className="min-w-0 flex-1">
+                                <div className="truncate text-[11.5px] font-medium text-[var(--ds-text-primary)]">
+                                  {proc.label}
+                                </div>
+                                <div className="mt-0.5 truncate font-mono text-[10px] text-[var(--ds-text-muted)]">
+                                  {proc.command}
+                                </div>
+                              </div>
+                              {!isRunning && (
+                                <button
+                                  type="button"
+                                  data-testid={`bg-proc-dismiss-${proc.id}`}
+                                  aria-label="Dismiss process"
+                                  disabled={isBusy}
+                                  onClick={() => {
+                                    setBgBusyId(proc.id);
+                                    void dismissBackgroundProcess(proc.id).finally(() =>
+                                      setBgBusyId(null),
+                                    );
+                                  }}
+                                  className="cursor-pointer rounded p-0.5 text-[var(--ds-text-muted)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
+                                >
+                                  <X className="h-3 w-3" strokeWidth={1.7} />
+                                </button>
+                              )}
+                            </div>
+                            <div className="mt-2 flex items-center justify-between gap-1.5">
+                              <span className="inline-flex items-center gap-1 text-[10px] text-[var(--ds-text-muted)]">
+                                <span
+                                  className={`h-1.5 w-1.5 rounded-full ${
+                                    isRunning
+                                      ? "animate-pulse bg-[var(--ds-text-primary)]"
+                                      : "bg-[var(--ds-text-muted)]"
+                                  }`}
+                                />
+                                {statusLabel}
+                              </span>
+                              <div className="flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  data-testid={`bg-proc-logs-btn-${proc.id}`}
+                                  onClick={() => {
+                                    if (isExpanded) {
+                                      setExpandedBgLogsId(null);
+                                      return;
+                                    }
+                                    setExpandedBgLogsId(proc.id);
+                                    void getBackgroundProcessLogs(proc.id, 120).then((res) => {
+                                      if (res) {
+                                        setBgLogsById((prev) => ({ ...prev, [proc.id]: res.logs }));
+                                      }
+                                    });
+                                  }}
+                                  className="cursor-pointer rounded-[6px] px-2 py-0.5 text-[10.5px] font-medium text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
+                                >
+                                  {isExpanded ? "Hide logs" : "Logs"}
+                                </button>
+                                {isRunning && (
+                                  <button
+                                    type="button"
+                                    data-testid={`bg-proc-stop-${proc.id}`}
+                                    disabled={isBusy}
+                                    onClick={() => {
+                                      setBgBusyId(proc.id);
+                                      void stopBackgroundProcess(proc.id).finally(() =>
+                                        setBgBusyId(null),
+                                      );
+                                    }}
+                                    className="cursor-pointer rounded-[6px] bg-[var(--ds-text-primary)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--ds-bg-base)] transition-opacity hover:opacity-90 disabled:opacity-50"
+                                  >
+                                    Stop
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                            {isExpanded && (
+                              <pre
+                                data-testid={`bg-proc-logs-${proc.id}`}
+                                className="ds-border mt-2 max-h-[140px] overflow-auto whitespace-pre-wrap break-all rounded-[6px] bg-[var(--ds-bg-base)] p-2 font-mono text-[10px] leading-relaxed text-[var(--ds-text-secondary)]"
+                              >
+                                {logText || "(no output yet)"}
+                              </pre>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </div>
+            );
+          })()}
         {recoveryTasks.length > 0 && (
           <div ref={recoveryMenuRef} className="relative mr-1.5">
             <button

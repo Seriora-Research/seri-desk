@@ -30,6 +30,9 @@ use crate::lsp::{
 use crate::overlay::WorkspaceOverlay;
 use crate::policy::PermissionPolicy;
 use crate::safety::{is_inside_roots, normalize_lexical, resolve_against_root};
+use crate::tools::background::{
+    BackgroundProcessManager, BackgroundStartRequest, DEFAULT_BG_WAIT_SECS, MAX_BG_WAIT_SECS,
+};
 use crate::tools::{
     apply_edit_str_with_options, build_web_http_client, edit_file_with_options, glob_files,
     grep_files, is_windows_reserved_device_name, read_file, run_shell, web_fetch, web_search,
@@ -138,6 +141,7 @@ pub struct ToolSuite {
     web_search_config: Arc<RwLock<WebSearchConfig>>,
     lsp_manager: Option<Arc<LspManager>>,
     browser_manager: Option<Arc<BrowserManager>>,
+    background_processes: Option<Arc<BackgroundProcessManager>>,
     session_id: Option<String>,
     browser_screenshot_saver: Option<BrowserScreenshotSaver>,
     browser_text_sanitizer: Option<BrowserTextSanitizer>,
@@ -184,6 +188,7 @@ impl ToolSuite {
             web_search_config: Arc::new(RwLock::new(WebSearchConfig::default())),
             lsp_manager: None,
             browser_manager: None,
+            background_processes: None,
             session_id: None,
             browser_screenshot_saver: None,
             browser_text_sanitizer: None,
@@ -212,6 +217,11 @@ impl ToolSuite {
 
     pub fn with_browser_manager(mut self, browser_manager: Arc<BrowserManager>) -> Self {
         self.browser_manager = Some(browser_manager);
+        self
+    }
+
+    pub fn with_background_processes(mut self, manager: Arc<BackgroundProcessManager>) -> Self {
+        self.background_processes = Some(manager);
         self
     }
 
@@ -618,6 +628,13 @@ impl ToolSuite {
                 self.exec_shell(arguments, &roots, &ctx, cancel.clone())
                     .await
             }
+            "bg_start" => {
+                self.exec_bg_start(arguments, &roots, &ctx, cancel.clone())
+                    .await
+            }
+            "bg_status" => self.exec_bg_status(arguments, &ctx).await,
+            "bg_wait" => self.exec_bg_wait(arguments, cancel.clone()).await,
+            "bg_stop" => self.exec_bg_stop(arguments).await,
             "web_fetch" => self.exec_web_fetch(arguments, cancel.clone()).await,
             "web_search" => self.exec_web_search(arguments, cancel.clone()).await,
             "browser_open" => self.exec_browser_open(arguments, &ctx, &cancel).await,
@@ -1527,6 +1544,254 @@ impl ToolSuite {
                     output: formatted,
                 }
             }
+            Err(err) => ToolExecutionOutcome::Error {
+                message: err.to_string(),
+            },
+        }
+    }
+
+    async fn exec_bg_start(
+        &self,
+        args: &Value,
+        roots: &[PathBuf],
+        ctx: &ToolCallContext,
+        cancel: CancellationToken,
+    ) -> ToolExecutionOutcome {
+        if cancel.is_cancelled() {
+            return ToolExecutionOutcome::Error {
+                message: "Tool execution cancelled.".to_string(),
+            };
+        }
+        let Some(manager) = &self.background_processes else {
+            return ToolExecutionOutcome::Error {
+                message: "Background process supervisor is not enabled in this runtime."
+                    .to_string(),
+            };
+        };
+        let Some(command) = str_arg(args, "command") else {
+            return invalid_arg("bg_start requires a non-empty \"command\" string");
+        };
+        let label = str_arg(args, "label").map(str::to_string);
+        let working_dir = match str_arg(args, "working_dir") {
+            Some(raw_dir) => {
+                let resolved = resolve_tool_path(raw_dir, roots);
+                if !roots.is_empty() && !is_inside_roots(&resolved, roots) {
+                    return ToolExecutionOutcome::Denied {
+                        kind: DenialKind::Blocked,
+                        reason: format!(
+                            "Background command working_dir \"{}\" is outside authorized workspace roots.",
+                            resolved.display()
+                        ),
+                        is_destructive: false,
+                        withhold_arguments: true,
+                    };
+                }
+                resolved
+            }
+            None => match roots
+                .first()
+                .cloned()
+                .or_else(general_workspace_fallback_dir)
+            {
+                Some(primary) => primary,
+                None => {
+                    return invalid_arg(
+                        "bg_start requires a workspace root or \"working_dir\" argument",
+                    );
+                }
+            },
+        };
+
+        if let Err(outcome) = self
+            .run_before_mutation(
+                ctx,
+                "bg_start",
+                MutationTarget::Shell {
+                    command: command.to_string(),
+                    working_dir: working_dir.clone(),
+                    workspace_roots: roots.to_vec(),
+                },
+            )
+            .await
+        {
+            return outcome;
+        }
+
+        match manager.start(BackgroundStartRequest {
+            session_id: ctx.session_id.clone(),
+            project_id: ctx.project_id.clone(),
+            command: command.to_string(),
+            working_dir,
+            label,
+        }) {
+            Ok(summary) => {
+                let output = format!(
+                    "Started background process {}\nlabel: {}\nstatus: {}\nworking_dir: {}\nUse bg_status, bg_wait, or bg_stop with process_id \"{}\".",
+                    summary.id,
+                    summary.label,
+                    summary.status.as_str(),
+                    summary.working_dir,
+                    summary.id
+                );
+                ToolExecutionOutcome::Ok {
+                    output_preview: format!("Started {} ({})", summary.id, summary.label),
+                    output,
+                }
+            }
+            Err(err) => ToolExecutionOutcome::Error {
+                message: err.to_string(),
+            },
+        }
+    }
+
+    async fn exec_bg_status(&self, args: &Value, ctx: &ToolCallContext) -> ToolExecutionOutcome {
+        let Some(manager) = &self.background_processes else {
+            return ToolExecutionOutcome::Error {
+                message: "Background process supervisor is not enabled in this runtime."
+                    .to_string(),
+            };
+        };
+        let tail_lines = args
+            .get("tail_lines")
+            .and_then(Value::as_u64)
+            .map(|n| usize::try_from(n).unwrap_or(120));
+        if let Some(process_id) = str_arg(args, "process_id") {
+            match manager.get_logs(process_id, tail_lines) {
+                Ok(view) => {
+                    let exit_str = view
+                        .summary
+                        .exit_code
+                        .map(|c| format!(" (exit {c})"))
+                        .unwrap_or_default();
+                    let header = format!(
+                        "process_id: {}\nlabel: {}\nstatus: {}{exit_str}\noutput_bytes: {}",
+                        view.summary.id,
+                        view.summary.label,
+                        view.summary.status.as_str(),
+                        view.summary.output_bytes
+                    );
+                    let body = if view.logs.is_empty() {
+                        format!("{header}\n\n(no output yet)")
+                    } else {
+                        format!("{header}\n\nlogs:\n{}", view.logs)
+                    };
+                    ToolExecutionOutcome::Ok {
+                        output_preview: format!(
+                            "{}: {}{exit_str}",
+                            view.summary.id,
+                            view.summary.status.as_str()
+                        ),
+                        output: cap_tool_result(&body),
+                    }
+                }
+                Err(err) => ToolExecutionOutcome::Error {
+                    message: err.to_string(),
+                },
+            }
+        } else {
+            let mut list = manager.list_for_session(&ctx.session_id);
+            if list.is_empty() {
+                list = manager.list();
+            }
+            if list.is_empty() {
+                return ToolExecutionOutcome::Ok {
+                    output_preview: "No background processes".to_string(),
+                    output: "No background processes are currently tracked.".to_string(),
+                };
+            }
+            let lines: Vec<String> = list
+                .iter()
+                .map(|p| {
+                    let exit = p
+                        .exit_code
+                        .map(|c| format!(" exit={c}"))
+                        .unwrap_or_default();
+                    format!(
+                        "- {} [{}]{exit} \"{}\" ({} bytes)",
+                        p.id,
+                        p.status.as_str(),
+                        p.label,
+                        p.output_bytes
+                    )
+                })
+                .collect();
+            ToolExecutionOutcome::Ok {
+                output_preview: format!("{} background process(es)", list.len()),
+                output: lines.join("\n"),
+            }
+        }
+    }
+
+    async fn exec_bg_wait(&self, args: &Value, cancel: CancellationToken) -> ToolExecutionOutcome {
+        let Some(manager) = &self.background_processes else {
+            return ToolExecutionOutcome::Error {
+                message: "Background process supervisor is not enabled in this runtime."
+                    .to_string(),
+            };
+        };
+        let Some(process_id) = str_arg(args, "process_id") else {
+            return invalid_arg("bg_wait requires a non-empty \"process_id\" string");
+        };
+        let timeout_secs = args.get("timeout_secs").and_then(Value::as_u64);
+        let wait_for_text = str_arg(args, "wait_for_text");
+
+        match manager
+            .wait_for(process_id, timeout_secs, wait_for_text, cancel)
+            .await
+        {
+            Ok((view, matched_text)) => {
+                let exit_str = view
+                    .summary
+                    .exit_code
+                    .map(|c| format!(" (exit {c})"))
+                    .unwrap_or_default();
+                let trigger = if matched_text {
+                    "matched wait_for_text"
+                } else if !view.summary.status.is_running() {
+                    "process finished"
+                } else {
+                    "wait timeout reached (still running)"
+                };
+                let body = format!(
+                    "process_id: {}\nstatus: {}{exit_str}\nreason: {trigger}\noutput_bytes: {}\n\nlogs:\n{}",
+                    view.summary.id,
+                    view.summary.status.as_str(),
+                    view.summary.output_bytes,
+                    if view.logs.is_empty() { "(no output yet)" } else { &view.logs }
+                );
+                ToolExecutionOutcome::Ok {
+                    output_preview: format!(
+                        "{}: {}{exit_str}",
+                        view.summary.id,
+                        view.summary.status.as_str()
+                    ),
+                    output: cap_tool_result(&body),
+                }
+            }
+            Err(err) => ToolExecutionOutcome::Error {
+                message: err.to_string(),
+            },
+        }
+    }
+
+    async fn exec_bg_stop(&self, args: &Value) -> ToolExecutionOutcome {
+        let Some(manager) = &self.background_processes else {
+            return ToolExecutionOutcome::Error {
+                message: "Background process supervisor is not enabled in this runtime."
+                    .to_string(),
+            };
+        };
+        let Some(process_id) = str_arg(args, "process_id") else {
+            return invalid_arg("bg_stop requires a non-empty \"process_id\" string");
+        };
+        match manager.stop(process_id) {
+            Ok(summary) => ToolExecutionOutcome::Ok {
+                output_preview: format!("Stopped {}", summary.id),
+                output: format!(
+                    "Stopped background process {} ({}).",
+                    summary.id, summary.label
+                ),
+            },
             Err(err) => ToolExecutionOutcome::Error {
                 message: err.to_string(),
             },
@@ -2501,13 +2766,32 @@ impl ToolExecutor for ToolSuite {
                 .zip(self.session_id.as_deref())
                 .is_some_and(|(mgr, sid)| mgr.has_session(sid));
 
+        let bg_enabled = self.background_processes.is_some();
+        let bg_active = self
+            .background_processes
+            .as_ref()
+            .is_some_and(|mgr| mgr.has_entries());
+
         builtin_tool_definitions_for_session(lsp_enabled, browser_enabled, browser_active)
+            .into_iter()
+            .filter(|def| match def.name.as_str() {
+                "bg_start" => bg_enabled,
+                "bg_status" | "bg_wait" | "bg_stop" => bg_enabled && bg_active,
+                _ => true,
+            })
+            .collect()
     }
 
     fn definitions_version(&self) -> u64 {
-        self.browser_manager
+        let browser_ver = self
+            .browser_manager
             .as_ref()
-            .map_or(0, |mgr| mgr.session_state_version())
+            .map_or(0, |mgr| mgr.session_state_version());
+        let bg_ver = self
+            .background_processes
+            .as_ref()
+            .map_or(0, |mgr| mgr.state_version());
+        browser_ver.wrapping_add(bg_ver)
     }
 
     fn is_read_only(&self, name: &str) -> bool {
@@ -2521,6 +2805,8 @@ impl ToolExecutor for ToolSuite {
                 | "lsp_definition"
                 | "lsp_references"
                 | "lsp_hover"
+                | "bg_status"
+                | "bg_wait"
                 | "browser_snapshot"
                 | "browser_wait"
                 | "browser_scroll"
@@ -2687,6 +2973,61 @@ pub fn builtin_tool_definitions() -> Vec<ToolDefinition> {
                     "working_dir": { "type": "string", "description": "Optional working directory inside workspace roots." }
                 },
                 "required": ["command"],
+                "additionalProperties": false
+            }),
+        },
+        ToolDefinition {
+            name: "bg_start".to_string(),
+            description: "Launch a long-running shell command in the background (builds, test suites, dev servers, training jobs) without blocking the turn. Returns a process_id immediately so you can keep working in parallel and monitor with bg_status, bg_wait, or bg_stop."
+                .to_string(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "command": { "type": "string", "description": "Shell command to run in the background." },
+                    "working_dir": { "type": "string", "description": "Optional working directory inside workspace roots." },
+                    "label": { "type": "string", "description": "Optional short human label shown in the Live Processes indicator (e.g. 'Cargo test', 'Dev server')." }
+                },
+                "required": ["command"],
+                "additionalProperties": false
+            }),
+        },
+        ToolDefinition {
+            name: "bg_status".to_string(),
+            description: "Inspect running or finished background processes and read the latest log tail without blocking."
+                .to_string(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "process_id": { "type": "string", "description": "Optional process_id from bg_start. Omit to list tracked processes." },
+                    "tail_lines": { "type": "integer", "minimum": 1, "maximum": 500, "description": "Optional number of recent log lines to return (default 120)." }
+                },
+                "additionalProperties": false
+            }),
+        },
+        ToolDefinition {
+            name: "bg_wait".to_string(),
+            description: format!("Reactively wait for a background process to finish or emit a target string (default {}s, max {}s) without polling.", DEFAULT_BG_WAIT_SECS, MAX_BG_WAIT_SECS),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "process_id": { "type": "string", "description": "Target process_id from bg_start." },
+                    "timeout_secs": { "type": "integer", "minimum": 1, "maximum": 300, "description": "Optional wait timeout in seconds (default 30, max 300)." },
+                    "wait_for_text": { "type": "string", "description": "Optional substring in stdout/stderr that wakes bg_wait immediately (e.g. 'listening on')." }
+                },
+                "required": ["process_id"],
+                "additionalProperties": false
+            }),
+        },
+        ToolDefinition {
+            name: "bg_stop".to_string(),
+            description: "Stop a running background process and its full process tree cleanly."
+                .to_string(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "process_id": { "type": "string", "description": "Target process_id from bg_start." }
+                },
+                "required": ["process_id"],
                 "additionalProperties": false
             }),
         },
@@ -3261,6 +3602,10 @@ mod tests {
                 "grep",
                 "lsp",
                 "shell",
+                "bg_start",
+                "bg_status",
+                "bg_wait",
+                "bg_stop",
                 "web_fetch",
                 "web_search",
                 "browser_open",
