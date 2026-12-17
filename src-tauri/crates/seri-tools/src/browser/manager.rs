@@ -702,6 +702,100 @@ impl BrowserManager {
         Ok(meta)
     }
 
+    pub async fn click_point(
+        &self,
+        session_id: &str,
+        x: f64,
+        y: f64,
+    ) -> Result<BrowserPageSummary, ToolError> {
+        let session = self.require_session(session_id).await?;
+        session.touch();
+        let (cx, cy) = session.client.click_point(x, y).await?;
+        self.emit_action(
+            session_id,
+            "click",
+            Some((cx, cy)),
+            Some(format!("({}, {})", cx.round() as i64, cy.round() as i64)),
+        );
+        let meta = session.client.page_meta().await?;
+        let cfg = self.config();
+        let cancel = CancellationToken::new();
+        validate_post_nav_url(&session, &meta, cfg.allow_localhost, &cancel).await?;
+        session.set_meta(&meta);
+        Ok(meta)
+    }
+
+    pub async fn press_key(
+        &self,
+        session_id: &str,
+        key: &str,
+        modifiers: i32,
+    ) -> Result<BrowserPageSummary, ToolError> {
+        let session = self.require_session(session_id).await?;
+        session.touch();
+        session.client.press_key(key, modifiers).await?;
+        self.emit_action(session_id, "key", None, Some(key.trim().to_string()));
+        let meta = session.client.page_meta().await?;
+        let cfg = self.config();
+        let cancel = CancellationToken::new();
+        validate_post_nav_url(&session, &meta, cfg.allow_localhost, &cancel).await?;
+        session.set_meta(&meta);
+        Ok(meta)
+    }
+
+    pub async fn select_ref(
+        &self,
+        session_id: &str,
+        element_ref: &str,
+        value: &str,
+    ) -> Result<(BrowserPageSummary, String), ToolError> {
+        let session = self.require_session(session_id).await?;
+        session.touch();
+        let normalized = normalize_element_ref(element_ref);
+        let backend_node_id = session
+            .last_refs
+            .lock()
+            .ok()
+            .and_then(|map| map.get(&normalized).copied())
+            .ok_or_else(|| {
+                ToolError::InvalidInput(format!(
+                    "Unknown element ref \"{element_ref}\". Call browser_snapshot first to get fresh [eN] refs."
+                ))
+            })?;
+        let (coords, selected_label) = session
+            .client
+            .select_option_backend_node(backend_node_id, value)
+            .await?;
+        self.emit_action(session_id, "select", coords, Some(selected_label.clone()));
+        let meta = session.client.page_meta().await?;
+        let cfg = self.config();
+        let cancel = CancellationToken::new();
+        validate_post_nav_url(&session, &meta, cfg.allow_localhost, &cancel).await?;
+        session.set_meta(&meta);
+        Ok((meta, selected_label))
+    }
+
+    pub async fn wait_for(
+        &self,
+        session_id: &str,
+        text: Option<&str>,
+        text_gone: Option<&str>,
+        url_contains: Option<&str>,
+        timeout_ms: u64,
+        cancel: &CancellationToken,
+    ) -> Result<BrowserPageSummary, ToolError> {
+        let session = self.require_session(session_id).await?;
+        session.touch();
+        let meta = session
+            .client
+            .wait_for(text, text_gone, url_contains, timeout_ms, cancel)
+            .await?;
+        let cfg = self.config();
+        validate_post_nav_url(&session, &meta, cfg.allow_localhost, cancel).await?;
+        session.set_meta(&meta);
+        Ok(meta)
+    }
+
     pub async fn scroll(
         &self,
         session_id: &str,

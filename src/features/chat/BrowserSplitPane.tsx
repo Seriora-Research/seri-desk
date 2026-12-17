@@ -633,11 +633,29 @@ export function BrowserSplitPane({ sessionId }: { sessionId: string }) {
   const handleStageKeyDown = useCallback(
     (event: React.KeyboardEvent<HTMLDivElement>) => {
       if (!interactive) return;
+      if (event.nativeEvent.isComposing || event.key === "Dead" || event.key === "Process") {
+        return;
+      }
       if (event.key === "Escape" && (event.metaKey || event.ctrlKey)) {
         setInteractive(false);
         return;
       }
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "v") {
+        // Non-editable <div> stages often skip DOM paste in WebView2; read clipboard directly when available.
+        if (typeof navigator !== "undefined" && navigator.clipboard?.readText) {
+          event.preventDefault();
+          event.stopPropagation();
+          void navigator.clipboard
+            .readText()
+            .then((text) => {
+              if (text) {
+                sendInput({ kind: "insertText", text });
+              }
+            })
+            .catch(() => {
+              // Fall back cleanly if clipboard permission is unavailable.
+            });
+        }
         return;
       }
       event.preventDefault();
@@ -658,6 +676,9 @@ export function BrowserSplitPane({ sessionId }: { sessionId: string }) {
   const handleStageKeyUp = useCallback(
     (event: React.KeyboardEvent<HTMLDivElement>) => {
       if (!interactive) return;
+      if (event.nativeEvent.isComposing || event.key === "Dead" || event.key === "Process") {
+        return;
+      }
       event.preventDefault();
       event.stopPropagation();
       sendInput({
@@ -666,6 +687,14 @@ export function BrowserSplitPane({ sessionId }: { sessionId: string }) {
         code: event.code,
         modifiers: computeModifiers(event),
       });
+    },
+    [interactive, sendInput],
+  );
+
+  const handleStageCompositionEnd = useCallback(
+    (event: React.CompositionEvent<HTMLDivElement>) => {
+      if (!interactive || !event.data) return;
+      sendInput({ kind: "insertText", text: event.data });
     },
     [interactive, sendInput],
   );
@@ -811,7 +840,7 @@ export function BrowserSplitPane({ sessionId }: { sessionId: string }) {
           type="button"
           data-testid="browser-split-close-browser-btn"
           aria-label="Stop browser session"
-          title="Close browser and remove ephemeral profile"
+          title="Close browser tab/session"
           onClick={() => void closeSessionBrowser(sessionId)}
           className="ds-focus-ring inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-[5px] text-[var(--ds-text-muted)] transition-colors hover:bg-[var(--ds-danger-bg)] hover:text-[var(--ds-danger-text)]"
         >
@@ -846,6 +875,7 @@ export function BrowserSplitPane({ sessionId }: { sessionId: string }) {
         data-testid="browser-viewport-stage"
         onKeyDown={handleStageKeyDown}
         onKeyUp={handleStageKeyUp}
+        onCompositionEnd={handleStageCompositionEnd}
         onPaste={handleStagePaste}
         className="group relative flex min-h-0 flex-1 items-center justify-center overflow-hidden bg-[var(--ds-bg-canvas)] outline-none"
       >
