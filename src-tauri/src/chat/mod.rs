@@ -709,6 +709,10 @@ where
     ));
     let browser_db = state.db.clone();
     let browser_artifacts = state.artifacts.clone();
+    let offload_save_db = state.db.clone();
+    let offload_save_artifacts = state.artifacts.clone();
+    let offload_read_db = state.db.clone();
+    let offload_read_artifacts = state.artifacts.clone();
     let browser_state_emitter = state.clone();
     let mcp_allowed_by_policy = effective_policy.mode != seri_tools::PermissionMode::ReadOnly
         && effective_policy.mcp != seri_tools::CategoryAction::Deny;
@@ -723,6 +727,26 @@ where
         .with_lsp_manager(Arc::clone(&state.lsp))
         .with_browser_manager(Arc::clone(&state.browser))
         .with_background_processes(Arc::clone(&state.bg_processes))
+        .with_text_artifact_offloader(
+            Arc::new(move |call_ctx, text| {
+                let redacted = seri_storage::redact::redact_text(text).text;
+                let record = offload_save_artifacts
+                    .store_bytes(
+                        &offload_save_db,
+                        &call_ctx.session_id,
+                        "text/plain",
+                        redacted.as_bytes(),
+                    )
+                    .map_err(|err| seri_tools::ToolError::Execution(err.to_string()))?;
+                Ok(record.sha256)
+            }),
+            Arc::new(move |call_ctx, artifact_id| {
+                let (_mime, bytes) = offload_read_artifacts
+                    .read_artifact(&offload_read_db, &call_ctx.session_id, artifact_id)
+                    .map_err(|err| seri_tools::ToolError::Execution(err.to_string()))?;
+                Ok(String::from_utf8_lossy(&bytes).into_owned())
+            }),
+        )
         .with_session_id(session_id.to_string())
         .with_browser_screenshot_saver(Arc::new(move |call_ctx, png_bytes| {
             let record = browser_artifacts
