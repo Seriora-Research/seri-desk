@@ -186,7 +186,7 @@ export function ChatView() {
   const forkFromMessage = useAppSelector((s) => s.forkFromMessage);
   const undoToMessage = useAppSelector((s) => s.undoToMessage);
   const resolveInterrupt = useAppSelector((s) => s.resolveInterrupt);
-  const openPathInOs = useAppSelector((s) => s.openPathInOs);
+  const openCodeFile = useAppSelector((s) => s.openCodeFile);
   const selectSession = useAppSelector((s) => s.selectSession);
   const setSplitSessionId = useAppSelector((s) => s.setSplitSessionId);
   const openBrowserSplit = useAppSelector((s) => s.openBrowserSplit);
@@ -248,9 +248,9 @@ export function ChatView() {
   );
   const handleOpenFile = useCallback(
     (path: string) => {
-      void openPathInOs(path);
+      openCodeFile(path);
     },
-    [openPathInOs],
+    [openCodeFile],
   );
   const handleOpenChildSession = useCallback(
     (sessionId: string, projectId: string) => {

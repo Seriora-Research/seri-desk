@@ -472,6 +472,7 @@ export function createStoreSliceContext(
             browserSplitDismissedBySession: nextDismissed,
             browserSplitOpen: isActiveSession ? true : state.browserSplitOpen,
             splitSessionId: isActiveSession ? null : state.splitSessionId,
+            activeCodeFilePath: isActiveSession ? null : state.activeCodeFilePath,
           };
         }
         return {

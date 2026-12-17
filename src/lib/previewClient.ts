@@ -81,6 +81,7 @@ import type {
   UpdateCheckResult_Serialize,
   UpdateInstallResult_Serialize,
   WebSearchConfigView_Serialize,
+  WorkspaceFilePreview,
 } from "../bindings/tauri";
 import {
   DEFAULT_PERMISSION_POLICY,
@@ -186,6 +187,7 @@ export interface PreviewSeed {
   ) => RestoreOutcome | Promise<RestoreOutcome>;
   onUndoLastCheckpoint?: (sessionId: string) => RestoreOutcome | Promise<RestoreOutcome>;
   onOpenPathInOs?: (path: string) => void | Promise<void>;
+  workspaceFiles?: Record<string, string | WorkspaceFilePreview>;
   plansBySession?: Record<string, PlanRecord_Serialize[]>;
   todosBySession?: Record<string, TodoItem[]>;
   sessionMail?: SessionMailRecord_Serialize[];
@@ -2739,6 +2741,56 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
     },
     async openPathInOs(path) {
       await seed.onOpenPathInOs?.(path);
+    },
+    async readWorkspaceFilePreview(_projectId, rawPath) {
+      const normalized = rawPath.replace(/\\/g, "/").replace(/^\.\//, "");
+      const stripped = normalized.replace(/^\/+/, "");
+      const direct =
+        seed.workspaceFiles?.[rawPath] ??
+        seed.workspaceFiles?.[normalized] ??
+        seed.workspaceFiles?.[stripped];
+      const matchedEntry =
+        direct ??
+        Object.entries(seed.workspaceFiles ?? {}).find(([k]) => {
+          const normKey = k.replace(/\\/g, "/").replace(/^\/+/, "");
+          return normKey === stripped || normKey.endsWith(`/${stripped}`);
+        })?.[1];
+      if (matchedEntry && typeof matchedEntry !== "string") {
+        return { ...matchedEntry };
+      }
+      const content =
+        typeof matchedEntry === "string"
+          ? matchedEntry
+          : `// Preview for ${normalized}\nexport function preview() {\n  return true;\n}\n`;
+      const fileName = normalized.split("/").pop() ?? normalized;
+      const ext = fileName.includes(".") ? (fileName.split(".").pop()?.toLowerCase() ?? "") : "";
+      const language =
+        ext === "rs"
+          ? "rust"
+          : ext === "tsx"
+            ? "tsx"
+            : ext === "ts"
+              ? "ts"
+              : ext === "py"
+                ? "python"
+                : ext === "json"
+                  ? "json"
+                  : ext === "md"
+                    ? "md"
+                    : "text";
+      const lines = content.split("\n");
+      return {
+        path: normalized,
+        relativePath: normalized,
+        rootName: "workspace",
+        fileName,
+        language,
+        content,
+        lineCount: lines.length,
+        sizeBytes: content.length,
+        truncated: false,
+        isBinary: false,
+      };
     },
     async listSessionPlans(sessionId) {
       return (plansBySession.get(sessionId) ?? []).map((p) => ({ ...p }));

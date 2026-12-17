@@ -67,6 +67,7 @@ export const commands = {
 	undoLastCheckpoint: (sessionId: string, options?: InvokeOptions) => __TAURI_INVOKE<RestoreOutcome>("undo_last_checkpoint", { sessionId }, options),
 	undoToMessage: (sessionId: string, messageSeq: number, options?: InvokeOptions) => __TAURI_INVOKE<UndoToMessageOutcome_Serialize>("undo_to_message", { sessionId, messageSeq }, options),
 	openPathInOs: (path: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("open_path_in_os", { path }, options),
+	readWorkspaceFilePreview: (projectId: string | null, path: string, options?: InvokeOptions) => __TAURI_INVOKE<WorkspaceFilePreview_Serialize>("read_workspace_file_preview", { projectId, path }, options),
 	listSessionPlans: (sessionId: string, options?: InvokeOptions) => __TAURI_INVOKE<PlanRecord_Serialize[]>("list_session_plans", { sessionId }, options),
 	decidePlan: (planId: string, status: PlanStatus, feedback: string | null, options?: InvokeOptions) => __TAURI_INVOKE<PlanRecord_Serialize>("decide_plan", { planId, status, feedback }, options),
 	listPendingReviews: (options?: InvokeOptions) => __TAURI_INVOKE<ReviewProposalView_Serialize[]>("list_pending_reviews", undefined, options),
@@ -3213,6 +3214,34 @@ export type WorkingLedger_Serialize = {
 	hypothesesTried: PersistentHypothesisRecord[],
 	lastVerifySummary: string | null,
 	nextPlan: string | null,
+};
+
+export type WorkspaceFilePreview = WorkspaceFilePreview_Serialize | WorkspaceFilePreview_Deserialize;
+
+export type WorkspaceFilePreview_Deserialize = {
+	path: string,
+	relativePath: string,
+	rootName?: string | null,
+	fileName: string,
+	language: string,
+	content: string,
+	lineCount: number,
+	sizeBytes: number,
+	truncated: boolean,
+	isBinary: boolean,
+};
+
+export type WorkspaceFilePreview_Serialize = {
+	path: string,
+	relativePath: string,
+	rootName: string | null,
+	fileName: string,
+	language: string,
+	content: string,
+	lineCount: number,
+	sizeBytes: number,
+	truncated: boolean,
+	isBinary: boolean,
 };
 
 export type WorktreeApplyOutcome = {
