@@ -343,7 +343,7 @@ mod tests {
         assert!(snap.tree_text.contains("[e2] button \"Go\""));
 
         manager
-            .type_ref("sess-browser-1", "e1", "hello world", true)
+            .type_ref("sess-browser-1", "e1", "hello world", true, true)
             .await
             .unwrap();
         manager.click_ref("sess-browser-1", "[e2]").await.unwrap();
@@ -872,7 +872,7 @@ mod tests {
 
         manager.snapshot("sess-reval").await.unwrap();
         let type_err = manager
-            .type_ref("sess-reval", "e2", "go", true)
+            .type_ref("sess-reval", "e2", "go", true, true)
             .await
             .unwrap_err();
         assert!(

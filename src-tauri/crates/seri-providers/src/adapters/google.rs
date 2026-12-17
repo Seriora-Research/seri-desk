@@ -185,25 +185,38 @@ fn encode_message(
         MessageRole::Tool => {
             let mut parts = Vec::new();
             for part in &msg.parts {
-                if let ContentPart::ToolResult {
-                    tool_call_id,
-                    content,
-                    is_error,
-                } = part
-                {
-                    let func_name = tool_call_names
-                        .get(tool_call_id)
-                        .map(String::as_str)
-                        .unwrap_or(tool_call_id.as_str());
-                    parts.push(json!({
-                        "functionResponse": {
-                            "name": func_name,
-                            "response": {
-                                "content": content,
-                                "isError": is_error,
+                match part {
+                    ContentPart::ToolResult {
+                        tool_call_id,
+                        content,
+                        is_error,
+                    } => {
+                        let func_name = tool_call_names
+                            .get(tool_call_id)
+                            .map(String::as_str)
+                            .unwrap_or(tool_call_id.as_str());
+                        parts.push(json!({
+                            "functionResponse": {
+                                "name": func_name,
+                                "response": {
+                                    "content": content,
+                                    "isError": is_error,
+                                }
                             }
-                        }
-                    }));
+                        }));
+                    }
+                    ContentPart::Image {
+                        media_type,
+                        base64_data,
+                    } if supports_vision => {
+                        parts.push(json!({
+                            "inlineData": {
+                                "mimeType": media_type,
+                                "data": base64_data,
+                            }
+                        }));
+                    }
+                    _ => {}
                 }
             }
             if !parts.is_empty() {

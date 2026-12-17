@@ -119,11 +119,22 @@ pub struct ToolUsageRollup {
     pub cost: CostReport,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolImageAttachment {
+    pub media_type: String,
+    pub base64_data: String,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum ToolExecutionOutcome {
     Ok {
         output: String,
         output_preview: String,
+    },
+    OkWithImages {
+        output: String,
+        output_preview: String,
+        images: Vec<ToolImageAttachment>,
     },
     OkWithUsage {
         output: String,
@@ -512,9 +523,12 @@ where
     let mut withheld_tool_call_ids: HashSet<String> = HashSet::new();
     let mut last_input_tokens: u32 = 0;
     let mut consecutive_denials: u32 = 0;
+    let mut consecutive_tool_errors: u32 = 0;
     let mut iterations_run: u32 = 0;
     let mut last_step_tool_signature: Option<String> = None;
     let mut identical_tool_streak: u32 = 0;
+    let mut recent_step_signatures: Vec<String> = Vec::with_capacity(4);
+    let mut ping_pong_streak: u32 = 0;
 
     archive.drop_incomplete_tool_calls();
     archive.close_unanswered_tool_calls();
@@ -980,33 +994,66 @@ where
             parts: assistant_parts,
         });
 
-        let doom_loop_hit = if ctx.config.doom_loop_threshold > 0 {
+        let (doom_loop_hit, is_ping_pong_loop) = if ctx.config.doom_loop_threshold > 0 {
             let sig = step_tool_signature(&step.tool_calls);
             if last_step_tool_signature.as_deref() == Some(sig.as_str()) {
                 identical_tool_streak = identical_tool_streak.saturating_add(1);
             } else {
-                last_step_tool_signature = Some(sig);
+                last_step_tool_signature = Some(sig.clone());
                 identical_tool_streak = 1;
             }
-            identical_tool_streak >= ctx.config.doom_loop_threshold
+            if recent_step_signatures.len() == 4 {
+                recent_step_signatures.remove(0);
+            }
+            recent_step_signatures.push(sig);
+            let ping_pong = recent_step_signatures.len() == 4
+                && recent_step_signatures[0] == recent_step_signatures[2]
+                && recent_step_signatures[1] == recent_step_signatures[3]
+                && recent_step_signatures[0] != recent_step_signatures[1];
+            if ping_pong {
+                ping_pong_streak = ping_pong_streak.saturating_add(1);
+            } else {
+                ping_pong_streak = 0;
+            }
+            let identical_hit = identical_tool_streak >= ctx.config.doom_loop_threshold;
+            (identical_hit || ping_pong, ping_pong && !identical_hit)
         } else {
-            false
+            (false, false)
         };
 
         if doom_loop_hit {
-            let repeated_count = identical_tool_streak;
-            let hard_stop = repeated_count > ctx.config.doom_loop_threshold;
+            let repeated_count = if is_ping_pong_loop {
+                ping_pong_streak + 1
+            } else {
+                identical_tool_streak
+            };
+            let hard_stop = if is_ping_pong_loop {
+                ping_pong_streak >= 2
+            } else {
+                repeated_count > ctx.config.doom_loop_threshold
+            };
             on_event(TurnEvent::Warning {
-                message: format!(
-                    "Loop detected: identical tool call(s) repeated {repeated_count} consecutive times."
-                ),
+                message: if is_ping_pong_loop {
+                    "Loop detected: alternating tool calls repeated without progress.".to_string()
+                } else {
+                    format!(
+                        "Loop detected: identical tool call(s) repeated {repeated_count} consecutive times."
+                    )
+                },
             });
             let mut loop_results = Vec::with_capacity(step.tool_calls.len());
             for call in &step.tool_calls {
-                let message = format!(
-                    "Loop detected: tool \"{}\" was called with identical arguments {repeated_count} consecutive times without progress. Change your approach, inspect different inputs, or explain the blocker to the user.",
-                    call.name
-                );
+                let message = if is_ping_pong_loop {
+                    format!(
+                        "Loop detected: alternating calls involving \"{}\" are repeating without progress. Break the cycle immediately and pivot to a different strategy (alternative tool, direct URL/query, visual browser_screenshot + browser_click_point, or browser_request_human/ask_user if a genuine human gate blocks progress).",
+                        call.name
+                    )
+                } else {
+                    format!(
+                        "Loop detected: tool \"{}\" was called with identical arguments {repeated_count} consecutive times without progress. Pivot immediately to a different strategy (different tool/inputs, direct URL/query, visual browser_screenshot + browser_click_point, or browser_request_human/ask_user if a genuine human gate blocks progress).",
+                        call.name
+                    )
+                };
                 on_event(TurnEvent::ToolCall {
                     call_id: call.id.clone(),
                     name: call.name.clone(),
@@ -1046,6 +1093,7 @@ where
         }
 
         let mut tool_results: Vec<ContentPart> = Vec::with_capacity(step.tool_calls.len());
+        let mut step_images: Vec<ToolImageAttachment> = Vec::new();
         let mut answered_ids: HashSet<String> = HashSet::with_capacity(step.tool_calls.len());
         let mut read_batch: Vec<&PlannedToolCall> = Vec::new();
         let mut plan_submitted = false;
@@ -1063,9 +1111,11 @@ where
                         tools,
                         turn_cancel.clone(),
                         &mut tool_results,
+                        &mut step_images,
                         &mut answered_ids,
                         &mut withheld_tool_call_ids,
                         &mut consecutive_denials,
+                        &mut consecutive_tool_errors,
                         &mut stop_after_destructive,
                         &mut plan_submitted,
                         &mut total_usage,
@@ -1088,9 +1138,11 @@ where
                         message: parse_err.clone(),
                     },
                     &mut tool_results,
+                    &mut step_images,
                     &mut answered_ids,
                     &mut withheld_tool_call_ids,
                     &mut consecutive_denials,
+                    &mut consecutive_tool_errors,
                     &mut stop_after_destructive,
                     &mut plan_submitted,
                     &mut total_usage,
@@ -1111,9 +1163,11 @@ where
                     tools,
                     turn_cancel.clone(),
                     &mut tool_results,
+                    &mut step_images,
                     &mut answered_ids,
                     &mut withheld_tool_call_ids,
                     &mut consecutive_denials,
+                    &mut consecutive_tool_errors,
                     &mut stop_after_destructive,
                     &mut plan_submitted,
                     &mut total_usage,
@@ -1150,9 +1204,11 @@ where
                 call,
                 outcome,
                 &mut tool_results,
+                &mut step_images,
                 &mut answered_ids,
                 &mut withheld_tool_call_ids,
                 &mut consecutive_denials,
+                &mut consecutive_tool_errors,
                 &mut stop_after_destructive,
                 &mut plan_submitted,
                 &mut total_usage,
@@ -1168,9 +1224,11 @@ where
                 tools,
                 turn_cancel.clone(),
                 &mut tool_results,
+                &mut step_images,
                 &mut answered_ids,
                 &mut withheld_tool_call_ids,
                 &mut consecutive_denials,
+                &mut consecutive_tool_errors,
                 &mut stop_after_destructive,
                 &mut plan_submitted,
                 &mut total_usage,
@@ -1209,6 +1267,15 @@ where
                     tool_call_id: call.id.clone(),
                     content: reason,
                     is_error: true,
+                });
+            }
+        }
+
+        if ctx.base_request.capabilities.supports_vision {
+            for img in step_images {
+                tool_results.push(ContentPart::Image {
+                    media_type: img.media_type,
+                    base64_data: img.base64_data,
                 });
             }
         }
@@ -1615,9 +1682,11 @@ async fn flush_read_batch<F>(
     tools: &dyn ToolExecutor,
     cancel: CancellationToken,
     tool_results: &mut Vec<ContentPart>,
+    step_images: &mut Vec<ToolImageAttachment>,
     answered_ids: &mut HashSet<String>,
     withheld_tool_call_ids: &mut HashSet<String>,
     consecutive_denials: &mut u32,
+    consecutive_tool_errors: &mut u32,
     stop_after_destructive: &mut bool,
     plan_submitted: &mut bool,
     total_usage: &mut TokenUsage,
@@ -1662,9 +1731,11 @@ async fn flush_read_batch<F>(
             call,
             outcome,
             tool_results,
+            step_images,
             answered_ids,
             withheld_tool_call_ids,
             consecutive_denials,
+            consecutive_tool_errors,
             stop_after_destructive,
             plan_submitted,
             total_usage,
@@ -1679,9 +1750,11 @@ fn apply_tool_outcome<F>(
     call: &PlannedToolCall,
     outcome: ToolExecutionOutcome,
     tool_results: &mut Vec<ContentPart>,
+    step_images: &mut Vec<ToolImageAttachment>,
     answered_ids: &mut HashSet<String>,
     withheld_tool_call_ids: &mut HashSet<String>,
     consecutive_denials: &mut u32,
+    consecutive_tool_errors: &mut u32,
     stop_after_destructive: &mut bool,
     plan_submitted: &mut bool,
     total_usage: &mut TokenUsage,
@@ -1696,6 +1769,7 @@ fn apply_tool_outcome<F>(
             output_preview,
         } => {
             *consecutive_denials = 0;
+            *consecutive_tool_errors = 0;
             on_event(TurnEvent::ToolResult {
                 call_id: call.id.clone(),
                 name: call.name.clone(),
@@ -1709,12 +1783,34 @@ fn apply_tool_outcome<F>(
             });
             answered_ids.insert(call.id.clone());
         }
+        ToolExecutionOutcome::OkWithImages {
+            output,
+            output_preview,
+            images,
+        } => {
+            *consecutive_denials = 0;
+            *consecutive_tool_errors = 0;
+            on_event(TurnEvent::ToolResult {
+                call_id: call.id.clone(),
+                name: call.name.clone(),
+                output_preview,
+                is_error: false,
+            });
+            tool_results.push(ContentPart::ToolResult {
+                tool_call_id: call.id.clone(),
+                content: output,
+                is_error: false,
+            });
+            step_images.extend(images);
+            answered_ids.insert(call.id.clone());
+        }
         ToolExecutionOutcome::OkWithUsage {
             output,
             output_preview,
             rollup,
         } => {
             *consecutive_denials = 0;
+            *consecutive_tool_errors = 0;
             *total_usage = add_usage(*total_usage, rollup.usage);
             step_costs.push(rollup.cost);
             on_event(TurnEvent::ToolResult {
@@ -1735,6 +1831,7 @@ fn apply_tool_outcome<F>(
             output_preview,
         } => {
             *consecutive_denials = 0;
+            *consecutive_tool_errors = 0;
             *plan_submitted = true;
             on_event(TurnEvent::ToolResult {
                 call_id: call.id.clone(),
@@ -1750,15 +1847,23 @@ fn apply_tool_outcome<F>(
             answered_ids.insert(call.id.clone());
         }
         ToolExecutionOutcome::Error { message } => {
+            *consecutive_tool_errors = consecutive_tool_errors.saturating_add(1);
             on_event(TurnEvent::ToolResult {
                 call_id: call.id.clone(),
                 name: call.name.clone(),
                 output_preview: message.clone(),
                 is_error: true,
             });
+            let content = if *consecutive_tool_errors >= 2 {
+                format!(
+                    "{message}\n[Recovery hint: Multiple consecutive tool failures. Stop repeating the failing tactic, diagnose the root cause, and pivot immediately to an alternative strategy (different tool/command, direct query/URL, visual browser_screenshot + browser_click_point, or browser_request_human/ask_user if a genuine human gate blocks progress).]"
+                )
+            } else {
+                message
+            };
             tool_results.push(ContentPart::ToolResult {
                 tool_call_id: call.id.clone(),
-                content: message,
+                content,
                 is_error: true,
             });
             answered_ids.insert(call.id.clone());
@@ -3064,5 +3169,201 @@ mod tests {
         assert!(archive.cached_token_estimate(0).is_some());
         assert_eq!(archive.dirty_from(), archive.messages.len());
         assert_eq!(archive.persisted_len(), archive.messages.len());
+    }
+
+    #[tokio::test]
+    async fn tool_image_attachments_consecutive_error_recovery_and_ping_pong_loop_detection() {
+        struct RecoveryAndVisionTools;
+        impl ToolExecutor for RecoveryAndVisionTools {
+            fn definitions(&self) -> Vec<ToolDefinition> {
+                vec![
+                    ToolDefinition {
+                        name: "snap_img".to_string(),
+                        description: "Return image".to_string(),
+                        parameters: json!({ "type": "object" }),
+                    },
+                    ToolDefinition {
+                        name: "flaky_op".to_string(),
+                        description: "Fails".to_string(),
+                        parameters: json!({ "type": "object" }),
+                    },
+                ]
+            }
+
+            fn is_read_only(&self, name: &str) -> bool {
+                name == "snap_img"
+            }
+
+            fn execute<'a>(
+                &'a self,
+                name: &'a str,
+                _arguments: &'a Value,
+                _ctx: ToolCallContext,
+                _cancel: CancellationToken,
+            ) -> Pin<Box<dyn Future<Output = ToolExecutionOutcome> + Send + 'a>> {
+                let name = name.to_string();
+                Box::pin(async move {
+                    if name == "snap_img" {
+                        ToolExecutionOutcome::OkWithImages {
+                            output: r#"{"kind":"browser_screenshot","attachedForVision":true}"#
+                                .to_string(),
+                            output_preview: "Captured PNG".to_string(),
+                            images: vec![ToolImageAttachment {
+                                media_type: "image/png".to_string(),
+                                base64_data: "iVBORw0KGgo=".to_string(),
+                            }],
+                        }
+                    } else {
+                        ToolExecutionOutcome::Error {
+                            message: "element not found".to_string(),
+                        }
+                    }
+                })
+            }
+        }
+
+        let (db, session_id) = setup_db_session();
+        let registry = SessionTurnRegistry::new();
+        let (streamer, seen) = ScriptedStreamer::from_results(vec![
+            Ok(vec![
+                Ok(StreamChunk::ToolCallComplete {
+                    id: "c-img".to_string(),
+                    name: "snap_img".to_string(),
+                    arguments: json!({}),
+                }),
+                Ok(StreamChunk::Done {
+                    finish_reason: FinishReason::ToolCalls,
+                }),
+            ]),
+            Ok(vec![
+                Ok(StreamChunk::ToolCallComplete {
+                    id: "c-err-1".to_string(),
+                    name: "flaky_op".to_string(),
+                    arguments: json!({ "try": 1 }),
+                }),
+                Ok(StreamChunk::Done {
+                    finish_reason: FinishReason::ToolCalls,
+                }),
+            ]),
+            Ok(vec![
+                Ok(StreamChunk::ToolCallComplete {
+                    id: "c-err-2".to_string(),
+                    name: "flaky_op".to_string(),
+                    arguments: json!({ "try": 2 }),
+                }),
+                Ok(StreamChunk::Done {
+                    finish_reason: FinishReason::ToolCalls,
+                }),
+            ]),
+            // Trigger 2-step ping-pong: snap_img -> flaky_op(try:2) -> snap_img -> flaky_op(try:2)
+            Ok(vec![
+                Ok(StreamChunk::ToolCallComplete {
+                    id: "c-pp-1".to_string(),
+                    name: "snap_img".to_string(),
+                    arguments: json!({}),
+                }),
+                Ok(StreamChunk::Done {
+                    finish_reason: FinishReason::ToolCalls,
+                }),
+            ]),
+            Ok(vec![
+                Ok(StreamChunk::ToolCallComplete {
+                    id: "c-pp-2".to_string(),
+                    name: "flaky_op".to_string(),
+                    arguments: json!({ "try": 2 }),
+                }),
+                Ok(StreamChunk::Done {
+                    finish_reason: FinishReason::ToolCalls,
+                }),
+            ]),
+            Ok(vec![
+                Ok(StreamChunk::ToolCallComplete {
+                    id: "c-pp-3".to_string(),
+                    name: "snap_img".to_string(),
+                    arguments: json!({}),
+                }),
+                Ok(StreamChunk::Done {
+                    finish_reason: FinishReason::ToolCalls,
+                }),
+            ]),
+            Ok(vec![
+                Ok(StreamChunk::TextDelta("Recovered and solved.".to_string())),
+                Ok(StreamChunk::Done {
+                    finish_reason: FinishReason::Stop,
+                }),
+            ]),
+        ]);
+        let (summarizer, _) =
+            StubSummarizer::new(r#"{"goal":"g","progress":"p","blockers":"","next_steps":"n"}"#);
+        let tools = RecoveryAndVisionTools;
+        let mut archive =
+            ConversationArchive::from_messages(vec![text_msg(MessageRole::User, "Solve it")]);
+        let ctx = TurnContext {
+            project_id: GENERAL_PROJECT_ID.to_string(),
+            session_id,
+            workspace_roots: Vec::new(),
+            base_request: base_request("openai", true),
+            config: TurnConfig::default(),
+            compaction_hold: None,
+        };
+
+        let mut warnings = Vec::new();
+        let outcome = run_turn(
+            ctx,
+            &mut archive,
+            &db,
+            &registry,
+            &streamer,
+            &summarizer,
+            &tools,
+            CancellationToken::new(),
+            |evt| {
+                if let TurnEvent::Warning { message } = evt {
+                    warnings.push(message);
+                }
+            },
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(outcome.reason, DoneReason::NoToolCall);
+        let requests = seen.lock().unwrap();
+        // Second LLM request must receive the attached ContentPart::Image inside the Tool message.
+        let tool_msg_after_snap = requests[1]
+            .messages
+            .iter()
+            .find(|m| m.role == MessageRole::Tool)
+            .expect("expected tool message");
+        assert!(
+            tool_msg_after_snap.parts.iter().any(
+                |p| matches!(p, ContentPart::Image { media_type, .. } if media_type == "image/png")
+            ),
+            "expected attached vision image in tool message"
+        );
+        // After 2 consecutive errors, recovery pivot hint must be injected.
+        let err2_result = requests[3]
+            .messages
+            .iter()
+            .flat_map(|m| m.parts.iter())
+            .find_map(|p| match p {
+                ContentPart::ToolResult {
+                    tool_call_id,
+                    content,
+                    ..
+                } if tool_call_id == "c-err-2" => Some(content.as_str()),
+                _ => None,
+            })
+            .expect("expected c-err-2 tool result");
+        assert!(
+            err2_result.contains("Recovery hint:"),
+            "expected recovery hint on second consecutive error: {err2_result}"
+        );
+        // Alternating ping-pong loop warning fired without aborting recovery.
+        assert!(
+            warnings
+                .iter()
+                .any(|w| w.contains("alternating tool calls")),
+            "expected ping-pong loop warning, got: {warnings:?}"
+        );
     }
 }

@@ -109,6 +109,8 @@ pub struct BrowserScreenshot {
     pub title: String,
     pub mime: String,
     pub png_bytes: Vec<u8>,
+    pub viewport_width: u32,
+    pub viewport_height: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
