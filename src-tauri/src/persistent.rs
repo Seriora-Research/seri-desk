@@ -60,6 +60,35 @@ const PERSISTENT_INTER_CYCLE_REST_MS: u64 = 150;
 const PERSISTENT_LSP_DIAGNOSTIC_WAIT_MS: u64 = 600;
 const PERSISTENT_MAX_LSP_OVERLAY_FILES: usize = 6;
 const PERSISTENT_MAX_STORED_OVERLAYS: usize = 12;
+const PERSISTENT_TRANSIENT_BACKOFF_SECS: &[u64] = &[15, 30, 60, 120];
+
+fn is_transient_cycle_error(err: &str) -> bool {
+    let lower = err.to_ascii_lowercase();
+    const PATTERNS: &[&str] = &[
+        "429",
+        "too many requests",
+        "rate limit",
+        "rate_limit",
+        "502",
+        "503",
+        "504",
+        "529",
+        "overloaded",
+        "service unavailable",
+        "bad gateway",
+        "gateway timeout",
+        "connection reset",
+        "connection refused",
+        "timed out",
+        "timeout",
+        "stream stalled",
+        "dns error",
+        "broken pipe",
+        "unexpected eof",
+        "network error",
+    ];
+    PATTERNS.iter().any(|p| lower.contains(p))
+}
 
 fn default_true() -> bool {
     true
@@ -947,6 +976,7 @@ async fn execute_persistent_loop_inner(
     let mut prev_removed_lines: u32 = 0;
     let mut prev_verify_passed: Option<bool> = None;
     let mut prev_lsp_errors: Option<u32> = None;
+    let mut consecutive_transient_errors: usize = 0;
 
     loop {
         let mut record = state
@@ -1082,12 +1112,64 @@ async fn execute_persistent_loop_inner(
         }
 
         let turn_output = match turn_outcome {
-            Ok(out) => out,
+            Ok(out) => {
+                consecutive_transient_errors = 0;
+                out
+            }
             Err(err) => {
                 persist_persistent_overlay_snapshot(state, run_id, &stored.overlay);
                 let elapsed_active_ms = record
                     .elapsed_active_ms
                     .saturating_add(cycle_started.elapsed().as_millis() as u64);
+
+                if is_transient_cycle_error(&err)
+                    && consecutive_transient_errors < PERSISTENT_TRANSIENT_BACKOFF_SECS.len()
+                {
+                    let backoff_secs =
+                        PERSISTENT_TRANSIENT_BACKOFF_SECS[consecutive_transient_errors];
+                    consecutive_transient_errors += 1;
+                    let attempt = consecutive_transient_errors;
+                    let max_attempts = PERSISTENT_TRANSIENT_BACKOFF_SECS.len();
+                    let resting = state
+                        .db
+                        .update_persistent_run(
+                            run_id,
+                            UpdatePersistentRunPatch {
+                                status: Some(PersistentRunStatus::Resting),
+                                elapsed_active_ms: Some(elapsed_active_ms),
+                                ..Default::default()
+                            },
+                        )
+                        .map_err(|e| e.to_string())?;
+                    let (f, a, r) = overlay_stats(&stored.overlay, &stored.workspace_roots);
+                    emit_persistent_progress(
+                        state,
+                        &resting,
+                        "resting",
+                        &format!(
+                            "Temporary connection issue — retrying Cycle {next_cycle} in {backoff_secs}s ({attempt}/{max_attempts})…"
+                        ),
+                        None,
+                        f,
+                        a,
+                        r,
+                        None,
+                    );
+                    let wait_dur = if rest_ms == 0 {
+                        Duration::from_millis(1)
+                    } else {
+                        Duration::from_secs(backoff_secs)
+                    };
+                    tokio::select! {
+                        biased;
+                        () = control.cancel.cancelled() => {
+                            return finalize_pause_or_cancel(state, &resting, control).await;
+                        }
+                        () = tokio::time::sleep(wait_dur) => {}
+                    }
+                    continue;
+                }
+
                 let updated = state
                     .db
                     .update_persistent_run(
@@ -1571,11 +1653,37 @@ async fn run_http_persistent_cycle(
     );
     let project_policy = resolve_effective_policy(&state.db, &run.project_id)?;
     let policy = mode_permission_policy(isolation, &project_policy);
+    let offload_save_db = state.db.clone();
+    let offload_save_artifacts = state.artifacts.clone();
+    let offload_save_session_id = run.session_id.clone();
+    let offload_read_db = state.db.clone();
+    let offload_read_artifacts = state.artifacts.clone();
+    let offload_read_session_id = run.session_id.clone();
     let mut suite = ToolSuite::new_with_http_client(
         workspace_roots.to_vec(),
         policy,
         (*state.interrupts).clone(),
         state.web_http_client.clone(),
+    )
+    .with_text_artifact_offloader(
+        Arc::new(move |_call_ctx, text| {
+            let redacted = seri_storage::redact::redact_text(text).text;
+            let record = offload_save_artifacts
+                .store_bytes(
+                    &offload_save_db,
+                    &offload_save_session_id,
+                    "text/plain",
+                    redacted.as_bytes(),
+                )
+                .map_err(|err| seri_tools::ToolError::Execution(err.to_string()))?;
+            Ok(record.sha256)
+        }),
+        Arc::new(move |_call_ctx, artifact_id| {
+            let (_mime, bytes) = offload_read_artifacts
+                .read_artifact(&offload_read_db, &offload_read_session_id, artifact_id)
+                .map_err(|err| seri_tools::ToolError::Execution(err.to_string()))?;
+            Ok(String::from_utf8_lossy(&bytes).into_owned())
+        }),
     );
     if isolation != IsolationLevel::SharedReadOnly {
         suite = suite.with_workspace_overlay(Arc::clone(&overlay));
@@ -3338,5 +3446,21 @@ mod tests {
             "fn main() {}\n"
         );
         assert!(deleted_disk_file.exists());
+    }
+
+    #[test]
+    fn transient_cycle_error_classifier_distinguishes_retryable_and_fatal_errors() {
+        assert!(is_transient_cycle_error("HTTP 429 Too Many Requests"));
+        assert!(is_transient_cycle_error(
+            "Provider returned 529 overloaded_error"
+        ));
+        assert!(is_transient_cycle_error(
+            "request timed out while streaming"
+        ));
+        assert!(is_transient_cycle_error("connection reset by peer"));
+        assert!(!is_transient_cycle_error(
+            "Invalid API key (HTTP 401 Unauthorized)"
+        ));
+        assert!(!is_transient_cycle_error("Model 'nonexistent' not found"));
     }
 }
