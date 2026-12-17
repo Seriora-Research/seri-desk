@@ -1,6 +1,7 @@
-import { Check, HelpCircle, ListChecks, Settings, ShieldAlert } from "lucide-react";
+import { Check, Globe, Hand, HelpCircle, ListChecks, Settings, ShieldAlert } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type {
+  BrowserHandoffAction,
   InterruptRequest_Deserialize,
   InterruptResponse_Deserialize,
   PermissionDecisionKind,
@@ -14,11 +15,13 @@ export interface InterruptCardProps {
   onResolve: (interruptId: string, response: InterruptResponse_Deserialize) => Promise<void>;
   isGeneralWorkspace?: boolean;
   onOpenPermissions?: () => void;
+  onFocusBrowser?: () => void;
 }
 
 type PermissionApprovalReq = Extract<InterruptRequest_Deserialize, { kind: "permission-approval" }>;
 type AskUserReq = Extract<InterruptRequest_Deserialize, { kind: "ask-user" }>;
 type PlanQuestionsReq = Extract<InterruptRequest_Deserialize, { kind: "plan-questions" }>;
+type BrowserHandoffReq = Extract<InterruptRequest_Deserialize, { kind: "browser-handoff" }>;
 
 function PermissionApprovalCard({
   request,
@@ -533,11 +536,122 @@ function PlanQuestionsCard({
   );
 }
 
+function BrowserHandoffCard({
+  request,
+  onResolve,
+  onFocusBrowser,
+}: {
+  request: BrowserHandoffReq;
+  onResolve: InterruptCardProps["onResolve"];
+  onFocusBrowser?: () => void;
+}) {
+  const [note, setNote] = useState("");
+  const [noteOpen, setNoteOpen] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+
+  const submit = useCallback(
+    async (action: BrowserHandoffAction) => {
+      if (submitting) return;
+      setSubmitting(true);
+      try {
+        const trimmed = note.trim();
+        await onResolve(request.interruptId, {
+          kind: "browser-handoff-decision",
+          action,
+          note: trimmed.length > 0 ? trimmed : null,
+        });
+      } finally {
+        setSubmitting(false);
+      }
+    },
+    [note, onResolve, request.interruptId, submitting],
+  );
+
+  return (
+    <section
+      data-testid="browser-handoff-card"
+      aria-label="Browser human handoff request"
+      className="ds-border w-full rounded-[12px] border-l-2 border-l-[var(--ds-text-primary)] bg-[var(--ds-bg-elevated)] px-3.5 py-3"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex min-w-0 items-center gap-2">
+          <Hand className="h-3.5 w-3.5 shrink-0 text-[var(--ds-text-primary)]" strokeWidth={1.65} />
+          <span className="truncate text-[13px] font-medium text-[var(--ds-text-primary)]">
+            {request.title}
+          </span>
+          <Badge variant="muted">{request.reason}</Badge>
+        </div>
+        {onFocusBrowser && (
+          <button
+            type="button"
+            data-testid="browser-handoff-focus-btn"
+            onClick={onFocusBrowser}
+            className="ds-focus-ring inline-flex cursor-pointer items-center gap-1 rounded-[6px] px-2 py-0.5 text-[11px] text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
+          >
+            <Globe className="h-3 w-3" strokeWidth={1.6} />
+            <span>Open browser</span>
+          </button>
+        )}
+      </div>
+
+      <p className="mt-1.5 text-[12px] leading-relaxed text-[var(--ds-text-secondary)]">
+        {request.instructions}
+      </p>
+
+      {noteOpen && (
+        <div className="mt-2">
+          <Input
+            data-testid="browser-handoff-note-input"
+            value={note}
+            onChange={(e) => setNote(e.target.value)}
+            placeholder="Optional note for the agent (e.g. 'picked delivery at 20:30')..."
+            className="text-[12px]"
+          />
+        </div>
+      )}
+
+      <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <Button
+            variant="primary"
+            size="sm"
+            data-testid="browser-handoff-card-continue"
+            disabled={submitting}
+            onClick={() => void submit("continue")}
+          >
+            <Check className="h-3.5 w-3.5" strokeWidth={2} />
+            Done, continue
+          </Button>
+          {!noteOpen && (
+            <button
+              type="button"
+              onClick={() => setNoteOpen(true)}
+              className="ds-focus-ring cursor-pointer rounded-[6px] px-2 py-1 text-[11px] text-[var(--ds-text-muted)] transition-colors hover:text-[var(--ds-text-primary)]"
+            >
+              + Note
+            </button>
+          )}
+        </div>
+        <Button
+          variant="ghost"
+          size="sm"
+          data-testid="browser-handoff-card-cancel"
+          disabled={submitting}
+          onClick={() => void submit("cancel")}
+        >
+          Cancel
+        </Button>
+      </div>
+    </section>
+  );
+}
+
 export function InterruptCard({
   request,
   onResolve,
   isGeneralWorkspace = false,
   onOpenPermissions,
+  onFocusBrowser,
 }: InterruptCardProps) {
   switch (request.kind) {
     case "permission-approval":
@@ -555,6 +669,15 @@ export function InterruptCard({
     case "plan-questions":
       return (
         <PlanQuestionsCard key={request.interruptId} request={request} onResolve={onResolve} />
+      );
+    case "browser-handoff":
+      return (
+        <BrowserHandoffCard
+          key={request.interruptId}
+          request={request}
+          onResolve={onResolve}
+          onFocusBrowser={onFocusBrowser}
+        />
       );
     default:
       return null;

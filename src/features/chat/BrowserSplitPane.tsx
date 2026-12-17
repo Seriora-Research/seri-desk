@@ -2,6 +2,7 @@ import { listen } from "@tauri-apps/api/event";
 import {
   ArrowLeft,
   ArrowRight,
+  Check,
   Globe,
   Hand,
   Lock,
@@ -11,7 +12,12 @@ import {
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { BrowserInputEvent_Deserialize, BrowserNavDirection } from "../../bindings/tauri";
+import type {
+  BrowserHandoffAction,
+  BrowserHandoffReason,
+  BrowserInputEvent_Deserialize,
+  BrowserNavDirection,
+} from "../../bindings/tauri";
 import { formatError, isTauriRuntime } from "../../lib/ipc";
 import {
   type BrowserActionPulseEvent,
@@ -89,6 +95,21 @@ function mapMouseButton(button: number): string {
   return "left";
 }
 
+function handoffReasonLabel(reason: BrowserHandoffReason): string {
+  switch (reason) {
+    case "login":
+      return "Sign in";
+    case "captcha":
+      return "Verification";
+    case "payment":
+      return "Payment";
+    case "confirmation":
+      return "Confirm";
+    default:
+      return "Your turn";
+  }
+}
+
 interface AgentCursorState {
   visible: boolean;
   xPct: number;
@@ -116,10 +137,15 @@ export function BrowserSplitPane({ sessionId }: { sessionId: string }) {
   const browserNavigateHistory = useAppSelector((s) => s.browserNavigateHistory);
   const browserDispatchInput = useAppSelector((s) => s.browserDispatchInput);
   const browserResizeViewport = useAppSelector((s) => s.browserResizeViewport);
+  const pendingInterrupt = useAppSelector((s) => s.pendingInterruptBySession[sessionId] ?? null);
+  const resolveInterrupt = useAppSelector((s) => s.resolveInterrupt);
+  const activeHandoff = pendingInterrupt?.kind === "browser-handoff" ? pendingInterrupt : null;
 
   const [paneWidthPx, setPaneWidthPx] = useState<number>(loadStoredWidth);
   const [resizing, setResizing] = useState(false);
   const [interactive, setInteractive] = useState(false);
+  const [handoffSubmitting, setHandoffSubmitting] = useState(false);
+  const prevHandoffIdRef = useRef<string | null>(null);
   const [urlDraft, setUrlDraft] = useState(activeUrlFromStore);
   const [urlFocused, setUrlFocused] = useState(false);
   const [canGoBack, setCanGoBack] = useState(false);
@@ -721,6 +747,38 @@ export function BrowserSplitPane({ sessionId }: { sessionId: string }) {
     setInteractive(false);
   }, []);
 
+  useEffect(() => {
+    const nextId = activeHandoff?.interruptId ?? null;
+    const prevId = prevHandoffIdRef.current;
+    prevHandoffIdRef.current = nextId;
+    if (nextId && nextId !== prevId) {
+      setHandoffSubmitting(false);
+      setInteractive(true);
+      setCursor((prev) => ({ ...prev, visible: false, badge: null }));
+      window.requestAnimationFrame(() => stageRef.current?.focus());
+    } else if (!nextId && prevId) {
+      setHandoffSubmitting(false);
+      setInteractive(false);
+    }
+  }, [activeHandoff?.interruptId]);
+
+  const handleHandoffDecision = useCallback(
+    async (action: BrowserHandoffAction) => {
+      if (!activeHandoff || handoffSubmitting) return;
+      setHandoffSubmitting(true);
+      try {
+        await resolveInterrupt(sessionId, activeHandoff.interruptId, {
+          kind: "browser-handoff-decision",
+          action,
+          note: null,
+        });
+      } finally {
+        setHandoffSubmitting(false);
+      }
+    },
+    [activeHandoff, handoffSubmitting, resolveInterrupt, sessionId],
+  );
+
   const isSecure = urlDraft.startsWith("https://");
 
   return (
@@ -972,8 +1030,51 @@ export function BrowserSplitPane({ sessionId }: { sessionId: string }) {
           )}
         </div>
 
-        {/* Floating monochrome hover Control pill (bottom-center) */}
-        {!interactive ? (
+        {/* Floating monochrome Handoff bar (when agent pauses for user) or hover Control pill */}
+        {activeHandoff ? (
+          <div
+            data-testid="browser-handoff-bar"
+            className="pointer-events-none absolute inset-x-3 bottom-3.5 z-30 flex justify-center"
+          >
+            <div className="pointer-events-auto flex w-full max-w-[520px] flex-wrap items-center justify-between gap-2.5 rounded-[12px] border border-[var(--ds-border-strong)] bg-[var(--ds-bg-elevated)]/96 px-3.5 py-2.5 shadow-[0_12px_32px_rgba(0,0,0,0.45)] backdrop-blur-md">
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-1.5">
+                  <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--ds-text-primary)] px-2 py-0.5 text-[10px] font-medium tracking-tight text-[var(--ds-bg-canvas)]">
+                    <Hand className="h-2.5 w-2.5" strokeWidth={1.8} />
+                    {handoffReasonLabel(activeHandoff.reason)}
+                  </span>
+                  <span className="truncate text-[12px] font-medium text-[var(--ds-text-primary)]">
+                    {activeHandoff.title}
+                  </span>
+                </div>
+                <p className="mt-1 line-clamp-2 text-[11px] leading-snug text-[var(--ds-text-secondary)]">
+                  {activeHandoff.instructions}
+                </p>
+              </div>
+              <div className="flex shrink-0 items-center gap-1.5">
+                <button
+                  type="button"
+                  data-testid="browser-handoff-cancel-btn"
+                  disabled={handoffSubmitting}
+                  onClick={() => void handleHandoffDecision("cancel")}
+                  className="ds-focus-ring inline-flex h-7 cursor-pointer items-center rounded-full px-2.5 text-[11px] font-medium text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)] disabled:opacity-45"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  data-testid="browser-handoff-continue-btn"
+                  disabled={handoffSubmitting}
+                  onClick={() => void handleHandoffDecision("continue")}
+                  className="ds-focus-ring inline-flex h-7 cursor-pointer items-center gap-1 rounded-full bg-[var(--ds-text-primary)] px-3 text-[11px] font-medium text-[var(--ds-bg-canvas)] transition-opacity hover:opacity-90 disabled:opacity-45"
+                >
+                  <Check className="h-3 w-3" strokeWidth={2.2} />
+                  <span>Done, continue</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        ) : !interactive ? (
           <div className="pointer-events-none absolute inset-x-0 bottom-4 z-20 flex justify-center">
             <button
               type="button"

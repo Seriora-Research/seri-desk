@@ -52,8 +52,8 @@ pub use history::{
     ConversationArchive, COMPACT_HISTORY_PREFIX,
 };
 pub use interrupt::{
-    InterruptGate, InterruptRequest, InterruptResponse, PermissionDecisionKind, PlanQuestionAnswer,
-    PlanQuestionPrompt, PlanReviewAction,
+    BrowserHandoffAction, BrowserHandoffReason, InterruptGate, InterruptRequest, InterruptResponse,
+    PermissionDecisionKind, PlanQuestionAnswer, PlanQuestionPrompt, PlanReviewAction,
 };
 pub use loop_engine::{
     run_ephemeral_loop, run_turn, run_turn_with_guard, MaxDuration, ModelStreamer,

@@ -42,6 +42,23 @@ pub enum PlanReviewAction {
     Decline,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "kebab-case")]
+pub enum BrowserHandoffReason {
+    Login,
+    Captcha,
+    Payment,
+    Confirmation,
+    ManualStep,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "kebab-case")]
+pub enum BrowserHandoffAction {
+    Continue,
+    Cancel,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(
     tag = "kind",
@@ -76,6 +93,13 @@ pub enum InterruptRequest {
         title: String,
         markdown: String,
     },
+    BrowserHandoff {
+        interrupt_id: String,
+        reason: BrowserHandoffReason,
+        title: String,
+        instructions: String,
+        current_url: Option<String>,
+    },
 }
 
 impl InterruptRequest {
@@ -84,7 +108,8 @@ impl InterruptRequest {
             Self::PermissionApproval { interrupt_id, .. }
             | Self::AskUser { interrupt_id, .. }
             | Self::PlanQuestions { interrupt_id, .. }
-            | Self::PlanReview { interrupt_id, .. } => interrupt_id,
+            | Self::PlanReview { interrupt_id, .. }
+            | Self::BrowserHandoff { interrupt_id, .. } => interrupt_id,
         }
     }
 
@@ -103,6 +128,9 @@ impl InterruptRequest {
             ) | (
                 Self::PlanReview { .. },
                 InterruptResponse::PlanReviewDecision { .. }
+            ) | (
+                Self::BrowserHandoff { .. },
+                InterruptResponse::BrowserHandoffDecision { .. }
             )
         )
     }
@@ -132,6 +160,10 @@ pub enum InterruptResponse {
     PlanReviewDecision {
         action: PlanReviewAction,
         feedback: Option<String>,
+    },
+    BrowserHandoffDecision {
+        action: BrowserHandoffAction,
+        note: Option<String>,
     },
 }
 
@@ -619,5 +651,42 @@ mod tests {
         .await
         .unwrap();
         assert!(handle4.await.unwrap().is_ok());
+    }
+
+    #[tokio::test]
+    async fn resolves_browser_handoff_request_and_matches_response_kind() {
+        let gate = InterruptGate::new();
+        let cancel = CancellationToken::new();
+        let req = InterruptRequest::BrowserHandoff {
+            interrupt_id: "int-browser-1".to_string(),
+            reason: BrowserHandoffReason::Login,
+            title: "Sign in to PedidosYa".to_string(),
+            instructions: "Complete sign in and click Done, continue.".to_string(),
+            current_url: Some("https://www.pedidosya.com.ar/login".to_string()),
+        };
+        assert_eq!(req.interrupt_id(), "int-browser-1");
+        let resp = InterruptResponse::BrowserHandoffDecision {
+            action: BrowserHandoffAction::Continue,
+            note: Some("Logged in".to_string()),
+        };
+        assert!(req.matches_response(&resp));
+        assert!(
+            !req.matches_response(&InterruptResponse::PermissionDecision {
+                decision: PermissionDecisionKind::AllowOnce,
+                note: None,
+                granted_prefix: None,
+            })
+        );
+
+        let gate_req = gate.clone();
+        let cancel_req = cancel.clone();
+        let handle =
+            tokio::spawn(async move { gate_req.request("sess-b", req, &cancel_req).await });
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        gate.resolve("sess-b", "int-browser-1", resp.clone())
+            .await
+            .unwrap();
+        let received = handle.await.unwrap().unwrap();
+        assert_eq!(received, resp);
     }
 }
