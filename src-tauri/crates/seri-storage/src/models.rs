@@ -1891,3 +1891,68 @@ pub struct SessionRegressionSummaryRow {
     pub compaction_last_event_seq: Option<u32>,
     pub compaction_metrics_json: Option<String>,
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "kebab-case")]
+pub enum ActiveTurnStatus {
+    InFlight,
+    NeedsConfirmation,
+    Resuming,
+}
+
+impl ActiveTurnStatus {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::InFlight => "in_flight",
+            Self::NeedsConfirmation => "needs_confirmation",
+            Self::Resuming => "resuming",
+        }
+    }
+
+    pub fn from_db(raw: &str) -> Result<Self, String> {
+        match raw {
+            "in_flight" => Ok(Self::InFlight),
+            "needs_confirmation" => Ok(Self::NeedsConfirmation),
+            "resuming" => Ok(Self::Resuming),
+            other => Err(format!("unknown active turn status '{other}'")),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActiveTurnRecord {
+    pub session_id: String,
+    pub project_id: String,
+    pub provider_id: String,
+    pub model_id: String,
+    pub credential_kind: String,
+    pub credential_id: Option<String>,
+    pub reasoning_effort: Option<String>,
+    pub speed_mode: Option<String>,
+    pub plan_mode: bool,
+    pub context_window: Option<u32>,
+    pub max_duration_secs: Option<u32>,
+    pub prompt_summary: String,
+    pub last_tool_name: Option<String>,
+    pub last_tool_mutating: bool,
+    pub status: ActiveTurnStatus,
+    pub started_at_ms: i64,
+    pub updated_at_ms: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UpsertActiveTurnInput {
+    pub session_id: String,
+    pub project_id: String,
+    pub provider_id: String,
+    pub model_id: String,
+    pub credential_kind: String,
+    pub credential_id: Option<String>,
+    pub reasoning_effort: Option<String>,
+    pub speed_mode: Option<String>,
+    pub plan_mode: bool,
+    pub context_window: Option<u32>,
+    pub max_duration_secs: Option<u32>,
+    pub prompt_summary: String,
+    pub status: ActiveTurnStatus,
+}

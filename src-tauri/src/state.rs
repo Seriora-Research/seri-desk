@@ -26,6 +26,8 @@ use tauri::Manager;
 use tokio_util::sync::CancellationToken;
 
 use crate::acp::AcpRuntimeManager;
+use crate::recovery::{RecoveryManager, WakeLockChangedPayload, WAKE_LOCK_CHANGED_EVENT};
+use crate::wakelock::WakeLockManager;
 
 pub const SERI_DATA_DIR_ENV: &str = "SERI_DATA_DIR";
 pub const SERI_TEST_MEMORY_SECRETS_ENV: &str = "SERI_TEST_MEMORY_SECRETS";
@@ -258,6 +260,8 @@ pub struct AppState {
     pub staged_update: Arc<Mutex<Option<StagedUpdate>>>,
     pub startup_gate: Arc<Mutex<StartupGateState>>,
     pub last_background_update_check: Arc<Mutex<Option<Instant>>>,
+    pub wake_lock: WakeLockManager,
+    pub recovery: RecoveryManager,
 }
 
 impl AppState {
@@ -389,6 +393,8 @@ impl AppState {
             staged_update: Arc::new(Mutex::new(None)),
             startup_gate: Arc::new(Mutex::new(StartupGateState::default())),
             last_background_update_check: Arc::new(Mutex::new(None)),
+            wake_lock: WakeLockManager::new(),
+            recovery: RecoveryManager::new(),
         })
     }
 
@@ -396,6 +402,22 @@ impl AppState {
         if let Ok(mut guard) = self.ui_events.write() {
             *guard = Some(emitter);
         }
+        let ui_events = Arc::clone(&self.ui_events);
+        self.wake_lock
+            .set_on_change(Arc::new(move |active, active_count| {
+                let emit = ui_events
+                    .read()
+                    .ok()
+                    .and_then(|guard| guard.as_ref().cloned());
+                if let Some(emit) = emit {
+                    if let Ok(value) = serde_json::to_value(WakeLockChangedPayload {
+                        active,
+                        active_count,
+                    }) {
+                        emit(WAKE_LOCK_CHANGED_EVENT, value);
+                    }
+                }
+            }));
     }
 
     pub fn emit_ui_event<T: Serialize>(&self, event_name: &str, payload: &T) {

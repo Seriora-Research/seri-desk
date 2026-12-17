@@ -70,6 +70,7 @@ import {
   type PolicyOverviewView_Serialize,
   type Project,
   type ProviderStatusView_Serialize,
+  type RecoveryStateSnapshot_Serialize,
   type ReflexRecord_Serialize,
   type ReflexRunRecord_Serialize,
   type ReflexSuggestion,
@@ -348,6 +349,9 @@ export interface DesktopClient {
   installAvailableUpdate(): Promise<UpdateInstallResult_Serialize>;
   relaunchApp(): Promise<void>;
   finishStartup(): Promise<void>;
+  getRecoveryState(): Promise<RecoveryStateSnapshot_Serialize>;
+  resumeRecoveryTask(taskId: string): Promise<RecoveryStateSnapshot_Serialize>;
+  dismissRecoveryTask(taskId: string): Promise<RecoveryStateSnapshot_Serialize>;
   getWebSearchConfig(): Promise<WebSearchConfigView_Serialize>;
   saveWebSearchConfig(
     input: SaveWebSearchConfigInput_Deserialize,
@@ -676,6 +680,9 @@ export function createTauriClient(): DesktopClient {
     finishStartup: async () => {
       await commands.finishStartup();
     },
+    getRecoveryState: () => commands.getRecoveryState(),
+    resumeRecoveryTask: (taskId) => commands.resumeRecoveryTask(taskId),
+    dismissRecoveryTask: (taskId) => commands.dismissRecoveryTask(taskId),
     getWebSearchConfig: () => commands.getWebSearchConfig(),
     saveWebSearchConfig: (input) => commands.saveWebSearchConfig(input),
     getSubagentRoleRoutes: () => commands.getSubagentRoleRoutes(),

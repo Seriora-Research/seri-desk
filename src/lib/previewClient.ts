@@ -51,6 +51,8 @@ import type {
   PolicyOverviewView_Serialize,
   Project,
   ProviderKind,
+  RecoveryStateSnapshot_Serialize,
+  RecoveryTaskView_Serialize,
   ReflexOverlaySummary,
   ReflexRecord_Serialize,
   ReflexRunRecord_Serialize,
@@ -243,6 +245,8 @@ export interface PreviewSeed {
     onProgress?: (event: PolicyEvolveProgress) => void,
   ) => PolicyEvolveReport_Serialize | Promise<PolicyEvolveReport_Serialize>;
   desktopPreferences?: DesktopPreferences_Serialize;
+  recoveryTasks?: RecoveryTaskView_Serialize[];
+  wakeLockActive?: boolean;
   updateCheckResult?: UpdateCheckResult_Serialize;
   webSearchConfig?: WebSearchConfigView_Serialize;
   subagentRoleRoutes?: SubagentRoleRoutesView;
@@ -797,7 +801,12 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
         trayEnabled: false,
         quickLauncherShortcut: null,
         autoUpdateOnStartup: true,
+        autoResumeInterruptedTasks: true,
       };
+  let recoveryTasks: RecoveryTaskView_Serialize[] = seed.recoveryTasks
+    ? seed.recoveryTasks.map((task) => ({ ...task }))
+    : [];
+  const wakeLockActive = seed.wakeLockActive ?? false;
   let webSearchConfig: WebSearchConfigView_Serialize = seed.webSearchConfig
     ? { ...seed.webSearchConfig }
     : {
@@ -3758,8 +3767,32 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
         quickLauncherShortcut: preferences.quickLauncherShortcut ?? null,
         autoUpdateOnStartup:
           preferences.autoUpdateOnStartup ?? desktopPreferences.autoUpdateOnStartup,
+        autoResumeInterruptedTasks:
+          preferences.autoResumeInterruptedTasks ?? desktopPreferences.autoResumeInterruptedTasks,
       };
       return { ...desktopPreferences };
+    },
+    async getRecoveryState(): Promise<RecoveryStateSnapshot_Serialize> {
+      return {
+        tasks: recoveryTasks.map((task) => ({ ...task })),
+        wakeLockActive,
+      };
+    },
+    async resumeRecoveryTask(taskId): Promise<RecoveryStateSnapshot_Serialize> {
+      recoveryTasks = recoveryTasks.map((task) =>
+        task.id === taskId ? { ...task, status: "resuming", reason: "Resuming task" } : task,
+      );
+      return {
+        tasks: recoveryTasks.map((task) => ({ ...task })),
+        wakeLockActive,
+      };
+    },
+    async dismissRecoveryTask(taskId): Promise<RecoveryStateSnapshot_Serialize> {
+      recoveryTasks = recoveryTasks.filter((task) => task.id !== taskId);
+      return {
+        tasks: recoveryTasks.map((task) => ({ ...task })),
+        wakeLockActive,
+      };
     },
     async checkForUpdates() {
       if (seed.onCheckForUpdates) {

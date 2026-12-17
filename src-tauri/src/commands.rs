@@ -92,6 +92,10 @@ use crate::permissions::{
     delete_project_policy_override, get_permission_policy_impl,
     reset_project_permission_policy_impl, update_permission_policy_impl,
 };
+use crate::recovery::{
+    dismiss_recovery_task_impl, get_recovery_state_impl, resume_recovery_task_impl,
+    RecoveryStateSnapshot,
+};
 use crate::settings::{
     get_subagent_role_routes_impl, get_web_search_config_impl, save_subagent_role_routes_impl,
     save_web_search_config_impl, SaveSubagentRoleRoutesInput, SaveWebSearchConfigInput,
@@ -1947,6 +1951,34 @@ pub async fn install_available_update(
     state: State<'_, AppState>,
 ) -> Result<UpdateInstallResult, String> {
     install_available_update_impl(&app, &state).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn get_recovery_state(state: State<'_, AppState>) -> Result<RecoveryStateSnapshot, String> {
+    Ok(get_recovery_state_impl(&state))
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn resume_recovery_task(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    task_id: String,
+) -> Result<RecoveryStateSnapshot, String> {
+    resume_recovery_task_impl(&state, Some(app), &task_id).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn dismiss_recovery_task(
+    state: State<'_, AppState>,
+    task_id: String,
+) -> Result<RecoveryStateSnapshot, String> {
+    run_blocking(&state, move |state| {
+        dismiss_recovery_task_impl(&state, &task_id)
+    })
+    .await
 }
 
 #[tauri::command]

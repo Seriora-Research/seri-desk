@@ -434,6 +434,34 @@ impl Database {
         query_persistent_cycles(&conn, run_id)
     }
 
+    /// Returns active persistent runs left over from an unexpected shutdown so startup
+    /// recovery can decide whether to auto-resume or pause them.
+    pub fn list_interrupted_persistent_runs(
+        &self,
+    ) -> Result<Vec<PersistentRunRecord>, StorageError> {
+        let conn = self.read_lock()?;
+        let mut stmt = conn.prepare_cached(
+            "SELECT id, project_id, session_id, goal, done_criteria_json, status,
+                    isolation, model_provider, model_id, credential_kind, credential_id,
+                    verify_command, deadline_secs, max_cycles, token_budget, cost_budget_usd,
+                    current_cycle, total_input_tokens, total_output_tokens, total_cost_usd,
+                    stagnation_count, working_ledger_json, pending_steer_note, applied,
+                    started_at_ms, elapsed_active_ms, finished_at_ms, error
+             FROM persistent_runs
+             WHERE status IN ('planning', 'working', 'verifying', 'auditing', 'resting')
+             ORDER BY started_at_ms DESC",
+        )?;
+        let rows = stmt
+            .query_map([], map_persistent_run_row)?
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut out = Vec::with_capacity(rows.len());
+        for mut record in rows {
+            record.cycles = query_persistent_cycles(&conn, &record.id)?;
+            out.push(record);
+        }
+        Ok(out)
+    }
+
     /// Marks any active persistent runs left over from an unexpected shutdown as `paused`
     /// so the user can resume them cleanly on the next launch.
     pub fn mark_interrupted_persistent_runs_paused(&self) -> Result<u32, StorageError> {

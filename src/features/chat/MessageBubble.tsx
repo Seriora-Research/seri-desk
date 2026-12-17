@@ -699,6 +699,19 @@ export const MessageBubble = memo(function MessageBubble({
       }
     };
     const actionsVisible = rerunOpen || undoConfirmOpen;
+    if (fullText.trimStart().startsWith("[Resumed after restart]")) {
+      return (
+        <div
+          data-testid={`message-recovery-${message.seq}`}
+          className="flex items-center justify-center py-1"
+        >
+          <span className="ds-border inline-flex items-center gap-1.5 rounded-full bg-[var(--ds-bg-recessed)] px-2.5 py-0.5 text-[11px] text-[var(--ds-text-muted)]">
+            <RotateCcw className="h-3 w-3 shrink-0" strokeWidth={1.6} />
+            <span>Resumed after restart</span>
+          </span>
+        </div>
+      );
+    }
     const parsedMail = parseSessionMailBlocks(fullText);
     if (parsedMail.mailBlocks.length > 0) {
       return (

@@ -16,6 +16,7 @@ mod migrations;
 mod persistent;
 mod projects;
 mod providers;
+mod recovery;
 mod reflexes;
 mod schedules;
 mod swarm;

@@ -711,6 +711,10 @@ export const createExtensionsSlice: SliceCreator<ExtensionsSlice> = (ctx) => {
             preferences.autoUpdateOnStartup ??
             get().desktopPreferences?.autoUpdateOnStartup ??
             true,
+          autoResumeInterruptedTasks:
+            preferences.autoResumeInterruptedTasks ??
+            get().desktopPreferences?.autoResumeInterruptedTasks ??
+            true,
         },
       });
       const updated = await client.updateDesktopPreferences(preferences);
@@ -833,6 +837,58 @@ export const createExtensionsSlice: SliceCreator<ExtensionsSlice> = (ctx) => {
 
     dismissUpdateBanner(version) {
       set({ updateDismissedVersion: version });
+    },
+
+    async loadRecoveryState() {
+      try {
+        const snapshot = await client.getRecoveryState();
+        set({
+          recoveryTasks: snapshot.tasks,
+          wakeLockActive: snapshot.wakeLockActive,
+        });
+        return snapshot;
+      } catch {
+        return null;
+      }
+    },
+
+    async resumeRecoveryTask(taskId) {
+      try {
+        const snapshot = await client.resumeRecoveryTask(taskId);
+        set({
+          recoveryTasks: snapshot.tasks,
+          wakeLockActive: snapshot.wakeLockActive,
+        });
+        return snapshot;
+      } catch (err) {
+        set({ error: formatError(err) });
+        return null;
+      }
+    },
+
+    async dismissRecoveryTask(taskId) {
+      try {
+        const snapshot = await client.dismissRecoveryTask(taskId);
+        set({
+          recoveryTasks: snapshot.tasks,
+          wakeLockActive: snapshot.wakeLockActive,
+        });
+        return snapshot;
+      } catch (err) {
+        set({ error: formatError(err) });
+        return null;
+      }
+    },
+
+    handleRecoveryUpdated(snapshot) {
+      set({
+        recoveryTasks: snapshot.tasks,
+        wakeLockActive: snapshot.wakeLockActive,
+      });
+    },
+
+    handleWakeLockChanged(payload) {
+      set({ wakeLockActive: payload.active });
     },
   };
 };
