@@ -365,6 +365,52 @@ export const PersistentInlinePanel = memo(function PersistentInlinePanel({
         </div>
       )}
 
+      {/* Quiet Mission Brief when run has settled */}
+      {!isActive &&
+        (run.workingLedger.verifiedFacts.length > 0 ||
+          Boolean(run.workingLedger.lastVerifySummary) ||
+          Boolean(run.workingLedger.nextPlan) ||
+          Boolean(run.error)) && (
+          <div
+            data-testid="persistent-mission-brief"
+            className="ml-1.5 flex flex-col gap-1.5 border-l border-[var(--ds-border-strong)] pl-4 text-[11.5px]"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-medium text-[var(--ds-text-primary)]">Mission brief</span>
+              {run.filesTouched > 0 && (
+                <span className="font-mono text-[10.5px] tabular-nums text-[var(--ds-text-muted)]">
+                  {run.filesTouched} file{run.filesTouched === 1 ? "" : "s"} ·{" "}
+                  <span className="text-[var(--ds-diff-add-text)]">+{run.addedLines}</span>{" "}
+                  <span className="text-[var(--ds-diff-del-text)]">-{run.removedLines}</span>
+                </span>
+              )}
+            </div>
+            {run.workingLedger.verifiedFacts.length > 0 && (
+              <ul className="flex flex-col gap-1 text-[var(--ds-text-secondary)]">
+                {run.workingLedger.verifiedFacts.slice(0, 4).map((fact) => (
+                  <li key={fact} className="flex items-start gap-1.5 leading-relaxed">
+                    <span className="mt-1.5 h-1 w-1 shrink-0 rounded-full bg-[var(--ds-text-muted)]" />
+                    <span>{fact}</span>
+                  </li>
+                ))}
+              </ul>
+            )}
+            {run.workingLedger.lastVerifySummary && (
+              <div className="text-[11px] text-[var(--ds-text-muted)]">
+                Verification: {run.workingLedger.lastVerifySummary}
+              </div>
+            )}
+            {run.status !== "completed" && run.workingLedger.nextPlan && (
+              <div className="text-[11px] text-[var(--ds-text-muted)]">
+                Next: {run.workingLedger.nextPlan}
+              </div>
+            )}
+            {run.error && (
+              <div className="text-[11px] text-[var(--ds-danger-text)]">{run.error}</div>
+            )}
+          </div>
+        )}
+
       {/* Applied confirmation */}
       {(appliedNotice || run.applied) && (
         <div className="ml-1.5 flex flex-wrap items-center gap-2 border-l border-[var(--ds-status-green-mid)] pl-4 text-[11.5px] text-[var(--ds-success-text)]">
