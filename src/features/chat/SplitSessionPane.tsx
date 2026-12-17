@@ -109,7 +109,7 @@ export function SplitSessionPane({ sessionId }: { sessionId: string }) {
   const sendSessionMail = useAppSelector((s) => s.sendSessionMail);
   const resolveInterrupt = useAppSelector((s) => s.resolveInterrupt);
   const forkFromMessage = useAppSelector((s) => s.forkFromMessage);
-  const openPathInOs = useAppSelector((s) => s.openPathInOs);
+  const openCodeFile = useAppSelector((s) => s.openCodeFile);
   const openSettings = useAppSelector((s) => s.openSettings);
 
   const [quickDraft, setQuickDraft] = useState("");
@@ -369,9 +369,9 @@ export function SplitSessionPane({ sessionId }: { sessionId: string }) {
 
   const handleOpenFile = useCallback(
     (path: string) => {
-      void openPathInOs(path);
+      openCodeFile(path);
     },
-    [openPathInOs],
+    [openCodeFile],
   );
 
   const handleResolveInterrupt = useCallback(

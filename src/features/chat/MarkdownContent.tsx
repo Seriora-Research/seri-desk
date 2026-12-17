@@ -1,8 +1,25 @@
-import { Check, Copy, Image as ImageIcon } from "lucide-react";
-import { isValidElement, memo, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { Check, Copy, FileCode2, Image as ImageIcon } from "lucide-react";
+import {
+  isValidElement,
+  memo,
+  type ReactNode,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import ReactMarkdown, { type Components, defaultUrlTransform } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { ArtifactPreviewModal, isSeriArtifactUrl } from "../../components/ArtifactPreviewModal";
+import {
+  fileAccentDotClass,
+  formatLineRangeSuffix,
+  type ParsedFileLink,
+  parseFileUriLink,
+  parseInlineFileReference,
+} from "../../lib/fileLinks";
+import { AppStoreContext } from "../../stores/appStore";
 import { healIncompleteMarkdownBlock } from "./streamingMarkdown";
 
 const REMARK_PLUGINS = [remarkGfm];
@@ -79,6 +96,13 @@ const HIGHLIGHTABLE_LANGS = new Set([
   "c",
   "cpp",
   "css",
+  "toml",
+  "yaml",
+  "yml",
+  "powershell",
+  "ps1",
+  "html",
+  "md",
 ]);
 
 export interface CodeToken {
@@ -164,7 +188,12 @@ export function tokenizeLine(line: string, lang: string): readonly CodeToken[] {
             normalizedLang === "python" ||
             normalizedLang === "sh" ||
             normalizedLang === "bash" ||
-            normalizedLang === "zsh"))
+            normalizedLang === "zsh" ||
+            normalizedLang === "toml" ||
+            normalizedLang === "yaml" ||
+            normalizedLang === "yml" ||
+            normalizedLang === "powershell" ||
+            normalizedLang === "ps1"))
       ) {
         pushToken(tokens, "comment", raw, match.index);
       } else if (raw.startsWith('"') || raw.startsWith("'") || raw.startsWith("`")) {
@@ -446,6 +475,43 @@ function extractText(node: ReactNode): string {
   return "";
 }
 
+const InlineFileChip = memo(function InlineFileChip({
+  parsed,
+  label,
+}: {
+  parsed: ParsedFileLink;
+  label: string;
+}) {
+  const store = useContext(AppStoreContext);
+  const lineSuffix = formatLineRangeSuffix(parsed.startLine, parsed.endLine);
+  const cleanLabel =
+    lineSuffix && label.endsWith(lineSuffix) ? label.slice(0, -lineSuffix.length) : label;
+  const tooltip = lineSuffix ? `${parsed.path}${lineSuffix}` : parsed.path;
+
+  return (
+    <button
+      type="button"
+      data-testid="chat-file-link"
+      data-file-path={parsed.path}
+      title={tooltip}
+      onClick={(e) => {
+        e.preventDefault();
+        store?.getState().openCodeFile(parsed.path, parsed.startLine, parsed.endLine);
+      }}
+      className="ds-focus-ring mx-0.5 inline-flex max-w-full cursor-pointer items-center gap-1 rounded-[6px] border border-[var(--ds-border-color)]/80 bg-[var(--ds-bg-recessed)]/90 px-1.5 py-[1px] align-baseline font-mono text-[12px] leading-[1.4] text-[var(--ds-text-primary)] transition-colors duration-150 hover:border-[var(--ds-border-strong)] hover:bg-[var(--ds-bg-hover)]"
+    >
+      <FileCode2
+        className={`h-3 w-3 shrink-0 ${fileAccentDotClass(parsed.language)}`}
+        strokeWidth={1.7}
+      />
+      <span className="truncate">{cleanLabel}</span>
+      {lineSuffix && (
+        <span className="shrink-0 text-[10.5px] text-[var(--ds-text-muted)]">{lineSuffix}</span>
+      )}
+    </button>
+  );
+});
+
 const MARKDOWN_COMPONENTS: Components = {
   pre({ children }) {
     if (isValidElement<{ className?: string; children?: ReactNode }>(children)) {
@@ -458,6 +524,12 @@ const MARKDOWN_COMPONENTS: Components = {
     return <CodeBlock language="" code={extractText(children)} />;
   },
   code({ className, children, ...rest }) {
+    if (!className && typeof children === "string") {
+      const parsed = parseInlineFileReference(children);
+      if (parsed) {
+        return <InlineFileChip parsed={parsed} label={parsed.fileName} />;
+      }
+    }
     return (
       <code
         className={`border border-[var(--ds-border-color)] break-words rounded-[6px] bg-[var(--ds-bg-recessed)] px-1.5 py-0.5 font-mono text-[12.5px] text-[var(--ds-text-primary)] ${className ?? ""}`}
@@ -508,6 +580,11 @@ const MARKDOWN_COMPONENTS: Components = {
     );
   },
   a({ href, children }) {
+    const parsedFile = parseFileUriLink(href);
+    if (parsedFile) {
+      const textLabel = extractText(children).trim();
+      return <InlineFileChip parsed={parsedFile} label={textLabel || parsedFile.fileName} />;
+    }
     return (
       <a
         href={href}
@@ -554,7 +631,7 @@ export interface MarkdownContentProps {
 }
 
 function transformMarkdownUrl(url: string): string {
-  if (isSeriArtifactUrl(url)) {
+  if (isSeriArtifactUrl(url) || /^file:\/\//i.test(url.trim())) {
     return url.trim();
   }
   return defaultUrlTransform(url);
@@ -964,6 +1041,11 @@ export const MarkdownContent = memo(function MarkdownContent({
               <span>{children}</span>
             </button>
           );
+        }
+        const parsedFile = parseFileUriLink(href);
+        if (parsedFile) {
+          const textLabel = extractText(children).trim();
+          return <InlineFileChip parsed={parsedFile} label={textLabel || parsedFile.fileName} />;
         }
         return (
           <a
