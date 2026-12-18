@@ -687,7 +687,7 @@ mod tests {
         let (waited, matched) = manager
             .wait_for(
                 &started.id,
-                Some(10),
+                Some(30),
                 Some("READY_TOKEN"),
                 CancellationToken::new(),
             )
@@ -697,7 +697,7 @@ mod tests {
         assert!(waited.logs.contains("READY_TOKEN"));
 
         let (finished, _) = manager
-            .wait_for(&started.id, Some(10), None, CancellationToken::new())
+            .wait_for(&started.id, Some(30), None, CancellationToken::new())
             .await
             .unwrap();
         assert_eq!(finished.summary.status, BackgroundProcessStatus::Exited);

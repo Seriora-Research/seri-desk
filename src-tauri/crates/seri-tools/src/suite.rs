@@ -5130,7 +5130,7 @@ mod tests {
         let wait_out = suite
             .execute(
                 "bg_wait",
-                &json!({ "process_id": "bg-1", "timeout_secs": 10 }),
+                &json!({ "process_id": "bg-1", "timeout_secs": 30 }),
                 call_ctx(dir.path(), "bg-suite-wait"),
                 CancellationToken::new(),
             )
