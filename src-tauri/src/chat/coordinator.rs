@@ -1101,6 +1101,7 @@ async fn run_mailbox_worker(state: AppState, session_id: String) {
                 hop_depth: max_hop,
                 correlation_id,
                 is_background_mailbox: true,
+                is_recovery_continuation: false,
             },
             move |event| {
                 bg_state.emit_background_turn_event(&bg_session_id, &bg_project_id, event);

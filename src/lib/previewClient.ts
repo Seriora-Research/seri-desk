@@ -8,6 +8,8 @@ import type {
   ArenaDefaultsConfig_Serialize,
   ArenaRunView_Serialize,
   AttachedImageView,
+  BackgroundProcessLogsView_Serialize,
+  BackgroundProcessSummary_Serialize,
   BrowserNavDirection,
   BrowserRuntimeStatus_Serialize,
   BrowserViewportState,
@@ -51,6 +53,8 @@ import type {
   PolicyOverviewView_Serialize,
   Project,
   ProviderKind,
+  RecoveryStateSnapshot_Serialize,
+  RecoveryTaskView_Serialize,
   ReflexOverlaySummary,
   ReflexRecord_Serialize,
   ReflexRunRecord_Serialize,
@@ -243,6 +247,9 @@ export interface PreviewSeed {
     onProgress?: (event: PolicyEvolveProgress) => void,
   ) => PolicyEvolveReport_Serialize | Promise<PolicyEvolveReport_Serialize>;
   desktopPreferences?: DesktopPreferences_Serialize;
+  recoveryTasks?: RecoveryTaskView_Serialize[];
+  backgroundProcesses?: BackgroundProcessSummary_Serialize[];
+  wakeLockActive?: boolean;
   updateCheckResult?: UpdateCheckResult_Serialize;
   webSearchConfig?: WebSearchConfigView_Serialize;
   subagentRoleRoutes?: SubagentRoleRoutesView;
@@ -797,7 +804,15 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
         trayEnabled: false,
         quickLauncherShortcut: null,
         autoUpdateOnStartup: true,
+        autoResumeInterruptedTasks: true,
       };
+  let recoveryTasks: RecoveryTaskView_Serialize[] = seed.recoveryTasks
+    ? seed.recoveryTasks.map((task) => ({ ...task }))
+    : [];
+  let backgroundProcesses: BackgroundProcessSummary_Serialize[] = seed.backgroundProcesses
+    ? seed.backgroundProcesses.map((proc) => ({ ...proc }))
+    : [];
+  const wakeLockActive = seed.wakeLockActive ?? false;
   let webSearchConfig: WebSearchConfigView_Serialize = seed.webSearchConfig
     ? { ...seed.webSearchConfig }
     : {
@@ -1190,7 +1205,7 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
     denyRules: [...(policy.denyRules ?? [])],
   });
 
-  const SHELL_TOOL_NAMES = new Set(["shell", "bash", "powershell", "pwsh", "cmd"]);
+  const SHELL_TOOL_NAMES = new Set(["shell", "bg_start", "bash", "powershell", "pwsh", "cmd"]);
   const UNSAFE_SHELL_VERBS = new Set([
     "shell",
     "bash",
@@ -3758,8 +3773,56 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
         quickLauncherShortcut: preferences.quickLauncherShortcut ?? null,
         autoUpdateOnStartup:
           preferences.autoUpdateOnStartup ?? desktopPreferences.autoUpdateOnStartup,
+        autoResumeInterruptedTasks:
+          preferences.autoResumeInterruptedTasks ?? desktopPreferences.autoResumeInterruptedTasks,
       };
       return { ...desktopPreferences };
+    },
+    async getRecoveryState(): Promise<RecoveryStateSnapshot_Serialize> {
+      return {
+        tasks: recoveryTasks.map((task) => ({ ...task })),
+        wakeLockActive,
+      };
+    },
+    async resumeRecoveryTask(taskId): Promise<RecoveryStateSnapshot_Serialize> {
+      recoveryTasks = recoveryTasks.map((task) =>
+        task.id === taskId ? { ...task, status: "resuming", reason: "Resuming task" } : task,
+      );
+      return {
+        tasks: recoveryTasks.map((task) => ({ ...task })),
+        wakeLockActive,
+      };
+    },
+    async dismissRecoveryTask(taskId): Promise<RecoveryStateSnapshot_Serialize> {
+      recoveryTasks = recoveryTasks.filter((task) => task.id !== taskId);
+      return {
+        tasks: recoveryTasks.map((task) => ({ ...task })),
+        wakeLockActive,
+      };
+    },
+    async listBackgroundProcesses(): Promise<BackgroundProcessSummary_Serialize[]> {
+      return backgroundProcesses.map((proc) => ({ ...proc }));
+    },
+    async getBackgroundProcessLogs(processId): Promise<BackgroundProcessLogsView_Serialize> {
+      const found = backgroundProcesses.find((p) => p.id === processId);
+      if (!found) {
+        throw new Error(`Background process '${processId}' not found.`);
+      }
+      return {
+        summary: { ...found },
+        logs: found.tailPreview,
+        truncated: false,
+      };
+    },
+    async stopBackgroundProcess(processId): Promise<BackgroundProcessSummary_Serialize[]> {
+      backgroundProcesses = backgroundProcesses.map((proc) =>
+        proc.id === processId ? { ...proc, status: "stopped", finishedAtMs: Date.now() } : proc,
+      );
+      return backgroundProcesses.map((proc) => ({ ...proc }));
+    },
+    async dismissBackgroundProcess(processId): Promise<BackgroundProcessSummary_Serialize[]> {
+      backgroundProcesses = backgroundProcesses.filter((proc) => proc.id !== processId);
+      return backgroundProcesses.map((proc) => ({ ...proc }));
     },
     async checkForUpdates() {
       if (seed.onCheckForUpdates) {

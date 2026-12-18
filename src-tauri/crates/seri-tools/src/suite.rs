@@ -1,6 +1,7 @@
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
@@ -30,16 +31,25 @@ use crate::lsp::{
 use crate::overlay::WorkspaceOverlay;
 use crate::policy::PermissionPolicy;
 use crate::safety::{is_inside_roots, normalize_lexical, resolve_against_root};
+use crate::tools::background::{
+    BackgroundProcessManager, BackgroundStartRequest, DEFAULT_BG_WAIT_SECS, MAX_BG_WAIT_SECS,
+};
 use crate::tools::{
     apply_edit_str_with_options, build_web_http_client, edit_file_with_options, glob_files,
     grep_files, is_windows_reserved_device_name, read_file, run_shell, web_fetch, web_search,
     write_file, GrepMode, GrepOptions, GrepOutput, ReadFileOutput, ShellOptions, WebSearchConfig,
     MAX_FILE_RESULTS, MAX_MATCHES,
 };
-use crate::truncate::cap_tool_result;
+use crate::truncate::{cap_head_tail, cap_tool_result, utf16_len};
 
 const PREVIEW_MAX_CHARS: usize = 240;
 const MAX_LSP_REFERENCES: usize = 50;
+pub const TOOL_OFFLOAD_THRESHOLD_UTF16: usize = 8_000;
+pub const TOOL_OFFLOAD_PREVIEW_UTF16: usize = 3_000;
+const READ_ARTIFACT_DEFAULT_LINES: usize = 120;
+const READ_ARTIFACT_MAX_LINES: usize = 400;
+const READ_ARTIFACT_MAX_QUERY_MATCHES: usize = 80;
+const READ_ARTIFACT_MAX_OUTPUT_UTF16: usize = 6_000;
 const LSP_TOOL_DIAGNOSTICS_WAIT: Duration =
     Duration::from_millis(DEFAULT_POST_EDIT_DIAGNOSTIC_WAIT_MS * 2);
 
@@ -128,6 +138,10 @@ pub type BrowserScreenshotSaver =
     Arc<dyn Fn(&ToolCallContext, &[u8]) -> Result<String, ToolError> + Send + Sync>;
 pub type BrowserTextSanitizer = Arc<dyn Fn(&str) -> (String, Option<String>) + Send + Sync>;
 pub type BrowserStateCallback = Arc<dyn Fn(&ToolCallContext, bool, Option<&str>) + Send + Sync>;
+pub type TextArtifactSaver =
+    Arc<dyn Fn(&ToolCallContext, &str) -> Result<String, ToolError> + Send + Sync>;
+pub type TextArtifactReader =
+    Arc<dyn Fn(&ToolCallContext, &str) -> Result<String, ToolError> + Send + Sync>;
 
 pub struct ToolSuite {
     gate_context: Arc<Mutex<GateContext>>,
@@ -138,10 +152,14 @@ pub struct ToolSuite {
     web_search_config: Arc<RwLock<WebSearchConfig>>,
     lsp_manager: Option<Arc<LspManager>>,
     browser_manager: Option<Arc<BrowserManager>>,
+    background_processes: Option<Arc<BackgroundProcessManager>>,
     session_id: Option<String>,
     browser_screenshot_saver: Option<BrowserScreenshotSaver>,
     browser_text_sanitizer: Option<BrowserTextSanitizer>,
     on_browser_changed: Option<BrowserStateCallback>,
+    text_artifact_saver: Option<TextArtifactSaver>,
+    text_artifact_reader: Option<TextArtifactReader>,
+    offloaded_artifact_count: AtomicU64,
     pre_tool_use: Option<Arc<dyn PreToolUseHook>>,
     pre_tool_hook: Option<Arc<dyn PreToolHook>>,
     post_tool_hook: Option<Arc<dyn PostToolHook>>,
@@ -184,10 +202,14 @@ impl ToolSuite {
             web_search_config: Arc::new(RwLock::new(WebSearchConfig::default())),
             lsp_manager: None,
             browser_manager: None,
+            background_processes: None,
             session_id: None,
             browser_screenshot_saver: None,
             browser_text_sanitizer: None,
             on_browser_changed: None,
+            text_artifact_saver: None,
+            text_artifact_reader: None,
+            offloaded_artifact_count: AtomicU64::new(0),
             pre_tool_use: None,
             pre_tool_hook: None,
             post_tool_hook: None,
@@ -215,6 +237,11 @@ impl ToolSuite {
         self
     }
 
+    pub fn with_background_processes(mut self, manager: Arc<BackgroundProcessManager>) -> Self {
+        self.background_processes = Some(manager);
+        self
+    }
+
     pub fn with_session_id(mut self, session_id: impl Into<String>) -> Self {
         self.session_id = Some(session_id.into());
         self
@@ -232,6 +259,16 @@ impl ToolSuite {
 
     pub fn with_on_browser_changed(mut self, callback: BrowserStateCallback) -> Self {
         self.on_browser_changed = Some(callback);
+        self
+    }
+
+    pub fn with_text_artifact_offloader(
+        mut self,
+        saver: TextArtifactSaver,
+        reader: TextArtifactReader,
+    ) -> Self {
+        self.text_artifact_saver = Some(saver);
+        self.text_artifact_reader = Some(reader);
         self
     }
 
@@ -605,6 +642,7 @@ impl ToolSuite {
 
         let outcome = match name {
             "read_file" => self.exec_read_file(arguments, &roots).await,
+            "read_artifact" => self.exec_read_artifact(arguments, &ctx).await,
             "edit" => self.exec_edit(arguments, &roots, &ctx, &cancel).await,
             "write_file" => self.exec_write_file(arguments, &roots, &ctx, &cancel).await,
             "glob" => self.exec_glob(arguments, &roots, cancel.clone()).await,
@@ -618,6 +656,13 @@ impl ToolSuite {
                 self.exec_shell(arguments, &roots, &ctx, cancel.clone())
                     .await
             }
+            "bg_start" => {
+                self.exec_bg_start(arguments, &roots, &ctx, cancel.clone())
+                    .await
+            }
+            "bg_status" => self.exec_bg_status(arguments, &ctx).await,
+            "bg_wait" => self.exec_bg_wait(arguments, cancel.clone()).await,
+            "bg_stop" => self.exec_bg_stop(arguments).await,
             "web_fetch" => self.exec_web_fetch(arguments, cancel.clone()).await,
             "web_search" => self.exec_web_search(arguments, cancel.clone()).await,
             "browser_open" => self.exec_browser_open(arguments, &ctx, &cancel).await,
@@ -639,8 +684,163 @@ impl ToolSuite {
             },
         };
 
+        let outcome = self.maybe_offload_tool_output(name, &ctx, outcome);
+
         self.apply_post_tool_hook(name, arguments, &ctx, &cancel, outcome)
             .await
+    }
+
+    fn maybe_offload_tool_output(
+        &self,
+        tool_name: &str,
+        ctx: &ToolCallContext,
+        outcome: ToolExecutionOutcome,
+    ) -> ToolExecutionOutcome {
+        if matches!(tool_name, "read_file" | "read_artifact") {
+            return outcome;
+        }
+        let Some(saver) = &self.text_artifact_saver else {
+            return outcome;
+        };
+
+        let offload_text = |text: String| -> String {
+            if utf16_len(&text) <= TOOL_OFFLOAD_THRESHOLD_UTF16 {
+                return text;
+            }
+            let Ok(artifact_id) = saver(ctx, &text) else {
+                return text;
+            };
+            self.offloaded_artifact_count.fetch_add(1, Ordering::AcqRel);
+            let line_count = text.lines().count();
+            let byte_len = text.len();
+            let preview = cap_head_tail(&text, TOOL_OFFLOAD_PREVIEW_UTF16);
+            format!(
+                "{preview}\n\n[Full output offloaded to artifact \"{artifact_id}\" ({line_count} lines, {byte_len} bytes). Call read_artifact(artifact_id=\"{artifact_id}\", offset_line=1, limit_lines=120) or query=\"...\" to inspect specific sections.]"
+            )
+        };
+
+        match outcome {
+            ToolExecutionOutcome::Ok {
+                output_preview,
+                output,
+            } => ToolExecutionOutcome::Ok {
+                output_preview,
+                output: offload_text(output),
+            },
+            ToolExecutionOutcome::OkWithImages {
+                output_preview,
+                output,
+                images,
+            } => ToolExecutionOutcome::OkWithImages {
+                output_preview,
+                output: offload_text(output),
+                images,
+            },
+            other => other,
+        }
+    }
+
+    async fn exec_read_artifact(
+        &self,
+        args: &Value,
+        ctx: &ToolCallContext,
+    ) -> ToolExecutionOutcome {
+        let Some(reader) = &self.text_artifact_reader else {
+            return ToolExecutionOutcome::Error {
+                message: "Artifact reader is not enabled in this runtime.".to_string(),
+            };
+        };
+        let Some(artifact_id) = str_arg(args, "artifact_id") else {
+            return invalid_arg("read_artifact requires a non-empty \"artifact_id\" string");
+        };
+        let full_text = match reader(ctx, artifact_id) {
+            Ok(text) => text,
+            Err(err) => {
+                return ToolExecutionOutcome::Error {
+                    message: err.to_string(),
+                };
+            }
+        };
+
+        let lines: Vec<&str> = full_text.lines().collect();
+        let total_lines = lines.len();
+
+        if let Some(query) = str_arg(args, "query") {
+            let needle = query.to_ascii_lowercase();
+            let mut matched = Vec::new();
+            let mut total_hits = 0usize;
+            for (idx, line) in lines.iter().enumerate() {
+                if line.to_ascii_lowercase().contains(&needle) {
+                    total_hits += 1;
+                    if matched.len() < READ_ARTIFACT_MAX_QUERY_MATCHES {
+                        matched.push(format!("{}| {}", idx + 1, line));
+                    }
+                }
+            }
+            let body = if matched.is_empty() {
+                format!(
+                    "artifact: {artifact_id} ({total_lines} lines)\nNo lines matched query \"{query}\"."
+                )
+            } else {
+                let mut out = format!(
+                    "artifact: {artifact_id} ({total_lines} lines, {total_hits} match(es) for \"{query}\")\n{}",
+                    matched.join("\n")
+                );
+                if total_hits > matched.len() {
+                    out.push_str(&format!(
+                        "\n[... {} additional matches omitted; narrow query or use offset_line ...]",
+                        total_hits - matched.len()
+                    ));
+                }
+                cap_head_tail(&out, READ_ARTIFACT_MAX_OUTPUT_UTF16)
+            };
+            return ToolExecutionOutcome::Ok {
+                output_preview: format!("{total_hits} match(es) in artifact"),
+                output: body,
+            };
+        }
+
+        let offset_line = args
+            .get("offset_line")
+            .and_then(Value::as_u64)
+            .map(|n| usize::try_from(n).unwrap_or(1))
+            .unwrap_or(1)
+            .max(1);
+        let limit_lines = args
+            .get("limit_lines")
+            .and_then(Value::as_u64)
+            .map(|n| usize::try_from(n).unwrap_or(READ_ARTIFACT_DEFAULT_LINES))
+            .unwrap_or(READ_ARTIFACT_DEFAULT_LINES)
+            .clamp(1, READ_ARTIFACT_MAX_LINES);
+
+        let start_idx = offset_line.saturating_sub(1).min(total_lines);
+        let end_idx = start_idx.saturating_add(limit_lines).min(total_lines);
+        let numbered: Vec<String> = lines[start_idx..end_idx]
+            .iter()
+            .enumerate()
+            .map(|(i, line)| format!("{}| {}", start_idx + i + 1, line))
+            .collect();
+        let body = if numbered.is_empty() {
+            format!(
+                "artifact: {artifact_id} ({total_lines} lines)\n(offset_line {offset_line} is past end of artifact)"
+            )
+        } else {
+            let content = format!(
+                "artifact: {artifact_id} (lines {}-{} of {total_lines})\n{}",
+                start_idx + 1,
+                end_idx,
+                numbered.join("\n")
+            );
+            cap_head_tail(&content, READ_ARTIFACT_MAX_OUTPUT_UTF16)
+        };
+        ToolExecutionOutcome::Ok {
+            output_preview: format!(
+                "Read artifact lines {}-{} of {total_lines}",
+                start_idx + 1,
+                end_idx
+            ),
+            output: body,
+        }
     }
 
     async fn apply_post_tool_hook(
@@ -1527,6 +1727,254 @@ impl ToolSuite {
                     output: formatted,
                 }
             }
+            Err(err) => ToolExecutionOutcome::Error {
+                message: err.to_string(),
+            },
+        }
+    }
+
+    async fn exec_bg_start(
+        &self,
+        args: &Value,
+        roots: &[PathBuf],
+        ctx: &ToolCallContext,
+        cancel: CancellationToken,
+    ) -> ToolExecutionOutcome {
+        if cancel.is_cancelled() {
+            return ToolExecutionOutcome::Error {
+                message: "Tool execution cancelled.".to_string(),
+            };
+        }
+        let Some(manager) = &self.background_processes else {
+            return ToolExecutionOutcome::Error {
+                message: "Background process supervisor is not enabled in this runtime."
+                    .to_string(),
+            };
+        };
+        let Some(command) = str_arg(args, "command") else {
+            return invalid_arg("bg_start requires a non-empty \"command\" string");
+        };
+        let label = str_arg(args, "label").map(str::to_string);
+        let working_dir = match str_arg(args, "working_dir") {
+            Some(raw_dir) => {
+                let resolved = resolve_tool_path(raw_dir, roots);
+                if !roots.is_empty() && !is_inside_roots(&resolved, roots) {
+                    return ToolExecutionOutcome::Denied {
+                        kind: DenialKind::Blocked,
+                        reason: format!(
+                            "Background command working_dir \"{}\" is outside authorized workspace roots.",
+                            resolved.display()
+                        ),
+                        is_destructive: false,
+                        withhold_arguments: true,
+                    };
+                }
+                resolved
+            }
+            None => match roots
+                .first()
+                .cloned()
+                .or_else(general_workspace_fallback_dir)
+            {
+                Some(primary) => primary,
+                None => {
+                    return invalid_arg(
+                        "bg_start requires a workspace root or \"working_dir\" argument",
+                    );
+                }
+            },
+        };
+
+        if let Err(outcome) = self
+            .run_before_mutation(
+                ctx,
+                "bg_start",
+                MutationTarget::Shell {
+                    command: command.to_string(),
+                    working_dir: working_dir.clone(),
+                    workspace_roots: roots.to_vec(),
+                },
+            )
+            .await
+        {
+            return outcome;
+        }
+
+        match manager.start(BackgroundStartRequest {
+            session_id: ctx.session_id.clone(),
+            project_id: ctx.project_id.clone(),
+            command: command.to_string(),
+            working_dir,
+            label,
+        }) {
+            Ok(summary) => {
+                let output = format!(
+                    "Started background process {}\nlabel: {}\nstatus: {}\nworking_dir: {}\nUse bg_status, bg_wait, or bg_stop with process_id \"{}\".",
+                    summary.id,
+                    summary.label,
+                    summary.status.as_str(),
+                    summary.working_dir,
+                    summary.id
+                );
+                ToolExecutionOutcome::Ok {
+                    output_preview: format!("Started {} ({})", summary.id, summary.label),
+                    output,
+                }
+            }
+            Err(err) => ToolExecutionOutcome::Error {
+                message: err.to_string(),
+            },
+        }
+    }
+
+    async fn exec_bg_status(&self, args: &Value, ctx: &ToolCallContext) -> ToolExecutionOutcome {
+        let Some(manager) = &self.background_processes else {
+            return ToolExecutionOutcome::Error {
+                message: "Background process supervisor is not enabled in this runtime."
+                    .to_string(),
+            };
+        };
+        let tail_lines = args
+            .get("tail_lines")
+            .and_then(Value::as_u64)
+            .map(|n| usize::try_from(n).unwrap_or(120));
+        if let Some(process_id) = str_arg(args, "process_id") {
+            match manager.get_logs(process_id, tail_lines) {
+                Ok(view) => {
+                    let exit_str = view
+                        .summary
+                        .exit_code
+                        .map(|c| format!(" (exit {c})"))
+                        .unwrap_or_default();
+                    let header = format!(
+                        "process_id: {}\nlabel: {}\nstatus: {}{exit_str}\noutput_bytes: {}",
+                        view.summary.id,
+                        view.summary.label,
+                        view.summary.status.as_str(),
+                        view.summary.output_bytes
+                    );
+                    let body = if view.logs.is_empty() {
+                        format!("{header}\n\n(no output yet)")
+                    } else {
+                        format!("{header}\n\nlogs:\n{}", view.logs)
+                    };
+                    ToolExecutionOutcome::Ok {
+                        output_preview: format!(
+                            "{}: {}{exit_str}",
+                            view.summary.id,
+                            view.summary.status.as_str()
+                        ),
+                        output: cap_tool_result(&body),
+                    }
+                }
+                Err(err) => ToolExecutionOutcome::Error {
+                    message: err.to_string(),
+                },
+            }
+        } else {
+            let mut list = manager.list_for_session(&ctx.session_id);
+            if list.is_empty() {
+                list = manager.list();
+            }
+            if list.is_empty() {
+                return ToolExecutionOutcome::Ok {
+                    output_preview: "No background processes".to_string(),
+                    output: "No background processes are currently tracked.".to_string(),
+                };
+            }
+            let lines: Vec<String> = list
+                .iter()
+                .map(|p| {
+                    let exit = p
+                        .exit_code
+                        .map(|c| format!(" exit={c}"))
+                        .unwrap_or_default();
+                    format!(
+                        "- {} [{}]{exit} \"{}\" ({} bytes)",
+                        p.id,
+                        p.status.as_str(),
+                        p.label,
+                        p.output_bytes
+                    )
+                })
+                .collect();
+            ToolExecutionOutcome::Ok {
+                output_preview: format!("{} background process(es)", list.len()),
+                output: lines.join("\n"),
+            }
+        }
+    }
+
+    async fn exec_bg_wait(&self, args: &Value, cancel: CancellationToken) -> ToolExecutionOutcome {
+        let Some(manager) = &self.background_processes else {
+            return ToolExecutionOutcome::Error {
+                message: "Background process supervisor is not enabled in this runtime."
+                    .to_string(),
+            };
+        };
+        let Some(process_id) = str_arg(args, "process_id") else {
+            return invalid_arg("bg_wait requires a non-empty \"process_id\" string");
+        };
+        let timeout_secs = args.get("timeout_secs").and_then(Value::as_u64);
+        let wait_for_text = str_arg(args, "wait_for_text");
+
+        match manager
+            .wait_for(process_id, timeout_secs, wait_for_text, cancel)
+            .await
+        {
+            Ok((view, matched_text)) => {
+                let exit_str = view
+                    .summary
+                    .exit_code
+                    .map(|c| format!(" (exit {c})"))
+                    .unwrap_or_default();
+                let trigger = if matched_text {
+                    "matched wait_for_text"
+                } else if !view.summary.status.is_running() {
+                    "process finished"
+                } else {
+                    "wait timeout reached (still running)"
+                };
+                let body = format!(
+                    "process_id: {}\nstatus: {}{exit_str}\nreason: {trigger}\noutput_bytes: {}\n\nlogs:\n{}",
+                    view.summary.id,
+                    view.summary.status.as_str(),
+                    view.summary.output_bytes,
+                    if view.logs.is_empty() { "(no output yet)" } else { &view.logs }
+                );
+                ToolExecutionOutcome::Ok {
+                    output_preview: format!(
+                        "{}: {}{exit_str}",
+                        view.summary.id,
+                        view.summary.status.as_str()
+                    ),
+                    output: cap_tool_result(&body),
+                }
+            }
+            Err(err) => ToolExecutionOutcome::Error {
+                message: err.to_string(),
+            },
+        }
+    }
+
+    async fn exec_bg_stop(&self, args: &Value) -> ToolExecutionOutcome {
+        let Some(manager) = &self.background_processes else {
+            return ToolExecutionOutcome::Error {
+                message: "Background process supervisor is not enabled in this runtime."
+                    .to_string(),
+            };
+        };
+        let Some(process_id) = str_arg(args, "process_id") else {
+            return invalid_arg("bg_stop requires a non-empty \"process_id\" string");
+        };
+        match manager.stop(process_id) {
+            Ok(summary) => ToolExecutionOutcome::Ok {
+                output_preview: format!("Stopped {}", summary.id),
+                output: format!(
+                    "Stopped background process {} ({}).",
+                    summary.id, summary.label
+                ),
+            },
             Err(err) => ToolExecutionOutcome::Error {
                 message: err.to_string(),
             },
@@ -2501,19 +2949,43 @@ impl ToolExecutor for ToolSuite {
                 .zip(self.session_id.as_deref())
                 .is_some_and(|(mgr, sid)| mgr.has_session(sid));
 
+        let bg_enabled = self.background_processes.is_some();
+        let bg_active = self
+            .background_processes
+            .as_ref()
+            .is_some_and(|mgr| mgr.has_entries());
+        let artifact_reader_active = self.text_artifact_reader.is_some()
+            && self.offloaded_artifact_count.load(Ordering::Acquire) > 0;
+
         builtin_tool_definitions_for_session(lsp_enabled, browser_enabled, browser_active)
+            .into_iter()
+            .filter(|def| match def.name.as_str() {
+                "bg_start" => bg_enabled,
+                "bg_status" | "bg_wait" | "bg_stop" => bg_enabled && bg_active,
+                "read_artifact" => artifact_reader_active,
+                _ => true,
+            })
+            .collect()
     }
 
     fn definitions_version(&self) -> u64 {
-        self.browser_manager
+        let browser_ver = self
+            .browser_manager
             .as_ref()
-            .map_or(0, |mgr| mgr.session_state_version())
+            .map_or(0, |mgr| mgr.session_state_version());
+        let bg_ver = self
+            .background_processes
+            .as_ref()
+            .map_or(0, |mgr| mgr.state_version());
+        let artifact_ver = self.offloaded_artifact_count.load(Ordering::Acquire);
+        browser_ver.wrapping_add(bg_ver).wrapping_add(artifact_ver)
     }
 
     fn is_read_only(&self, name: &str) -> bool {
         matches!(
             name,
             "read_file"
+                | "read_artifact"
                 | "glob"
                 | "grep"
                 | "lsp"
@@ -2521,6 +2993,8 @@ impl ToolExecutor for ToolSuite {
                 | "lsp_definition"
                 | "lsp_references"
                 | "lsp_hover"
+                | "bg_status"
+                | "bg_wait"
                 | "browser_snapshot"
                 | "browser_wait"
                 | "browser_scroll"
@@ -2575,6 +3049,22 @@ pub fn builtin_tool_definitions() -> Vec<ToolDefinition> {
                     "limit_lines": { "type": "integer", "minimum": 1, "description": "Optional maximum number of lines to read." }
                 },
                 "required": ["path"],
+                "additionalProperties": false
+            }),
+        },
+        ToolDefinition {
+            name: "read_artifact".to_string(),
+            description: "Inspect a specific line range or search inside a large offloaded tool-output artifact by artifact_id."
+                .to_string(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "artifact_id": { "type": "string", "description": "The artifact ID reported in the offloaded tool output pointer." },
+                    "offset_line": { "type": "integer", "minimum": 1, "description": "Optional 1-based starting line number (default 1)." },
+                    "limit_lines": { "type": "integer", "minimum": 1, "maximum": 400, "description": "Optional maximum number of lines to read (default 120)." },
+                    "query": { "type": "string", "description": "Optional case-insensitive substring to search across the full artifact." }
+                },
+                "required": ["artifact_id"],
                 "additionalProperties": false
             }),
         },
@@ -2687,6 +3177,61 @@ pub fn builtin_tool_definitions() -> Vec<ToolDefinition> {
                     "working_dir": { "type": "string", "description": "Optional working directory inside workspace roots." }
                 },
                 "required": ["command"],
+                "additionalProperties": false
+            }),
+        },
+        ToolDefinition {
+            name: "bg_start".to_string(),
+            description: "Launch a long-running shell command in the background (builds, test suites, dev servers, training jobs) without blocking the turn. Returns a process_id immediately so you can keep working in parallel and monitor with bg_status, bg_wait, or bg_stop."
+                .to_string(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "command": { "type": "string", "description": "Shell command to run in the background." },
+                    "working_dir": { "type": "string", "description": "Optional working directory inside workspace roots." },
+                    "label": { "type": "string", "description": "Optional short human label shown in the Live Processes indicator (e.g. 'Cargo test', 'Dev server')." }
+                },
+                "required": ["command"],
+                "additionalProperties": false
+            }),
+        },
+        ToolDefinition {
+            name: "bg_status".to_string(),
+            description: "Inspect running or finished background processes and read the latest log tail without blocking."
+                .to_string(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "process_id": { "type": "string", "description": "Optional process_id from bg_start. Omit to list tracked processes." },
+                    "tail_lines": { "type": "integer", "minimum": 1, "maximum": 500, "description": "Optional number of recent log lines to return (default 120)." }
+                },
+                "additionalProperties": false
+            }),
+        },
+        ToolDefinition {
+            name: "bg_wait".to_string(),
+            description: format!("Reactively wait for a background process to finish or emit a target string (default {}s, max {}s) without polling.", DEFAULT_BG_WAIT_SECS, MAX_BG_WAIT_SECS),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "process_id": { "type": "string", "description": "Target process_id from bg_start." },
+                    "timeout_secs": { "type": "integer", "minimum": 1, "maximum": 300, "description": "Optional wait timeout in seconds (default 30, max 300)." },
+                    "wait_for_text": { "type": "string", "description": "Optional substring in stdout/stderr that wakes bg_wait immediately (e.g. 'listening on')." }
+                },
+                "required": ["process_id"],
+                "additionalProperties": false
+            }),
+        },
+        ToolDefinition {
+            name: "bg_stop".to_string(),
+            description: "Stop a running background process and its full process tree cleanly."
+                .to_string(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "process_id": { "type": "string", "description": "Target process_id from bg_start." }
+                },
+                "required": ["process_id"],
                 "additionalProperties": false
             }),
         },
@@ -2891,6 +3436,7 @@ fn is_builtin_tool_name(name: &str) -> bool {
     matches!(
         name,
         "read_file"
+            | "read_artifact"
             | "edit"
             | "write_file"
             | "glob"
@@ -2901,6 +3447,10 @@ fn is_builtin_tool_name(name: &str) -> bool {
             | "lsp_references"
             | "lsp_hover"
             | "shell"
+            | "bg_start"
+            | "bg_status"
+            | "bg_wait"
+            | "bg_stop"
             | "web_fetch"
             | "web_search"
             | "browser_open"
@@ -3255,12 +3805,17 @@ mod tests {
             active_names,
             vec![
                 "read_file",
+                "read_artifact",
                 "edit",
                 "write_file",
                 "glob",
                 "grep",
                 "lsp",
                 "shell",
+                "bg_start",
+                "bg_status",
+                "bg_wait",
+                "bg_stop",
                 "web_fetch",
                 "web_search",
                 "browser_open",
@@ -4531,5 +5086,184 @@ mod tests {
             std::fs::read_to_string(dir.path().join("notes.md")).unwrap(),
             "overlay only\n"
         );
+    }
+
+    #[tokio::test]
+    async fn tool_suite_executes_bg_start_wait_and_status_end_to_end() {
+        let dir = TempDir::new().unwrap();
+        let bg = Arc::new(BackgroundProcessManager::new());
+        let suite = ToolSuite::new(
+            vec![dir.path().to_path_buf()],
+            PermissionPolicy {
+                mode: crate::PermissionMode::Auto,
+                ..PermissionPolicy::default()
+            },
+            InterruptGate::new(),
+        )
+        .unwrap()
+        .with_background_processes(Arc::clone(&bg));
+
+        assert!(suite.definitions().iter().any(|d| d.name == "bg_start"));
+        assert!(!suite.definitions().iter().any(|d| d.name == "bg_wait"));
+
+        let cmd = if cfg!(windows) {
+            "Write-Output 'BG_SUITE_OK'"
+        } else {
+            "echo BG_SUITE_OK"
+        };
+
+        let start_out = suite
+            .execute(
+                "bg_start",
+                &json!({ "command": cmd, "label": "Suite bg test" }),
+                call_ctx(dir.path(), "bg-suite-start"),
+                CancellationToken::new(),
+            )
+            .await;
+        match start_out {
+            ToolExecutionOutcome::Ok { output, .. } => assert!(output.contains("bg-1")),
+            other => panic!("expected Ok bg_start, got {other:?}"),
+        }
+
+        assert!(suite.definitions().iter().any(|d| d.name == "bg_wait"));
+
+        let wait_out = suite
+            .execute(
+                "bg_wait",
+                &json!({ "process_id": "bg-1", "timeout_secs": 30 }),
+                call_ctx(dir.path(), "bg-suite-wait"),
+                CancellationToken::new(),
+            )
+            .await;
+        match wait_out {
+            ToolExecutionOutcome::Ok { output, .. } => {
+                assert!(output.contains("BG_SUITE_OK"));
+                assert!(output.contains("status: exited"));
+            }
+            other => panic!("expected Ok bg_wait, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn offloads_large_tool_outputs_and_reads_via_ondemand_read_artifact() {
+        let dir = TempDir::new().unwrap();
+        let stored: Arc<std::sync::Mutex<std::collections::HashMap<String, String>>> =
+            Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
+        let save_store = Arc::clone(&stored);
+        let read_store = Arc::clone(&stored);
+
+        let suite = ToolSuite::new(
+            vec![dir.path().to_path_buf()],
+            PermissionPolicy {
+                mode: crate::PermissionMode::Auto,
+                ..PermissionPolicy::default()
+            },
+            InterruptGate::new(),
+        )
+        .unwrap()
+        .with_text_artifact_offloader(
+            Arc::new(move |_ctx, text| {
+                let id = "a".repeat(64);
+                save_store
+                    .lock()
+                    .unwrap()
+                    .insert(id.clone(), text.to_string());
+                Ok(id)
+            }),
+            Arc::new(move |_ctx, id| {
+                read_store
+                    .lock()
+                    .unwrap()
+                    .get(id)
+                    .cloned()
+                    .ok_or_else(|| ToolError::Execution(format!("missing artifact {id}")))
+            }),
+        );
+
+        // Before any offload: read_artifact is hidden to save prompt tokens.
+        assert!(!suite
+            .definitions()
+            .iter()
+            .any(|d| d.name == "read_artifact"));
+        let initial_ver = suite.definitions_version();
+
+        // Create a large searchable file (> 8000 chars) and grep it in content mode so output exceeds threshold.
+        let mut big = String::new();
+        for i in 1..=250 {
+            if i == 50 {
+                big.push_str("MATCH_LINE needle_error_code_999999999999999999999999999999\n");
+            } else {
+                big.push_str(&format!(
+                    "MATCH_LINE verbose log payload number {i:04} padding_xxxxxxxxxxxxxxxxxxxxxxxxxxxx\n"
+                ));
+            }
+        }
+        std::fs::write(dir.path().join("build.log"), &big).unwrap();
+
+        let grep_out = suite
+            .execute(
+                "grep",
+                &json!({ "pattern": "MATCH_LINE", "mode": "content" }),
+                call_ctx(dir.path(), "offload-grep"),
+                CancellationToken::new(),
+            )
+            .await;
+
+        let artifact_id = "a".repeat(64);
+        match grep_out {
+            ToolExecutionOutcome::Ok { output, .. } => {
+                assert!(
+                    output.contains(&format!("artifact \"{artifact_id}\"")),
+                    "expected offload pointer, got len={}",
+                    output.len()
+                );
+                assert!(
+                    output.len() < 4_200,
+                    "expected compact preview, got {} bytes",
+                    output.len()
+                );
+            }
+            other => panic!("expected Ok grep output, got {other:?}"),
+        }
+
+        // After offload: definitions_version bumped and read_artifact is exposed on-demand.
+        assert!(suite.definitions_version() > initial_ver);
+        assert!(suite
+            .definitions()
+            .iter()
+            .any(|d| d.name == "read_artifact"));
+
+        // Query search inside the offloaded artifact finds exact line 125.
+        let query_out = suite
+            .execute(
+                "read_artifact",
+                &json!({ "artifact_id": artifact_id, "query": "needle_error_code" }),
+                call_ctx(dir.path(), "offload-query"),
+                CancellationToken::new(),
+            )
+            .await;
+        match query_out {
+            ToolExecutionOutcome::Ok { output, .. } => {
+                assert!(output.contains("needle_error_code_9999"));
+            }
+            other => panic!("expected Ok read_artifact query, got {other:?}"),
+        }
+
+        // Line range read works cleanly.
+        let range_out = suite
+            .execute(
+                "read_artifact",
+                &json!({ "artifact_id": artifact_id, "offset_line": 45, "limit_lines": 10 }),
+                call_ctx(dir.path(), "offload-range"),
+                CancellationToken::new(),
+            )
+            .await;
+        match range_out {
+            ToolExecutionOutcome::Ok { output, .. } => {
+                assert!(output.contains("lines 45-54"));
+                assert!(output.contains("needle_error_code_9999"));
+            }
+            other => panic!("expected Ok read_artifact range, got {other:?}"),
+        }
     }
 }

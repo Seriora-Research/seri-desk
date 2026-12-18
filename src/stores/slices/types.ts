@@ -14,6 +14,8 @@ import type {
   ArenaDefaultsConfig_Serialize,
   ArenaRunView_Serialize,
   AttachedImageView,
+  BackgroundProcessLogsView_Serialize,
+  BackgroundProcessSummary_Serialize,
   BrowserConfig_Deserialize,
   BrowserInputEvent_Deserialize,
   BrowserNavDirection,
@@ -70,6 +72,8 @@ import type {
   Project,
   ProviderStatusView_Serialize,
   ReasoningEffort,
+  RecoveryStateSnapshot_Serialize,
+  RecoveryTaskView_Serialize,
   ReflexIsolationMode,
   ReflexRecord_Serialize,
   ReflexRunEvent_Deserialize,
@@ -115,6 +119,7 @@ import type {
   UpdateScheduleInput_Deserialize,
   UpdateSessionAgentConfigRequest_Deserialize,
   UpsertLocalModelOverrideInput_Deserialize,
+  WakeLockChangedPayload,
   WebSearchConfigView_Serialize,
   WorkspaceFilePreview,
   WorktreeApplyOutcome,
@@ -362,6 +367,9 @@ export interface AppState {
   updateInstalledVersion: string | null;
   updateDismissedVersion: string | null;
   updateInstallError: string | null;
+  recoveryTasks: RecoveryTaskView_Serialize[];
+  backgroundProcesses: BackgroundProcessSummary_Serialize[];
+  wakeLockActive: boolean;
   webSearchConfig: WebSearchConfigView_Serialize | null;
   subagentRoleRoutes: SubagentRoleRoutesView | null;
   commandPaletteOpen: boolean;
@@ -678,6 +686,19 @@ export interface AppActions {
   relaunchApp: () => Promise<void>;
   finishStartup: () => Promise<void>;
   dismissUpdateBanner: (version: string) => void;
+  loadRecoveryState: () => Promise<RecoveryStateSnapshot_Serialize | null>;
+  resumeRecoveryTask: (taskId: string) => Promise<RecoveryStateSnapshot_Serialize | null>;
+  dismissRecoveryTask: (taskId: string) => Promise<RecoveryStateSnapshot_Serialize | null>;
+  handleRecoveryUpdated: (snapshot: RecoveryStateSnapshot_Serialize) => void;
+  handleWakeLockChanged: (payload: WakeLockChangedPayload) => void;
+  loadBackgroundProcesses: () => Promise<BackgroundProcessSummary_Serialize[]>;
+  getBackgroundProcessLogs: (
+    processId: string,
+    tailLines?: number,
+  ) => Promise<BackgroundProcessLogsView_Serialize | null>;
+  stopBackgroundProcess: (processId: string) => Promise<BackgroundProcessSummary_Serialize[]>;
+  dismissBackgroundProcess: (processId: string) => Promise<BackgroundProcessSummary_Serialize[]>;
+  handleBackgroundProcessesUpdated: (processes: BackgroundProcessSummary_Serialize[]) => void;
   loadWebSearchConfig: () => Promise<WebSearchConfigView_Serialize>;
   saveWebSearchConfig: (
     input: SaveWebSearchConfigInput_Deserialize,
@@ -1232,6 +1253,9 @@ export function createInitialAppState(runtime: RuntimeMode): AppState {
     updateInstalledVersion: null,
     updateDismissedVersion: null,
     updateInstallError: null,
+    recoveryTasks: [],
+    backgroundProcesses: [],
+    wakeLockActive: false,
     webSearchConfig: null,
     subagentRoleRoutes: null,
     commandPaletteOpen: false,
@@ -1556,6 +1580,16 @@ export type ExtensionsSlice = Pick<
   | "relaunchApp"
   | "finishStartup"
   | "dismissUpdateBanner"
+  | "loadRecoveryState"
+  | "resumeRecoveryTask"
+  | "dismissRecoveryTask"
+  | "handleRecoveryUpdated"
+  | "handleWakeLockChanged"
+  | "loadBackgroundProcesses"
+  | "getBackgroundProcessLogs"
+  | "stopBackgroundProcess"
+  | "dismissBackgroundProcess"
+  | "handleBackgroundProcessesUpdated"
 >;
 
 export type ModesSlice = Pick<

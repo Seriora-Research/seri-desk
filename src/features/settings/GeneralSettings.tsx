@@ -104,6 +104,7 @@ export function GeneralSettings() {
     trayEnabled: false,
     quickLauncherShortcut: null,
     autoUpdateOnStartup: true,
+    autoResumeInterruptedTasks: true,
   });
 
   if (desktopPreferences) {
@@ -119,7 +120,11 @@ export function GeneralSettings() {
   }, [loadDesktopPreferences]);
 
   const handleTogglePreference = async (
-    field: "notificationsEnabled" | "trayEnabled" | "autoUpdateOnStartup",
+    field:
+      | "notificationsEnabled"
+      | "trayEnabled"
+      | "autoUpdateOnStartup"
+      | "autoResumeInterruptedTasks",
   ) => {
     const next: DesktopPreferences_Serialize = {
       ...latestPrefsRef.current,
@@ -180,6 +185,7 @@ export function GeneralSettings() {
   const notificationsEnabled = desktopPreferences?.notificationsEnabled ?? true;
   const trayEnabled = desktopPreferences?.trayEnabled ?? false;
   const autoUpdateOnStartup = desktopPreferences?.autoUpdateOnStartup ?? true;
+  const autoResumeInterruptedTasks = desktopPreferences?.autoResumeInterruptedTasks ?? true;
   const isUpdating =
     updateInstalling ||
     updateProgress?.stage === "downloading" ||
@@ -419,6 +425,36 @@ export function GeneralSettings() {
               }`}
             >
               {autoUpdateOnStartup ? "ON" : "OFF"}
+            </button>
+          </div>
+
+          <div className="flex items-center justify-between gap-3 py-3">
+            <div className="flex min-w-0 items-center gap-2">
+              <RefreshCw
+                className="h-3.5 w-3.5 shrink-0 text-[var(--ds-text-muted)]"
+                strokeWidth={1.5}
+              />
+              <span className="text-xs font-medium text-[var(--ds-text-primary)]">
+                Auto-resume interrupted tasks
+              </span>
+              <InfoTooltip
+                label="Auto-resume interrupted tasks"
+                text="Automatically resume safe in-flight chats and long tasks after an unexpected shutdown, restart, or update."
+              />
+            </div>
+            <button
+              type="button"
+              data-testid="general-auto-resume-toggle"
+              aria-pressed={autoResumeInterruptedTasks}
+              disabled={busyKey === "pref:autoResumeInterruptedTasks"}
+              onClick={() => void handleTogglePreference("autoResumeInterruptedTasks")}
+              className={`ds-focus-ring shrink-0 rounded-[6px] px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                autoResumeInterruptedTasks
+                  ? "bg-[var(--ds-success-bg)] text-[var(--ds-success-text)]"
+                  : "bg-[var(--ds-bg-recessed)] text-[var(--ds-text-muted)] hover:text-[var(--ds-text-primary)]"
+              }`}
+            >
+              {autoResumeInterruptedTasks ? "ON" : "OFF"}
             </button>
           </div>
 

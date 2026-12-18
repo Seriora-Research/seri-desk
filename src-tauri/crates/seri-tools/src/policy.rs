@@ -103,7 +103,7 @@ pub struct ParsedDenyRule {
     pub pattern: String,
 }
 
-const SHELL_TOOL_NAMES: &[&str] = &["shell", "bash", "powershell", "pwsh", "cmd"];
+const SHELL_TOOL_NAMES: &[&str] = &["shell", "bg_start", "bash", "powershell", "pwsh", "cmd"];
 const UNSAFE_PREFIX_VERBS: &[&str] = &[
     "shell",
     "bash",

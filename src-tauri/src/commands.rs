@@ -25,8 +25,8 @@ use seri_storage::models::{
 };
 use seri_storage::secrets::SecretKey;
 use seri_tools::{
-    BrowserConfig, BrowserRuntimeStatus, LspConfig, LspStatusOverview, PermissionPolicy,
-    WorktreeApplyOutcome, WorktreeStatusView,
+    BackgroundProcessLogsView, BackgroundProcessSummary, BrowserConfig, BrowserRuntimeStatus,
+    LspConfig, LspStatusOverview, PermissionPolicy, WorktreeApplyOutcome, WorktreeStatusView,
 };
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager, State};
@@ -91,6 +91,10 @@ use crate::extensions::{
 use crate::permissions::{
     delete_project_policy_override, get_permission_policy_impl,
     reset_project_permission_policy_impl, update_permission_policy_impl,
+};
+use crate::recovery::{
+    dismiss_recovery_task_impl, get_recovery_state_impl, resume_recovery_task_impl,
+    RecoveryStateSnapshot,
 };
 use crate::settings::{
     get_subagent_role_routes_impl, get_web_search_config_impl, save_subagent_role_routes_impl,
@@ -1947,6 +1951,81 @@ pub async fn install_available_update(
     state: State<'_, AppState>,
 ) -> Result<UpdateInstallResult, String> {
     install_available_update_impl(&app, &state).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn get_recovery_state(state: State<'_, AppState>) -> Result<RecoveryStateSnapshot, String> {
+    Ok(get_recovery_state_impl(&state))
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn resume_recovery_task(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    task_id: String,
+) -> Result<RecoveryStateSnapshot, String> {
+    resume_recovery_task_impl(&state, Some(app), &task_id).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn dismiss_recovery_task(
+    state: State<'_, AppState>,
+    task_id: String,
+) -> Result<RecoveryStateSnapshot, String> {
+    run_blocking(&state, move |state| {
+        dismiss_recovery_task_impl(&state, &task_id)
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn list_background_processes(
+    state: State<'_, AppState>,
+) -> Result<Vec<BackgroundProcessSummary>, String> {
+    Ok(state.bg_processes.list())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn get_background_process_logs(
+    state: State<'_, AppState>,
+    process_id: String,
+    tail_lines: Option<u32>,
+) -> Result<BackgroundProcessLogsView, String> {
+    state
+        .bg_processes
+        .get_logs(&process_id, tail_lines.map(|n| n as usize))
+        .map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn stop_background_process(
+    state: State<'_, AppState>,
+    process_id: String,
+) -> Result<Vec<BackgroundProcessSummary>, String> {
+    state
+        .bg_processes
+        .stop(&process_id)
+        .map_err(|err| err.to_string())?;
+    Ok(state.bg_processes.list())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn dismiss_background_process(
+    state: State<'_, AppState>,
+    process_id: String,
+) -> Result<Vec<BackgroundProcessSummary>, String> {
+    state
+        .bg_processes
+        .dismiss(&process_id)
+        .map_err(|err| err.to_string())?;
+    Ok(state.bg_processes.list())
 }
 
 #[tauri::command]

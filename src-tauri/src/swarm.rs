@@ -1028,6 +1028,7 @@ async fn execute_swarm_pipeline(
     worker_runner: Arc<dyn SwarmWorkerRunner>,
     conflict_merger: &dyn SwarmConflictMerger,
 ) -> Result<SwarmRunView, String> {
+    let _wake_guard = state.wake_lock.acquire();
     let result = execute_swarm_pipeline_inner(
         state,
         app,

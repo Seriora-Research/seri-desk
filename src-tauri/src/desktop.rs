@@ -37,6 +37,10 @@ fn default_auto_update_on_startup() -> bool {
     true
 }
 
+fn default_auto_resume_interrupted_tasks() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct DesktopPreferences {
@@ -45,6 +49,8 @@ pub struct DesktopPreferences {
     pub quick_launcher_shortcut: Option<String>,
     #[serde(default = "default_auto_update_on_startup")]
     pub auto_update_on_startup: bool,
+    #[serde(default = "default_auto_resume_interrupted_tasks")]
+    pub auto_resume_interrupted_tasks: bool,
 }
 
 impl Default for DesktopPreferences {
@@ -54,6 +60,7 @@ impl Default for DesktopPreferences {
             tray_enabled: false,
             quick_launcher_shortcut: None,
             auto_update_on_startup: true,
+            auto_resume_interrupted_tasks: true,
         }
     }
 }
@@ -243,6 +250,7 @@ pub fn normalize_desktop_preferences(
         tray_enabled: prefs.tray_enabled,
         quick_launcher_shortcut: normalize_shortcut(prefs.quick_launcher_shortcut)?,
         auto_update_on_startup: prefs.auto_update_on_startup,
+        auto_resume_interrupted_tasks: prefs.auto_resume_interrupted_tasks,
     })
 }
 
@@ -1126,6 +1134,7 @@ mod tests {
         assert!(!defaults.tray_enabled);
         assert!(defaults.quick_launcher_shortcut.is_none());
         assert!(defaults.auto_update_on_startup);
+        assert!(defaults.auto_resume_interrupted_tasks);
 
         let updated = update_desktop_preferences_impl(
             &state,
@@ -1134,12 +1143,14 @@ mod tests {
                 tray_enabled: true,
                 quick_launcher_shortcut: Some("  CmdOrCtrl+Shift+Space  ".to_string()),
                 auto_update_on_startup: false,
+                auto_resume_interrupted_tasks: false,
             },
         )
         .unwrap();
         assert!(!updated.notifications_enabled);
         assert!(updated.tray_enabled);
         assert!(!updated.auto_update_on_startup);
+        assert!(!updated.auto_resume_interrupted_tasks);
         assert_eq!(
             updated.quick_launcher_shortcut.as_deref(),
             Some("CmdOrCtrl+Shift+Space")
@@ -1155,11 +1166,13 @@ mod tests {
                 tray_enabled: false,
                 quick_launcher_shortcut: Some("   ".to_string()),
                 auto_update_on_startup: true,
+                auto_resume_interrupted_tasks: true,
             },
         )
         .unwrap();
         assert!(cleared.quick_launcher_shortcut.is_none());
         assert!(cleared.auto_update_on_startup);
+        assert!(cleared.auto_resume_interrupted_tasks);
 
         let err = update_desktop_preferences_impl(
             &state,
@@ -1168,6 +1181,7 @@ mod tests {
                 tray_enabled: false,
                 quick_launcher_shortcut: Some("Ctrl+\nK".to_string()),
                 auto_update_on_startup: true,
+                auto_resume_interrupted_tasks: true,
             },
         )
         .unwrap_err();
@@ -1180,6 +1194,7 @@ mod tests {
                 tray_enabled: false,
                 quick_launcher_shortcut: Some("NotARealKey+++".to_string()),
                 auto_update_on_startup: true,
+                auto_resume_interrupted_tasks: true,
             },
         )
         .unwrap_err();
@@ -1204,6 +1219,7 @@ mod tests {
         assert!(loaded.tray_enabled);
         assert_eq!(loaded.quick_launcher_shortcut.as_deref(), Some("Alt+Space"));
         assert!(loaded.auto_update_on_startup);
+        assert!(loaded.auto_resume_interrupted_tasks);
     }
 
     #[test]
@@ -1219,6 +1235,7 @@ mod tests {
                 tray_enabled: true,
                 quick_launcher_shortcut: Some("Alt+Space".to_string()),
                 auto_update_on_startup: true,
+                auto_resume_interrupted_tasks: true,
             },
         )
         .unwrap();

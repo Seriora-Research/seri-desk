@@ -711,6 +711,10 @@ export const createExtensionsSlice: SliceCreator<ExtensionsSlice> = (ctx) => {
             preferences.autoUpdateOnStartup ??
             get().desktopPreferences?.autoUpdateOnStartup ??
             true,
+          autoResumeInterruptedTasks:
+            preferences.autoResumeInterruptedTasks ??
+            get().desktopPreferences?.autoResumeInterruptedTasks ??
+            true,
         },
       });
       const updated = await client.updateDesktopPreferences(preferences);
@@ -833,6 +837,92 @@ export const createExtensionsSlice: SliceCreator<ExtensionsSlice> = (ctx) => {
 
     dismissUpdateBanner(version) {
       set({ updateDismissedVersion: version });
+    },
+
+    async loadRecoveryState() {
+      try {
+        const snapshot = await client.getRecoveryState();
+        set({
+          recoveryTasks: snapshot.tasks,
+          wakeLockActive: snapshot.wakeLockActive,
+        });
+        return snapshot;
+      } catch {
+        return null;
+      }
+    },
+
+    async resumeRecoveryTask(taskId) {
+      try {
+        const snapshot = await client.resumeRecoveryTask(taskId);
+        set({
+          recoveryTasks: snapshot.tasks,
+          wakeLockActive: snapshot.wakeLockActive,
+        });
+        return snapshot;
+      } catch (err) {
+        set({ error: formatError(err) });
+        return null;
+      }
+    },
+
+    async dismissRecoveryTask(taskId) {
+      try {
+        const snapshot = await client.dismissRecoveryTask(taskId);
+        set({
+          recoveryTasks: snapshot.tasks,
+          wakeLockActive: snapshot.wakeLockActive,
+        });
+        return snapshot;
+      } catch (err) {
+        set({ error: formatError(err) });
+        return null;
+      }
+    },
+
+    handleRecoveryUpdated(snapshot) {
+      set({
+        recoveryTasks: snapshot.tasks,
+        wakeLockActive: snapshot.wakeLockActive,
+      });
+    },
+
+    handleWakeLockChanged(payload) {
+      set({ wakeLockActive: payload.active });
+    },
+
+    async loadBackgroundProcesses() {
+      try {
+        const backgroundProcesses = await client.listBackgroundProcesses();
+        set({ backgroundProcesses });
+        return backgroundProcesses;
+      } catch {
+        return [];
+      }
+    },
+
+    async getBackgroundProcessLogs(processId, tailLines) {
+      try {
+        return await client.getBackgroundProcessLogs(processId, tailLines ?? null);
+      } catch {
+        return null;
+      }
+    },
+
+    async stopBackgroundProcess(processId) {
+      const backgroundProcesses = await client.stopBackgroundProcess(processId);
+      set({ backgroundProcesses });
+      return backgroundProcesses;
+    },
+
+    async dismissBackgroundProcess(processId) {
+      const backgroundProcesses = await client.dismissBackgroundProcess(processId);
+      set({ backgroundProcesses });
+      return backgroundProcesses;
+    },
+
+    handleBackgroundProcessesUpdated(backgroundProcesses) {
+      set({ backgroundProcesses });
     },
   };
 };

@@ -183,6 +183,13 @@ export const commands = {
 	applySwarmRun: (runId: string, options?: InvokeOptions) => __TAURI_INVOKE<ApplySwarmOutcome_Serialize>("apply_swarm_run", { runId }, options),
 	discardSwarmRun: (runId: string, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("discard_swarm_run", { runId }, options),
 	getSwarmRunBySession: (sessionId: string, options?: InvokeOptions) => __TAURI_INVOKE<SwarmRunView_Serialize | null>("get_swarm_run_by_session", { sessionId }, options),
+	getRecoveryState: (options?: InvokeOptions) => __TAURI_INVOKE<RecoveryStateSnapshot_Serialize>("get_recovery_state", undefined, options),
+	resumeRecoveryTask: (taskId: string, options?: InvokeOptions) => __TAURI_INVOKE<RecoveryStateSnapshot_Serialize>("resume_recovery_task", { taskId }, options),
+	dismissRecoveryTask: (taskId: string, options?: InvokeOptions) => __TAURI_INVOKE<RecoveryStateSnapshot_Serialize>("dismiss_recovery_task", { taskId }, options),
+	listBackgroundProcesses: (options?: InvokeOptions) => __TAURI_INVOKE<BackgroundProcessSummary_Serialize[]>("list_background_processes", undefined, options),
+	getBackgroundProcessLogs: (processId: string, tailLines: number | null, options?: InvokeOptions) => __TAURI_INVOKE<BackgroundProcessLogsView_Serialize>("get_background_process_logs", { processId, tailLines }, options),
+	stopBackgroundProcess: (processId: string, options?: InvokeOptions) => __TAURI_INVOKE<BackgroundProcessSummary_Serialize[]>("stop_background_process", { processId }, options),
+	dismissBackgroundProcess: (processId: string, options?: InvokeOptions) => __TAURI_INVOKE<BackgroundProcessSummary_Serialize[]>("dismiss_background_process", { processId }, options),
 };
 
 /* Types */
@@ -499,6 +506,54 @@ export type AttachedImageView = {
 	mime: string,
 	bytes: number,
 	url: string,
+};
+
+export type BackgroundProcessLogsView = BackgroundProcessLogsView_Serialize | BackgroundProcessLogsView_Deserialize;
+
+export type BackgroundProcessLogsView_Deserialize = {
+	summary: BackgroundProcessSummary_Deserialize,
+	logs: string,
+	truncated: boolean,
+};
+
+export type BackgroundProcessLogsView_Serialize = {
+	summary: BackgroundProcessSummary_Serialize,
+	logs: string,
+	truncated: boolean,
+};
+
+export type BackgroundProcessStatus = "running" | "exited" | "stopped" | "failed";
+
+export type BackgroundProcessSummary = BackgroundProcessSummary_Serialize | BackgroundProcessSummary_Deserialize;
+
+export type BackgroundProcessSummary_Deserialize = {
+	id: string,
+	sessionId: string,
+	projectId: string,
+	label: string,
+	command: string,
+	workingDir: string,
+	status: BackgroundProcessStatus,
+	exitCode?: number | null,
+	startedAtMs: number,
+	finishedAtMs?: number | null,
+	outputBytes: number,
+	tailPreview: string,
+};
+
+export type BackgroundProcessSummary_Serialize = {
+	id: string,
+	sessionId: string,
+	projectId: string,
+	label: string,
+	command: string,
+	workingDir: string,
+	status: BackgroundProcessStatus,
+	exitCode: number | null,
+	startedAtMs: number,
+	finishedAtMs: number | null,
+	outputBytes: number,
+	tailPreview: string,
 };
 
 export type BrowserConfig = BrowserConfig_Serialize | BrowserConfig_Deserialize;
@@ -854,6 +909,7 @@ export type DesktopPreferences_Deserialize = {
 	trayEnabled: boolean,
 	quickLauncherShortcut?: string | null,
 	autoUpdateOnStartup?: boolean,
+	autoResumeInterruptedTasks?: boolean,
 };
 
 export type DesktopPreferences_Serialize = {
@@ -861,6 +917,7 @@ export type DesktopPreferences_Serialize = {
 	trayEnabled: boolean,
 	quickLauncherShortcut: string | null,
 	autoUpdateOnStartup: boolean,
+	autoResumeInterruptedTasks: boolean,
 };
 
 export type DeviceFlowChallenge = {
@@ -1958,6 +2015,50 @@ export type ProviderStatusView_Serialize = {
 export type ReasoningEffort = "off" | "low" | "medium" | "high" | "max";
 
 export type ReasoningSupport = { type: "none" } | { type: "toggle" } | { type: "effort"; values: ReasoningEffort[] };
+
+export type RecoveryStateSnapshot = RecoveryStateSnapshot_Serialize | RecoveryStateSnapshot_Deserialize;
+
+export type RecoveryStateSnapshot_Deserialize = {
+	tasks: RecoveryTaskView_Deserialize[],
+	wakeLockActive: boolean,
+};
+
+export type RecoveryStateSnapshot_Serialize = {
+	tasks: RecoveryTaskView_Serialize[],
+	wakeLockActive: boolean,
+};
+
+export type RecoveryTaskKind = "chat-turn" | "persistent-run";
+
+export type RecoveryTaskStatus = "resuming" | "needs-confirmation" | "failed";
+
+export type RecoveryTaskView = RecoveryTaskView_Serialize | RecoveryTaskView_Deserialize;
+
+export type RecoveryTaskView_Deserialize = {
+	id: string,
+	kind: RecoveryTaskKind,
+	sessionId: string,
+	projectId: string,
+	sessionTitle: string,
+	summary: string,
+	status: RecoveryTaskStatus,
+	lastToolName?: string | null,
+	reason?: string | null,
+	interruptedAtMs: number,
+};
+
+export type RecoveryTaskView_Serialize = {
+	id: string,
+	kind: RecoveryTaskKind,
+	sessionId: string,
+	projectId: string,
+	sessionTitle: string,
+	summary: string,
+	status: RecoveryTaskStatus,
+	lastToolName: string | null,
+	reason: string | null,
+	interruptedAtMs: number,
+};
 
 export type ReflexAssertion = ReflexAssertion_Serialize | ReflexAssertion_Deserialize;
 
@@ -3178,6 +3279,11 @@ export type VerifySlotOutcome = {
 	passed: boolean,
 	durationMs: number,
 	outputPreview: string,
+};
+
+export type WakeLockChangedPayload = {
+	active: boolean,
+	activeCount: number,
 };
 
 export type WebSearchConfigView = WebSearchConfigView_Serialize | WebSearchConfigView_Deserialize;

@@ -378,6 +378,7 @@ describe("Phase 6 Settings: Automations, Hooks Trust Review, and Diagnostics", (
         trayEnabled: false,
         quickLauncherShortcut: null,
         autoUpdateOnStartup: true,
+        autoResumeInterruptedTasks: true,
       },
       updateCheckResult: {
         status: "available",
@@ -432,13 +433,16 @@ describe("Phase 6 Settings: Automations, Hooks Trust Review, and Diagnostics", (
     const notifToggle = within(polishCard).getByTestId("pref-notifications-toggle");
     const trayToggle = within(polishCard).getByTestId("pref-tray-toggle");
     const autoUpdateToggle = within(polishCard).getByTestId("general-auto-update-toggle");
+    const autoResumeToggle = within(polishCard).getByTestId("general-auto-resume-toggle");
     expect(notifToggle).toHaveAttribute("aria-pressed", "true");
     expect(trayToggle).toHaveAttribute("aria-pressed", "false");
     expect(autoUpdateToggle).toHaveAttribute("aria-pressed", "true");
+    expect(autoResumeToggle).toHaveAttribute("aria-pressed", "true");
 
     fireEvent.click(notifToggle);
     fireEvent.click(trayToggle);
     fireEvent.click(autoUpdateToggle);
+    fireEvent.click(autoResumeToggle);
 
     await waitFor(async () => {
       expect(within(polishCard).getByTestId("pref-notifications-toggle")).toHaveAttribute(
@@ -453,7 +457,12 @@ describe("Phase 6 Settings: Automations, Hooks Trust Review, and Diagnostics", (
         "aria-pressed",
         "false",
       );
+      expect(within(polishCard).getByTestId("general-auto-resume-toggle")).toHaveAttribute(
+        "aria-pressed",
+        "false",
+      );
       expect((await client.getDesktopPreferences()).autoUpdateOnStartup).toBe(false);
+      expect((await client.getDesktopPreferences()).autoResumeInterruptedTasks).toBe(false);
     });
 
     // Save and clear quick launcher shortcut.

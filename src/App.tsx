@@ -2,9 +2,12 @@ import { listen } from "@tauri-apps/api/event";
 import { AlertCircle, X } from "lucide-react";
 import { lazy, Suspense, useEffect } from "react";
 import type {
+  BackgroundProcessSummary_Serialize,
   ModeProgressEvent_Deserialize,
+  RecoveryStateSnapshot_Serialize,
   ReflexRunEvent_Deserialize,
   UpdateProgressEvent,
+  WakeLockChangedPayload,
 } from "./bindings/tauri";
 import { ChatHeader } from "./features/chat/ChatHeader";
 import { ChatView } from "./features/chat/ChatView";
@@ -263,6 +266,15 @@ export function App({ store = useAppStore }: AppProps) {
       listen<unknown>("seri:tray-check-updates", () => {
         handleTrayCheckForUpdates(store);
       }),
+      listen<RecoveryStateSnapshot_Serialize>("seri:recovery-updated", (event) => {
+        store.getState().handleRecoveryUpdated(event.payload);
+      }),
+      listen<WakeLockChangedPayload>("seri:wake-lock-changed", (event) => {
+        store.getState().handleWakeLockChanged(event.payload);
+      }),
+      listen<BackgroundProcessSummary_Serialize[]>("seri:bg-processes-updated", (event) => {
+        store.getState().handleBackgroundProcessesUpdated(event.payload);
+      }),
     ])
       .then((fns) => {
         if (disposed) {
@@ -277,6 +289,11 @@ export function App({ store = useAppStore }: AppProps) {
       disposed = true;
       for (const unlisten of unlisteners) unlisten();
     };
+  }, [store]);
+
+  useEffect(() => {
+    void store.getState().loadRecoveryState();
+    void store.getState().loadBackgroundProcesses();
   }, [store]);
 
   useEffect(() => {

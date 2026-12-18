@@ -14,6 +14,8 @@ import {
   type ArenaDefaultsConfig_Serialize,
   type ArenaRunView_Serialize,
   type AttachedImageView,
+  type BackgroundProcessLogsView_Serialize,
+  type BackgroundProcessSummary_Serialize,
   type BrowserConfig_Deserialize,
   type BrowserInputEvent_Deserialize,
   type BrowserNavDirection,
@@ -70,6 +72,7 @@ import {
   type PolicyOverviewView_Serialize,
   type Project,
   type ProviderStatusView_Serialize,
+  type RecoveryStateSnapshot_Serialize,
   type ReflexRecord_Serialize,
   type ReflexRunRecord_Serialize,
   type ReflexSuggestion,
@@ -348,6 +351,16 @@ export interface DesktopClient {
   installAvailableUpdate(): Promise<UpdateInstallResult_Serialize>;
   relaunchApp(): Promise<void>;
   finishStartup(): Promise<void>;
+  getRecoveryState(): Promise<RecoveryStateSnapshot_Serialize>;
+  resumeRecoveryTask(taskId: string): Promise<RecoveryStateSnapshot_Serialize>;
+  dismissRecoveryTask(taskId: string): Promise<RecoveryStateSnapshot_Serialize>;
+  listBackgroundProcesses(): Promise<BackgroundProcessSummary_Serialize[]>;
+  getBackgroundProcessLogs(
+    processId: string,
+    tailLines?: number | null,
+  ): Promise<BackgroundProcessLogsView_Serialize>;
+  stopBackgroundProcess(processId: string): Promise<BackgroundProcessSummary_Serialize[]>;
+  dismissBackgroundProcess(processId: string): Promise<BackgroundProcessSummary_Serialize[]>;
   getWebSearchConfig(): Promise<WebSearchConfigView_Serialize>;
   saveWebSearchConfig(
     input: SaveWebSearchConfigInput_Deserialize,
@@ -676,6 +689,14 @@ export function createTauriClient(): DesktopClient {
     finishStartup: async () => {
       await commands.finishStartup();
     },
+    getRecoveryState: () => commands.getRecoveryState(),
+    resumeRecoveryTask: (taskId) => commands.resumeRecoveryTask(taskId),
+    dismissRecoveryTask: (taskId) => commands.dismissRecoveryTask(taskId),
+    listBackgroundProcesses: () => commands.listBackgroundProcesses(),
+    getBackgroundProcessLogs: (processId, tailLines = null) =>
+      commands.getBackgroundProcessLogs(processId, tailLines),
+    stopBackgroundProcess: (processId) => commands.stopBackgroundProcess(processId),
+    dismissBackgroundProcess: (processId) => commands.dismissBackgroundProcess(processId),
     getWebSearchConfig: () => commands.getWebSearchConfig(),
     saveWebSearchConfig: (input) => commands.saveWebSearchConfig(input),
     getSubagentRoleRoutes: () => commands.getSubagentRoleRoutes(),
