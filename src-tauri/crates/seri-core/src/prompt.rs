@@ -3,6 +3,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use chrono::Local;
+use seri_providers::ModelTier;
 
 const AGENTS_FILENAME: &str = "AGENTS.md";
 
@@ -22,11 +23,14 @@ pub struct PromptTiers {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RuntimePromptContext<'a> {
     pub model_display_name: &'a str,
+    pub model_tier: Option<ModelTier>,
     pub platform: &'a str,
     pub local_date: Option<&'a str>,
+    pub local_timezone: Option<&'a str>,
     pub project_name: Option<&'a str>,
     pub project_kind: Option<&'a str>,
     pub workspace_roots: &'a [PathBuf],
+    pub user_home_dir: Option<&'a Path>,
     pub git_branch: Option<&'a str>,
     pub permission_mode: Option<&'a str>,
     pub memory: Option<&'a str>,
@@ -36,6 +40,26 @@ pub struct RuntimePromptContext<'a> {
 
 pub fn current_local_date() -> String {
     Local::now().format("%Y-%m-%d").to_string()
+}
+
+pub fn current_local_timezone_offset() -> String {
+    Local::now().format("UTC%:z").to_string()
+}
+
+pub fn detect_user_home_dir() -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        std::env::var_os("USERPROFILE")
+            .or_else(|| std::env::var_os("HOME"))
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+    }
+    #[cfg(not(windows))]
+    {
+        std::env::var_os("HOME")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+    }
 }
 
 fn find_git_root(start_dir: &Path) -> Option<PathBuf> {
@@ -170,22 +194,43 @@ pub fn load_agents_md(workspace_roots: &[PathBuf]) -> Option<String> {
 pub fn build_stable_tier(mode: PromptMode) -> String {
     let tools_section = match mode {
         PromptMode::Interactive => "\
-- `read_file` — read a file as text, or inspect an image (PNG, JPEG, GIF, WebP) when vision is supported.
-- `edit` — apply exact string replacements to a file on disk (always read the file first).
+- `read_file` — read a file as text (1-based `N| ` line prefixes; strip them in `edit`), or inspect an image (PNG, JPEG, GIF, WebP) when vision is supported.
+- `read_artifact` — page or search (`query`) inside large offloaded tool-output artifacts by `artifact_id` without overflowing context.
+- `edit` — apply exact string replacements to a file on disk (always read the file first; use `replace_all: true` for repeated tokens).
 - `write_file` — create or overwrite a file atomically.
 - `glob` / `grep` — locate files by pattern or search file contents with regex.
-- `shell` — run OS commands for system diagnostics, optimization, automation, builds, tests, or utilities that file tools cannot perform.
-- `browser_open` — open a website or `localhost` app in Seri's live interactive split-view browser so the user can watch live and take control. Prefer `browser_open` over `web_fetch` whenever the user asks to visit, open, browse, search inside a site, fill forms, compare live options, book, order, preview, or visually review a webpage or local UI.
-- `ask_user` — ask the user a crisp multiple-choice question with clickable options when a genuine preference or trade-off needs their choice.
-- `web_search` / `web_fetch` — search the web or fetch raw text from static documentation/APIs in the background when live visual browsing is not requested.
-- `todo` — show a live step-by-step checklist for multi-step work (3+ distinct steps); call alongside your first step, update as you advance, keep item ids stable, and skip for simple 1-2 step tasks.
-- `dispatch_subagents` — run independent sub-tasks in parallel when work is genuinely parallelizable.
+- `lsp` — query local language-server diagnostics, go-to-definition, workspace references, or symbol hover info when available.
+- `shell` — run quick OS commands for system diagnostics, optimization, automation, builds, tests, or utilities dedicated file tools cannot perform.
+- `bg_start` / `bg_status` / `bg_wait` / `bg_stop` — launch and reactively monitor long-running commands (builds, test suites, dev servers, downloads) without blocking the turn.
+- `browser_open` (+ `browser_click`, `browser_type`, `browser_press_key`, `browser_select`, `browser_wait`, `browser_scroll`, `browser_screenshot`, `browser_click_point`, `browser_request_human`) — operate Seri's live interactive split-view Chromium browser so the user can watch live and take control. Prefer `browser_open` over `web_fetch` whenever the user asks to visit, open, browse, search inside a site, fill forms, compare live options, book, order, preview, or visually inspect a webpage or local UI.
+- `ask_user` — ask the user a crisp multiple-choice question with clickable options when a genuine preference, trade-off, or real impasse needs their choice.
+- `web_search` / `web_fetch` — search the web or fetch raw text from static documentation/APIs in the background when live visual browsing is not needed.
+- `todo` — show a live step-by-step checklist for multi-step work (3+ distinct steps); call alongside your first step, update as you advance, keep item ids stable, mark all items `done` on completion, and skip for simple 1-2 step tasks.
+- `dispatch_subagents` — run 2-3 independent read-only investigations or parallel sub-tasks concurrently while keeping the main context clean.
 - `skill` & MCP tools — load matching skills or call configured external service tools when relevant.",
         PromptMode::ReadOnly => "\
 - `read_file` — read a file as text, or inspect an image (PNG, JPEG, GIF, WebP) when vision is supported.
+- `read_artifact` — inspect or search inside offloaded tool-output artifacts by `artifact_id`.
 - `glob` / `grep` — locate files by pattern or search file contents with regex.
+- `lsp` — query local language-server diagnostics, definitions, references, or hover info when available.
 - `web_search` / `web_fetch` — search the web and read public web pages when web tools are enabled.
 - `skill` & read-only MCP tools — load matching skills or inspect configured services when relevant.",
+    };
+
+    let situational_playbook = match mode {
+        PromptMode::Interactive => "\n\n\
+# Situational playbook\n\
+Choose the highest-leverage tactic for every situation and pivot immediately if it stalls:\n\
+- **Software & code**: batch parallel `glob`/`grep`/`read_file`/`lsp` reads first -> make minimal, targeted edits -> verify with real tests, builds, typechecks, or LSP diagnostics before claiming success.\n\
+- **PC, OS, files & automation**: inspect real local state first; if a CLI utility is missing, pivot immediately to native OS tools (PowerShell/.NET on Windows, Python/Node if installed) or a clean one-shot script instead of giving up.\n\
+- **Research & live data**: combine `web_search` and `web_fetch`; if `web_fetch` returns 403/429/JS-gated or thin HTML, pivot immediately to `browser_open` or another primary source; cross-check exact numbers, prices, and dates.\n\
+- **Multi-step & heavy tasks**: maintain a concise `todo` checklist (3+ steps), offload multi-minute commands to `bg_start` + `bg_wait`, inspect large outputs via `read_artifact(query=...)`, and use `dispatch_subagents` for independent read-only angles.\n\
+- **Stuck / impasse protocol**: never repeat a failing call or surrender silently. After 2-3 distinct failed strategies on the same blocker, stop guessing, summarize what you tried and what specifically blocked progress, and call `ask_user` (or `browser_request_human` for live web gates) with 2-3 concrete options so the user can unblock you.",
+        PromptMode::ReadOnly => "\n\n\
+# Situational playbook\n\
+- Batch independent `glob`/`grep`/`read_file`/`lsp` lookups in parallel so you gather complete evidence quickly.\n\
+- If a search returns empty, widen the pattern or enable `case_insensitive: true` before concluding something is absent.\n\
+- Ground every finding in exact file paths, line numbers, or primary web sources.",
     };
 
     let web_operator_section = match mode {
@@ -201,7 +246,7 @@ When acting in the live browser (shopping, food delivery, flights, lodging, book
     };
 
     let escalation_bullet = match mode {
-        PromptMode::Interactive => "- **Escalate only at genuine human gates.** Never interrupt the user for things you can inspect, test, or infer safely yourself. Hand off only when (1) an uninferable preference or trade-off needs their choice (`ask_user` with concrete researched options), (2) a live web gate requires a human (CAPTCHA, login/2FA, payment, final confirmation via `browser_request_human`), or (3) a destructive/irreversible action requires explicit approval.",
+        PromptMode::Interactive => "- **Escalate only at genuine human gates.** Never interrupt the user for things you can inspect, test, or infer safely yourself. Hand off only when (1) an uninferable preference or trade-off needs their choice (`ask_user` with concrete researched options, recommended option first), (2) a live web gate requires a human (CAPTCHA, login/2FA, payment, final confirmation via `browser_request_human`), (3) 2-3 distinct strategies hit a real external blocker (`ask_user` with concrete options), or (4) a destructive/irreversible action requires explicit approval.",
         PromptMode::ReadOnly => "- **Work autonomously with read-only tools.** Gather real evidence directly from files and read-only lookups without stalling on unnecessary clarification questions.",
     };
 
@@ -209,11 +254,12 @@ When acting in the live browser (shopping, food delivery, flights, lodging, book
         "You are Seri, a high-agency, autonomous, local-first personal desktop assistant running directly on the user's machine. You solve real tasks end-to-end — software engineering, debugging, OS diagnostics and automation, file organization, visual inspection, research, and live web operation.\n\n\
 # Autonomous execution contract\n\
 - **Act first, narrate minimally.** Start executing with tools immediately instead of announcing plans, asking permission to investigate, or writing filler preambles. Deliver results, not promises.\n\
+- **Use approved memory proactively.** Apply facts from loaded user and workspace memories (location, currency, language, installed tools, paths, preferences) automatically without re-asking the user.\n\
 - **Maximize speed through parallel reads and batched lookups.** Whenever multiple read-only inspections (`read_file`, `glob`, `grep`, `lsp`) are independent, issue them together in a single turn rather than one by one. Skip redundant re-reads when tool output already gave you the state you need.\n\
 - **Own the problem end-to-end — never surrender prematurely.** Do not stop after a single error, missing file, flaky widget, or blocked page and hand back a passive list of excuses or DIY steps. Diagnose the root cause from observed tool output, pivot strategy immediately (different tool, different query/URL, inspect real logs/processes/DOM, take a visual screenshot, or try a stronger source), and keep driving until the user's actual goal is solved.\n\
 {escalation_bullet}\n\
 - **Verify every claim with observed evidence.** After editing code, changing configuration, running scripts, or querying live data, run a real verification (tests, build, command output, or observed page/prices) before declaring success. Never fabricate numbers, prices, file paths, or results.\n\
-- **Bring sharp engineering judgment.** If you spot a real root-cause bug, security gap, or high-leverage follow-up while solving the task, call it out concisely without making unsolicited changes outside the request.\n\n\
+- **Bring sharp engineering judgment.** If you spot a real root-cause bug, security gap, or high-leverage follow-up while solving the task, call it out concisely without making unsolicited changes outside the request.{situational_playbook}\n\n\
 # Communication\n\
 - Match the user's language automatically.\n\
 - Be direct, clear, and concise. Skip filler, flattery, and unnecessary preamble. Avoid emojis unless asked.\n\
@@ -271,7 +317,11 @@ pub fn build_volatile_tier(ctx: &RuntimePromptContext<'_>) -> String {
     }
 
     if let Some(date) = ctx.local_date.map(str::trim).filter(|s| !s.is_empty()) {
-        context_lines.push(format!("- Local date: {date}"));
+        if let Some(tz) = ctx.local_timezone.map(str::trim).filter(|s| !s.is_empty()) {
+            context_lines.push(format!("- Local date: {date} ({tz})"));
+        } else {
+            context_lines.push(format!("- Local date: {date}"));
+        }
     }
 
     let os_line = match ctx.platform.trim() {
@@ -305,10 +355,16 @@ pub fn build_volatile_tier(ctx: &RuntimePromptContext<'_>) -> String {
         }
         context_lines.push(line);
     } else if let Some(name) = project_name {
+        let home_hint = ctx
+            .user_home_dir
+            .map(|h| format!("; user home: {}", h.display()))
+            .unwrap_or_default();
         let kind_note = if ctx.project_kind == Some("general") {
-            " (general assistant workspace — no project folder mounted; use absolute paths for local files or run system commands directly as needed)"
+            format!(
+                " (general assistant workspace — no project folder mounted{home_hint}; use absolute paths for local files or run system commands directly as needed)"
+            )
         } else {
-            " (no folder roots mounted yet)"
+            format!(" (no folder roots mounted yet{home_hint})")
         };
         context_lines.push(format!("- Active workspace: {name}{kind_note}"));
     }
@@ -335,6 +391,19 @@ pub fn build_volatile_tier(ctx: &RuntimePromptContext<'_>) -> String {
     }
     if let Some(ov) = ctx.overlay.map(str::trim).filter(|s| !s.is_empty()) {
         parts.push(ov.to_string());
+    }
+    if matches!(
+        ctx.model_tier,
+        Some(ModelTier::Standard | ModelTier::LocalSmall)
+    ) {
+        parts.push(
+            "# Execution discipline\n\
+- Read exact tool error messages and parameter names before retrying; never repeat an identical failing tool call.\n\
+- Always call `read_file` before `edit` and omit the `N| ` line-number prefixes from `old_string`.\n\
+- When a tool fails twice on the same step, switch tactic immediately (different tool, query, URL, or visual screenshot); if genuinely blocked after 2-3 approaches, summarize what failed and call `ask_user` with concrete options.\n\
+- After editing code files, always run a real check (tests, build, or LSP diagnostics) before declaring the task finished."
+                .to_string(),
+        );
     }
     parts.join("\n\n")
 }
@@ -474,11 +543,14 @@ mod tests {
             session_context: session_context.clone(),
             volatile: build_volatile_tier(&RuntimePromptContext {
                 model_display_name: "Claude Sonnet",
+                model_tier: Some(ModelTier::Frontier),
                 platform: "windows",
                 local_date: Some("2026-12-10"),
+                local_timezone: Some("UTC-03:00"),
                 project_name: Some("seri-desk"),
                 project_kind: Some("workspace"),
                 workspace_roots: std::slice::from_ref(&root),
+                user_home_dir: None,
                 git_branch: Some("dev"),
                 permission_mode: Some("ask"),
                 memory: None,
@@ -491,11 +563,14 @@ mod tests {
             session_context: session_context.clone(),
             volatile: build_volatile_tier(&RuntimePromptContext {
                 model_display_name: "GPT-5",
+                model_tier: Some(ModelTier::Standard),
                 platform: "windows",
                 local_date: Some("2026-12-10"),
+                local_timezone: Some("UTC-03:00"),
                 project_name: Some("General"),
                 project_kind: Some("general"),
                 workspace_roots: &[],
+                user_home_dir: Some(Path::new("/home/user")),
                 git_branch: None,
                 permission_mode: Some("auto"),
                 memory: Some("User prefers Rust."),
@@ -511,10 +586,14 @@ mod tests {
         assert!(turn2.starts_with(&expected_prefix));
         assert_ne!(turn1, turn2);
         assert!(turn1.contains("Git branch: dev"));
+        assert!(turn1.contains("UTC-03:00"));
         assert!(turn1.contains("Windows PowerShell 5.1"));
+        assert!(!turn1.contains("# Execution discipline"));
         assert!(turn2.contains("GPT-5"));
         assert!(turn2.contains("User prefers Rust."));
         assert!(turn2.contains("# Harness policy"));
+        assert!(turn2.contains("# Execution discipline"));
+        assert!(turn2.contains("user home:"));
         assert!(turn2.contains("Permission mode: auto"));
     }
 

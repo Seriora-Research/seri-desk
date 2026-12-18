@@ -387,6 +387,7 @@ pub fn extract_file_lists(messages: &[ChatMessage]) -> (Vec<String>, Vec<String>
             };
             let Some(path) = arguments
                 .get("path")
+                .or_else(|| arguments.get("file_path"))
                 .and_then(Value::as_str)
                 .filter(|p| !p.is_empty())
             else {
@@ -574,20 +575,20 @@ fn build_summarizer_prompt(
         let prev_text = message_text(prev_msg);
         return Ok(SummaryRequest {
             system_prompt: format!(
-                "You are updating a compact recap of an in-progress coding agent session. PRESERVE specific concrete literals (filenames, paths, numbers, identifiers, URLs) verbatim. Promote completed work from next_steps into progress. Drop stale blockers that the new turns resolved. Oversized strings are replaced with {{\"elided\":true,\"originalBytes\":N}}; do not invent contents of elided payloads. Losing a remaining literal is a real failure; a slightly longer summary is not. {HISTORICAL_SOURCE_RULE}"
+                "You are updating a compact recap of an in-progress autonomous agent session. PRESERVE specific concrete literals (filenames, paths, numbers, identifiers, URLs, offloaded artifact_ids) verbatim. Promote completed work from next_steps into progress. Keep failed tactics and dead ends in blockers so the agent never repeats them, while dropping stale blockers that newer turns resolved. Oversized strings are replaced with {{\"elided\":true,\"originalBytes\":N}}; do not invent contents of elided payloads. Losing a remaining literal or dead-end lesson is a real failure; a slightly longer summary is not. {HISTORICAL_SOURCE_RULE}"
             ),
             user_prompt: format!(
-                "Update this previous recap with the newly evicted turns. PRESERVE literals from the previous four fields. Promote finished work into progress. Drop stale blockers.\n\nPrevious recap:\n{prev_text}\n\nNewly evicted turns:\n{transcript}\n\nRespond with ONLY a JSON object with exactly the four string fields goal, progress, blockers, next_steps — no markdown code fences, no explanation before or after.{focus}"
+                "Update this previous recap with the newly evicted turns. PRESERVE literals, artifact_ids, and failed-tactic lessons from the previous four fields. Promote finished work into progress. Drop only blockers that are clearly resolved.\n\nPrevious recap:\n{prev_text}\n\nNewly evicted turns:\n{transcript}\n\nRespond with ONLY a JSON object with exactly the four string fields goal, progress, blockers, next_steps — no markdown code fences, no explanation before or after.{focus}"
             ),
         });
     }
 
     Ok(SummaryRequest {
         system_prompt: format!(
-            "You are summarizing the older portion of an in-progress coding agent session so it can be replaced with a compact recap. Where the transcript still contains specific concrete data — filenames, paths, numbers, identifiers, URLs, or other short literals — quote them verbatim in the relevant field rather than paraphrasing. Oversized strings are replaced with {{\"elided\":true,\"originalBytes\":N}}; those were raw tool payloads and must not be reconstructed. Losing a remaining literal is a real failure; a slightly longer summary is not. {HISTORICAL_SOURCE_RULE}"
+            "You are summarizing the older portion of an in-progress autonomous agent session so it can be replaced with a compact recap. Where the transcript still contains specific concrete data — filenames, paths, numbers, identifiers, URLs, offloaded artifact_ids, or other short literals — quote them verbatim in the relevant field rather than paraphrasing. In blockers, explicitly record failed approaches, broken selectors/commands, and dead ends so the agent never repeats them. Oversized strings are replaced with {{\"elided\":true,\"originalBytes\":N}}; those were raw tool payloads and must not be reconstructed. Losing a remaining literal or dead-end lesson is a real failure; a slightly longer summary is not. {HISTORICAL_SOURCE_RULE}"
         ),
         user_prompt: format!(
-            "Summarize this JSON-encoded transcript of earlier conversation turns into a structured recap with four fields: goal, progress, blockers, next_steps.\n\nFor the progress field in particular: if any concrete artifacts or discoveries appear in the transcript (e.g. a path written to, a short value returned by a command, a specific name or number), quote them verbatim rather than just describing the action taken. Do not invent contents of elided payloads.\n\nRespond with ONLY a JSON object with exactly those four string fields — no markdown code fences, no explanation before or after.\n\nTranscript:\n{transcript}{focus}"
+            "Summarize this JSON-encoded transcript of earlier conversation turns into a structured recap with four fields: goal, progress, blockers, next_steps.\n\nFor progress: quote concrete verified artifacts, paths, values, URLs, and artifact_ids verbatim rather than vague summaries. For blockers: record unresolved issues AND tactics/commands/selectors that already failed so they are not repeated. Do not invent contents of elided payloads.\n\nRespond with ONLY a JSON object with exactly those four string fields — no markdown code fences, no explanation before or after.\n\nTranscript:\n{transcript}{focus}"
         ),
     })
 }

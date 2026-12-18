@@ -4,13 +4,14 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use seri_core::{
     build_stable_tier, build_system_prompt, build_volatile_tier, claim_due_schedules,
-    create_validated_schedule, current_local_date, detect_git_branch, load_agents_md,
-    mark_run_firing, pause_schedule, prune_old_runs, record_run_outcome,
-    recover_and_skip_missed_schedules, recover_on_tick_if_wake_jump, resume_schedule,
-    run_turn_with_guard, trigger_schedule_now, update_validated_schedule, ClaimedScheduleRun,
-    ConversationArchive, DoneReason, InterruptGate, MaxDuration, NoopToolExecutor, PromptMode,
-    PromptTiers, ProviderModelStreamer, ProviderSummaryGenerator, RunOutcome, RuntimePromptContext,
-    ScheduledToolExecutor, ToolExecutor, TurnConfig, TurnContext, DEFAULT_WAKE_JUMP_THRESHOLD_MS,
+    create_validated_schedule, current_local_date, current_local_timezone_offset,
+    detect_git_branch, detect_user_home_dir, load_agents_md, mark_run_firing, pause_schedule,
+    prune_old_runs, record_run_outcome, recover_and_skip_missed_schedules,
+    recover_on_tick_if_wake_jump, resume_schedule, run_turn_with_guard, trigger_schedule_now,
+    update_validated_schedule, ClaimedScheduleRun, ConversationArchive, DoneReason, InterruptGate,
+    MaxDuration, NoopToolExecutor, PromptMode, PromptTiers, ProviderModelStreamer,
+    ProviderSummaryGenerator, RunOutcome, RuntimePromptContext, ScheduledToolExecutor,
+    ToolExecutor, TurnConfig, TurnContext, DEFAULT_WAKE_JUMP_THRESHOLD_MS,
 };
 use seri_extensions::{
     discover_hook_dirs, normalize_dir_key, render_always_rules_tier, HookRunner, HooksTrustManager,
@@ -681,17 +682,22 @@ async fn run_scheduled_turn_inner(
         .filter(|text| !text.trim().is_empty());
 
     let local_date = current_local_date();
+    let local_tz = current_local_timezone_offset();
+    let user_home = detect_user_home_dir();
     let git_branch = detect_git_branch(&workspace_roots);
     let system_prompt = build_system_prompt(&PromptTiers {
         stable: build_stable_tier(PromptMode::ReadOnly),
         session_context,
         volatile: build_volatile_tier(&RuntimePromptContext {
             model_display_name: &target.model_display_name,
+            model_tier: Some(target.model_tier),
             platform: std::env::consts::OS,
             local_date: Some(&local_date),
+            local_timezone: Some(&local_tz),
             project_name: Some(&project.name),
             project_kind: Some(project.kind.as_str()),
             workspace_roots: &workspace_roots,
+            user_home_dir: user_home.as_deref(),
             git_branch: git_branch.as_deref(),
             permission_mode: Some(PermissionMode::ReadOnly.as_str()),
             memory: memory_tier.as_deref(),
