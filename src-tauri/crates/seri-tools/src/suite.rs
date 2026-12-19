@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
@@ -9,9 +10,10 @@ use base64::Engine as _;
 use reqwest::Client;
 use serde_json::{json, Value};
 use seri_core::{
-    BrowserHandoffAction, BrowserHandoffReason, CoreError, DenialKind, DoneReason, InterruptGate,
-    InterruptRequest, InterruptResponse, PermissionDecisionKind, ToolCallContext,
-    ToolExecutionOutcome, ToolExecutor, ToolImageAttachment,
+    detect_browser_captcha_or_bot_wall, is_powershell_syntax_or_posix_error,
+    is_web_fetch_blocked_output, BrowserHandoffAction, BrowserHandoffReason, CoreError, DenialKind,
+    DoneReason, InterruptGate, InterruptRequest, InterruptResponse, PermissionDecisionKind,
+    ToolCallContext, ToolExecutionOutcome, ToolExecutor, ToolImageAttachment,
 };
 use seri_providers::ToolDefinition;
 use tokio::sync::Mutex;
@@ -601,6 +603,9 @@ impl ToolSuite {
             };
         }
 
+        let normalized_args = normalize_tool_arguments(name, arguments);
+        let arguments = normalized_args.as_ref();
+
         if let Some(hook) = &self.pre_tool_hook {
             if let PreToolHookDecision::Veto { reason, .. } =
                 hook.pre_tool(&ctx, name, arguments, &cancel).await
@@ -800,16 +805,8 @@ impl ToolSuite {
             };
         }
 
-        let offset_line = args
-            .get("offset_line")
-            .and_then(Value::as_u64)
-            .map(|n| usize::try_from(n).unwrap_or(1))
-            .unwrap_or(1)
-            .max(1);
-        let limit_lines = args
-            .get("limit_lines")
-            .and_then(Value::as_u64)
-            .map(|n| usize::try_from(n).unwrap_or(READ_ARTIFACT_DEFAULT_LINES))
+        let offset_line = usize_arg(args, "offset_line").unwrap_or(1).max(1);
+        let limit_lines = usize_arg(args, "limit_lines")
             .unwrap_or(READ_ARTIFACT_DEFAULT_LINES)
             .clamp(1, READ_ARTIFACT_MAX_LINES);
 
@@ -984,9 +981,11 @@ impl ToolSuite {
                     }],
                 }
             }
-            Err(err) => ToolExecutionOutcome::Error {
-                message: err.to_string(),
-            },
+            Err(err) => {
+                let deny_patterns = self.active_deny_patterns("read_file").await;
+                let enriched = enrich_read_file_error(&path, &err, roots, &deny_patterns);
+                ToolExecutionOutcome::Error { message: enriched }
+            }
         }
     }
 
@@ -1006,10 +1005,7 @@ impl ToolSuite {
         let Some(new_string) = args.get("new_string").and_then(Value::as_str) else {
             return invalid_arg("edit requires a \"new_string\" string");
         };
-        let replace_all = args
-            .get("replace_all")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
+        let replace_all = bool_arg(args, "replace_all").unwrap_or(false);
 
         let path = resolve_tool_path(raw_path, roots);
         if let Some(overlay) = &self.workspace_overlay {
@@ -1557,10 +1553,7 @@ impl ToolSuite {
             pattern: pattern.to_string(),
             root: root.clone(),
             glob_filter: str_arg(args, "glob").map(str::to_string),
-            case_insensitive: args
-                .get("case_insensitive")
-                .and_then(Value::as_bool)
-                .unwrap_or(false),
+            case_insensitive: bool_arg(args, "case_insensitive").unwrap_or(false),
             mode,
             context_lines: usize_arg(args, "context_lines").unwrap_or(0),
         };
@@ -1677,7 +1670,7 @@ impl ToolSuite {
                 }
             },
         };
-        let timeout_secs = args.get("timeout_secs").and_then(Value::as_u64);
+        let timeout_secs = u64_arg(args, "timeout_secs");
 
         if let Err(outcome) = self
             .run_before_mutation(
@@ -1715,6 +1708,15 @@ impl ToolSuite {
                 }
                 if !out.stderr.is_empty() {
                     sections.push(format!("stderr:\n{}", out.stderr));
+                }
+                if out.exit_code != 0 {
+                    let combined_err = format!("{}\n{}", out.stderr, out.stdout);
+                    if is_powershell_syntax_or_posix_error(&combined_err) {
+                        sections.push(
+                            "[Hint: Windows PowerShell 5.1 does not support '&&' or POSIX grep/head/tail/rm -rf; chain commands with ';' and use dedicated read_file/grep/glob tools or PowerShell cmdlets.]"
+                                .to_string(),
+                        );
+                    }
                 }
                 let formatted = cap_tool_result(&sections.join("\n\n"));
                 let preview = if out.exit_code == 0 {
@@ -1915,7 +1917,7 @@ impl ToolSuite {
         let Some(process_id) = str_arg(args, "process_id") else {
             return invalid_arg("bg_wait requires a non-empty \"process_id\" string");
         };
-        let timeout_secs = args.get("timeout_secs").and_then(Value::as_u64);
+        let timeout_secs = u64_arg(args, "timeout_secs");
         let wait_for_text = str_arg(args, "wait_for_text");
 
         match manager
@@ -1991,10 +1993,18 @@ impl ToolSuite {
         };
         match web_fetch(&self.http_client, url, cancel).await {
             Ok(out) => {
-                let inner = format!(
+                let mut inner = format!(
                     "URL: {}\nStatus: {}\nContent-Type: {}\n\n{}",
                     out.final_url, out.status, out.content_type, out.content
                 );
+                if is_web_fetch_blocked_output(&inner) {
+                    let pivot_note = if self.browser_manager.is_some() {
+                        "\n\n[Hint: Static HTTP fetch appears blocked or JavaScript-gated. Pivot to browser_open for full Chromium rendering, or web_search for an alternate source.]"
+                    } else {
+                        "\n\n[Hint: Static HTTP fetch appears blocked or JavaScript-gated. Pivot to web_search or an alternate primary source.]"
+                    };
+                    inner.push_str(pivot_note);
+                }
                 let formatted = cap_tool_result(&wrap_untrusted_external_content(
                     "web_fetch",
                     Some(&out.final_url),
@@ -2182,6 +2192,12 @@ impl ToolSuite {
             "<browser_page_content origin=\"{safe_origin}\" title=\"{safe_title}\" interactive_refs=\"{}\" untrusted=\"true\">\n{safe_body}\n</browser_page_content>",
             snap.element_count
         ));
+        if detect_browser_captcha_or_bot_wall(&snap.url, &redacted_title, &sanitized) {
+            sections.push(
+                "[Hint: CAPTCHA or anti-bot verification gate detected on this page. Leave the browser here and call browser_request_human(reason=\"captcha\", title=..., instructions=...) so the user clears it and you can continue.]"
+                    .to_string(),
+            );
+        }
         sections.join("\n")
     }
 
@@ -3469,9 +3485,7 @@ fn is_builtin_tool_name(name: &str) -> bool {
 }
 
 fn u32_pos_arg(args: &Value, key: &str) -> Option<u32> {
-    args.as_object()
-        .and_then(|obj| obj.get(key))
-        .and_then(Value::as_u64)
+    u64_arg(args, key)
         .filter(|&v| v >= 1)
         .and_then(|v| u32::try_from(v).ok())
 }
@@ -3565,11 +3579,259 @@ fn str_arg<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
         .filter(|s| !s.trim().is_empty())
 }
 
+fn u64_arg(args: &Value, key: &str) -> Option<u64> {
+    let val = args.as_object()?.get(key)?;
+    if let Some(n) = val.as_u64() {
+        return Some(n);
+    }
+    val.as_str()?.trim().parse::<u64>().ok()
+}
+
 fn usize_arg(args: &Value, key: &str) -> Option<usize> {
-    args.as_object()
-        .and_then(|obj| obj.get(key))
-        .and_then(Value::as_u64)
-        .and_then(|v| usize::try_from(v).ok())
+    u64_arg(args, key).and_then(|v| usize::try_from(v).ok())
+}
+
+fn bool_arg(args: &Value, key: &str) -> Option<bool> {
+    let val = args.as_object()?.get(key)?;
+    if let Some(b) = val.as_bool() {
+        return Some(b);
+    }
+    match val.as_str()?.trim().to_ascii_lowercase().as_str() {
+        "true" | "1" | "yes" => Some(true),
+        "false" | "0" | "no" => Some(false),
+        _ => None,
+    }
+}
+
+/// Normalizes common synonym parameter keys produced by mid-tier or local models
+/// into canonical Seri tool keys BEFORE permission checks, hooks, and execution.
+/// Never overwrites a canonical key that is already present.
+pub(crate) fn normalize_tool_arguments<'a>(tool_name: &str, args: &'a Value) -> Cow<'a, Value> {
+    let Some(obj) = args.as_object() else {
+        return Cow::Borrowed(args);
+    };
+
+    let mappings: &[(&str, &[&str])] = match tool_name {
+        "read_file" => &[
+            ("path", &["file_path", "file", "filename", "filepath"]),
+            ("offset_line", &["start_line", "offset", "from_line"]),
+            ("limit_lines", &["limit", "max_lines", "num_lines", "lines"]),
+        ],
+        "edit" => &[
+            ("path", &["file_path", "file", "filename", "filepath"]),
+            (
+                "old_string",
+                &["old_text", "old", "target", "search", "find", "before"],
+            ),
+            (
+                "new_string",
+                &["new_text", "new", "replacement", "replace", "after"],
+            ),
+        ],
+        "write_file" => &[
+            ("path", &["file_path", "file", "filename", "filepath"]),
+            ("content", &["text", "contents", "body"]),
+        ],
+        "glob" => &[
+            ("pattern", &["glob", "query"]),
+            ("path", &["dir", "directory", "root", "folder"]),
+        ],
+        "grep" => &[
+            ("pattern", &["query", "regex", "search"]),
+            ("path", &["dir", "directory", "file_path", "folder"]),
+            ("glob", &["include", "file_glob"]),
+        ],
+        "shell" => &[
+            ("command", &["cmd", "script"]),
+            ("working_dir", &["cwd", "workdir", "dir", "directory"]),
+            ("timeout_secs", &["timeout"]),
+        ],
+        "bg_start" => &[
+            ("command", &["cmd", "script"]),
+            ("working_dir", &["cwd", "workdir", "dir", "directory"]),
+            ("label", &["name", "title"]),
+        ],
+        "bg_status" | "bg_wait" | "bg_stop" => &[
+            ("process_id", &["id", "pid"]),
+            ("timeout_secs", &["timeout"]),
+            ("wait_for_text", &["until", "match", "text"]),
+        ],
+        "read_artifact" => &[
+            ("artifact_id", &["id"]),
+            ("offset_line", &["start_line", "offset"]),
+            ("limit_lines", &["limit", "max_lines"]),
+            ("query", &["search", "pattern"]),
+        ],
+        "web_fetch" | "browser_open" => &[("url", &["href", "link", "uri"])],
+        "web_search" => &[("query", &["q", "search"])],
+        "browser_click" => &[("ref", &["element_ref", "element", "id"])],
+        "browser_type" => &[
+            ("ref", &["element_ref", "element", "id"]),
+            ("text", &["value", "input"]),
+        ],
+        "browser_select" => &[
+            ("ref", &["element_ref", "element", "id"]),
+            ("value", &["option", "label"]),
+        ],
+        "browser_press_key" => &[("key", &["code", "name"])],
+        _ => return Cow::Borrowed(args),
+    };
+
+    let mut cloned: Option<serde_json::Map<String, Value>> = None;
+    for &(canonical, aliases) in mappings {
+        let already_present = obj.get(canonical).is_some_and(|v| match v {
+            Value::Null => false,
+            Value::String(s) => !s.trim().is_empty(),
+            _ => true,
+        });
+        if already_present {
+            continue;
+        }
+        for &alias in aliases {
+            if let Some(val) = obj.get(alias) {
+                let usable = match val {
+                    Value::Null => false,
+                    Value::String(s) => !s.trim().is_empty(),
+                    _ => true,
+                };
+                if usable {
+                    let map = cloned.get_or_insert_with(|| obj.clone());
+                    map.insert(canonical.to_string(), val.clone());
+                    break;
+                }
+            }
+        }
+    }
+
+    match cloned {
+        Some(map) => Cow::Owned(Value::Object(map)),
+        None => Cow::Borrowed(args),
+    }
+}
+
+fn enrich_read_file_error(
+    path: &Path,
+    err: &ToolError,
+    roots: &[PathBuf],
+    deny_patterns: &[String],
+) -> String {
+    let base = err.to_string();
+    let is_denied = |candidate: &Path| {
+        deny_patterns
+            .iter()
+            .any(|pat| crate::safety::match_path_denial(pat, candidate, roots))
+    };
+
+    if path.is_dir() {
+        let dir_header = format!("cannot read file: \"{}\" is a directory", path.display());
+        if let Ok(read_dir) = std::fs::read_dir(path) {
+            let mut entries: Vec<String> = read_dir
+                .filter_map(Result::ok)
+                .filter_map(|entry| {
+                    let entry_path = entry.path();
+                    if is_denied(&entry_path) {
+                        return None;
+                    }
+                    let name = entry.file_name().to_string_lossy().into_owned();
+                    let is_dir = entry.file_type().map(|ft| ft.is_dir()).unwrap_or(false);
+                    Some(if is_dir {
+                        format!("[dir] {name}/")
+                    } else {
+                        format!("[file] {name}")
+                    })
+                })
+                .collect();
+            entries.sort();
+            let total = entries.len();
+            let shown: Vec<String> = entries.into_iter().take(40).collect();
+            if !shown.is_empty() {
+                let mut suffix = format!(
+                    "\nDirectory entries ({} of {}):\n{}",
+                    shown.len(),
+                    total,
+                    shown.join("\n")
+                );
+                if total > shown.len() {
+                    suffix.push_str("\n[... more entries omitted; use glob to search]");
+                }
+                suffix.push_str("\nCall read_file on a specific file path above.");
+                return format!("{dir_header}{suffix}");
+            }
+        }
+        return dir_header;
+    }
+
+    let is_not_found = matches!(err, ToolError::Io(io_err) if io_err.kind() == std::io::ErrorKind::NotFound)
+        || base.to_ascii_lowercase().contains("not found")
+        || base.to_ascii_lowercase().contains("cannot find the file");
+    if !is_not_found {
+        return base;
+    }
+
+    let Some(parent) = path.parent() else {
+        return base;
+    };
+    if !roots.is_empty() && !is_inside_roots(parent, roots) {
+        return base;
+    }
+    let target_name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    let Ok(read_dir) = std::fs::read_dir(parent) else {
+        return base;
+    };
+    let mut candidates: Vec<(usize, String)> = read_dir
+        .filter_map(Result::ok)
+        .filter_map(|entry| {
+            let entry_path = entry.path();
+            if is_denied(&entry_path) {
+                return None;
+            }
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let lower = name.to_ascii_lowercase();
+            let is_dir = entry.file_type().map(|ft| ft.is_dir()).unwrap_or(false);
+            let display = if is_dir { format!("{name}/") } else { name };
+            let score = filename_distance(&target_name, &lower);
+            Some((score, display))
+        })
+        .collect();
+    if candidates.is_empty() {
+        return base;
+    }
+    candidates.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    let top: Vec<String> = candidates.into_iter().take(8).map(|(_, n)| n).collect();
+    format!(
+        "{base}\nClosest entries in \"{}\": {}",
+        parent.display(),
+        top.join(", ")
+    )
+}
+
+fn filename_distance(a: &str, b: &str) -> usize {
+    let a_chars: Vec<char> = a.chars().collect();
+    let b_chars: Vec<char> = b.chars().collect();
+    if a_chars.is_empty() {
+        return b_chars.len();
+    }
+    if b_chars.is_empty() {
+        return a_chars.len();
+    }
+    let mut prev: Vec<usize> = (0..=b_chars.len()).collect();
+    let mut curr = vec![0usize; b_chars.len() + 1];
+    for (i, &ac) in a_chars.iter().enumerate() {
+        curr[0] = i + 1;
+        for (j, &bc) in b_chars.iter().enumerate() {
+            let cost = usize::from(ac != bc);
+            curr[j + 1] = (prev[j + 1] + 1).min(curr[j] + 1).min(prev[j] + cost);
+        }
+        std::mem::swap(&mut prev, &mut curr);
+    }
+    let mut dist = prev[b_chars.len()];
+    if b.contains(a) || a.contains(b) {
+        dist = dist.saturating_sub(2);
+    }
+    dist
 }
 
 fn invalid_arg(message: &str) -> ToolExecutionOutcome {
@@ -5264,6 +5526,122 @@ mod tests {
                 assert!(output.contains("needle_error_code_9999"));
             }
             other => panic!("expected Ok read_artifact range, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn argument_normalization_enforces_security_rails_and_enriches_read_file_diagnostics() {
+        let dir = TempDir::new().unwrap();
+        let src_dir = dir.path().join("src");
+        std::fs::create_dir_all(&src_dir).unwrap();
+        std::fs::write(src_dir.join("main.rs"), "line1\nline2\nline3\n").unwrap();
+        std::fs::write(src_dir.join("config.rs"), "const X: u32 = 1;\n").unwrap();
+        std::fs::write(src_dir.join("secret.env"), "TOKEN=abc\n").unwrap();
+
+        let policy = PermissionPolicy {
+            mode: crate::policy::PermissionMode::Auto,
+            deny_rules: vec!["read_file(*.env)".to_string()],
+            ..Default::default()
+        };
+        let suite =
+            ToolSuite::new(vec![dir.path().to_path_buf()], policy, InterruptGate::new()).unwrap();
+
+        // 1. Synonym keys + stringified numbers normalize cleanly for read_file.
+        let read_out = suite
+            .execute(
+                "read_file",
+                &json!({ "file_path": "src/main.rs", "start_line": "2", "limit": "1" }),
+                call_ctx(dir.path(), "norm-read"),
+                CancellationToken::new(),
+            )
+            .await;
+        match read_out {
+            ToolExecutionOutcome::Ok { output, .. } => {
+                assert_eq!(output.trim(), "2| line2");
+            }
+            other => panic!("expected Ok normalized read_file, got {other:?}"),
+        }
+
+        // 2. Synonym keys normalize cleanly for edit.
+        let edit_out = suite
+            .execute(
+                "edit",
+                &json!({
+                    "file_path": "src/config.rs",
+                    "old_text": "const X: u32 = 1;",
+                    "new_text": "const X: u32 = 42;"
+                }),
+                call_ctx(dir.path(), "norm-edit"),
+                CancellationToken::new(),
+            )
+            .await;
+        assert!(matches!(edit_out, ToolExecutionOutcome::Ok { .. }));
+        assert_eq!(
+            std::fs::read_to_string(src_dir.join("config.rs")).unwrap(),
+            "const X: u32 = 42;\n"
+        );
+
+        // 3. Security rail invariant: normalized shell alias "cmd" still trips catastrophic blocker!
+        let shell_out = suite
+            .execute(
+                "shell",
+                &json!({ "cmd": "rm -rf /" }),
+                call_ctx(dir.path(), "norm-shell-blocked"),
+                CancellationToken::new(),
+            )
+            .await;
+        assert!(
+            matches!(
+                shell_out,
+                ToolExecutionOutcome::Denied {
+                    kind: DenialKind::Blocked,
+                    ..
+                }
+            ),
+            "normalized cmd must still be blocked by catastrophic rail, got {shell_out:?}"
+        );
+
+        // 4. read_file on a directory returns sorted non-denied entries immediately.
+        let dir_out = suite
+            .execute(
+                "read_file",
+                &json!({ "path": "src" }),
+                call_ctx(dir.path(), "read-dir"),
+                CancellationToken::new(),
+            )
+            .await;
+        match dir_out {
+            ToolExecutionOutcome::Error { message } => {
+                assert!(message.contains("is a directory"), "{message}");
+                assert!(message.contains("[file] main.rs"), "{message}");
+                assert!(message.contains("[file] config.rs"), "{message}");
+                assert!(
+                    !message.contains("secret.env"),
+                    "denied file must never leak into directory listing: {message}"
+                );
+            }
+            other => panic!("expected enriched Error on directory read, got {other:?}"),
+        }
+
+        // 5. read_file on misspelled path suggests closest sibling without leaking denied files.
+        let miss_out = suite
+            .execute(
+                "read_file",
+                &json!({ "path": "src/confg.rs" }),
+                call_ctx(dir.path(), "read-miss"),
+                CancellationToken::new(),
+            )
+            .await;
+        match miss_out {
+            ToolExecutionOutcome::Error { message } => {
+                assert!(message.contains("Closest entries"), "{message}");
+                assert!(message.contains("config.rs"), "{message}");
+                assert!(
+                    !message.contains("secret.env"),
+                    "denied file must never leak into sibling suggestions: {message}"
+                );
+            }
+            other => panic!("expected enriched Error on missing file, got {other:?}"),
         }
     }
 }

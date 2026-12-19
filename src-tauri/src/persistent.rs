@@ -16,11 +16,12 @@ use seri_core::persistent::{
 };
 use seri_core::{
     build_stable_tier, build_system_prompt, build_volatile_tier, current_local_date,
-    detect_git_branch, load_agents_md, run_ephemeral_loop, AcpPromptBlock, AcpSessionNewParams,
-    AcpSessionUpdate, ConversationArchive, DoneReason, IsolationLevel, ModeLaneState,
-    ModeLaneStatus, ModeProgressEvent, PromptMode, PromptTiers, ProviderModelStreamer,
-    ProviderSummaryGenerator, RuntimePromptContext, SummaryGenerator, SummaryRequest,
-    TrajectoryTurnMeta, TurnConfig, TurnContext, TurnEvent, DEFAULT_ACP_REQUEST_TIMEOUT,
+    current_local_timezone_offset, detect_git_branch, load_agents_md, run_ephemeral_loop,
+    AcpPromptBlock, AcpSessionNewParams, AcpSessionUpdate, ConversationArchive, DoneReason,
+    IsolationLevel, ModeLaneState, ModeLaneStatus, ModeProgressEvent, PromptMode, PromptTiers,
+    ProviderModelStreamer, ProviderSummaryGenerator, RuntimePromptContext, SummaryGenerator,
+    SummaryRequest, TrajectoryTurnMeta, TurnConfig, TurnContext, TurnEvent,
+    DEFAULT_ACP_REQUEST_TIMEOUT,
 };
 use seri_providers::{
     classify_model_tier, ChatMessage, ContentPart, CostReport, CostStatus, CredentialKind,
@@ -2313,17 +2314,21 @@ fn build_persistent_system_prompt(
     let agents_md = load_agents_md(workspace_roots);
     let git_branch = detect_git_branch(workspace_roots);
     let local_date = current_local_date();
+    let local_tz = current_local_timezone_offset();
     let mode = match isolation {
         IsolationLevel::SharedReadOnly => PromptMode::ReadOnly,
         IsolationLevel::OverlayCow => PromptMode::Interactive,
     };
     let ctx = RuntimePromptContext {
         model_display_name,
+        model_tier: None,
         platform: std::env::consts::OS,
         local_date: Some(local_date.as_str()),
+        local_timezone: Some(local_tz.as_str()),
         project_name: None,
         project_kind: None,
         workspace_roots,
+        user_home_dir: None,
         git_branch: git_branch.as_deref(),
         permission_mode: Some(match isolation {
             IsolationLevel::SharedReadOnly => "read-only",
