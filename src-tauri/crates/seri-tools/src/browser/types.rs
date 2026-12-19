@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use specta_typescript::Number;
 
 pub const MAX_CONCURRENT_BROWSER_SESSIONS: usize = 2;
-pub const DEFAULT_AX_SNAPSHOT_MAX_CHARS: usize = 16_000;
+pub const DEFAULT_AX_SNAPSHOT_MAX_CHARS: usize = 12_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "kebab-case")]

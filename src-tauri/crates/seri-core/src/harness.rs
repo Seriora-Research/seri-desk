@@ -550,6 +550,13 @@ pub fn classify_tool_failure(
     if tool_name == "web_fetch" && is_web_fetch_blocked_output(content) {
         return Some(FailureClass::WebFetchBlockedOrDynamic);
     }
+    if tool_name == "web_search"
+        && (lower.contains("automated-traffic challenge")
+            || lower.contains("http 202")
+            || lower.contains("captcha"))
+    {
+        return Some(FailureClass::WebFetchBlockedOrDynamic);
+    }
     if tool_name.starts_with("browser_") {
         if detect_browser_captcha_or_bot_wall("", "", content) {
             return Some(FailureClass::BrowserHumanGate);
@@ -590,7 +597,13 @@ pub fn build_recovery_hint(
             "Repeated invalid tool arguments: verify the exact parameter names and JSON types in the tool schema before calling again."
         }
         FailureClass::WebFetchBlockedOrDynamic => {
-            if has_browser {
+            if tool_name == "web_search" {
+                if has_browser {
+                    "Keyless HTTP web_search was challenged: stop retrying web_search and pivot immediately to browser_open (or configure Tavily, Brave, or SearXNG in Settings)."
+                } else {
+                    "Keyless HTTP web_search was challenged: stop retrying web_search and fetch primary sites directly or configure Tavily, Brave, or SearXNG in Settings."
+                }
+            } else if has_browser {
                 "Static web_fetch is blocked or JS-gated: pivot immediately to browser_open (real Chromium) or web_search for an alternate primary source."
             } else {
                 "Static web_fetch is blocked or JS-gated: pivot to web_search or an alternate primary source/API."
@@ -1080,5 +1093,24 @@ mod tests {
         );
         let todo_nudge = todo_ratchet.evaluate_completion_nudge(&tools).unwrap();
         assert!(todo_nudge.contains("unfinished item"));
+    }
+
+    #[test]
+    fn web_search_challenge_classifies_and_pivots_to_browser_open() {
+        let msg = "tool execution failed: DuckDuckGo keyless HTTP search returned an automated-traffic challenge (HTTP 202 Accepted). Pivot immediately to browser_open.";
+        assert_eq!(
+            classify_tool_failure("web_search", msg, true),
+            Some(FailureClass::WebFetchBlockedOrDynamic)
+        );
+        let hint = build_recovery_hint(
+            "web_search",
+            FailureClass::WebFetchBlockedOrDynamic,
+            2,
+            true,
+            true,
+        )
+        .unwrap();
+        assert!(hint.contains("stop retrying web_search"), "{hint}");
+        assert!(hint.contains("browser_open"), "{hint}");
     }
 }

@@ -100,7 +100,7 @@ pub fn build_web_http_client() -> Result<Client, ToolError> {
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(Duration::from_secs(15))
         .timeout(Duration::from_secs(30))
-        .user_agent("SeriDesktop/0.1 (+https://seriora.ai)")
+        .user_agent("SeriDesktop/0.2 (+https://seriora.ai)")
         .build()
         .map_err(|err| ToolError::Execution(format!("failed to build HTTP client: {err}")))
 }
@@ -148,7 +148,7 @@ fn build_pinned_client_with_timeout(
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(Duration::from_secs(15))
         .timeout(timeout)
-        .user_agent("SeriDesktop/0.1 (+https://seriora.ai)")
+        .user_agent("SeriDesktop/0.2 (+https://seriora.ai)")
         .dns_resolver(Arc::new(PinnedDnsResolver {
             expected_host,
             addrs: addrs.to_vec(),
@@ -659,6 +659,15 @@ pub fn parse_searxng_json(body: &Value, max_results: usize) -> Vec<WebSearchResu
         .collect()
 }
 
+fn is_ddg_challenge_html(html: &str) -> bool {
+    let lower = html.to_ascii_lowercase();
+    lower.contains("anomaly-modal")
+        || lower.contains("challenge-form")
+        || lower.contains("unfortunately, bots use duckduckgo")
+        || lower.contains("cc=botnet")
+        || lower.contains("select all squares containing a duck")
+}
+
 pub async fn web_search(
     client: &Client,
     config: &WebSearchConfig,
@@ -697,6 +706,7 @@ pub async fn web_search(
                     res.map_err(|err| ToolError::Execution(format!("DuckDuckGo search failed: {err}")))?
                 }
             };
+            let status = resp.status();
             let html = tokio::select! {
                 biased;
                 () = cancel.cancelled() => return Err(ToolError::Cancelled),
@@ -704,7 +714,17 @@ pub async fn web_search(
                     res.map_err(|err| ToolError::Execution(format!("failed reading search body: {err}")))?
                 }
             };
-            Ok(parse_duckduckgo_html(&html, limit))
+            let parsed = parse_duckduckgo_html(&html, limit);
+            if parsed.is_empty()
+                && (status == reqwest::StatusCode::ACCEPTED
+                    || !status.is_success()
+                    || is_ddg_challenge_html(&html))
+            {
+                return Err(ToolError::Execution(format!(
+                    "DuckDuckGo keyless HTTP search returned an automated-traffic challenge (HTTP {status}). Pivot immediately to browser_open to search or open target sites directly, or configure Tavily, Brave, or SearXNG in Settings."
+                )));
+            }
+            Ok(parsed)
         }
         WebSearchProvider::Tavily { api_key } => {
             let endpoint = config
@@ -1109,5 +1129,36 @@ mod tests {
         assert_eq!(response.status(), reqwest::StatusCode::OK);
         assert_eq!(response.text().await.unwrap(), body);
         server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn web_search_surfaces_duckduckgo_challenge_instead_of_silent_empty_results() {
+        let challenge_body = "<html><body><div class=\"anomaly-modal\">Unfortunately, bots use DuckDuckGo too.</div></body></html>";
+        let resp = format!(
+            "HTTP/1.1 202 Accepted\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            challenge_body.len(),
+            challenge_body
+        );
+        let (mock_url, server) = spawn_mock_http_server(resp).await;
+        let client = build_web_http_client().unwrap();
+        let cfg = WebSearchConfig {
+            provider: WebSearchProvider::DuckDuckGoHtml,
+            endpoint_override: Some(mock_url),
+        };
+        let err = web_search(
+            &client,
+            &cfg,
+            "Buenos Aires Tokyo flights",
+            Some(5),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap_err();
+        server.await.unwrap();
+        let msg = err.to_string();
+        assert!(
+            msg.contains("automated-traffic challenge") && msg.contains("browser_open"),
+            "expected explicit challenge error with browser_open pivot, got: {msg}"
+        );
     }
 }

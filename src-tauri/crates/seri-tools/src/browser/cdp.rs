@@ -18,10 +18,13 @@ use crate::browser::types::{
 use crate::error::ToolError;
 
 pub const DEFAULT_CDP_REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
+const AX_TREE_TIMEOUT: Duration = Duration::from_secs(10);
 const PAGE_LOAD_WAIT_TIMEOUT: Duration = Duration::from_secs(12);
 const POST_DOM_LOAD_SETTLE_TIMEOUT: Duration = Duration::from_millis(1_500);
 const ACTION_NAV_DETECT_WINDOW: Duration = Duration::from_millis(120);
 const ACTION_NAV_SETTLE_TIMEOUT: Duration = Duration::from_millis(3_500);
+const TYPE_AUTOCOMPLETE_SETTLE: Duration = Duration::from_millis(250);
+pub const MAX_BROWSER_WAIT_MS: u64 = 25_000;
 const HEADLESS_DEVICE_SCALE_FACTOR: f64 = 2.0;
 pub const DEFAULT_VIEWPORT_WIDTH: u32 = 1280;
 pub const DEFAULT_VIEWPORT_HEIGHT: u32 = 800;
@@ -57,6 +60,7 @@ struct CdpClientInner {
     write_tx: mpsc::UnboundedSender<String>,
     pending: Mutex<HashMap<u64, oneshot::Sender<Result<Value, String>>>>,
     last_blocked_reason: Mutex<Option<String>>,
+    main_frame_id: Mutex<Option<String>>,
     load_gen: AtomicU64,
     load_notify: Notify,
     dom_ready_gen: AtomicU64,
@@ -95,6 +99,7 @@ impl CdpClient {
             write_tx,
             pending: Mutex::new(HashMap::new()),
             last_blocked_reason: Mutex::new(None),
+            main_frame_id: Mutex::new(None),
             load_gen: AtomicU64::new(0),
             load_notify: Notify::new(),
             dom_ready_gen: AtomicU64::new(0),
@@ -933,6 +938,20 @@ impl CdpClient {
         let _ = runtime_res?;
         let _ = fetch_res?;
         let _ = auto_attach_res?;
+        if let Ok(frame_tree) = self
+            .call("Page.getFrameTree", json!({}), Duration::from_secs(2))
+            .await
+        {
+            if let Some(fid) = frame_tree
+                .pointer("/frameTree/frame/id")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            {
+                if let Ok(mut slot) = self.inner.main_frame_id.lock() {
+                    *slot = Some(fid.to_string());
+                }
+            }
+        }
         // Keep target="_blank" and window.open links inside the single active split-view tab.
         let _ = self
             .call(
@@ -1039,6 +1058,16 @@ impl CdpClient {
             )
             .await?;
 
+        if let Some(fid) = nav_res
+            .get("frameId")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        {
+            if let Ok(mut slot) = self.inner.main_frame_id.lock() {
+                *slot = Some(fid.to_string());
+            }
+        }
+
         if let Some(err_text) = nav_res
             .get("errorText")
             .and_then(Value::as_str)
@@ -1129,17 +1158,34 @@ impl CdpClient {
 
     pub async fn get_full_ax_tree(&self) -> Result<Vec<Value>, ToolError> {
         let res = self
-            .call(
-                "Accessibility.getFullAXTree",
-                json!({}),
-                DEFAULT_CDP_REQUEST_TIMEOUT,
-            )
+            .call("Accessibility.getFullAXTree", json!({}), AX_TREE_TIMEOUT)
             .await?;
         Ok(res
             .get("nodes")
             .and_then(Value::as_array)
             .cloned()
             .unwrap_or_default())
+    }
+
+    pub async fn extract_visible_text_fallback(&self, max_chars: usize) -> Option<String> {
+        let cap = max_chars.clamp(500, 12_000);
+        let expr = format!(
+            "(() => {{ const txt = (document.body && (document.body.innerText || document.body.textContent)) || ''; return txt.replace(/[ \\t]+/g, ' ').replace(/\\n{{3,}}/g, '\\n\\n').trim().slice(0, {cap}); }})()"
+        );
+        let res = self
+            .call(
+                "Runtime.evaluate",
+                json!({ "expression": expr, "returnByValue": true }),
+                Duration::from_secs(3),
+            )
+            .await
+            .ok()?;
+        let text = res
+            .pointer("/result/value")
+            .and_then(Value::as_str)?
+            .trim()
+            .to_string();
+        (!text.is_empty()).then_some(text)
     }
 
     pub async fn click_backend_node(&self, backend_node_id: i64) -> Result<(f64, f64), ToolError> {
@@ -1406,7 +1452,15 @@ impl CdpClient {
         timeout_ms: u64,
         cancel: &CancellationToken,
     ) -> Result<BrowserPageSummary, ToolError> {
-        let clamped_ms = timeout_ms.clamp(200, 10_000);
+        if let (Some(t), Some(g)) = (text, text_gone) {
+            if !t.trim().is_empty() && t.trim().eq_ignore_ascii_case(g.trim()) {
+                return Err(ToolError::InvalidInput(
+                    "browser_wait received identical \"text\" and \"text_gone\" conditions (impossible to satisfy simultaneously); pass only one or distinct substrings."
+                        .to_string(),
+                ));
+            }
+        }
+        let clamped_ms = timeout_ms.clamp(200, MAX_BROWSER_WAIT_MS);
         let deadline = tokio::time::Instant::now() + Duration::from_millis(clamped_ms);
 
         // Pure bounded delay when no condition is supplied.
@@ -1567,6 +1621,27 @@ impl CdpClient {
                 DEFAULT_CDP_REQUEST_TIMEOUT,
             )
             .await?;
+            if !submit {
+                let last_key = text
+                    .chars()
+                    .last()
+                    .map(|c| c.to_string())
+                    .unwrap_or_default();
+                let key_json = serde_json::to_string(&last_key).unwrap_or_else(|_| "\"\"".into());
+                let _ = self
+                    .call(
+                        "Runtime.evaluate",
+                        json!({
+                            "expression": format!(
+                                "(() => {{ const el = document.activeElement; if (el) {{ el.dispatchEvent(new KeyboardEvent('keyup', {{ bubbles: true, key: {key_json} }})); }} }})()"
+                            ),
+                            "returnByValue": true,
+                        }),
+                        Duration::from_secs(2),
+                    )
+                    .await;
+                tokio::time::sleep(TYPE_AUTOCOMPLETE_SETTLE).await;
+            }
         }
 
         if submit {
@@ -1797,6 +1872,15 @@ fn handle_cdp_message(inner: &Arc<CdpClientInner>, msg: Value) {
                 .and_then(Value::as_str)
                 .is_none();
             if is_top_frame {
+                if let Some(fid) = msg
+                    .pointer("/params/frame/id")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                {
+                    if let Ok(mut slot) = inner.main_frame_id.lock() {
+                        *slot = Some(fid.to_string());
+                    }
+                }
                 if let Some(url) = msg
                     .pointer("/params/frame/url")
                     .and_then(Value::as_str)
@@ -1858,6 +1942,10 @@ fn handle_cdp_message(inner: &Arc<CdpClientInner>, msg: Value) {
                 .get("sessionId")
                 .and_then(Value::as_str)
                 .map(ToOwned::to_owned);
+            let frame_id = msg
+                .pointer("/params/frameId")
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned);
             let req_url = msg
                 .pointer("/params/request/url")
                 .and_then(Value::as_str)
@@ -1874,14 +1962,23 @@ fn handle_cdp_message(inner: &Arc<CdpClientInner>, msg: Value) {
             tokio::spawn(async move {
                 let allow_localhost = client.inner.allow_localhost.load(Ordering::SeqCst);
                 let cancel = CancellationToken::new();
-                match validate_intercepted_browser_request(
-                    &req_url,
-                    &resource_type,
-                    allow_localhost,
-                    &cancel,
+                let validation = tokio::time::timeout(
+                    Duration::from_secs(4),
+                    validate_intercepted_browser_request(
+                        &req_url,
+                        &resource_type,
+                        allow_localhost,
+                        &cancel,
+                    ),
                 )
                 .await
-                {
+                .unwrap_or_else(|_| {
+                    cancel.cancel();
+                    Err(ToolError::Execution(format!(
+                        "DNS validation timed out for \"{req_url}\""
+                    )))
+                });
+                match validation {
                     Ok(()) => {
                         let _ = client
                             .call_with_session(
@@ -1893,7 +1990,24 @@ fn handle_cdp_message(inner: &Arc<CdpClientInner>, msg: Value) {
                             .await;
                     }
                     Err(err) => {
-                        if resource_type.eq_ignore_ascii_case("Document") {
+                        let is_main_frame = if child_session_id.is_some() {
+                            false
+                        } else {
+                            let tracked = client
+                                .inner
+                                .main_frame_id
+                                .lock()
+                                .ok()
+                                .and_then(|slot| slot.clone());
+                            match (frame_id.as_deref(), tracked.as_deref()) {
+                                (Some(fid), Some(main_id)) => fid == main_id,
+                                _ => true,
+                            }
+                        };
+                        if resource_type.eq_ignore_ascii_case("Document")
+                            && is_main_frame
+                            && matches!(err, ToolError::Containment(_))
+                        {
                             if let Ok(mut slot) = client.inner.last_blocked_reason.lock() {
                                 *slot = Some(err.to_string());
                             }
