@@ -141,13 +141,44 @@ pub fn describe_near_miss(content: &str, old_string: &str) -> Option<String> {
     Some(format_near_miss(idx, content_lines[idx].trim(), probe))
 }
 
+fn looks_like_numbered_lines(text: &str) -> bool {
+    let mut non_empty = 0usize;
+    let mut numbered = 0usize;
+    for line in text.lines() {
+        let trimmed = line.trim_start();
+        if trimmed.is_empty() {
+            continue;
+        }
+        non_empty += 1;
+        let digits = trimmed.bytes().take_while(|b| b.is_ascii_digit()).count();
+        if digits > 0 && trimmed[digits..].starts_with("| ") {
+            numbered += 1;
+        }
+    }
+    non_empty > 0 && numbered * 2 >= non_empty
+}
+
+fn format_edit_not_found(base: &str, content: &str, old_string: &str) -> String {
+    let mut parts = vec![base.to_string()];
+    if looks_like_numbered_lines(old_string) {
+        parts.push(
+            "Note: old_string appears to contain 'N| ' line-number prefixes copied from read_file output; strip the 'N| ' prefixes and pass only the raw file lines."
+                .to_string(),
+        );
+    }
+    if let Some(near_miss) = describe_near_miss(content, old_string) {
+        parts.push(near_miss);
+    }
+    parts.join("\n")
+}
+
 fn try_exact_match(content: &str, old_string: &str) -> Result<Option<Span>, ToolError> {
     let Some(start) = content.find(old_string) else {
         return Ok(None);
     };
     if content.rfind(old_string) != Some(start) {
         return Err(ToolError::Execution(
-            "old_string matched multiple times in content (exact match); cannot determine which occurrence to replace".to_string(),
+            "old_string matched multiple times in content (exact match); cannot determine which occurrence to replace (include 2-3 surrounding lines to make it unique, or pass replace_all: true)".to_string(),
         ));
     }
     Ok(Some(Span {
@@ -190,7 +221,7 @@ fn try_line_trimmed_match(content: &str, old_string: &str) -> Result<Option<Span
         0 => Ok(None),
         1 => Ok(Some(matches[0])),
         _ => Err(ToolError::Execution(
-            "old_string matched multiple times in content (line-trimmed match); cannot determine which occurrence to replace".to_string(),
+            "old_string matched multiple times in content (line-trimmed match); cannot determine which occurrence to replace (include 2-3 surrounding lines to make it unique, or pass replace_all: true)".to_string(),
         )),
     }
 }
@@ -278,7 +309,7 @@ fn try_whitespace_normalized_match(
     };
     if norm_content.rfind(&norm_old) != Some(match_start) {
         return Err(ToolError::Execution(
-            "old_string matched multiple times in content (whitespace-normalized match); cannot determine which occurrence to replace".to_string(),
+            "old_string matched multiple times in content (whitespace-normalized match); cannot determine which occurrence to replace (include 2-3 surrounding lines to make it unique, or pass replace_all: true)".to_string(),
         ));
     }
 
@@ -328,11 +359,9 @@ pub fn apply_edit_str_with_options(
     if replace_all {
         if !content.contains(old_string) {
             let base = "Could not find the specified text to replace with replace_all=true";
-            let msg = match describe_near_miss(content, old_string) {
-                Some(near_miss) => format!("{base}\n{near_miss}"),
-                None => base.to_string(),
-            };
-            return Err(ToolError::Execution(msg));
+            return Err(ToolError::Execution(format_edit_not_found(
+                base, content, old_string,
+            )));
         }
         return Ok(content.replace(old_string, new_string));
     }
@@ -345,11 +374,9 @@ pub fn apply_edit_str_with_options(
         s
     } else {
         let base = "Could not find the specified text to replace (tried exact, line-trimmed, and whitespace-normalized matching)";
-        let msg = match describe_near_miss(content, old_string) {
-            Some(near_miss) => format!("{base}\n{near_miss}"),
-            None => base.to_string(),
-        };
-        return Err(ToolError::Execution(msg));
+        return Err(ToolError::Execution(format_edit_not_found(
+            base, content, old_string,
+        )));
     };
 
     assert_not_disproportionate(old_string, &content[span.start..span.end])?;
@@ -527,5 +554,20 @@ mod tests {
 
         let disk = std::fs::read(&path).unwrap();
         assert_eq!(disk, b"fn a() {}\r\nfn b_renamed() {}\r\nfn c() {}\r\n");
+    }
+
+    #[test]
+    fn edit_flags_copied_read_file_line_number_prefixes() {
+        let err = apply_edit_str(
+            "fn main() {\n    let x = 1;\n}\n",
+            "1| fn main() {\n2|     let x = 1;\n",
+            "fn main() {\n    let x = 2;\n",
+        )
+        .unwrap_err();
+        let msg = err.to_string();
+        assert!(
+            msg.contains("line-number prefixes copied from read_file"),
+            "{msg}"
+        );
     }
 }

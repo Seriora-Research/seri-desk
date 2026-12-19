@@ -26,6 +26,11 @@ use crate::compaction::{
 };
 use crate::error::CoreError;
 use crate::events::{DenialKind, DoneReason, TurnEvent};
+use crate::harness::{
+    build_loop_break_message, build_recovery_hint, classify_tool_failure,
+    format_unknown_tool_error, is_logical_tool_failure, repair_tool_arguments_json,
+    repair_tool_arguments_value, resolve_tool_name_alias, CompletionRatchetState, FailureClass,
+};
 use crate::history::{
     is_incomplete_tool_call_arguments, strip_unsupported_images, ConversationArchive,
 };
@@ -75,6 +80,7 @@ pub struct TurnConfig {
     pub max_transient_retries: u32,
     pub transient_retry_base_ms: u64,
     pub doom_loop_threshold: u32,
+    pub enable_completion_ratchet: bool,
 }
 
 impl Default for TurnConfig {
@@ -91,6 +97,7 @@ impl Default for TurnConfig {
             max_transient_retries: DEFAULT_MAX_TRANSIENT_RETRIES,
             transient_retry_base_ms: DEFAULT_TRANSIENT_RETRY_BASE_MS,
             doom_loop_threshold: DEFAULT_DOOM_LOOP_THRESHOLD,
+            enable_completion_ratchet: true,
         }
     }
 }
@@ -529,6 +536,8 @@ where
     let mut identical_tool_streak: u32 = 0;
     let mut recent_step_signatures: Vec<String> = Vec::with_capacity(4);
     let mut ping_pong_streak: u32 = 0;
+    let mut ratchet = CompletionRatchetState::default();
+    let mut pending_ephemeral_nudge: Option<String> = None;
 
     archive.drop_incomplete_tool_calls();
     archive.close_unanswered_tool_calls();
@@ -537,6 +546,7 @@ where
     let mut cached_tool_definitions = tools.definitions();
 
     for iteration in 0..ctx.config.max_iterations {
+        ratchet.tick_iteration();
         if turn_cancel.is_cancelled() {
             return finish_and_persist(
                 stop_reason(&timed_out),
@@ -656,7 +666,7 @@ where
             .max_output_tokens
             .or(ctx.base_request.max_output_tokens);
 
-        let step = loop {
+        let mut step = loop {
             if turn_cancel.is_cancelled() {
                 return finish_and_persist(
                     stop_reason(&timed_out),
@@ -673,6 +683,14 @@ where
             }
 
             let mut outbound = archive.active_window();
+            if let Some(ref nudge) = pending_ephemeral_nudge {
+                outbound.push(ChatMessage {
+                    role: MessageRole::User,
+                    parts: vec![ContentPart::Text {
+                        text: nudge.clone(),
+                    }],
+                });
+            }
             let removed_images = strip_unsupported_images(
                 &mut outbound,
                 ctx.base_request.capabilities.supports_vision,
@@ -938,6 +956,8 @@ where
             latency_ms: step.latency_ms,
         });
 
+        let had_ephemeral_nudge = pending_ephemeral_nudge.take().is_some();
+
         if let Some(refusal_text) = step.refusal {
             archive.push(ChatMessage {
                 role: MessageRole::Assistant,
@@ -957,13 +977,40 @@ where
             );
         }
 
+        for call in &mut step.tool_calls {
+            if let Some(canonical) = resolve_tool_name_alias(&call.name, &cached_tool_definitions) {
+                call.name = canonical;
+            }
+        }
+
         if step.tool_calls.is_empty() {
             if !step.text.is_empty() {
-                archive.push(ChatMessage {
-                    role: MessageRole::Assistant,
-                    parts: vec![ContentPart::Text { text: step.text }],
-                });
+                if had_ephemeral_nudge
+                    && archive
+                        .messages
+                        .last()
+                        .is_some_and(|m| m.role == MessageRole::Assistant)
+                {
+                    let last_idx = archive.messages.len() - 1;
+                    let text_to_append = step.text;
+                    archive.mutate_message(last_idx, |msg| {
+                        append_text_to_assistant_parts(&mut msg.parts, text_to_append);
+                    });
+                } else {
+                    archive.push(ChatMessage {
+                        role: MessageRole::Assistant,
+                        parts: vec![ContentPart::Text { text: step.text }],
+                    });
+                }
             }
+
+            if ctx.config.enable_completion_ratchet && !turn_cancel.is_cancelled() {
+                if let Some(nudge) = ratchet.evaluate_completion_nudge(&cached_tool_definitions) {
+                    pending_ephemeral_nudge = Some(nudge);
+                    continue;
+                }
+            }
+
             return finish_and_persist(
                 DoneReason::NoToolCall,
                 archive,
@@ -978,21 +1025,47 @@ where
             );
         }
 
-        let mut assistant_parts = Vec::with_capacity(step.tool_calls.len() + 1);
-        if !step.text.is_empty() {
-            assistant_parts.push(ContentPart::Text { text: step.text });
-        }
-        for call in &step.tool_calls {
-            assistant_parts.push(ContentPart::ToolCall {
-                id: call.id.clone(),
-                name: call.name.clone(),
-                arguments: call.arguments.clone(),
+        let merge_into_prev_assistant = had_ephemeral_nudge
+            && archive.messages.last().is_some_and(|m| {
+                m.role == MessageRole::Assistant
+                    && !m
+                        .parts
+                        .iter()
+                        .any(|p| matches!(p, ContentPart::ToolCall { .. }))
+            });
+        if merge_into_prev_assistant {
+            let last_idx = archive.messages.len() - 1;
+            let extra_text = step.text;
+            let calls_clone = step.tool_calls.clone();
+            archive.mutate_message(last_idx, |msg| {
+                if !extra_text.is_empty() {
+                    append_text_to_assistant_parts(&mut msg.parts, extra_text);
+                }
+                for call in calls_clone {
+                    msg.parts.push(ContentPart::ToolCall {
+                        id: call.id,
+                        name: call.name,
+                        arguments: call.arguments,
+                    });
+                }
+            });
+        } else {
+            let mut assistant_parts = Vec::with_capacity(step.tool_calls.len() + 1);
+            if !step.text.is_empty() {
+                assistant_parts.push(ContentPart::Text { text: step.text });
+            }
+            for call in &step.tool_calls {
+                assistant_parts.push(ContentPart::ToolCall {
+                    id: call.id.clone(),
+                    name: call.name.clone(),
+                    arguments: call.arguments.clone(),
+                });
+            }
+            archive.push(ChatMessage {
+                role: MessageRole::Assistant,
+                parts: assistant_parts,
             });
         }
-        archive.push(ChatMessage {
-            role: MessageRole::Assistant,
-            parts: assistant_parts,
-        });
 
         let (doom_loop_hit, is_ping_pong_loop) = if ctx.config.doom_loop_threshold > 0 {
             let sig = step_tool_signature(&step.tool_calls);
@@ -1041,19 +1114,19 @@ where
                     )
                 },
             });
+            let has_ask_user = cached_tool_definitions.iter().any(|d| d.name == "ask_user");
+            let has_browser = cached_tool_definitions
+                .iter()
+                .any(|d| d.name.starts_with("browser_"));
             let mut loop_results = Vec::with_capacity(step.tool_calls.len());
             for call in &step.tool_calls {
-                let message = if is_ping_pong_loop {
-                    format!(
-                        "Loop detected: alternating calls involving \"{}\" are repeating without progress. Break the cycle immediately and pivot to a different strategy (alternative tool, direct URL/query, visual browser_screenshot + browser_click_point, or browser_request_human/ask_user if a genuine human gate blocks progress).",
-                        call.name
-                    )
-                } else {
-                    format!(
-                        "Loop detected: tool \"{}\" was called with identical arguments {repeated_count} consecutive times without progress. Pivot immediately to a different strategy (different tool/inputs, direct URL/query, visual browser_screenshot + browser_click_point, or browser_request_human/ask_user if a genuine human gate blocks progress).",
-                        call.name
-                    )
-                };
+                let message = build_loop_break_message(
+                    &call.name,
+                    repeated_count,
+                    is_ping_pong_loop,
+                    has_ask_user,
+                    has_browser,
+                );
                 on_event(TurnEvent::ToolCall {
                     call_id: call.id.clone(),
                     name: call.name.clone(),
@@ -1109,6 +1182,7 @@ where
                         &mut read_batch,
                         &ctx,
                         tools,
+                        &cached_tool_definitions,
                         turn_cancel.clone(),
                         &mut tool_results,
                         &mut step_images,
@@ -1118,6 +1192,7 @@ where
                         &mut consecutive_tool_errors,
                         &mut stop_after_destructive,
                         &mut plan_submitted,
+                        &mut ratchet,
                         &mut total_usage,
                         &mut step_costs,
                         &mut on_event,
@@ -1137,6 +1212,7 @@ where
                     ToolExecutionOutcome::Error {
                         message: parse_err.clone(),
                     },
+                    &cached_tool_definitions,
                     &mut tool_results,
                     &mut step_images,
                     &mut answered_ids,
@@ -1145,6 +1221,7 @@ where
                     &mut consecutive_tool_errors,
                     &mut stop_after_destructive,
                     &mut plan_submitted,
+                    &mut ratchet,
                     &mut total_usage,
                     &mut step_costs,
                     &mut on_event,
@@ -1161,6 +1238,7 @@ where
                     &mut read_batch,
                     &ctx,
                     tools,
+                    &cached_tool_definitions,
                     turn_cancel.clone(),
                     &mut tool_results,
                     &mut step_images,
@@ -1170,6 +1248,7 @@ where
                     &mut consecutive_tool_errors,
                     &mut stop_after_destructive,
                     &mut plan_submitted,
+                    &mut ratchet,
                     &mut total_usage,
                     &mut step_costs,
                     &mut on_event,
@@ -1203,6 +1282,7 @@ where
             apply_tool_outcome(
                 call,
                 outcome,
+                &cached_tool_definitions,
                 &mut tool_results,
                 &mut step_images,
                 &mut answered_ids,
@@ -1211,6 +1291,7 @@ where
                 &mut consecutive_tool_errors,
                 &mut stop_after_destructive,
                 &mut plan_submitted,
+                &mut ratchet,
                 &mut total_usage,
                 &mut step_costs,
                 &mut on_event,
@@ -1222,6 +1303,7 @@ where
                 &mut read_batch,
                 &ctx,
                 tools,
+                &cached_tool_definitions,
                 turn_cancel.clone(),
                 &mut tool_results,
                 &mut step_images,
@@ -1231,6 +1313,7 @@ where
                 &mut consecutive_tool_errors,
                 &mut stop_after_destructive,
                 &mut plan_submitted,
+                &mut ratchet,
                 &mut total_usage,
                 &mut step_costs,
                 &mut on_event,
@@ -1268,6 +1351,21 @@ where
                     content: reason,
                     is_error: true,
                 });
+            }
+        }
+
+        if !had_unanswered && !turn_cancel.is_cancelled() && !plan_submitted {
+            if let Some(reminder) = ratchet.take_long_turn_todo_reminder() {
+                if let Some(ContentPart::ToolResult { content, .. }) = tool_results
+                    .iter_mut()
+                    .rev()
+                    .find(|p| matches!(p, ContentPart::ToolResult { .. }))
+                {
+                    if !content.is_empty() {
+                        content.push_str("\n\n");
+                    }
+                    content.push_str(&reminder);
+                }
             }
         }
 
@@ -1565,16 +1663,25 @@ where
                 emitted_output = true;
                 if seen_call_ids.insert(id.clone()) {
                     if is_incomplete_tool_call_arguments(&arguments) {
-                        let raw_preview: String =
-                            arguments.as_str().unwrap_or("").chars().take(180).collect();
-                        tool_calls.push(PlannedToolCall {
-                            id,
-                            name,
-                            arguments: Value::Object(serde_json::Map::new()),
-                            parse_error: Some(format!(
-                                "Malformed or truncated JSON arguments for tool call (expected a valid JSON object). Fragment: {raw_preview}. Retry with valid, complete JSON arguments."
-                            )),
-                        });
+                        if let Some(repaired) = repair_tool_arguments_value(&arguments) {
+                            tool_calls.push(PlannedToolCall {
+                                id,
+                                name,
+                                arguments: repaired,
+                                parse_error: None,
+                            });
+                        } else {
+                            let raw_preview: String =
+                                arguments.as_str().unwrap_or("").chars().take(180).collect();
+                            tool_calls.push(PlannedToolCall {
+                                id,
+                                name,
+                                arguments: Value::Object(serde_json::Map::new()),
+                                parse_error: Some(format!(
+                                    "Malformed or truncated JSON arguments for tool call (expected a valid JSON object). Fragment: {raw_preview}. Retry with valid, complete JSON arguments."
+                                )),
+                            });
+                        }
                     } else {
                         tool_calls.push(PlannedToolCall {
                             id,
@@ -1620,11 +1727,7 @@ where
         if seen_call_ids.contains(&id) {
             continue;
         }
-        let parsed: Result<Value, String> = if partial.arguments_raw.trim().is_empty() {
-            Ok(Value::Object(serde_json::Map::new()))
-        } else {
-            serde_json::from_str::<Value>(&partial.arguments_raw).map_err(|err| err.to_string())
-        };
+        let parsed = repair_tool_arguments_json(&partial.arguments_raw);
         if seen_call_ids.insert(id.clone()) {
             match parsed {
                 Ok(val) if !is_incomplete_tool_call_arguments(&val) => {
@@ -1680,6 +1783,7 @@ async fn flush_read_batch<F>(
     read_batch: &mut Vec<&PlannedToolCall>,
     ctx: &TurnContext,
     tools: &dyn ToolExecutor,
+    cached_tool_definitions: &[ToolDefinition],
     cancel: CancellationToken,
     tool_results: &mut Vec<ContentPart>,
     step_images: &mut Vec<ToolImageAttachment>,
@@ -1689,6 +1793,7 @@ async fn flush_read_batch<F>(
     consecutive_tool_errors: &mut u32,
     stop_after_destructive: &mut bool,
     plan_submitted: &mut bool,
+    ratchet: &mut CompletionRatchetState,
     total_usage: &mut TokenUsage,
     step_costs: &mut Vec<CostReport>,
     on_event: &mut F,
@@ -1730,6 +1835,7 @@ async fn flush_read_batch<F>(
         apply_tool_outcome(
             call,
             outcome,
+            cached_tool_definitions,
             tool_results,
             step_images,
             answered_ids,
@@ -1738,6 +1844,7 @@ async fn flush_read_batch<F>(
             consecutive_tool_errors,
             stop_after_destructive,
             plan_submitted,
+            ratchet,
             total_usage,
             step_costs,
             on_event,
@@ -1745,10 +1852,25 @@ async fn flush_read_batch<F>(
     }
 }
 
+fn append_text_to_assistant_parts(parts: &mut Vec<ContentPart>, extra: String) {
+    if extra.is_empty() {
+        return;
+    }
+    if let Some(ContentPart::Text { text }) = parts.last_mut() {
+        if !text.is_empty() {
+            text.push_str("\n\n");
+        }
+        text.push_str(&extra);
+    } else {
+        parts.push(ContentPart::Text { text: extra });
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn apply_tool_outcome<F>(
     call: &PlannedToolCall,
     outcome: ToolExecutionOutcome,
+    cached_tool_definitions: &[ToolDefinition],
     tool_results: &mut Vec<ContentPart>,
     step_images: &mut Vec<ToolImageAttachment>,
     answered_ids: &mut HashSet<String>,
@@ -1757,19 +1879,42 @@ fn apply_tool_outcome<F>(
     consecutive_tool_errors: &mut u32,
     stop_after_destructive: &mut bool,
     plan_submitted: &mut bool,
+    ratchet: &mut CompletionRatchetState,
     total_usage: &mut TokenUsage,
     step_costs: &mut Vec<CostReport>,
     on_event: &mut F,
 ) where
     F: FnMut(TurnEvent),
 {
+    let has_ask_user = cached_tool_definitions.iter().any(|d| d.name == "ask_user");
+    let has_browser = cached_tool_definitions
+        .iter()
+        .any(|d| d.name.starts_with("browser_"));
+
     match outcome {
         ToolExecutionOutcome::Ok {
-            output,
+            mut output,
             output_preview,
         } => {
             *consecutive_denials = 0;
-            *consecutive_tool_errors = 0;
+            if is_logical_tool_failure(&call.name, &output, false) {
+                *consecutive_tool_errors = consecutive_tool_errors.saturating_add(1);
+                if let Some(class) = classify_tool_failure(&call.name, &output, false) {
+                    if let Some(hint) = build_recovery_hint(
+                        &call.name,
+                        class,
+                        *consecutive_tool_errors,
+                        has_ask_user,
+                        has_browser,
+                    ) {
+                        output.push('\n');
+                        output.push_str(&hint);
+                    }
+                }
+            } else {
+                *consecutive_tool_errors = 0;
+            }
+            ratchet.record_tool_outcome(&call.name, &call.arguments, &output, false);
             on_event(TurnEvent::ToolResult {
                 call_id: call.id.clone(),
                 name: call.name.clone(),
@@ -1790,6 +1935,7 @@ fn apply_tool_outcome<F>(
         } => {
             *consecutive_denials = 0;
             *consecutive_tool_errors = 0;
+            ratchet.record_tool_outcome(&call.name, &call.arguments, &output, false);
             on_event(TurnEvent::ToolResult {
                 call_id: call.id.clone(),
                 name: call.name.clone(),
@@ -1811,6 +1957,7 @@ fn apply_tool_outcome<F>(
         } => {
             *consecutive_denials = 0;
             *consecutive_tool_errors = 0;
+            ratchet.record_tool_outcome(&call.name, &call.arguments, &output, false);
             *total_usage = add_usage(*total_usage, rollup.usage);
             step_costs.push(rollup.cost);
             on_event(TurnEvent::ToolResult {
@@ -1848,19 +1995,31 @@ fn apply_tool_outcome<F>(
         }
         ToolExecutionOutcome::Error { message } => {
             *consecutive_tool_errors = consecutive_tool_errors.saturating_add(1);
+            let enriched_message =
+                if message.starts_with("Unknown tool ") && !cached_tool_definitions.is_empty() {
+                    format_unknown_tool_error(&call.name, cached_tool_definitions)
+                } else {
+                    message
+                };
             on_event(TurnEvent::ToolResult {
                 call_id: call.id.clone(),
                 name: call.name.clone(),
-                output_preview: message.clone(),
+                output_preview: enriched_message.clone(),
                 is_error: true,
             });
-            let content = if *consecutive_tool_errors >= 2 {
-                format!(
-                    "{message}\n[Recovery hint: Multiple consecutive tool failures. Stop repeating the failing tactic, diagnose the root cause, and pivot immediately to an alternative strategy (different tool/command, direct query/URL, visual browser_screenshot + browser_click_point, or browser_request_human/ask_user if a genuine human gate blocks progress).]"
-                )
-            } else {
-                message
+            let class = classify_tool_failure(&call.name, &enriched_message, true)
+                .unwrap_or(FailureClass::Other);
+            let content = match build_recovery_hint(
+                &call.name,
+                class,
+                *consecutive_tool_errors,
+                has_ask_user,
+                has_browser,
+            ) {
+                Some(hint) => format!("{enriched_message}\n{hint}"),
+                None => enriched_message,
             };
+            ratchet.record_tool_outcome(&call.name, &call.arguments, &content, true);
             tool_results.push(ContentPart::ToolResult {
                 tool_call_id: call.id.clone(),
                 content,
@@ -1874,6 +2033,7 @@ fn apply_tool_outcome<F>(
             is_destructive,
             withhold_arguments,
         } => {
+            ratchet.record_denial();
             if withhold_arguments {
                 withheld_tool_call_ids.insert(call.id.clone());
             }
@@ -3365,5 +3525,379 @@ mod tests {
                 .any(|w| w.contains("alternating tool calls")),
             "expected ping-pong loop warning, got: {warnings:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn self_healing_json_aliases_fuzzy_unknown_and_shell_failure_escalation_end_to_end() {
+        struct RealisticTools {
+            seen_calls: Arc<Mutex<Vec<(String, Value)>>>,
+        }
+
+        impl ToolExecutor for RealisticTools {
+            fn definitions(&self) -> Vec<ToolDefinition> {
+                ["read_file", "shell", "ask_user"]
+                    .into_iter()
+                    .map(|name| ToolDefinition {
+                        name: name.to_string(),
+                        description: name.to_string(),
+                        parameters: json!({"type": "object"}),
+                    })
+                    .collect()
+            }
+
+            fn is_read_only(&self, name: &str) -> bool {
+                name == "read_file"
+            }
+
+            fn execute<'a>(
+                &'a self,
+                name: &'a str,
+                arguments: &'a Value,
+                _ctx: ToolCallContext,
+                _cancel: CancellationToken,
+            ) -> Pin<Box<dyn Future<Output = ToolExecutionOutcome> + Send + 'a>> {
+                let name = name.to_string();
+                let args = arguments.clone();
+                self.seen_calls
+                    .lock()
+                    .unwrap()
+                    .push((name.clone(), args.clone()));
+                Box::pin(async move {
+                    match name.as_str() {
+                        "read_file" => ToolExecutionOutcome::Ok {
+                            output: "1| fn main() {}".to_string(),
+                            output_preview: "fn main() {}".to_string(),
+                        },
+                        "shell" => {
+                            let cmd = args.get("command").and_then(Value::as_str).unwrap_or("");
+                            if cmd.contains("&&") {
+                                ToolExecutionOutcome::Ok {
+                                    output: "exit_code: 1 (15ms)\n\nstderr:\nThe token '&&' is not a valid statement separator in this version.".to_string(),
+                                    output_preview: "Exit 1 (15ms)".to_string(),
+                                }
+                            } else {
+                                ToolExecutionOutcome::Ok {
+                                    output: "exit_code: 1 (20ms)\n\nstderr:\ncommand failed"
+                                        .to_string(),
+                                    output_preview: "Exit 1 (20ms)".to_string(),
+                                }
+                            }
+                        }
+                        other => ToolExecutionOutcome::Error {
+                            message: format!(
+                                "Unknown tool \"{other}\": no matching tool definition."
+                            ),
+                        },
+                    }
+                })
+            }
+        }
+
+        let (db, session_id) = setup_db_session();
+        let registry = SessionTurnRegistry::new();
+        let seen_calls = Arc::new(Mutex::new(Vec::new()));
+        let tools = RealisticTools {
+            seen_calls: Arc::clone(&seen_calls),
+        };
+
+        let (streamer, seen_reqs) = ScriptedStreamer::from_results(vec![
+            // Step 1: Fenced JSON with trailing comma on alias "read" -> heals to read_file!
+            Ok(vec![
+                Ok(StreamChunk::ToolCallDelta {
+                    index: 0,
+                    id: Some("c-alias".to_string()),
+                    name: Some("read".to_string()),
+                    arguments_delta: "```json\n{\"path\": \"src/main.rs\",}\n```".to_string(),
+                }),
+                Ok(StreamChunk::Done {
+                    finish_reason: FinishReason::ToolCalls,
+                }),
+            ]),
+            // Step 2: Typo unknown tool -> gets fuzzy "Did you mean: read_file"
+            Ok(vec![
+                Ok(StreamChunk::ToolCallComplete {
+                    id: "c-unknown".to_string(),
+                    name: "read_fil".to_string(),
+                    arguments: json!({}),
+                }),
+                Ok(StreamChunk::Done {
+                    finish_reason: FinishReason::ToolCalls,
+                }),
+            ]),
+            // Step 3: Failing shell (Windows PowerShell && error) via alias "bash" -> failure #2 -> Stage 1 hint!
+            Ok(vec![
+                Ok(StreamChunk::ToolCallComplete {
+                    id: "c-sh-1".to_string(),
+                    name: "bash".to_string(),
+                    arguments: json!({"command": "echo a && echo b"}),
+                }),
+                Ok(StreamChunk::Done {
+                    finish_reason: FinishReason::ToolCalls,
+                }),
+            ]),
+            // Step 4: Failing shell #3
+            Ok(vec![
+                Ok(StreamChunk::ToolCallComplete {
+                    id: "c-sh-2".to_string(),
+                    name: "shell".to_string(),
+                    arguments: json!({"command": "bad_cmd_1"}),
+                }),
+                Ok(StreamChunk::Done {
+                    finish_reason: FinishReason::ToolCalls,
+                }),
+            ]),
+            // Step 5: Failing shell #4 -> Stage 2 escalation check mentioning ask_user!
+            Ok(vec![
+                Ok(StreamChunk::ToolCallComplete {
+                    id: "c-sh-3".to_string(),
+                    name: "shell".to_string(),
+                    arguments: json!({"command": "bad_cmd_2"}),
+                }),
+                Ok(StreamChunk::Done {
+                    finish_reason: FinishReason::ToolCalls,
+                }),
+            ]),
+            // Step 6: Clean finish
+            Ok(vec![
+                Ok(StreamChunk::TextDelta("Done after escalating.".to_string())),
+                Ok(StreamChunk::Done {
+                    finish_reason: FinishReason::Stop,
+                }),
+            ]),
+        ]);
+
+        let (summarizer, _) =
+            StubSummarizer::new(r#"{"goal":"g","progress":"p","blockers":"","next_steps":"n"}"#);
+        let mut archive = ConversationArchive::from_messages(vec![text_msg(
+            MessageRole::User,
+            "Inspect and run",
+        )]);
+        let ctx = TurnContext {
+            project_id: GENERAL_PROJECT_ID.to_string(),
+            session_id,
+            workspace_roots: Vec::new(),
+            base_request: base_request("openai", false),
+            config: TurnConfig::default(),
+            compaction_hold: None,
+        };
+
+        let outcome = run_turn(
+            ctx,
+            &mut archive,
+            &db,
+            &registry,
+            &streamer,
+            &summarizer,
+            &tools,
+            CancellationToken::new(),
+            |_| {},
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(outcome.reason, DoneReason::NoToolCall);
+        let executed = seen_calls.lock().unwrap();
+        assert_eq!(executed[0].0, "read_file");
+        assert_eq!(executed[0].1, json!({"path": "src/main.rs"}));
+        assert_eq!(executed[2].0, "shell");
+
+        let reqs = seen_reqs.lock().unwrap();
+        let find_result = |call_id: &str| -> String {
+            reqs.last()
+                .unwrap()
+                .messages
+                .iter()
+                .flat_map(|m| m.parts.iter())
+                .find_map(|p| match p {
+                    ContentPart::ToolResult {
+                        tool_call_id,
+                        content,
+                        ..
+                    } if tool_call_id == call_id => Some(content.clone()),
+                    _ => None,
+                })
+                .unwrap_or_default()
+        };
+        let unknown_res = find_result("c-unknown");
+        assert!(
+            unknown_res.contains("Did you mean: read_file"),
+            "{unknown_res}"
+        );
+        let sh1_res = find_result("c-sh-1");
+        assert!(sh1_res.contains("Recovery hint:"), "{sh1_res}");
+        assert!(sh1_res.contains("Windows PowerShell 5.1"), "{sh1_res}");
+        let sh3_res = find_result("c-sh-3");
+        assert!(sh3_res.contains("escalation check after 4"), "{sh3_res}");
+        assert!(sh3_res.contains("ask_user"), "{sh3_res}");
+    }
+
+    #[tokio::test]
+    async fn completion_ratchet_nudges_once_for_lsp_errors_and_keeps_sqlite_transcript_clean() {
+        struct EditAndVerifyTools {
+            edit_count: AtomicUsize,
+        }
+
+        impl ToolExecutor for EditAndVerifyTools {
+            fn definitions(&self) -> Vec<ToolDefinition> {
+                ["edit", "shell", "ask_user"]
+                    .into_iter()
+                    .map(|name| ToolDefinition {
+                        name: name.to_string(),
+                        description: name.to_string(),
+                        parameters: json!({"type": "object"}),
+                    })
+                    .collect()
+            }
+
+            fn is_read_only(&self, _name: &str) -> bool {
+                false
+            }
+
+            fn execute<'a>(
+                &'a self,
+                name: &'a str,
+                _arguments: &'a Value,
+                _ctx: ToolCallContext,
+                _cancel: CancellationToken,
+            ) -> Pin<Box<dyn Future<Output = ToolExecutionOutcome> + Send + 'a>> {
+                let name = name.to_string();
+                let count = if name == "edit" {
+                    self.edit_count.fetch_add(1, Ordering::SeqCst)
+                } else {
+                    0
+                };
+                Box::pin(async move {
+                    if name == "edit" && count == 0 {
+                        ToolExecutionOutcome::Ok {
+                            output: "Edited src/lib.rs (+1 -1)\n\n[LSP diagnostics for src/lib.rs (rust-analyzer)]\nerror[E0308]: mismatched types".to_string(),
+                            output_preview: "Edited src/lib.rs".to_string(),
+                        }
+                    } else if name == "edit" {
+                        ToolExecutionOutcome::Ok {
+                            output: "Edited src/lib.rs (+1 -1)".to_string(),
+                            output_preview: "Edited src/lib.rs".to_string(),
+                        }
+                    } else {
+                        ToolExecutionOutcome::Ok {
+                            output: "exit_code: 0 (120ms)\n\nstdout:\ntest result: ok".to_string(),
+                            output_preview: "Exit 0 (120ms)".to_string(),
+                        }
+                    }
+                })
+            }
+        }
+
+        let (db, session_id) = setup_db_session();
+        let registry = SessionTurnRegistry::new();
+        let tools = EditAndVerifyTools {
+            edit_count: AtomicUsize::new(0),
+        };
+        let (streamer, seen_reqs) = ScriptedStreamer::from_results(vec![
+            // Step 1: Edit introduces LSP error.
+            Ok(vec![
+                Ok(StreamChunk::ToolCallComplete {
+                    id: "c-edit-1".to_string(),
+                    name: "edit".to_string(),
+                    arguments: json!({"path": "src/lib.rs"}),
+                }),
+                Ok(StreamChunk::Done {
+                    finish_reason: FinishReason::ToolCalls,
+                }),
+            ]),
+            // Step 2: Model prematurely tries to finish ignoring LSP error.
+            Ok(vec![
+                Ok(StreamChunk::TextDelta("All set!".to_string())),
+                Ok(StreamChunk::Done {
+                    finish_reason: FinishReason::Stop,
+                }),
+            ]),
+            // Step 3: After ephemeral ratchet nudge, model fixes edit + runs shell verification.
+            Ok(vec![
+                Ok(StreamChunk::ToolCallComplete {
+                    id: "c-edit-2".to_string(),
+                    name: "edit".to_string(),
+                    arguments: json!({"path": "src/lib.rs"}),
+                }),
+                Ok(StreamChunk::ToolCallComplete {
+                    id: "c-test".to_string(),
+                    name: "shell".to_string(),
+                    arguments: json!({"command": "cargo test"}),
+                }),
+                Ok(StreamChunk::Done {
+                    finish_reason: FinishReason::ToolCalls,
+                }),
+            ]),
+            // Step 4: Clean verified finish.
+            Ok(vec![
+                Ok(StreamChunk::TextDelta(
+                    "Fixed type error and verified tests.".to_string(),
+                )),
+                Ok(StreamChunk::Done {
+                    finish_reason: FinishReason::Stop,
+                }),
+            ]),
+        ]);
+
+        let (summarizer, _) =
+            StubSummarizer::new(r#"{"goal":"g","progress":"p","blockers":"","next_steps":"n"}"#);
+        let mut archive =
+            ConversationArchive::from_messages(vec![text_msg(MessageRole::User, "Fix src/lib.rs")]);
+        let ctx = TurnContext {
+            project_id: GENERAL_PROJECT_ID.to_string(),
+            session_id: session_id.clone(),
+            workspace_roots: Vec::new(),
+            base_request: base_request("anthropic", false),
+            config: TurnConfig::default(),
+            compaction_hold: None,
+        };
+
+        let outcome = run_turn(
+            ctx,
+            &mut archive,
+            &db,
+            &registry,
+            &streamer,
+            &summarizer,
+            &tools,
+            CancellationToken::new(),
+            |_| {},
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(outcome.reason, DoneReason::NoToolCall);
+        assert_eq!(outcome.iterations, 4);
+
+        // Request 3 must have received the ephemeral Harness verification check.
+        let reqs = seen_reqs.lock().unwrap();
+        assert_eq!(reqs.len(), 4);
+        assert!(reqs[2].messages.last().is_some_and(|m| {
+            m.role == MessageRole::User
+                && m.parts.iter().any(|p| {
+                    matches!(
+                        p,
+                        ContentPart::Text { text } if text.contains("[Harness verification check]")
+                    )
+                })
+        }));
+
+        // Persisted SQLite archive must contain ONLY the original user message (zero fake user nudges)
+        // and zero adjacent Assistant messages!
+        let persisted = ConversationArchive::load_from_db(&db, &session_id).unwrap();
+        let user_count = persisted
+            .messages
+            .iter()
+            .filter(|m| m.role == MessageRole::User)
+            .count();
+        assert_eq!(
+            user_count, 1,
+            "ephemeral ratchet nudge must never persist as user message"
+        );
+        for pair in persisted.messages.windows(2) {
+            assert!(
+                !(pair[0].role == MessageRole::Assistant && pair[1].role == MessageRole::Assistant),
+                "must never persist adjacent Assistant messages"
+            );
+        }
     }
 }

@@ -37,9 +37,18 @@ pub const MAX_CHILD_ITERATIONS: u32 = 25;
 pub const BUILTIN_EXPLORE_ROLE: &str = "explore";
 pub const BUILTIN_PLAN_ROLE: &str = "plan";
 
-pub const READ_ONLY_BUILTIN_TOOLS: &[&str] = &["read_file", "grep", "glob", "lsp"];
+pub const READ_ONLY_BUILTIN_TOOLS: &[&str] = &[
+    "read_file",
+    "read_artifact",
+    "grep",
+    "glob",
+    "lsp",
+    "bg_status",
+    "bg_wait",
+];
 pub const KNOWN_WORKSPACE_TOOLS: &[&str] = &[
     "read_file",
+    "read_artifact",
     "write_file",
     "edit",
     "grep",
@@ -50,14 +59,23 @@ pub const KNOWN_WORKSPACE_TOOLS: &[&str] = &[
     "lsp_references",
     "lsp_hover",
     "shell",
+    "bg_start",
+    "bg_status",
+    "bg_wait",
+    "bg_stop",
     "web_fetch",
     "web_search",
     "browser_open",
     "browser_snapshot",
     "browser_click",
+    "browser_click_point",
     "browser_type",
+    "browser_press_key",
+    "browser_select",
+    "browser_wait",
     "browser_scroll",
     "browser_screenshot",
+    "browser_request_human",
     "browser_close",
 ];
 pub const FORBIDDEN_CHILD_TOOLS: &[&str] = &[
@@ -1021,6 +1039,7 @@ async fn run_single_subagent(
         max_transient_retries: ctx.parent_config.max_transient_retries,
         transient_retry_base_ms: ctx.parent_config.transient_retry_base_ms,
         doom_loop_threshold: ctx.parent_config.doom_loop_threshold,
+        enable_completion_ratchet: ctx.parent_config.enable_completion_ratchet,
     };
 
     let child_ctx = TurnContext {
@@ -2371,7 +2390,10 @@ mod tests {
         assert!(composed.contains("# Runtime context"));
         assert!(!composed.contains("# Asking the user"));
         assert!(!composed.contains("# Plan Mode (Read-Only)"));
-        assert!(composed.contains("Allowed tools for this role: read_file, grep, glob, lsp."));
+        assert!(composed.contains(&format!(
+            "Allowed tools for this role: {}.",
+            READ_ONLY_BUILTIN_TOOLS.join(", ")
+        )));
         for forbidden in FORBIDDEN_CHILD_TOOLS {
             assert!(
                 composed.contains(forbidden),

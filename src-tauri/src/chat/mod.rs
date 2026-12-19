@@ -9,13 +9,13 @@ use base64::Engine;
 use serde::{Deserialize, Serialize};
 use seri_core::{
     build_stable_tier, build_system_prompt, build_volatile_tier, compact_conversation,
-    current_local_date, detect_git_branch, load_agents_md, run_turn_with_guard,
-    todo_list_from_messages, AgentRegistry, CompactionHold, CompactionOutcome, ConversationArchive,
-    DeltaCoalescer, DoneReason, InterruptResponse, MaxDuration, ModelStreamer, NoopToolExecutor,
-    PromptMode, PromptTiers, ProviderModelStreamer, ProviderSummaryGenerator, RuntimePromptContext,
-    SubagentRouteResolver, SummaryGenerator, SummaryRequest, TodoItem, ToolExecutor,
-    TrajectoryTurnMeta, TurnConfig, TurnContext, TurnEvent, ASK_USER_OVERLAY,
-    DEFAULT_PRESERVE_RECENT_TOKENS, PLAN_MODE_OVERLAY,
+    current_local_date, current_local_timezone_offset, detect_git_branch, detect_user_home_dir,
+    load_agents_md, run_turn_with_guard, todo_list_from_messages, AgentRegistry, CompactionHold,
+    CompactionOutcome, ConversationArchive, DeltaCoalescer, DoneReason, InterruptResponse,
+    MaxDuration, ModelStreamer, NoopToolExecutor, PromptMode, PromptTiers, ProviderModelStreamer,
+    ProviderSummaryGenerator, RuntimePromptContext, SubagentRouteResolver, SummaryGenerator,
+    SummaryRequest, TodoItem, ToolExecutor, TrajectoryTurnMeta, TurnConfig, TurnContext, TurnEvent,
+    ASK_USER_OVERLAY, DEFAULT_PRESERVE_RECENT_TOKENS, PLAN_MODE_OVERLAY,
 };
 use seri_extensions::{
     render_always_rules_tier, render_skills_tier, HookRunner, RuleInjector, RULE_MARKER_OPEN,
@@ -573,6 +573,8 @@ where
         PromptMode::Interactive
     };
     let local_date = current_local_date();
+    let local_tz = current_local_timezone_offset();
+    let user_home = detect_user_home_dir();
     let git_branch = detect_git_branch(&workspace_roots);
 
     let turn_model_tier = target.model_tier;
@@ -582,11 +584,14 @@ where
         session_context,
         volatile: build_volatile_tier(&RuntimePromptContext {
             model_display_name: &target.model_display_name,
+            model_tier: Some(turn_model_tier),
             platform: std::env::consts::OS,
             local_date: Some(&local_date),
+            local_timezone: Some(&local_tz),
             project_name: Some(&project.name),
             project_kind: Some(project.kind.as_str()),
             workspace_roots: &workspace_roots,
+            user_home_dir: user_home.as_deref(),
             git_branch: git_branch.as_deref(),
             permission_mode: Some(effective_policy.mode.as_str()),
             memory: memory_tier.as_deref(),

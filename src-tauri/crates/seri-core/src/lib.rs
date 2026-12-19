@@ -6,6 +6,7 @@ pub mod compaction;
 pub mod coordinator;
 pub mod error;
 pub mod events;
+pub mod harness;
 pub mod history;
 pub mod interrupt;
 pub mod loop_engine;
@@ -46,6 +47,15 @@ pub use coordinator::{
 };
 pub use error::CoreError;
 pub use events::{DenialKind, DoneReason, TurnEvent};
+pub use harness::{
+    build_loop_break_message, build_recovery_hint, classify_tool_failure,
+    detect_browser_captcha_or_bot_wall, extract_shell_exit_code, format_active_todo_reminder,
+    format_unknown_tool_error, is_code_file_path, is_logical_tool_failure,
+    is_powershell_syntax_or_posix_error, is_web_fetch_blocked_output, output_has_lsp_errors,
+    repair_tool_arguments_json, repair_tool_arguments_value, resolve_tool_name_alias,
+    suggest_closest_tools, CompletionRatchetState, FailureClass, MAX_COMPLETION_NUDGES,
+    TODO_RECITATION_INTERVAL_ITERS,
+};
 pub use history::{
     close_unanswered_tool_calls, drop_incomplete_tool_calls, estimate_tokens,
     estimate_window_tokens, strip_unsupported_images, trim_oversized_messages, CompactCursor,
@@ -86,8 +96,8 @@ pub use plan::{
 };
 pub use prompt::{
     build_session_context_tier, build_stable_tier, build_system_prompt, build_volatile_tier,
-    current_local_date, detect_git_branch, load_agents_md, PromptMode, PromptTiers,
-    RuntimePromptContext,
+    current_local_date, current_local_timezone_offset, detect_git_branch, detect_user_home_dir,
+    load_agents_md, PromptMode, PromptTiers, RuntimePromptContext,
 };
 pub use reflex::{
     compile_reflex_from_messages, compute_reflex_signature, compute_step_sequence_signature,
