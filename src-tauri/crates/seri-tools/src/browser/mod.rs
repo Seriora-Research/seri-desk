@@ -1671,4 +1671,287 @@ mod tests {
             "expected Emulation.clearDeviceMetricsOverride in visible mode"
         );
     }
+
+    #[test]
+    fn ax_snapshot_strips_pua_icons_deduplicates_ancestor_text_and_collapses_closed_selects() {
+        let mut nodes = vec![
+            json!({
+                "nodeId": "root",
+                "ignored": false,
+                "role": { "value": "RootWebArea" },
+                "name": { "value": "Flights" },
+                "childIds": ["icon_only", "link1", "closed_sel", "open_sel"]
+            }),
+            json!({
+                "nodeId": "icon_only",
+                "ignored": false,
+                "role": { "value": "StaticText" },
+                "name": { "value": "\u{F113}" },
+                "childIds": []
+            }),
+            json!({
+                "nodeId": "link1",
+                "ignored": false,
+                "role": { "value": "link" },
+                "name": { "value": "\u{F095} Ventas 0810-220-1031" },
+                "backendDOMNodeId": 10,
+                "childIds": ["link1_t1", "link1_t2", "link1_comma"]
+            }),
+            json!({
+                "nodeId": "link1_t1",
+                "ignored": false,
+                "role": { "value": "StaticText" },
+                "name": { "value": "Ventas" },
+                "childIds": []
+            }),
+            json!({
+                "nodeId": "link1_t2",
+                "ignored": false,
+                "role": { "value": "StaticText" },
+                "name": { "value": "0810-220-1031" },
+                "childIds": []
+            }),
+            json!({
+                "nodeId": "link1_comma",
+                "ignored": false,
+                "role": { "value": "StaticText" },
+                "name": { "value": "," },
+                "childIds": []
+            }),
+            json!({
+                "nodeId": "closed_sel",
+                "ignored": false,
+                "role": { "value": "combobox" },
+                "name": { "value": "Country" },
+                "backendDOMNodeId": 20,
+                "childIds": ["c1", "c2", "c3", "c4", "c5", "c6", "c7", "c8", "c9"]
+            }),
+            json!({
+                "nodeId": "open_sel",
+                "ignored": false,
+                "role": { "value": "combobox" },
+                "name": { "value": "Airport" },
+                "properties": [{ "name": "expanded", "value": { "value": true } }],
+                "backendDOMNodeId": 30,
+                "childIds": ["o1", "o2", "o3", "o4", "o5", "o6", "o7"]
+            }),
+        ];
+        for i in 1..=9 {
+            let mut props = Vec::new();
+            if i == 9 {
+                props.push(json!({ "name": "selected", "value": { "value": true } }));
+            }
+            nodes.push(json!({
+                "nodeId": format!("c{i}"),
+                "ignored": false,
+                "role": { "value": "option" },
+                "name": { "value": format!("Country {i}") },
+                "properties": props,
+                "backendDOMNodeId": 100 + i,
+                "childIds": []
+            }));
+        }
+        for i in 1..=7 {
+            nodes.push(json!({
+                "nodeId": format!("o{i}"),
+                "ignored": false,
+                "role": { "value": "option" },
+                "name": { "value": format!("Tokyo Option {i}") },
+                "backendDOMNodeId": 200 + i,
+                "childIds": []
+            }));
+        }
+
+        let (tree, _refs, _count, truncated) = build_ax_snapshot(&nodes, 4_000);
+        assert!(!truncated);
+        assert!(!tree.contains('\u{F113}'), "PUA icon leaked: {tree}");
+        assert!(!tree.contains('\u{F095}'), "PUA icon leaked: {tree}");
+        assert!(
+            tree.contains("[e1] link \"Ventas 0810-220-1031\""),
+            "{tree}"
+        );
+        assert!(!tree.contains("StaticText \"Ventas\""), "{tree}");
+        assert!(!tree.contains("StaticText \"0810-220-1031\""), "{tree}");
+        assert!(tree.contains("Country 9"), "selected option kept: {tree}");
+        assert!(
+            tree.contains("(+2 more options; use browser_select on [e2])"),
+            "closed combobox should collapse non-selected options: {tree}"
+        );
+        assert!(
+            tree.contains("Tokyo Option 7"),
+            "expanded combobox must keep all options: {tree}"
+        );
+    }
+
+    #[tokio::test]
+    async fn sub_iframe_dns_failure_does_not_abort_valid_top_level_navigation_and_wait_rejects_impossible_args(
+    ) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let ws_url = format!("ws://{addr}/devtools/page/subframe-test");
+        let failed_ids: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let failed_ids_c = Arc::clone(&failed_ids);
+
+        let server_task = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+            let (mut write, mut read) = ws.split();
+
+            while let Some(Ok(Message::Text(text))) = read.next().await {
+                let req: Value = serde_json::from_str(&text).unwrap();
+                let id = req.get("id").and_then(Value::as_u64).unwrap();
+                let method = req.get("method").and_then(Value::as_str).unwrap_or("");
+                match method {
+                    "Page.getFrameTree" => {
+                        write
+                            .send(Message::Text(
+                                json!({ "id": id, "result": { "frameTree": { "frame": { "id": "main-frame-1" } } } })
+                                    .to_string()
+                                    .into(),
+                            ))
+                            .await
+                            .unwrap();
+                    }
+                    "Page.navigate" => {
+                        write
+                            .send(Message::Text(
+                                json!({ "id": id, "result": { "frameId": "main-frame-1" } })
+                                    .to_string()
+                                    .into(),
+                            ))
+                            .await
+                            .unwrap();
+                        // Hidden sub-iframe probes an unresolvable host like __bridge_loaded__.
+                        write
+                            .send(Message::Text(
+                                json!({
+                                    "method": "Fetch.requestPaused",
+                                    "params": {
+                                        "requestId": "req-subframe-bridge",
+                                        "frameId": "sub-iframe-99",
+                                        "request": { "url": "https://__bridge_loaded__/" },
+                                        "resourceType": "Document"
+                                    }
+                                })
+                                .to_string()
+                                .into(),
+                            ))
+                            .await
+                            .unwrap();
+                        tokio::time::sleep(Duration::from_millis(60)).await;
+                        write
+                            .send(Message::Text(
+                                json!({ "method": "Page.loadEventFired", "params": {} })
+                                    .to_string()
+                                    .into(),
+                            ))
+                            .await
+                            .unwrap();
+                    }
+                    "Fetch.failRequest" => {
+                        if let Some(rid) = req.pointer("/params/requestId").and_then(Value::as_str)
+                        {
+                            failed_ids_c.lock().unwrap().push(rid.to_string());
+                        }
+                        write
+                            .send(Message::Text(
+                                json!({ "id": id, "result": {} }).to_string().into(),
+                            ))
+                            .await
+                            .unwrap();
+                    }
+                    "Runtime.evaluate" => {
+                        let expr = req
+                            .pointer("/params/expression")
+                            .and_then(Value::as_str)
+                            .unwrap_or("");
+                        let val = if expr.contains("innerText") {
+                            json!("Airline fallback visible text")
+                        } else {
+                            json!({ "url": "http://127.0.0.1:4173/airline", "title": "Airline Home" })
+                        };
+                        write
+                            .send(Message::Text(
+                                json!({ "id": id, "result": { "result": { "value": val } } })
+                                    .to_string()
+                                    .into(),
+                            ))
+                            .await
+                            .unwrap();
+                    }
+                    "Accessibility.getFullAXTree" => {
+                        write
+                            .send(Message::Text(
+                                json!({ "id": id, "result": { "nodes": [] } })
+                                    .to_string()
+                                    .into(),
+                            ))
+                            .await
+                            .unwrap();
+                    }
+                    _ => {
+                        write
+                            .send(Message::Text(
+                                json!({ "id": id, "result": {} }).to_string().into(),
+                            ))
+                            .await
+                            .unwrap();
+                    }
+                }
+            }
+        });
+
+        let client = CdpClient::connect(&ws_url, Duration::from_secs(5))
+            .await
+            .unwrap();
+        client.enable_domains(true).await.unwrap();
+
+        let page = client
+            .navigate("http://127.0.0.1:4173/airline")
+            .await
+            .expect("sub-iframe DNS failure must not abort valid main-frame navigation");
+        assert_eq!(page.title, "Airline Home");
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while !failed_ids
+            .lock()
+            .unwrap()
+            .contains(&"req-subframe-bridge".to_string())
+        {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "sub-iframe request must still fail closed via Fetch.failRequest"
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+
+        // Identical text and text_gone fails fast with InvalidInput.
+        let wait_err = client
+            .wait_for(
+                Some("Loading"),
+                Some("loading"),
+                None,
+                5_000,
+                &CancellationToken::new(),
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(wait_err, crate::ToolError::InvalidInput(_)),
+            "expected InvalidInput for contradictory wait_for args, got {wait_err:?}"
+        );
+
+        // Empty AXTree falls back cleanly to visible body text.
+        let manager = BrowserManager::default();
+        manager
+            .register_session_for_test("sess-fallback", client, None)
+            .await;
+        let snap = manager.snapshot("sess-fallback").await.unwrap();
+        assert!(
+            snap.tree_text.contains("Airline fallback visible text"),
+            "expected visible text fallback when AXTree is empty: {}",
+            snap.tree_text
+        );
+        server_task.abort();
+    }
 }
