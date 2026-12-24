@@ -15,6 +15,7 @@ import {
   type LucideIcon,
   MessageSquare,
   MessageSquarePlus,
+  Mic,
   Network,
   Plug,
   RotateCcw,
@@ -427,6 +428,17 @@ export function CommandPalette() {
         icon: Settings,
         onSelect: () => {
           openSettings("general");
+        },
+      },
+      {
+        id: "action-voice-settings",
+        group: "Actions",
+        label: "Voice Input Settings",
+        subtitle: "Configure offline Whisper models, microphone, language, and dictation shortcut",
+        keywords: "voice microphone whisper speech dictation transcribe stt audio",
+        icon: Mic,
+        onSelect: () => {
+          openSettings("extensions", "voice");
         },
       },
       {

@@ -26,6 +26,7 @@ pub mod reflex;
 pub mod settings;
 pub mod state;
 pub mod swarm;
+pub mod voice;
 pub mod wakelock;
 
 pub use commands::{app_info, AppInfo};
@@ -218,6 +219,17 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             commands::get_background_process_logs,
             commands::stop_background_process,
             commands::dismiss_background_process,
+            commands::get_voice_config,
+            commands::save_voice_config,
+            commands::list_audio_input_devices,
+            commands::get_voice_session_state,
+            commands::start_voice_recording,
+            commands::stop_voice_recording,
+            commands::cancel_voice_recording,
+            commands::download_voice_model,
+            commands::cancel_voice_download,
+            commands::delete_voice_model,
+            commands::unload_voice_model,
         ])
         .typ::<crate::reflex::ReflexRunEvent>()
         .typ::<seri_core::ModeProgressEvent>()
@@ -225,6 +237,8 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
         .typ::<recovery::RecoveryStateSnapshot>()
         .typ::<recovery::WakeLockChangedPayload>()
         .typ::<seri_tools::BackgroundProcessSummary>()
+        .typ::<seri_voice::VoiceSessionEvent>()
+        .typ::<seri_voice::VoiceDownloadProgressEvent>()
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -267,6 +281,7 @@ pub fn run() {
                         let acp = state.acp.clone();
                         let lsp = state.lsp.clone();
                         let browser = state.browser.clone();
+                        let voice = state.voice.clone();
                         let screencast_tasks = state.browser_screencast_tasks.clone();
                         let trajectories = state.trajectories.clone();
                         if let Some(splash) = window.app_handle().get_webview_window("splash") {
@@ -276,6 +291,7 @@ pub fn run() {
                             for (_, handle) in screencast_tasks.lock().await.drain() {
                                 handle.abort();
                             }
+                            voice.shutdown().await;
                             trajectories.shutdown().await;
                             acp.shutdown().await;
                             lsp.shutdown_all().await;

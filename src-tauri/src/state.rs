@@ -24,12 +24,14 @@ use seri_tools::{
     BackgroundProcessManager, BrowserConfig, BrowserManager, CheckpointStore, EolCache, LspConfig,
     LspManager,
 };
+use seri_voice::VoiceManager;
 use tauri::http::{header, Response, StatusCode};
 use tauri::Manager;
 use tokio_util::sync::CancellationToken;
 
 use crate::acp::AcpRuntimeManager;
 use crate::recovery::{RecoveryManager, WakeLockChangedPayload, WAKE_LOCK_CHANGED_EVENT};
+use crate::voice::{VOICE_DOWNLOAD_PROGRESS_EVENT, VOICE_SESSION_EVENT};
 use crate::wakelock::WakeLockManager;
 
 pub const SERI_DATA_DIR_ENV: &str = "SERI_DATA_DIR";
@@ -267,6 +269,7 @@ pub struct AppState {
     pub wake_lock: WakeLockManager,
     pub recovery: RecoveryManager,
     pub bg_processes: Arc<BackgroundProcessManager>,
+    pub voice: Arc<VoiceManager>,
 }
 
 impl AppState {
@@ -352,6 +355,33 @@ impl AppState {
             }));
         }
         let trajectories = TrajectoryRecorder::new(db.clone());
+        let voice = Arc::new(VoiceManager::new(data_dir.join("voice-models")));
+        {
+            let session_emitter = Arc::clone(&ui_events);
+            voice.set_on_session_event(Arc::new(move |evt| {
+                let emitter = session_emitter
+                    .read()
+                    .ok()
+                    .and_then(|guard| guard.as_ref().cloned());
+                if let Some(emit) = emitter {
+                    if let Ok(value) = serde_json::to_value(&evt) {
+                        emit(VOICE_SESSION_EVENT, value);
+                    }
+                }
+            }));
+            let download_emitter = Arc::clone(&ui_events);
+            voice.set_on_download_progress(Arc::new(move |evt| {
+                let emitter = download_emitter
+                    .read()
+                    .ok()
+                    .and_then(|guard| guard.as_ref().cloned());
+                if let Some(emit) = emitter {
+                    if let Ok(value) = serde_json::to_value(&evt) {
+                        emit(VOICE_DOWNLOAD_PROGRESS_EVENT, value);
+                    }
+                }
+            }));
+        }
         let state = Self {
             db,
             artifacts,
@@ -401,6 +431,7 @@ impl AppState {
             wake_lock: WakeLockManager::new(),
             recovery: RecoveryManager::new(),
             bg_processes: Arc::new(BackgroundProcessManager::new()),
+            voice,
         };
         let wl_for_bg = state.wake_lock.clone();
         state

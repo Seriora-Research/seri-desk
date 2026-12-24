@@ -67,6 +67,7 @@ export const createWorkspaceSlice: SliceCreator<WorkspaceSlice> = (ctx) => {
           client.getModelVisibility().catch(() => get().modelVisibility),
           client.getPermissionPolicy(null).catch(() => get().globalPermissionPolicy),
           client.listPendingReviews().catch(() => get().pendingReviews),
+          client.getVoiceConfig().catch(() => get().voiceConfig),
         ]).then(
           ([
             providerStatuses,
@@ -76,8 +77,9 @@ export const createWorkspaceSlice: SliceCreator<WorkspaceSlice> = (ctx) => {
             modelVisibility,
             globalPolicy,
             pendingReviews,
+            voiceConfig,
           ]) => {
-            set({
+            set((state) => ({
               providerStatuses,
               subscriptionsOverview,
               credentialAccounts,
@@ -85,7 +87,8 @@ export const createWorkspaceSlice: SliceCreator<WorkspaceSlice> = (ctx) => {
               modelVisibility,
               pendingReviews,
               globalPermissionPolicy: globalPolicy,
-            });
+              voiceConfig: state.voiceConfig ?? voiceConfig,
+            }));
             reconcileSelectedModel();
           },
         );

@@ -1,3 +1,4 @@
+import type { VoiceDownloadProgressEvent_Serialize } from "../../bindings/tauri";
 import { formatError } from "../../lib/ipc";
 import type { ExtensionsSlice, SliceCreator } from "./types";
 
@@ -11,6 +12,8 @@ export const createExtensionsSlice: SliceCreator<ExtensionsSlice> = (ctx) => {
     nextDesktopPrefsSeq,
     isDesktopPrefsSeqCurrent,
   } = ctx;
+
+  let voiceConfigSeq = 0;
 
   return {
     async refreshLspStatus() {
@@ -222,6 +225,231 @@ export const createExtensionsSlice: SliceCreator<ExtensionsSlice> = (ctx) => {
 
     async browserResizeViewport(sessionId, width, height) {
       return client.browserResizeViewport(sessionId, width, height);
+    },
+
+    async loadVoiceConfig() {
+      const seq = ++voiceConfigSeq;
+      set({ voiceConfigLoading: true });
+      try {
+        const voiceConfig = await client.getVoiceConfig();
+        if (seq === voiceConfigSeq) {
+          set({ voiceConfig, voiceConfigLoading: false });
+        } else {
+          set({ voiceConfigLoading: false });
+        }
+        return get().voiceConfig ?? voiceConfig;
+      } catch (err) {
+        set({ voiceConfigLoading: false });
+        throw err;
+      }
+    },
+
+    async saveVoiceConfig(input) {
+      const seq = ++voiceConfigSeq;
+      set({ voiceConfigLoading: true });
+      try {
+        const voiceConfig = await client.saveVoiceConfig(input);
+        if (seq === voiceConfigSeq) {
+          set({ voiceConfig, voiceConfigLoading: false });
+        } else {
+          set({ voiceConfigLoading: false });
+        }
+        return voiceConfig;
+      } catch (err) {
+        set({ voiceConfigLoading: false });
+        throw err;
+      }
+    },
+
+    async loadAudioInputDevices() {
+      set({ audioDevicesLoading: true });
+      try {
+        const audioInputDevices = await client.listAudioInputDevices();
+        set({ audioInputDevices, audioDevicesLoading: false });
+        return audioInputDevices;
+      } catch (err) {
+        set({ audioDevicesLoading: false });
+        throw err;
+      }
+    },
+
+    async getVoiceSessionState() {
+      return client.getVoiceSessionState();
+    },
+
+    async startVoiceRecording() {
+      return client.startVoiceRecording();
+    },
+
+    async stopVoiceRecording() {
+      const result = await client.stopVoiceRecording();
+      const seq = ++voiceConfigSeq;
+      void client
+        .getVoiceConfig()
+        .then((voiceConfig) => {
+          if (seq === voiceConfigSeq) {
+            set({ voiceConfig });
+          }
+        })
+        .catch(() => {});
+      return result;
+    },
+
+    async cancelVoiceRecording() {
+      return client.cancelVoiceRecording();
+    },
+
+    async downloadVoiceModel(model) {
+      voiceConfigSeq += 1;
+      set((state) => ({
+        voiceDownloadProgress: {
+          stage: "downloading",
+          model,
+          downloadedBytes: 0,
+          totalBytes:
+            state.voiceConfig?.localModels.find((m) => m.id === model)?.totalSizeBytes ?? null,
+          percent: 0,
+        },
+        voiceConfig: state.voiceConfig
+          ? {
+              ...state.voiceConfig,
+              localModels: state.voiceConfig.localModels.map((m) =>
+                m.id === model ? { ...m, downloading: true } : m,
+              ),
+            }
+          : state.voiceConfig,
+      }));
+      try {
+        const voiceConfig = await client.downloadVoiceModel(model);
+        voiceConfigSeq += 1;
+        set((state) => ({
+          voiceConfig,
+          voiceDownloadProgress:
+            state.voiceDownloadProgress?.model === model ? null : state.voiceDownloadProgress,
+        }));
+        return voiceConfig;
+      } catch (err) {
+        set((state) => ({
+          voiceConfig: state.voiceConfig
+            ? {
+                ...state.voiceConfig,
+                localModels: state.voiceConfig.localModels.map((m) =>
+                  m.id === model ? { ...m, downloading: false } : m,
+                ),
+              }
+            : state.voiceConfig,
+          voiceDownloadProgress:
+            state.voiceDownloadProgress?.model === model &&
+            state.voiceDownloadProgress.stage !== "error"
+              ? null
+              : state.voiceDownloadProgress,
+        }));
+        throw err;
+      }
+    },
+
+    async cancelVoiceDownload(model = null) {
+      const cancelled = await client.cancelVoiceDownload(model);
+      if (cancelled) {
+        voiceConfigSeq += 1;
+        set((state) => ({
+          voiceDownloadProgress:
+            model === null || state.voiceDownloadProgress?.model === model
+              ? null
+              : state.voiceDownloadProgress,
+          voiceConfig: state.voiceConfig
+            ? {
+                ...state.voiceConfig,
+                localModels: state.voiceConfig.localModels.map((m) =>
+                  model === null || m.id === model ? { ...m, downloading: false } : m,
+                ),
+              }
+            : state.voiceConfig,
+        }));
+      }
+      return cancelled;
+    },
+
+    async deleteVoiceModel(model) {
+      const seq = ++voiceConfigSeq;
+      const voiceConfig = await client.deleteVoiceModel(model);
+      if (seq === voiceConfigSeq) {
+        set({ voiceConfig });
+      }
+      return voiceConfig;
+    },
+
+    async unloadVoiceModel() {
+      const unloaded = await client.unloadVoiceModel();
+      if (unloaded) {
+        voiceConfigSeq += 1;
+        set((state) => ({
+          voiceConfig: state.voiceConfig
+            ? {
+                ...state.voiceConfig,
+                localModels: state.voiceConfig.localModels.map((m) => ({
+                  ...m,
+                  loaded: false,
+                })),
+              }
+            : state.voiceConfig,
+        }));
+      }
+      return unloaded;
+    },
+
+    handleVoiceDownloadProgress(event) {
+      const normalized: VoiceDownloadProgressEvent_Serialize =
+        event.stage === "downloading"
+          ? {
+              stage: "downloading",
+              model: event.model,
+              downloadedBytes: event.downloadedBytes,
+              totalBytes: event.totalBytes ?? null,
+              percent: event.percent ?? null,
+            }
+          : event;
+
+      set((state) => {
+        const nextConfig = state.voiceConfig
+          ? {
+              ...state.voiceConfig,
+              localModels: state.voiceConfig.localModels.map((m) => {
+                if (m.id !== normalized.model) return m;
+                if (normalized.stage === "downloading" || normalized.stage === "verifying") {
+                  return { ...m, downloading: true };
+                }
+                if (normalized.stage === "ready") {
+                  return {
+                    ...m,
+                    downloading: false,
+                    installed: true,
+                    diskSizeBytes: m.totalSizeBytes,
+                  };
+                }
+                return { ...m, downloading: false };
+              }),
+            }
+          : state.voiceConfig;
+
+        return {
+          voiceConfig: nextConfig,
+          voiceDownloadProgress:
+            normalized.stage === "ready" || normalized.stage === "cancelled"
+              ? state.voiceDownloadProgress?.model === normalized.model
+                ? null
+                : state.voiceDownloadProgress
+              : normalized,
+        };
+      });
+    },
+
+    subscribeVoiceSessionEvents(listener) {
+      return client.subscribeVoiceSessionEvents(listener);
+    },
+
+    subscribeVoiceDownloadProgress(listener) {
+      return client.subscribeVoiceDownloadProgress(listener);
     },
 
     async loadPermissionPolicy(projectId = null) {

@@ -8,6 +8,7 @@ import {
   ListChecks,
   type LucideIcon,
   MessageSquare,
+  Mic,
   Network,
   Plus,
   Shield,
@@ -39,6 +40,7 @@ import {
   type ComposerDraftRequest,
   useAppSelector,
 } from "../../stores/appStore";
+import { ComposerVoiceBar, ComposerVoiceErrorBar } from "./ComposerVoiceBar";
 import { MAX_IMAGE_BYTES, type SelectedModel } from "./chatModels";
 import { ModelSwitcher } from "./ModelSwitcher";
 import { PermissionSwitcher } from "./PermissionSwitcher";
@@ -51,6 +53,7 @@ import {
   type SlashCommandDef,
   type SlashCommandIcon,
 } from "./slashCommands";
+import { useComposerVoice } from "./useComposerVoice";
 
 const SLASH_COMMAND_ICONS: Record<SlashCommandIcon, LucideIcon> = {
   plan: ListChecks,
@@ -348,11 +351,13 @@ const ComposerDraftSection = memo(function ComposerDraftSection({
 
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const mirrorRef = useRef<HTMLDivElement>(null);
+  const draftRef = useRef(draft);
+  draftRef.current = draft;
   const lastLineCountRef = useRef(1);
   const resizeRafRef = useRef<number | null>(null);
 
-  const lastScopeKeyRef = useRef(`${activeProjectId}:${activeSessionId ?? ""}`);
-  const currentScopeKey = `${activeProjectId}:${activeSessionId ?? ""}`;
+  const currentScopeKey = `${activeProjectId}:${activeSessionId ?? "new"}`;
+  const lastScopeKeyRef = useRef(currentScopeKey);
   useEffect(() => {
     if (lastScopeKeyRef.current !== currentScopeKey) {
       lastScopeKeyRef.current = currentScopeKey;
@@ -660,14 +665,33 @@ const ComposerDraftSection = memo(function ComposerDraftSection({
     [scheduleFallbackResize],
   );
 
-  const handleSubmit = async () => {
-    if (turnActive) return;
-    const trimmed = draft.trim();
+  const handleSubmit = async (overrideDraft?: string): Promise<boolean> => {
+    if (turnActive) return false;
+    const rawText = overrideDraft !== undefined ? overrideDraft : draft;
+    const trimmed = rawText.trim();
     const { attachments: currentAttachments, pendingFiles: currentPendingFiles } = getAttachments();
     if (trimmed.length === 0 && currentAttachments.length === 0 && currentPendingFiles.length === 0)
-      return;
+      return false;
 
-    if (activeSwarmRunning && activeSessionId && trimmed.length > 0 && !parsedSlash.command) {
+    const effectiveParsedSlash =
+      overrideDraft !== undefined ? parseSlashInput(rawText, slashCommands) : parsedSlash;
+    const effectiveDirectMail = (() => {
+      if (overrideDraft === undefined) return parsedDirectMail;
+      const match = /^@([a-zA-Z0-9_-]+)\s+([\s\S]+)$/.exec(trimmed);
+      if (!match) return null;
+      const handle = (match[1] ?? "").toLowerCase();
+      const body = (match[2] ?? "").trim();
+      const target = peerAgents.find((s) => s.agentName?.toLowerCase() === handle);
+      if (!target || !body) return null;
+      return { target, handle, body };
+    })();
+
+    if (
+      activeSwarmRunning &&
+      activeSessionId &&
+      trimmed.length > 0 &&
+      !effectiveParsedSlash.command
+    ) {
       resetDraft();
       const mention = /^@([a-zA-Z0-9_-]+)\s+([\s\S]+)$/.exec(trimmed);
       const targetHandle = mention?.[1] ? mention[1] : "all";
@@ -679,7 +703,7 @@ const ComposerDraftSection = memo(function ComposerDraftSection({
           2400,
         );
       }
-      return;
+      return true;
     }
 
     if (selectedMentionTarget && trimmed.length > 0) {
@@ -704,16 +728,16 @@ const ComposerDraftSection = memo(function ComposerDraftSection({
       if (res) {
         onShowNotice(`Sent to ${targetDisplay}`, 2200);
       }
-      return;
+      return true;
     }
 
-    if (parsedDirectMail) {
+    if (effectiveDirectMail) {
       resetDraft();
       const res = await sendSessionMail({
         projectId: activeProjectId,
         fromSessionId: activeSessionId,
-        target: `@${parsedDirectMail.handle}`,
-        body: parsedDirectMail.body,
+        target: `@${effectiveDirectMail.handle}`,
+        body: effectiveDirectMail.body,
         kind: "task",
         contextRefs: [],
         wake: true,
@@ -721,19 +745,19 @@ const ComposerDraftSection = memo(function ComposerDraftSection({
         ...buildFallbackMailRoute(selectedModel, selectedEffort),
       });
       if (res) {
-        onShowNotice(`Sent to @${parsedDirectMail.handle}`, 2200);
+        onShowNotice(`Sent to @${effectiveDirectMail.handle}`, 2200);
       }
-      return;
+      return true;
     }
 
-    if (parsedSlash.command?.kind === "builtin") {
+    if (effectiveParsedSlash.command?.kind === "builtin") {
       const handled = await executeBuiltinSlash(
-        parsedSlash.command,
-        parsedSlash.args,
+        effectiveParsedSlash.command,
+        effectiveParsedSlash.args,
         currentAttachments,
         currentPendingFiles,
       );
-      if (handled) return;
+      if (handled) return true;
     }
 
     if (activePersistentRunning && activeSessionId && trimmed.length > 0) {
@@ -742,18 +766,68 @@ const ComposerDraftSection = memo(function ComposerDraftSection({
       if (steered) {
         onShowNotice(`Queued steering for Cycle ${steered.currentCycle + 1}`, 2600);
       }
-      return;
+      return true;
     }
 
-    if (!selectedModel) return;
+    if (!selectedModel) return false;
 
     const shas = currentAttachments.map((a) => a.sha256);
     resetDraft();
     clearAttachments();
     await sendMessage(trimmed, shas, currentAttachments, currentPendingFiles);
+    return true;
   };
 
-  submitRef.current = handleSubmit;
+  submitRef.current = async () => {
+    await handleSubmit();
+  };
+
+  const handleVoiceInsertText = useCallback(
+    (nextText: string, caretPos: number) => {
+      setDraft(nextText);
+      setMenuDismissed(false);
+      setSelectedMenuIdx(0);
+      window.requestAnimationFrame(() => {
+        const el = textareaRef.current;
+        if (!el) return;
+        el.focus();
+        el.setSelectionRange(caretPos, caretPos);
+        scheduleFallbackResize(el, nextText);
+      });
+    },
+    [scheduleFallbackResize],
+  );
+
+  const handleVoiceAutoSend = async (nextText: string) => handleSubmit(nextText);
+
+  const {
+    voiceState,
+    voiceEnabled,
+    autoSend: voiceAutoSend,
+    shortcutLabel: voiceShortcut,
+    levelsRef: voiceLevelsRef,
+    elapsedMsRef: voiceElapsedMsRef,
+    startedAtLocalMsRef: voiceStartedAtLocalMsRef,
+    starterDownloading: voiceStarterDownloading,
+    starterDownloadProgress: voiceStarterDownloadProgress,
+    startRecording: startVoiceRecording,
+    finishRecording: finishVoiceRecording,
+    cancelRecording: cancelVoiceRecording,
+    dismissError: dismissVoiceError,
+    downloadStarterModel: downloadVoiceStarterModel,
+    cancelStarterDownload: cancelVoiceStarterDownload,
+    openVoiceSettings,
+  } = useComposerVoice({
+    scopeKey: currentScopeKey,
+    turnActive,
+    draftRef,
+    textareaRef,
+    onInsertText: handleVoiceInsertText,
+    onAutoSend: handleVoiceAutoSend,
+    onShowNotice,
+  });
+
+  const voiceActive = voiceState.phase !== "idle";
 
   const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (event.nativeEvent.isComposing) {
@@ -959,6 +1033,16 @@ const ComposerDraftSection = memo(function ComposerDraftSection({
         </div>
       )}
 
+      <ComposerVoiceErrorBar
+        error={voiceState.phase === "idle" ? voiceState.error : null}
+        starterDownloading={voiceStarterDownloading}
+        starterDownloadProgress={voiceStarterDownloadProgress}
+        onDownloadStarter={() => void downloadVoiceStarterModel()}
+        onCancelDownload={() => void cancelVoiceStarterDownload()}
+        onOpenSettings={openVoiceSettings}
+        onDismiss={dismissVoiceError}
+      />
+
       <div className="px-3.5 pt-3 pb-1">
         {selectedMentionTarget && (
           <div className="mb-1.5 flex items-center gap-1.5">
@@ -1008,6 +1092,7 @@ const ComposerDraftSection = memo(function ComposerDraftSection({
             ref={textareaRef}
             rows={1}
             value={draft}
+            readOnly={voiceActive}
             data-testid="chat-input"
             aria-label="Message input"
             placeholder={
@@ -1043,36 +1128,64 @@ const ComposerDraftSection = memo(function ComposerDraftSection({
       </div>
 
       <div className="flex flex-wrap items-center justify-between gap-2 px-2.5 pt-1 pb-2.5">
-        {leftToolbar}
+        {voiceState.phase !== "idle" ? (
+          <ComposerVoiceBar
+            voiceState={voiceState}
+            levelsRef={voiceLevelsRef}
+            elapsedMsRef={voiceElapsedMsRef}
+            startedAtLocalMsRef={voiceStartedAtLocalMsRef}
+            autoSend={voiceAutoSend}
+            turnActive={turnActive}
+            onFinish={(forceInsertOnly) => void finishVoiceRecording(forceInsertOnly)}
+            onCancel={() => void cancelVoiceRecording()}
+            onCancelTurn={onCancelTurn}
+          />
+        ) : (
+          <>
+            {leftToolbar}
 
-        <div className="flex items-center gap-1.5">
-          {permissionSwitcher}
-          {turnActive ? (
-            <button
-              type="button"
-              data-testid="chat-stop-btn"
-              aria-label="Stop generating"
-              title="Stop generating"
-              onClick={onCancelTurn}
-              className="ds-border ds-focus-ring inline-flex h-7 items-center gap-1.5 rounded-[6px] bg-[var(--ds-danger-bg)] px-2.5 text-xs font-medium text-[var(--ds-danger-text)] transition-colors hover:bg-[var(--ds-danger-bg-hover)]"
-            >
-              <Square className="h-3 w-3 fill-current" strokeWidth={1.5} />
-              <span>Stop</span>
-            </button>
-          ) : (
-            <button
-              type="button"
-              disabled={!canSend}
-              data-testid="chat-send-btn"
-              aria-label="Send message"
-              title="Send message (Enter)"
-              onClick={() => void handleSubmit()}
-              className="ds-focus-ring inline-flex h-7 w-7 items-center justify-center rounded-[6px] bg-[var(--ds-bg-inverted)] text-[var(--ds-text-inverted)] transition-colors hover:bg-[var(--ds-bg-inverted-hover)] disabled:pointer-events-none disabled:bg-[var(--ds-bg-recessed)] disabled:text-[var(--ds-text-muted)]"
-            >
-              <ArrowUp className="h-3.5 w-3.5" strokeWidth={2} />
-            </button>
-          )}
-        </div>
+            <div className="flex items-center gap-1.5">
+              {permissionSwitcher}
+              {voiceEnabled && (
+                <button
+                  type="button"
+                  data-testid="chat-voice-btn"
+                  aria-label="Voice input"
+                  title={`Voice input (${voiceShortcut})`}
+                  onClick={() => void startVoiceRecording()}
+                  className="ds-focus-ring inline-flex h-7 w-7 items-center justify-center rounded-[6px] text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
+                >
+                  <Mic className="h-3.5 w-3.5" strokeWidth={1.5} />
+                </button>
+              )}
+              {turnActive ? (
+                <button
+                  type="button"
+                  data-testid="chat-stop-btn"
+                  aria-label="Stop generating"
+                  title="Stop generating"
+                  onClick={onCancelTurn}
+                  className="ds-border ds-focus-ring inline-flex h-7 items-center gap-1.5 rounded-[6px] bg-[var(--ds-danger-bg)] px-2.5 text-xs font-medium text-[var(--ds-danger-text)] transition-colors hover:bg-[var(--ds-danger-bg-hover)]"
+                >
+                  <Square className="h-3 w-3 fill-current" strokeWidth={1.5} />
+                  <span>Stop</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={!canSend}
+                  data-testid="chat-send-btn"
+                  aria-label="Send message"
+                  title="Send message (Enter)"
+                  onClick={() => void handleSubmit()}
+                  className="ds-focus-ring inline-flex h-7 w-7 items-center justify-center rounded-[6px] bg-[var(--ds-bg-inverted)] text-[var(--ds-text-inverted)] transition-colors hover:bg-[var(--ds-bg-inverted-hover)] disabled:pointer-events-none disabled:bg-[var(--ds-bg-recessed)] disabled:text-[var(--ds-text-muted)]"
+                >
+                  <ArrowUp className="h-3.5 w-3.5" strokeWidth={2} />
+                </button>
+              )}
+            </div>
+          </>
+        )}
       </div>
     </>
   );

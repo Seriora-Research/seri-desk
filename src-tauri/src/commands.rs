@@ -2887,6 +2887,97 @@ pub async fn get_swarm_run_by_session(
     .await
 }
 
+#[tauri::command]
+#[specta::specta]
+pub async fn get_voice_config(
+    state: State<'_, AppState>,
+) -> Result<seri_voice::VoiceConfigView, String> {
+    crate::voice::get_voice_config_impl(&state).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn save_voice_config(
+    state: State<'_, AppState>,
+    input: seri_voice::SaveVoiceConfigInput,
+) -> Result<seri_voice::VoiceConfigView, String> {
+    crate::voice::save_voice_config_impl(&state, input).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn list_audio_input_devices(
+    state: State<'_, AppState>,
+) -> Result<Vec<seri_voice::AudioInputDeviceView>, String> {
+    run_blocking(&state, move |state| {
+        crate::voice::list_audio_input_devices_impl(&state)
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn get_voice_session_state(
+    state: State<'_, AppState>,
+) -> Result<seri_voice::VoiceSessionState, String> {
+    Ok(crate::voice::get_voice_session_state_impl(&state).await)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn start_voice_recording(
+    state: State<'_, AppState>,
+) -> Result<seri_voice::VoiceSessionState, String> {
+    crate::voice::start_voice_recording_impl(&state).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn stop_voice_recording(
+    state: State<'_, AppState>,
+) -> Result<seri_voice::VoiceTranscriptionResult, String> {
+    crate::voice::stop_voice_recording_impl(&state).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn cancel_voice_recording(state: State<'_, AppState>) -> Result<bool, String> {
+    Ok(crate::voice::cancel_voice_recording_impl(&state).await)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn download_voice_model(
+    state: State<'_, AppState>,
+    model: seri_voice::LocalWhisperModelId,
+) -> Result<seri_voice::VoiceConfigView, String> {
+    crate::voice::download_voice_model_impl(&state, model).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn cancel_voice_download(
+    state: State<'_, AppState>,
+    model: Option<seri_voice::LocalWhisperModelId>,
+) -> Result<bool, String> {
+    Ok(crate::voice::cancel_voice_download_impl(&state, model))
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn delete_voice_model(
+    state: State<'_, AppState>,
+    model: seri_voice::LocalWhisperModelId,
+) -> Result<seri_voice::VoiceConfigView, String> {
+    crate::voice::delete_voice_model_impl(&state, model).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn unload_voice_model(state: State<'_, AppState>) -> Result<bool, String> {
+    Ok(crate::voice::unload_voice_model_impl(&state).await)
+}
+
 fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)

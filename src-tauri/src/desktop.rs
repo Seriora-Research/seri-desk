@@ -687,12 +687,14 @@ pub fn sync_system_tray(app: &AppHandle, enabled: bool) {
                     let acp = state.acp.clone();
                     let lsp = state.lsp.clone();
                     let browser = state.browser.clone();
+                    let voice = state.voice.clone();
                     let screencast_tasks = state.browser_screencast_tasks.clone();
                     let trajectories = state.trajectories.clone();
                     tauri::async_runtime::spawn(async move {
                         for (_, handle) in screencast_tasks.lock().await.drain() {
                             handle.abort();
                         }
+                        voice.shutdown().await;
                         trajectories.shutdown().await;
                         acp.shutdown().await;
                         lsp.shutdown_all().await;
