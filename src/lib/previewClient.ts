@@ -8,6 +8,7 @@ import type {
   ArenaDefaultsConfig_Serialize,
   ArenaRunView_Serialize,
   AttachedImageView,
+  AudioInputDeviceView,
   BackgroundProcessLogsView_Serialize,
   BackgroundProcessSummary_Serialize,
   BrowserNavDirection,
@@ -30,6 +31,8 @@ import type {
   LocalEndpointRecord,
   LocalHealthStatus,
   LocalModelOverrideRecord_Serialize,
+  LocalModelStatusView,
+  LocalWhisperModelId,
   LspLanguage,
   LspStatusOverview_Serialize,
   McpRegistryServerEntry,
@@ -84,6 +87,16 @@ import type {
   TurnEvent_Deserialize,
   UpdateCheckResult_Serialize,
   UpdateInstallResult_Serialize,
+  VoiceConfig_Serialize,
+  VoiceConfigView_Serialize,
+  VoiceDownloadProgressEvent_Deserialize,
+  VoiceDownloadProgressEvent_Serialize,
+  VoiceProviderKind,
+  VoiceProviderReadinessView_Serialize,
+  VoiceSessionEvent_Deserialize,
+  VoiceSessionEvent_Serialize,
+  VoiceSessionState,
+  VoiceTranscriptionResult_Serialize,
   WebSearchConfigView_Serialize,
   WorkspaceFilePreview,
 } from "../bindings/tauri";
@@ -271,6 +284,26 @@ export interface PreviewSeed {
   generateSessionTitleResponder?: (
     input: GenerateSessionTitleInput_Deserialize,
   ) => string | null | Promise<string | null>;
+  voiceConfig?: Partial<VoiceConfig_Serialize>;
+  voiceCustomApiKey?: string | null;
+  voiceInstalledModels?: LocalWhisperModelId[];
+  voiceLoadedModel?: LocalWhisperModelId | null;
+  audioInputDevices?: AudioInputDeviceView[];
+  voiceTranscriptText?: string;
+  onStartVoiceRecording?: () => VoiceSessionState | Promise<VoiceSessionState>;
+  onStopVoiceRecording?: () =>
+    | VoiceTranscriptionResult_Serialize
+    | Promise<VoiceTranscriptionResult_Serialize>;
+  onCancelVoiceRecording?: () => boolean | Promise<boolean>;
+  onDownloadVoiceModel?: (
+    model: LocalWhisperModelId,
+    emitProgress: (event: VoiceDownloadProgressEvent_Serialize) => void,
+    signal: AbortSignal,
+  ) => void | Promise<void>;
+  onVoiceEventBusReady?: (bus: {
+    emitSessionEvent: (event: VoiceSessionEvent_Serialize) => void;
+    emitDownloadProgress: (event: VoiceDownloadProgressEvent_Serialize) => void;
+  }) => void;
 }
 
 const DEFAULT_PREVIEW_INFO: AppInfo = {
@@ -1455,6 +1488,267 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
     installHint:
       "Install Microsoft Edge, Google Chrome, or Brave, or configure a custom Chromium binary path in Settings → Browser.",
     ...(seed.browserStatus ?? {}),
+  };
+
+  interface PreviewLocalWhisperSpec {
+    id: LocalWhisperModelId;
+    displayName: string;
+    description: string;
+    recommended: boolean;
+    totalSizeBytes: number;
+  }
+
+  const PREVIEW_LOCAL_WHISPER_SPECS: Record<LocalWhisperModelId, PreviewLocalWhisperSpec> = {
+    "tiny-q8": {
+      id: "tiny-q8",
+      displayName: "Whisper Tiny (Q8)",
+      description: "Fast offline starter (~44 MB). Low memory, multilingual.",
+      recommended: true,
+      totalSizeBytes: 44_324_067,
+    },
+    base: {
+      id: "base",
+      displayName: "Whisper Base",
+      description: "Balanced multilingual accuracy (~293 MB).",
+      recommended: false,
+      totalSizeBytes: 292_886_385,
+    },
+    "large-v3-turbo-q": {
+      id: "large-v3-turbo-q",
+      displayName: "Whisper Large V3 Turbo (Q)",
+      description: "Top bilingual Spanish & English accuracy (~478 MB).",
+      recommended: false,
+      totalSizeBytes: 478_352_393,
+    },
+  };
+  const PREVIEW_LOCAL_WHISPER_ORDER: readonly LocalWhisperModelId[] = [
+    "tiny-q8",
+    "base",
+    "large-v3-turbo-q",
+  ];
+
+  const defaultApiModelForVoiceProvider = (provider: VoiceProviderKind): string | null => {
+    switch (provider) {
+      case "local-whisper":
+        return null;
+      case "open-ai-api":
+        return "gpt-4o-mini-transcribe";
+      case "groq-api":
+        return "whisper-large-v3-turbo";
+      case "google-gemini-api":
+        return "gemini-2.5-flash";
+      case "custom-open-ai-compat":
+        return "whisper-1";
+    }
+  };
+
+  const voiceProviderDisplayName = (provider: VoiceProviderKind): string => {
+    switch (provider) {
+      case "local-whisper":
+        return "Local Whisper";
+      case "open-ai-api":
+        return "OpenAI API";
+      case "groq-api":
+        return "Groq API";
+      case "google-gemini-api":
+        return "Google Gemini API";
+      case "custom-open-ai-compat":
+        return "Custom OpenAI-Compatible";
+    }
+  };
+
+  let voiceConfig: VoiceConfig_Serialize = {
+    enabled: true,
+    provider: "local-whisper",
+    localModel: "tiny-q8",
+    language: null,
+    initialPrompt: null,
+    inputDeviceId: null,
+    apiModel: null,
+    customBaseUrl: null,
+    credentialId: null,
+    autoSend: false,
+    shortcutEnabled: true,
+    maxDurationSecs: 120,
+    ...(seed.voiceConfig ?? {}),
+  };
+  let voiceCustomApiKey: string | null = seed.voiceCustomApiKey?.trim() || null;
+  const voiceInstalledModels = new Set<LocalWhisperModelId>(seed.voiceInstalledModels ?? []);
+  let voiceLoadedModel: LocalWhisperModelId | null =
+    seed.voiceLoadedModel && voiceInstalledModels.has(seed.voiceLoadedModel)
+      ? seed.voiceLoadedModel
+      : null;
+  const voiceDownloadControllers = new Map<LocalWhisperModelId, AbortController>();
+  const previewAudioDevices: AudioInputDeviceView[] = (
+    seed.audioInputDevices ?? [
+      {
+        id: "default-mic",
+        name: "System Microphone (Preview)",
+        isDefault: true,
+        sampleRate: 48_000,
+        channels: 1,
+      },
+      {
+        id: "usb-mic",
+        name: "USB Studio Mic",
+        isDefault: false,
+        sampleRate: 48_000,
+        channels: 2,
+      },
+    ]
+  ).map((dev) => ({ ...dev }));
+  let voiceSessionState: VoiceSessionState = { state: "idle" };
+  const voiceSessionListeners = new Set<(event: VoiceSessionEvent_Deserialize) => void>();
+  const voiceDownloadListeners = new Set<(event: VoiceDownloadProgressEvent_Deserialize) => void>();
+
+  const emitVoiceSessionEvent = (event: VoiceSessionEvent_Serialize) => {
+    for (const listener of voiceSessionListeners) {
+      listener(event);
+    }
+  };
+  const emitVoiceDownloadProgress = (event: VoiceDownloadProgressEvent_Serialize) => {
+    for (const listener of voiceDownloadListeners) {
+      listener(event);
+    }
+  };
+
+  seed.onVoiceEventBusReady?.({
+    emitSessionEvent: emitVoiceSessionEvent,
+    emitDownloadProgress: emitVoiceDownloadProgress,
+  });
+
+  const hasVoiceApiKey = (providerId: string): boolean =>
+    Array.from(apiKeySlots.values()).some((slot) => slot.providerId === providerId);
+
+  const validatePreviewCustomSttUrl = (rawUrl: string): string => {
+    const trimmed = rawUrl.trim().replace(/\/+$/, "");
+    if (!trimmed) {
+      throw new Error("Enter a valid http:// or https:// base URL for Custom STT.");
+    }
+    let parsed: URL;
+    try {
+      parsed = new URL(trimmed);
+    } catch {
+      throw new Error("Custom STT base URL must be a valid http:// or https:// URL.");
+    }
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      throw new Error("Custom STT base URL must use http:// or https://.");
+    }
+    return trimmed;
+  };
+
+  const buildVoiceReadiness = (
+    cfg: VoiceConfig_Serialize,
+  ): VoiceProviderReadinessView_Serialize => {
+    if (cfg.provider === "local-whisper") {
+      const spec = PREVIEW_LOCAL_WHISPER_SPECS[cfg.localModel];
+      const installed = voiceInstalledModels.has(cfg.localModel);
+      const routeLabel = `Local · ${spec.displayName}`;
+      if (installed) {
+        return {
+          provider: cfg.provider,
+          ready: true,
+          routeLabel,
+          reason: null,
+          needsModelDownload: false,
+          needsApiKey: false,
+          needsEndpoint: false,
+        };
+      }
+      const mb = Math.max(1, Math.floor(spec.totalSizeBytes / (1024 * 1024)));
+      return {
+        provider: cfg.provider,
+        ready: false,
+        routeLabel,
+        reason: `${spec.displayName} is not downloaded yet. Download it (~${mb} MB) to dictate offline.`,
+        needsModelDownload: true,
+        needsApiKey: false,
+        needsEndpoint: false,
+      };
+    }
+
+    if (
+      cfg.provider === "open-ai-api" ||
+      cfg.provider === "groq-api" ||
+      cfg.provider === "google-gemini-api"
+    ) {
+      const pid =
+        cfg.provider === "open-ai-api" ? "openai" : cfg.provider === "groq-api" ? "groq" : "google";
+      const model = cfg.apiModel?.trim() || defaultApiModelForVoiceProvider(cfg.provider) || "";
+      const routeLabel = `${voiceProviderDisplayName(cfg.provider)} · ${model}`;
+      if (hasVoiceApiKey(pid)) {
+        return {
+          provider: cfg.provider,
+          ready: true,
+          routeLabel,
+          reason: null,
+          needsModelDownload: false,
+          needsApiKey: false,
+          needsEndpoint: false,
+        };
+      }
+      return {
+        provider: cfg.provider,
+        ready: false,
+        routeLabel,
+        reason: `${voiceProviderDisplayName(cfg.provider)} requires an API key. Add one in Settings → Models & Accounts.`,
+        needsModelDownload: false,
+        needsApiKey: true,
+        needsEndpoint: false,
+      };
+    }
+
+    try {
+      const validated = validatePreviewCustomSttUrl(cfg.customBaseUrl ?? "");
+      const parsed = new URL(validated);
+      const host = parsed.port ? `${parsed.hostname}:${parsed.port}` : parsed.hostname;
+      return {
+        provider: cfg.provider,
+        ready: true,
+        routeLabel: `Custom STT · ${host}`,
+        reason: null,
+        needsModelDownload: false,
+        needsApiKey: false,
+        needsEndpoint: false,
+      };
+    } catch (err) {
+      return {
+        provider: cfg.provider,
+        ready: false,
+        routeLabel: "Custom STT",
+        reason: err instanceof Error ? err.message : String(err),
+        needsModelDownload: false,
+        needsApiKey: false,
+        needsEndpoint: true,
+      };
+    }
+  };
+
+  const buildVoiceConfigView = (): VoiceConfigView_Serialize => {
+    const localModels: LocalModelStatusView[] = PREVIEW_LOCAL_WHISPER_ORDER.map((id) => {
+      const spec = PREVIEW_LOCAL_WHISPER_SPECS[id];
+      const installed = voiceInstalledModels.has(spec.id);
+      return {
+        id: spec.id,
+        displayName: spec.displayName,
+        description: spec.description,
+        recommended: spec.recommended,
+        installed,
+        loaded: installed && voiceLoadedModel === spec.id,
+        downloading: voiceDownloadControllers.has(spec.id),
+        totalSizeBytes: spec.totalSizeBytes,
+        diskSizeBytes: installed ? spec.totalSizeBytes : 0,
+      };
+    });
+    return {
+      config: { ...voiceConfig },
+      hasCustomApiKey: voiceCustomApiKey !== null,
+      hasOpenaiApiKey: hasVoiceApiKey("openai"),
+      hasGroqApiKey: hasVoiceApiKey("groq"),
+      hasGoogleApiKey: hasVoiceApiKey("google"),
+      readiness: buildVoiceReadiness(voiceConfig),
+      localModels,
+    };
   };
 
   return {
@@ -5267,6 +5561,231 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
         }
       }
       return latest ? { ...latest } : null;
+    },
+    async getVoiceConfig() {
+      return buildVoiceConfigView();
+    },
+    async saveVoiceConfig(input) {
+      const rawUrl = input.customBaseUrl?.trim() || null;
+      const validatedUrl = rawUrl ? validatePreviewCustomSttUrl(rawUrl) : null;
+      if (input.customApiKey !== undefined && input.customApiKey !== null) {
+        const trimmedKey = input.customApiKey.trim();
+        voiceCustomApiKey = trimmedKey.length > 0 ? trimmedKey : null;
+      }
+      const rawLang = input.language?.trim() || null;
+      const normalizedLang =
+        rawLang && rawLang.toLowerCase() !== "auto" ? rawLang.toLowerCase() : null;
+      const rawPrompt = input.initialPrompt?.trim() || null;
+      voiceConfig = {
+        enabled: input.enabled,
+        provider: input.provider,
+        localModel: input.localModel,
+        language: normalizedLang,
+        initialPrompt: rawPrompt ? rawPrompt.slice(0, 240) : null,
+        inputDeviceId: input.inputDeviceId?.trim() || null,
+        apiModel: input.apiModel?.trim() || null,
+        customBaseUrl: validatedUrl,
+        credentialId: input.credentialId?.trim() || null,
+        autoSend: input.autoSend,
+        shortcutEnabled: input.shortcutEnabled,
+        maxDurationSecs: Math.max(10, Math.min(180, input.maxDurationSecs)),
+      };
+      return buildVoiceConfigView();
+    },
+    async listAudioInputDevices() {
+      return previewAudioDevices.map((dev) => ({ ...dev }));
+    },
+    async getVoiceSessionState() {
+      return { ...voiceSessionState };
+    },
+    async startVoiceRecording() {
+      if (seed.onStartVoiceRecording) {
+        const state = await seed.onStartVoiceRecording();
+        voiceSessionState = state;
+        emitVoiceSessionEvent({ type: "state-changed", state });
+        return state;
+      }
+      if (!voiceConfig.enabled) {
+        throw new Error("Voice dictation is disabled in Settings.");
+      }
+      const readiness = buildVoiceReadiness(voiceConfig);
+      if (!readiness.ready) {
+        const code = readiness.needsModelDownload
+          ? ("model-not-installed" as const)
+          : readiness.needsApiKey
+            ? ("missing-api-key" as const)
+            : ("invalid-endpoint" as const);
+        const message = readiness.reason ?? "Voice transcription provider is not ready.";
+        emitVoiceSessionEvent({ type: "error", recordingId: null, code, message });
+        throw new Error(message);
+      }
+      if (previewAudioDevices.length === 0) {
+        const message = "No audio input devices found.";
+        emitVoiceSessionEvent({
+          type: "error",
+          recordingId: null,
+          code: "no-input-device",
+          message,
+        });
+        throw new Error(message);
+      }
+      if (voiceSessionState.state !== "idle") {
+        throw new Error("A voice recording or transcription is already active.");
+      }
+      const selectedDevice =
+        previewAudioDevices.find((d) => d.id === voiceConfig.inputDeviceId) ??
+        previewAudioDevices.find((d) => d.isDefault) ??
+        previewAudioDevices[0];
+      const nextState: VoiceSessionState = {
+        state: "recording",
+        recordingId: nextId("voice-rec"),
+        deviceName: selectedDevice?.name ?? "System Microphone",
+        startedAtMs: nextTimestamp(),
+      };
+      voiceSessionState = nextState;
+      emitVoiceSessionEvent({ type: "state-changed", state: nextState });
+      return nextState;
+    },
+    async stopVoiceRecording() {
+      if (seed.onStopVoiceRecording) {
+        const result = await seed.onStopVoiceRecording();
+        voiceSessionState = { state: "idle" };
+        emitVoiceSessionEvent({ type: "transcribed", result });
+        emitVoiceSessionEvent({ type: "state-changed", state: { state: "idle" } });
+        return result;
+      }
+      if (voiceSessionState.state !== "recording") {
+        throw new Error("No active voice recording to stop.");
+      }
+      const recordingId = voiceSessionState.recordingId;
+      const readiness = buildVoiceReadiness(voiceConfig);
+      const transcribingState: VoiceSessionState = {
+        state: "transcribing",
+        recordingId,
+        provider: voiceConfig.provider,
+        routeLabel: readiness.routeLabel,
+        audioDurationMs: 1200,
+      };
+      voiceSessionState = transcribingState;
+      emitVoiceSessionEvent({ type: "state-changed", state: transcribingState });
+
+      if (voiceConfig.provider === "local-whisper") {
+        voiceLoadedModel = voiceConfig.localModel;
+      }
+      const text = (seed.voiceTranscriptText ?? "Transcribed voice input from preview.").trim();
+      const result: VoiceTranscriptionResult_Serialize = {
+        recordingId,
+        text,
+        detectedLanguage: voiceConfig.language,
+        provider: voiceConfig.provider,
+        routeLabel: readiness.routeLabel,
+        modelId:
+          voiceConfig.provider === "local-whisper"
+            ? voiceConfig.localModel
+            : voiceConfig.apiModel?.trim() ||
+              defaultApiModelForVoiceProvider(voiceConfig.provider) ||
+              "whisper-1",
+        audioDurationMs: 1200,
+        processingMs: 120,
+        wasSilence: text.length === 0,
+        salvagedDisconnect: false,
+      };
+      voiceSessionState = { state: "idle" };
+      emitVoiceSessionEvent({ type: "transcribed", result });
+      emitVoiceSessionEvent({ type: "state-changed", state: { state: "idle" } });
+      return result;
+    },
+    async cancelVoiceRecording() {
+      if (seed.onCancelVoiceRecording) {
+        const cancelled = await seed.onCancelVoiceRecording();
+        if (cancelled) {
+          voiceSessionState = { state: "idle" };
+          emitVoiceSessionEvent({ type: "state-changed", state: { state: "idle" } });
+        }
+        return cancelled;
+      }
+      if (voiceSessionState.state === "idle") {
+        return false;
+      }
+      voiceSessionState = { state: "idle" };
+      emitVoiceSessionEvent({ type: "state-changed", state: { state: "idle" } });
+      return true;
+    },
+    async downloadVoiceModel(model) {
+      const spec = PREVIEW_LOCAL_WHISPER_SPECS[model];
+      const controller = new AbortController();
+      voiceDownloadControllers.set(model, controller);
+      try {
+        if (seed.onDownloadVoiceModel) {
+          await seed.onDownloadVoiceModel(model, emitVoiceDownloadProgress, controller.signal);
+        } else {
+          emitVoiceDownloadProgress({
+            stage: "downloading",
+            model,
+            downloadedBytes: Math.floor(spec.totalSizeBytes / 2),
+            totalBytes: spec.totalSizeBytes,
+            percent: 50,
+          });
+          emitVoiceDownloadProgress({ stage: "verifying", model });
+        }
+        if (controller.signal.aborted) {
+          voiceDownloadControllers.delete(model);
+          emitVoiceDownloadProgress({ stage: "cancelled", model });
+          throw new Error("Voice operation was cancelled.");
+        }
+        voiceDownloadControllers.delete(model);
+        voiceInstalledModels.add(model);
+        emitVoiceDownloadProgress({ stage: "ready", model });
+        return buildVoiceConfigView();
+      } finally {
+        voiceDownloadControllers.delete(model);
+      }
+    },
+    async cancelVoiceDownload(model = null) {
+      let cancelled = false;
+      if (model) {
+        const ctrl = voiceDownloadControllers.get(model);
+        if (ctrl) {
+          ctrl.abort();
+          voiceDownloadControllers.delete(model);
+          emitVoiceDownloadProgress({ stage: "cancelled", model });
+          cancelled = true;
+        }
+      } else {
+        for (const [id, ctrl] of voiceDownloadControllers.entries()) {
+          ctrl.abort();
+          voiceDownloadControllers.delete(id);
+          emitVoiceDownloadProgress({ stage: "cancelled", model: id });
+          cancelled = true;
+        }
+      }
+      return cancelled;
+    },
+    async deleteVoiceModel(model) {
+      voiceInstalledModels.delete(model);
+      if (voiceLoadedModel === model) {
+        voiceLoadedModel = null;
+      }
+      return buildVoiceConfigView();
+    },
+    async unloadVoiceModel() {
+      if (voiceLoadedModel === null) {
+        return false;
+      }
+      voiceLoadedModel = null;
+      return true;
+    },
+    subscribeVoiceSessionEvents(listener) {
+      voiceSessionListeners.add(listener);
+      return () => {
+        voiceSessionListeners.delete(listener);
+      };
+    },
+    subscribeVoiceDownloadProgress(listener) {
+      voiceDownloadListeners.add(listener);
+      return () => {
+        voiceDownloadListeners.delete(listener);
+      };
     },
   };
 }

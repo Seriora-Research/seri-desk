@@ -4,19 +4,25 @@ import { BrowserSettings } from "./BrowserSettings";
 import { LspSettings } from "./LspSettings";
 import { PluginsSettings } from "./PluginsSettings";
 import { SearchAndRoutingSettings } from "./SearchAndRoutingSettings";
+import { VoiceSettings } from "./VoiceSettings";
 
-type ExtensionsTabId = "plugins" | "lsp" | "browser" | "search-routing";
+type ExtensionsTabId = "plugins" | "lsp" | "browser" | "search-routing" | "voice";
 
 const SUB_TABS: readonly { id: ExtensionsTabId; label: string }[] = [
   { id: "plugins", label: "Plugins & MCP" },
   { id: "lsp", label: "Code Intelligence" },
   { id: "browser", label: "Browser" },
   { id: "search-routing", label: "Search & Routing" },
+  { id: "voice", label: "Voice" },
 ];
 
 function isExtensionsTab(value: string | null): value is ExtensionsTabId {
   return (
-    value === "plugins" || value === "lsp" || value === "browser" || value === "search-routing"
+    value === "plugins" ||
+    value === "lsp" ||
+    value === "browser" ||
+    value === "search-routing" ||
+    value === "voice"
   );
 }
 
@@ -72,6 +78,7 @@ export function ExtensionsSettings() {
       {activeTab === "lsp" && <LspSettings />}
       {activeTab === "browser" && <BrowserSettings />}
       {activeTab === "search-routing" && <SearchAndRoutingSettings />}
+      {activeTab === "voice" && <VoiceSettings />}
     </div>
   );
 }

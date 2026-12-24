@@ -1,4 +1,5 @@
 import { Channel } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
 import {
   type AcpLoginOutcome,
@@ -14,6 +15,7 @@ import {
   type ArenaDefaultsConfig_Serialize,
   type ArenaRunView_Serialize,
   type AttachedImageView,
+  type AudioInputDeviceView,
   type BackgroundProcessLogsView_Serialize,
   type BackgroundProcessSummary_Serialize,
   type BrowserConfig_Deserialize,
@@ -47,6 +49,7 @@ import {
   type LocalEndpointDiscovery_Serialize,
   type LocalEndpointRecord,
   type LocalModelOverrideRecord_Serialize,
+  type LocalWhisperModelId,
   type LspConfig_Deserialize,
   type LspStatusOverview_Serialize,
   type MailboxMessageStatus,
@@ -86,6 +89,7 @@ import {
   type SaveReflexInput_Deserialize,
   type SaveSubagentRoleRoutesInput,
   type SaveUserMcpServerInput_Deserialize,
+  type SaveVoiceConfigInput_Deserialize,
   type SaveWebSearchConfigInput_Deserialize,
   type ScheduleRecord_Serialize,
   type ScheduleRunRecord_Serialize,
@@ -117,6 +121,11 @@ import {
   type UpdateScheduleInput_Deserialize,
   type UpdateSessionAgentConfigRequest_Deserialize,
   type UpsertLocalModelOverrideInput_Deserialize,
+  type VoiceConfigView_Serialize,
+  type VoiceDownloadProgressEvent_Deserialize,
+  type VoiceSessionEvent_Deserialize,
+  type VoiceSessionState,
+  type VoiceTranscriptionResult_Serialize,
   type WebSearchConfigView_Serialize,
   type WorkspaceFilePreview,
   type WorktreeApplyOutcome,
@@ -451,6 +460,21 @@ export interface DesktopClient {
   applySwarmRun(runId: string): Promise<ApplySwarmOutcome_Serialize>;
   discardSwarmRun(runId: string): Promise<boolean>;
   getSwarmRunBySession(sessionId: string): Promise<SwarmRunView_Serialize | null>;
+  getVoiceConfig(): Promise<VoiceConfigView_Serialize>;
+  saveVoiceConfig(input: SaveVoiceConfigInput_Deserialize): Promise<VoiceConfigView_Serialize>;
+  listAudioInputDevices(): Promise<AudioInputDeviceView[]>;
+  getVoiceSessionState(): Promise<VoiceSessionState>;
+  startVoiceRecording(): Promise<VoiceSessionState>;
+  stopVoiceRecording(): Promise<VoiceTranscriptionResult_Serialize>;
+  cancelVoiceRecording(): Promise<boolean>;
+  downloadVoiceModel(model: LocalWhisperModelId): Promise<VoiceConfigView_Serialize>;
+  cancelVoiceDownload(model?: LocalWhisperModelId | null): Promise<boolean>;
+  deleteVoiceModel(model: LocalWhisperModelId): Promise<VoiceConfigView_Serialize>;
+  unloadVoiceModel(): Promise<boolean>;
+  subscribeVoiceSessionEvents(listener: (event: VoiceSessionEvent_Deserialize) => void): () => void;
+  subscribeVoiceDownloadProgress(
+    listener: (event: VoiceDownloadProgressEvent_Deserialize) => void,
+  ): () => void;
 }
 
 export function isTauriRuntime(): boolean {
@@ -767,6 +791,46 @@ export function createTauriClient(): DesktopClient {
     applySwarmRun: (runId) => commands.applySwarmRun(runId),
     discardSwarmRun: (runId) => commands.discardSwarmRun(runId),
     getSwarmRunBySession: (sessionId) => commands.getSwarmRunBySession(sessionId),
+    getVoiceConfig: () => commands.getVoiceConfig(),
+    saveVoiceConfig: (input) => commands.saveVoiceConfig(input),
+    listAudioInputDevices: () => commands.listAudioInputDevices(),
+    getVoiceSessionState: () => commands.getVoiceSessionState(),
+    startVoiceRecording: () => commands.startVoiceRecording(),
+    stopVoiceRecording: () => commands.stopVoiceRecording(),
+    cancelVoiceRecording: () => commands.cancelVoiceRecording(),
+    downloadVoiceModel: (model) => commands.downloadVoiceModel(model),
+    cancelVoiceDownload: (model = null) => commands.cancelVoiceDownload(model),
+    deleteVoiceModel: (model) => commands.deleteVoiceModel(model),
+    unloadVoiceModel: () => commands.unloadVoiceModel(),
+    subscribeVoiceSessionEvents: (listener) =>
+      subscribeTauriEvent<VoiceSessionEvent_Deserialize>("seri:voice-session-event", listener),
+    subscribeVoiceDownloadProgress: (listener) =>
+      subscribeTauriEvent<VoiceDownloadProgressEvent_Deserialize>(
+        "seri:voice-download-progress",
+        listener,
+      ),
+  };
+}
+
+function subscribeTauriEvent<T>(eventName: string, listener: (payload: T) => void): () => void {
+  let disposed = false;
+  let unlisten: (() => void) | null = null;
+  void listen<T>(eventName, (event) => {
+    if (!disposed) {
+      listener(event.payload);
+    }
+  })
+    .then((fn) => {
+      if (disposed) {
+        fn();
+      } else {
+        unlisten = fn;
+      }
+    })
+    .catch(() => {});
+  return () => {
+    disposed = true;
+    unlisten?.();
   };
 }
 
@@ -785,6 +849,21 @@ function createLazyPreviewClient(): DesktopClient {
       }
       if (typeof prop === "symbol" || prop === "then") {
         return Reflect.get(target, prop, receiver);
+      }
+      if (prop === "subscribeVoiceSessionEvents" || prop === "subscribeVoiceDownloadProgress") {
+        return (listener: (...args: unknown[]) => void) => {
+          let disposed = false;
+          let unsub: (() => void) | null = null;
+          void load().then((preview) => {
+            if (disposed) return;
+            const subscribe = preview[prop] as (cb: typeof listener) => () => void;
+            unsub = subscribe(listener);
+          });
+          return () => {
+            disposed = true;
+            unsub?.();
+          };
+        };
       }
       return async (...args: unknown[]) => {
         const preview = await load();
