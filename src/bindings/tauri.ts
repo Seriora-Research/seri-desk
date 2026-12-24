@@ -190,6 +190,17 @@ export const commands = {
 	getBackgroundProcessLogs: (processId: string, tailLines: number | null, options?: InvokeOptions) => __TAURI_INVOKE<BackgroundProcessLogsView_Serialize>("get_background_process_logs", { processId, tailLines }, options),
 	stopBackgroundProcess: (processId: string, options?: InvokeOptions) => __TAURI_INVOKE<BackgroundProcessSummary_Serialize[]>("stop_background_process", { processId }, options),
 	dismissBackgroundProcess: (processId: string, options?: InvokeOptions) => __TAURI_INVOKE<BackgroundProcessSummary_Serialize[]>("dismiss_background_process", { processId }, options),
+	getVoiceConfig: (options?: InvokeOptions) => __TAURI_INVOKE<VoiceConfigView_Serialize>("get_voice_config", undefined, options),
+	saveVoiceConfig: (input: SaveVoiceConfigInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<VoiceConfigView_Serialize>("save_voice_config", { input }, options),
+	listAudioInputDevices: (options?: InvokeOptions) => __TAURI_INVOKE<AudioInputDeviceView[]>("list_audio_input_devices", undefined, options),
+	getVoiceSessionState: (options?: InvokeOptions) => __TAURI_INVOKE<VoiceSessionState>("get_voice_session_state", undefined, options),
+	startVoiceRecording: (options?: InvokeOptions) => __TAURI_INVOKE<VoiceSessionState>("start_voice_recording", undefined, options),
+	stopVoiceRecording: (options?: InvokeOptions) => __TAURI_INVOKE<VoiceTranscriptionResult_Serialize>("stop_voice_recording", undefined, options),
+	cancelVoiceRecording: (options?: InvokeOptions) => __TAURI_INVOKE<boolean>("cancel_voice_recording", undefined, options),
+	downloadVoiceModel: (model: LocalWhisperModelId, options?: InvokeOptions) => __TAURI_INVOKE<VoiceConfigView_Serialize>("download_voice_model", { model }, options),
+	cancelVoiceDownload: (model: LocalWhisperModelId | null, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("cancel_voice_download", { model }, options),
+	deleteVoiceModel: (model: LocalWhisperModelId, options?: InvokeOptions) => __TAURI_INVOKE<VoiceConfigView_Serialize>("delete_voice_model", { model }, options),
+	unloadVoiceModel: (options?: InvokeOptions) => __TAURI_INVOKE<boolean>("unload_voice_model", undefined, options),
 };
 
 /* Types */
@@ -506,6 +517,14 @@ export type AttachedImageView = {
 	mime: string,
 	bytes: number,
 	url: string,
+};
+
+export type AudioInputDeviceView = {
+	id: string,
+	name: string,
+	isDefault: boolean,
+	sampleRate: number,
+	channels: number,
 };
 
 export type BackgroundProcessLogsView = BackgroundProcessLogsView_Serialize | BackgroundProcessLogsView_Deserialize;
@@ -1226,7 +1245,21 @@ export type LocalModelOverrideRecord_Serialize = {
 	updatedAtMs: number,
 };
 
+export type LocalModelStatusView = {
+	id: LocalWhisperModelId,
+	displayName: string,
+	description: string,
+	recommended: boolean,
+	installed: boolean,
+	loaded: boolean,
+	downloading: boolean,
+	totalSizeBytes: number,
+	diskSizeBytes: number,
+};
+
 export type LocalPreset = "ollama" | "lm-studio" | "llama-cpp" | "custom";
+
+export type LocalWhisperModelId = "tiny-q8" | "base" | "large-v3-turbo-q";
 
 export type LspConfig = LspConfig_Serialize | LspConfig_Deserialize;
 
@@ -2463,6 +2496,40 @@ export type SaveUserMcpServerInput_Serialize = {
 	sourceLabel: string | null,
 };
 
+export type SaveVoiceConfigInput = SaveVoiceConfigInput_Serialize | SaveVoiceConfigInput_Deserialize;
+
+export type SaveVoiceConfigInput_Deserialize = {
+	enabled: boolean,
+	provider: VoiceProviderKind,
+	localModel: LocalWhisperModelId,
+	language?: string | null,
+	initialPrompt?: string | null,
+	inputDeviceId?: string | null,
+	apiModel?: string | null,
+	customBaseUrl?: string | null,
+	credentialId?: string | null,
+	autoSend: boolean,
+	shortcutEnabled: boolean,
+	maxDurationSecs: number,
+	customApiKey?: string | null,
+};
+
+export type SaveVoiceConfigInput_Serialize = {
+	enabled: boolean,
+	provider: VoiceProviderKind,
+	localModel: LocalWhisperModelId,
+	language: string | null,
+	initialPrompt: string | null,
+	inputDeviceId: string | null,
+	apiModel: string | null,
+	customBaseUrl: string | null,
+	credentialId: string | null,
+	autoSend: boolean,
+	shortcutEnabled: boolean,
+	maxDurationSecs: number,
+	customApiKey: string | null,
+};
+
 export type SaveWebSearchConfigInput = SaveWebSearchConfigInput_Serialize | SaveWebSearchConfigInput_Deserialize;
 
 export type SaveWebSearchConfigInput_Deserialize = {
@@ -3279,6 +3346,128 @@ export type VerifySlotOutcome = {
 	passed: boolean,
 	durationMs: number,
 	outputPreview: string,
+};
+
+export type VoiceConfig = VoiceConfig_Serialize | VoiceConfig_Deserialize;
+
+export type VoiceConfigView = VoiceConfigView_Serialize | VoiceConfigView_Deserialize;
+
+export type VoiceConfigView_Deserialize = {
+	config: VoiceConfig_Deserialize,
+	hasCustomApiKey: boolean,
+	hasOpenaiApiKey: boolean,
+	hasGroqApiKey: boolean,
+	hasGoogleApiKey: boolean,
+	readiness: VoiceProviderReadinessView_Deserialize,
+	localModels: LocalModelStatusView[],
+};
+
+export type VoiceConfigView_Serialize = {
+	config: VoiceConfig_Serialize,
+	hasCustomApiKey: boolean,
+	hasOpenaiApiKey: boolean,
+	hasGroqApiKey: boolean,
+	hasGoogleApiKey: boolean,
+	readiness: VoiceProviderReadinessView_Serialize,
+	localModels: LocalModelStatusView[],
+};
+
+export type VoiceConfig_Deserialize = {
+	enabled?: boolean,
+	provider?: VoiceProviderKind,
+	localModel?: LocalWhisperModelId,
+	language?: string | null,
+	initialPrompt?: string | null,
+	inputDeviceId?: string | null,
+	apiModel?: string | null,
+	customBaseUrl?: string | null,
+	credentialId?: string | null,
+	autoSend?: boolean,
+	shortcutEnabled?: boolean,
+	maxDurationSecs?: number,
+};
+
+export type VoiceConfig_Serialize = {
+	enabled: boolean,
+	provider: VoiceProviderKind,
+	localModel: LocalWhisperModelId,
+	language: string | null,
+	initialPrompt: string | null,
+	inputDeviceId: string | null,
+	apiModel: string | null,
+	customBaseUrl: string | null,
+	credentialId: string | null,
+	autoSend: boolean,
+	shortcutEnabled: boolean,
+	maxDurationSecs: number,
+};
+
+export type VoiceDownloadProgressEvent = VoiceDownloadProgressEvent_Serialize | VoiceDownloadProgressEvent_Deserialize;
+
+export type VoiceDownloadProgressEvent_Deserialize = { stage: "downloading"; model: LocalWhisperModelId; downloadedBytes: number; totalBytes?: number | null; percent?: number | null } | { stage: "verifying"; model: LocalWhisperModelId } | { stage: "ready"; model: LocalWhisperModelId } | { stage: "cancelled"; model: LocalWhisperModelId } | { stage: "error"; model: LocalWhisperModelId; message: string };
+
+export type VoiceDownloadProgressEvent_Serialize = { stage: "downloading"; model: LocalWhisperModelId; downloadedBytes: number; totalBytes: number | null; percent: number | null } | { stage: "verifying"; model: LocalWhisperModelId } | { stage: "ready"; model: LocalWhisperModelId } | { stage: "cancelled"; model: LocalWhisperModelId } | { stage: "error"; model: LocalWhisperModelId; message: string };
+
+export type VoiceErrorCode = "permission-denied" | "no-input-device" | "device-disconnected" | "already-active" | "not-recording" | "model-not-installed" | "missing-api-key" | "invalid-endpoint" | "network-error" | "provider-error" | "cancelled" | "internal";
+
+export type VoiceProviderKind = "local-whisper" | "open-ai-api" | "groq-api" | "google-gemini-api" | "custom-open-ai-compat";
+
+export type VoiceProviderReadinessView = VoiceProviderReadinessView_Serialize | VoiceProviderReadinessView_Deserialize;
+
+export type VoiceProviderReadinessView_Deserialize = {
+	provider: VoiceProviderKind,
+	ready: boolean,
+	routeLabel: string,
+	reason?: string | null,
+	needsModelDownload: boolean,
+	needsApiKey: boolean,
+	needsEndpoint: boolean,
+};
+
+export type VoiceProviderReadinessView_Serialize = {
+	provider: VoiceProviderKind,
+	ready: boolean,
+	routeLabel: string,
+	reason: string | null,
+	needsModelDownload: boolean,
+	needsApiKey: boolean,
+	needsEndpoint: boolean,
+};
+
+export type VoiceSessionEvent = VoiceSessionEvent_Serialize | VoiceSessionEvent_Deserialize;
+
+export type VoiceSessionEvent_Deserialize = { type: "state-changed"; state: VoiceSessionState } | { type: "level"; recordingId: string; rms: number; peak: number; elapsedMs: number; nearLimit: boolean } | { type: "auto-stopped-max-duration"; recordingId: string; durationMs: number } | { type: "device-disconnected"; recordingId: string; salvaged: boolean } | { type: "transcribed"; result: VoiceTranscriptionResult_Deserialize } | { type: "error"; recordingId?: string | null; code: VoiceErrorCode; message: string };
+
+export type VoiceSessionEvent_Serialize = { type: "state-changed"; state: VoiceSessionState } | { type: "level"; recordingId: string; rms: number; peak: number; elapsedMs: number; nearLimit: boolean } | { type: "auto-stopped-max-duration"; recordingId: string; durationMs: number } | { type: "device-disconnected"; recordingId: string; salvaged: boolean } | { type: "transcribed"; result: VoiceTranscriptionResult_Serialize } | { type: "error"; recordingId: string | null; code: VoiceErrorCode; message: string };
+
+export type VoiceSessionState = { state: "idle" } | { state: "recording"; recordingId: string; deviceName: string; startedAtMs: number } | { state: "transcribing"; recordingId: string; provider: VoiceProviderKind; routeLabel: string; audioDurationMs: number };
+
+export type VoiceTranscriptionResult = VoiceTranscriptionResult_Serialize | VoiceTranscriptionResult_Deserialize;
+
+export type VoiceTranscriptionResult_Deserialize = {
+	recordingId: string,
+	text: string,
+	detectedLanguage?: string | null,
+	provider: VoiceProviderKind,
+	routeLabel: string,
+	modelId: string,
+	audioDurationMs: number,
+	processingMs: number,
+	wasSilence: boolean,
+	salvagedDisconnect: boolean,
+};
+
+export type VoiceTranscriptionResult_Serialize = {
+	recordingId: string,
+	text: string,
+	detectedLanguage: string | null,
+	provider: VoiceProviderKind,
+	routeLabel: string,
+	modelId: string,
+	audioDurationMs: number,
+	processingMs: number,
+	wasSilence: boolean,
+	salvagedDisconnect: boolean,
 };
 
 export type WakeLockChangedPayload = {

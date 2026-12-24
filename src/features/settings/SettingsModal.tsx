@@ -196,7 +196,7 @@ const SETTINGS_CATEGORIES: readonly SettingsCategorySpec[] = [
       {
         id: "extensions",
         label: "Extensions & Tools",
-        subtitle: "Plugins, MCP, Code Intelligence (LSP), Browser & search routing.",
+        subtitle: "Plugins, MCP, Code Intelligence (LSP), Browser, Voice & search routing.",
         icon: Plug,
         keywords: [
           "plugins",
@@ -229,6 +229,12 @@ const SETTINGS_CATEGORIES: readonly SettingsCategorySpec[] = [
           "duckduckgo",
           "subagents",
           "routing",
+          "voice",
+          "microphone",
+          "whisper",
+          "speech",
+          "dictation",
+          "transcribe",
         ],
       },
       {

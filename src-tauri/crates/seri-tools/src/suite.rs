@@ -47,6 +47,7 @@ use crate::truncate::{cap_head_tail, cap_tool_result, utf16_len};
 const PREVIEW_MAX_CHARS: usize = 240;
 const MAX_LSP_REFERENCES: usize = 50;
 pub const TOOL_OFFLOAD_THRESHOLD_UTF16: usize = 8_000;
+pub const BROWSER_TOOL_OFFLOAD_THRESHOLD_UTF16: usize = 16_000;
 pub const TOOL_OFFLOAD_PREVIEW_UTF16: usize = 3_000;
 const READ_ARTIFACT_DEFAULT_LINES: usize = 120;
 const READ_ARTIFACT_MAX_LINES: usize = 400;
@@ -708,8 +709,13 @@ impl ToolSuite {
             return outcome;
         };
 
+        let threshold = if tool_name.starts_with("browser_") {
+            BROWSER_TOOL_OFFLOAD_THRESHOLD_UTF16
+        } else {
+            TOOL_OFFLOAD_THRESHOLD_UTF16
+        };
         let offload_text = |text: String| -> String {
-            if utf16_len(&text) <= TOOL_OFFLOAD_THRESHOLD_UTF16 {
+            if utf16_len(&text) <= threshold {
                 return text;
             }
             let Ok(artifact_id) = saver(ctx, &text) else {
@@ -2597,9 +2603,17 @@ impl ToolSuite {
                     output,
                 }
             }
-            Err(err) => ToolExecutionOutcome::Error {
-                message: err.to_string(),
-            },
+            Err(err) => {
+                let err_msg = err.to_string();
+                if err_msg.contains("Timed out after") {
+                    let attached = self
+                        .attach_browser_snapshot(browser, &ctx.session_id, err_msg, None)
+                        .await;
+                    ToolExecutionOutcome::Error { message: attached }
+                } else {
+                    ToolExecutionOutcome::Error { message: err_msg }
+                }
+            }
         }
     }
 
@@ -2883,7 +2897,11 @@ impl ToolSuite {
                 const MAX_VISION_SCREENSHOT_BYTES: usize = 4 * 1024 * 1024;
                 let attached_for_vision = !shot.png_bytes.is_empty()
                     && shot.png_bytes.len() <= MAX_VISION_SCREENSHOT_BYTES;
-                let payload = json!({
+                let captcha_hint = detect_browser_captcha_or_bot_wall(&shot.url, &redacted_title, "")
+                    .then_some(
+                        "CAPTCHA or anti-bot verification gate detected on this page. Leave the browser here and call browser_request_human(reason=\"captcha\", title=..., instructions=...) so the user clears it and you can continue.",
+                    );
+                let mut payload = json!({
                     "kind": "browser_screenshot",
                     "url": shot.url,
                     "title": redacted_title,
@@ -2894,6 +2912,9 @@ impl ToolSuite {
                     "artifactUri": artifact_uri,
                     "attachedForVision": attached_for_vision,
                 });
+                if let Some(hint) = captcha_hint {
+                    payload["hint"] = json!(hint);
+                }
                 let preview = format!(
                     "Captured PNG screenshot ({} bytes, {}x{}, {})",
                     shot.png_bytes.len(),
@@ -3280,7 +3301,7 @@ pub fn builtin_tool_definitions() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: "browser_open".to_string(),
-            description: "Open or navigate the session's live Chromium browser (shown to the user in an interactive split view) to an http:// or https:// URL and immediately return the page's interactive [eN] snapshot. Prefer browser_open over web_fetch whenever the user asks to visit, open, browse, preview, or review a webpage or localhost UI. Never bypasses CAPTCHAs, anti-bot walls, or payment screens."
+            description: "Open or navigate the session's single live Chromium browser tab (shown to the user in an interactive split view) to an http:// or https:// URL and immediately return the page's interactive [eN] snapshot. Call one browser_open at a time (each call replaces the active tab). Prefer browser_open over web_fetch whenever the user asks to visit, open, browse, preview, or review a webpage or localhost UI. Never bypasses CAPTCHAs, anti-bot walls, or payment screens."
                 .to_string(),
             parameters: json!({
                 "type": "object",
@@ -3316,7 +3337,7 @@ pub fn builtin_tool_definitions() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: "browser_click_point".to_string(),
-            description: "Click an exact viewport coordinate (x, y) in pixels when an interactive visual target (such as a map pin, seat selector, or custom widget) is not exposed in browser_snapshot."
+            description: "Click an exact viewport coordinate (x, y) in CSS pixels when an interactive visual target (such as a map pin, seat selector, or custom widget) is not exposed in browser_snapshot. Always call browser_screenshot first to read exact coordinates — never guess coordinates blindly."
                 .to_string(),
             parameters: json!({
                 "type": "object",
@@ -3374,7 +3395,7 @@ pub fn builtin_tool_definitions() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: "browser_wait".to_string(),
-            description: "Wait briefly (up to 10s) for dynamic page content to settle: text to appear, loading text to disappear, or the URL to contain a substring."
+            description: "Wait (up to 25s) for dynamic page content to settle: text to appear, loading text to disappear, or the URL to contain a substring. Never set text and text_gone to the same string."
                 .to_string(),
             parameters: json!({
                 "type": "object",
@@ -3382,7 +3403,7 @@ pub fn builtin_tool_definitions() -> Vec<ToolDefinition> {
                     "text": { "type": "string", "description": "Optional substring expected to appear in page text." },
                     "text_gone": { "type": "string", "description": "Optional substring expected to disappear from page text (e.g. \"Loading\")." },
                     "url_contains": { "type": "string", "description": "Optional substring expected in the page URL." },
-                    "timeout_ms": { "type": "integer", "minimum": 200, "maximum": 10000, "description": "Maximum wait duration in milliseconds (default 6000 for conditions, 1200 for plain delay)." }
+                    "timeout_ms": { "type": "integer", "minimum": 200, "maximum": 25000, "description": "Maximum wait duration in milliseconds (default 6000 for conditions, 1200 for plain delay)." }
                 },
                 "additionalProperties": false
             }),
@@ -5103,6 +5124,53 @@ mod tests {
             }
         ));
 
+        // 4. browser_wait timeout attaches the live page snapshot instead of returning a blind error.
+        let wait_timeout = suite
+            .execute(
+                "browser_wait",
+                &json!({ "text": "NeverAppears", "timeout_ms": 250 }),
+                call_ctx(dir.path(), "b-wait-timeout"),
+                CancellationToken::new(),
+            )
+            .await;
+        match wait_timeout {
+            ToolExecutionOutcome::Error { message } => {
+                assert!(message.contains("Timed out after"), "{message}");
+                assert!(
+                    message.contains("[e1] button \"Continue\""),
+                    "expected live snapshot attached on browser_wait timeout: {message}"
+                );
+            }
+            other => panic!("expected Error with attached snapshot, got {other:?}"),
+        }
+
+        // 5. browser_screenshot emits an explicit CAPTCHA handoff hint when the page URL is a CAPTCHA gate.
+        let _ = suite
+            .execute(
+                "browser_open",
+                &json!({ "url": "http://127.0.0.1:4173/sttc/px/captcha-v2/index.html" }),
+                call_ctx(dir.path(), "b-open-captcha"),
+                CancellationToken::new(),
+            )
+            .await;
+        let cap_shot = suite
+            .execute(
+                "browser_screenshot",
+                &json!({}),
+                call_ctx(dir.path(), "b-shot-captcha"),
+                CancellationToken::new(),
+            )
+            .await;
+        match cap_shot {
+            ToolExecutionOutcome::OkWithImages { output, .. } => {
+                assert!(
+                    output.contains("browser_request_human"),
+                    "expected CAPTCHA handoff hint in browser_screenshot payload: {output}"
+                );
+            }
+            other => panic!("expected OkWithImages for CAPTCHA screenshot, got {other:?}"),
+        }
+
         let closed = suite
             .execute(
                 "browser_close",
@@ -5643,5 +5711,65 @@ mod tests {
             }
             other => panic!("expected enriched Error on missing file, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn browser_offload_threshold_keeps_compact_snapshots_inline_while_offloading_large_shell_output(
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let policy = PermissionPolicy::default();
+        let saved: Arc<std::sync::Mutex<Vec<String>>> = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let saved_c = Arc::clone(&saved);
+        let suite = ToolSuite::new(vec![dir.path().to_path_buf()], policy, InterruptGate::new())
+            .unwrap()
+            .with_text_artifact_offloader(
+                Arc::new(move |_ctx, text| {
+                    saved_c.lock().unwrap().push(text.to_string());
+                    Ok("art-test-1".to_string())
+                }),
+                Arc::new(|_ctx, _id| Ok(String::new())),
+            );
+
+        let ctx = call_ctx(dir.path(), "offload-check");
+        let medium_text = "x".repeat(11_000);
+
+        let browser_out = suite.maybe_offload_tool_output(
+            "browser_open",
+            &ctx,
+            ToolExecutionOutcome::Ok {
+                output_preview: "Opened".to_string(),
+                output: medium_text.clone(),
+            },
+        );
+        match browser_out {
+            ToolExecutionOutcome::Ok { output, .. } => {
+                assert_eq!(
+                    output.len(),
+                    11_000,
+                    "11KB browser snapshot must stay inline without offload"
+                );
+            }
+            other => panic!("unexpected browser outcome: {other:?}"),
+        }
+        assert!(saved.lock().unwrap().is_empty());
+
+        let shell_out = suite.maybe_offload_tool_output(
+            "shell",
+            &ctx,
+            ToolExecutionOutcome::Ok {
+                output_preview: "ran".to_string(),
+                output: medium_text,
+            },
+        );
+        match shell_out {
+            ToolExecutionOutcome::Ok { output, .. } => {
+                assert!(
+                    output.contains("Full output offloaded to artifact"),
+                    "11KB shell output should still offload: {output}"
+                );
+            }
+            other => panic!("unexpected shell outcome: {other:?}"),
+        }
+        assert_eq!(saved.lock().unwrap().len(), 1);
     }
 }

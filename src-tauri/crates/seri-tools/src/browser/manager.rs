@@ -644,19 +644,67 @@ impl BrowserManager {
         meta: BrowserPageSummary,
     ) -> Result<BrowserSnapshot, ToolError> {
         session.set_meta(&meta);
-        let ax_nodes = session.client.get_full_ax_tree().await?;
-        let (tree_text, ref_map, element_count, truncated) =
-            build_ax_snapshot(&ax_nodes, DEFAULT_AX_SNAPSHOT_MAX_CHARS);
-        if let Ok(mut refs) = session.last_refs.lock() {
-            *refs = ref_map;
+        let ax_attempt = session.client.get_full_ax_tree().await;
+        match ax_attempt {
+            Ok(ax_nodes) => {
+                let (mut tree_text, mut ref_map, mut element_count, mut truncated) =
+                    build_ax_snapshot(&ax_nodes, DEFAULT_AX_SNAPSHOT_MAX_CHARS);
+                // Slow-hydrating SPAs may briefly report an empty AXTree right after DOMContentLoaded.
+                // Give them one short settle pass before falling back to visible text extraction.
+                if element_count == 0 && tree_text == "(empty accessibility tree)" {
+                    tokio::time::sleep(Duration::from_millis(450)).await;
+                    if let Ok(retry_nodes) = session.client.get_full_ax_tree().await {
+                        let retried =
+                            build_ax_snapshot(&retry_nodes, DEFAULT_AX_SNAPSHOT_MAX_CHARS);
+                        if retried.2 > 0 || retried.0 != "(empty accessibility tree)" {
+                            (tree_text, ref_map, element_count, truncated) = retried;
+                        }
+                    }
+                }
+                if element_count == 0 && tree_text == "(empty accessibility tree)" {
+                    if let Some(fallback) = session
+                        .client
+                        .extract_visible_text_fallback(DEFAULT_AX_SNAPSHOT_MAX_CHARS / 2)
+                        .await
+                    {
+                        tree_text = format!(
+                            "[AXTree was empty; visible page text fallback — call browser_screenshot if visual elements are missing]\n{fallback}"
+                        );
+                    }
+                }
+                if let Ok(mut refs) = session.last_refs.lock() {
+                    *refs = ref_map;
+                }
+                Ok(BrowserSnapshot {
+                    url: meta.url,
+                    title: meta.title,
+                    tree_text,
+                    element_count,
+                    truncated,
+                })
+            }
+            Err(err) => {
+                if let Some(fallback) = session
+                    .client
+                    .extract_visible_text_fallback(DEFAULT_AX_SNAPSHOT_MAX_CHARS / 2)
+                    .await
+                {
+                    if let Ok(mut refs) = session.last_refs.lock() {
+                        refs.clear();
+                    }
+                    return Ok(BrowserSnapshot {
+                        url: meta.url,
+                        title: meta.title,
+                        tree_text: format!(
+                            "[AXTree snapshot timed out or failed ({err}); visible page text fallback — use browser_screenshot + browser_click_point if interaction is needed]\n{fallback}"
+                        ),
+                        element_count: 0,
+                        truncated: false,
+                    });
+                }
+                Err(err)
+            }
         }
-        Ok(BrowserSnapshot {
-            url: meta.url,
-            title: meta.title,
-            tree_text,
-            element_count,
-            truncated,
-        })
     }
 
     pub async fn click_ref(

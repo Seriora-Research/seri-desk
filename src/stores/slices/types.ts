@@ -14,6 +14,7 @@ import type {
   ArenaDefaultsConfig_Serialize,
   ArenaRunView_Serialize,
   AttachedImageView,
+  AudioInputDeviceView,
   BackgroundProcessLogsView_Serialize,
   BackgroundProcessSummary_Serialize,
   BrowserConfig_Deserialize,
@@ -45,6 +46,7 @@ import type {
   LocalEndpointDiscovery_Serialize,
   LocalEndpointRecord,
   LocalModelOverrideRecord_Serialize,
+  LocalWhisperModelId,
   LspConfig_Deserialize,
   LspStatusOverview_Serialize,
   McpRegistryServerEntry,
@@ -86,6 +88,7 @@ import type {
   SaveReflexInput_Deserialize,
   SaveSubagentRoleRoutesInput,
   SaveUserMcpServerInput_Deserialize,
+  SaveVoiceConfigInput_Deserialize,
   SaveWebSearchConfigInput_Deserialize,
   ScheduleRecord_Serialize,
   ScheduleRunRecord_Serialize,
@@ -119,6 +122,12 @@ import type {
   UpdateScheduleInput_Deserialize,
   UpdateSessionAgentConfigRequest_Deserialize,
   UpsertLocalModelOverrideInput_Deserialize,
+  VoiceConfigView_Serialize,
+  VoiceDownloadProgressEvent_Deserialize,
+  VoiceDownloadProgressEvent_Serialize,
+  VoiceSessionEvent_Deserialize,
+  VoiceSessionState,
+  VoiceTranscriptionResult_Serialize,
   WakeLockChangedPayload,
   WebSearchConfigView_Serialize,
   WorkspaceFilePreview,
@@ -168,7 +177,8 @@ export type SettingsSubTab =
   | "plugins"
   | "lsp"
   | "browser"
-  | "search-routing";
+  | "search-routing"
+  | "voice";
 
 export type SearchModalCategory = "all" | "conversations" | "projects" | "commands" | "settings";
 
@@ -303,6 +313,11 @@ export interface AppState {
   lspLoading: boolean;
   browserStatus: BrowserRuntimeStatus_Serialize | null;
   browserLoading: boolean;
+  voiceConfig: VoiceConfigView_Serialize | null;
+  voiceConfigLoading: boolean;
+  audioInputDevices: AudioInputDeviceView[];
+  audioDevicesLoading: boolean;
+  voiceDownloadProgress: VoiceDownloadProgressEvent_Serialize | null;
   activeBrowserUrlBySession: Record<string, string>;
   browserSplitOpen: boolean;
   browserSplitDismissedBySession: Record<string, boolean>;
@@ -477,6 +492,24 @@ export interface AppActions {
     width: number,
     height: number,
   ) => Promise<BrowserViewportState>;
+  loadVoiceConfig: () => Promise<VoiceConfigView_Serialize | null>;
+  saveVoiceConfig: (input: SaveVoiceConfigInput_Deserialize) => Promise<VoiceConfigView_Serialize>;
+  loadAudioInputDevices: () => Promise<AudioInputDeviceView[]>;
+  getVoiceSessionState: () => Promise<VoiceSessionState>;
+  startVoiceRecording: () => Promise<VoiceSessionState>;
+  stopVoiceRecording: () => Promise<VoiceTranscriptionResult_Serialize>;
+  cancelVoiceRecording: () => Promise<boolean>;
+  downloadVoiceModel: (model: LocalWhisperModelId) => Promise<VoiceConfigView_Serialize>;
+  cancelVoiceDownload: (model?: LocalWhisperModelId | null) => Promise<boolean>;
+  deleteVoiceModel: (model: LocalWhisperModelId) => Promise<VoiceConfigView_Serialize>;
+  unloadVoiceModel: () => Promise<boolean>;
+  handleVoiceDownloadProgress: (event: VoiceDownloadProgressEvent_Deserialize) => void;
+  subscribeVoiceSessionEvents: (
+    listener: (event: VoiceSessionEvent_Deserialize) => void,
+  ) => () => void;
+  subscribeVoiceDownloadProgress: (
+    listener: (event: VoiceDownloadProgressEvent_Deserialize) => void,
+  ) => () => void;
   updateGrokOauthConfig: (config: GrokOAuthConfig) => Promise<GrokOAuthConfig>;
   updateCodexOauthConfig: (config: CodexOAuthConfig) => Promise<CodexOAuthConfig>;
   startGrokDeviceFlow: () => Promise<DeviceFlowChallenge>;
@@ -1189,6 +1222,11 @@ export function createInitialAppState(runtime: RuntimeMode): AppState {
     lspLoading: false,
     browserStatus: null,
     browserLoading: false,
+    voiceConfig: null,
+    voiceConfigLoading: false,
+    audioInputDevices: [],
+    audioDevicesLoading: false,
+    voiceDownloadProgress: null,
     activeBrowserUrlBySession: {},
     browserSplitOpen: false,
     browserSplitDismissedBySession: {},
@@ -1522,6 +1560,20 @@ export type ExtensionsSlice = Pick<
   | "browserNavigateHistory"
   | "browserDispatchInput"
   | "browserResizeViewport"
+  | "loadVoiceConfig"
+  | "saveVoiceConfig"
+  | "loadAudioInputDevices"
+  | "getVoiceSessionState"
+  | "startVoiceRecording"
+  | "stopVoiceRecording"
+  | "cancelVoiceRecording"
+  | "downloadVoiceModel"
+  | "cancelVoiceDownload"
+  | "deleteVoiceModel"
+  | "unloadVoiceModel"
+  | "handleVoiceDownloadProgress"
+  | "subscribeVoiceSessionEvents"
+  | "subscribeVoiceDownloadProgress"
   | "loadPermissionPolicy"
   | "savePermissionPolicy"
   | "resetProjectPermissionPolicy"

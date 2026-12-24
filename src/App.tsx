@@ -292,6 +292,12 @@ export function App({ store = useAppStore }: AppProps) {
   }, [store]);
 
   useEffect(() => {
+    return store.getState().subscribeVoiceDownloadProgress((event) => {
+      store.getState().handleVoiceDownloadProgress(event);
+    });
+  }, [store]);
+
+  useEffect(() => {
     void store.getState().loadRecoveryState();
     void store.getState().loadBackgroundProcesses();
   }, [store]);
