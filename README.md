@@ -2,7 +2,7 @@
 
 Seri es una aplicación de escritorio **local-first** para conversar con modelos de IA y trabajar con proyectos locales. Está construida con **Tauri v2, Rust, React y TypeScript**. No requiere una cuenta de Seri ni un servicio alojado: la aplicación guarda sus datos localmente y usa el almacén seguro del sistema operativo para las API keys y los tokens OAuth.
 
-Versión actual **`v0.2.0`** (pre-1.0 en desarrollo activo). Algunas funciones necesitan un proveedor, un modelo local o una herramienta externa configurada por el usuario.
+Versión actual **`v0.3.0`** (pre-1.0 en desarrollo activo). Algunas funciones necesitan un proveedor, un modelo local o una herramienta externa configurada por el usuario.
 
 ## Descarga (Beta)
 
