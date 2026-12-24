@@ -7,6 +7,7 @@ members = [
   "crates/seri-tools",
   "crates/seri-extensions",
   "crates/seri-core",
+  "crates/seri-voice",
 ]
 
 [workspace.package]
@@ -29,7 +30,7 @@ grep-regex = "0.1"
 grep-searcher = "0.1"
 ignore = "0.4"
 regex = "1"
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream", "multipart"] }
 rusqlite = { version = "0.35", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -84,6 +85,7 @@ seri-extensions = { path = "crates/seri-extensions" }
 seri-providers = { path = "crates/seri-providers" }
 seri-storage = { path = "crates/seri-storage" }
 seri-tools = { path = "crates/seri-tools" }
+seri-voice = { path = "crates/seri-voice" }
 specta.workspace = true
 specta-typescript.workspace = true
 tauri.workspace = true
