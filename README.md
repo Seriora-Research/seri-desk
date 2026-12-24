@@ -127,3 +127,7 @@ pnpm build
 - `src-tauri/`: aplicación Tauri y crates Rust (`seri-core`, `seri-providers`, `seri-tools`, `seri-storage` y `seri-extensions`).
 
 Los bindings de `src/bindings/tauri.ts` son generados desde Rust; no deben editarse manualmente.
+
+## Licencia
+
+Distribuido bajo la licencia MIT. Consulta [LICENSE](LICENSE) para más detalles.
