@@ -1655,7 +1655,7 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
           needsEndpoint: false,
         };
       }
-      const mb = Math.max(1, Math.floor(spec.totalSizeBytes / (1024 * 1024)));
+      const mb = Math.max(1, Math.round(spec.totalSizeBytes / 1_000_000));
       return {
         provider: cfg.provider,
         ready: false,

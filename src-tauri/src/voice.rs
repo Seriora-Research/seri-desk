@@ -119,7 +119,7 @@ fn build_provider_readiness(state: &AppState, config: &VoiceConfig) -> VoiceProv
                     reason: Some(format!(
                         "{} is not downloaded yet. Download it (~{} MB) to dictate offline.",
                         spec.display_name,
-                        (spec.total_size_bytes() / (1024 * 1024)).max(1)
+                        ((spec.total_size_bytes() + 500_000) / 1_000_000).max(1)
                     )),
                     needs_model_download: true,
                     needs_api_key: false,

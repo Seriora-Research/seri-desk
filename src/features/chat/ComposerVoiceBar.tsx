@@ -220,7 +220,7 @@ export const ComposerVoiceErrorBar = memo(function ComposerVoiceErrorBar({
       <div
         data-testid="voice-inline-error"
         data-error-code="model-not-installed"
-        className="flex flex-col gap-1.5 border-b border-[var(--ds-border-color)] bg-[var(--ds-bg-recessed)] px-3.5 py-2 text-[11.5px]"
+        className="flex flex-col gap-1.5 rounded-t-[11px] border-b border-[var(--ds-border-color)] bg-[var(--ds-bg-recessed)] px-3.5 py-2 text-[11.5px]"
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex min-w-0 items-center gap-2 text-[var(--ds-text-primary)]">
@@ -313,7 +313,7 @@ export const ComposerVoiceErrorBar = memo(function ComposerVoiceErrorBar({
       role="alert"
       data-testid="voice-inline-error"
       data-error-code={error?.code}
-      className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--ds-border-color)] bg-[var(--ds-danger-bg)] px-3.5 py-1.5 text-[11.5px] text-[var(--ds-danger-text)]"
+      className="flex flex-wrap items-center justify-between gap-2 rounded-t-[11px] border-b border-[var(--ds-border-color)] bg-[var(--ds-danger-bg)] px-3.5 py-1.5 text-[11.5px] text-[var(--ds-danger-text)]"
     >
       <div className="flex min-w-0 flex-1 items-center gap-2">
         <AlertCircle className="h-3.5 w-3.5 shrink-0" strokeWidth={1.6} />

@@ -367,6 +367,7 @@ impl LoadedWhisperModel {
                 tokens.extend_from_slice(prompt);
             }
         }
+        let sot_index = tokens.len();
         tokens.push(self.sot_token);
         if let Some(lang) = lang_token {
             tokens.push(lang);
@@ -404,21 +405,22 @@ impl LoadedWhisperModel {
                 VoiceError::internal(format!("Whisper decoder dims failed: {err}"))
             })?;
 
-            let last_hidden = ys.i((..1, seq_len - 1..seq_len)).map_err(|err| {
-                VoiceError::internal(format!("Whisper hidden slice failed: {err}"))
-            })?;
-            let raw_logits = self
-                .weights
-                .decoder_final_linear(&last_hidden)
-                .map_err(|err| VoiceError::internal(format!("Whisper projection failed: {err}")))?
-                .i((0, 0))
-                .map_err(|err| {
-                    VoiceError::internal(format!("Whisper logits index failed: {err}"))
-                })?;
-
             if step == 0 {
                 if let Some(no_speech_id) = self.no_speech_token {
-                    let probs = softmax_last_dim(&raw_logits).map_err(|err| {
+                    let sot_hidden = ys.i((..1, sot_index..sot_index + 1)).map_err(|err| {
+                        VoiceError::internal(format!("Whisper SOT hidden slice failed: {err}"))
+                    })?;
+                    let sot_logits = self
+                        .weights
+                        .decoder_final_linear(&sot_hidden)
+                        .map_err(|err| {
+                            VoiceError::internal(format!("Whisper SOT projection failed: {err}"))
+                        })?
+                        .i((0, 0))
+                        .map_err(|err| {
+                            VoiceError::internal(format!("Whisper SOT logits index failed: {err}"))
+                        })?;
+                    let probs = softmax_last_dim(&sot_logits).map_err(|err| {
                         VoiceError::internal(format!("Whisper softmax failed: {err}"))
                     })?;
                     let no_speech_prob = probs
@@ -430,6 +432,18 @@ impl LoadedWhisperModel {
                     }
                 }
             }
+
+            let last_hidden = ys.i((..1, seq_len - 1..seq_len)).map_err(|err| {
+                VoiceError::internal(format!("Whisper hidden slice failed: {err}"))
+            })?;
+            let raw_logits = self
+                .weights
+                .decoder_final_linear(&last_hidden)
+                .map_err(|err| VoiceError::internal(format!("Whisper projection failed: {err}")))?
+                .i((0, 0))
+                .map_err(|err| {
+                    VoiceError::internal(format!("Whisper logits index failed: {err}"))
+                })?;
 
             let masked = raw_logits
                 .broadcast_add(&suppress_tensor)
