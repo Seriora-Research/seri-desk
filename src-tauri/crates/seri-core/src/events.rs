@@ -3,6 +3,7 @@ use seri_providers::{CostReport, TokenUsage};
 use seri_storage::models::PlanRecord;
 
 use crate::interrupt::InterruptRequest;
+use crate::queue::QueuedAttachment;
 use crate::subagents::SubagentStatus;
 use crate::todo::TodoItem;
 
@@ -102,6 +103,11 @@ pub enum TurnEvent {
     },
     Warning {
         message: String,
+    },
+    UserMessageInjected {
+        id: String,
+        text: String,
+        attachments: Vec<QueuedAttachment>,
     },
     Done {
         reason: DoneReason,
