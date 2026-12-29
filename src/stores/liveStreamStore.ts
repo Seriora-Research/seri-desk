@@ -1,5 +1,5 @@
 import { create, type StoreApi, type UseBoundStore } from "zustand";
-import type { ModeProgressEvent_Deserialize } from "../bindings/tauri";
+import type { AttachedImageView, ModeProgressEvent_Deserialize } from "../bindings/tauri";
 import {
   type ActiveStreamState,
   createEmptyStreamState,
@@ -30,6 +30,10 @@ export interface LiveStreamActions {
   updateSessionToolEvents: (
     sessionId: string,
     updater: (existing: ToolActivityItem[]) => ToolActivityItem[],
+  ) => void;
+  recordInjectedUserMessage: (
+    sessionId: string,
+    payload: { id: string; text: string; attachments: AttachedImageView[] },
   ) => void;
   setArenaLiveProgress: (
     sessionId: string | null,
@@ -127,6 +131,44 @@ export function createLiveStreamStore(): LiveStreamStoreHook {
           toolEventsBySession: {
             ...state.toolEventsBySession,
             [sessionId]: next,
+          },
+        };
+      });
+    },
+
+    recordInjectedUserMessage(sessionId, payload) {
+      set((state) => {
+        const current = state.streamingBySession[sessionId] ?? createEmptyStreamState();
+        const currentTools = state.toolEventsBySession[sessionId] ?? [];
+        const now = Date.now();
+        const durationMs =
+          current.startedAtMs !== null ? Math.max(0, now - current.startedAtMs) : null;
+        return {
+          toolEventsBySession: {
+            ...state.toolEventsBySession,
+            [sessionId]: [],
+          },
+          streamingBySession: {
+            ...state.streamingBySession,
+            [sessionId]: {
+              ...current,
+              turnActive: true,
+              startedAtMs: now,
+              text: "",
+              reasoning: "",
+              injectedSegments: [
+                ...current.injectedSegments,
+                {
+                  id: payload.id,
+                  precedingAssistantText: current.text,
+                  precedingReasoning: current.reasoning,
+                  precedingToolEvents: currentTools,
+                  precedingDurationMs: durationMs,
+                  userText: payload.text,
+                  userAttachments: payload.attachments,
+                },
+              ],
+            },
           },
         };
       });
@@ -249,6 +291,7 @@ export function createLiveStreamStore(): LiveStreamStoreHook {
               reasoning: "",
               optimisticUserText: null,
               optimisticAttachments: [],
+              injectedSegments: [],
               errorMessage: preserveErrorMessage,
             },
           },

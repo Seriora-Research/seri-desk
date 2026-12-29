@@ -16,7 +16,13 @@ import { ChatComposer } from "./ChatComposer";
 import { buildChatTurnRailEntries, ChatTurnRail } from "./ChatTurnRail";
 import type { SelectedModel } from "./chatModels";
 import { MailboxActivityStrip } from "./MailboxActivityStrip";
-import { MessageBubble, OptimisticUserBubble, StreamingAssistantBubble } from "./MessageBubble";
+import {
+  FrozenLiveAssistantSegment,
+  MessageBubble,
+  OptimisticUserBubble,
+  StreamingAssistantBubble,
+} from "./MessageBubble";
+import { QueuedMessagesTray } from "./QueuedMessagesTray";
 import { SubagentActivityBar } from "./SubagentCard";
 import { TodoBlock } from "./TodoBlock";
 import { buildMergedTranscriptItems, type TranscriptRenderItem } from "./transcriptItems";
@@ -68,7 +74,7 @@ const LiveTurnRegion = memo(function LiveTurnRegion({
   );
   const swarmLivePhase = useLiveStreamSelector((s) => s.swarmLiveBySession[sessionId]?.phase ?? "");
 
-  const liveTriggerKey = `${streamState?.text.length ?? 0}:${streamState?.reasoning.length ?? 0}:${streamState?.turnActive ? 1 : 0}:${liveToolEvents.length}:${arenaLivePhase}:${persistentLivePhase}:${swarmLivePhase}`;
+  const liveTriggerKey = `${streamState?.text.length ?? 0}:${streamState?.reasoning.length ?? 0}:${streamState?.turnActive ? 1 : 0}:${liveToolEvents.length}:${streamState?.injectedSegments.length ?? 0}:${arenaLivePhase}:${persistentLivePhase}:${swarmLivePhase}`;
   const prevTriggerRef = useRef(liveTriggerKey);
 
   useEffect(() => {
@@ -86,6 +92,22 @@ const LiveTurnRegion = memo(function LiveTurnRegion({
             text={streamState.optimisticUserText}
             attachments={streamState.optimisticAttachments}
           />
+          {streamState.injectedSegments.map((segment) => (
+            <div key={segment.id} className="flex min-w-0 flex-col gap-6">
+              <FrozenLiveAssistantSegment
+                text={segment.precedingAssistantText}
+                reasoning={segment.precedingReasoning}
+                toolEvents={segment.precedingToolEvents}
+                durationMs={segment.precedingDurationMs}
+                onOpenFile={onOpenFile}
+              />
+              <OptimisticUserBubble
+                text={segment.userText}
+                attachments={segment.userAttachments}
+                badge="Sent early"
+              />
+            </div>
+          ))}
           <StreamingAssistantBubble
             stream={streamState}
             toolEvents={liveToolEvents}
@@ -778,8 +800,9 @@ export function ChatView() {
       </div>
 
       <div className="shrink-0 px-6 pb-5 pt-2">
-        <div className="mx-auto flex w-full max-w-3xl flex-col gap-2.5">
+        <div className="mx-auto flex w-full max-w-3xl flex-col gap-2">
           {!isEmptyConversation && sessionTodos.length > 0 && <TodoBlock items={sessionTodos} />}
+          <QueuedMessagesTray sessionId={activeSession?.id ?? null} />
           {loading && !activeSession ? (
             <p className="py-3 text-center text-xs text-[var(--ds-text-muted)]">
               Loading workspace...

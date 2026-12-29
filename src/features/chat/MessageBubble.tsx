@@ -885,22 +885,63 @@ export const MessageBubble = memo(function MessageBubble({
 export function OptimisticUserBubble({
   text,
   attachments,
+  badge,
 }: {
   text: string | null;
   attachments: readonly AttachedImageView[];
+  badge?: string | null;
 }) {
   if ((!text || text.length === 0) && attachments.length === 0) {
     return null;
   }
   return (
-    <div className="flex flex-col items-end">
+    <div
+      data-testid={badge ? "injected-user-bubble" : undefined}
+      className="flex flex-col items-end gap-1"
+    >
       <div className="ds-border max-w-[85%] rounded-[12px] bg-[var(--ds-bg-recessed)] px-4 py-2.5 text-[14.5px] leading-[1.6] tracking-[-0.006em] text-[var(--ds-text-primary)]">
         {text && text.length > 0 && <div className="whitespace-pre-wrap break-words">{text}</div>}
         <ImageAttachments images={attachments} />
       </div>
+      {badge && (
+        <span className="font-mono text-[10.5px] text-[var(--ds-text-muted)]">{badge}</span>
+      )}
     </div>
   );
 }
+
+export const FrozenLiveAssistantSegment = memo(function FrozenLiveAssistantSegment({
+  text,
+  reasoning,
+  toolEvents,
+  durationMs,
+  onOpenFile,
+}: {
+  text: string;
+  reasoning: string;
+  toolEvents: readonly ToolActivityItem[];
+  durationMs: number | null;
+  onOpenFile?: (path: string) => void;
+}) {
+  if (text.length === 0 && reasoning.length === 0 && toolEvents.length === 0) {
+    return null;
+  }
+  return (
+    <div className="flex w-full min-w-0 flex-col items-start gap-2">
+      {toolEvents.length > 0 ? (
+        <TurnWorkDisclosure
+          items={toolEvents}
+          reasoning={reasoning}
+          durationMs={durationMs}
+          onOpenFile={onOpenFile}
+        />
+      ) : (
+        reasoning.length > 0 && <ReasoningDisclosure reasoning={reasoning} />
+      )}
+      {text.length > 0 && <MarkdownContent content={text} />}
+    </div>
+  );
+});
 
 const LiveTurnWorkDisclosure = memo(function LiveTurnWorkDisclosure({
   items,

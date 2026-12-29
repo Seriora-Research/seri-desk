@@ -151,6 +151,15 @@ describe("Phase 15 Swarm Mode — /swarm slash, mailbox feed, sidebar nesting, S
     });
     fireEvent.click(screen.getByTestId("chat-send-btn"));
 
+    expect(await screen.findByTestId("queued-messages-tray")).toBeInTheDocument();
+    expect(screen.getByTestId("queued-messages-tray").textContent).toContain("@ui");
+    expect(screen.getByTestId("queued-messages-tray").textContent).toContain(
+      "Keep the invoice table borderless",
+    );
+
+    const earlyBtn = screen.getByRole("button", { name: "Send early" });
+    fireEvent.click(earlyBtn);
+
     await waitFor(() => {
       expect(screen.getByTestId("swarm-coordination-feed").textContent).toContain(
         "Keep the invoice table borderless",

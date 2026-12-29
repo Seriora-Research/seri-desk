@@ -116,6 +116,16 @@ export interface TurnMetadata {
   doneReason: DoneReason | null;
 }
 
+export interface LiveInjectedSegment {
+  id: string;
+  precedingAssistantText: string;
+  precedingReasoning: string;
+  precedingToolEvents: ToolActivityItem[];
+  precedingDurationMs: number | null;
+  userText: string;
+  userAttachments: AttachedImageView[];
+}
+
 export interface ActiveStreamState {
   turnActive: boolean;
   startedAtMs: number | null;
@@ -130,6 +140,7 @@ export interface ActiveStreamState {
   errorMessage: string | null;
   optimisticUserText: string | null;
   optimisticAttachments: AttachedImageView[];
+  injectedSegments: LiveInjectedSegment[];
 }
 
 export interface ModelGroup {
@@ -155,6 +166,7 @@ export function createEmptyStreamState(): ActiveStreamState {
     errorMessage: null,
     optimisticUserText: null,
     optimisticAttachments: [],
+    injectedSegments: [],
   };
 }
 

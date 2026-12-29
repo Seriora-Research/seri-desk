@@ -56,6 +56,7 @@ import type {
   PolicyOverviewView_Serialize,
   Project,
   ProviderKind,
+  QueuedMessage,
   RecoveryStateSnapshot_Serialize,
   RecoveryTaskView_Serialize,
   ReflexOverlaySummary,
@@ -70,6 +71,7 @@ import type {
   ScheduleRunRecord_Serialize,
   SecretScrubReport,
   SendChatInput_Deserialize,
+  SendEarlyResult_Serialize,
   SessionMailRecord_Serialize,
   SessionSummary,
   SessionSummary_Serialize,
@@ -198,6 +200,7 @@ export interface PreviewSeed {
     interruptId: string,
     response: InterruptResponse_Deserialize,
   ) => void | Promise<void>;
+  onEarlySteer?: (sessionId: string, message: QueuedMessage) => void;
   onRestoreCheckpoint?: (
     sessionId: string,
     checkpointId: string,
@@ -706,6 +709,9 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
   const compactWindowStarts = new Map<string, number>();
   const attachedImages = new Map<string, AttachedImageView>();
   const activeTurnControllers = new Map<string, AbortController>();
+  const activeTurnEventForwarders = new Map<string, (event: TurnEvent_Deserialize) => void>();
+  const queuedMessagesBySession = new Map<string, QueuedMessage[]>();
+  let nextQueueId = 1;
   const plansBySession = new Map<string, PlanRecord_Serialize[]>();
   for (const [sid, list] of Object.entries(seed.plansBySession ?? {})) {
     plansBySession.set(
@@ -2058,6 +2064,8 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
     async deleteSession(id) {
       activeTurnControllers.get(id)?.abort();
       activeTurnControllers.delete(id);
+      activeTurnEventForwarders.delete(id);
+      queuedMessagesBySession.delete(id);
       compactWindowStarts.delete(id);
       sessions.delete(id);
       for (const key of Array.from(attachedImages.keys())) {
@@ -2162,6 +2170,7 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
           }
           onEvent(event);
         };
+        activeTurnEventForwarders.set(input.sessionId, forwardEvent);
 
         if (seed.sendChatResponder) {
           const normalizedInput: SendChatInput_Deserialize = {
@@ -2227,6 +2236,7 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
         return buildTranscript(input.sessionId);
       } finally {
         activeTurnControllers.delete(input.sessionId);
+        activeTurnEventForwarders.delete(input.sessionId);
       }
     },
     async cancelTurn(sessionId) {
@@ -2236,6 +2246,214 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
       }
       controller.abort();
       return true;
+    },
+    async listQueuedMessages(sessionId) {
+      return (queuedMessagesBySession.get(sessionId) ?? []).map((item) => ({
+        ...item,
+        attachments: item.attachments.map((a) => ({ ...a })),
+      }));
+    },
+    async enqueueChatMessage(input) {
+      const sid = input.sessionId.trim();
+      const text = input.text.trim();
+      const attachments = (input.attachmentShas ?? []).map((sha) => {
+        const found = attachedImages.get(`${sid}::${sha}`);
+        return {
+          sha256: sha,
+          mime: found?.mime ?? "image/png",
+          url: found?.url ?? `seri-artifact://localhost/${sid}/${sha}`,
+          bytes: found?.bytes ?? 0,
+        };
+      });
+      if (text.length === 0 && attachments.length === 0) {
+        throw new Error("Queued message cannot be empty.");
+      }
+      const now = nextTimestamp();
+      const msg: QueuedMessage = {
+        id: `qmsg-${nextQueueId++}`,
+        sessionId: sid,
+        text,
+        attachments,
+        status: "queued",
+        createdAtMs: now,
+        updatedAtMs: now,
+      };
+      const list = [...(queuedMessagesBySession.get(sid) ?? []), msg];
+      queuedMessagesBySession.set(sid, list);
+      for (const [runId, run] of previewPersistentRuns.entries()) {
+        if (run.sessionId === sid) {
+          const note =
+            list
+              .filter((m) => m.status === "queued" && m.text.trim().length > 0)
+              .map((m) => m.text)
+              .join("\n\n") || null;
+          previewPersistentRuns.set(runId, { ...run, pendingSteerNote: note });
+        }
+      }
+      return { ...msg, attachments: msg.attachments.map((a) => ({ ...a })) };
+    },
+    async updateQueuedMessage(sessionId, messageId, text) {
+      const trimmed = text.trim();
+      const list = queuedMessagesBySession.get(sessionId) ?? [];
+      const target = list.find((item) => item.id === messageId);
+      if (!target) {
+        throw new Error(`Queued message '${messageId}' not found.`);
+      }
+      if (trimmed.length === 0 && target.attachments.length === 0) {
+        throw new Error("Queued message cannot be empty.");
+      }
+      const updated: QueuedMessage = {
+        ...target,
+        text: trimmed,
+        updatedAtMs: nextTimestamp(),
+      };
+      const nextList = list.map((item) => (item.id === messageId ? updated : item));
+      queuedMessagesBySession.set(sessionId, nextList);
+      for (const [runId, run] of previewPersistentRuns.entries()) {
+        if (run.sessionId === sessionId) {
+          const note =
+            nextList
+              .filter((m) => m.status === "queued" && m.text.trim().length > 0)
+              .map((m) => m.text)
+              .join("\n\n") || null;
+          previewPersistentRuns.set(runId, { ...run, pendingSteerNote: note });
+        }
+      }
+      return { ...updated, attachments: updated.attachments.map((a) => ({ ...a })) };
+    },
+    async removeQueuedMessage(sessionId, messageId) {
+      const list = queuedMessagesBySession.get(sessionId) ?? [];
+      const nextList = list.filter((item) => item.id !== messageId);
+      const removed = nextList.length !== list.length;
+      queuedMessagesBySession.set(sessionId, nextList);
+      for (const [runId, run] of previewPersistentRuns.entries()) {
+        if (run.sessionId === sessionId) {
+          const note =
+            nextList
+              .filter((m) => m.status === "queued" && m.text.trim().length > 0)
+              .map((m) => m.text)
+              .join("\n\n") || null;
+          previewPersistentRuns.set(runId, { ...run, pendingSteerNote: note });
+        }
+      }
+      return removed;
+    },
+    async popNextQueuedMessage(sessionId) {
+      const list = queuedMessagesBySession.get(sessionId) ?? [];
+      const idx = list.findIndex((item) => item.status === "queued");
+      if (idx === -1) return null;
+      const popped = list[idx] ?? null;
+      const nextList = list.filter((_, i) => i !== idx);
+      queuedMessagesBySession.set(sessionId, nextList);
+      return popped ? { ...popped, attachments: popped.attachments.map((a) => ({ ...a })) } : null;
+    },
+    async sendQueuedMessageEarly(sessionId, messageId): Promise<SendEarlyResult_Serialize> {
+      const list = queuedMessagesBySession.get(sessionId) ?? [];
+      const target = list.find((item) => item.id === messageId);
+      if (!target) {
+        throw new Error(`Queued message '${messageId}' not found.`);
+      }
+      const nextList = list.filter((item) => item.id !== messageId);
+      queuedMessagesBySession.set(sessionId, nextList);
+
+      const forwarder = activeTurnEventForwarders.get(sessionId);
+      if (activeTurnControllers.has(sessionId) && forwarder) {
+        const session = sessions.get(sessionId);
+        if (session) {
+          const existingSeqs = messages
+            .filter((msg) => msg.sessionId === sessionId)
+            .map((msg) => msg.seq);
+          const nextSeq = (existingSeqs.length > 0 ? Math.max(...existingSeqs) : 0) + 1;
+          const parts: MessagePartView_Serialize[] = [];
+          if (target.text.length > 0) {
+            parts.push({ type: "text", text: target.text });
+          }
+          for (const att of target.attachments) {
+            parts.push({
+              type: "artifactImage",
+              sha256: att.sha256,
+              mime: att.mime,
+              url: att.url,
+              bytes: att.bytes,
+            });
+          }
+          messages.push({
+            sessionId,
+            projectId: session.projectId,
+            seq: nextSeq,
+            role: "user",
+            text: target.text,
+            parts,
+            createdAtMs: nextTimestamp(),
+          });
+        }
+        forwarder({
+          type: "user-message-injected",
+          id: target.id,
+          text: target.text,
+          attachments: target.attachments,
+        });
+        seed.onEarlySteer?.(sessionId, target);
+        return {
+          outcome: "injected-mid-turn",
+          message: target,
+          queue: nextList,
+        };
+      }
+
+      const activeSwarm = Array.from(previewSwarmRuns.values()).find(
+        (r) =>
+          r.sessionId === sessionId &&
+          (r.status === "planning" ||
+            r.status === "running" ||
+            r.status === "integrating" ||
+            r.status === "verifying"),
+      );
+      if (activeSwarm) {
+        const mention = /^@([a-zA-Z0-9_-]+)\s+([\s\S]+)$/.exec(target.text.trim());
+        const targetHandle = mention?.[1] ? mention[1] : "all";
+        const body = mention?.[2] ? mention[2].trim() : target.text.trim();
+        await this.sendSwarmMessage(activeSwarm.runId, targetHandle, body);
+        seed.onEarlySteer?.(sessionId, target);
+        return {
+          outcome: "injected-mid-turn",
+          message: target,
+          queue: nextList,
+        };
+      }
+
+      const activePersistent = Array.from(previewPersistentRuns.values()).find(
+        (r) =>
+          r.sessionId === sessionId &&
+          (r.status === "planning" ||
+            r.status === "working" ||
+            r.status === "verifying" ||
+            r.status === "auditing" ||
+            r.status === "resting"),
+      );
+      if (activePersistent) {
+        const note =
+          nextList
+            .filter((m) => m.status === "queued" && m.text.trim().length > 0)
+            .map((m) => m.text)
+            .join("\n\n") || null;
+        previewPersistentRuns.set(activePersistent.runId, {
+          ...activePersistent,
+          pendingSteerNote: note,
+        });
+        seed.onEarlySteer?.(sessionId, target);
+        return {
+          outcome: "injected-mid-turn",
+          message: target,
+          queue: nextList,
+        };
+      }
+
+      return {
+        outcome: "ready-for-immediate-turn",
+        message: target,
+        queue: nextList,
+      };
     },
     async compactSession(sessionId) {
       const transcript = buildTranscript(sessionId);
