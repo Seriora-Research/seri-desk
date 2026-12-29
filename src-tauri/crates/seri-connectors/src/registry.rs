@@ -54,21 +54,28 @@ mod tests {
     fn builtin_registry_exposes_declarative_mcp_and_native_connectors_with_unique_ids() {
         let reg = ConnectorRegistry::with_builtins();
         let descs = reg.descriptors();
-        assert!(descs.len() >= 6);
+        assert!(descs.len() >= 7);
         assert!(reg.get("telegram").is_some());
         assert!(reg.get("slack").is_some());
+        assert!(reg.get("whatsapp").is_some());
         assert!(reg.get("linear").is_some());
         assert!(reg.get("notion").is_some());
         assert!(reg.get("github").is_some());
         assert!(reg.get("sentry").is_some());
         assert!(reg.get("telegram").unwrap().as_channel().is_some());
         assert!(reg.get("slack").unwrap().as_channel().is_some());
+        assert!(reg.get("whatsapp").unwrap().as_channel().is_some());
         assert!(reg
             .get("telegram")
             .unwrap()
             .as_approval_renderer()
             .is_some());
         assert!(reg.get("slack").unwrap().as_approval_renderer().is_some());
+        assert!(reg
+            .get("whatsapp")
+            .unwrap()
+            .as_approval_renderer()
+            .is_some());
         for desc in &descs {
             assert!(!desc.auth_modes.is_empty());
         }

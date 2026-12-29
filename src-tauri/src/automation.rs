@@ -408,9 +408,15 @@ pub(crate) fn resolve_scheduled_model_route(
 
 fn scheduled_permission_policy(
     allow_web_tools: bool,
+    allow_readonly_connectors: bool,
     project_policy: &PermissionPolicy,
 ) -> PermissionPolicy {
     let desired_web = if allow_web_tools {
+        CategoryAction::Allow
+    } else {
+        CategoryAction::Deny
+    };
+    let desired_connector_read = if allow_readonly_connectors {
         CategoryAction::Allow
     } else {
         CategoryAction::Deny
@@ -424,11 +430,132 @@ fn scheduled_permission_policy(
         web_fetch: clamp_category_action(desired_web, project_policy.web_fetch),
         web_search: clamp_category_action(desired_web, project_policy.web_search),
         mcp: CategoryAction::Deny,
-        connector_read: CategoryAction::Deny,
+        connector_read: clamp_category_action(
+            desired_connector_read,
+            project_policy.connector_read,
+        ),
         connector_write: CategoryAction::Deny,
         shell_prefix_allowlist: Vec::new(),
         project_allowed_tools: Vec::new(),
         deny_rules: project_policy.deny_rules.clone(),
+    }
+}
+
+struct ScheduledConnectorToolExecutor {
+    inner: ScheduledToolExecutor<ToolSuite>,
+    state: AppState,
+    readonly_connector_tools: seri_connectors::ProjectConnectorTools,
+}
+
+impl ToolExecutor for ScheduledConnectorToolExecutor {
+    fn definitions(&self) -> Vec<seri_providers::ToolDefinition> {
+        let mut defs = self.inner.definitions();
+        for def in &self.readonly_connector_tools.definitions {
+            if self
+                .readonly_connector_tools
+                .by_name
+                .get(&def.name)
+                .is_some_and(|t| t.spec.read_only)
+            {
+                defs.push(def.clone());
+            }
+        }
+        defs
+    }
+
+    fn definitions_version(&self) -> u64 {
+        self.inner.definitions_version()
+    }
+
+    fn is_read_only(&self, name: &str) -> bool {
+        self.inner.is_read_only(name)
+            || self
+                .readonly_connector_tools
+                .by_name
+                .get(name)
+                .is_some_and(|t| t.spec.read_only)
+    }
+
+    fn execute<'a>(
+        &'a self,
+        name: &'a str,
+        arguments: &'a serde_json::Value,
+        ctx: seri_core::ToolCallContext,
+        cancel: CancellationToken,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = seri_core::ToolExecutionOutcome> + Send + 'a>,
+    > {
+        if let Some(entry) = self.readonly_connector_tools.by_name.get(name) {
+            if !entry.spec.read_only {
+                return Box::pin(async move {
+                    seri_core::ToolExecutionOutcome::Denied {
+                        kind: seri_core::DenialKind::Blocked,
+                        reason: format!(
+                            "Scheduled automation cannot invoke mutating connector tool '{name}'."
+                        ),
+                        is_destructive: false,
+                        withhold_arguments: false,
+                    }
+                });
+            }
+            let entry = entry.clone();
+            let args = arguments.clone();
+            let state = self.state.clone();
+            return Box::pin(async move {
+                if seri_storage::redact::contains_outbound_secret(&args, &[]) {
+                    return seri_core::ToolExecutionOutcome::Denied {
+                        kind: seri_core::DenialKind::Blocked,
+                        reason: format!(
+                            "Outbound DLP blocked scheduled connector call '{name}': arguments contain a secret or credential."
+                        ),
+                        is_destructive: false,
+                        withhold_arguments: true,
+                    };
+                }
+                let Some(connector) = state.connectors_registry.get(&entry.account.connector_id)
+                else {
+                    return seri_core::ToolExecutionOutcome::Error {
+                        message: format!("Connector '{}' not found.", entry.account.connector_id),
+                    };
+                };
+                let Some(adapter) = connector.as_tools() else {
+                    return seri_core::ToolExecutionOutcome::Error {
+                        message: format!(
+                            "Connector '{}' does not support tools.",
+                            entry.account.connector_id
+                        ),
+                    };
+                };
+                let conn_ctx = crate::connectors::build_connector_context(&state, entry.account);
+                match adapter
+                    .call_tool(&conn_ctx, &entry.spec.name, args, cancel)
+                    .await
+                {
+                    Ok(res) => {
+                        let wrapped = seri_connectors::wrap_connector_tool_output(
+                            &conn_ctx.account.connector_id,
+                            &entry.spec.name,
+                            &res.text,
+                        );
+                        if res.is_error {
+                            seri_core::ToolExecutionOutcome::Error { message: wrapped }
+                        } else {
+                            seri_core::ToolExecutionOutcome::Ok {
+                                output_preview: format!(
+                                    "{}: {}",
+                                    conn_ctx.account.connector_id, entry.spec.name
+                                ),
+                                output: wrapped,
+                            }
+                        }
+                    }
+                    Err(err) => seri_core::ToolExecutionOutcome::Error {
+                        message: seri_storage::redact::redact_text(&err.to_string()).text,
+                    },
+                }
+            });
+        }
+        self.inner.execute(name, arguments, ctx, cancel)
     }
 }
 
@@ -769,23 +896,52 @@ async fn run_scheduled_turn_inner(
         effective_extensions.hook_dirs.clone(),
         state.hook_cache.clone(),
     ));
+    let allow_readonly_connectors = effective_policy.connector_read != CategoryAction::Deny;
+    let readonly_connector_tools = if allow_readonly_connectors {
+        seri_connectors::discover_project_connector_tools(
+            &seri_connectors::ConnectorDiscoveryEnv {
+                registry: &state.connectors_registry,
+                db: &state.db,
+                secrets: &state.secrets,
+                oauth: &state.oauth,
+                mcp: &state.mcp,
+                http: state.provider_client.http_client(),
+                allow_http_loopback: cfg!(debug_assertions),
+            },
+            &schedule.project_id,
+        )
+        .await
+    } else {
+        seri_connectors::ProjectConnectorTools::default()
+    };
     let tool_suite = {
         let suite = ToolSuite::new_with_http_client(
             workspace_roots,
-            scheduled_permission_policy(schedule.allow_web_tools, &effective_policy),
+            scheduled_permission_policy(
+                schedule.allow_web_tools,
+                allow_readonly_connectors,
+                &effective_policy,
+            ),
             InterruptGate::new(),
             state.web_http_client.clone(),
         )
         .with_eol_cache(Arc::clone(&state.eol_cache))
         .with_pre_tool_hook(Arc::clone(&hook_runner) as Arc<dyn PreToolHook>)
         .with_post_tool_hook(hook_runner as Arc<dyn PostToolHook>);
+        suite
+            .set_turn_origin(seri_tools::TurnOrigin::Scheduled)
+            .await;
         if schedule.allow_web_tools {
             suite.with_web_search_config(resolve_web_search_config(state))
         } else {
             suite
         }
     };
-    let scheduled_tools = ScheduledToolExecutor::new(tool_suite, schedule.allow_web_tools);
+    let scheduled_tools = ScheduledConnectorToolExecutor {
+        inner: ScheduledToolExecutor::new(tool_suite, schedule.allow_web_tools),
+        state: state.clone(),
+        readonly_connector_tools,
+    };
 
     let streamer = ProviderModelStreamer::new(state.provider_client.clone(), target.adapter);
     let summarizer =
@@ -1060,33 +1216,42 @@ mod tests {
     }
 
     #[test]
-    fn scheduled_permission_policy_inherits_deny_rules_and_clamps_web_tools() {
+    fn scheduled_permission_policy_inherits_deny_rules_and_clamps_web_and_connector_tools() {
         let user_policy = PermissionPolicy {
             mode: PermissionMode::Ask,
             web_fetch: CategoryAction::Deny,
             web_search: CategoryAction::Ask,
+            connector_read: CategoryAction::Allow,
+            connector_write: CategoryAction::Allow,
             deny_rules: vec!["read_file(**/.env*)".to_string()],
             ..PermissionPolicy::default()
         };
 
-        let web_on = scheduled_permission_policy(true, &user_policy);
+        let web_on = scheduled_permission_policy(true, true, &user_policy);
         assert_eq!(web_on.mode, PermissionMode::ReadOnly);
         assert_eq!(web_on.deny_rules, vec!["read_file(**/.env*)".to_string()]);
         assert_eq!(web_on.web_fetch, CategoryAction::Deny);
         assert_eq!(web_on.web_search, CategoryAction::Ask);
+        assert_eq!(web_on.connector_read, CategoryAction::Allow);
+        assert_eq!(web_on.connector_write, CategoryAction::Deny);
         assert_eq!(web_on.shell, CategoryAction::Deny);
 
         let web_off = scheduled_permission_policy(
             false,
+            false,
             &PermissionPolicy {
                 web_fetch: CategoryAction::Allow,
                 web_search: CategoryAction::Allow,
+                connector_read: CategoryAction::Allow,
+                connector_write: CategoryAction::Allow,
                 deny_rules: vec!["*(secrets/**)".to_string()],
                 ..PermissionPolicy::default()
             },
         );
         assert_eq!(web_off.web_fetch, CategoryAction::Deny);
         assert_eq!(web_off.web_search, CategoryAction::Deny);
+        assert_eq!(web_off.connector_read, CategoryAction::Deny);
+        assert_eq!(web_off.connector_write, CategoryAction::Deny);
         assert_eq!(web_off.deny_rules, vec!["*(secrets/**)".to_string()]);
     }
 

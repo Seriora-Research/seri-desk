@@ -41,3 +41,4 @@ Each feature file starts with an H1 title and one paragraph describing the user-
 - [Tools and Checkpoints](./tools-and-checkpoints.md) covers permission modes, inline permission gates, tool activity cards, file diffs, and Write-Ledger-guarded checkpoint undo/restore.
 - [Plan and Review](./plan-and-review.md) covers Plan Mode, Plan Artifact cards, Pending Review for memory/skill proposals, active memory editing, and Plugins & MCP management.
 - [Automations and Diagnostics](./automations-and-diagnostics.md) covers Command Palette (`Ctrl+K`), scheduled read-only Automations, SHA-256 Hooks Trust review, System Diagnostics, GC, Secret Scrub, Desktop preferences, and Update checks.
+- [Integrations](./integrations.md) covers `Settings -> Integrations` descriptor-driven catalog (Telegram, Slack Hybrid, WhatsApp Agent Platform, Linear, Notion, GitHub, Sentry), setup flows, chat bridge owner pairing, `BridgesHeaderPill`, and `Connector Read`/`Connector Write` permissions.

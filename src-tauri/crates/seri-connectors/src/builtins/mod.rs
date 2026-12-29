@@ -1,5 +1,6 @@
 pub mod slack;
 pub mod telegram;
+pub mod whatsapp;
 
 use std::sync::Arc;
 
@@ -9,5 +10,6 @@ pub fn builtin_native_connectors() -> Vec<Arc<dyn Connector>> {
     vec![
         Arc::new(telegram::TelegramConnector::new()),
         Arc::new(slack::SlackConnector::new()),
+        Arc::new(whatsapp::WhatsAppConnector::new()),
     ]
 }

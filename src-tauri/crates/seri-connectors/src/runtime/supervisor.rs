@@ -756,6 +756,33 @@ async fn handle_inbound_message(
         return;
     }
 
+    // For isolated 1:1 private agent threads (e.g. WhatsApp Agent Platform), capture the owner's
+    // DM chat ID on the first message so remote approvals and proactive sends work automatically.
+    if policy.implicit_private_owner && policy.owner_dm_chat_id.is_none() && env.is_direct_message {
+        let mut updated_policy = policy.clone();
+        updated_policy.owner_dm_chat_id = Some(env.external_chat_id.clone());
+        if !updated_policy
+            .allowed_sender_ids
+            .iter()
+            .any(|id| id == &env.sender_id)
+        {
+            updated_policy
+                .allowed_sender_ids
+                .push(env.sender_id.clone());
+        }
+        if let Ok(json_str) = serde_json::to_string(&updated_policy) {
+            let _ = db.upsert_connector_binding(UpsertConnectorBindingInput {
+                id: Some(binding.id.clone()),
+                account_id: binding.account_id.clone(),
+                project_id: binding.project_id.clone(),
+                kind: binding.kind,
+                enabled: binding.enabled,
+                external_scope_json: binding.external_scope_json.clone(),
+                routing_policy_json: json_str,
+            });
+        }
+    }
+
     let thread_key = env.external_thread_id.clone().unwrap_or_default();
     let trimmed = env.text.trim();
 
