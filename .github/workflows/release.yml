@@ -18,8 +18,63 @@ env:
   RUST_BACKTRACE: 1
 
 jobs:
+  prepare-release:
+    name: Prepare Release Draft
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.prep.outputs.tag }}
+      release_id: ${{ steps.prep.outputs.release_id }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Ensure single draft release exists before matrix builds
+        id: prep
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          VERSION=$(node -p "require('./package.json').version")
+          TAG="v${VERSION}"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+
+          EXISTING_ID=$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=20" \
+            --jq ".[] | select(.tag_name == \"${TAG}\") | .id" | head -n 1 || true)
+
+          if [ -z "$EXISTING_ID" ]; then
+            BODY=$(cat <<'EOF'
+          ## Seri Desktop Beta (`v__VERSION__`)
+
+          Local-first desktop AI agent built with Tauri v2, Rust, and React.
+
+          ### Downloads
+          - **Windows (x64):** `.exe` (NSIS installer)
+          - **macOS (Apple Silicon & Intel):** `.dmg`
+          - **Linux (x64):** `.deb` and `.AppImage`
+
+          ### First-run notice (unsigned beta builds)
+          Beta builds are not yet signed with Windows Authenticode or Apple Developer ID certificates:
+          - **Windows SmartScreen:** Click **More info → Run anyway** when launching the installer.
+          - **macOS Gatekeeper:** Right-click `Seri.app` and select **Open** (or allow it in **System Settings → Privacy & Security**).
+
+          When Minisign updater secrets are configured in CI, signed updater artifacts and `latest.json` are uploaded alongside the installers for in-client auto-updates.
+          EOF
+          )
+            BODY="${BODY//__VERSION__/${VERSION}}"
+            EXISTING_ID=$(gh api -X POST "repos/${GITHUB_REPOSITORY}/releases" \
+              -f tag_name="${TAG}" \
+              -f name="Seri Desktop ${TAG}" \
+              -f body="${BODY}" \
+              -F draft=true \
+              -F prerelease=false \
+              --jq '.id')
+          fi
+
+          echo "release_id=${EXISTING_ID}" >> "$GITHUB_OUTPUT"
+          echo "Prepared release ${TAG} (id=${EXISTING_ID})"
+
   publish-tauri:
     name: Release (${{ matrix.platform }} / ${{ matrix.label }})
+    needs: prepare-release
     runs-on: ${{ matrix.platform }}
     strategy:
       fail-fast: false
@@ -107,25 +162,117 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          SERI_GOOGLE_OAUTH_CLIENT_ID: ${{ secrets.SERI_GOOGLE_OAUTH_CLIENT_ID }}
+          SERI_GOOGLE_OAUTH_CLIENT_SECRET: ${{ secrets.SERI_GOOGLE_OAUTH_CLIENT_SECRET }}
         with:
+          releaseId: ${{ needs.prepare-release.outputs.release_id }}
           tagName: v__VERSION__
-          releaseName: 'Seri v__VERSION__'
-          releaseBody: |
-            ## Seri Desktop Beta (`v__VERSION__`)
-
-            Local-first desktop AI agent built with Tauri v2, Rust, and React.
-
-            ### Downloads
-            - **Windows (x64):** `.exe` (NSIS installer)
-            - **macOS (Apple Silicon & Intel):** `.dmg`
-            - **Linux (x64):** `.deb` and `.AppImage`
-
-            ### First-run notice (unsigned beta builds)
-            Beta builds are not yet signed with Windows Authenticode or Apple Developer ID certificates:
-            - **Windows SmartScreen:** Click **More info → Run anyway** when launching the installer.
-            - **macOS Gatekeeper:** Right-click `Seri.app` and select **Open** (or allow it in **System Settings → Privacy & Security**).
-
-            When Minisign updater secrets are configured in CI, signed updater artifacts and `latest.json` are uploaded alongside the installers for in-client auto-updates.
+          releaseName: 'Seri Desktop v__VERSION__'
           releaseDraft: true
           prerelease: false
           args: ${{ steps.updater.outputs.args }}
+
+  publish-release:
+    name: Finalize latest.json & Publish Release
+    needs: [prepare-release, publish-tauri]
+    if: ${{ always() && needs.prepare-release.result == 'success' && !cancelled() }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Rebuild deterministic latest.json from uploaded signed assets and publish
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_ID: ${{ needs.prepare-release.outputs.release_id }}
+          TAG: ${{ needs.prepare-release.outputs.tag }}
+        run: |
+          node <<'NODE'
+          const fs = require("node:fs");
+          const { execFileSync } = require("node:child_process");
+
+          const repo = process.env.GITHUB_REPOSITORY;
+          const releaseId = process.env.RELEASE_ID;
+          const tag = process.env.TAG;
+          const version = tag.replace(/^v/, "");
+
+          const release = JSON.parse(
+            execFileSync("gh", ["api", `repos/${repo}/releases/${releaseId}`], { encoding: "utf8" })
+          );
+          const assets = release.assets || [];
+          const byName = new Map(assets.map((a) => [a.name, a]));
+
+          if (assets.length === 0) {
+            throw new Error("No assets were uploaded to the release; refusing to publish empty release.");
+          }
+
+          const readSig = (asset) =>
+            execFileSync(
+              "gh",
+              ["api", "-H", "Accept: application/octet-stream", `repos/${repo}/releases/assets/${asset.id}`],
+              { encoding: "utf8" }
+            ).trim();
+
+          const dlUrl = (name) => `https://github.com/${repo}/releases/download/${tag}/${name}`;
+          const platforms = {};
+
+          const register = (matcher, keys) => {
+            const bin = assets.find((a) => !a.name.endsWith(".sig") && matcher(a.name));
+            if (!bin) return;
+            const sigAsset = byName.get(`${bin.name}.sig`);
+            if (!sigAsset) return;
+            const entry = { signature: readSig(sigAsset), url: dlUrl(bin.name) };
+            for (const key of keys) {
+              platforms[key] = entry;
+            }
+          };
+
+          register((n) => n.endsWith("_x64-setup.exe"), ["windows-x86_64", "windows-x86_64-nsis"]);
+          register((n) => n.endsWith("_amd64.AppImage"), ["linux-x86_64", "linux-x86_64-appimage"]);
+          register((n) => n.endsWith("_amd64.deb"), ["linux-x86_64-deb"]);
+          register((n) => n.endsWith("_aarch64.app.tar.gz"), ["darwin-aarch64", "darwin-aarch64-app"]);
+          register((n) => n.endsWith("_x64.app.tar.gz"), ["darwin-x86_64", "darwin-x86_64-app"]);
+
+          if (Object.keys(platforms).length > 0) {
+            const manifest = {
+              version,
+              notes: release.body || `Seri Desktop ${tag}`,
+              pub_date: new Date().toISOString(),
+              platforms,
+            };
+            fs.writeFileSync("latest.json", `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
+            const existingLatest = byName.get("latest.json");
+            if (existingLatest) {
+              execFileSync("gh", ["api", "-X", "DELETE", `repos/${repo}/releases/assets/${existingLatest.id}`]);
+            }
+            const uploadUrl = `https://uploads.github.com/repos/${repo}/releases/${releaseId}/assets?name=latest.json`;
+            execFileSync("curl", [
+              "-sS",
+              "-f",
+              "-X",
+              "POST",
+              "-H",
+              `Authorization: Bearer ${process.env.GH_TOKEN}`,
+              "-H",
+              "Content-Type: application/json",
+              "--data-binary",
+              "@latest.json",
+              uploadUrl,
+            ]);
+            console.log("Uploaded merged latest.json with platforms:", Object.keys(platforms).join(", "));
+          }
+
+          execFileSync("gh", [
+            "api",
+            "-X",
+            "PATCH",
+            `repos/${repo}/releases/${releaseId}`,
+            "-f",
+            `name=Seri Desktop ${tag}`,
+            "-F",
+            "draft=false",
+            "-f",
+            "make_latest=true",
+          ]);
+          console.log(`Published release Seri Desktop ${tag} (id=${releaseId})`);
+          NODE

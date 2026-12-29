@@ -196,6 +196,7 @@ impl SlackConnector {
                     },
                 },
             ],
+            mcp_endpoint_aliases: Vec::new(),
             account_config_schema: Vec::new(),
             binding_config_schema: Vec::new(),
         };

@@ -54,16 +54,29 @@ mod tests {
     fn builtin_registry_exposes_declarative_mcp_and_native_connectors_with_unique_ids() {
         let reg = ConnectorRegistry::with_builtins();
         let descs = reg.descriptors();
-        assert!(descs.len() >= 7);
-        assert!(reg.get("telegram").is_some());
-        assert!(reg.get("slack").is_some());
-        assert!(reg.get("whatsapp").is_some());
-        assert!(reg.get("linear").is_some());
-        assert!(reg.get("notion").is_some());
-        assert!(reg.get("github").is_some());
-        assert!(reg.get("sentry").is_some());
+        assert!(descs.len() >= 15);
+        for id in [
+            "telegram",
+            "slack",
+            "discord",
+            "whatsapp",
+            "google-workspace",
+            "linear",
+            "notion",
+            "github",
+            "sentry",
+            "vercel",
+            "cloudflare",
+            "supabase",
+            "posthog",
+            "figma",
+            "atlassian",
+        ] {
+            assert!(reg.get(id).is_some(), "missing builtin connector '{id}'");
+        }
         assert!(reg.get("telegram").unwrap().as_channel().is_some());
         assert!(reg.get("slack").unwrap().as_channel().is_some());
+        assert!(reg.get("discord").unwrap().as_channel().is_some());
         assert!(reg.get("whatsapp").unwrap().as_channel().is_some());
         assert!(reg
             .get("telegram")
@@ -71,6 +84,7 @@ mod tests {
             .as_approval_renderer()
             .is_some());
         assert!(reg.get("slack").unwrap().as_approval_renderer().is_some());
+        assert!(reg.get("discord").unwrap().as_approval_renderer().is_some());
         assert!(reg
             .get("whatsapp")
             .unwrap()

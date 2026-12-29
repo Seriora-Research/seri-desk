@@ -4,12 +4,14 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use seri_connectors::{
-    import_github_cli_token, run_mcp_oauth_pkce_flow, AuthFlowSpec, BoxFuture, BridgeRoutingPolicy,
-    BridgedTurnRequest, BridgedTurnResult, ConnectorAccountView, ConnectorAuthProgressEvent,
-    ConnectorContext, ConnectorHealthResult, ConnectorOverview, ConnectorStatus,
-    ConnectorStatusChangedEvent, ConnectorToolView, DownloadedAttachment,
+    google_workspace_scopes, import_github_cli_token, import_google_workspace_cli_token,
+    resolve_google_oauth_client, run_mcp_oauth_pkce_flow, run_standard_oauth_pkce_flow,
+    AuthFlowSpec, BoxFuture, BridgeRoutingPolicy, BridgedTurnRequest, BridgedTurnResult,
+    ConnectorAccountView, ConnectorAuthProgressEvent, ConnectorContext, ConnectorHealthResult,
+    ConnectorOverview, ConnectorStatus, ConnectorStatusChangedEvent, ConnectorToolView,
+    DownloadedAttachment, GoogleWorkspaceAccountConfig, GoogleWorkspaceSecretRecord,
     McpConnectorAccountConfig, McpOAuthFlowOptions, PairingChallengeView, PendingPairingCandidate,
-    TurnDispatchBridge,
+    StandardOAuthPkceOptions, TurnDispatchBridge,
 };
 use seri_core::{InterruptResponse, TurnEvent};
 use seri_storage::models::{
@@ -185,6 +187,8 @@ pub struct StartConnectorOAuthInput {
     #[serde(default)]
     pub read_only: bool,
     pub custom_client_id: Option<String>,
+    #[serde(default)]
+    pub custom_client_secret: Option<String>,
     pub project_id: Option<String>,
 }
 
@@ -341,6 +345,199 @@ where
             )
         })?
         .clone();
+
+    if let AuthFlowSpec::OAuthPkce {
+        authorize_url,
+        token_url,
+        client_id: default_client_id,
+        scopes,
+        ..
+    } = &mode.flow
+    {
+        let (resolved_id, resolved_secret) = if input.connector_id == "google-workspace" {
+            resolve_google_oauth_client(
+                input.custom_client_id.as_deref(),
+                input.custom_client_secret.as_deref(),
+            )
+        } else {
+            (
+                input
+                    .custom_client_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToOwned::to_owned)
+                    .or_else(|| default_client_id.clone()),
+                input
+                    .custom_client_secret
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToOwned::to_owned),
+            )
+        };
+        let client_id = resolved_id.ok_or_else(|| {
+            format!(
+                "OAuth Client ID for '{}' is not configured. Open Advanced OAuth options to supply your own Desktop App Client ID, or set SERI_GOOGLE_OAUTH_CLIENT_ID.",
+                desc.display_name
+            )
+        })?;
+        let effective_scopes = if input.connector_id == "google-workspace" {
+            google_workspace_scopes(input.read_only)
+        } else {
+            scopes.clone()
+        };
+
+        let secret_id = format!(
+            "conn-{}-{}",
+            input.connector_id,
+            &Uuid::new_v4().simple().to_string()[..12]
+        );
+        let cancel = register_auth_cancel(state, &input.connector_id);
+        let mut opts = StandardOAuthPkceOptions::new(
+            authorize_url.clone(),
+            token_url.clone(),
+            client_id.clone(),
+            effective_scopes,
+        );
+        opts.client_secret = resolved_secret.clone();
+        if input.connector_id == "google-workspace" {
+            opts.extra_auth_params = vec![
+                ("access_type".to_string(), "offline".to_string()),
+                ("prompt".to_string(), "consent".to_string()),
+            ];
+        }
+        opts.allow_http_loopback = cfg!(debug_assertions)
+            || std::env::var("SERI_ALLOW_LOOPBACK_CONNECTORS")
+                .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+                .unwrap_or(false);
+
+        let state_for_url = state.clone();
+        let conn_id_for_url = input.connector_id.clone();
+        let grant_res = run_standard_oauth_pkce_flow(
+            opts,
+            move |auth_url| {
+                emit_auth_progress(
+                    &state_for_url,
+                    &ConnectorAuthProgressEvent::OAuthUrlReady {
+                        connector_id: conn_id_for_url.clone(),
+                        authorize_url: auth_url.to_string(),
+                    },
+                );
+                open_browser(auth_url);
+                Ok(())
+            },
+            cancel,
+        )
+        .await;
+        clear_auth_cancel(state, &input.connector_id);
+
+        let grant = match grant_res {
+            Ok(g) => g,
+            Err(err) => {
+                emit_auth_progress(
+                    state,
+                    &ConnectorAuthProgressEvent::Failed {
+                        connector_id: input.connector_id.clone(),
+                        message: err.to_string(),
+                    },
+                );
+                return Err(err.to_string());
+            }
+        };
+
+        let secret_record = GoogleWorkspaceSecretRecord {
+            access_token: grant.access_token,
+            refresh_token: grant.refresh_token,
+            expires_at_ms: grant.expires_at_ms,
+            client_id: Some(client_id),
+            client_secret: resolved_secret,
+            token_url: Some(token_url.clone()),
+        };
+        let secret_key =
+            SecretKey::connector_credential(&secret_id).map_err(|err| err.to_string())?;
+        let payload = serde_json::to_string(&secret_record).map_err(|err| err.to_string())?;
+        state
+            .secrets
+            .set(&secret_key, &payload)
+            .map_err(|err| err.to_string())?;
+
+        let cfg = GoogleWorkspaceAccountConfig {
+            read_only: input.read_only,
+            api_base_override: None,
+        };
+        let config_json = serde_json::to_string(&cfg).map_err(|err| err.to_string())?;
+        let label = input
+            .label
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned)
+            .unwrap_or_else(|| desc.display_name.clone());
+
+        let account = state
+            .db
+            .create_connector_account(CreateConnectorAccountInput {
+                id: None,
+                connector_id: input.connector_id.clone(),
+                label,
+                auth_kind: "oauth-pkce".to_string(),
+                secret_id,
+                masked_hint: Some("OAuth 2.0 PKCE".to_string()),
+                external_identity_json: "{}".to_string(),
+                config_json,
+                enabled: true,
+                status: ConnectorStatus::Connected.as_str().to_string(),
+            })
+            .map_err(|err| {
+                let _ = state.secrets.delete(&secret_key);
+                err.to_string()
+            })?;
+
+        if mode.unlocked_capabilities.tools {
+            create_default_tool_binding(state, &account, input.project_id.as_deref());
+        }
+
+        let ctx = build_connector_context(state, account.clone());
+        let final_account = match connector
+            .verify_account(&ctx, CancellationToken::new())
+            .await
+        {
+            Ok(identity) => {
+                let id_json = serde_json::to_string(&identity).unwrap_or_else(|_| "{}".to_string());
+                state
+                    .db
+                    .update_connector_account(
+                        &account.id,
+                        UpdateConnectorAccountInput {
+                            external_identity_json: Some(id_json),
+                            masked_hint: Some(identity.masked_hint.or(account.masked_hint.clone())),
+                            status: Some(ConnectorStatus::Connected.as_str().to_string()),
+                            last_error: Some(None),
+                            ..Default::default()
+                        },
+                    )
+                    .unwrap_or(account)
+            }
+            Err(_) => account,
+        };
+
+        emit_status_changed(
+            state,
+            &final_account.id,
+            &final_account.connector_id,
+            ConnectorStatus::Connected,
+            None,
+        );
+        emit_auth_progress(
+            state,
+            &ConnectorAuthProgressEvent::Completed {
+                connector_id: final_account.connector_id.clone(),
+                account_id: final_account.id.clone(),
+            },
+        );
+        return Ok(ConnectorAccountView::from(final_account));
+    }
 
     let (mcp_endpoint_url, fallback_scopes) = match &mode.flow {
         AuthFlowSpec::McpOAuth {
@@ -683,15 +880,19 @@ pub async fn import_connector_local_impl(
     state: &AppState,
     input: ImportConnectorLocalInput,
 ) -> Result<ConnectorAccountView, String> {
-    if input.connector_id != "github" {
-        return Err(format!(
-            "Local CLI import is not supported for connector '{}'",
-            input.connector_id
-        ));
-    }
-    let imported = import_github_cli_token()
-        .await
-        .map_err(|err| err.to_string())?;
+    let imported = match input.connector_id.as_str() {
+        "github" => import_github_cli_token()
+            .await
+            .map_err(|err| err.to_string())?,
+        "google-workspace" => import_google_workspace_cli_token()
+            .await
+            .map_err(|err| err.to_string())?,
+        other => {
+            return Err(format!(
+                "Local CLI import is not supported for connector '{other}'"
+            ));
+        }
+    };
     let mut secrets = BTreeMap::new();
     secrets.insert("token".to_string(), imported.token);
     connect_connector_secret_impl(

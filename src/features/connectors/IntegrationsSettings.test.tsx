@@ -19,12 +19,20 @@ describe("IntegrationsSettings descriptor-driven UI", () => {
     fireEvent.click(within(modal).getByTestId("settings-nav-integrations"));
     const panel = await within(modal).findByTestId("integrations-settings");
 
-    // Descriptor-driven catalog renders Telegram + Linear, Notion, GitHub, Sentry automatically.
+    // Descriptor-driven catalog renders all built-in native & Remote MCP connectors automatically.
     expect(await within(panel).findByTestId("connector-card-telegram")).toBeInTheDocument();
+    expect(within(panel).getByTestId("connector-card-discord")).toBeInTheDocument();
+    expect(within(panel).getByTestId("connector-card-google-workspace")).toBeInTheDocument();
     expect(within(panel).getByTestId("connector-card-linear")).toBeInTheDocument();
     expect(within(panel).getByTestId("connector-card-notion")).toBeInTheDocument();
     expect(within(panel).getByTestId("connector-card-github")).toBeInTheDocument();
     expect(within(panel).getByTestId("connector-card-sentry")).toBeInTheDocument();
+    expect(within(panel).getByTestId("connector-card-vercel")).toBeInTheDocument();
+    expect(within(panel).getByTestId("connector-card-cloudflare")).toBeInTheDocument();
+    expect(within(panel).getByTestId("connector-card-supabase")).toBeInTheDocument();
+    expect(within(panel).getByTestId("connector-card-posthog")).toBeInTheDocument();
+    expect(within(panel).getByTestId("connector-card-figma")).toBeInTheDocument();
+    expect(within(panel).getByTestId("connector-card-atlassian")).toBeInTheDocument();
 
     // Connect Linear via 1-Click OAuth with Read-Only toggle enabled.
     fireEvent.click(within(panel).getByTestId("connector-connect-btn-linear"));
@@ -263,6 +271,12 @@ describe("IntegrationsSettings descriptor-driven UI", () => {
     fireEvent.change(urlInput, { target: { value: "https://mcp.linear.app/mcp/readonly" } });
     expect(within(pluginsPanel).getByTestId("mcp-overlap-notice")).toHaveTextContent(
       "Linear is already connected in Integrations.",
+    );
+
+    // Typing any official Google Workspace remote MCP URL also routes to Google Workspace in Integrations.
+    fireEvent.change(urlInput, { target: { value: "https://gmailmcp.googleapis.com/mcp/v1" } });
+    expect(within(pluginsPanel).getByTestId("mcp-overlap-notice")).toHaveTextContent(
+      "Google Workspace supports 1-click setup in Integrations.",
     );
 
     // Registry results matching a managed connector offer a direct Integrations handoff.

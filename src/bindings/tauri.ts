@@ -955,6 +955,7 @@ export type ConnectorDescriptor_Deserialize = {
 	docsUrl?: string | null,
 	capabilities: ConnectorCapabilities,
 	authModes: ConnectorAuthMode_Deserialize[],
+	mcpEndpointAliases?: string[],
 	accountConfigSchema: ConfigFieldSpec_Deserialize[],
 	bindingConfigSchema: ConfigFieldSpec_Deserialize[],
 };
@@ -969,6 +970,7 @@ export type ConnectorDescriptor_Serialize = {
 	docsUrl: string | null,
 	capabilities: ConnectorCapabilities,
 	authModes: ConnectorAuthMode_Serialize[],
+	mcpEndpointAliases: string[],
 	accountConfigSchema: ConfigFieldSpec_Serialize[],
 	bindingConfigSchema: ConfigFieldSpec_Serialize[],
 };
@@ -3283,6 +3285,7 @@ export type StartConnectorOAuthInput_Deserialize = {
 	label?: string | null,
 	readOnly?: boolean,
 	customClientId?: string | null,
+	customClientSecret?: string | null,
 	projectId?: string | null,
 };
 
@@ -3292,6 +3295,7 @@ export type StartConnectorOAuthInput_Serialize = {
 	label: string | null,
 	readOnly: boolean,
 	customClientId: string | null,
+	customClientSecret: string | null,
 	projectId: string | null,
 };
 
