@@ -4,11 +4,12 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use seri_connectors::{
-    import_github_cli_token, run_mcp_oauth_pkce_flow, AuthFlowSpec, BoxFuture, BridgedTurnRequest,
-    BridgedTurnResult, ConnectorAccountView, ConnectorAuthProgressEvent, ConnectorContext,
-    ConnectorHealthResult, ConnectorOverview, ConnectorStatus, ConnectorStatusChangedEvent,
-    ConnectorToolView, McpConnectorAccountConfig, McpOAuthFlowOptions, PairingChallengeView,
-    PendingPairingCandidate, TurnDispatchBridge,
+    import_github_cli_token, run_mcp_oauth_pkce_flow, AuthFlowSpec, BoxFuture, BridgeRoutingPolicy,
+    BridgedTurnRequest, BridgedTurnResult, ConnectorAccountView, ConnectorAuthProgressEvent,
+    ConnectorContext, ConnectorHealthResult, ConnectorOverview, ConnectorStatus,
+    ConnectorStatusChangedEvent, ConnectorToolView, DownloadedAttachment,
+    McpConnectorAccountConfig, McpOAuthFlowOptions, PairingChallengeView, PendingPairingCandidate,
+    TurnDispatchBridge,
 };
 use seri_core::{InterruptResponse, TurnEvent};
 use seri_storage::models::{
@@ -142,6 +143,36 @@ impl TurnDispatchBridge for AppTurnDispatchBridge {
     fn emit_auth_progress(&self, event: ConnectorAuthProgressEvent) {
         self.state
             .emit_ui_event(CONNECTOR_AUTH_PROGRESS_EVENT, &event);
+    }
+
+    fn transcribe_audio<'a>(
+        &'a self,
+        audio: DownloadedAttachment,
+    ) -> BoxFuture<'a, Result<String, String>> {
+        let state = self.state.clone();
+        Box::pin(async move {
+            let config = crate::voice::load_voice_config(&state)?;
+            if !config.enabled {
+                return Err(
+                    "Voice transcription is disabled. Enable it in Settings -> Voice to transcribe voice notes."
+                        .to_string(),
+                );
+            }
+            let route = crate::voice::resolve_voice_route(&state, &config)
+                .map_err(|err| err.to_string())?;
+            state
+                .voice
+                .transcribe_audio_bytes(
+                    audio.bytes,
+                    audio.filename.as_deref(),
+                    &audio.mime_type,
+                    &config,
+                    route,
+                    CancellationToken::new(),
+                )
+                .await
+                .map_err(|err| err.to_string())
+        })
     }
 }
 
@@ -600,6 +631,40 @@ pub async fn connect_connector_secret_impl(
 
     if mode.unlocked_capabilities.tools {
         create_default_tool_binding(state, &updated, input.project_id.as_deref());
+    }
+    if mode.unlocked_capabilities.chat_channel {
+        let requires_pairing = matches!(
+            mode.flow,
+            AuthFlowSpec::SecretPaste {
+                requires_pairing_step: true,
+                ..
+            }
+        );
+        if !requires_pairing {
+            let target_project = input
+                .project_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(GENERAL_PROJECT_ID);
+            let policy = BridgeRoutingPolicy {
+                implicit_private_owner: true,
+                remote_approvals_enabled: true,
+                ..Default::default()
+            };
+            let policy_json = serde_json::to_string(&policy).unwrap_or_else(|_| "{}".to_string());
+            let _ = state
+                .db
+                .upsert_connector_binding(UpsertConnectorBindingInput {
+                    id: None,
+                    account_id: updated.id.clone(),
+                    project_id: target_project.to_string(),
+                    kind: ConnectorBindingKind::Channel,
+                    enabled: true,
+                    external_scope_json: "{}".to_string(),
+                    routing_policy_json: policy_json,
+                });
+        }
     }
     state.reconcile_connectors().await;
 

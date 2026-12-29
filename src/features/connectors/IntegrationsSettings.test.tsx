@@ -165,4 +165,28 @@ describe("IntegrationsSettings descriptor-driven UI", () => {
     expect(store.getState().connectorAccounts[0]?.connectorId).toBe("slack");
     expect(store.getState().connectorAccounts[0]?.authKind).toBe("socket-mode");
   });
+
+  it("connects WhatsApp Agent Platform via official API key with zero connector-specific UI code", async () => {
+    const client = createPreviewClient();
+    const store = createAppStore(client);
+    render(<App store={store} />);
+
+    fireEvent.click(await screen.findByTestId("settings-btn"));
+    const modal = await screen.findByTestId("settings-modal");
+    fireEvent.click(within(modal).getByTestId("settings-nav-integrations"));
+
+    expect(await within(modal).findByTestId("connector-card-whatsapp")).toBeInTheDocument();
+    fireEvent.click(within(modal).getByTestId("connector-connect-btn-whatsapp"));
+    const setup = await within(modal).findByTestId("connector-setup-whatsapp");
+
+    const apiKeyInput = await within(setup).findByTestId("connector-field-api_key");
+    fireEvent.change(apiKeyInput, { target: { value: "wa_agent_preview_test_key_123456" } });
+    fireEvent.click(within(setup).getByTestId("connector-secret-submit-btn"));
+
+    await waitFor(() => {
+      expect(store.getState().connectorAccounts).toHaveLength(1);
+    });
+    expect(store.getState().connectorAccounts[0]?.connectorId).toBe("whatsapp");
+    expect(await screen.findByTestId("bridges-header-pill")).toHaveTextContent("1 bridge");
+  });
 });

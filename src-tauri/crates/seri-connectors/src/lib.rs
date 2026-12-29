@@ -19,7 +19,10 @@ pub use auth::{
     discover_mcp_oauth_metadata, import_github_cli_token, run_mcp_oauth_pkce_flow,
     LocalImportOutcome, McpOAuthFlowOptions, McpOAuthFlowResult, OAuthDiscoveryMetadata,
 };
-pub use builtins::{builtin_native_connectors, slack::SlackConnector, telegram::TelegramConnector};
+pub use builtins::{
+    builtin_native_connectors, slack::SlackConnector, telegram::TelegramConnector,
+    whatsapp::WhatsAppConnector,
+};
 pub use descriptor::{
     AuthFlowSpec, ConfigFieldSpec, ConfigFieldType, ConnectorAccountView, ConnectorAuthMode,
     ConnectorAuthProgressEvent, ConnectorBackendKind, ConnectorCapabilities, ConnectorCategory,
