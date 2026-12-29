@@ -8,6 +8,7 @@ export interface ModalProps {
   ariaLabel?: string;
   testId?: string;
   className?: string;
+  positionClassName?: string;
   containerClassName?: string;
   zIndexClass?: string;
   backdropLabel?: string;
@@ -24,6 +25,7 @@ export function Modal({
   ariaLabel,
   testId,
   className = "max-w-lg",
+  positionClassName = "inset-0 p-4",
   containerClassName = "",
   zIndexClass = "z-50",
   backdropLabel = "Close dialog",
@@ -57,7 +59,7 @@ export function Modal({
 
   const content = (
     <div
-      className={`fixed inset-0 ${zIndexClass} flex items-center justify-center p-4 ${containerClassName}`}
+      className={`fixed ${positionClassName} ${zIndexClass} flex items-center justify-center ${containerClassName}`}
     >
       <button
         type="button"
