@@ -505,6 +505,7 @@ export function createStoreSliceContext(
         };
       });
     } else if (event.type === "interrupt-resolved") {
+      const resolvedInterrupt = get().pendingInterruptBySession[sessionId];
       set((state) => {
         const current = state.pendingInterruptBySession[sessionId];
         if (current && current.interruptId !== event.interruptId) {
@@ -517,6 +518,19 @@ export function createStoreSliceContext(
           },
         };
       });
+      if (
+        resolvedInterrupt?.kind === "permission-approval" &&
+        resolvedInterrupt.interruptId === event.interruptId
+      ) {
+        const state = get();
+        const sessionProjectId =
+          Object.entries(state.sessionsByProject).find(([, list]) =>
+            list.some((s) => s.id === sessionId),
+          )?.[0] ?? state.activeProjectId;
+        if (sessionProjectId) {
+          void state.loadPermissionPolicy(sessionProjectId);
+        }
+      }
     } else if (event.type === "tool-call") {
       liveStreamStore.getState().updateSessionToolEvents(sessionId, (existing) => {
         const nextItem: ToolActivityItem = {

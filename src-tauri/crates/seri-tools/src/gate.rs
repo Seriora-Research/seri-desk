@@ -881,20 +881,18 @@ fn evaluate_tool_call_with_kind(
                     None,
                 );
             }
-            let effective_mcp =
-                if (external_origin || tainted) && ctx.policy.mcp == CategoryAction::Allow {
-                    CategoryAction::Ask
-                } else {
-                    ctx.policy.mcp
-                };
+            let effective_mcp = if external_origin && ctx.policy.mcp == CategoryAction::Allow {
+                CategoryAction::Ask
+            } else {
+                ctx.policy.mcp
+            };
             match effective_mcp {
                 CategoryAction::Deny => deny_blocked("MCP tools are denied by policy.", None),
                 CategoryAction::Allow => GateVerdict::Allow,
                 CategoryAction::Ask => {
                     if !external_origin
-                        && !tainted
-                        && (mode == PermissionMode::Auto
-                            || ctx.policy.is_tool_project_allowed(tool_name))
+                        && (ctx.policy.is_tool_project_allowed(tool_name)
+                            || (!tainted && mode == PermissionMode::Auto))
                     {
                         GateVerdict::Allow
                     } else {
@@ -934,13 +932,12 @@ fn evaluate_tool_call_with_kind(
                     None,
                 );
             }
-            let effective_action = if (external_origin || tainted)
-                && ctx.policy.connector_write == CategoryAction::Allow
-            {
-                CategoryAction::Ask
-            } else {
-                ctx.policy.connector_write
-            };
+            let effective_action =
+                if external_origin && ctx.policy.connector_write == CategoryAction::Allow {
+                    CategoryAction::Ask
+                } else {
+                    ctx.policy.connector_write
+                };
             match effective_action {
                 CategoryAction::Deny => {
                     deny_blocked("Connector write tools are denied by policy.", None)
@@ -948,9 +945,8 @@ fn evaluate_tool_call_with_kind(
                 CategoryAction::Allow => GateVerdict::Allow,
                 CategoryAction::Ask => {
                     if !external_origin
-                        && !tainted
-                        && (mode == PermissionMode::Auto
-                            || ctx.policy.is_tool_project_allowed(tool_name))
+                        && (ctx.policy.is_tool_project_allowed(tool_name)
+                            || (!tainted && mode == PermissionMode::Auto))
                     {
                         GateVerdict::Allow
                     } else {
@@ -1679,6 +1675,96 @@ mod tests {
             evaluate_connector_tool_call(&ro_ctx, "conn_linear_create", false, &json!({}), None),
             GateVerdict::Deny {
                 kind: DenialKind::Blocked,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn tainted_local_turn_honors_explicit_connector_and_mcp_grants_while_clamping_auto_and_external(
+    ) {
+        let workspace = TempDir::new().unwrap();
+        let conn_key = "conn_cloudflare_execute@0e014457abc1";
+        let mcp_key = "mcp_cloudflare_execute@0e014457abc1";
+
+        // 1. Passive Auto mode with default Ask categories STILL clamps to Ask when tainted.
+        let mut auto_ctx = GateContext::new(vec![workspace.path().to_path_buf()], auto_policy());
+        auto_ctx.mark_tainted_untrusted();
+        assert!(matches!(
+            evaluate_connector_tool_call(&auto_ctx, conn_key, false, &json!({}), None),
+            GateVerdict::NeedsApproval {
+                category: PermissionCategory::ConnectorWrite,
+                allow_project_grant: true,
+                ..
+            }
+        ));
+        assert!(matches!(
+            evaluate_tool_call(&auto_ctx, mcp_key, &json!({}), None),
+            GateVerdict::NeedsApproval {
+                category: PermissionCategory::Mcp,
+                allow_project_grant: true,
+                ..
+            }
+        ));
+
+        // 2. Explicit CategoryAction::Allow on LocalDesktop is honored even after taint.
+        let allow_policy = PermissionPolicy {
+            connector_write: CategoryAction::Allow,
+            mcp: CategoryAction::Allow,
+            ..PermissionPolicy::default()
+        };
+        allow_policy.validate().unwrap();
+        let mut allow_ctx = GateContext::new(vec![workspace.path().to_path_buf()], allow_policy);
+        allow_ctx.mark_tainted_untrusted();
+        assert_eq!(
+            evaluate_connector_tool_call(&allow_ctx, conn_key, false, &json!({}), None),
+            GateVerdict::Allow
+        );
+        assert_eq!(
+            evaluate_tool_call(&allow_ctx, mcp_key, &json!({}), None),
+            GateVerdict::Allow
+        );
+
+        // 3. Explicit fingerprinted project_allowed_tools grant is honored on LocalDesktop after taint.
+        let mut grant_policy = PermissionPolicy::default();
+        grant_policy.grant_project_tool(conn_key).unwrap();
+        grant_policy.grant_project_tool(mcp_key).unwrap();
+        let mut grant_ctx = GateContext::new(vec![workspace.path().to_path_buf()], grant_policy);
+        grant_ctx.mark_tainted_untrusted();
+        assert_eq!(
+            evaluate_connector_tool_call(&grant_ctx, conn_key, false, &json!({}), None),
+            GateVerdict::Allow
+        );
+        assert_eq!(
+            evaluate_tool_call(&grant_ctx, mcp_key, &json!({}), None),
+            GateVerdict::Allow
+        );
+
+        // 4. ExternalConnector turns remain strictly clamped even with Allow + project grant.
+        let mut ext_policy = PermissionPolicy {
+            connector_write: CategoryAction::Allow,
+            mcp: CategoryAction::Allow,
+            ..PermissionPolicy::default()
+        };
+        ext_policy.grant_project_tool(conn_key).unwrap();
+        ext_policy.grant_project_tool(mcp_key).unwrap();
+        let ext_ctx = GateContext::new(vec![workspace.path().to_path_buf()], ext_policy)
+            .with_turn_origin(TurnOrigin::ExternalConnector {
+                connector_id: "telegram".to_string(),
+            });
+        assert!(matches!(
+            evaluate_connector_tool_call(&ext_ctx, conn_key, false, &json!({}), None),
+            GateVerdict::NeedsApproval {
+                category: PermissionCategory::ConnectorWrite,
+                allow_project_grant: false,
+                ..
+            }
+        ));
+        assert!(matches!(
+            evaluate_tool_call(&ext_ctx, mcp_key, &json!({}), None),
+            GateVerdict::NeedsApproval {
+                category: PermissionCategory::Mcp,
+                allow_project_grant: false,
                 ..
             }
         ));

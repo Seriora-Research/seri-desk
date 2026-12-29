@@ -68,6 +68,7 @@ pub(crate) fn build_body(req: &StreamRequest) -> Value {
                     "name": tool.name,
                     "description": tool.description,
                     "parameters": tool.parameters,
+                    "strict": false,
                 })
             })
             .collect();
@@ -664,5 +665,36 @@ mod tests {
             }),
             "expected input_image user follow-up for tool-attached vision image: {input:?}"
         );
+    }
+
+    #[test]
+    fn openai_responses_marks_function_tools_non_strict_for_optional_mcp_schemas() {
+        let mut req = mk_req(CredentialKind::Subscription, "2026-12-29");
+        req.tools.push(crate::stream::ToolDefinition {
+            name: "conn_cloudflare_dns_records".to_string(),
+            description: "Read DNS records for a zone.".to_string(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "zone": { "type": "string", "minLength": 1 },
+                    "mail": { "type": "boolean" },
+                    "name": { "type": "string", "minLength": 1 }
+                },
+                "required": ["zone"],
+                "additionalProperties": false
+            }),
+        });
+
+        let body = build_body(&req);
+        let tools = body["tools"].as_array().expect("tools array");
+        assert_eq!(tools.len(), 1);
+        assert_eq!(tools[0]["type"], "function");
+        assert_eq!(tools[0]["name"], "conn_cloudflare_dns_records");
+        assert_eq!(
+            tools[0]["strict"],
+            json!(false),
+            "Responses API defaults strict to true when omitted, which coerces optional MCP parameters into required fields"
+        );
+        assert_eq!(tools[0]["parameters"]["required"], json!(["zone"]));
     }
 }

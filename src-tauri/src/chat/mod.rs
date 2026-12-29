@@ -740,6 +740,7 @@ where
 
     let diff_writer = Arc::clone(&pending_diffs);
     let interrupt_emitter = Arc::clone(&shared_on_event);
+    let policy_loader_db = state.db.clone();
     let policy_db = state.db.clone();
     let hook_runner = Arc::new(HookRunner::with_shared_cache(
         state.db.clone(),
@@ -839,6 +840,9 @@ where
                 }
             };
             interrupt_emitter(turn_event);
+        }))
+        .with_policy_loader(Arc::new(move |call_ctx| {
+            resolve_effective_policy(&policy_loader_db, &call_ctx.project_id).ok()
         }))
         .with_on_policy_updated(Arc::new(move |call_ctx, updated_policy| {
             let _ = save_project_policy_override(&policy_db, &call_ctx.project_id, updated_policy);

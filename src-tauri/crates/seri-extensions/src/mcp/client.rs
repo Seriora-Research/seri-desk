@@ -1438,12 +1438,19 @@ fn parse_tools_list_result(
             .or_else(|| entry.get("input_schema"))
             .cloned()
             .unwrap_or_else(|| json!({ "type": "object", "properties": {} }));
-        tools.push(McpToolDescriptor::new(
-            server_name,
-            name,
-            description,
-            input_schema,
-        ));
+        let read_only_hint = entry
+            .get("annotations")
+            .and_then(Value::as_object)
+            .and_then(|annotations| {
+                annotations
+                    .get("readOnlyHint")
+                    .or_else(|| annotations.get("read_only_hint"))
+            })
+            .and_then(Value::as_bool);
+        tools.push(
+            McpToolDescriptor::new(server_name, name, description, input_schema)
+                .with_read_only_hint(read_only_hint),
+        );
     }
 
     let next_cursor = result
@@ -2199,6 +2206,45 @@ servers:
         assert_eq!(defs[0].name, "mcp_git_hub_list_issues");
         assert_eq!(defs[0].description, "List repo issues");
         assert_eq!(defs[0].parameters, schema);
+    }
+
+    #[test]
+    fn parse_tools_list_result_extracts_read_only_hint_annotations() {
+        let result = json!({
+            "tools": [
+                {
+                    "name": "whoami",
+                    "description": "Show current account",
+                    "inputSchema": { "type": "object", "properties": {} },
+                    "annotations": { "readOnlyHint": true }
+                },
+                {
+                    "name": "execute",
+                    "description": "Run API call",
+                    "inputSchema": { "type": "object", "properties": {} },
+                    "annotations": { "readOnlyHint": false }
+                },
+                {
+                    "name": "dns_records",
+                    "description": "Read DNS records",
+                    "inputSchema": { "type": "object", "properties": {} },
+                    "annotations": { "read_only_hint": true }
+                },
+                {
+                    "name": "legacy_tool",
+                    "description": "No annotations",
+                    "inputSchema": { "type": "object", "properties": {} }
+                }
+            ]
+        });
+
+        let (tools, next_cursor) = parse_tools_list_result("cloudflare", &result).unwrap();
+        assert_eq!(next_cursor, None);
+        assert_eq!(tools.len(), 4);
+        assert_eq!(tools[0].read_only_hint, Some(true));
+        assert_eq!(tools[1].read_only_hint, Some(false));
+        assert_eq!(tools[2].read_only_hint, Some(true));
+        assert_eq!(tools[3].read_only_hint, None);
     }
 
     async fn spawn_mock_http_mcp_server(
