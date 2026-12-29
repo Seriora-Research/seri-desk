@@ -100,7 +100,7 @@ function ProjectRow({ project }: ProjectRowProps) {
       className="flex flex-col gap-3 py-3.5 first:pt-1 last:pb-1"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex min-w-0 flex-1 items-center gap-2">
+        <div className="flex min-w-[180px] flex-1 items-center gap-2">
           {isGeneral ? (
             <Globe className="h-4 w-4 shrink-0 text-[var(--ds-text-muted)]" strokeWidth={1.5} />
           ) : (
@@ -168,7 +168,7 @@ function ProjectRow({ project }: ProjectRowProps) {
         </div>
 
         {!editingName && (
-          <div className="flex items-center gap-1.5">
+          <div className="ml-auto flex flex-wrap items-center justify-end gap-1.5">
             <Button
               variant="ghost"
               size="sm"

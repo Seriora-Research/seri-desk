@@ -385,7 +385,7 @@ function EndpointCard({ discovery, onError }: EndpointCardProps) {
           )}
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
           <label className="flex cursor-pointer items-center gap-1.5 text-xs text-[var(--ds-text-secondary)]">
             <input
               type="checkbox"

@@ -108,7 +108,7 @@ export function InlineConfirm({
   return (
     <fieldset
       aria-label={warning ?? "Confirm action"}
-      className="m-0 inline-flex flex-wrap items-center justify-end gap-1.5 rounded-[6px] border-0 bg-[var(--ds-danger-bg)] px-2 py-0.5"
+      className="m-0 inline-flex min-w-0 flex-wrap items-center justify-end gap-1.5 rounded-[6px] border-0 bg-[var(--ds-danger-bg)] px-2 py-0.5"
     >
       {warning && (
         <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--ds-danger-text)]">

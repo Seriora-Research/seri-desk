@@ -967,7 +967,7 @@ export function ReflexModal() {
                             </Badge>
                           </div>
 
-                          <div className="flex items-center gap-1.5">
+                          <div className="ml-auto flex flex-wrap items-center justify-end gap-1.5">
                             {overlayRun.overlay.files.length > 0 && (
                               <Button
                                 variant="ghost"

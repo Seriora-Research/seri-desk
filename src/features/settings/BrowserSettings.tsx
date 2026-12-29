@@ -216,8 +216,8 @@ export function BrowserSettings() {
           </button>
         </div>
 
-        <div className="flex items-center justify-between gap-4 py-3">
-          <div className="flex min-w-0 items-center gap-1.5">
+        <div className="flex flex-wrap items-center justify-between gap-3 py-3">
+          <div className="flex min-w-[180px] items-center gap-1.5">
             <span className="text-[13px] font-medium text-[var(--ds-text-primary)]">
               Keep logins &amp; cookies
             </span>
@@ -226,7 +226,7 @@ export function BrowserSettings() {
               text="Reuse an isolated Seri browser profile across sessions so sites you sign into stay logged in. Turn off to use a fresh disposable profile every session."
             />
           </div>
-          <div className="flex shrink-0 items-center gap-2">
+          <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
             <InlineConfirm
               warning="Clears logins and cookies."
               confirmLabel="Clear data"

@@ -37,7 +37,7 @@ export function ConfirmDialog({
   const [phase, setPhase] = useState<ConfirmPhase>("idle");
   const mountedRef = useRef(true);
   const submittingRef = useRef(false);
-  const footerRef = useRef<HTMLDivElement>(null);
+  const confirmButtonRef = useRef<HTMLButtonElement>(null);
 
   const isBusy = Boolean(busy) || phase === "submitting";
 
@@ -54,9 +54,7 @@ export function ConfirmDialog({
       setPhase("idle");
       return;
     }
-    footerRef.current
-      ?.querySelector<HTMLButtonElement>('[data-testid="confirm-dialog-confirm"]')
-      ?.focus();
+    confirmButtonRef.current?.focus();
   }, [open]);
 
   const handleDismiss = useCallback(() => {
@@ -111,11 +109,11 @@ export function ConfirmDialog({
           </Button>
         </div>
 
-        <div className="px-5 py-1.5 text-[13px] leading-relaxed text-[var(--ds-text-secondary)]">
+        <div className="break-words px-5 py-1.5 text-[13px] leading-relaxed text-[var(--ds-text-secondary)]">
           {description}
         </div>
 
-        <div ref={footerRef} className="flex items-center justify-end gap-2 px-5 pt-4 pb-5">
+        <div className="flex items-center justify-end gap-2 px-5 pt-4 pb-5">
           <Button
             variant="secondary"
             size="md"
@@ -127,6 +125,7 @@ export function ConfirmDialog({
           </Button>
           {tone === "primary" ? (
             <Button
+              ref={confirmButtonRef}
               variant="primary"
               size="md"
               data-testid="confirm-dialog-confirm"
@@ -138,6 +137,7 @@ export function ConfirmDialog({
             </Button>
           ) : (
             <button
+              ref={confirmButtonRef}
               type="button"
               data-testid="confirm-dialog-confirm"
               aria-label={confirmAriaLabel}

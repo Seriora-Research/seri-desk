@@ -595,7 +595,7 @@ export function AutomationsSettings() {
                   className="flex flex-col gap-3 py-3.5 first:pt-1 last:pb-1"
                 >
                   <div className="flex flex-wrap items-start justify-between gap-2">
-                    <div className="min-w-0 flex-1">
+                    <div className="min-w-[200px] flex-1">
                       <div className="flex flex-wrap items-center gap-1.5">
                         <span className="text-[13px] font-semibold text-[var(--ds-text-primary)]">
                           {schedule.name}
@@ -642,7 +642,7 @@ export function AutomationsSettings() {
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-1.5">
+                    <div className="ml-auto flex flex-wrap items-center justify-end gap-1.5">
                       <Button
                         variant="secondary"
                         size="sm"

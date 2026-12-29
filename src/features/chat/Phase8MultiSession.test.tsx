@@ -80,7 +80,6 @@ describe("Phase 8 Multi-Session, Mailbox, Worktree & Split View UI", () => {
       "@reviewer",
     );
 
-    // Sidebar delete on a worktree session warns about removing the isolated git worktree and preserves on cancel.
     fireEvent.click(screen.getByRole("button", { name: "Delete Security Reviewer" }));
     const deleteSessionDialog = await screen.findByTestId("delete-conversation-dialog");
     expect(deleteSessionDialog).toHaveTextContent(/isolated git worktree and branch/i);
@@ -88,7 +87,6 @@ describe("Phase 8 Multi-Session, Mailbox, Worktree & Split View UI", () => {
     expect(screen.queryByTestId("delete-conversation-dialog")).not.toBeInTheDocument();
     expect(screen.getByTestId(`session-handle-${reviewerSession?.id}`)).toBeInTheDocument();
 
-    // 2. Apply and Discard worktree cleanly from ChatHeader with confirmation guard.
     fireEvent.click(screen.getByTestId("worktree-apply-btn"));
     expect(await screen.findByTestId("worktree-action-notice")).toHaveTextContent("Applied");
 
