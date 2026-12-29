@@ -113,4 +113,68 @@ describe("SettingsModal 8-section navigation & instant search", () => {
     fireEvent.mouseEnter(trayInfoBtn);
     expect(screen.getByRole("tooltip")).toHaveTextContent(/system tray/i);
   });
+
+  it("adapts to compact full-window layout with slide-over drawer on narrow viewports", async () => {
+    const originalWidth = window.innerWidth;
+    const setViewportWidth = (width: number) => {
+      Object.defineProperty(window, "innerWidth", {
+        configurable: true,
+        writable: true,
+        value: width,
+      });
+      fireEvent(window, new Event("resize"));
+    };
+
+    try {
+      setViewportWidth(1280);
+      const client = createPreviewClient();
+      const store = createAppStore(client);
+      render(<App store={store} />);
+
+      fireEvent.click(await screen.findByTestId("settings-btn"));
+      const modal = await screen.findByTestId("settings-modal");
+      expect(within(modal).getByTestId("settings-modal-shell")).toHaveAttribute(
+        "data-layout",
+        "desktop",
+      );
+      expect(within(modal).queryByTestId("settings-mobile-nav-toggle")).not.toBeInTheDocument();
+
+      // Shrink window below compact breakpoint: full-window mode with hamburger + breadcrumb + X.
+      setViewportWidth(520);
+      await waitFor(() => {
+        expect(within(modal).getByTestId("settings-modal-shell")).toHaveAttribute(
+          "data-layout",
+          "compact",
+        );
+      });
+      expect(within(modal).getByTestId("settings-mobile-nav-toggle")).toBeInTheDocument();
+      expect(within(modal).queryByTestId("settings-nav-drawer")).not.toBeInTheDocument();
+
+      // Open drawer, Escape closes drawer first without closing Settings.
+      fireEvent.click(within(modal).getByTestId("settings-mobile-nav-toggle"));
+      expect(within(modal).getByTestId("settings-nav-drawer")).toBeInTheDocument();
+
+      fireEvent.keyDown(window, { key: "Escape" });
+      await waitFor(() => {
+        expect(within(modal).queryByTestId("settings-nav-drawer")).not.toBeInTheDocument();
+      });
+      expect(screen.getByTestId("settings-modal")).toBeInTheDocument();
+
+      // Open drawer again, navigate to Permissions, drawer auto-closes.
+      fireEvent.click(within(modal).getByTestId("settings-mobile-nav-toggle"));
+      fireEvent.click(within(modal).getByTestId("settings-nav-permissions"));
+      await waitFor(() => {
+        expect(store.getState().activeSettingsSection).toBe("permissions");
+        expect(within(modal).queryByTestId("settings-nav-drawer")).not.toBeInTheDocument();
+      });
+
+      // Clicking X returns to chat.
+      fireEvent.click(within(modal).getByRole("button", { name: "Close settings" }));
+      await waitFor(() => {
+        expect(screen.queryByTestId("settings-modal")).not.toBeInTheDocument();
+      });
+    } finally {
+      setViewportWidth(originalWidth);
+    }
+  });
 });

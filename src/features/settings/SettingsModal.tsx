@@ -1,11 +1,13 @@
 import {
   Activity,
+  ChevronRight,
   Clock,
   FolderKanban,
   GitPullRequest,
   Layers,
   Link2,
   type LucideIcon,
+  Menu,
   Plug,
   Search,
   Shield,
@@ -329,6 +331,26 @@ function renderSettingsSection(activeSection: SettingsSection) {
   }
 }
 
+const COMPACT_SETTINGS_BREAKPOINT_PX = 768;
+
+function useIsCompactViewport(): boolean {
+  const [compact, setCompact] = useState(() =>
+    typeof window !== "undefined" ? window.innerWidth < COMPACT_SETTINGS_BREAKPOINT_PX : false,
+  );
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const handleResize = () => {
+      setCompact(window.innerWidth < COMPACT_SETTINGS_BREAKPOINT_PX);
+    };
+    handleResize();
+    window.addEventListener("resize", handleResize);
+    return () => window.removeEventListener("resize", handleResize);
+  }, []);
+
+  return compact;
+}
+
 export function SettingsModal() {
   const settingsOpen = useAppSelector((s) => s.settingsOpen);
   const activeSection = useAppSelector((s) => s.activeSettingsSection);
@@ -345,13 +367,35 @@ export function SettingsModal() {
   const closeSettings = useAppSelector((s) => s.closeSettings);
   const setActiveSettingsSection = useAppSelector((s) => s.setActiveSettingsSection);
 
+  const isCompact = useIsCompactViewport();
   const [query, setQuery] = useState("");
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
 
   useEffect(() => {
     if (!settingsOpen) {
       setQuery("");
+      setMobileNavOpen(false);
     }
   }, [settingsOpen]);
+
+  useEffect(() => {
+    if (!isCompact) {
+      setMobileNavOpen(false);
+    }
+  }, [isCompact]);
+
+  useEffect(() => {
+    if (!settingsOpen || !isCompact || !mobileNavOpen) return;
+    const handleDrawerEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        setMobileNavOpen(false);
+      }
+    };
+    window.addEventListener("keydown", handleDrawerEscape, true);
+    return () => window.removeEventListener("keydown", handleDrawerEscape, true);
+  }, [settingsOpen, isCompact, mobileNavOpen]);
 
   const normalizedQuery = query.trim().toLowerCase();
 
@@ -372,159 +416,257 @@ export function SettingsModal() {
 
   const currentSpec = ALL_SECTIONS.find((item) => item.id === activeSection) ?? ALL_SECTIONS[0];
 
+  const handleSelectSection = (section: SettingsSection) => {
+    setActiveSettingsSection(section);
+    if (isCompact) {
+      setMobileNavOpen(false);
+    }
+  };
+
+  const renderNavContents = () => (
+    <>
+      <div className="flex items-center justify-between px-2 pt-1 pb-2.5">
+        <h2
+          id={isCompact ? undefined : "settings-modal-title"}
+          className="text-[11px] font-medium tracking-[0.06em] text-[var(--ds-text-muted)] uppercase"
+        >
+          Settings
+        </h2>
+        {isCompact && (
+          <button
+            type="button"
+            data-testid="settings-mobile-nav-close"
+            aria-label="Close settings navigation"
+            onClick={() => setMobileNavOpen(false)}
+            className="ds-focus-ring cursor-pointer rounded-[6px] p-1 text-[var(--ds-text-muted)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
+          >
+            <X className="h-3.5 w-3.5" strokeWidth={1.65} />
+          </button>
+        )}
+      </div>
+
+      <div className="ds-input mb-3 flex items-center gap-2 px-2.5 py-1.5 transition-shadow focus-within:shadow-[var(--ds-focus-input)]">
+        <Search className="h-3.5 w-3.5 shrink-0 text-[var(--ds-text-muted)]" strokeWidth={1.6} />
+        <input
+          type="text"
+          data-testid="settings-search-input"
+          aria-label="Filter settings"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && firstFilteredSection) {
+              e.preventDefault();
+              handleSelectSection(firstFilteredSection.id);
+            } else if (e.key === "Escape" && query.length > 0) {
+              e.stopPropagation();
+              setQuery("");
+            }
+          }}
+          placeholder="Find a setting…"
+          className="min-w-0 flex-1 bg-transparent text-[12px] text-[var(--ds-text-primary)] placeholder:text-[var(--ds-text-muted)] focus:outline-none"
+        />
+        {query && (
+          <button
+            type="button"
+            aria-label="Clear settings filter"
+            onClick={() => setQuery("")}
+            className="ds-focus-ring cursor-pointer rounded-[6px] p-0.5 text-[var(--ds-text-muted)] transition-colors hover:text-[var(--ds-text-primary)]"
+          >
+            <X className="h-3 w-3" strokeWidth={1.7} />
+          </button>
+        )}
+      </div>
+
+      <div className="flex flex-1 flex-col gap-3.5 overflow-y-auto pr-0.5">
+        {filteredCategories.length === 0 ? (
+          <div
+            data-testid="settings-search-empty"
+            className="px-2.5 py-6 text-center text-[11.5px] text-[var(--ds-text-muted)]"
+          >
+            No settings match "{query}"
+          </div>
+        ) : (
+          filteredCategories.map((category) => (
+            <div
+              key={category.id}
+              data-testid={`settings-category-${category.id}`}
+              className="space-y-1"
+            >
+              <div className="px-2.5 pb-0.5 text-[10px] font-medium tracking-[0.06em] text-[var(--ds-text-muted)] uppercase">
+                {category.label}
+              </div>
+              <ul className="flex flex-col gap-0.5">
+                {category.sections.map((item) => {
+                  const Icon = item.icon;
+                  const isActive = item.id === activeSection;
+                  return (
+                    <li key={item.id}>
+                      <button
+                        type="button"
+                        data-testid={`settings-nav-${item.id}`}
+                        aria-current={isActive ? "page" : undefined}
+                        onClick={() => handleSelectSection(item.id)}
+                        className={`ds-focus-ring flex w-full cursor-pointer items-center gap-2.5 rounded-[6px] px-2.5 py-1.5 text-left text-[12.5px] transition-colors duration-150 ${
+                          isActive
+                            ? "bg-[var(--ds-bg-hover)] font-medium text-[var(--ds-text-primary)]"
+                            : "font-normal text-[var(--ds-text-secondary)] hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
+                        }`}
+                      >
+                        <Icon
+                          className={`h-3.5 w-3.5 shrink-0 ${
+                            isActive
+                              ? "text-[var(--ds-text-primary)]"
+                              : "text-[var(--ds-text-muted)]"
+                          }`}
+                          strokeWidth={1.6}
+                        />
+                        <span className="min-w-0 flex-1 truncate">{item.label}</span>
+                        {item.id === "review" && pendingReviewCount > 0 && (
+                          <span className="inline-flex min-w-[18px] items-center justify-center rounded-full bg-[var(--ds-accent-soft)] px-1.5 py-0.5 font-mono text-[10px] font-medium text-[var(--ds-accent)]">
+                            {pendingReviewCount}
+                          </span>
+                        )}
+                        {item.id === "integrations" && connectorAttentionCount > 0 && (
+                          <span
+                            data-testid="settings-nav-integrations-attention"
+                            className="h-2 w-2 rounded-full bg-[var(--ds-status-orange)]"
+                          />
+                        )}
+                        {item.id === "general" && hasUpdateAvailable && (
+                          <span
+                            data-testid="settings-nav-general-update-badge"
+                            className="inline-flex items-center justify-center rounded-full bg-[var(--ds-accent-soft)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--ds-accent)]"
+                          >
+                            New
+                          </span>
+                        )}
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
+          ))
+        )}
+      </div>
+    </>
+  );
+
   return (
     <Modal
       open={settingsOpen}
       onClose={closeSettings}
       titleId="settings-modal-title"
       testId="settings-modal"
-      className="max-w-4xl border-0 bg-transparent p-0 shadow-none"
+      positionClassName={isCompact ? "top-10 inset-x-0 bottom-0 p-0" : "inset-0 p-5 lg:p-8"}
+      className={
+        isCompact
+          ? "h-full max-w-none rounded-none border-0 bg-transparent p-0 shadow-none"
+          : "w-[min(1040px,calc(100vw-40px))] max-w-[1040px] min-w-[680px] border-0 bg-transparent p-0 shadow-none"
+      }
     >
-      <div className="ds-modal flex h-[640px] max-h-[86vh] overflow-hidden rounded-[12px] bg-[var(--ds-bg-elevated)] text-[var(--ds-text-primary)]">
-        <nav
-          aria-label="Settings navigation"
-          className="flex w-60 shrink-0 flex-col border-r border-[var(--ds-border-color)] bg-[var(--ds-bg-canvas)] p-3"
-        >
-          <div className="px-2 pt-1 pb-2.5">
-            <h2
-              id="settings-modal-title"
-              className="text-[11px] font-medium tracking-[0.06em] text-[var(--ds-text-muted)] uppercase"
-            >
-              Settings
-            </h2>
-          </div>
+      <div
+        data-testid="settings-modal-shell"
+        data-layout={isCompact ? "compact" : "desktop"}
+        className={
+          isCompact
+            ? "relative flex h-full w-full flex-col overflow-hidden bg-[var(--ds-bg-elevated)] text-[var(--ds-text-primary)]"
+            : "ds-modal flex h-[min(780px,calc(100vh-80px))] min-h-[440px] overflow-hidden rounded-[12px] bg-[var(--ds-bg-elevated)] text-[var(--ds-text-primary)]"
+        }
+      >
+        {!isCompact && (
+          <nav
+            aria-label="Settings navigation"
+            className="flex w-52 shrink-0 flex-col border-r border-[var(--ds-border-color)] bg-[var(--ds-bg-canvas)] p-3 lg:w-60"
+          >
+            {renderNavContents()}
+          </nav>
+        )}
 
-          <div className="ds-input mb-3 flex items-center gap-2 px-2.5 py-1.5 transition-shadow focus-within:shadow-[var(--ds-focus-input)]">
-            <Search
-              className="h-3.5 w-3.5 shrink-0 text-[var(--ds-text-muted)]"
-              strokeWidth={1.6}
-            />
-            <input
-              type="text"
-              data-testid="settings-search-input"
-              aria-label="Filter settings"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" && firstFilteredSection) {
-                  e.preventDefault();
-                  setActiveSettingsSection(firstFilteredSection.id);
-                } else if (e.key === "Escape" && query.length > 0) {
-                  e.stopPropagation();
-                  setQuery("");
-                }
-              }}
-              placeholder="Find a setting…"
-              className="min-w-0 flex-1 bg-transparent text-[12px] text-[var(--ds-text-primary)] placeholder:text-[var(--ds-text-muted)] focus:outline-none"
-            />
-            {query && (
-              <button
-                type="button"
-                aria-label="Clear settings filter"
-                onClick={() => setQuery("")}
-                className="ds-focus-ring cursor-pointer rounded-[6px] p-0.5 text-[var(--ds-text-muted)] transition-colors hover:text-[var(--ds-text-primary)]"
-              >
-                <X className="h-3 w-3" strokeWidth={1.7} />
-              </button>
-            )}
-          </div>
-
-          <div className="flex flex-1 flex-col gap-3.5 overflow-y-auto pr-0.5">
-            {filteredCategories.length === 0 ? (
-              <div
-                data-testid="settings-search-empty"
-                className="px-2.5 py-6 text-center text-[11.5px] text-[var(--ds-text-muted)]"
-              >
-                No settings match "{query}"
-              </div>
-            ) : (
-              filteredCategories.map((category) => (
-                <div
-                  key={category.id}
-                  data-testid={`settings-category-${category.id}`}
-                  className="space-y-1"
-                >
-                  <div className="px-2.5 pb-0.5 text-[10px] font-medium tracking-[0.06em] text-[var(--ds-text-muted)] uppercase">
-                    {category.label}
-                  </div>
-                  <ul className="flex flex-col gap-0.5">
-                    {category.sections.map((item) => {
-                      const Icon = item.icon;
-                      const isActive = item.id === activeSection;
-                      return (
-                        <li key={item.id}>
-                          <button
-                            type="button"
-                            data-testid={`settings-nav-${item.id}`}
-                            aria-current={isActive ? "page" : undefined}
-                            onClick={() => setActiveSettingsSection(item.id)}
-                            className={`ds-focus-ring flex w-full cursor-pointer items-center gap-2.5 rounded-[6px] px-2.5 py-1.5 text-left text-[12.5px] transition-colors duration-150 ${
-                              isActive
-                                ? "bg-[var(--ds-bg-hover)] font-medium text-[var(--ds-text-primary)]"
-                                : "font-normal text-[var(--ds-text-secondary)] hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
-                            }`}
-                          >
-                            <Icon
-                              className={`h-3.5 w-3.5 shrink-0 ${
-                                isActive
-                                  ? "text-[var(--ds-text-primary)]"
-                                  : "text-[var(--ds-text-muted)]"
-                              }`}
-                              strokeWidth={1.6}
-                            />
-                            <span className="min-w-0 flex-1 truncate">{item.label}</span>
-                            {item.id === "review" && pendingReviewCount > 0 && (
-                              <span className="inline-flex min-w-[18px] items-center justify-center rounded-full bg-[var(--ds-accent-soft)] px-1.5 py-0.5 font-mono text-[10px] font-medium text-[var(--ds-accent)]">
-                                {pendingReviewCount}
-                              </span>
-                            )}
-                            {item.id === "integrations" && connectorAttentionCount > 0 && (
-                              <span
-                                data-testid="settings-nav-integrations-attention"
-                                className="h-2 w-2 rounded-full bg-[var(--ds-status-orange)]"
-                              />
-                            )}
-                            {item.id === "general" && hasUpdateAvailable && (
-                              <span
-                                data-testid="settings-nav-general-update-badge"
-                                className="inline-flex items-center justify-center rounded-full bg-[var(--ds-accent-soft)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--ds-accent)]"
-                              >
-                                New
-                              </span>
-                            )}
-                          </button>
-                        </li>
-                      );
-                    })}
-                  </ul>
-                </div>
-              ))
-            )}
-          </div>
-        </nav>
-
-        <div className="flex min-w-0 flex-1 flex-col bg-[var(--ds-bg-elevated)]">
-          <div className="flex shrink-0 items-center justify-between gap-4 border-b border-[var(--ds-border-color)] px-6 py-4">
-            <div className="min-w-0">
-              <div className="text-[10.5px] font-medium tracking-[0.04em] text-[var(--ds-text-muted)]">
-                {currentSpec?.categoryLabel ?? "Settings"}
-              </div>
-              <h3 className="mt-0.5 text-[15px] font-semibold tracking-[-0.02em] text-[var(--ds-text-primary)]">
-                {currentSpec?.label ?? "Settings"}
-              </h3>
-            </div>
-
+        {isCompact && mobileNavOpen && (
+          <>
             <button
               type="button"
-              aria-label="Close settings"
-              onClick={closeSettings}
-              className="ds-focus-ring cursor-pointer rounded-[6px] p-1.5 text-[var(--ds-text-muted)] transition-colors duration-150 hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
+              data-testid="settings-nav-backdrop"
+              aria-label="Close settings navigation"
+              tabIndex={-1}
+              onClick={() => setMobileNavOpen(false)}
+              className="absolute inset-0 z-20 cursor-default bg-[var(--ds-backdrop)]"
+            />
+            <nav
+              aria-label="Settings navigation"
+              data-testid="settings-nav-drawer"
+              className="absolute inset-y-0 left-0 z-30 flex w-64 max-w-[85vw] flex-col border-r border-[var(--ds-border-color)] bg-[var(--ds-bg-canvas)] p-3 shadow-2xl"
             >
-              <X className="h-4 w-4" strokeWidth={1.6} />
-            </button>
-          </div>
+              {renderNavContents()}
+            </nav>
+          </>
+        )}
 
-          <div className="flex-1 overflow-y-auto px-6 pt-4 pb-6">
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-[var(--ds-bg-elevated)]">
+          {isCompact ? (
+            <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--ds-border-color)] px-3.5 py-2.5">
+              <div className="flex min-w-0 items-center gap-2">
+                <button
+                  type="button"
+                  data-testid="settings-mobile-nav-toggle"
+                  aria-label="Open settings navigation"
+                  aria-expanded={mobileNavOpen}
+                  onClick={() => setMobileNavOpen((prev) => !prev)}
+                  className="ds-focus-ring inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-[6px] text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
+                >
+                  <Menu className="h-4 w-4" strokeWidth={1.65} />
+                </button>
+                <div className="flex min-w-0 items-center gap-1.5 text-[12.5px]">
+                  <span id="settings-modal-title" className="shrink-0 text-[var(--ds-text-muted)]">
+                    Settings
+                  </span>
+                  <ChevronRight
+                    className="h-3.5 w-3.5 shrink-0 text-[var(--ds-text-muted)]"
+                    strokeWidth={1.6}
+                  />
+                  <span className="truncate font-medium text-[var(--ds-text-primary)]">
+                    {currentSpec?.label ?? "Settings"}
+                  </span>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                aria-label="Close settings"
+                onClick={closeSettings}
+                className="ds-focus-ring inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-full border border-[var(--ds-border-color)] text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
+              >
+                <X className="h-3.5 w-3.5" strokeWidth={1.65} />
+              </button>
+            </div>
+          ) : (
+            <div className="flex shrink-0 items-center justify-between gap-4 border-b border-[var(--ds-border-color)] px-6 py-4">
+              <div className="min-w-0">
+                <div className="text-[10.5px] font-medium tracking-[0.04em] text-[var(--ds-text-muted)]">
+                  {currentSpec?.categoryLabel ?? "Settings"}
+                </div>
+                <h3 className="mt-0.5 text-[15px] font-semibold tracking-[-0.02em] text-[var(--ds-text-primary)]">
+                  {currentSpec?.label ?? "Settings"}
+                </h3>
+              </div>
+
+              <button
+                type="button"
+                aria-label="Close settings"
+                onClick={closeSettings}
+                className="ds-focus-ring inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-full border border-[var(--ds-border-color)] text-[var(--ds-text-muted)] transition-colors duration-150 hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
+              >
+                <X className="h-3.5 w-3.5" strokeWidth={1.65} />
+              </button>
+            </div>
+          )}
+
+          <div
+            className={`min-h-0 flex-1 overflow-y-auto ${
+              isCompact ? "px-4 pt-3.5 pb-6" : "px-6 pt-4 pb-6"
+            }`}
+          >
             <Suspense
               fallback={
                 <div className="py-8 text-center text-xs text-[var(--ds-text-muted)]">

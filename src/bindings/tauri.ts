@@ -66,6 +66,8 @@ export const commands = {
 	getPermissionPolicy: (projectId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<PermissionPolicy_Serialize>("get_permission_policy", { projectId }, options),
 	updatePermissionPolicy: (projectId: string | null, policy: PermissionPolicy_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<PermissionPolicy_Serialize>("update_permission_policy", { projectId, policy }, options),
 	resetProjectPermissionPolicy: (projectId: string, options?: InvokeOptions) => __TAURI_INVOKE<PermissionPolicy_Serialize>("reset_project_permission_policy", { projectId }, options),
+	getSessionPermissionMode: (sessionId: string, options?: InvokeOptions) => __TAURI_INVOKE<PermissionMode | null>("get_session_permission_mode", { sessionId }, options),
+	setSessionPermissionMode: (sessionId: string, mode: PermissionMode | null, options?: InvokeOptions) => __TAURI_INVOKE<PermissionMode | null>("set_session_permission_mode", { sessionId, mode }, options),
 	resolveInterrupt: (sessionId: string, interruptId: string, response: InterruptResponse_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<null>("resolve_interrupt", { sessionId, interruptId, response }, options),
 	listCheckpoints: (sessionId: string, options?: InvokeOptions) => __TAURI_INVOKE<CheckpointRecord[]>("list_checkpoints", { sessionId }, options),
 	previewRestoreCheckpoint: (sessionId: string, checkpointId: string, options?: InvokeOptions) => __TAURI_INVOKE<RestorePlan>("preview_restore_checkpoint", { sessionId, checkpointId }, options),
@@ -97,12 +99,12 @@ export const commands = {
 	installPluginFromGithub: (source: string, options?: InvokeOptions) => __TAURI_INVOKE<PluginSummary_Serialize>("install_plugin_from_github", { source }, options),
 	setPluginEnabled: (pluginId: string, scopeKey: string, enabled: boolean, options?: InvokeOptions) => __TAURI_INVOKE<PluginSummary_Serialize>("set_plugin_enabled", { pluginId, scopeKey, enabled }, options),
 	uninstallPlugin: (pluginId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("uninstall_plugin", { pluginId }, options),
-	listMcpServers: (projectId: string, options?: InvokeOptions) => __TAURI_INVOKE<McpServerStatusView[]>("list_mcp_servers", { projectId }, options),
+	listMcpServers: (projectId: string, options?: InvokeOptions) => __TAURI_INVOKE<McpServerStatusView_Serialize[]>("list_mcp_servers", { projectId }, options),
 	approveMcpStdioServer: (projectId: string, serverName: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("approve_mcp_stdio_server", { projectId, serverName }, options),
-	refreshMcpServerTools: (projectId: string, serverName: string, options?: InvokeOptions) => __TAURI_INVOKE<McpToolDescriptor[]>("refresh_mcp_server_tools", { projectId, serverName }, options),
-	saveUserMcpServer: (input: SaveUserMcpServerInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<McpServerStatusView>("save_user_mcp_server", { input }, options),
-	setUserMcpServerEnabled: (projectId: string, serverName: string, enabled: boolean, options?: InvokeOptions) => __TAURI_INVOKE<McpServerStatusView[]>("set_user_mcp_server_enabled", { projectId, serverName, enabled }, options),
-	deleteUserMcpServer: (projectId: string, serverName: string, options?: InvokeOptions) => __TAURI_INVOKE<McpServerStatusView[]>("delete_user_mcp_server", { projectId, serverName }, options),
+	refreshMcpServerTools: (projectId: string, serverName: string, options?: InvokeOptions) => __TAURI_INVOKE<McpToolDescriptor_Serialize[]>("refresh_mcp_server_tools", { projectId, serverName }, options),
+	saveUserMcpServer: (input: SaveUserMcpServerInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<McpServerStatusView_Serialize>("save_user_mcp_server", { input }, options),
+	setUserMcpServerEnabled: (projectId: string, serverName: string, enabled: boolean, options?: InvokeOptions) => __TAURI_INVOKE<McpServerStatusView_Serialize[]>("set_user_mcp_server_enabled", { projectId, serverName, enabled }, options),
+	deleteUserMcpServer: (projectId: string, serverName: string, options?: InvokeOptions) => __TAURI_INVOKE<McpServerStatusView_Serialize[]>("delete_user_mcp_server", { projectId, serverName }, options),
 	searchMcpRegistry: (query: string, limit: number | null, options?: InvokeOptions) => __TAURI_INVOKE<McpRegistryServerEntry_Serialize[]>("search_mcp_registry", { query, limit }, options),
 	listSchedules: (projectId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<ScheduleRecord_Serialize[]>("list_schedules", { projectId }, options),
 	createSchedule: (input: CreateScheduleInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<ScheduleRecord_Serialize>("create_schedule", { input }, options),
@@ -1697,7 +1699,9 @@ export type McpRegistryServerEntry_Serialize = {
 	fields: McpRegistryFieldSpec_Serialize[],
 };
 
-export type McpServerStatusView = {
+export type McpServerStatusView = McpServerStatusView_Serialize | McpServerStatusView_Deserialize;
+
+export type McpServerStatusView_Deserialize = {
 	name: string,
 	transportKind: string,
 	displayTarget: string,
@@ -1706,15 +1710,39 @@ export type McpServerStatusView = {
 	removable: boolean,
 	approvedStdio: boolean,
 	toolCount: number,
-	tools: McpToolDescriptor[],
+	tools: McpToolDescriptor_Deserialize[],
 };
 
-export type McpToolDescriptor = {
+export type McpServerStatusView_Serialize = {
+	name: string,
+	transportKind: string,
+	displayTarget: string,
+	source: string,
+	enabled: boolean,
+	removable: boolean,
+	approvedStdio: boolean,
+	toolCount: number,
+	tools: McpToolDescriptor_Serialize[],
+};
+
+export type McpToolDescriptor = McpToolDescriptor_Serialize | McpToolDescriptor_Deserialize;
+
+export type McpToolDescriptor_Deserialize = {
 	serverName: string,
 	name: string,
 	description: string,
 	inputSchema: unknown,
 	fingerprint: string,
+	readOnlyHint?: boolean | null,
+};
+
+export type McpToolDescriptor_Serialize = {
+	serverName: string,
+	name: string,
+	description: string,
+	inputSchema: unknown,
+	fingerprint: string,
+	readOnlyHint: boolean | null,
 };
 
 export type MemoryAutoWriteRecord = MemoryAutoWriteRecord_Serialize | MemoryAutoWriteRecord_Deserialize;
@@ -1913,7 +1941,7 @@ export type PendingPairingCandidate_Serialize = {
 
 export type PermissionDecisionKind = "allow-once" | "allow-project" | "allow-prefix" | "deny";
 
-export type PermissionMode = "read-only" | "ask" | "auto";
+export type PermissionMode = "read-only" | "ask" | "auto" | "turbo";
 
 export type PermissionPolicy = PermissionPolicy_Serialize | PermissionPolicy_Deserialize;
 
@@ -3232,6 +3260,7 @@ export type SessionTranscriptView_Deserialize = {
 	todos: TodoItem[],
 	compactWindowStart: number,
 	estimatedWindowTokens: number,
+	permissionMode?: PermissionMode | null,
 };
 
 export type SessionTranscriptView_Serialize = {
@@ -3241,6 +3270,7 @@ export type SessionTranscriptView_Serialize = {
 	todos: TodoItem[],
 	compactWindowStart: number,
 	estimatedWindowTokens: number,
+	permissionMode: PermissionMode | null,
 };
 
 export type SessionWorkspaceMode = "inherit" | "worktree";

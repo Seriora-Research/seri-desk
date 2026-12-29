@@ -11,6 +11,7 @@ pub enum PermissionMode {
     #[default]
     Ask,
     Auto,
+    Turbo,
 }
 
 impl PermissionMode {
@@ -19,6 +20,7 @@ impl PermissionMode {
             Self::ReadOnly => "read-only",
             Self::Ask => "ask",
             Self::Auto => "auto",
+            Self::Turbo => "turbo",
         }
     }
 }

@@ -488,7 +488,7 @@ export function CommandPalette() {
         group: "Settings",
         label: "Permissions",
         subtitle: "Approval modes, category rules, shell allowlist, and deny globs",
-        keywords: "settings permissions security policy ask auto read-only",
+        keywords: "settings permissions security policy ask auto turbo read-only",
         icon: Shield,
         onSelect: () => openSettings("permissions"),
       },

@@ -8,6 +8,7 @@ import {
   RotateCcw,
   Shield,
   ShieldAlert,
+  ShieldCheck,
   X,
 } from "lucide-react";
 import { type FormEvent, useEffect, useRef, useState } from "react";
@@ -39,13 +40,19 @@ const MODES: readonly ModeSpec[] = [
   {
     id: "ask",
     label: "Ask",
-    description: "Prompt before mutating files, running shell commands, or crossing roots.",
+    description: "Ask before sensitive operations.",
     icon: Shield,
   },
   {
     id: "auto",
     label: "Auto",
-    description: "Run allowed actions automatically while keeping catastrophic rails active.",
+    description: "Automatically decide from your category rules and safety rails.",
+    icon: ShieldCheck,
+  },
+  {
+    id: "turbo",
+    label: "Turbo",
+    description: "Run all tools without prompts while keeping catastrophic rails active.",
     icon: ShieldAlert,
   },
 ];
@@ -85,6 +92,26 @@ const ACTIONS: readonly { id: CategoryAction; label: string }[] = [
   { id: "deny", label: "Deny" },
 ];
 
+function stringArraysEqual(a: readonly string[], b: readonly string[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+function policiesDiffer(a: PermissionPolicy_Serialize, b: PermissionPolicy_Serialize): boolean {
+  if (a.mode !== b.mode) return true;
+  for (const row of CATEGORY_ROWS) {
+    if (a[row.field] !== b[row.field]) return true;
+  }
+  return (
+    !stringArraysEqual(a.shellPrefixAllowlist, b.shellPrefixAllowlist) ||
+    !stringArraysEqual(a.denyRules, b.denyRules) ||
+    !stringArraysEqual(a.projectAllowedTools, b.projectAllowedTools)
+  );
+}
+
 export function PermissionsSettings() {
   const projects = useAppSelector((s) => s.projects);
   const activeProjectId = useAppSelector((s) => s.activeProjectId);
@@ -112,10 +139,11 @@ export function PermissionsSettings() {
   }, [activeProject?.id, loadPermissionPolicy]);
 
   const targetProjectId = scope === "project" ? (activeProject?.id ?? null) : null;
+  const activeProjectPolicy = activeProject ? projectPolicies[activeProject.id] : undefined;
+  const activeProjectHasOverride =
+    activeProjectPolicy !== undefined && policiesDiffer(activeProjectPolicy, globalPolicy);
   const activePolicy: PermissionPolicy_Serialize =
-    scope === "project" && activeProject
-      ? (projectPolicies[activeProject.id] ?? globalPolicy)
-      : globalPolicy;
+    scope === "project" && activeProject ? (activeProjectPolicy ?? globalPolicy) : globalPolicy;
 
   const inflightWritesRef = useRef(0);
   const lastScopeKeyRef = useRef(`${scope}:${targetProjectId ?? "global"}`);
@@ -291,13 +319,21 @@ export function PermissionsSettings() {
                 setLocalError(null);
                 setStatusNote(null);
               }}
-              className={`ds-focus-ring rounded-[6px] px-2.5 py-1 text-xs font-medium transition-colors ${
+              className={`ds-focus-ring inline-flex items-center gap-1.5 rounded-[6px] px-2.5 py-1 text-xs font-medium transition-colors ${
                 scope === "project"
                   ? "ds-border-small bg-[var(--ds-bg-elevated)] text-[var(--ds-text-primary)]"
                   : "text-[var(--ds-text-secondary)] hover:text-[var(--ds-text-primary)]"
               }`}
             >
-              Project: {activeProject.name}
+              <span>Project: {activeProject.name}</span>
+              {activeProjectHasOverride && (
+                <span
+                  data-testid="perm-project-override-dot"
+                  aria-hidden="true"
+                  title="Project has custom overrides"
+                  className="h-1.5 w-1.5 rounded-full bg-[var(--ds-accent)]"
+                />
+              )}
             </button>
           )}
         </div>
@@ -315,6 +351,30 @@ export function PermissionsSettings() {
           </Button>
         )}
       </div>
+
+      {scope === "global" && activeProject && activeProjectHasOverride && (
+        <div
+          data-testid="perm-project-override-notice"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-[6px] border border-[var(--ds-border-color)] bg-[var(--ds-bg-recessed)] px-3 py-2 text-xs text-[var(--ds-text-secondary)]"
+        >
+          <span>
+            Project &ldquo;{activeProject.name}&rdquo; has custom overrides that take precedence
+            over global defaults.
+          </span>
+          <button
+            type="button"
+            data-testid="perm-switch-to-project"
+            onClick={() => {
+              setScope("project");
+              setLocalError(null);
+              setStatusNote(null);
+            }}
+            className="ds-focus-ring shrink-0 rounded-[4px] font-medium text-[var(--ds-text-primary)] underline underline-offset-2 hover:opacity-80"
+          >
+            Edit project
+          </button>
+        </div>
+      )}
 
       {localError && (
         <div
@@ -367,9 +427,11 @@ export function PermissionsSettings() {
                   className={`mt-0.5 h-4 w-4 shrink-0 ${
                     mode.id === "auto"
                       ? "text-[var(--ds-status-green-mid)]"
-                      : mode.id === "read-only"
-                        ? "text-[var(--ds-status-orange)]"
-                        : "text-[var(--ds-text-secondary)]"
+                      : mode.id === "turbo"
+                        ? "text-[var(--ds-accent)]"
+                        : mode.id === "read-only"
+                          ? "text-[var(--ds-status-orange)]"
+                          : "text-[var(--ds-text-secondary)]"
                   }`}
                   strokeWidth={1.65}
                 />

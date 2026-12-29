@@ -33,13 +33,16 @@ use seri_storage::models::{
 };
 use seri_storage::redact::{redact_json_cow, redact_text_cow};
 use seri_tools::{
-    parse_unified_file_diff, FileDiff, InterruptLifecycleEvent, PostToolHook, PreToolHook,
-    ToolSuite,
+    parse_unified_file_diff, FileDiff, InterruptLifecycleEvent, PermissionMode, PostToolHook,
+    PreToolHook, ToolSuite,
 };
 use specta_typescript::Number;
 use tokio_util::sync::CancellationToken;
 
-use crate::permissions::{resolve_effective_policy, save_project_policy_override};
+use crate::permissions::{
+    load_session_permission_mode, resolve_effective_policy, resolve_effective_policy_for_session,
+    save_project_policy_override,
+};
 use crate::settings::{load_subagent_role_route_table, resolve_web_search_config};
 use crate::state::{
     artifact_url, AppState, SessionInterruptPayload, SESSION_INTERRUPT_REQUESTED_EVENT,
@@ -104,6 +107,8 @@ pub struct SessionTranscriptView {
     pub todos: Vec<TodoItem>,
     pub compact_window_start: u32,
     pub estimated_window_tokens: u32,
+    #[serde(default)]
+    pub permission_mode: Option<PermissionMode>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
@@ -255,6 +260,9 @@ pub(crate) fn load_session_transcript_impl(
         })
         .collect();
 
+    let permission_mode = load_session_permission_mode(&state.db, session_id)
+        .ok()
+        .flatten();
     Ok(SessionTranscriptView {
         session,
         messages,
@@ -262,6 +270,7 @@ pub(crate) fn load_session_transcript_impl(
         todos,
         compact_window_start,
         estimated_window_tokens,
+        permission_mode,
     })
 }
 
@@ -305,6 +314,9 @@ pub(super) fn build_transcript_view_from_archive(
         })
         .collect();
 
+    let permission_mode = load_session_permission_mode(&state.db, session_id)
+        .ok()
+        .flatten();
     Ok(SessionTranscriptView {
         session,
         messages,
@@ -312,6 +324,7 @@ pub(super) fn build_transcript_view_from_archive(
         todos,
         compact_window_start,
         estimated_window_tokens,
+        permission_mode,
     })
 }
 
@@ -577,7 +590,8 @@ where
     .collect::<Vec<_>>()
     .join("\n\n");
 
-    let effective_policy = resolve_effective_policy(&state.db, &session.project_id)?;
+    let effective_policy =
+        resolve_effective_policy_for_session(&state.db, &session.project_id, &session_id)?;
 
     let memory_tier = state
         .memories
@@ -740,6 +754,7 @@ where
 
     let diff_writer = Arc::clone(&pending_diffs);
     let interrupt_emitter = Arc::clone(&shared_on_event);
+    let policy_loader_db = state.db.clone();
     let policy_db = state.db.clone();
     let hook_runner = Arc::new(HookRunner::with_shared_cache(
         state.db.clone(),
@@ -840,8 +855,20 @@ where
             };
             interrupt_emitter(turn_event);
         }))
+        .with_policy_loader(Arc::new(move |call_ctx| {
+            resolve_effective_policy_for_session(
+                &policy_loader_db,
+                &call_ctx.project_id,
+                &call_ctx.session_id,
+            )
+            .ok()
+        }))
         .with_on_policy_updated(Arc::new(move |call_ctx, updated_policy| {
-            let _ = save_project_policy_override(&policy_db, &call_ctx.project_id, updated_policy);
+            let mut project_policy = resolve_effective_policy(&policy_db, &call_ctx.project_id)
+                .unwrap_or_else(|_| updated_policy.clone());
+            project_policy.project_allowed_tools = updated_policy.project_allowed_tools.clone();
+            project_policy.shell_prefix_allowlist = updated_policy.shell_prefix_allowlist.clone();
+            let _ = save_project_policy_override(&policy_db, &call_ctx.project_id, &project_policy);
         })),
     );
     if origin.tool_turn_origin != seri_tools::TurnOrigin::LocalDesktop {

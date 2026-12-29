@@ -73,6 +73,7 @@ import {
   type ModelTier,
   type PairingChallengeView_Serialize,
   type PendingPairingCandidate_Serialize,
+  type PermissionMode,
   type PermissionPolicy_Deserialize,
   type PermissionPolicy_Serialize,
   type PersistentDefaultsConfig_Deserialize,
@@ -285,6 +286,11 @@ export interface DesktopClient {
     policy: PermissionPolicy_Deserialize,
   ): Promise<PermissionPolicy_Serialize>;
   resetProjectPermissionPolicy(projectId: string): Promise<PermissionPolicy_Serialize>;
+  getSessionPermissionMode(sessionId: string): Promise<PermissionMode | null>;
+  setSessionPermissionMode(
+    sessionId: string,
+    mode: PermissionMode | null,
+  ): Promise<PermissionMode | null>;
   resolveInterrupt(
     sessionId: string,
     interruptId: string,
@@ -684,6 +690,9 @@ export function createTauriClient(): DesktopClient {
     updatePermissionPolicy: (projectId, policy) =>
       commands.updatePermissionPolicy(projectId, policy),
     resetProjectPermissionPolicy: (projectId) => commands.resetProjectPermissionPolicy(projectId),
+    getSessionPermissionMode: (sessionId) => commands.getSessionPermissionMode(sessionId),
+    setSessionPermissionMode: (sessionId, mode) =>
+      commands.setSessionPermissionMode(sessionId, mode),
     resolveInterrupt: async (sessionId, interruptId, response) => {
       await commands.resolveInterrupt(sessionId, interruptId, response);
     },
