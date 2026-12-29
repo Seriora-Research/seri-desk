@@ -8,13 +8,14 @@ use url::Url;
 use uuid::Uuid;
 
 use crate::audio::{
-    analyze_speech_activity, encode_wav_16khz_mono, ActiveCaptureSession, AudioCaptureBackend,
-    CaptureCallbackEvent, CaptureStartRequest, CpalCaptureBackend,
+    analyze_speech_activity, decode_wav_to_16khz_mono, encode_wav_16khz_mono, ActiveCaptureSession,
+    AudioCaptureBackend, CaptureCallbackEvent, CaptureStartRequest, CpalCaptureBackend,
 };
 use crate::engines::local_whisper::{DownloadProgressCallback, LocalWhisperRuntime};
 use crate::engines::remote::{
-    transcribe_custom_openai_compat, transcribe_gemini, transcribe_groq, transcribe_openai,
-    validate_custom_stt_base_url,
+    transcribe_custom_openai_compat, transcribe_custom_openai_compat_audio, transcribe_gemini,
+    transcribe_gemini_audio, transcribe_groq, transcribe_groq_audio, transcribe_openai,
+    transcribe_openai_audio, validate_custom_stt_base_url,
 };
 use crate::error::VoiceError;
 use crate::types::{
@@ -228,6 +229,110 @@ impl VoiceManager {
 
     pub async fn unload_local_model(&self) -> bool {
         self.local_whisper.unload_model().await
+    }
+
+    /// Headless audio transcription for external messaging voice notes (WhatsApp, Telegram, Slack).
+    /// Runs independently of the desktop microphone slot and enforces zero silent fallback.
+    pub async fn transcribe_audio_bytes(
+        &self,
+        bytes: Vec<u8>,
+        filename: Option<&str>,
+        mime_type: &str,
+        config: &VoiceConfig,
+        route: ResolvedTranscriptionRoute,
+        cancel: CancellationToken,
+    ) -> Result<String, VoiceError> {
+        if bytes.is_empty() {
+            return Err(VoiceError::internal("Audio attachment is empty."));
+        }
+        self.validate_route_ready(&route)?;
+        let clean_mime = mime_type
+            .split(';')
+            .next()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("audio/ogg");
+        let effective_filename = filename
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| default_filename_for_mime(clean_mime));
+
+        let output = match route {
+            ResolvedTranscriptionRoute::LocalWhisper { model } => {
+                let pcm_16k = if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" {
+                    decode_wav_to_16khz_mono(&bytes)?
+                } else {
+                    decode_compressed_audio_via_ffmpeg(&bytes, &cancel).await?
+                };
+                self.local_whisper
+                    .transcribe(
+                        model,
+                        pcm_16k,
+                        config.language.clone(),
+                        config.initial_prompt.clone(),
+                        cancel,
+                    )
+                    .await?
+            }
+            ResolvedTranscriptionRoute::OpenAiApi { api_key, model } => {
+                transcribe_openai_audio(
+                    bytes,
+                    effective_filename,
+                    clean_mime,
+                    &api_key,
+                    Some(&model),
+                    config.language.as_deref(),
+                    config.initial_prompt.as_deref(),
+                    &cancel,
+                )
+                .await?
+            }
+            ResolvedTranscriptionRoute::GroqApi { api_key, model } => {
+                transcribe_groq_audio(
+                    bytes,
+                    effective_filename,
+                    clean_mime,
+                    &api_key,
+                    Some(&model),
+                    config.language.as_deref(),
+                    config.initial_prompt.as_deref(),
+                    &cancel,
+                )
+                .await?
+            }
+            ResolvedTranscriptionRoute::GoogleGeminiApi { api_key, model } => {
+                transcribe_gemini_audio(
+                    bytes,
+                    clean_mime,
+                    &api_key,
+                    Some(&model),
+                    config.language.as_deref(),
+                    config.initial_prompt.as_deref(),
+                    &cancel,
+                )
+                .await?
+            }
+            ResolvedTranscriptionRoute::CustomOpenAiCompat {
+                base_url,
+                api_key,
+                model,
+            } => {
+                transcribe_custom_openai_compat_audio(
+                    &base_url,
+                    api_key.as_deref(),
+                    Some(&model),
+                    bytes,
+                    effective_filename,
+                    clean_mime,
+                    config.language.as_deref(),
+                    config.initial_prompt.as_deref(),
+                    &cancel,
+                )
+                .await?
+            }
+        };
+
+        Ok(output.text.trim().to_string())
     }
 
     /// Validates that the configured route is ready before claiming the microphone.
@@ -677,6 +782,84 @@ impl VoiceManager {
     }
 }
 
+fn default_filename_for_mime(mime: &str) -> &'static str {
+    let lower = mime.to_ascii_lowercase();
+    if lower.contains("wav") {
+        "voice.wav"
+    } else if lower.contains("mpeg") || lower.contains("mp3") {
+        "voice.mp3"
+    } else if lower.contains("mp4") || lower.contains("m4a") {
+        "voice.m4a"
+    } else if lower.contains("webm") {
+        "voice.webm"
+    } else {
+        "voice.ogg"
+    }
+}
+
+async fn decode_compressed_audio_via_ffmpeg(
+    bytes: &[u8],
+    cancel: &CancellationToken,
+) -> Result<Vec<f32>, VoiceError> {
+    use std::process::Stdio;
+    use tokio::io::AsyncWriteExt;
+    use tokio::process::Command;
+
+    let mut child = Command::new("ffmpeg")
+        .kill_on_drop(true)
+        .args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-i",
+            "pipe:0",
+            "-f",
+            "wav",
+            "-ar",
+            "16000",
+            "-ac",
+            "1",
+            "pipe:1",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|_| {
+            VoiceError::internal(
+                "Local Whisper needs WAV audio or `ffmpeg` on PATH to decode OGG/Opus voice notes. Install ffmpeg or select OpenAI / Groq / Gemini in Settings -> Voice.",
+            )
+        })?;
+
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(bytes).await;
+        drop(stdin);
+    }
+
+    let output = tokio::select! {
+        biased;
+        () = cancel.cancelled() => {
+            return Err(VoiceError::cancelled());
+        }
+        res = tokio::time::timeout(std::time::Duration::from_secs(15), child.wait_with_output()) => {
+            match res {
+                Ok(Ok(out)) => out,
+                Ok(Err(err)) => return Err(VoiceError::internal(format!("ffmpeg decode failed: {err}"))),
+                Err(_) => return Err(VoiceError::internal("ffmpeg audio decode timed out after 15s.")),
+            }
+        }
+    };
+
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(VoiceError::internal(format!(
+            "ffmpeg failed to decode voice note: {}",
+            stderr.trim()
+        )));
+    }
+    decode_wav_to_16khz_mono(&output.stdout)
+}
+
 fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -930,6 +1113,39 @@ mod tests {
 
         let stop_res = stop_task.await.unwrap();
         assert_eq!(stop_res.unwrap_err().code(), VoiceErrorCode::Cancelled);
+        assert_eq!(manager.session_state().await, VoiceSessionState::Idle);
+    }
+
+    #[tokio::test]
+    async fn headless_transcribe_audio_bytes_forwards_ogg_voice_note_without_touching_mic_slot() {
+        let dir = tempdir().unwrap();
+        let mock = Arc::new(MockAudioCapture::new(MockCaptureScript::default()));
+        let manager = VoiceManager::with_audio_backend(dir.path().to_path_buf(), mock);
+
+        let base_url = spawn_mock_stt_server("Hola Seri, revisa los PRs abiertos", 0).await;
+        let cfg = VoiceConfig {
+            provider: VoiceProviderKind::CustomOpenAiCompat,
+            custom_base_url: Some(base_url.clone()),
+            ..VoiceConfig::default()
+        };
+        let route = ResolvedTranscriptionRoute::CustomOpenAiCompat {
+            base_url,
+            api_key: None,
+            model: "whisper-1".to_string(),
+        };
+
+        let text = manager
+            .transcribe_audio_bytes(
+                b"OggS-fake-opus-voice-note-payload".to_vec(),
+                Some("voice.ogg"),
+                "audio/ogg; codecs=opus",
+                &cfg,
+                route,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(text, "Hola Seri, revisa los PRs abiertos");
         assert_eq!(manager.session_state().await, VoiceSessionState::Idle);
     }
 }

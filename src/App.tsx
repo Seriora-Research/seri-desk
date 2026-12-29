@@ -302,8 +302,22 @@ export function App({ store = useAppStore }: AppProps) {
   }, [store]);
 
   useEffect(() => {
+    const unsubStatus = store.getState().subscribeConnectorStatusEvents((event) => {
+      store.getState().handleConnectorStatusChanged(event);
+    });
+    const unsubAuth = store.getState().subscribeConnectorAuthProgress((event) => {
+      store.getState().handleConnectorAuthProgress(event);
+    });
+    return () => {
+      unsubStatus();
+      unsubAuth();
+    };
+  }, [store]);
+
+  useEffect(() => {
     void store.getState().loadRecoveryState();
     void store.getState().loadBackgroundProcesses();
+    void store.getState().loadConnectorsOverview();
   }, [store]);
 
   useEffect(() => {

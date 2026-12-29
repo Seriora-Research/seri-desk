@@ -25,7 +25,10 @@ use crate::checkpoint::CheckpointStore;
 use crate::diff::{compute_file_diff, FileDiff, DEFAULT_DIFF_CONTEXT_LINES};
 use crate::eol::{EolCache, EolKind};
 use crate::error::ToolError;
-use crate::gate::{evaluate_tool_call, GateContext, GateVerdict, PreToolUseHook};
+use crate::gate::{
+    evaluate_connector_tool_call, evaluate_tool_call, GateContext, GateVerdict, PreToolUseHook,
+    TurnOrigin,
+};
 use crate::lsp::{
     format_diagnostics_block, LspLocation, LspManager, DEFAULT_POST_EDIT_DIAGNOSTIC_WAIT_MS,
     MAX_DIAGNOSTICS_PER_FILE,
@@ -355,6 +358,18 @@ impl ToolSuite {
         self.gate_context.lock().await.policy = policy;
     }
 
+    pub async fn set_turn_origin(&self, origin: TurnOrigin) {
+        self.gate_context.lock().await.turn_origin = origin;
+    }
+
+    pub async fn mark_tainted_untrusted(&self) {
+        self.gate_context.lock().await.mark_tainted_untrusted();
+    }
+
+    pub async fn is_tainted_untrusted(&self) -> bool {
+        self.gate_context.lock().await.tainted_untrusted
+    }
+
     pub fn set_web_search_config(&self, config: WebSearchConfig) {
         let mut guard = self
             .web_search_config
@@ -415,9 +430,30 @@ impl ToolSuite {
         ctx: &ToolCallContext,
         cancel: &CancellationToken,
     ) -> Result<(), ToolExecutionOutcome> {
-        self.check_permission_with_key(display_name, grant_key, arguments, ctx, cancel)
+        self.check_permission_inner(display_name, grant_key, None, arguments, ctx, cancel)
             .await
             .map(|_| ())
+    }
+
+    pub async fn authorize_connector_tool(
+        &self,
+        display_name: &str,
+        grant_key: &str,
+        read_only: bool,
+        arguments: &Value,
+        ctx: &ToolCallContext,
+        cancel: &CancellationToken,
+    ) -> Result<(), ToolExecutionOutcome> {
+        self.check_permission_inner(
+            display_name,
+            grant_key,
+            Some(read_only),
+            arguments,
+            ctx,
+            cancel,
+        )
+        .await
+        .map(|_| ())
     }
 
     async fn check_permission_with_key(
@@ -428,18 +464,42 @@ impl ToolSuite {
         ctx: &ToolCallContext,
         cancel: &CancellationToken,
     ) -> Result<Vec<PathBuf>, ToolExecutionOutcome> {
+        self.check_permission_inner(display_name, grant_key, None, arguments, ctx, cancel)
+            .await
+    }
+
+    async fn check_permission_inner(
+        &self,
+        display_name: &str,
+        grant_key: &str,
+        connector_read_only: Option<bool>,
+        arguments: &Value,
+        ctx: &ToolCallContext,
+        cancel: &CancellationToken,
+    ) -> Result<Vec<PathBuf>, ToolExecutionOutcome> {
         let mut gate_ctx = self.gate_context.lock().await;
         if !ctx.workspace_roots.is_empty() {
             gate_ctx.workspace_roots = ctx.workspace_roots.clone();
         }
         let active_roots = gate_ctx.workspace_roots.clone();
 
-        match evaluate_tool_call(
-            &gate_ctx,
-            grant_key,
-            arguments,
-            self.pre_tool_use.as_deref(),
-        ) {
+        let verdict = match connector_read_only {
+            Some(read_only) => evaluate_connector_tool_call(
+                &gate_ctx,
+                grant_key,
+                read_only,
+                arguments,
+                self.pre_tool_use.as_deref(),
+            ),
+            None => evaluate_tool_call(
+                &gate_ctx,
+                grant_key,
+                arguments,
+                self.pre_tool_use.as_deref(),
+            ),
+        };
+
+        match verdict {
             GateVerdict::Allow => Ok(active_roots),
             GateVerdict::Deny {
                 kind,
@@ -696,6 +756,17 @@ impl ToolSuite {
                 message: format!("Unknown tool \"{name}\": no matching tool definition."),
             },
         };
+
+        let should_taint = match &outcome {
+            ToolExecutionOutcome::Ok { output, .. } => {
+                name == "web_fetch"
+                    || (name.starts_with("browser_") && output.contains("[security notice:"))
+            }
+            _ => false,
+        };
+        if should_taint {
+            self.mark_tainted_untrusted().await;
+        }
 
         let outcome = self.maybe_offload_tool_output(name, &ctx, outcome);
 

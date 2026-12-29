@@ -307,6 +307,7 @@ fn spawn_chat_turn_recovery(state: AppState, record: ActiveTurnRecord) {
                 correlation_id: None,
                 is_background_mailbox: true,
                 is_recovery_continuation: true,
+                ..Default::default()
             },
             move |event| {
                 state_emit.emit_background_turn_event(&session_emit, &project_emit, event);

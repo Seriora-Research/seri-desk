@@ -221,12 +221,17 @@ impl OAuthSessionManager {
         secret_id: &str,
     ) -> Result<Option<OAuthGrant>, ProviderError> {
         let key = SecretKey::subscription_token(secret_id)?;
-        let Some(raw) = self.secrets.get(&key)? else {
+        self.load_grant_for_key(&key)
+    }
+
+    pub fn load_grant_for_key(&self, key: &SecretKey) -> Result<Option<OAuthGrant>, ProviderError> {
+        let Some(raw) = self.secrets.get(key)? else {
             return Ok(None);
         };
         let grant = serde_json::from_str::<OAuthGrant>(&raw).map_err(|err| {
             ProviderError::Protocol(format!(
-                "corrupted OAuth grant for slot '{secret_id}': {err}"
+                "corrupted OAuth grant for key '{}': {err}",
+                key.storage_key()
             ))
         })?;
         Ok(Some(grant))
@@ -242,12 +247,21 @@ impl OAuthSessionManager {
         grant: &OAuthGrant,
     ) -> Result<(), ProviderError> {
         let key = SecretKey::subscription_token(secret_id)?;
+        self.save_grant_for_key(&key, grant)
+    }
+
+    pub fn save_grant_for_key(
+        &self,
+        key: &SecretKey,
+        grant: &OAuthGrant,
+    ) -> Result<(), ProviderError> {
         let raw = serde_json::to_string(grant).map_err(|err| {
             ProviderError::Protocol(format!(
-                "failed to serialize OAuth grant for slot '{secret_id}': {err}"
+                "failed to serialize OAuth grant for key '{}': {err}",
+                key.storage_key()
             ))
         })?;
-        self.secrets.set(&key, &raw)?;
+        self.secrets.set(key, &raw)?;
         Ok(())
     }
 
@@ -257,7 +271,11 @@ impl OAuthSessionManager {
 
     pub fn delete_grant_for_slot(&self, secret_id: &str) -> Result<(), ProviderError> {
         let key = SecretKey::subscription_token(secret_id)?;
-        self.secrets.delete(&key)?;
+        self.delete_grant_for_key(&key)
+    }
+
+    pub fn delete_grant_for_key(&self, key: &SecretKey) -> Result<(), ProviderError> {
+        self.secrets.delete(key)?;
         Ok(())
     }
 
@@ -459,14 +477,30 @@ impl OAuthSessionManager {
         F: FnOnce(OAuthGrant) -> Fut + Send + 'static,
         Fut: Future<Output = Result<OAuthGrant, ProviderError>> + Send + 'static,
     {
-        self.refresh_single_flight_inner(provider_id, secret_id, None, refresher, cancel)
+        let key = SecretKey::subscription_token(secret_id)?;
+        self.refresh_single_flight_for_key(provider_id, &key, refresher, cancel)
+            .await
+    }
+
+    pub async fn refresh_single_flight_for_key<F, Fut>(
+        &self,
+        provider_id: &str,
+        secret_key: &SecretKey,
+        refresher: F,
+        cancel: CancellationToken,
+    ) -> Result<OAuthGrant, ProviderError>
+    where
+        F: FnOnce(OAuthGrant) -> Fut + Send + 'static,
+        Fut: Future<Output = Result<OAuthGrant, ProviderError>> + Send + 'static,
+    {
+        self.refresh_single_flight_inner(provider_id, secret_key, None, refresher, cancel)
             .await
     }
 
     async fn refresh_single_flight_inner<F, Fut>(
         &self,
         provider_id: &str,
-        secret_id: &str,
+        secret_key: &SecretKey,
         stale_access_token: Option<&str>,
         refresher: F,
         cancel: CancellationToken,
@@ -479,16 +513,18 @@ impl OAuthSessionManager {
             return Err(ProviderError::Cancelled);
         }
 
+        let map_key = secret_key.storage_key();
+
         let mut rx = {
             let mut guard = self.in_flight.lock().await;
-            if let Some(existing) = guard.get(secret_id) {
+            if let Some(existing) = guard.get(&map_key) {
                 existing.clone()
             } else {
-                let current = self.load_grant_for_slot(secret_id)?.ok_or_else(|| {
+                let current = self.load_grant_for_key(secret_key)?.ok_or_else(|| {
                     ProviderError::SubscriptionFailed {
                         provider_id: provider_id.to_string(),
                         kind: SubscriptionFailureKind::ReconnectRequired,
-                        message: format!("no subscription connected for provider '{provider_id}'"),
+                        message: format!("no OAuth grant connected for '{provider_id}'"),
                     }
                 })?;
 
@@ -496,14 +532,14 @@ impl OAuthSessionManager {
                     return Ok(current);
                 }
 
-                let secret_key = SecretKey::subscription_token(secret_id)?;
+                let owned_key = secret_key.clone();
                 let (tx, rx) = watch::channel(None);
-                guard.insert(secret_id.to_string(), rx.clone());
+                guard.insert(map_key.clone(), rx.clone());
                 drop(guard);
 
                 let in_flight = Arc::clone(&self.in_flight);
                 let secrets = Arc::clone(&self.secrets);
-                let key_id = secret_id.to_string();
+                let key_id = map_key.clone();
 
                 tokio::spawn(async move {
                     let mut cleanup = InFlightCleanup {
@@ -514,7 +550,7 @@ impl OAuthSessionManager {
 
                     let outcome = match refresher(current).await {
                         Ok(updated) => match serde_json::to_string(&updated) {
-                            Ok(serialized) => match secrets.set(&secret_key, &serialized) {
+                            Ok(serialized) => match secrets.set(&owned_key, &serialized) {
                                 Ok(()) => RefreshOutcome::Ok(updated),
                                 Err(err) => RefreshOutcome::Storage(err.to_string()),
                             },
@@ -548,7 +584,7 @@ impl OAuthSessionManager {
                             return outcome.into_result();
                         }
                         return Err(ProviderError::Protocol(format!(
-                            "OAuth refresh task for '{secret_id}' terminated unexpectedly"
+                            "OAuth refresh task for '{map_key}' terminated unexpectedly"
                         )));
                     }
                 }
@@ -585,15 +621,33 @@ impl OAuthSessionManager {
         F: FnOnce(OAuthGrant) -> Fut + Send + 'static,
         Fut: Future<Output = Result<OAuthGrant, ProviderError>> + Send + 'static,
     {
+        let key = SecretKey::subscription_token(secret_id)?;
+        self.execute_authed_for_key(provider_id, &key, build_req, refresher, cancel)
+            .await
+    }
+
+    pub async fn execute_authed_for_key<B, F, Fut>(
+        &self,
+        provider_id: &str,
+        secret_key: &SecretKey,
+        build_req: B,
+        refresher: F,
+        cancel: CancellationToken,
+    ) -> Result<Response, ProviderError>
+    where
+        B: Fn(&Client, &OAuthGrant) -> Result<RequestBuilder, ProviderError>,
+        F: FnOnce(OAuthGrant) -> Fut + Send + 'static,
+        Fut: Future<Output = Result<OAuthGrant, ProviderError>> + Send + 'static,
+    {
         if cancel.is_cancelled() {
             return Err(ProviderError::Cancelled);
         }
 
-        let current = self.load_grant_for_slot(secret_id)?.ok_or_else(|| {
+        let current = self.load_grant_for_key(secret_key)?.ok_or_else(|| {
             ProviderError::SubscriptionFailed {
                 provider_id: provider_id.to_string(),
                 kind: SubscriptionFailureKind::ReconnectRequired,
-                message: format!("no subscription connected for provider '{provider_id}'"),
+                message: format!("no OAuth grant connected for '{provider_id}'"),
             }
         })?;
 
@@ -616,7 +670,7 @@ impl OAuthSessionManager {
         let refreshed = self
             .refresh_single_flight_inner(
                 provider_id,
-                secret_id,
+                secret_key,
                 Some(&current.access_token),
                 refresher,
                 cancel.clone(),
@@ -1107,5 +1161,52 @@ mod tests {
         mgr.disconnect_for_slot(grok_slots[0]).unwrap();
         assert!(!mgr.grok_status_for_slot(grok_slots[0]).unwrap().connected);
         assert!(mgr.grok_status_for_slot(grok_slots[1]).unwrap().connected);
+    }
+
+    #[tokio::test]
+    async fn key_generalized_refresh_isolates_mcp_connector_and_subscription_namespaces() {
+        let secrets = Arc::new(MemorySecretStore::new());
+        let mgr = OAuthSessionManager::new(secrets, Client::new());
+
+        let sub_key = SecretKey::subscription_token("linear").unwrap();
+        let mcp_key = SecretKey::mcp_oauth_token("linear").unwrap();
+        let conn_key = SecretKey::connector_credential("linear").unwrap();
+
+        mgr.save_grant_for_key(&sub_key, &sample_grant("sub-tok", Some("rt-sub")))
+            .unwrap();
+        mgr.save_grant_for_key(&mcp_key, &sample_grant("mcp-tok", Some("rt-mcp")))
+            .unwrap();
+        mgr.save_grant_for_key(&conn_key, &sample_grant("conn-tok", Some("rt-conn")))
+            .unwrap();
+
+        let refreshed_mcp = mgr
+            .refresh_single_flight_for_key(
+                "linear",
+                &mcp_key,
+                |cur| async move {
+                    Ok(OAuthGrant {
+                        access_token: "mcp-fresh".to_string(),
+                        ..cur
+                    })
+                },
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(refreshed_mcp.access_token, "mcp-fresh");
+        assert_eq!(
+            mgr.load_grant_for_key(&sub_key)
+                .unwrap()
+                .unwrap()
+                .access_token,
+            "sub-tok"
+        );
+        assert_eq!(
+            mgr.load_grant_for_key(&conn_key)
+                .unwrap()
+                .unwrap()
+                .access_token,
+            "conn-tok"
+        );
     }
 }

@@ -14,6 +14,7 @@ pub mod arena;
 pub mod automation;
 pub mod chat;
 pub mod commands;
+pub mod connectors;
 pub mod credentials;
 pub mod desktop;
 pub mod diagnostics;
@@ -236,6 +237,20 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             commands::cancel_voice_download,
             commands::delete_voice_model,
             commands::unload_voice_model,
+            commands::list_connectors_overview,
+            commands::start_connector_oauth,
+            commands::connect_connector_secret,
+            commands::import_connector_local,
+            commands::cancel_connector_auth,
+            commands::test_connector_account,
+            commands::update_connector_account,
+            commands::delete_connector_account,
+            commands::upsert_connector_binding,
+            commands::delete_connector_binding,
+            commands::list_connector_tools,
+            commands::start_connector_pairing,
+            commands::list_pending_pairings,
+            commands::confirm_connector_pairing,
         ])
         .typ::<crate::reflex::ReflexRunEvent>()
         .typ::<seri_core::ModeProgressEvent>()
@@ -246,6 +261,10 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
         .typ::<seri_core::SessionQueueChangedPayload>()
         .typ::<seri_voice::VoiceSessionEvent>()
         .typ::<seri_voice::VoiceDownloadProgressEvent>()
+        .typ::<seri_connectors::ConnectorStatusChangedEvent>()
+        .typ::<seri_connectors::ConnectorAuthProgressEvent>()
+        .typ::<seri_connectors::PairingChallengeView>()
+        .typ::<seri_connectors::PendingPairingCandidate>()
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -289,6 +308,7 @@ pub fn run() {
                         let lsp = state.lsp.clone();
                         let browser = state.browser.clone();
                         let voice = state.voice.clone();
+                        let connectors_sup = state.connectors_supervisor();
                         let screencast_tasks = state.browser_screencast_tasks.clone();
                         let trajectories = state.trajectories.clone();
                         if let Some(splash) = window.app_handle().get_webview_window("splash") {
@@ -297,6 +317,9 @@ pub fn run() {
                         tauri::async_runtime::spawn(async move {
                             for (_, handle) in screencast_tasks.lock().await.drain() {
                                 handle.abort();
+                            }
+                            if let Some(sup) = connectors_sup {
+                                sup.shutdown_all().await;
                             }
                             voice.shutdown().await;
                             trajectories.shutdown().await;
@@ -371,6 +394,7 @@ pub fn run() {
             let recovery_app = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 trajectories_bg.ensure_background_writer();
+                recovery_state.reconcile_connectors().await;
                 crate::recovery::run_startup_recovery(recovery_state, Some(recovery_app)).await;
             });
             let state_for_updates = app_state.clone();

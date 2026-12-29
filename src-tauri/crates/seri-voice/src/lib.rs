@@ -9,18 +9,20 @@ pub mod tokenizer;
 pub mod types;
 
 pub use audio::{
-    analyze_speech_activity, encode_wav_16khz_mono, filter_linux_alsa_devices,
-    resample_to_16khz_mono, synthetic_speech_samples, ActiveCaptureSession, AudioCaptureBackend,
-    CaptureCallbackEvent, CaptureEventCallback, CaptureStartRequest, CapturedAudio,
-    CpalCaptureBackend, MockAudioCapture, MockCaptureScript, SpeechActivity, StreamingResampler,
-    VoiceErrorCodeSpec, TARGET_SAMPLE_RATE,
+    analyze_speech_activity, decode_wav_to_16khz_mono, encode_wav_16khz_mono,
+    filter_linux_alsa_devices, resample_to_16khz_mono, synthetic_speech_samples,
+    ActiveCaptureSession, AudioCaptureBackend, CaptureCallbackEvent, CaptureEventCallback,
+    CaptureStartRequest, CapturedAudio, CpalCaptureBackend, MockAudioCapture, MockCaptureScript,
+    SpeechActivity, StreamingResampler, VoiceErrorCodeSpec, TARGET_SAMPLE_RATE,
 };
 pub use engines::local_whisper::{
     DownloadProgressCallback, LocalWhisperRuntime, DEFAULT_HF_BASE_URL, MODEL_IDLE_UNLOAD_TIMEOUT,
 };
 pub use engines::remote::{
-    transcribe_custom_openai_compat, transcribe_gemini, transcribe_groq, transcribe_openai,
-    validate_custom_stt_base_url, GEMINI_API_BASE_URL, GROQ_API_BASE_URL, OPENAI_API_BASE_URL,
+    transcribe_custom_openai_compat, transcribe_custom_openai_compat_audio, transcribe_gemini,
+    transcribe_gemini_audio, transcribe_groq, transcribe_groq_audio, transcribe_openai,
+    transcribe_openai_audio, validate_custom_stt_base_url, GEMINI_API_BASE_URL, GROQ_API_BASE_URL,
+    OPENAI_API_BASE_URL,
 };
 pub use engines::TranscriptionOutput;
 pub use error::VoiceError;

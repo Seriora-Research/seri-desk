@@ -9,7 +9,7 @@ import { VoiceSettings } from "./VoiceSettings";
 type ExtensionsTabId = "plugins" | "lsp" | "browser" | "search-routing" | "voice";
 
 const SUB_TABS: readonly { id: ExtensionsTabId; label: string }[] = [
-  { id: "plugins", label: "Plugins & MCP" },
+  { id: "plugins", label: "Plugins & Custom MCP" },
   { id: "lsp", label: "Code Intelligence" },
   { id: "browser", label: "Browser" },
   { id: "search-routing", label: "Search & Routing" },

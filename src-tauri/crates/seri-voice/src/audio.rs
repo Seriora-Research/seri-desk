@@ -133,6 +133,84 @@ pub fn encode_wav_16khz_mono(samples: &[f32]) -> Vec<u8> {
     wav
 }
 
+/// Decodes a standard RIFF/WAVE PCM (16-bit signed integer or 32-bit IEEE float) buffer
+/// into normalized 16 kHz mono `f32` samples suitable for `LocalWhisperRuntime`.
+pub fn decode_wav_to_16khz_mono(bytes: &[u8]) -> Result<Vec<f32>, VoiceError> {
+    if bytes.len() < 44 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
+        return Err(VoiceError::internal(
+            "Audio buffer is not a standard RIFF/WAVE file.",
+        ));
+    }
+    let mut cursor = 12usize;
+    let mut audio_format: Option<u16> = None;
+    let mut channels: Option<u16> = None;
+    let mut sample_rate: Option<u32> = None;
+    let mut bits_per_sample: Option<u16> = None;
+    let mut data_slice: Option<&[u8]> = None;
+
+    while cursor + 8 <= bytes.len() {
+        let chunk_id = &bytes[cursor..cursor + 4];
+        let chunk_len = u32::from_le_bytes([
+            bytes[cursor + 4],
+            bytes[cursor + 5],
+            bytes[cursor + 6],
+            bytes[cursor + 7],
+        ]) as usize;
+        cursor += 8;
+        let end = cursor.saturating_add(chunk_len).min(bytes.len());
+        let chunk_data = &bytes[cursor..end];
+
+        if chunk_id == b"fmt " && chunk_data.len() >= 16 {
+            audio_format = Some(u16::from_le_bytes([chunk_data[0], chunk_data[1]]));
+            channels = Some(u16::from_le_bytes([chunk_data[2], chunk_data[3]]));
+            sample_rate = Some(u32::from_le_bytes([
+                chunk_data[4],
+                chunk_data[5],
+                chunk_data[6],
+                chunk_data[7],
+            ]));
+            bits_per_sample = Some(u16::from_le_bytes([chunk_data[14], chunk_data[15]]));
+        } else if chunk_id == b"data" {
+            data_slice = Some(chunk_data);
+            break;
+        }
+        // RIFF chunks are word-aligned (padded to even byte boundary).
+        cursor = end + (chunk_len % 2);
+    }
+
+    let fmt = audio_format.ok_or_else(|| VoiceError::internal("WAV missing fmt chunk."))?;
+    let ch = channels
+        .filter(|&c| c >= 1)
+        .ok_or_else(|| VoiceError::internal("WAV missing valid channel count."))?;
+    let sr = sample_rate
+        .filter(|&r| r >= 1_000)
+        .ok_or_else(|| VoiceError::internal("WAV missing valid sample rate."))?;
+    let bps =
+        bits_per_sample.ok_or_else(|| VoiceError::internal("WAV missing bits_per_sample."))?;
+    let data = data_slice.ok_or_else(|| VoiceError::internal("WAV missing data chunk."))?;
+
+    let samples: Vec<f32> = match (fmt, bps) {
+        (1, 16) => data
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| f32::from(i16::from_le_bytes(*c)) / f32::from(i16::MAX))
+            .collect(),
+        (3, 32) => data
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|c| f32::from_le_bytes(*c))
+            .collect(),
+        _ => {
+            return Err(VoiceError::internal(format!(
+                "Unsupported WAV format (code={fmt}, bits={bps}); expected 16-bit PCM or 32-bit float."
+            )));
+        }
+    };
+    Ok(resample_to_16khz_mono(&samples, ch, sr))
+}
+
 /// Stateful streaming downmixer + linear resampler to 16 kHz mono `f32`.
 #[derive(Debug, Clone)]
 pub struct StreamingResampler {
@@ -1138,5 +1216,19 @@ mod tests {
             channels: 2,
         }];
         assert_eq!(filter_linux_alsa_devices(only_raw).len(), 1);
+    }
+
+    #[test]
+    fn wav_decoder_roundtrips_16khz_mono_pcm() {
+        let orig = synthetic_speech_samples(400, 440.0, 0.3);
+        let wav = encode_wav_16khz_mono(&orig);
+        let decoded = decode_wav_to_16khz_mono(&wav).unwrap();
+        assert_eq!(decoded.len(), orig.len());
+        let max_err = orig
+            .iter()
+            .zip(&decoded)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0_f32, f32::max);
+        assert!(max_err < 0.001, "unexpected WAV roundtrip error: {max_err}");
     }
 }

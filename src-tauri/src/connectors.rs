@@ -1,0 +1,948 @@
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use seri_connectors::{
+    import_github_cli_token, run_mcp_oauth_pkce_flow, AuthFlowSpec, BoxFuture, BridgeRoutingPolicy,
+    BridgedTurnRequest, BridgedTurnResult, ConnectorAccountView, ConnectorAuthProgressEvent,
+    ConnectorContext, ConnectorHealthResult, ConnectorOverview, ConnectorStatus,
+    ConnectorStatusChangedEvent, ConnectorToolView, DownloadedAttachment,
+    McpConnectorAccountConfig, McpOAuthFlowOptions, PairingChallengeView, PendingPairingCandidate,
+    TurnDispatchBridge,
+};
+use seri_core::{InterruptResponse, TurnEvent};
+use seri_storage::models::{
+    ConnectorAccountRecord, ConnectorBindingKind, ConnectorBindingRecord,
+    CreateConnectorAccountInput, UpdateConnectorAccountInput, UpsertConnectorBindingInput,
+    GENERAL_PROJECT_ID,
+};
+use seri_storage::secrets::{mask_secret, SecretKey};
+use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
+
+use crate::state::AppState;
+
+pub const CONNECTOR_STATUS_CHANGED_EVENT: &str = "seri:connector-status-changed";
+pub const CONNECTOR_AUTH_PROGRESS_EVENT: &str = "seri:connector-auth-progress";
+
+pub struct AppTurnDispatchBridge {
+    state: AppState,
+}
+
+impl AppTurnDispatchBridge {
+    pub fn new(state: AppState) -> Self {
+        Self { state }
+    }
+}
+
+fn extract_final_assistant_text(view: &crate::chat::SessionTranscriptView) -> String {
+    for msg in view.messages.iter().rev() {
+        if msg.role != "assistant" {
+            continue;
+        }
+        let combined: String = msg
+            .parts
+            .iter()
+            .filter_map(|p| match p {
+                crate::chat::MessagePartView::Text { text } => {
+                    let t = text.trim();
+                    (!t.is_empty()).then_some(t)
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        if !combined.is_empty() {
+            return combined;
+        }
+    }
+    String::new()
+}
+
+impl TurnDispatchBridge for AppTurnDispatchBridge {
+    fn run_bridged_turn<'a>(
+        &'a self,
+        req: BridgedTurnRequest,
+        on_event: Arc<dyn Fn(TurnEvent) + Send + Sync>,
+        cancel: CancellationToken,
+    ) -> BoxFuture<'a, Result<BridgedTurnResult, String>> {
+        let state = self.state.clone();
+        Box::pin(async move {
+            let route = crate::automation::resolve_scheduled_model_route(&state, &req.project_id)?;
+
+            let cancel_state = state.clone();
+            let cancel_sid = req.session_id.clone();
+            let cancel_tok = cancel.clone();
+            let cancel_guard = tokio::spawn(async move {
+                cancel_tok.cancelled().await;
+                let _ = crate::chat::cancel_turn_impl(&cancel_state, &cancel_sid).await;
+            });
+
+            let ui_state = state.clone();
+            let ui_sid = req.session_id.clone();
+            let ui_pid = req.project_id.clone();
+            let send_input = crate::chat::SendChatInput {
+                session_id: req.session_id.clone(),
+                text: req.prompt_text,
+                attachment_shas: Vec::new(),
+                provider_id: route.provider_id,
+                model_id: route.model_id,
+                credential_kind: route.credential_kind,
+                credential_id: None,
+                reasoning_effort: route.reasoning_effort,
+                max_duration_secs: None,
+                plan_mode: false,
+                context_window: None,
+                speed_mode: None,
+            };
+            let origin = crate::chat::TurnOriginMeta {
+                hop_depth: 0,
+                correlation_id: Some(format!("connector:{}:{}", req.connector_id, req.account_id)),
+                is_background_mailbox: true,
+                is_recovery_continuation: false,
+                tool_turn_origin: seri_tools::TurnOrigin::ExternalConnector {
+                    connector_id: req.connector_id,
+                },
+            };
+
+            let result =
+                crate::chat::execute_session_turn_impl(&state, send_input, origin, move |event| {
+                    ui_state.emit_background_turn_event(&ui_sid, &ui_pid, event.clone());
+                    on_event(event);
+                })
+                .await;
+
+            cancel_guard.abort();
+            let transcript = result?;
+            Ok(BridgedTurnResult {
+                final_assistant_text: extract_final_assistant_text(&transcript),
+            })
+        })
+    }
+
+    fn resolve_interrupt<'a>(
+        &'a self,
+        session_id: &'a str,
+        interrupt_id: &'a str,
+        response: InterruptResponse,
+    ) -> BoxFuture<'a, Result<(), String>> {
+        let state = self.state.clone();
+        let sid = session_id.to_string();
+        let iid = interrupt_id.to_string();
+        Box::pin(
+            async move { crate::chat::resolve_interrupt_impl(&state, &sid, &iid, response).await },
+        )
+    }
+
+    fn emit_status_changed(&self, event: ConnectorStatusChangedEvent) {
+        self.state
+            .emit_ui_event(CONNECTOR_STATUS_CHANGED_EVENT, &event);
+    }
+
+    fn emit_auth_progress(&self, event: ConnectorAuthProgressEvent) {
+        self.state
+            .emit_ui_event(CONNECTOR_AUTH_PROGRESS_EVENT, &event);
+    }
+
+    fn transcribe_audio<'a>(
+        &'a self,
+        audio: DownloadedAttachment,
+    ) -> BoxFuture<'a, Result<String, String>> {
+        let state = self.state.clone();
+        Box::pin(async move {
+            let config = crate::voice::load_voice_config(&state)?;
+            if !config.enabled {
+                return Err(
+                    "Voice transcription is disabled. Enable it in Settings -> Voice to transcribe voice notes."
+                        .to_string(),
+                );
+            }
+            let route = crate::voice::resolve_voice_route(&state, &config)
+                .map_err(|err| err.to_string())?;
+            state
+                .voice
+                .transcribe_audio_bytes(
+                    audio.bytes,
+                    audio.filename.as_deref(),
+                    &audio.mime_type,
+                    &config,
+                    route,
+                    CancellationToken::new(),
+                )
+                .await
+                .map_err(|err| err.to_string())
+        })
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct StartConnectorOAuthInput {
+    pub connector_id: String,
+    pub auth_mode_id: String,
+    pub label: Option<String>,
+    #[serde(default)]
+    pub read_only: bool,
+    pub custom_client_id: Option<String>,
+    pub project_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ConnectConnectorSecretInput {
+    pub connector_id: String,
+    pub auth_mode_id: String,
+    pub label: Option<String>,
+    #[serde(default)]
+    pub secrets: BTreeMap<String, String>,
+    #[serde(default)]
+    pub config: BTreeMap<String, String>,
+    pub project_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportConnectorLocalInput {
+    pub connector_id: String,
+    pub auth_mode_id: String,
+    pub label: Option<String>,
+    pub project_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateConnectorAccountCmdInput {
+    pub account_id: String,
+    pub label: Option<String>,
+    pub enabled: Option<bool>,
+    pub config_json: Option<String>,
+}
+
+pub fn build_connector_context(
+    state: &AppState,
+    account: ConnectorAccountRecord,
+) -> ConnectorContext {
+    ConnectorContext {
+        account,
+        db: state.db.clone(),
+        secrets: Arc::clone(&state.secrets),
+        oauth: state.oauth.clone(),
+        mcp: state.mcp.clone(),
+        http: state.provider_client.http_client().clone(),
+        allow_http_loopback: cfg!(debug_assertions)
+            || std::env::var("SERI_ALLOW_LOOPBACK_CONNECTORS")
+                .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+                .unwrap_or(false),
+    }
+}
+
+fn emit_status_changed(
+    state: &AppState,
+    account_id: &str,
+    connector_id: &str,
+    status: ConnectorStatus,
+    last_error: Option<String>,
+) {
+    state.emit_ui_event(
+        CONNECTOR_STATUS_CHANGED_EVENT,
+        &ConnectorStatusChangedEvent {
+            account_id: account_id.to_string(),
+            connector_id: connector_id.to_string(),
+            status,
+            last_error,
+        },
+    );
+}
+
+fn emit_auth_progress(state: &AppState, event: &ConnectorAuthProgressEvent) {
+    state.emit_ui_event(CONNECTOR_AUTH_PROGRESS_EVENT, event);
+}
+
+fn register_auth_cancel(state: &AppState, connector_id: &str) -> CancellationToken {
+    let cancel = CancellationToken::new();
+    if let Ok(mut map) = state.connector_auth_cancels.lock() {
+        if let Some(prev) = map.insert(connector_id.to_string(), cancel.clone()) {
+            prev.cancel();
+        }
+    }
+    cancel
+}
+
+fn clear_auth_cancel(state: &AppState, connector_id: &str) {
+    if let Ok(mut map) = state.connector_auth_cancels.lock() {
+        map.remove(connector_id);
+    }
+}
+
+fn create_default_tool_binding(
+    state: &AppState,
+    account: &ConnectorAccountRecord,
+    project_id: Option<&str>,
+) {
+    let target_project = project_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(GENERAL_PROJECT_ID);
+    let _ = state
+        .db
+        .upsert_connector_binding(UpsertConnectorBindingInput {
+            id: None,
+            account_id: account.id.clone(),
+            project_id: target_project.to_string(),
+            kind: ConnectorBindingKind::Tools,
+            enabled: true,
+            external_scope_json: "{}".to_string(),
+            routing_policy_json: "{}".to_string(),
+        });
+}
+
+pub fn list_connectors_overview_impl(state: &AppState) -> Result<ConnectorOverview, String> {
+    let descriptors = state.connectors_registry.descriptors();
+    let accounts = state
+        .db
+        .list_connector_accounts()
+        .map_err(|err| err.to_string())?
+        .into_iter()
+        .map(ConnectorAccountView::from)
+        .collect();
+    let bindings = state
+        .db
+        .list_connector_bindings()
+        .map_err(|err| err.to_string())?;
+    Ok(ConnectorOverview {
+        descriptors,
+        accounts,
+        bindings,
+    })
+}
+
+pub async fn start_connector_oauth_impl<F>(
+    state: &AppState,
+    input: StartConnectorOAuthInput,
+    open_browser: F,
+) -> Result<ConnectorAccountView, String>
+where
+    F: Fn(&str) + Send + Sync + 'static,
+{
+    let connector = state
+        .connectors_registry
+        .get(&input.connector_id)
+        .ok_or_else(|| format!("Unknown connector '{}'", input.connector_id))?;
+    let desc = connector.descriptor().clone();
+    let mode = desc
+        .auth_modes
+        .iter()
+        .find(|m| m.id == input.auth_mode_id)
+        .ok_or_else(|| {
+            format!(
+                "Connector '{}' does not support auth mode '{}'",
+                input.connector_id, input.auth_mode_id
+            )
+        })?
+        .clone();
+
+    let (mcp_endpoint_url, fallback_scopes) = match &mode.flow {
+        AuthFlowSpec::McpOAuth {
+            mcp_endpoint_url,
+            readonly_endpoint_url,
+            fallback_scopes,
+            ..
+        } => {
+            let url = if input.read_only {
+                readonly_endpoint_url
+                    .clone()
+                    .unwrap_or_else(|| mcp_endpoint_url.clone())
+            } else {
+                mcp_endpoint_url.clone()
+            };
+            (url, fallback_scopes.clone())
+        }
+        _ => {
+            return Err(format!(
+                "Auth mode '{}' for '{}' does not use MCP OAuth",
+                input.auth_mode_id, input.connector_id
+            ));
+        }
+    };
+
+    let secret_id = format!(
+        "conn-{}-{}",
+        input.connector_id,
+        &Uuid::new_v4().simple().to_string()[..12]
+    );
+    let cancel = register_auth_cancel(state, &input.connector_id);
+    let mut opts = McpOAuthFlowOptions::new(mcp_endpoint_url.clone());
+    opts.fallback_scopes = fallback_scopes;
+    opts.custom_client_id = input.custom_client_id.clone();
+    opts.allow_http_loopback = cfg!(debug_assertions)
+        || std::env::var("SERI_ALLOW_LOOPBACK_CONNECTORS")
+            .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+            .unwrap_or(false);
+
+    let state_for_url = state.clone();
+    let conn_id_for_url = input.connector_id.clone();
+    let flow_res = run_mcp_oauth_pkce_flow(
+        opts,
+        secret_id.clone(),
+        move |authorize_url| {
+            emit_auth_progress(
+                &state_for_url,
+                &ConnectorAuthProgressEvent::OAuthUrlReady {
+                    connector_id: conn_id_for_url.clone(),
+                    authorize_url: authorize_url.to_string(),
+                },
+            );
+            open_browser(authorize_url);
+            Ok(())
+        },
+        cancel.clone(),
+    )
+    .await;
+    clear_auth_cancel(state, &input.connector_id);
+
+    let flow = match flow_res {
+        Ok(f) => f,
+        Err(err) => {
+            emit_auth_progress(
+                state,
+                &ConnectorAuthProgressEvent::Failed {
+                    connector_id: input.connector_id.clone(),
+                    message: err.to_string(),
+                },
+            );
+            return Err(err.to_string());
+        }
+    };
+
+    let secret_key = SecretKey::mcp_oauth_token(&secret_id).map_err(|err| err.to_string())?;
+    state
+        .oauth
+        .save_grant_for_key(&secret_key, &flow.grant)
+        .map_err(|err| err.to_string())?;
+
+    let cfg = McpConnectorAccountConfig {
+        mcp_url: mcp_endpoint_url,
+        read_only: input.read_only,
+        oauth: Some(flow.oauth_config),
+        auth_header_name: None,
+        auth_header_prefix: None,
+    };
+    let config_json = serde_json::to_string(&cfg).map_err(|err| err.to_string())?;
+    let label = input
+        .label
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+        .unwrap_or_else(|| desc.display_name.clone());
+
+    let account = state
+        .db
+        .create_connector_account(CreateConnectorAccountInput {
+            id: None,
+            connector_id: input.connector_id.clone(),
+            label,
+            auth_kind: "mcp-oauth".to_string(),
+            secret_id,
+            masked_hint: Some(if flow.used_cimd {
+                "OAuth 2.1 (CIMD)".to_string()
+            } else {
+                "OAuth 2.1".to_string()
+            }),
+            external_identity_json: "{}".to_string(),
+            config_json,
+            enabled: true,
+            status: ConnectorStatus::Connected.as_str().to_string(),
+        })
+        .map_err(|err| err.to_string())?;
+
+    if mode.unlocked_capabilities.tools {
+        create_default_tool_binding(state, &account, input.project_id.as_deref());
+    }
+
+    // Best-effort initial verification to populate tool count / display name.
+    let ctx = build_connector_context(state, account.clone());
+    let final_account = match connector
+        .verify_account(&ctx, CancellationToken::new())
+        .await
+    {
+        Ok(identity) => {
+            let id_json = serde_json::to_string(&identity).unwrap_or_else(|_| "{}".to_string());
+            state
+                .db
+                .update_connector_account(
+                    &account.id,
+                    UpdateConnectorAccountInput {
+                        external_identity_json: Some(id_json),
+                        status: Some(ConnectorStatus::Connected.as_str().to_string()),
+                        last_error: Some(None),
+                        ..Default::default()
+                    },
+                )
+                .unwrap_or(account)
+        }
+        Err(_) => account,
+    };
+
+    emit_status_changed(
+        state,
+        &final_account.id,
+        &final_account.connector_id,
+        ConnectorStatus::Connected,
+        None,
+    );
+    emit_auth_progress(
+        state,
+        &ConnectorAuthProgressEvent::Completed {
+            connector_id: final_account.connector_id.clone(),
+            account_id: final_account.id.clone(),
+        },
+    );
+
+    Ok(ConnectorAccountView::from(final_account))
+}
+
+pub async fn connect_connector_secret_impl(
+    state: &AppState,
+    input: ConnectConnectorSecretInput,
+) -> Result<ConnectorAccountView, String> {
+    let connector = state
+        .connectors_registry
+        .get(&input.connector_id)
+        .ok_or_else(|| format!("Unknown connector '{}'", input.connector_id))?;
+    let desc = connector.descriptor().clone();
+    let mode = desc
+        .auth_modes
+        .iter()
+        .find(|m| m.id == input.auth_mode_id)
+        .ok_or_else(|| {
+            format!(
+                "Connector '{}' does not support auth mode '{}'",
+                input.connector_id, input.auth_mode_id
+            )
+        })?
+        .clone();
+
+    if let AuthFlowSpec::SecretPaste { fields, .. } = &mode.flow {
+        for field in fields {
+            if field.required {
+                let present = input
+                    .secrets
+                    .get(&field.key)
+                    .or_else(|| input.config.get(&field.key))
+                    .map(|v| !v.trim().is_empty())
+                    .unwrap_or(false);
+                if !present {
+                    return Err(format!("Missing required field '{}'.", field.label));
+                }
+            }
+        }
+    }
+
+    let primary_secret = input
+        .secrets
+        .get("token")
+        .or_else(|| input.secrets.get("bot_token"))
+        .or_else(|| input.secrets.values().next())
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default();
+    if primary_secret.is_empty() {
+        return Err("At least one secret credential value is required.".to_string());
+    }
+
+    let secret_id = format!(
+        "conn-{}-{}",
+        input.connector_id,
+        &Uuid::new_v4().simple().to_string()[..12]
+    );
+    let secret_payload = if input.secrets.len() == 1 {
+        primary_secret.clone()
+    } else {
+        serde_json::to_string(&input.secrets).map_err(|err| err.to_string())?
+    };
+
+    let secret_key = SecretKey::connector_credential(&secret_id).map_err(|err| err.to_string())?;
+    state
+        .secrets
+        .set(&secret_key, &secret_payload)
+        .map_err(|err| err.to_string())?;
+
+    let config_json = if input.config.is_empty() {
+        "{}".to_string()
+    } else {
+        serde_json::to_string(&input.config).map_err(|err| err.to_string())?
+    };
+
+    let label = input
+        .label
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+        .unwrap_or_else(|| desc.display_name.clone());
+
+    let account = state
+        .db
+        .create_connector_account(CreateConnectorAccountInput {
+            id: None,
+            connector_id: input.connector_id.clone(),
+            label,
+            auth_kind: input.auth_mode_id.clone(),
+            secret_id: secret_id.clone(),
+            masked_hint: Some(mask_secret(&primary_secret)),
+            external_identity_json: "{}".to_string(),
+            config_json,
+            enabled: true,
+            status: ConnectorStatus::Connecting.as_str().to_string(),
+        })
+        .map_err(|err| {
+            let _ = state.secrets.delete(&secret_key);
+            err.to_string()
+        })?;
+
+    let ctx = build_connector_context(state, account.clone());
+    let verified = match connector
+        .verify_account(&ctx, CancellationToken::new())
+        .await
+    {
+        Ok(id) => id,
+        Err(err) => {
+            let _ = state.db.delete_connector_account(&account.id);
+            let _ = state.secrets.delete(&secret_key);
+            return Err(format!("Verification failed: {err}"));
+        }
+    };
+
+    let id_json = serde_json::to_string(&verified).unwrap_or_else(|_| "{}".to_string());
+    let updated = state
+        .db
+        .update_connector_account(
+            &account.id,
+            UpdateConnectorAccountInput {
+                external_identity_json: Some(id_json),
+                masked_hint: Some(verified.masked_hint.or(account.masked_hint.clone())),
+                status: Some(ConnectorStatus::Connected.as_str().to_string()),
+                last_error: Some(None),
+                ..Default::default()
+            },
+        )
+        .map_err(|err| err.to_string())?;
+
+    if mode.unlocked_capabilities.tools {
+        create_default_tool_binding(state, &updated, input.project_id.as_deref());
+    }
+    if mode.unlocked_capabilities.chat_channel {
+        let requires_pairing = matches!(
+            mode.flow,
+            AuthFlowSpec::SecretPaste {
+                requires_pairing_step: true,
+                ..
+            }
+        );
+        if !requires_pairing {
+            let target_project = input
+                .project_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(GENERAL_PROJECT_ID);
+            let policy = BridgeRoutingPolicy {
+                implicit_private_owner: true,
+                remote_approvals_enabled: true,
+                ..Default::default()
+            };
+            let policy_json = serde_json::to_string(&policy).unwrap_or_else(|_| "{}".to_string());
+            let _ = state
+                .db
+                .upsert_connector_binding(UpsertConnectorBindingInput {
+                    id: None,
+                    account_id: updated.id.clone(),
+                    project_id: target_project.to_string(),
+                    kind: ConnectorBindingKind::Channel,
+                    enabled: true,
+                    external_scope_json: "{}".to_string(),
+                    routing_policy_json: policy_json,
+                });
+        }
+    }
+    state.reconcile_connectors().await;
+
+    emit_status_changed(
+        state,
+        &updated.id,
+        &updated.connector_id,
+        ConnectorStatus::Connected,
+        None,
+    );
+
+    Ok(ConnectorAccountView::from(updated))
+}
+
+pub async fn import_connector_local_impl(
+    state: &AppState,
+    input: ImportConnectorLocalInput,
+) -> Result<ConnectorAccountView, String> {
+    if input.connector_id != "github" {
+        return Err(format!(
+            "Local CLI import is not supported for connector '{}'",
+            input.connector_id
+        ));
+    }
+    let imported = import_github_cli_token()
+        .await
+        .map_err(|err| err.to_string())?;
+    let mut secrets = BTreeMap::new();
+    secrets.insert("token".to_string(), imported.token);
+    connect_connector_secret_impl(
+        state,
+        ConnectConnectorSecretInput {
+            connector_id: input.connector_id,
+            auth_mode_id: input.auth_mode_id,
+            label: input.label.or(imported.display_name),
+            secrets,
+            config: BTreeMap::new(),
+            project_id: input.project_id,
+        },
+    )
+    .await
+}
+
+pub fn cancel_connector_auth_impl(state: &AppState, connector_id: &str) -> bool {
+    if let Ok(mut map) = state.connector_auth_cancels.lock() {
+        if let Some(cancel) = map.remove(connector_id) {
+            cancel.cancel();
+            return true;
+        }
+    }
+    false
+}
+
+pub async fn test_connector_account_impl(
+    state: &AppState,
+    account_id: &str,
+) -> Result<ConnectorHealthResult, String> {
+    let account = state
+        .db
+        .get_connector_account(account_id)
+        .map_err(|err| err.to_string())?
+        .ok_or_else(|| format!("Connector account '{account_id}' not found"))?;
+    let connector = state
+        .connectors_registry
+        .get(&account.connector_id)
+        .ok_or_else(|| format!("Unknown connector '{}'", account.connector_id))?;
+
+    let ctx = build_connector_context(state, account.clone());
+    match connector
+        .verify_account(&ctx, CancellationToken::new())
+        .await
+    {
+        Ok(identity) => {
+            let tool_count = match connector.as_tools() {
+                Some(adapter) => adapter
+                    .list_tools(&ctx, CancellationToken::new())
+                    .await
+                    .map(|list| list.len() as u32)
+                    .unwrap_or(0),
+                None => 0,
+            };
+            let id_json = serde_json::to_string(&identity).unwrap_or_else(|_| "{}".to_string());
+            let _ = state.db.update_connector_account(
+                &account.id,
+                UpdateConnectorAccountInput {
+                    external_identity_json: Some(id_json),
+                    status: Some(ConnectorStatus::Connected.as_str().to_string()),
+                    last_error: Some(None),
+                    ..Default::default()
+                },
+            );
+            emit_status_changed(
+                state,
+                &account.id,
+                &account.connector_id,
+                ConnectorStatus::Connected,
+                None,
+            );
+            Ok(ConnectorHealthResult {
+                account_id: account.id,
+                ok: true,
+                status: ConnectorStatus::Connected,
+                identity_summary: Some(identity.display_name.clone()),
+                tool_count,
+                message: format!("Connected: {}", identity.display_name),
+            })
+        }
+        Err(err) => {
+            let msg = err.to_string();
+            let _ = state.db.set_connector_account_status(
+                &account.id,
+                ConnectorStatus::Error.as_str(),
+                Some(&msg),
+            );
+            emit_status_changed(
+                state,
+                &account.id,
+                &account.connector_id,
+                ConnectorStatus::Error,
+                Some(msg.clone()),
+            );
+            Ok(ConnectorHealthResult {
+                account_id: account.id,
+                ok: false,
+                status: ConnectorStatus::Error,
+                identity_summary: None,
+                tool_count: 0,
+                message: msg,
+            })
+        }
+    }
+}
+
+pub fn update_connector_account_impl(
+    state: &AppState,
+    input: UpdateConnectorAccountCmdInput,
+) -> Result<ConnectorAccountView, String> {
+    let status_override = match input.enabled {
+        Some(false) => Some(ConnectorStatus::Paused.as_str().to_string()),
+        Some(true) => Some(ConnectorStatus::Connected.as_str().to_string()),
+        None => None,
+    };
+    let updated = state
+        .db
+        .update_connector_account(
+            &input.account_id,
+            UpdateConnectorAccountInput {
+                label: input.label,
+                config_json: input.config_json,
+                enabled: input.enabled,
+                status: status_override,
+                ..Default::default()
+            },
+        )
+        .map_err(|err| err.to_string())?;
+    let view = ConnectorAccountView::from(updated);
+    emit_status_changed(
+        state,
+        &view.id,
+        &view.connector_id,
+        view.status,
+        view.last_error.clone(),
+    );
+    Ok(view)
+}
+
+pub async fn delete_connector_account_impl(
+    state: &AppState,
+    account_id: &str,
+) -> Result<bool, String> {
+    let existing = state
+        .db
+        .get_connector_account(account_id)
+        .map_err(|err| err.to_string())?;
+    let deleted = state
+        .db
+        .delete_connector_account(account_id)
+        .map_err(|err| err.to_string())?;
+    if let Some(acc) = existing {
+        if let Ok(key) = SecretKey::connector_credential(&acc.secret_id) {
+            let _ = state.secrets.delete(&key);
+        }
+        if let Ok(key) = SecretKey::mcp_oauth_token(&acc.secret_id) {
+            let _ = state.secrets.delete(&key);
+        }
+        state
+            .mcp
+            .invalidate_http_session(&format!("conn_{}", acc.id.replace('-', "_")))
+            .await;
+    }
+    state.reconcile_connectors().await;
+    Ok(deleted)
+}
+
+pub async fn start_connector_pairing_impl(
+    state: &AppState,
+    account_id: &str,
+) -> Result<PairingChallengeView, String> {
+    let sup = state
+        .connectors_supervisor()
+        .ok_or_else(|| "Connector bridge supervisor is not initialized.".to_string())?;
+    sup.start_pairing(account_id)
+        .await
+        .map_err(|err| err.to_string())
+}
+
+pub fn list_pending_pairings_impl(state: &AppState) -> Vec<PendingPairingCandidate> {
+    state
+        .connectors_supervisor()
+        .map(|sup| sup.list_pending_pairings())
+        .unwrap_or_default()
+}
+
+pub async fn confirm_connector_pairing_impl(
+    state: &AppState,
+    account_id: &str,
+    sender_id: &str,
+    project_id: Option<&str>,
+) -> Result<ConnectorBindingRecord, String> {
+    let sup = state
+        .connectors_supervisor()
+        .ok_or_else(|| "Connector bridge supervisor is not initialized.".to_string())?;
+    sup.confirm_pairing(account_id, sender_id, project_id)
+        .await
+        .map_err(|err| err.to_string())
+}
+
+pub fn upsert_connector_binding_impl(
+    state: &AppState,
+    input: UpsertConnectorBindingInput,
+) -> Result<ConnectorBindingRecord, String> {
+    state
+        .db
+        .upsert_connector_binding(input)
+        .map_err(|err| err.to_string())
+}
+
+pub fn delete_connector_binding_impl(state: &AppState, binding_id: &str) -> Result<bool, String> {
+    state
+        .db
+        .delete_connector_binding(binding_id)
+        .map_err(|err| err.to_string())
+}
+
+pub async fn list_connector_tools_impl(
+    state: &AppState,
+    account_id: &str,
+) -> Result<Vec<ConnectorToolView>, String> {
+    let account = state
+        .db
+        .get_connector_account(account_id)
+        .map_err(|err| err.to_string())?
+        .ok_or_else(|| format!("Connector account '{account_id}' not found"))?;
+    let connector = state
+        .connectors_registry
+        .get(&account.connector_id)
+        .ok_or_else(|| format!("Unknown connector '{}'", account.connector_id))?;
+    let Some(adapter) = connector.as_tools() else {
+        return Ok(Vec::new());
+    };
+    let ctx = build_connector_context(state, account.clone());
+    let tools = adapter
+        .list_tools(&ctx, CancellationToken::new())
+        .await
+        .map_err(|err| err.to_string())?;
+    let prefix = format!("conn_{}", account.connector_id);
+    Ok(tools
+        .into_iter()
+        .map(|spec| ConnectorToolView {
+            qualified_name: format!("{prefix}_{}", spec.name),
+            name: spec.name,
+            description: spec.description,
+            read_only: spec.read_only,
+            fingerprint: spec.fingerprint,
+        })
+        .collect())
+}
+
+pub fn summarize_connector_identity(identity_json: &str) -> Value {
+    serde_json::from_str(identity_json).unwrap_or_else(|_| json!({}))
+}

@@ -25,6 +25,7 @@ describe("SettingsModal 8-section navigation & instant search", () => {
       "permissions",
       "review",
       "automations",
+      "integrations",
       "extensions",
       "diagnostics",
     ] as const;

@@ -207,6 +207,20 @@ export const commands = {
 	cancelVoiceDownload: (model: LocalWhisperModelId | null, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("cancel_voice_download", { model }, options),
 	deleteVoiceModel: (model: LocalWhisperModelId, options?: InvokeOptions) => __TAURI_INVOKE<VoiceConfigView_Serialize>("delete_voice_model", { model }, options),
 	unloadVoiceModel: (options?: InvokeOptions) => __TAURI_INVOKE<boolean>("unload_voice_model", undefined, options),
+	listConnectorsOverview: (options?: InvokeOptions) => __TAURI_INVOKE<ConnectorOverview_Serialize>("list_connectors_overview", undefined, options),
+	startConnectorOauth: (input: StartConnectorOAuthInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<ConnectorAccountView_Serialize>("start_connector_oauth", { input }, options),
+	connectConnectorSecret: (input: ConnectConnectorSecretInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<ConnectorAccountView_Serialize>("connect_connector_secret", { input }, options),
+	importConnectorLocal: (input: ImportConnectorLocalInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<ConnectorAccountView_Serialize>("import_connector_local", { input }, options),
+	cancelConnectorAuth: (connectorId: string, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("cancel_connector_auth", { connectorId }, options),
+	testConnectorAccount: (accountId: string, options?: InvokeOptions) => __TAURI_INVOKE<ConnectorHealthResult_Serialize>("test_connector_account", { accountId }, options),
+	updateConnectorAccount: (input: UpdateConnectorAccountCmdInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<ConnectorAccountView_Serialize>("update_connector_account", { input }, options),
+	deleteConnectorAccount: (accountId: string, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("delete_connector_account", { accountId }, options),
+	upsertConnectorBinding: (input: UpsertConnectorBindingInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<ConnectorBindingRecord>("upsert_connector_binding", { input }, options),
+	deleteConnectorBinding: (bindingId: string, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("delete_connector_binding", { bindingId }, options),
+	listConnectorTools: (accountId: string, options?: InvokeOptions) => __TAURI_INVOKE<ConnectorToolView[]>("list_connector_tools", { accountId }, options),
+	startConnectorPairing: (accountId: string, options?: InvokeOptions) => __TAURI_INVOKE<PairingChallengeView_Serialize>("start_connector_pairing", { accountId }, options),
+	listPendingPairings: (options?: InvokeOptions) => __TAURI_INVOKE<PendingPairingCandidate_Serialize[]>("list_pending_pairings", undefined, options),
+	confirmConnectorPairing: (accountId: string, senderId: string, projectId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<ConnectorBindingRecord>("confirm_connector_pairing", { accountId, senderId, projectId }, options),
 };
 
 /* Types */
@@ -533,6 +547,36 @@ export type AudioInputDeviceView = {
 	channels: number,
 };
 
+export type AuthFlowSpec = AuthFlowSpec_Serialize | AuthFlowSpec_Deserialize;
+
+export type AuthFlowSpec_Deserialize = 
+/**  Zero-config OAuth 2.1 PKCE using CIMD with automatic RFC 7591 DCR fallback. */
+{ kind: "mcp-oauth"; mcpEndpointUrl: string; readonlyEndpointUrl?: string | null; fallbackScopes: string[]; scopesSummary: string[] } | 
+/**  Standard OAuth 2.0 + PKCE with loopback callback. */
+{ kind: "oauth-pkce"; authorizeUrl: string; tokenUrl: string; clientId?: string | null; scopes: string[]; scopesSummary: string[] } | 
+/**  RFC 8628 Device Authorization Flow (no client_secret, no loopback port). */
+{ kind: "oauth-device-flow"; deviceAuthUrl: string; tokenUrl: string; clientId: string; scopes: string[]; scopesSummary: string[] } | 
+/**  1-click import from an already-authenticated local CLI (e.g. `gh auth token`). */
+{ kind: "local-import"; sourceLabel: string; commandHint: string; description: string } | 
+/**  Guided token/secret paste with optional 1-click deep-link or prefilled manifest URL. */
+{ kind: "secret-paste"; helperActions: SetupHelperAction[]; numberedHints: string[]; fields: ConfigFieldSpec_Deserialize[]; smartPrefixRouting: boolean; requiresPairingStep: boolean } | 
+/**  Live QR pairing matrix streamed from Rust (for companion-device protocols). */
+{ kind: "qr-pairing"; instructions: string[]; supportsPhoneCodeFallback: boolean };
+
+export type AuthFlowSpec_Serialize = 
+/**  Zero-config OAuth 2.1 PKCE using CIMD with automatic RFC 7591 DCR fallback. */
+{ kind: "mcp-oauth"; mcpEndpointUrl: string; readonlyEndpointUrl: string | null; fallbackScopes: string[]; scopesSummary: string[] } | 
+/**  Standard OAuth 2.0 + PKCE with loopback callback. */
+{ kind: "oauth-pkce"; authorizeUrl: string; tokenUrl: string; clientId: string | null; scopes: string[]; scopesSummary: string[] } | 
+/**  RFC 8628 Device Authorization Flow (no client_secret, no loopback port). */
+{ kind: "oauth-device-flow"; deviceAuthUrl: string; tokenUrl: string; clientId: string; scopes: string[]; scopesSummary: string[] } | 
+/**  1-click import from an already-authenticated local CLI (e.g. `gh auth token`). */
+{ kind: "local-import"; sourceLabel: string; commandHint: string; description: string } | 
+/**  Guided token/secret paste with optional 1-click deep-link or prefilled manifest URL. */
+{ kind: "secret-paste"; helperActions: SetupHelperAction[]; numberedHints: string[]; fields: ConfigFieldSpec_Serialize[]; smartPrefixRouting: boolean; requiresPairingStep: boolean } | 
+/**  Live QR pairing matrix streamed from Rust (for companion-device protocols). */
+{ kind: "qr-pairing"; instructions: string[]; supportsPhoneCodeFallback: boolean };
+
 export type BackgroundProcessLogsView = BackgroundProcessLogsView_Serialize | BackgroundProcessLogsView_Deserialize;
 
 export type BackgroundProcessLogsView_Deserialize = {
@@ -759,6 +803,234 @@ export type CompiledReflexDraft_Serialize = {
 	steps: ReflexStep_Serialize[],
 	skippedSteps: number,
 	allowSelfHeal: boolean,
+};
+
+export type ConfigFieldSpec = ConfigFieldSpec_Serialize | ConfigFieldSpec_Deserialize;
+
+export type ConfigFieldSpec_Deserialize = {
+	key: string,
+	label: string,
+	description?: string | null,
+	fieldType: ConfigFieldType_Deserialize,
+	required: boolean,
+	placeholder?: string | null,
+	defaultValue?: string | null,
+	prefixHint?: string | null,
+};
+
+export type ConfigFieldSpec_Serialize = {
+	key: string,
+	label: string,
+	description: string | null,
+	fieldType: ConfigFieldType_Serialize,
+	required: boolean,
+	placeholder: string | null,
+	defaultValue: string | null,
+	prefixHint: string | null,
+};
+
+export type ConfigFieldType = ConfigFieldType_Serialize | ConfigFieldType_Deserialize;
+
+export type ConfigFieldType_Deserialize = { kind: "text" } | { kind: "secret" } | { kind: "url" } | { kind: "toggle" } | { kind: "number"; min?: number | null; max?: number | null } | { kind: "select"; options: SelectOption[] } | { kind: "string-list" };
+
+export type ConfigFieldType_Serialize = { kind: "text" } | { kind: "secret" } | { kind: "url" } | { kind: "toggle" } | { kind: "number"; min: number | null; max: number | null } | { kind: "select"; options: SelectOption[] } | { kind: "string-list" };
+
+export type ConnectConnectorSecretInput = ConnectConnectorSecretInput_Serialize | ConnectConnectorSecretInput_Deserialize;
+
+export type ConnectConnectorSecretInput_Deserialize = {
+	connectorId: string,
+	authModeId: string,
+	label?: string | null,
+	secrets?: { [key in string]: string },
+	config?: { [key in string]: string },
+	projectId?: string | null,
+};
+
+export type ConnectConnectorSecretInput_Serialize = {
+	connectorId: string,
+	authModeId: string,
+	label: string | null,
+	secrets: { [key in string]: string },
+	config: { [key in string]: string },
+	projectId: string | null,
+};
+
+export type ConnectorAccountView = ConnectorAccountView_Serialize | ConnectorAccountView_Deserialize;
+
+export type ConnectorAccountView_Deserialize = {
+	id: string,
+	connectorId: string,
+	label: string,
+	authKind: string,
+	maskedHint?: string | null,
+	externalIdentityJson: string,
+	configJson: string,
+	enabled: boolean,
+	status: ConnectorStatus,
+	lastError?: string | null,
+	createdAtMs: number,
+	updatedAtMs: number,
+};
+
+export type ConnectorAccountView_Serialize = {
+	id: string,
+	connectorId: string,
+	label: string,
+	authKind: string,
+	maskedHint: string | null,
+	externalIdentityJson: string,
+	configJson: string,
+	enabled: boolean,
+	status: ConnectorStatus,
+	lastError: string | null,
+	createdAtMs: number,
+	updatedAtMs: number,
+};
+
+export type ConnectorAuthMode = ConnectorAuthMode_Serialize | ConnectorAuthMode_Deserialize;
+
+export type ConnectorAuthMode_Deserialize = {
+	id: string,
+	label: string,
+	badge?: string | null,
+	description: string,
+	unlockedCapabilities: ConnectorCapabilities,
+	flow: AuthFlowSpec_Deserialize,
+};
+
+export type ConnectorAuthMode_Serialize = {
+	id: string,
+	label: string,
+	badge: string | null,
+	description: string,
+	unlockedCapabilities: ConnectorCapabilities,
+	flow: AuthFlowSpec_Serialize,
+};
+
+export type ConnectorAuthProgressEvent = ConnectorAuthProgressEvent_Serialize | ConnectorAuthProgressEvent_Deserialize;
+
+export type ConnectorAuthProgressEvent_Deserialize = { kind: "oauth-url-ready"; connectorId: string; authorizeUrl: string } | { kind: "pairing-prompt-ready"; accountId: string; connectorId: string; code: string; deepLinkUrl?: string | null } | { kind: "pairing-candidate-received"; accountId: string; connectorId: string; senderId: string; senderDisplayName?: string | null } | { kind: "completed"; connectorId: string; accountId: string } | { kind: "failed"; connectorId: string; message: string };
+
+export type ConnectorAuthProgressEvent_Serialize = { kind: "oauth-url-ready"; connectorId: string; authorizeUrl: string } | { kind: "pairing-prompt-ready"; accountId: string; connectorId: string; code: string; deepLinkUrl: string | null } | { kind: "pairing-candidate-received"; accountId: string; connectorId: string; senderId: string; senderDisplayName: string | null } | { kind: "completed"; connectorId: string; accountId: string } | { kind: "failed"; connectorId: string; message: string };
+
+export type ConnectorBackendKind = "native" | "mcp-remote" | "hybrid";
+
+export type ConnectorBindingKind = "channel" | "tools" | "trigger";
+
+export type ConnectorBindingRecord = {
+	id: string,
+	accountId: string,
+	projectId: string,
+	kind: ConnectorBindingKind,
+	enabled: boolean,
+	externalScopeJson: string,
+	routingPolicyJson: string,
+	createdAtMs: number,
+	updatedAtMs: number,
+};
+
+export type ConnectorCapabilities = {
+	chatChannel: boolean,
+	tools: boolean,
+	triggers: boolean,
+	remoteApprovals: boolean,
+	streamingEdits: boolean,
+	threads: boolean,
+	attachmentsIn: boolean,
+	attachmentsOut: boolean,
+	reactions: boolean,
+};
+
+export type ConnectorCategory = "messaging" | "team-chat" | "issue-tracking" | "knowledge" | "dev-ops" | "productivity" | "custom-mcp";
+
+export type ConnectorDescriptor = ConnectorDescriptor_Serialize | ConnectorDescriptor_Deserialize;
+
+export type ConnectorDescriptor_Deserialize = {
+	id: string,
+	displayName: string,
+	tagline: string,
+	category: ConnectorCategory,
+	backend: ConnectorBackendKind,
+	iconKey: string,
+	docsUrl?: string | null,
+	capabilities: ConnectorCapabilities,
+	authModes: ConnectorAuthMode_Deserialize[],
+	accountConfigSchema: ConfigFieldSpec_Deserialize[],
+	bindingConfigSchema: ConfigFieldSpec_Deserialize[],
+};
+
+export type ConnectorDescriptor_Serialize = {
+	id: string,
+	displayName: string,
+	tagline: string,
+	category: ConnectorCategory,
+	backend: ConnectorBackendKind,
+	iconKey: string,
+	docsUrl: string | null,
+	capabilities: ConnectorCapabilities,
+	authModes: ConnectorAuthMode_Serialize[],
+	accountConfigSchema: ConfigFieldSpec_Serialize[],
+	bindingConfigSchema: ConfigFieldSpec_Serialize[],
+};
+
+export type ConnectorHealthResult = ConnectorHealthResult_Serialize | ConnectorHealthResult_Deserialize;
+
+export type ConnectorHealthResult_Deserialize = {
+	accountId: string,
+	ok: boolean,
+	status: ConnectorStatus,
+	identitySummary?: string | null,
+	toolCount: number,
+	message: string,
+};
+
+export type ConnectorHealthResult_Serialize = {
+	accountId: string,
+	ok: boolean,
+	status: ConnectorStatus,
+	identitySummary: string | null,
+	toolCount: number,
+	message: string,
+};
+
+export type ConnectorOverview = ConnectorOverview_Serialize | ConnectorOverview_Deserialize;
+
+export type ConnectorOverview_Deserialize = {
+	descriptors: ConnectorDescriptor_Deserialize[],
+	accounts: ConnectorAccountView_Deserialize[],
+	bindings: ConnectorBindingRecord[],
+};
+
+export type ConnectorOverview_Serialize = {
+	descriptors: ConnectorDescriptor_Serialize[],
+	accounts: ConnectorAccountView_Serialize[],
+	bindings: ConnectorBindingRecord[],
+};
+
+export type ConnectorStatus = "disconnected" | "connecting" | "connected" | "reconnecting" | "reauth-required" | "paused" | "error";
+
+export type ConnectorStatusChangedEvent = ConnectorStatusChangedEvent_Serialize | ConnectorStatusChangedEvent_Deserialize;
+
+export type ConnectorStatusChangedEvent_Deserialize = {
+	accountId: string,
+	connectorId: string,
+	status: ConnectorStatus,
+	lastError?: string | null,
+};
+
+export type ConnectorStatusChangedEvent_Serialize = {
+	accountId: string,
+	connectorId: string,
+	status: ConnectorStatus,
+	lastError: string | null,
+};
+
+export type ConnectorToolView = {
+	qualifiedName: string,
+	name: string,
+	description: string,
+	readOnly: boolean,
+	fingerprint: string,
 };
 
 export type ContextTier = {
@@ -1163,6 +1435,22 @@ export type HooksTrustStatusView_Serialize = {
 	approvedAggregateSha256: string | null,
 	files: HookFileReviewEntry_Serialize[],
 	approvedAtMs: number | null,
+};
+
+export type ImportConnectorLocalInput = ImportConnectorLocalInput_Serialize | ImportConnectorLocalInput_Deserialize;
+
+export type ImportConnectorLocalInput_Deserialize = {
+	connectorId: string,
+	authModeId: string,
+	label?: string | null,
+	projectId?: string | null,
+};
+
+export type ImportConnectorLocalInput_Serialize = {
+	connectorId: string,
+	authModeId: string,
+	label: string | null,
+	projectId: string | null,
 };
 
 export type InterruptRequest = InterruptRequest_Serialize | InterruptRequest_Deserialize;
@@ -1583,6 +1871,44 @@ export type ModelPricing_Serialize = {
 
 export type ModelTier = "local-small" | "standard" | "frontier";
 
+export type PairingChallengeView = PairingChallengeView_Serialize | PairingChallengeView_Deserialize;
+
+export type PairingChallengeView_Deserialize = {
+	accountId: string,
+	connectorId: string,
+	code: string,
+	deepLinkUrl?: string | null,
+	expiresAtMs: number,
+};
+
+export type PairingChallengeView_Serialize = {
+	accountId: string,
+	connectorId: string,
+	code: string,
+	deepLinkUrl: string | null,
+	expiresAtMs: number,
+};
+
+export type PendingPairingCandidate = PendingPairingCandidate_Serialize | PendingPairingCandidate_Deserialize;
+
+export type PendingPairingCandidate_Deserialize = {
+	accountId: string,
+	connectorId: string,
+	externalChatId: string,
+	senderId: string,
+	senderDisplayName?: string | null,
+	receivedAtMs: number,
+};
+
+export type PendingPairingCandidate_Serialize = {
+	accountId: string,
+	connectorId: string,
+	externalChatId: string,
+	senderId: string,
+	senderDisplayName: string | null,
+	receivedAtMs: number,
+};
+
 export type PermissionDecisionKind = "allow-once" | "allow-project" | "allow-prefix" | "deny";
 
 export type PermissionMode = "read-only" | "ask" | "auto";
@@ -1598,6 +1924,8 @@ export type PermissionPolicy_Deserialize = {
 	webFetch: CategoryAction,
 	webSearch: CategoryAction,
 	mcp: CategoryAction,
+	connectorRead?: CategoryAction,
+	connectorWrite?: CategoryAction,
 	shellPrefixAllowlist?: string[],
 	projectAllowedTools?: string[],
 	denyRules?: string[],
@@ -1612,6 +1940,8 @@ export type PermissionPolicy_Serialize = {
 	webFetch: CategoryAction,
 	webSearch: CategoryAction,
 	mcp: CategoryAction,
+	connectorRead: CategoryAction,
+	connectorWrite: CategoryAction,
 	shellPrefixAllowlist: string[],
 	projectAllowedTools: string[],
 	denyRules: string[],
@@ -2669,7 +2999,7 @@ export type ScheduleRunStatus = "claimed" | "running" | "ok" | "timed-out" | "fa
 
 export type ScheduleTargetKind = "prompt" | "reflex";
 
-export type SecretKind = "github-pat" | "github-token" | "aws-access-key" | "anthropic-key" | "sk-key" | "groq-key" | "xai-key" | "google-api-key" | "slack-token" | "gitlab-pat" | "jwt" | "private-key" | "bearer" | "url-credential" | "env-secret" | "withheld";
+export type SecretKind = "github-pat" | "github-token" | "aws-access-key" | "anthropic-key" | "sk-key" | "groq-key" | "xai-key" | "google-api-key" | "slack-token" | "telegram-bot-token" | "linear-token" | "webhook-url" | "gitlab-pat" | "jwt" | "private-key" | "bearer" | "url-credential" | "env-secret" | "known-secret" | "withheld";
 
 export type SecretScanSummary = {
 	dbMessagesAffected: number,
@@ -2685,6 +3015,11 @@ export type SecretScrubReport = {
 	memoryFilesScrubbed: number,
 	totalHitsCleaned: number,
 	findingsByKind: Partial<{ [key in SecretKind]: number }>,
+};
+
+export type SelectOption = {
+	value: string,
+	label: string,
 };
 
 export type SendChatInput = SendChatInput_Serialize | SendChatInput_Deserialize;
@@ -2908,6 +3243,8 @@ export type SessionTranscriptView_Serialize = {
 
 export type SessionWorkspaceMode = "inherit" | "worktree";
 
+export type SetupHelperAction = { kind: "open-url"; label: string; url: string } | { kind: "copy-snippet"; label: string; snippet: string };
+
 export type SkillSummaryView = SkillSummaryView_Serialize | SkillSummaryView_Deserialize;
 
 export type SkillSummaryView_Deserialize = {
@@ -2937,6 +3274,26 @@ export type SpeedTier = {
 };
 
 export type SpeedWireStrategy = { kind: "default" } | { kind: "open-ai-service-tier"; tier: string } | { kind: "model-id-variant"; modelId: string } | { kind: "open-router-sort-throughput" };
+
+export type StartConnectorOAuthInput = StartConnectorOAuthInput_Serialize | StartConnectorOAuthInput_Deserialize;
+
+export type StartConnectorOAuthInput_Deserialize = {
+	connectorId: string,
+	authModeId: string,
+	label?: string | null,
+	readOnly?: boolean,
+	customClientId?: string | null,
+	projectId?: string | null,
+};
+
+export type StartConnectorOAuthInput_Serialize = {
+	connectorId: string,
+	authModeId: string,
+	label: string | null,
+	readOnly: boolean,
+	customClientId: string | null,
+	projectId: string | null,
+};
 
 export type StartPersistentRunInput = StartPersistentRunInput_Serialize | StartPersistentRunInput_Deserialize;
 
@@ -3278,6 +3635,22 @@ export type UpdateCheckResult_Serialize = {
 	notes: string | null,
 };
 
+export type UpdateConnectorAccountCmdInput = UpdateConnectorAccountCmdInput_Serialize | UpdateConnectorAccountCmdInput_Deserialize;
+
+export type UpdateConnectorAccountCmdInput_Deserialize = {
+	accountId: string,
+	label?: string | null,
+	enabled?: boolean | null,
+	configJson?: string | null,
+};
+
+export type UpdateConnectorAccountCmdInput_Serialize = {
+	accountId: string,
+	label: string | null,
+	enabled: boolean | null,
+	configJson: string | null,
+};
+
 export type UpdateInstallResult = UpdateInstallResult_Serialize | UpdateInstallResult_Deserialize;
 
 export type UpdateInstallResult_Deserialize = {
@@ -3377,6 +3750,28 @@ export type UpdateSessionAgentConfigRequest_Serialize = {
 };
 
 export type UpdateStatusKind = "unconfigured" | "up-to-date" | "available" | "error";
+
+export type UpsertConnectorBindingInput = UpsertConnectorBindingInput_Serialize | UpsertConnectorBindingInput_Deserialize;
+
+export type UpsertConnectorBindingInput_Deserialize = {
+	id?: string | null,
+	accountId: string,
+	projectId: string,
+	kind: ConnectorBindingKind,
+	enabled: boolean,
+	externalScopeJson: string,
+	routingPolicyJson: string,
+};
+
+export type UpsertConnectorBindingInput_Serialize = {
+	id: string | null,
+	accountId: string,
+	projectId: string,
+	kind: ConnectorBindingKind,
+	enabled: boolean,
+	externalScopeJson: string,
+	routingPolicyJson: string,
+};
 
 export type UpsertLocalModelOverrideInput = UpsertLocalModelOverrideInput_Serialize | UpsertLocalModelOverrideInput_Deserialize;
 

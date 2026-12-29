@@ -1,0 +1,150 @@
+import type { ConnectorsSlice, SliceCreator } from "./types";
+
+export const createConnectorsSlice: SliceCreator<ConnectorsSlice> = ({ client, set, get }) => ({
+  async loadConnectorsOverview() {
+    set({ connectorsLoading: true });
+    try {
+      const overview = await client.listConnectorsOverview();
+      set({
+        connectorDescriptors: overview.descriptors,
+        connectorAccounts: overview.accounts,
+        connectorBindings: overview.bindings,
+        connectorsLoading: false,
+      });
+      return overview;
+    } catch {
+      set({ connectorsLoading: false });
+      return null;
+    }
+  },
+
+  async startConnectorOauth(input) {
+    set({ connectorAuthProgress: null });
+    const account = await client.startConnectorOauth(input);
+    await get().loadConnectorsOverview();
+    return account;
+  },
+
+  async connectConnectorSecret(input) {
+    const account = await client.connectConnectorSecret(input);
+    await get().loadConnectorsOverview();
+    return account;
+  },
+
+  async importConnectorLocal(input) {
+    const account = await client.importConnectorLocal(input);
+    await get().loadConnectorsOverview();
+    return account;
+  },
+
+  async cancelConnectorAuth(connectorId) {
+    const ok = await client.cancelConnectorAuth(connectorId);
+    set({ connectorAuthProgress: null });
+    return ok;
+  },
+
+  async testConnectorAccount(accountId) {
+    const result = await client.testConnectorAccount(accountId);
+    await get().loadConnectorsOverview();
+    return result;
+  },
+
+  async updateConnectorAccount(input) {
+    const updated = await client.updateConnectorAccount(input);
+    set((state) => ({
+      connectorAccounts: state.connectorAccounts.map((acc) =>
+        acc.id === updated.id ? updated : acc,
+      ),
+    }));
+    return updated;
+  },
+
+  async deleteConnectorAccount(accountId) {
+    const deleted = await client.deleteConnectorAccount(accountId);
+    if (deleted) {
+      set((state) => ({
+        connectorAccounts: state.connectorAccounts.filter((acc) => acc.id !== accountId),
+        connectorBindings: state.connectorBindings.filter((b) => b.accountId !== accountId),
+      }));
+    }
+    return deleted;
+  },
+
+  async upsertConnectorBinding(input) {
+    const saved = await client.upsertConnectorBinding(input);
+    set((state) => {
+      const exists = state.connectorBindings.some((b) => b.id === saved.id);
+      return {
+        connectorBindings: exists
+          ? state.connectorBindings.map((b) => (b.id === saved.id ? saved : b))
+          : [...state.connectorBindings, saved],
+      };
+    });
+    return saved;
+  },
+
+  async deleteConnectorBinding(bindingId) {
+    const deleted = await client.deleteConnectorBinding(bindingId);
+    if (deleted) {
+      set((state) => ({
+        connectorBindings: state.connectorBindings.filter((b) => b.id !== bindingId),
+      }));
+    }
+    return deleted;
+  },
+
+  async listConnectorTools(accountId) {
+    return client.listConnectorTools(accountId);
+  },
+
+  async startConnectorPairing(accountId) {
+    return client.startConnectorPairing(accountId);
+  },
+
+  async listPendingPairings() {
+    return client.listPendingPairings();
+  },
+
+  async confirmConnectorPairing(accountId, senderId, projectId) {
+    const saved = await client.confirmConnectorPairing(accountId, senderId, projectId);
+    set((state) => {
+      const exists = state.connectorBindings.some((b) => b.id === saved.id);
+      return {
+        connectorBindings: exists
+          ? state.connectorBindings.map((b) => (b.id === saved.id ? saved : b))
+          : [...state.connectorBindings, saved],
+      };
+    });
+    return saved;
+  },
+
+  handleConnectorStatusChanged(event) {
+    set((state) => ({
+      connectorAccounts: state.connectorAccounts.map((acc) =>
+        acc.id === event.accountId
+          ? {
+              ...acc,
+              status: event.status,
+              lastError: event.lastError ?? null,
+            }
+          : acc,
+      ),
+    }));
+  },
+
+  handleConnectorAuthProgress(event) {
+    set({ connectorAuthProgress: event });
+  },
+
+  clearConnectorAuthProgress() {
+    set({ connectorAuthProgress: null });
+  },
+
+  subscribeConnectorStatusEvents(listener) {
+    return client.subscribeConnectorStatusEvents(listener);
+  },
+
+  subscribeConnectorAuthProgress(listener) {
+    return client.subscribeConnectorAuthProgress(listener);
+  },
+});

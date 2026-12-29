@@ -138,17 +138,43 @@ pub async fn transcribe_openai(
     initial_prompt: Option<&str>,
     cancel: &CancellationToken,
 ) -> Result<TranscriptionOutput, VoiceError> {
+    transcribe_openai_audio(
+        wav_bytes,
+        "audio.wav",
+        "audio/wav",
+        api_key,
+        model,
+        language,
+        initial_prompt,
+        cancel,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn transcribe_openai_audio(
+    audio_bytes: Vec<u8>,
+    filename: &str,
+    mime_type: &str,
+    api_key: &str,
+    model: Option<&str>,
+    language: Option<&str>,
+    initial_prompt: Option<&str>,
+    cancel: &CancellationToken,
+) -> Result<TranscriptionOutput, VoiceError> {
     let client = build_standard_http_client()?;
     let model = model
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or(DEFAULT_OPENAI_STT_MODEL);
-    transcribe_openai_compat_with_client(
+    transcribe_openai_compat_audio_with_client(
         &client,
         &transcriptions_endpoint_url(OPENAI_API_BASE_URL),
         Some(api_key),
         model,
-        wav_bytes,
+        audio_bytes,
+        filename,
+        mime_type,
         language,
         initial_prompt,
         "OpenAI",
@@ -165,17 +191,43 @@ pub async fn transcribe_groq(
     initial_prompt: Option<&str>,
     cancel: &CancellationToken,
 ) -> Result<TranscriptionOutput, VoiceError> {
+    transcribe_groq_audio(
+        wav_bytes,
+        "audio.wav",
+        "audio/wav",
+        api_key,
+        model,
+        language,
+        initial_prompt,
+        cancel,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn transcribe_groq_audio(
+    audio_bytes: Vec<u8>,
+    filename: &str,
+    mime_type: &str,
+    api_key: &str,
+    model: Option<&str>,
+    language: Option<&str>,
+    initial_prompt: Option<&str>,
+    cancel: &CancellationToken,
+) -> Result<TranscriptionOutput, VoiceError> {
     let client = build_standard_http_client()?;
     let model = model
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or(DEFAULT_GROQ_STT_MODEL);
-    transcribe_openai_compat_with_client(
+    transcribe_openai_compat_audio_with_client(
         &client,
         &transcriptions_endpoint_url(GROQ_API_BASE_URL),
         Some(api_key),
         model,
-        wav_bytes,
+        audio_bytes,
+        filename,
+        mime_type,
         language,
         initial_prompt,
         "Groq",
@@ -189,6 +241,32 @@ pub async fn transcribe_custom_openai_compat(
     api_key: Option<&str>,
     model: Option<&str>,
     wav_bytes: Vec<u8>,
+    language: Option<&str>,
+    initial_prompt: Option<&str>,
+    cancel: &CancellationToken,
+) -> Result<TranscriptionOutput, VoiceError> {
+    transcribe_custom_openai_compat_audio(
+        base_url,
+        api_key,
+        model,
+        wav_bytes,
+        "audio.wav",
+        "audio/wav",
+        language,
+        initial_prompt,
+        cancel,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn transcribe_custom_openai_compat_audio(
+    base_url: &str,
+    api_key: Option<&str>,
+    model: Option<&str>,
+    audio_bytes: Vec<u8>,
+    filename: &str,
+    mime_type: &str,
     language: Option<&str>,
     initial_prompt: Option<&str>,
     cancel: &CancellationToken,
@@ -210,12 +288,14 @@ pub async fn transcribe_custom_openai_compat(
         .filter(|s| !s.is_empty())
         .unwrap_or(DEFAULT_CUSTOM_STT_MODEL);
 
-    transcribe_openai_compat_with_client(
+    transcribe_openai_compat_audio_with_client(
         &pinned_client,
         &endpoint_url,
         api_key.map(str::trim).filter(|s| !s.is_empty()),
         model,
-        wav_bytes,
+        audio_bytes,
+        filename,
+        mime_type,
         language,
         initial_prompt,
         "Custom STT",
@@ -236,11 +316,47 @@ pub async fn transcribe_openai_compat_with_client(
     provider_label: &str,
     cancel: &CancellationToken,
 ) -> Result<TranscriptionOutput, VoiceError> {
-    let file_part = Part::bytes(wav_bytes)
-        .file_name("audio.wav")
-        .mime_str("audio/wav")
+    transcribe_openai_compat_audio_with_client(
+        client,
+        endpoint_url,
+        api_key,
+        model,
+        wav_bytes,
+        "audio.wav",
+        "audio/wav",
+        language,
+        initial_prompt,
+        provider_label,
+        cancel,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn transcribe_openai_compat_audio_with_client(
+    client: &Client,
+    endpoint_url: &str,
+    api_key: Option<&str>,
+    model: &str,
+    audio_bytes: Vec<u8>,
+    filename: &str,
+    mime_type: &str,
+    language: Option<&str>,
+    initial_prompt: Option<&str>,
+    provider_label: &str,
+    cancel: &CancellationToken,
+) -> Result<TranscriptionOutput, VoiceError> {
+    let clean_mime = mime_type
+        .split(';')
+        .next()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("audio/ogg");
+    let file_part = Part::bytes(audio_bytes)
+        .file_name(filename.to_string())
+        .mime_str(clean_mime)
         .map_err(|err| {
-            VoiceError::internal(format!("Failed to build WAV multipart part: {err}"))
+            VoiceError::internal(format!("Failed to build audio multipart part: {err}"))
         })?;
 
     let mut form = Form::new()
@@ -305,11 +421,34 @@ pub async fn transcribe_gemini(
     initial_prompt: Option<&str>,
     cancel: &CancellationToken,
 ) -> Result<TranscriptionOutput, VoiceError> {
+    transcribe_gemini_audio(
+        wav_bytes,
+        "audio/wav",
+        api_key,
+        model,
+        language,
+        initial_prompt,
+        cancel,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn transcribe_gemini_audio(
+    audio_bytes: Vec<u8>,
+    mime_type: &str,
+    api_key: &str,
+    model: Option<&str>,
+    language: Option<&str>,
+    initial_prompt: Option<&str>,
+    cancel: &CancellationToken,
+) -> Result<TranscriptionOutput, VoiceError> {
     let client = build_standard_http_client()?;
-    transcribe_gemini_with_base_url(
+    transcribe_gemini_audio_with_base_url(
         &client,
         GEMINI_API_BASE_URL,
-        wav_bytes,
+        audio_bytes,
+        mime_type,
         api_key,
         model,
         language,
@@ -330,6 +469,32 @@ pub async fn transcribe_gemini_with_base_url(
     initial_prompt: Option<&str>,
     cancel: &CancellationToken,
 ) -> Result<TranscriptionOutput, VoiceError> {
+    transcribe_gemini_audio_with_base_url(
+        client,
+        base_url,
+        wav_bytes,
+        "audio/wav",
+        api_key,
+        model,
+        language,
+        initial_prompt,
+        cancel,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn transcribe_gemini_audio_with_base_url(
+    client: &Client,
+    base_url: &str,
+    audio_bytes: Vec<u8>,
+    mime_type: &str,
+    api_key: &str,
+    model: Option<&str>,
+    language: Option<&str>,
+    initial_prompt: Option<&str>,
+    cancel: &CancellationToken,
+) -> Result<TranscriptionOutput, VoiceError> {
     let model = model
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -340,15 +505,21 @@ pub async fn transcribe_gemini_with_base_url(
         base_url.trim_end_matches('/')
     );
 
+    let clean_mime = mime_type
+        .split(';')
+        .next()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("audio/ogg");
     let instruction = build_gemini_transcription_prompt(language, initial_prompt);
-    let audio_b64 = base64::engine::general_purpose::STANDARD.encode(&wav_bytes);
+    let audio_b64 = base64::engine::general_purpose::STANDARD.encode(&audio_bytes);
     let payload = serde_json::json!({
         "contents": [{
             "parts": [
                 { "text": instruction },
                 {
                     "inlineData": {
-                        "mimeType": "audio/wav",
+                        "mimeType": clean_mime,
                         "data": audio_b64
                     }
                 }

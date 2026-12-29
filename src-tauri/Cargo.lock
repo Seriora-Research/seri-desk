@@ -4977,8 +4977,36 @@ dependencies = [
 ]
 
 [[package]]
+name = "seri-connectors"
+version = "0.5.0"
+dependencies = [
+ "base64 0.22.1",
+ "blake3",
+ "futures-util",
+ "getrandom 0.3.4",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "seri-core",
+ "seri-extensions",
+ "seri-providers",
+ "seri-storage",
+ "seri-tools",
+ "sha2 0.10.9",
+ "specta",
+ "specta-typescript",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-tungstenite",
+ "tokio-util",
+ "url",
+ "uuid",
+]
+
+[[package]]
 name = "seri-core"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "chrono",
  "cron",
@@ -5001,13 +5029,14 @@ dependencies = [
 
 [[package]]
 name = "seri-desk"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "base64 0.22.1",
  "futures-util",
  "rusqlite",
  "serde",
  "serde_json",
+ "seri-connectors",
  "seri-core",
  "seri-extensions",
  "seri-providers",
@@ -5034,7 +5063,7 @@ dependencies = [
 
 [[package]]
 name = "seri-extensions"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "flate2",
  "futures-util",
@@ -5061,7 +5090,7 @@ dependencies = [
 
 [[package]]
 name = "seri-providers"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "base64 0.22.1",
  "futures-core",
@@ -5084,7 +5113,7 @@ dependencies = [
 
 [[package]]
 name = "seri-storage"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "getrandom 0.3.4",
  "keyring",
@@ -5105,7 +5134,7 @@ dependencies = [
 
 [[package]]
 name = "seri-tools"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "base64 0.22.1",
  "blake3",
@@ -5138,7 +5167,7 @@ dependencies = [
 
 [[package]]
 name = "seri-voice"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "base64 0.22.1",
  "candle-core",

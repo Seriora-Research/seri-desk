@@ -2,7 +2,7 @@
 
 Seri es una aplicación de escritorio **local-first** para conversar con modelos de IA y trabajar con proyectos locales. Está construida con **Tauri v2, Rust, React y TypeScript**. No requiere una cuenta de Seri ni un servicio alojado: la aplicación guarda sus datos localmente y usa el almacén seguro del sistema operativo para las API keys y los tokens OAuth.
 
-Versión actual **`v0.4.0`** (pre-1.0 en desarrollo activo). Algunas funciones necesitan un proveedor, un modelo local o una herramienta externa configurada por el usuario.
+Versión actual **`v0.5.0`** (pre-1.0 en desarrollo activo). Algunas funciones necesitan un proveedor, un modelo local o una herramienta externa configurada por el usuario.
 
 ## Descarga (Beta)
 
@@ -15,11 +15,16 @@ Los instaladores precompilados para Windows (`.exe`), macOS (`.dmg`) y Linux (`.
 - **Proyectos y sesiones:** organiza conversaciones y carpetas raíz por proyecto; también incluye el proyecto `General`.
 - **Chat:** streaming, cambio de modelo, imágenes cuando el proveedor las admite, búsqueda de historial, compactación y fork de sesiones.
 - **Trabajo con código:** lectura, búsqueda, creación y edición de archivos con diffs; ejecución controlada de shell; checkpoints y `/undo`.
-- **Permisos:** modos `Read-Only`, `Ask` y `Auto`, con reglas separadas para archivos, shell, red y MCP.
+- **Permisos:** modos `Read-Only`, `Ask` y `Auto`, con reglas separadas para archivos, shell, red, MCP y conectores (`Connector Read` / `Connector Write`).
 - **Modelos:** API keys, agregadores, suscripciones OAuth y endpoints locales compatibles con OpenAI.
-- **Planificación y automatización:** `/plan`, Todo List, artifacts, skills, memoria, hooks, tareas programadas, plugins y MCP.
+- **Voz y dictado:** dictado local con Whisper o remoto BYOK (OpenAI, Groq, Gemini o endpoint compatible), reutilizado también para transcribir notas de voz entrantes desde mensajería.
+- **Integraciones externas (`Settings → Integrations`):**
+  - **Apps SaaS en 1 click:** **Linear** (con modo solo lectura opcional y fallback por API key), **Notion**, **GitHub** (importación 1-click desde `gh auth token` o OAuth) y **Sentry** mediante OAuth 2.1 local (CIMD + fallback DCR), sin backend alojado.
+  - **Chat Bridges bidireccionales:** **Telegram** (long-polling outbound + emparejamiento de dueño + botones de aprobación), **Slack** (híbrido: *Socket Mode* con App Manifest en 1 click + Block Kit, o *Slack MCP* por OAuth) y **WhatsApp** (plataforma oficial *WhatsApp Agent Platform* por long-polling outbound).
+  - **Aprobaciones remotas y notas de voz:** permite chatear con Seri desde el móvil, enviar notas de voz y resolver aprobaciones puntuales (`Allow Once` / `Deny`) en el DM del dueño sincronizadas con la app de escritorio.
+- **Planificación y automatización:** `/plan`, Todo List, artifacts, skills, memoria, hooks, tareas programadas (incluyendo consultas `read-only` a conectores), plugins y MCP.
 - **Sesiones avanzadas:** `/arena`, `/persistent`, `/swarm` y `/reflex`.
-- **Integraciones opcionales:** LSP para diagnósticos y símbolos, navegador mediante CDP, búsqueda web, Google Antigravity mediante `agy acp` y notificaciones/tray del sistema.
+- **Herramientas opcionales:** LSP para diagnósticos y símbolos, navegador mediante CDP, búsqueda web, Google Antigravity mediante `agy acp` y notificaciones/tray del sistema.
 
 Las funciones de red usan el proveedor que se configure. Un modelo local no se sustituye silenciosamente por un proveedor en la nube si falla.
 
@@ -42,8 +47,11 @@ Para las funciones opcionales, instala además solo lo que vayas a usar:
 | Google AI Ultra / Antigravity | Instala el CLI oficial `agy`, inicia sesión con `agy acp --login` y deja `agy` en `PATH`, o indica su ruta en `Settings → Subscriptions`. |
 | LSP | Instala el servidor del lenguaje que quieras analizar y configúralo en `Settings → LSP`. La compatibilidad incluye Rust, TypeScript, Python, Go y C/C++. |
 | Navegador CDP | Instala Chrome, Edge, Brave o Chromium y configura el navegador en `Settings → Browser`. Seri se conecta al navegador instalado; no descarga otro. |
-| Búsqueda web | Configura el proveedor disponible en `Settings → Providers` (por ejemplo, Tavily, Brave o una instancia SearXNG). |
-| Plugins y MCP | Añádelos en `Settings → Plugins/MCP` y revisa sus permisos antes de activarlos. |
+| Búsqueda web | Configura el proveedor disponible en `Settings → Models & Accounts` (por ejemplo, Tavily, Brave o una instancia SearXNG). |
+| Integraciones SaaS (Linear, Notion, GitHub, Sentry) | Conéctalas en `Settings → Integrations` con OAuth 2.1 en el navegador (o `gh auth token` para GitHub). Los tokens se guardan en el llavero del SO. |
+| Chat Bridges (Telegram, Slack, WhatsApp) | Configúralos en `Settings → Integrations` sin abrir puertos ni webhooks: token de `@BotFather` (Telegram), App Manifest + Socket Mode (`xoxb-` / `xapp-` en Slack) o API key de *WhatsApp → Settings → Agents* (beta oficial de Meta). |
+| Voz y notas de voz | Configura Whisper local o STT BYOK (OpenAI, Groq, Gemini o Custom) en `Settings → Extensions & Tools → Voice`. |
+| Plugins y MCP personalizados | Añade servidores MCP `stdio`/HTTP custom, plugins y skills en `Settings → Extensions & Tools → Plugins & MCP` y revisa sus permisos antes de activarlos. |
 
 ## Instalación y ejecución
 
@@ -115,16 +123,18 @@ pnpm build
 
 ## Seguridad y datos locales
 
-- Las credenciales se guardan en el almacén seguro del sistema operativo; SQLite recibe datos redactados.
+- Las credenciales y tokens OAuth se guardan exclusivamente en el almacén seguro del sistema operativo; SQLite recibe datos redactados.
+- Outbound DLP bloquea o redacta secretos antes de enviar argumentos a conectores externos o respuestas hacia chats.
+- Los Chat Bridges aplican `default-deny` por ID inmutable de plataforma (con confirmación local en Desktop), aislamiento contra prompt injection y aprobaciones remotas limitadas a DM 1:1 (`Allow Once` / `Deny` con nonce de un solo uso).
 - Los permisos de shell no conceden una aprobación global e ilimitada por defecto.
-- Los rails contra borrados destructivos, escape del proyecto y acceso a metadatos de nube permanecen activos también en `Auto`.
+- Los rails contra borrados destructivos, escape del proyecto, túneles inversos y acceso a metadatos de nube permanecen activos también en `Auto`.
 - `/undo` usa checkpoints y un Write Ledger para evitar borrar cambios externos al registro de Seri.
-- Revisa las solicitudes de permisos, las propuestas de memoria/skills, los hooks, plugins y servidores MCP antes de aprobarlos.
+- Revisa las solicitudes de permisos, las propuestas de memoria/skills, los hooks, plugins, integraciones y servidores MCP antes de aprobarlos.
 
 ## Estructura del proyecto
 
 - `src/`: interfaz React/TypeScript y tipos generados en `src/bindings/tauri.ts`.
-- `src-tauri/`: aplicación Tauri y crates Rust (`seri-core`, `seri-providers`, `seri-tools`, `seri-storage` y `seri-extensions`).
+- `src-tauri/`: aplicación Tauri y crates Rust (`seri-core`, `seri-providers`, `seri-tools`, `seri-storage`, `seri-extensions`, `seri-voice` y `seri-connectors`).
 
 Los bindings de `src/bindings/tauri.ts` son generados desde Rust; no deben editarse manualmente.
 

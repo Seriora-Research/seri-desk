@@ -321,6 +321,7 @@ pub(crate) struct TurnOriginMeta {
     pub correlation_id: Option<String>,
     pub is_background_mailbox: bool,
     pub is_recovery_continuation: bool,
+    pub tool_turn_origin: seri_tools::TurnOrigin,
 }
 
 struct ActiveTurnJournalGuard {
@@ -698,6 +699,13 @@ where
                         &project_id_for_events,
                         SessionAgentState::WaitingHuman,
                     );
+                    if let Some(sup) = state_for_events.connectors_supervisor() {
+                        let sid = session_id_for_events.clone();
+                        let req = request.clone();
+                        tokio::spawn(async move {
+                            sup.on_interrupt_requested(&sid, req).await;
+                        });
+                    }
                     if is_bg_for_events {
                         state_for_events.emit_ui_event(
                             SESSION_INTERRUPT_REQUESTED_EVENT,
@@ -709,12 +717,18 @@ where
                         );
                     }
                 }
-                TurnEvent::InterruptResolved { .. } => {
+                TurnEvent::InterruptResolved { interrupt_id } => {
                     state_for_events.set_session_agent_state(
                         &session_id_for_events,
                         &project_id_for_events,
                         SessionAgentState::Working,
                     );
+                    if let Some(sup) = state_for_events.connectors_supervisor() {
+                        let iid = interrupt_id.clone();
+                        tokio::spawn(async move {
+                            sup.on_interrupt_resolved(&iid).await;
+                        });
+                    }
                 }
                 _ => {}
             }
@@ -830,6 +844,11 @@ where
             let _ = save_project_policy_override(&policy_db, &call_ctx.project_id, updated_policy);
         })),
     );
+    if origin.tool_turn_origin != seri_tools::TurnOrigin::LocalDesktop {
+        tool_suite
+            .set_turn_origin(origin.tool_turn_origin.clone())
+            .await;
+    }
 
     let streamer = Arc::new(HydratingModelStreamer::new(
         ProviderModelStreamer::new(state.provider_client.clone(), target.adapter),
@@ -882,6 +901,20 @@ where
         reasoning_effort: input.reasoning_effort,
     };
 
+    let connector_tools = seri_connectors::discover_project_connector_tools(
+        &seri_connectors::ConnectorDiscoveryEnv {
+            registry: &state.connectors_registry,
+            db: &state.db,
+            secrets: &state.secrets,
+            oauth: &state.oauth,
+            mcp: &state.mcp,
+            http: state.provider_client.http_client(),
+            allow_http_loopback: cfg!(debug_assertions),
+        },
+        &session.project_id,
+    )
+    .await;
+
     let agent_router = AgentToolRouter {
         app_state: state.clone(),
         base: tool_suite,
@@ -893,6 +926,7 @@ where
         rule_injector: StdMutex::new(rule_injector),
         mcp: state.mcp.clone(),
         mcp_tools,
+        connector_tools,
         mcp_allowed_by_policy,
         subagent_registry: Arc::new(subagent_registry),
         subagent_role_routes,

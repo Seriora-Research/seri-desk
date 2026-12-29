@@ -77,6 +77,7 @@ pub enum SecretKey {
     SubscriptionToken(SecretId),
     McpOAuthToken(SecretId),
     ToolApiKey(SecretId),
+    ConnectorCredential(SecretId),
 }
 
 impl SecretKey {
@@ -96,12 +97,17 @@ impl SecretKey {
         Ok(Self::ToolApiKey(SecretId::new(id)?))
     }
 
+    pub fn connector_credential(id: impl Into<String>) -> Result<Self, StorageError> {
+        Ok(Self::ConnectorCredential(SecretId::new(id)?))
+    }
+
     pub fn id(&self) -> &str {
         match self {
             Self::ProviderApiKey(id)
             | Self::SubscriptionToken(id)
             | Self::McpOAuthToken(id)
-            | Self::ToolApiKey(id) => id.as_str(),
+            | Self::ToolApiKey(id)
+            | Self::ConnectorCredential(id) => id.as_str(),
         }
     }
 
@@ -111,6 +117,7 @@ impl SecretKey {
             Self::SubscriptionToken(id) => format!("sub:{}", id.as_str()),
             Self::McpOAuthToken(id) => format!("mcp:{}", id.as_str()),
             Self::ToolApiKey(id) => format!("tool:{}:api_key", id.as_str()),
+            Self::ConnectorCredential(id) => format!("connector:{}", id.as_str()),
         }
     }
 }

@@ -10,6 +10,7 @@ import {
   useLiveStreamStore,
 } from "./liveStreamStore";
 import { createChatSlice } from "./slices/chatSlice";
+import { createConnectorsSlice } from "./slices/connectorsSlice";
 import { createExtensionsSlice } from "./slices/extensionsSlice";
 import { createModelsSlice } from "./slices/modelsSlice";
 import { createModesSlice } from "./slices/modesSlice";
@@ -34,6 +35,7 @@ export type {
   BrowserStateChangedEvent,
   ChatSlice,
   ComposerDraftRequest,
+  ConnectorsSlice,
   ExtensionsSlice,
   LiveReflexRunState,
   LiveReflexStepProgress,
@@ -66,6 +68,7 @@ export function createAppStore(
       ...createModelsSlice(ctx),
       ...createExtensionsSlice(ctx),
       ...createModesSlice(ctx),
+      ...createConnectorsSlice(ctx),
     };
   });
 

@@ -8,10 +8,11 @@ members = [
   "crates/seri-extensions",
   "crates/seri-core",
   "crates/seri-voice",
+  "crates/seri-connectors",
 ]
 
 [workspace.package]
-version = "0.4.0"
+version = "0.5.0"
 edition = "2021"
 license = "MIT"
 authors = ["Seriora Research"]
@@ -81,6 +82,7 @@ base64.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 seri-core = { path = "crates/seri-core" }
+seri-connectors = { path = "crates/seri-connectors" }
 seri-extensions = { path = "crates/seri-extensions" }
 seri-providers = { path = "crates/seri-providers" }
 seri-storage = { path = "crates/seri-storage" }

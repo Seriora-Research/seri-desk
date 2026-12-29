@@ -19,6 +19,15 @@ import type {
   CheckpointRecord,
   CodexOAuthConfig,
   CompiledReflexDraft_Serialize,
+  ConnectorAccountView_Serialize,
+  ConnectorAuthProgressEvent_Deserialize,
+  ConnectorAuthProgressEvent_Serialize,
+  ConnectorBindingRecord,
+  ConnectorDescriptor_Serialize,
+  ConnectorHealthResult_Serialize,
+  ConnectorStatusChangedEvent_Deserialize,
+  ConnectorStatusChangedEvent_Serialize,
+  ConnectorToolView,
   CredentialAccountsOverview_Serialize,
   DesktopPreferences_Serialize,
   DeviceFlowChallenge,
@@ -43,6 +52,8 @@ import type {
   MessagePartView_Serialize,
   MessageSearchHit,
   ModelTier,
+  PairingChallengeView_Serialize,
+  PendingPairingCandidate_Serialize,
   PermissionPolicy_Deserialize,
   PermissionPolicy_Serialize,
   PersistentDefaultsConfig_Serialize,
@@ -1239,6 +1250,8 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
     webFetch: policy.webFetch,
     webSearch: policy.webSearch,
     mcp: policy.mcp,
+    connectorRead: policy.connectorRead ?? "ask",
+    connectorWrite: policy.connectorWrite ?? "ask",
     shellPrefixAllowlist: [...(policy.shellPrefixAllowlist ?? [])],
     projectAllowedTools: [...(policy.projectAllowedTools ?? [])],
     denyRules: [...(policy.denyRules ?? [])],
@@ -1606,6 +1619,417 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
   let voiceSessionState: VoiceSessionState = { state: "idle" };
   const voiceSessionListeners = new Set<(event: VoiceSessionEvent_Deserialize) => void>();
   const voiceDownloadListeners = new Set<(event: VoiceDownloadProgressEvent_Deserialize) => void>();
+  const connectorStatusListeners = new Set<
+    (event: ConnectorStatusChangedEvent_Deserialize) => void
+  >();
+  const connectorAuthListeners = new Set<(event: ConnectorAuthProgressEvent_Deserialize) => void>();
+
+  const defaultConnectorToolsCaps = {
+    chatChannel: false,
+    tools: true,
+    triggers: false,
+    remoteApprovals: false,
+    streamingEdits: false,
+    threads: false,
+    attachmentsIn: false,
+    attachmentsOut: false,
+    reactions: false,
+  };
+  const telegramCaps = {
+    chatChannel: true,
+    tools: true,
+    triggers: false,
+    remoteApprovals: true,
+    streamingEdits: true,
+    threads: true,
+    attachmentsIn: true,
+    attachmentsOut: false,
+    reactions: false,
+  };
+  const connectorDescriptors: ConnectorDescriptor_Serialize[] = [
+    {
+      id: "telegram",
+      displayName: "Telegram",
+      tagline: "Chat with Seri from Telegram DMs, send voice notes, and approve actions remotely.",
+      category: "messaging",
+      backend: "native",
+      iconKey: "telegram",
+      docsUrl: "https://core.telegram.org/bots/tutorial",
+      capabilities: telegramCaps,
+      authModes: [
+        {
+          id: "bot-token",
+          label: "Bot Token",
+          badge: "Fast",
+          description:
+            "Create a private Telegram bot via @BotFather. Runs via outbound long-polling with zero webhooks or open ports.",
+          unlockedCapabilities: telegramCaps,
+          flow: {
+            kind: "secret-paste",
+            helperActions: [
+              {
+                kind: "open-url",
+                label: "Open @BotFather",
+                url: "https://t.me/BotFather",
+              },
+            ],
+            numberedHints: [
+              "Open @BotFather in Telegram, send /newbot, and copy the HTTP API token.",
+              "Paste the bot token below. Seri validates it live and saves it in your OS Keychain.",
+              "After connecting, use Pair Owner so only your Telegram account can message Seri.",
+            ],
+            fields: [
+              {
+                key: "bot_token",
+                label: "Bot Token",
+                description: "Issued by @BotFather (format: 123456789:AAH...).",
+                fieldType: { kind: "secret" },
+                required: true,
+                placeholder: "123456789:AAH...",
+                defaultValue: null,
+                prefixHint: null,
+              },
+            ],
+            smartPrefixRouting: false,
+            requiresPairingStep: true,
+          },
+        },
+      ],
+      accountConfigSchema: [],
+      bindingConfigSchema: [],
+    },
+    {
+      id: "slack",
+      displayName: "Slack",
+      tagline:
+        "Chat with Seri via Slack Socket Mode, approve actions with Block Kit buttons, or use Slack MCP tools.",
+      category: "team-chat",
+      backend: "hybrid",
+      iconKey: "slack",
+      docsUrl: "https://api.slack.com/apis/socket-mode",
+      capabilities: telegramCaps,
+      authModes: [
+        {
+          id: "socket-mode",
+          label: "Full Chat Bridge (Socket Mode)",
+          badge: "Recommended",
+          description:
+            "1-click prefilled Slack App Manifest + Socket Mode WSS. Runs 100% outbound from your machine.",
+          unlockedCapabilities: telegramCaps,
+          flow: {
+            kind: "secret-paste",
+            helperActions: [
+              {
+                kind: "open-url",
+                label: "Create Slack App (1-Click Manifest)",
+                url: "https://api.slack.com/apps?new_app=1",
+              },
+              {
+                kind: "copy-snippet",
+                label: "Copy Manifest YAML",
+                snippet: "display_information:\n  name: Seri Desktop\n",
+              },
+            ],
+            numberedHints: [
+              "Click 'Create Slack App (1-Click Manifest)', pick your workspace, and confirm Create.",
+              "Install App to Workspace and copy the Bot User OAuth Token (xoxb-...).",
+              "Generate an App-Level Token (xapp-...) with connections:write and paste both below.",
+            ],
+            fields: [
+              {
+                key: "bot_token",
+                label: "Bot User OAuth Token",
+                description: "Starts with xoxb-",
+                fieldType: { kind: "secret" },
+                required: true,
+                placeholder: "xoxb-...",
+                defaultValue: null,
+                prefixHint: "xoxb-",
+              },
+              {
+                key: "app_token",
+                label: "App-Level Socket Token",
+                description: "Starts with xapp-",
+                fieldType: { kind: "secret" },
+                required: true,
+                placeholder: "xapp-...",
+                defaultValue: null,
+                prefixHint: "xapp-",
+              },
+            ],
+            smartPrefixRouting: true,
+            requiresPairingStep: true,
+          },
+        },
+        {
+          id: "mcp-oauth",
+          label: "Quick Tools (Slack MCP)",
+          badge: "1-Click OAuth",
+          description: "Authorize Slack Remote MCP in your browser for search/message agent tools.",
+          unlockedCapabilities: defaultConnectorToolsCaps,
+          flow: {
+            kind: "mcp-oauth",
+            mcpEndpointUrl: "https://mcp.slack.com/mcp",
+            readonlyEndpointUrl: null,
+            fallbackScopes: [],
+            scopesSummary: ["Search Slack messages and threads via Slack MCP"],
+          },
+        },
+      ],
+      accountConfigSchema: [],
+      bindingConfigSchema: [],
+    },
+    {
+      id: "whatsapp",
+      displayName: "WhatsApp",
+      tagline:
+        "Chat with Seri in a private 1:1 WhatsApp Agent thread (text & voice notes) via official outbound long-polling.",
+      category: "messaging",
+      backend: "native",
+      iconKey: "whatsapp",
+      docsUrl: "https://faq.whatsapp.com",
+      capabilities: {
+        chatChannel: true,
+        tools: true,
+        triggers: false,
+        remoteApprovals: true,
+        streamingEdits: false,
+        threads: false,
+        attachmentsIn: true,
+        attachmentsOut: false,
+        reactions: false,
+      },
+      authModes: [
+        {
+          id: "agent-api-key",
+          label: "WhatsApp Agent API Key",
+          badge: "Official Beta",
+          description:
+            "Connect using Meta's official WhatsApp Agent Platform (Settings -> Agents in WhatsApp mobile). Dedicated 1:1 thread with zero webhooks or unofficial protocol bans.",
+          unlockedCapabilities: {
+            chatChannel: true,
+            tools: true,
+            triggers: false,
+            remoteApprovals: true,
+            streamingEdits: false,
+            threads: false,
+            attachmentsIn: true,
+            attachmentsOut: false,
+            reactions: false,
+          },
+          flow: {
+            kind: "secret-paste",
+            helperActions: [
+              {
+                kind: "open-url",
+                label: "WhatsApp Agents Help",
+                url: "https://faq.whatsapp.com",
+              },
+            ],
+            numberedHints: [
+              "On your phone, open WhatsApp -> Settings -> Agents -> Create an agent (rolling out gradually by Meta).",
+              "Copy the Agent API key generated by WhatsApp and paste it below.",
+              "Send text or voice notes in your private WhatsApp Agent chat — Seri transcribes audio using Settings -> Voice.",
+            ],
+            fields: [
+              {
+                key: "api_key",
+                label: "WhatsApp Agent API Key",
+                description: "Bearer token issued by WhatsApp Settings -> Agents.",
+                fieldType: { kind: "secret" },
+                required: true,
+                placeholder: "Paste Agent API key...",
+                defaultValue: null,
+                prefixHint: null,
+              },
+            ],
+            smartPrefixRouting: false,
+            requiresPairingStep: false,
+          },
+        },
+      ],
+      accountConfigSchema: [],
+      bindingConfigSchema: [],
+    },
+    {
+      id: "linear",
+      displayName: "Linear",
+      tagline: "Search, triage, create, and update issues & cycles via Linear MCP.",
+      category: "issue-tracking",
+      backend: "mcp-remote",
+      iconKey: "linear",
+      docsUrl: "https://linear.app/docs/mcp",
+      capabilities: defaultConnectorToolsCaps,
+      authModes: [
+        {
+          id: "mcp-oauth",
+          label: "1-Click OAuth",
+          badge: "Recommended",
+          description: "Sign in with Linear in your browser. Tokens stay in your OS Keychain.",
+          unlockedCapabilities: defaultConnectorToolsCaps,
+          flow: {
+            kind: "mcp-oauth",
+            mcpEndpointUrl: "https://mcp.linear.app/mcp",
+            readonlyEndpointUrl: "https://mcp.linear.app/mcp/readonly",
+            fallbackScopes: [],
+            scopesSummary: [
+              "Search and read issues, projects, and comments",
+              "Create or update issues when approved by your Permission Gate",
+            ],
+          },
+        },
+        {
+          id: "api-key",
+          label: "Personal API Key",
+          badge: null,
+          description: "Paste a Linear personal API key (`lin_api_...`).",
+          unlockedCapabilities: defaultConnectorToolsCaps,
+          flow: {
+            kind: "secret-paste",
+            helperActions: [
+              {
+                kind: "open-url",
+                label: "Create Linear API Key",
+                url: "https://linear.app/settings/account/security",
+              },
+            ],
+            numberedHints: [
+              "Open Linear Settings -> Security & access -> Personal API keys.",
+              "Create a key for Seri Desktop and paste it below.",
+            ],
+            fields: [
+              {
+                key: "token",
+                label: "Linear API Key",
+                description: null,
+                fieldType: { kind: "secret" },
+                required: true,
+                placeholder: "lin_api_...",
+                defaultValue: null,
+                prefixHint: "lin_api_",
+              },
+            ],
+            smartPrefixRouting: true,
+            requiresPairingStep: false,
+          },
+        },
+      ],
+      accountConfigSchema: [],
+      bindingConfigSchema: [],
+    },
+    {
+      id: "notion",
+      displayName: "Notion",
+      tagline: "Search pages, query databases, and draft docs via Notion MCP.",
+      category: "knowledge",
+      backend: "mcp-remote",
+      iconKey: "notion",
+      docsUrl: "https://developers.notion.com/docs/mcp",
+      capabilities: defaultConnectorToolsCaps,
+      authModes: [
+        {
+          id: "mcp-oauth",
+          label: "1-Click OAuth",
+          badge: "Recommended",
+          description: "Choose which Notion pages Seri can access in your browser.",
+          unlockedCapabilities: defaultConnectorToolsCaps,
+          flow: {
+            kind: "mcp-oauth",
+            mcpEndpointUrl: "https://mcp.notion.com/mcp",
+            readonlyEndpointUrl: null,
+            fallbackScopes: [],
+            scopesSummary: ["Read and search only the Notion pages you grant"],
+          },
+        },
+      ],
+      accountConfigSchema: [],
+      bindingConfigSchema: [],
+    },
+    {
+      id: "github",
+      displayName: "GitHub",
+      tagline: "Inspect pull requests, issues, CI runs, and code via GitHub MCP.",
+      category: "dev-ops",
+      backend: "mcp-remote",
+      iconKey: "github",
+      docsUrl: "https://github.com/github/github-mcp-server",
+      capabilities: defaultConnectorToolsCaps,
+      authModes: [
+        {
+          id: "local-import",
+          label: "Import from gh CLI",
+          badge: "1-Click",
+          description: "Reuse your existing authenticated GitHub CLI session locally.",
+          unlockedCapabilities: defaultConnectorToolsCaps,
+          flow: {
+            kind: "local-import",
+            sourceLabel: "GitHub CLI (gh)",
+            commandHint: "gh auth token",
+            description: "Reads your local `gh` auth token and saves it in your OS Keychain.",
+          },
+        },
+        {
+          id: "mcp-oauth",
+          label: "Browser OAuth",
+          badge: null,
+          description: "Authorize GitHub MCP in your browser.",
+          unlockedCapabilities: defaultConnectorToolsCaps,
+          flow: {
+            kind: "mcp-oauth",
+            mcpEndpointUrl: "https://api.githubcopilot.com/mcp/",
+            readonlyEndpointUrl: null,
+            fallbackScopes: [],
+            scopesSummary: ["Read repositories, pull requests, and issues"],
+          },
+        },
+      ],
+      accountConfigSchema: [],
+      bindingConfigSchema: [],
+    },
+    {
+      id: "sentry",
+      displayName: "Sentry",
+      tagline: "Investigate production stack traces, issues, and releases via Sentry MCP.",
+      category: "dev-ops",
+      backend: "mcp-remote",
+      iconKey: "sentry",
+      docsUrl: "https://docs.sentry.io/product/sentry-mcp/",
+      capabilities: defaultConnectorToolsCaps,
+      authModes: [
+        {
+          id: "mcp-oauth",
+          label: "1-Click OAuth",
+          badge: "Recommended",
+          description: "Sign in with Sentry in your browser.",
+          unlockedCapabilities: defaultConnectorToolsCaps,
+          flow: {
+            kind: "mcp-oauth",
+            mcpEndpointUrl: "https://mcp.sentry.dev/mcp",
+            readonlyEndpointUrl: null,
+            fallbackScopes: [],
+            scopesSummary: ["Query Sentry issues, events, and stack traces"],
+          },
+        },
+      ],
+      accountConfigSchema: [],
+      bindingConfigSchema: [],
+    },
+  ];
+  const connectorAccounts = new Map<string, ConnectorAccountView_Serialize>();
+  const connectorBindings = new Map<string, ConnectorBindingRecord>();
+  const pendingPairings = new Map<string, PendingPairingCandidate_Serialize>();
+  let connectorSeq = 1;
+
+  const emitConnectorStatus = (event: ConnectorStatusChangedEvent_Serialize) => {
+    for (const listener of connectorStatusListeners) {
+      listener(event);
+    }
+  };
+  const emitConnectorAuthProgress = (event: ConnectorAuthProgressEvent_Serialize) => {
+    for (const listener of connectorAuthListeners) {
+      listener(event);
+    }
+  };
 
   const emitVoiceSessionEvent = (event: VoiceSessionEvent_Serialize) => {
     for (const listener of voiceSessionListeners) {
@@ -6003,6 +6427,324 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
       voiceDownloadListeners.add(listener);
       return () => {
         voiceDownloadListeners.delete(listener);
+      };
+    },
+    async listConnectorsOverview() {
+      return {
+        descriptors: connectorDescriptors.map((d) => ({ ...d })),
+        accounts: Array.from(connectorAccounts.values()).map((a) => ({ ...a })),
+        bindings: Array.from(connectorBindings.values()).map((b) => ({ ...b })),
+      };
+    },
+    async startConnectorOauth(input) {
+      const desc = connectorDescriptors.find((d) => d.id === input.connectorId);
+      if (!desc) throw new Error(`Unknown connector '${input.connectorId}'`);
+      emitConnectorAuthProgress({
+        kind: "oauth-url-ready",
+        connectorId: input.connectorId,
+        authorizeUrl: `https://auth.example.test/${input.connectorId}`,
+      });
+      const now = Date.now();
+      const id = `conn-acc-${connectorSeq++}`;
+      const account: ConnectorAccountView_Serialize = {
+        id,
+        connectorId: input.connectorId,
+        label: input.label?.trim() || desc.displayName,
+        authKind: "mcp-oauth",
+        maskedHint: "OAuth 2.1 (CIMD)",
+        externalIdentityJson: JSON.stringify({
+          displayName: `${desc.displayName} (3 tools)`,
+          workspaceName: input.label?.trim() || desc.displayName,
+        }),
+        configJson: JSON.stringify({ readOnly: Boolean(input.readOnly) }),
+        enabled: true,
+        status: "connected",
+        lastError: null,
+        createdAtMs: now,
+        updatedAtMs: now,
+      };
+      connectorAccounts.set(id, account);
+      const bindingId = `conn-bind-${connectorSeq++}`;
+      connectorBindings.set(bindingId, {
+        id: bindingId,
+        accountId: id,
+        projectId: input.projectId?.trim() || GENERAL_PROJECT_ID,
+        kind: "tools",
+        enabled: true,
+        externalScopeJson: "{}",
+        routingPolicyJson: "{}",
+        createdAtMs: now,
+        updatedAtMs: now,
+      });
+      emitConnectorStatus({
+        accountId: id,
+        connectorId: account.connectorId,
+        status: "connected",
+        lastError: null,
+      });
+      emitConnectorAuthProgress({
+        kind: "completed",
+        connectorId: account.connectorId,
+        accountId: id,
+      });
+      return { ...account };
+    },
+    async connectConnectorSecret(input) {
+      const desc = connectorDescriptors.find((d) => d.id === input.connectorId);
+      if (!desc) throw new Error(`Unknown connector '${input.connectorId}'`);
+      const firstSecret = Object.values(input.secrets ?? {}).find((v) => v && v.trim().length > 0);
+      if (!firstSecret) throw new Error("At least one secret credential value is required.");
+      const now = Date.now();
+      const id = `conn-acc-${connectorSeq++}`;
+      const account: ConnectorAccountView_Serialize = {
+        id,
+        connectorId: input.connectorId,
+        label: input.label?.trim() || desc.displayName,
+        authKind: input.authModeId,
+        maskedHint: `${firstSecret.slice(0, 4)}••••${firstSecret.slice(-4)}`,
+        externalIdentityJson: JSON.stringify({
+          displayName: `${desc.displayName} (2 tools)`,
+        }),
+        configJson: JSON.stringify(input.config ?? {}),
+        enabled: true,
+        status: "connected",
+        lastError: null,
+        createdAtMs: now,
+        updatedAtMs: now,
+      };
+      connectorAccounts.set(id, account);
+      const bindingId = `conn-bind-${connectorSeq++}`;
+      connectorBindings.set(bindingId, {
+        id: bindingId,
+        accountId: id,
+        projectId: input.projectId?.trim() || GENERAL_PROJECT_ID,
+        kind: "tools",
+        enabled: true,
+        externalScopeJson: "{}",
+        routingPolicyJson: "{}",
+        createdAtMs: now,
+        updatedAtMs: now,
+      });
+      emitConnectorStatus({
+        accountId: id,
+        connectorId: account.connectorId,
+        status: "connected",
+        lastError: null,
+      });
+      return { ...account };
+    },
+    async importConnectorLocal(input) {
+      const desc = connectorDescriptors.find((d) => d.id === input.connectorId);
+      if (!desc) throw new Error(`Unknown connector '${input.connectorId}'`);
+      const now = Date.now();
+      const id = `conn-acc-${connectorSeq++}`;
+      const account: ConnectorAccountView_Serialize = {
+        id,
+        connectorId: input.connectorId,
+        label: input.label?.trim() || "GitHub CLI",
+        authKind: input.authModeId,
+        maskedHint: "gho_••••9999",
+        externalIdentityJson: JSON.stringify({ displayName: "GitHub (4 tools)" }),
+        configJson: "{}",
+        enabled: true,
+        status: "connected",
+        lastError: null,
+        createdAtMs: now,
+        updatedAtMs: now,
+      };
+      connectorAccounts.set(id, account);
+      const bindingId = `conn-bind-${connectorSeq++}`;
+      connectorBindings.set(bindingId, {
+        id: bindingId,
+        accountId: id,
+        projectId: input.projectId?.trim() || GENERAL_PROJECT_ID,
+        kind: "tools",
+        enabled: true,
+        externalScopeJson: "{}",
+        routingPolicyJson: "{}",
+        createdAtMs: now,
+        updatedAtMs: now,
+      });
+      emitConnectorStatus({
+        accountId: id,
+        connectorId: account.connectorId,
+        status: "connected",
+        lastError: null,
+      });
+      return { ...account };
+    },
+    async cancelConnectorAuth() {
+      return true;
+    },
+    async testConnectorAccount(accountId): Promise<ConnectorHealthResult_Serialize> {
+      const acc = connectorAccounts.get(accountId);
+      if (!acc) throw new Error(`Connector account '${accountId}' not found`);
+      acc.status = "connected";
+      acc.lastError = null;
+      acc.updatedAtMs = Date.now();
+      emitConnectorStatus({
+        accountId: acc.id,
+        connectorId: acc.connectorId,
+        status: "connected",
+        lastError: null,
+      });
+      return {
+        accountId: acc.id,
+        ok: true,
+        status: "connected",
+        identitySummary: acc.label,
+        toolCount: 3,
+        message: `Connected: ${acc.label}`,
+      };
+    },
+    async updateConnectorAccount(input) {
+      const acc = connectorAccounts.get(input.accountId);
+      if (!acc) throw new Error(`Connector account '${input.accountId}' not found`);
+      if (input.label != null) acc.label = input.label.trim() || acc.label;
+      if (input.enabled != null) {
+        acc.enabled = input.enabled;
+        acc.status = input.enabled ? "connected" : "paused";
+      }
+      if (input.configJson != null) acc.configJson = input.configJson;
+      acc.updatedAtMs = Date.now();
+      emitConnectorStatus({
+        accountId: acc.id,
+        connectorId: acc.connectorId,
+        status: acc.status,
+        lastError: acc.lastError,
+      });
+      return { ...acc };
+    },
+    async deleteConnectorAccount(accountId) {
+      const existed = connectorAccounts.delete(accountId);
+      for (const [bid, b] of connectorBindings.entries()) {
+        if (b.accountId === accountId) {
+          connectorBindings.delete(bid);
+        }
+      }
+      return existed;
+    },
+    async upsertConnectorBinding(input) {
+      const existing = Array.from(connectorBindings.values()).find(
+        (b) =>
+          (input.id && b.id === input.id) ||
+          (b.accountId === input.accountId &&
+            b.projectId === input.projectId &&
+            b.kind === input.kind),
+      );
+      const now = Date.now();
+      const id = existing?.id ?? input.id ?? `conn-bind-${connectorSeq++}`;
+      const record: ConnectorBindingRecord = {
+        id,
+        accountId: input.accountId,
+        projectId: input.projectId,
+        kind: input.kind,
+        enabled: input.enabled,
+        externalScopeJson: input.externalScopeJson,
+        routingPolicyJson: input.routingPolicyJson,
+        createdAtMs: existing?.createdAtMs ?? now,
+        updatedAtMs: now,
+      };
+      connectorBindings.set(id, record);
+      return { ...record };
+    },
+    async deleteConnectorBinding(bindingId) {
+      return connectorBindings.delete(bindingId);
+    },
+    async listConnectorTools(accountId): Promise<ConnectorToolView[]> {
+      const acc = connectorAccounts.get(accountId);
+      if (!acc) return [];
+      return [
+        {
+          qualifiedName: `conn_${acc.connectorId}_list_items`,
+          name: "list_items",
+          description: `List items from ${acc.label}`,
+          readOnly: true,
+          fingerprint: "abcdef012345",
+        },
+        {
+          qualifiedName: `conn_${acc.connectorId}_create_item`,
+          name: "create_item",
+          description: `Create a new item in ${acc.label}`,
+          readOnly: false,
+          fingerprint: "6789abcdef01",
+        },
+      ];
+    },
+    async startConnectorPairing(accountId): Promise<PairingChallengeView_Serialize> {
+      const acc = connectorAccounts.get(accountId);
+      if (!acc) throw new Error(`Connector account '${accountId}' not found`);
+      const code = "A7K3P9";
+      const deepLinkUrl =
+        acc.connectorId === "telegram" ? `https://t.me/seri_preview_bot?start=seri_${code}` : null;
+      const candidate: PendingPairingCandidate_Serialize = {
+        accountId: acc.id,
+        connectorId: acc.connectorId,
+        externalChatId: "1948271",
+        senderId: "1948271",
+        senderDisplayName: "Preview Owner",
+        receivedAtMs: Date.now(),
+      };
+      pendingPairings.set(acc.id, candidate);
+      emitConnectorAuthProgress({
+        kind: "pairing-candidate-received",
+        accountId: acc.id,
+        connectorId: acc.connectorId,
+        senderId: candidate.senderId,
+        senderDisplayName: candidate.senderDisplayName,
+      });
+      return {
+        accountId: acc.id,
+        connectorId: acc.connectorId,
+        code,
+        deepLinkUrl,
+        expiresAtMs: Date.now() + 5 * 60 * 1_000,
+      };
+    },
+    async listPendingPairings(): Promise<PendingPairingCandidate_Serialize[]> {
+      return Array.from(pendingPairings.values()).map((c) => ({ ...c }));
+    },
+    async confirmConnectorPairing(accountId, senderId, projectId): Promise<ConnectorBindingRecord> {
+      const cand = pendingPairings.get(accountId);
+      if (!cand || cand.senderId !== senderId) {
+        throw new Error("No matching pending pairing candidate found.");
+      }
+      pendingPairings.delete(accountId);
+      const existing = Array.from(connectorBindings.values()).find(
+        (b) => b.accountId === accountId && b.kind === "channel",
+      );
+      const now = Date.now();
+      const id = existing?.id ?? `conn-bind-${connectorSeq++}`;
+      const record: ConnectorBindingRecord = {
+        id,
+        accountId,
+        projectId: projectId?.trim() || existing?.projectId || GENERAL_PROJECT_ID,
+        kind: "channel",
+        enabled: true,
+        externalScopeJson: "{}",
+        routingPolicyJson: JSON.stringify({
+          allowedSenderIds: [cand.senderId],
+          ownerDmChatId: cand.externalChatId,
+          allowedChannelIds: [],
+          implicitPrivateOwner: false,
+          remoteApprovalsEnabled: true,
+        }),
+        createdAtMs: existing?.createdAtMs ?? now,
+        updatedAtMs: now,
+      };
+      connectorBindings.set(id, record);
+      return { ...record };
+    },
+    subscribeConnectorStatusEvents(listener) {
+      connectorStatusListeners.add(listener);
+      return () => {
+        connectorStatusListeners.delete(listener);
+      };
+    },
+    subscribeConnectorAuthProgress(listener) {
+      connectorAuthListeners.add(listener);
+      return () => {
+        connectorAuthListeners.delete(listener);
       };
     },
   };

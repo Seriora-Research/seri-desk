@@ -25,12 +25,16 @@ pub enum SecretKind {
     XaiKey,
     GoogleApiKey,
     SlackToken,
+    TelegramBotToken,
+    LinearToken,
+    WebhookUrl,
     GitlabPat,
     Jwt,
     PrivateKey,
     Bearer,
     UrlCredential,
     EnvSecret,
+    KnownSecret,
     Withheld,
 }
 
@@ -46,12 +50,16 @@ impl SecretKind {
             Self::XaiKey => "xai-key",
             Self::GoogleApiKey => "google-api-key",
             Self::SlackToken => "slack-token",
+            Self::TelegramBotToken => "telegram-bot-token",
+            Self::LinearToken => "linear-token",
+            Self::WebhookUrl => "webhook-url",
             Self::GitlabPat => "gitlab-pat",
             Self::Jwt => "jwt",
             Self::PrivateKey => "private-key",
             Self::Bearer => "bearer",
             Self::UrlCredential => "url-credential",
             Self::EnvSecret => "env-secret",
+            Self::KnownSecret => "known-secret",
             Self::Withheld => "withheld",
         }
     }
@@ -158,8 +166,29 @@ const SECRET_SHAPE_SPECS: &[SecretShapeSpec] = &[
     },
     SecretShapeSpec {
         kind: SecretKind::SlackToken,
-        pattern: r"\bxox[baprs]-[A-Za-z0-9-]{20,}",
+        pattern: r"\b(?:xox[baprs]|xoxe(?:\.xox[bp])?|xapp)-[A-Za-z0-9-]{20,}",
         tail: true,
+        uses_capture: false,
+        accept: None,
+    },
+    SecretShapeSpec {
+        kind: SecretKind::TelegramBotToken,
+        pattern: r"(?:^|[^A-Za-z0-9_]|(?i)/bot)(\d{8,10}:[A-Za-z0-9_-]{35})\b",
+        tail: true,
+        uses_capture: true,
+        accept: None,
+    },
+    SecretShapeSpec {
+        kind: SecretKind::LinearToken,
+        pattern: r"\blin_(?:api|oauth)_[A-Za-z0-9_-]{20,}\b",
+        tail: true,
+        uses_capture: false,
+        accept: None,
+    },
+    SecretShapeSpec {
+        kind: SecretKind::WebhookUrl,
+        pattern: r"https://hooks\.slack\.com/services/[A-Za-z0-9/_-]+|https://(?:ptb\.|canary\.)?discord(?:app)?\.com/api/webhooks/\d+/[A-Za-z0-9_-]+",
+        tail: false,
         uses_capture: false,
         accept: None,
     },
@@ -434,6 +463,80 @@ pub fn scan_text(input: &str) -> BTreeMap<SecretKind, usize> {
 
 pub fn contains_secret(input: &str) -> bool {
     !scan_text(input).is_empty()
+}
+
+const MIN_KNOWN_SECRET_LITERAL_LEN: usize = 12;
+
+fn scrub_known_literals(input: &str, known_literals: &[String]) -> (String, usize) {
+    let mut candidates: Vec<&str> = known_literals
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| s.len() >= MIN_KNOWN_SECRET_LITERAL_LEN)
+        .collect();
+    if candidates.is_empty() {
+        return (input.to_string(), 0);
+    }
+    candidates.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+    candidates.dedup();
+
+    let mut current = input.to_string();
+    let mut replaced = 0usize;
+    for literal in candidates {
+        if current.contains(literal) {
+            let hits = current.matches(literal).count();
+            current = current.replace(literal, "[redacted:known-secret]");
+            replaced += hits;
+        }
+    }
+    (current, replaced)
+}
+
+/// Outbound DLP gate for external connectors and MCP arguments.
+/// Scrubs any active Keychain literals first, then applies all built-in secret patterns.
+pub fn redact_outbound_egress(input: &str, known_literals: &[String]) -> RedactOutcome {
+    let (after_known, known_hits) = scrub_known_literals(input, known_literals);
+    let mut outcome = redact_text(&after_known);
+    if known_hits > 0 {
+        *outcome.counts.entry(SecretKind::KnownSecret).or_insert(0) += known_hits;
+    }
+    outcome
+}
+
+pub fn redact_outbound_json(
+    value: &Value,
+    known_literals: &[String],
+) -> (Value, BTreeMap<SecretKind, usize>) {
+    fn visit(val: &mut Value, known_literals: &[String], counts: &mut BTreeMap<SecretKind, usize>) {
+        match val {
+            Value::String(text) => {
+                let outcome = redact_outbound_egress(text, known_literals);
+                if !outcome.counts.is_empty() {
+                    *text = outcome.text;
+                    merge_counts(counts, outcome.counts);
+                }
+            }
+            Value::Array(items) => {
+                for item in items {
+                    visit(item, known_literals, counts);
+                }
+            }
+            Value::Object(map) => {
+                for entry in map.values_mut() {
+                    visit(entry, known_literals, counts);
+                }
+            }
+            Value::Null | Value::Bool(_) | Value::Number(_) => {}
+        }
+    }
+
+    let mut cloned = value.clone();
+    let mut counts = BTreeMap::new();
+    visit(&mut cloned, known_literals, &mut counts);
+    (cloned, counts)
+}
+
+pub fn contains_outbound_secret(value: &Value, known_literals: &[String]) -> bool {
+    !redact_outbound_json(value, known_literals).1.is_empty()
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1157,6 +1260,12 @@ mod tests {
             "xai-1234567890abcdefghij9012",
             "AIzaSyA1234567890abcdefghij123456789012",
             "xoxb-1234567890-1234567890-abcdef1234 xoxp-1234567890-1234567890-abcdef5678",
+            concat!("xapp", "-1-A0123456789-1234567890123-abcdef1234567890 ", "xoxe", ".xoxp-1-abcdef12345678901234567890"),
+            concat!("123456789", ":ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghi"),
+            concat!("https://api.telegram.org/bot", "123456789", ":ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghi/getUpdates"),
+            concat!("lin_api_", "abcdefghijklmnopqrstuvwxyz123456 ", "lin_oauth_", "abcdefghijklmnopqrstuvwxyz123456"),
+            concat!("https://hooks.slack.", "com/services/T00000000/B00000000/XXXXXXXXXXXXXXXXXXXXXXXX"),
+            concat!("https://discord.", "com/api/webhooks/123456789012345678/abcdefghijklmnopqrstuvwxyz123456"),
             "glpat-1234567890abcdefghij_56_78",
             "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3OCJ9.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c",
             "-----BEGIN EC PRIVATE KEY-----\nMHcCAQEEIPtestkeymaterial\n-----END EC PRIVATE KEY-----",
@@ -1275,11 +1384,59 @@ mod tests {
             }
         }
 
-        // Confirm all 16 SecretKind variants were exercised in differential parity testing.
+        // Confirm all 19 pattern+withheld SecretKind variants were exercised in differential parity testing.
         assert_eq!(
             seen_kinds.len(),
-            16,
-            "expected all 16 SecretKind variants, got {seen_kinds:?}"
+            19,
+            "expected all 19 pattern+withheld SecretKind variants, got {seen_kinds:?}"
         );
+    }
+
+    #[test]
+    fn redacts_connector_tokens_urls_and_outbound_dlp_literals() {
+        let slack_app = concat!("xapp", "-1-A0123456789-1234567890123-abcdef1234567890");
+        let slack_out = redact_text(slack_app);
+        assert_eq!(slack_out.counts.get(&SecretKind::SlackToken), Some(&1));
+        assert!(!slack_out.text.contains("A0123456789"));
+
+        let tg_url = concat!(
+            "GET https://api.telegram.org/bot",
+            "123456789",
+            ":ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghi/getUpdates"
+        );
+        let tg_out = redact_text(tg_url);
+        assert_eq!(tg_out.counts.get(&SecretKind::TelegramBotToken), Some(&1));
+        assert!(!tg_out.text.contains("ABCDEFGHIJKLMNOPQRSTUVWXYZ"));
+        assert!(tg_out.text.contains("/bot[redacted:telegram-bot-token:"));
+
+        let linear = concat!(
+            "Authorization token ",
+            "lin_api_",
+            "abcdefghijklmnopqrstuvwxyz123456"
+        );
+        let linear_out = redact_text(linear);
+        assert_eq!(linear_out.counts.get(&SecretKind::LinearToken), Some(&1));
+        assert!(!linear_out.text.contains("abcdefghijklmnopqrstuvwxyz"));
+
+        let custom_secret = "wa_agent_live_99887766554433221100".to_string();
+        let webhook_sample = concat!(
+            "Posting wa_agent_live_99887766554433221100 and https://hooks.slack.",
+            "com/services/T1/B2/secret123"
+        );
+        let egress = redact_outbound_egress(webhook_sample, std::slice::from_ref(&custom_secret));
+        assert_eq!(egress.counts.get(&SecretKind::KnownSecret), Some(&1));
+        assert_eq!(egress.counts.get(&SecretKind::WebhookUrl), Some(&1));
+        assert!(!egress.text.contains("wa_agent_live_9988"));
+        assert!(!egress.text.contains("hooks.slack.com/services/T1/B2"));
+
+        let payload = json!({
+            "title": "Bug report",
+            "description": format!("Debug info: {custom_secret}")
+        });
+        assert!(contains_outbound_secret(&payload, &[custom_secret]));
+        assert!(!contains_outbound_secret(
+            &json!({ "title": "Clean issue", "body": "Nothing sensitive here" }),
+            &[]
+        ));
     }
 }
