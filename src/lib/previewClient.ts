@@ -1782,6 +1782,59 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
       bindingConfigSchema: [],
     },
     {
+      id: "discord",
+      displayName: "Discord",
+      tagline:
+        "Chat with Seri via Discord Gateway WSS, send voice notes, and approve actions with buttons.",
+      category: "team-chat",
+      backend: "native",
+      iconKey: "discord",
+      docsUrl: "https://discord.com/developers/docs/topics/gateway",
+      capabilities: telegramCaps,
+      authModes: [
+        {
+          id: "bot-token",
+          label: "Bot Token",
+          badge: "Fast",
+          description:
+            "Connect a Discord Bot over outbound Gateway WebSocket v10 with zero webhooks or open ports.",
+          unlockedCapabilities: telegramCaps,
+          flow: {
+            kind: "secret-paste",
+            helperActions: [
+              {
+                kind: "open-url",
+                label: "Open Discord Developer Portal",
+                url: "https://discord.com/developers/applications",
+              },
+            ],
+            numberedHints: [
+              "Create an Application in Discord Developer Portal -> Bot and enable 'Message Content Intent'.",
+              "Reset & copy the Bot Token, and invite the bot to your server via OAuth2 -> URL Generator (bot scope).",
+              "Paste the Bot Token below (stored in OS Keychain), then use Pair Owner to bind your Discord user ID.",
+            ],
+            fields: [
+              {
+                key: "bot_token",
+                label: "Discord Bot Token",
+                description: "Issued under Bot -> Token in Discord Developer Portal.",
+                fieldType: { kind: "secret" },
+                required: true,
+                placeholder: "Paste Discord bot token...",
+                defaultValue: null,
+                prefixHint: null,
+              },
+            ],
+            smartPrefixRouting: false,
+            requiresPairingStep: true,
+          },
+        },
+      ],
+      mcpEndpointAliases: [],
+      accountConfigSchema: [],
+      bindingConfigSchema: [],
+    },
+    {
       id: "whatsapp",
       displayName: "WhatsApp",
       tagline:

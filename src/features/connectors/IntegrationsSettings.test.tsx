@@ -21,6 +21,7 @@ describe("IntegrationsSettings descriptor-driven UI", () => {
 
     // Descriptor-driven catalog renders all built-in native & Remote MCP connectors automatically.
     expect(await within(panel).findByTestId("connector-card-telegram")).toBeInTheDocument();
+    expect(within(panel).getByTestId("connector-card-discord")).toBeInTheDocument();
     expect(within(panel).getByTestId("connector-card-linear")).toBeInTheDocument();
     expect(within(panel).getByTestId("connector-card-notion")).toBeInTheDocument();
     expect(within(panel).getByTestId("connector-card-github")).toBeInTheDocument();

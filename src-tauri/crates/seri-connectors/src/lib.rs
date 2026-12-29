@@ -20,8 +20,8 @@ pub use auth::{
     LocalImportOutcome, McpOAuthFlowOptions, McpOAuthFlowResult, OAuthDiscoveryMetadata,
 };
 pub use builtins::{
-    builtin_native_connectors, slack::SlackConnector, telegram::TelegramConnector,
-    whatsapp::WhatsAppConnector,
+    builtin_native_connectors, discord::DiscordConnector, slack::SlackConnector,
+    telegram::TelegramConnector, whatsapp::WhatsAppConnector,
 };
 pub use descriptor::{
     AuthFlowSpec, ConfigFieldSpec, ConfigFieldType, ConnectorAccountView, ConnectorAuthMode,
