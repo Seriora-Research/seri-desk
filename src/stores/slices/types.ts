@@ -27,6 +27,15 @@ import type {
   CodexOAuthConfig,
   CompactionOutcomeView,
   CompiledReflexDraft_Serialize,
+  ConnectConnectorSecretInput_Deserialize,
+  ConnectorAccountView_Serialize,
+  ConnectorAuthProgressEvent_Deserialize,
+  ConnectorBindingRecord,
+  ConnectorDescriptor_Serialize,
+  ConnectorHealthResult_Serialize,
+  ConnectorOverview_Serialize,
+  ConnectorStatusChangedEvent_Deserialize,
+  ConnectorToolView,
   CreateAgentSessionRequest_Deserialize,
   CreateLocalEndpointInput,
   CreateProjectInput,
@@ -39,6 +48,7 @@ import type {
   DiagnosticsReport_Serialize,
   GrokOAuthConfig,
   HooksTrustStatusView_Serialize,
+  ImportConnectorLocalInput_Deserialize,
   InterruptRequest_Deserialize,
   InterruptResponse_Deserialize,
   IsolationLevel,
@@ -105,6 +115,7 @@ import type {
   SessionTranscriptView_Serialize,
   SkillSummaryView_Serialize,
   SpeedMode,
+  StartConnectorOAuthInput_Deserialize,
   StorageGcReport,
   SubagentRoleRoutesView,
   SubscriptionAccountView_Serialize,
@@ -118,12 +129,14 @@ import type {
   TurnEvent_Deserialize,
   UndoToMessageOutcome_Serialize,
   UpdateCheckResult_Serialize,
+  UpdateConnectorAccountCmdInput_Deserialize,
   UpdateInstallResult_Serialize,
   UpdateLocalEndpointInput_Deserialize,
   UpdateProgressEvent,
   UpdateProjectInput_Deserialize,
   UpdateScheduleInput_Deserialize,
   UpdateSessionAgentConfigRequest_Deserialize,
+  UpsertConnectorBindingInput_Deserialize,
   UpsertLocalModelOverrideInput_Deserialize,
   VoiceConfigView_Serialize,
   VoiceDownloadProgressEvent_Deserialize,
@@ -171,6 +184,7 @@ export type SettingsSection =
   | "permissions"
   | "review"
   | "automations"
+  | "integrations"
   | "extensions"
   | "diagnostics";
 
@@ -434,6 +448,11 @@ export interface AppState {
   swarmRunsBySession: Record<string, SwarmRunView_Serialize>;
   swarmApplying: boolean;
   swarmAppliedNoticeBySession: Record<string, { files: string[] } | null>;
+  connectorDescriptors: ConnectorDescriptor_Serialize[];
+  connectorAccounts: ConnectorAccountView_Serialize[];
+  connectorBindings: ConnectorBindingRecord[];
+  connectorsLoading: boolean;
+  connectorAuthProgress: ConnectorAuthProgressEvent_Deserialize | null;
 }
 
 export interface BootstrapOptions {
@@ -913,6 +932,36 @@ export interface AppActions {
   applySwarmRun: (sessionId?: string) => Promise<ApplySwarmOutcome_Serialize | null>;
   discardSwarmRun: (sessionId?: string) => Promise<void>;
   handleModeProgressEvent: (event: ModeProgressEvent_Deserialize) => void;
+  loadConnectorsOverview: () => Promise<ConnectorOverview_Serialize | null>;
+  startConnectorOauth: (
+    input: StartConnectorOAuthInput_Deserialize,
+  ) => Promise<ConnectorAccountView_Serialize>;
+  connectConnectorSecret: (
+    input: ConnectConnectorSecretInput_Deserialize,
+  ) => Promise<ConnectorAccountView_Serialize>;
+  importConnectorLocal: (
+    input: ImportConnectorLocalInput_Deserialize,
+  ) => Promise<ConnectorAccountView_Serialize>;
+  cancelConnectorAuth: (connectorId: string) => Promise<boolean>;
+  testConnectorAccount: (accountId: string) => Promise<ConnectorHealthResult_Serialize>;
+  updateConnectorAccount: (
+    input: UpdateConnectorAccountCmdInput_Deserialize,
+  ) => Promise<ConnectorAccountView_Serialize>;
+  deleteConnectorAccount: (accountId: string) => Promise<boolean>;
+  upsertConnectorBinding: (
+    input: UpsertConnectorBindingInput_Deserialize,
+  ) => Promise<ConnectorBindingRecord>;
+  deleteConnectorBinding: (bindingId: string) => Promise<boolean>;
+  listConnectorTools: (accountId: string) => Promise<ConnectorToolView[]>;
+  handleConnectorStatusChanged: (event: ConnectorStatusChangedEvent_Deserialize) => void;
+  handleConnectorAuthProgress: (event: ConnectorAuthProgressEvent_Deserialize) => void;
+  clearConnectorAuthProgress: () => void;
+  subscribeConnectorStatusEvents: (
+    listener: (event: ConnectorStatusChangedEvent_Deserialize) => void,
+  ) => () => void;
+  subscribeConnectorAuthProgress: (
+    listener: (event: ConnectorAuthProgressEvent_Deserialize) => void,
+  ) => () => void;
   clearSessionLiveState: (sessionId: string, options?: ClearSessionLiveStateOptions) => void;
   reset: () => void;
 }
@@ -1366,6 +1415,11 @@ export function createInitialAppState(runtime: RuntimeMode): AppState {
     swarmRunsBySession: {},
     swarmApplying: false,
     swarmAppliedNoticeBySession: {},
+    connectorDescriptors: [],
+    connectorAccounts: [],
+    connectorBindings: [],
+    connectorsLoading: false,
+    connectorAuthProgress: null,
   };
 }
 
@@ -1734,4 +1788,24 @@ export type ModesSlice = Pick<
   | "applySwarmRun"
   | "discardSwarmRun"
   | "handleModeProgressEvent"
+>;
+
+export type ConnectorsSlice = Pick<
+  AppActions,
+  | "loadConnectorsOverview"
+  | "startConnectorOauth"
+  | "connectConnectorSecret"
+  | "importConnectorLocal"
+  | "cancelConnectorAuth"
+  | "testConnectorAccount"
+  | "updateConnectorAccount"
+  | "deleteConnectorAccount"
+  | "upsertConnectorBinding"
+  | "deleteConnectorBinding"
+  | "listConnectorTools"
+  | "handleConnectorStatusChanged"
+  | "handleConnectorAuthProgress"
+  | "clearConnectorAuthProgress"
+  | "subscribeConnectorStatusEvents"
+  | "subscribeConnectorAuthProgress"
 >;

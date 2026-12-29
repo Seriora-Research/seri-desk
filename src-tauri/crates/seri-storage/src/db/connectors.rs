@@ -1,0 +1,660 @@
+use rusqlite::{params, OptionalExtension, Row};
+use uuid::Uuid;
+
+use crate::error::StorageError;
+use crate::models::{
+    ConnectorAccountRecord, ConnectorBindingKind, ConnectorBindingRecord,
+    ConnectorSessionLinkRecord, CreateConnectorAccountInput, UpdateConnectorAccountInput,
+    UpsertConnectorBindingInput, UpsertConnectorSessionLinkInput,
+};
+use crate::redact::redact_text;
+
+use super::{now_ms, Database};
+
+const MAX_CONNECTOR_LABEL_CHARS: usize = 80;
+
+fn map_account_row(row: &Row<'_>) -> rusqlite::Result<ConnectorAccountRecord> {
+    Ok(ConnectorAccountRecord {
+        id: row.get(0)?,
+        connector_id: row.get(1)?,
+        label: row.get(2)?,
+        auth_kind: row.get(3)?,
+        secret_id: row.get(4)?,
+        masked_hint: row.get(5)?,
+        external_identity_json: row.get(6)?,
+        config_json: row.get(7)?,
+        enabled: row.get::<_, i64>(8)? != 0,
+        status: row.get(9)?,
+        last_error: row.get(10)?,
+        created_at_ms: row.get(11)?,
+        updated_at_ms: row.get(12)?,
+    })
+}
+
+fn map_binding_row(row: &Row<'_>) -> rusqlite::Result<ConnectorBindingRecord> {
+    let raw_kind: String = row.get(3)?;
+    let kind = ConnectorBindingKind::from_db_str(&raw_kind).ok_or_else(|| {
+        rusqlite::Error::FromSqlConversionFailure(
+            3,
+            rusqlite::types::Type::Text,
+            format!("invalid connector binding kind '{raw_kind}'").into(),
+        )
+    })?;
+    Ok(ConnectorBindingRecord {
+        id: row.get(0)?,
+        account_id: row.get(1)?,
+        project_id: row.get(2)?,
+        kind,
+        enabled: row.get::<_, i64>(4)? != 0,
+        external_scope_json: row.get(5)?,
+        routing_policy_json: row.get(6)?,
+        created_at_ms: row.get(7)?,
+        updated_at_ms: row.get(8)?,
+    })
+}
+
+fn map_session_link_row(row: &Row<'_>) -> rusqlite::Result<ConnectorSessionLinkRecord> {
+    Ok(ConnectorSessionLinkRecord {
+        account_id: row.get(0)?,
+        external_chat_id: row.get(1)?,
+        external_thread_id: row.get(2)?,
+        binding_id: row.get(3)?,
+        session_id: row.get(4)?,
+        last_inbound_msg_id: row.get(5)?,
+        last_outbound_msg_id: row.get(6)?,
+        updated_at_ms: row.get(7)?,
+    })
+}
+
+fn normalize_label(raw: &str) -> Result<String, StorageError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(StorageError::InvalidInput(
+            "connector account label must not be empty".to_string(),
+        ));
+    }
+    if trimmed.chars().count() > MAX_CONNECTOR_LABEL_CHARS {
+        return Err(StorageError::InvalidInput(format!(
+            "connector account label exceeds {MAX_CONNECTOR_LABEL_CHARS} characters"
+        )));
+    }
+    Ok(redact_text(trimmed).text)
+}
+
+fn sanitize_json_object(raw: &str, field: &str) -> Result<String, StorageError> {
+    let trimmed = raw.trim();
+    let candidate = if trimmed.is_empty() { "{}" } else { trimmed };
+    let parsed: serde_json::Value = serde_json::from_str(candidate)
+        .map_err(|err| StorageError::InvalidInput(format!("invalid JSON for {field}: {err}")))?;
+    if !parsed.is_object() {
+        return Err(StorageError::InvalidInput(format!(
+            "{field} must be a JSON object"
+        )));
+    }
+    let redacted = redact_text(candidate).text;
+    Ok(redacted)
+}
+
+impl Database {
+    pub fn list_connector_accounts(&self) -> Result<Vec<ConnectorAccountRecord>, StorageError> {
+        let conn = self.read_lock()?;
+        let mut stmt = conn.prepare(
+            "SELECT id, connector_id, label, auth_kind, secret_id, masked_hint,
+                    external_identity_json, config_json, enabled, status, last_error,
+                    created_at_ms, updated_at_ms
+             FROM connector_accounts
+             ORDER BY created_at_ms ASC, id ASC",
+        )?;
+        let rows = stmt.query_map([], map_account_row)?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+    }
+
+    pub fn get_connector_account(
+        &self,
+        id: &str,
+    ) -> Result<Option<ConnectorAccountRecord>, StorageError> {
+        let conn = self.read_lock()?;
+        conn.query_row(
+            "SELECT id, connector_id, label, auth_kind, secret_id, masked_hint,
+                    external_identity_json, config_json, enabled, status, last_error,
+                    created_at_ms, updated_at_ms
+             FROM connector_accounts
+             WHERE id = ?1",
+            params![id],
+            map_account_row,
+        )
+        .optional()
+        .map_err(Into::into)
+    }
+
+    pub fn create_connector_account(
+        &self,
+        input: CreateConnectorAccountInput,
+    ) -> Result<ConnectorAccountRecord, StorageError> {
+        let connector_id = input.connector_id.trim();
+        if connector_id.is_empty() {
+            return Err(StorageError::InvalidInput(
+                "connector_id must not be empty".to_string(),
+            ));
+        }
+        let secret_id = input.secret_id.trim();
+        if secret_id.is_empty() {
+            return Err(StorageError::InvalidInput(
+                "secret_id must not be empty".to_string(),
+            ));
+        }
+        let label = normalize_label(&input.label)?;
+        let external_identity_json =
+            sanitize_json_object(&input.external_identity_json, "external_identity_json")?;
+        let config_json = sanitize_json_object(&input.config_json, "config_json")?;
+        let id = input
+            .id
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| Uuid::new_v4().to_string());
+        let now = now_ms();
+        let masked_hint = input.masked_hint.map(|h| redact_text(&h).text);
+        let status = if input.status.trim().is_empty() {
+            "connected".to_string()
+        } else {
+            input.status.trim().to_string()
+        };
+
+        let conn = self.lock()?;
+        conn.execute(
+            "INSERT INTO connector_accounts
+                (id, connector_id, label, auth_kind, secret_id, masked_hint,
+                 external_identity_json, config_json, enabled, status, last_error,
+                 created_at_ms, updated_at_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, NULL, ?11, ?11)",
+            params![
+                id,
+                connector_id,
+                label,
+                input.auth_kind.trim(),
+                secret_id,
+                masked_hint,
+                external_identity_json,
+                config_json,
+                i64::from(input.enabled),
+                status,
+                now,
+            ],
+        )?;
+        drop(conn);
+        self.get_connector_account(&id)?.ok_or_else(|| {
+            StorageError::NotFound(format!("connector account '{id}' missing after insert"))
+        })
+    }
+
+    pub fn update_connector_account(
+        &self,
+        id: &str,
+        input: UpdateConnectorAccountInput,
+    ) -> Result<ConnectorAccountRecord, StorageError> {
+        let existing = self
+            .get_connector_account(id)?
+            .ok_or_else(|| StorageError::NotFound(format!("connector account '{id}' not found")))?;
+
+        let label = match input.label {
+            Some(l) => normalize_label(&l)?,
+            None => existing.label,
+        };
+        let masked_hint = match input.masked_hint {
+            Some(hint) => hint.map(|h| redact_text(&h).text),
+            None => existing.masked_hint,
+        };
+        let external_identity_json = match input.external_identity_json {
+            Some(raw) => sanitize_json_object(&raw, "external_identity_json")?,
+            None => existing.external_identity_json,
+        };
+        let config_json = match input.config_json {
+            Some(raw) => sanitize_json_object(&raw, "config_json")?,
+            None => existing.config_json,
+        };
+        let enabled = input.enabled.unwrap_or(existing.enabled);
+        let status = input
+            .status
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(existing.status);
+        let last_error = match input.last_error {
+            Some(err) => err.map(|e| redact_text(&e).text),
+            None => existing.last_error,
+        };
+        let now = now_ms();
+
+        let conn = self.lock()?;
+        conn.execute(
+            "UPDATE connector_accounts
+             SET label = ?2,
+                 masked_hint = ?3,
+                 external_identity_json = ?4,
+                 config_json = ?5,
+                 enabled = ?6,
+                 status = ?7,
+                 last_error = ?8,
+                 updated_at_ms = ?9
+             WHERE id = ?1",
+            params![
+                id,
+                label,
+                masked_hint,
+                external_identity_json,
+                config_json,
+                i64::from(enabled),
+                status,
+                last_error,
+                now,
+            ],
+        )?;
+        drop(conn);
+        self.get_connector_account(id)?.ok_or_else(|| {
+            StorageError::NotFound(format!("connector account '{id}' missing after update"))
+        })
+    }
+
+    pub fn set_connector_account_status(
+        &self,
+        id: &str,
+        status: &str,
+        last_error: Option<&str>,
+    ) -> Result<(), StorageError> {
+        let now = now_ms();
+        let redacted_err = last_error.map(|e| redact_text(e).text);
+        let conn = self.lock()?;
+        conn.execute(
+            "UPDATE connector_accounts
+             SET status = ?2, last_error = ?3, updated_at_ms = ?4
+             WHERE id = ?1",
+            params![id, status.trim(), redacted_err, now],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_connector_account(&self, id: &str) -> Result<bool, StorageError> {
+        let conn = self.lock()?;
+        let affected = conn.execute("DELETE FROM connector_accounts WHERE id = ?1", params![id])?;
+        Ok(affected > 0)
+    }
+
+    pub fn list_connector_bindings(&self) -> Result<Vec<ConnectorBindingRecord>, StorageError> {
+        let conn = self.read_lock()?;
+        let mut stmt = conn.prepare(
+            "SELECT id, account_id, project_id, kind, enabled,
+                    external_scope_json, routing_policy_json, created_at_ms, updated_at_ms
+             FROM connector_bindings
+             ORDER BY created_at_ms ASC, id ASC",
+        )?;
+        let rows = stmt.query_map([], map_binding_row)?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+    }
+
+    pub fn list_connector_bindings_for_project(
+        &self,
+        project_id: &str,
+    ) -> Result<Vec<ConnectorBindingRecord>, StorageError> {
+        let conn = self.read_lock()?;
+        let mut stmt = conn.prepare(
+            "SELECT id, account_id, project_id, kind, enabled,
+                    external_scope_json, routing_policy_json, created_at_ms, updated_at_ms
+             FROM connector_bindings
+             WHERE project_id = ?1
+             ORDER BY created_at_ms ASC, id ASC",
+        )?;
+        let rows = stmt.query_map(params![project_id], map_binding_row)?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+    }
+
+    pub fn list_connector_bindings_for_account(
+        &self,
+        account_id: &str,
+    ) -> Result<Vec<ConnectorBindingRecord>, StorageError> {
+        let conn = self.read_lock()?;
+        let mut stmt = conn.prepare(
+            "SELECT id, account_id, project_id, kind, enabled,
+                    external_scope_json, routing_policy_json, created_at_ms, updated_at_ms
+             FROM connector_bindings
+             WHERE account_id = ?1
+             ORDER BY created_at_ms ASC, id ASC",
+        )?;
+        let rows = stmt.query_map(params![account_id], map_binding_row)?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+    }
+
+    pub fn upsert_connector_binding(
+        &self,
+        input: UpsertConnectorBindingInput,
+    ) -> Result<ConnectorBindingRecord, StorageError> {
+        let external_scope_json =
+            sanitize_json_object(&input.external_scope_json, "external_scope_json")?;
+        let routing_policy_json =
+            sanitize_json_object(&input.routing_policy_json, "routing_policy_json")?;
+        let now = now_ms();
+        let conn = self.lock()?;
+
+        let resolved_id = if let Some(explicit) = input.id.filter(|s| !s.trim().is_empty()) {
+            explicit
+        } else {
+            let existing_id: Option<String> = conn
+                .query_row(
+                    "SELECT id FROM connector_bindings
+                     WHERE account_id = ?1 AND project_id = ?2 AND kind = ?3
+                     LIMIT 1",
+                    params![input.account_id, input.project_id, input.kind.as_str()],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            existing_id.unwrap_or_else(|| Uuid::new_v4().to_string())
+        };
+
+        conn.execute(
+            "INSERT INTO connector_bindings
+                (id, account_id, project_id, kind, enabled,
+                 external_scope_json, routing_policy_json, created_at_ms, updated_at_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8)
+             ON CONFLICT(id) DO UPDATE SET
+                 account_id = excluded.account_id,
+                 project_id = excluded.project_id,
+                 kind = excluded.kind,
+                 enabled = excluded.enabled,
+                 external_scope_json = excluded.external_scope_json,
+                 routing_policy_json = excluded.routing_policy_json,
+                 updated_at_ms = excluded.updated_at_ms",
+            params![
+                resolved_id,
+                input.account_id,
+                input.project_id,
+                input.kind.as_str(),
+                i64::from(input.enabled),
+                external_scope_json,
+                routing_policy_json,
+                now,
+            ],
+        )?;
+        let record = conn.query_row(
+            "SELECT id, account_id, project_id, kind, enabled,
+                    external_scope_json, routing_policy_json, created_at_ms, updated_at_ms
+             FROM connector_bindings
+             WHERE id = ?1",
+            params![resolved_id],
+            map_binding_row,
+        )?;
+        Ok(record)
+    }
+
+    pub fn delete_connector_binding(&self, id: &str) -> Result<bool, StorageError> {
+        let conn = self.lock()?;
+        let affected = conn.execute("DELETE FROM connector_bindings WHERE id = ?1", params![id])?;
+        Ok(affected > 0)
+    }
+
+    pub fn get_connector_session_link(
+        &self,
+        account_id: &str,
+        external_chat_id: &str,
+        external_thread_id: &str,
+    ) -> Result<Option<ConnectorSessionLinkRecord>, StorageError> {
+        let conn = self.read_lock()?;
+        conn.query_row(
+            "SELECT account_id, external_chat_id, external_thread_id, binding_id,
+                    session_id, last_inbound_msg_id, last_outbound_msg_id, updated_at_ms
+             FROM connector_session_links
+             WHERE account_id = ?1 AND external_chat_id = ?2 AND external_thread_id = ?3",
+            params![account_id, external_chat_id, external_thread_id],
+            map_session_link_row,
+        )
+        .optional()
+        .map_err(Into::into)
+    }
+
+    pub fn get_connector_session_link_by_session(
+        &self,
+        session_id: &str,
+    ) -> Result<Option<ConnectorSessionLinkRecord>, StorageError> {
+        let conn = self.read_lock()?;
+        conn.query_row(
+            "SELECT account_id, external_chat_id, external_thread_id, binding_id,
+                    session_id, last_inbound_msg_id, last_outbound_msg_id, updated_at_ms
+             FROM connector_session_links
+             WHERE session_id = ?1
+             ORDER BY updated_at_ms DESC
+             LIMIT 1",
+            params![session_id],
+            map_session_link_row,
+        )
+        .optional()
+        .map_err(Into::into)
+    }
+
+    pub fn list_connector_session_links(
+        &self,
+    ) -> Result<Vec<ConnectorSessionLinkRecord>, StorageError> {
+        let conn = self.read_lock()?;
+        let mut stmt = conn.prepare(
+            "SELECT account_id, external_chat_id, external_thread_id, binding_id,
+                    session_id, last_inbound_msg_id, last_outbound_msg_id, updated_at_ms
+             FROM connector_session_links
+             ORDER BY updated_at_ms DESC",
+        )?;
+        let rows = stmt.query_map([], map_session_link_row)?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+    }
+
+    pub fn upsert_connector_session_link(
+        &self,
+        input: UpsertConnectorSessionLinkInput,
+    ) -> Result<ConnectorSessionLinkRecord, StorageError> {
+        let now = now_ms();
+        let conn = self.lock()?;
+        conn.execute(
+            "INSERT INTO connector_session_links
+                (account_id, external_chat_id, external_thread_id, binding_id,
+                 session_id, last_inbound_msg_id, last_outbound_msg_id, updated_at_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+             ON CONFLICT(account_id, external_chat_id, external_thread_id) DO UPDATE SET
+                 binding_id = excluded.binding_id,
+                 session_id = excluded.session_id,
+                 last_inbound_msg_id = COALESCE(excluded.last_inbound_msg_id, connector_session_links.last_inbound_msg_id),
+                 last_outbound_msg_id = COALESCE(excluded.last_outbound_msg_id, connector_session_links.last_outbound_msg_id),
+                 updated_at_ms = excluded.updated_at_ms",
+            params![
+                input.account_id,
+                input.external_chat_id,
+                input.external_thread_id,
+                input.binding_id,
+                input.session_id,
+                input.last_inbound_msg_id,
+                input.last_outbound_msg_id,
+                now,
+            ],
+        )?;
+        drop(conn);
+        self.get_connector_session_link(
+            &input.account_id,
+            &input.external_chat_id,
+            &input.external_thread_id,
+        )?
+        .ok_or_else(|| StorageError::NotFound("connector session link missing after upsert".into()))
+    }
+
+    pub fn delete_connector_session_link_by_session(
+        &self,
+        session_id: &str,
+    ) -> Result<usize, StorageError> {
+        let conn = self.lock()?;
+        let affected = conn.execute(
+            "DELETE FROM connector_session_links WHERE session_id = ?1",
+            params![session_id],
+        )?;
+        Ok(affected)
+    }
+
+    pub fn get_connector_cursor(
+        &self,
+        account_id: &str,
+        cursor_key: &str,
+    ) -> Result<Option<String>, StorageError> {
+        let conn = self.read_lock()?;
+        conn.query_row(
+            "SELECT cursor_value FROM connector_cursors WHERE account_id = ?1 AND cursor_key = ?2",
+            params![account_id, cursor_key],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(Into::into)
+    }
+
+    pub fn set_connector_cursor(
+        &self,
+        account_id: &str,
+        cursor_key: &str,
+        cursor_value: &str,
+    ) -> Result<(), StorageError> {
+        let now = now_ms();
+        let conn = self.lock()?;
+        conn.execute(
+            "INSERT INTO connector_cursors (account_id, cursor_key, cursor_value, updated_at_ms)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(account_id, cursor_key) DO UPDATE SET
+                 cursor_value = excluded.cursor_value,
+                 updated_at_ms = excluded.updated_at_ms",
+            params![account_id, cursor_key, cursor_value, now],
+        )?;
+        Ok(())
+    }
+
+    /// Atomically records an inbound external event ID. Returns `true` if this is the first
+    /// time the event was observed, or `false` if it is a duplicate.
+    pub fn record_connector_event_if_new(
+        &self,
+        account_id: &str,
+        external_event_id: &str,
+        ttl_ms: i64,
+    ) -> Result<bool, StorageError> {
+        let now = now_ms();
+        let expires_at = now.saturating_add(ttl_ms.max(60_000));
+        let conn = self.lock()?;
+        let inserted = conn.execute(
+            "INSERT OR IGNORE INTO connector_dedupe
+                (account_id, external_event_id, received_at_ms, expires_at_ms)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![account_id, external_event_id, now, expires_at],
+        )?;
+        Ok(inserted == 1)
+    }
+
+    pub fn prune_expired_connector_dedupe(&self) -> Result<usize, StorageError> {
+        let now = now_ms();
+        let conn = self.lock()?;
+        let deleted = conn.execute(
+            "DELETE FROM connector_dedupe WHERE expires_at_ms <= ?1",
+            params![now],
+        )?;
+        Ok(deleted)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::GENERAL_PROJECT_ID;
+
+    #[test]
+    fn connector_accounts_bindings_links_cursors_and_dedupe_roundtrip() {
+        let db = Database::open_in_memory().unwrap();
+
+        let account = db
+            .create_connector_account(CreateConnectorAccountInput {
+                id: None,
+                connector_id: "linear".to_string(),
+                label: "Work Linear".to_string(),
+                auth_kind: "mcp-oauth".to_string(),
+                secret_id: "conn-linear-1".to_string(),
+                masked_hint: Some("OAuth".to_string()),
+                external_identity_json: r#"{"workspace":"Seriora"}"#.to_string(),
+                config_json: r#"{"mcpUrl":"https://mcp.linear.app/mcp"}"#.to_string(),
+                enabled: true,
+                status: "connected".to_string(),
+            })
+            .unwrap();
+        assert_eq!(db.list_connector_accounts().unwrap().len(), 1);
+
+        let binding = db
+            .upsert_connector_binding(UpsertConnectorBindingInput {
+                id: None,
+                account_id: account.id.clone(),
+                project_id: GENERAL_PROJECT_ID.to_string(),
+                kind: ConnectorBindingKind::Tools,
+                enabled: true,
+                external_scope_json: "{}".to_string(),
+                routing_policy_json: "{}".to_string(),
+            })
+            .unwrap();
+        assert_eq!(binding.kind, ConnectorBindingKind::Tools);
+
+        // Second upsert for same (account, project, kind) updates in place.
+        let updated_binding = db
+            .upsert_connector_binding(UpsertConnectorBindingInput {
+                id: None,
+                account_id: account.id.clone(),
+                project_id: GENERAL_PROJECT_ID.to_string(),
+                kind: ConnectorBindingKind::Tools,
+                enabled: false,
+                external_scope_json: r#"{"readOnly":true}"#.to_string(),
+                routing_policy_json: "{}".to_string(),
+            })
+            .unwrap();
+        assert_eq!(updated_binding.id, binding.id);
+        assert!(!updated_binding.enabled);
+
+        let session = db
+            .create_session(crate::models::CreateSessionInput {
+                project_id: GENERAL_PROJECT_ID.to_string(),
+                title: Some("Bridged Chat".to_string()),
+            })
+            .unwrap();
+        let link = db
+            .upsert_connector_session_link(UpsertConnectorSessionLinkInput {
+                account_id: account.id.clone(),
+                external_chat_id: "chat-42".to_string(),
+                external_thread_id: "thread-1".to_string(),
+                binding_id: binding.id.clone(),
+                session_id: session.id.clone(),
+                last_inbound_msg_id: Some("m-1".to_string()),
+                last_outbound_msg_id: None,
+            })
+            .unwrap();
+        assert_eq!(link.session_id, session.id);
+        assert_eq!(
+            db.get_connector_session_link_by_session(&session.id)
+                .unwrap()
+                .unwrap()
+                .external_chat_id,
+            "chat-42"
+        );
+
+        db.set_connector_cursor(&account.id, "update_id", "9001")
+            .unwrap();
+        assert_eq!(
+            db.get_connector_cursor(&account.id, "update_id")
+                .unwrap()
+                .as_deref(),
+            Some("9001")
+        );
+
+        assert!(db
+            .record_connector_event_if_new(&account.id, "evt-1", 60_000)
+            .unwrap());
+        assert!(!db
+            .record_connector_event_if_new(&account.id, "evt-1", 60_000)
+            .unwrap());
+
+        // Cascade delete cleans up bindings, links, cursors, and dedupe rows.
+        assert!(db.delete_connector_account(&account.id).unwrap());
+        assert!(db.list_connector_bindings().unwrap().is_empty());
+        assert!(db.list_connector_session_links().unwrap().is_empty());
+        assert!(db
+            .get_connector_cursor(&account.id, "update_id")
+            .unwrap()
+            .is_none());
+    }
+}

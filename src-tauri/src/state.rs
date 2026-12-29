@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::Instant;
 
 use serde::Serialize;
+use seri_connectors::ConnectorRegistry;
 use seri_core::{
     CompactionHold, InterruptGate, InterruptRequest, SessionCoordinator, SessionMessageQueue,
     SessionTurnRegistry, ToolSequenceTrace, TrajectoryRecorder, TurnEvent,
@@ -237,6 +238,8 @@ pub struct AppState {
     pub policies: PolicyStore,
     pub plugins: PluginManager,
     pub mcp: McpClient,
+    pub connectors_registry: Arc<ConnectorRegistry>,
+    pub connector_auth_cancels: Arc<Mutex<HashMap<String, CancellationToken>>>,
     pub acp: AcpRuntimeManager,
     pub lsp: Arc<LspManager>,
     pub browser: Arc<BrowserManager>,
@@ -306,6 +309,7 @@ impl AppState {
         let policies = PolicyStore::from_policies_dir(data_dir.join("policies"));
         let plugins = PluginManager::new(data_dir.join("plugins"));
         let mcp = McpClient::with_oauth(&oauth).allow_http_loopback(true);
+        let connectors_registry = Arc::new(ConnectorRegistry::with_builtins());
         let acp = AcpRuntimeManager::new();
         let lsp_config = db
             .get_setting(LSP_CONFIG_SETTING_KEY)
@@ -402,6 +406,8 @@ impl AppState {
             policies,
             plugins,
             mcp,
+            connectors_registry,
+            connector_auth_cancels: Arc::new(Mutex::new(HashMap::new())),
             acp,
             lsp,
             browser,

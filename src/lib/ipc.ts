@@ -28,6 +28,14 @@ import {
   type CodexOAuthConfig,
   type CompactionOutcomeView,
   type CompiledReflexDraft_Serialize,
+  type ConnectConnectorSecretInput_Deserialize,
+  type ConnectorAccountView_Serialize,
+  type ConnectorAuthProgressEvent_Deserialize,
+  type ConnectorBindingRecord,
+  type ConnectorHealthResult_Serialize,
+  type ConnectorOverview_Serialize,
+  type ConnectorStatusChangedEvent_Deserialize,
+  type ConnectorToolView,
   type CreateAgentSessionRequest_Deserialize,
   type CreateLocalEndpointInput,
   type CreateProjectInput,
@@ -45,6 +53,7 @@ import {
   type GraftArenaInput_Deserialize,
   type GrokOAuthConfig,
   type HooksTrustStatusView_Serialize,
+  type ImportConnectorLocalInput_Deserialize,
   type InterruptResponse_Deserialize,
   type KeyValidationResult_Serialize,
   type LocalEndpointDiscovery_Serialize,
@@ -105,6 +114,7 @@ import {
   type SessionSummary_Serialize,
   type SessionTranscriptView_Serialize,
   type SkillSummaryView_Serialize,
+  type StartConnectorOAuthInput_Deserialize,
   type StartPersistentRunInput_Deserialize,
   type StorageGcReport,
   type SubagentRoleRoutesView,
@@ -118,11 +128,13 @@ import {
   type TurnEvent_Deserialize,
   type UndoToMessageOutcome_Serialize,
   type UpdateCheckResult_Serialize,
+  type UpdateConnectorAccountCmdInput_Deserialize,
   type UpdateInstallResult_Serialize,
   type UpdateLocalEndpointInput_Deserialize,
   type UpdateProjectInput_Deserialize,
   type UpdateScheduleInput_Deserialize,
   type UpdateSessionAgentConfigRequest_Deserialize,
+  type UpsertConnectorBindingInput_Deserialize,
   type UpsertLocalModelOverrideInput_Deserialize,
   type VoiceConfigView_Serialize,
   type VoiceDownloadProgressEvent_Deserialize,
@@ -486,6 +498,33 @@ export interface DesktopClient {
   subscribeVoiceDownloadProgress(
     listener: (event: VoiceDownloadProgressEvent_Deserialize) => void,
   ): () => void;
+  listConnectorsOverview(): Promise<ConnectorOverview_Serialize>;
+  startConnectorOauth(
+    input: StartConnectorOAuthInput_Deserialize,
+  ): Promise<ConnectorAccountView_Serialize>;
+  connectConnectorSecret(
+    input: ConnectConnectorSecretInput_Deserialize,
+  ): Promise<ConnectorAccountView_Serialize>;
+  importConnectorLocal(
+    input: ImportConnectorLocalInput_Deserialize,
+  ): Promise<ConnectorAccountView_Serialize>;
+  cancelConnectorAuth(connectorId: string): Promise<boolean>;
+  testConnectorAccount(accountId: string): Promise<ConnectorHealthResult_Serialize>;
+  updateConnectorAccount(
+    input: UpdateConnectorAccountCmdInput_Deserialize,
+  ): Promise<ConnectorAccountView_Serialize>;
+  deleteConnectorAccount(accountId: string): Promise<boolean>;
+  upsertConnectorBinding(
+    input: UpsertConnectorBindingInput_Deserialize,
+  ): Promise<ConnectorBindingRecord>;
+  deleteConnectorBinding(bindingId: string): Promise<boolean>;
+  listConnectorTools(accountId: string): Promise<ConnectorToolView[]>;
+  subscribeConnectorStatusEvents(
+    listener: (event: ConnectorStatusChangedEvent_Deserialize) => void,
+  ): () => void;
+  subscribeConnectorAuthProgress(
+    listener: (event: ConnectorAuthProgressEvent_Deserialize) => void,
+  ): () => void;
 }
 
 export function isTauriRuntime(): boolean {
@@ -829,6 +868,27 @@ export function createTauriClient(): DesktopClient {
         "seri:voice-download-progress",
         listener,
       ),
+    listConnectorsOverview: () => commands.listConnectorsOverview(),
+    startConnectorOauth: (input) => commands.startConnectorOauth(input),
+    connectConnectorSecret: (input) => commands.connectConnectorSecret(input),
+    importConnectorLocal: (input) => commands.importConnectorLocal(input),
+    cancelConnectorAuth: (connectorId) => commands.cancelConnectorAuth(connectorId),
+    testConnectorAccount: (accountId) => commands.testConnectorAccount(accountId),
+    updateConnectorAccount: (input) => commands.updateConnectorAccount(input),
+    deleteConnectorAccount: (accountId) => commands.deleteConnectorAccount(accountId),
+    upsertConnectorBinding: (input) => commands.upsertConnectorBinding(input),
+    deleteConnectorBinding: (bindingId) => commands.deleteConnectorBinding(bindingId),
+    listConnectorTools: (accountId) => commands.listConnectorTools(accountId),
+    subscribeConnectorStatusEvents: (listener) =>
+      subscribeTauriEvent<ConnectorStatusChangedEvent_Deserialize>(
+        "seri:connector-status-changed",
+        listener,
+      ),
+    subscribeConnectorAuthProgress: (listener) =>
+      subscribeTauriEvent<ConnectorAuthProgressEvent_Deserialize>(
+        "seri:connector-auth-progress",
+        listener,
+      ),
   };
 }
 
@@ -870,7 +930,12 @@ function createLazyPreviewClient(): DesktopClient {
       if (typeof prop === "symbol" || prop === "then") {
         return Reflect.get(target, prop, receiver);
       }
-      if (prop === "subscribeVoiceSessionEvents" || prop === "subscribeVoiceDownloadProgress") {
+      if (
+        prop === "subscribeVoiceSessionEvents" ||
+        prop === "subscribeVoiceDownloadProgress" ||
+        prop === "subscribeConnectorStatusEvents" ||
+        prop === "subscribeConnectorAuthProgress"
+      ) {
         return (listener: (...args: unknown[]) => void) => {
           let disposed = false;
           let unsub: (() => void) | null = null;
