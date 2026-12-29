@@ -1,11 +1,11 @@
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex, RwLock, Weak};
 use std::time::Instant;
 
 use serde::Serialize;
-use seri_connectors::ConnectorRegistry;
+use seri_connectors::{ChatBridgeSupervisor, ConnectorRegistry};
 use seri_core::{
     CompactionHold, InterruptGate, InterruptRequest, SessionCoordinator, SessionMessageQueue,
     SessionTurnRegistry, ToolSequenceTrace, TrajectoryRecorder, TurnEvent,
@@ -239,6 +239,8 @@ pub struct AppState {
     pub plugins: PluginManager,
     pub mcp: McpClient,
     pub connectors_registry: Arc<ConnectorRegistry>,
+    pub connectors_supervisor: Option<Arc<ChatBridgeSupervisor>>,
+    pub connectors_supervisor_weak: Weak<ChatBridgeSupervisor>,
     pub connector_auth_cancels: Arc<Mutex<HashMap<String, CancellationToken>>>,
     pub acp: AcpRuntimeManager,
     pub lsp: Arc<LspManager>,
@@ -407,6 +409,8 @@ impl AppState {
             plugins,
             mcp,
             connectors_registry,
+            connectors_supervisor: None,
+            connectors_supervisor_weak: Weak::new(),
             connector_auth_cancels: Arc::new(Mutex::new(HashMap::new())),
             acp,
             lsp,
@@ -446,7 +450,43 @@ impl AppState {
         state
             .bg_processes
             .set_on_start_guard(Arc::new(move || Box::new(wl_for_bg.acquire())));
+
+        let mut state = state;
+        let allow_http_loopback = cfg!(debug_assertions)
+            || std::env::var("SERI_ALLOW_LOOPBACK_CONNECTORS")
+                .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+                .unwrap_or(false);
+        let supervisor = Arc::new_cyclic(|weak_sup| {
+            let mut bridge_state = state.clone();
+            bridge_state.connectors_supervisor = None;
+            bridge_state.connectors_supervisor_weak = weak_sup.clone();
+            let turn_bridge = Arc::new(crate::connectors::AppTurnDispatchBridge::new(bridge_state));
+            ChatBridgeSupervisor::new(
+                Arc::clone(&state.connectors_registry),
+                state.db.clone(),
+                Arc::clone(&state.secrets),
+                state.oauth.clone(),
+                state.mcp.clone(),
+                state.provider_client.http_client().clone(),
+                turn_bridge,
+                allow_http_loopback,
+            )
+        });
+        state.connectors_supervisor_weak = Arc::downgrade(&supervisor);
+        state.connectors_supervisor = Some(supervisor);
         Ok(state)
+    }
+
+    pub fn connectors_supervisor(&self) -> Option<Arc<ChatBridgeSupervisor>> {
+        self.connectors_supervisor
+            .clone()
+            .or_else(|| self.connectors_supervisor_weak.upgrade())
+    }
+
+    pub async fn reconcile_connectors(&self) {
+        if let Some(sup) = self.connectors_supervisor() {
+            sup.reconcile().await;
+        }
     }
 
     pub fn set_ui_event_emitter(&self, emitter: UiEventEmitter) {

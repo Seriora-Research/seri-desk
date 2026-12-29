@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use crate::builtins::builtin_native_connectors;
 use crate::descriptor::ConnectorDescriptor;
 use crate::presets::builtin_mcp_connectors;
 use crate::traits::Connector;
@@ -14,6 +15,9 @@ pub struct ConnectorRegistry {
 impl ConnectorRegistry {
     pub fn with_builtins() -> Self {
         let mut registry = Self::default();
+        for connector in builtin_native_connectors() {
+            registry.register(connector);
+        }
         for connector in builtin_mcp_connectors() {
             registry.register(connector);
         }
@@ -47,17 +51,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn builtin_registry_exposes_declarative_mcp_presets_with_unique_ids() {
+    fn builtin_registry_exposes_declarative_mcp_and_native_connectors_with_unique_ids() {
         let reg = ConnectorRegistry::with_builtins();
         let descs = reg.descriptors();
-        assert!(descs.len() >= 4);
+        assert!(descs.len() >= 5);
+        assert!(reg.get("telegram").is_some());
         assert!(reg.get("linear").is_some());
         assert!(reg.get("notion").is_some());
         assert!(reg.get("github").is_some());
         assert!(reg.get("sentry").is_some());
+        assert!(reg.get("telegram").unwrap().as_channel().is_some());
+        assert!(reg
+            .get("telegram")
+            .unwrap()
+            .as_approval_renderer()
+            .is_some());
         for desc in &descs {
             assert!(!desc.auth_modes.is_empty());
-            assert!(desc.capabilities.tools);
         }
     }
 }

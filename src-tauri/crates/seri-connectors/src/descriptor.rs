@@ -302,6 +302,12 @@ pub enum ConnectorAuthProgressEvent {
         code: String,
         deep_link_url: Option<String>,
     },
+    PairingCandidateReceived {
+        account_id: String,
+        connector_id: String,
+        sender_id: String,
+        sender_display_name: Option<String>,
+    },
     Completed {
         connector_id: String,
         account_id: String,
