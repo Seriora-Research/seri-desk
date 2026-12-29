@@ -189,4 +189,88 @@ describe("IntegrationsSettings descriptor-driven UI", () => {
     expect(store.getState().connectorAccounts[0]?.connectorId).toBe("whatsapp");
     expect(await screen.findByTestId("bridges-header-pill")).toHaveTextContent("1 bridge");
   });
+
+  it("eliminates Integrations vs Custom MCP ambiguity across all managed connectors", async () => {
+    const client = createPreviewClient({
+      mcpServersByProject: {
+        general: [
+          {
+            name: "linear-manual",
+            transportKind: "http",
+            displayTarget: "https://mcp.linear.app/mcp",
+            source: "user",
+            enabled: true,
+            removable: true,
+            approvedStdio: true,
+            toolCount: 2,
+            tools: [],
+          },
+        ],
+      },
+      mcpRegistryEntries: [
+        {
+          registryName: "com.notion/mcp",
+          suggestedName: "notion-remote",
+          title: "Notion MCP",
+          description: "Official Notion remote MCP server",
+          version: "1.0.0",
+          websiteUrl: "https://notion.so",
+          transportKind: "http",
+          url: "https://mcp.notion.com/mcp",
+          command: null,
+          args: [],
+          fields: [],
+        },
+      ],
+    });
+    const store = createAppStore(client);
+    render(<App store={store} />);
+
+    fireEvent.click(await screen.findByTestId("settings-btn"));
+    const modal = await screen.findByTestId("settings-modal");
+    fireEvent.click(within(modal).getByTestId("settings-nav-integrations"));
+
+    // Connect Linear in Integrations first.
+    fireEvent.click(await within(modal).findByTestId("connector-connect-btn-linear"));
+    const setup = await within(modal).findByTestId("connector-setup-linear");
+    fireEvent.click(within(setup).getByTestId("connector-oauth-launch-btn"));
+    await waitFor(() => {
+      expect(store.getState().connectorAccounts).toHaveLength(1);
+    });
+    fireEvent.click(await within(modal).findByTestId("connector-config-back"));
+
+    // Minimal footer row navigates straight to Extensions -> Plugins & Custom MCP.
+    fireEvent.click(await within(modal).findByTestId("integrations-open-custom-mcp-btn"));
+    const pluginsPanel = await within(modal).findByTestId("plugins-settings");
+    expect(within(modal).getByTestId("extensions-subtab-plugins")).toHaveTextContent(
+      "Plugins & Custom MCP",
+    );
+
+    // Existing manual HTTP MCP server duplicating a connected Integration gets a subtle badge.
+    expect(
+      await within(pluginsPanel).findByTestId("mcp-duplicate-badge-linear-manual"),
+    ).toHaveTextContent("Also in Integrations");
+
+    // Typing any built-in connector URL in Add MCP surfaces a 1-line inline Integrations hint.
+    fireEvent.click(within(pluginsPanel).getByTestId("mcp-add-toggle"));
+    const urlInput = within(pluginsPanel).getByTestId("mcp-url-input");
+    fireEvent.change(urlInput, { target: { value: "https://mcp.notion.com/mcp" } });
+    expect(within(pluginsPanel).getByTestId("mcp-overlap-notice")).toHaveTextContent(
+      "Notion supports 1-click setup in Integrations.",
+    );
+
+    // Typing an already-connected connector URL warns against duplicating tools.
+    fireEvent.change(urlInput, { target: { value: "https://mcp.linear.app/mcp/readonly" } });
+    expect(within(pluginsPanel).getByTestId("mcp-overlap-notice")).toHaveTextContent(
+      "Linear is already connected in Integrations.",
+    );
+
+    // Registry results matching a managed connector offer a direct Integrations handoff.
+    fireEvent.click(within(pluginsPanel).getByTestId("plugins-tab-registry"));
+    const integrationsBtn = await within(pluginsPanel).findByTestId(
+      "mcp-registry-integrations-notion-remote",
+    );
+    fireEvent.click(integrationsBtn);
+    expect(await within(modal).findByTestId("integrations-settings")).toBeInTheDocument();
+  });
 });
