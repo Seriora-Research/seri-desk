@@ -1105,6 +1105,7 @@ async fn mcp_http_tools_are_discovered_exposed_and_invoked_end_to_end_in_turn() 
         base_request,
         config: turn_config,
         compaction_hold: None,
+        steering: None,
     };
 
     let interrupts_for_reply = Arc::clone(&state.interrupts);

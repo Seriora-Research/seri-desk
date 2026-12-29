@@ -17,7 +17,7 @@ import {
 } from "lucide-react";
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import type { ModeLaneState } from "../../bindings/tauri";
-import { Button } from "../../components/ui";
+import { Button, ConfirmDialog } from "../../components/ui";
 import { ElapsedClock } from "../../lib/relativeTime";
 import { useAppSelector, useLiveStreamSelector } from "../../stores/appStore";
 import { DiffViewer } from "../artifacts/DiffViewer";
@@ -153,6 +153,7 @@ export const ArenaInlinePanel = memo(function ArenaInlinePanel({
   const [judgeModelKey, setJudgeModelKey] = useState<string>("");
   const [graftInstructions, setGraftInstructions] = useState("");
   const [graftStartedAtMs, setGraftStartedAtMs] = useState<number | null>(null);
+  const [discardConfirmOpen, setDiscardConfirmOpen] = useState(false);
 
   const customGraftRef = useRef<HTMLDivElement>(null);
   const graftDiffRef = useRef<HTMLDivElement>(null);
@@ -209,6 +210,12 @@ export const ArenaInlinePanel = memo(function ArenaInlinePanel({
     });
     return () => window.cancelAnimationFrame(raf);
   }, [selectedLaneId]);
+
+  useEffect(() => {
+    if (!run || isRunning || appliedNotice) {
+      setDiscardConfirmOpen(false);
+    }
+  }, [run, isRunning, appliedNotice]);
 
   if ((!isRunning && !run) || (dismissed && !isRunning)) {
     return null;
@@ -341,7 +348,7 @@ export const ArenaInlinePanel = memo(function ArenaInlinePanel({
                   type="button"
                   data-testid="arena-inline-discard-btn"
                   disabled={arenaApplying || arenaGrafting}
-                  onClick={() => void discardArenaRun(sessionId)}
+                  onClick={() => setDiscardConfirmOpen(true)}
                   className="ds-focus-ring inline-flex cursor-pointer items-center gap-1 rounded-[6px] px-1.5 py-1 text-[var(--ds-text-muted)] transition-colors hover:bg-[var(--ds-danger-bg)] hover:text-[var(--ds-danger-text)] disabled:opacity-40"
                 >
                   <Trash2 className="h-3 w-3" strokeWidth={1.6} />
@@ -890,6 +897,24 @@ export const ArenaInlinePanel = memo(function ArenaInlinePanel({
           </li>
         )}
       </ol>
+
+      <ConfirmDialog
+        open={discardConfirmOpen && Boolean(run) && !isRunning && !appliedNotice}
+        testId="discard-arena-dialog"
+        title="Discard Arena Run"
+        description="Are you sure you want to discard this Arena run and all contender diffs? This action cannot be undone."
+        confirmLabel="Discard"
+        confirmAriaLabel="Confirm discard Arena run"
+        busy={arenaApplying || arenaGrafting}
+        onCancel={() => setDiscardConfirmOpen(false)}
+        onConfirm={async () => {
+          try {
+            await discardArenaRun(sessionId);
+          } finally {
+            setDiscardConfirmOpen(false);
+          }
+        }}
+      />
     </section>
   );
 });

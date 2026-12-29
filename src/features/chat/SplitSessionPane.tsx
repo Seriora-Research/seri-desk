@@ -14,6 +14,7 @@ import {
 import { InterruptCard } from "../interrupts/InterruptCard";
 import type { SelectedModel, ToolActivityItem, TurnMetadata } from "./chatModels";
 import { MessageBubble, StreamingAssistantBubble } from "./MessageBubble";
+import { QueuedMessagesTray } from "./QueuedMessagesTray";
 import { buildFallbackMailRoute } from "./sessionMail";
 import { clampSplitPaneWidth } from "./splitPaneBounds";
 import { buildMergedTranscriptItems, type TranscriptRenderItem } from "./transcriptItems";
@@ -569,6 +570,10 @@ export function SplitSessionPane({ sessionId }: { sessionId: string }) {
             )}
           </div>
         )}
+      </div>
+
+      <div className="shrink-0 px-3 pb-2">
+        <QueuedMessagesTray sessionId={sessionId} />
       </div>
 
       <form

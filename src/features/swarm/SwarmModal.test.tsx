@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { App } from "../../App";
 import { createPreviewClient } from "../../lib/previewClient";
@@ -92,6 +92,26 @@ describe("Phase 15 Swarm Mode — /swarm slash, mailbox feed, sidebar nesting, S
     expect(screen.queryByTestId("swarm-prompt-input")).not.toBeInTheDocument();
     expect(screen.queryByTestId("swarm-launch-btn")).not.toBeInTheDocument();
     expect(screen.getByTestId("swarm-save-defaults-btn")).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => {
+      expect(screen.queryByTestId("swarm-modal")).not.toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByTestId("swarm-discard-btn"));
+    const discardDialog = await screen.findByTestId("discard-swarm-dialog");
+    expect(discardDialog).toHaveTextContent("Discard Swarm Run");
+    expect(screen.getByTestId("swarm-inline-panel")).toBeInTheDocument();
+
+    fireEvent.click(within(discardDialog).getByTestId("confirm-dialog-cancel"));
+    expect(screen.queryByTestId("discard-swarm-dialog")).not.toBeInTheDocument();
+    expect(screen.getByTestId("swarm-inline-panel")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId("swarm-discard-btn"));
+    const confirmDiscardDialog = await screen.findByTestId("discard-swarm-dialog");
+    fireEvent.click(within(confirmDiscardDialog).getByTestId("confirm-dialog-confirm"));
+    await waitFor(() => {
+      expect(screen.queryByTestId("swarm-inline-panel")).not.toBeInTheDocument();
+    });
   });
 
   it("launches 1-step via /swarm <task> and routes @worker mid-run steering into mailbox feed", async () => {
@@ -150,6 +170,15 @@ describe("Phase 15 Swarm Mode — /swarm slash, mailbox feed, sidebar nesting, S
       target: { value: "@ui Keep the invoice table borderless" },
     });
     fireEvent.click(screen.getByTestId("chat-send-btn"));
+
+    expect(await screen.findByTestId("queued-messages-tray")).toBeInTheDocument();
+    expect(screen.getByTestId("queued-messages-tray").textContent).toContain("@ui");
+    expect(screen.getByTestId("queued-messages-tray").textContent).toContain(
+      "Keep the invoice table borderless",
+    );
+
+    const earlyBtn = screen.getByRole("button", { name: "Send early" });
+    fireEvent.click(earlyBtn);
 
     await waitFor(() => {
       expect(screen.getByTestId("swarm-coordination-feed").textContent).toContain(

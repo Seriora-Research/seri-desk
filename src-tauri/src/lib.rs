@@ -54,6 +54,12 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             commands::load_session_transcript,
             commands::send_chat_message,
             commands::cancel_turn,
+            commands::list_queued_messages,
+            commands::enqueue_chat_message,
+            commands::update_queued_message,
+            commands::remove_queued_message,
+            commands::pop_next_queued_message,
+            commands::send_queued_message_early,
             commands::compact_session,
             commands::fork_session,
             commands::update_session_title,
@@ -237,6 +243,7 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
         .typ::<recovery::RecoveryStateSnapshot>()
         .typ::<recovery::WakeLockChangedPayload>()
         .typ::<seri_tools::BackgroundProcessSummary>()
+        .typ::<seri_core::SessionQueueChangedPayload>()
         .typ::<seri_voice::VoiceSessionEvent>()
         .typ::<seri_voice::VoiceDownloadProgressEvent>()
 }

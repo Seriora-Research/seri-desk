@@ -998,7 +998,8 @@ impl TrajectoryRecorder {
             | TurnEvent::TodoUpdated { .. }
             | TurnEvent::CompactionHeld { .. }
             | TurnEvent::MessageTrimmed { .. }
-            | TurnEvent::Warning { .. } => {}
+            | TurnEvent::Warning { .. }
+            | TurnEvent::UserMessageInjected { .. } => {}
         }
     }
 

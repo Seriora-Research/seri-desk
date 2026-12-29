@@ -154,6 +154,19 @@ describe("App desktop shell", () => {
 
     fireEvent.click(within(sessionList).getByRole("button", { name: "Delete Initial thread" }));
 
+    const deleteDialog = await screen.findByTestId("delete-conversation-dialog");
+    expect(deleteDialog).toHaveTextContent("Delete Conversation");
+    expect(deleteDialog).toHaveTextContent(/Initial thread.*cannot be undone/i);
+    expect(within(sessionList).getByRole("button", { name: "Initial thread" })).toBeInTheDocument();
+
+    fireEvent.click(within(deleteDialog).getByTestId("confirm-dialog-cancel"));
+    expect(screen.queryByTestId("delete-conversation-dialog")).not.toBeInTheDocument();
+    expect(within(sessionList).getByRole("button", { name: "Initial thread" })).toBeInTheDocument();
+
+    fireEvent.click(within(sessionList).getByRole("button", { name: "Delete Initial thread" }));
+    const confirmDeleteDialog = await screen.findByTestId("delete-conversation-dialog");
+    fireEvent.click(within(confirmDeleteDialog).getByTestId("confirm-dialog-confirm"));
+
     await waitFor(() => {
       expect(screen.queryByRole("button", { name: "Initial thread" })).not.toBeInTheDocument();
       expect(screen.getByTestId("active-session-title")).toHaveTextContent(
@@ -271,6 +284,7 @@ describe("App desktop shell", () => {
 
     const restoredRow = within(modal).getByTestId("project-settings-row-proj-alpha");
     fireEvent.click(within(restoredRow).getByRole("button", { name: "Delete Alpha v2" }));
+    expect(within(restoredRow).getByText("Deletes project and its chats.")).toBeInTheDocument();
     fireEvent.click(within(restoredRow).getByRole("button", { name: "Confirm delete Alpha v2" }));
 
     await waitFor(() => {
@@ -439,6 +453,16 @@ describe("App desktop shell", () => {
       expect(screen.getByTestId("session-working-sess-live")).toBeInTheDocument();
       expect(screen.queryByTestId("session-age-sess-live")).not.toBeInTheDocument();
     });
+
+    fireEvent.click(
+      within(screen.getByTestId("session-list")).getByRole("button", {
+        name: "Delete Live status thread",
+      }),
+    );
+    const activeDeleteDialog = await screen.findByTestId("delete-conversation-dialog");
+    expect(activeDeleteDialog).toHaveTextContent(/The active run will be stopped\./i);
+    fireEvent.click(within(activeDeleteDialog).getByTestId("confirm-dialog-cancel"));
+    expect(screen.queryByTestId("delete-conversation-dialog")).not.toBeInTheDocument();
   });
 
   it("opens Settings General and checks for updates when triggered from the system tray", async () => {

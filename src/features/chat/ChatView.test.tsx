@@ -203,14 +203,19 @@ describe("Minimalist Chat UI", () => {
 
       await waitFor(() => {
         expect(screen.getByTestId("chat-send-btn")).toBeInTheDocument();
-        expect(screen.getByTestId("turn-metadata")).toHaveTextContent("grok-4");
+        expect(screen.getByTestId("turn-metadata")).toHaveTextContent("420ms");
       });
 
       const meta = screen.getByTestId("turn-metadata");
-      expect(meta).toHaveTextContent("Grok Sub");
-      expect(meta).toHaveTextContent("120 in / 45 out");
-      expect(meta).toHaveTextContent("420ms");
-      expect(meta).toHaveTextContent("$0.0024");
+      const details = screen.getByTestId("turn-metadata-details");
+      expect(details).toHaveClass("opacity-0", "group-hover:opacity-100");
+      expect(details).not.toHaveTextContent("420ms");
+      expect(details).toHaveTextContent("Grok 4");
+      expect(details).toHaveTextContent("Grok Sub");
+      expect(details).toHaveTextContent("120 in / 45 out");
+      expect(details).toHaveTextContent("$0.0024");
+      expect(meta).not.toHaveTextContent("grok-4");
+      expect(screen.getByTitle("grok-4")).toHaveTextContent("Grok 4");
 
       expect(screen.getByText("ts")).toBeInTheDocument();
       expect(screen.getByRole("button", { name: "Copy code" })).toBeInTheDocument();

@@ -24,6 +24,7 @@ function makeStream(overrides: Partial<ActiveStreamState> = {}): ActiveStreamSta
     errorMessage: null,
     optimisticUserText: null,
     optimisticAttachments: [],
+    injectedSegments: [],
     lastUsage: null,
     lastCost: null,
     servedProvider: null,

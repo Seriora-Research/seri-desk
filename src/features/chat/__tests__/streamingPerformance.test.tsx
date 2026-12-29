@@ -79,6 +79,7 @@ describe("streaming UI performance optimizations", () => {
           errorMessage: null,
           optimisticUserText: null,
           optimisticAttachments: [],
+          injectedSegments: [],
           lastUsage: null,
           lastCost: null,
           servedProvider: null,

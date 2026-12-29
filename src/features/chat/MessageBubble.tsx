@@ -294,16 +294,19 @@ function TurnFooter({
   const hasTimestamp = createdAtMs > 0;
 
   const primaryItems: { id: string; text: string }[] = [];
-  const secondaryItems: { id: string; text: string }[] = [];
+  const secondaryItems: { id: string; text: string; title?: string }[] = [];
   if (meta) {
-    const primaryLabel = meta.modelDisplayName || meta.modelId;
-    primaryItems.push({ id: "model", text: primaryLabel });
     if (meta.latencyMs !== null) {
       primaryItems.push({ id: "latency", text: formatLatency(meta.latencyMs) });
     }
 
-    if (meta.modelDisplayName && meta.modelDisplayName !== meta.modelId) {
-      secondaryItems.push({ id: "model-id", text: meta.modelId });
+    const modelLabel = meta.modelDisplayName || meta.modelId;
+    if (modelLabel) {
+      secondaryItems.push({
+        id: "model",
+        text: modelLabel,
+        title: meta.modelId && meta.modelId !== modelLabel ? meta.modelId : undefined,
+      });
     }
     const baseRoute = formatShortRouteBadge(
       meta.providerId,
@@ -339,7 +342,9 @@ function TurnFooter({
     }
   };
 
-  if (primaryItems.length === 0 && responseText.length === 0 && !hasTimestamp) {
+  const hasMetaItems = primaryItems.length > 0 || secondaryItems.length > 0;
+
+  if (!hasMetaItems && responseText.length === 0 && !hasTimestamp) {
     return null;
   }
 
@@ -399,12 +404,12 @@ function TurnFooter({
             className="ml-0.5 text-[11px] tabular-nums text-[var(--ds-text-muted)]"
           />
         )}
-        {primaryItems.length > 0 && (
+        {hasMetaItems && (
           <div
             data-testid="turn-metadata"
             className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] text-[var(--ds-text-muted)]"
           >
-            {hasTimestamp && <span aria-hidden="true">·</span>}
+            {primaryItems.length > 0 && hasTimestamp && <span aria-hidden="true">·</span>}
             {primaryItems.map((item, idx) => (
               <span key={item.id} className="inline-flex items-center gap-1.5">
                 {idx > 0 && <span aria-hidden="true">·</span>}
@@ -414,12 +419,14 @@ function TurnFooter({
             {secondaryItems.length > 0 && (
               <span
                 data-testid="turn-metadata-details"
-                className="inline-flex flex-wrap items-center gap-x-1.5 opacity-0 transition-opacity duration-150 group-hover:opacity-100"
+                className="inline-flex flex-wrap items-center gap-x-1.5 opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100"
               >
-                {secondaryItems.map((item) => (
+                {secondaryItems.map((item, idx) => (
                   <span key={item.id} className="inline-flex items-center gap-1.5">
-                    <span aria-hidden="true">·</span>
-                    <span>{item.text}</span>
+                    {(idx > 0 || primaryItems.length > 0 || hasTimestamp) && (
+                      <span aria-hidden="true">·</span>
+                    )}
+                    <span title={item.title}>{item.text}</span>
                   </span>
                 ))}
               </span>
@@ -878,22 +885,63 @@ export const MessageBubble = memo(function MessageBubble({
 export function OptimisticUserBubble({
   text,
   attachments,
+  badge,
 }: {
   text: string | null;
   attachments: readonly AttachedImageView[];
+  badge?: string | null;
 }) {
   if ((!text || text.length === 0) && attachments.length === 0) {
     return null;
   }
   return (
-    <div className="flex flex-col items-end">
+    <div
+      data-testid={badge ? "injected-user-bubble" : undefined}
+      className="flex flex-col items-end gap-1"
+    >
       <div className="ds-border max-w-[85%] rounded-[12px] bg-[var(--ds-bg-recessed)] px-4 py-2.5 text-[14.5px] leading-[1.6] tracking-[-0.006em] text-[var(--ds-text-primary)]">
         {text && text.length > 0 && <div className="whitespace-pre-wrap break-words">{text}</div>}
         <ImageAttachments images={attachments} />
       </div>
+      {badge && (
+        <span className="font-mono text-[10.5px] text-[var(--ds-text-muted)]">{badge}</span>
+      )}
     </div>
   );
 }
+
+export const FrozenLiveAssistantSegment = memo(function FrozenLiveAssistantSegment({
+  text,
+  reasoning,
+  toolEvents,
+  durationMs,
+  onOpenFile,
+}: {
+  text: string;
+  reasoning: string;
+  toolEvents: readonly ToolActivityItem[];
+  durationMs: number | null;
+  onOpenFile?: (path: string) => void;
+}) {
+  if (text.length === 0 && reasoning.length === 0 && toolEvents.length === 0) {
+    return null;
+  }
+  return (
+    <div className="flex w-full min-w-0 flex-col items-start gap-2">
+      {toolEvents.length > 0 ? (
+        <TurnWorkDisclosure
+          items={toolEvents}
+          reasoning={reasoning}
+          durationMs={durationMs}
+          onOpenFile={onOpenFile}
+        />
+      ) : (
+        reasoning.length > 0 && <ReasoningDisclosure reasoning={reasoning} />
+      )}
+      {text.length > 0 && <MarkdownContent content={text} />}
+    </div>
+  );
+});
 
 const LiveTurnWorkDisclosure = memo(function LiveTurnWorkDisclosure({
   items,

@@ -152,7 +152,7 @@ fn encode_message(
                 }
             }
             if !parts.is_empty() {
-                out.push(json!({ "role": "user", "parts": parts }));
+                push_or_merge_user_parts(out, parts);
             }
         }
         MessageRole::Assistant => {
@@ -220,10 +220,23 @@ fn encode_message(
                 }
             }
             if !parts.is_empty() {
-                out.push(json!({ "role": "user", "parts": parts }));
+                push_or_merge_user_parts(out, parts);
             }
         }
     }
+}
+
+fn push_or_merge_user_parts(out: &mut Vec<Value>, parts: Vec<Value>) {
+    if let Some(last) = out.last_mut() {
+        let is_user = last.get("role").and_then(Value::as_str) == Some("user");
+        if is_user {
+            if let Some(arr) = last.get_mut("parts").and_then(Value::as_array_mut) {
+                arr.extend(parts);
+                return;
+            }
+        }
+    }
+    out.push(json!({ "role": "user", "parts": parts }));
 }
 
 #[derive(Debug, Default)]
@@ -461,5 +474,72 @@ mod tests {
             .pointer("/contents/2/parts/0/functionResponse/name")
             .and_then(Value::as_str);
         assert_eq!(response_name, Some("read_file"));
+    }
+
+    #[test]
+    fn gemini_merges_consecutive_tool_and_user_turns() {
+        let req = StreamRequest {
+            provider_id: "google".to_string(),
+            model_id: "gemini-2.5-pro".to_string(),
+            credential_kind: CredentialKind::ApiKey,
+            base_url: "https://generativelanguage.googleapis.com/v1beta".to_string(),
+            api_key: Some("test-key".to_string()),
+            extra_headers: BTreeMap::new(),
+            system_prompt: None,
+            messages: vec![
+                ChatMessage {
+                    role: MessageRole::User,
+                    parts: vec![ContentPart::Text {
+                        text: "Task 1".to_string(),
+                    }],
+                },
+                ChatMessage {
+                    role: MessageRole::Assistant,
+                    parts: vec![ContentPart::ToolCall {
+                        id: "gemini-call-0".to_string(),
+                        name: "read_file".to_string(),
+                        arguments: json!({ "path": "Cargo.toml" }),
+                    }],
+                },
+                ChatMessage {
+                    role: MessageRole::Tool,
+                    parts: vec![ContentPart::ToolResult {
+                        tool_call_id: "gemini-call-0".to_string(),
+                        content: "ok".to_string(),
+                        is_error: false,
+                    }],
+                },
+                ChatMessage {
+                    role: MessageRole::User,
+                    parts: vec![ContentPart::Text {
+                        text: "Early steering message".to_string(),
+                    }],
+                },
+            ],
+            tools: Vec::new(),
+            max_output_tokens: Some(1024),
+            temperature: None,
+            seed: None,
+            reasoning_effort: None,
+            capabilities: ProviderRegistry::with_builtins()
+                .capabilities_for("google", CredentialKind::ApiKey)
+                .unwrap()
+                .clone(),
+            reasoning_support: ReasoningSupport::None,
+            openrouter: None,
+            service_tier: None,
+            ollama_num_ctx: None,
+            openrouter_sort: None,
+            stall: StallConfig::default(),
+        };
+
+        let body = build_body(&req);
+        let contents = body["contents"].as_array().expect("contents array");
+        assert_eq!(contents.len(), 3);
+        assert_eq!(contents[2]["role"], "user");
+        let parts = contents[2]["parts"].as_array().expect("merged parts");
+        assert_eq!(parts.len(), 2);
+        assert_eq!(parts[0]["functionResponse"]["name"], "read_file");
+        assert_eq!(parts[1]["text"], "Early steering message");
     }
 }

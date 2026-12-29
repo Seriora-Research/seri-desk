@@ -11,7 +11,7 @@ import {
 } from "lucide-react";
 import { useState } from "react";
 import type { Project } from "../../bindings/tauri";
-import { Badge, Button, InfoTooltip, Input } from "../../components/ui";
+import { Badge, Button, InfoTooltip, InlineConfirm, Input } from "../../components/ui";
 import { dedupeRoots, GENERAL_PROJECT_ID } from "../../lib/ipc";
 import { useAppSelector } from "../../stores/appStore";
 
@@ -27,7 +27,6 @@ function ProjectRow({ project }: ProjectRowProps) {
   const [editingName, setEditingName] = useState(false);
   const [nameDraft, setNameDraft] = useState(project.name);
   const [rootDraft, setRootDraft] = useState("");
-  const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [busy, setBusy] = useState(false);
 
   const isGeneral = project.id === GENERAL_PROJECT_ID || project.kind === "general";
@@ -88,10 +87,10 @@ function ProjectRow({ project }: ProjectRowProps) {
 
   const handleConfirmDelete = async () => {
     setBusy(true);
-    const deleted = await deleteProject(project.id);
-    setBusy(false);
-    if (deleted) {
-      setConfirmingDelete(false);
+    try {
+      await deleteProject(project.id);
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -101,7 +100,7 @@ function ProjectRow({ project }: ProjectRowProps) {
       className="flex flex-col gap-3 py-3.5 first:pt-1 last:pb-1"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex min-w-0 flex-1 items-center gap-2">
+        <div className="flex min-w-[180px] flex-1 items-center gap-2">
           {isGeneral ? (
             <Globe className="h-4 w-4 shrink-0 text-[var(--ds-text-muted)]" strokeWidth={1.5} />
           ) : (
@@ -169,7 +168,7 @@ function ProjectRow({ project }: ProjectRowProps) {
         </div>
 
         {!editingName && (
-          <div className="flex items-center gap-1.5">
+          <div className="ml-auto flex flex-wrap items-center justify-end gap-1.5">
             <Button
               variant="ghost"
               size="sm"
@@ -205,39 +204,29 @@ function ProjectRow({ project }: ProjectRowProps) {
               )}
             </Button>
 
-            {confirmingDelete ? (
-              <div className="flex items-center gap-1">
+            <InlineConfirm
+              warning="Deletes project and its chats."
+              confirmLabel="Confirm"
+              confirmAriaLabel={`Confirm delete ${project.name}`}
+              confirmTestId={`confirm-delete-project-${project.id}`}
+              disabled={isGeneral}
+              busy={busy}
+              onConfirm={handleConfirmDelete}
+            >
+              {({ arm, disabled }) => (
                 <Button
                   variant="danger"
                   size="sm"
-                  aria-label={`Confirm delete ${project.name}`}
-                  disabled={busy}
-                  onClick={() => void handleConfirmDelete()}
+                  aria-label={`Delete ${project.name}`}
+                  title={isGeneral ? "General cannot be deleted" : undefined}
+                  disabled={disabled}
+                  onClick={arm}
                 >
-                  Confirm
+                  <Trash2 className="h-3 w-3" strokeWidth={1.5} />
+                  <span>Delete</span>
                 </Button>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  disabled={busy}
-                  onClick={() => setConfirmingDelete(false)}
-                >
-                  Cancel
-                </Button>
-              </div>
-            ) : (
-              <Button
-                variant="danger"
-                size="sm"
-                aria-label={`Delete ${project.name}`}
-                title={isGeneral ? "General cannot be deleted" : undefined}
-                disabled={isGeneral || busy}
-                onClick={() => setConfirmingDelete(true)}
-              >
-                <Trash2 className="h-3 w-3" strokeWidth={1.5} />
-                <span>Delete</span>
-              </Button>
-            )}
+              )}
+            </InlineConfirm>
           </div>
         )}
       </div>

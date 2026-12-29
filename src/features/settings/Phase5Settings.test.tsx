@@ -325,8 +325,14 @@ describe("Phase 5 Settings: Pending Review (Memory & Skills) and Plugins & MCP",
       expect(within(modal).getByTestId("plugin-card-git-helper")).toBeInTheDocument();
     });
 
-    // Uninstall installed plugin.
     fireEvent.click(within(modal).getByTestId("plugin-uninstall-git-helper"));
+    expect(within(modal).getByText("Removes plugin files.")).toBeInTheDocument();
+    expect(within(modal).getByTestId("plugin-card-git-helper")).toBeInTheDocument();
+    fireEvent.click(within(modal).getByRole("button", { name: "Cancel" }));
+    expect(within(modal).getByTestId("plugin-card-git-helper")).toBeInTheDocument();
+
+    fireEvent.click(within(modal).getByTestId("plugin-uninstall-git-helper"));
+    fireEvent.click(within(modal).getByTestId("confirm-plugin-uninstall-git-helper"));
     await waitFor(() => {
       expect(within(modal).queryByTestId("plugin-card-git-helper")).not.toBeInTheDocument();
     });
@@ -343,6 +349,7 @@ describe("Phase 5 Settings: Pending Review (Memory & Skills) and Plugins & MCP",
       );
     });
     fireEvent.click(within(modal).getByTestId("plugin-uninstall-github-bundle"));
+    fireEvent.click(within(modal).getByTestId("confirm-plugin-uninstall-github-bundle"));
     await waitFor(() => {
       expect(within(modal).queryByTestId("plugin-card-github-bundle")).not.toBeInTheDocument();
     });
@@ -392,6 +399,9 @@ describe("Phase 5 Settings: Pending Review (Memory & Skills) and Plugins & MCP",
       );
     });
     fireEvent.click(within(modal).getByTestId("mcp-delete-context7"));
+    expect(within(modal).getByText("Removes MCP server.")).toBeInTheDocument();
+    expect(within(modal).getByTestId("mcp-server-context7")).toBeInTheDocument();
+    fireEvent.click(within(modal).getByTestId("confirm-mcp-delete-context7"));
     await waitFor(() => {
       expect(within(modal).queryByTestId("mcp-server-context7")).not.toBeInTheDocument();
     });

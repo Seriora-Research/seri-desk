@@ -1049,6 +1049,7 @@ async fn run_single_subagent(
         base_request: child_request,
         config: child_config,
         compaction_hold: None,
+        steering: None,
     };
 
     let mut archive = ConversationArchive::default();
@@ -2279,6 +2280,7 @@ mod tests {
             base_request: parent_request,
             config: parent_config,
             compaction_hold: None,
+            steering: None,
         };
 
         let outcome = run_turn(

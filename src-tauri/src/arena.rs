@@ -1004,6 +1004,15 @@ async fn run_lane_with_streamer(
     let trajectory_recorder = state.trajectories.clone();
     let trajectory_meta_ev = trajectory_meta.clone();
 
+    let _steering_reg = state.message_queue.register_steering(session_id, None);
+    let bg_state_arena = state.clone();
+    let steering_handle = _steering_reg
+        .handle()
+        .with_mode_label(format!("Arena Contender ({})", spec.label))
+        .with_active_bg_provider(Arc::new(move |sid| {
+            bg_state_arena.running_bg_task_descriptions(sid)
+        }));
+
     let ctx = TurnContext {
         project_id: project_id.to_string(),
         session_id: format!("{session_id}:{lane_id}"),
@@ -1011,6 +1020,7 @@ async fn run_lane_with_streamer(
         base_request,
         config,
         compaction_hold: None,
+        steering: Some(steering_handle),
     };
 
     let activity_log = Arc::new(StdMutex::new(Vec::<String>::new()));
@@ -1050,6 +1060,25 @@ async fn run_lane_with_streamer(
                     if let Ok(mut buf) = final_text_ev.lock() {
                         buf.push_str(&text);
                     }
+                }
+                TurnEvent::UserMessageInjected { .. } => {
+                    if let Ok(mut log) = activity_ev.lock() {
+                        push_activity(&mut log, "Applied early steering mid-run".to_string());
+                    }
+                    let elapsed = started.elapsed().as_millis() as u64;
+                    update_shared_lane(
+                        &state_ev,
+                        &run_id_ev,
+                        "racing",
+                        isolation,
+                        &shared_lanes_ev,
+                        lane_idx,
+                        |slot| {
+                            slot.status = ModeLaneState::Running;
+                            slot.current_activity = "Applied early steering".to_string();
+                            slot.elapsed_ms = elapsed;
+                        },
+                    );
                 }
                 TurnEvent::ToolCall {
                     name,

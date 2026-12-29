@@ -20,7 +20,7 @@ import type {
   ScheduleRunStatus,
   ScheduleTargetKind,
 } from "../../bindings/tauri";
-import { Badge, Button, InfoTooltip, Input } from "../../components/ui";
+import { Badge, Button, InfoTooltip, InlineConfirm, Input } from "../../components/ui";
 import { formatError } from "../../lib/ipc";
 import { useAppSelector } from "../../stores/appStore";
 
@@ -595,7 +595,7 @@ export function AutomationsSettings() {
                   className="flex flex-col gap-3 py-3.5 first:pt-1 last:pb-1"
                 >
                   <div className="flex flex-wrap items-start justify-between gap-2">
-                    <div className="min-w-0 flex-1">
+                    <div className="min-w-[200px] flex-1">
                       <div className="flex flex-wrap items-center gap-1.5">
                         <span className="text-[13px] font-semibold text-[var(--ds-text-primary)]">
                           {schedule.name}
@@ -642,7 +642,7 @@ export function AutomationsSettings() {
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-1.5">
+                    <div className="ml-auto flex flex-wrap items-center justify-end gap-1.5">
                       <Button
                         variant="secondary"
                         size="sm"
@@ -674,17 +674,28 @@ export function AutomationsSettings() {
                         )}
                       </Button>
 
-                      <Button
-                        variant="ghost"
-                        size="icon"
-                        data-testid={`schedule-delete-${schedule.id}`}
-                        aria-label={`Delete ${schedule.name}`}
-                        disabled={busyKey === `delete:${schedule.id}`}
-                        onClick={() => void handleDelete(schedule.id)}
-                        className="text-[var(--ds-text-muted)] hover:bg-[var(--ds-danger-bg)] hover:text-[var(--ds-danger-text)]"
+                      <InlineConfirm
+                        warning="Cannot be undone."
+                        confirmLabel="Delete"
+                        confirmAriaLabel={`Confirm delete ${schedule.name}`}
+                        confirmTestId={`confirm-schedule-delete-${schedule.id}`}
+                        busy={busyKey === `delete:${schedule.id}`}
+                        onConfirm={() => handleDelete(schedule.id)}
                       >
-                        <Trash2 className="h-3.5 w-3.5" strokeWidth={1.5} />
-                      </Button>
+                        {({ arm, disabled }) => (
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            data-testid={`schedule-delete-${schedule.id}`}
+                            aria-label={`Delete ${schedule.name}`}
+                            disabled={disabled}
+                            onClick={arm}
+                            className="text-[var(--ds-text-muted)] hover:bg-[var(--ds-danger-bg)] hover:text-[var(--ds-danger-text)]"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" strokeWidth={1.5} />
+                          </Button>
+                        )}
+                      </InlineConfirm>
                     </div>
                   </div>
 

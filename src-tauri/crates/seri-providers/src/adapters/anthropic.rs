@@ -217,7 +217,7 @@ fn encode_message(
                 }
             }
             if !blocks.is_empty() {
-                out.push(json!({ "role": "user", "content": blocks }));
+                push_or_merge_user_blocks(out, blocks);
             }
         }
         MessageRole::Assistant => {
@@ -279,10 +279,23 @@ fn encode_message(
                 }
             }
             if !blocks.is_empty() {
-                out.push(json!({ "role": "user", "content": blocks }));
+                push_or_merge_user_blocks(out, blocks);
             }
         }
     }
+}
+
+fn push_or_merge_user_blocks(out: &mut Vec<Value>, blocks: Vec<Value>) {
+    if let Some(last) = out.last_mut() {
+        let is_user = last.get("role").and_then(Value::as_str) == Some("user");
+        if is_user {
+            if let Some(arr) = last.get_mut("content").and_then(Value::as_array_mut) {
+                arr.extend(blocks);
+                return;
+            }
+        }
+    }
+    out.push(json!({ "role": "user", "content": blocks }));
 }
 
 #[derive(Debug)]
@@ -621,5 +634,75 @@ mod tests {
         let msgs = body["messages"].as_array().expect("messages array");
         assert!(msgs[0]["content"][0].get("cache_control").is_none());
         assert_eq!(msgs[2]["content"][0]["cache_control"]["type"], "ephemeral");
+    }
+
+    #[test]
+    fn anthropic_merges_consecutive_tool_and_user_turns() {
+        let caps = ProviderRegistry::with_builtins()
+            .capabilities_for("anthropic", CredentialKind::ApiKey)
+            .unwrap()
+            .clone();
+
+        let req = StreamRequest {
+            provider_id: "anthropic".to_string(),
+            model_id: "claude-sonnet-4-6".to_string(),
+            credential_kind: CredentialKind::ApiKey,
+            base_url: "https://api.anthropic.com/v1".to_string(),
+            api_key: Some("sk-ant-test".to_string()),
+            extra_headers: BTreeMap::new(),
+            system_prompt: None,
+            messages: vec![
+                ChatMessage {
+                    role: MessageRole::User,
+                    parts: vec![ContentPart::Text {
+                        text: "Task 1".to_string(),
+                    }],
+                },
+                ChatMessage {
+                    role: MessageRole::Assistant,
+                    parts: vec![ContentPart::ToolCall {
+                        id: "call_1".to_string(),
+                        name: "read_file".to_string(),
+                        arguments: json!({ "path": "a.rs" }),
+                    }],
+                },
+                ChatMessage {
+                    role: MessageRole::Tool,
+                    parts: vec![ContentPart::ToolResult {
+                        tool_call_id: "call_1".to_string(),
+                        content: "fn main() {}".to_string(),
+                        is_error: false,
+                    }],
+                },
+                ChatMessage {
+                    role: MessageRole::User,
+                    parts: vec![ContentPart::Text {
+                        text: "Early steering message".to_string(),
+                    }],
+                },
+            ],
+            tools: Vec::new(),
+            max_output_tokens: Some(1024),
+            temperature: None,
+            seed: None,
+            reasoning_effort: None,
+            capabilities: caps,
+            reasoning_support: ReasoningSupport::None,
+            openrouter: None,
+            service_tier: None,
+            ollama_num_ctx: None,
+            openrouter_sort: None,
+            stall: StallConfig::default(),
+        };
+
+        let body = build_body(&req);
+        let msgs = body["messages"].as_array().expect("messages array");
+        assert_eq!(msgs.len(), 3);
+        assert_eq!(msgs[2]["role"], "user");
+        let content = msgs[2]["content"].as_array().expect("merged content");
+        assert_eq!(content.len(), 2);
+        assert_eq!(content[0]["type"], "tool_result");
+        assert_eq!(content[1]["type"], "text");
+        assert_eq!(content[1]["text"], "Early steering message");
     }
 }

@@ -14,6 +14,7 @@ pub mod modes;
 pub mod persistent;
 pub mod plan;
 pub mod prompt;
+pub mod queue;
 pub mod reflex;
 pub mod scheduler;
 pub mod subagents;
@@ -98,6 +99,13 @@ pub use prompt::{
     build_session_context_tier, build_stable_tier, build_system_prompt, build_volatile_tier,
     current_local_date, current_local_timezone_offset, detect_git_branch, detect_user_home_dir,
     load_agents_md, PromptMode, PromptTiers, RuntimePromptContext,
+};
+pub use queue::{
+    extract_leading_mention, format_mid_turn_steering_envelope, EarlySteerMessage,
+    MidTurnContextSnapshot, OnQueueChanged, QueuedAttachment, QueuedMessage, QueuedMessageStatus,
+    SendEarlyDispatch, SendEarlyOutcome, SendEarlyResult, SessionMessageQueue,
+    SessionQueueChangedPayload, TurnSteeringHandle, TurnSteeringRegistration,
+    MAX_QUEUED_MESSAGES_PER_SESSION,
 };
 pub use reflex::{
     compile_reflex_from_messages, compute_reflex_signature, compute_step_sequence_signature,

@@ -261,11 +261,13 @@ interface ComposerDraftSectionProps {
   activeProjectId: string;
   activeSessionId: string | null;
   turnActive: boolean;
+  activeSessionAgentWorking: boolean;
   selectedModel: SelectedModel | null;
   selectedEffort: ReasoningEffort;
   planMode: boolean;
   activeSkills: AppState["activeSkills"];
   peerAgents: readonly SessionSummary[];
+  activeArenaRunning: boolean;
   activeSwarmRunning: boolean;
   activePersistentRunning: boolean;
   hasAttachments: boolean;
@@ -292,11 +294,10 @@ interface ComposerDraftSectionProps {
   launchQuickArena: AppActions["launchQuickArena"];
   openPersistent: AppActions["openPersistent"];
   launchQuickPersistent: AppActions["launchQuickPersistent"];
-  steerPersistentRun: AppActions["steerPersistentRun"];
   openSwarm: AppActions["openSwarm"];
   launchQuickSwarm: AppActions["launchQuickSwarm"];
-  sendSwarmMessage: AppActions["sendSwarmMessage"];
   sendMessage: AppActions["sendMessage"];
+  enqueueMessage: AppActions["enqueueMessage"];
   sendSessionMail: AppActions["sendSessionMail"];
 }
 
@@ -304,11 +305,13 @@ const ComposerDraftSection = memo(function ComposerDraftSection({
   activeProjectId,
   activeSessionId,
   turnActive,
+  activeSessionAgentWorking,
   selectedModel,
   selectedEffort,
   planMode,
   activeSkills,
   peerAgents,
+  activeArenaRunning,
   activeSwarmRunning,
   activePersistentRunning,
   hasAttachments,
@@ -335,11 +338,10 @@ const ComposerDraftSection = memo(function ComposerDraftSection({
   launchQuickArena,
   openPersistent,
   launchQuickPersistent,
-  steerPersistentRun,
   openSwarm,
   launchQuickSwarm,
-  sendSwarmMessage,
   sendMessage,
+  enqueueMessage,
   sendSessionMail,
 }: ComposerDraftSectionProps) {
   const [draft, setDraft] = useState("");
@@ -666,7 +668,6 @@ const ComposerDraftSection = memo(function ComposerDraftSection({
   );
 
   const handleSubmit = async (overrideDraft?: string): Promise<boolean> => {
-    if (turnActive) return false;
     const rawText = overrideDraft !== undefined ? overrideDraft : draft;
     const trimmed = rawText.trim();
     const { attachments: currentAttachments, pendingFiles: currentPendingFiles } = getAttachments();
@@ -686,27 +687,14 @@ const ComposerDraftSection = memo(function ComposerDraftSection({
       return { target, handle, body };
     })();
 
-    if (
-      activeSwarmRunning &&
-      activeSessionId &&
-      trimmed.length > 0 &&
-      !effectiveParsedSlash.command
-    ) {
-      resetDraft();
-      const mention = /^@([a-zA-Z0-9_-]+)\s+([\s\S]+)$/.exec(trimmed);
-      const targetHandle = mention?.[1] ? mention[1] : "all";
-      const body = mention?.[2] ? mention[2].trim() : trimmed;
-      const sent = await sendSwarmMessage(targetHandle, body, activeSessionId);
-      if (sent) {
-        onShowNotice(
-          targetHandle === "all" ? "Sent update to Swarm" : `Sent to @${targetHandle}`,
-          2400,
-        );
-      }
-      return true;
-    }
+    const sessionBusy =
+      turnActive ||
+      activeSessionAgentWorking ||
+      activeArenaRunning ||
+      activePersistentRunning ||
+      activeSwarmRunning;
 
-    if (selectedMentionTarget && trimmed.length > 0) {
+    if (selectedMentionTarget && trimmed.length > 0 && !activeSwarmRunning) {
       const targetSpec = selectedMentionTarget.agentName
         ? `@${selectedMentionTarget.agentName}`
         : selectedMentionTarget.id;
@@ -731,7 +719,7 @@ const ComposerDraftSection = memo(function ComposerDraftSection({
       return true;
     }
 
-    if (effectiveDirectMail) {
+    if (effectiveDirectMail && !activeSwarmRunning) {
       resetDraft();
       const res = await sendSessionMail({
         projectId: activeProjectId,
@@ -750,6 +738,23 @@ const ComposerDraftSection = memo(function ComposerDraftSection({
       return true;
     }
 
+    if (sessionBusy && activeSessionId) {
+      if (effectiveParsedSlash.command?.kind === "builtin") {
+        return false;
+      }
+      const shas = currentAttachments.map((a) => a.sha256);
+      resetDraft();
+      clearAttachments();
+      const queued = await enqueueMessage(
+        trimmed,
+        shas,
+        currentAttachments,
+        currentPendingFiles,
+        activeSessionId,
+      );
+      return queued !== null;
+    }
+
     if (effectiveParsedSlash.command?.kind === "builtin") {
       const handled = await executeBuiltinSlash(
         effectiveParsedSlash.command,
@@ -758,15 +763,6 @@ const ComposerDraftSection = memo(function ComposerDraftSection({
         currentPendingFiles,
       );
       if (handled) return true;
-    }
-
-    if (activePersistentRunning && activeSessionId && trimmed.length > 0) {
-      resetDraft();
-      const steered = await steerPersistentRun(trimmed, activeSessionId);
-      if (steered) {
-        onShowNotice(`Queued steering for Cycle ${steered.currentCycle + 1}`, 2600);
-      }
-      return true;
     }
 
     if (!selectedModel) return false;
@@ -930,12 +926,25 @@ const ComposerDraftSection = memo(function ComposerDraftSection({
   };
 
   const hasHighlightedSlash = parsedSlash.command !== null;
+  const sessionBusy =
+    turnActive ||
+    activeSessionAgentWorking ||
+    activeArenaRunning ||
+    activePersistentRunning ||
+    activeSwarmRunning;
+  const hasDraftOrAttachments = draft.trim().length > 0 || hasAttachments;
+  const canQueueWhileBusy =
+    sessionBusy &&
+    activeSessionId !== null &&
+    hasDraftOrAttachments &&
+    parsedSlash.command?.kind !== "builtin";
   const canSend =
     !turnActive &&
     (isStandaloneBuiltinSlash(parsedSlash) ||
       Boolean(parsedDirectMail) ||
       Boolean(selectedMentionTarget && draft.trim().length > 0) ||
-      (selectedModel !== null && (draft.trim().length > 0 || hasAttachments)));
+      canQueueWhileBusy ||
+      (selectedModel !== null && hasDraftOrAttachments));
 
   return (
     <>
@@ -1099,14 +1108,18 @@ const ComposerDraftSection = memo(function ComposerDraftSection({
               selectedMentionTarget
                 ? `Message ${selectedMentionTarget.label}…`
                 : activePersistentRunning
-                  ? "Steer next Persistent cycle without interrupting current work…"
+                  ? "Queue steering for next cycle (or click → to inject mid-cycle)…"
                   : activeSwarmRunning
-                    ? "Guide Swarm or @worker mid-run…"
-                    : selectedModel
-                      ? planMode
-                        ? `Plan with ${selectedModel.displayName}... (type / for commands)`
-                        : `Ask ${selectedModel.displayName}... (type / for commands)`
-                      : "Configure a model in Settings to start chatting..."
+                    ? "Queue message for Swarm or @worker (or click → to steer now)…"
+                    : activeArenaRunning
+                      ? "Queue follow-up or steer contenders…"
+                      : turnActive || activeSessionAgentWorking
+                        ? "Queue a message while Seri works…"
+                        : selectedModel
+                          ? planMode
+                            ? `Plan with ${selectedModel.displayName}... (type / for commands)`
+                            : `Ask ${selectedModel.displayName}... (type / for commands)`
+                          : "Configure a model in Settings to start chatting..."
             }
             onChange={(event) => {
               const nextValue = event.target.value;
@@ -1159,24 +1172,38 @@ const ComposerDraftSection = memo(function ComposerDraftSection({
                 </button>
               )}
               {turnActive ? (
-                <button
-                  type="button"
-                  data-testid="chat-stop-btn"
-                  aria-label="Stop generating"
-                  title="Stop generating"
-                  onClick={onCancelTurn}
-                  className="ds-border ds-focus-ring inline-flex h-7 items-center gap-1.5 rounded-[6px] bg-[var(--ds-danger-bg)] px-2.5 text-xs font-medium text-[var(--ds-danger-text)] transition-colors hover:bg-[var(--ds-danger-bg-hover)]"
-                >
-                  <Square className="h-3 w-3 fill-current" strokeWidth={1.5} />
-                  <span>Stop</span>
-                </button>
+                <>
+                  {canQueueWhileBusy && (
+                    <button
+                      type="button"
+                      data-testid="chat-queue-btn"
+                      aria-label="Queue message"
+                      title="Queue message (Enter)"
+                      onClick={() => void handleSubmit()}
+                      className="ds-focus-ring inline-flex h-7 w-7 items-center justify-center rounded-[6px] bg-[var(--ds-bg-inverted)] text-[var(--ds-text-inverted)] transition-colors hover:bg-[var(--ds-bg-inverted-hover)]"
+                    >
+                      <ArrowUp className="h-3.5 w-3.5" strokeWidth={2} />
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    data-testid="chat-stop-btn"
+                    aria-label="Stop generating"
+                    title="Stop generating"
+                    onClick={onCancelTurn}
+                    className="ds-border ds-focus-ring inline-flex h-7 items-center gap-1.5 rounded-[6px] bg-[var(--ds-danger-bg)] px-2.5 text-xs font-medium text-[var(--ds-danger-text)] transition-colors hover:bg-[var(--ds-danger-bg-hover)]"
+                  >
+                    <Square className="h-3 w-3 fill-current" strokeWidth={1.5} />
+                    <span>Stop</span>
+                  </button>
+                </>
               ) : (
                 <button
                   type="button"
                   disabled={!canSend}
                   data-testid="chat-send-btn"
-                  aria-label="Send message"
-                  title="Send message (Enter)"
+                  aria-label={sessionBusy ? "Queue message" : "Send message"}
+                  title={sessionBusy ? "Queue message (Enter)" : "Send message (Enter)"}
                   onClick={() => void handleSubmit()}
                   className="ds-focus-ring inline-flex h-7 w-7 items-center justify-center rounded-[6px] bg-[var(--ds-bg-inverted)] text-[var(--ds-text-inverted)] transition-colors hover:bg-[var(--ds-bg-inverted-hover)] disabled:pointer-events-none disabled:bg-[var(--ds-bg-recessed)] disabled:text-[var(--ds-text-muted)]"
                 >
@@ -1199,6 +1226,9 @@ export const ChatComposer = memo(function ChatComposer() {
   const turnActive = useAppSelector((s) =>
     s.activeSessionId ? Boolean(s.activeStreamingSessionIds[s.activeSessionId]) : false,
   );
+  const activeSessionAgentWorking = useAppSelector((s) =>
+    s.activeSessionId ? s.sessionsById[s.activeSessionId]?.agentState === "working" : false,
+  );
   const selectedModel = useAppSelector((s) => s.selectedModel);
   const selectedEffort = useAppSelector((s) => s.selectedEffort);
   const planMode = useAppSelector((s) => s.planMode);
@@ -1219,10 +1249,11 @@ export const ChatComposer = memo(function ChatComposer() {
   const launchQuickArena = useAppSelector((s) => s.launchQuickArena);
   const openPersistent = useAppSelector((s) => s.openPersistent);
   const launchQuickPersistent = useAppSelector((s) => s.launchQuickPersistent);
-  const steerPersistentRun = useAppSelector((s) => s.steerPersistentRun);
   const openSwarm = useAppSelector((s) => s.openSwarm);
   const launchQuickSwarm = useAppSelector((s) => s.launchQuickSwarm);
-  const sendSwarmMessage = useAppSelector((s) => s.sendSwarmMessage);
+  const activeArenaRunning = useAppSelector((s) =>
+    s.activeSessionId ? Boolean(s.activeModeRunningIds.arena[s.activeSessionId]) : false,
+  );
   const activeSwarmRunning = useAppSelector((s) =>
     s.activeSessionId ? Boolean(s.activeModeRunningIds.swarm[s.activeSessionId]) : false,
   );
@@ -1247,6 +1278,7 @@ export const ChatComposer = memo(function ChatComposer() {
     return key;
   });
   const sendMessage = useAppSelector((s) => s.sendMessage);
+  const enqueueMessage = useAppSelector((s) => s.enqueueMessage);
   const sendSessionMail = useAppSelector((s) => s.sendSessionMail);
   const cancelActiveTurn = useAppSelector((s) => s.cancelActiveTurn);
   const attachImage = useAppSelector((s) => s.attachImage);
@@ -1505,11 +1537,13 @@ export const ChatComposer = memo(function ChatComposer() {
         activeProjectId={activeProjectId}
         activeSessionId={activeSessionId}
         turnActive={turnActive}
+        activeSessionAgentWorking={activeSessionAgentWorking}
         selectedModel={selectedModel}
         selectedEffort={selectedEffort}
         planMode={planMode}
         activeSkills={activeSkills}
         peerAgents={peerAgents}
+        activeArenaRunning={activeArenaRunning}
         activeSwarmRunning={activeSwarmRunning}
         activePersistentRunning={activePersistentRunning}
         hasAttachments={hasAttachments}
@@ -1536,11 +1570,10 @@ export const ChatComposer = memo(function ChatComposer() {
         launchQuickArena={launchQuickArena}
         openPersistent={openPersistent}
         launchQuickPersistent={launchQuickPersistent}
-        steerPersistentRun={steerPersistentRun}
         openSwarm={openSwarm}
         launchQuickSwarm={launchQuickSwarm}
-        sendSwarmMessage={sendSwarmMessage}
         sendMessage={sendMessage}
+        enqueueMessage={enqueueMessage}
         sendSessionMail={sendSessionMail}
       />
     </form>

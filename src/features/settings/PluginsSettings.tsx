@@ -16,7 +16,7 @@ import type {
   HooksTrustStatusView_Serialize,
   McpKeyValueInput,
 } from "../../bindings/tauri";
-import { Button, InfoTooltip, Input } from "../../components/ui";
+import { Button, InfoTooltip, InlineConfirm, Input } from "../../components/ui";
 import { formatError } from "../../lib/ipc";
 import { useAppSelector } from "../../stores/appStore";
 import { HookReviewModal } from "./HookReviewModal";
@@ -618,7 +618,7 @@ export function PluginsSettings() {
                     className="flex flex-col gap-2 py-3 first:pt-1 last:pb-1"
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="min-w-0 flex-1">
+                      <div className="min-w-[200px] flex-1">
                         <div className="flex flex-wrap items-center gap-2">
                           <span className="font-mono text-[13px] font-semibold text-[var(--ds-text-primary)]">
                             {server.name}
@@ -641,7 +641,7 @@ export function PluginsSettings() {
                         </p>
                       </div>
 
-                      <div className="flex items-center gap-2">
+                      <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
                         {server.transportKind === "stdio" && !server.approvedStdio && (
                           <Button
                             variant="primary"
@@ -691,16 +691,27 @@ export function PluginsSettings() {
                                 }`}
                               />
                             </button>
-                            <button
-                              type="button"
-                              data-testid={`mcp-delete-${server.name}`}
-                              aria-label={`Delete ${server.name}`}
-                              disabled={busyKey === `mcp-delete:${server.name}`}
-                              onClick={() => void handleDeleteMcp(server.name)}
-                              className="ds-focus-ring inline-flex h-7 w-7 items-center justify-center rounded-[6px] text-[var(--ds-text-muted)] transition-colors hover:bg-[var(--ds-danger-bg)] hover:text-[var(--ds-danger-text)] disabled:opacity-45"
+                            <InlineConfirm
+                              warning="Removes MCP server."
+                              confirmLabel="Delete"
+                              confirmAriaLabel={`Confirm delete ${server.name}`}
+                              confirmTestId={`confirm-mcp-delete-${server.name}`}
+                              busy={busyKey === `mcp-delete:${server.name}`}
+                              onConfirm={() => handleDeleteMcp(server.name)}
                             >
-                              <Trash2 className="h-3.5 w-3.5" strokeWidth={1.5} />
-                            </button>
+                              {({ arm, disabled }) => (
+                                <button
+                                  type="button"
+                                  data-testid={`mcp-delete-${server.name}`}
+                                  aria-label={`Delete ${server.name}`}
+                                  disabled={disabled}
+                                  onClick={arm}
+                                  className="ds-focus-ring inline-flex h-7 w-7 items-center justify-center rounded-[6px] text-[var(--ds-text-muted)] transition-colors hover:bg-[var(--ds-danger-bg)] hover:text-[var(--ds-danger-text)] disabled:opacity-45"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" strokeWidth={1.5} />
+                                </button>
+                              )}
+                            </InlineConfirm>
                           </>
                         )}
                       </div>
@@ -802,7 +813,7 @@ export function PluginsSettings() {
                       className="flex flex-col gap-2 py-3 first:pt-1 last:pb-1"
                     >
                       <div className="flex flex-wrap items-start justify-between gap-2">
-                        <div className="min-w-0 flex-1">
+                        <div className="min-w-[200px] flex-1">
                           <div className="flex flex-wrap items-center gap-2">
                             <span className="text-[13px] font-semibold text-[var(--ds-text-primary)]">
                               {plugin.name}
@@ -843,7 +854,7 @@ export function PluginsSettings() {
                           </div>
                         </div>
 
-                        <div className="flex items-center gap-1.5">
+                        <div className="ml-auto flex flex-wrap items-center justify-end gap-1.5">
                           <button
                             type="button"
                             data-testid={`plugin-toggle-global-${plugin.id}`}
@@ -882,16 +893,27 @@ export function PluginsSettings() {
                             Project: {effectiveProjectEnabled ? "ON" : "OFF"}
                           </button>
 
-                          <button
-                            type="button"
-                            data-testid={`plugin-uninstall-${plugin.id}`}
-                            aria-label={`Uninstall ${plugin.name}`}
-                            disabled={busyKey === `uninstall:${plugin.id}`}
-                            onClick={() => void handleUninstall(plugin.id)}
-                            className="ds-focus-ring inline-flex h-7 w-7 items-center justify-center rounded-[6px] text-[var(--ds-text-muted)] transition-colors hover:bg-[var(--ds-danger-bg)] hover:text-[var(--ds-danger-text)]"
+                          <InlineConfirm
+                            warning="Removes plugin files."
+                            confirmLabel="Uninstall"
+                            confirmAriaLabel={`Confirm uninstall ${plugin.name}`}
+                            confirmTestId={`confirm-plugin-uninstall-${plugin.id}`}
+                            busy={busyKey === `uninstall:${plugin.id}`}
+                            onConfirm={() => handleUninstall(plugin.id)}
                           >
-                            <Trash2 className="h-3.5 w-3.5" strokeWidth={1.5} />
-                          </button>
+                            {({ arm, disabled }) => (
+                              <button
+                                type="button"
+                                data-testid={`plugin-uninstall-${plugin.id}`}
+                                aria-label={`Uninstall ${plugin.name}`}
+                                disabled={disabled}
+                                onClick={arm}
+                                className="ds-focus-ring inline-flex h-7 w-7 items-center justify-center rounded-[6px] text-[var(--ds-text-muted)] transition-colors hover:bg-[var(--ds-danger-bg)] hover:text-[var(--ds-danger-text)]"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" strokeWidth={1.5} />
+                              </button>
+                            )}
+                          </InlineConfirm>
                         </div>
                       </div>
                     </article>

@@ -158,7 +158,8 @@ export function createStoreSliceContext(
       state.arenaRunningSessionId === sessionId ||
       state.activeModeRunningIds.arena[sessionId] ||
       state.activeModeRunningIds.persistent[sessionId] ||
-      state.activeModeRunningIds.swarm[sessionId]
+      state.activeModeRunningIds.swarm[sessionId] ||
+      (state.queuedMessagesBySession[sessionId]?.length ?? 0) > 0
     ) {
       return true;
     }
@@ -434,6 +435,30 @@ export function createStoreSliceContext(
         lastCost: nextCost,
         doneReason: event.reason,
       }));
+    } else if (event.type === "user-message-injected") {
+      liveStreamStore.getState().recordInjectedUserMessage(sessionId, {
+        id: event.id,
+        text: event.text,
+        attachments: event.attachments.map((att) => ({
+          artifactId: att.sha256,
+          sha256: att.sha256,
+          mime: att.mime,
+          url: att.url,
+          bytes: att.bytes,
+        })),
+      });
+      set((state) => {
+        const current = state.queuedMessagesBySession[sessionId];
+        if (!current?.some((item) => item.id === event.id)) {
+          return {};
+        }
+        return {
+          queuedMessagesBySession: {
+            ...state.queuedMessagesBySession,
+            [sessionId]: current.filter((item) => item.id !== event.id),
+          },
+        };
+      });
     } else if (event.type === "warning") {
       liveStreamStore.getState().patchSessionStream(sessionId, (current) => ({
         ...current,
@@ -925,6 +950,7 @@ export function createStoreSliceContext(
         if (shouldLoadSwarmForSession(state, sessionId, transcriptFresh)) {
           tasks.push(get().loadSwarmRunForSession(sessionId));
         }
+        tasks.push(get().loadQueuedMessages(sessionId));
 
         if (tasks.length > 0) {
           await Promise.all(tasks);
