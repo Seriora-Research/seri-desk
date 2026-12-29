@@ -294,16 +294,19 @@ function TurnFooter({
   const hasTimestamp = createdAtMs > 0;
 
   const primaryItems: { id: string; text: string }[] = [];
-  const secondaryItems: { id: string; text: string }[] = [];
+  const secondaryItems: { id: string; text: string; title?: string }[] = [];
   if (meta) {
-    const primaryLabel = meta.modelDisplayName || meta.modelId;
-    primaryItems.push({ id: "model", text: primaryLabel });
     if (meta.latencyMs !== null) {
       primaryItems.push({ id: "latency", text: formatLatency(meta.latencyMs) });
     }
 
-    if (meta.modelDisplayName && meta.modelDisplayName !== meta.modelId) {
-      secondaryItems.push({ id: "model-id", text: meta.modelId });
+    const modelLabel = meta.modelDisplayName || meta.modelId;
+    if (modelLabel) {
+      secondaryItems.push({
+        id: "model",
+        text: modelLabel,
+        title: meta.modelId && meta.modelId !== modelLabel ? meta.modelId : undefined,
+      });
     }
     const baseRoute = formatShortRouteBadge(
       meta.providerId,
@@ -339,7 +342,9 @@ function TurnFooter({
     }
   };
 
-  if (primaryItems.length === 0 && responseText.length === 0 && !hasTimestamp) {
+  const hasMetaItems = primaryItems.length > 0 || secondaryItems.length > 0;
+
+  if (!hasMetaItems && responseText.length === 0 && !hasTimestamp) {
     return null;
   }
 
@@ -399,12 +404,12 @@ function TurnFooter({
             className="ml-0.5 text-[11px] tabular-nums text-[var(--ds-text-muted)]"
           />
         )}
-        {primaryItems.length > 0 && (
+        {hasMetaItems && (
           <div
             data-testid="turn-metadata"
             className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] text-[var(--ds-text-muted)]"
           >
-            {hasTimestamp && <span aria-hidden="true">·</span>}
+            {primaryItems.length > 0 && hasTimestamp && <span aria-hidden="true">·</span>}
             {primaryItems.map((item, idx) => (
               <span key={item.id} className="inline-flex items-center gap-1.5">
                 {idx > 0 && <span aria-hidden="true">·</span>}
@@ -414,12 +419,14 @@ function TurnFooter({
             {secondaryItems.length > 0 && (
               <span
                 data-testid="turn-metadata-details"
-                className="inline-flex flex-wrap items-center gap-x-1.5 opacity-0 transition-opacity duration-150 group-hover:opacity-100"
+                className="inline-flex flex-wrap items-center gap-x-1.5 opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100"
               >
-                {secondaryItems.map((item) => (
+                {secondaryItems.map((item, idx) => (
                   <span key={item.id} className="inline-flex items-center gap-1.5">
-                    <span aria-hidden="true">·</span>
-                    <span>{item.text}</span>
+                    {(idx > 0 || primaryItems.length > 0 || hasTimestamp) && (
+                      <span aria-hidden="true">·</span>
+                    )}
+                    <span title={item.title}>{item.text}</span>
                   </span>
                 ))}
               </span>
