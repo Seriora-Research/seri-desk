@@ -54,22 +54,22 @@ export function normalizeMcpEndpointUrl(raw: string): string | null {
 }
 
 function mcpUrlsOverlap(candidate: ParsedMcpUrl, managed: ParsedMcpUrl): boolean {
-  if (candidate.origin !== managed.origin) {
-    return false;
+  if (candidate.origin === managed.origin) {
+    const candidatePath = candidate.normalizedPath.toLowerCase();
+    const managedPath = managed.normalizedPath.toLowerCase();
+
+    if (candidatePath === managedPath) {
+      return true;
+    }
+
+    if (managedPath.length > 0 && candidatePath.startsWith(`${managedPath}/`)) {
+      return true;
+    }
+
+    return managed.hostname.startsWith("mcp.");
   }
 
-  const candidatePath = candidate.normalizedPath.toLowerCase();
-  const managedPath = managed.normalizedPath.toLowerCase();
-
-  if (candidatePath === managedPath) {
-    return true;
-  }
-
-  if (managedPath.length > 0 && candidatePath.startsWith(`${managedPath}/`)) {
-    return true;
-  }
-
-  return managed.hostname.startsWith("mcp.");
+  return managed.hostname.startsWith("mcp.") && candidate.hostname.endsWith(`.${managed.hostname}`);
 }
 
 function extractDescriptorMcpEndpoints(descriptor: ConnectorDescriptor_Serialize): ParsedMcpUrl[] {
@@ -82,6 +82,10 @@ function extractDescriptorMcpEndpoints(descriptor: ConnectorDescriptor_Serialize
       const readonly = parseMcpUrl(mode.flow.readonlyEndpointUrl);
       if (readonly) endpoints.push(readonly);
     }
+  }
+  for (const alias of descriptor.mcpEndpointAliases ?? []) {
+    const parsed = parseMcpUrl(alias);
+    if (parsed) endpoints.push(parsed);
   }
   return endpoints;
 }

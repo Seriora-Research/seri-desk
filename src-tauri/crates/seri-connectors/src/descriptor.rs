@@ -166,6 +166,8 @@ pub struct ConnectorDescriptor {
     pub docs_url: Option<String>,
     pub capabilities: ConnectorCapabilities,
     pub auth_modes: Vec<ConnectorAuthMode>,
+    #[serde(default)]
+    pub mcp_endpoint_aliases: Vec<String>,
     pub account_config_schema: Vec<ConfigFieldSpec>,
     pub binding_config_schema: Vec<ConfigFieldSpec>,
 }

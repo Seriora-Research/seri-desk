@@ -29,7 +29,11 @@ function makeMcpDescriptor(
   id: string,
   displayName: string,
   mcpEndpointUrl: string,
-  options?: { readonlyEndpointUrl?: string | null; chatChannel?: boolean },
+  options?: {
+    readonlyEndpointUrl?: string | null;
+    chatChannel?: boolean;
+    mcpEndpointAliases?: string[];
+  },
 ): ConnectorDescriptor_Serialize {
   const caps = makeCaps(options?.chatChannel ?? false);
   return {
@@ -57,6 +61,7 @@ function makeMcpDescriptor(
         },
       },
     ],
+    mcpEndpointAliases: options?.mcpEndpointAliases ?? [],
     accountConfigSchema: [],
     bindingConfigSchema: [],
   };
@@ -92,7 +97,18 @@ const DESCRIPTORS: ConnectorDescriptor_Serialize[] = [
   makeMcpDescriptor("github", "GitHub", "https://api.githubcopilot.com/mcp/"),
   makeMcpDescriptor("sentry", "Sentry", "https://mcp.sentry.dev/mcp"),
   makeMcpDescriptor("slack", "Slack", "https://mcp.slack.com/mcp", { chatChannel: true }),
-  makeMcpDescriptor("figma", "Figma", "https://mcp.figma.com/mcp"),
+  makeMcpDescriptor("vercel", "Vercel", "https://mcp.vercel.com"),
+  makeMcpDescriptor("cloudflare", "Cloudflare", "https://mcp.cloudflare.com/mcp"),
+  makeMcpDescriptor("supabase", "Supabase", "https://mcp.supabase.com/mcp", {
+    readonlyEndpointUrl: "https://mcp.supabase.com/mcp?read_only=true",
+  }),
+  makeMcpDescriptor("posthog", "PostHog", "https://mcp.posthog.com/mcp", {
+    mcpEndpointAliases: ["https://mcp-eu.posthog.com/mcp"],
+  }),
+  makeMcpDescriptor("figma", "Figma", "https://mcp.figma.com/mcp", {
+    mcpEndpointAliases: ["https://mcp.figma-gov.com/mcp"],
+  }),
+  makeMcpDescriptor("atlassian", "Atlassian", "https://mcp.atlassian.com/v2/mcp"),
 ];
 
 describe("mcpOverlap generic descriptor matching", () => {
@@ -134,11 +150,33 @@ describe("mcpOverlap generic descriptor matching", () => {
     expect(
       findManagedConnectorForMcpUrl("https://mcp.figma.com/mcp", DESCRIPTORS, [])?.descriptor.id,
     ).toBe("figma");
+    expect(
+      findManagedConnectorForMcpUrl("https://mcp.vercel.com/", DESCRIPTORS, [])?.descriptor.id,
+    ).toBe("vercel");
+    expect(
+      findManagedConnectorForMcpUrl("https://bindings.mcp.cloudflare.com/mcp", DESCRIPTORS, [])
+        ?.descriptor.id,
+    ).toBe("cloudflare");
+    expect(
+      findManagedConnectorForMcpUrl("https://mcp.supabase.com/mcp?read_only=true", DESCRIPTORS, [])
+        ?.descriptor.id,
+    ).toBe("supabase");
+    expect(
+      findManagedConnectorForMcpUrl("https://mcp-eu.posthog.com/mcp", DESCRIPTORS, [])?.descriptor
+        .id,
+    ).toBe("posthog");
+    expect(
+      findManagedConnectorForMcpUrl("https://mcp.atlassian.com/v1/sse", DESCRIPTORS, [])?.descriptor
+        .id,
+    ).toBe("atlassian");
   });
 
   it("avoids false positives on unrelated endpoints and non-MCP paths on shared API hosts", () => {
     expect(
       findManagedConnectorForMcpUrl("https://mcp.context7.com/mcp", DESCRIPTORS, []),
+    ).toBeNull();
+    expect(
+      findManagedConnectorForMcpUrl("https://evil-mcp.cloudflare.com/mcp", DESCRIPTORS, []),
     ).toBeNull();
     expect(
       findManagedConnectorForMcpUrl(

@@ -112,7 +112,7 @@ export function McpRegistryBrowser({ onInstalled }: McpRegistryBrowserProps) {
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search MCP servers (e.g. context7, stripe, supabase, playwright)..."
+            placeholder="Search MCP servers (e.g. context7, stripe, playwright, postgres)..."
             aria-label="Search MCP registry"
             data-testid="mcp-registry-search"
             className="w-full bg-transparent text-xs text-[var(--ds-text-primary)] placeholder:text-[var(--ds-text-muted)] focus:outline-none"
