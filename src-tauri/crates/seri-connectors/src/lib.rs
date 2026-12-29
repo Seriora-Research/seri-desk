@@ -16,12 +16,21 @@ pub mod traits;
 pub mod transport;
 
 pub use auth::{
-    discover_mcp_oauth_metadata, import_github_cli_token, run_mcp_oauth_pkce_flow,
+    discover_mcp_oauth_metadata, import_github_cli_token, import_google_workspace_cli_token,
+    refresh_standard_oauth_token, run_mcp_oauth_pkce_flow, run_standard_oauth_pkce_flow,
     LocalImportOutcome, McpOAuthFlowOptions, McpOAuthFlowResult, OAuthDiscoveryMetadata,
+    StandardOAuthPkceOptions,
 };
 pub use builtins::{
-    builtin_native_connectors, discord::DiscordConnector, slack::SlackConnector,
-    telegram::TelegramConnector, whatsapp::WhatsAppConnector,
+    builtin_native_connectors,
+    discord::DiscordConnector,
+    google_workspace::{
+        google_workspace_scopes, resolve_google_oauth_client, GoogleWorkspaceAccountConfig,
+        GoogleWorkspaceConnector, GoogleWorkspaceSecretRecord,
+    },
+    slack::SlackConnector,
+    telegram::TelegramConnector,
+    whatsapp::WhatsAppConnector,
 };
 pub use descriptor::{
     AuthFlowSpec, ConfigFieldSpec, ConfigFieldType, ConnectorAccountView, ConnectorAuthMode,

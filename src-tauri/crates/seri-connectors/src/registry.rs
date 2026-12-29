@@ -54,12 +54,13 @@ mod tests {
     fn builtin_registry_exposes_declarative_mcp_and_native_connectors_with_unique_ids() {
         let reg = ConnectorRegistry::with_builtins();
         let descs = reg.descriptors();
-        assert!(descs.len() >= 14);
+        assert!(descs.len() >= 15);
         for id in [
             "telegram",
             "slack",
             "discord",
             "whatsapp",
+            "google-workspace",
             "linear",
             "notion",
             "github",
