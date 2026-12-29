@@ -804,7 +804,7 @@ pub(crate) async fn run_reflex_impl(
 }
 
 fn headless_reflex_policy(mut policy: PermissionPolicy) -> PermissionPolicy {
-    if policy.mode != PermissionMode::Auto {
+    if !matches!(policy.mode, PermissionMode::Auto | PermissionMode::Turbo) {
         let clamp_ask = |action: CategoryAction| match action {
             CategoryAction::Ask => CategoryAction::Deny,
             other => other,

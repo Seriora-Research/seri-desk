@@ -55,6 +55,10 @@ export const createChatSlice: SliceCreator<ChatSlice> = (ctx) => {
                 ...(patch.todosBySession ?? state.todosBySession),
                 [sessionId]: transcript.todos ?? [],
               },
+              sessionPermissionModeBySession: {
+                ...state.sessionPermissionModeBySession,
+                [sessionId]: transcript.permissionMode ?? null,
+              },
             };
           });
           for (const id of evicted) {
@@ -301,6 +305,10 @@ export const createChatSlice: SliceCreator<ChatSlice> = (ctx) => {
             todosBySession: {
               ...baseTodos,
               [sessionId]: transcript.todos ?? baseTodos[sessionId] ?? [],
+            },
+            sessionPermissionModeBySession: {
+              ...state.sessionPermissionModeBySession,
+              [sessionId]: transcript.permissionMode ?? null,
             },
             turnMetaBySession: nextTurnMeta,
             pendingInterruptBySession: {

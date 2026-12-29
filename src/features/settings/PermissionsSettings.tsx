@@ -8,6 +8,7 @@ import {
   RotateCcw,
   Shield,
   ShieldAlert,
+  ShieldCheck,
   X,
 } from "lucide-react";
 import { type FormEvent, useEffect, useRef, useState } from "react";
@@ -39,13 +40,19 @@ const MODES: readonly ModeSpec[] = [
   {
     id: "ask",
     label: "Ask",
-    description: "Prompt before mutating files, running shell commands, or crossing roots.",
+    description: "Ask before sensitive operations.",
     icon: Shield,
   },
   {
     id: "auto",
     label: "Auto",
-    description: "Run allowed actions automatically while keeping catastrophic rails active.",
+    description: "Automatically decide from your category rules and safety rails.",
+    icon: ShieldCheck,
+  },
+  {
+    id: "turbo",
+    label: "Turbo",
+    description: "Run all tools without prompts while keeping catastrophic rails active.",
     icon: ShieldAlert,
   },
 ];
@@ -420,9 +427,11 @@ export function PermissionsSettings() {
                   className={`mt-0.5 h-4 w-4 shrink-0 ${
                     mode.id === "auto"
                       ? "text-[var(--ds-status-green-mid)]"
-                      : mode.id === "read-only"
-                        ? "text-[var(--ds-status-orange)]"
-                        : "text-[var(--ds-text-secondary)]"
+                      : mode.id === "turbo"
+                        ? "text-[var(--ds-accent)]"
+                        : mode.id === "read-only"
+                          ? "text-[var(--ds-status-orange)]"
+                          : "text-[var(--ds-text-secondary)]"
                   }`}
                   strokeWidth={1.65}
                 />

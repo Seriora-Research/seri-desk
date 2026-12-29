@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 
 use seri_storage::Database;
-use seri_tools::{can_grant_project_tool, CategoryAction, PermissionPolicy};
+use seri_tools::{can_grant_project_tool, CategoryAction, PermissionMode, PermissionPolicy};
 
 use crate::state::AppState;
 
@@ -26,6 +26,14 @@ fn project_policy_key(project_id: &str) -> Result<String, String> {
         return Err("Project ID cannot be empty.".to_string());
     }
     Ok(format!("permissions.project.{trimmed}"))
+}
+
+fn session_permission_mode_key(session_id: &str) -> Result<String, String> {
+    let trimmed = session_id.trim();
+    if trimmed.is_empty() {
+        return Err("Session ID cannot be empty.".to_string());
+    }
+    Ok(format!("permissions.session.{trimmed}"))
 }
 
 fn dedupe_trimmed(items: Vec<String>) -> Vec<String> {
@@ -107,6 +115,70 @@ pub fn delete_project_policy_override(db: &Database, project_id: &str) -> Result
     let key = project_policy_key(project_id)?;
     db.delete_setting(&key).map_err(|err| err.to_string())?;
     Ok(())
+}
+
+pub fn load_session_permission_mode(
+    db: &Database,
+    session_id: &str,
+) -> Result<Option<PermissionMode>, String> {
+    let key = session_permission_mode_key(session_id)?;
+    let Some(value) = db.get_setting(&key).map_err(|err| err.to_string())? else {
+        return Ok(None);
+    };
+    Ok(serde_json::from_value::<PermissionMode>(value).ok())
+}
+
+pub fn save_session_permission_mode(
+    db: &Database,
+    session_id: &str,
+    mode: Option<PermissionMode>,
+) -> Result<Option<PermissionMode>, String> {
+    let key = session_permission_mode_key(session_id)?;
+    match mode {
+        Some(m) => {
+            let value = serde_json::to_value(m).map_err(|err| err.to_string())?;
+            db.set_setting(&key, &value)
+                .map_err(|err| err.to_string())?;
+            Ok(Some(m))
+        }
+        None => {
+            db.delete_setting(&key).map_err(|err| err.to_string())?;
+            Ok(None)
+        }
+    }
+}
+
+pub fn delete_session_permission_mode(db: &Database, session_id: &str) {
+    if let Ok(key) = session_permission_mode_key(session_id) {
+        let _ = db.delete_setting(&key);
+    }
+}
+
+pub fn resolve_effective_policy_for_session(
+    db: &Database,
+    project_id: &str,
+    session_id: &str,
+) -> Result<PermissionPolicy, String> {
+    let mut policy = resolve_effective_policy(db, project_id)?;
+    if let Some(session_mode) = load_session_permission_mode(db, session_id)? {
+        policy.mode = session_mode;
+    }
+    Ok(policy)
+}
+
+pub(crate) fn get_session_permission_mode_impl(
+    state: &AppState,
+    session_id: &str,
+) -> Result<Option<PermissionMode>, String> {
+    load_session_permission_mode(&state.db, session_id)
+}
+
+pub(crate) fn set_session_permission_mode_impl(
+    state: &AppState,
+    session_id: &str,
+    mode: Option<PermissionMode>,
+) -> Result<Option<PermissionMode>, String> {
+    save_session_permission_mode(&state.db, session_id, mode)
 }
 
 pub(crate) fn get_permission_policy_impl(
@@ -231,5 +303,56 @@ mod tests {
             ..PermissionPolicy::default()
         };
         assert!(update_permission_policy_impl(&state, None, bad_deny).is_err());
+    }
+
+    #[test]
+    fn session_permission_mode_overrides_only_that_session_without_mutating_project_policy() {
+        let (_dir, state) = test_state();
+
+        let global = PermissionPolicy {
+            mode: PermissionMode::Auto,
+            ..PermissionPolicy::default()
+        };
+        update_permission_policy_impl(&state, None, global).unwrap();
+
+        assert_eq!(
+            get_session_permission_mode_impl(&state, "sess-1").unwrap(),
+            None
+        );
+        assert_eq!(
+            resolve_effective_policy_for_session(&state.db, "proj-1", "sess-1")
+                .unwrap()
+                .mode,
+            PermissionMode::Auto
+        );
+
+        set_session_permission_mode_impl(&state, "sess-1", Some(PermissionMode::Turbo)).unwrap();
+        assert_eq!(
+            resolve_effective_policy_for_session(&state.db, "proj-1", "sess-1")
+                .unwrap()
+                .mode,
+            PermissionMode::Turbo
+        );
+        // Other sessions and project settings stay untouched.
+        assert_eq!(
+            resolve_effective_policy_for_session(&state.db, "proj-1", "sess-2")
+                .unwrap()
+                .mode,
+            PermissionMode::Auto
+        );
+        assert_eq!(
+            get_permission_policy_impl(&state, Some("proj-1"))
+                .unwrap()
+                .mode,
+            PermissionMode::Auto
+        );
+
+        set_session_permission_mode_impl(&state, "sess-1", None).unwrap();
+        assert_eq!(
+            resolve_effective_policy_for_session(&state.db, "proj-1", "sess-1")
+                .unwrap()
+                .mode,
+            PermissionMode::Auto
+        );
     }
 }

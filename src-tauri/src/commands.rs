@@ -26,7 +26,8 @@ use seri_storage::models::{
 use seri_storage::secrets::SecretKey;
 use seri_tools::{
     BackgroundProcessLogsView, BackgroundProcessSummary, BrowserConfig, BrowserRuntimeStatus,
-    LspConfig, LspStatusOverview, PermissionPolicy, WorktreeApplyOutcome, WorktreeStatusView,
+    LspConfig, LspStatusOverview, PermissionMode, PermissionPolicy, WorktreeApplyOutcome,
+    WorktreeStatusView,
 };
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager, State};
@@ -92,8 +93,9 @@ use crate::extensions::{
     SkillSummaryView,
 };
 use crate::permissions::{
-    delete_project_policy_override, get_permission_policy_impl,
-    reset_project_permission_policy_impl, update_permission_policy_impl,
+    delete_project_policy_override, delete_session_permission_mode, get_permission_policy_impl,
+    get_session_permission_mode_impl, reset_project_permission_policy_impl,
+    set_session_permission_mode_impl, update_permission_policy_impl,
 };
 use crate::recovery::{
     dismiss_recovery_task_impl, get_recovery_state_impl, resume_recovery_task_impl,
@@ -396,6 +398,7 @@ pub async fn delete_session(state: State<'_, AppState>, id: String) -> Result<()
     state.browser.close_session(&id).await;
     run_blocking(&state, move |state| {
         cleanup_session_worktree_best_effort(&state, &id);
+        delete_session_permission_mode(&state.db, &id);
         if state
             .db
             .delete_session(&id)
@@ -999,6 +1002,31 @@ pub async fn reset_project_permission_policy(
 ) -> Result<PermissionPolicy, String> {
     run_blocking(&state, move |state| {
         reset_project_permission_policy_impl(&state, &project_id)
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn get_session_permission_mode(
+    state: State<'_, AppState>,
+    session_id: String,
+) -> Result<Option<PermissionMode>, String> {
+    run_blocking(&state, move |state| {
+        get_session_permission_mode_impl(&state, &session_id)
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn set_session_permission_mode(
+    state: State<'_, AppState>,
+    session_id: String,
+    mode: Option<PermissionMode>,
+) -> Result<Option<PermissionMode>, String> {
+    run_blocking(&state, move |state| {
+        set_session_permission_mode_impl(&state, &session_id, mode)
     })
     .await
 }

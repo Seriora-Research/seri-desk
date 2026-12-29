@@ -96,6 +96,8 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             commands::get_permission_policy,
             commands::update_permission_policy,
             commands::reset_project_permission_policy,
+            commands::get_session_permission_mode,
+            commands::set_session_permission_mode,
             commands::resolve_interrupt,
             commands::list_checkpoints,
             commands::preview_restore_checkpoint,

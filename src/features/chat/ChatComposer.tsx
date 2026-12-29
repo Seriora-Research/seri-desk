@@ -12,6 +12,7 @@ import {
   Network,
   Plus,
   Shield,
+  ShieldAlert,
   Sparkles,
   Square,
   Swords,
@@ -59,6 +60,7 @@ const SLASH_COMMAND_ICONS: Record<SlashCommandIcon, LucideIcon> = {
   plan: ListChecks,
   ask: Shield,
   auto: Zap,
+  turbo: ShieldAlert,
   readonly: Eye,
   compact: FoldVertical,
   undo: Undo2,
@@ -281,7 +283,7 @@ interface ComposerDraftSectionProps {
   leftToolbar: ReactNode;
   permissionSwitcher: ReactNode;
   submitRef: MutableRefObject<(() => Promise<void>) | null>;
-  setActiveProjectPermissionMode: AppActions["setActiveProjectPermissionMode"];
+  setConversationPermissionMode: AppActions["setConversationPermissionMode"];
   setPlanMode: AppActions["setPlanMode"];
   togglePlanMode: AppActions["togglePlanMode"];
   startNewConversation: AppActions["startNewConversation"];
@@ -325,7 +327,7 @@ const ComposerDraftSection = memo(function ComposerDraftSection({
   leftToolbar,
   permissionSwitcher,
   submitRef,
-  setActiveProjectPermissionMode,
+  setConversationPermissionMode,
   setPlanMode,
   togglePlanMode,
   startNewConversation,
@@ -528,13 +530,13 @@ const ComposerDraftSection = memo(function ComposerDraftSection({
     if (cmd.permissionMode) {
       if (args.length === 0) {
         resetDraft();
-        await setActiveProjectPermissionMode(cmd.permissionMode);
+        await setConversationPermissionMode(cmd.permissionMode);
         return true;
       }
       if (!selectedModel) return true;
       resetDraft();
       clearAttachments();
-      await setActiveProjectPermissionMode(cmd.permissionMode);
+      await setConversationPermissionMode(cmd.permissionMode);
       await sendMessage(args, shas, currentAttachments, currentPendingFiles);
       return true;
     }
@@ -1236,7 +1238,7 @@ export const ChatComposer = memo(function ChatComposer() {
   const composerDraftRequest = useAppSelector((s) => s.composerDraftRequest);
 
   const clearComposerDraftRequest = useAppSelector((s) => s.clearComposerDraftRequest);
-  const setActiveProjectPermissionMode = useAppSelector((s) => s.setActiveProjectPermissionMode);
+  const setConversationPermissionMode = useAppSelector((s) => s.setConversationPermissionMode);
   const setPlanMode = useAppSelector((s) => s.setPlanMode);
   const togglePlanMode = useAppSelector((s) => s.togglePlanMode);
   const startNewConversation = useAppSelector((s) => s.startNewConversation);
@@ -1557,7 +1559,7 @@ export const ChatComposer = memo(function ChatComposer() {
         leftToolbar={leftToolbar}
         permissionSwitcher={permissionSwitcher}
         submitRef={submitDraftRef}
-        setActiveProjectPermissionMode={setActiveProjectPermissionMode}
+        setConversationPermissionMode={setConversationPermissionMode}
         setPlanMode={setPlanMode}
         togglePlanMode={togglePlanMode}
         startNewConversation={startNewConversation}

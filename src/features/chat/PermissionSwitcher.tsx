@@ -1,6 +1,15 @@
-import { Check, ChevronDown, Lock, Shield, ShieldAlert, SlidersHorizontal } from "lucide-react";
+import {
+  Check,
+  ChevronDown,
+  Lock,
+  Shield,
+  ShieldAlert,
+  ShieldCheck,
+  SlidersHorizontal,
+} from "lucide-react";
 import { memo, useEffect, useRef, useState } from "react";
 import type { PermissionMode } from "../../bindings/tauri";
+import { InfoTooltip } from "../../components/ui";
 import { useAppSelector } from "../../stores/appStore";
 
 export interface PermissionSwitcherProps {
@@ -18,46 +27,66 @@ const PERMISSION_MODE_OPTIONS: readonly PermissionModeOption[] = [
   {
     id: "read-only",
     label: "Read-Only",
-    description: "Read workspace files only; edits and shell are blocked.",
+    description: "Read workspace files only.",
     icon: Lock,
   },
   {
     id: "ask",
     label: "Ask",
-    description: "Ask before editing files, running shell, or crossing roots.",
+    description: "Ask before sensitive operations.",
     icon: Shield,
   },
   {
     id: "auto",
     label: "Auto",
-    description: "Run allowed actions automatically; safety rails stay active.",
+    description: "Automatically decide from settings.",
+    icon: ShieldCheck,
+  },
+  {
+    id: "turbo",
+    label: "Turbo",
+    description: "Run all tools without prompts.",
     icon: ShieldAlert,
   },
 ];
+
+function modeIconTone(mode: PermissionMode): string {
+  if (mode === "auto") return "text-[var(--ds-status-green-mid)]";
+  if (mode === "turbo") return "text-[var(--ds-accent)]";
+  if (mode === "read-only") return "text-[var(--ds-status-orange)]";
+  return "text-[var(--ds-text-secondary)]";
+}
 
 export const PermissionSwitcher = memo(function PermissionSwitcher({
   disabled = false,
 }: PermissionSwitcherProps) {
   const activeProjectId = useAppSelector((s) => s.activeProjectId);
+  const activeSessionId = useAppSelector((s) => s.activeSessionId);
   const globalPermissionPolicy = useAppSelector((s) => s.globalPermissionPolicy);
   const projectPermissionPolicyByProject = useAppSelector(
     (s) => s.projectPermissionPolicyByProject,
   );
-  const setActiveProjectPermissionMode = useAppSelector((s) => s.setActiveProjectPermissionMode);
+  const sessionPermissionModeBySession = useAppSelector((s) => s.sessionPermissionModeBySession);
+  const draftPermissionMode = useAppSelector((s) => s.draftPermissionMode);
+  const setConversationPermissionMode = useAppSelector((s) => s.setConversationPermissionMode);
   const openSettings = useAppSelector((s) => s.openSettings);
 
   const [open, setOpen] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
 
-  const activePolicy = projectPermissionPolicyByProject[activeProjectId] ?? globalPermissionPolicy;
-  const activeMode: PermissionMode = activePolicy.mode;
-  const globalDefaultMode: PermissionMode = globalPermissionPolicy.mode;
+  const settingsDefaultMode: PermissionMode = (
+    projectPermissionPolicyByProject[activeProjectId] ?? globalPermissionPolicy
+  ).mode;
+  const conversationOverride = activeSessionId
+    ? (sessionPermissionModeBySession[activeSessionId] ?? null)
+    : draftPermissionMode;
+  const activeMode: PermissionMode = conversationOverride ?? settingsDefaultMode;
   const activeSpec: PermissionModeOption = PERMISSION_MODE_OPTIONS.find(
     (item) => item.id === activeMode,
   ) ?? {
     id: "ask",
     label: "Ask",
-    description: "Ask before editing files, running shell, or crossing roots.",
+    description: "Ask before sensitive operations.",
     icon: Shield,
   };
   const ActiveIcon = activeSpec.icon;
@@ -86,12 +115,7 @@ export const PermissionSwitcher = memo(function PermissionSwitcher({
     };
   }, [open]);
 
-  const iconTone =
-    activeMode === "auto"
-      ? "text-[var(--ds-status-green-mid)]"
-      : activeMode === "read-only"
-        ? "text-[var(--ds-status-orange)]"
-        : "text-[var(--ds-text-secondary)]";
+  const iconTone = modeIconTone(activeMode);
 
   return (
     <div ref={containerRef} className="relative">
@@ -116,17 +140,21 @@ export const PermissionSwitcher = memo(function PermissionSwitcher({
           role="dialog"
           aria-label="Select permission mode"
           data-testid="permission-switcher-popover"
-          className="ds-menu ds-animate-popover absolute right-0 bottom-full z-40 mb-2 w-[310px] overflow-hidden rounded-[12px] bg-[var(--ds-bg-elevated)]"
+          className="ds-menu ds-animate-popover absolute right-0 bottom-full z-40 mb-2 w-[316px] overflow-hidden rounded-[12px] bg-[var(--ds-bg-elevated)]"
         >
-          <div className="px-3 pt-2.5 pb-1 text-[11px] font-medium text-[var(--ds-text-muted)]">
-            This Project
+          <div className="flex items-center gap-1.5 px-3 pt-2.5 pb-1 text-[11px] font-medium text-[var(--ds-text-muted)]">
+            <span>This Conversation</span>
+            <InfoTooltip
+              label="This Conversation"
+              text="Only this conversation uses this preset."
+            />
           </div>
 
           <div role="listbox" aria-label="Permission modes" className="flex flex-col gap-0.5 p-1.5">
             {PERMISSION_MODE_OPTIONS.map((option) => {
               const Icon = option.icon;
               const selected = option.id === activeMode;
-              const isFromSettings = option.id === globalDefaultMode;
+              const isFromSettings = option.id === settingsDefaultMode;
               return (
                 <button
                   key={option.id}
@@ -136,20 +164,14 @@ export const PermissionSwitcher = memo(function PermissionSwitcher({
                   data-testid={`perm-switcher-option-${option.id}`}
                   onClick={() => {
                     setOpen(false);
-                    void setActiveProjectPermissionMode(option.id);
+                    void setConversationPermissionMode(option.id);
                   }}
                   className={`ds-focus-ring flex w-full items-start gap-2.5 rounded-[6px] px-2.5 py-2 text-left transition-colors ${
                     selected ? "bg-[var(--ds-bg-active)]" : "hover:bg-[var(--ds-bg-hover)]"
                   }`}
                 >
                   <Icon
-                    className={`mt-0.5 h-4 w-4 shrink-0 ${
-                      option.id === "auto"
-                        ? "text-[var(--ds-status-green-mid)]"
-                        : option.id === "read-only"
-                          ? "text-[var(--ds-status-orange)]"
-                          : "text-[var(--ds-text-secondary)]"
-                    }`}
+                    className={`mt-0.5 h-4 w-4 shrink-0 ${modeIconTone(option.id)}`}
                     strokeWidth={1.65}
                   />
                   <div className="min-w-0 flex-1">
@@ -166,7 +188,7 @@ export const PermissionSwitcher = memo(function PermissionSwitcher({
                         </span>
                       )}
                     </div>
-                    <p className="mt-0.5 text-[11.5px] leading-snug text-[var(--ds-text-secondary)]">
+                    <p className="mt-0.5 truncate text-[11.5px] leading-snug text-[var(--ds-text-secondary)]">
                       {option.description}
                     </p>
                   </div>

@@ -54,6 +54,7 @@ import type {
   ModelTier,
   PairingChallengeView_Serialize,
   PendingPairingCandidate_Serialize,
+  PermissionMode,
   PermissionPolicy_Deserialize,
   PermissionPolicy_Serialize,
   PersistentDefaultsConfig_Serialize,
@@ -923,6 +924,7 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
       todos: (todosBySession.get(sessionId) ?? []).map((t) => ({ ...t })),
       compactWindowStart: windowStart,
       estimatedWindowTokens: estimatePreviewTokens(sessionMessages, windowStart),
+      permissionMode: sessionPermissionModes.get(sessionId) ?? null,
     };
   };
 
@@ -1333,6 +1335,7 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
   for (const [pid, pol] of Object.entries(seed.projectPermissionPolicies ?? {})) {
     projectPermissionPolicies.set(pid, clonePolicy(pol));
   }
+  const sessionPermissionModes = new Map<string, PermissionMode>();
 
   const checkpointsBySession = new Map<string, CheckpointRecord[]>();
   for (const [sid, list] of Object.entries(seed.checkpointsBySession ?? {})) {
@@ -2790,6 +2793,7 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
       activeTurnEventForwarders.delete(id);
       queuedMessagesBySession.delete(id);
       compactWindowStarts.delete(id);
+      sessionPermissionModes.delete(id);
       sessions.delete(id);
       for (const key of Array.from(attachedImages.keys())) {
         if (key.startsWith(`${id}::`)) {
@@ -3892,6 +3896,20 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
         projectPermissionPolicies.delete(pid);
       }
       return clonePolicy(globalPermissionPolicy);
+    },
+    async getSessionPermissionMode(sessionId) {
+      const sid = sessionId.trim();
+      return sid.length > 0 ? (sessionPermissionModes.get(sid) ?? null) : null;
+    },
+    async setSessionPermissionMode(sessionId, mode) {
+      const sid = sessionId.trim();
+      if (sid.length === 0) return null;
+      if (mode === null) {
+        sessionPermissionModes.delete(sid);
+        return null;
+      }
+      sessionPermissionModes.set(sid, mode);
+      return mode;
     },
     async resolveInterrupt(sessionId, interruptId, response) {
       await seed.onResolveInterrupt?.(sessionId, interruptId, response);

@@ -543,6 +543,49 @@ export const createExtensionsSlice: SliceCreator<ExtensionsSlice> = (ctx) => {
       }
     },
 
+    async setConversationPermissionMode(mode) {
+      const state = get();
+      const settingsMode = (
+        state.projectPermissionPolicyByProject[state.activeProjectId] ??
+        state.globalPermissionPolicy
+      ).mode;
+      const override = mode === null || mode === settingsMode ? null : mode;
+      const sessionId = state.activeSessionId;
+
+      if (!sessionId) {
+        set({ draftPermissionMode: override });
+        return override ?? settingsMode;
+      }
+
+      const previous = state.sessionPermissionModeBySession[sessionId] ?? null;
+      set((curr) => ({
+        error: null,
+        sessionPermissionModeBySession: {
+          ...curr.sessionPermissionModeBySession,
+          [sessionId]: override,
+        },
+      }));
+      try {
+        const saved = await client.setSessionPermissionMode(sessionId, override);
+        set((curr) => ({
+          sessionPermissionModeBySession: {
+            ...curr.sessionPermissionModeBySession,
+            [sessionId]: saved,
+          },
+        }));
+        return saved ?? settingsMode;
+      } catch (err) {
+        set((curr) => ({
+          error: formatError(err),
+          sessionPermissionModeBySession: {
+            ...curr.sessionPermissionModeBySession,
+            [sessionId]: previous,
+          },
+        }));
+        return null;
+      }
+    },
+
     async loadPendingReviews() {
       set({ reviewInboxLoading: true });
       try {
