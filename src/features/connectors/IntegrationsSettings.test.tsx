@@ -19,12 +19,18 @@ describe("IntegrationsSettings descriptor-driven UI", () => {
     fireEvent.click(within(modal).getByTestId("settings-nav-integrations"));
     const panel = await within(modal).findByTestId("integrations-settings");
 
-    // Descriptor-driven catalog renders Telegram + Linear, Notion, GitHub, Sentry automatically.
+    // Descriptor-driven catalog renders all built-in native & Remote MCP connectors automatically.
     expect(await within(panel).findByTestId("connector-card-telegram")).toBeInTheDocument();
     expect(within(panel).getByTestId("connector-card-linear")).toBeInTheDocument();
     expect(within(panel).getByTestId("connector-card-notion")).toBeInTheDocument();
     expect(within(panel).getByTestId("connector-card-github")).toBeInTheDocument();
     expect(within(panel).getByTestId("connector-card-sentry")).toBeInTheDocument();
+    expect(within(panel).getByTestId("connector-card-vercel")).toBeInTheDocument();
+    expect(within(panel).getByTestId("connector-card-cloudflare")).toBeInTheDocument();
+    expect(within(panel).getByTestId("connector-card-supabase")).toBeInTheDocument();
+    expect(within(panel).getByTestId("connector-card-posthog")).toBeInTheDocument();
+    expect(within(panel).getByTestId("connector-card-figma")).toBeInTheDocument();
+    expect(within(panel).getByTestId("connector-card-atlassian")).toBeInTheDocument();
 
     // Connect Linear via 1-Click OAuth with Read-Only toggle enabled.
     fireEvent.click(within(panel).getByTestId("connector-connect-btn-linear"));
