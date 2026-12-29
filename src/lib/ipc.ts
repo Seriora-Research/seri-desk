@@ -146,6 +146,8 @@ export const DEFAULT_PERMISSION_POLICY: PermissionPolicy_Serialize = {
   webFetch: "ask",
   webSearch: "ask",
   mcp: "ask",
+  connectorRead: "ask",
+  connectorWrite: "ask",
   shellPrefixAllowlist: [],
   projectAllowedTools: [],
   denyRules: [],

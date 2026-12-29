@@ -44,6 +44,8 @@ pub enum PermissionCategory {
     WebFetch,
     WebSearch,
     Mcp,
+    ConnectorRead,
+    ConnectorWrite,
 }
 
 impl PermissionCategory {
@@ -56,6 +58,8 @@ impl PermissionCategory {
             Self::WebFetch => "web-fetch",
             Self::WebSearch => "web-search",
             Self::Mcp => "mcp",
+            Self::ConnectorRead => "connector-read",
+            Self::ConnectorWrite => "connector-write",
         }
     }
 }
@@ -71,6 +75,10 @@ pub struct PermissionPolicy {
     pub web_fetch: CategoryAction,
     pub web_search: CategoryAction,
     pub mcp: CategoryAction,
+    #[serde(default)]
+    pub connector_read: CategoryAction,
+    #[serde(default)]
+    pub connector_write: CategoryAction,
     #[serde(default)]
     pub shell_prefix_allowlist: Vec<String>,
     #[serde(default)]
@@ -90,6 +98,8 @@ impl Default for PermissionPolicy {
             web_fetch: CategoryAction::Ask,
             web_search: CategoryAction::Ask,
             mcp: CategoryAction::Ask,
+            connector_read: CategoryAction::Ask,
+            connector_write: CategoryAction::Ask,
             shell_prefix_allowlist: Vec::new(),
             project_allowed_tools: Vec::new(),
             deny_rules: Vec::new(),
@@ -238,6 +248,8 @@ impl PermissionPolicy {
             PermissionCategory::WebFetch => self.web_fetch,
             PermissionCategory::WebSearch => self.web_search,
             PermissionCategory::Mcp => self.mcp,
+            PermissionCategory::ConnectorRead => self.connector_read,
+            PermissionCategory::ConnectorWrite => self.connector_write,
         }
     }
 

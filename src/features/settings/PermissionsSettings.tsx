@@ -57,7 +57,9 @@ type PolicyCategoryField =
   | "shell"
   | "webFetch"
   | "webSearch"
-  | "mcp";
+  | "mcp"
+  | "connectorRead"
+  | "connectorWrite";
 
 interface CategoryRowSpec {
   id: string;
@@ -73,6 +75,8 @@ const CATEGORY_ROWS: readonly CategoryRowSpec[] = [
   { id: "web-fetch", field: "webFetch", label: "Web fetch" },
   { id: "web-search", field: "webSearch", label: "Web search" },
   { id: "mcp", field: "mcp", label: "MCP tools" },
+  { id: "connector-read", field: "connectorRead", label: "Connector read tools" },
+  { id: "connector-write", field: "connectorWrite", label: "Connector write tools" },
 ];
 
 const ACTIONS: readonly { id: CategoryAction; label: string }[] = [

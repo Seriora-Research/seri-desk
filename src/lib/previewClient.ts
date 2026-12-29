@@ -1239,6 +1239,8 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
     webFetch: policy.webFetch,
     webSearch: policy.webSearch,
     mcp: policy.mcp,
+    connectorRead: policy.connectorRead ?? "ask",
+    connectorWrite: policy.connectorWrite ?? "ask",
     shellPrefixAllowlist: [...(policy.shellPrefixAllowlist ?? [])],
     projectAllowedTools: [...(policy.projectAllowedTools ?? [])],
     denyRules: [...(policy.denyRules ?? [])],

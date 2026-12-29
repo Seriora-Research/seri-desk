@@ -36,8 +36,8 @@ pub use diff::{
 pub use eol::{EolCache, EolKind};
 pub use error::ToolError;
 pub use gate::{
-    evaluate_tool_call, GateContext, GateVerdict, OutsideConsent, PreToolUseDecision,
-    PreToolUseHook,
+    evaluate_connector_tool_call, evaluate_tool_call, GateContext, GateVerdict, OutsideConsent,
+    PreToolUseDecision, PreToolUseHook, TurnOrigin,
 };
 pub use lsp::{
     file_uri_to_path, format_diagnostics_block, normalize_uri_key, path_to_file_uri,

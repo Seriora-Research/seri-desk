@@ -73,7 +73,10 @@ fn supplemental_credential_rules() -> &'static [PatternRule] {
             PatternRule {
                 category: InjectionCategory::Credential,
                 name: "slack-token",
-                pattern: Regex::new(r"\bxox[baprs]-[A-Za-z0-9-]{10,}").expect("valid regex"),
+                pattern: Regex::new(
+                    r"\b(?:xox[baprs]|xoxe(?:\.xox[bp])?|xapp)-[A-Za-z0-9-]{10,}",
+                )
+                .expect("valid regex"),
             },
             PatternRule {
                 category: InjectionCategory::Credential,
@@ -269,6 +272,16 @@ fn is_invisible_or_bidi_scalar(ch: char) -> bool {
             | '\u{E0000}'..='\u{E007F}'
             | '\u{E0100}'..='\u{E01EF}'
     )
+}
+
+/// Removes invisible/zero-width/bidi-override Unicode scalars from untrusted external text.
+pub fn strip_invisible_unicode(text: &str) -> String {
+    if !text.chars().any(is_invisible_or_bidi_scalar) {
+        return text.to_string();
+    }
+    text.chars()
+        .filter(|ch| !is_invisible_or_bidi_scalar(*ch))
+        .collect()
 }
 
 fn truncate_excerpt(raw: &str, max_chars: usize) -> String {

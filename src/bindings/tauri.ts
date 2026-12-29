@@ -1598,6 +1598,8 @@ export type PermissionPolicy_Deserialize = {
 	webFetch: CategoryAction,
 	webSearch: CategoryAction,
 	mcp: CategoryAction,
+	connectorRead?: CategoryAction,
+	connectorWrite?: CategoryAction,
 	shellPrefixAllowlist?: string[],
 	projectAllowedTools?: string[],
 	denyRules?: string[],
@@ -1612,6 +1614,8 @@ export type PermissionPolicy_Serialize = {
 	webFetch: CategoryAction,
 	webSearch: CategoryAction,
 	mcp: CategoryAction,
+	connectorRead: CategoryAction,
+	connectorWrite: CategoryAction,
 	shellPrefixAllowlist: string[],
 	projectAllowedTools: string[],
 	denyRules: string[],
@@ -2669,7 +2673,7 @@ export type ScheduleRunStatus = "claimed" | "running" | "ok" | "timed-out" | "fa
 
 export type ScheduleTargetKind = "prompt" | "reflex";
 
-export type SecretKind = "github-pat" | "github-token" | "aws-access-key" | "anthropic-key" | "sk-key" | "groq-key" | "xai-key" | "google-api-key" | "slack-token" | "gitlab-pat" | "jwt" | "private-key" | "bearer" | "url-credential" | "env-secret" | "withheld";
+export type SecretKind = "github-pat" | "github-token" | "aws-access-key" | "anthropic-key" | "sk-key" | "groq-key" | "xai-key" | "google-api-key" | "slack-token" | "telegram-bot-token" | "linear-token" | "webhook-url" | "gitlab-pat" | "jwt" | "private-key" | "bearer" | "url-credential" | "env-secret" | "known-secret" | "withheld";
 
 export type SecretScanSummary = {
 	dbMessagesAffected: number,

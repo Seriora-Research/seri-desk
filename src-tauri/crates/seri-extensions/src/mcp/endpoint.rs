@@ -220,26 +220,47 @@ fn redact_query(query: &str) -> String {
 }
 
 fn redact_token(token: &str) -> String {
-    let Some(query_start) = token.find('?') else {
-        return token.to_string();
+    let scrubbed_bot_path = redact_bot_token_path(token);
+    let Some(query_start) = scrubbed_bot_path.find('?') else {
+        return scrubbed_bot_path;
     };
-    let hash_pos = token.find('#');
+    let hash_pos = scrubbed_bot_path.find('#');
     if let Some(hash) = hash_pos {
         if query_start > hash {
-            return token.to_string();
+            return scrubbed_bot_path;
         }
     }
     let query_end = match hash_pos {
         Some(hash) if hash >= query_start => hash,
-        _ => token.len(),
+        _ => scrubbed_bot_path.len(),
     };
 
     format!(
         "{}{}{}",
-        &token[..query_start],
-        redact_query(&token[query_start..query_end]),
-        &token[query_end..]
+        &scrubbed_bot_path[..query_start],
+        redact_query(&scrubbed_bot_path[query_start..query_end]),
+        &scrubbed_bot_path[query_end..]
     )
+}
+
+fn redact_bot_token_path(token: &str) -> String {
+    let lower = token.to_ascii_lowercase();
+    let Some(pos) = lower.find("/bot") else {
+        return token.to_string();
+    };
+    let after_bot = pos + 4;
+    let rest = &token[after_bot..];
+    let seg_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let seg = &rest[..seg_end];
+    if let Some((digits, secret)) = seg.split_once(':') {
+        if (8..=10).contains(&digits.len())
+            && digits.bytes().all(|b| b.is_ascii_digit())
+            && secret.len() >= 20
+        {
+            return format!("{}/bot{REDACTED_MARKER}{}", &token[..pos], &rest[seg_end..]);
+        }
+    }
+    token.to_string()
 }
 
 fn is_token_boundary(ch: char) -> bool {
