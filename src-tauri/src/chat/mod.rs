@@ -13,9 +13,11 @@ use seri_core::{
     load_agents_md, run_turn_with_guard, todo_list_from_messages, AgentRegistry, CompactionHold,
     CompactionOutcome, ConversationArchive, DeltaCoalescer, DoneReason, InterruptResponse,
     MaxDuration, ModelStreamer, NoopToolExecutor, PromptMode, PromptTiers, ProviderModelStreamer,
-    ProviderSummaryGenerator, RuntimePromptContext, SubagentRouteResolver, SummaryGenerator,
-    SummaryRequest, TodoItem, ToolExecutor, TrajectoryTurnMeta, TurnConfig, TurnContext, TurnEvent,
-    ASK_USER_OVERLAY, DEFAULT_PRESERVE_RECENT_TOKENS, PLAN_MODE_OVERLAY,
+    ProviderSummaryGenerator, QueuedAttachment, QueuedMessage, QueuedMessageStatus,
+    RuntimePromptContext, SendEarlyDispatch, SendEarlyOutcome, SendEarlyResult,
+    SubagentRouteResolver, SummaryGenerator, SummaryRequest, TodoItem, ToolExecutor,
+    TrajectoryTurnMeta, TurnConfig, TurnContext, TurnEvent, ASK_USER_OVERLAY,
+    DEFAULT_PRESERVE_RECENT_TOKENS, PLAN_MODE_OVERLAY,
 };
 use seri_extensions::{
     render_always_rules_tier, render_skills_tier, HookRunner, RuleInjector, RULE_MARKER_OPEN,
@@ -185,6 +187,15 @@ pub struct SendChatInput {
     pub context_window: Option<u32>,
     #[serde(default)]
     pub speed_mode: Option<SpeedMode>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct EnqueueChatMessageInput {
+    pub session_id: String,
+    pub text: String,
+    #[serde(default)]
+    pub attachment_shas: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
@@ -426,11 +437,13 @@ where
     state.trajectories.ensure_background_writer();
     let coalescer = DeltaCoalescer::with_default_window(on_event);
     let coalescer_tx = coalescer.handle();
+    let steering_reg = state.message_queue.register_steering(&session_id, None);
 
     if acp::is_acp_provider(&input.provider_id) {
         let result = acp::execute_acp_turn_impl(
             state,
             turn_guard,
+            steering_reg,
             session,
             project,
             input,
@@ -441,6 +454,14 @@ where
         coalescer.finish();
         return result;
     }
+
+    let bg_state_for_steering = state.clone();
+    let steering_handle = steering_reg
+        .handle()
+        .with_active_bg_provider(Arc::new(move |sid| {
+            bg_state_for_steering.running_bg_task_descriptions(sid)
+        }));
+    let steering_wake = steering_handle.notify_handle();
 
     let mut state_guard = SessionStateGuard::enter(state, &session_id, &session.project_id);
 
@@ -638,6 +659,7 @@ where
         base_request: base_request.clone(),
         config: turn_config.clone(),
         compaction_hold: state.get_compaction_hold(&session_id),
+        steering: Some(steering_handle),
     };
 
     let trajectory_meta = TrajectoryTurnMeta {
@@ -732,6 +754,7 @@ where
         .with_lsp_manager(Arc::clone(&state.lsp))
         .with_browser_manager(Arc::clone(&state.browser))
         .with_background_processes(Arc::clone(&state.bg_processes))
+        .with_steering_wake(steering_wake)
         .with_text_artifact_offloader(
             Arc::new(move |call_ctx, text| {
                 let redacted = seri_storage::redact::redact_text(text).text;
@@ -987,6 +1010,7 @@ where
         forward_event,
     )
     .await;
+    drop(steering_reg);
     coalescer.finish();
     state.trajectories.flush().await;
     let outcome = outcome_res.map_err(|err| err.to_string())?;
@@ -1029,6 +1053,190 @@ pub(crate) async fn cancel_turn_impl(state: &AppState, session_id: &str) -> bool
     let cancelled_turn = state.turns.cancel_session(trimmed);
     let cancelled_interrupt = state.interrupts.cancel_session(trimmed).await;
     cancelled_turn || cancelled_interrupt
+}
+
+fn sync_active_persistent_steer_note(state: &AppState, session_id: &str) {
+    let Ok(Some(run)) = state.db.get_latest_persistent_run_for_session(session_id) else {
+        return;
+    };
+    let is_active = matches!(
+        run.status,
+        seri_storage::models::PersistentRunStatus::Planning
+            | seri_storage::models::PersistentRunStatus::Working
+            | seri_storage::models::PersistentRunStatus::Verifying
+            | seri_storage::models::PersistentRunStatus::Auditing
+            | seri_storage::models::PersistentRunStatus::Resting
+            | seri_storage::models::PersistentRunStatus::WaitingHuman
+            | seri_storage::models::PersistentRunStatus::Paused
+    );
+    if !is_active {
+        return;
+    }
+    let queued_texts: Vec<String> = state
+        .message_queue
+        .list(session_id)
+        .into_iter()
+        .filter(|m| m.status == QueuedMessageStatus::Queued && !m.text.trim().is_empty())
+        .map(|m| m.text)
+        .collect();
+    let note = if queued_texts.is_empty() {
+        None
+    } else {
+        Some(queued_texts.join("\n\n"))
+    };
+    let _ = state.db.set_persistent_steer_note(&run.id, note.as_deref());
+}
+
+pub(crate) fn list_queued_messages_impl(state: &AppState, session_id: &str) -> Vec<QueuedMessage> {
+    state.message_queue.list(session_id)
+}
+
+pub(crate) fn enqueue_chat_message_impl(
+    state: &AppState,
+    input: EnqueueChatMessageInput,
+) -> Result<QueuedMessage, String> {
+    let session_id = input.session_id.trim().to_string();
+    if session_id.is_empty() {
+        return Err("Session ID cannot be empty.".to_string());
+    }
+    let trimmed = input.text.trim().to_string();
+
+    let mut attachments = Vec::new();
+    let mut seen = HashSet::new();
+    for raw_sha in &input.attachment_shas {
+        let sha = raw_sha.trim();
+        if sha.is_empty() || !seen.insert(sha.to_string()) {
+            continue;
+        }
+        let record = state
+            .db
+            .get_artifact(&session_id, sha)
+            .map_err(|err| err.to_string())?
+            .ok_or_else(|| format!("Attached artifact '{sha}' not found in session."))?;
+        attachments.push(QueuedAttachment {
+            url: artifact_url(&session_id, &record.sha256),
+            sha256: record.sha256,
+            mime: record.mime,
+            bytes: u32::try_from(record.bytes).unwrap_or(u32::MAX),
+        });
+    }
+
+    let queued = state
+        .message_queue
+        .enqueue(&session_id, trimmed, attachments)
+        .map_err(|err| err.to_string())?;
+    sync_active_persistent_steer_note(state, &session_id);
+    Ok(queued)
+}
+
+pub(crate) fn update_queued_message_impl(
+    state: &AppState,
+    session_id: &str,
+    message_id: &str,
+    text: &str,
+) -> Result<QueuedMessage, String> {
+    let updated = state
+        .message_queue
+        .update(session_id, message_id, text.to_string())
+        .map_err(|err| err.to_string())?;
+    sync_active_persistent_steer_note(state, session_id);
+    Ok(updated)
+}
+
+pub(crate) fn remove_queued_message_impl(
+    state: &AppState,
+    session_id: &str,
+    message_id: &str,
+) -> Result<bool, String> {
+    let removed = state.message_queue.remove(session_id, message_id).is_some();
+    sync_active_persistent_steer_note(state, session_id);
+    Ok(removed)
+}
+
+pub(crate) fn pop_next_queued_message_impl(
+    state: &AppState,
+    session_id: &str,
+) -> Option<QueuedMessage> {
+    let popped = state.message_queue.pop_next_queued(session_id);
+    sync_active_persistent_steer_note(state, session_id);
+    popped
+}
+
+pub(crate) async fn send_queued_message_early_impl(
+    state: &AppState,
+    session_id: &str,
+    message_id: &str,
+) -> Result<SendEarlyResult, String> {
+    let sid = session_id.trim();
+    if sid.is_empty() {
+        return Err("Session ID cannot be empty.".to_string());
+    }
+
+    if state.interrupts.pending_request(sid).await.is_some() {
+        return Ok(SendEarlyResult {
+            outcome: SendEarlyOutcome::BlockedByInterrupt,
+            message: None,
+            queue: state.message_queue.list(sid),
+        });
+    }
+
+    let dispatch = state
+        .message_queue
+        .request_send_early(sid, message_id)
+        .map_err(|err| err.to_string())?;
+    sync_active_persistent_steer_note(state, sid);
+
+    match dispatch {
+        SendEarlyDispatch::ReadyForImmediateTurn(msg) => {
+            if let Ok(Some(swarm_run)) = state.db.get_latest_swarm_run_for_session(sid) {
+                if swarm_run.status.is_active() {
+                    let (mention_target, stripped) = seri_core::extract_leading_mention(&msg.text);
+                    let target = mention_target.as_deref().unwrap_or("all");
+                    let body = if mention_target.is_some() && !stripped.is_empty() {
+                        stripped
+                    } else {
+                        msg.text.clone()
+                    };
+                    let _ =
+                        crate::swarm::send_swarm_message_impl(state, &swarm_run.id, target, &body);
+                    return Ok(SendEarlyResult {
+                        outcome: SendEarlyOutcome::InjectedMidTurn,
+                        message: Some(msg),
+                        queue: state.message_queue.list(sid),
+                    });
+                }
+            }
+            Ok(SendEarlyResult {
+                outcome: SendEarlyOutcome::ReadyForImmediateTurn,
+                message: Some(msg),
+                queue: state.message_queue.list(sid),
+            })
+        }
+        SendEarlyDispatch::InjectedMidTurn {
+            message,
+            matched_target,
+            ..
+        } => {
+            if let Ok(Some(swarm_run)) = state.db.get_latest_swarm_run_for_session(sid) {
+                if swarm_run.status.is_active() {
+                    let target = matched_target.as_deref().unwrap_or("all");
+                    let (_, stripped) = seri_core::extract_leading_mention(&message.text);
+                    let body = if matched_target.is_some() && !stripped.is_empty() {
+                        stripped
+                    } else {
+                        message.text.clone()
+                    };
+                    let _ =
+                        crate::swarm::send_swarm_message_impl(state, &swarm_run.id, target, &body);
+                }
+            }
+            Ok(SendEarlyResult {
+                outcome: SendEarlyOutcome::InjectedMidTurn,
+                message: Some(message),
+                queue: state.message_queue.list(sid),
+            })
+        }
+    }
 }
 
 pub(crate) async fn resolve_interrupt_impl(

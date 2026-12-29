@@ -1040,10 +1040,34 @@ async fn execute_persistent_loop_inner(
         }
 
         let next_cycle = record.current_cycle.saturating_add(1);
-        let steer_note = state
+        let db_steer_note = state
             .db
             .take_persistent_steer_note(run_id)
             .map_err(|e| e.to_string())?;
+        let queued_items = state.message_queue.drain_all_queued(&record.session_id);
+        let mut combined_steer_parts = Vec::new();
+        if let Some(note) = db_steer_note
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            if queued_items.is_empty() {
+                combined_steer_parts.push(note.to_string());
+            }
+        }
+        for item in &queued_items {
+            if !item.text.trim().is_empty() {
+                combined_steer_parts.push(item.text.trim().to_string());
+                append_mode_session_message(
+                    state,
+                    &record.session_id,
+                    MessageRole::User,
+                    &item.text,
+                );
+            }
+        }
+        let steer_note =
+            (!combined_steer_parts.is_empty()).then(|| combined_steer_parts.join("\n\n"));
         let force_pivot = record.stagnation_count >= 2;
 
         let cycle_overlay_prompt = build_persistent_cycle_overlay(
@@ -1660,12 +1684,28 @@ async fn run_http_persistent_cycle(
     let offload_read_db = state.db.clone();
     let offload_read_artifacts = state.artifacts.clone();
     let offload_read_session_id = run.session_id.clone();
+    let steering_reg = state.message_queue.register_steering(&run.session_id, None);
+    let bg_state_persistent = state.clone();
+    let steering_handle = steering_reg
+        .handle()
+        .with_mode_label(format!(
+            "Persistent Mode — Cycle {cycle_index}/{}",
+            run.max_cycles
+        ))
+        .with_active_bg_provider(Arc::new(move |sid| {
+            bg_state_persistent.running_bg_task_descriptions(sid)
+        }));
+    let steering_wake = steering_handle.notify_handle();
+
     let mut suite = ToolSuite::new_with_http_client(
         workspace_roots.to_vec(),
         policy,
         (*state.interrupts).clone(),
         state.web_http_client.clone(),
     )
+    .with_background_processes(Arc::clone(&state.bg_processes))
+    .with_steering_wake(steering_wake)
+    .with_session_id(run.session_id.clone())
     .with_text_artifact_offloader(
         Arc::new(move |_call_ctx, text| {
             let redacted = seri_storage::redact::redact_text(text).text;
@@ -1714,6 +1754,7 @@ async fn run_http_persistent_cycle(
             ..Default::default()
         },
         compaction_hold: None,
+        steering: Some(steering_handle),
     };
 
     state.trajectories.ensure_background_writer();
@@ -1758,6 +1799,28 @@ async fn run_http_persistent_cycle(
                     if let Ok(mut buf) = final_text_ev.lock() {
                         buf.push_str(&text);
                     }
+                }
+                TurnEvent::UserMessageInjected { text, .. } => {
+                    if !text.trim().is_empty() {
+                        append_mode_session_message(
+                            &state_ev,
+                            &run_ev.session_id,
+                            MessageRole::User,
+                            &text,
+                        );
+                    }
+                    let (f, a, r) = cached_stats_ev.lock().map(|g| *g).unwrap_or((0, 0, 0));
+                    emit_persistent_progress(
+                        &state_ev,
+                        &run_ev,
+                        "working",
+                        &format!("Cycle {cycle_index} · Applied early steering mid-cycle"),
+                        None,
+                        f,
+                        a,
+                        r,
+                        None,
+                    );
                 }
                 TurnEvent::ToolCall {
                     name,
