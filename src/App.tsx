@@ -6,6 +6,7 @@ import type {
   ModeProgressEvent_Deserialize,
   RecoveryStateSnapshot_Serialize,
   ReflexRunEvent_Deserialize,
+  SessionQueueChangedPayload,
   UpdateProgressEvent,
   WakeLockChangedPayload,
 } from "./bindings/tauri";
@@ -274,6 +275,9 @@ export function App({ store = useAppStore }: AppProps) {
       }),
       listen<BackgroundProcessSummary_Serialize[]>("seri:bg-processes-updated", (event) => {
         store.getState().handleBackgroundProcessesUpdated(event.payload);
+      }),
+      listen<SessionQueueChangedPayload>("seri:session-queue-changed", (event) => {
+        store.getState().handleSessionQueueChanged(event.payload);
       }),
     ])
       .then((fns) => {

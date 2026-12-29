@@ -1,14 +1,17 @@
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine;
 use seri_core::{
-    AcpError, AcpPermissionOption, AcpPermissionOutcome, AcpPermissionRequest, AcpPromptBlock,
-    AcpSessionNewParams, AcpSessionUpdate, ConversationArchive, DeltaCoalescerHandle, DoneReason,
-    InterruptRequest, InterruptResponse, PermissionDecisionKind, SessionTurnGuard, TodoItem,
-    TodoStatus, TrajectoryTurnMeta, TurnEvent, DEFAULT_ACP_REQUEST_TIMEOUT,
+    format_mid_turn_steering_envelope, todo_list_from_messages, AcpError, AcpPermissionOption,
+    AcpPermissionOutcome, AcpPermissionRequest, AcpPromptBlock, AcpSessionNewParams,
+    AcpSessionUpdate, ConversationArchive, DeltaCoalescerHandle, DoneReason, InterruptRequest,
+    InterruptResponse, MidTurnContextSnapshot, PermissionDecisionKind, SessionTurnGuard, TodoItem,
+    TodoStatus, TrajectoryTurnMeta, TurnEvent, TurnSteeringRegistration,
+    DEFAULT_ACP_REQUEST_TIMEOUT,
 };
 use seri_providers::{
     classify_model_tier, ChatMessage, ContentPart, CostReport, CostStatus, CredentialKind,
@@ -107,9 +110,11 @@ fn is_readonly_acp_permission(request: &AcpPermissionRequest) -> bool {
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn execute_acp_turn_impl<F>(
     state: &AppState,
     turn_guard: SessionTurnGuard,
+    steering_reg: TurnSteeringRegistration,
     session: SessionSummary,
     project: Project,
     input: SendChatInput,
@@ -241,7 +246,15 @@ where
         .session_set_mode(&acp_session_id, desired_mode, DEFAULT_ACP_REQUEST_TIMEOUT)
         .await;
 
-    let prompt_blocks =
+    let bg_state_acp = state.clone();
+    let steering_handle = steering_reg
+        .handle()
+        .with_mode_label("ACP Agent Session")
+        .with_active_bg_provider(Arc::new(move |sid| {
+            bg_state_acp.running_bg_task_descriptions(sid)
+        }));
+
+    let mut current_prompt_blocks =
         build_acp_prompt_blocks(state, &session_id, &trimmed_text, &input.attachment_shas)?;
 
     state.trajectories.ensure_background_writer();
@@ -266,231 +279,344 @@ where
         "standard",
     );
 
-    let (_registration, mut rx) = state.acp.register_turn_listener(&acp_session_id);
     let started_at = Instant::now();
     let timeout = input
         .max_duration_secs
         .map(|secs| Duration::from_secs(u64::from(secs)))
         .unwrap_or(ACP_PROMPT_DEFAULT_TIMEOUT);
-
-    let state_for_pump = state.clone();
-    let session_id_for_pump = session_id.clone();
-    let project_id_for_pump = session.project_id.clone();
-    let cancel_for_pump = cancel.clone();
-    let emit_for_pump = on_event.clone();
-    let trajectory_for_pump = state.trajectories.clone();
-    let trajectory_meta_for_pump = trajectory_meta.clone();
     let is_bg = origin.is_background_mailbox;
     let is_readonly_mode = effective_policy.mode == PermissionMode::ReadOnly;
-
-    let pump_handle = tokio::spawn(async move {
-        let mut assistant_text = String::new();
-        let mut tool_calls: Vec<(String, String, String)> = Vec::new();
-        let mut tool_names: HashMap<String, String> = HashMap::new();
-        let mut finished_tools: HashSet<String> = HashSet::new();
-        let mut tool_results: Vec<(String, String, bool)> = Vec::new();
-
-        while let Some(ev) = rx.recv().await {
-            match ev {
-                AcpSessionEvent::SessionUpdate(update) => match update {
-                    AcpSessionUpdate::AgentMessageChunk { text } => {
-                        if !text.is_empty() {
-                            assistant_text.push_str(&text);
-                            emit_for_pump.push(TurnEvent::TextDelta { text });
-                        }
-                    }
-                    AcpSessionUpdate::AgentThoughtChunk { text } => {
-                        if !text.is_empty() {
-                            emit_for_pump.push(TurnEvent::ReasoningDelta { text });
-                        }
-                    }
-                    AcpSessionUpdate::ToolCall {
-                        tool_call_id,
-                        title,
-                        raw_input,
-                        ..
-                    } => {
-                        let call_id = if tool_call_id.is_empty() {
-                            format!("acp-call-{}", Uuid::new_v4())
-                        } else {
-                            tool_call_id
-                        };
-                        let raw_args_json = raw_input
-                            .and_then(|v| serde_json::to_string(&v).ok())
-                            .unwrap_or_else(|| "{}".to_string());
-                        let args_json = redact_text(&raw_args_json).text;
-                        if !tool_names.contains_key(&call_id) {
-                            tool_names.insert(call_id.clone(), title.clone());
-                            tool_calls.push((call_id.clone(), title.clone(), args_json.clone()));
-                            let ev = TurnEvent::ToolCall {
-                                call_id,
-                                name: title,
-                                arguments_json: args_json,
-                            };
-                            trajectory_for_pump.record_turn_event(&trajectory_meta_for_pump, &ev);
-                            emit_for_pump.push(ev);
-                        }
-                    }
-                    AcpSessionUpdate::ToolCallUpdate {
-                        tool_call_id,
-                        title,
-                        status,
-                        content,
-                        raw_output,
-                        is_error,
-                    } => {
-                        let is_terminal = matches!(
-                            status.as_deref(),
-                            Some("completed" | "failed" | "error" | "rejected")
-                        );
-                        if is_terminal && finished_tools.insert(tool_call_id.clone()) {
-                            let name = title
-                                .or_else(|| tool_names.get(&tool_call_id).cloned())
-                                .unwrap_or_else(|| "ACP tool".to_string());
-                            let raw_preview = content
-                                .or_else(|| raw_output.and_then(|v| serde_json::to_string(&v).ok()))
-                                .unwrap_or_else(|| {
-                                    status.clone().unwrap_or_else(|| "completed".to_string())
-                                });
-                            let redacted_preview = redact_text(&raw_preview).text;
-                            let preview: String = redacted_preview
-                                .chars()
-                                .take(ACP_TOOL_PREVIEW_MAX_CHARS)
-                                .collect();
-                            tool_results.push((tool_call_id.clone(), preview.clone(), is_error));
-                            let ev = TurnEvent::ToolResult {
-                                call_id: tool_call_id,
-                                name,
-                                output_preview: preview,
-                                is_error,
-                            };
-                            trajectory_for_pump.record_turn_event(&trajectory_meta_for_pump, &ev);
-                            emit_for_pump.push(ev);
-                        }
-                    }
-                    AcpSessionUpdate::Plan { entries } => {
-                        let items: Vec<TodoItem> = entries
-                            .into_iter()
-                            .enumerate()
-                            .map(|(idx, entry)| TodoItem {
-                                id: format!("acp-plan-{}", idx + 1),
-                                content: entry.content,
-                                status: match entry.status.as_str() {
-                                    "completed" | "done" => TodoStatus::Done,
-                                    "in_progress" | "in-progress" => TodoStatus::InProgress,
-                                    _ => TodoStatus::Pending,
-                                },
-                            })
-                            .collect();
-                        emit_for_pump.push(TurnEvent::TodoUpdated { items });
-                    }
-                    AcpSessionUpdate::CurrentModeUpdate { .. }
-                    | AcpSessionUpdate::ConfigOptionsUpdate { .. }
-                    | AcpSessionUpdate::Other { .. } => {}
-                },
-                AcpSessionEvent::PermissionRequest { request, responder } => {
-                    let is_shell = is_shell_acp_permission(&request);
-                    if is_readonly_mode && !is_readonly_acp_permission(&request) {
-                        let reject = map_decision_to_acp_outcome(
-                            PermissionDecisionKind::Deny,
-                            &request.options,
-                            is_shell,
-                        );
-                        emit_for_pump.push(TurnEvent::Warning {
-                            message: format!(
-                                "Auto-rejected non-read ACP permission '{}' in ReadOnly mode.",
-                                request.title
-                            ),
-                        });
-                        let _ = responder.respond(reject);
-                        continue;
-                    }
-                    let interrupt_id = Uuid::new_v4().to_string();
-                    let interrupt_req =
-                        build_interrupt_from_acp_permission(&interrupt_id, &request);
-                    state_for_pump.set_session_agent_state(
-                        &session_id_for_pump,
-                        &project_id_for_pump,
-                        SessionAgentState::WaitingHuman,
-                    );
-                    emit_for_pump.push(TurnEvent::InterruptRequested {
-                        request: interrupt_req.clone(),
-                    });
-                    if is_bg {
-                        state_for_pump.emit_ui_event(
-                            SESSION_INTERRUPT_REQUESTED_EVENT,
-                            &SessionInterruptPayload {
-                                session_id: session_id_for_pump.clone(),
-                                project_id: project_id_for_pump.clone(),
-                                request: interrupt_req.clone(),
-                            },
-                        );
-                    }
-
-                    let outcome = match state_for_pump
-                        .interrupts
-                        .request(&session_id_for_pump, interrupt_req, &cancel_for_pump)
-                        .await
-                    {
-                        Ok(InterruptResponse::PermissionDecision { decision, .. }) => {
-                            map_decision_to_acp_outcome(decision, &request.options, is_shell)
-                        }
-                        _ => AcpPermissionOutcome::Cancelled,
-                    };
-
-                    state_for_pump.set_session_agent_state(
-                        &session_id_for_pump,
-                        &project_id_for_pump,
-                        SessionAgentState::Working,
-                    );
-                    emit_for_pump.push(TurnEvent::InterruptResolved { interrupt_id });
-                    let _ = responder.respond(outcome);
-                }
-                AcpSessionEvent::TransportClosed { stderr_tail, .. } => {
-                    let msg = if stderr_tail.is_empty() {
-                        "Google Antigravity ACP runtime disconnected unexpectedly.".to_string()
-                    } else {
-                        format!("Google Antigravity ACP runtime disconnected: {stderr_tail}")
-                    };
-                    let ev = TurnEvent::Error { message: msg };
-                    trajectory_for_pump.record_turn_event(&trajectory_meta_for_pump, &ev);
-                    emit_for_pump.push(ev);
-                    break;
-                }
-            }
-        }
-
-        (assistant_text, tool_calls, tool_results)
-    });
-
-    let prompt_outcome = client
-        .session_prompt(&acp_session_id, prompt_blocks, cancel.clone(), timeout)
-        .await;
-
-    // Drop the listener registration so the pump drains remaining buffered events and exits.
-    drop(_registration);
-    let (assistant_text, tool_calls, tool_results) = pump_handle
-        .await
-        .map_err(|err| format!("ACP stream task failed: {err}"))?;
-
-    let latency_ms = u32::try_from(started_at.elapsed().as_millis()).unwrap_or(u32::MAX);
     let cost = CostReport {
         amount_usd: None,
         status: CostStatus::Included,
         source: ANTIGRAVITY_ACP_PROVIDER_ID.to_string(),
     };
+    let mut total_input_tokens: u64 = 0;
+    let mut total_output_tokens: u64 = 0;
 
-    // Persist assistant output + tool summaries into SQLite (automatically redacted & FTS5-indexed).
-    persist_acp_turn_messages(
-        &mut archive,
-        &state.db,
-        &session_id,
-        &assistant_text,
-        &tool_calls,
-        &tool_results,
-    )?;
+    let final_outcome = loop {
+        let (_registration, mut rx) = state.acp.register_turn_listener(&acp_session_id);
+        let step_cancel = cancel.child_token();
+        let early_steer_triggered = Arc::new(std::sync::atomic::AtomicBool::new(false));
 
-    match prompt_outcome {
+        let watcher_cancel = step_cancel.clone();
+        let watcher_main_cancel = cancel.clone();
+        let watcher_steering = steering_handle.clone();
+        let watcher_triggered = Arc::clone(&early_steer_triggered);
+        let watcher_state = state.clone();
+        let watcher_sid = session_id.clone();
+        let steer_watcher = tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    biased;
+                    () = watcher_cancel.cancelled() => break,
+                    () = watcher_steering.notified() => {
+                        if watcher_main_cancel.is_cancelled() {
+                            break;
+                        }
+                        if watcher_state.interrupts.pending_request(&watcher_sid).await.is_some() {
+                            continue;
+                        }
+                        watcher_triggered.store(true, std::sync::atomic::Ordering::SeqCst);
+                        watcher_cancel.cancel();
+                        break;
+                    }
+                }
+            }
+        });
+
+        let state_for_pump = state.clone();
+        let session_id_for_pump = session_id.clone();
+        let project_id_for_pump = session.project_id.clone();
+        let cancel_for_pump = step_cancel.clone();
+        let emit_for_pump = on_event.clone();
+        let trajectory_for_pump = state.trajectories.clone();
+        let trajectory_meta_for_pump = trajectory_meta.clone();
+
+        let pump_handle = tokio::spawn(async move {
+            let mut assistant_text = String::new();
+            let mut tool_calls: Vec<(String, String, String)> = Vec::new();
+            let mut tool_names: HashMap<String, String> = HashMap::new();
+            let mut finished_tools: HashSet<String> = HashSet::new();
+            let mut tool_results: Vec<(String, String, bool)> = Vec::new();
+
+            while let Some(ev) = rx.recv().await {
+                match ev {
+                    AcpSessionEvent::SessionUpdate(update) => match update {
+                        AcpSessionUpdate::AgentMessageChunk { text } => {
+                            if !text.is_empty() {
+                                assistant_text.push_str(&text);
+                                emit_for_pump.push(TurnEvent::TextDelta { text });
+                            }
+                        }
+                        AcpSessionUpdate::AgentThoughtChunk { text } => {
+                            if !text.is_empty() {
+                                emit_for_pump.push(TurnEvent::ReasoningDelta { text });
+                            }
+                        }
+                        AcpSessionUpdate::ToolCall {
+                            tool_call_id,
+                            title,
+                            raw_input,
+                            ..
+                        } => {
+                            let call_id = if tool_call_id.is_empty() {
+                                format!("acp-call-{}", Uuid::new_v4())
+                            } else {
+                                tool_call_id
+                            };
+                            let raw_args_json = raw_input
+                                .and_then(|v| serde_json::to_string(&v).ok())
+                                .unwrap_or_else(|| "{}".to_string());
+                            let args_json = redact_text(&raw_args_json).text;
+                            if !tool_names.contains_key(&call_id) {
+                                tool_names.insert(call_id.clone(), title.clone());
+                                tool_calls.push((
+                                    call_id.clone(),
+                                    title.clone(),
+                                    args_json.clone(),
+                                ));
+                                let ev = TurnEvent::ToolCall {
+                                    call_id,
+                                    name: title,
+                                    arguments_json: args_json,
+                                };
+                                trajectory_for_pump
+                                    .record_turn_event(&trajectory_meta_for_pump, &ev);
+                                emit_for_pump.push(ev);
+                            }
+                        }
+                        AcpSessionUpdate::ToolCallUpdate {
+                            tool_call_id,
+                            title,
+                            status,
+                            content,
+                            raw_output,
+                            is_error,
+                        } => {
+                            let is_terminal = matches!(
+                                status.as_deref(),
+                                Some("completed" | "failed" | "error" | "rejected")
+                            );
+                            if is_terminal && finished_tools.insert(tool_call_id.clone()) {
+                                let name = title
+                                    .or_else(|| tool_names.get(&tool_call_id).cloned())
+                                    .unwrap_or_else(|| "ACP tool".to_string());
+                                let raw_preview = content
+                                    .or_else(|| {
+                                        raw_output.and_then(|v| serde_json::to_string(&v).ok())
+                                    })
+                                    .unwrap_or_else(|| {
+                                        status.clone().unwrap_or_else(|| "completed".to_string())
+                                    });
+                                let redacted_preview = redact_text(&raw_preview).text;
+                                let preview: String = redacted_preview
+                                    .chars()
+                                    .take(ACP_TOOL_PREVIEW_MAX_CHARS)
+                                    .collect();
+                                tool_results.push((
+                                    tool_call_id.clone(),
+                                    preview.clone(),
+                                    is_error,
+                                ));
+                                let ev = TurnEvent::ToolResult {
+                                    call_id: tool_call_id,
+                                    name,
+                                    output_preview: preview,
+                                    is_error,
+                                };
+                                trajectory_for_pump
+                                    .record_turn_event(&trajectory_meta_for_pump, &ev);
+                                emit_for_pump.push(ev);
+                            }
+                        }
+                        AcpSessionUpdate::Plan { entries } => {
+                            let items: Vec<TodoItem> = entries
+                                .into_iter()
+                                .enumerate()
+                                .map(|(idx, entry)| TodoItem {
+                                    id: format!("acp-plan-{}", idx + 1),
+                                    content: entry.content,
+                                    status: match entry.status.as_str() {
+                                        "completed" | "done" => TodoStatus::Done,
+                                        "in_progress" | "in-progress" => TodoStatus::InProgress,
+                                        _ => TodoStatus::Pending,
+                                    },
+                                })
+                                .collect();
+                            emit_for_pump.push(TurnEvent::TodoUpdated { items });
+                        }
+                        AcpSessionUpdate::CurrentModeUpdate { .. }
+                        | AcpSessionUpdate::ConfigOptionsUpdate { .. }
+                        | AcpSessionUpdate::Other { .. } => {}
+                    },
+                    AcpSessionEvent::PermissionRequest { request, responder } => {
+                        let is_shell = is_shell_acp_permission(&request);
+                        if is_readonly_mode && !is_readonly_acp_permission(&request) {
+                            let reject = map_decision_to_acp_outcome(
+                                PermissionDecisionKind::Deny,
+                                &request.options,
+                                is_shell,
+                            );
+                            emit_for_pump.push(TurnEvent::Warning {
+                                message: format!(
+                                    "Auto-rejected non-read ACP permission '{}' in ReadOnly mode.",
+                                    request.title
+                                ),
+                            });
+                            let _ = responder.respond(reject);
+                            continue;
+                        }
+                        let interrupt_id = Uuid::new_v4().to_string();
+                        let interrupt_req =
+                            build_interrupt_from_acp_permission(&interrupt_id, &request);
+                        state_for_pump.set_session_agent_state(
+                            &session_id_for_pump,
+                            &project_id_for_pump,
+                            SessionAgentState::WaitingHuman,
+                        );
+                        emit_for_pump.push(TurnEvent::InterruptRequested {
+                            request: interrupt_req.clone(),
+                        });
+                        if is_bg {
+                            state_for_pump.emit_ui_event(
+                                SESSION_INTERRUPT_REQUESTED_EVENT,
+                                &SessionInterruptPayload {
+                                    session_id: session_id_for_pump.clone(),
+                                    project_id: project_id_for_pump.clone(),
+                                    request: interrupt_req.clone(),
+                                },
+                            );
+                        }
+
+                        let outcome = match state_for_pump
+                            .interrupts
+                            .request(&session_id_for_pump, interrupt_req, &cancel_for_pump)
+                            .await
+                        {
+                            Ok(InterruptResponse::PermissionDecision { decision, .. }) => {
+                                map_decision_to_acp_outcome(decision, &request.options, is_shell)
+                            }
+                            _ => AcpPermissionOutcome::Cancelled,
+                        };
+
+                        state_for_pump.set_session_agent_state(
+                            &session_id_for_pump,
+                            &project_id_for_pump,
+                            SessionAgentState::Working,
+                        );
+                        emit_for_pump.push(TurnEvent::InterruptResolved { interrupt_id });
+                        let _ = responder.respond(outcome);
+                    }
+                    AcpSessionEvent::TransportClosed { stderr_tail, .. } => {
+                        let msg = if stderr_tail.is_empty() {
+                            "Google Antigravity ACP runtime disconnected unexpectedly.".to_string()
+                        } else {
+                            format!("Google Antigravity ACP runtime disconnected: {stderr_tail}")
+                        };
+                        let ev = TurnEvent::Error { message: msg };
+                        trajectory_for_pump.record_turn_event(&trajectory_meta_for_pump, &ev);
+                        emit_for_pump.push(ev);
+                        break;
+                    }
+                }
+            }
+
+            (assistant_text, tool_calls, tool_results)
+        });
+
+        let prompt_outcome = client
+            .session_prompt(
+                &acp_session_id,
+                current_prompt_blocks,
+                step_cancel.clone(),
+                timeout,
+            )
+            .await;
+
+        step_cancel.cancel();
+        let _ = steer_watcher.await;
+        drop(_registration);
+        let (assistant_text, tool_calls, tool_results) = pump_handle
+            .await
+            .map_err(|err| format!("ACP stream task failed: {err}"))?;
+
+        if let Ok(ref res) = prompt_outcome {
+            total_input_tokens = total_input_tokens.saturating_add(res.input_tokens);
+            total_output_tokens = total_output_tokens.saturating_add(res.output_tokens);
+        }
+
+        persist_acp_turn_messages(
+            &mut archive,
+            &state.db,
+            &session_id,
+            &assistant_text,
+            &tool_calls,
+            &tool_results,
+        )?;
+
+        let steered = early_steer_triggered.load(std::sync::atomic::Ordering::SeqCst)
+            || steering_handle.has_pending();
+        if !cancel.is_cancelled() && steered {
+            let drained = steering_handle.drain_pending();
+            if !drained.is_empty() {
+                let todos = todo_list_from_messages(&archive.messages);
+                let running_bg = steering_handle.running_background_tasks();
+                let snapshot = MidTurnContextSnapshot {
+                    original_task: Some(&trimmed_text),
+                    todos: &todos,
+                    running_bg_tasks: &running_bg,
+                    deferred_tools: &[],
+                    mode_label: Some(
+                        "ACP Agent Session (paused cleanly mid-turn to inject early user message)",
+                    ),
+                };
+                let mut combined_envelopes = Vec::with_capacity(drained.len());
+                let mut combined_shas = Vec::new();
+                for msg in drained {
+                    let envelope = format_mid_turn_steering_envelope(&msg.text, &snapshot);
+                    combined_envelopes.push(envelope);
+                    let mut parts = Vec::with_capacity(msg.attachments.len() + 1);
+                    if !msg.text.is_empty() {
+                        parts.push(ContentPart::Text {
+                            text: msg.text.clone(),
+                        });
+                    }
+                    for att in &msg.attachments {
+                        combined_shas.push(att.sha256.clone());
+                        parts.push(ContentPart::Artifact {
+                            sha256: att.sha256.clone(),
+                            mime: att.mime.clone(),
+                            bytes: u64::from(att.bytes),
+                        });
+                    }
+                    archive.push(ChatMessage {
+                        role: MessageRole::User,
+                        parts,
+                    });
+                    on_event.push(TurnEvent::UserMessageInjected {
+                        id: msg.id,
+                        text: msg.text,
+                        attachments: msg.attachments,
+                    });
+                }
+                let _ = archive.persist_to_db(&state.db, &session_id, &HashSet::new());
+                archive.mark_persisted();
+
+                let next_prompt = combined_envelopes.join("\n\n");
+                current_prompt_blocks =
+                    build_acp_prompt_blocks(state, &session_id, &next_prompt, &combined_shas)?;
+                continue;
+            }
+        }
+
+        break prompt_outcome;
+    };
+
+    drop(steering_reg);
+    let latency_ms = u32::try_from(started_at.elapsed().as_millis()).unwrap_or(u32::MAX);
+
+    match final_outcome {
         Ok(res) => {
             let reason = match res.stop_reason.as_str() {
                 "cancelled" => DoneReason::Aborted,
@@ -499,8 +625,8 @@ where
                 _ => DoneReason::NoToolCall,
             };
             let usage = TokenUsage {
-                input_tokens: res.input_tokens,
-                output_tokens: res.output_tokens,
+                input_tokens: total_input_tokens,
+                output_tokens: total_output_tokens,
                 ..Default::default()
             };
             let usage_ev = TurnEvent::Usage {

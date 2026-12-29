@@ -2207,6 +2207,24 @@ async fn run_http_swarm_worker(
         }],
     });
 
+    let parent_session_id = state
+        .db
+        .get_swarm_run(run_id)
+        .ok()
+        .flatten()
+        .map(|run| run.session_id)
+        .unwrap_or_else(|| worker.session_id.clone());
+    let _steering_reg = state
+        .message_queue
+        .register_steering(&parent_session_id, Some(worker.handle.clone()));
+    let bg_state_swarm = state.clone();
+    let steering_handle = _steering_reg
+        .handle()
+        .with_mode_label(format!("Swarm Worker @{}", worker.handle))
+        .with_active_bg_provider(Arc::new(move |sid| {
+            bg_state_swarm.running_bg_task_descriptions(sid)
+        }));
+
     let ctx = TurnContext {
         project_id: project_id.to_string(),
         session_id: worker.session_id.clone(),
@@ -2220,6 +2238,7 @@ async fn run_http_swarm_worker(
             ..Default::default()
         },
         compaction_hold: None,
+        steering: Some(steering_handle),
     };
 
     state.trajectories.ensure_background_writer();
@@ -2263,6 +2282,19 @@ async fn run_http_swarm_worker(
                 TurnEvent::TextDelta { text } => {
                     if let Ok(mut buf) = final_text_ev.lock() {
                         buf.push_str(&text);
+                    }
+                }
+                TurnEvent::UserMessageInjected { .. } => {
+                    if let Some(tracker) = &live_progress_ev {
+                        let summary = format!("@{handle_ev} · Applied early steering mid-run");
+                        tracker.update_worker_activity_throttled(
+                            &state_ev,
+                            &worker_id_ev,
+                            "Applied early steering".to_string(),
+                            None,
+                            summary,
+                            Instant::now(),
+                        );
                     }
                 }
                 TurnEvent::ToolCall {

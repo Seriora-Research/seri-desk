@@ -1,4 +1,4 @@
-import type { DoneReason, TokenUsage } from "../../bindings/tauri";
+import type { AttachedImageView, DoneReason, TokenUsage } from "../../bindings/tauri";
 import {
   type ActiveStreamState,
   clampContextWindow,
@@ -79,7 +79,13 @@ export const createChatSlice: SliceCreator<ChatSlice> = (ctx) => {
       return promise;
     },
 
-    async sendMessage(text, attachmentShas = [], optimisticAttachments = [], pendingFiles = []) {
+    async sendMessage(
+      text,
+      attachmentShas = [],
+      optimisticAttachments = [],
+      pendingFiles = [],
+      options,
+    ) {
       const trimmed = text.trim();
       if (trimmed.length === 0 && attachmentShas.length === 0 && pendingFiles.length === 0) {
         return;
@@ -94,7 +100,7 @@ export const createChatSlice: SliceCreator<ChatSlice> = (ctx) => {
         return;
       }
 
-      let sessionId = get().activeSessionId;
+      let sessionId = options?.targetSessionId ?? get().activeSessionId;
       let createdLazily = false;
       const resolvedShas = [...attachmentShas];
       const resolvedOptimisticAttachments = [...optimisticAttachments];
@@ -154,6 +160,7 @@ export const createChatSlice: SliceCreator<ChatSlice> = (ctx) => {
           sessionId,
           true,
         ),
+        queuePausedBySession: setFlagInRecord(state.queuePausedBySession, sessionId, false),
         ...(state.streamErrorBySession[sessionId]
           ? {
               streamErrorBySession: {
@@ -324,7 +331,7 @@ export const createChatSlice: SliceCreator<ChatSlice> = (ctx) => {
           void get().loadPermissionPolicy(transcript.session.projectId);
         }
 
-        if (isFirstMessageInSession && doneReason !== "cancelled") {
+        if (isFirstMessageInSession && doneReason !== "cancelled" && doneReason !== "aborted") {
           const expectedTitle = transcript.session.title;
           void client
             .generateSessionTitle({
@@ -357,6 +364,15 @@ export const createChatSlice: SliceCreator<ChatSlice> = (ctx) => {
               // Keep the heuristic title derived from the first message.
             });
         }
+        const remainingQueued = get().queuedMessagesBySession[sessionId] ?? [];
+        const cleanFinish = doneReason === null || doneReason === "no-tool-call";
+        if (cleanFinish && remainingQueued.length > 0 && !get().queuePausedBySession[sessionId]) {
+          void get().drainNextQueuedMessage(sessionId);
+        } else if (!cleanFinish && remainingQueued.length > 0) {
+          set((state) => ({
+            queuePausedBySession: setFlagInRecord(state.queuePausedBySession, sessionId, true),
+          }));
+        }
       } catch (err) {
         streamBuffer.flush();
         streamBuffer.dispose();
@@ -377,6 +393,10 @@ export const createChatSlice: SliceCreator<ChatSlice> = (ctx) => {
             sessionId,
             false,
           ),
+          queuePausedBySession:
+            (state.queuedMessagesBySession[sessionId]?.length ?? 0) > 0
+              ? setFlagInRecord(state.queuePausedBySession, sessionId, true)
+              : state.queuePausedBySession,
           streamErrorBySession: {
             ...state.streamErrorBySession,
             [sessionId]: message,
@@ -386,10 +406,352 @@ export const createChatSlice: SliceCreator<ChatSlice> = (ctx) => {
       }
     },
 
+    async loadQueuedMessages(sessionId) {
+      try {
+        const items = await client.listQueuedMessages(sessionId);
+        set((state) => ({
+          queuedMessagesBySession: {
+            ...state.queuedMessagesBySession,
+            [sessionId]: items,
+          },
+          ...(items.length === 0 && state.queuePausedBySession[sessionId]
+            ? {
+                queuePausedBySession: setFlagInRecord(state.queuePausedBySession, sessionId, false),
+              }
+            : {}),
+        }));
+        return items;
+      } catch {
+        return get().queuedMessagesBySession[sessionId] ?? [];
+      }
+    },
+
+    async enqueueMessage(
+      text,
+      attachmentShas = [],
+      _optimisticAttachments = [],
+      pendingFiles = [],
+      explicitSessionId,
+    ) {
+      const trimmed = text.trim();
+      if (trimmed.length === 0 && attachmentShas.length === 0 && pendingFiles.length === 0) {
+        return null;
+      }
+      const sessionId = explicitSessionId ?? get().activeSessionId;
+      if (!sessionId) {
+        return null;
+      }
+
+      const resolvedShas = [...attachmentShas];
+      if (pendingFiles.length > 0) {
+        for (const file of pendingFiles) {
+          const attached = await get().attachImage(sessionId, file);
+          if (attached && !resolvedShas.includes(attached.sha256)) {
+            resolvedShas.push(attached.sha256);
+          }
+        }
+      }
+      if (trimmed.length === 0 && resolvedShas.length === 0) {
+        return null;
+      }
+
+      try {
+        const queued = await client.enqueueChatMessage({
+          sessionId,
+          text: trimmed,
+          attachmentShas: resolvedShas,
+        });
+        set((state) => {
+          const existing = state.queuedMessagesBySession[sessionId] ?? [];
+          const nextItems = existing.some((item) => item.id === queued.id)
+            ? existing.map((item) => (item.id === queued.id ? queued : item))
+            : [...existing, queued];
+          const nextPersistent = state.persistentRunsBySession[sessionId];
+          const persistentPatch =
+            nextPersistent && state.activeModeRunningIds.persistent[sessionId]
+              ? {
+                  persistentRunsBySession: {
+                    ...state.persistentRunsBySession,
+                    [sessionId]: {
+                      ...nextPersistent,
+                      pendingSteerNote:
+                        nextItems
+                          .filter((m) => m.status === "queued" && m.text.trim().length > 0)
+                          .map((m) => m.text)
+                          .join("\n\n") || null,
+                    },
+                  },
+                }
+              : {};
+          return {
+            error: null,
+            queuedMessagesBySession: {
+              ...state.queuedMessagesBySession,
+              [sessionId]: nextItems,
+            },
+            queuePausedBySession: setFlagInRecord(state.queuePausedBySession, sessionId, false),
+            ...persistentPatch,
+          };
+        });
+        return queued;
+      } catch (err) {
+        set({ error: formatError(err) });
+        return null;
+      }
+    },
+
+    async updateQueuedMessage(sessionId, messageId, text) {
+      try {
+        const updated = await client.updateQueuedMessage(sessionId, messageId, text);
+        set((state) => {
+          const existing = state.queuedMessagesBySession[sessionId] ?? [];
+          const nextItems = existing.map((item) => (item.id === updated.id ? updated : item));
+          const nextPersistent = state.persistentRunsBySession[sessionId];
+          const persistentPatch =
+            nextPersistent && state.activeModeRunningIds.persistent[sessionId]
+              ? {
+                  persistentRunsBySession: {
+                    ...state.persistentRunsBySession,
+                    [sessionId]: {
+                      ...nextPersistent,
+                      pendingSteerNote:
+                        nextItems
+                          .filter((m) => m.status === "queued" && m.text.trim().length > 0)
+                          .map((m) => m.text)
+                          .join("\n\n") || null,
+                    },
+                  },
+                }
+              : {};
+          return {
+            error: null,
+            queuedMessagesBySession: {
+              ...state.queuedMessagesBySession,
+              [sessionId]: nextItems,
+            },
+            ...persistentPatch,
+          };
+        });
+        return updated;
+      } catch (err) {
+        set({ error: formatError(err) });
+        return null;
+      }
+    },
+
+    async removeQueuedMessage(sessionId, messageId) {
+      try {
+        const removed = await client.removeQueuedMessage(sessionId, messageId);
+        set((state) => {
+          const existing = state.queuedMessagesBySession[sessionId] ?? [];
+          const nextItems = existing.filter((item) => item.id !== messageId);
+          const nextPersistent = state.persistentRunsBySession[sessionId];
+          const persistentPatch =
+            nextPersistent && state.activeModeRunningIds.persistent[sessionId]
+              ? {
+                  persistentRunsBySession: {
+                    ...state.persistentRunsBySession,
+                    [sessionId]: {
+                      ...nextPersistent,
+                      pendingSteerNote:
+                        nextItems
+                          .filter((m) => m.status === "queued" && m.text.trim().length > 0)
+                          .map((m) => m.text)
+                          .join("\n\n") || null,
+                    },
+                  },
+                }
+              : {};
+          return {
+            queuedMessagesBySession: {
+              ...state.queuedMessagesBySession,
+              [sessionId]: nextItems,
+            },
+            ...(nextItems.length === 0
+              ? {
+                  queuePausedBySession: setFlagInRecord(
+                    state.queuePausedBySession,
+                    sessionId,
+                    false,
+                  ),
+                }
+              : {}),
+            ...persistentPatch,
+          };
+        });
+        return removed;
+      } catch (err) {
+        set({ error: formatError(err) });
+        return false;
+      }
+    },
+
+    async sendQueuedMessageEarly(sessionId, messageId) {
+      try {
+        const result = await client.sendQueuedMessageEarly(sessionId, messageId);
+        set((state) => {
+          const nextPersistent = state.persistentRunsBySession[sessionId];
+          const persistentPatch =
+            nextPersistent && state.activeModeRunningIds.persistent[sessionId]
+              ? {
+                  persistentRunsBySession: {
+                    ...state.persistentRunsBySession,
+                    [sessionId]: {
+                      ...nextPersistent,
+                      pendingSteerNote:
+                        result.queue
+                          .filter((m) => m.status === "queued" && m.text.trim().length > 0)
+                          .map((m) => m.text)
+                          .join("\n\n") || null,
+                    },
+                  },
+                }
+              : {};
+          return {
+            error: null,
+            queuedMessagesBySession: {
+              ...state.queuedMessagesBySession,
+              [sessionId]: result.queue,
+            },
+            ...(result.queue.length === 0
+              ? {
+                  queuePausedBySession: setFlagInRecord(
+                    state.queuePausedBySession,
+                    sessionId,
+                    false,
+                  ),
+                }
+              : {}),
+            ...persistentPatch,
+          };
+        });
+
+        if (result.outcome === "ready-for-immediate-turn" && result.message) {
+          const msg = result.message;
+          if (get().activeModeRunningIds.swarm[sessionId]) {
+            const mention = /^@([a-zA-Z0-9_-]+)\s+([\s\S]+)$/.exec(msg.text.trim());
+            const targetHandle = mention?.[1] ? mention[1] : "all";
+            const body = mention?.[2] ? mention[2].trim() : msg.text.trim();
+            void get().sendSwarmMessage(targetHandle, body, sessionId);
+            return result;
+          }
+          const attachments: AttachedImageView[] = msg.attachments.map((att) => ({
+            artifactId: att.sha256,
+            sha256: att.sha256,
+            mime: att.mime,
+            url: att.url,
+            bytes: att.bytes,
+          }));
+          void get().sendMessage(
+            msg.text,
+            attachments.map((a) => a.sha256),
+            attachments,
+            [],
+            { targetSessionId: sessionId },
+          );
+        } else if (
+          result.outcome === "injected-mid-turn" &&
+          get().activeModeRunningIds.swarm[sessionId]
+        ) {
+          void get().loadSwarmRunForSession(sessionId);
+        }
+        return result;
+      } catch (err) {
+        set({ error: formatError(err) });
+        return null;
+      }
+    },
+
+    handleSessionQueueChanged(payload) {
+      set((state) => {
+        const nextPersistent = state.persistentRunsBySession[payload.sessionId];
+        const persistentPatch =
+          nextPersistent && state.activeModeRunningIds.persistent[payload.sessionId]
+            ? {
+                persistentRunsBySession: {
+                  ...state.persistentRunsBySession,
+                  [payload.sessionId]: {
+                    ...nextPersistent,
+                    pendingSteerNote:
+                      payload.items
+                        .filter((m) => m.status === "queued" && m.text.trim().length > 0)
+                        .map((m) => m.text)
+                        .join("\n\n") || null,
+                  },
+                },
+              }
+            : {};
+        return {
+          queuedMessagesBySession: {
+            ...state.queuedMessagesBySession,
+            [payload.sessionId]: payload.items,
+          },
+          ...(payload.items.length === 0 && state.queuePausedBySession[payload.sessionId]
+            ? {
+                queuePausedBySession: setFlagInRecord(
+                  state.queuePausedBySession,
+                  payload.sessionId,
+                  false,
+                ),
+              }
+            : {}),
+          ...persistentPatch,
+        };
+      });
+    },
+
+    async drainNextQueuedMessage(sessionId) {
+      const state = get();
+      if (state.queuePausedBySession[sessionId]) {
+        return;
+      }
+      if (
+        liveStreamStore.getState().streamingBySession[sessionId]?.turnActive ||
+        state.activeStreamingSessionIds[sessionId] ||
+        state.activeModeRunningIds.arena[sessionId] ||
+        state.activeModeRunningIds.persistent[sessionId] ||
+        state.activeModeRunningIds.swarm[sessionId] ||
+        state.pendingInterruptBySession[sessionId]
+      ) {
+        return;
+      }
+      const next = await client.popNextQueuedMessage(sessionId).catch(() => null);
+      if (!next) {
+        return;
+      }
+      set((prev) => ({
+        queuedMessagesBySession: {
+          ...prev.queuedMessagesBySession,
+          [sessionId]: (prev.queuedMessagesBySession[sessionId] ?? []).filter(
+            (item) => item.id !== next.id,
+          ),
+        },
+      }));
+      const attachments: AttachedImageView[] = next.attachments.map((att) => ({
+        artifactId: att.sha256,
+        sha256: att.sha256,
+        mime: att.mime,
+        url: att.url,
+        bytes: att.bytes,
+      }));
+      await get().sendMessage(
+        next.text,
+        attachments.map((a) => a.sha256),
+        attachments,
+        [],
+        { targetSessionId: sessionId },
+      );
+    },
+
     async cancelActiveTurn(sessionId) {
       const targetId = sessionId ?? get().activeSessionId;
       if (!targetId) {
         return;
+      }
+      if ((get().queuedMessagesBySession[targetId]?.length ?? 0) > 0) {
+        set((state) => ({
+          queuePausedBySession: setFlagInRecord(state.queuePausedBySession, targetId, true),
+        }));
       }
       try {
         await client.cancelTurn(targetId);

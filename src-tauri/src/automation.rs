@@ -753,6 +753,7 @@ async fn run_scheduled_turn_inner(
         base_request: base_request.clone(),
         config: turn_config,
         compaction_hold: None,
+        steering: None,
     };
 
     let effective_policy = match resolve_effective_policy(&state.db, &schedule.project_id) {

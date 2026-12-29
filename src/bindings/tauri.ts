@@ -25,6 +25,12 @@ export const commands = {
 	loadSessionTranscript: (sessionId: string, options?: InvokeOptions) => __TAURI_INVOKE<SessionTranscriptView_Serialize>("load_session_transcript", { sessionId }, options),
 	sendChatMessage: (input: SendChatInput_Deserialize, onEvent: Channel<TurnEvent_Deserialize>, options?: InvokeOptions) => __TAURI_INVOKE<SessionTranscriptView_Serialize>("send_chat_message", { input, onEvent }, options),
 	cancelTurn: (sessionId: string, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("cancel_turn", { sessionId }, options),
+	listQueuedMessages: (sessionId: string, options?: InvokeOptions) => __TAURI_INVOKE<QueuedMessage[]>("list_queued_messages", { sessionId }, options),
+	enqueueChatMessage: (input: EnqueueChatMessageInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<QueuedMessage>("enqueue_chat_message", { input }, options),
+	updateQueuedMessage: (sessionId: string, messageId: string, text: string, options?: InvokeOptions) => __TAURI_INVOKE<QueuedMessage>("update_queued_message", { sessionId, messageId, text }, options),
+	removeQueuedMessage: (sessionId: string, messageId: string, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("remove_queued_message", { sessionId, messageId }, options),
+	popNextQueuedMessage: (sessionId: string, options?: InvokeOptions) => __TAURI_INVOKE<QueuedMessage | null>("pop_next_queued_message", { sessionId }, options),
+	sendQueuedMessageEarly: (sessionId: string, messageId: string, options?: InvokeOptions) => __TAURI_INVOKE<SendEarlyResult_Serialize>("send_queued_message_early", { sessionId, messageId }, options),
 	compactSession: (sessionId: string, instructions: string | null, options?: InvokeOptions) => __TAURI_INVOKE<CompactionOutcomeView>("compact_session", { sessionId, instructions }, options),
 	forkSession: (sessionId: string, upToSeq: number, newTitle: string | null, options?: InvokeOptions) => __TAURI_INVOKE<SessionSummary_Serialize>("fork_session", { sessionId, upToSeq, newTitle }, options),
 	updateSessionTitle: (sessionId: string, title: string, options?: InvokeOptions) => __TAURI_INVOKE<SessionSummary_Serialize>("update_session_title", { sessionId, title }, options),
@@ -1017,6 +1023,20 @@ export type DiffLine_Serialize = {
 };
 
 export type DoneReason = "no-tool-call" | "max-iterations" | "aborted" | "timed-out" | "repeated-denials" | "destructive-denied" | "plan-submitted" | "model-refusal";
+
+export type EnqueueChatMessageInput = EnqueueChatMessageInput_Serialize | EnqueueChatMessageInput_Deserialize;
+
+export type EnqueueChatMessageInput_Deserialize = {
+	sessionId: string,
+	text: string,
+	attachmentShas?: string[],
+};
+
+export type EnqueueChatMessageInput_Serialize = {
+	sessionId: string,
+	text: string,
+	attachmentShas: string[],
+};
 
 export type ExecutionModeSpec = ExecutionModeSpec_Serialize | ExecutionModeSpec_Deserialize;
 
@@ -2045,6 +2065,25 @@ export type ProviderStatusView_Serialize = {
 	shadowedBySubscription: boolean,
 };
 
+export type QueuedAttachment = {
+	sha256: string,
+	mime: string,
+	url: string,
+	bytes: number,
+};
+
+export type QueuedMessage = {
+	id: string,
+	sessionId: string,
+	text: string,
+	attachments: QueuedAttachment[],
+	status: QueuedMessageStatus,
+	createdAtMs: number,
+	updatedAtMs: number,
+};
+
+export type QueuedMessageStatus = "queued" | "sending-early";
+
 export type ReasoningEffort = "off" | "low" | "medium" | "high" | "max";
 
 export type ReasoningSupport = { type: "none" } | { type: "toggle" } | { type: "effort"; values: ReasoningEffort[] };
@@ -2680,6 +2719,22 @@ export type SendChatInput_Serialize = {
 	speedMode: SpeedMode | null,
 };
 
+export type SendEarlyOutcome = "injected-mid-turn" | "ready-for-immediate-turn" | "blocked-by-interrupt";
+
+export type SendEarlyResult = SendEarlyResult_Serialize | SendEarlyResult_Deserialize;
+
+export type SendEarlyResult_Deserialize = {
+	outcome: SendEarlyOutcome,
+	message?: QueuedMessage | null,
+	queue: QueuedMessage[],
+};
+
+export type SendEarlyResult_Serialize = {
+	outcome: SendEarlyOutcome,
+	message: QueuedMessage | null,
+	queue: QueuedMessage[],
+};
+
 export type SendSessionMailRequest = SendSessionMailRequest_Serialize | SendSessionMailRequest_Deserialize;
 
 export type SendSessionMailRequest_Deserialize = {
@@ -2770,6 +2825,11 @@ export type SessionMailRecord_Serialize = {
 	createdAtMs: number,
 	deliveredAtMs: number | null,
 	processedAtMs: number | null,
+};
+
+export type SessionQueueChangedPayload = {
+	sessionId: string,
+	items: QueuedMessage[],
 };
 
 export type SessionRuntimeKind = "native" | "acp";
@@ -3184,9 +3244,9 @@ export type TrajectoryTierCount = {
 
 export type TurnEvent = TurnEvent_Serialize | TurnEvent_Deserialize;
 
-export type TurnEvent_Deserialize = { type: "text-delta"; text: string } | { type: "reasoning-delta"; text: string } | { type: "tool-call"; callId: string; name: string; argumentsJson: string } | { type: "tool-result"; callId: string; name: string; outputPreview: string; isError: boolean } | { type: "permission-denied"; callId: string; name: string; kind: DenialKind; reason: string } | { type: "interrupt-requested"; request: InterruptRequest_Deserialize } | { type: "interrupt-resolved"; interruptId: string } | { type: "plan-artifact"; plan: PlanRecord_Deserialize } | { type: "todo-updated"; items: TodoItem[] } | { type: "subagent-event"; subagentId: string; role: string; status: SubagentStatus; summary: string; usage: TokenUsage; cost: CostReport_Deserialize } | { type: "compacted"; windowStart: number; tokensBefore: number; tokensAfter: number } | { type: "compaction-held"; remainingTurns: number } | { type: "message-trimmed"; seq: number; tokensAfter: number } | { type: "usage"; usage: TokenUsage; cost: CostReport_Deserialize; servedProvider: string; latencyMs: number } | { type: "retry"; attempt: number; reason: string } | { type: "warning"; message: string } | { type: "done"; reason: DoneReason; totalUsage: TokenUsage; totalCost: CostReport_Deserialize } | { type: "error"; message: string };
+export type TurnEvent_Deserialize = { type: "text-delta"; text: string } | { type: "reasoning-delta"; text: string } | { type: "tool-call"; callId: string; name: string; argumentsJson: string } | { type: "tool-result"; callId: string; name: string; outputPreview: string; isError: boolean } | { type: "permission-denied"; callId: string; name: string; kind: DenialKind; reason: string } | { type: "interrupt-requested"; request: InterruptRequest_Deserialize } | { type: "interrupt-resolved"; interruptId: string } | { type: "plan-artifact"; plan: PlanRecord_Deserialize } | { type: "todo-updated"; items: TodoItem[] } | { type: "subagent-event"; subagentId: string; role: string; status: SubagentStatus; summary: string; usage: TokenUsage; cost: CostReport_Deserialize } | { type: "compacted"; windowStart: number; tokensBefore: number; tokensAfter: number } | { type: "compaction-held"; remainingTurns: number } | { type: "message-trimmed"; seq: number; tokensAfter: number } | { type: "usage"; usage: TokenUsage; cost: CostReport_Deserialize; servedProvider: string; latencyMs: number } | { type: "retry"; attempt: number; reason: string } | { type: "warning"; message: string } | { type: "user-message-injected"; id: string; text: string; attachments: QueuedAttachment[] } | { type: "done"; reason: DoneReason; totalUsage: TokenUsage; totalCost: CostReport_Deserialize } | { type: "error"; message: string };
 
-export type TurnEvent_Serialize = { type: "text-delta"; text: string } | { type: "reasoning-delta"; text: string } | { type: "tool-call"; callId: string; name: string; argumentsJson: string } | { type: "tool-result"; callId: string; name: string; outputPreview: string; isError: boolean } | { type: "permission-denied"; callId: string; name: string; kind: DenialKind; reason: string } | { type: "interrupt-requested"; request: InterruptRequest_Serialize } | { type: "interrupt-resolved"; interruptId: string } | { type: "plan-artifact"; plan: PlanRecord_Serialize } | { type: "todo-updated"; items: TodoItem[] } | { type: "subagent-event"; subagentId: string; role: string; status: SubagentStatus; summary: string; usage: TokenUsage; cost: CostReport_Serialize } | { type: "compacted"; windowStart: number; tokensBefore: number; tokensAfter: number } | { type: "compaction-held"; remainingTurns: number } | { type: "message-trimmed"; seq: number; tokensAfter: number } | { type: "usage"; usage: TokenUsage; cost: CostReport_Serialize; servedProvider: string; latencyMs: number } | { type: "retry"; attempt: number; reason: string } | { type: "warning"; message: string } | { type: "done"; reason: DoneReason; totalUsage: TokenUsage; totalCost: CostReport_Serialize } | { type: "error"; message: string };
+export type TurnEvent_Serialize = { type: "text-delta"; text: string } | { type: "reasoning-delta"; text: string } | { type: "tool-call"; callId: string; name: string; argumentsJson: string } | { type: "tool-result"; callId: string; name: string; outputPreview: string; isError: boolean } | { type: "permission-denied"; callId: string; name: string; kind: DenialKind; reason: string } | { type: "interrupt-requested"; request: InterruptRequest_Serialize } | { type: "interrupt-resolved"; interruptId: string } | { type: "plan-artifact"; plan: PlanRecord_Serialize } | { type: "todo-updated"; items: TodoItem[] } | { type: "subagent-event"; subagentId: string; role: string; status: SubagentStatus; summary: string; usage: TokenUsage; cost: CostReport_Serialize } | { type: "compacted"; windowStart: number; tokensBefore: number; tokensAfter: number } | { type: "compaction-held"; remainingTurns: number } | { type: "message-trimmed"; seq: number; tokensAfter: number } | { type: "usage"; usage: TokenUsage; cost: CostReport_Serialize; servedProvider: string; latencyMs: number } | { type: "retry"; attempt: number; reason: string } | { type: "warning"; message: string } | { type: "user-message-injected"; id: string; text: string; attachments: QueuedAttachment[] } | { type: "done"; reason: DoneReason; totalUsage: TokenUsage; totalCost: CostReport_Serialize } | { type: "error"; message: string };
 
 export type UndoToMessageOutcome = UndoToMessageOutcome_Serialize | UndoToMessageOutcome_Deserialize;
 

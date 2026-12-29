@@ -469,6 +469,20 @@ impl BackgroundProcessManager {
         wait_for_text: Option<&str>,
         cancel: CancellationToken,
     ) -> Result<(BackgroundProcessLogsView, bool), ToolError> {
+        let (view, matched, _woken_early) = self
+            .wait_for_with_wake(process_id, timeout_secs, wait_for_text, cancel, None)
+            .await?;
+        Ok((view, matched))
+    }
+
+    pub async fn wait_for_with_wake(
+        &self,
+        process_id: &str,
+        timeout_secs: Option<u64>,
+        wait_for_text: Option<&str>,
+        cancel: CancellationToken,
+        early_wake: Option<&Notify>,
+    ) -> Result<(BackgroundProcessLogsView, bool, bool), ToolError> {
         let entry = self.get_entry(process_id)?;
         let secs = timeout_secs
             .unwrap_or(DEFAULT_BG_WAIT_SECS)
@@ -491,23 +505,40 @@ impl BackgroundProcessManager {
                         logs: guard.output.read_tail(DEFAULT_TAIL_LINES, None),
                         truncated: guard.output.truncated,
                     };
-                    return Ok((view, matched_text));
+                    return Ok((view, matched_text, false));
                 }
             }
 
             let now = tokio::time::Instant::now();
             if now >= deadline {
                 let view = self.get_logs(process_id, Some(DEFAULT_TAIL_LINES))?;
-                return Ok((view, false));
+                return Ok((view, false, false));
             }
 
-            tokio::select! {
-                biased;
-                () = cancel.cancelled() => return Err(ToolError::Cancelled),
-                () = notified => {}
-                () = tokio::time::sleep_until(deadline) => {
-                    let view = self.get_logs(process_id, Some(DEFAULT_TAIL_LINES))?;
-                    return Ok((view, false));
+            if let Some(wake) = early_wake {
+                let early_notified = wake.notified();
+                tokio::select! {
+                    biased;
+                    () = cancel.cancelled() => return Err(ToolError::Cancelled),
+                    () = early_notified => {
+                        let view = self.get_logs(process_id, Some(DEFAULT_TAIL_LINES))?;
+                        return Ok((view, false, true));
+                    }
+                    () = notified => {}
+                    () = tokio::time::sleep_until(deadline) => {
+                        let view = self.get_logs(process_id, Some(DEFAULT_TAIL_LINES))?;
+                        return Ok((view, false, false));
+                    }
+                }
+            } else {
+                tokio::select! {
+                    biased;
+                    () = cancel.cancelled() => return Err(ToolError::Cancelled),
+                    () = notified => {}
+                    () = tokio::time::sleep_until(deadline) => {
+                        let view = self.get_logs(process_id, Some(DEFAULT_TAIL_LINES))?;
+                        return Ok((view, false, false));
+                    }
                 }
             }
         }
@@ -735,5 +766,50 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(done.summary.status, BackgroundProcessStatus::Stopped);
+    }
+
+    #[tokio::test]
+    async fn early_wake_returns_immediately_without_stopping_background_process() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let manager = Arc::new(BackgroundProcessManager::new());
+
+        let cmd = if cfg!(windows) {
+            "Start-Sleep -Seconds 30"
+        } else {
+            "sleep 30"
+        };
+
+        let started = manager
+            .start(BackgroundStartRequest {
+                session_id: "s1".to_string(),
+                project_id: "general".to_string(),
+                command: cmd.to_string(),
+                working_dir: dir.path().to_path_buf(),
+                label: Some("Long timer".to_string()),
+            })
+            .unwrap();
+
+        let wake = Arc::new(Notify::new());
+        let wake_trigger = Arc::clone(&wake);
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(60)).await;
+            wake_trigger.notify_waiters();
+        });
+
+        let (view, matched, woken_early) = manager
+            .wait_for_with_wake(
+                &started.id,
+                Some(30),
+                None,
+                CancellationToken::new(),
+                Some(wake.as_ref()),
+            )
+            .await
+            .unwrap();
+        assert!(!matched);
+        assert!(woken_early);
+        assert_eq!(view.summary.status, BackgroundProcessStatus::Running);
+
+        let _ = manager.stop(&started.id);
     }
 }

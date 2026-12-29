@@ -34,6 +34,11 @@ use crate::harness::{
 use crate::history::{
     is_incomplete_tool_call_arguments, strip_unsupported_images, ConversationArchive,
 };
+use crate::queue::{
+    format_mid_turn_steering_envelope, EarlySteerMessage, MidTurnContextSnapshot,
+    TurnSteeringHandle,
+};
+use crate::todo::todo_list_from_messages;
 
 pub const DEFAULT_MAX_ITERATIONS: u32 = 500;
 pub const DEFAULT_COMPACTION_THRESHOLD: f32 = 0.78;
@@ -371,6 +376,7 @@ pub struct TurnContext {
     pub base_request: StreamRequest,
     pub config: TurnConfig,
     pub compaction_hold: Option<CompactionHold>,
+    pub steering: Option<TurnSteeringHandle>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -538,6 +544,8 @@ where
     let mut ping_pong_streak: u32 = 0;
     let mut ratchet = CompletionRatchetState::default();
     let mut pending_ephemeral_nudge: Option<String> = None;
+    let initial_task_text = extract_latest_user_text(&archive.messages);
+    let mut ephemeral_user_overlays: HashMap<usize, String> = HashMap::new();
 
     archive.drop_incomplete_tool_calls();
     archive.close_unanswered_tool_calls();
@@ -683,6 +691,7 @@ where
             }
 
             let mut outbound = archive.active_window();
+            apply_ephemeral_user_overlays(&mut outbound, archive, &ephemeral_user_overlays);
             if let Some(ref nudge) = pending_ephemeral_nudge {
                 outbound.push(ChatMessage {
                     role: MessageRole::User,
@@ -1011,6 +1020,32 @@ where
                 }
             }
 
+            if !turn_cancel.is_cancelled() {
+                if let Some(ref steering) = ctx.steering {
+                    let drained = steering.drain_pending();
+                    if !drained.is_empty() {
+                        inject_steering_messages(
+                            drained,
+                            initial_task_text.as_deref(),
+                            &[],
+                            steering,
+                            archive,
+                            db,
+                            &ctx.session_id,
+                            &withheld_tool_call_ids,
+                            &mut ephemeral_user_overlays,
+                            &mut on_event,
+                        );
+                        identical_tool_streak = 0;
+                        ping_pong_streak = 0;
+                        recent_step_signatures.clear();
+                        last_step_tool_signature = None;
+                        consecutive_denials = 0;
+                        continue;
+                    }
+                }
+            }
+
             return finish_and_persist(
                 DoneReason::NoToolCall,
                 archive,
@@ -1171,9 +1206,10 @@ where
         let mut read_batch: Vec<&PlannedToolCall> = Vec::new();
         let mut plan_submitted = false;
         let mut stop_after_destructive = false;
+        let mut steering_deferred = false;
 
         for call in &step.tool_calls {
-            if turn_cancel.is_cancelled() || plan_submitted {
+            if turn_cancel.is_cancelled() || plan_submitted || steering_deferred {
                 break;
             }
             if let Some(parse_err) = &call.parse_error {
@@ -1259,6 +1295,15 @@ where
                 }
             }
 
+            if ctx
+                .steering
+                .as_ref()
+                .is_some_and(TurnSteeringHandle::has_pending)
+            {
+                steering_deferred = true;
+                break;
+            }
+
             on_event(TurnEvent::ToolCall {
                 call_id: call.id.clone(),
                 name: call.name.clone(),
@@ -1327,6 +1372,24 @@ where
                     tool_results.push(ContentPart::ToolResult {
                         tool_call_id: call.id.clone(),
                         content: "Skipped because a plan was submitted.".to_string(),
+                        is_error: false,
+                    });
+                    answered_ids.insert(call.id.clone());
+                }
+            }
+        }
+
+        let mut deferred_tools: Vec<String> = Vec::new();
+        if steering_deferred && !turn_cancel.is_cancelled() && !plan_submitted {
+            for call in &step.tool_calls {
+                if !answered_ids.contains(&call.id) {
+                    deferred_tools.push(call.name.clone());
+                    tool_results.push(ContentPart::ToolResult {
+                        tool_call_id: call.id.clone(),
+                        content: format!(
+                            "Paused before executing \"{}\" because the user sent an early mid-turn message. Read the user's message below and decide whether to resume this call, adjust it, parallelize, or pivot.",
+                            call.name
+                        ),
                         is_error: false,
                     });
                     answered_ids.insert(call.id.clone());
@@ -1439,6 +1502,29 @@ where
                 &mut on_event,
             );
         }
+
+        if let Some(ref steering) = ctx.steering {
+            let drained = steering.drain_pending();
+            if !drained.is_empty() {
+                inject_steering_messages(
+                    drained,
+                    initial_task_text.as_deref(),
+                    &deferred_tools,
+                    steering,
+                    archive,
+                    db,
+                    &ctx.session_id,
+                    &withheld_tool_call_ids,
+                    &mut ephemeral_user_overlays,
+                    &mut on_event,
+                );
+                identical_tool_streak = 0;
+                ping_pong_streak = 0;
+                recent_step_signatures.clear();
+                last_step_tool_signature = None;
+                consecutive_denials = 0;
+            }
+        }
     }
 
     let final_reason = if turn_cancel.is_cancelled() {
@@ -1486,6 +1572,133 @@ fn stop_reason(timed_out: &AtomicBool) -> DoneReason {
         DoneReason::TimedOut
     } else {
         DoneReason::Aborted
+    }
+}
+
+fn extract_latest_user_text(messages: &[ChatMessage]) -> Option<String> {
+    messages.iter().rev().find_map(|msg| {
+        if msg.role != MessageRole::User {
+            return None;
+        }
+        let text = msg
+            .parts
+            .iter()
+            .filter_map(|part| match part {
+                ContentPart::Text { text } if !text.trim().is_empty() => Some(text.trim()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        (!text.is_empty()).then_some(text)
+    })
+}
+
+fn apply_ephemeral_user_overlays(
+    outbound: &mut [ChatMessage],
+    archive: &ConversationArchive,
+    overlays: &HashMap<usize, String>,
+) {
+    if overlays.is_empty() {
+        return;
+    }
+    let window_start = if archive.compact.is_compacted() {
+        archive.compact.window_start.min(archive.messages.len())
+    } else {
+        0
+    };
+    let recap_offset = if archive.compact.is_compacted()
+        && archive.compact.recap_message().ok().flatten().is_some()
+    {
+        1
+    } else {
+        0
+    };
+
+    for (win_idx, msg) in outbound.iter_mut().enumerate().skip(recap_offset) {
+        let archive_idx = window_start + (win_idx - recap_offset);
+        let Some(overlay_text) = overlays.get(&archive_idx) else {
+            continue;
+        };
+        if let Some(ContentPart::Text { text }) = msg
+            .parts
+            .iter_mut()
+            .find(|p| matches!(p, ContentPart::Text { .. }))
+        {
+            *text = overlay_text.clone();
+        } else {
+            msg.parts.insert(
+                0,
+                ContentPart::Text {
+                    text: overlay_text.clone(),
+                },
+            );
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn inject_steering_messages<F>(
+    drained: Vec<EarlySteerMessage>,
+    original_task: Option<&str>,
+    deferred_tools: &[String],
+    steering: &TurnSteeringHandle,
+    archive: &mut ConversationArchive,
+    db: Option<&Database>,
+    session_id: &str,
+    withheld_tool_call_ids: &HashSet<String>,
+    ephemeral_user_overlays: &mut HashMap<usize, String>,
+    on_event: &mut F,
+) where
+    F: FnMut(TurnEvent),
+{
+    if drained.is_empty() {
+        return;
+    }
+    let todos = todo_list_from_messages(&archive.messages);
+    let running_bg = steering.running_background_tasks();
+    let snapshot = MidTurnContextSnapshot {
+        original_task,
+        todos: &todos,
+        running_bg_tasks: &running_bg,
+        deferred_tools,
+        mode_label: steering.mode_label(),
+    };
+
+    for msg in drained {
+        let envelope = format_mid_turn_steering_envelope(&msg.text, &snapshot);
+        let mut parts = Vec::with_capacity(msg.attachments.len() + 1);
+        if !msg.text.is_empty() {
+            parts.push(ContentPart::Text {
+                text: msg.text.clone(),
+            });
+        }
+        for att in &msg.attachments {
+            parts.push(ContentPart::Artifact {
+                sha256: att.sha256.clone(),
+                mime: att.mime.clone(),
+                bytes: u64::from(att.bytes),
+            });
+        }
+        let idx = archive.messages.len();
+        archive.push(ChatMessage {
+            role: MessageRole::User,
+            parts,
+        });
+        ephemeral_user_overlays.insert(idx, envelope);
+        on_event(TurnEvent::UserMessageInjected {
+            id: msg.id,
+            text: msg.text,
+            attachments: msg.attachments,
+        });
+    }
+
+    if let Some(db) = db {
+        if archive
+            .persist_to_db(db, session_id, withheld_tool_call_ids)
+            .is_ok()
+        {
+            archive.mark_persisted();
+        }
     }
 }
 
@@ -2316,6 +2529,7 @@ mod tests {
                 ..Default::default()
             },
             compaction_hold: None,
+            steering: None,
         };
 
         let mut events = Vec::new();
@@ -2394,6 +2608,7 @@ mod tests {
                 remaining_turns: 8,
                 tokens_at_hold: 10,
             }),
+            steering: None,
         };
 
         let mut events = Vec::new();
@@ -2544,6 +2759,7 @@ mod tests {
             base_request: base_request("anthropic", true),
             config: TurnConfig::default(),
             compaction_hold: None,
+            steering: None,
         };
 
         let mut result_ids = Vec::new();
@@ -2601,6 +2817,7 @@ mod tests {
                 ..Default::default()
             },
             compaction_hold: None,
+            steering: None,
         };
         let timeout_outcome = run_turn(
             ctx_timeout,
@@ -2634,6 +2851,7 @@ mod tests {
                 ..Default::default()
             },
             compaction_hold: None,
+            steering: None,
         };
         let abort_outcome = run_turn(
             ctx_abort,
@@ -2676,6 +2894,7 @@ mod tests {
             base_request: base_request("anthropic", true),
             config: TurnConfig::default(),
             compaction_hold: None,
+            steering: None,
         };
 
         let db_check = db.clone();
@@ -2789,6 +3008,7 @@ mod tests {
             base_request: base_request("openai", false),
             config: TurnConfig::default(),
             compaction_hold: None,
+            steering: None,
         };
 
         let mut saw_warning = false;
@@ -2877,6 +3097,7 @@ mod tests {
             base_request: base_request("anthropic", true),
             config: TurnConfig::default(),
             compaction_hold: None,
+            steering: None,
         };
 
         let mut events = Vec::new();
@@ -2955,6 +3176,7 @@ mod tests {
                 ..Default::default()
             },
             compaction_hold: None,
+            steering: None,
         };
 
         let mut events1 = Vec::new();
@@ -3042,6 +3264,7 @@ mod tests {
             base_request: base_request("anthropic", true),
             config: TurnConfig::default(),
             compaction_hold: None,
+            steering: None,
         };
 
         let mut events = Vec::new();
@@ -3117,6 +3340,7 @@ mod tests {
                 ..Default::default()
             },
             compaction_hold: None,
+            steering: None,
         };
 
         let mut retries = 0u32;
@@ -3177,6 +3401,7 @@ mod tests {
             base_request: base_request("anthropic", true),
             config: TurnConfig::default(),
             compaction_hold: None,
+            steering: None,
         };
 
         let mut warnings = Vec::new();
@@ -3300,6 +3525,7 @@ mod tests {
             base_request: base_request("anthropic", true),
             config: TurnConfig::default(),
             compaction_hold: None,
+            steering: None,
         };
 
         let outcome = run_turn(
@@ -3465,6 +3691,7 @@ mod tests {
             base_request: base_request("openai", true),
             config: TurnConfig::default(),
             compaction_hold: None,
+            steering: None,
         };
 
         let mut warnings = Vec::new();
@@ -3679,6 +3906,7 @@ mod tests {
             base_request: base_request("openai", false),
             config: TurnConfig::default(),
             compaction_hold: None,
+            steering: None,
         };
 
         let outcome = run_turn(
@@ -3849,6 +4077,7 @@ mod tests {
             base_request: base_request("anthropic", false),
             config: TurnConfig::default(),
             compaction_hold: None,
+            steering: None,
         };
 
         let outcome = run_turn(
@@ -3899,5 +4128,271 @@ mod tests {
                 "must never persist adjacent Assistant messages"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn mid_turn_early_steering_defers_remaining_mutating_tools_and_preserves_clean_history() {
+        use crate::queue::SessionMessageQueue;
+
+        let (db, session_id) = setup_db_session();
+        let registry = SessionTurnRegistry::new();
+        let queue = SessionMessageQueue::new();
+        let steering_reg = queue.register_steering(&session_id, None);
+        let steering_handle = steering_reg
+            .handle()
+            .with_active_bg_provider(Arc::new(|_| vec!["bg-1: cargo test (running)".to_string()]));
+
+        // Enqueue early message that will be triggered during the first mutating tool execution.
+        let queued = queue
+            .enqueue(
+                &session_id,
+                "Also check auth tests in parallel".to_string(),
+                Vec::new(),
+            )
+            .unwrap();
+
+        struct SteerTriggerTools {
+            queue: SessionMessageQueue,
+            session_id: String,
+            queued_id: String,
+            executed: Arc<Mutex<Vec<String>>>,
+        }
+
+        impl ToolExecutor for SteerTriggerTools {
+            fn definitions(&self) -> Vec<ToolDefinition> {
+                vec![
+                    ToolDefinition {
+                        name: "edit".to_string(),
+                        description: "Edit".to_string(),
+                        parameters: serde_json::json!({ "type": "object" }),
+                    },
+                    ToolDefinition {
+                        name: "shell".to_string(),
+                        description: "Shell".to_string(),
+                        parameters: serde_json::json!({ "type": "object" }),
+                    },
+                ]
+            }
+
+            fn is_read_only(&self, _name: &str) -> bool {
+                false
+            }
+
+            fn execute<'a>(
+                &'a self,
+                name: &'a str,
+                _arguments: &'a Value,
+                _ctx: ToolCallContext,
+                _cancel: CancellationToken,
+            ) -> Pin<Box<dyn Future<Output = ToolExecutionOutcome> + Send + 'a>> {
+                let name_owned = name.to_string();
+                self.executed.lock().unwrap().push(name_owned.clone());
+                if name_owned == "edit" {
+                    let _ = self
+                        .queue
+                        .request_send_early(&self.session_id, &self.queued_id);
+                }
+                Box::pin(async move {
+                    ToolExecutionOutcome::Ok {
+                        output: format!("executed {name_owned}"),
+                        output_preview: format!("executed {name_owned}"),
+                    }
+                })
+            }
+        }
+
+        let executed = Arc::new(Mutex::new(Vec::new()));
+        let tools = SteerTriggerTools {
+            queue: queue.clone(),
+            session_id: session_id.clone(),
+            queued_id: queued.id.clone(),
+            executed: Arc::clone(&executed),
+        };
+
+        let (streamer, seen_reqs) = ScriptedStreamer::from_results(vec![
+            Ok(vec![
+                Ok(StreamChunk::TextDelta("Updating file now.".to_string())),
+                Ok(StreamChunk::ToolCallComplete {
+                    id: "call_1".to_string(),
+                    name: "edit".to_string(),
+                    arguments: serde_json::json!({ "path": "a.rs" }),
+                }),
+                Ok(StreamChunk::ToolCallComplete {
+                    id: "call_2".to_string(),
+                    name: "shell".to_string(),
+                    arguments: serde_json::json!({ "command": "cargo check" }),
+                }),
+                Ok(StreamChunk::Done {
+                    finish_reason: FinishReason::ToolCalls,
+                }),
+            ]),
+            Ok(vec![
+                Ok(StreamChunk::TextDelta(
+                    "Finished both tasks cleanly.".to_string(),
+                )),
+                Ok(StreamChunk::Done {
+                    finish_reason: FinishReason::Stop,
+                }),
+            ]),
+        ]);
+
+        let (summarizer, _) =
+            StubSummarizer::new(r#"{"goal":"g","progress":"p","blockers":"","next_steps":"n"}"#);
+        let mut archive = ConversationArchive::from_messages(vec![text_msg(
+            MessageRole::User,
+            "Refactor token refresh",
+        )]);
+        let ctx = TurnContext {
+            project_id: GENERAL_PROJECT_ID.to_string(),
+            session_id: session_id.clone(),
+            workspace_roots: Vec::new(),
+            base_request: base_request("anthropic", false),
+            config: TurnConfig {
+                enable_completion_ratchet: false,
+                ..TurnConfig::default()
+            },
+            compaction_hold: None,
+            steering: Some(steering_handle),
+        };
+
+        let mut injected_events = Vec::new();
+        let outcome = run_turn(
+            ctx,
+            &mut archive,
+            &db,
+            &registry,
+            &streamer,
+            &summarizer,
+            &tools,
+            CancellationToken::new(),
+            |ev| {
+                if let TurnEvent::UserMessageInjected { text, .. } = ev {
+                    injected_events.push(text);
+                }
+            },
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(outcome.reason, DoneReason::NoToolCall);
+        assert_eq!(
+            *executed.lock().unwrap(),
+            vec!["edit".to_string()],
+            "second mutating tool must be deferred once early steer arrives"
+        );
+        assert_eq!(
+            injected_events,
+            vec!["Also check auth tests in parallel".to_string()]
+        );
+        assert!(queue.list(&session_id).is_empty());
+
+        // Outbound LLM request #2 must contain the structured continuity envelope with ongoing task, bg task, and deferred tool.
+        let reqs = seen_reqs.lock().unwrap();
+        assert_eq!(reqs.len(), 2);
+        let last_user_text = reqs[1]
+            .messages
+            .iter()
+            .rev()
+            .find(|m| m.role == MessageRole::User)
+            .and_then(|m| {
+                m.parts.iter().find_map(|p| match p {
+                    ContentPart::Text { text } => Some(text.as_str()),
+                    _ => None,
+                })
+            })
+            .expect("injected user message in outbound request");
+        assert!(last_user_text.contains("<mid_turn_user_message>"));
+        assert!(last_user_text.contains("Refactor token refresh"));
+        assert!(last_user_text.contains("bg-1: cargo test (running)"));
+        assert!(last_user_text.contains("shell"));
+        assert!(last_user_text.contains("Also check auth tests in parallel"));
+
+        // Persisted SQLite history must store ONLY the clean user text without XML wrapper tags.
+        let persisted = ConversationArchive::load_from_db(&db, &session_id).unwrap();
+        let user_texts: Vec<String> = persisted
+            .messages
+            .iter()
+            .filter(|m| m.role == MessageRole::User)
+            .map(|m| {
+                m.parts
+                    .iter()
+                    .filter_map(|p| match p {
+                        ContentPart::Text { text } => Some(text.as_str()),
+                        _ => None,
+                    })
+                    .collect::<String>()
+            })
+            .collect();
+        assert_eq!(
+            user_texts,
+            vec![
+                "Refactor token refresh".to_string(),
+                "Also check auth tests in parallel".to_string(),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn early_steering_arriving_on_final_text_continues_same_turn() {
+        use crate::queue::SessionMessageQueue;
+
+        let (db, session_id) = setup_db_session();
+        let registry = SessionTurnRegistry::new();
+        let queue = SessionMessageQueue::new();
+        let steering_reg = queue.register_steering(&session_id, None);
+        let queued = queue
+            .enqueue(&session_id, "One more quick thing".to_string(), Vec::new())
+            .unwrap();
+        queue.request_send_early(&session_id, &queued.id).unwrap();
+
+        let (streamer, _) = ScriptedStreamer::from_results(vec![
+            Ok(vec![
+                Ok(StreamChunk::TextDelta("First answer.".to_string())),
+                Ok(StreamChunk::Done {
+                    finish_reason: FinishReason::Stop,
+                }),
+            ]),
+            Ok(vec![
+                Ok(StreamChunk::TextDelta("Second answer.".to_string())),
+                Ok(StreamChunk::Done {
+                    finish_reason: FinishReason::Stop,
+                }),
+            ]),
+        ]);
+
+        let (summarizer, _) =
+            StubSummarizer::new(r#"{"goal":"g","progress":"p","blockers":"","next_steps":"n"}"#);
+        let mut archive =
+            ConversationArchive::from_messages(vec![text_msg(MessageRole::User, "Initial ask")]);
+        let ctx = TurnContext {
+            project_id: GENERAL_PROJECT_ID.to_string(),
+            session_id: session_id.clone(),
+            workspace_roots: Vec::new(),
+            base_request: base_request("openai", false),
+            config: TurnConfig {
+                enable_completion_ratchet: false,
+                ..TurnConfig::default()
+            },
+            compaction_hold: None,
+            steering: Some(steering_reg.handle()),
+        };
+
+        let outcome = run_turn(
+            ctx,
+            &mut archive,
+            &db,
+            &registry,
+            &streamer,
+            &summarizer,
+            &NoopToolExecutor,
+            CancellationToken::new(),
+            |_| {},
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(outcome.reason, DoneReason::NoToolCall);
+        assert_eq!(outcome.iterations, 2);
+        assert!(queue.list(&session_id).is_empty());
     }
 }

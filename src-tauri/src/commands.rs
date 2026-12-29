@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
-use seri_core::{InterruptResponse, TrajectoryConfig, TurnEvent};
+use seri_core::{InterruptResponse, QueuedMessage, SendEarlyResult, TrajectoryConfig, TurnEvent};
 use seri_extensions::{
     ArchivistConfig, HooksTrustStatusView, McpToolDescriptor, PluginSummary, PolicyEvolvePreview,
     PolicyEvolveProgress, PolicyEvolveReport, ReviewProposalView,
@@ -43,15 +43,18 @@ use crate::automation::{
 use crate::chat::{
     apply_session_worktree_impl, attach_session_image_impl, cancel_turn_impl,
     cleanup_session_worktree_best_effort, compact_session_impl, create_agent_session_impl,
-    discard_session_worktree_impl, export_session_markdown_impl, fork_session_impl,
-    generate_session_title_impl, get_session_worktree_status_impl, list_checkpoints_impl,
-    list_session_mail_activity_impl, list_session_mail_impl, load_session_transcript_impl,
-    preview_restore_checkpoint_with_store, prune_orphan_worktrees_impl, resolve_interrupt_impl,
-    restore_checkpoint_with_store, send_chat_message_impl, send_session_mail_impl,
-    undo_last_checkpoint_with_store, undo_to_message_with_store, update_session_agent_config_impl,
+    discard_session_worktree_impl, enqueue_chat_message_impl, export_session_markdown_impl,
+    fork_session_impl, generate_session_title_impl, get_session_worktree_status_impl,
+    list_checkpoints_impl, list_queued_messages_impl, list_session_mail_activity_impl,
+    list_session_mail_impl, load_session_transcript_impl, pop_next_queued_message_impl,
+    preview_restore_checkpoint_with_store, prune_orphan_worktrees_impl, remove_queued_message_impl,
+    resolve_interrupt_impl, restore_checkpoint_with_store, send_chat_message_impl,
+    send_queued_message_early_impl, send_session_mail_impl, undo_last_checkpoint_with_store,
+    undo_to_message_with_store, update_queued_message_impl, update_session_agent_config_impl,
     update_session_title_impl, AttachedImageView, CompactionOutcomeView, CreateAgentSessionRequest,
-    GenerateSessionTitleInput, SendChatInput, SendSessionMailRequest, SendSessionMailResponse,
-    SessionTranscriptView, UndoToMessageOutcome, UpdateSessionAgentConfigRequest,
+    EnqueueChatMessageInput, GenerateSessionTitleInput, SendChatInput, SendSessionMailRequest,
+    SendSessionMailResponse, SessionTranscriptView, UndoToMessageOutcome,
+    UpdateSessionAgentConfigRequest,
 };
 use crate::credentials::{
     add_api_key_account_impl, complete_grok_device_flow_account_impl,
@@ -386,6 +389,7 @@ pub async fn prune_orphan_worktrees(state: State<'_, AppState>) -> Result<u32, S
 #[specta::specta]
 pub async fn delete_session(state: State<'_, AppState>, id: String) -> Result<(), String> {
     state.turns.cancel_session(&id);
+    state.message_queue.clear_session(&id);
     state.interrupts.cancel_session(&id).await;
     state.set_compaction_hold(&id, None);
     state.stop_browser_screencast_task(&id).await;
@@ -458,6 +462,76 @@ pub async fn send_chat_message(
 #[specta::specta]
 pub async fn cancel_turn(state: State<'_, AppState>, session_id: String) -> Result<bool, String> {
     Ok(cancel_turn_impl(&state, &session_id).await)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn list_queued_messages(
+    state: State<'_, AppState>,
+    session_id: String,
+) -> Result<Vec<QueuedMessage>, String> {
+    Ok(list_queued_messages_impl(&state, &session_id))
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn enqueue_chat_message(
+    state: State<'_, AppState>,
+    input: EnqueueChatMessageInput,
+) -> Result<QueuedMessage, String> {
+    run_blocking(&state, move |state| {
+        enqueue_chat_message_impl(&state, input)
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn update_queued_message(
+    state: State<'_, AppState>,
+    session_id: String,
+    message_id: String,
+    text: String,
+) -> Result<QueuedMessage, String> {
+    run_blocking(&state, move |state| {
+        update_queued_message_impl(&state, &session_id, &message_id, &text)
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn remove_queued_message(
+    state: State<'_, AppState>,
+    session_id: String,
+    message_id: String,
+) -> Result<bool, String> {
+    run_blocking(&state, move |state| {
+        remove_queued_message_impl(&state, &session_id, &message_id)
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn pop_next_queued_message(
+    state: State<'_, AppState>,
+    session_id: String,
+) -> Result<Option<QueuedMessage>, String> {
+    run_blocking(&state, move |state| {
+        Ok(pop_next_queued_message_impl(&state, &session_id))
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn send_queued_message_early(
+    state: State<'_, AppState>,
+    session_id: String,
+    message_id: String,
+) -> Result<SendEarlyResult, String> {
+    send_queued_message_early_impl(&state, &session_id, &message_id).await
 }
 
 #[tauri::command]

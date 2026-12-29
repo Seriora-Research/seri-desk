@@ -6,8 +6,8 @@ use std::time::Instant;
 
 use serde::Serialize;
 use seri_core::{
-    CompactionHold, InterruptGate, InterruptRequest, SessionCoordinator, SessionTurnRegistry,
-    ToolSequenceTrace, TrajectoryRecorder, TurnEvent,
+    CompactionHold, InterruptGate, InterruptRequest, SessionCoordinator, SessionMessageQueue,
+    SessionTurnRegistry, ToolSequenceTrace, TrajectoryRecorder, TurnEvent,
 };
 use seri_extensions::{
     HookVerificationCache, McpClient, MemoryStore, PluginManager, PolicyStore, ReviewInbox,
@@ -51,6 +51,7 @@ pub const MEMORY_UPDATED_EVENT: &str = "memory-updated";
 pub const UPDATE_PROGRESS_EVENT: &str = "seri:update-progress";
 pub const TRAY_CHECK_UPDATES_EVENT: &str = "seri:tray-check-updates";
 pub const BG_PROCESSES_UPDATED_EVENT: &str = "seri:bg-processes-updated";
+pub const SESSION_QUEUE_CHANGED_EVENT: &str = "seri:session-queue-changed";
 
 pub type UiEventEmitter = Arc<dyn Fn(&str, serde_json::Value) + Send + Sync>;
 pub type ReflexTraceCache = Arc<Mutex<HashMap<String, (i64, Vec<ToolSequenceTrace>)>>>;
@@ -228,6 +229,7 @@ pub struct AppState {
     pub oauth: OAuthSessionManager,
     pub local_runtime: LocalRuntimeService,
     pub turns: SessionTurnRegistry,
+    pub message_queue: SessionMessageQueue,
     pub interrupts: Arc<InterruptGate>,
     pub checkpoints: Arc<CheckpointStore>,
     pub eol_cache: Arc<EolCache>,
@@ -392,6 +394,7 @@ impl AppState {
             oauth,
             local_runtime,
             turns: SessionTurnRegistry::new(),
+            message_queue: SessionMessageQueue::new(),
             interrupts,
             checkpoints,
             eol_cache,
@@ -472,6 +475,27 @@ impl AppState {
                 }
             }
         }));
+        let ui_events_queue = Arc::clone(&self.ui_events);
+        self.message_queue.set_on_change(Arc::new(move |payload| {
+            let emit = ui_events_queue
+                .read()
+                .ok()
+                .and_then(|guard| guard.as_ref().cloned());
+            if let Some(emit) = emit {
+                if let Ok(value) = serde_json::to_value(payload) {
+                    emit(SESSION_QUEUE_CHANGED_EVENT, value);
+                }
+            }
+        }));
+    }
+
+    pub fn running_bg_task_descriptions(&self, session_id: &str) -> Vec<String> {
+        self.bg_processes
+            .list_for_session(session_id)
+            .into_iter()
+            .filter(|p| p.status.is_running())
+            .map(|p| format!("{}: {} (running)", p.id, p.label))
+            .collect()
     }
 
     pub fn emit_ui_event<T: Serialize>(&self, event_name: &str, payload: &T) {

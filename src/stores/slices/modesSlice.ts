@@ -11,7 +11,12 @@ import {
 } from "../../features/arena/arenaModels";
 import { getAvailableCatalogModels, getVisibleCatalogModels } from "../../features/chat/chatModels";
 import { formatError, GENERAL_PROJECT_ID } from "../../lib/ipc";
-import type { LiveReflexStepProgress, ModesSlice, SliceCreator } from "./types";
+import {
+  type LiveReflexStepProgress,
+  type ModesSlice,
+  type SliceCreator,
+  setFlagInRecord,
+} from "./types";
 
 export const createModesSlice: SliceCreator<ModesSlice> = (ctx) => {
   const {
@@ -636,6 +641,17 @@ export const createModesSlice: SliceCreator<ModesSlice> = (ctx) => {
           },
         }));
         await get().loadTranscript(sessionId);
+        const arenaWasCancelled = run.lanes.every((lane) => lane.status === "cancelled");
+        if (arenaWasCancelled && (get().queuedMessagesBySession[sessionId]?.length ?? 0) > 0) {
+          set((state) => ({
+            queuePausedBySession: setFlagInRecord(state.queuePausedBySession, sessionId, true),
+          }));
+        } else if (
+          !arenaWasCancelled &&
+          (get().queuedMessagesBySession[sessionId]?.length ?? 0) > 0
+        ) {
+          void get().drainNextQueuedMessage(sessionId);
+        }
         return run;
       } catch (err) {
         set((state) => ({
@@ -1380,6 +1396,9 @@ export const createModesSlice: SliceCreator<ModesSlice> = (ctx) => {
             : {}),
         }));
         await get().loadTranscript(sessionId);
+        if (run.status === "ready" && (get().queuedMessagesBySession[sessionId]?.length ?? 0) > 0) {
+          void get().drainNextQueuedMessage(sessionId);
+        }
         return run;
       } catch (err) {
         set({ error: formatError(err) });
@@ -1515,6 +1534,16 @@ export const createModesSlice: SliceCreator<ModesSlice> = (ctx) => {
         );
         if (event.phase === "ready" || event.phase === "failed" || event.phase === "cancelled") {
           void get().loadTranscript(targetSid);
+          const hasQueued = (get().queuedMessagesBySession[targetSid]?.length ?? 0) > 0;
+          if (hasQueued) {
+            if (event.phase === "ready") {
+              void get().drainNextQueuedMessage(targetSid);
+            } else {
+              set((prev) => ({
+                queuePausedBySession: setFlagInRecord(prev.queuePausedBySession, targetSid, true),
+              }));
+            }
+          }
         }
         return;
       }
@@ -1549,6 +1578,16 @@ export const createModesSlice: SliceCreator<ModesSlice> = (ctx) => {
           event.phase === "cancelled"
         ) {
           void get().loadTranscript(targetSid);
+          const hasQueued = (get().queuedMessagesBySession[targetSid]?.length ?? 0) > 0;
+          if (hasQueued) {
+            if (event.phase === "completed" || event.phase === "budget-reached") {
+              void get().drainNextQueuedMessage(targetSid);
+            } else if (event.phase === "failed" || event.phase === "cancelled") {
+              set((prev) => ({
+                queuePausedBySession: setFlagInRecord(prev.queuePausedBySession, targetSid, true),
+              }));
+            }
+          }
         }
         return;
       }

@@ -156,6 +156,7 @@ pub struct ToolSuite {
     lsp_manager: Option<Arc<LspManager>>,
     browser_manager: Option<Arc<BrowserManager>>,
     background_processes: Option<Arc<BackgroundProcessManager>>,
+    steering_wake: Option<Arc<tokio::sync::Notify>>,
     session_id: Option<String>,
     browser_screenshot_saver: Option<BrowserScreenshotSaver>,
     browser_text_sanitizer: Option<BrowserTextSanitizer>,
@@ -206,6 +207,7 @@ impl ToolSuite {
             lsp_manager: None,
             browser_manager: None,
             background_processes: None,
+            steering_wake: None,
             session_id: None,
             browser_screenshot_saver: None,
             browser_text_sanitizer: None,
@@ -242,6 +244,11 @@ impl ToolSuite {
 
     pub fn with_background_processes(mut self, manager: Arc<BackgroundProcessManager>) -> Self {
         self.background_processes = Some(manager);
+        self
+    }
+
+    pub fn with_steering_wake(mut self, wake: Arc<tokio::sync::Notify>) -> Self {
+        self.steering_wake = Some(wake);
         self
     }
 
@@ -1927,16 +1934,24 @@ impl ToolSuite {
         let wait_for_text = str_arg(args, "wait_for_text");
 
         match manager
-            .wait_for(process_id, timeout_secs, wait_for_text, cancel)
+            .wait_for_with_wake(
+                process_id,
+                timeout_secs,
+                wait_for_text,
+                cancel,
+                self.steering_wake.as_deref(),
+            )
             .await
         {
-            Ok((view, matched_text)) => {
+            Ok((view, matched_text, woken_early)) => {
                 let exit_str = view
                     .summary
                     .exit_code
                     .map(|c| format!(" (exit {c})"))
                     .unwrap_or_default();
-                let trigger = if matched_text {
+                let trigger = if woken_early {
+                    "woke early because the user sent a mid-turn message (process is still running in background)"
+                } else if matched_text {
                     "matched wait_for_text"
                 } else if !view.summary.status.is_running() {
                     "process finished"

@@ -73,6 +73,7 @@ import type {
   PolicyOverviewView_Serialize,
   Project,
   ProviderStatusView_Serialize,
+  QueuedMessage,
   ReasoningEffort,
   RecoveryStateSnapshot_Serialize,
   RecoveryTaskView_Serialize,
@@ -93,10 +94,12 @@ import type {
   ScheduleRecord_Serialize,
   ScheduleRunRecord_Serialize,
   SecretScrubReport,
+  SendEarlyResult_Serialize,
   SendSessionMailRequest_Deserialize,
   SendSessionMailResponse_Serialize,
   SessionAgentState,
   SessionMailRecord_Serialize,
+  SessionQueueChangedPayload,
   SessionSummary,
   SessionSummary_Serialize,
   SessionTranscriptView_Serialize,
@@ -330,6 +333,8 @@ export interface AppState {
   activeStreamingSessionIds: Record<string, boolean>;
   activePendingInterruptSessionIds: Record<string, boolean>;
   activeModeRunningIds: ActiveModeRunningIds;
+  queuedMessagesBySession: Record<string, QueuedMessage[]>;
+  queuePausedBySession: Record<string, boolean>;
   streamErrorBySession: Record<string, string | null>;
   turnMetaBySession: Record<string, Record<number, TurnMetadata>>;
   compactingBySession: Record<string, boolean>;
@@ -565,7 +570,28 @@ export interface AppActions {
     attachmentShas?: string[],
     optimisticAttachments?: AttachedImageView[],
     pendingFiles?: File[],
+    options?: { targetSessionId?: string | null },
   ) => Promise<void>;
+  loadQueuedMessages: (sessionId: string) => Promise<QueuedMessage[]>;
+  enqueueMessage: (
+    text: string,
+    attachmentShas?: string[],
+    optimisticAttachments?: AttachedImageView[],
+    pendingFiles?: File[],
+    sessionId?: string | null,
+  ) => Promise<QueuedMessage | null>;
+  updateQueuedMessage: (
+    sessionId: string,
+    messageId: string,
+    text: string,
+  ) => Promise<QueuedMessage | null>;
+  removeQueuedMessage: (sessionId: string, messageId: string) => Promise<boolean>;
+  sendQueuedMessageEarly: (
+    sessionId: string,
+    messageId: string,
+  ) => Promise<SendEarlyResult_Serialize | null>;
+  handleSessionQueueChanged: (payload: SessionQueueChangedPayload) => void;
+  drainNextQueuedMessage: (sessionId: string) => Promise<void>;
   cancelActiveTurn: (sessionId?: string) => Promise<void>;
   compactActiveSession: (instructions?: string | null) => Promise<CompactionOutcomeView | null>;
   forkFromMessage: (
@@ -1239,6 +1265,8 @@ export function createInitialAppState(runtime: RuntimeMode): AppState {
     activeStreamingSessionIds: {},
     activePendingInterruptSessionIds: {},
     activeModeRunningIds: { arena: {}, persistent: {}, swarm: {} },
+    queuedMessagesBySession: {},
+    queuePausedBySession: {},
     streamErrorBySession: {},
     turnMetaBySession: {},
     compactingBySession: {},
@@ -1478,6 +1506,13 @@ export type ChatSlice = Pick<
   AppActions,
   | "loadTranscript"
   | "sendMessage"
+  | "loadQueuedMessages"
+  | "enqueueMessage"
+  | "updateQueuedMessage"
+  | "removeQueuedMessage"
+  | "sendQueuedMessageEarly"
+  | "handleSessionQueueChanged"
+  | "drainNextQueuedMessage"
   | "cancelActiveTurn"
   | "compactActiveSession"
   | "forkFromMessage"

@@ -1280,6 +1280,7 @@ mod tests {
             },
             config: TurnConfig::default(),
             compaction_hold: None,
+            steering: None,
         };
 
         let registry = SessionTurnRegistry::new();

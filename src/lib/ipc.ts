@@ -40,6 +40,7 @@ import {
   type DesktopPreferences_Serialize,
   type DeviceFlowChallenge,
   type DiagnosticsReport_Serialize,
+  type EnqueueChatMessageInput_Deserialize,
   type GenerateSessionTitleInput_Deserialize,
   type GraftArenaInput_Deserialize,
   type GrokOAuthConfig,
@@ -75,6 +76,7 @@ import {
   type PolicyOverviewView_Serialize,
   type Project,
   type ProviderStatusView_Serialize,
+  type QueuedMessage,
   type RecoveryStateSnapshot_Serialize,
   type ReflexRecord_Serialize,
   type ReflexRunRecord_Serialize,
@@ -95,6 +97,7 @@ import {
   type ScheduleRunRecord_Serialize,
   type SecretScrubReport,
   type SendChatInput_Deserialize,
+  type SendEarlyResult_Serialize,
   type SendSessionMailRequest_Deserialize,
   type SendSessionMailResponse_Serialize,
   type SessionMailRecord_Serialize,
@@ -188,6 +191,12 @@ export interface DesktopClient {
     onEvent: (event: TurnEvent_Deserialize) => void,
   ): Promise<SessionTranscriptView_Serialize>;
   cancelTurn(sessionId: string): Promise<boolean>;
+  listQueuedMessages(sessionId: string): Promise<QueuedMessage[]>;
+  enqueueChatMessage(input: EnqueueChatMessageInput_Deserialize): Promise<QueuedMessage>;
+  updateQueuedMessage(sessionId: string, messageId: string, text: string): Promise<QueuedMessage>;
+  removeQueuedMessage(sessionId: string, messageId: string): Promise<boolean>;
+  popNextQueuedMessage(sessionId: string): Promise<QueuedMessage | null>;
+  sendQueuedMessageEarly(sessionId: string, messageId: string): Promise<SendEarlyResult_Serialize>;
   compactSession(sessionId: string, instructions?: string | null): Promise<CompactionOutcomeView>;
   forkSession(
     sessionId: string,
@@ -546,6 +555,15 @@ export function createTauriClient(): DesktopClient {
       );
     },
     cancelTurn: (sessionId) => commands.cancelTurn(sessionId),
+    listQueuedMessages: (sessionId) => commands.listQueuedMessages(sessionId),
+    enqueueChatMessage: (input) => commands.enqueueChatMessage(input),
+    updateQueuedMessage: (sessionId, messageId, text) =>
+      commands.updateQueuedMessage(sessionId, messageId, text),
+    removeQueuedMessage: (sessionId, messageId) =>
+      commands.removeQueuedMessage(sessionId, messageId),
+    popNextQueuedMessage: (sessionId) => commands.popNextQueuedMessage(sessionId),
+    sendQueuedMessageEarly: (sessionId, messageId) =>
+      commands.sendQueuedMessageEarly(sessionId, messageId),
     compactSession: (sessionId, instructions = null) =>
       commands.compactSession(sessionId, instructions ?? null),
     forkSession: (sessionId, upToSeq, newTitle = null) =>
