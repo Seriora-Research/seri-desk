@@ -304,7 +304,10 @@ pub(crate) fn mode_permission_policy(
         IsolationLevel::OverlayCow => PermissionPolicy {
             // Preserve the user's mode ceiling so web_fetch/web_search clamped to Ask
             // are not silently auto-approved when the user is in Ask or ReadOnly mode.
-            mode: if project_policy.mode == PermissionMode::Auto {
+            mode: if matches!(
+                project_policy.mode,
+                PermissionMode::Auto | PermissionMode::Turbo
+            ) {
                 PermissionMode::Auto
             } else {
                 PermissionMode::Ask

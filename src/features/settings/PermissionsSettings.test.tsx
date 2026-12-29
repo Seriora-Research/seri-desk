@@ -101,7 +101,7 @@ describe("PermissionsSettings and Composer Permission Mode", () => {
     });
   });
 
-  it("switches the active project permission mode via PermissionSwitcher dropdown and slash commands", async () => {
+  it("switches per-conversation permission modes including Turbo via PermissionSwitcher and slash commands", async () => {
     const client = createPreviewClient(createProjectSeed());
     const store = createAppStore(client);
 
@@ -112,12 +112,17 @@ describe("PermissionsSettings and Composer Permission Mode", () => {
 
     fireEvent.click(screen.getByTestId("permission-switcher-btn"));
     expect(screen.getByTestId("permission-switcher-popover")).toBeInTheDocument();
+    expect(screen.getByTestId("permission-switcher-popover")).toHaveTextContent(
+      "This Conversation",
+    );
     expect(screen.getByTestId("perm-from-settings-ask")).toHaveTextContent("From settings");
 
-    fireEvent.click(screen.getByTestId("perm-switcher-option-auto"));
+    fireEvent.click(screen.getByTestId("perm-switcher-option-turbo"));
     await waitFor(() => {
-      expect(screen.getByTestId("permission-switcher-btn")).toHaveTextContent("Auto");
+      expect(screen.getByTestId("permission-switcher-btn")).toHaveTextContent("Turbo");
     });
+    // Per-conversation preset must not mutate the global or project Settings default.
+    expect((await client.getPermissionPolicy(null)).mode).toBe("ask");
 
     const input = screen.getByTestId("chat-input");
     fireEvent.change(input, { target: { value: "/readonly" } });
@@ -126,8 +131,14 @@ describe("PermissionsSettings and Composer Permission Mode", () => {
       expect(screen.getByTestId("permission-switcher-btn")).toHaveTextContent("Read-Only");
     });
 
-    fireEvent.change(input, { target: { value: "/ask" } });
+    fireEvent.change(input, { target: { value: "/turbo" } });
     fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() => {
+      expect(screen.getByTestId("permission-switcher-btn")).toHaveTextContent("Turbo");
+    });
+
+    // Starting a new conversation resets back to the Settings default ("Ask").
+    await store.getState().startNewConversation();
     await waitFor(() => {
       expect(screen.getByTestId("permission-switcher-btn")).toHaveTextContent("Ask");
     });

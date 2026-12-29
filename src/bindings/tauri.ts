@@ -66,6 +66,8 @@ export const commands = {
 	getPermissionPolicy: (projectId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<PermissionPolicy_Serialize>("get_permission_policy", { projectId }, options),
 	updatePermissionPolicy: (projectId: string | null, policy: PermissionPolicy_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<PermissionPolicy_Serialize>("update_permission_policy", { projectId, policy }, options),
 	resetProjectPermissionPolicy: (projectId: string, options?: InvokeOptions) => __TAURI_INVOKE<PermissionPolicy_Serialize>("reset_project_permission_policy", { projectId }, options),
+	getSessionPermissionMode: (sessionId: string, options?: InvokeOptions) => __TAURI_INVOKE<PermissionMode | null>("get_session_permission_mode", { sessionId }, options),
+	setSessionPermissionMode: (sessionId: string, mode: PermissionMode | null, options?: InvokeOptions) => __TAURI_INVOKE<PermissionMode | null>("set_session_permission_mode", { sessionId, mode }, options),
 	resolveInterrupt: (sessionId: string, interruptId: string, response: InterruptResponse_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<null>("resolve_interrupt", { sessionId, interruptId, response }, options),
 	listCheckpoints: (sessionId: string, options?: InvokeOptions) => __TAURI_INVOKE<CheckpointRecord[]>("list_checkpoints", { sessionId }, options),
 	previewRestoreCheckpoint: (sessionId: string, checkpointId: string, options?: InvokeOptions) => __TAURI_INVOKE<RestorePlan>("preview_restore_checkpoint", { sessionId, checkpointId }, options),
@@ -1939,7 +1941,7 @@ export type PendingPairingCandidate_Serialize = {
 
 export type PermissionDecisionKind = "allow-once" | "allow-project" | "allow-prefix" | "deny";
 
-export type PermissionMode = "read-only" | "ask" | "auto";
+export type PermissionMode = "read-only" | "ask" | "auto" | "turbo";
 
 export type PermissionPolicy = PermissionPolicy_Serialize | PermissionPolicy_Deserialize;
 
@@ -3258,6 +3260,7 @@ export type SessionTranscriptView_Deserialize = {
 	todos: TodoItem[],
 	compactWindowStart: number,
 	estimatedWindowTokens: number,
+	permissionMode?: PermissionMode | null,
 };
 
 export type SessionTranscriptView_Serialize = {
@@ -3267,6 +3270,7 @@ export type SessionTranscriptView_Serialize = {
 	todos: TodoItem[],
 	compactWindowStart: number,
 	estimatedWindowTokens: number,
+	permissionMode: PermissionMode | null,
 };
 
 export type SessionWorkspaceMode = "inherit" | "worktree";

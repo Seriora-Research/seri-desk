@@ -351,6 +351,7 @@ export const createWorkspaceSlice: SliceCreator<WorkspaceSlice> = (ctx) => {
       set({
         activeProjectId: projectId,
         activeSessionId: null,
+        draftPermissionMode: null,
         checkpointsOpen: false,
         error: null,
       });
@@ -377,9 +378,13 @@ export const createWorkspaceSlice: SliceCreator<WorkspaceSlice> = (ctx) => {
 
     async createSession(title, targetProjectId) {
       const projectId = targetProjectId ?? get().activeProjectId;
+      const draftMode = get().draftPermissionMode;
       set({ error: null });
       try {
         const created = await client.createSession({ projectId, title: title ?? null });
+        if (draftMode !== null) {
+          await client.setSessionPermissionMode(created.id, draftMode).catch(() => null);
+        }
         set((state) => {
           const existing = state.sessionsByProject[projectId] ?? [];
           return {
@@ -389,6 +394,14 @@ export const createWorkspaceSlice: SliceCreator<WorkspaceSlice> = (ctx) => {
               [projectId]: [created, ...existing],
             },
             activeSessionId: created.id,
+            draftPermissionMode: null,
+            sessionPermissionModeBySession:
+              draftMode !== null
+                ? {
+                    ...state.sessionPermissionModeBySession,
+                    [created.id]: draftMode,
+                  }
+                : state.sessionPermissionModeBySession,
             checkpointsOpen: false,
           };
         });
@@ -418,9 +431,12 @@ export const createWorkspaceSlice: SliceCreator<WorkspaceSlice> = (ctx) => {
             state.activeSessionId === id ? (activeList[0]?.id ?? null) : state.activeSessionId;
 
           const evicted = evictSessionData(state, id);
+          const nextSessionModes = { ...state.sessionPermissionModeBySession };
+          delete nextSessionModes[id];
 
           return {
             ...evicted,
+            sessionPermissionModeBySession: nextSessionModes,
             sessionsByProject: updatedByProject,
             activeSessionId: nextActiveId,
             splitSessionId: state.splitSessionId === id ? null : state.splitSessionId,
@@ -606,6 +622,10 @@ export const createWorkspaceSlice: SliceCreator<WorkspaceSlice> = (ctx) => {
               todosBySession: {
                 ...(patch.todosBySession ?? state.todosBySession),
                 [sessionId]: transcript.todos,
+              },
+              sessionPermissionModeBySession: {
+                ...state.sessionPermissionModeBySession,
+                [sessionId]: transcript.permissionMode ?? null,
               },
             };
           });

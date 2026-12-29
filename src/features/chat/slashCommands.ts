@@ -6,6 +6,7 @@ export type SlashCommandIcon =
   | "plan"
   | "ask"
   | "auto"
+  | "turbo"
   | "readonly"
   | "compact"
   | "undo"
@@ -63,13 +64,24 @@ export const BUILTIN_SLASH_COMMANDS: readonly SlashCommandDef[] = [
   {
     name: "auto",
     command: "/auto",
-    description: "Auto-approve safe project actions.",
+    description: "Automatically decide from settings in this conversation.",
     takesArgs: true,
     accent: "emerald",
     colorClass: "text-[var(--ds-status-green)]",
     icon: "auto",
     kind: "builtin",
     permissionMode: "auto",
+  },
+  {
+    name: "turbo",
+    command: "/turbo",
+    description: "Run all tools without prompts in this conversation.",
+    takesArgs: true,
+    accent: "indigo",
+    colorClass: "text-[var(--ds-accent)]",
+    icon: "turbo",
+    kind: "builtin",
+    permissionMode: "turbo",
   },
   {
     name: "readonly",

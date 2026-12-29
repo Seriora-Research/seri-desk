@@ -366,6 +366,8 @@ export interface AppState {
   checkpointsBySession: Record<string, CheckpointRecord[]>;
   globalPermissionPolicy: PermissionPolicy_Serialize;
   projectPermissionPolicyByProject: Record<string, PermissionPolicy_Serialize>;
+  sessionPermissionModeBySession: Record<string, PermissionMode | null>;
+  draftPermissionMode: PermissionMode | null;
   permissionPolicyLoading: boolean;
   planMode: boolean;
   plansBySession: Record<string, PlanRecord_Serialize[]>;
@@ -640,6 +642,7 @@ export interface AppActions {
   setActiveProjectPermissionMode: (
     mode: PermissionMode,
   ) => Promise<PermissionPolicy_Serialize | null>;
+  setConversationPermissionMode: (mode: PermissionMode | null) => Promise<PermissionMode | null>;
   resolveInterrupt: (
     sessionId: string,
     interruptId: string,
@@ -1340,6 +1343,8 @@ export function createInitialAppState(runtime: RuntimeMode): AppState {
     checkpointsBySession: {},
     globalPermissionPolicy: { ...DEFAULT_PERMISSION_POLICY },
     projectPermissionPolicyByProject: {},
+    sessionPermissionModeBySession: {},
+    draftPermissionMode: null,
     permissionPolicyLoading: false,
     planMode: false,
     plansBySession: {},
@@ -1676,6 +1681,7 @@ export type ExtensionsSlice = Pick<
   | "savePermissionPolicy"
   | "resetProjectPermissionPolicy"
   | "setActiveProjectPermissionMode"
+  | "setConversationPermissionMode"
   | "loadPendingReviews"
   | "approveReviewProposal"
   | "rejectReviewProposal"
