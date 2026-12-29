@@ -1699,6 +1699,87 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
       bindingConfigSchema: [],
     },
     {
+      id: "slack",
+      displayName: "Slack",
+      tagline:
+        "Chat with Seri via Slack Socket Mode, approve actions with Block Kit buttons, or use Slack MCP tools.",
+      category: "team-chat",
+      backend: "hybrid",
+      iconKey: "slack",
+      docsUrl: "https://api.slack.com/apis/socket-mode",
+      capabilities: telegramCaps,
+      authModes: [
+        {
+          id: "socket-mode",
+          label: "Full Chat Bridge (Socket Mode)",
+          badge: "Recommended",
+          description:
+            "1-click prefilled Slack App Manifest + Socket Mode WSS. Runs 100% outbound from your machine.",
+          unlockedCapabilities: telegramCaps,
+          flow: {
+            kind: "secret-paste",
+            helperActions: [
+              {
+                kind: "open-url",
+                label: "Create Slack App (1-Click Manifest)",
+                url: "https://api.slack.com/apps?new_app=1",
+              },
+              {
+                kind: "copy-snippet",
+                label: "Copy Manifest YAML",
+                snippet: "display_information:\n  name: Seri Desktop\n",
+              },
+            ],
+            numberedHints: [
+              "Click 'Create Slack App (1-Click Manifest)', pick your workspace, and confirm Create.",
+              "Install App to Workspace and copy the Bot User OAuth Token (xoxb-...).",
+              "Generate an App-Level Token (xapp-...) with connections:write and paste both below.",
+            ],
+            fields: [
+              {
+                key: "bot_token",
+                label: "Bot User OAuth Token",
+                description: "Starts with xoxb-",
+                fieldType: { kind: "secret" },
+                required: true,
+                placeholder: "xoxb-...",
+                defaultValue: null,
+                prefixHint: "xoxb-",
+              },
+              {
+                key: "app_token",
+                label: "App-Level Socket Token",
+                description: "Starts with xapp-",
+                fieldType: { kind: "secret" },
+                required: true,
+                placeholder: "xapp-...",
+                defaultValue: null,
+                prefixHint: "xapp-",
+              },
+            ],
+            smartPrefixRouting: true,
+            requiresPairingStep: true,
+          },
+        },
+        {
+          id: "mcp-oauth",
+          label: "Quick Tools (Slack MCP)",
+          badge: "1-Click OAuth",
+          description: "Authorize Slack Remote MCP in your browser for search/message agent tools.",
+          unlockedCapabilities: defaultConnectorToolsCaps,
+          flow: {
+            kind: "mcp-oauth",
+            mcpEndpointUrl: "https://mcp.slack.com/mcp",
+            readonlyEndpointUrl: null,
+            fallbackScopes: [],
+            scopesSummary: ["Search Slack messages and threads via Slack MCP"],
+          },
+        },
+      ],
+      accountConfigSchema: [],
+      bindingConfigSchema: [],
+    },
+    {
       id: "linear",
       displayName: "Linear",
       tagline: "Search, triage, create, and update issues & cycles via Linear MCP.",

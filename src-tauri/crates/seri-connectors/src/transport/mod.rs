@@ -1,3 +1,7 @@
+pub mod websocket;
+
+pub use websocket::{run_websocket_loop, WsFrameControl, WsUrlOutcome};
+
 use std::future::Future;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 

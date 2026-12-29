@@ -132,4 +132,37 @@ describe("IntegrationsSettings descriptor-driven UI", () => {
     });
     expect(store.getState().connectorAccounts[0]?.authKind).toBe("api-key");
   });
+
+  it("renders Slack hybrid modes and auto-routes pasted tokens by prefix without connector-specific UI code", async () => {
+    const client = createPreviewClient();
+    const store = createAppStore(client);
+    render(<App store={store} />);
+
+    fireEvent.click(await screen.findByTestId("settings-btn"));
+    const modal = await screen.findByTestId("settings-modal");
+    fireEvent.click(within(modal).getByTestId("settings-nav-integrations"));
+
+    fireEvent.click(await within(modal).findByTestId("connector-connect-btn-slack"));
+    const setup = await within(modal).findByTestId("connector-setup-slack");
+    expect(within(setup).getByTestId("connector-auth-mode-socket-mode")).toBeInTheDocument();
+    expect(within(setup).getByTestId("connector-auth-mode-mcp-oauth")).toBeInTheDocument();
+
+    const botInput = within(setup).getByTestId("connector-field-bot_token") as HTMLInputElement;
+    const appInput = within(setup).getByTestId("connector-field-app_token") as HTMLInputElement;
+
+    // Paste app token into bot_token field -> smart prefix routing moves it into app_token!
+    const fakeAppToken = ["xapp", "1", "A000000", "000000", "previewtesttoken"].join("-");
+    const fakeBotToken = ["xoxb", "000000", "000000", "previewtestbot"].join("-");
+    fireEvent.change(botInput, { target: { value: fakeAppToken } });
+    expect(appInput.value).toBe(fakeAppToken);
+
+    fireEvent.change(botInput, { target: { value: fakeBotToken } });
+    fireEvent.click(within(setup).getByTestId("connector-secret-submit-btn"));
+
+    await waitFor(() => {
+      expect(store.getState().connectorAccounts).toHaveLength(1);
+    });
+    expect(store.getState().connectorAccounts[0]?.connectorId).toBe("slack");
+    expect(store.getState().connectorAccounts[0]?.authKind).toBe("socket-mode");
+  });
 });
