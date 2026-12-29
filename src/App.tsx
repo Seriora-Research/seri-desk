@@ -317,6 +317,7 @@ export function App({ store = useAppStore }: AppProps) {
   useEffect(() => {
     void store.getState().loadRecoveryState();
     void store.getState().loadBackgroundProcesses();
+    void store.getState().loadConnectorsOverview();
   }, [store]);
 
   useEffect(() => {

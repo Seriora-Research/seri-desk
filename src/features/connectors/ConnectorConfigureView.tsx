@@ -2,17 +2,25 @@ import {
   AlertCircle,
   ArrowLeft,
   Check,
+  Copy,
+  ExternalLink,
   Loader2,
+  MessageCircle,
   Power,
   RefreshCw,
+  ShieldCheck,
   Trash2,
+  UserCheck,
   Wrench,
+  X,
 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type {
   ConnectorAccountView_Serialize,
   ConnectorDescriptor_Serialize,
   ConnectorToolView,
+  PairingChallengeView_Serialize,
+  PendingPairingCandidate_Serialize,
 } from "../../bindings/tauri";
 import { Badge, Button, InlineConfirm, Input } from "../../components/ui";
 import { formatError } from "../../lib/ipc";
@@ -23,6 +31,48 @@ interface ConnectorConfigureViewProps {
   account: ConnectorAccountView_Serialize;
   descriptor: ConnectorDescriptor_Serialize | null;
   onBack: () => void;
+}
+
+interface ParsedBridgePolicy {
+  allowedSenderIds: string[];
+  ownerDmChatId: string | null;
+  allowedChannelIds: string[];
+  implicitPrivateOwner: boolean;
+  remoteApprovalsEnabled: boolean;
+}
+
+function parseBridgePolicy(raw: string | undefined): ParsedBridgePolicy {
+  if (!raw) {
+    return {
+      allowedSenderIds: [],
+      ownerDmChatId: null,
+      allowedChannelIds: [],
+      implicitPrivateOwner: false,
+      remoteApprovalsEnabled: true,
+    };
+  }
+  try {
+    const parsed = JSON.parse(raw) as Partial<ParsedBridgePolicy>;
+    return {
+      allowedSenderIds: Array.isArray(parsed.allowedSenderIds)
+        ? parsed.allowedSenderIds.filter((s): s is string => typeof s === "string")
+        : [],
+      ownerDmChatId: typeof parsed.ownerDmChatId === "string" ? parsed.ownerDmChatId : null,
+      allowedChannelIds: Array.isArray(parsed.allowedChannelIds)
+        ? parsed.allowedChannelIds.filter((s): s is string => typeof s === "string")
+        : [],
+      implicitPrivateOwner: Boolean(parsed.implicitPrivateOwner),
+      remoteApprovalsEnabled: parsed.remoteApprovalsEnabled !== false,
+    };
+  } catch {
+    return {
+      allowedSenderIds: [],
+      ownerDmChatId: null,
+      allowedChannelIds: [],
+      implicitPrivateOwner: false,
+      remoteApprovalsEnabled: true,
+    };
+  }
 }
 
 function statusDotColor(status: ConnectorAccountView_Serialize["status"]): string {
@@ -48,23 +98,58 @@ export function ConnectorConfigureView({
   onBack,
 }: ConnectorConfigureViewProps) {
   const projects = useAppSelector((s) => s.projects);
+  const activeProjectId = useAppSelector((s) => s.activeProjectId);
   const bindings = useAppSelector((s) => s.connectorBindings);
+  const authProgress = useAppSelector((s) => s.connectorAuthProgress);
   const testConnectorAccount = useAppSelector((s) => s.testConnectorAccount);
   const updateConnectorAccount = useAppSelector((s) => s.updateConnectorAccount);
   const deleteConnectorAccount = useAppSelector((s) => s.deleteConnectorAccount);
   const upsertConnectorBinding = useAppSelector((s) => s.upsertConnectorBinding);
   const listConnectorTools = useAppSelector((s) => s.listConnectorTools);
+  const startConnectorPairing = useAppSelector((s) => s.startConnectorPairing);
+  const listPendingPairings = useAppSelector((s) => s.listPendingPairings);
+  const confirmConnectorPairing = useAppSelector((s) => s.confirmConnectorPairing);
 
   const [label, setLabel] = useState(account.label);
   const [testing, setTesting] = useState(false);
   const [saving, setSaving] = useState(false);
   const [tools, setTools] = useState<ConnectorToolView[]>([]);
   const [toolsLoading, setToolsLoading] = useState(false);
+  const [pairingChallenge, setPairingChallenge] = useState<PairingChallengeView_Serialize | null>(
+    null,
+  );
+  const [pendingCandidates, setPendingCandidates] = useState<PendingPairingCandidate_Serialize[]>(
+    [],
+  );
+  const [pairingBusy, setPairingBusy] = useState(false);
+  const [copiedCode, setCopiedCode] = useState(false);
   const [feedback, setFeedback] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
+
+  const accountBindings = useMemo(
+    () => bindings.filter((b) => b.accountId === account.id),
+    [account.id, bindings],
+  );
+  const channelBinding = useMemo(
+    () => accountBindings.find((b) => b.kind === "channel") ?? null,
+    [accountBindings],
+  );
+  const bridgePolicy = useMemo(
+    () => parseBridgePolicy(channelBinding?.routingPolicyJson),
+    [channelBinding?.routingPolicyJson],
+  );
+  const [bridgeProjectId, setBridgeProjectId] = useState<string>(
+    channelBinding?.projectId ?? activeProjectId ?? projects[0]?.id ?? "general",
+  );
 
   useEffect(() => {
     setLabel(account.label);
   }, [account.label]);
+
+  useEffect(() => {
+    if (channelBinding?.projectId) {
+      setBridgeProjectId(channelBinding.projectId);
+    }
+  }, [channelBinding?.projectId]);
 
   useEffect(() => {
     if (!descriptor?.capabilities.tools) return;
@@ -83,7 +168,42 @@ export function ConnectorConfigureView({
     };
   }, [account.id, descriptor?.capabilities.tools, listConnectorTools]);
 
-  const accountBindings = bindings.filter((b) => b.accountId === account.id);
+  useEffect(() => {
+    if (!descriptor?.capabilities.chatChannel) return;
+    let active = true;
+    const refresh = () => {
+      void listPendingPairings()
+        .then((list) => {
+          if (active) {
+            setPendingCandidates(list.filter((c) => c.accountId === account.id));
+          }
+        })
+        .catch(() => {});
+    };
+    refresh();
+    if (
+      authProgress?.kind === "pairing-candidate-received" &&
+      authProgress.accountId === account.id
+    ) {
+      refresh();
+    }
+    if (!pairingChallenge) {
+      return () => {
+        active = false;
+      };
+    }
+    const timer = window.setInterval(refresh, 2_000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [
+    account.id,
+    authProgress,
+    descriptor?.capabilities.chatChannel,
+    listPendingPairings,
+    pairingChallenge,
+  ]);
 
   const handleTest = async () => {
     setTesting(true);
@@ -156,6 +276,82 @@ export function ConnectorConfigureView({
       });
     } catch (err) {
       setFeedback({ kind: "error", text: formatError(err) });
+    }
+  };
+
+  const saveChannelBindingPolicy = async (
+    nextProjectId: string,
+    nextPolicy: ParsedBridgePolicy,
+    enabled = channelBinding?.enabled ?? true,
+  ) => {
+    setSaving(true);
+    setFeedback(null);
+    try {
+      await upsertConnectorBinding({
+        id: channelBinding?.id ?? null,
+        accountId: account.id,
+        projectId: nextProjectId,
+        kind: "channel",
+        enabled,
+        externalScopeJson: channelBinding?.externalScopeJson ?? "{}",
+        routingPolicyJson: JSON.stringify(nextPolicy),
+      });
+    } catch (err) {
+      setFeedback({ kind: "error", text: formatError(err) });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleStartPairing = async () => {
+    setPairingBusy(true);
+    setFeedback(null);
+    try {
+      const challenge = await startConnectorPairing(account.id);
+      setPairingChallenge(challenge);
+      const pending = await listPendingPairings();
+      setPendingCandidates(pending.filter((c) => c.accountId === account.id));
+    } catch (err) {
+      setFeedback({ kind: "error", text: formatError(err) });
+    } finally {
+      setPairingBusy(false);
+    }
+  };
+
+  const handleConfirmCandidate = async (candidate: PendingPairingCandidate_Serialize) => {
+    setPairingBusy(true);
+    setFeedback(null);
+    try {
+      await confirmConnectorPairing(account.id, candidate.senderId, bridgeProjectId);
+      setPairingChallenge(null);
+      setPendingCandidates((prev) => prev.filter((c) => c.senderId !== candidate.senderId));
+      setFeedback({
+        kind: "ok",
+        text: `Paired ${candidate.senderDisplayName ?? candidate.senderId} as authorized owner.`,
+      });
+    } catch (err) {
+      setFeedback({ kind: "error", text: formatError(err) });
+    } finally {
+      setPairingBusy(false);
+    }
+  };
+
+  const handleRemoveOwner = async (senderId: string) => {
+    const nextOwners = bridgePolicy.allowedSenderIds.filter((id) => id !== senderId);
+    await saveChannelBindingPolicy(bridgeProjectId, {
+      ...bridgePolicy,
+      allowedSenderIds: nextOwners,
+      ownerDmChatId: nextOwners.length > 0 ? bridgePolicy.ownerDmChatId : null,
+    });
+  };
+
+  const handleCopyCode = async (code: string) => {
+    try {
+      await navigator.clipboard.writeText(`/pair ${code}`);
+      setCopiedCode(true);
+      window.setTimeout(() => setCopiedCode(false), 1500);
+    } catch {
+      // Clipboard unavailable in headless environments
     }
   };
 
@@ -282,6 +478,206 @@ export function ConnectorConfigureView({
           </div>
         )}
       </div>
+
+      {descriptor?.capabilities.chatChannel && (
+        <div
+          data-testid="connector-chat-bridge-section"
+          className="ds-border space-y-3.5 rounded-[12px] bg-[var(--ds-bg-canvas)] p-4"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 text-[11px] font-medium tracking-[0.05em] text-[var(--ds-text-muted)] uppercase">
+              <MessageCircle className="h-3.5 w-3.5" />
+              Chat Bridge &amp; Owner Pairing
+            </div>
+            {bridgePolicy.allowedSenderIds.length > 0 || bridgePolicy.implicitPrivateOwner ? (
+              <Badge variant="default" dotColor="var(--ds-status-green-mid)">
+                Paired
+              </Badge>
+            ) : (
+              <Badge variant="default" dotColor="var(--ds-status-orange)">
+                Pairing needed
+              </Badge>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div className="space-y-1">
+              <label
+                htmlFor="connector-bridge-project"
+                className="block text-[11.5px] text-[var(--ds-text-secondary)]"
+              >
+                Target Project
+              </label>
+              <select
+                id="connector-bridge-project"
+                data-testid="connector-bridge-project-select"
+                value={bridgeProjectId}
+                onChange={(e) => {
+                  const nextPid = e.target.value;
+                  setBridgeProjectId(nextPid);
+                  if (channelBinding) {
+                    void saveChannelBindingPolicy(nextPid, bridgePolicy);
+                  }
+                }}
+                className="ds-input h-8 w-full px-2.5 text-[12px]"
+              >
+                {projects.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {descriptor.capabilities.remoteApprovals && (
+              <label className="flex cursor-pointer items-center justify-between gap-3 rounded-[8px] bg-[var(--ds-bg-recessed)] px-3 py-2">
+                <div>
+                  <div className="flex items-center gap-1 text-[12px] font-medium text-[var(--ds-text-primary)]">
+                    <ShieldCheck className="h-3.5 w-3.5 text-[var(--ds-text-secondary)]" />
+                    Remote approvals
+                  </div>
+                  <div className="text-[11px] text-[var(--ds-text-muted)]">
+                    1:1 DM only · Allow Once or Deny
+                  </div>
+                </div>
+                <input
+                  type="checkbox"
+                  data-testid="connector-remote-approvals-toggle"
+                  checked={bridgePolicy.remoteApprovalsEnabled}
+                  onChange={(e) => {
+                    const next = {
+                      ...bridgePolicy,
+                      remoteApprovalsEnabled: e.target.checked,
+                    };
+                    if (channelBinding) {
+                      void saveChannelBindingPolicy(bridgeProjectId, next);
+                    }
+                  }}
+                  className="h-4 w-4 accent-[var(--ds-accent)]"
+                />
+              </label>
+            )}
+          </div>
+
+          <div className="space-y-2 rounded-[8px] bg-[var(--ds-bg-recessed)] p-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <div className="text-[12px] font-medium text-[var(--ds-text-primary)]">
+                  Authorized Owners
+                </div>
+                <div className="text-[11px] text-[var(--ds-text-muted)]">
+                  Default-deny: only paired platform user IDs can message Seri.
+                </div>
+              </div>
+              <Button
+                type="button"
+                variant="primary"
+                disabled={pairingBusy}
+                data-testid="connector-start-pairing-btn"
+                onClick={() => void handleStartPairing()}
+              >
+                {pairingBusy ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <UserCheck className="h-3.5 w-3.5" />
+                )}
+                Pair Owner
+              </Button>
+            </div>
+
+            {bridgePolicy.allowedSenderIds.length > 0 && (
+              <div className="flex flex-wrap gap-1.5 pt-1">
+                {bridgePolicy.allowedSenderIds.map((senderId) => (
+                  <span
+                    key={senderId}
+                    data-testid={`paired-owner-${senderId}`}
+                    className="ds-border inline-flex items-center gap-1.5 rounded-full bg-[var(--ds-bg-canvas)] px-2.5 py-0.5 font-mono text-[11px] text-[var(--ds-text-primary)]"
+                  >
+                    <span>ID {senderId}</span>
+                    <button
+                      type="button"
+                      aria-label={`Remove owner ${senderId}`}
+                      onClick={() => void handleRemoveOwner(senderId)}
+                      className="cursor-pointer text-[var(--ds-text-muted)] hover:text-[var(--ds-text-primary)]"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  </span>
+                ))}
+              </div>
+            )}
+
+            {pairingChallenge && (
+              <div
+                data-testid="connector-pairing-challenge"
+                className="ds-border space-y-2 rounded-[8px] bg-[var(--ds-bg-canvas)] p-3"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="text-[12px] text-[var(--ds-text-secondary)]">
+                    Send{" "}
+                    <code className="rounded bg-[var(--ds-bg-recessed)] px-1.5 py-0.5 font-mono text-[12px] font-semibold text-[var(--ds-text-primary)]">
+                      /pair {pairingChallenge.code}
+                    </code>{" "}
+                    to your bot, then confirm below.
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      onClick={() => void handleCopyCode(pairingChallenge.code)}
+                    >
+                      <Copy className="h-3.5 w-3.5" />
+                      {copiedCode ? "Copied" : "Copy"}
+                    </Button>
+                    {pairingChallenge.deepLinkUrl && (
+                      <a
+                        href={pairingChallenge.deepLinkUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        data-testid="connector-pairing-deeplink"
+                        className="ds-border inline-flex items-center gap-1.5 rounded-[6px] bg-[var(--ds-bg-recessed)] px-2.5 py-1 text-[11.5px] font-medium text-[var(--ds-text-primary)] hover:bg-[var(--ds-bg-hover)]"
+                      >
+                        <ExternalLink className="h-3.5 w-3.5" />
+                        Open in {descriptor.displayName}
+                      </a>
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {pendingCandidates.length > 0 && (
+              <div className="space-y-1.5 pt-1" data-testid="connector-pending-pairings">
+                {pendingCandidates.map((cand) => (
+                  <div
+                    key={`${cand.accountId}-${cand.senderId}`}
+                    className="ds-border flex items-center justify-between gap-2 rounded-[8px] bg-[var(--ds-bg-canvas)] px-3 py-2"
+                  >
+                    <div className="min-w-0">
+                      <div className="truncate text-[12px] font-medium text-[var(--ds-text-primary)]">
+                        {cand.senderDisplayName ?? "Pending user"}
+                      </div>
+                      <div className="font-mono text-[11px] text-[var(--ds-text-muted)]">
+                        User ID: {cand.senderId}
+                      </div>
+                    </div>
+                    <Button
+                      type="button"
+                      variant="primary"
+                      disabled={pairingBusy}
+                      data-testid={`connector-confirm-pairing-${cand.senderId}`}
+                      onClick={() => void handleConfirmCandidate(cand)}
+                    >
+                      <Check className="h-3.5 w-3.5" />
+                      Confirm Owner
+                    </Button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
 
       {descriptor?.capabilities.tools && (
         <div className="ds-border space-y-3 rounded-[12px] bg-[var(--ds-bg-canvas)] p-4">

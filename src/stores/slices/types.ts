@@ -68,6 +68,8 @@ import type {
   MessageSearchHit,
   ModelTier,
   ModeProgressEvent_Deserialize,
+  PairingChallengeView_Serialize,
+  PendingPairingCandidate_Serialize,
   PermissionMode,
   PermissionPolicy_Deserialize,
   PermissionPolicy_Serialize,
@@ -953,6 +955,13 @@ export interface AppActions {
   ) => Promise<ConnectorBindingRecord>;
   deleteConnectorBinding: (bindingId: string) => Promise<boolean>;
   listConnectorTools: (accountId: string) => Promise<ConnectorToolView[]>;
+  startConnectorPairing: (accountId: string) => Promise<PairingChallengeView_Serialize>;
+  listPendingPairings: () => Promise<PendingPairingCandidate_Serialize[]>;
+  confirmConnectorPairing: (
+    accountId: string,
+    senderId: string,
+    projectId: string | null,
+  ) => Promise<ConnectorBindingRecord>;
   handleConnectorStatusChanged: (event: ConnectorStatusChangedEvent_Deserialize) => void;
   handleConnectorAuthProgress: (event: ConnectorAuthProgressEvent_Deserialize) => void;
   clearConnectorAuthProgress: () => void;
@@ -1803,6 +1812,9 @@ export type ConnectorsSlice = Pick<
   | "upsertConnectorBinding"
   | "deleteConnectorBinding"
   | "listConnectorTools"
+  | "startConnectorPairing"
+  | "listPendingPairings"
+  | "confirmConnectorPairing"
   | "handleConnectorStatusChanged"
   | "handleConnectorAuthProgress"
   | "clearConnectorAuthProgress"

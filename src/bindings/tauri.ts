@@ -218,6 +218,9 @@ export const commands = {
 	upsertConnectorBinding: (input: UpsertConnectorBindingInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<ConnectorBindingRecord>("upsert_connector_binding", { input }, options),
 	deleteConnectorBinding: (bindingId: string, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("delete_connector_binding", { bindingId }, options),
 	listConnectorTools: (accountId: string, options?: InvokeOptions) => __TAURI_INVOKE<ConnectorToolView[]>("list_connector_tools", { accountId }, options),
+	startConnectorPairing: (accountId: string, options?: InvokeOptions) => __TAURI_INVOKE<PairingChallengeView_Serialize>("start_connector_pairing", { accountId }, options),
+	listPendingPairings: (options?: InvokeOptions) => __TAURI_INVOKE<PendingPairingCandidate_Serialize[]>("list_pending_pairings", undefined, options),
+	confirmConnectorPairing: (accountId: string, senderId: string, projectId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<ConnectorBindingRecord>("confirm_connector_pairing", { accountId, senderId, projectId }, options),
 };
 
 /* Types */
@@ -906,9 +909,9 @@ export type ConnectorAuthMode_Serialize = {
 
 export type ConnectorAuthProgressEvent = ConnectorAuthProgressEvent_Serialize | ConnectorAuthProgressEvent_Deserialize;
 
-export type ConnectorAuthProgressEvent_Deserialize = { kind: "oauth-url-ready"; connectorId: string; authorizeUrl: string } | { kind: "pairing-prompt-ready"; accountId: string; connectorId: string; code: string; deepLinkUrl?: string | null } | { kind: "completed"; connectorId: string; accountId: string } | { kind: "failed"; connectorId: string; message: string };
+export type ConnectorAuthProgressEvent_Deserialize = { kind: "oauth-url-ready"; connectorId: string; authorizeUrl: string } | { kind: "pairing-prompt-ready"; accountId: string; connectorId: string; code: string; deepLinkUrl?: string | null } | { kind: "pairing-candidate-received"; accountId: string; connectorId: string; senderId: string; senderDisplayName?: string | null } | { kind: "completed"; connectorId: string; accountId: string } | { kind: "failed"; connectorId: string; message: string };
 
-export type ConnectorAuthProgressEvent_Serialize = { kind: "oauth-url-ready"; connectorId: string; authorizeUrl: string } | { kind: "pairing-prompt-ready"; accountId: string; connectorId: string; code: string; deepLinkUrl: string | null } | { kind: "completed"; connectorId: string; accountId: string } | { kind: "failed"; connectorId: string; message: string };
+export type ConnectorAuthProgressEvent_Serialize = { kind: "oauth-url-ready"; connectorId: string; authorizeUrl: string } | { kind: "pairing-prompt-ready"; accountId: string; connectorId: string; code: string; deepLinkUrl: string | null } | { kind: "pairing-candidate-received"; accountId: string; connectorId: string; senderId: string; senderDisplayName: string | null } | { kind: "completed"; connectorId: string; accountId: string } | { kind: "failed"; connectorId: string; message: string };
 
 export type ConnectorBackendKind = "native" | "mcp-remote" | "hybrid";
 
@@ -1867,6 +1870,44 @@ export type ModelPricing_Serialize = {
 };
 
 export type ModelTier = "local-small" | "standard" | "frontier";
+
+export type PairingChallengeView = PairingChallengeView_Serialize | PairingChallengeView_Deserialize;
+
+export type PairingChallengeView_Deserialize = {
+	accountId: string,
+	connectorId: string,
+	code: string,
+	deepLinkUrl?: string | null,
+	expiresAtMs: number,
+};
+
+export type PairingChallengeView_Serialize = {
+	accountId: string,
+	connectorId: string,
+	code: string,
+	deepLinkUrl: string | null,
+	expiresAtMs: number,
+};
+
+export type PendingPairingCandidate = PendingPairingCandidate_Serialize | PendingPairingCandidate_Deserialize;
+
+export type PendingPairingCandidate_Deserialize = {
+	accountId: string,
+	connectorId: string,
+	externalChatId: string,
+	senderId: string,
+	senderDisplayName?: string | null,
+	receivedAtMs: number,
+};
+
+export type PendingPairingCandidate_Serialize = {
+	accountId: string,
+	connectorId: string,
+	externalChatId: string,
+	senderId: string,
+	senderDisplayName: string | null,
+	receivedAtMs: number,
+};
 
 export type PermissionDecisionKind = "allow-once" | "allow-project" | "allow-prefix" | "deny";
 

@@ -97,6 +97,27 @@ export const createConnectorsSlice: SliceCreator<ConnectorsSlice> = ({ client, s
     return client.listConnectorTools(accountId);
   },
 
+  async startConnectorPairing(accountId) {
+    return client.startConnectorPairing(accountId);
+  },
+
+  async listPendingPairings() {
+    return client.listPendingPairings();
+  },
+
+  async confirmConnectorPairing(accountId, senderId, projectId) {
+    const saved = await client.confirmConnectorPairing(accountId, senderId, projectId);
+    set((state) => {
+      const exists = state.connectorBindings.some((b) => b.id === saved.id);
+      return {
+        connectorBindings: exists
+          ? state.connectorBindings.map((b) => (b.id === saved.id ? saved : b))
+          : [...state.connectorBindings, saved],
+      };
+    });
+    return saved;
+  },
+
   handleConnectorStatusChanged(event) {
     set((state) => ({
       connectorAccounts: state.connectorAccounts.map((acc) =>

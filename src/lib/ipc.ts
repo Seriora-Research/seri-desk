@@ -71,6 +71,8 @@ import {
   type MemoryContentsView_Serialize,
   type MessageSearchHit,
   type ModelTier,
+  type PairingChallengeView_Serialize,
+  type PendingPairingCandidate_Serialize,
   type PermissionPolicy_Deserialize,
   type PermissionPolicy_Serialize,
   type PersistentDefaultsConfig_Deserialize,
@@ -519,6 +521,13 @@ export interface DesktopClient {
   ): Promise<ConnectorBindingRecord>;
   deleteConnectorBinding(bindingId: string): Promise<boolean>;
   listConnectorTools(accountId: string): Promise<ConnectorToolView[]>;
+  startConnectorPairing(accountId: string): Promise<PairingChallengeView_Serialize>;
+  listPendingPairings(): Promise<PendingPairingCandidate_Serialize[]>;
+  confirmConnectorPairing(
+    accountId: string,
+    senderId: string,
+    projectId: string | null,
+  ): Promise<ConnectorBindingRecord>;
   subscribeConnectorStatusEvents(
     listener: (event: ConnectorStatusChangedEvent_Deserialize) => void,
   ): () => void;
@@ -879,6 +888,10 @@ export function createTauriClient(): DesktopClient {
     upsertConnectorBinding: (input) => commands.upsertConnectorBinding(input),
     deleteConnectorBinding: (bindingId) => commands.deleteConnectorBinding(bindingId),
     listConnectorTools: (accountId) => commands.listConnectorTools(accountId),
+    startConnectorPairing: (accountId) => commands.startConnectorPairing(accountId),
+    listPendingPairings: () => commands.listPendingPairings(),
+    confirmConnectorPairing: (accountId, senderId, projectId) =>
+      commands.confirmConnectorPairing(accountId, senderId, projectId),
     subscribeConnectorStatusEvents: (listener) =>
       subscribeTauriEvent<ConnectorStatusChangedEvent_Deserialize>(
         "seri:connector-status-changed",

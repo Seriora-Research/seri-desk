@@ -4,11 +4,13 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use seri_connectors::{
-    import_github_cli_token, run_mcp_oauth_pkce_flow, AuthFlowSpec, ConnectorAccountView,
-    ConnectorAuthProgressEvent, ConnectorContext, ConnectorHealthResult, ConnectorOverview,
-    ConnectorStatus, ConnectorStatusChangedEvent, ConnectorToolView, McpConnectorAccountConfig,
-    McpOAuthFlowOptions,
+    import_github_cli_token, run_mcp_oauth_pkce_flow, AuthFlowSpec, BoxFuture, BridgedTurnRequest,
+    BridgedTurnResult, ConnectorAccountView, ConnectorAuthProgressEvent, ConnectorContext,
+    ConnectorHealthResult, ConnectorOverview, ConnectorStatus, ConnectorStatusChangedEvent,
+    ConnectorToolView, McpConnectorAccountConfig, McpOAuthFlowOptions, PairingChallengeView,
+    PendingPairingCandidate, TurnDispatchBridge,
 };
+use seri_core::{InterruptResponse, TurnEvent};
 use seri_storage::models::{
     ConnectorAccountRecord, ConnectorBindingKind, ConnectorBindingRecord,
     CreateConnectorAccountInput, UpdateConnectorAccountInput, UpsertConnectorBindingInput,
@@ -22,6 +24,126 @@ use crate::state::AppState;
 
 pub const CONNECTOR_STATUS_CHANGED_EVENT: &str = "seri:connector-status-changed";
 pub const CONNECTOR_AUTH_PROGRESS_EVENT: &str = "seri:connector-auth-progress";
+
+pub struct AppTurnDispatchBridge {
+    state: AppState,
+}
+
+impl AppTurnDispatchBridge {
+    pub fn new(state: AppState) -> Self {
+        Self { state }
+    }
+}
+
+fn extract_final_assistant_text(view: &crate::chat::SessionTranscriptView) -> String {
+    for msg in view.messages.iter().rev() {
+        if msg.role != "assistant" {
+            continue;
+        }
+        let combined: String = msg
+            .parts
+            .iter()
+            .filter_map(|p| match p {
+                crate::chat::MessagePartView::Text { text } => {
+                    let t = text.trim();
+                    (!t.is_empty()).then_some(t)
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        if !combined.is_empty() {
+            return combined;
+        }
+    }
+    String::new()
+}
+
+impl TurnDispatchBridge for AppTurnDispatchBridge {
+    fn run_bridged_turn<'a>(
+        &'a self,
+        req: BridgedTurnRequest,
+        on_event: Arc<dyn Fn(TurnEvent) + Send + Sync>,
+        cancel: CancellationToken,
+    ) -> BoxFuture<'a, Result<BridgedTurnResult, String>> {
+        let state = self.state.clone();
+        Box::pin(async move {
+            let route = crate::automation::resolve_scheduled_model_route(&state, &req.project_id)?;
+
+            let cancel_state = state.clone();
+            let cancel_sid = req.session_id.clone();
+            let cancel_tok = cancel.clone();
+            let cancel_guard = tokio::spawn(async move {
+                cancel_tok.cancelled().await;
+                let _ = crate::chat::cancel_turn_impl(&cancel_state, &cancel_sid).await;
+            });
+
+            let ui_state = state.clone();
+            let ui_sid = req.session_id.clone();
+            let ui_pid = req.project_id.clone();
+            let send_input = crate::chat::SendChatInput {
+                session_id: req.session_id.clone(),
+                text: req.prompt_text,
+                attachment_shas: Vec::new(),
+                provider_id: route.provider_id,
+                model_id: route.model_id,
+                credential_kind: route.credential_kind,
+                credential_id: None,
+                reasoning_effort: route.reasoning_effort,
+                max_duration_secs: None,
+                plan_mode: false,
+                context_window: None,
+                speed_mode: None,
+            };
+            let origin = crate::chat::TurnOriginMeta {
+                hop_depth: 0,
+                correlation_id: Some(format!("connector:{}:{}", req.connector_id, req.account_id)),
+                is_background_mailbox: true,
+                is_recovery_continuation: false,
+                tool_turn_origin: seri_tools::TurnOrigin::ExternalConnector {
+                    connector_id: req.connector_id,
+                },
+            };
+
+            let result =
+                crate::chat::execute_session_turn_impl(&state, send_input, origin, move |event| {
+                    ui_state.emit_background_turn_event(&ui_sid, &ui_pid, event.clone());
+                    on_event(event);
+                })
+                .await;
+
+            cancel_guard.abort();
+            let transcript = result?;
+            Ok(BridgedTurnResult {
+                final_assistant_text: extract_final_assistant_text(&transcript),
+            })
+        })
+    }
+
+    fn resolve_interrupt<'a>(
+        &'a self,
+        session_id: &'a str,
+        interrupt_id: &'a str,
+        response: InterruptResponse,
+    ) -> BoxFuture<'a, Result<(), String>> {
+        let state = self.state.clone();
+        let sid = session_id.to_string();
+        let iid = interrupt_id.to_string();
+        Box::pin(
+            async move { crate::chat::resolve_interrupt_impl(&state, &sid, &iid, response).await },
+        )
+    }
+
+    fn emit_status_changed(&self, event: ConnectorStatusChangedEvent) {
+        self.state
+            .emit_ui_event(CONNECTOR_STATUS_CHANGED_EVENT, &event);
+    }
+
+    fn emit_auth_progress(&self, event: ConnectorAuthProgressEvent) {
+        self.state
+            .emit_ui_event(CONNECTOR_AUTH_PROGRESS_EVENT, &event);
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
@@ -479,6 +601,7 @@ pub async fn connect_connector_secret_impl(
     if mode.unlocked_capabilities.tools {
         create_default_tool_binding(state, &updated, input.project_id.as_deref());
     }
+    state.reconcile_connectors().await;
 
     emit_status_changed(
         state,
@@ -667,7 +790,41 @@ pub async fn delete_connector_account_impl(
             .invalidate_http_session(&format!("conn_{}", acc.id.replace('-', "_")))
             .await;
     }
+    state.reconcile_connectors().await;
     Ok(deleted)
+}
+
+pub async fn start_connector_pairing_impl(
+    state: &AppState,
+    account_id: &str,
+) -> Result<PairingChallengeView, String> {
+    let sup = state
+        .connectors_supervisor()
+        .ok_or_else(|| "Connector bridge supervisor is not initialized.".to_string())?;
+    sup.start_pairing(account_id)
+        .await
+        .map_err(|err| err.to_string())
+}
+
+pub fn list_pending_pairings_impl(state: &AppState) -> Vec<PendingPairingCandidate> {
+    state
+        .connectors_supervisor()
+        .map(|sup| sup.list_pending_pairings())
+        .unwrap_or_default()
+}
+
+pub async fn confirm_connector_pairing_impl(
+    state: &AppState,
+    account_id: &str,
+    sender_id: &str,
+    project_id: Option<&str>,
+) -> Result<ConnectorBindingRecord, String> {
+    let sup = state
+        .connectors_supervisor()
+        .ok_or_else(|| "Connector bridge supervisor is not initialized.".to_string())?;
+    sup.confirm_pairing(account_id, sender_id, project_id)
+        .await
+        .map_err(|err| err.to_string())
 }
 
 pub fn upsert_connector_binding_impl(

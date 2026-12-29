@@ -10,14 +10,18 @@ describe("IntegrationsSettings descriptor-driven UI", () => {
     const store = createAppStore(client);
     render(<App store={store} />);
 
+    // BridgesHeaderPill stays hidden when zero chat bridge accounts exist.
+    expect(screen.queryByTestId("bridges-header-pill")).not.toBeInTheDocument();
+
     fireEvent.click(await screen.findByTestId("settings-btn"));
     const modal = await screen.findByTestId("settings-modal");
 
     fireEvent.click(within(modal).getByTestId("settings-nav-integrations"));
     const panel = await within(modal).findByTestId("integrations-settings");
 
-    // Descriptor-driven catalog renders Linear, Notion, GitHub, Sentry automatically.
-    expect(await within(panel).findByTestId("connector-card-linear")).toBeInTheDocument();
+    // Descriptor-driven catalog renders Telegram + Linear, Notion, GitHub, Sentry automatically.
+    expect(await within(panel).findByTestId("connector-card-telegram")).toBeInTheDocument();
+    expect(within(panel).getByTestId("connector-card-linear")).toBeInTheDocument();
     expect(within(panel).getByTestId("connector-card-notion")).toBeInTheDocument();
     expect(within(panel).getByTestId("connector-card-github")).toBeInTheDocument();
     expect(within(panel).getByTestId("connector-card-sentry")).toBeInTheDocument();
@@ -61,6 +65,49 @@ describe("IntegrationsSettings descriptor-driven UI", () => {
     await waitFor(() => {
       expect(store.getState().connectorAccounts).toHaveLength(1);
     });
+  });
+
+  it("connects Telegram bot, pairs owner in-app, and surfaces BridgesHeaderPill", async () => {
+    const client = createPreviewClient();
+    const store = createAppStore(client);
+    render(<App store={store} />);
+
+    fireEvent.click(await screen.findByTestId("settings-btn"));
+    const modal = await screen.findByTestId("settings-modal");
+    fireEvent.click(within(modal).getByTestId("settings-nav-integrations"));
+
+    fireEvent.click(await within(modal).findByTestId("connector-connect-btn-telegram"));
+    const setup = await within(modal).findByTestId("connector-setup-telegram");
+
+    const tokenInput = await within(setup).findByTestId("connector-field-bot_token");
+    fireEvent.change(tokenInput, {
+      target: { value: "123456789:AAFakePreviewBotToken0123456789" },
+    });
+    fireEvent.click(within(setup).getByTestId("connector-secret-submit-btn"));
+
+    await waitFor(() => {
+      expect(store.getState().connectorAccounts).toHaveLength(1);
+    });
+
+    // Chat Bridge section appears generically via descriptor.capabilities.chatChannel.
+    const bridgeSection = await within(modal).findByTestId("connector-chat-bridge-section");
+    expect(bridgeSection).toBeInTheDocument();
+
+    // Header pill becomes visible once a chat bridge account exists.
+    expect(await screen.findByTestId("bridges-header-pill")).toHaveTextContent("1 bridge");
+
+    // Start pairing -> deep link + pending candidate -> Confirm Owner.
+    fireEvent.click(within(bridgeSection).getByTestId("connector-start-pairing-btn"));
+    expect(await within(bridgeSection).findByTestId("connector-pairing-deeplink")).toHaveAttribute(
+      "href",
+      expect.stringContaining("https://t.me/"),
+    );
+    const confirmBtn = await within(bridgeSection).findByTestId(
+      "connector-confirm-pairing-1948271",
+    );
+    fireEvent.click(confirmBtn);
+
+    expect(await within(bridgeSection).findByTestId("paired-owner-1948271")).toBeInTheDocument();
   });
 
   it("connects Linear via Personal API Key fallback using secret-paste flow", async () => {

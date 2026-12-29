@@ -27,6 +27,7 @@ import { type FormEvent, memo, useEffect, useRef, useState } from "react";
 import { SeriLogo } from "../../components/SeriLogo";
 import { ConfirmDialog, Modal } from "../../components/ui";
 import { useAppSelector } from "../../stores/appStore";
+import { BridgesHeaderPill } from "../connectors/BridgesHeaderPill";
 import { effectiveContextWindow, formatTokenCount } from "./chatModels";
 
 function hasTauriWindow(): boolean {
@@ -629,6 +630,7 @@ export const ChatHeader = memo(function ChatHeader() {
 
       {/* Right cluster: session controls + native window buttons */}
       <div className="flex shrink-0 items-center gap-0.5">
+        <BridgesHeaderPill />
         {wakeLockActive &&
           (isStreaming ||
             recoveryTasks.some((t) => t.status === "resuming") ||

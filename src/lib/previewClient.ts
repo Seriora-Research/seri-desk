@@ -52,6 +52,8 @@ import type {
   MessagePartView_Serialize,
   MessageSearchHit,
   ModelTier,
+  PairingChallengeView_Serialize,
+  PendingPairingCandidate_Serialize,
   PermissionPolicy_Deserialize,
   PermissionPolicy_Serialize,
   PersistentDefaultsConfig_Serialize,
@@ -1633,7 +1635,69 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
     attachmentsOut: false,
     reactions: false,
   };
+  const telegramCaps = {
+    chatChannel: true,
+    tools: true,
+    triggers: false,
+    remoteApprovals: true,
+    streamingEdits: true,
+    threads: true,
+    attachmentsIn: true,
+    attachmentsOut: false,
+    reactions: false,
+  };
   const connectorDescriptors: ConnectorDescriptor_Serialize[] = [
+    {
+      id: "telegram",
+      displayName: "Telegram",
+      tagline: "Chat with Seri from Telegram DMs, send voice notes, and approve actions remotely.",
+      category: "messaging",
+      backend: "native",
+      iconKey: "telegram",
+      docsUrl: "https://core.telegram.org/bots/tutorial",
+      capabilities: telegramCaps,
+      authModes: [
+        {
+          id: "bot-token",
+          label: "Bot Token",
+          badge: "Fast",
+          description:
+            "Create a private Telegram bot via @BotFather. Runs via outbound long-polling with zero webhooks or open ports.",
+          unlockedCapabilities: telegramCaps,
+          flow: {
+            kind: "secret-paste",
+            helperActions: [
+              {
+                kind: "open-url",
+                label: "Open @BotFather",
+                url: "https://t.me/BotFather",
+              },
+            ],
+            numberedHints: [
+              "Open @BotFather in Telegram, send /newbot, and copy the HTTP API token.",
+              "Paste the bot token below. Seri validates it live and saves it in your OS Keychain.",
+              "After connecting, use Pair Owner so only your Telegram account can message Seri.",
+            ],
+            fields: [
+              {
+                key: "bot_token",
+                label: "Bot Token",
+                description: "Issued by @BotFather (format: 123456789:AAH...).",
+                fieldType: { kind: "secret" },
+                required: true,
+                placeholder: "123456789:AAH...",
+                defaultValue: null,
+                prefixHint: null,
+              },
+            ],
+            smartPrefixRouting: false,
+            requiresPairingStep: true,
+          },
+        },
+      ],
+      accountConfigSchema: [],
+      bindingConfigSchema: [],
+    },
     {
       id: "linear",
       displayName: "Linear",
@@ -1800,6 +1864,7 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
   ];
   const connectorAccounts = new Map<string, ConnectorAccountView_Serialize>();
   const connectorBindings = new Map<string, ConnectorBindingRecord>();
+  const pendingPairings = new Map<string, PendingPairingCandidate_Serialize>();
   let connectorSeq = 1;
 
   const emitConnectorStatus = (event: ConnectorStatusChangedEvent_Serialize) => {
@@ -6452,6 +6517,70 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
           fingerprint: "6789abcdef01",
         },
       ];
+    },
+    async startConnectorPairing(accountId): Promise<PairingChallengeView_Serialize> {
+      const acc = connectorAccounts.get(accountId);
+      if (!acc) throw new Error(`Connector account '${accountId}' not found`);
+      const code = "A7K3P9";
+      const deepLinkUrl =
+        acc.connectorId === "telegram" ? `https://t.me/seri_preview_bot?start=seri_${code}` : null;
+      const candidate: PendingPairingCandidate_Serialize = {
+        accountId: acc.id,
+        connectorId: acc.connectorId,
+        externalChatId: "1948271",
+        senderId: "1948271",
+        senderDisplayName: "Preview Owner",
+        receivedAtMs: Date.now(),
+      };
+      pendingPairings.set(acc.id, candidate);
+      emitConnectorAuthProgress({
+        kind: "pairing-candidate-received",
+        accountId: acc.id,
+        connectorId: acc.connectorId,
+        senderId: candidate.senderId,
+        senderDisplayName: candidate.senderDisplayName,
+      });
+      return {
+        accountId: acc.id,
+        connectorId: acc.connectorId,
+        code,
+        deepLinkUrl,
+        expiresAtMs: Date.now() + 5 * 60 * 1_000,
+      };
+    },
+    async listPendingPairings(): Promise<PendingPairingCandidate_Serialize[]> {
+      return Array.from(pendingPairings.values()).map((c) => ({ ...c }));
+    },
+    async confirmConnectorPairing(accountId, senderId, projectId): Promise<ConnectorBindingRecord> {
+      const cand = pendingPairings.get(accountId);
+      if (!cand || cand.senderId !== senderId) {
+        throw new Error("No matching pending pairing candidate found.");
+      }
+      pendingPairings.delete(accountId);
+      const existing = Array.from(connectorBindings.values()).find(
+        (b) => b.accountId === accountId && b.kind === "channel",
+      );
+      const now = Date.now();
+      const id = existing?.id ?? `conn-bind-${connectorSeq++}`;
+      const record: ConnectorBindingRecord = {
+        id,
+        accountId,
+        projectId: projectId?.trim() || existing?.projectId || GENERAL_PROJECT_ID,
+        kind: "channel",
+        enabled: true,
+        externalScopeJson: "{}",
+        routingPolicyJson: JSON.stringify({
+          allowedSenderIds: [cand.senderId],
+          ownerDmChatId: cand.externalChatId,
+          allowedChannelIds: [],
+          implicitPrivateOwner: false,
+          remoteApprovalsEnabled: true,
+        }),
+        createdAtMs: existing?.createdAtMs ?? now,
+        updatedAtMs: now,
+      };
+      connectorBindings.set(id, record);
+      return { ...record };
     },
     subscribeConnectorStatusEvents(listener) {
       connectorStatusListeners.add(listener);

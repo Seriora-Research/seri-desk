@@ -229,11 +229,11 @@ pub fn list_schedule_runs_impl(
         .map_err(|err| err.to_string())
 }
 
-struct ScheduledModelRoute {
-    provider_id: String,
-    model_id: String,
-    credential_kind: CredentialKind,
-    reasoning_effort: Option<ReasoningEffort>,
+pub(crate) struct ScheduledModelRoute {
+    pub(crate) provider_id: String,
+    pub(crate) model_id: String,
+    pub(crate) credential_kind: CredentialKind,
+    pub(crate) reasoning_effort: Option<ReasoningEffort>,
 }
 
 fn subscription_available_for_route(state: &AppState, provider_id: &str) -> bool {
@@ -337,7 +337,7 @@ fn find_route_in_sessions(state: &AppState, project_id: &str) -> SessionRouteLoo
     SessionRouteLookup::None
 }
 
-fn resolve_scheduled_model_route(
+pub(crate) fn resolve_scheduled_model_route(
     state: &AppState,
     project_id: &str,
 ) -> Result<ScheduledModelRoute, String> {

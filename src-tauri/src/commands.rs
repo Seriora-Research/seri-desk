@@ -3122,10 +3122,12 @@ pub async fn update_connector_account(
     state: State<'_, AppState>,
     input: crate::connectors::UpdateConnectorAccountCmdInput,
 ) -> Result<seri_connectors::ConnectorAccountView, String> {
-    run_blocking(&state, move |state| {
+    let updated = run_blocking(&state, move |state| {
         crate::connectors::update_connector_account_impl(&state, input)
     })
-    .await
+    .await?;
+    state.reconcile_connectors().await;
+    Ok(updated)
 }
 
 #[tauri::command]
@@ -3143,10 +3145,12 @@ pub async fn upsert_connector_binding(
     state: State<'_, AppState>,
     input: seri_storage::models::UpsertConnectorBindingInput,
 ) -> Result<seri_storage::models::ConnectorBindingRecord, String> {
-    run_blocking(&state, move |state| {
+    let saved = run_blocking(&state, move |state| {
         crate::connectors::upsert_connector_binding_impl(&state, input)
     })
-    .await
+    .await?;
+    state.reconcile_connectors().await;
+    Ok(saved)
 }
 
 #[tauri::command]
@@ -3155,10 +3159,12 @@ pub async fn delete_connector_binding(
     state: State<'_, AppState>,
     binding_id: String,
 ) -> Result<bool, String> {
-    run_blocking(&state, move |state| {
+    let deleted = run_blocking(&state, move |state| {
         crate::connectors::delete_connector_binding_impl(&state, &binding_id)
     })
-    .await
+    .await?;
+    state.reconcile_connectors().await;
+    Ok(deleted)
 }
 
 #[tauri::command]
@@ -3168,6 +3174,40 @@ pub async fn list_connector_tools(
     account_id: String,
 ) -> Result<Vec<seri_connectors::ConnectorToolView>, String> {
     crate::connectors::list_connector_tools_impl(&state, &account_id).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn start_connector_pairing(
+    state: State<'_, AppState>,
+    account_id: String,
+) -> Result<seri_connectors::PairingChallengeView, String> {
+    crate::connectors::start_connector_pairing_impl(&state, &account_id).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn list_pending_pairings(
+    state: State<'_, AppState>,
+) -> Result<Vec<seri_connectors::PendingPairingCandidate>, String> {
+    Ok(crate::connectors::list_pending_pairings_impl(&state))
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn confirm_connector_pairing(
+    state: State<'_, AppState>,
+    account_id: String,
+    sender_id: String,
+    project_id: Option<String>,
+) -> Result<seri_storage::models::ConnectorBindingRecord, String> {
+    crate::connectors::confirm_connector_pairing_impl(
+        &state,
+        &account_id,
+        &sender_id,
+        project_id.as_deref(),
+    )
+    .await
 }
 
 fn now_ms() -> i64 {

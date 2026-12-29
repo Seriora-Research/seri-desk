@@ -5,6 +5,7 @@
 //! `ConnectorDescriptor` registry and non-bypassable security pipeline.
 
 pub mod auth;
+pub mod builtins;
 pub mod descriptor;
 pub mod error;
 pub mod mcp_adapter;
@@ -12,11 +13,13 @@ pub mod presets;
 pub mod registry;
 pub mod runtime;
 pub mod traits;
+pub mod transport;
 
 pub use auth::{
     discover_mcp_oauth_metadata, import_github_cli_token, run_mcp_oauth_pkce_flow,
     LocalImportOutcome, McpOAuthFlowOptions, McpOAuthFlowResult, OAuthDiscoveryMetadata,
 };
+pub use builtins::{builtin_native_connectors, telegram::TelegramConnector};
 pub use descriptor::{
     AuthFlowSpec, ConfigFieldSpec, ConfigFieldType, ConnectorAccountView, ConnectorAuthMode,
     ConnectorAuthProgressEvent, ConnectorBackendKind, ConnectorCapabilities, ConnectorCategory,
@@ -29,8 +32,11 @@ pub use mcp_adapter::{McpBackedConnector, McpConnectorAccountConfig};
 pub use presets::builtin_mcp_connectors;
 pub use registry::ConnectorRegistry;
 pub use runtime::{
-    discover_project_connector_tools, wrap_connector_tool_output, ConnectorDiscoveryEnv,
-    DiscoveredConnectorTool, ProjectConnectorTools,
+    discover_project_connector_tools, parse_pairing_code_from_message, parse_text_approval_command,
+    sanitize_outbound_text, split_markdown_chunks, wrap_connector_tool_output, ApprovalBridge,
+    BridgeRoutingPolicy, BridgedTurnRequest, BridgedTurnResult, ChatBridgeSupervisor,
+    ConnectorDiscoveryEnv, DiscoveredConnectorTool, OutboundReplySink, PairingChallengeView,
+    PairingRegistry, PendingPairingCandidate, ProjectConnectorTools, TurnDispatchBridge,
 };
 pub use traits::{
     ApprovalRenderer, BoxFuture, ChannelAdapter, ChannelFormattingProfile, ChannelMarkdownDialect,
@@ -39,6 +45,7 @@ pub use traits::{
     InboundEvent, OutboundButton, OutboundButtonStyle, OutboundMessage, OutboundTarget,
     RemoteApprovalAction, SentMessageReceipt, ToolAdapter, VerifiedIdentity,
 };
+pub use transport::{detect_wake_jump, now_ms, run_long_poll_loop, BackoffState, LongPollOutcome};
 
 #[cfg(test)]
 mod specta_tests {
@@ -74,7 +81,9 @@ mod specta_tests {
             .register::<ConnectorToolView>()
             .register::<ConnectorHealthResult>()
             .register::<ConnectorStatusChangedEvent>()
-            .register::<ConnectorAuthProgressEvent>();
+            .register::<ConnectorAuthProgressEvent>()
+            .register::<PairingChallengeView>()
+            .register::<PendingPairingCandidate>();
 
         let exported = Typescript::default()
             .export(&types, PassthroughFormat)
@@ -82,5 +91,7 @@ mod specta_tests {
         assert!(exported.contains("ConnectorDescriptor"));
         assert!(exported.contains("ConnectorOverview"));
         assert!(exported.contains("ConnectorAuthProgressEvent"));
+        assert!(exported.contains("PairingChallengeView"));
+        assert!(exported.contains("PendingPairingCandidate"));
     }
 }
