@@ -6,7 +6,7 @@ import type {
   LocalModelOverrideRecord_Serialize,
   LocalPreset,
 } from "../../bindings/tauri";
-import { Badge, Button, InfoTooltip, Input } from "../../components/ui";
+import { Badge, Button, InfoTooltip, InlineConfirm, Input } from "../../components/ui";
 import { formatError } from "../../lib/ipc";
 import { useAppSelector } from "../../stores/appStore";
 
@@ -399,17 +399,28 @@ function EndpointCard({ discovery, onError }: EndpointCardProps) {
             <span>Enabled</span>
           </label>
 
-          <Button
-            variant="danger"
-            size="sm"
-            data-testid={`local-delete-${endpoint.id}`}
-            aria-label={`Delete ${endpoint.name}`}
-            disabled={busy}
-            onClick={() => void handleDelete()}
+          <InlineConfirm
+            warning="Removes endpoint."
+            confirmLabel="Delete"
+            confirmAriaLabel={`Confirm delete ${endpoint.name}`}
+            confirmTestId={`confirm-local-delete-${endpoint.id}`}
+            busy={busy}
+            onConfirm={handleDelete}
           >
-            <Trash2 className="h-3 w-3" strokeWidth={1.5} />
-            <span>Delete</span>
-          </Button>
+            {({ arm, disabled }) => (
+              <Button
+                variant="danger"
+                size="sm"
+                data-testid={`local-delete-${endpoint.id}`}
+                aria-label={`Delete ${endpoint.name}`}
+                disabled={disabled}
+                onClick={arm}
+              >
+                <Trash2 className="h-3 w-3" strokeWidth={1.5} />
+                <span>Delete</span>
+              </Button>
+            )}
+          </InlineConfirm>
         </div>
       </div>
 

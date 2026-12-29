@@ -15,7 +15,7 @@ import {
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { DiagnosticStatus } from "../../bindings/tauri";
-import { Badge, Button, InfoTooltip } from "../../components/ui";
+import { Badge, Button, InfoTooltip, InlineConfirm } from "../../components/ui";
 import { formatError } from "../../lib/ipc";
 import { useAppSelector } from "../../stores/appStore";
 
@@ -524,16 +524,28 @@ export function DiagnosticsSettings() {
               <Download className="h-3.5 w-3.5" strokeWidth={1.5} />
               <span>Export JSONL</span>
             </Button>
-            <Button
-              variant="ghost"
-              size="sm"
-              data-testid="trajectory-clear-btn"
-              disabled={busyKey === "traj:clear" || (trajectoryStats?.eventCount ?? 0) === 0}
-              onClick={() => void handleClearTrajectories()}
+            <InlineConfirm
+              warning="Deletes recorded events."
+              confirmLabel="Clear"
+              confirmAriaLabel="Confirm clear trajectories"
+              confirmTestId="confirm-trajectory-clear-btn"
+              disabled={(trajectoryStats?.eventCount ?? 0) === 0}
+              busy={busyKey === "traj:clear"}
+              onConfirm={handleClearTrajectories}
             >
-              <Trash2 className="h-3.5 w-3.5" strokeWidth={1.5} />
-              <span>Clear</span>
-            </Button>
+              {({ arm, disabled }) => (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  data-testid="trajectory-clear-btn"
+                  disabled={disabled}
+                  onClick={arm}
+                >
+                  <Trash2 className="h-3.5 w-3.5" strokeWidth={1.5} />
+                  <span>Clear</span>
+                </Button>
+              )}
+            </InlineConfirm>
           </div>
         </div>
 

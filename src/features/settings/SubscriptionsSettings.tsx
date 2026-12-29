@@ -14,7 +14,7 @@ import {
 import { useEffect, useRef, useState } from "react";
 import type { DeviceFlowChallenge, SubscriptionAccountView_Serialize } from "../../bindings/tauri";
 import { ProviderLogo } from "../../components/ProviderLogo";
-import { Badge, Button, InfoTooltip, Input } from "../../components/ui";
+import { Badge, Button, InfoTooltip, InlineConfirm, Input } from "../../components/ui";
 import { formatError } from "../../lib/ipc";
 import { useAppSelector } from "../../stores/appStore";
 import { AccountLabelEditor } from "./AccountLabelEditor";
@@ -596,16 +596,28 @@ export function SubscriptionsSettings() {
                           {reconnectingId === account.id ? "Reconnecting..." : "Reconnect"}
                         </span>
                       </Button>
-                      <Button
-                        variant="danger"
-                        size="sm"
+                      <InlineConfirm
+                        warning="Removes saved tokens."
+                        confirmLabel="Disconnect"
+                        confirmAriaLabel={`Confirm disconnect ${account.label}`}
+                        confirmTestId={`confirm-delete-account-${account.id}`}
                         disabled={isBusy || connecting}
-                        data-testid={`delete-account-${account.id}`}
-                        onClick={() => void handleDisconnect(account)}
+                        busy={busyAccountId === account.id}
+                        onConfirm={() => handleDisconnect(account)}
                       >
-                        <LogOut className="h-3 w-3" strokeWidth={1.5} />
-                        <span>Disconnect</span>
-                      </Button>
+                        {({ arm, disabled }) => (
+                          <Button
+                            variant="danger"
+                            size="sm"
+                            disabled={disabled}
+                            data-testid={`delete-account-${account.id}`}
+                            onClick={arm}
+                          >
+                            <LogOut className="h-3 w-3" strokeWidth={1.5} />
+                            <span>Disconnect</span>
+                          </Button>
+                        )}
+                      </InlineConfirm>
                     </div>
                   </div>
 

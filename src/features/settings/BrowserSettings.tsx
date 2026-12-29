@@ -1,7 +1,7 @@
 import { AlertCircle, Check, Globe, RefreshCw, Trash2, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import type { BrowserKind, BrowserProfileMode } from "../../bindings/tauri";
-import { Badge, Button, InfoTooltip, Input } from "../../components/ui";
+import { Badge, Button, InfoTooltip, InlineConfirm, Input } from "../../components/ui";
 import { formatError } from "../../lib/ipc";
 import { useAppSelector } from "../../stores/appStore";
 
@@ -227,16 +227,28 @@ export function BrowserSettings() {
             />
           </div>
           <div className="flex shrink-0 items-center gap-2">
-            <Button
-              variant="ghost"
-              size="sm"
-              data-testid="browser-clear-profile-btn"
-              disabled={!browserStatus?.persistentProfileHasData || saving}
-              onClick={() => void handleClearProfileData()}
+            <InlineConfirm
+              warning="Clears logins and cookies."
+              confirmLabel="Clear data"
+              confirmAriaLabel="Confirm clear browser data"
+              confirmTestId="confirm-browser-clear-profile-btn"
+              disabled={!browserStatus?.persistentProfileHasData}
+              busy={saving}
+              onConfirm={handleClearProfileData}
             >
-              <Trash2 className="h-3.5 w-3.5" strokeWidth={1.5} />
-              Clear data
-            </Button>
+              {({ arm, disabled }) => (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  data-testid="browser-clear-profile-btn"
+                  disabled={disabled}
+                  onClick={arm}
+                >
+                  <Trash2 className="h-3.5 w-3.5" strokeWidth={1.5} />
+                  Clear data
+                </Button>
+              )}
+            </InlineConfirm>
             <button
               type="button"
               role="switch"

@@ -26,7 +26,7 @@ import type {
   ReflexParam,
   ReflexStep_Serialize,
 } from "../../bindings/tauri";
-import { Badge, Button, InfoTooltip, Modal } from "../../components/ui";
+import { Badge, Button, InfoTooltip, InlineConfirm, Modal } from "../../components/ui";
 import { type LiveReflexStepProgress, useAppSelector } from "../../stores/appStore";
 import { SubagentDotsSpinner } from "../chat/SubagentCard";
 
@@ -826,15 +826,29 @@ export function ReflexModal() {
                           <span>{isolationMode === "overlay-cow" ? "Preview" : "Run (0 tok)"}</span>
                         </Button>
                       )}
-                      <Button
-                        variant="ghost"
-                        size="icon"
-                        data-testid="reflex-delete-btn"
-                        aria-label={`Delete ${selectedReflex.name}`}
-                        onClick={() => void deleteReflex(selectedReflex.id)}
+                      <InlineConfirm
+                        warning="Cannot be undone."
+                        confirmLabel="Delete"
+                        confirmAriaLabel={`Confirm delete ${selectedReflex.name}`}
+                        confirmTestId="confirm-reflex-delete-btn"
+                        resetKey={selectedReflex.id}
+                        onConfirm={async () => {
+                          await deleteReflex(selectedReflex.id);
+                        }}
                       >
-                        <Trash2 className="h-3.5 w-3.5 text-[var(--ds-text-muted)] hover:text-[var(--ds-danger-text)]" />
-                      </Button>
+                        {({ arm, disabled }) => (
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            data-testid="reflex-delete-btn"
+                            aria-label={`Delete ${selectedReflex.name}`}
+                            disabled={disabled}
+                            onClick={arm}
+                          >
+                            <Trash2 className="h-3.5 w-3.5 text-[var(--ds-text-muted)] hover:text-[var(--ds-danger-text)]" />
+                          </Button>
+                        )}
+                      </InlineConfirm>
                     </div>
                   </div>
 
@@ -966,15 +980,29 @@ export function ReflexModal() {
                             )}
                             {overlayRun.overlay.status === "pending" && (
                               <>
-                                <Button
-                                  variant="secondary"
-                                  size="sm"
-                                  data-testid="reflex-overlay-discard-btn"
-                                  disabled={reflexOverlayBusy}
-                                  onClick={() => void discardReflexOverlay(overlayRun.id)}
+                                <InlineConfirm
+                                  warning="Discards staged edits."
+                                  confirmLabel="Discard"
+                                  confirmAriaLabel="Confirm discard reflex overlay"
+                                  confirmTestId="confirm-reflex-overlay-discard-btn"
+                                  busy={reflexOverlayBusy}
+                                  resetKey={overlayRun.id}
+                                  onConfirm={async () => {
+                                    await discardReflexOverlay(overlayRun.id);
+                                  }}
                                 >
-                                  Discard
-                                </Button>
+                                  {({ arm, disabled }) => (
+                                    <Button
+                                      variant="secondary"
+                                      size="sm"
+                                      data-testid="reflex-overlay-discard-btn"
+                                      disabled={disabled}
+                                      onClick={arm}
+                                    >
+                                      Discard
+                                    </Button>
+                                  )}
+                                </InlineConfirm>
                                 <Button
                                   variant="primary"
                                   size="sm"

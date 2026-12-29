@@ -177,6 +177,19 @@ describe("Phase 12 Seri Reflex UI", () => {
       "Completed with Surgical Self-Healing",
     );
     expect(screen.getByTestId("reflex-live-run")).toHaveTextContent("Review patch");
+
+    fireEvent.click(screen.getByTestId("reflex-delete-btn"));
+    expect(screen.getByText("Cannot be undone.")).toBeInTheDocument();
+    expect(store.getState().reflexes).toHaveLength(1);
+    fireEvent.keyDown(screen.getByTestId("confirm-reflex-delete-btn"), { key: "Escape" });
+    expect(screen.getByTestId("reflex-modal")).toBeInTheDocument();
+    expect(screen.getByTestId("reflex-delete-btn")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId("reflex-delete-btn"));
+    fireEvent.click(screen.getByTestId("confirm-reflex-delete-btn"));
+    await waitFor(() => {
+      expect(store.getState().reflexes).toHaveLength(0);
+    });
   });
 
   it("surfaces hot workflow suggestions with compile + dismiss and supports CoW Preview apply and discard", async () => {
@@ -309,8 +322,15 @@ describe("Phase 12 Seri Reflex UI", () => {
     fireEvent.click(screen.getByTestId("reflex-overlay-diff-toggle"));
     expect(screen.getByTestId("reflex-overlay-diff-preview")).toHaveTextContent("README.md");
 
-    // Discard transitions status to discarded and hides action buttons
     fireEvent.click(screen.getByTestId("reflex-overlay-discard-btn"));
+    expect(screen.getByText("Discards staged edits.")).toBeInTheDocument();
+    expect(screen.getByTestId("reflex-overlay-status")).toHaveTextContent("pending");
+    fireEvent.keyDown(screen.getByTestId("confirm-reflex-overlay-discard-btn"), { key: "Escape" });
+    expect(screen.getByTestId("reflex-modal")).toBeInTheDocument();
+    expect(screen.getByTestId("reflex-overlay-status")).toHaveTextContent("pending");
+
+    fireEvent.click(screen.getByTestId("reflex-overlay-discard-btn"));
+    fireEvent.click(screen.getByTestId("confirm-reflex-overlay-discard-btn"));
     await waitFor(() => {
       expect(screen.getByTestId("reflex-overlay-status")).toHaveTextContent("discarded");
       expect(screen.queryByTestId("reflex-overlay-apply-btn")).not.toBeInTheDocument();

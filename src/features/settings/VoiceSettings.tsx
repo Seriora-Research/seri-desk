@@ -16,7 +16,7 @@ import type {
   SaveVoiceConfigInput_Deserialize,
   VoiceProviderKind,
 } from "../../bindings/tauri";
-import { Badge, Button, InfoTooltip, Input } from "../../components/ui";
+import { Badge, Button, InfoTooltip, InlineConfirm, Input } from "../../components/ui";
 import { formatError } from "../../lib/ipc";
 import { useAppSelector } from "../../stores/appStore";
 import { voiceShortcutLabel } from "../chat/useComposerVoice";
@@ -576,16 +576,27 @@ export function VoiceSettings() {
                               <span>Unload from RAM</span>
                             </Button>
                           )}
-                          <Button
-                            variant="ghost"
-                            size="sm"
-                            disabled={busyModelId === model.id}
-                            data-testid={`voice-delete-model-${model.id}`}
-                            onClick={() => void handleDeleteModel(model.id)}
+                          <InlineConfirm
+                            warning="Deletes downloaded model."
+                            confirmLabel="Delete"
+                            confirmAriaLabel={`Confirm delete ${model.displayName}`}
+                            confirmTestId={`confirm-voice-delete-model-${model.id}`}
+                            busy={busyModelId === model.id}
+                            onConfirm={() => handleDeleteModel(model.id)}
                           >
-                            <Trash2 className="h-3.5 w-3.5" strokeWidth={1.5} />
-                            <span>Delete</span>
-                          </Button>
+                            {({ arm, disabled }) => (
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                disabled={disabled}
+                                data-testid={`voice-delete-model-${model.id}`}
+                                onClick={arm}
+                              >
+                                <Trash2 className="h-3.5 w-3.5" strokeWidth={1.5} />
+                                <span>Delete</span>
+                              </Button>
+                            )}
+                          </InlineConfirm>
                         </>
                       ) : (
                         <Button
@@ -767,16 +778,27 @@ export function VoiceSettings() {
                   className="flex-1"
                 />
                 {voiceConfig?.hasCustomApiKey && (
-                  <Button
-                    variant="danger"
-                    size="sm"
-                    disabled={saving}
-                    data-testid="voice-custom-key-clear-btn"
-                    onClick={() => void handleClearCustomKey()}
+                  <InlineConfirm
+                    warning="Removes saved key."
+                    confirmLabel="Clear"
+                    confirmAriaLabel="Confirm clear custom STT API key"
+                    confirmTestId="confirm-voice-custom-key-clear-btn"
+                    busy={saving}
+                    onConfirm={handleClearCustomKey}
                   >
-                    <Trash2 className="h-3 w-3" strokeWidth={1.5} />
-                    <span>Clear</span>
-                  </Button>
+                    {({ arm, disabled }) => (
+                      <Button
+                        variant="danger"
+                        size="sm"
+                        disabled={disabled}
+                        data-testid="voice-custom-key-clear-btn"
+                        onClick={arm}
+                      >
+                        <Trash2 className="h-3 w-3" strokeWidth={1.5} />
+                        <span>Clear</span>
+                      </Button>
+                    )}
+                  </InlineConfirm>
                 )}
               </div>
             </div>

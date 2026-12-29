@@ -170,8 +170,17 @@ describe("Phase 6 Settings: Automations, Hooks Trust Review, and Diagnostics", (
       expect(within(modal).getByText("TZ: local")).toBeInTheDocument();
     });
 
-    // Delete the existing schedule.
     fireEvent.click(within(modal).getByTestId("schedule-delete-sched-existing"));
+    expect(within(modal).getByText("Cannot be undone.")).toBeInTheDocument();
+    const confirmSchedDelete = within(modal).getByTestId("confirm-schedule-delete-sched-existing");
+    expect(within(modal).getByTestId("schedule-card-sched-existing")).toBeInTheDocument();
+
+    fireEvent.keyDown(confirmSchedDelete, { key: "Escape" });
+    expect(screen.getByTestId("settings-modal")).toBeInTheDocument();
+    expect(within(modal).getByTestId("schedule-delete-sched-existing")).toBeInTheDocument();
+
+    fireEvent.click(within(modal).getByTestId("schedule-delete-sched-existing"));
+    fireEvent.click(within(modal).getByTestId("confirm-schedule-delete-sched-existing"));
     await waitFor(() => {
       expect(within(modal).queryByTestId("schedule-card-sched-existing")).not.toBeInTheDocument();
     });
@@ -538,6 +547,11 @@ describe("Phase 6 Settings: Automations, Hooks Trust Review, and Diagnostics", (
     });
 
     fireEvent.click(within(trajSection).getByTestId("trajectory-clear-btn"));
+    expect(within(trajSection).getByText("Deletes recorded events.")).toBeInTheDocument();
+    expect(within(trajSection).getByTestId("trajectory-stats-summary")).toHaveTextContent(
+      "3 session(s) · 14 event(s)",
+    );
+    fireEvent.click(within(trajSection).getByTestId("confirm-trajectory-clear-btn"));
     await waitFor(() => {
       expect(within(trajSection).getByTestId("trajectory-stats-summary")).toHaveTextContent(
         "0 session(s) · 0 event(s)",

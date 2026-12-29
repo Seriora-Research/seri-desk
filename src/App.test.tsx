@@ -284,6 +284,7 @@ describe("App desktop shell", () => {
 
     const restoredRow = within(modal).getByTestId("project-settings-row-proj-alpha");
     fireEvent.click(within(restoredRow).getByRole("button", { name: "Delete Alpha v2" }));
+    expect(within(restoredRow).getByText("Deletes project and its chats.")).toBeInTheDocument();
     fireEvent.click(within(restoredRow).getByRole("button", { name: "Confirm delete Alpha v2" }));
 
     await waitFor(() => {

@@ -20,7 +20,7 @@ import type {
   ScheduleRunStatus,
   ScheduleTargetKind,
 } from "../../bindings/tauri";
-import { Badge, Button, InfoTooltip, Input } from "../../components/ui";
+import { Badge, Button, InfoTooltip, InlineConfirm, Input } from "../../components/ui";
 import { formatError } from "../../lib/ipc";
 import { useAppSelector } from "../../stores/appStore";
 
@@ -674,17 +674,28 @@ export function AutomationsSettings() {
                         )}
                       </Button>
 
-                      <Button
-                        variant="ghost"
-                        size="icon"
-                        data-testid={`schedule-delete-${schedule.id}`}
-                        aria-label={`Delete ${schedule.name}`}
-                        disabled={busyKey === `delete:${schedule.id}`}
-                        onClick={() => void handleDelete(schedule.id)}
-                        className="text-[var(--ds-text-muted)] hover:bg-[var(--ds-danger-bg)] hover:text-[var(--ds-danger-text)]"
+                      <InlineConfirm
+                        warning="Cannot be undone."
+                        confirmLabel="Delete"
+                        confirmAriaLabel={`Confirm delete ${schedule.name}`}
+                        confirmTestId={`confirm-schedule-delete-${schedule.id}`}
+                        busy={busyKey === `delete:${schedule.id}`}
+                        onConfirm={() => handleDelete(schedule.id)}
                       >
-                        <Trash2 className="h-3.5 w-3.5" strokeWidth={1.5} />
-                      </Button>
+                        {({ arm, disabled }) => (
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            data-testid={`schedule-delete-${schedule.id}`}
+                            aria-label={`Delete ${schedule.name}`}
+                            disabled={disabled}
+                            onClick={arm}
+                            className="text-[var(--ds-text-muted)] hover:bg-[var(--ds-danger-bg)] hover:text-[var(--ds-danger-text)]"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" strokeWidth={1.5} />
+                          </Button>
+                        )}
+                      </InlineConfirm>
                     </div>
                   </div>
 
