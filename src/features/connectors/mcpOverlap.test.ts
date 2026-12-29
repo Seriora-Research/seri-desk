@@ -109,6 +109,40 @@ const DESCRIPTORS: ConnectorDescriptor_Serialize[] = [
     mcpEndpointAliases: ["https://mcp.figma-gov.com/mcp"],
   }),
   makeMcpDescriptor("atlassian", "Atlassian", "https://mcp.atlassian.com/v2/mcp"),
+  {
+    id: "google-workspace",
+    displayName: "Google Workspace",
+    tagline: "Gmail, Calendar, Drive & Tasks",
+    category: "productivity",
+    backend: "native",
+    iconKey: "google-workspace",
+    docsUrl: null,
+    capabilities: makeCaps(false),
+    authModes: [
+      {
+        id: "oauth-pkce",
+        label: "Sign in with Google",
+        badge: "Recommended",
+        description: "Google OAuth",
+        unlockedCapabilities: makeCaps(false),
+        flow: {
+          kind: "oauth-pkce",
+          authorizeUrl: "https://accounts.google.com/o/oauth2/v2/auth",
+          tokenUrl: "https://oauth2.googleapis.com/token",
+          clientId: null,
+          scopes: [],
+          scopesSummary: [],
+        },
+      },
+    ],
+    mcpEndpointAliases: [
+      "https://gmailmcp.googleapis.com/mcp/v1",
+      "https://drivemcp.googleapis.com/mcp/v1",
+      "https://calendarmcp.googleapis.com/mcp/v1",
+    ],
+    accountConfigSchema: [],
+    bindingConfigSchema: [],
+  },
 ];
 
 describe("mcpOverlap generic descriptor matching", () => {
@@ -169,6 +203,14 @@ describe("mcpOverlap generic descriptor matching", () => {
       findManagedConnectorForMcpUrl("https://mcp.atlassian.com/v1/sse", DESCRIPTORS, [])?.descriptor
         .id,
     ).toBe("atlassian");
+    expect(
+      findManagedConnectorForMcpUrl("https://gmailmcp.googleapis.com/mcp/v1", DESCRIPTORS, [])
+        ?.descriptor.id,
+    ).toBe("google-workspace");
+    expect(
+      findManagedConnectorForMcpUrl("https://drivemcp.googleapis.com/mcp/v1", DESCRIPTORS, [])
+        ?.descriptor.id,
+    ).toBe("google-workspace");
   });
 
   it("avoids false positives on unrelated endpoints and non-MCP paths on shared API hosts", () => {

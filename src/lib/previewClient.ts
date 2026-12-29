@@ -1908,6 +1908,65 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
       bindingConfigSchema: [],
     },
     {
+      id: "google-workspace",
+      displayName: "Google Workspace",
+      tagline:
+        "Search Gmail & create drafts, inspect Google Calendar, read Drive docs, and manage Tasks.",
+      category: "productivity",
+      backend: "native",
+      iconKey: "google-workspace",
+      docsUrl: "https://developers.google.com/workspace",
+      capabilities: defaultConnectorToolsCaps,
+      authModes: [
+        {
+          id: "oauth-pkce",
+          label: "Sign in with Google",
+          badge: "Recommended",
+          description:
+            "1-click local OAuth 2.0 PKCE sign-in. Tokens travel directly from Google to your OS Keychain.",
+          unlockedCapabilities: defaultConnectorToolsCaps,
+          flow: {
+            kind: "oauth-pkce",
+            authorizeUrl: "https://accounts.google.com/o/oauth2/v2/auth",
+            tokenUrl: "https://oauth2.googleapis.com/token",
+            clientId: null,
+            scopes: ["openid", "email", "profile"],
+            scopesSummary: [
+              "Search and read Gmail messages, and prepare drafts (never auto-sends)",
+              "List Google Calendar events and create events with Permission Gate approval",
+              "Search and read Google Drive files, Docs, Sheets, and Tasks",
+            ],
+          },
+        },
+        {
+          id: "local-import",
+          label: "Import from gws / gcloud CLI",
+          badge: "1-Click",
+          description:
+            "Reuse your existing local Google Workspace CLI (`gws`) or `gcloud` ADC session.",
+          unlockedCapabilities: defaultConnectorToolsCaps,
+          flow: {
+            kind: "local-import",
+            sourceLabel: "Google Workspace CLI (gws / gcloud)",
+            commandHint: "gws auth print-access-token",
+            description: "Imports an existing local CLI access token into your OS Keychain.",
+          },
+        },
+      ],
+      mcpEndpointAliases: [
+        "https://gmailmcp.googleapis.com/mcp/v1",
+        "https://drivemcp.googleapis.com/mcp/v1",
+        "https://calendarmcp.googleapis.com/mcp/v1",
+        "https://docsmcp.googleapis.com/mcp/v1",
+        "https://sheetsmcp.googleapis.com/mcp/v1",
+        "https://slidesmcp.googleapis.com/mcp/v1",
+        "https://tasksmcp.googleapis.com/mcp/v1",
+        "https://workspacemcp.googleapis.com/mcp/v1",
+      ],
+      accountConfigSchema: [],
+      bindingConfigSchema: [],
+    },
+    {
       id: "linear",
       displayName: "Linear",
       tagline: "Search, triage, create, and update issues & cycles via Linear MCP.",
@@ -6686,12 +6745,13 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
       });
       const now = Date.now();
       const id = `conn-acc-${connectorSeq++}`;
+      const authKind = input.authModeId === "oauth-pkce" ? "oauth-pkce" : "mcp-oauth";
       const account: ConnectorAccountView_Serialize = {
         id,
         connectorId: input.connectorId,
         label: input.label?.trim() || desc.displayName,
-        authKind: "mcp-oauth",
-        maskedHint: "OAuth 2.1 (CIMD)",
+        authKind,
+        maskedHint: authKind === "oauth-pkce" ? "OAuth 2.0 PKCE" : "OAuth 2.1 (CIMD)",
         externalIdentityJson: JSON.stringify({
           displayName: `${desc.displayName} (3 tools)`,
           workspaceName: input.label?.trim() || desc.displayName,

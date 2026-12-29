@@ -42,6 +42,7 @@ export function SetupFlowRunner({ descriptor, onBack, onConnected }: SetupFlowRu
   const [readOnly, setReadOnly] = useState(false);
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [customClientId, setCustomClientId] = useState("");
+  const [customClientSecret, setCustomClientSecret] = useState("");
   const [secretValues, setSecretValues] = useState<Record<string, string>>({});
   const [configValues, setConfigValues] = useState<Record<string, string>>({});
   const [autoMatchedHint, setAutoMatchedHint] = useState<string | null>(null);
@@ -55,6 +56,7 @@ export function SetupFlowRunner({ descriptor, onBack, onConnected }: SetupFlowRu
     setReadOnly(false);
     setAdvancedOpen(false);
     setCustomClientId("");
+    setCustomClientSecret("");
     setSecretValues({});
     setConfigValues({});
     setAutoMatchedHint(null);
@@ -86,6 +88,7 @@ export function SetupFlowRunner({ descriptor, onBack, onConnected }: SetupFlowRu
         label: label.trim() || descriptor.displayName,
         readOnly,
         customClientId: customClientId.trim() || null,
+        customClientSecret: customClientSecret.trim() || null,
         projectId: activeProjectId,
       });
       onConnected(account);
@@ -294,14 +297,17 @@ export function SetupFlowRunner({ descriptor, onBack, onConnected }: SetupFlowRu
                 </ul>
               )}
 
-              {activeMode.flow.kind === "mcp-oauth" && activeMode.flow.readonlyEndpointUrl && (
+              {((activeMode.flow.kind === "mcp-oauth" && activeMode.flow.readonlyEndpointUrl) ||
+                activeMode.flow.kind === "oauth-pkce") && (
                 <label className="flex cursor-pointer items-center justify-between gap-3 rounded-[8px] bg-[var(--ds-bg-recessed)] px-3 py-2">
                   <div>
                     <div className="text-[12px] font-medium text-[var(--ds-text-primary)]">
                       Read-only mode
                     </div>
                     <div className="text-[11px] text-[var(--ds-text-muted)]">
-                      Connect to the read-only endpoint so write tools are never exposed.
+                      {activeMode.flow.kind === "mcp-oauth"
+                        ? "Connect to the read-only endpoint so write tools are never exposed."
+                        : "Request read-only scopes and hide write tools."}
                     </div>
                   </div>
                   <input
@@ -328,19 +334,46 @@ export function SetupFlowRunner({ descriptor, onBack, onConnected }: SetupFlowRu
                   Advanced OAuth options
                 </button>
                 {advancedOpen && (
-                  <div className="mt-2 space-y-1.5">
-                    <label
-                      htmlFor="connector-custom-client-id"
-                      className="block text-[11.5px] text-[var(--ds-text-secondary)]"
-                    >
-                      Custom Client ID (optional — defaults to Seri CIMD / DCR)
-                    </label>
-                    <Input
-                      id="connector-custom-client-id"
-                      value={customClientId}
-                      onChange={(e) => setCustomClientId(e.target.value)}
-                      placeholder="https://... or custom client_id"
-                    />
+                  <div className="mt-2 space-y-2.5">
+                    <div className="space-y-1">
+                      <label
+                        htmlFor="connector-custom-client-id"
+                        className="block text-[11.5px] text-[var(--ds-text-secondary)]"
+                      >
+                        {activeMode.flow.kind === "oauth-pkce"
+                          ? "Custom Client ID (optional — uses Seri's Desktop OAuth app by default)"
+                          : "Custom Client ID (optional — defaults to Seri CIMD / DCR)"}
+                      </label>
+                      <Input
+                        id="connector-custom-client-id"
+                        data-testid="connector-custom-client-id-input"
+                        value={customClientId}
+                        onChange={(e) => setCustomClientId(e.target.value)}
+                        placeholder={
+                          activeMode.flow.kind === "oauth-pkce"
+                            ? "123456.apps.googleusercontent.com"
+                            : "https://... or custom client_id"
+                        }
+                      />
+                    </div>
+                    {activeMode.flow.kind === "oauth-pkce" && (
+                      <div className="space-y-1">
+                        <label
+                          htmlFor="connector-custom-client-secret"
+                          className="block text-[11.5px] text-[var(--ds-text-secondary)]"
+                        >
+                          Custom Client Secret (optional — stored only in OS Keychain)
+                        </label>
+                        <Input
+                          id="connector-custom-client-secret"
+                          type="password"
+                          data-testid="connector-custom-client-secret-input"
+                          value={customClientSecret}
+                          onChange={(e) => setCustomClientSecret(e.target.value)}
+                          placeholder="Paste Desktop OAuth client secret..."
+                        />
+                      </div>
+                    )}
                   </div>
                 )}
               </div>

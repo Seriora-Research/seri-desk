@@ -3285,6 +3285,7 @@ export type StartConnectorOAuthInput_Deserialize = {
 	label?: string | null,
 	readOnly?: boolean,
 	customClientId?: string | null,
+	customClientSecret?: string | null,
 	projectId?: string | null,
 };
 
@@ -3294,6 +3295,7 @@ export type StartConnectorOAuthInput_Serialize = {
 	label: string | null,
 	readOnly: boolean,
 	customClientId: string | null,
+	customClientSecret: string | null,
 	projectId: string | null,
 };
 
