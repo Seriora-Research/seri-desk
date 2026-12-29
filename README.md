@@ -2,7 +2,7 @@
 
 Seri es una aplicación de escritorio **local-first** para conversar con modelos de IA y trabajar con proyectos locales. Está construida con **Tauri v2, Rust, React y TypeScript**. No requiere una cuenta de Seri ni un servicio alojado: la aplicación guarda sus datos localmente y usa el almacén seguro del sistema operativo para las API keys y los tokens OAuth.
 
-Versión actual **`v0.5.0`** (pre-1.0 en desarrollo activo). Algunas funciones necesitan un proveedor, un modelo local o una herramienta externa configurada por el usuario.
+Versión actual **`v0.6.0`** (pre-1.0 en desarrollo activo). Algunas funciones necesitan un proveedor, un modelo local o una herramienta externa configurada por el usuario.
 
 ## Descarga (Beta)
 
@@ -18,10 +18,11 @@ Los instaladores precompilados para Windows (`.exe`), macOS (`.dmg`) y Linux (`.
 - **Permisos:** modos `Read-Only`, `Ask` y `Auto`, con reglas separadas para archivos, shell, red, MCP y conectores (`Connector Read` / `Connector Write`).
 - **Modelos:** API keys, agregadores, suscripciones OAuth y endpoints locales compatibles con OpenAI.
 - **Voz y dictado:** dictado local con Whisper o remoto BYOK (OpenAI, Groq, Gemini o endpoint compatible), reutilizado también para transcribir notas de voz entrantes desde mensajería.
-- **Integraciones externas (`Settings → Integrations`):**
-  - **Apps SaaS en 1 click:** **Linear** (con modo solo lectura opcional y fallback por API key), **Notion**, **GitHub** (importación 1-click desde `gh auth token` o OAuth) y **Sentry** mediante OAuth 2.1 local (CIMD + fallback DCR), sin backend alojado.
-  - **Chat Bridges bidireccionales:** **Telegram** (long-polling outbound + emparejamiento de dueño + botones de aprobación), **Slack** (híbrido: *Socket Mode* con App Manifest en 1 click + Block Kit, o *Slack MCP* por OAuth) y **WhatsApp** (plataforma oficial *WhatsApp Agent Platform* por long-polling outbound).
-  - **Aprobaciones remotas y notas de voz:** permite chatear con Seri desde el móvil, enviar notas de voz y resolver aprobaciones puntuales (`Allow Once` / `Deny`) en el DM del dueño sincronizadas con la app de escritorio.
+- **Integraciones externas (`Settings → Integrations`, 15 conectores nativos y Remote MCP):**
+  - **Apps SaaS Remote MCP en 1 click (OAuth 2.1 CIMD + DCR):** **Linear** *(Read-Only + API Key)*, **Notion**, **GitHub** *(import 1-click desde `gh auth token` o OAuth)*, **Sentry**, **Vercel**, **Cloudflare**, **Supabase** *(Read-Only)*, **PostHog** *(EU + API Key)*, **Figma** y **Atlassian** *(Jira + Confluence)* — sin backend alojado.
+  - **Google Workspace (`Gmail`, `Calendar`, `Drive`, `Tasks`):** OAuth 2.0 PKCE local en 1 click (con toggle Read-Only, importación local desde `gws`/`gcloud` y override BYO), borradores seguros en Gmail (nunca auto-envía) y refresh automático en el llavero del SO.
+  - **Chat Bridges bidireccionales:** **Telegram** *(long-polling outbound)*, **Slack** *(Socket Mode + App Manifest 1-click + Block Kit o Slack MCP)*, **Discord** *(Gateway WSS v10 + botones nativos)* y **WhatsApp** *(WhatsApp Agent Platform oficial)* — todos outbound, sin webhooks ni puertos abiertos.
+  - **Aprobaciones remotas, notas de voz y cero duplicación MCP:** chatea desde el móvil, envía notas de voz y resuelve aprobaciones puntuales (`Allow Once` / `Deny`) en DM; `Plugins & Custom MCP` detecta automáticamente endpoints ya cubiertos por `Integrations` (incluyendo subdominios `*.mcp.*` y los 8 endpoints oficiales `*.googleapis.com/mcp/v1`) para evitar duplicar herramientas.
 - **Planificación y automatización:** `/plan`, Todo List, artifacts, skills, memoria, hooks, tareas programadas (incluyendo consultas `read-only` a conectores), plugins y MCP.
 - **Sesiones avanzadas:** `/arena`, `/persistent`, `/swarm` y `/reflex`.
 - **Herramientas opcionales:** LSP para diagnósticos y símbolos, navegador mediante CDP, búsqueda web, Google Antigravity mediante `agy acp` y notificaciones/tray del sistema.
@@ -48,10 +49,11 @@ Para las funciones opcionales, instala además solo lo que vayas a usar:
 | LSP | Instala el servidor del lenguaje que quieras analizar y configúralo en `Settings → LSP`. La compatibilidad incluye Rust, TypeScript, Python, Go y C/C++. |
 | Navegador CDP | Instala Chrome, Edge, Brave o Chromium y configura el navegador en `Settings → Browser`. Seri se conecta al navegador instalado; no descarga otro. |
 | Búsqueda web | Configura el proveedor disponible en `Settings → Models & Accounts` (por ejemplo, Tavily, Brave o una instancia SearXNG). |
-| Integraciones SaaS (Linear, Notion, GitHub, Sentry) | Conéctalas en `Settings → Integrations` con OAuth 2.1 en el navegador (o `gh auth token` para GitHub). Los tokens se guardan en el llavero del SO. |
-| Chat Bridges (Telegram, Slack, WhatsApp) | Configúralos en `Settings → Integrations` sin abrir puertos ni webhooks: token de `@BotFather` (Telegram), App Manifest + Socket Mode (`xoxb-` / `xapp-` en Slack) o API key de *WhatsApp → Settings → Agents* (beta oficial de Meta). |
+| Integraciones SaaS (Linear, Notion, GitHub, Sentry, Vercel, Cloudflare, Supabase, PostHog, Figma, Atlassian) | Conéctalas en `Settings → Integrations` con OAuth 2.1 en el navegador (o `gh auth token` para GitHub). Los tokens se guardan en el llavero del SO. |
+| Google Workspace (Gmail, Calendar, Drive, Tasks) | Conéctalo en `Settings → Integrations` con *Sign in with Google* (OAuth 2.0 PKCE local) o importa tu sesión de `gws` / `gcloud` CLI en 1 click. |
+| Chat Bridges (Telegram, Slack, Discord, WhatsApp) | Configúralos en `Settings → Integrations` sin abrir puertos ni webhooks: token de `@BotFather` (Telegram), App Manifest + Socket Mode (Slack), Bot Token sobre Gateway WSS (Discord) o API key de *WhatsApp → Settings → Agents* (beta oficial de Meta). |
 | Voz y notas de voz | Configura Whisper local o STT BYOK (OpenAI, Groq, Gemini o Custom) en `Settings → Extensions & Tools → Voice`. |
-| Plugins y MCP personalizados | Añade servidores MCP `stdio`/HTTP custom, plugins y skills en `Settings → Extensions & Tools → Plugins & MCP` y revisa sus permisos antes de activarlos. |
+| Plugins y Custom MCP | Añade servidores MCP `stdio`/HTTP custom, plugins y skills en `Settings → Extensions & Tools → Plugins & Custom MCP` y revisa sus permisos antes de activarlos. |
 
 ## Instalación y ejecución
 
