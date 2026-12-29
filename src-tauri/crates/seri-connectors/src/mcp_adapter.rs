@@ -145,11 +145,29 @@ pub(crate) fn extract_primary_token(raw_secret: &str) -> String {
     trimmed.to_string()
 }
 
-fn infer_tool_read_only(name: &str, force_read_only: bool) -> bool {
+fn infer_tool_read_only(name: &str, read_only_hint: Option<bool>, force_read_only: bool) -> bool {
     if force_read_only {
         return true;
     }
+    if let Some(hint) = read_only_hint {
+        return hint;
+    }
     let lower = name.trim().to_ascii_lowercase();
+    let exact_read_only = [
+        "whoami",
+        "docs",
+        "dns_records",
+        "workers_diagram",
+        "search",
+        "status",
+        "info",
+        "ping",
+        "health",
+        "version",
+    ];
+    if exact_read_only.contains(&lower.as_str()) {
+        return true;
+    }
     let prefixes = [
         "get_",
         "list_",
@@ -163,6 +181,9 @@ fn infer_tool_read_only(name: &str, force_read_only: bool) -> bool {
         "view_",
         "show_",
         "lookup_",
+        "count_",
+        "aggregate_",
+        "check_",
     ];
     prefixes.iter().any(|p| lower.starts_with(p))
 }
@@ -226,7 +247,7 @@ impl ToolAdapter for McpBackedConnector {
             for desc in descriptors {
                 let fp =
                     compute_tool_fingerprint(&desc.name, &desc.description, &desc.input_schema);
-                let read_only = infer_tool_read_only(&desc.name, force_ro);
+                let read_only = infer_tool_read_only(&desc.name, desc.read_only_hint, force_ro);
                 out.push(ConnectorToolSpec {
                     name: desc.name,
                     description: desc.description,
@@ -271,5 +292,46 @@ impl ToolAdapter for McpBackedConnector {
                 is_error: call_res.is_error,
             })
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::infer_tool_read_only;
+
+    #[test]
+    fn infer_tool_read_only_respects_force_flag_mcp_annotations_and_heuristics() {
+        // Explicit force_read_only always wins.
+        assert!(infer_tool_read_only("execute", Some(false), true));
+
+        // MCP annotations.readOnlyHint overrides name heuristics in both directions.
+        assert!(infer_tool_read_only(
+            "custom_mutate_name",
+            Some(true),
+            false
+        ));
+        assert!(!infer_tool_read_only("list_zones", Some(false), false));
+
+        // Without annotations, known Cloudflare and standard read-only names are read-only.
+        for ro in [
+            "whoami",
+            "docs",
+            "dns_records",
+            "workers_diagram",
+            "search",
+            "list_projects",
+            "get_domain",
+            "count_events",
+            "aggregate_pageviews",
+            "check_status",
+        ] {
+            assert!(
+                infer_tool_read_only(ro, None, false),
+                "expected read-only for {ro}"
+            );
+        }
+        assert!(!infer_tool_read_only("execute", None, false));
+        assert!(!infer_tool_read_only("submit_feedback", None, false));
+        assert!(!infer_tool_read_only("create_record", None, false));
     }
 }

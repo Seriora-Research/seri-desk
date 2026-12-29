@@ -140,6 +140,8 @@ pub type FileDiffCallback = Arc<dyn Fn(&ToolCallContext, &FileDiff) + Send + Syn
 pub type InterruptEventCallback =
     Arc<dyn Fn(&ToolCallContext, InterruptLifecycleEvent) + Send + Sync>;
 pub type PolicyUpdatedCallback = Arc<dyn Fn(&ToolCallContext, &PermissionPolicy) + Send + Sync>;
+pub type PolicyLoaderCallback =
+    Arc<dyn Fn(&ToolCallContext) -> Option<PermissionPolicy> + Send + Sync>;
 pub type BrowserScreenshotSaver =
     Arc<dyn Fn(&ToolCallContext, &[u8]) -> Result<String, ToolError> + Send + Sync>;
 pub type BrowserTextSanitizer = Arc<dyn Fn(&str) -> (String, Option<String>) + Send + Sync>;
@@ -174,6 +176,7 @@ pub struct ToolSuite {
     post_write: Option<Arc<dyn PostWriteHook>>,
     on_file_diff: Option<FileDiffCallback>,
     on_interrupt: Option<InterruptEventCallback>,
+    policy_loader: Option<PolicyLoaderCallback>,
     on_policy_updated: Option<PolicyUpdatedCallback>,
     workspace_overlay: Option<Arc<WorkspaceOverlay>>,
 }
@@ -225,6 +228,7 @@ impl ToolSuite {
             post_write: None,
             on_file_diff: None,
             on_interrupt: None,
+            policy_loader: None,
             on_policy_updated: None,
             workspace_overlay: None,
         }
@@ -338,6 +342,11 @@ impl ToolSuite {
 
     pub fn with_on_interrupt(mut self, callback: InterruptEventCallback) -> Self {
         self.on_interrupt = Some(callback);
+        self
+    }
+
+    pub fn with_policy_loader(mut self, callback: PolicyLoaderCallback) -> Self {
+        self.policy_loader = Some(callback);
         self
     }
 
@@ -478,6 +487,11 @@ impl ToolSuite {
         cancel: &CancellationToken,
     ) -> Result<Vec<PathBuf>, ToolExecutionOutcome> {
         let mut gate_ctx = self.gate_context.lock().await;
+        if let Some(loader) = &self.policy_loader {
+            if let Some(fresh) = loader(ctx) {
+                gate_ctx.policy = fresh;
+            }
+        }
         if !ctx.workspace_roots.is_empty() {
             gate_ctx.workspace_roots = ctx.workspace_roots.clone();
         }
@@ -541,16 +555,18 @@ impl ToolSuite {
                     .request(&ctx.session_id, request, cancel)
                     .await;
 
-                if let Some(cb) = &self.on_interrupt {
-                    cb(
-                        ctx,
-                        InterruptLifecycleEvent::Resolved {
-                            interrupt_id: interrupt_id.clone(),
-                        },
-                    );
-                }
+                let emit_resolved = || {
+                    if let Some(cb) = &self.on_interrupt {
+                        cb(
+                            ctx,
+                            InterruptLifecycleEvent::Resolved {
+                                interrupt_id: interrupt_id.clone(),
+                            },
+                        );
+                    }
+                };
 
-                match response {
+                let result = match response {
                     Err(CoreError::Cancelled) => Err(ToolExecutionOutcome::Error {
                         message: "Tool execution cancelled while awaiting permission approval."
                             .to_string(),
@@ -586,6 +602,11 @@ impl ToolSuite {
                         PermissionDecisionKind::AllowOnce
                         | PermissionDecisionKind::AllowProject
                         | PermissionDecisionKind::AllowPrefix => {
+                            if let Some(loader) = &self.policy_loader {
+                                if let Some(fresh) = loader(ctx) {
+                                    gate_ctx.policy = fresh;
+                                }
+                            }
                             let effective_prefix = granted_prefix
                                 .as_deref()
                                 .or(suggested_shell_prefix.as_deref());
@@ -595,30 +616,33 @@ impl ToolSuite {
                                 decision,
                                 effective_prefix,
                             ) {
-                                return Err(ToolExecutionOutcome::Denied {
+                                Err(ToolExecutionOutcome::Denied {
                                     kind: DenialKind::Blocked,
                                     reason: err.to_string(),
                                     is_destructive: false,
                                     withhold_arguments: true,
-                                });
-                            }
-                            if matches!(
-                                decision,
-                                PermissionDecisionKind::AllowProject
-                                    | PermissionDecisionKind::AllowPrefix
-                            ) {
-                                if let Some(cb) = &self.on_policy_updated {
-                                    cb(ctx, &gate_ctx.policy);
+                                })
+                            } else {
+                                if matches!(
+                                    decision,
+                                    PermissionDecisionKind::AllowProject
+                                        | PermissionDecisionKind::AllowPrefix
+                                ) {
+                                    if let Some(cb) = &self.on_policy_updated {
+                                        cb(ctx, &gate_ctx.policy);
+                                    }
                                 }
+                                Ok(active_roots)
                             }
-                            Ok(active_roots)
                         }
                     },
                     Ok(_) => Err(ToolExecutionOutcome::Error {
                         message: "Unexpected interrupt response variant for permission approval."
                             .to_string(),
                     }),
-                }
+                };
+                emit_resolved();
+                result
             }
         }
     }
@@ -5857,5 +5881,114 @@ mod tests {
             other => panic!("unexpected shell outcome: {other:?}"),
         }
         assert_eq!(saved.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn mid_turn_policy_loader_preserves_settings_changes_when_granting_project_tool() {
+        let dir = tempfile::tempdir().unwrap();
+        let gate = InterruptGate::new();
+        let persisted = Arc::new(std::sync::Mutex::new(PermissionPolicy::default()));
+        let persisted_loader = Arc::clone(&persisted);
+        let persisted_saver = Arc::clone(&persisted);
+        let pending_id = Arc::new(std::sync::Mutex::new(None::<String>));
+        let pending_id_cb = Arc::clone(&pending_id);
+
+        let suite = Arc::new(
+            ToolSuite::new(
+                vec![dir.path().to_path_buf()],
+                PermissionPolicy::default(),
+                gate.clone(),
+            )
+            .unwrap()
+            .with_policy_loader(Arc::new(move |_ctx| {
+                Some(persisted_loader.lock().unwrap().clone())
+            }))
+            .with_on_policy_updated(Arc::new(move |_ctx, updated| {
+                *persisted_saver.lock().unwrap() = updated.clone();
+            }))
+            .with_on_interrupt(Arc::new(move |_ctx, event| {
+                if let InterruptLifecycleEvent::Requested(InterruptRequest::PermissionApproval {
+                    interrupt_id,
+                    ..
+                }) = event
+                {
+                    *pending_id_cb.lock().unwrap() = Some(interrupt_id);
+                }
+            })),
+        );
+
+        let ctx = call_ctx(dir.path(), "cf-exec-1");
+        let suite_task = Arc::clone(&suite);
+        let ctx_task = ctx.clone();
+        let auth_handle = tokio::spawn(async move {
+            suite_task
+                .authorize_connector_tool(
+                    "conn_cloudflare_execute",
+                    "conn_cloudflare_execute@0e014457abc1",
+                    false,
+                    &json!({ "code": "list_zones" }),
+                    &ctx_task,
+                    &CancellationToken::new(),
+                )
+                .await
+        });
+
+        let interrupt_id = loop {
+            if let Some(id) = pending_id.lock().unwrap().clone() {
+                break id;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        };
+
+        // Simulate the user opening Settings -> Permissions while the approval card is pending
+        // and changing Connector read/write categories to Allow.
+        {
+            let mut db_policy = persisted.lock().unwrap();
+            db_policy.connector_read = crate::policy::CategoryAction::Allow;
+            db_policy.connector_write = crate::policy::CategoryAction::Allow;
+        }
+
+        // User then clicks "Allow for this project" on the pending approval card.
+        gate.resolve(
+            &ctx.session_id,
+            &interrupt_id,
+            InterruptResponse::PermissionDecision {
+                decision: PermissionDecisionKind::AllowProject,
+                note: None,
+                granted_prefix: None,
+            },
+        )
+        .await
+        .unwrap();
+
+        auth_handle.await.unwrap().unwrap();
+
+        // Persisted policy must keep BOTH the freshly saved Settings categories AND the new grant.
+        let final_policy = persisted.lock().unwrap().clone();
+        assert_eq!(
+            final_policy.connector_read,
+            crate::policy::CategoryAction::Allow
+        );
+        assert_eq!(
+            final_policy.connector_write,
+            crate::policy::CategoryAction::Allow
+        );
+        assert!(final_policy.is_tool_project_allowed("conn_cloudflare_execute@0e014457abc1"));
+
+        // Subsequent tool calls in the same (now tainted) turn must pick up the fresh policy
+        // immediately without prompting again, even for another connector write tool.
+        suite.mark_tainted_untrusted().await;
+        let second_ctx = call_ctx(dir.path(), "cf-exec-2");
+        suite
+            .authorize_connector_tool(
+                "conn_cloudflare_d1_studio",
+                "conn_cloudflare_d1_studio@999999999999",
+                false,
+                &json!({}),
+                &second_ctx,
+                &CancellationToken::new(),
+            )
+            .await
+            .unwrap();
     }
 }

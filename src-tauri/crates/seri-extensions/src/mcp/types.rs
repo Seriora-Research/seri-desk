@@ -255,6 +255,8 @@ pub struct McpToolDescriptor {
     #[specta(type = Unknown)]
     pub input_schema: Value,
     pub fingerprint: String,
+    #[serde(default)]
+    pub read_only_hint: Option<bool>,
 }
 
 impl McpToolDescriptor {
@@ -274,7 +276,13 @@ impl McpToolDescriptor {
             description,
             input_schema,
             fingerprint,
+            read_only_hint: None,
         }
+    }
+
+    pub fn with_read_only_hint(mut self, read_only_hint: Option<bool>) -> Self {
+        self.read_only_hint = read_only_hint;
+        self
     }
 
     pub fn qualified_name(&self) -> String {
