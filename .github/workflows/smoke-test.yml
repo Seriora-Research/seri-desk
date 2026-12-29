@@ -1,0 +1,382 @@
+name: Release Smoke Test
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to smoke-test (e.g. v0.3.0) or 'latest'"
+        required: false
+        default: latest
+        type: string
+  release:
+    types: [published]
+  pull_request:
+    paths:
+      - ".github/workflows/smoke-test.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: smoke-test-${{ github.ref }}-${{ github.event.inputs.tag || github.event.release.tag_name || 'latest' }}
+  cancel-in-progress: true
+
+jobs:
+  smoke:
+    name: Smoke (${{ matrix.label }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: windows-x64
+            os: windows-latest
+            kind: windows
+            pattern: "*_x64-setup.exe"
+          - label: macos-aarch64
+            os: macos-latest
+            kind: macos
+            pattern: "*_aarch64.dmg"
+            arch: arm64
+          - label: macos-x64
+            os: macos-15-intel
+            kind: macos
+            pattern: "*_x64.dmg"
+            arch: x86_64
+          - label: linux-ubuntu-22.04
+            os: ubuntu-22.04
+            kind: linux
+          - label: linux-ubuntu-24.04
+            os: ubuntu-24.04
+            kind: linux
+
+    steps:
+      - name: Resolve release tag
+        id: release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_TAG: ${{ github.event.inputs.tag }}
+          EVENT_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          if [ -n "$EVENT_TAG" ]; then
+            TAG="$EVENT_TAG"
+          elif [ -n "$INPUT_TAG" ] && [ "$INPUT_TAG" != "latest" ]; then
+            TAG="$INPUT_TAG"
+          else
+            TAG="$(gh release view --repo "${{ github.repository }}" --json tagName -q .tagName)"
+          fi
+          echo "Resolved release tag: $TAG"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+      - name: Download Windows installer
+        if: matrix.kind == 'windows'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p artifacts
+          gh release download "${{ steps.release.outputs.tag }}" \
+            --repo "${{ github.repository }}" \
+            --pattern "${{ matrix.pattern }}" \
+            --dir artifacts
+          ls -lh artifacts
+
+      - name: Install and launch Windows installer
+        if: matrix.kind == 'windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $installer = Get-ChildItem -Path "artifacts" -Filter "*_x64-setup.exe" | Select-Object -First 1
+          if (-not $installer) { throw "Windows NSIS installer not found in artifacts/" }
+          Write-Host "Installing $($installer.Name) silently..."
+          $installProc = Start-Process -FilePath $installer.FullName -ArgumentList "/S" -Wait -PassThru
+          if ($installProc.ExitCode -ne 0) {
+            throw "NSIS silent install failed with exit code $($installProc.ExitCode)"
+          }
+
+          $candidates = @(
+            (Join-Path $env:LOCALAPPDATA "Seri\seri-desk.exe"),
+            (Join-Path $env:LOCALAPPDATA "Seri\Seri.exe"),
+            (Join-Path $env:ProgramFiles "Seri\seri-desk.exe"),
+            (Join-Path $env:ProgramFiles "Seri\Seri.exe"),
+            (Join-Path ${env:ProgramFiles(x86)} "Seri\seri-desk.exe"),
+            (Join-Path ${env:ProgramFiles(x86)} "Seri\Seri.exe")
+          )
+          $bin = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $bin) {
+            Write-Host "Listing LOCALAPPDATA\Seri and ProgramFiles\Seri:"
+            Get-ChildItem -Path (Join-Path $env:LOCALAPPDATA "Seri") -ErrorAction SilentlyContinue
+            Get-ChildItem -Path (Join-Path $env:ProgramFiles "Seri") -ErrorAction SilentlyContinue
+            throw "Installed Seri binary not found after NSIS install"
+          }
+          Write-Host "Found installed binary: $bin"
+
+          $dataDir = Join-Path $env:TEMP "seri-smoke-win"
+          New-Item -ItemType Directory -Force -Path $dataDir | Out-Null
+          $stdoutLog = Join-Path $env:TEMP "seri-win-stdout.log"
+          $stderrLog = Join-Path $env:TEMP "seri-win-stderr.log"
+
+          $env:SERI_DATA_DIR = $dataDir
+          $proc = Start-Process -FilePath $bin -PassThru -RedirectStandardOutput $stdoutLog -RedirectStandardError $stderrLog
+          try {
+            $dbPath = Join-Path $dataDir "seri.db"
+            $ready = $false
+            for ($i = 0; $i -lt 40; $i++) {
+              Start-Sleep -Milliseconds 500
+              if ($proc.HasExited) {
+                throw "Seri exited prematurely with code $($proc.ExitCode) before initializing seri.db"
+              }
+              if ((Test-Path $dbPath) -and ((Get-Item $dbPath).Length -gt 0)) {
+                $ready = $true
+                break
+              }
+            }
+            if (-not $ready) {
+              throw "Timed out waiting for $dbPath to be created"
+            }
+
+            Start-Sleep -Seconds 3
+            if ($proc.HasExited) {
+              throw "Seri crashed shortly after startup with exit code $($proc.ExitCode)"
+            }
+            $dbSize = (Get-Item $dbPath).Length
+            Write-Host "PASS: Windows installed and booted cleanly (seri.db = $dbSize bytes)"
+            @(
+              "### Windows x64 (${{ steps.release.outputs.tag }})"
+              "- Installer: $($installer.Name) — PASS"
+              "- Binary: $bin — PASS"
+              "- Startup + SQLite init: seri.db ($dbSize bytes), alive after boot — PASS"
+            ) | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          } finally {
+            if ($proc -and -not $proc.HasExited) {
+              Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+            }
+            if (Test-Path $stdoutLog) { Write-Host "--- stdout ---"; Get-Content $stdoutLog }
+            if (Test-Path $stderrLog) { Write-Host "--- stderr ---"; Get-Content $stderrLog }
+          }
+
+      - name: Download macOS DMG
+        if: matrix.kind == 'macos'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p artifacts
+          gh release download "${{ steps.release.outputs.tag }}" \
+            --repo "${{ github.repository }}" \
+            --pattern "${{ matrix.pattern }}" \
+            --dir artifacts
+          ls -lh artifacts
+
+      - name: Mount, inspect, and launch macOS app
+        if: matrix.kind == 'macos'
+        shell: bash
+        run: |
+          set -euo pipefail
+          DMG="$(ls artifacts/*_${{ matrix.arch == 'arm64' && 'aarch64' || 'x64' }}.dmg | head -n 1)"
+          MOUNT_DIR="/tmp/seri-dmg"
+          APP_DIR="/tmp/seri-app"
+          DATA_DIR="/tmp/seri-smoke-macos"
+          LOG_FILE="/tmp/seri-macos.log"
+          mkdir -p "$MOUNT_DIR" "$APP_DIR" "$DATA_DIR"
+
+          cleanup() {
+            if [ -n "${APP_PID:-}" ] && kill -0 "$APP_PID" 2>/dev/null; then
+              kill "$APP_PID" 2>/dev/null || true
+              sleep 1
+              kill -9 "$APP_PID" 2>/dev/null || true
+            fi
+            hdiutil detach "$MOUNT_DIR" -force 2>/dev/null || true
+            if [ -f "$LOG_FILE" ]; then
+              echo "--- macOS app log ---"
+              cat "$LOG_FILE"
+            fi
+          }
+          trap cleanup EXIT
+
+          echo "Mounting $DMG..."
+          hdiutil attach "$DMG" -nobrowse -readonly -mountpoint "$MOUNT_DIR"
+          APP_SRC="$(find "$MOUNT_DIR" -maxdepth 2 -name '*.app' | head -n 1)"
+          if [ -z "$APP_SRC" ]; then
+            ls -la "$MOUNT_DIR"
+            echo "ERROR: No .app bundle found inside $DMG"
+            exit 1
+          fi
+          cp -R "$APP_SRC" "$APP_DIR/"
+          APP_BUNDLE="$APP_DIR/$(basename "$APP_SRC")"
+          EXEC_NAME="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APP_BUNDLE/Contents/Info.plist")"
+          BIN="$APP_BUNDLE/Contents/MacOS/$EXEC_NAME"
+          echo "Bundle: $APP_BUNDLE"
+          echo "Executable: $BIN"
+          test -x "$BIN"
+
+          FILE_INFO="$(file "$BIN")"
+          echo "$FILE_INFO"
+          echo "$FILE_INFO" | grep -q "${{ matrix.arch }}" || {
+            echo "ERROR: Expected architecture ${{ matrix.arch }}, got: $FILE_INFO"
+            exit 1
+          }
+
+          echo "--- otool -L ---"
+          otool -L "$BIN"
+
+          SERI_DATA_DIR="$DATA_DIR" "$BIN" > "$LOG_FILE" 2>&1 &
+          APP_PID=$!
+
+          READY=0
+          for _ in $(seq 1 40); do
+            sleep 0.5
+            if ! kill -0 "$APP_PID" 2>/dev/null; then
+              wait "$APP_PID" || STATUS=$?
+              echo "ERROR: macOS app exited prematurely (status=${STATUS:-0}) before creating seri.db"
+              exit 1
+            fi
+            if [ -s "$DATA_DIR/seri.db" ]; then
+              READY=1
+              break
+            fi
+          done
+
+          if [ "$READY" -ne 1 ]; then
+            echo "ERROR: Timed out waiting for $DATA_DIR/seri.db"
+            ls -la "$DATA_DIR"
+            exit 1
+          fi
+
+          sleep 3
+          if ! kill -0 "$APP_PID" 2>/dev/null; then
+            wait "$APP_PID" || STATUS=$?
+            echo "ERROR: macOS app crashed shortly after startup (status=${STATUS:-0})"
+            exit 1
+          fi
+
+          DB_SIZE="$(wc -c < "$DATA_DIR/seri.db" | tr -d ' ')"
+          echo "PASS: macOS (${{ matrix.arch }}) mounted and booted cleanly (seri.db = $DB_SIZE bytes)"
+          {
+            echo "### ${{ matrix.label }} (\`${{ steps.release.outputs.tag }}\`)"
+            echo "- DMG: \`$(basename "$DMG")\` ✅"
+            echo "- Arch: \`${{ matrix.arch }}\` ✅"
+            echo "- Startup + SQLite init: \`seri.db\` (${DB_SIZE} bytes), alive after boot ✅"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Download Linux installers (.deb and .AppImage)
+        if: matrix.kind == 'linux'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p artifacts
+          gh release download "${{ steps.release.outputs.tag }}" \
+            --repo "${{ github.repository }}" \
+            --pattern "*_amd64.deb" \
+            --pattern "*_amd64.AppImage" \
+            --dir artifacts
+          ls -lh artifacts
+
+      - name: Smoke test Linux .deb and .AppImage
+        if: matrix.kind == 'linux'
+        shell: bash
+        run: |
+          set -uo pipefail
+          sudo apt-get update
+          sudo apt-get install -y xvfb dbus-x11
+
+          DEB_STATUS="FAIL"
+          DEB_DETAIL=""
+          APPIMAGE_STATUS="FAIL"
+          APPIMAGE_DETAIL=""
+
+          run_smoke_binary() {
+            local label="$1"
+            local data_dir="$2"
+            local log_file="$3"
+            shift 3
+            mkdir -p "$data_dir"
+            SERI_DATA_DIR="$data_dir" xvfb-run -a dbus-run-session -- "$@" > "$log_file" 2>&1 &
+            local pid=$!
+            local ready=0
+            for _ in $(seq 1 40); do
+              sleep 0.5
+              if ! kill -0 "$pid" 2>/dev/null; then
+                wait "$pid" || true
+                echo "ERROR [$label]: exited prematurely before creating seri.db"
+                cat "$log_file" || true
+                return 1
+              fi
+              if [ -s "$data_dir/seri.db" ]; then
+                ready=1
+                break
+              fi
+            done
+            if [ "$ready" -ne 1 ]; then
+              echo "ERROR [$label]: timed out waiting for $data_dir/seri.db"
+              kill "$pid" 2>/dev/null || true
+              cat "$log_file" || true
+              return 1
+            fi
+            sleep 3
+            if ! kill -0 "$pid" 2>/dev/null; then
+              wait "$pid" || true
+              echo "ERROR [$label]: crashed shortly after startup"
+              cat "$log_file" || true
+              return 1
+            fi
+            local db_size
+            db_size="$(wc -c < "$data_dir/seri.db" | tr -d ' ')"
+            kill "$pid" 2>/dev/null || true
+            sleep 1
+            kill -9 "$pid" 2>/dev/null || true
+            pkill -f seri-desk 2>/dev/null || true
+            echo "PASS [$label]: booted cleanly (seri.db = ${db_size} bytes)"
+            cat "$log_file" || true
+            SMOKE_DB_SIZE="$db_size"
+            return 0
+          }
+
+          echo "=== 1) Testing .deb ==="
+          DEB_FILE="$(ls artifacts/*_amd64.deb | head -n 1)"
+          if sudo apt-get install -y "./$DEB_FILE"; then
+            DEB_BIN="$(command -v seri-desk || dpkg -L seri-desk | grep -E '/bin/' | head -n 1 || true)"
+            echo "Installed binary: ${DEB_BIN:-<missing>}"
+            if [ -n "$DEB_BIN" ] && [ -x "$DEB_BIN" ]; then
+              MISSING_LIBS="$(ldd "$DEB_BIN" | grep 'not found' || true)"
+              if [ -n "$MISSING_LIBS" ]; then
+                echo "Missing shared libraries:"
+                echo "$MISSING_LIBS"
+                DEB_DETAIL="missing shared libs: $MISSING_LIBS"
+              elif run_smoke_binary "deb" "/tmp/seri-smoke-deb" "/tmp/seri-deb.log" "$DEB_BIN"; then
+                DEB_STATUS="PASS"
+                DEB_DETAIL="installed & booted (seri.db = ${SMOKE_DB_SIZE} bytes)"
+              else
+                DEB_DETAIL="installed, failed during launch/SQLite init (see log)"
+              fi
+            else
+              DEB_DETAIL="package installed but seri-desk binary not found"
+            fi
+            sudo apt-get remove -y seri-desk || true
+          else
+            DEB_DETAIL="apt-get install failed (dependency mismatch)"
+          fi
+
+          echo "=== 2) Testing .AppImage ==="
+          APPIMAGE_FILE="$(ls artifacts/*_amd64.AppImage | head -n 1)"
+          chmod +x "$APPIMAGE_FILE"
+          ls -la /dev/fuse || true
+          if run_smoke_binary "appimage" "/tmp/seri-smoke-appimage" "/tmp/seri-appimage.log" "./$APPIMAGE_FILE" --appimage-extract-and-run; then
+            APPIMAGE_STATUS="PASS"
+            APPIMAGE_DETAIL="extracted & booted (seri.db = ${SMOKE_DB_SIZE} bytes)"
+          else
+            APPIMAGE_DETAIL="failed during launch/SQLite init (see log)"
+          fi
+
+          {
+            echo "### ${{ matrix.label }} (\`${{ steps.release.outputs.tag }}\`)"
+            echo "- \`.deb\`: **${DEB_STATUS}** — ${DEB_DETAIL}"
+            echo "- \`.AppImage\`: **${APPIMAGE_STATUS}** — ${APPIMAGE_DETAIL}"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          if [ "$DEB_STATUS" != "PASS" ] || [ "$APPIMAGE_STATUS" != "PASS" ]; then
+            exit 1
+          fi
