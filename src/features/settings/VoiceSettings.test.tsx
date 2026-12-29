@@ -120,8 +120,10 @@ describe("VoiceSettings & Command Palette integration", () => {
       expect(screen.getByTestId("voice-download-model-base")).toBeInTheDocument();
     });
 
-    // Delete Tiny (Q8)
     fireEvent.click(screen.getByTestId("voice-delete-model-tiny-q8"));
+    expect(screen.getByText("Deletes downloaded model.")).toBeInTheDocument();
+    expect(screen.getByTestId("voice-local-model-tiny-q8")).toHaveTextContent("Installed");
+    fireEvent.click(screen.getByTestId("confirm-voice-delete-model-tiny-q8"));
     await waitFor(() => {
       expect(screen.getByTestId("voice-download-model-tiny-q8")).toBeInTheDocument();
       expect(screen.getByTestId("voice-readiness-badge")).toHaveTextContent("Setup needed");
@@ -193,8 +195,10 @@ describe("VoiceSettings & Command Palette integration", () => {
     expect(persisted.config.initialPrompt).toBe("Seri, Rust, Tauri");
     expect(persisted.hasCustomApiKey).toBe(true);
 
-    // Clear Keychain custom API key
     fireEvent.click(screen.getByTestId("voice-custom-key-clear-btn"));
+    expect(screen.getByText("Removes saved key.")).toBeInTheDocument();
+    expect(screen.getByTestId("voice-custom-key-saved-badge")).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId("confirm-voice-custom-key-clear-btn"));
     await waitFor(() => {
       expect(screen.queryByTestId("voice-custom-key-saved-badge")).not.toBeInTheDocument();
     });

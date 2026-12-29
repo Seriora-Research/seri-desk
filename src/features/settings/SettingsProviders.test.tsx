@@ -187,6 +187,17 @@ describe("Settings: Providers, Subscriptions & Local Models", () => {
 
     const prodCard = within(list).getByTestId(`api-key-account-${prod.id}`);
     fireEvent.click(within(prodCard).getByTestId(`delete-account-${prod.id}`));
+    expect(within(prodCard).getByText("Removes saved API key.")).toBeInTheDocument();
+    expect(within(list).getByText("Connected API Keys (3)")).toBeInTheDocument();
+
+    fireEvent.keyDown(within(prodCard).getByTestId(`confirm-delete-account-${prod.id}`), {
+      key: "Escape",
+    });
+    expect(screen.getByTestId("settings-modal")).toBeInTheDocument();
+    expect(within(prodCard).getByTestId(`delete-account-${prod.id}`)).toBeInTheDocument();
+
+    fireEvent.click(within(prodCard).getByTestId(`delete-account-${prod.id}`));
+    fireEvent.click(within(prodCard).getByTestId(`confirm-delete-account-${prod.id}`));
     await waitFor(() => {
       expect(within(list).getByText("Connected API Keys (2)")).toBeInTheDocument();
       expect(within(list).queryByTestId(`api-key-account-${prod.id}`)).not.toBeInTheDocument();
@@ -313,6 +324,9 @@ describe("Settings: Providers, Subscriptions & Local Models", () => {
     expect(store.getState().credentialAccounts?.subscriptions ?? []).toHaveLength(3);
 
     fireEvent.click(within(workCard).getByTestId(`delete-account-${workSub.id}`));
+    expect(within(workCard).getByText("Removes saved tokens.")).toBeInTheDocument();
+    expect(within(list).getByText("Connected Subscriptions (3)")).toBeInTheDocument();
+    fireEvent.click(within(workCard).getByTestId(`confirm-delete-account-${workSub.id}`));
     await waitFor(() => {
       expect(within(list).getByText("Connected Subscriptions (2)")).toBeInTheDocument();
       expect(
@@ -437,6 +451,22 @@ describe("Settings: Providers, Subscriptions & Local Models", () => {
 
     const endpoints = await client.listLocalEndpoints();
     expect(endpoints).toHaveLength(2);
+
+    const customEndpoint = endpoints.find((ep) => ep.name === "LAN vLLM");
+    if (!customEndpoint) {
+      throw new Error("Expected custom endpoint LAN vLLM");
+    }
+    const customCard = within(modal).getByTestId(`local-endpoint-${customEndpoint.id}`);
+    fireEvent.click(within(customCard).getByTestId(`local-delete-${customEndpoint.id}`));
+    expect(within(customCard).getByText("Removes endpoint.")).toBeInTheDocument();
+    expect(await client.listLocalEndpoints()).toHaveLength(2);
+    fireEvent.click(within(customCard).getByTestId(`confirm-local-delete-${customEndpoint.id}`));
+    await waitFor(async () => {
+      expect(
+        within(modal).queryByTestId(`local-endpoint-${customEndpoint.id}`),
+      ).not.toBeInTheDocument();
+      expect(await client.listLocalEndpoints()).toHaveLength(1);
+    });
   });
 
   it("configures web search providers and subagent per-role model routing under Extensions & Tools", async () => {
@@ -478,6 +508,15 @@ describe("Settings: Providers, Subscriptions & Local Models", () => {
         hasTavilyKey: true,
         hasBraveKey: false,
       });
+    });
+
+    fireEvent.change(providerSelect, { target: { value: "tavily" } });
+    fireEvent.click(within(webSearchCard).getByTestId("web-search-clear-key-btn"));
+    expect(within(webSearchCard).getByText("Removes saved key.")).toBeInTheDocument();
+    expect((await client.getWebSearchConfig()).hasTavilyKey).toBe(true);
+    fireEvent.click(within(webSearchCard).getByTestId("confirm-web-search-clear-key-btn"));
+    await waitFor(async () => {
+      expect((await client.getWebSearchConfig()).hasTavilyKey).toBe(false);
     });
 
     const routesCard = within(modal).getByTestId("subagent-routes-settings");

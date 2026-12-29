@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import type { PersistentRunStatus } from "../../bindings/tauri";
+import { ConfirmDialog } from "../../components/ui";
 import { ElapsedClock } from "../../lib/relativeTime";
 import { useAppSelector, useLiveStreamSelector } from "../../stores/appStore";
 import { formatDurationMs, formatTokens } from "../arena/arenaModels";
@@ -76,6 +77,7 @@ export const PersistentInlinePanel = memo(function PersistentInlinePanel({
   const [expandedCycleId, setExpandedCycleId] = useState<string | null>(null);
   const [diffOpen, setDiffOpen] = useState(false);
   const [stopping, setStopping] = useState(false);
+  const [discardConfirmOpen, setDiscardConfirmOpen] = useState(false);
   const diffRef = useRef<HTMLDivElement>(null);
 
   const isActive = run ? isPersistentActiveStatus(run.status) : false;
@@ -86,6 +88,12 @@ export const PersistentInlinePanel = memo(function PersistentInlinePanel({
       setStopping(false);
     }
   }, [isActive]);
+
+  useEffect(() => {
+    if (!run || isActive) {
+      setDiscardConfirmOpen(false);
+    }
+  }, [run, isActive]);
 
   const activeClockStartedAtMs = useMemo(
     () => (isActive ? Date.now() - elapsedActiveMs : 0),
@@ -239,7 +247,7 @@ export const PersistentInlinePanel = memo(function PersistentInlinePanel({
               <button
                 type="button"
                 data-testid="persistent-discard-btn"
-                onClick={() => void discardPersistentRun(sessionId)}
+                onClick={() => setDiscardConfirmOpen(true)}
                 className="ds-focus-ring inline-flex cursor-pointer items-center gap-1 rounded-[6px] px-1.5 py-0.5 text-[11.5px] text-[var(--ds-text-muted)] transition-colors hover:bg-[var(--ds-danger-bg)] hover:text-[var(--ds-danger-text)]"
               >
                 <Trash2 className="h-3 w-3" strokeWidth={1.6} />
@@ -470,6 +478,24 @@ export const PersistentInlinePanel = memo(function PersistentInlinePanel({
           )}
         </div>
       )}
+
+      <ConfirmDialog
+        open={discardConfirmOpen && Boolean(run) && !isActive}
+        testId="discard-persistent-dialog"
+        title="Discard Persistent Run"
+        description="Are you sure you want to discard this Persistent run and its unapplied changes? This action cannot be undone."
+        confirmLabel="Discard"
+        confirmAriaLabel="Confirm discard Persistent run"
+        busy={applying}
+        onCancel={() => setDiscardConfirmOpen(false)}
+        onConfirm={async () => {
+          try {
+            await discardPersistentRun(sessionId);
+          } finally {
+            setDiscardConfirmOpen(false);
+          }
+        }}
+      />
     </section>
   );
 });

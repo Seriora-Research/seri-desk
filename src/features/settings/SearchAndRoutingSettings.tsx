@@ -1,6 +1,6 @@
 import { Check, GitBranch, Globe, Trash2 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
-import { Badge, Button, InfoTooltip, Input } from "../../components/ui";
+import { Badge, Button, InfoTooltip, InlineConfirm, Input } from "../../components/ui";
 import { formatError } from "../../lib/ipc";
 import { useAppSelector } from "../../stores/appStore";
 
@@ -189,16 +189,28 @@ function WebSearchSettingsCard() {
         </Button>
 
         {needsKey && activeKeyConfigured && (
-          <Button
-            variant="danger"
-            size="sm"
-            data-testid="web-search-clear-key-btn"
-            disabled={busy}
-            onClick={() => void handleSave(true)}
+          <InlineConfirm
+            warning="Removes saved key."
+            confirmLabel="Clear key"
+            confirmAriaLabel="Confirm clear web search API key"
+            confirmTestId="confirm-web-search-clear-key-btn"
+            busy={busy}
+            resetKey={provider}
+            onConfirm={() => handleSave(true)}
           >
-            <Trash2 className="h-3 w-3" strokeWidth={1.5} />
-            <span>Clear key</span>
-          </Button>
+            {({ arm, disabled }) => (
+              <Button
+                variant="danger"
+                size="sm"
+                data-testid="web-search-clear-key-btn"
+                disabled={disabled}
+                onClick={arm}
+              >
+                <Trash2 className="h-3 w-3" strokeWidth={1.5} />
+                <span>Clear key</span>
+              </Button>
+            )}
+          </InlineConfirm>
         )}
       </div>
 

@@ -6,7 +6,7 @@ import type {
   ProviderKind,
   ProviderStatusView_Serialize,
 } from "../../bindings/tauri";
-import { Badge, Button, InfoTooltip, Input } from "../../components/ui";
+import { Badge, Button, InfoTooltip, InlineConfirm, Input } from "../../components/ui";
 import { formatError } from "../../lib/ipc";
 import { useAppSelector } from "../../stores/appStore";
 import { AccountLabelEditor } from "./AccountLabelEditor";
@@ -234,16 +234,28 @@ function ApiKeyAccountCard({ account, providerMeta }: ApiKeyAccountCardProps) {
             />
             <span>{busyAction === "test" ? "Testing..." : "Test"}</span>
           </Button>
-          <Button
-            variant="danger"
-            size="sm"
+          <InlineConfirm
+            warning="Removes saved API key."
+            confirmLabel="Delete"
+            confirmAriaLabel={`Confirm delete ${account.label}`}
+            confirmTestId={`confirm-delete-account-${account.id}`}
             disabled={busy}
-            data-testid={`delete-account-${account.id}`}
-            onClick={() => void handleDelete()}
+            busy={busyAction === "delete"}
+            onConfirm={handleDelete}
           >
-            <Trash2 className="h-3 w-3" strokeWidth={1.5} />
-            <span>{busyAction === "delete" ? "Deleting..." : "Delete"}</span>
-          </Button>
+            {({ arm, disabled }) => (
+              <Button
+                variant="danger"
+                size="sm"
+                disabled={disabled}
+                data-testid={`delete-account-${account.id}`}
+                onClick={arm}
+              >
+                <Trash2 className="h-3 w-3" strokeWidth={1.5} />
+                <span>{busyAction === "delete" ? "Deleting..." : "Delete"}</span>
+              </Button>
+            )}
+          </InlineConfirm>
         </div>
       </div>
 

@@ -37,8 +37,17 @@ describe("Phase 11 Native Browser (CDP) UI", () => {
     expect(screen.getByTestId("browser-active-count")).toHaveTextContent("0 running");
     expect(screen.getByTestId("browser-persistent-toggle")).toHaveAttribute("aria-checked", "true");
 
-    // Clear saved persistent profile data
     fireEvent.click(screen.getByTestId("browser-clear-profile-btn"));
+    expect(screen.getByText("Clears logins and cookies.")).toBeInTheDocument();
+    const confirmClearBtn = screen.getByTestId("confirm-browser-clear-profile-btn");
+    expect(confirmClearBtn).toBeInTheDocument();
+
+    fireEvent.keyDown(confirmClearBtn, { key: "Escape" });
+    expect(screen.getByTestId("settings-modal")).toBeInTheDocument();
+    expect(screen.getByTestId("browser-clear-profile-btn")).not.toBeDisabled();
+
+    fireEvent.click(screen.getByTestId("browser-clear-profile-btn"));
+    fireEvent.click(screen.getByTestId("confirm-browser-clear-profile-btn"));
     await waitFor(() => {
       expect(screen.getByTestId("browser-clear-profile-btn")).toBeDisabled();
     });
