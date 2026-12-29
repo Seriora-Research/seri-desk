@@ -1,0 +1,88 @@
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { describe, expect, it } from "vitest";
+import { App } from "../../App";
+import { createPreviewClient } from "../../lib/previewClient";
+import { createAppStore } from "../../stores/appStore";
+
+describe("IntegrationsSettings descriptor-driven UI", () => {
+  it("lists catalog connectors, connects via 1-click OAuth & local import, toggles project bindings, and disconnects", async () => {
+    const client = createPreviewClient();
+    const store = createAppStore(client);
+    render(<App store={store} />);
+
+    fireEvent.click(await screen.findByTestId("settings-btn"));
+    const modal = await screen.findByTestId("settings-modal");
+
+    fireEvent.click(within(modal).getByTestId("settings-nav-integrations"));
+    const panel = await within(modal).findByTestId("integrations-settings");
+
+    // Descriptor-driven catalog renders Linear, Notion, GitHub, Sentry automatically.
+    expect(await within(panel).findByTestId("connector-card-linear")).toBeInTheDocument();
+    expect(within(panel).getByTestId("connector-card-notion")).toBeInTheDocument();
+    expect(within(panel).getByTestId("connector-card-github")).toBeInTheDocument();
+    expect(within(panel).getByTestId("connector-card-sentry")).toBeInTheDocument();
+
+    // Connect Linear via 1-Click OAuth with Read-Only toggle enabled.
+    fireEvent.click(within(panel).getByTestId("connector-connect-btn-linear"));
+    const setup = await within(modal).findByTestId("connector-setup-linear");
+    fireEvent.click(within(setup).getByTestId("connector-oauth-readonly-toggle"));
+    fireEvent.click(within(setup).getByTestId("connector-oauth-launch-btn"));
+
+    // Transitions directly to the 1-screen Configure view after connecting.
+    await waitFor(() => {
+      expect(store.getState().connectorAccounts).toHaveLength(1);
+    });
+    const linearAccount = store.getState().connectorAccounts[0];
+    expect(linearAccount).toBeDefined();
+    const configView = await within(modal).findByTestId(
+      `connector-config-${linearAccount?.id ?? ""}`,
+    );
+
+    // Test button validates health and populates discovered tools.
+    fireEvent.click(within(configView).getByTestId("connector-test-btn"));
+    const feedback = await within(configView).findByTestId("connector-config-feedback");
+    expect(feedback).toHaveTextContent(/connected/i);
+    expect(within(configView).getByText("list_items")).toBeInTheDocument();
+
+    // Back to overview shows Connected (1), then connect GitHub via 1-click gh CLI import.
+    fireEvent.click(within(configView).getByTestId("connector-config-back"));
+    expect(await within(modal).findByTestId("connected-connectors-section")).toBeInTheDocument();
+
+    fireEvent.click(within(modal).getByTestId("connector-connect-btn-github"));
+    const ghSetup = await within(modal).findByTestId("connector-setup-github");
+    fireEvent.click(within(ghSetup).getByTestId("connector-local-import-btn"));
+    await waitFor(() => {
+      expect(store.getState().connectorAccounts).toHaveLength(2);
+    });
+
+    // Disconnect GitHub via InlineConfirm.
+    fireEvent.click(await within(modal).findByTestId("connector-disconnect-btn"));
+    fireEvent.click(await within(modal).findByTestId("connector-disconnect-confirm"));
+    await waitFor(() => {
+      expect(store.getState().connectorAccounts).toHaveLength(1);
+    });
+  });
+
+  it("connects Linear via Personal API Key fallback using secret-paste flow", async () => {
+    const client = createPreviewClient();
+    const store = createAppStore(client);
+    render(<App store={store} />);
+
+    fireEvent.click(await screen.findByTestId("settings-btn"));
+    const modal = await screen.findByTestId("settings-modal");
+    fireEvent.click(within(modal).getByTestId("settings-nav-integrations"));
+
+    fireEvent.click(await within(modal).findByTestId("connector-connect-btn-linear"));
+    const setup = await within(modal).findByTestId("connector-setup-linear");
+    fireEvent.click(within(setup).getByTestId("connector-auth-mode-api-key"));
+
+    const tokenInput = await within(setup).findByTestId("connector-field-token");
+    fireEvent.change(tokenInput, { target: { value: "lin_api_testkey12345678901234567890" } });
+    fireEvent.click(within(setup).getByTestId("connector-secret-submit-btn"));
+
+    await waitFor(() => {
+      expect(store.getState().connectorAccounts).toHaveLength(1);
+    });
+    expect(store.getState().connectorAccounts[0]?.authKind).toBe("api-key");
+  });
+});

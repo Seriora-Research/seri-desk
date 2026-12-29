@@ -14,6 +14,7 @@ pub mod arena;
 pub mod automation;
 pub mod chat;
 pub mod commands;
+pub mod connectors;
 pub mod credentials;
 pub mod desktop;
 pub mod diagnostics;
@@ -236,6 +237,17 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             commands::cancel_voice_download,
             commands::delete_voice_model,
             commands::unload_voice_model,
+            commands::list_connectors_overview,
+            commands::start_connector_oauth,
+            commands::connect_connector_secret,
+            commands::import_connector_local,
+            commands::cancel_connector_auth,
+            commands::test_connector_account,
+            commands::update_connector_account,
+            commands::delete_connector_account,
+            commands::upsert_connector_binding,
+            commands::delete_connector_binding,
+            commands::list_connector_tools,
         ])
         .typ::<crate::reflex::ReflexRunEvent>()
         .typ::<seri_core::ModeProgressEvent>()
@@ -246,6 +258,8 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
         .typ::<seri_core::SessionQueueChangedPayload>()
         .typ::<seri_voice::VoiceSessionEvent>()
         .typ::<seri_voice::VoiceDownloadProgressEvent>()
+        .typ::<seri_connectors::ConnectorStatusChangedEvent>()
+        .typ::<seri_connectors::ConnectorAuthProgressEvent>()
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]

@@ -882,6 +882,20 @@ where
         reasoning_effort: input.reasoning_effort,
     };
 
+    let connector_tools = seri_connectors::discover_project_connector_tools(
+        &seri_connectors::ConnectorDiscoveryEnv {
+            registry: &state.connectors_registry,
+            db: &state.db,
+            secrets: &state.secrets,
+            oauth: &state.oauth,
+            mcp: &state.mcp,
+            http: state.provider_client.http_client(),
+            allow_http_loopback: cfg!(debug_assertions),
+        },
+        &session.project_id,
+    )
+    .await;
+
     let agent_router = AgentToolRouter {
         app_state: state.clone(),
         base: tool_suite,
@@ -893,6 +907,7 @@ where
         rule_injector: StdMutex::new(rule_injector),
         mcp: state.mcp.clone(),
         mcp_tools,
+        connector_tools,
         mcp_allowed_by_policy,
         subagent_registry: Arc::new(subagent_registry),
         subagent_role_routes,

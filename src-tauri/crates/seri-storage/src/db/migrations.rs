@@ -5,7 +5,7 @@ use crate::models::GENERAL_PROJECT_ID;
 
 use super::now_ms;
 
-pub(super) const LATEST_SCHEMA_VERSION: i64 = 19;
+pub(super) const LATEST_SCHEMA_VERSION: i64 = 20;
 
 pub(super) const MIGRATION_V1_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS projects (
@@ -712,6 +712,79 @@ CREATE INDEX IF NOT EXISTS idx_active_turns_updated
     ON active_turns(updated_at_ms DESC);
 "#;
 
+pub(super) const MIGRATION_V20_SQL: &str = r#"
+CREATE TABLE IF NOT EXISTS connector_accounts (
+    id TEXT PRIMARY KEY NOT NULL,
+    connector_id TEXT NOT NULL,
+    label TEXT NOT NULL,
+    auth_kind TEXT NOT NULL,
+    secret_id TEXT NOT NULL UNIQUE,
+    masked_hint TEXT,
+    external_identity_json TEXT NOT NULL DEFAULT '{}',
+    config_json TEXT NOT NULL DEFAULT '{}',
+    enabled INTEGER NOT NULL DEFAULT 1,
+    status TEXT NOT NULL DEFAULT 'disconnected',
+    last_error TEXT,
+    created_at_ms INTEGER NOT NULL,
+    updated_at_ms INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_connector_accounts_connector
+    ON connector_accounts(connector_id, created_at_ms);
+
+CREATE TABLE IF NOT EXISTS connector_bindings (
+    id TEXT PRIMARY KEY NOT NULL,
+    account_id TEXT NOT NULL REFERENCES connector_accounts(id) ON DELETE CASCADE,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL CHECK (kind IN ('channel', 'tools', 'trigger')),
+    enabled INTEGER NOT NULL DEFAULT 1,
+    external_scope_json TEXT NOT NULL DEFAULT '{}',
+    routing_policy_json TEXT NOT NULL DEFAULT '{}',
+    created_at_ms INTEGER NOT NULL,
+    updated_at_ms INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_connector_bindings_account
+    ON connector_bindings(account_id, kind);
+
+CREATE INDEX IF NOT EXISTS idx_connector_bindings_project
+    ON connector_bindings(project_id, enabled);
+
+CREATE TABLE IF NOT EXISTS connector_session_links (
+    account_id TEXT NOT NULL REFERENCES connector_accounts(id) ON DELETE CASCADE,
+    external_chat_id TEXT NOT NULL,
+    external_thread_id TEXT NOT NULL DEFAULT '',
+    binding_id TEXT NOT NULL REFERENCES connector_bindings(id) ON DELETE CASCADE,
+    session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    last_inbound_msg_id TEXT,
+    last_outbound_msg_id TEXT,
+    updated_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (account_id, external_chat_id, external_thread_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_connector_session_links_session
+    ON connector_session_links(session_id);
+
+CREATE TABLE IF NOT EXISTS connector_cursors (
+    account_id TEXT NOT NULL REFERENCES connector_accounts(id) ON DELETE CASCADE,
+    cursor_key TEXT NOT NULL,
+    cursor_value TEXT NOT NULL,
+    updated_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (account_id, cursor_key)
+);
+
+CREATE TABLE IF NOT EXISTS connector_dedupe (
+    account_id TEXT NOT NULL REFERENCES connector_accounts(id) ON DELETE CASCADE,
+    external_event_id TEXT NOT NULL,
+    received_at_ms INTEGER NOT NULL,
+    expires_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (account_id, external_event_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_connector_dedupe_expires
+    ON connector_dedupe(expires_at_ms);
+"#;
+
 pub(super) fn verify_fts5_available(conn: &Connection) -> Result<(), StorageError> {
     let enabled: i64 = conn.query_row(
         "SELECT sqlite_compileoption_used('ENABLE_FTS5')",
@@ -883,6 +956,14 @@ pub(super) fn run_migrations(conn: &mut Connection) -> Result<bool, StorageError
         let tx = conn.transaction()?;
         tx.execute_batch(MIGRATION_V19_SQL)?;
         tx.pragma_update(None, "user_version", 19i64)?;
+        tx.commit()?;
+        migrated = true;
+    }
+
+    if current_version < 20 {
+        let tx = conn.transaction()?;
+        tx.execute_batch(MIGRATION_V20_SQL)?;
+        tx.pragma_update(None, "user_version", 20i64)?;
         tx.commit()?;
         migrated = true;
     }

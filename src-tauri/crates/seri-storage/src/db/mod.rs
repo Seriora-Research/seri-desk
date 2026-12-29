@@ -10,6 +10,7 @@ use rusqlite::{Connection, OpenFlags};
 use crate::error::StorageError;
 
 mod checkpoints;
+mod connectors;
 mod extensions;
 mod mailbox;
 mod migrations;

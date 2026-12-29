@@ -1956,3 +1956,128 @@ pub struct UpsertActiveTurnInput {
     pub prompt_summary: String,
     pub status: ActiveTurnStatus,
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "kebab-case")]
+pub enum ConnectorBindingKind {
+    Channel,
+    Tools,
+    Trigger,
+}
+
+impl ConnectorBindingKind {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Channel => "channel",
+            Self::Tools => "tools",
+            Self::Trigger => "trigger",
+        }
+    }
+
+    pub fn from_db_str(raw: &str) -> Option<Self> {
+        match raw {
+            "channel" => Some(Self::Channel),
+            "tools" => Some(Self::Tools),
+            "trigger" => Some(Self::Trigger),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ConnectorAccountRecord {
+    pub id: String,
+    pub connector_id: String,
+    pub label: String,
+    pub auth_kind: String,
+    pub secret_id: String,
+    pub masked_hint: Option<String>,
+    pub external_identity_json: String,
+    pub config_json: String,
+    pub enabled: bool,
+    pub status: String,
+    pub last_error: Option<String>,
+    #[specta(type = Number)]
+    pub created_at_ms: i64,
+    #[specta(type = Number)]
+    pub updated_at_ms: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CreateConnectorAccountInput {
+    pub id: Option<String>,
+    pub connector_id: String,
+    pub label: String,
+    pub auth_kind: String,
+    pub secret_id: String,
+    pub masked_hint: Option<String>,
+    pub external_identity_json: String,
+    pub config_json: String,
+    pub enabled: bool,
+    pub status: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UpdateConnectorAccountInput {
+    pub label: Option<String>,
+    pub masked_hint: Option<Option<String>>,
+    pub external_identity_json: Option<String>,
+    pub config_json: Option<String>,
+    pub enabled: Option<bool>,
+    pub status: Option<String>,
+    pub last_error: Option<Option<String>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ConnectorBindingRecord {
+    pub id: String,
+    pub account_id: String,
+    pub project_id: String,
+    pub kind: ConnectorBindingKind,
+    pub enabled: bool,
+    pub external_scope_json: String,
+    pub routing_policy_json: String,
+    #[specta(type = Number)]
+    pub created_at_ms: i64,
+    #[specta(type = Number)]
+    pub updated_at_ms: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct UpsertConnectorBindingInput {
+    pub id: Option<String>,
+    pub account_id: String,
+    pub project_id: String,
+    pub kind: ConnectorBindingKind,
+    pub enabled: bool,
+    pub external_scope_json: String,
+    pub routing_policy_json: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ConnectorSessionLinkRecord {
+    pub account_id: String,
+    pub external_chat_id: String,
+    pub external_thread_id: String,
+    pub binding_id: String,
+    pub session_id: String,
+    pub last_inbound_msg_id: Option<String>,
+    pub last_outbound_msg_id: Option<String>,
+    #[specta(type = Number)]
+    pub updated_at_ms: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UpsertConnectorSessionLinkInput {
+    pub account_id: String,
+    pub external_chat_id: String,
+    pub external_thread_id: String,
+    pub binding_id: String,
+    pub session_id: String,
+    pub last_inbound_msg_id: Option<String>,
+    pub last_outbound_msg_id: Option<String>,
+}

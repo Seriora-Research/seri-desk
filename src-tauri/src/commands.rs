@@ -3052,6 +3052,124 @@ pub async fn unload_voice_model(state: State<'_, AppState>) -> Result<bool, Stri
     Ok(crate::voice::unload_voice_model_impl(&state).await)
 }
 
+#[tauri::command]
+#[specta::specta]
+pub async fn list_connectors_overview(
+    state: State<'_, AppState>,
+) -> Result<seri_connectors::ConnectorOverview, String> {
+    run_blocking(&state, |state| {
+        crate::connectors::list_connectors_overview_impl(&state)
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn start_connector_oauth(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    input: crate::connectors::StartConnectorOAuthInput,
+) -> Result<seri_connectors::ConnectorAccountView, String> {
+    let app_handle = app.clone();
+    crate::connectors::start_connector_oauth_impl(&state, input, move |url| {
+        try_open_browser_url(&app_handle, url);
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn connect_connector_secret(
+    state: State<'_, AppState>,
+    input: crate::connectors::ConnectConnectorSecretInput,
+) -> Result<seri_connectors::ConnectorAccountView, String> {
+    crate::connectors::connect_connector_secret_impl(&state, input).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn import_connector_local(
+    state: State<'_, AppState>,
+    input: crate::connectors::ImportConnectorLocalInput,
+) -> Result<seri_connectors::ConnectorAccountView, String> {
+    crate::connectors::import_connector_local_impl(&state, input).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn cancel_connector_auth(
+    state: State<'_, AppState>,
+    connector_id: String,
+) -> Result<bool, String> {
+    Ok(crate::connectors::cancel_connector_auth_impl(
+        &state,
+        &connector_id,
+    ))
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn test_connector_account(
+    state: State<'_, AppState>,
+    account_id: String,
+) -> Result<seri_connectors::ConnectorHealthResult, String> {
+    crate::connectors::test_connector_account_impl(&state, &account_id).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn update_connector_account(
+    state: State<'_, AppState>,
+    input: crate::connectors::UpdateConnectorAccountCmdInput,
+) -> Result<seri_connectors::ConnectorAccountView, String> {
+    run_blocking(&state, move |state| {
+        crate::connectors::update_connector_account_impl(&state, input)
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn delete_connector_account(
+    state: State<'_, AppState>,
+    account_id: String,
+) -> Result<bool, String> {
+    crate::connectors::delete_connector_account_impl(&state, &account_id).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn upsert_connector_binding(
+    state: State<'_, AppState>,
+    input: seri_storage::models::UpsertConnectorBindingInput,
+) -> Result<seri_storage::models::ConnectorBindingRecord, String> {
+    run_blocking(&state, move |state| {
+        crate::connectors::upsert_connector_binding_impl(&state, input)
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn delete_connector_binding(
+    state: State<'_, AppState>,
+    binding_id: String,
+) -> Result<bool, String> {
+    run_blocking(&state, move |state| {
+        crate::connectors::delete_connector_binding_impl(&state, &binding_id)
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn list_connector_tools(
+    state: State<'_, AppState>,
+    account_id: String,
+) -> Result<Vec<seri_connectors::ConnectorToolView>, String> {
+    crate::connectors::list_connector_tools_impl(&state, &account_id).await
+}
+
 fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
