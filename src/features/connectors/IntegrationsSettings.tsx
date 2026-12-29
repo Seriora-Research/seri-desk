@@ -1,4 +1,4 @@
-import { Plus, Search, Settings2 } from "lucide-react";
+import { ArrowUpRight, Plus, Search, Settings2 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import type {
   ConnectorAccountView_Serialize,
@@ -47,6 +47,7 @@ export function IntegrationsSettings() {
   const bindings = useAppSelector((s) => s.connectorBindings);
   const loading = useAppSelector((s) => s.connectorsLoading);
   const loadConnectorsOverview = useAppSelector((s) => s.loadConnectorsOverview);
+  const setActiveSettingsSection = useAppSelector((s) => s.setActiveSettingsSection);
 
   const [query, setQuery] = useState("");
   const [category, setCategory] = useState<CategoryFilter>("all");
@@ -285,6 +286,30 @@ export function IntegrationsSettings() {
           </div>
         )}
       </section>
+
+      <div
+        data-testid="integrations-custom-mcp-row"
+        className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--ds-border-color)] pt-4"
+      >
+        <div className="min-w-0">
+          <div className="text-[12.5px] font-medium text-[var(--ds-text-primary)]">
+            Custom MCP Server
+          </div>
+          <p className="text-[11.5px] text-[var(--ds-text-muted)]">
+            Connect local stdio tools, private endpoints, or browse the MCP Registry.
+          </p>
+        </div>
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          data-testid="integrations-open-custom-mcp-btn"
+          onClick={() => setActiveSettingsSection("extensions", "plugins")}
+        >
+          <span>Manage Custom MCP</span>
+          <ArrowUpRight className="h-3.5 w-3.5" strokeWidth={1.6} />
+        </Button>
+      </div>
     </div>
   );
 }

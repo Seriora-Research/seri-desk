@@ -1,0 +1,213 @@
+import { describe, expect, it } from "vitest";
+import type {
+  ConnectorAccountView_Serialize,
+  ConnectorCapabilities,
+  ConnectorDescriptor_Serialize,
+} from "../../bindings/tauri";
+import {
+  findManagedConnectorForMcpServer,
+  findManagedConnectorForMcpUrl,
+  findManagedConnectorForRegistryEntry,
+  normalizeMcpEndpointUrl,
+} from "./mcpOverlap";
+
+function makeCaps(chatChannel = false): ConnectorCapabilities {
+  return {
+    chatChannel,
+    tools: true,
+    triggers: false,
+    remoteApprovals: chatChannel,
+    streamingEdits: false,
+    threads: chatChannel,
+    attachmentsIn: chatChannel,
+    attachmentsOut: chatChannel,
+    reactions: false,
+  };
+}
+
+function makeMcpDescriptor(
+  id: string,
+  displayName: string,
+  mcpEndpointUrl: string,
+  options?: { readonlyEndpointUrl?: string | null; chatChannel?: boolean },
+): ConnectorDescriptor_Serialize {
+  const caps = makeCaps(options?.chatChannel ?? false);
+  return {
+    id,
+    displayName,
+    tagline: `${displayName} tools`,
+    category: "productivity",
+    backend: options?.chatChannel ? "hybrid" : "mcp-remote",
+    iconKey: id,
+    docsUrl: null,
+    capabilities: caps,
+    authModes: [
+      {
+        id: "mcp-oauth",
+        label: "1-Click OAuth",
+        badge: "Recommended",
+        description: `Connect ${displayName}`,
+        unlockedCapabilities: makeCaps(false),
+        flow: {
+          kind: "mcp-oauth",
+          mcpEndpointUrl,
+          readonlyEndpointUrl: options?.readonlyEndpointUrl ?? null,
+          fallbackScopes: [],
+          scopesSummary: [],
+        },
+      },
+    ],
+    accountConfigSchema: [],
+    bindingConfigSchema: [],
+  };
+}
+
+function makeAccount(
+  connectorId: string,
+  authKind = "mcp-oauth",
+  status: ConnectorAccountView_Serialize["status"] = "connected",
+  enabled = true,
+): ConnectorAccountView_Serialize {
+  return {
+    id: `acc-${connectorId}-${authKind}`,
+    connectorId,
+    label: connectorId,
+    authKind,
+    maskedHint: null,
+    externalIdentityJson: "{}",
+    configJson: "{}",
+    enabled,
+    status,
+    lastError: null,
+    createdAtMs: 1,
+    updatedAtMs: 1,
+  };
+}
+
+const DESCRIPTORS: ConnectorDescriptor_Serialize[] = [
+  makeMcpDescriptor("linear", "Linear", "https://mcp.linear.app/mcp", {
+    readonlyEndpointUrl: "https://mcp.linear.app/mcp/readonly",
+  }),
+  makeMcpDescriptor("notion", "Notion", "https://mcp.notion.com/mcp"),
+  makeMcpDescriptor("github", "GitHub", "https://api.githubcopilot.com/mcp/"),
+  makeMcpDescriptor("sentry", "Sentry", "https://mcp.sentry.dev/mcp"),
+  makeMcpDescriptor("slack", "Slack", "https://mcp.slack.com/mcp", { chatChannel: true }),
+  makeMcpDescriptor("figma", "Figma", "https://mcp.figma.com/mcp"),
+];
+
+describe("mcpOverlap generic descriptor matching", () => {
+  it("normalizes endpoints across case, trailing slashes, query params, and /readonly", () => {
+    expect(normalizeMcpEndpointUrl("https://MCP.LINEAR.APP/mcp/readonly/?foo=bar")).toBe(
+      "https://mcp.linear.app/mcp",
+    );
+    expect(normalizeMcpEndpointUrl("https://api.githubcopilot.com/mcp/")).toBe(
+      "https://api.githubcopilot.com/mcp",
+    );
+    expect(normalizeMcpEndpointUrl("not-a-url")).toBeNull();
+    expect(normalizeMcpEndpointUrl("ftp://mcp.linear.app/mcp")).toBeNull();
+  });
+
+  it("matches every MCP-backed connector dynamically including future descriptors", () => {
+    expect(
+      findManagedConnectorForMcpUrl("https://mcp.linear.app/mcp", DESCRIPTORS, [])?.descriptor.id,
+    ).toBe("linear");
+    expect(
+      findManagedConnectorForMcpUrl("https://mcp.linear.app/mcp/readonly", DESCRIPTORS, [])
+        ?.descriptor.id,
+    ).toBe("linear");
+    expect(
+      findManagedConnectorForMcpUrl("https://mcp.linear.app/sse", DESCRIPTORS, [])?.descriptor.id,
+    ).toBe("linear");
+    expect(
+      findManagedConnectorForMcpUrl("https://mcp.notion.com/sse", DESCRIPTORS, [])?.descriptor.id,
+    ).toBe("notion");
+    expect(
+      findManagedConnectorForMcpUrl("https://api.githubcopilot.com/mcp/x/repos", DESCRIPTORS, [])
+        ?.descriptor.id,
+    ).toBe("github");
+    expect(
+      findManagedConnectorForMcpUrl("https://mcp.sentry.dev/mcp", DESCRIPTORS, [])?.descriptor.id,
+    ).toBe("sentry");
+    expect(
+      findManagedConnectorForMcpUrl("https://mcp.slack.com/mcp", DESCRIPTORS, [])?.descriptor.id,
+    ).toBe("slack");
+    expect(
+      findManagedConnectorForMcpUrl("https://mcp.figma.com/mcp", DESCRIPTORS, [])?.descriptor.id,
+    ).toBe("figma");
+  });
+
+  it("avoids false positives on unrelated endpoints and non-MCP paths on shared API hosts", () => {
+    expect(
+      findManagedConnectorForMcpUrl("https://mcp.context7.com/mcp", DESCRIPTORS, []),
+    ).toBeNull();
+    expect(
+      findManagedConnectorForMcpUrl(
+        "https://api.githubcopilot.com/chat/completions",
+        DESCRIPTORS,
+        [],
+      ),
+    ).toBeNull();
+  });
+
+  it("distinguishes chat-only hybrid accounts and disabled accounts from active tool accounts", () => {
+    const slackSocketOnly = [makeAccount("slack", "socket-mode")];
+    const socketOverlap = findManagedConnectorForMcpUrl(
+      "https://mcp.slack.com/mcp",
+      DESCRIPTORS,
+      slackSocketOnly,
+    );
+    expect(socketOverlap?.descriptor.id).toBe("slack");
+    expect(socketOverlap?.connectedAccount).toBeNull();
+
+    const slackMcp = [makeAccount("slack", "mcp-oauth")];
+    const mcpOverlap = findManagedConnectorForMcpUrl(
+      "https://mcp.slack.com/mcp",
+      DESCRIPTORS,
+      slackMcp,
+    );
+    expect(mcpOverlap?.connectedAccount?.id).toBe("acc-slack-mcp-oauth");
+
+    const disabledLinear = [makeAccount("linear", "mcp-oauth", "paused", false)];
+    expect(
+      findManagedConnectorForMcpUrl("https://mcp.linear.app/mcp", DESCRIPTORS, disabledLinear)
+        ?.connectedAccount,
+    ).toBeNull();
+
+    const linearApiKey = [makeAccount("linear", "api-key")];
+    expect(
+      findManagedConnectorForMcpUrl("https://mcp.linear.app/mcp", DESCRIPTORS, linearApiKey)
+        ?.connectedAccount?.id,
+    ).toBe("acc-linear-api-key");
+  });
+
+  it("detects overlap for HTTP and mcp-remote stdio servers and registry entries", () => {
+    const accounts = [makeAccount("notion", "mcp-oauth")];
+
+    const httpServer = findManagedConnectorForMcpServer(
+      { transportKind: "http", displayTarget: "https://mcp.notion.com/mcp" },
+      DESCRIPTORS,
+      accounts,
+    );
+    expect(httpServer?.descriptor.id).toBe("notion");
+    expect(httpServer?.connectedAccount?.id).toBe("acc-notion-mcp-oauth");
+
+    const stdioProxy = findManagedConnectorForMcpServer(
+      { transportKind: "stdio", displayTarget: "npx -y mcp-remote https://mcp.notion.com/sse" },
+      DESCRIPTORS,
+      accounts,
+    );
+    expect(stdioProxy?.descriptor.id).toBe("notion");
+
+    const regEntry = findManagedConnectorForRegistryEntry(
+      {
+        transportKind: "stdio",
+        url: null,
+        args: ["-y", "mcp-remote", "https://mcp.sentry.dev/mcp"],
+      },
+      DESCRIPTORS,
+      accounts,
+    );
+    expect(regEntry?.descriptor.id).toBe("sentry");
+    expect(regEntry?.connectedAccount).toBeNull();
+  });
+});

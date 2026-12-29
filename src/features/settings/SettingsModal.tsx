@@ -222,11 +222,12 @@ const SETTINGS_CATEGORIES: readonly SettingsCategorySpec[] = [
       {
         id: "extensions",
         label: "Extensions & Tools",
-        subtitle: "Plugins, MCP, Code Intelligence (LSP), Browser, Voice & search routing.",
+        subtitle: "Plugins, Custom MCP, Code Intelligence (LSP), Browser, Voice & search routing.",
         icon: Plug,
         keywords: [
           "plugins",
           "mcp",
+          "custom mcp",
           "hooks",
           "extensions",
           "stdio",

@@ -1,9 +1,10 @@
-import { AlertCircle, Check, Loader2, Lock, Search, X } from "lucide-react";
+import { AlertCircle, ArrowUpRight, Check, Loader2, Lock, Search, X } from "lucide-react";
 import { type FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import type { McpKeyValueInput, McpRegistryServerEntry } from "../../bindings/tauri";
 import { Button, InfoTooltip, Input } from "../../components/ui";
 import { formatError } from "../../lib/ipc";
 import { useAppSelector } from "../../stores/appStore";
+import { findManagedConnectorForRegistryEntry } from "../connectors/mcpOverlap";
 
 export interface McpRegistryBrowserProps {
   onInstalled?: () => void;
@@ -12,8 +13,11 @@ export interface McpRegistryBrowserProps {
 export function McpRegistryBrowser({ onInstalled }: McpRegistryBrowserProps) {
   const activeProjectId = useAppSelector((s) => s.activeProjectId);
   const mcpServers = useAppSelector((s) => s.mcpServers);
+  const connectorDescriptors = useAppSelector((s) => s.connectorDescriptors);
+  const connectorAccounts = useAppSelector((s) => s.connectorAccounts);
   const searchMcpRegistry = useAppSelector((s) => s.searchMcpRegistry);
   const saveUserMcpServer = useAppSelector((s) => s.saveUserMcpServer);
+  const setActiveSettingsSection = useAppSelector((s) => s.setActiveSettingsSection);
 
   const [query, setQuery] = useState("");
   const [entries, setEntries] = useState<McpRegistryServerEntry[]>([]);
@@ -108,7 +112,7 @@ export function McpRegistryBrowser({ onInstalled }: McpRegistryBrowserProps) {
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search MCP servers (e.g. context7, stripe, github, supabase)..."
+            placeholder="Search MCP servers (e.g. context7, stripe, supabase, playwright)..."
             aria-label="Search MCP registry"
             data-testid="mcp-registry-search"
             className="w-full bg-transparent text-xs text-[var(--ds-text-primary)] placeholder:text-[var(--ds-text-muted)] focus:outline-none"
@@ -161,6 +165,11 @@ export function McpRegistryBrowser({ onInstalled }: McpRegistryBrowserProps) {
             const isInstalled = installedNames.has(entry.suggestedName);
             const isConfiguring = configuringName === entry.registryName;
             const isInstalling = installingName === entry.registryName;
+            const overlap = findManagedConnectorForRegistryEntry(
+              entry,
+              connectorDescriptors,
+              connectorAccounts,
+            );
             const target =
               entry.transportKind === "http"
                 ? (entry.url ?? "")
@@ -200,6 +209,47 @@ export function McpRegistryBrowser({ onInstalled }: McpRegistryBrowserProps) {
                       <Check className="h-3.5 w-3.5" strokeWidth={2} />
                       <span>Installed</span>
                     </span>
+                  ) : overlap ? (
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        disabled={isInstalling}
+                        data-testid={`mcp-registry-install-${entry.suggestedName}`}
+                        onClick={() => handleInstallClick(entry)}
+                      >
+                        {isInstalling ? (
+                          <Loader2 className="h-3 w-3 animate-spin" />
+                        ) : isConfiguring ? (
+                          "Cancel"
+                        ) : (
+                          "Manual"
+                        )}
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        size="sm"
+                        data-testid={`mcp-registry-integrations-${entry.suggestedName}`}
+                        onClick={() => setActiveSettingsSection("integrations")}
+                      >
+                        {overlap.connectedAccount ? (
+                          <>
+                            <Check
+                              className="h-3 w-3 text-[var(--ds-success-text)]"
+                              strokeWidth={2}
+                            />
+                            <span>In Integrations</span>
+                          </>
+                        ) : (
+                          <>
+                            <span>Integrations</span>
+                            <ArrowUpRight className="h-3 w-3" strokeWidth={1.7} />
+                          </>
+                        )}
+                      </Button>
+                    </div>
                   ) : (
                     <Button
                       type="button"
