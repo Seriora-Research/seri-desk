@@ -1,3 +1,4 @@
+pub mod discord;
 pub mod slack;
 pub mod telegram;
 pub mod whatsapp;
@@ -10,6 +11,7 @@ pub fn builtin_native_connectors() -> Vec<Arc<dyn Connector>> {
     vec![
         Arc::new(telegram::TelegramConnector::new()),
         Arc::new(slack::SlackConnector::new()),
+        Arc::new(discord::DiscordConnector::new()),
         Arc::new(whatsapp::WhatsAppConnector::new()),
     ]
 }
