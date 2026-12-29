@@ -816,6 +816,8 @@ fn headless_reflex_policy(mut policy: PermissionPolicy) -> PermissionPolicy {
         policy.web_fetch = clamp_ask(policy.web_fetch);
         policy.web_search = clamp_ask(policy.web_search);
         policy.mcp = clamp_ask(policy.mcp);
+        policy.connector_read = clamp_ask(policy.connector_read);
+        policy.connector_write = clamp_ask(policy.connector_write);
     } else if policy.outside_project_write == CategoryAction::Ask {
         policy.outside_project_write = CategoryAction::Deny;
     }

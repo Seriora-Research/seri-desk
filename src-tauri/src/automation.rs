@@ -424,6 +424,8 @@ fn scheduled_permission_policy(
         web_fetch: clamp_category_action(desired_web, project_policy.web_fetch),
         web_search: clamp_category_action(desired_web, project_policy.web_search),
         mcp: CategoryAction::Deny,
+        connector_read: CategoryAction::Deny,
+        connector_write: CategoryAction::Deny,
         shell_prefix_allowlist: Vec::new(),
         project_allowed_tools: Vec::new(),
         deny_rules: project_policy.deny_rules.clone(),
