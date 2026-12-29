@@ -80,7 +80,15 @@ describe("Phase 8 Multi-Session, Mailbox, Worktree & Split View UI", () => {
       "@reviewer",
     );
 
-    // 2. Apply and Discard worktree cleanly from ChatHeader.
+    // Sidebar delete on a worktree session warns about removing the isolated git worktree and preserves on cancel.
+    fireEvent.click(screen.getByRole("button", { name: "Delete Security Reviewer" }));
+    const deleteSessionDialog = await screen.findByTestId("delete-conversation-dialog");
+    expect(deleteSessionDialog).toHaveTextContent(/isolated git worktree and branch/i);
+    fireEvent.click(within(deleteSessionDialog).getByTestId("confirm-dialog-cancel"));
+    expect(screen.queryByTestId("delete-conversation-dialog")).not.toBeInTheDocument();
+    expect(screen.getByTestId(`session-handle-${reviewerSession?.id}`)).toBeInTheDocument();
+
+    // 2. Apply and Discard worktree cleanly from ChatHeader with confirmation guard.
     fireEvent.click(screen.getByTestId("worktree-apply-btn"));
     expect(await screen.findByTestId("worktree-action-notice")).toHaveTextContent("Applied");
 
@@ -91,6 +99,18 @@ describe("Phase 8 Multi-Session, Mailbox, Worktree & Split View UI", () => {
       { timeout: 4000 },
     );
     fireEvent.click(screen.getByTestId("worktree-discard-btn"));
+    const discardDialog = await screen.findByTestId("discard-worktree-dialog");
+    expect(discardDialog).toHaveTextContent("Discard Worktree");
+    expect(discardDialog).toHaveTextContent(/cannot be undone/i);
+    expect(screen.getByTestId("worktree-header-bar")).toBeInTheDocument();
+
+    fireEvent.click(within(discardDialog).getByTestId("confirm-dialog-cancel"));
+    expect(screen.queryByTestId("discard-worktree-dialog")).not.toBeInTheDocument();
+    expect(screen.getByTestId("worktree-header-bar")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId("worktree-discard-btn"));
+    const confirmDiscardDialog = await screen.findByTestId("discard-worktree-dialog");
+    fireEvent.click(within(confirmDiscardDialog).getByTestId("confirm-dialog-confirm"));
     await waitFor(() => {
       expect(screen.queryByTestId("worktree-header-bar")).toBeNull();
     });

@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import { memo, useEffect, useRef, useState } from "react";
 import type { SwarmRunStatus, SwarmWorkerStatus } from "../../bindings/tauri";
+import { ConfirmDialog } from "../../components/ui";
 import { useAppSelector, useLiveStreamSelector } from "../../stores/appStore";
 import { formatDurationMs, formatTokens } from "../arena/arenaModels";
 import { DiffViewer } from "../artifacts/DiffViewer";
@@ -68,6 +69,7 @@ export const SwarmInlinePanel = memo(function SwarmInlinePanel({
   const [showAllMail, setShowAllMail] = useState(false);
   const [diffOpen, setDiffOpen] = useState(false);
   const [stopping, setStopping] = useState(false);
+  const [discardConfirmOpen, setDiscardConfirmOpen] = useState(false);
   const diffRef = useRef<HTMLDivElement>(null);
 
   const isActive = run ? isSwarmActiveStatus(run.status) : false;
@@ -75,6 +77,12 @@ export const SwarmInlinePanel = memo(function SwarmInlinePanel({
   useEffect(() => {
     if (!isActive) setStopping(false);
   }, [isActive]);
+
+  useEffect(() => {
+    if (!run || isActive) {
+      setDiscardConfirmOpen(false);
+    }
+  }, [run, isActive]);
 
   useEffect(() => {
     if (!diffOpen) return;
@@ -165,7 +173,7 @@ export const SwarmInlinePanel = memo(function SwarmInlinePanel({
               <button
                 type="button"
                 data-testid="swarm-discard-btn"
-                onClick={() => void discardSwarmRun(sessionId)}
+                onClick={() => setDiscardConfirmOpen(true)}
                 className="ds-focus-ring inline-flex cursor-pointer items-center gap-1 rounded-[6px] px-1.5 py-0.5 text-[11.5px] text-[var(--ds-text-muted)] transition-colors hover:bg-[var(--ds-danger-bg)] hover:text-[var(--ds-danger-text)]"
               >
                 <Trash2 className="h-3 w-3" strokeWidth={1.6} />
@@ -414,6 +422,24 @@ export const SwarmInlinePanel = memo(function SwarmInlinePanel({
           )}
         </div>
       )}
+
+      <ConfirmDialog
+        open={discardConfirmOpen && Boolean(run) && !isActive}
+        testId="discard-swarm-dialog"
+        title="Discard Swarm Run"
+        description="Are you sure you want to discard this Swarm run and all worker changes? This action cannot be undone."
+        confirmLabel="Discard"
+        confirmAriaLabel="Confirm discard Swarm run"
+        busy={applying}
+        onCancel={() => setDiscardConfirmOpen(false)}
+        onConfirm={async () => {
+          try {
+            await discardSwarmRun(sessionId);
+          } finally {
+            setDiscardConfirmOpen(false);
+          }
+        }}
+      />
     </section>
   );
 });

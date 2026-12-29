@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { App } from "../../App";
 import { createPreviewClient } from "../../lib/previewClient";
@@ -92,6 +92,26 @@ describe("Phase 14 Persistent Mode — 1-step slash, defaults modal, inline time
     expect(screen.queryByTestId("persistent-goal-input")).not.toBeInTheDocument();
     expect(screen.queryByTestId("persistent-start-btn")).not.toBeInTheDocument();
     expect(screen.getByTestId("persistent-save-defaults-btn")).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => {
+      expect(screen.queryByTestId("persistent-modal")).not.toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByTestId("persistent-discard-btn"));
+    const discardDialog = await screen.findByTestId("discard-persistent-dialog");
+    expect(discardDialog).toHaveTextContent("Discard Persistent Run");
+    expect(screen.getByTestId("persistent-inline-panel")).toBeInTheDocument();
+
+    fireEvent.click(within(discardDialog).getByTestId("confirm-dialog-cancel"));
+    expect(screen.queryByTestId("discard-persistent-dialog")).not.toBeInTheDocument();
+    expect(screen.getByTestId("persistent-inline-panel")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId("persistent-discard-btn"));
+    const confirmDiscardDialog = await screen.findByTestId("discard-persistent-dialog");
+    fireEvent.click(within(confirmDiscardDialog).getByTestId("confirm-dialog-confirm"));
+    await waitFor(() => {
+      expect(screen.queryByTestId("persistent-inline-panel")).not.toBeInTheDocument();
+    });
   });
 
   it("launches 1-step via /persistent <goal> and supports mid-run steering via composer", async () => {

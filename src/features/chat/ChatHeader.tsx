@@ -25,7 +25,7 @@ import {
 } from "lucide-react";
 import { type FormEvent, memo, useEffect, useRef, useState } from "react";
 import { SeriLogo } from "../../components/SeriLogo";
-import { Modal } from "../../components/ui";
+import { ConfirmDialog, Modal } from "../../components/ui";
 import { useAppSelector } from "../../stores/appStore";
 import { effectiveContextWindow, formatTokenCount } from "./chatModels";
 
@@ -104,6 +104,7 @@ export const ChatHeader = memo(function ChatHeader() {
   const [compactStatus, setCompactStatus] = useState<string | null>(null);
   const [worktreeNotice, setWorktreeNotice] = useState<string | null>(null);
   const [worktreeBusy, setWorktreeBusy] = useState(false);
+  const [discardWorktreeOpen, setDiscardWorktreeOpen] = useState(false);
   const [actionsMenuOpen, setActionsMenuOpen] = useState(false);
   const [recoveryMenuOpen, setRecoveryMenuOpen] = useState(false);
   const [recoveryBusyId, setRecoveryBusyId] = useState<string | null>(null);
@@ -206,7 +207,10 @@ export const ChatHeader = memo(function ChatHeader() {
   const messageCount = transcript?.messages.length ?? 0;
 
   useEffect(() => {
-    if (!activeWorktreeId) return;
+    if (!activeWorktreeId) {
+      setDiscardWorktreeOpen(false);
+      return;
+    }
     if (!isStreaming && messageCount >= 0) {
       void refreshWorktreeStatus(activeWorktreeId);
     }
@@ -443,6 +447,7 @@ export const ChatHeader = memo(function ChatHeader() {
       await discardSessionWorktree(activeWorktreeId);
     } finally {
       setWorktreeBusy(false);
+      setDiscardWorktreeOpen(false);
     }
   };
 
@@ -1009,7 +1014,7 @@ export const ChatHeader = memo(function ChatHeader() {
                       data-testid="worktree-discard-btn"
                       disabled={worktreeBusy || isStreaming}
                       title="Delete isolated worktree and branch"
-                      onClick={() => void handleDiscardWorktree()}
+                      onClick={() => setDiscardWorktreeOpen(true)}
                       className="rounded-[4px] px-1.5 py-0.5 text-[10.5px] font-medium text-[var(--ds-danger-text)] transition-colors hover:bg-[var(--ds-bg-hover)] disabled:opacity-40"
                     >
                       Discard
@@ -1323,6 +1328,17 @@ export const ChatHeader = memo(function ChatHeader() {
           </div>
         </form>
       </Modal>
+      <ConfirmDialog
+        open={discardWorktreeOpen && Boolean(activeWorktreeId)}
+        testId="discard-worktree-dialog"
+        title="Discard Worktree"
+        description={`Are you sure you want to discard "${activeSession?.worktreeBranch ?? "worktree"}"? Unapplied changes in this isolated worktree and branch will be lost. This action cannot be undone.`}
+        confirmLabel="Discard"
+        confirmAriaLabel={`Confirm discard ${activeSession?.worktreeBranch ?? "worktree"}`}
+        busy={worktreeBusy}
+        onCancel={() => setDiscardWorktreeOpen(false)}
+        onConfirm={handleDiscardWorktree}
+      />
     </header>
   );
 });

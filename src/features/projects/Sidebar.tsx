@@ -22,6 +22,7 @@ import {
 } from "lucide-react";
 import { memo, useCallback, useMemo, useRef, useState } from "react";
 import type { Project, SessionSummary } from "../../bindings/tauri";
+import { ConfirmDialog } from "../../components/ui";
 import { GENERAL_PROJECT_ID } from "../../lib/ipc";
 import { RelativeTime } from "../../lib/relativeTime";
 import { useTheme } from "../../lib/theme";
@@ -61,6 +62,22 @@ function WorkingDotsIcon() {
   );
 }
 
+interface PendingSessionDelete {
+  session: SessionSummary;
+  isWorking: boolean;
+}
+
+function buildDeleteSessionWarning(target: PendingSessionDelete): string {
+  let message = `Are you sure you want to delete "${target.session.title}"? This action cannot be undone.`;
+  if (target.session.workspaceMode === "worktree") {
+    message += " Its isolated git worktree and branch will also be removed.";
+  }
+  if (target.isWorking) {
+    message += " The active run will be stopped.";
+  }
+  return message;
+}
+
 interface SidebarSessionRowProps {
   session: SessionSummary;
   indented: boolean;
@@ -72,7 +89,7 @@ interface SidebarSessionRowProps {
   unreadMail: number;
   onSelect: (sessionId: string, projectId: string) => Promise<void>;
   onSetSplit: (sessionId: string | null) => Promise<void>;
-  onDelete: (sessionId: string) => Promise<boolean>;
+  onRequestDelete: (target: PendingSessionDelete) => void;
 }
 
 const SidebarSessionRow = memo(function SidebarSessionRow({
@@ -86,7 +103,7 @@ const SidebarSessionRow = memo(function SidebarSessionRow({
   unreadMail,
   onSelect,
   onSetSplit,
-  onDelete,
+  onRequestDelete,
 }: SidebarSessionRowProps) {
   const isArenaSession = session.title.startsWith("Arena · ");
   const isPersistentSession = session.title.startsWith("Persistent · ");
@@ -231,7 +248,7 @@ const SidebarSessionRow = memo(function SidebarSessionRow({
           aria-label={`Delete ${session.title}`}
           onClick={(event) => {
             event.stopPropagation();
-            void onDelete(session.id);
+            onRequestDelete({ session, isWorking });
           }}
           className="ds-focus-ring rounded-[4px] p-1 text-[var(--ds-text-muted)] transition-colors hover:bg-[var(--ds-danger-bg)] hover:text-[var(--ds-danger-text)]"
         >
@@ -249,7 +266,7 @@ interface SidebarSessionTreeProps {
   emptyFallback?: boolean;
   onSelect: (sessionId: string, projectId: string) => Promise<void>;
   onSetSplit: (sessionId: string | null) => Promise<void>;
-  onDelete: (sessionId: string) => Promise<boolean>;
+  onRequestDelete: (target: PendingSessionDelete) => void;
 }
 
 const SidebarSessionTree = memo(function SidebarSessionTree({
@@ -259,7 +276,7 @@ const SidebarSessionTree = memo(function SidebarSessionTree({
   emptyFallback = false,
   onSelect,
   onSetSplit,
-  onDelete,
+  onRequestDelete,
 }: SidebarSessionTreeProps) {
   const sessions = useAppSelector((s) => s.sessionsByProject[projectId] ?? EMPTY_SESSIONS);
   const projectActiveSessionId = useAppSelector((s) =>
@@ -364,7 +381,7 @@ const SidebarSessionTree = memo(function SidebarSessionTree({
       unreadMail={session.unreadMailCount ?? 0}
       onSelect={onSelect}
       onSetSplit={onSetSplit}
-      onDelete={onDelete}
+      onRequestDelete={onRequestDelete}
     />
   );
 
@@ -422,7 +439,7 @@ interface SidebarProjectSectionProps {
   onNewChat: (projectId: string) => void;
   onSelectSession: (sessionId: string, projectId: string) => Promise<void>;
   onSetSplitSessionId: (sessionId: string | null) => Promise<void>;
-  onDeleteSession: (sessionId: string) => Promise<boolean>;
+  onRequestDeleteSession: (target: PendingSessionDelete) => void;
 }
 
 const SidebarProjectSection = memo(function SidebarProjectSection({
@@ -433,7 +450,7 @@ const SidebarProjectSection = memo(function SidebarProjectSection({
   onNewChat,
   onSelectSession,
   onSetSplitSessionId,
-  onDeleteSession,
+  onRequestDeleteSession,
 }: SidebarProjectSectionProps) {
   return (
     <div className="flex flex-col gap-0.5">
@@ -484,7 +501,7 @@ const SidebarProjectSection = memo(function SidebarProjectSection({
           testId={`project-sessions-${project.id}`}
           onSelect={onSelectSession}
           onSetSplit={onSetSplitSessionId}
-          onDelete={onDeleteSession}
+          onRequestDelete={onRequestDeleteSession}
         />
       )}
     </div>
@@ -796,6 +813,22 @@ export const Sidebar = memo(function Sidebar() {
   const [projectsSectionOpen, setProjectsSectionOpen] = useState(true);
   const [conversationsSectionOpen, setConversationsSectionOpen] = useState(true);
   const [collapsedProjects, setCollapsedProjects] = useState<Record<string, boolean>>({});
+  const [pendingDelete, setPendingDelete] = useState<PendingSessionDelete | null>(null);
+
+  const handleRequestDeleteSession = useCallback((target: PendingSessionDelete) => {
+    setPendingDelete(target);
+  }, []);
+
+  const handleConfirmDeleteSession = useCallback(async () => {
+    if (!pendingDelete) {
+      return;
+    }
+    try {
+      await deleteSession(pendingDelete.session.id);
+    } finally {
+      setPendingDelete(null);
+    }
+  }, [deleteSession, pendingDelete]);
 
   const activeProjectIdRef = useRef(activeProjectId);
   activeProjectIdRef.current = activeProjectId;
@@ -946,7 +979,7 @@ export const Sidebar = memo(function Sidebar() {
                         onNewChat={handleProjectNewChat}
                         onSelectSession={selectSession}
                         onSetSplitSessionId={setSplitSessionId}
-                        onDeleteSession={deleteSession}
+                        onRequestDeleteSession={handleRequestDeleteSession}
                       />
                     ))
                   )}
@@ -1004,7 +1037,7 @@ export const Sidebar = memo(function Sidebar() {
                     emptyFallback
                     onSelect={selectSession}
                     onSetSplit={setSplitSessionId}
-                    onDelete={deleteSession}
+                    onRequestDelete={handleRequestDeleteSession}
                   />
                 </div>
               )}
@@ -1065,6 +1098,21 @@ export const Sidebar = memo(function Sidebar() {
           </div>
         </div>
       )}
+
+      <ConfirmDialog
+        open={pendingDelete !== null}
+        testId="delete-conversation-dialog"
+        title="Delete Conversation"
+        description={pendingDelete ? buildDeleteSessionWarning(pendingDelete) : ""}
+        confirmLabel="Delete"
+        confirmAriaLabel={
+          pendingDelete
+            ? `Confirm delete ${pendingDelete.session.title}`
+            : "Confirm delete conversation"
+        }
+        onCancel={() => setPendingDelete(null)}
+        onConfirm={handleConfirmDeleteSession}
+      />
     </aside>
   );
 });

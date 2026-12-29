@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { App } from "../../App";
 import { createPreviewClient } from "../../lib/previewClient";
@@ -167,6 +167,22 @@ describe("Phase 13 Multi-Model Arena — Autonomous Inline Flow & Defaults", () 
       (s) => s.id === activeSid,
     );
     expect(session?.title).toBe("Arena · Compare caching strategies");
+
+    fireEvent.click(screen.getByTestId("arena-inline-discard-btn"));
+    const discardDialog = await screen.findByTestId("discard-arena-dialog");
+    expect(discardDialog).toHaveTextContent("Discard Arena Run");
+    expect(screen.getByTestId("arena-inline-panel")).toBeInTheDocument();
+
+    fireEvent.click(within(discardDialog).getByTestId("confirm-dialog-cancel"));
+    expect(screen.queryByTestId("discard-arena-dialog")).not.toBeInTheDocument();
+    expect(screen.getByTestId("arena-inline-panel")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId("arena-inline-discard-btn"));
+    const confirmDiscardDialog = await screen.findByTestId("discard-arena-dialog");
+    fireEvent.click(within(confirmDiscardDialog).getByTestId("confirm-dialog-confirm"));
+    await waitFor(() => {
+      expect(screen.queryByTestId("arena-inline-panel")).not.toBeInTheDocument();
+    });
   });
 
   it("opens Arena configurator modal when typing bare /arena without arguments", async () => {
