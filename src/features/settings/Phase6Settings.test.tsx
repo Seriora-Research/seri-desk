@@ -24,6 +24,13 @@ const SAMPLE_SCHEDULE: ScheduleRecord_Serialize = {
   allowWebTools: false,
   retentionDays: 30,
   maxDurationSeconds: 300,
+  misfirePolicy: "catch-up-once",
+  misfireWindowSeconds: 43_200,
+  modelProvider: null,
+  modelId: null,
+  credentialKind: null,
+  credentialId: null,
+  reasoningEffort: null,
   enabled: false,
   phase: "idle",
   nextRunAtMs: null,
@@ -385,7 +392,8 @@ describe("Phase 6 Settings: Automations, Hooks Trust Review, and Diagnostics", (
       diagnosticsReport: SAMPLE_DIAGNOSTICS,
       desktopPreferences: {
         notificationsEnabled: true,
-        trayEnabled: false,
+        trayEnabled: true,
+        autostartEnabled: true,
         quickLauncherShortcut: null,
         autoUpdateOnStartup: true,
         autoResumeInterruptedTasks: true,
@@ -442,15 +450,18 @@ describe("Phase 6 Settings: Automations, Hooks Trust Review, and Diagnostics", (
     const polishCard = within(generalSection).getByTestId("desktop-polish-card");
     const notifToggle = within(polishCard).getByTestId("pref-notifications-toggle");
     const trayToggle = within(polishCard).getByTestId("pref-tray-toggle");
+    const autostartToggle = within(polishCard).getByTestId("pref-autostart-toggle");
     const autoUpdateToggle = within(polishCard).getByTestId("general-auto-update-toggle");
     const autoResumeToggle = within(polishCard).getByTestId("general-auto-resume-toggle");
     expect(notifToggle).toHaveAttribute("aria-pressed", "true");
-    expect(trayToggle).toHaveAttribute("aria-pressed", "false");
+    expect(trayToggle).toHaveAttribute("aria-pressed", "true");
+    expect(autostartToggle).toHaveAttribute("aria-pressed", "true");
     expect(autoUpdateToggle).toHaveAttribute("aria-pressed", "true");
     expect(autoResumeToggle).toHaveAttribute("aria-pressed", "true");
 
     fireEvent.click(notifToggle);
     fireEvent.click(trayToggle);
+    fireEvent.click(autostartToggle);
     fireEvent.click(autoUpdateToggle);
     fireEvent.click(autoResumeToggle);
 
@@ -461,7 +472,11 @@ describe("Phase 6 Settings: Automations, Hooks Trust Review, and Diagnostics", (
       );
       expect(within(polishCard).getByTestId("pref-tray-toggle")).toHaveAttribute(
         "aria-pressed",
-        "true",
+        "false",
+      );
+      expect(within(polishCard).getByTestId("pref-autostart-toggle")).toHaveAttribute(
+        "aria-pressed",
+        "false",
       );
       expect(within(polishCard).getByTestId("general-auto-update-toggle")).toHaveAttribute(
         "aria-pressed",
@@ -471,6 +486,8 @@ describe("Phase 6 Settings: Automations, Hooks Trust Review, and Diagnostics", (
         "aria-pressed",
         "false",
       );
+      expect((await client.getDesktopPreferences()).trayEnabled).toBe(false);
+      expect((await client.getDesktopPreferences()).autostartEnabled).toBe(false);
       expect((await client.getDesktopPreferences()).autoUpdateOnStartup).toBe(false);
       expect((await client.getDesktopPreferences()).autoResumeInterruptedTasks).toBe(false);
     });

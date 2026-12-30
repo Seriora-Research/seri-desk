@@ -118,6 +118,8 @@ export const commands = {
 	pauseSchedule: (id: string, reason: string | null, options?: InvokeOptions) => __TAURI_INVOKE<ScheduleRecord_Serialize>("pause_schedule", { id, reason }, options),
 	resumeSchedule: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<ScheduleRecord_Serialize>("resume_schedule", { id }, options),
 	runScheduleNow: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<ScheduleRunRecord_Serialize>("run_schedule_now", { id }, options),
+	cancelScheduleRun: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("cancel_schedule_run", { id }, options),
+	promoteAutomationSession: (sessionId: string, options?: InvokeOptions) => __TAURI_INVOKE<SessionSummary_Serialize>("promote_automation_session", { sessionId }, options),
 	listScheduleRuns: (scheduleId: string, limit: number | null, options?: InvokeOptions) => __TAURI_INVOKE<ScheduleRunRecord_Serialize[]>("list_schedule_runs", { scheduleId, limit }, options),
 	listProjectHooks: (projectId: string, options?: InvokeOptions) => __TAURI_INVOKE<HooksTrustStatusView_Serialize[]>("list_project_hooks", { projectId }, options),
 	approveHooksDir: (projectId: string, dirPath: string, options?: InvokeOptions) => __TAURI_INVOKE<HooksTrustStatusView_Serialize>("approve_hooks_dir", { projectId, dirPath }, options),
@@ -1163,6 +1165,13 @@ export type CreateScheduleInput_Deserialize = {
 	allowWebTools: boolean,
 	retentionDays?: number | null,
 	maxDurationSeconds?: number | null,
+	misfirePolicy?: ScheduleMisfirePolicy | null,
+	misfireWindowSeconds?: number | null,
+	modelProvider?: string | null,
+	modelId?: string | null,
+	credentialKind?: string | null,
+	credentialId?: string | null,
+	reasoningEffort?: string | null,
 	enabled?: boolean | null,
 	nextRunAtMs?: number | null,
 };
@@ -1179,6 +1188,13 @@ export type CreateScheduleInput_Serialize = {
 	allowWebTools: boolean,
 	retentionDays: number | null,
 	maxDurationSeconds: number | null,
+	misfirePolicy: ScheduleMisfirePolicy | null,
+	misfireWindowSeconds: number | null,
+	modelProvider: string | null,
+	modelId: string | null,
+	credentialKind: string | null,
+	credentialId: string | null,
+	reasoningEffort: string | null,
 	enabled: boolean | null,
 	nextRunAtMs: number | null,
 };
@@ -1247,7 +1263,8 @@ export type DesktopPreferences = DesktopPreferences_Serialize | DesktopPreferenc
 
 export type DesktopPreferences_Deserialize = {
 	notificationsEnabled: boolean,
-	trayEnabled: boolean,
+	trayEnabled?: boolean,
+	autostartEnabled?: boolean,
 	quickLauncherShortcut?: string | null,
 	autoUpdateOnStartup?: boolean,
 	autoResumeInterruptedTasks?: boolean,
@@ -1256,6 +1273,7 @@ export type DesktopPreferences_Deserialize = {
 export type DesktopPreferences_Serialize = {
 	notificationsEnabled: boolean,
 	trayEnabled: boolean,
+	autostartEnabled: boolean,
 	quickLauncherShortcut: string | null,
 	autoUpdateOnStartup: boolean,
 	autoResumeInterruptedTasks: boolean,
@@ -3035,6 +3053,8 @@ export type SaveWebSearchConfigInput_Serialize = {
 
 export type ScheduleCadenceKind = "once" | "interval" | "cron";
 
+export type ScheduleMisfirePolicy = "catch-up-once" | "skip-missed";
+
 export type SchedulePhase = "idle" | "claimed" | "firing";
 
 export type ScheduleRecord = ScheduleRecord_Serialize | ScheduleRecord_Deserialize;
@@ -3052,6 +3072,13 @@ export type ScheduleRecord_Deserialize = {
 	allowWebTools: boolean,
 	retentionDays: number,
 	maxDurationSeconds: number,
+	misfirePolicy?: ScheduleMisfirePolicy,
+	misfireWindowSeconds?: number,
+	modelProvider?: string | null,
+	modelId?: string | null,
+	credentialKind?: string | null,
+	credentialId?: string | null,
+	reasoningEffort?: string | null,
 	enabled: boolean,
 	phase: SchedulePhase,
 	nextRunAtMs?: number | null,
@@ -3076,6 +3103,13 @@ export type ScheduleRecord_Serialize = {
 	allowWebTools: boolean,
 	retentionDays: number,
 	maxDurationSeconds: number,
+	misfirePolicy: ScheduleMisfirePolicy,
+	misfireWindowSeconds: number,
+	modelProvider: string | null,
+	modelId: string | null,
+	credentialKind: string | null,
+	credentialId: string | null,
+	reasoningEffort: string | null,
 	enabled: boolean,
 	phase: SchedulePhase,
 	nextRunAtMs: number | null,
@@ -3095,10 +3129,16 @@ export type ScheduleRunRecord_Deserialize = {
 	projectId: string,
 	sessionId?: string | null,
 	status: ScheduleRunStatus,
+	triggerReason?: ScheduleRunTriggerReason,
 	startedAtMs: number,
 	finishedAtMs?: number | null,
 	summary?: string | null,
 	error?: string | null,
+	inputTokens?: number,
+	outputTokens?: number,
+	costUsd?: number | null,
+	slotScheduledAtMs?: number | null,
+	dedupeHash?: string | null,
 	createdAtMs: number,
 };
 
@@ -3108,14 +3148,22 @@ export type ScheduleRunRecord_Serialize = {
 	projectId: string,
 	sessionId: string | null,
 	status: ScheduleRunStatus,
+	triggerReason: ScheduleRunTriggerReason,
 	startedAtMs: number,
 	finishedAtMs: number | null,
 	summary: string | null,
 	error: string | null,
+	inputTokens: number,
+	outputTokens: number,
+	costUsd: number | null,
+	slotScheduledAtMs: number | null,
+	dedupeHash: string | null,
 	createdAtMs: number,
 };
 
-export type ScheduleRunStatus = "claimed" | "running" | "ok" | "timed-out" | "failed" | "paused";
+export type ScheduleRunStatus = "claimed" | "running" | "ok" | "timed-out" | "failed" | "paused" | "skipped";
+
+export type ScheduleRunTriggerReason = "scheduled" | "catch-up" | "manual";
 
 export type ScheduleTargetKind = "prompt" | "reflex";
 
@@ -3870,6 +3918,14 @@ export type UpdateScheduleInput_Deserialize = {
 	allowWebTools?: boolean | null,
 	retentionDays?: number | null,
 	maxDurationSeconds?: number | null,
+	misfirePolicy?: ScheduleMisfirePolicy | null,
+	misfireWindowSeconds?: number | null,
+	modelProvider?: string | null,
+	modelId?: string | null,
+	credentialKind?: string | null,
+	credentialId?: string | null,
+	reasoningEffort?: string | null,
+	clearModelRoute?: boolean | null,
 	enabled?: boolean | null,
 	nextRunAtMs?: number | null,
 };
@@ -3885,6 +3941,14 @@ export type UpdateScheduleInput_Serialize = {
 	allowWebTools: boolean | null,
 	retentionDays: number | null,
 	maxDurationSeconds: number | null,
+	misfirePolicy: ScheduleMisfirePolicy | null,
+	misfireWindowSeconds: number | null,
+	modelProvider: string | null,
+	modelId: string | null,
+	credentialKind: string | null,
+	credentialId: string | null,
+	reasoningEffort: string | null,
+	clearModelRoute: boolean | null,
 	enabled: boolean | null,
 	nextRunAtMs: number | null,
 };

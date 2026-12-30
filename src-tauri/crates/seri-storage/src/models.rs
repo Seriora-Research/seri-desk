@@ -919,10 +919,13 @@ pub struct UpsertMcpTrustInput {
     pub catalog_json: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, specta::Type)]
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, specta::Type,
+)]
 #[serde(rename_all = "lowercase")]
 pub enum ScheduleCadenceKind {
     Once,
+    #[default]
     Interval,
     Cron,
 }
@@ -973,15 +976,19 @@ impl SchedulePhase {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, specta::Type)]
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, specta::Type,
+)]
 #[serde(rename_all = "kebab-case")]
 pub enum ScheduleRunStatus {
     Claimed,
     Running,
+    #[default]
     Ok,
     TimedOut,
     Failed,
     Paused,
+    Skipped,
 }
 
 impl ScheduleRunStatus {
@@ -993,6 +1000,7 @@ impl ScheduleRunStatus {
             Self::TimedOut => "timed-out",
             Self::Failed => "failed",
             Self::Paused => "paused",
+            Self::Skipped => "skipped",
         }
     }
 
@@ -1004,6 +1012,64 @@ impl ScheduleRunStatus {
             "timed-out" => Some(Self::TimedOut),
             "failed" => Some(Self::Failed),
             "paused" => Some(Self::Paused),
+            "skipped" => Some(Self::Skipped),
+            _ => None,
+        }
+    }
+}
+
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, specta::Type,
+)]
+#[serde(rename_all = "kebab-case")]
+pub enum ScheduleMisfirePolicy {
+    #[default]
+    CatchUpOnce,
+    SkipMissed,
+}
+
+impl ScheduleMisfirePolicy {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::CatchUpOnce => "catch-up-once",
+            Self::SkipMissed => "skip-missed",
+        }
+    }
+
+    pub fn from_db_str(value: &str) -> Option<Self> {
+        match value {
+            "catch-up-once" => Some(Self::CatchUpOnce),
+            "skip-missed" => Some(Self::SkipMissed),
+            _ => None,
+        }
+    }
+}
+
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, specta::Type,
+)]
+#[serde(rename_all = "kebab-case")]
+pub enum ScheduleRunTriggerReason {
+    #[default]
+    Scheduled,
+    CatchUp,
+    Manual,
+}
+
+impl ScheduleRunTriggerReason {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Scheduled => "scheduled",
+            Self::CatchUp => "catch-up",
+            Self::Manual => "manual",
+        }
+    }
+
+    pub fn from_db_str(value: &str) -> Option<Self> {
+        match value {
+            "scheduled" => Some(Self::Scheduled),
+            "catch-up" => Some(Self::CatchUp),
+            "manual" => Some(Self::Manual),
             _ => None,
         }
     }
@@ -1053,6 +1119,20 @@ pub struct ScheduleRecord {
     pub allow_web_tools: bool,
     pub retention_days: u32,
     pub max_duration_seconds: u32,
+    #[serde(default)]
+    pub misfire_policy: ScheduleMisfirePolicy,
+    #[serde(default = "default_misfire_window_seconds")]
+    pub misfire_window_seconds: u32,
+    #[serde(default)]
+    pub model_provider: Option<String>,
+    #[serde(default)]
+    pub model_id: Option<String>,
+    #[serde(default)]
+    pub credential_kind: Option<String>,
+    #[serde(default)]
+    pub credential_id: Option<String>,
+    #[serde(default)]
+    pub reasoning_effort: Option<String>,
     pub enabled: bool,
     pub phase: SchedulePhase,
     #[specta(type = Option<Number>)]
@@ -1069,7 +1149,11 @@ pub struct ScheduleRecord {
     pub updated_at_ms: i64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+fn default_misfire_window_seconds() -> u32 {
+    43_200
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct CreateScheduleInput {
     pub project_id: String,
@@ -1086,6 +1170,20 @@ pub struct CreateScheduleInput {
     pub allow_web_tools: bool,
     pub retention_days: Option<u32>,
     pub max_duration_seconds: Option<u32>,
+    #[serde(default)]
+    pub misfire_policy: Option<ScheduleMisfirePolicy>,
+    #[serde(default)]
+    pub misfire_window_seconds: Option<u32>,
+    #[serde(default)]
+    pub model_provider: Option<String>,
+    #[serde(default)]
+    pub model_id: Option<String>,
+    #[serde(default)]
+    pub credential_kind: Option<String>,
+    #[serde(default)]
+    pub credential_id: Option<String>,
+    #[serde(default)]
+    pub reasoning_effort: Option<String>,
     pub enabled: Option<bool>,
     #[specta(type = Option<Number>)]
     pub next_run_at_ms: Option<i64>,
@@ -1104,6 +1202,22 @@ pub struct UpdateScheduleInput {
     pub allow_web_tools: Option<bool>,
     pub retention_days: Option<u32>,
     pub max_duration_seconds: Option<u32>,
+    #[serde(default)]
+    pub misfire_policy: Option<ScheduleMisfirePolicy>,
+    #[serde(default)]
+    pub misfire_window_seconds: Option<u32>,
+    #[serde(default)]
+    pub model_provider: Option<String>,
+    #[serde(default)]
+    pub model_id: Option<String>,
+    #[serde(default)]
+    pub credential_kind: Option<String>,
+    #[serde(default)]
+    pub credential_id: Option<String>,
+    #[serde(default)]
+    pub reasoning_effort: Option<String>,
+    #[serde(default)]
+    pub clear_model_route: Option<bool>,
     pub enabled: Option<bool>,
     #[specta(type = Option<Number>)]
     pub next_run_at_ms: Option<i64>,
@@ -1121,7 +1235,7 @@ pub struct ScheduleRuntimeState {
     pub updated_at_ms: i64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ScheduleRunRecord {
     pub id: String,
@@ -1129,35 +1243,60 @@ pub struct ScheduleRunRecord {
     pub project_id: String,
     pub session_id: Option<String>,
     pub status: ScheduleRunStatus,
+    #[serde(default)]
+    pub trigger_reason: ScheduleRunTriggerReason,
     #[specta(type = Number)]
     pub started_at_ms: i64,
     #[specta(type = Option<Number>)]
     pub finished_at_ms: Option<i64>,
     pub summary: Option<String>,
     pub error: Option<String>,
+    #[serde(default)]
+    #[specta(type = Number)]
+    pub input_tokens: u64,
+    #[serde(default)]
+    #[specta(type = Number)]
+    pub output_tokens: u64,
+    #[serde(default)]
+    pub cost_usd: f64,
+    #[serde(default)]
+    #[specta(type = Option<Number>)]
+    pub slot_scheduled_at_ms: Option<i64>,
+    #[serde(default)]
+    pub dedupe_hash: Option<String>,
     #[specta(type = Number)]
     pub created_at_ms: i64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct NewScheduleRunInput {
     pub schedule_id: String,
     pub project_id: String,
     pub session_id: Option<String>,
     pub status: ScheduleRunStatus,
+    pub trigger_reason: ScheduleRunTriggerReason,
     pub started_at_ms: i64,
     pub finished_at_ms: Option<i64>,
     pub summary: Option<String>,
     pub error: Option<String>,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cost_usd: f64,
+    pub slot_scheduled_at_ms: Option<i64>,
+    pub dedupe_hash: Option<String>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct UpdateScheduleRunInput {
     pub session_id: Option<Option<String>>,
     pub status: Option<ScheduleRunStatus>,
     pub finished_at_ms: Option<Option<i64>>,
     pub summary: Option<Option<String>>,
     pub error: Option<Option<String>>,
+    pub input_tokens: Option<u64>,
+    pub output_tokens: Option<u64>,
+    pub cost_usd: Option<f64>,
+    pub dedupe_hash: Option<Option<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
