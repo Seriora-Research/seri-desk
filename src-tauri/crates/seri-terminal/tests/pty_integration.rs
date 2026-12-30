@@ -199,14 +199,14 @@ async fn real_pty_flood_applies_watermark_backpressure_and_resyncs_via_snapshot(
     #[cfg(windows)]
     {
         req.command = Some(
-            "1..4500 | ForEach-Object { Write-Output ('FLOOD_LINE_' + $_ + '_PADDING_0123456789012345678901234567890123456789') }"
+            "Start-Sleep -Milliseconds 150; 1..6000 | ForEach-Object { Write-Output ('FLOOD_LINE_' + $_ + '_PADDING_0123456789012345678901234567890123456789') }"
                 .to_string(),
         );
     }
     #[cfg(unix)]
     {
         req.command = Some(
-            "i=1; while [ $i -le 4500 ]; do echo \"FLOOD_LINE_${i}_PADDING_0123456789012345678901234567890123456789\"; i=$((i+1)); done"
+            "(sleep 0.2 2>/dev/null || sleep 1); i=1; while [ $i -le 7500 ]; do echo \"FLOOD_LINE_${i}_PADDING_0123456789012345678901234567890123456789\"; i=$((i+1)); done"
                 .to_string(),
         );
     }
