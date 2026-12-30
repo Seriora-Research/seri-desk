@@ -74,7 +74,7 @@ mod tests {
     }
 
     #[test]
-    fn builds_valid_macos_sbpl_profile_blocking_protected_roots_and_imds() {
+    fn builds_valid_macos_sbpl_profile_blocking_protected_roots() {
         let policy = OsSandboxPolicy {
             enabled: true,
             workspace_roots: vec![PathBuf::from("/Users/dev/my-repo")],
@@ -88,7 +88,12 @@ mod tests {
         assert!(sbpl.contains("(version 1)"));
         assert!(sbpl.contains("(deny file-write*)"));
         assert!(sbpl.contains("/Users/dev/my-repo"));
-        assert!(sbpl.contains("/Users/dev/Library/Application Support/Seri"));
-        assert!(sbpl.contains("169.254.169.254"));
+        assert!(sbpl.contains(
+            "(deny file-read* (subpath \"/Users/dev/Library/Application Support/Seri\"))"
+        ));
+        assert!(sbpl.contains(
+            "(deny file-write* (subpath \"/Users/dev/Library/Application Support/Seri\"))"
+        ));
+        assert!(!sbpl.contains("169.254.169.254"));
     }
 }

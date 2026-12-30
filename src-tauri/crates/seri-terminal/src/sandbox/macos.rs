@@ -14,10 +14,23 @@ fn escape_sbpl_string(path: &Path) -> String {
         .replace('"', "\\\"")
 }
 
+fn push_subpath_variants(lines: &mut Vec<String>, rule_prefix: &str, path: &Path) {
+    let raw = escape_sbpl_string(path);
+    lines.push(format!("({rule_prefix} (subpath \"{raw}\"))"));
+    if let Ok(canon) = std::fs::canonicalize(path) {
+        let canon_str = escape_sbpl_string(&canon);
+        if canon_str != raw {
+            lines.push(format!("({rule_prefix} (subpath \"{canon_str}\"))"));
+        }
+    }
+}
+
 /// Generates a Seatbelt SBPL profile for agent-spawned macOS PTY sessions:
 /// - Restricts file writes to workspace roots, temp directories, `/dev`, and runtime dir.
 /// - Denies reads & writes to Seri protected system roots (`SERI_DATA_DIR`) and sensitive credential stores.
-/// - Blocks outbound TCP/UDP access to cloud instance metadata endpoints (169.254.169.254).
+///
+/// Note: Apple SBPL only permits `*` or `localhost` in `(remote ip ...)` filters, so arbitrary
+/// IP literals such as cloud IMDS cannot be expressed in SBPL and are enforced at the tool layer.
 pub fn build_macos_sbpl_profile(policy: &OsSandboxPolicy) -> String {
     let mut lines = vec![
         "(version 1)".to_string(),
@@ -30,55 +43,35 @@ pub fn build_macos_sbpl_profile(policy: &OsSandboxPolicy) -> String {
         "(allow file-write* (subpath \"/var/folders\"))".to_string(),
     ];
 
-    lines.push(format!(
-        "(allow file-write* (subpath \"{}\"))",
-        escape_sbpl_string(&policy.runtime_dir)
-    ));
+    push_subpath_variants(&mut lines, "allow file-write*", &policy.runtime_dir);
 
     if let Some(tmpdir) = std::env::var_os("TMPDIR") {
         let p = Path::new(&tmpdir);
         if p.is_absolute() {
-            lines.push(format!(
-                "(allow file-write* (subpath \"{}\"))",
-                escape_sbpl_string(p)
-            ));
+            push_subpath_variants(&mut lines, "allow file-write*", p);
         }
     }
 
     for root in &policy.workspace_roots {
-        lines.push(format!(
-            "(allow file-write* (subpath \"{}\"))",
-            escape_sbpl_string(root)
-        ));
+        push_subpath_variants(&mut lines, "allow file-write*", root);
     }
 
     if let Some(home) = std::env::var_os("HOME") {
         let home_path = Path::new(&home);
         for cache_rel in [".cache", ".npm", ".cargo", ".rustup", "Library/Caches"] {
             let cache_dir = home_path.join(cache_rel);
-            lines.push(format!(
-                "(allow file-write* (subpath \"{}\"))",
-                escape_sbpl_string(&cache_dir)
-            ));
+            push_subpath_variants(&mut lines, "allow file-write*", &cache_dir);
         }
         for sensitive_rel in [".ssh", ".aws/credentials", "Library/Keychains"] {
             let sens_path = home_path.join(sensitive_rel);
-            lines.push(format!(
-                "(deny file-read* file-write* (subpath \"{}\"))",
-                escape_sbpl_string(&sens_path)
-            ));
+            push_subpath_variants(&mut lines, "deny file-read*", &sens_path);
+            push_subpath_variants(&mut lines, "deny file-write*", &sens_path);
         }
     }
 
     for protected in &policy.protected_system_roots {
-        lines.push(format!(
-            "(deny file-read* file-write* (subpath \"{}\"))",
-            escape_sbpl_string(protected)
-        ));
-    }
-
-    if policy.deny_cloud_imds {
-        lines.push("(deny network-outbound (remote ip \"169.254.169.254:*\"))".to_string());
+        push_subpath_variants(&mut lines, "deny file-read*", protected);
+        push_subpath_variants(&mut lines, "deny file-write*", protected);
     }
 
     lines.join("\n")
@@ -96,7 +89,7 @@ pub fn detect_macos_sandbox_capabilities() -> OsSandboxCapabilities {
             "process-group".to_string()
         },
         summary: if available {
-            "macOS Seatbelt SBPL filesystem & IMDS containment active for agent terminals."
+            "macOS Seatbelt SBPL filesystem write-scoping & protected-root containment active for agent terminals."
                 .to_string()
         } else {
             "sandbox-exec not found; using POSIX process-group teardown only.".to_string()
