@@ -55,6 +55,7 @@ import type {
   MessagePartView_Serialize,
   MessageSearchHit,
   ModelTier,
+  PairedDeviceRecord_Serialize,
   PairingChallengeView_Serialize,
   PendingPairingCandidate_Serialize,
   PermissionMode,
@@ -78,6 +79,9 @@ import type {
   ReflexRecord_Serialize,
   ReflexRunRecord_Serialize,
   ReflexSuggestion,
+  RemoteHostConfig_Serialize,
+  RemoteHostStatus_Serialize,
+  RemotePairingChallenge,
   RestoreOutcome,
   RestorePlan,
   ReviewProposalView_Serialize,
@@ -1659,6 +1663,16 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
     (event: ConnectorStatusChangedEvent_Deserialize) => void
   >();
   const connectorAuthListeners = new Set<(event: ConnectorAuthProgressEvent_Deserialize) => void>();
+  const remoteStatusListeners = new Set<(status: RemoteHostStatus_Serialize) => void>();
+  let previewRemoteConfig: RemoteHostConfig_Serialize = {
+    enabled: false,
+    bindMode: "lan",
+    port: 47892,
+    hostName: "This computer",
+    publicBaseUrl: null,
+  };
+  const previewPairedDevices: PairedDeviceRecord_Serialize[] = [];
+  let previewActivePairing: RemotePairingChallenge | null = null;
 
   const defaultConnectorToolsCaps = {
     chatChannel: false,
@@ -8363,6 +8377,118 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
       connectorAuthListeners.add(listener);
       return () => {
         connectorAuthListeners.delete(listener);
+      };
+    },
+    subscribeAppEvent() {
+      return () => {};
+    },
+    async getRemoteHostStatus(): Promise<RemoteHostStatus_Serialize> {
+      return {
+        config: { ...previewRemoteConfig },
+        running: previewRemoteConfig.enabled,
+        boundAddr: previewRemoteConfig.enabled ? `127.0.0.1:${previewRemoteConfig.port}` : null,
+        connectUrls: previewRemoteConfig.enabled
+          ? [
+              ...(previewRemoteConfig.publicBaseUrl ? [previewRemoteConfig.publicBaseUrl] : []),
+              `http://127.0.0.1:${previewRemoteConfig.port}`,
+            ]
+          : [],
+        activeConnections: 0,
+        onlineDeviceIds: [],
+        pairedDevices: [...previewPairedDevices],
+        pendingPairings: [],
+        activePairing: previewActivePairing,
+        lastError: null,
+      };
+    },
+    async setRemoteHostEnabled(enabled): Promise<RemoteHostStatus_Serialize> {
+      previewRemoteConfig = { ...previewRemoteConfig, enabled };
+      if (!enabled) {
+        previewActivePairing = null;
+      }
+      const next = await this.getRemoteHostStatus();
+      for (const l of remoteStatusListeners) l(next);
+      return next;
+    },
+    async updateRemoteHostConfig(input): Promise<RemoteHostStatus_Serialize> {
+      previewRemoteConfig = {
+        ...previewRemoteConfig,
+        enabled: input.enabled ?? previewRemoteConfig.enabled,
+        bindMode: input.bindMode ?? previewRemoteConfig.bindMode,
+        port: input.port ?? previewRemoteConfig.port,
+        hostName: input.hostName?.trim() || previewRemoteConfig.hostName,
+        publicBaseUrl:
+          input.publicBaseUrl !== undefined
+            ? input.publicBaseUrl?.trim() || null
+            : previewRemoteConfig.publicBaseUrl,
+      };
+      if (!previewRemoteConfig.enabled) {
+        previewActivePairing = null;
+      }
+      const next = await this.getRemoteHostStatus();
+      for (const l of remoteStatusListeners) l(next);
+      return next;
+    },
+    async startRemotePairing(): Promise<RemotePairingChallenge> {
+      previewRemoteConfig = { ...previewRemoteConfig, enabled: true };
+      const base =
+        previewRemoteConfig.publicBaseUrl || `http://127.0.0.1:${previewRemoteConfig.port}`;
+      previewActivePairing = {
+        pairUrl: `${base}/?pair=preview-token`,
+        confirmationCode: "SER-100",
+        qrSvg:
+          '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 9 9"><path fill="currentColor" d="M1 1h3v3H1zM5 1h3v3H5zM1 5h3v3H1zM6 6h2v2H6z"/></svg>',
+        expiresAtMs: Date.now() + 300_000,
+      };
+      const next = await this.getRemoteHostStatus();
+      for (const l of remoteStatusListeners) l(next);
+      return previewActivePairing;
+    },
+    async cancelRemotePairing(): Promise<void> {
+      previewActivePairing = null;
+      const next = await this.getRemoteHostStatus();
+      for (const l of remoteStatusListeners) l(next);
+    },
+    async confirmRemotePairing(_requestId, deviceName): Promise<PairedDeviceRecord_Serialize> {
+      const now = Date.now();
+      const rec: PairedDeviceRecord_Serialize = {
+        id: `preview-dev-${now}`,
+        name: deviceName?.trim() || "iPhone",
+        platform: "iOS",
+        role: "companion",
+        createdAtMs: now,
+        lastSeenMs: now,
+        revokedAtMs: null,
+      };
+      previewPairedDevices.unshift(rec);
+      previewActivePairing = null;
+      const next = await this.getRemoteHostStatus();
+      for (const l of remoteStatusListeners) l(next);
+      return rec;
+    },
+    async rejectRemotePairing(): Promise<boolean> {
+      return true;
+    },
+    async renamePairedDevice(deviceId, name): Promise<PairedDeviceRecord_Serialize> {
+      const found = previewPairedDevices.find((d) => d.id === deviceId);
+      if (!found) throw new Error("Paired device not found.");
+      found.name = name.trim() || found.name;
+      const next = await this.getRemoteHostStatus();
+      for (const l of remoteStatusListeners) l(next);
+      return { ...found };
+    },
+    async revokePairedDevice(deviceId): Promise<boolean> {
+      const idx = previewPairedDevices.findIndex((d) => d.id === deviceId);
+      if (idx === -1) return false;
+      previewPairedDevices.splice(idx, 1);
+      const next = await this.getRemoteHostStatus();
+      for (const l of remoteStatusListeners) l(next);
+      return true;
+    },
+    subscribeRemoteStatusEvents(listener) {
+      remoteStatusListeners.add(listener);
+      return () => {
+        remoteStatusListeners.delete(listener);
       };
     },
   };
