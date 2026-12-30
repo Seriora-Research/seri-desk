@@ -152,8 +152,11 @@ impl RemoteHostBridge for AppRemoteHostBridge {
 
         if let Some(ref handle) = self.app_handle {
             if let Some(asset) = handle.asset_resolver().get(normalized.to_string()) {
+                let mime = known_mime_from_path(normalized)
+                    .map(str::to_string)
+                    .unwrap_or(asset.mime_type);
                 return Some(StaticAsset {
-                    mime: asset.mime_type,
+                    mime,
                     bytes: asset.bytes,
                 });
             }
@@ -198,29 +201,35 @@ impl RemoteHostBridge for AppRemoteHostBridge {
     }
 }
 
-fn mime_from_path(path: &str) -> &'static str {
+fn known_mime_from_path(path: &str) -> Option<&'static str> {
     let lower = path.to_ascii_lowercase();
     if lower.ends_with(".html") {
-        "text/html; charset=utf-8"
+        Some("text/html; charset=utf-8")
     } else if lower.ends_with(".js") || lower.ends_with(".mjs") {
-        "application/javascript; charset=utf-8"
+        Some("application/javascript; charset=utf-8")
     } else if lower.ends_with(".css") {
-        "text/css; charset=utf-8"
-    } else if lower.ends_with(".webmanifest") || lower.ends_with(".json") {
-        "application/manifest+json; charset=utf-8"
+        Some("text/css; charset=utf-8")
+    } else if lower.ends_with(".webmanifest") {
+        Some("application/manifest+json; charset=utf-8")
+    } else if lower.ends_with(".json") {
+        Some("application/json; charset=utf-8")
     } else if lower.ends_with(".svg") {
-        "image/svg+xml"
+        Some("image/svg+xml")
     } else if lower.ends_with(".png") {
-        "image/png"
+        Some("image/png")
     } else if lower.ends_with(".ico") {
-        "image/x-icon"
+        Some("image/x-icon")
     } else if lower.ends_with(".woff2") {
-        "font/woff2"
+        Some("font/woff2")
     } else if lower.ends_with(".woff") {
-        "font/woff"
+        Some("font/woff")
     } else {
-        "application/octet-stream"
+        None
     }
+}
+
+fn mime_from_path(path: &str) -> &'static str {
+    known_mime_from_path(path).unwrap_or("application/octet-stream")
 }
 
 fn to_json<T: Serialize>(value: T) -> Result<Value, String> {
@@ -913,5 +922,26 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(created["title"], "Phone chat");
+    }
+
+    #[test]
+    fn known_mime_from_path_returns_correct_pwa_content_types() {
+        assert_eq!(
+            known_mime_from_path("manifest.webmanifest"),
+            Some("application/manifest+json; charset=utf-8")
+        );
+        assert_eq!(
+            known_mime_from_path("sw.js"),
+            Some("application/javascript; charset=utf-8")
+        );
+        assert_eq!(
+            known_mime_from_path("icon-maskable-512.png"),
+            Some("image/png")
+        );
+        assert_eq!(
+            known_mime_from_path("data.json"),
+            Some("application/json; charset=utf-8")
+        );
+        assert_eq!(known_mime_from_path("README"), None);
     }
 }
